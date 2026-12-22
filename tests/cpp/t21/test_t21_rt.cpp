@@ -4,7 +4,8 @@
 // The properties, and how each is shown:
 //   - Real time, measured (the probe, rt_probe.hpp): the job path run from its first block, a fresh
 //     instance and a first one, at P = 2 and min(4, the cores), SpinWait in jobs, on the typical
-//     scene's TSan cut and on the wired key (BridgeKey: a contact, the catch, the FDN, the mics):
+//     scene's TSan cut, on the wired key (BridgeKey: a contact, the catch, the FDN and the mics in the
+//     trailing output unit), and on a split board (its ranges' phases) and a chord (its groups' phases):
 //     inside each participant's per-block region no allocation or free (every platform), no system
 //     call (Linux, per thread; macOS, task-wide over participant 0's windows) and no page fault in the
 //     fresh instance; per block at most one wake on the audio thread and one park per worker, both
@@ -25,7 +26,7 @@
 //     twice, a host update that fails inside a job (the cluster unprepared from that sample on): each
 //     refused as documented, changing nothing, or giving the serial twin's bits, the hooks included.
 //
-// The threaded cases are in the tsan label (RUN_SERIAL); a hang ends in the watchdog's report. The two
+// The threaded cases are in the tsan label (RUN_SERIAL); a hang ends in the watchdog's report. The
 // real-time cases run more blocks until every worker has entered a job, a count thread timing decides,
 // so their kernel work does too: they carry [timing-dependent], which Leg B (scripts/level0/digests.py)
 // reads to compare their exit status alone.
@@ -144,9 +145,10 @@ struct ShowVirtual {
   PM_POOLS_ESCAPE_END
 };
 
-/// One job of a scene's: n samples through its bound cluster (a cluster scene; its hooks: none) or
-/// its BridgeKey's process() call (an assembly scene), with at most p participants. Nonblocking: the
-/// real-time checks call it inside regions and from the nonblocking block function.
+/// One job of a scene's: n samples through its bound cluster (a cluster scene; its hooks: none, so a
+/// scene with work of its own after its cluster's step does not fit) or its assembly's process() call
+/// (an assembly scene), with at most p participants. Nonblocking: the real-time checks call it inside
+/// regions and from the nonblocking block function.
 template <class T, bool Audit>
 Status scene_job(Scene<T>& s, int n, int p) noexcept PM_NONBLOCKING {
   // The scene's seams are virtual (unannotated): the escape, as the candidates' hooks have it. None
@@ -155,9 +157,19 @@ Status scene_job(Scene<T>& s, int n, int p) noexcept PM_NONBLOCKING {
   if (pm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c->template run_job<Audit>(n, p);
   const pm::t21::AssemblyRef<T> a = s.assembly();
   const pm::t21::CallBuffers b = s.begin_call();
+  ShowVirtual<T> obs{&s};
+  if (a.chord != nullptr) {
+    if (a.chord->set_job_participants(p) != Status::ok) return Status::invalid_argument;
+    a.chord->template process<Audit>(b.out0, n, &obs);
+    return a.chord->last_job_status();
+  }
+  if (a.string_key != nullptr) {
+    if (a.string_key->set_job_participants(p) != Status::ok) return Status::invalid_argument;
+    a.string_key->template process<Audit>(b.out0, n, b.key_telemetry, &obs);
+    return a.string_key->last_job_status();
+  }
   if (a.bridge_key == nullptr) return Status::invalid_argument;
   if (a.bridge_key->set_job_participants(p) != Status::ok) return Status::invalid_argument;
-  ShowVirtual<T> obs{&s};
   a.bridge_key->template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &obs);
   return a.bridge_key->last_job_status();
   PM_POOLS_ESCAPE_END
@@ -179,11 +191,13 @@ void twin_step(Scene<T>& s, bool audit) {
   s.step(audit);
 }
 
-/// Binds a scene's cluster (a cluster scene, no hooks) or its BridgeKey to executor ex with Wait.
+/// Binds a scene's cluster (a cluster scene, no hooks) or its assembly to executor ex with Wait.
 template <class T, class Wait>
 Status bind_scene(Scene<T>& s, pm::rt::Executor& ex) {
   if (pm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c->template bind_executor<Wait>(ex);
   const pm::t21::AssemblyRef<T> a = s.assembly();
+  if (a.chord != nullptr) return a.chord->template bind_executor<Wait>(ex);
+  if (a.string_key != nullptr) return a.string_key->template bind_executor<Wait>(ex);
   return a.bridge_key != nullptr ? a.bridge_key->template bind_executor<Wait>(ex) : Status::invalid_argument;
 }
 
@@ -421,17 +435,26 @@ void probe_check(const char* scene) {
 
 // Claim: the job path is real-time safe as measured, from its first block (the file comment's first
 // item), on the typical scene's TSan cut (468 strings on 32 rows: the rows' units on every
-// participant) and the wired key (a BridgeKey through its jobs: its hooks' catch, FDN and mics on
-// participant 0), at P = 2 and min(4, the cores), and its bits are its serial twin's. Method: the
-// probe, as test_pool.cpp's real-time check (48 blocks of 3 jobs, more until every worker entered a
-// job: [timing-dependent]; Leg B saw 21,012,224 and 16,934,400 kernel passes in two runs, round 1 of
-// P3.3), double.
+// participant) and the wired key (a BridgeKey through its jobs: its hooks' catch on participant 0, its
+// FDN and mics in the trailing output unit, on any), at P = 2 and min(4, the cores), and its bits are its
+// serial twin's. Method: the probe, as test_pool.cpp's real-time check (48 blocks of 3 jobs, more until
+// every worker entered a job: [timing-dependent]; Leg B saw 21,012,224 and 16,934,400 kernel passes in
+// two runs, round 1 of P3.3), double.
 TEST_CASE(
     "t21 real time: the probe from block one on the typical cut and the wired key, P = 2 and min(4, "
     "the cores)",
     "[t21][rt][probe][tsan][timing-dependent]") {
   probe_check<double>("typical");
   probe_check<double>("wired_key");
+}
+
+// Claim: the same where P3.4's phases open: typical_ranges (the typical cut's board split 4 x 4: its mode
+// ranges in R1 and B4a, its port ranges in R1b and B4b) and top_chord_ff_5 (a KeyChord of five
+// sub-stepped keys: the groups' begins, runs and commits as units). Method: the same probe, double.
+TEST_CASE("t21 real time: the probe from block one on a split board and a chord, P = 2 and min(4, the cores)",
+          "[t21][rt][probe][tsan][timing-dependent]") {
+  probe_check<double>("typical_ranges");
+  probe_check<double>("top_chord_ff_5");
 }
 
 namespace {
@@ -561,6 +584,18 @@ TEST_CASE(
     "[t21][rt][rtsan][tsan][timing-dependent]") {
   rtsan_check<double>("typical");
   rtsan_check<double>("wired_key");
+}
+
+// Claim: the same where P3.4's phases open, and for the other two assemblies: a split board
+// (typical_ranges, 4 x 4), a KeyChord's groups as units (top_chord_ff_5) and a StringKey with its one
+// group on the driver and its damper (damped_key_84_k4). Method: the same check.
+TEST_CASE(
+    "t21 real time: RealtimeSanitizer, a split board, a chord and a damped key from a nonblocking block "
+    "function, P = 1, 2 and 4",
+    "[t21][rt][rtsan][tsan][timing-dependent]") {
+  rtsan_check<double>("typical_ranges");
+  rtsan_check<double>("top_chord_ff_5");
+  rtsan_check<double>("damped_key_84_k4");
 }
 
 namespace {

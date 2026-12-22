@@ -206,8 +206,9 @@
 // held flow with it (substep_carry), only in the cluster that holds the group; a known effort acts in
 // every sub-step of the next host step, in which the group runs its fast side (the idle map takes
 // none); a commit that retunes a string rebuilds its tables as prepare() builds them
-// (substep_retuned); and from the host's prepare() until its init() the group and its fast cluster
-// refuse configuration calls (Cluster::add_substep_group).
+// (substep_retuned); and while the host holds the group, from its prepare() until its init() (or a
+// prepare() that fails because the fast cluster's own refuses), the group and its fast cluster refuse
+// configuration calls (Cluster::add_substep_group).
 //
 // The string list and the held state. A string's held state (vhat, vhat_prev, vrun and the slow
 // record's u_b and v_b) is the string's, not its place in the list: an attach takes the entry the group
@@ -225,7 +226,8 @@
 // control tick its host update service commits a string's damper or retune into the tables. The
 // group holds data only. Memory: the tables are spans of two blocks init() carves (block_, in double;
 // tblock_, the snapshot, in T); the group object, its fast cluster and their parts are the caller's
-// and must outlive the host's use of them. Threads: one at a time, the host's.
+// and must outlive the host's use of them. Threads: one at a time, the host's, or in a job of the host the
+// participant that runs the group's unit (cluster_job.hpp).
 //
 // Not here: the per-step algorithm, the "can close within the step" predicate, the passes, the
 // superposition and the energy audit (cluster_substep.hpp); the idle passes over the modes
@@ -482,6 +484,23 @@ struct SubstepContact {
   double rate0 = 0.0;
 };
 
+/// What one group's commit gives its host's step (Cluster::substep_commit_group), for the host to add in
+/// group order (Cluster::substep_book): the audit's terms (audited steps; else zeros), and whether the
+/// group failed. cluster_substep.hpp's "How a group books its energy" derives the audit terms.
+struct SubstepBooks {
+  double dissipated = 0.0;          ///< its dissipation [J]: modes, dashpots, and a run's bodies and contacts
+  double damper = 0.0;              ///< its dashpots' part of it [J]
+  double ext_work = 0.0;            ///< `ext`: its known efforts' work [J]
+  double contact_dissipated = 0.0;  ///< `ran`: its contact laws' dissipation [J]
+  double contact_actual = 0.0;      ///< `ran`: its contacts' actual work [J]
+  double contact_min = 0.0;         ///< `contacts`: the least of that work over its contacts' sub-steps [J]
+  double gross = 0.0;               ///< `ran`: its run's gross work [J]
+  bool ran = false;                 ///< it ran its fast side this step (an active commit)
+  bool ext = false;                 ///< it ran with known efforts
+  bool contacts = false;            ///< contact_min stands for contacts of the step
+  bool failed = false;              ///< it missed or fell back: one Newton failure of the host's step
+};
+
 /// Tests' access to a group's string entries (defined by tests only: the configuration fuzz gives a
 /// twin built fresh the held state of the group it copies).
 struct SubstepTestAccess;
@@ -500,7 +519,8 @@ struct SubstepTestAccess;
 /// builds the tables; the host's step() runs it each host step. The group owns no memory: its tables
 /// are views of the arena of init(), which must outlive it, and it must outlive its host's use of
 /// it. It has no synchronization: one thread at a time, the host's (the thread that builds the plan,
-/// then the audio thread that steps the host).
+/// then the audio thread that steps the host, or in a job the participant that runs the group's unit,
+/// the protocol's counts ordering one after another: cluster_job.hpp).
 template <class T>
 class SubstepGroup {
  public:
@@ -555,8 +575,7 @@ class SubstepGroup {
   ///
   /// Refusals: invalid_argument for a null fast cluster, K outside [1, kMaxSubsteps], total_modes
   /// below 1 or dashpot_modes outside [0, total_modes]; out_of_memory for an arena too small. A group
-  /// a host cluster holds (from the host's prepare() until the host's init():
-  /// Cluster::add_substep_group) refuses, invalid_argument, changing nothing: the host keeps stepping
+  /// a host cluster holds (holder()) refuses, invalid_argument, changing nothing: the host keeps stepping
   /// it. Any other call empties the group's string list and forgets every string's held state (the
   /// strings attached next start at rest: the overview's list), and a failure leaves the group not
   /// initialized (no fast cluster): a cluster that added it refuses it then (add_substep_string -1,
@@ -617,8 +636,8 @@ class SubstepGroup {
   [[nodiscard]] const Cluster<T>* fast() const noexcept { return fast_; }
   /// The strings in the list: attached since the last add_substep_group or init().
   [[nodiscard]] int strings() const noexcept { return n_str_; }
-  /// The host cluster that holds the group (from its prepare() until its init():
-  /// Cluster::add_substep_group), or nullptr.
+  /// The host cluster that holds the group (from its prepare() until its init(), or a prepare() that
+  /// fails because the fast cluster's own refuses: Cluster::add_substep_group), or nullptr.
   [[nodiscard]] const Cluster<T>* holder() const noexcept { return holder_; }
   /// Group string s (0 <= s < strings()): its slow record, tables and step state, read-only.
   [[nodiscard]] const SubstepString<T>& string(int s) const noexcept { return str_[s]; }
@@ -740,11 +759,11 @@ class SubstepGroup {
   int max_runs_ = 0;                ///< the most runs of one host step
 
   // -- The holder -------------------------------------------------------------------------------------------
-  // The host cluster that holds the group, from its prepare() until its init(): init() refuses
-  // meanwhile, and so do another cluster's add_substep_group and add_substep_string; only the
-  // holder's sync_boundaries() moves the group's records and held flows. The groups a
-  // cluster holds form a list through next_held_, in the groups' own memory, so that its init()
-  // finds them without reading the arena of its previous init (Cluster::release_groups).
+  // The host cluster that holds the group (holder()): init() refuses meanwhile, and so do another
+  // cluster's add_substep_group and add_substep_string; only the holder's sync_boundaries() moves the
+  // group's records and held flows. The groups a cluster holds form a list through next_held_, in the
+  // groups' own memory, so that its init() finds them without reading the arena of its previous init
+  // (Cluster::release_groups).
   const Cluster<T>* holder_ = nullptr;  ///< the holder, or nullptr
   SubstepGroup* next_held_ = nullptr;   ///< the next group its holder holds
 };

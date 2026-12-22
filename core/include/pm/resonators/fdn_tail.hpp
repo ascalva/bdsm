@@ -100,7 +100,8 @@
 //                 init(arena, capacity, fs)        carves the store; the network is silent
 //                 validate(p, fs)                  configure's refusals, with no store and no fit
 //                 configure(p)                     the design: lengths, loss filters, taps; clears
-//   per sample    step, process, process_audited   one tick per frame (the audio thread)
+//   per sample    step, process, process_audited   one tick per frame (the audio thread, or the
+//                                                  participant that runs a BridgeKey's trailing unit)
 //   any time      clear, energy, the queries       clear and energy are real-time safe
 //
 // configure() is not for the audio thread: it fits the loss filters (BM_FdnConfigure: about 14 ms at
@@ -539,8 +540,8 @@ PM_ALWAYS_INLINE void fwht16(T* v) noexcept PM_NONBLOCKING {
 /// arena), configure (a design), then per sample step or process; clear() at any time; configure()
 /// again redesigns and clears. The network owns no memory but its fixed member arrays: the delay
 /// store is a view of the arena, which must outlive it. It has no synchronization: one thread at a
-/// time calls it (the plan builder, then the audio thread). fdn_tail.cpp instantiates it for float
-/// and double.
+/// time calls it (the plan builder; then the audio thread, or the participant that runs a BridgeKey's
+/// trailing output unit). fdn_tail.cpp instantiates it for float and double.
 template <class T>
 class FdnTail {
  public:
@@ -600,6 +601,16 @@ class FdnTail {
     dt_ = 1.0 / fs_hz;
     initialized_ = true;
     return Status::ok;
+  }
+
+  /// Forget the store: neither initialized() nor configured(), capacity() 0, so that process() writes
+  /// silence, energy() is 0 and clear() does nothing, until init() and configure(). What the last design
+  /// chose (lines(), params() and the like) stays to be read, as after an init(). For an owner that goes on
+  /// without a network while the store's arena may go. Plan time.
+  void drop() noexcept {
+    initialized_ = configured_ = false;
+    capacity_ = 0;
+    buf_ = {};
   }
 
   /// Design the network for p and clear its state: line lengths, loss filters, taps (fdn_tail.cpp;

@@ -66,6 +66,13 @@
 //                                           (substep_idle_commit) or the last run superposed
 //                                           (substep_active_commit), the audit; the held flows move
 //
+// Phases 3, 7 and 9 have a body per group (substep_begin_group, substep_judge and substep_run,
+// substep_commit_group). The begin, the run and the commit read the host and write the group alone; the
+// judge also counts its law evaluations in the host. What crosses the groups, the host's rows, solves and
+// counts, and the audit's sums, stays with the phase, in group order. So a job (cluster_job.hpp) runs the
+// groups' begins, runs and commits as units, on any participants, and keeps the rest, the judging
+// included, on its driver.
+//
 // The "can close within the step" predicate (substep_can_close; ADR-0002 6.6 left its form to the
 // implementation). The idle map is exact only while every contact's force is zero in every
 // sub-step, and a closure it missed would store the felt's potential V(d) with no work booked; so
@@ -1406,22 +1413,29 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_begin() noexcept PM_NONBLOCKING {
-  for (int gi = 0; gi < n_groups_; ++gi) {
-    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
-    g.runs_ = 0;
-    g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = false;
-    substep_look(g);  // a state set directly since the last step; the known efforts (ext_)
-    double v[SubstepGroup<T>::kMaxStrings];  // the extrapolated flow 2 vhat - vhat_prev
-    for (int k = 0; k < g.n_str_; ++k) v[k] = fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
-    substep_bound_base(g);
-    // A live contact, one that can close, a known effort (the idle map takes none) and the
-    // reference run the fast side.
-    if (g.explicit_ || g.ext_ || substep_can_close(g, v)) {
-      g.active_ = true;
-      substep_run<Audit>(g, v);
-    } else {
-      substep_idle_relation(g);
-    }
+  for (int gi = 0; gi < n_groups_; ++gi) substep_begin_group<Audit>(*groups_[static_cast<std::size_t>(gi)]);
+}
+
+/// Phase 3 for group g alone (substep_begin says what it does). It reads this cluster's effort rows of
+/// the group's strings, which nothing writes in this phase, and writes only the group's own state: its
+/// fast cluster's, its strings' tables and host-rate records (R0^(K)). So the groups' order is free, and a
+/// job runs each group's on any participant (cluster_job.hpp's G0).
+template <class T>
+template <bool Audit>
+void Cluster<T>::substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  g.runs_ = 0;
+  g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = false;
+  substep_look(g);  // a state set directly since the last step; the known efforts (ext_)
+  double v[SubstepGroup<T>::kMaxStrings];  // the extrapolated flow 2 vhat - vhat_prev
+  for (int k = 0; k < g.n_str_; ++k) v[k] = fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
+  substep_bound_base(g);
+  // A live contact, one that can close, a known effort (the idle map takes none) and the
+  // reference run the fast side.
+  if (g.explicit_ || g.ext_ || substep_can_close(g, v)) {
+    g.active_ = true;
+    substep_run<Audit>(g, v);
+  } else {
+    substep_idle_relation(g);
   }
 }
 
@@ -1444,54 +1458,73 @@ void Cluster<T>::recompute_r0h() noexcept PM_NONBLOCKING {
 /// step's first solve: each re-solve starts from it, so only the last solve's failures count. Per
 /// sample. Tests: test_substep_review.cpp's "Sub-stepping verification: a contact that a host solve's
 /// flow closes starts late and closes" and "... one Newton failure per step across the passes' host
-/// solves".
+/// solves"; test_cluster_job.cpp's "the job path gives the serial step's bits where a group starts at the
+/// last host solve or later" (steps of P_max + 1 and P_max + 2 solves).
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING {
-  constexpr int kMaxPasses = SubstepGroup<T>::kMaxPasses;
   int solves = 1;
   double v[SubstepGroup<T>::kMaxStrings];
   // Each pass: the latest solve's flows; every group judged or started there; the host solved again
   // if any group ran.
   for (;;) {
     host_deltas();  // the solved host motion: vhat = v_b + delta / 2 per sub-stepped string
-    const bool last_solve = solves >= kMaxPasses;
+    const bool last_solve = solves >= SubstepGroup<T>::kMaxPasses;
     bool ran = false;
     for (int gi = 0; gi < n_groups_; ++gi) {
       SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
       substep_flows(g, v);
-      // An idle group: the predicate at this solve's flow; closable, it starts here.
-      if (!g.active_) {
-        if (substep_can_close(g, v)) {
-          g.active_ = true;
-          substep_run<Audit>(g, v);
-          ran = true;
-        }
-        continue;
-      }
-      // A running group: judged at this flow; missed with a rerun left, it runs again from it.
-      for (int k = 0; k < g.n_str_; ++k) g.str_[k].vjudged = v[k];
-      const bool final_run = last_solve || g.runs_ >= kMaxPasses;  // no rerun can follow
-      if (substep_accepted(g, v, final_run)) {
-        g.accepted_ = true;
-      } else {
-        g.accepted_ = false;
-        if (!final_run) {
-          substep_run<Audit>(g, v);
-          ran = true;
-        }
+      if (substep_judge(g, v, last_solve)) {
+        substep_run<Audit>(g, v);
+        ran = true;
       }
     }
     if (!ran) break;
-    // The host step again, with the runs' contact forces frozen in R0^(K); only the last solve's
-    // outcome counts for the host-rate contacts.
-    recompute_r0h();
-    newton_failures_ = failures0;
-    host_free_phase();
-    solve_phase();
+    substep_resolve(failures0);
     ++solves;
   }
-  deltas_fresh_ = true;  // apply_phase uses the last solve's deltas as formed above
+  substep_passes_end(solves);
+}
+
+/// One pass's decision for group g at the latest host solve's flows v (substep_flows): true when it
+/// must run from them. An idle group starts if a contact can close there (the predicate, evaluated at
+/// every solve). A running one is judged there: accepted_ says whether its last run holds, and if it does
+/// not, the group runs again, unless no rerun can follow: at the P_max-th solve or later (last_solve), or
+/// after P_max runs of its own. A decision reads and writes its own group alone, and counts the
+/// judgment's law evaluations in this cluster: so a pass's decisions may all come before its runs, for
+/// the same decisions and counts, as a job makes them (cluster_job.hpp's job_judge). Per sample.
+template <class T>
+bool Cluster<T>::substep_judge(SubstepGroup<T>& g, const double* v, bool last_solve) noexcept PM_NONBLOCKING {
+  // An idle group: the predicate at this solve's flow; closable, it starts here.
+  if (!g.active_) {
+    if (!substep_can_close(g, v)) return false;
+    g.active_ = true;
+    return true;
+  }
+  // A running group: judged at this flow; missed with a rerun left, it runs again from it.
+  for (int k = 0; k < g.n_str_; ++k) g.str_[k].vjudged = v[k];
+  const bool final_run = last_solve || g.runs_ >= SubstepGroup<T>::kMaxPasses;  // no rerun can follow
+  g.accepted_ = substep_accepted(g, v, final_run);
+  return !g.accepted_ && !final_run;
+}
+
+/// The host step again after a pass's runs, with their contact forces frozen in R0^(K): the rows'
+/// free reactions summed again, the host elimination and the solve, from the failure count before the
+/// step's first solve (failures0), so that only the last solve's outcome counts for the host-rate
+/// contacts. Per sample.
+template <class T>
+void Cluster<T>::substep_resolve(std::uint64_t failures0) noexcept PM_NONBLOCKING {
+  recompute_r0h();
+  newton_failures_ = failures0;
+  host_free_phase();
+  solve_phase();
+}
+
+/// The passes are over after `solves` host solves: the last one's host deltas stand for the apply
+/// phase, and the counts of solves are kept (substep_last_solves, substep_max_solves). Per sample.
+template <class T>
+void Cluster<T>::substep_passes_end(int solves) noexcept PM_NONBLOCKING {
+  deltas_fresh_ = true;  // apply_phase uses the last solve's deltas as host_deltas formed them
   last_solves_ = solves;
   if (solves > max_solves_) max_solves_ = solves;
 }
@@ -1508,16 +1541,16 @@ void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING
 /// rigid bodies move in closed form, q += T v. Each contact's compression moves by its terms'
 /// displacement changes, its rate becomes the end flows', and its force stays zero (a zero shifts
 /// into its force history). The fast cluster's clock moves by K steps. Audited (the overview's "How
-/// a group books its energy"): the modes' and the dashpot's dissipation, the damper subtotal, and 0
-/// as the open contacts' least work; booked says whether the audit's least contact work already
-/// holds a contact of this step. Per sample; O(N (P + K)). Tests: test_substep.cpp's "Sub-stepping:
-/// the collapsed map keeps T1's decay and T6's partials, in double and float32" (each mode's decay
-/// rate within 1% and its frequency within 0.1 cent of its design); test_substep_dampers.cpp's
-/// "Damped sub-stepping: the collapsed coupled map agrees with explicit sub-steps".
+/// a group books its energy"), into the group's books: the modes' and the dashpot's dissipation, the
+/// damper subtotal, and 0 as the open contacts' least work. Per sample; O(N (P + K)). Tests:
+/// test_substep.cpp's "Sub-stepping: the collapsed map keeps T1's decay and T6's partials, in double
+/// and float32" (each mode's decay rate within 1% and its frequency within 0.1 cent of its design);
+/// test_substep_dampers.cpp's "Damped sub-stepping: the collapsed coupled map agrees with explicit
+/// sub-steps".
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
-                                     [[maybe_unused]] bool& booked) noexcept PM_NONBLOCKING {
+                                     [[maybe_unused]] SubstepBooks& books) noexcept PM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   const int K = g.K_;
   double dy[SubstepGroup<T>::kMaxStrings][SubstepString<T>::kMaxPorts] = {};
@@ -1652,16 +1685,12 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
   // 4. The fast cluster's clock, as K steps of its own would move it.
   f.sample_time_ += K;
   f.tick_ = (f.tick_ + K) % kControlPeriod;
-  // 5. The audit: the dissipation and the damper subtotal; open contacts do no work.
+  // 5. The books: the dissipation and the damper subtotal; open contacts do no work.
   if constexpr (Audit) {
-    audit_.dissipated += diss;
-    audit_.damper_dissipated += damper;
-    if (g.n_con_ > 0) {  // its contacts stay open: each does no work
-      // min_num, as the host's least contact work (fp.hpp: two zeros' sign by the source).
-      audit_.contact_actual_dissipated_min =
-          booked ? min_num(audit_.contact_actual_dissipated_min, 0.0) : 0.0;
-      booked = true;
-    }
+    books.dissipated = diss;
+    books.damper = damper;
+    books.contacts = g.n_con_ > 0;  // its contacts stay open: each does no work
+    books.contact_min = 0.0;
   }
 }
 
@@ -1671,17 +1700,17 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
 /// the flows from the new state and the predicate's energy. Per contact: the end compression
 /// d_K + sum_t coeff_t dv Y_t(K), the end rate (the run's last sub-step's) plus sum_t coeff_t dv R_t,
 /// and the step's telemetry (mean force, sub-steps in contact). Audited (the overview's "How a group
-/// books its energy"): the superposed trajectory's modal and dashpot dissipation (the run's, the
-/// cross term and the unit response's), the laws' dissipation and the actual contact work at the
-/// committed motion with their least, the known efforts' work and the run's gross work; booked says
-/// whether the audit's least contact work already holds a contact of this step. Per sample;
-/// O(N + contacts x K x terms). Tests: test_substep_review.cpp's "Sub-stepping verification: a
-/// contact's committed rate is the committed motion's", "... the audit's gross work covers a running
-/// group's ports" and "Sub-stepping review: the audit's least contact work is over every group".
+/// books its energy"), into the group's books: the superposed trajectory's modal and dashpot
+/// dissipation (the run's, the cross term and the unit response's), the laws' dissipation and the
+/// actual contact work at the committed motion with their least, the known efforts' work and the run's
+/// gross work. Per sample; O(N + contacts x K x terms). Tests: test_substep_review.cpp's "Sub-stepping
+/// verification: a contact's committed rate is the committed motion's", "... the audit's gross work
+/// covers a running group's ports" and "Sub-stepping review: the audit's least contact work is over
+/// every group".
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
-                                       [[maybe_unused]] bool& booked) noexcept PM_NONBLOCKING {
+                                       [[maybe_unused]] SubstepBooks& books) noexcept PM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   const int K = g.K_;
   double dv[SubstepGroup<T>::kMaxStrings];
@@ -1762,26 +1791,25 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
       }
     }
   }
-  // 3. The audit's totals.
+  // 3. The books.
   if constexpr (Audit) {
+    books.ran = true;
     if (g.ext_) {  // the known efforts' work: the run's, and the superposition's e dv Y_i(K)
       double w = g.extw_;
       for (int k = 0; k < g.n_str_; ++k) {
         const SubstepString<T>& st = g.str_[k];
         for (int t = 0; t < st.ports; ++t) w = fmadd(st.ext[t] * dv[k], st.Y[t][K], w);
       }
-      audit_.ext_work += w;
+      books.ext = true;
+      books.ext_work = w;
     }
-    audit_.dissipated += diss + g.bank_diss_ + cdiss;
-    audit_.damper_dissipated += damper;
-    audit_.contact_dissipated += cdiss;
-    audit_.contact_actual_dissipated += cact;
-    // The least over every contact of the step: the host-rate ones (apply_phase) and each group's
-    // (min_num: two zeros' sign by the source, as the host's, fp.hpp).
-    audit_.contact_actual_dissipated_min =
-        booked ? min_num(audit_.contact_actual_dissipated_min, cmin) : cmin;
-    booked = true;
-    audit_.gross_work += g.gross_;
+    books.dissipated = diss + g.bank_diss_ + cdiss;
+    books.damper = damper;
+    books.contact_dissipated = cdiss;
+    books.contact_actual = cact;
+    books.contacts = true;
+    books.contact_min = cmin;
+    books.gross = g.gross_;
   }
 }
 
@@ -1798,43 +1826,78 @@ template <bool Audit>
 void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING {
   bool failed = false;
   bool booked = n_contacts_ > 0;  // apply_phase booked the host-rate contacts' least work
-  double v[SubstepGroup<T>::kMaxStrings];
   for (int gi = 0; gi < n_groups_; ++gi) {
-    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
-    Cluster<T>& f = *g.fast_;
-    for (int k = 0; k < g.n_str_; ++k) {  // the boundary's step-mean flow, as the host moved it
-      const SubstepString<T>& st = g.str_[k];
-      v[k] = 0.5 * (strings_[static_cast<std::size_t>(st.outer)].vb0 + st.slow.v_b);
-    }
-    if (g.active_) {
-      if (g.explicit_) {  // the reference (testing aid): a run from the solved flow, no superposition
-        const int runs = g.runs_;
-        substep_run<Audit>(g, v);
-        g.runs_ = runs;
-      }
-      substep_active_commit<Audit>(g, v, booked);
-      g.failed_ = !g.accepted_;
-      ++g.active_steps_;
-      if (g.runs_ > g.max_runs_) g.max_runs_ = g.runs_;
-      if (g.failed_ || g.fallback_) {
-        ++g.failures_;
-        failed = true;
-      }
-    } else {
-      substep_idle_commit<Audit>(g, v, booked);
-      ++g.idle_steps_;
-    }
-    // The new held flows: the modes are held relative to v from here on.
-    for (int k = 0; k < g.n_str_; ++k) {
-      SubstepString<T>& st = g.str_[k];
-      st.vhat_prev = st.vhat;
-      st.vhat = v[k];
-      CBBoundary& fb = *f.strings_[static_cast<std::size_t>(st.fast)].s->bd_;
-      fb.u_b = 0.0;
-      fb.v_b = fb.v_b_now = v[k];
-    }
+    SubstepBooks books;
+    substep_commit_group<Audit>(*groups_[static_cast<std::size_t>(gi)], books);
+    if constexpr (Audit) substep_book(books, booked);
+    failed = failed || books.failed;
   }
   if (failed && newton_failures_ == failures0) ++newton_failures_;  // once per step
+}
+
+/// Phase 9 for group g alone (substep_commit says what it does), its audit terms and whether it failed
+/// into `books` (freshly made: zeros). It reads this cluster's boundaries of the group's strings, which
+/// nothing writes in this phase, and writes only the group's own state and its fast cluster's. So the
+/// groups' order is free, and a job runs each group's on any participant (cluster_job.hpp's G6); what
+/// crosses groups, the audit's sums and the step's one failure, is the caller's, in group order.
+template <class T>
+template <bool Audit>
+void Cluster<T>::substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  double v[SubstepGroup<T>::kMaxStrings];
+  for (int k = 0; k < g.n_str_; ++k) {  // the boundary's step-mean flow, as the host moved it
+    const SubstepString<T>& st = g.str_[k];
+    v[k] = 0.5 * (strings_[static_cast<std::size_t>(st.outer)].vb0 + st.slow.v_b);
+  }
+  if (g.active_) {
+    if (g.explicit_) {  // the reference (testing aid): a run from the solved flow, no superposition
+      const int runs = g.runs_;
+      substep_run<Audit>(g, v);
+      g.runs_ = runs;
+    }
+    substep_active_commit<Audit>(g, v, books);
+    g.failed_ = !g.accepted_;
+    ++g.active_steps_;
+    if (g.runs_ > g.max_runs_) g.max_runs_ = g.runs_;
+    if (g.failed_ || g.fallback_) {
+      ++g.failures_;
+      books.failed = true;
+    }
+  } else {
+    substep_idle_commit<Audit>(g, v, books);
+    ++g.idle_steps_;
+  }
+  // The new held flows: the modes are held relative to v from here on.
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    st.vhat_prev = st.vhat;
+    st.vhat = v[k];
+    CBBoundary& fb = *f.strings_[static_cast<std::size_t>(st.fast)].s->bd_;
+    fb.u_b = 0.0;
+    fb.v_b = fb.v_b_now = v[k];
+  }
+}
+
+/// One group's books into the step's audit (audited steps), in group order: each field one chain over the
+/// groups, as the host's own terms stand in it. A field a group has no term for is left alone, since
+/// adding a +0 would turn a sum of -0 into +0. The least contact work is over every contact of the
+/// step, the host-rate ones (apply_phase) and each group's; booked says whether it already holds one
+/// (min_num: two zeros' sign by the source, as the host's, fp.hpp). Per sample.
+template <class T>
+void Cluster<T>::substep_book(const SubstepBooks& books, bool& booked) noexcept PM_NONBLOCKING {
+  if (books.ext) audit_.ext_work += books.ext_work;
+  audit_.dissipated += books.dissipated;
+  audit_.damper_dissipated += books.damper;
+  if (books.ran) {
+    audit_.contact_dissipated += books.contact_dissipated;
+    audit_.contact_actual_dissipated += books.contact_actual;
+    audit_.gross_work += books.gross;
+  }
+  if (books.contacts) {
+    audit_.contact_actual_dissipated_min =
+        booked ? min_num(audit_.contact_actual_dissipated_min, books.contact_min) : books.contact_min;
+    booked = true;
+  }
 }
 
 }  // namespace pm

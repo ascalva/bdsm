@@ -3,6 +3,8 @@
 //   - the comparator on bit patterns: a one-ulp change and a signed-zero flip fail, NaNs of other
 //     bits are listed apart, a NaN against a number fails, in f64, f32 and integer words; the
 //     sinks check every quantity's kind and count; the hashes tell NaN bits apart;
+//   - the records' parts (the cluster's side of a sample, the scene's outputs, the state its trailing
+//     output unit carries) keep apart in a layout, a fill and a comparison;
 //   - filling, comparing and hashing records allocate nothing (T5's hook);
 //   - the reference driven twice in lockstep gives 0 differences, per sample and in the final
 //     states, on every scene of the library, in double and float, IEEE and flush-to-zero, at the
@@ -298,6 +300,91 @@ TEST_CASE("t21 records: a slot compares in record order, its header checked", "[
     rec.fill_begin(b, 1, false);
     rec.fill_end(b, 2, false);
     CHECK((b[1] & pm::t21::kSlotBad) != 0);
+  }
+}
+
+// Claim: the records' parts (records.hpp's "Parts"): every quantity of a record is in one; on the wired key
+// the shown outputs are the scene's outputs and the trailing state what its key's trailing output unit and
+// the balance after the job carry (the FDN's, the bridge's high-pass and mics' carry, the balance's
+// running values), every other quantity the cluster's side; a fill of some parts writes their words, those a
+// whole fill writes, and no other; a comparison of some parts finds a difference in each of theirs and
+// none in the others'. Method: the wired key after 40 samples, its audited and plain layouts, every mask of
+// parts, one word of every quantity flipped in turn.
+TEST_CASE("t21 records: the parts keep apart in a layout, a fill and a comparison", "[t21]") {
+  using pm::t21::Part;
+  using pm::t21::part_bit;
+  const SceneEntry<double>* e = entry<double>("wired_key");
+  REQUIRE(e != nullptr);
+  const std::unique_ptr<Scene<double>> s = e->build(Length::tsan, 1);
+  REQUIRE(s != nullptr);
+  const pm::t21::Recorder<double> rec(s->parts());
+  (void)s->apply(s->events().front());
+  for (int k = 0; k < 40; ++k) s->step(true);
+  constexpr std::uint64_t kUnwritten = 0x5a5a5a5a5a5a5a5aULL;
+  for (const bool audited : {false, true}) {
+    INFO("audited " << audited);
+    const pm::t21::Layout& l = rec.end_layout(audited);
+    std::vector<std::string> trailing;
+    std::size_t count[3] = {};
+    for (const pm::t21::Quantity& q : l.quantities) {
+      ++count[static_cast<int>(q.part)];
+      CHECK((q.run == 0) == (q.part == Part::state));
+      CHECK((q.part == Part::shown) == q.name.starts_with("outputs."));
+      if (q.part == Part::trailing) trailing.push_back(q.name);
+    }
+    CHECK(count[0] > 100);
+    CHECK(count[1] == (audited ? 13U : 11U));  // 8 float, 2 double, the observed doubles; 2 audits more
+    std::vector<std::string> want{"bridge_key0.prev_gross"};
+    if (audited) want.push_back("bridge_key0.max_balance_error");
+    want.insert(want.end(), {"bridge_key0.bridge.drive.last_energy", "bridge_key0.bridge.mic_carry",
+                             "bridge_key0.tail.out"});
+    if (audited)
+      want.insert(want.end(), {"bridge_key0.tail.audit.input", "bridge_key0.tail.audit.coupling",
+                               "bridge_key0.tail.audit.dissipated", "bridge_key0.tail.audit.gross",
+                               "bridge_key0.fdn_energy_after"});
+    want.push_back("bridge_key0.tail.energy");
+    CHECK(trailing == want);
+    // The fills: a whole one, then every mask over a slot of unwritten words.
+    const std::size_t end = pm::t21::kSlotHeader + rec.begin_layout().words;
+    std::vector<std::uint64_t> whole(rec.slot_words(), 0);
+    rec.fill_begin(whole, 39, audited);
+    rec.fill_end(whole, 39, audited);
+    REQUIRE((whole.at(1) & pm::t21::kSlotBad) == 0);
+    for (pm::t21::PartMask mask = 1; mask <= pm::t21::kAllParts; ++mask) {
+      INFO("mask " << mask);
+      std::vector<std::uint64_t> some(rec.slot_words(), kUnwritten);
+      rec.fill_begin(some, 39, audited, mask);
+      rec.fill_end(some, 39, audited, mask);
+      CHECK((some.at(1) & pm::t21::kSlotBad) == 0);
+      bool right = true;
+      for (const pm::t21::Quantity& q : l.quantities)
+        for (std::size_t w = 0; w < q.count; ++w) {
+          const std::uint64_t x = some[end + q.offset + w];
+          right = right && x == ((mask & part_bit(q.part)) != 0 ? whole[end + q.offset + w] : kUnwritten);
+        }
+      if (audited)
+        for (const pm::t21::Quantity& q : rec.begin_layout().quantities)
+          for (std::size_t w = 0; w < q.count; ++w) {
+            const std::uint64_t x = some[pm::t21::kSlotHeader + q.offset + w];
+            right = right && x == ((mask & part_bit(q.part)) != 0 ? whole[pm::t21::kSlotHeader + q.offset + w]
+                                                                  : kUnwritten);
+          }
+      CHECK(right);
+      // The comparison: a word of each quantity in turn.
+      std::size_t wrong = 0;
+      std::vector<std::uint64_t> other = whole;
+      for (const pm::t21::Quantity& q : l.quantities) {
+        if (q.count == 0) continue;
+        other[end + q.offset] ^= 1;
+        Comparison c;
+        const auto [failing, nans] = pm::t21::compare_parts(
+            rec, std::span<const std::uint64_t>(whole), std::span<const std::uint64_t>(other), 0, mask, c);
+        const std::int64_t expect = (mask & part_bit(q.part)) != 0 ? 1 : 0;
+        if (failing + nans != expect || c.structure_errors != 0) ++wrong;
+        other[end + q.offset] ^= 1;
+      }
+      CHECK(wrong == 0);
+    }
   }
 }
 

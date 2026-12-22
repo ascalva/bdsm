@@ -13,7 +13,9 @@
 //            every sample runs inside a job (a refused job, or a process() call that fell back to the
 //            serial step, is the candidate's error, never a silent pass); the observer sees each
 //            sample's begin before its host update and its end after the scene's work after it, as
-//            the reference's begin and end fall; a candidate allocates nothing per sample.
+//            the reference's begin and end fall, or, where the scene's outputs trail its cluster
+//            (Stepper::defers_outputs), each sample's cluster at its step's end (stepped) and every
+//            end after the job's last sample, in order; a candidate allocates nothing per sample.
 // ENFORCED:  test: test_t21.cpp (every scene against the reference, at every P, policy, precision,
 //            FP mode, segmentation and audit pattern, coverage asserted), its mutants
 //            (scripts/mutants: each must make a run fail); structural (the executor's jobs counted
@@ -34,7 +36,7 @@
 //                                           external efforts staged for their sample
 //                                           (Cluster::stage_bank_effort and stage_string_effort),
 //                                           which the job adds at that sample's start (ADR-0003 4.8)
-//   the preferred owners, at a tick         a random permutation and random shares for every phase
+//   the preferred owners, at a tick         a random permutation and random shares for every table
 //                                           and cap (Cluster::set_job_preference): any map gives the
 //                                           same bits (2.2), so a wrong one shows as a difference
 //   the cap                                 1 .. P, drawn per job (5.2: the cap never changes the
@@ -172,6 +174,7 @@ struct JobCoverage {
   std::int64_t lates = 0;              ///< late entries (elastic)
   std::int64_t skips = 0;              ///< jobs a worker sat out (elastic)
   std::int64_t parks = 0;              ///< parks inside jobs (hooked ParkWait)
+  std::int64_t deferred_jobs = 0;      ///< jobs whose outputs trailed the cluster (a trailing output unit)
   int threaded_runs = 0;               ///< runs on the pool with P >= 2
   int threaded_runs_with_workers = 0;  ///< of them, runs where a worker entered a job
 
@@ -190,6 +193,7 @@ struct JobCoverage {
     lates += o.lates;
     skips += o.skips;
     parks += o.parks;
+    deferred_jobs += o.deferred_jobs;
     threaded_runs += o.threaded_runs;
     threaded_runs_with_workers += o.threaded_runs_with_workers;
   }
@@ -245,6 +249,8 @@ struct AssemblyJobObserver {
   PM_POOLS_ESCAPE_BEGIN
   /// Sample k's begin (before its step, its host update included), T3's energies if audited.
   void begin_sample(int k, bool audited) noexcept PM_NONBLOCKING { obs->begin_sample(first + k, audited); }
+  /// Sample k has stepped, its outputs to come (after the job, where they trail the cluster).
+  void stepped(int k, bool audited) noexcept PM_NONBLOCKING { obs->stepped(first + k, audited); }
   /// Sample k's end: shown where Parts reads it (its doubles y too), then every record.
   void end_sample(int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
     scene->show(k, audited, y);
@@ -313,8 +319,12 @@ class JobStepper final : public Stepper<T> {
       error_ = "binding the executor was refused";
       return;
     }
-    // 2. The preferred owners' scratch, for the largest table (the free phase's) and every cap.
-    const auto units = static_cast<std::size_t>(cluster_->job_plan().table_units(JobPhase::free));
+    // 2. The preferred owners' scratch, for the largest table (the free one, or a split board's port
+    //    ranges) and every cap.
+    std::size_t units = 0;
+    for (int t = 0; t < kJobTables; ++t)
+      units = std::max(units,
+                       static_cast<std::size_t>(cluster_->job_plan().table_units(static_cast<JobTable>(t))));
     order_.assign(units, 0);
     starts_.assign(static_cast<std::size_t>(p_) + 1, 0);
     cuts_.assign(static_cast<std::size_t>(p_) + 1, 0);
@@ -348,6 +358,10 @@ class JobStepper final : public Stepper<T> {
   [[nodiscard]] int participants() const noexcept override { return p_; }
   [[nodiscard]] const Scene<T>& scene() const noexcept override { return *scene_; }
   [[nodiscard]] const char* error() const noexcept override { return error_; }
+  /// A BridgeKey's outputs trail its cluster (bound above 1); the other scenes' follow each sample.
+  [[nodiscard]] bool defers_outputs() const noexcept override {
+    return assembly_.bridge_key != nullptr && assembly_.bridge_key->outputs_deferred();
+  }
   [[nodiscard]] std::int64_t position() const noexcept override { return k_; }
   /// The longest job from here: kMaxJob samples at most, none past the scene's end or any top-level
   /// cluster's next control tick (a job never crosses one, rule R10); 0 once the candidate has failed.
@@ -388,7 +402,7 @@ class JobStepper final : public Stepper<T> {
       }
       ++(took ? taken_ : refused_).n[static_cast<int>(e.kind)];
     }
-    // 2. At a tick, now and then, new preferred owners for every phase and cap.
+    // 2. At a tick, now and then, new preferred owners for every table and cap.
     if (spec_.redraw_maps && cluster_->sample_time() % kControlPeriod == 0 && rng_() % 3 == 0) {
       if (!redraw_maps()) return false;
     }
@@ -405,6 +419,7 @@ class JobStepper final : public Stepper<T> {
     ++cov_.jobs;
     cov_.samples += n;
     cov_.audited_jobs += audit ? 1 : 0;
+    cov_.deferred_jobs += defers_outputs() ? 1 : 0;
     cov_.caps |= 1U << static_cast<unsigned>(cap - 1);
     k_ += n;
     return true;
@@ -470,8 +485,10 @@ class JobStepper final : public Stepper<T> {
       key.template process<Audit>(b.out0, n, b.key_telemetry, &adapter_);
       st = key.last_job_status();
     }
-    // A refused job makes process() step the rest serially, with the same bits: not the job path.
+    // A refused job makes process() step the rest serially, with the same bits: not the job path. Nor is a
+    // job whose phases the protocol refused: it runs their units on the driver, with the same bits too.
     if (st != Status::ok) return fail("a job of the process() call was refused");
+    if (cluster_->last_job_fault() != Status::ok) return fail("a job of the process() call faulted");
     return true;
   }
   // The candidate stops with `why` as its error(); false, for the caller's return.
@@ -480,13 +497,13 @@ class JobStepper final : public Stepper<T> {
     return false;
   }
 
-  // New preferred owners: per phase a random permutation of its units, per cap random shares.
+  // New preferred owners: per table a random permutation of its units, per cap random shares.
   bool redraw_maps() noexcept {
     const ClusterPlan& plan = cluster_->job_plan();
-    for (int k = 0; k < kJobPhases; ++k) {
-      const auto phase = static_cast<JobPhase>(k);
-      const auto n = static_cast<std::uint32_t>(plan.table_units(phase));
-      if (n > order_.size()) return fail("a phase grew beyond the maps' scratch");
+    for (int k = 0; k < kJobTables; ++k) {
+      const auto table = static_cast<JobTable>(k);
+      const auto n = static_cast<std::uint32_t>(plan.table_units(table));
+      if (n > order_.size()) return fail("a table grew beyond the maps' scratch");
       for (std::uint32_t i = 0; i < n; ++i) order_[i] = i;
       for (std::uint32_t i = n; i > 1; --i) std::swap(order_[i - 1], order_[rng_() % i]);  // Fisher-Yates
       for (int cap = 1; cap <= std::min(p_, cluster_->participant_bound()); ++cap) {
@@ -497,7 +514,7 @@ class JobStepper final : public Stepper<T> {
         for (std::size_t p = 1; p < c; ++p) starts_[p] = cuts_[p];
         starts_[c] = n;
         const Status st =
-            cluster_->set_job_preference(phase, cap, std::span<const std::uint32_t>(order_.data(), n),
+            cluster_->set_job_preference(table, cap, std::span<const std::uint32_t>(order_.data(), n),
                                          std::span<const std::uint32_t>(starts_.data(), c + 1));
         if (st != Status::ok) return fail("new preferred owners were refused");
       }

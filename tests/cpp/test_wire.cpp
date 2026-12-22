@@ -4,16 +4,21 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
 #include <vector>
 
+#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "pm/assemblies/board_frame.hpp"
 #include "pm/assemblies/board_standin.hpp"
@@ -1334,6 +1339,81 @@ ContinuityRun continuity_run(const std::vector<int>& ports, double seconds) {
 }
 
 }  // namespace
+
+// Claim: TwoAxisBridge's drive and radiation on copies of a step's board rows (the elements' drives; the
+// mode velocities, copy_velocities) give the live calls' bits, whatever the board does after the copies
+// were taken: what a trailing output unit needs, which runs a sample's outputs while the board steps on
+// (ADR-0003 4.9). Method: two bridges with their 32 elements under the same white forces on every port
+// for 400 steps; one drives and radiates live after each step, the other from the copies of the step
+// before, after its board has moved on; each sample's high-passed drives, their energy and both mics'
+// pressures compared by their bits, in float (under flush-to-zero too) and double.
+TEMPLATE_TEST_CASE("the drive and the radiation on copies of a step's board rows give the live calls' bits",
+                   "[wire][output]", float, double) {
+  using T = TestType;
+  const bool ftz = GENERATE(false, true);
+  INFO("flush-to-zero " << ftz);
+  std::optional<pm::DenormalGuard> guard;
+  if (ftz) guard.emplace();
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  pm::HighBandElement el[64];
+  const int ne = pm::default_high_band(d, kFs, el);
+  REQUIRE(ne == 32);
+  const std::span<const pm::HighBandElement> elements(el, 32);
+  pm::HeapArena arena(2 * pm::TwoAxisBridge<T>::required_bytes(d, ne) + 2 * pm::Arena::kAlign);
+  pm::TwoAxisBridge<T> live, late;
+  REQUIRE(live.init(arena, d, kFs, elements) == pm::Status::ok);
+  REQUIRE(late.init(arena, d, kFs, elements) == pm::Status::ok);
+  const auto n = static_cast<std::size_t>(d.modes);
+  constexpr int kSteps = 400;
+  struct Sample {  // one sample's drives, their energy and the pressures
+    double drive[32] = {};
+    double energy = 0.0;
+    double p[pm::kMaxBoardMics] = {};
+  };
+  std::vector<Sample> a(kSteps), b(kSteps);
+  std::vector<T> v(n);
+  std::vector<double> u(32), eff(32);
+  std::mt19937_64 rng(29);
+  std::normal_distribution<double> nd(0.0, 1.0);
+  const auto from_copies = [&](Sample& s) {
+    pm::FrameDriveSink<double> sink{s.drive, 32};
+    late.drive_fdn(std::span<const double>(u), sink);
+    s.energy = late.drive().last_energy();
+    late.radiate(std::span<const T>(v), s.p);
+  };
+  for (int k = 0; k <= kSteps; ++k) {
+    // In the second half, from rest, forces that leave float's velocities subnormal (flush-to-zero's case).
+    for (double& e : eff) e = nd(rng) * (k < kSteps / 2 ? 1.0 : 1e-38);
+    if (k == kSteps / 2)
+      for (pm::TwoAxisBridge<T>* br : {&live, &late}) br->board().clear();
+    for (pm::TwoAxisBridge<T>* br : {&live, &late}) {
+      br->board().free_pass(nullptr);
+      br->board().template apply<false>(eff.data());
+    }
+    if (k > 0) from_copies(b[static_cast<std::size_t>(k - 1)]);  // the board has moved on
+    if (k == kSteps) break;
+    Sample& s = a[static_cast<std::size_t>(k)];
+    pm::FrameDriveSink<double> sink{s.drive, 32};
+    live.drive_fdn(sink);
+    s.energy = live.drive().last_energy();
+    live.radiate(s.p);
+    late.copy_velocities(std::span<T>(v));
+    const std::span<const double> row = late.board().element_drive_row();
+    REQUIRE(row.size() == u.size());
+    std::copy(row.begin(), row.end(), u.begin());
+  }
+  int differing = 0;
+  double loudest = 0.0;
+  for (int k = 0; k < kSteps; ++k) {
+    const Sample& x = a[static_cast<std::size_t>(k)];
+    const Sample& y = b[static_cast<std::size_t>(k)];
+    differing += std::memcmp(&x, &y, sizeof(Sample)) == 0 ? 0 : 1;
+    loudest = std::fmax(loudest, std::fabs(x.p[0]));
+  }
+  CHECK(differing == 0);
+  CHECK(loudest > 0.0);
+}
 
 TEST_CASE("the FDN's level continues the board's radiation across f_N", "[wire][output]") {
   // Broadband force noise on the bridge: below f_N the mics hear the board's modes, above it the

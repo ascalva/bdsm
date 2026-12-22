@@ -67,6 +67,8 @@ struct KeyChordSpec {
   /// rt::JobPlan::kMaxParticipants; 0: no job path. Fixed at init(), whose prepare() builds the
   /// cluster's job plan for it. The keys' own (StringKeySpec::max_participants) are not used.
   int max_participants = 1;
+  /// The board's passes split into units of the chord's jobs (BoardRanges; 1 and 1: whole). Fixed at init().
+  BoardRanges board_ranges;
 };
 
 template <class T>
@@ -78,7 +80,7 @@ class KeyChord {
 
   /// The first invalid field ("keys", "fs", "segment", "high_band", "board", "damper" for a key
   /// with a damper (StringKey's alone takes one), or a key's own field name from
-  /// StringKey::invalid_field, "output_gain", "max_participants"), or nullptr.
+  /// StringKey::invalid_field, "output_gain", "max_participants", "board_ranges"), or nullptr.
   static const char* invalid_field(const KeyChordSpec& spec, const BoardDescription& board) noexcept {
     if (spec.keys < 1 || spec.keys > kMaxKeys) return "keys";
     if (invalid_board_field(board, spec.fs) != nullptr) return "board";
@@ -96,6 +98,7 @@ class KeyChord {
     if (!(std::fabs(spec.output_gain) <= StringKeySpec::kMaxOutputGain)) return "output_gain";
     if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
       return "max_participants";
+    if (!spec.board_ranges.valid()) return "board_ranges";
     return nullptr;
   }
 
@@ -139,23 +142,29 @@ class KeyChord {
   ~KeyChord() { cluster_.quiesce(); }
 
   /// Build the chord on the board stand-in `standin`, built in the same arena first. Off the audio
-  /// thread. With an executor bound to the chord's cluster, it unbinds it first (Cluster::
-  /// unbind_executor, which quiesces it: the stand-in and the keys' parts are carved again before the
-  /// cluster's init()), so even an init() that fails leaves no binding: bind again after it.
+  /// thread. invalid_argument, touching nothing, for a stand-in that cannot be generated (StandinBoard::
+  /// required_bytes is 0): a chord built before stays as it was, its executor bound. Otherwise an executor
+  /// bound to the chord's cluster is unbound first (Cluster::unbind_executor, which quiesces it: the
+  /// stand-in and the keys' parts are carved again before the cluster's init()): bind again after it. An
+  /// arena too small (out_of_memory), or a chord spec refused on the generated board (invalid_argument),
+  /// leaves the chord not ready(), and unbound.
   Status init(Arena& arena, const KeyChordSpec& spec,
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
-    ready_ = false;
-    if (validate(standin) != Status::ok) return Status::invalid_argument;
+    if (StandinBoard::required_bytes(standin) == 0) return Status::invalid_argument;
     cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
+    jobs_ = {};                  // the binding's cap and last refusal go with it
+    ready_ = false;
     if (Status s = standin_.init(arena, standin); s != Status::ok) return s;
     return init(arena, spec, standin_.description());
   }
 
-  /// Build the chord on board d. Off the audio thread; unbinds a bound executor first, as above.
+  /// Build the chord on board d. Off the audio thread. invalid_argument, touching nothing, for a spec
+  /// invalid_field() names a field of; otherwise a bound executor is unbound first, as above.
   Status init(Arena& arena, const KeyChordSpec& spec, const BoardDescription& board) noexcept {
-    ready_ = false;
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
     cluster_.unbind_executor();  // before the board and the keys' parts are carved again
+    jobs_ = {};                  // the binding's cap and last refusal go with it
+    ready_ = false;
     spec_ = spec;
     max_balance_error_ = 0.0;
     prev_gross_ = 0.0;
@@ -169,6 +178,7 @@ class KeyChord {
     ib_ = cluster_.add_bank(&board_.board());
     for (int k = 0; k < spec.keys; ++k)
       if (Status s = build_key(arena, k, board); s != Status::ok) return s;
+    if (Status s = ask_board_ranges(cluster_, ib_, spec.board_ranges); s != Status::ok) return s;
     if (Status s = cluster_.prepare(); s != Status::ok) return s;
     for (int k = 0; k < spec.keys; ++k)
       for (int i = 0; i < spec.key[k].unison; ++i)
@@ -205,9 +215,10 @@ class KeyChord {
   /// Per sample: the energy before the step (with Audit: sample_energy), the cluster's step, every
   /// key's catch in key order (catch_hammers), then the output and the balance (end_sample). obs
   /// (nullable; the default NoSampleObserver sees nothing, at no cost) sees each sample
-  /// (assembly_process.hpp): begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after
-  /// its balance, y the output in double before its cast (one value; computed for an observer even
-  /// where out is null). Audio thread; real-time safe.
+  /// (assembly_process.hpp): begin_sample(k, Audit) before its step, stepped(k, Audit) after its catch (an
+  /// observer that has it), end_sample(k, Audit, y) after its balance, y the output in double before its
+  /// cast (one value; computed for an observer even where out is null). A chord that is not ready() renders
+  /// silence into out and calls no observer. Audio thread; real-time safe.
   ///
   /// Through jobs: with an executor bound to the chord (bind_executor), the samples run as the
   /// cluster's jobs (run_jobs: each to the next control tick at most), the same per-sample work in
@@ -215,6 +226,11 @@ class KeyChord {
   /// call. A job refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out, int n, Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+    if (!ready_) {
+      if (out != nullptr)
+        for (int i = 0; i < n; ++i) out[i] = 0.0f;
+      return;
+    }
     int s = 0;
     if (cluster_.executor_bound_with(&hooks_)) {
       hooks_.out = out;
@@ -226,6 +242,7 @@ class KeyChord {
       observe_begin(obs, s, Audit);
       cluster_.template step<Audit>();
       const double caught = catch_hammers();
+      observe_stepped(obs, s, Audit);
       end_sample<Audit>(out, s, e0, caught, obs);
     }
   }
@@ -263,9 +280,15 @@ class KeyChord {
   /// run_job's), after which it stepped the rest of the call serially.
   [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
+  // ---------------------------------------------------------------- queries
+  // The parts these return (the clusters, the strings, the board, ...) are those of a chord that is ready():
+  // after an init() that failed they may still stand on what the last one carved.
+
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   [[nodiscard]] const KeyChordSpec& spec() const noexcept { return spec_; }
-  [[nodiscard]] double energy() const noexcept { return cluster_.energy(); }
+  /// The cluster's stored energy (the board, its elements, the strings, the hammers) [J] (0 when not
+  /// ready()).
+  [[nodiscard]] double energy() const noexcept { return ready_ ? cluster_.energy() : 0.0; }
   [[nodiscard]] double max_balance_error() const noexcept { return max_balance_error_; }
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return cluster_.newton_failures(); }
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
@@ -303,6 +326,7 @@ class KeyChord {
     cap.host_ports = 2 * ModalBank<T>::kMaxPorts;
     cap.substep_groups = 0;
     cap.max_participants = spec.max_participants;
+    add_range_room(cap, spec.board_ranges);
     for (int k = 0; k < spec.keys; ++k) {
       const int u = spec.key[k].unison;
       cap.strings += 2 * u;
@@ -478,9 +502,10 @@ class KeyChord {
     void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
       caught = chord->catch_hammers();
     }
-    /// Then the output, the balance and the observer's end (end_sample).
+    /// Then the observer's stepped, the output, the balance and the observer's end (end_sample).
     template <bool Audit>
     void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      obs.stepped(base + sample, Audit);
       chord->template end_sample<Audit>(out, base + sample, e0, caught, &obs);
     }
   };

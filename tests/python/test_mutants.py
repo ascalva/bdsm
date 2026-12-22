@@ -1,18 +1,19 @@
 """The mutants' patches (scripts/mutants): the protocol's and the cluster's job path's (the P3 plan,
-P3.2 and P3.3) and the block pools' (the P6 plan, P6.1 to P6.3).
+P3.2 to P3.4) and the block pools' (the P6 plan, P6.1 to P6.3).
 
 Each mutant is a patch the build applies to a copy of the header it changes
 (scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's pm_add_mutant): every hunk
 exactly at the lines it names, no offset and no fuzz. The protocol's mutants (M) change the core:
 P3.2's the job protocol's headers (core/include/pm/rt/), P3.3's the cluster's job path and the code
-both paths call (core/include/pm/junctions/) and the protocol's join and floating-point copy. The
-block pools' (W, the P6 plan's P6.1 to P6.3) change pools/include/pm/pools/block_pool.hpp, from P6.2
-on thread_class.hpp, and from P6.3 on the workgroups' headers (pools/workgroups, macOS only). Only
-M6a's binary is in the default build (its expected failure is in the tsan label), W8's in a Linux
-rtsan build and W15's in a macOS one (ctest runs them there, where the sanitizer sees them);
-scripts/mutants/run.sh builds and runs the others, its table. So these checks keep every patch
-fitted to the tree: a change to a line a patch touches fails here, before any mutant is built
-against other code, until the patch is regenerated.
+both paths call (core/include/pm/junctions/) and the protocol's join and floating-point copy, P3.4's
+also the banks' range form (core/include/pm/resonators/) and an assembly's trailing output unit
+(core/include/pm/assemblies/). The block pools' (W, the P6 plan's P6.1 to P6.3) change
+pools/include/pm/pools/block_pool.hpp, from P6.2 on thread_class.hpp, and from P6.3 on the
+workgroups' headers (pools/workgroups, macOS only). Only M6a's binary is in the default build (its
+expected failure is in the tsan label), W8's in a Linux rtsan build and W15's in a macOS one (ctest
+runs them there, where the sanitizer sees them); scripts/mutants/run.sh builds and runs the others,
+its table. So these checks keep every patch fitted to the tree: a change to a line a patch touches
+fails here, before any mutant is built against other code, until the patch is regenerated.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ PATCHES = sorted(MUTANTS.glob("*.patch"))
 NAMES = (
     *("M5", "M6a", "M6b", "M7", "M8", "M9", "M14", "M22a", "M22b"),  # P3.2's: the job protocol
     *("M1", "M2", "M3", "M4", "M11", "M12a", "M12b", "M13", "M15", "M16", "M18", "M19"),  # P3.3's
+    *("M10", "M17", "M20", "M21"),  # P3.4's: the groups' runs, the ranges, the trailing unit
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
     *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
@@ -43,11 +45,17 @@ CTEST_ONLY = {"W8": "mutant_W8_wake"}
 # macOS rtsan build) the free that follows.
 CTEST_TOO = {"W15": "mutant_W15_free"}
 # The headers each family may change: the protocol's mutants (M) the core's rt/ headers and, from
-# P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call); the pools'
-# (W) the block pool's header, from P6.2 on the workers' class header (the clamp), and from P6.3 on
-# the private interval's and the workgroup ring's.
+# P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call), from P3.4
+# on its resonators/ and assemblies/ headers (the banks' range form, the trailing output unit); the
+# pools' (W) the block pool's header, from P6.2 on the workers' class header (the clamp), and from
+# P6.3 on the private interval's and the workgroup ring's.
 ALLOWED = {
-    "M": ("core/include/pm/rt/", "core/include/pm/junctions/"),
+    "M": (
+        "core/include/pm/rt/",
+        "core/include/pm/junctions/",
+        "core/include/pm/resonators/",
+        "core/include/pm/assemblies/",
+    ),
     "W": (
         "pools/include/pm/pools/block_pool.hpp",
         "pools/include/pm/pools/thread_class.hpp",

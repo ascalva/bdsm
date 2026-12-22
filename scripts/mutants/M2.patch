@@ -1,14 +1,14 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -146,6 +146,7 @@
- // tests' TestPool, P6's); the assemblies' hooks (assemblies/); the board's range units, the groups'
- // units and the trailing output units (the P3 plan's P3.4).
+@@ -188,6 +188,7 @@
+ // tests' TestPool, P6's); the assemblies' hooks (assemblies/); a split bank's arithmetic (modal_bank.hpp's
+ // generic range form) and a group's (cluster_substep.hpp).
  
 +#include <atomic>
  #include <cstddef>
  #include <cstdint>
  #include <span>
-@@ -157,6 +158,10 @@
+@@ -199,6 +200,10 @@
  #include "pm/rt/job.hpp"
  
  namespace pm {
@@ -19,15 +19,15 @@
  
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
-@@ -382,6 +387,7 @@
-       return static_cast<int>(JobPhase::apply);
-     case 2:
-       c.template job_banks<Audit>();
-+      m2_count.store(0, std::memory_order_relaxed);  // M2: a new arrival order per sample
-       return static_cast<int>(JobPhase::advance);
-     default:
-       c.template job_finish<Audit>();
-@@ -535,7 +541,8 @@
+@@ -566,6 +571,7 @@
+         c.job_at_ = JobStep::advance;
+         return static_cast<int>(JobPhase::apply_ports);
+       case JobStep::advance:
++        m2_count.store(0, std::memory_order_relaxed);  // M2: a new arrival order per sample
+         if (c.plan_.units() == 0) {
+           at = JobStep::finish;
+           break;
+@@ -762,7 +768,8 @@
        high_band += au.element_dissipated;
      }
      // F5. The boundary terms, in string order, from each string's advanced state.
@@ -37,7 +37,7 @@
    }
    // X6 (apply_phase's steps 7-11, its statements as they are there). 1. Actual end-of-step solver-port
    //    flows (a string port's with its advanced v_b).
-@@ -779,6 +786,7 @@
+@@ -1054,6 +1061,7 @@
                               ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port)
                               : ss.bd->v_b;
        CBString<T>::advance(*ss.bd, vb1);

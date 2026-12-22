@@ -1,4 +1,4 @@
-// P3.3's mutants' checks (the P3 plan, P3.3, "Mutants"; scripts/mutants): each case runs Leg A's
+// P3.3's and P3.4's mutants' checks (the P3 plan, "Mutants"; scripts/mutants): each case runs Leg A's
 // lockstep (driver.hpp, candidates.hpp) where the plan expects its mutant to be caught, at its first
 // divergent sample and quantity, and passes on the real headers (this binary, test_t21_mutants, in the
 // tsan label). scripts/mutants/run.sh builds mutant_NAME from this file against NAME.patch's headers
@@ -22,6 +22,14 @@
 //   [M16]    the audited boundary fold in reverse string order       Leg A at every P, audited samples
 //   [M18]    boundary_audit's gross fmadd split (both paths)         passes Leg A; Leg B fails
 //   [M19]    string_reaction_step's fmadd split (both paths)         passes Leg A; Leg B fails
+//   [M10]    a pass's runs folded into R0H in the order their        Leg A at P >= 2: chords whose keys
+//            units finished, not in key order                        share a row; P = 1 passes ([M10p1])
+//   [M17]    a port's chain summed over two halves of the modes      Leg A at every P, P = 1 included
+//            (a split board's port ranges)
+//   [M20]    a split board's port ranges started before its mode     ThreadSanitizer under SpinWait; Leg A
+//            ranges are counted (the apply's)                        with delays (the hooked spin policy)
+//   [M21]    the trailing output unit reads the live board, not      Leg A at every P: the wired key's
+//            its sample's capture                                    outputs; ThreadSanitizer at P >= 2
 //
 // Every run prints its report on a line starting "[t21-mut]"; a failing one names its first difference
 // (records.hpp's describe: sample, quantity, index, both values in hex), which the runner's table keeps.
@@ -226,5 +234,53 @@ TEST_CASE(
       INFO("P = " << p);
       CHECK(run(scene, Policy::spin, p, true, Audits::alternate, true).ok);
     }
+  }
+}
+// M10's scenes: the top octave's chords, whose keys sit in one or two bridge segments, so that several
+// sub-stepped groups' strings share a host row and their relations' order is that row's sum.
+TEST_CASE("t21 mutants: M10's check, chords of sub-stepped keys at P >= 2", "[t21][mutant][M10][tsan]") {
+  skip_under_asan();
+  for (const int p : threaded_ps())
+    for (const char* scene : {"top_chord_ff_2", "top_chord_ff_5"}) {
+      INFO(scene << ", P = " << p);
+      CHECK(run(scene, Policy::spin, p, false, Audits::drawn, false).ok);
+    }
+}
+TEST_CASE("t21 mutants: M10's control, its check's chords at P = 1 (LPT's maps)", "[t21][mutant][M10p1]") {
+  for (const char* scene : {"top_chord_ff_2", "top_chord_ff_5"}) {
+    INFO(scene);
+    CHECK(run(scene, Policy::serial_sync, 1, false, Audits::drawn, false).ok);
+  }
+}
+TEST_CASE("t21 mutants: M17's check, split boards at P = 1", "[t21][mutant][M17]") {
+  for (const char* scene : {"typical_ranges", "wired_ranges", "large_bank"}) {
+    INFO(scene);
+    CHECK(run(scene, Policy::serial_sync, 1, false, Audits::drawn, true).ok);
+  }
+}
+TEST_CASE("t21 mutants: M20's check, a split board under SpinWait at P >= 2", "[t21][mutant][M20][tsan]") {
+  skip_under_asan();
+  for (const int p : threaded_ps()) {
+    INFO("P = " << p);
+    CHECK(run("typical_ranges", Policy::spin, p, false, Audits::plain, true).ok);
+  }
+}
+TEST_CASE("t21 mutants: M20's check with delays, a split board under the hooked spin policy at P >= 2",
+          "[t21][mutant][M20delays][tsan]") {
+  skip_under_asan();
+  for (const int p : threaded_ps()) {
+    INFO("P = " << p);
+    CHECK(run("typical_ranges", Policy::hooked_spin, p, false, Audits::plain, true, 0.5).ok);
+  }
+}
+TEST_CASE("t21 mutants: M21's check, the wired key's trailing outputs at P = 1", "[t21][mutant][M21]") {
+  CHECK(run("wired_key", Policy::serial_sync, 1, false, Audits::alternate, true).ok);
+}
+TEST_CASE("t21 mutants: M21's check, the wired key's trailing outputs at P >= 2",
+          "[t21][mutant][M21threads][tsan]") {
+  skip_under_asan();
+  for (const int p : threaded_ps()) {
+    INFO("P = " << p);
+    CHECK(run("wired_key", Policy::spin, p, false, Audits::alternate, true).ok);
   }
 }
