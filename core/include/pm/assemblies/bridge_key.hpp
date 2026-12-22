@@ -529,8 +529,9 @@ class BridgeKey {
   [[nodiscard]] bool joined() const noexcept { return cluster_.joined_with(job_hooks()); }
   /// The buffers, telemetry and observer of the next job of the job the key has joined, as process()'s
   /// arguments of those names, index 0 the job's first sample: call it before every run_job, since a call's
-  /// plan (begin_call) also readies the mics' carry. The observer sees the job's samples from the participant
-  /// that drives the key, their ends as outputs_deferred() says. Audio thread; real-time safe.
+  /// plan (begin_call) also readies the mics' carry (on a key in no job, the next process() call's, no more).
+  /// The observer sees the job's samples from the participant that drives the key, their ends as
+  /// outputs_deferred() says. Audio thread; real-time safe.
   template <class Observer = NoSampleObserver>
   void open_job(float* out0, float* out1, const BridgeKeyTelemetry* tel = nullptr,
                 Observer* obs = nullptr) noexcept PM_NONBLOCKING {

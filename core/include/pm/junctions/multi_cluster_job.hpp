@@ -19,9 +19,13 @@
 //            add_* (a bound cluster and one in another job, R12), prepare() (shared objects, the participant
 //            bounds) and rt::JobPlan::init (the claim order, R8c); test: test_multi_cluster.cpp (the
 //            refusals, one case per kind of shared object; the capacity's bytes; who quiesces; each member's
-//            bits and the mix's order; the misuse fuzz); static: PM_NONBLOCKING, by -Werror=function-effects
-//            in the tests (clang 20+). That a whole unit steps its own cluster alone, and that a cluster's
-//            owner declares what it holds beside the cluster, are conventions: nothing can check them.
+//            bits and the mix's order; the misuse fuzz) and tests/cpp/t21/test_t21_joint.cpp (the
+//            assemblies' clusters side by side, every record against a serial twin's, at P = 1 to 8); the
+//            mutants M7, M8, M9, M22a and M22b on those scenes (scripts/mutants); the Cortex-M7's compile
+//            and symbol check (tests/embedded/firmware_multi.cpp); static: PM_NONBLOCKING, by
+//            -Werror=function-effects in the tests (clang 20+). That a whole unit steps its own cluster
+//            alone, and that a cluster's owner declares what it holds beside the cluster, are conventions:
+//            nothing can check them.
 // SEE:       ADR-0003 5.2 (its amendment of 2026-12-14: several solver clusters in one job; its protocol
 //            note's follow-up A: the claim order), 4.9 (trailing units); rt/job.hpp (the protocol, the
 //            sub-block units, R8-R8c); cluster_job.hpp (a cluster's driver and units); job_plan.hpp (a
@@ -347,7 +351,9 @@ class MultiClusterJob {
   /// built it (its tables, phases and trailing unit) into one plan of the job protocol, with each table's
   /// preferred owners per participant cap. The bound executor is quiesced first. Again after any member's
   /// prepare(), which changes its units. An unprepared member's samples do what they do in its own jobs (the
-  /// clock and the hooks alone). Plan time, off the audio thread: O(objects^2) for the shared ones.
+  /// clock and the hooks alone). The objects checked are those the members hold now: a commit hook set later
+  /// (Cluster::set_string_commit_hook) is checked at the next prepare(). Plan time, off the audio thread:
+  /// O(objects^2) for the shared ones.
   ///
   /// Returns: not_ready if not initialized() or without a per-sample cluster; invalid_argument for a
   /// per-sample cluster whose participant bound (Cluster::Capacity::max_participants) is below this job's or
