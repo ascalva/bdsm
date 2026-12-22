@@ -196,6 +196,10 @@ struct Rig {
   /// A prepare and a start, as a front end's prepareToPlay: every worker real time, its class given.
   void start(int workers) {
     REQUIRE(groups.prepare("pm tests") == Status::ok);
+    start_pool(workers);
+  }
+  /// The pool's start alone: its workgroups as the last prepare, and what came since, left them.
+  void start_pool(int workers) {
     REQUIRE(pool.start(realtime_setup(kPeriodS), workers) == Status::ok);
     REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
     std::fill(joins.begin(), joins.end(), 0);  // the pool counts from its start
@@ -1089,10 +1093,11 @@ TEST_CASE("workgroup ring: no slot is released while a worker is in it, or about
 }
 
 // Claim: the ring gives up when it has no slot left, and when it is changed more than 8 times within a
-// second; not at the 8th, nor for any number of changes a second apart. It then asks the workers to be in
-// nothing, drops what is delivered, keeps no reference it could not account for, and takes workgroups again
-// after reopen(), from "none delivered"; a ring that has not given up keeps its workgroup across a reopen().
-// Method: the ring stepped on fakes, its clock moved.
+// second; not at the 8th, nor for any number of changes a second apart. It then asks for the private
+// interval, as after a null, with the slot it named retired; drops whatever is delivered, keeping no
+// reference to it, even with room again; and takes workgroups again after reopen(), from "none delivered". A
+// ring that has not given up keeps its workgroup across a reopen(). Method: the ring stepped on fakes, its
+// clock moved.
 TEST_CASE("workgroup ring: full, or hurried, it gives up until it is reopened", "[workgroups][ring]") {
   using Ring = RingSteps::Ring;
   RingSteps s;
@@ -1103,23 +1108,28 @@ TEST_CASE("workgroup ring: full, or hurried, it gives up until it is reopened", 
   CHECK(s.in_use() == Ring::kSlots);
   CHECK(s.ring.out() == RingOut::no);
   s.push(nullptr);  // null needs no slot
+  CHECK(s.ring.out() == RingOut::no);
   s.push(g[Ring::kSlots]);
   CHECK(s.ring.out() == RingOut::full);
-  CHECK(s.ring.target().ask == RingAsk::nothing);
-  CHECK(g[Ring::kSlots]->ours.load() == 0);
-  s.push(g[0]);
-  CHECK(s.ring.target().ask == RingAsk::nothing);
-  CHECK(s.ring.counts().dropped == 2);
+  CHECK(s.ring.target().ask == RingAsk::interval);
   CHECK(s.reclaim() == Ring::kSlots);
+  s.push(g[0]);  // there is room again, but it is dropped
+  CHECK(s.ring.target().ask == RingAsk::interval);
+  CHECK(s.in_use() == 0);
+  CHECK(s.ring.counts().dropped == 2);
   s.ring.reopen();
   CHECK(s.ring.out() == RingOut::no);
   CHECK(s.ring.target().ask == RingAsk::interval);
-  // Hurried: the 9th change within a second; null counts as one.
+  // Hurried: the 9th change within a second, a null among them, and a slot's workgroup current.
   for (int i = 0; i < Ring::kMaxChanges; ++i)
-    s.push(i % 2 == 0 ? g[static_cast<std::size_t>(i)] : nullptr, i > 0);
+    s.push(i == 3 ? nullptr : g[static_cast<std::size_t>(i)], i > 0);
   CHECK(s.ring.out() == RingOut::no);
+  CHECK(s.ring.target().ask == RingAsk::group);
   s.push(g[1], true);
   CHECK(s.ring.out() == RingOut::hurry);
+  CHECK(s.ring.target().ask == RingAsk::interval);
+  CHECK(s.reclaim() == Ring::kMaxChanges - 1);  // every slot they took, the current one's too
+  CHECK(s.in_use() == 0);
   CHECK(s.ring.counts().gave_up == 2);
   s.ring.reopen();
   s.push(g[1], true);  // its count starts afresh
@@ -1226,9 +1236,10 @@ TEST_CASE("membership: the interval, a workgroup, null, another, the stop, with 
 
 // Claim: a workgroup delivered before a re-prepare is joined after it, without a new delivery (the system
 // calls the observer only when the context changes): the workers start in the interval, and their first wake
-// takes them there. A ring that gave up keeps the workers in no workgroup, whatever is delivered, until the
-// next prepare, which starts them in the interval with the ring open. Method: on fakes, with a restart after
-// a delivery, and one after the ring filled.
+// takes them there. A ring that gave up sends the workers back to the interval, driven from the next block
+// on, and they stay there whatever is delivered, and through a start of the pool alone, until the next
+// prepare, which opens the ring again. Method: on fakes, with a restart after a delivery, and after the ring
+// filled one without a prepare and one with it.
 TEST_CASE("membership: across a restart, and after the ring gave up", "[workgroups][membership][tsan]") {
   const int p = rt_participants(3);
   if (p < 2) SKIP("one core: no worker can run beside the caller");
@@ -1265,16 +1276,29 @@ TEST_CASE("membership: across a restart, and after the ring gave up", "[workgrou
     deliver(rig.groups, g[static_cast<std::size_t>(i)]);
   }
   CHECK(rig.groups.ring().out() == RingOut::full);
-  CHECK_FALSE(rig.groups.wants_stamps());
+  CHECK(rig.groups.wants_stamps());
+  CHECK(all_in(rig.groups, n, Workgroup::host));  // until each wakes
+  CHECK(rig.groups.report().interval.started == 0);
   blocks(3);
-  CHECK(all_in(rig.groups, n, Workgroup::none));
+  CHECK(all_in(rig.groups, n, Workgroup::interval));
+  CHECK(rig.groups.report().interval.started == 3);
+  CHECK(rig.groups.reclaim() == FakeGroups::Ring::kSlots);  // nobody is in any of the host's
   MovedCounter::pass(1.0);
   deliver(rig.groups, g[20]);
-  rig.groups.reclaim();
   blocks(3);
-  CHECK(all_in(rig.groups, n, Workgroup::none));  // still out, though there is room again
-  CHECK(rig.groups.report().ring_out == RingOut::full);
-  CHECK(rig.groups.report().in_none == n);
+  CHECK(all_in(rig.groups, n, Workgroup::interval));  // there still, though the ring has room again
+  CHECK(g[20]->ours.load() == 0);
+  const GroupsReport gave_up = rig.groups.report();
+  CHECK(gave_up.ring_out == RingOut::full);
+  CHECK(gave_up.in_interval == n);
+  CHECK(gave_up.interval.started == 6);
+  CHECK(gave_up.missed + gave_up.unstamped == 0);
+  rig.pool.stop();
+  rig.start_pool(n);
+  blocks(2);
+  CHECK(all_in(rig.groups, n, Workgroup::interval));
+  CHECK(rig.groups.ring().out() == RingOut::full);
+  CHECK(rig.groups.report().interval.started == 8);
   rig.pool.stop();
   rig.start(n);
   CHECK(rig.groups.ring().out() == RingOut::no);
@@ -1288,6 +1312,56 @@ TEST_CASE("membership: across a restart, and after the ring gave up", "[workgrou
   rig.pool.stop();
   CHECK(rig.groups.release() == Status::ok);
   CHECK(world.members() == 0);
+  CHECK(world.breaches() == no_breach);
+}
+
+// Claim: a host that renders in two workgroups in turn, another one before every block, does not make the
+// workers leave and join for ever: at the ring's 9th change within a second they go to the private interval,
+// all of them, and stay there, also once that second is over; it is driven in every block from that one on,
+// and no worker is in a workgroup of the host's any more. Method: on fakes, a delivery before each block,
+// until 20 blocks have run since the ring gave up, a second passing on its clock after the 10th; for up to
+// 10 s (a machine that takes a second over eight blocks changes too slowly for the ring to give up).
+TEST_CASE("membership: a host that changes workgroups at every block ends in the interval",
+          "[workgroups][membership][tsan]") {
+  const int p = rt_participants(3);
+  if (p < 2) SKIP("one core: no worker can run beside the caller");
+  const int n = p - 1;
+  FakeDispatch world;
+  FakeGroup* a = world.host_create();
+  FakeGroup* b = world.host_create();
+  FakeRig rig(p, world);
+  pmtest::Watchdog wd = guard("a workgroup before every block", rig.pool);
+  MovedCounter::pass(1.0);
+  rig.start(n);
+  int in_host = 0;  // blocks in the host's workgroups
+  int since = 0;    // blocks since the ring gave up
+  const pmtest::block_pool::TimeBound on(5.0 * kBoundS * kSlow);
+  while (since < 20 && on.left()) {
+    if (since == 10) MovedCounter::pass(1.0);  // from here on the rate alone would let every change through
+    deliver(rig.groups, (in_host + since) % 2 == 0 ? a : b);
+    const bool gave_up = rig.groups.ring().out() != RingOut::no;
+    REQUIRE(rig.block(p, world.now()));
+    REQUIRE(rig.settled());
+    REQUIRE(all_in(rig.groups, n, gave_up ? Workgroup::interval : Workgroup::host));
+    REQUIRE(rig.groups.wants_stamps() == gave_up);
+    rig.groups.reclaim();  // the message thread runs: the ring never fills
+    ++(gave_up ? since : in_host);
+    wd.tick();
+  }
+  REQUIRE(since == 20);
+  CHECK(in_host >= FakeGroups::Ring::kMaxChanges);  // as many as that are allowed
+  const GroupsReport r = rig.groups.report();
+  CHECK(r.ring_out == RingOut::hurry);
+  CHECK(r.ring.gave_up == 1);  // once, for good
+  CHECK(r.ring.dropped == 20);
+  CHECK(r.ring.joins == static_cast<std::uint64_t>(in_host * n));
+  CHECK(r.interval.joins == static_cast<std::uint64_t>(2 * n));  // at the start, and once more
+  CHECK(r.interval.started == 20);
+  CHECK(r.missed + r.unstamped == 0);
+  CHECK(world.held_by_us() == 1);  // the interval, and nothing of the host's
+  rig.pool.stop();
+  CHECK(rig.groups.release() == Status::ok);
+  for (const Call& c : rig.log.calls()) CHECK_FALSE(c.in_region);
   CHECK(world.breaches() == no_breach);
 }
 
@@ -1348,14 +1422,16 @@ TEST_CASE("membership: a join that fails is counted, and tried again only when t
 // the others leave it at their next wake, no stamps are wanted, the report says so, and neither a later null
 // nor a start of the pool alone takes anyone there, until the next prepare puts every worker back. If no
 // worker could join it at the start there is no driver, and none goes there later, though its join would work
-// by then. Method: on fakes at P = 3, worker 1's joins made to fail as a null calls the workers back; then
-// every join at a start.
+// by then: not at a null, nor when the ring gives up. Method: on fakes at P = 3, worker 1's joins made to
+// fail as a null calls the workers back; then every join at a start, followed by a null, and by one change
+// after another until the ring gives up.
 TEST_CASE("membership: an interval without a driver is given up, or never used",
           "[workgroups][membership][errors][tsan]") {
   const int p = rt_participants(3);
   if (p < 3) SKIP("fewer than 3 participants: a driver that fails and a worker that does not");
   FakeDispatch world;
   FakeGroup* a = world.host_create();
+  FakeGroup* b = world.host_create();
   FakeRig rig(3, world);
   pmtest::Watchdog wd = guard("an interval without a driver", rig.pool);
   // The ring moves, a second after the last time, and `count` blocks follow.
@@ -1381,7 +1457,7 @@ TEST_CASE("membership: an interval without a driver is given up, or never used",
   then(nullptr, 1);
   CHECK(all_in(rig.groups, 2, Workgroup::none));
   rig.pool.stop();
-  REQUIRE(rig.pool.start(realtime_setup(kPeriodS), 2) == Status::ok);  // the pool alone: given up still
+  rig.start_pool(2);  // the pool alone: given up still
   CHECK(all_in(rig.groups, 2, Workgroup::none));
   rig.pool.stop();
   rig.start(2);
@@ -1400,6 +1476,14 @@ TEST_CASE("membership: an interval without a driver is given up, or never used",
   CHECK(all_in(rig.groups, 2, Workgroup::host));
   then(nullptr, 2);
   CHECK(all_in(rig.groups, 2, Workgroup::none));
+  CHECK_FALSE(rig.groups.wants_stamps());
+  then(a, 1);
+  CHECK(all_in(rig.groups, 2, Workgroup::host));
+  for (int i = 0; i <= FakeGroups::Ring::kSlots; ++i) deliver(rig.groups, i % 2 == 0 ? b : a);
+  CHECK(rig.groups.ring().out() != RingOut::no);
+  REQUIRE(rig.block(3, world.now()));
+  REQUIRE(rig.settled());
+  CHECK(all_in(rig.groups, 2, Workgroup::none));  // the interval has no driver
   CHECK_FALSE(rig.groups.wants_stamps());
   CHECK(rig.groups.report().interval.joins == 0);
   rig.pool.stop();
@@ -1701,11 +1785,12 @@ TEST_CASE("membership: a cancelled workgroup counts as a failed join",
   os_release(gone);
 }
 
-// Claim: with real workgroups too, a ring that filled keeps the workers in none, whatever is delivered, until
-// the next prepare, which puts them back into a new private interval; no call fails or is misplaced on the
-// way, and what the ring kept is released by the message thread. Method: one more workgroup than there are
-// slots, a second apart on the ring's clock, with no reclaim; blocks; a restart.
-TEST_CASE("membership: a full ring of real workgroups keeps the workers out until the next prepare",
+// Claim: with real workgroups too, a ring that filled sends the workers back from the host's workgroup to the
+// private interval, which is driven in every block from then on, whatever is delivered, until the next
+// prepare opens the ring again; no call fails or is misplaced on the way, and what the ring kept is released
+// by the message thread. Method: one more workgroup than there are slots, a second apart on the ring's clock,
+// with no reclaim; blocks; a restart, and one more workgroup.
+TEST_CASE("membership: a full ring of real workgroups sends the workers back to the private interval",
           "[workgroups][membership][devices][tsan]") {
   const int p = rt_participants(3);
   if (p < 2) SKIP("one core: no worker can run beside the caller");
@@ -1728,18 +1813,23 @@ TEST_CASE("membership: a full ring of real workgroups keeps the workers out unti
   CHECK(all_in(rig.groups, p - 1, Workgroup::host));
   for (int i = 0; i < OsGroups::Ring::kSlots; ++i) push_new();
   CHECK(rig.groups.ring().out() == RingOut::full);
+  CHECK(rig.groups.wants_stamps());
   blocks(3);
-  CHECK(all_in(rig.groups, p - 1, Workgroup::none));
+  CHECK(all_in(rig.groups, p - 1, Workgroup::interval));
+  CHECK(rig.groups.report().interval.started == 3);
   CHECK(rig.groups.reclaim() == OsGroups::Ring::kSlots);
   push_new();  // room again, but the ring stays shut
   blocks(3);
-  CHECK(all_in(rig.groups, p - 1, Workgroup::none));
-  CHECK_FALSE(rig.groups.wants_stamps());
+  CHECK(all_in(rig.groups, p - 1, Workgroup::interval));
+  CHECK(rig.groups.report().interval.started == 6);
   rig.pool.stop();
   rig.start(p - 1);
   blocks(3);
   CHECK(all_in(rig.groups, p - 1, Workgroup::interval));
   CHECK(rig.groups.report().interval.started == 3);
+  push_new();  // open again
+  blocks(1);
+  CHECK(all_in(rig.groups, p - 1, Workgroup::host));
   rig.pool.stop();
   CHECK(rig.groups.release() == Status::ok);
   for (const Call& c : rig.log.calls()) {
@@ -1979,15 +2069,17 @@ namespace {
 struct LifeCounts {
   int prepares = 0, starts = 0, stops = 0, stops_in_block = 0, blocks = 0, deliveries = 0, refused = 0;
   int cancels = 0, reclaims = 0, abandoned = 0;
+  int full = 0, hurried = 0;  ///< times the ring gave up, by why
 };
 
 /// A front end's life in random order, for `steps` steps on fakes that fail calls at random: prepares and
 /// starts, stops between blocks and inside them, blocks at a random P with the stamps the workgroups ask
 /// for, deliveries of workgroups, nulls and repeats, some of them cancelled and all of them dropped by the
-/// host when it likes, reclaims from this thread and, on every other seed, from one that does nothing else (a
-/// host may prepare on another thread than the message thread, whose timer reclaims meanwhile), and calls
-/// made at the wrong time, which are refused. Checks after each step what must hold between steps, and at
-/// the end that no rule was broken and nothing of ours is left.
+/// host when it likes, now and then twenty at a stretch, so that the ring gives up; reclaims from this thread
+/// and, on every other seed, from one that does nothing else (a host may prepare on another thread than the
+/// message thread, whose timer reclaims meanwhile), and calls made at the wrong time, which are refused.
+/// Checks after each step what must hold between steps, and at the end that no rule was broken and nothing of
+/// ours is left.
 LifeCounts random_life(std::uint64_t seed, int steps, int p) {
   INFO("seed " << seed);
   LifeCounts n;
@@ -2045,22 +2137,30 @@ LifeCounts random_life(std::uint64_t seed, int steps, int p) {
           for (int k = draw(600); k > 0; --k) pm::rt::cpu_relax();
         }
       } else if (op < 85) {  // a delivery: a new workgroup, one of the host's, the current one, or null
-        if (draw(4) != 0) MovedCounter::pass(0.5);  // hurried at times
-        const int what = draw(6);
-        if (what == 0) {
-          current = nullptr;
-        } else if (what < 4 || hosts.empty()) {
-          current = world.host_create();
-          hosts.push_back(current);
-          if (draw(8) == 0) {
-            FakeDispatch::cancel(current);
-            ++n.cancels;
+        // One in 60 is twenty new ones, a second apart or all at once: the ring fills, or is hurried.
+        const bool stretch = draw(60) == 0;
+        const double apart_s = stretch ? draw(2) : 0.5 * std::min(draw(4), 1);
+        const std::uint64_t gave_up = groups.ring().counts().gave_up;
+        for (int left = stretch ? 20 : 1; left > 0; --left) {
+          MovedCounter::pass(apart_s);
+          const int what = stretch ? 1 : draw(6);
+          if (what == 0) {
+            current = nullptr;
+          } else if (what < 4 || hosts.empty()) {
+            current = world.host_create();
+            hosts.push_back(current);
+            if (draw(8) == 0) {
+              FakeDispatch::cancel(current);
+              ++n.cancels;
+            }
+          } else if (what == 4) {
+            current = hosts[static_cast<std::size_t>(draw(static_cast<int>(hosts.size())))];
           }
-        } else if (what == 4) {
-          current = hosts[static_cast<std::size_t>(draw(static_cast<int>(hosts.size())))];
+          deliver(groups, current);
+          ++n.deliveries;
         }
-        deliver(groups, current);
-        ++n.deliveries;
+        if (groups.ring().counts().gave_up > gave_up)
+          ++(groups.ring().out() == RingOut::full ? n.full : n.hurried);
       } else if (op < 92 && !hosts.empty()) {  // the host drops one, as when a device goes
         const auto k = static_cast<std::size_t>(draw(static_cast<int>(hosts.size())));
         if (hosts[k] != current) {  // the one it still renders in stays its own
@@ -2118,17 +2218,22 @@ TEST_CASE("workgroups: a random life, with calls failing at random, breaks no ru
     all.cancels += n.cancels;
     all.reclaims += n.reclaims;
     all.abandoned += n.abandoned;
+    all.full += n.full;
+    all.hurried += n.hurried;
   }
   WARN("random lives at P = " << p << ": prepares " << all.prepares << ", starts " << all.starts << ", stops "
                               << all.stops << " (inside a block " << all.stops_in_block << "), blocks "
                               << all.blocks << ", deliveries " << all.deliveries << " (cancelled "
-                              << all.cancels << "), reclaims " << all.reclaims << ", refused " << all.refused
+                              << all.cancels << "), the ring full " << all.full << " times and hurried "
+                              << all.hurried << ", reclaims " << all.reclaims << ", refused " << all.refused
                               << ", intervals abandoned " << all.abandoned);
   CHECK(all.starts > 0);
   CHECK(all.stops > 0);
   CHECK(all.stops_in_block > 0);
   CHECK(all.blocks > 0);
   CHECK(all.deliveries > 0);
+  CHECK(all.full > 0);
+  CHECK(all.hurried > 0);
   CHECK(all.refused > 0);
 }
 
