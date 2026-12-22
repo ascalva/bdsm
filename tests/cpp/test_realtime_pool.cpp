@@ -752,7 +752,7 @@ TEST_CASE("thread classes: a thread's time constraint copied to the workers thro
 // worker never joins, each other one does, in blocks with a share for it. Then another worker faulted
 // instead; then every worker: none is ready, and the workers sleep; then none. The mutant W9 (a failed
 // worker admitted) fails it. Where the system refuses the real-time class (Linux without the limit raised)
-// the first fault is of the interactive class's read-back, and the case says so.
+// the workers are interactive ones, the first fault their class's read-back, and the case says so.
 TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; none matched leaves all out",
           "[rt_pool][class][W9][tsan]") {
   const int p = rt_participants(4);
@@ -772,15 +772,14 @@ TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; no
   };
   RtTestPool pool(p, rt_timing());
   pool.holds().fault_at[static_cast<std::size_t>(failed)].store(true);
-  bool realtime = pool.start(realtime_setup(), workers) == Status::ok;
+  const bool realtime = realtime_granted();
+  REQUIRE(pool.start(realtime ? realtime_setup() : WorkerSetup{}, workers) == Status::ok);
   if (realtime) {
     CHECK(pool.class_pending());
     CHECK(pool.class_failed() == 1);  // its pending declaration was refused
     REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
   } else {
-    REQUIRE(pool.class_unmatched());
     WARN("the system refuses the real-time class here: the fault is the interactive read-back's");
-    REQUIRE(pool.start(WorkerSetup{}, workers) == Status::ok);
   }
   ready = all_but(failed);
   CHECK(pool.class_failed() == 1);
@@ -1308,14 +1307,14 @@ TEST_CASE("realtime pool: the stall detector fires on a held unit at either site
   CHECK(slow_blocks > 0);  // coverage
 }
 
-// Claim: the adaptive cap falls by one for an admitted worker that is absent (held as it wakes for the
-// block, before it reads the word, until the block has ended) or late (held so until 1 ms into the block),
-// 8 such blocks in the window; and does not fall for heavy but balanced blocks, blocks shorter than the
-// late threshold, rests, or workers the budget did not admit. Method: a RealtimePool<TimedSpin,
-// TestHolds> at P = min(4, cores), the tests' hold point that a woken worker meets on its way back to the
-// word (before_count) for worker 1; 8 or 20 blocks of each kind, each fed to an AdaptiveCap (period 1 ms:
-// the late threshold 100 us). Where the pool's threads fill the cores, the "not" claims are reported, not
-// failed.
+// Claim: the adaptive cap falls by one for an admitted worker that is absent (held through the block, on
+// its way back to the word) or late (held so until 1 ms into the block), 8 such blocks in the window; and
+// does not fall for heavy but balanced blocks, blocks shorter than the late threshold, rests, or workers
+// the budget did not admit. Method: a RealtimePool<TimedSpin, TestHolds> at P = min(4, cores), the tests'
+// hold point before a worker counts itself (before_count) for worker 1, which it passes each time it goes
+// back to the word: a first block brings it there, woken for that block or leaving it, and the block judged
+// begins once it is held. 8 or 20 blocks of each kind, each fed to an AdaptiveCap (period 1 ms: the late
+// threshold 100 us). Where the pool's threads fill the cores, the "not" claims are reported, not failed.
 TEST_CASE(
     "realtime pool: the adaptive cap falls for absent and late workers, not for rests, the budget or heavy "
     "work",
@@ -1345,16 +1344,21 @@ TEST_CASE(
   auto parked_all = [&] {
     return wait_until([&] { return pmtest::block_pool::all_parked(pool, p - 1); }, kBoundS * kSlow);
   };
-  // 1. Absent: worker 1, parked, wakes for the block and is held before it reads the word.
+  // Worker 1 held on its way back to the word: a block it is woken for, or joins and leaves (it may have
+  // counted itself just before the hold was armed), brings it there.
+  auto hold_worker = [&] {
+    REQUIRE(parked_all());
+    h.before_count_at[1].arm();
+    (void)block(500e-6, p);
+    REQUIRE(wait_until([&] { return h.before_count_at[1].is_holding(); }, kBoundS * kSlow));
+  };
+  // 1. Absent: worker 1 held through the block.
   {
     pm::pools::AdaptiveCap a;
     int bad = 0;
     for (int k = 0; k < 8; ++k) {
-      REQUIRE(parked_all());
-      h.before_count_at[1].arm();
+      hold_worker();
       const BlockStats s = block(500e-6, p);
-      // Released only once it is held, however late it woke: no hold is left for the next round.
-      REQUIRE(wait_until([&] { return h.before_count_at[1].is_holding(); }, kBoundS * kSlow));
       h.before_count_at[1].release();
       CHECK(s.absent >= 1);
       CHECK(s.join_s[1] == -1.0);
@@ -1364,12 +1368,11 @@ TEST_CASE(
     CHECK(bad == 8);
     CHECK(a.cap(p) == p - 1);
   }
-  // 2. Late: worker 1 held so until 1 ms into the block (the late threshold is 100 us), then released.
+  // 2. Late: worker 1 held until 1 ms into the block (the late threshold is 100 us), then released.
   {
     pm::pools::AdaptiveCap a;
     for (int k = 0; k < 8; ++k) {
-      REQUIRE(parked_all());
-      h.before_count_at[1].arm();
+      hold_worker();
       REQUIRE(pool.begin_block(id++, p) == Status::ok);
       REQUIRE(pool.run(nop, p) == Status::ok);
       busy_counter(1e-3, hz);
@@ -1690,11 +1693,11 @@ RtCoverage rt_identity(int p, std::uint64_t seed) {
     const bool budgeted = b >= 150 && b < 250;
     const int elsewhere = budgeted ? budget.reserve(draw(p)) : 0;
     // The cap: in every third block the rules', which see those blocks alone, as a front end's do; else P;
-    // one block in eight at a random P. Some of the rules' blocks give them cause: in every 24th block
-    // worker 1 is held on its way back to the word until the jobs are done, and every 12th runs a job with
-    // held units.
+    // one block in eight at a random P. In every 8th block (every third of them the rules') worker 1 is held
+    // on its way back to the word until the jobs are done, and every 12th, the rules', runs a job with held
+    // units.
     const bool governed = b % 3 == 0;
-    const bool hold = b % 24 == 12 && p > 1;
+    const bool hold = b % 8 == 4 && p > 1;
     const bool stall_job = b % 12 == 6;
     if (hold) pool.holds().before_count_at[1].arm();
     const int ruled = std::min(stall.cap(p), adaptive.cap(p));
@@ -1762,7 +1765,7 @@ RtCoverage rt_identity(int p, std::uint64_t seed) {
 
 // Claim: Level 0 under the real-time instantiation: the serial twin's bits at P = 1 to the cores (8 at
 // most) under RealtimePool<TimedSpin>, with a worker whose class failed (worker 2), the class pending for
-// the first 30 blocks, a worker held through every 24th block, workers resting every 5 ms, a budget another
+// the first 30 blocks, a worker held through every 8th block, workers resting every 5 ms, a budget another
 // pool holds a random part of for 100 blocks, random caps per block and per job, and the stall detector and
 // the adaptive cap (with eager values) choosing every third block's cap, on units held on a worker and on
 // workers late or absent. Each of these happened, and blocks with two workers in them, at every P above 1
@@ -2222,7 +2225,7 @@ TEST_CASE("realtime pool: the lifecycle fuzz with class failures and pending per
     all.starts += n.starts;
     all.starts_refused += n.starts_refused;
     all.worker_starts += n.worker_starts;
-    all.faulted_starts += n.faulted_starts;
+    all.faults += n.faults;
     all.begins += n.begins;
     all.admitted += n.admitted;
     all.joined += n.joined;
@@ -2230,17 +2233,16 @@ TEST_CASE("realtime pool: the lifecycle fuzz with class failures and pending per
     all.applied += n.applied;
   }
   WARN("real-time lifecycle fuzz at P up to "
-       << max << ": starts " << all.starts << " (with workers " << all.worker_starts
-       << ", of them with a class "
-       << "call failed " << all.faulted_starts << "; refused " << all.starts_refused << "), blocks "
-       << all.begins << " (admitted a worker " << all.admitted << ", joined " << all.joined << "), jobs "
-       << all.jobs << ", caller classes applied " << all.applied);
+       << max << ": starts " << all.starts << " (with workers " << all.worker_starts << "; refused "
+       << all.starts_refused << "), class calls made to fail " << all.faults << ", blocks " << all.begins
+       << " (admitted a worker " << all.admitted << ", joined " << all.joined << "), jobs " << all.jobs
+       << ", caller classes applied " << all.applied);
   CHECK(all.starts > 0);
   CHECK(all.begins > 0);
   CHECK(all.jobs > 0);
   if (max > 1) {
     CHECK(all.worker_starts > 0);
-    CHECK(all.faulted_starts > 0);
+    CHECK(all.faults > 0);
     CHECK(all.admitted > 0);
     CHECK(all.joined > 0);
     if (realtime) CHECK(all.applied > 0);

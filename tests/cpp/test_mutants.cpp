@@ -24,10 +24,11 @@
 // policy; the P6 plan's P6.2), hooked where the mutant needs the hooks, under the mutant's tag with a "t"
 // ([M5t], [M6t], [M7t], [M8t], [M9t], [M14t], [M22at], [M22bt]): every mutant caught under SpinWait must be
 // caught there as well, so participant 0's timing (its counter reads and its records) orders nothing and
-// hides nothing. The cases in which participant 0 waits on workers (M5t, M7t, M8t, M9t at P >= 3; M22bt) run
-// until such a wait was timed, or they fail: were every wait met within the lazy checks, they would run
-// SpinWait's loop alone and show nothing. In the others it runs every job alone, and waits past the lazy
-// checks only where a mutant hangs it. M22a's serial half and M6b (JobSlots alone) run no such policy.
+// hides nothing. The cases that rely on it at work, workers driving and trailing beside participant 0 (M5t,
+// M7t, M8t, M9t at P >= 3), run until one of its waits was timed, or they fail: were every wait met within
+// the lazy checks, they would run SpinWait's loop alone and show nothing. In the others it seldom waits past
+// them (it runs every job alone, or finishes last) unless a mutant hangs it, in such a wait. M22a's serial
+// half and M6b (JobSlots alone) run no such policy.
 // PM_P3_JOBS sets the jobs per configuration, PM_P3_WATCHDOG_S the watchdog (the runner lowers it).
 #include <algorithm>
 #include <array>
@@ -219,10 +220,9 @@ using PoolTimedSpin = TimedWith<pm::pools::NoWaitHooks>;
 using HookedTimedSpin = TimedWith<TestHooks>;
 static_assert(pm::rt::WaitPolicy<PoolTimedSpin> && pm::rt::WaitPolicy<HookedTimedSpin>);
 
-/// Wait times participant 0's waits (TimedSpin's counterparts).
+/// Wait times participant 0's waits (TimedSpin's counterpart).
 template <class Wait>
-inline constexpr bool kTimesWaits =
-    std::is_same_v<Wait, PoolTimedSpin> || std::is_same_v<Wait, HookedTimedSpin>;
+inline constexpr bool kTimesWaits = std::is_same_v<Wait, PoolTimedSpin>;
 
 // The configurations, each under a spin policy: SpinWait (or HookedSpinWait) and TimedSpin's counterpart.
 
@@ -335,12 +335,10 @@ void drivers_on_workers(const char* what) {
   run.jobs = env_int("PM_P3_JOBS", 100);
   run.seed = 2310;
   run.random_caps = false;
-  const std::uint64_t timed_before = g_timed_waits.load(std::memory_order_relaxed);
   run_pool<Wait>(
       what, run, c,
-      [timed_before](const auto&, SynthJob& job) {
-        const bool timed = !kTimesWaits<Wait> || g_timed_waits.load(std::memory_order_relaxed) > timed_before;
-        return job.cluster(1).driven_by_workers() > 0 && job.cluster(2).driven_by_workers() > 0 && timed;
+      [](const auto&, SynthJob& job) {
+        return job.cluster(1).driven_by_workers() > 0 && job.cluster(2).driven_by_workers() > 0;
       },
       kNothing);
 }

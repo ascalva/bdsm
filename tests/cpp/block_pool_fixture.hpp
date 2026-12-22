@@ -897,10 +897,10 @@ struct FuzzCounts {
   int starts = 0, starts_refused = 0, stops = 0, begins = 0, begins_refused = 0, ends = 0;
   int jobs = 0, jobs_refused = 0, nested = 0, raw_refused = 0, misuse_in_job = 0;
   int quiesces = 0, rebinds = 0, stamps = 0, strikes = 0, applied = 0;
-  int worker_starts = 0;   ///< starts that made a worker
-  int admitted = 0;        ///< ended blocks that admitted a worker
-  int joined = 0;          ///< of them, those a worker joined
-  int faulted_starts = 0;  ///< worker_starts in which a worker's class call was made to fail
+  int worker_starts = 0;  ///< starts that made a worker
+  int faults = 0;         ///< workers' class calls made to fail, at a start or by apply_caller_class
+  int admitted = 0;       ///< ended blocks that admitted a worker
+  int joined = 0;         ///< of them, those a worker joined
 };
 
 /// The most real-time workers a block pool takes here (block_pool.hpp's start): on Linux the usable CPUs
@@ -1027,7 +1027,12 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
         f = faults && rng() % 5 == 0;
         pool.holds().fault_at[static_cast<std::size_t>(w)].store(f, std::memory_order_relaxed);
       }
-      if (!f && w <= count) good |= std::uint64_t{1} << static_cast<unsigned>(w);
+      if (w > count) continue;
+      if (f) {
+        ++n.faults;
+      } else {
+        good |= std::uint64_t{1} << static_cast<unsigned>(w);
+      }
     }
     return good;
   };
@@ -1098,7 +1103,6 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
           ready = rt ? 0 : good;  // real time: pending until the caller's class
           ++n.starts;
           if (running > 0) ++n.worker_starts;
-          if (std::popcount(good) < running) ++n.faulted_starts;
           REQUIRE(pool.class_matched() == std::popcount(good));
           REQUIRE(pool.class_pending() == (rt && running > 0));
           REQUIRE_FALSE(pool.class_unmatched());
