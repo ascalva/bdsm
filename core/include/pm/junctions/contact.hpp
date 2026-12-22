@@ -622,9 +622,10 @@ inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf
 /// Cluster's first solve of a step passes the last two forces' extrapolation, 0 at an onset, or on a
 /// sub-stepped rerun the previous run's force; its retries and sweeps pass the force they hold).
 /// max_iter (6) and rel_tol (1e-9, DESIGN.md's) are the Cluster's kScalarIterations and kContactRelTol.
-/// Per sample on the audio thread; real-time safe; at most max_iter + 2 law evaluations, which
-/// ContactSolve::evaluations counts and the Cluster adds into its per-sample bound (test: "the contact
-/// solve's law evaluations per sample stay within their bound").
+/// Per sample, on the audio thread or on the participant that runs a sub-stepped group's unit in a job;
+/// real-time safe; at most max_iter + 2 law evaluations, which ContactSolve::evaluations counts and the
+/// Cluster adds into its per-sample bound (test: "the contact solve's law evaluations per sample stay
+/// within their bound").
 inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, double half_T_b, double T,
                                   double f_warm, int max_iter = 6, double rel_tol = 1e-9,
                                   ContactResume* resume = nullptr) noexcept PM_NONBLOCKING {

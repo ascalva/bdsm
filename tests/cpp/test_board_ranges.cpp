@@ -385,7 +385,7 @@ template <class T>
 void check_all(Tally& tally) {
   check_every<T>(Config{5, 7, 0, 11}, tally);
   check_every<T>(Config{5, 7, 3, 12}, tally);
-  check_random<T>(Config{9, 13, 29, 13}, 8, tally);  // three or four elements on a port
+  check_random<T>(Config{9, 13, 28, 13}, 8, tally);  // three or four elements on a port
   check_random<T>(Config{16, 37, 16, 14}, 8, tally);
   check_random<T>(Config{32, 227, 0, 15}, 6, tally);
   check_random<T>(Config{32, 227, 97, 16}, 6, tally);  // three or four

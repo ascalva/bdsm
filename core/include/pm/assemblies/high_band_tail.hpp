@@ -144,11 +144,12 @@ class HighBandTail {
     return Status::ok;
   }
 
-  /// Forget the network: not ready(), no drive channel, the outputs and the audit zero, until init()
-  /// builds one again. For an owner initialized again without a network: the last one's delay store lies in
-  /// an arena that may be gone, and nothing here reads it. Plan time. Test: test_assembly_process.cpp's "a
+  /// Forget the network: not ready(), no drive channel, silence, energy() 0, until init() builds one again.
+  /// For an owner initialized again without a network: the last one's delay store lies in an arena that may
+  /// be gone, and no call here touches it (FdnTail::drop). Plan time. Test: test_assembly_process.cpp's "a
   /// BridgeKey initialized again runs by its new spec alone".
   void drop() noexcept {
+    fdn_.drop();
     channels_ = 0;
     for (T& x : frame_) x = T(0);
     out_[0] = out_[1] = T(0);

@@ -26,11 +26,12 @@
 //   the tsan label, the test pool's threads at P = 2 .. 8 with every seeded control. A BridgeKey's
 //   outputs trail its cluster there (a participant bound above 1: the trailing output unit), its
 //   observer's ends after each job; the serial executors run it at a bound of 1 too. And the binding's
-//   API: its refusals, unbinding, init(), an init() that fails (no binding left), a call outside a
-//   block (serial, the bits the same, the refusal kept), a cluster bound with other hooks (serial),
-//   the participant cap. And a BridgeKey over its owner's calls: initialized again with another bound,
-//   board or output path, it runs by the new spec alone; an audited call's balance starts from the last
-//   one's gross work.
+//   API: its refusals, unbinding, init(), a call outside a block (serial, the bits the same, the
+//   refusal kept), a cluster bound with other hooks (serial), the participant cap.
+// - What init() leaves: an assembly never initialized, or whose init() failed, is idle and reads nothing of
+//   its last memory; a refused init() leaves it as it was; a BridgeKey initialized again with another bound,
+//   board or output path runs by the new spec alone. And across an owner's calls: an audited call's balance
+//   starts from the last one's gross work.
 #include <algorithm>
 #include <bit>
 #include <cstdint>
@@ -143,8 +144,9 @@ struct NotingObserver {
   [[nodiscard]] double at(int k, int j = 0) const { return buf[static_cast<std::size_t>(k * width + j)]; }
 };
 
-/// An observer without a stepped, which is optional, and one whose stepped may throw: process() would never
-/// call that one (pm::ObservesSteps), so it is refused at compile time (pm::StepsAsDocumented).
+/// An observer without a stepped, which is optional, and four whose stepped process() would never call
+/// (pm::ObservesSteps), so that they are refused at compile time (pm::StepsAsDocumented): one that may throw,
+/// one that takes the sample alone, one that takes the outputs too, and a private one.
 struct NoSteps {
   void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
   void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept PM_NONBLOCKING {}
@@ -154,7 +156,17 @@ struct ThrowingSteps : NoSteps {
 };
 static_assert(pm::ObservesSteps<NotingObserver> && pm::StepsAsDocumented<NotingObserver>);
 static_assert(!pm::ObservesSteps<NoSteps> && pm::StepsAsDocumented<NoSteps>);
-static_assert(!pm::StepsAsDocumented<ThrowingSteps>);
+struct SampleSteps : NoSteps {
+  void stepped(int /*k*/) noexcept {}
+};
+struct OutputSteps : NoSteps {
+  void stepped(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept {}
+};
+class HiddenSteps : public NoSteps {
+  void stepped(int /*k*/, bool /*audited*/) noexcept {}
+};
+static_assert(!pm::StepsAsDocumented<ThrowingSteps> && !pm::StepsAsDocumented<SampleSteps> &&
+              !pm::StepsAsDocumented<OutputSteps> && !pm::StepsAsDocumented<HiddenSteps>);
 
 /// The bits of x as float equal f's.
 bool same_float(double x, float f) {
@@ -497,8 +509,17 @@ struct BridgeKeyPart {
     }
     REQUIRE((described ? key->init(*arena, spec, d) : key->init(*arena, spec)) == pm::Status::ok);
     REQUIRE(key->bridge().volume_velocity_available() == !bare);
-    REQUIRE(key->tail().ready() == (spec.fdn && elements));  // no network a former init() made
-    REQUIRE(key->standin().ready() == !described);           // nor its stand-in
+    // The network and the stand-in this init() made, or none: a former init()'s dropped, so that no call on
+    // them reaches the memory they lay in (energy() and clear() of a key at rest change nothing) or shows
+    // what it last did.
+    REQUIRE(key->tail().ready() == (spec.fdn && elements));
+    REQUIRE(key->standin().ready() == !described);
+    REQUIRE((key->standin().standin().modes > 0) == !described);
+    REQUIRE(key->tail().energy() == 0.0);
+    REQUIRE(key->tail().network().energy() == 0.0);
+    REQUIRE((key->tail().out(0) == 0.0 && key->tail().out(1) == 0.0));
+    REQUIRE(key->tail().last_audit().gross == 0.0);
+    key->tail().clear();
     channels = key->bridge().high_band_elements();
     REQUIRE((channels > 0) == elements);
     REQUIRE(channels <= kMaxDrive);
@@ -885,11 +906,11 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
 // beside the caller, which runs the driver and the assemblies' hooks), the hooked spin policy and every
 // seeded control on (workers late, absent, delayed inside units and before claims, a perturbed claim
 // order, the straggler), and the caller under flush-to-zero (DenormalGuard) at odd P, which the workers
-// take from it: P = 2 .. pmtest::pool::max_spin_p() (8, or 4 under ThreadSanitizer unless PM_P3_MAX_P
-// says more; never above the cores), a random cap per call; and the workers ran units. The wired key, whose
-// outputs trail its cluster, also, at P = 2 and 3, with every worker held until the caller has left the job
-// (caller_first: the caller takes the trailing unit itself, so it never waits on a worker that has not
-// come). The chord's board split 4 x 5 at even P, the wired key's at odd P. No race
+// take from it: P = 2 .. pmtest::pool::max_spin_p() (8 at most, the twins' bound; 4 under ThreadSanitizer
+// unless PM_P3_MAX_P says more; never above the cores), a random cap per call; and the workers ran units. The
+// wired key, whose outputs trail its cluster, also, at P = 2 and 3, with every worker held until the caller
+// has left the job (caller_first: the caller takes the trailing unit itself, so it never waits on a worker
+// that has not come). The chord's board split 4 x 5 at even P, the wired key's at odd P. No race
 // (ThreadSanitizer, in the tsan label), no hang (the watchdog). Method: job_lockstep() on the chord (1,600
 // samples: the three first throws caught, the restrikes at 1,500 and 1,530 still in flight), the
 // sub-stepped damped key (2,000: the first throw caught, the restrike at 1,920 in flight), the wired
@@ -900,7 +921,7 @@ TEMPLATE_TEST_CASE(
     "[assembly][job][tsan]", float, double) {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
   using W = typename Pool::Wait;
-  const int max_p = pmtest::pool::max_spin_p();
+  const int max_p = std::min(8, pmtest::pool::max_spin_p());
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   for (int P = 2; P <= max_p; ++P) {
     INFO("P " << P);
@@ -961,11 +982,9 @@ TEMPLATE_TEST_CASE(
 // between ticks; a call outside the executor's block has its first job refused (not_ready, kept in
 // last_job_status()) and runs serially with the serial twin's bits; unbind_executor and init() leave
 // process() serial, and binding again works; a cluster bound directly (Cluster::bind_executor, other
-// hooks) leaves process() serial (no job runs); an init() that fails (an arena too small) leaves no
-// binding, the assembly's or its cluster's, for each assembly and each overload of init(), and binding
-// is refused (not_ready) until an init() succeeds. Method: a StringKey (and a KeyChord for the direct
+// hooks) leaves process() serial (no job runs). Method: a StringKey (and a KeyChord for the direct
 // binding) against a serial twin, compared by T21's records and their outputs, the jobs counted through
-// the serial executor's generation; each assembly bound to a LoneExecutor, then init() into 256 bytes.
+// the serial executor's generation.
 TEMPLATE_TEST_CASE(
     "binding an assembly: refusals, unbinding, init(), a call outside a block, the participants",
     "[assembly][job][bind]", float, double) {
@@ -1079,44 +1098,151 @@ TEMPLATE_TEST_CASE(
   serial.end_block();
   CHECK(serial.generation() == g);
   CHECK(c.same_outputs(d, 64));
-  // A failed init() leaves no binding: each assembly unbinds before it carves anything, so an arena
-  // too small fails after the unbind (were the binding left, the key's destructor would quiesce an
-  // executor its caller may have freed, and an init() again would carve over memory a straggler may
-  // still read). Each key, and each overload of init(), bound to `lone`, then init() into 256 bytes:
-  // out_of_memory, no binding, the key not ready (binding refused) until an init() succeeds.
+}
+
+namespace {
+
+/// One audited process() call of n samples into `out`, its telemetry (of an assembly that has one) null.
+template <class A>
+void one_call(A& a, float* out, int n, NotingObserver& obs) {
+  if constexpr (requires { a.template process<true>(out, n, nullptr, &obs); })
+    a.template process<true>(out, n, nullptr, &obs);
+  else
+    a.template process<true>(out, n, &obs);
+}
+
+/// The stored energy of a's network (a BridgeKey's fdn_energy()); 1 for an assembly that has none.
+template <class A>
+double fdn_energy_of(const A& a) {
+  if constexpr (requires { a.fdn_energy(); })
+    return a.fdn_energy();
+  else
+    return 1.0;
+}
+
+/// An assembly that is not ready(): silence over whatever the buffer held, no observer's call, no energy, no
+/// executor, and none taken.
+template <class A>
+void check_idle(A& a) {
+  constexpr int kSamples = 40;  // past a control tick
+  CHECK_FALSE(a.ready());
+  CHECK(a.energy() == 0.0);
+  if constexpr (requires { a.fdn_energy(); }) CHECK(a.fdn_energy() == 0.0);
+  CHECK_FALSE(a.executor_bound());
+  CHECK_FALSE(a.cluster().executor_bound());
+  CHECK(a.job_participants() == 1);
+  CHECK(a.last_job_status() == pm::Status::ok);
+  NotingObserver obs;
+  obs.start(true, kSamples);
+  std::vector<float> out(kSamples, 1.0f);
+  one_call(a, out.data(), kSamples, obs);
+  CHECK(std::all_of(out.begin(), out.end(), [](float x) { return same_float(0.0, x); }));
+  CHECK(obs.begun + obs.steps + obs.ended == 0);
+  pmtest::job::LoneExecutor lone(1);
+  CHECK(a.template bind_executor<pm::rt::SpinWait>(lone) == pm::Status::not_ready);
+}
+
+/// Which init() check_init_leaves asks for: one that builds the assembly, one refused before it touches
+/// anything, or one whose spec is refused on the board it has just generated.
+enum class Ask { good, refused, refused_on_its_board };
+
+/// What an init() leaves of assembly `a`, which init(arena, ask) initializes, returning its status, and
+/// strike() strikes. Never initialized, it is check_idle(). Built, bound to `lone` (four participants),
+/// struck and sounding, with a job refused (a call outside a block): a refused init() leaves it so, its cap
+/// and its last refusal kept; one into 256 bytes (out_of_memory) or, where `generates`, one refused on its
+/// generated board leaves it check_idle(), even once the arena it was carved from is gone; and an init() with
+/// room builds it again, with the same bits.
+template <class A, class Init, class Strike>
+void check_init_leaves(A& a, pmtest::job::LoneExecutor& lone, std::size_t bytes, bool generates, Init&& init,
+                       Strike&& strike) {
+  constexpr int kSamples = 64;
+  std::unique_ptr<pm::HeapArena> arena;
+  const auto sound = [&] {
+    arena = std::make_unique<pm::HeapArena>(bytes);
+    REQUIRE(init(*arena, Ask::good) == pm::Status::ok);
+    REQUIRE(a.template bind_executor<pm::rt::SpinWait>(lone) == pm::Status::ok);
+    REQUIRE(strike());
+    std::vector<float> out(kSamples);
+    NotingObserver obs;
+    obs.start(true, kSamples);
+    one_call(a, out.data(), kSamples, obs);  // the first job refused, the call serial
+    REQUIRE(a.last_job_status() == pm::Status::not_ready);
+  };
+  check_idle(a);
+  sound();
+  const double e = a.energy(), fdn = fdn_energy_of(a);
+  REQUIRE(e > 0.0);
+  REQUIRE(fdn > 0.0);
+  pm::HeapArena tiny(256);
+  CHECK(init(tiny, Ask::refused) == pm::Status::invalid_argument);
+  CHECK(tiny.used() == 0);
+  CHECK(a.ready());
+  CHECK(a.executor_bound());
+  CHECK(a.job_participants() == 4);
+  CHECK(a.last_job_status() == pm::Status::not_ready);
+  CHECK(a.energy() == e);
+  CHECK(fdn_energy_of(a) == fdn);
+  CHECK(init(tiny, Ask::good) == pm::Status::out_of_memory);
+  arena.reset();
+  check_idle(a);
+  if (generates) {
+    sound();
+    pm::HeapArena other(bytes);
+    CHECK(init(other, Ask::refused_on_its_board) == pm::Status::invalid_argument);
+    arena.reset();
+    check_idle(a);
+  }
+  sound();
+  CHECK(a.energy() == e);
+}
+
+}  // namespace
+
+// Claim: what an init() leaves, for each assembly and each overload. An assembly never initialized, and one
+// whose last init() failed (an arena too small, or a spec refused on the board it has just generated), is
+// idle: process() writes silence and calls no observer, energy() (and a BridgeKey's fdn_energy()) is 0, no
+// executor is bound to it or to its cluster and none can be (not_ready), its cap and its last job's status
+// are a fresh one's, and none of this reads the memory its last good init() carved, which may be gone. (Were
+// a binding left, the destructor would quiesce an executor its caller may have freed, and an init() again
+// would carve over memory a straggler may still read.) An init() refused before it touches anything
+// (invalid_argument: a spec, or a stand-in's) leaves a sounding assembly as it was, its executor bound. An
+// init() with room builds it again. Method: check_init_leaves(); under AddressSanitizer a read of the arena
+// that is gone fails the run.
+TEMPLATE_TEST_CASE("an init() that fails leaves an assembly idle, a refused one leaves it as it was",
+                   "[assembly][job][init]", float, double) {
+  pmtest::job::LoneExecutor lone(4);  // before the assemblies, which quiesce it as they go
   pm::HeapArena board_arena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
   pm::StandinBoard board;  // the described overloads' board
   REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
-  pm::HeapArena tiny(256);
-  const auto failed_init = [&](auto& key, pm::HeapArena& arena, auto&& init) {
-    REQUIRE(init(arena) == pm::Status::ok);
-    REQUIRE(key->template bind_executor<SpinWait>(lone) == pm::Status::ok);
-    tiny.reset();
-    CHECK(init(tiny) == pm::Status::out_of_memory);
-    CHECK_FALSE(key->executor_bound());
-    CHECK_FALSE(key->cluster().executor_bound());
-    CHECK(key->template bind_executor<SpinWait>(lone) == pm::Status::not_ready);
-    arena.reset();
-    REQUIRE(init(arena) == pm::Status::ok);
-    CHECK(key->template bind_executor<SpinWait>(lone) == pm::Status::ok);  // bound again after it
-  };
+  pm::BoardStandinSpec no_mics = pm::default_board_standin();  // a stand-in that validate() refuses
+  no_mics.mic_count = 0;
   {
     INFO("StringKey");
     pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
     spec.max_participants = 4;
-    pm::HeapArena arena(pm::StringKey<TestType>::required_bytes(spec));
+    pm::StringKeySpec bad = spec;
+    bad.unison = 0;
     auto key = std::make_unique<pm::StringKey<TestType>>();
-    failed_init(key, arena, [&](pm::Arena& x) { return key->init(x, spec); });
+    check_init_leaves(
+        *key, lone, pm::StringKey<TestType>::required_bytes(spec), false,
+        [&](pm::Arena& x, Ask ask) { return key->init(x, ask == Ask::good ? spec : bad); },
+        [&] { return key->strike_velocity(100.0); });
   }
   for (const bool described : {false, true}) {
     INFO("BridgeKey, init() on " << (described ? "a board's description" : "its stand-in"));
     pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
     spec.key.max_participants = 4;
-    pm::HeapArena arena(pm::BridgeKey<TestType>::required_bytes(spec));
+    pm::BridgeKeySpec bad = spec;
+    bad.key.unison = 0;
     auto key = std::make_unique<pm::BridgeKey<TestType>>();
-    failed_init(key, arena, [&](pm::Arena& x) {
-      return described ? key->init(x, spec, board.description()) : key->init(x, spec);
-    });
+    check_init_leaves(
+        *key, lone, pm::BridgeKey<TestType>::required_bytes(spec), !described,
+        [&](pm::Arena& x, Ask ask) {
+          if (described) return key->init(x, ask == Ask::good ? spec : bad, board.description());
+          if (ask == Ask::refused) return key->init(x, spec, no_mics);
+          return key->init(x, ask == Ask::good ? spec : bad);
+        },
+        [&] { return key->strike_velocity(100.0); });
   }
   for (const bool described : {false, true}) {
     INFO("KeyChord, init() on " << (described ? "a board's description" : "its stand-in"));
@@ -1125,11 +1251,47 @@ TEMPLATE_TEST_CASE(
     cs.key[0] = pm::default_piano_key(72, cs.fs);
     cs.key[0].unison = 1;
     cs.max_participants = 4;
-    pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+    pm::KeyChordSpec bad = cs;
+    bad.keys = 0;
     auto chord = std::make_unique<pm::KeyChord<TestType>>();
-    failed_init(chord, arena, [&](pm::Arena& x) {
-      return described ? chord->init(x, cs, board.description()) : chord->init(x, cs);
-    });
+    check_init_leaves(
+        *chord, lone, pm::KeyChord<TestType>::required_bytes(cs), !described,
+        [&](pm::Arena& x, Ask ask) {
+          if (described) return chord->init(x, ask == Ask::good ? cs : bad, board.description());
+          if (ask == Ask::refused) return chord->init(x, cs, no_mics);
+          return chord->init(x, ask == Ask::good ? cs : bad);
+        },
+        [&] { return chord->strike_velocity(0, 100.0); });
+  }
+}
+
+// Claim: a BridgeKey may be initialized again, on another arena, on the description() of the stand-in it
+// stands on: init() has read the board before that stand-in goes, its note map too, which gives the key its
+// segment. It then has the bits of a fresh key on the same board. Method: three keys whose segments differ,
+// each against a fresh key on the default stand-in, the same board: the segments, and 400 samples from a
+// strike. Exact bits, no tolerance.
+TEMPLATE_TEST_CASE("a BridgeKey initialized again on its own stand-in's description stands where it stood",
+                   "[assembly][init]", float, double) {
+  constexpr int kSamples = 400;
+  for (const int note : {33, 60, 84}) {
+    INFO("MIDI " << note);
+    const pm::BridgeKeySpec spec = pm::default_bridge_key(note, 48000.0);  // segment -1: the note's own
+    const std::size_t bytes = pm::BridgeKey<TestType>::required_bytes(spec);
+    pm::HeapArena first(bytes), second(bytes), other(bytes);
+    auto key = std::make_unique<pm::BridgeKey<TestType>>();
+    auto fresh = std::make_unique<pm::BridgeKey<TestType>>();
+    REQUIRE(key->init(first, spec) == pm::Status::ok);
+    REQUIRE(fresh->init(other, spec) == pm::Status::ok);
+    REQUIRE(key->init(second, spec, key->standin().description()) == pm::Status::ok);
+    CHECK_FALSE(key->standin().ready());
+    REQUIRE(fresh->segment() > 0);  // so that a lost note map, which gives segment 0, shows
+    CHECK(key->segment() == fresh->segment());
+    std::vector<float> x(kSamples), y(kSamples);
+    REQUIRE(key->strike_velocity(100.0));
+    REQUIRE(fresh->strike_velocity(100.0));
+    key->process(x.data(), kSamples);
+    fresh->process(y.data(), kSamples);
+    CHECK(same_floats(x, y, x.size()));
   }
 }
 

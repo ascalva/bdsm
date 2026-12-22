@@ -26,7 +26,7 @@
 //     twice, a host update that fails inside a job (the cluster unprepared from that sample on): each
 //     refused as documented, changing nothing, or giving the serial twin's bits, the hooks included.
 //
-// The threaded cases are in the tsan label (RUN_SERIAL); a hang ends in the watchdog's report. The two
+// The threaded cases are in the tsan label (RUN_SERIAL); a hang ends in the watchdog's report. The
 // real-time cases run more blocks until every worker has entered a job, a count thread timing decides,
 // so their kernel work does too: they carry [timing-dependent], which Leg B (scripts/level0/digests.py)
 // reads to compare their exit status alone.

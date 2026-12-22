@@ -208,7 +208,9 @@ template <class T>
 template <rt::WaitPolicy Wait, class Hooks>
 Status Cluster<T>::bind_executor(rt::Executor& executor, Hooks* hooks) noexcept {
   static_assert(!rt::kEmbeddedBuild || Wait::kSerial, "the Cortex-M7 runs SerialSync only (ADR-0003 5.7)");
-  static_assert(TrailsAsDocumented<Hooks>, "hooks with a trail need after_job too, both noexcept");
+  static_assert(TrailsAsDocumented<Hooks>,
+                "hooks that name a trail or an after_job have trail<Audit>(int) and after_job<Audit>(int), "
+                "both noexcept");
   // 1. The refusals, each before anything changes: a held fast cluster (its host steps it); no
   //    plan yet; an executor larger than the capacity's participant bound (a bound of 0: every one);
   //    a hooks type without its hooks; hooks with a trailing unit where the plan has none; a topology
@@ -621,30 +623,22 @@ void Cluster<T>::job_start(int sample) noexcept PM_NONBLOCKING {
 
 template <class T>
 void Cluster<T>::replay_input(const JobInput& in) noexcept PM_NONBLOCKING {
-  // The per-step call the input names, with its own +=: the sum and its order are the caller's.
-  switch (in.target) {
-    case JobInputTarget::bank:
-      external_bank_effort(in.index, in.port, in.effort);
-      break;
-    case JobInputTarget::string:
-      external_string_effort(in.index, in.port, in.effort);
-      break;
-    // A fast cluster's row is looked for again, and the effort dropped if it is gone: since it was staged a
-    // prepare() that failed may have given the group back, and its client may have initialized the fast
-    // cluster smaller, the group held again or not. (The host's own rows only grow until its init(), which
-    // empties the log.)
-    case JobInputTarget::fast_bank: {
-      const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(in.group)];
-      if (g.holder_ == this && g.fast_->has_bank_row(in.index, in.port))
-        g.fast_->external_bank_effort(in.index, in.port, in.effort);
-      break;
-    }
-    case JobInputTarget::fast_string: {
-      const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(in.group)];
-      if (g.holder_ == this && g.fast_->has_string_row(in.index, in.port))
-        g.fast_->external_string_effort(in.index, in.port, in.effort);
-      break;
-    }
+  // The input's row is looked for again, and the effort dropped where it is gone. 1. The row's cluster: this
+  // one, or the fast cluster of a group this cluster still holds (since the effort was staged, a prepare()
+  // that failed may have given the group back, and its client may have initialized the fast cluster again).
+  Cluster* c = this;
+  if (in.target == JobInputTarget::fast_bank || in.target == JobInputTarget::fast_string) {
+    const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(in.group)];
+    if (g.holder_ != this) return;
+    c = g.fast_;
+  }
+  // 2. The row there (a client may have initialized a bank or a string again with fewer ports, or a group's
+  //    fast cluster with fewer parts), and the per-step call the input names, with its own +=: the sum and
+  //    its order are the caller's.
+  if (in.target == JobInputTarget::bank || in.target == JobInputTarget::fast_bank) {
+    if (c->has_bank_row(in.index, in.port)) c->external_bank_effort(in.index, in.port, in.effort);
+  } else if (c->has_string_row(in.index, in.port)) {
+    c->external_string_effort(in.index, in.port, in.effort);
   }
 }
 

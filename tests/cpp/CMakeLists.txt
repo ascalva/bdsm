@@ -469,7 +469,7 @@ target_include_directories(test_t21_rt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_rt PRIVATE pm_rt_probe)
 catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "~[timing-dependent]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
-# Its two real-time cases run more blocks until every worker has entered a job (Catch2's
+# Its real-time cases run more blocks until every worker has entered a job (Catch2's
 # [timing-dependent] tag): their tags as labels, tsan and timing-dependent among them, as
 # test_cluster_plan's above.
 catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "[timing-dependent]"

@@ -339,24 +339,31 @@ class BridgeKey {
   /// key goes: no worker is then inside a job function that reads it. Off the audio thread.
   ~BridgeKey() { cluster_.quiesce(); }
 
-  /// Build the key on board d in the arena (off the audio thread). invalid_argument, touching
-  /// nothing, for an invalid spec; out_of_memory for a small arena. With an executor bound to the
-  /// key's cluster (BridgeKeySpec's key.max_participants is its bound), it unbinds it first
-  /// (Cluster::unbind_executor, which quiesces it: the key's parts are carved again before the
-  /// cluster's init()), so even an init() that fails leaves no binding: bind again after it.
+  /// Build the key on board d in the arena (off the audio thread). invalid_argument for an invalid spec,
+  /// touching nothing: a key built before stays as it was, its executor bound. Otherwise an executor bound
+  /// to the key's cluster (BridgeKeySpec's key.max_participants is its bound) is unbound first
+  /// (Cluster::unbind_executor, which quiesces it: the key's parts are carved again before the cluster's
+  /// init()): bind again after it. out_of_memory for a small arena leaves the key not ready(), and unbound.
   Status init(Arena& arena, const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
     cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
-    standin_.drop();             // the key stands on the caller's board: a stand-in the last init() made goes
-    return build(arena, spec, board);
+    jobs_ = {};                  // the binding's cap and last refusal go with it
+    const Status st = build(arena, spec, board);
+    // The key stands on the caller's board: a stand-in the last init() made goes, after the build, which may
+    // have read that stand-in's own description().
+    standin_.drop();
+    return st;
   }
-  /// Build the key on the board stand-in `standin` (default: default_board_standin()),
-  /// generated in the same arena: BridgeKey's default board.
+  /// Build the key on the board stand-in `standin` (default: default_board_standin()), generated in the
+  /// same arena: BridgeKey's default board. invalid_argument, touching nothing, for a stand-in validate()
+  /// refuses; for a key spec refused on the board, once that is generated: the key is then not ready(), and
+  /// unbound.
   Status init(Arena& arena, const BridgeKeySpec& spec,
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
-    ready_ = false;
     if (validate(standin) != Status::ok) return Status::invalid_argument;
     cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": the stand-in is carved first
+    jobs_ = {};                  // the binding's cap and last refusal go with it
+    ready_ = false;
     if (const Status s = standin_.init(arena, standin); s != Status::ok) return s;
     const BoardDescription d = standin_.description();
     if (invalid_field(spec, d) != nullptr) return Status::invalid_argument;
@@ -396,9 +403,10 @@ class BridgeKey {
   /// end_sample(k, Audit, y) after its telemetry (through jobs whose outputs trail the cluster, after the
   /// job: outputs_deferred()), y the sample's kObserved doubles (ObservedValue: the two channels before
   /// their cast, each mic's radiation and FDN part, the volume velocity). While such a job runs, the output
-  /// side is another participant's: begin_sample and stepped must not read the key's tail(), fdn_energy(),
-  /// the bridge's drive() or max_balance_error(), which end_sample finds as the job's last sample left them.
-  /// A key that is not ready() calls no observer. Audio thread; real-time safe.
+  /// side is another participant's: begin_sample and stepped must not read the key's tail(), fdn_energy() or
+  /// the bridge's drive(), which end_sample finds as the job's last sample left them. (The balance is made
+  /// after the job, each sample's just before its end_sample, which finds max_balance_error() as the serial
+  /// loop's does.) A key that is not ready() calls no observer. Audio thread; real-time safe.
   ///
   /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
   /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
@@ -494,14 +502,16 @@ class BridgeKey {
   [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
   // ---------------------------------------------------------------- queries
+  // The parts these return (the clusters, the strings, the board, ...) are those of a key that is ready():
+  // after an init() that failed they may still stand on what the last one carved.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   [[nodiscard]] const BridgeKeySpec& spec() const noexcept { return spec_; }
   /// The segment the strings land on.
   [[nodiscard]] int segment() const noexcept { return segment_; }
-  /// The cluster's stored energy (strings, hammer, board, elements) [J].
-  [[nodiscard]] double energy() const noexcept { return cluster_.energy(); }
-  /// The FDN's stored energy [J] (0 without it).
-  [[nodiscard]] double fdn_energy() const noexcept { return tail_.ready() ? tail_.energy() : 0.0; }
+  /// The cluster's stored energy (strings, hammer, board, elements) [J] (0 when not ready()).
+  [[nodiscard]] double energy() const noexcept { return ready_ ? cluster_.energy() : 0.0; }
+  /// The FDN's stored energy [J] (0 without it, or when not ready()).
+  [[nodiscard]] double fdn_energy() const noexcept { return ready_ && tail_.ready() ? tail_.energy() : 0.0; }
   [[nodiscard]] double max_balance_error() const noexcept { return max_balance_error_; }
   /// Reset the audit's running maximum (for example after a parametric change booked apart).
   void reset_balance_error() noexcept {
@@ -545,6 +555,8 @@ class BridgeKey {
 
   [[nodiscard]] bool has_volume() const noexcept { return board_.volume_velocity_available(); }
 
+  /// Build the key on `board`, its executor unbound (init()): every part again, and what the last init()
+  /// left behind forgotten first. Not ready() from here until the last part is made.
   Status build(Arena& arena, const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     ready_ = false;
     caught_ = false;

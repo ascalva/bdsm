@@ -166,6 +166,7 @@
 #include <cstdint>
 #include <new>
 #include <span>
+#include <type_traits>
 
 #include "pm/config.hpp"
 #include "pm/junctions/substep.hpp"
@@ -368,13 +369,23 @@ concept TrailingJobHooks = requires(Hooks& h) {
   { h.template after_job<true>(0) } noexcept;
   { h.template after_job<false>(0) } noexcept;
 };
-/// A hooks type with a trail or an after_job, whether or not as TrailingJobHooks has them.
+/// The names of a trailing unit's two members, for NamesATrail to look up beside a hooks type's own.
+struct TrailNames {
+  int trail;      ///< the name trail
+  int after_job;  ///< the name after_job
+};
+/// A hooks type's members and TrailNames' in one class, which nothing makes an object of: a name both have is
+/// ambiguous here, whatever Hooks calls by it (a template or not, its parameters, its access).
 template <class Hooks>
-concept NamesATrail = requires(Hooks& h) { h.template trail<false>(0); } ||
-                      requires(Hooks& h) { h.template after_job<false>(0); };
-/// A hooks type with neither a trail nor an after_job, or with both, as TrailingJobHooks has them. One in
-/// between (one of the two missing, or not noexcept) has no trailing unit, and its trail would never run:
-/// Cluster::bind_executor refuses it at compile time.
+struct HooksBesideTrailNames : Hooks, TrailNames {};
+/// A hooks type with a member named trail or after_job, in any form. (Not seen in a final class, which
+/// nothing derives from.)
+template <class Hooks>
+concept NamesATrail = !std::is_final_v<Hooks> && (!requires { &HooksBesideTrailNames<Hooks>::trail; } ||
+                                                  !requires { &HooksBesideTrailNames<Hooks>::after_job; });
+/// A hooks type that names neither a trail nor an after_job, or has both as TrailingJobHooks has them. One in
+/// between (one of the two missing, not a template on Audit, not callable with a sample, not noexcept) has no
+/// trailing unit, and its trail would never run: Cluster::bind_executor refuses it at compile time.
 template <class Hooks>
 concept TrailsAsDocumented = TrailingJobHooks<Hooks> || !NamesATrail<Hooks>;
 

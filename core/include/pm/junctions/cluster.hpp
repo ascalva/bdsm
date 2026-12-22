@@ -227,8 +227,9 @@
 // again from the solved flow until it is accepted, solving the host again after each round of runs
 // (at most P_max = 4 host solves, and one more for each group first found able to close at the last
 // of them or later); substep_commit maps an idle group's modes, or superposes a running group's state
-// onto the solved flow. From this cluster's prepare() until its init(), a group and its fast cluster
-// are this cluster's (SubstepGroup::holder_, owner_), and their configuration calls refuse.
+// onto the solved flow. From this cluster's prepare() until its init() (or a prepare() that fails because
+// the fast cluster's own refuses) a group and its fast cluster are this cluster's (SubstepGroup::holder_,
+// owner_), and their configuration calls refuse.
 // cluster_substep.hpp defines those functions; substep.hpp holds the data and the slow equation.
 //
 // Sleep (ADR-0001 8). A sleeping bank is exactly a bank at rest: zero flows, Y0 kept, so nothing the
@@ -599,8 +600,9 @@ struct ClusterTestAccess;
 /// with host updates staged at control rate (prepare() again after any topology change). The cluster
 /// owns no part: its banks, strings, groups and their fast clusters must outlive its use of them, and
 /// so must the arena its arrays were carved from. It has no synchronization: one thread at a time
-/// calls it (the thread that builds the plan, then the audio thread, which steps it and may update it
-/// at control rate); a job (run_job, on a bound executor) shares a sample's work out to the
+/// calls it (the thread that builds the plan; then the audio thread, which steps it and may update it
+/// at control rate, or, of a sub-stepped group's fast cluster, the participant that runs the group's unit
+/// in a job of its host); a job (run_job, on a bound executor) shares a sample's work out to the
 /// executor's participants through the job protocol, the caller running the serial steps.
 template <class T>
 class Cluster {
@@ -691,9 +693,8 @@ class Cluster {
 
   /// Carve the cluster from the arena: a new, empty cluster (no components, nothing prepared, every
   /// counter at zero; the testing aids' settings and the commit hook stay as set). The sample rate fs_hz
-  /// must be finite and positive, every capacity non-negative, and the capacity one the cluster can hold
-  /// (capacity_fits: at most kMaxOwners banks and strings, and storage whose size std::size_t can
-  /// count). Plan time.
+  /// must be finite and positive, and the capacity one the cluster can hold (capacity_fits lists the
+  /// limits). Plan time.
   ///
   /// The cluster is initialized() only once init has returned ok. Every failure (invalid_argument,
   /// returned before the arena is touched, or out_of_memory) leaves it uninitialized, also when an
@@ -1613,13 +1614,14 @@ class Cluster {
   /// when it is 0), for a hooks type given no hooks (null), for hooks with a trailing output unit
   /// (TrailingJobHooks) on a cluster without one (Capacity::trailing_units 0: their outputs would never
   /// be made), for a topology that uses one part twice (the overview's "The job path"), and for
-  /// SerialSync on an executor of more than one participant;
-  /// not_ready if the cluster is not initialized(), or (debug builds) if a worker of the executor
-  /// bound before is still inside a job function after its quiesce(). Binding again (the same
-  /// executor or another) is allowed. init() unbinds: bind again after it. The executor and the hooks
-  /// must outlive the binding (unbind_executor, init(), or the cluster's destruction). Tests:
-  /// test_cluster_plan.cpp's "bind_executor refuses as documented, changing nothing" and the binding
-  /// fuzz ("binding fuzz: refusals as documented, otherwise the serial twin's bits", with threads too).
+  /// SerialSync on an executor of more than one participant; not_ready if the cluster is not
+  /// initialized(), or (debug builds) if a worker of the executor bound before is still inside a job
+  /// function after its quiesce(). Hooks that name a trailing output unit's member and do not have both as
+  /// TrailingJobHooks asks do not compile (TrailsAsDocumented). Binding again (the same executor or another)
+  /// is allowed. init() unbinds: bind again after it. The executor and the hooks must outlive the binding
+  /// (unbind_executor, init(), or the cluster's destruction). Tests: test_cluster_plan.cpp's "bind_executor
+  /// refuses as documented, changing nothing" and the binding fuzz ("binding fuzz: refusals as documented,
+  /// otherwise the serial twin's bits", with threads too).
   template <rt::WaitPolicy Wait, class Hooks = NoJobHooks>
   Status bind_executor(rt::Executor& executor, Hooks* hooks = nullptr) noexcept;
   /// Forget the bound executor after its quiesce() (run_job then refuses, not_ready); nothing when
@@ -1719,15 +1721,17 @@ class Cluster {
   // per-step calls on the fast cluster land before the host's step(). Inputs are staged in sample order (a
   // sample before the last staged one is refused), between jobs, on the audio thread; run_job consumes them.
   // Per-step calls made before run_job still act at the job's first sample, before its staged inputs. step()
-  // reads and clears nothing of the log.
+  // reads and clears nothing of the log. An effort whose row is gone by its sample is dropped: since it was
+  // staged, a bank or a string may have been initialized again with fewer ports, or a prepare() that failed
+  // may have given a group back to its client, whose fast cluster may have come back with fewer parts.
   //
   // Each staging call refuses, staging nothing: invalid_argument on a sub-stepped group's fast cluster
   // (its host stages for it), for a sample outside 0 .. kControlPeriod - 1 or before the last staged
   // input's, and for an index out of range (a bank, its port below the bank's ports(); a string, its
   // port below the string's interior ports; a group); not_ready from inside a job (a hook: the running
-  // job reads the log), and for a fast target, a group this cluster does not hold (from its prepare()
-  // until its init()); out_of_memory when the log is full (or carved empty: Capacity::max_participants
-  // 0). Real-time safe, O(1). Tests: test_cluster_job.cpp.
+  // job reads the log), and for a fast target, a group this cluster does not hold (add_substep_group's
+  // "Held state and lifetime"); out_of_memory when the log is full (or carved empty:
+  // Capacity::max_participants 0). Real-time safe, O(1). Tests: test_cluster_job.cpp.
 
   /// Stage known effort e [N at a point port] on bank `bank`'s port `port` for sample `sample` of the
   /// next job: there it is added as external_bank_effort(bank, port, e) adds it (the section comment).
@@ -1737,13 +1741,11 @@ class Cluster {
   Status stage_string_effort(int sample, int string, int port, double e) noexcept PM_NONBLOCKING;
   /// Stage known effort e on bank `bank`'s port `port` of group `group`'s fast cluster (its own bank
   /// index), for sample `sample` of the next job: added there as the fast cluster's
-  /// external_bank_effort adds it, so it acts in every sub-step of that host step. Dropped at its sample if
-  /// the row is gone by then: a prepare() that failed gave the group back, and its fast cluster is its
-  /// client's again, or came back initialized with fewer parts.
+  /// external_bank_effort adds it, so it acts in every sub-step of that host step.
   Status stage_fast_bank_effort(int group, int sample, int bank, int port, double e) noexcept PM_NONBLOCKING;
   /// Stage known effort e on string `string`'s interior port `port` of group `group`'s fast cluster (its
   /// own string index), for sample `sample` of the next job: added there as the fast cluster's
-  /// external_string_effort adds it, or dropped as stage_fast_bank_effort's.
+  /// external_string_effort adds it.
   Status stage_fast_string_effort(int group, int sample, int string, int port,
                                   double e) noexcept PM_NONBLOCKING;
   /// Inputs staged for the next job.
@@ -1783,9 +1785,9 @@ class Cluster {
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return newton_failures_; }
   /// Sub-stepped groups added since init (add_substep_group), for telemetry.
   [[nodiscard]] int substep_groups() const noexcept { return n_groups_; }
-  /// Whether this cluster is a sub-stepped group's fast cluster that its host holds (from the
-  /// host's prepare() until the host's init(): add_substep_group), so that its configuration calls
-  /// refuse.
+  /// Whether this cluster is a sub-stepped group's fast cluster that its host holds (from the host's
+  /// prepare() until its init(), or a prepare() that fails because this cluster's own refuses:
+  /// add_substep_group), so that its configuration calls refuse.
   [[nodiscard]] bool owned_by_host() const noexcept { return owner_ != nullptr; }
   /// Group g, for telemetry (its counters, runs and records: substep.hpp).
   [[nodiscard]] const SubstepGroup<T>& substep_group(int g) const noexcept {
@@ -5072,14 +5074,14 @@ class Cluster {
   /// The run slot of a run piece's strings alone (a sub-range of its run's segments).
   [[nodiscard]] RunSlot piece_run(const PlanPiece& pc) const noexcept;
   /// Whether this cluster has bank `bank` with port `port`, and string `string` with interior port `port`: a
-  /// staged input's target (the staging calls' check, and the replay's on a fast cluster).
+  /// staged input's target (the staging calls' check, and the replay's: on a fast cluster too).
   [[nodiscard]] bool has_bank_row(int bank, int port) const noexcept PM_NONBLOCKING;
   [[nodiscard]] bool has_string_row(int string, int port) const noexcept PM_NONBLOCKING;
   /// One staging call's common part, after the target's checks: the cluster's, the sample's (in.sample
   /// set from it), the order's and the room's, then the input into the log.
   Status stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING;
-  /// One staged input added to its row by the per-step call it names; a fast cluster's dropped if its row is
-  /// gone (stage_fast_bank_effort).
+  /// One staged input added to its row by the per-step call it names, or dropped where the row is gone since
+  /// it was staged (the job's inputs' section comment).
   void replay_input(const JobInput& in) noexcept PM_NONBLOCKING;
 };
 

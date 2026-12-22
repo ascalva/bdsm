@@ -64,9 +64,10 @@
 // trail its cluster (BridgeKey's trailing output unit, through jobs): there every end_sample of a job
 // comes after the job's last sample has stepped, still in sample order, so that only stepped() finds the
 // cluster as its own sample left it (BridgeKey::outputs_deferred()); and until then the output side (the
-// FDN, the bridge's high-pass and mics' carry, the balance) belongs to the unit, so that begin_sample and
-// stepped must not read it. All of them come on the thread that calls process(). k counts the call's
-// samples from 0 (out[k] is sample k's output); `audited` is process()'s Audit.
+// FDN, the bridge's high-pass and mics' carry) belongs to the unit, so that begin_sample and stepped must
+// not read it. (The balance is made after the job, each sample's just before its end_sample.) All of them
+// come on the thread that calls process(). k counts the call's samples from 0 (out[k] is sample k's
+// output); `audited` is process()'s Audit.
 // What y holds is each assembly's: KeyChord's and StringKey's one output channel; BridgeKey's two
 // channels, then the output path's double intermediates (BridgeKey::ObservedValue).
 //
@@ -150,15 +151,28 @@ template <class Observer>
 concept ObservesSteps = requires(Observer& o) {
   { o.stepped(0, false) } noexcept;
 };
-/// An observer without a stepped, or with one that is noexcept, as ObservesSteps has it. One that is not
-/// would never be called: process() refuses it at compile time.
+/// The optional member's name, for NamesSteps to look up beside an observer's own.
+struct StepsName {
+  int stepped;  ///< the name stepped
+};
+/// An observer's members and StepsName's in one class, which nothing makes an object of: a name both have is
+/// ambiguous here, whatever the observer calls by it.
 template <class Observer>
-concept StepsAsDocumented = ObservesSteps<Observer> || !requires(Observer& o) { o.stepped(0, false); };
+struct ObserverBesideStepsName : Observer, StepsName {};
+/// An observer with a member named stepped, in any form. (Not seen in a final class, which nothing derives
+/// from.)
+template <class Observer>
+concept NamesSteps = !std::is_final_v<Observer> && !requires { &ObserverBesideStepsName<Observer>::stepped; };
+/// An observer that names no stepped, or has one as ObservesSteps has it. Another (one that may throw, or
+/// that takes something else than the sample and its Audit) would never be called: process() refuses it at
+/// compile time.
+template <class Observer>
+concept StepsAsDocumented = ObservesSteps<Observer> || !NamesSteps<Observer>;
 
 /// obs->stepped(k, audited), when observing(obs) an observer that has it.
 template <class Observer>
 void observe_stepped(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
-  static_assert(StepsAsDocumented<Observer>, "an observer's stepped(int, bool) must be noexcept");
+  static_assert(StepsAsDocumented<Observer>, "an observer's stepped is stepped(int, bool) noexcept");
   if constexpr (ObservesSteps<Observer>) {
     if (observing(obs)) obs->stepped(k, audited);
   }
@@ -179,7 +193,7 @@ class SampleObserverRef {
   /// The reference to obs (an observer that observing() calls, else an empty one).
   template <class Observer>
   [[nodiscard]] static SampleObserverRef of(Observer* obs) noexcept PM_NONBLOCKING {
-    static_assert(StepsAsDocumented<Observer>, "an observer's stepped(int, bool) must be noexcept");
+    static_assert(StepsAsDocumented<Observer>, "an observer's stepped is stepped(int, bool) noexcept");
     SampleObserverRef r;
     if (observing(obs)) {
       r.obs_ = static_cast<void*>(obs);
@@ -245,7 +259,8 @@ class SampleObserverRef {
 /// The split of an assembly's board in its cluster's jobs, asked in its spec (Cluster::set_bank_ranges;
 /// ADR-0003 4.3's L0; job_plan.hpp's "A split bank"): at most `modes` mode ranges and `ports` port ranges
 /// (the plan clamps each to the board's own), units that a job's participants share. 1 and 1, the default:
-/// the board's passes whole. It changes no bit, only how the work can be shared; a cluster with no job path
+/// the board's passes whole. It changes no bit, only how the work can be shared; a board of four ports or
+/// fewer (two segments: off the generic path) stays whole whatever is asked, and a cluster with no job path
 /// (a participant bound of 0) ignores it. Plain data.
 struct BoardRanges {
   /// The most of each a spec may ask for: a sanity limit, four for each of the most participants.

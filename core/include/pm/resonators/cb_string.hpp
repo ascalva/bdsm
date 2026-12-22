@@ -269,7 +269,8 @@ class Cluster;
 /// then prepare(); optionally a dashpot (set_dashpot_port, prepare(), set_dashpot); then per sample
 /// bank().free_pass, hybrid_free and apply, or a Cluster's step. It owns no memory: its bank and arrays
 /// are views of the arena or of the layout, which must outlive it. No synchronization: one thread at a
-/// time (the plan's builder, then the audio thread; set_dashpot also from a Cluster's commit hook).
+/// time (the plan's builder; then the audio thread, or in a Cluster's job the participant that runs the
+/// string's row or group; set_dashpot also from a Cluster's commit hook).
 template <class T>
 class CBString {
  public:
