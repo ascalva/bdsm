@@ -21,7 +21,10 @@
 //   carries strings, whose reactions chain onto the effort the        test_cluster_plan.cpp), three of
 //   solve scatters there; several solver ports on one bank port,      its junctions on the plate's one
 //   whose efforts the scatter adds in port order                      port
-//   strings on no row; a dashpot on a per-bank string                 PlanScene
+//   strings on no row, but for split ones; a dashpot on a per-bank    PlanScene
+//   string, but for a split one's
+//   a row whose strings are whole, units of their own and split       PlanScene in the strings form
+//   side by side
 //   a cluster with no unit: no phase opens                            test_cluster_plan.cpp's plan with
 //                                                                     fewer units than participants
 //   a host solve that fails in a sample whose groups solve the host   the chord with solves that miss
@@ -57,7 +60,8 @@
 // The wired key's outputs trail its cluster (BridgeKey's trailing output unit, at the scenes' participant
 // bound): its state is compared as each sample steps, its outputs per sample after the job, and the
 // unit's own state at each job's last sample (records.hpp's "Parts"). It has a threaded case of its own,
-// at every P, since the quick run of the library gives each scene one P.
+// at every P, since the quick run of the library gives each scene one P; so have the scenes whose strings are
+// units of the jobs or split into ranges (scenes.hpp's 13).
 // Every run draws its configuration from its scene's index and its seed (config_of): the caller
 // under flush-to-zero (DenormalGuard, which the workers copy) or IEEE, blocks of 1, 7, 32, 128 or 1024
 // samples or drawn ones, jobs of the longest length or drawn ones, audited and plain jobs drawn or
@@ -79,6 +83,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <string>
@@ -505,6 +510,59 @@ void trailing_runs() {
   CHECK(cov.threaded_runs_with_workers > 0);
 }
 
+/// The library's scenes whose strings are units of the jobs or split into ranges (scenes.hpp's 13).
+constexpr const char* kFormScenes[] = {"typical_units", "typical_split", "typical_split_banks",
+                                       "split_arena",   "split_ports4",  "split_long",
+                                       "proxy_8_split", "chord_units",   "subnormal_split"};
+
+/// Leg A of those scenes' TSan cuts through the test pool, each at every P of 1 .. pool_max_p(), the policies
+/// in turn, the FP mode by turns (the other one in the other precision's case).
+template <class T>
+void form_runs() {
+  if (kSanitized) SKIP("the pool's cases run these scenes too, under ThreadSanitizer at every P");
+  const pm::t21::Sizes& z = sizes();
+  INFO(z.error);
+  REQUIRE(z.error.empty());
+  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const int max_p = pool_max_p();
+  JobCoverage cov;
+  int runs = 0;
+  for (std::size_t i = 0; i < std::size(kFormScenes); ++i) {
+    if (!z.scene.empty() && z.scene != kFormScenes[i]) continue;
+    const auto e = std::find_if(lib.begin(), lib.end(), [i](const SceneEntry<T>& x) {
+      return std::string_view(x.name) == kFormScenes[i];
+    });
+    INFO(kFormScenes[i]);
+    REQUIRE(e != lib.end());
+    for (int p = 1; p <= max_p; ++p) {
+      const std::size_t r = i + static_cast<std::size_t>(p);
+      const auto seed = static_cast<std::uint64_t>(1 + r % 2);
+      CandidateSpec c;
+      c.participants = p;
+      c.seed = 6000U + 100U * i + static_cast<std::uint64_t>(p);
+      constexpr Policy kPool[] = {Policy::spin, Policy::hooked_spin, Policy::elastic, Policy::hooked_park};
+      c.policy = kPool[r % 4];
+      if (pm::t21::spins(c.policy) && p > pmtest::pool::cores()) c.policy = Policy::park;
+      RunConfig cfg = config_of(e->name, r, seed, Length::tsan, precision_name<T>());
+      cfg.ftz = (r % 2 == 0) == std::is_same_v<T, double>;
+      check_run(pm::t21::run_lockstep<T>(pm::t21::reference_of(*e, Length::tsan, seed),
+                                         pm::t21::candidate_of(*e, Length::tsan, seed, c, &cov), cfg));
+      ++runs;
+    }
+  }
+  std::printf(
+      "[t21-job] strings as units and split, %s: %d runs, %lld jobs (%lld audited), %lld efforts "
+      "staged, caps 0x%x, worker units %lld\n",
+      precision_name<T>(), runs, static_cast<long long>(cov.jobs), static_cast<long long>(cov.audited_jobs),
+      static_cast<long long>(cov.staged), cov.caps, static_cast<long long>(cov.worker_units));
+  if (!z.scene.empty()) return;
+  CHECK(runs == max_p * static_cast<int>(std::size(kFormScenes)));
+  CHECK(cov.audited_jobs > 0);
+  CHECK(cov.audited_jobs < cov.jobs);
+  CHECK(cov.staged > 0);
+  if (max_p > 1) CHECK(cov.worker_units > 0);
+}
+
 }  // namespace
 
 namespace {
@@ -632,4 +690,17 @@ TEST_CASE("t21 leg A: the wired key's outputs trail its cluster, every P, double
 }
 TEST_CASE("t21 leg A: the wired key's outputs trail its cluster, every P, float", "[t21][leg-a][tsan]") {
   trailing_runs<float>();
+}
+
+// Claim: strings as units of the jobs, and strings split into mode and port ranges on every path that steps
+// them (runs with their fused kernels and with four ports, per bank on blocked columns and on an arena
+// string's own, the generic path), give the serial step's bits at every P of 1 .. PM_T21_MAX_P, each scene
+// with efforts on its strings and rows, in audited and plain jobs, under both FP modes over the two cases; a
+// NaN effort passes through. Method: run_lockstep on the TSan cut of each of kFormScenes, a policy per P.
+// Exact bits, no tolerance (a NaN as a NaN).
+TEST_CASE("t21 leg A: strings as units and split, every P, double", "[t21][leg-a][forms][tsan]") {
+  form_runs<double>();
+}
+TEST_CASE("t21 leg A: strings as units and split, every P, float", "[t21][leg-a][forms][tsan]") {
+  form_runs<float>();
 }

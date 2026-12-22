@@ -37,9 +37,24 @@
 //      shared_keys_ranges  shared_keys with its board split 3 x 5: range units beside the groups'.
 //                          (Split where the tree has Cluster::set_bank_ranges, P3.4 on; the serial
 //                          step's bits are the same split or not.)
-// Not here: the two-cluster scenes (3.5) come with P3.5; T4's random scenes (row 13) are T4's. The seeded
-// schedules draw from mt19937_64's raw output (Draw), so a seed gives one schedule with every standard
-// library.
+//  13. typical_units       the strings form and split strings (P3.5; builders.hpp's StringOptions; asked
+//                          where the tree has Cluster::set_string_units and set_string_ranges):
+//                          typical_efforts' cluster with every string a unit of its own;
+//      typical_split       with every string split, 2 mode and 2 port ranges: its runs' two- and three-port
+//                          strings, the fused kernels' range form; one non-finite effort near the end;
+//      typical_split_banks the same without runs (per bank, blocked columns), 3 mode ranges;
+//      split_arena         a sixth of the strings, each in the arena (per bank, contiguous columns);
+//      split_ports4        the same strings in a layout with four bank ports each (runs of two passes), and a
+//                          non-finite effort near the end;
+//      split_long          a twelfth of them with six and eight bank ports (the generic path);
+//      proxy_8_split       proxy_8_efforts with every string split: solved efforts on split strings, the
+//                          hammers' contacts, impedance changes at ticks;
+//      chord_units         a KeyChord whose host-rate keys' strings are units beside two sub-stepped keys;
+//      subnormal_split     subnormal with every string split, and two strings on no row whose first end
+//                          flows are lanes of -0 that only a segment's padding turns +0 (mutant M23).
+// Not here: the joint scenes of several clusters (joint.hpp); T4's random scenes (read-tests.md 3.4's row 13)
+// are T4's. The seeded schedules draw from mt19937_64's raw output (Draw), so a seed gives one schedule with
+// every standard library.
 //
 // Each scene also shows the job path's seams (scene.hpp's "The job path's seams"): a cluster scene
 // its cluster and the work after its step (after_step), an assembly scene its assembly and call
@@ -330,27 +345,61 @@ class WiredKeyScene final : public Scene<T> {
 
 // ---- 7. top_chord_ff_<n> -----------------------------------------------------------------------------
 
-/// BM_TopChordFF's chord: n keys of the top octave (C8 down), each at the selection table's K at
-/// 48 kHz (a K below 2: the host rate), on the board stand-in, struck ff (velocity 127) together.
-/// Blocks of 128 samples: quick 48 blocks, the restrike at block 24; TSan 8 blocks, the restrike at
-/// block 6 (the quick schedule's would fall outside the cut); full 200 blocks, a restrike every 24.
-/// Its call buffer holds kCallSamples samples; Parts reads the shown sample and, observed (where
-/// takes_observer), the output in double.
-template <class T, int N>
-class TopChordScene final : public Scene<T> {
+/// Sets cs.string_units = on where a chord's spec has it (P3.5 on: every host-rate string a unit of its own
+/// in the chord's jobs), and does nothing where it has none.
+template <class Spec>
+void set_chord_units(Spec& cs, bool on) noexcept {
+  if constexpr (requires { cs.string_units = on; }) cs.string_units = on;
+}
+
+/// A KeyChord on the board stand-in, its keys struck ff (velocity 127) together, each at the selection
+/// table's K at 48 kHz (a K below 2: the host rate): BM_TopChordFF's chord, the top octave's first N keys (C8
+/// down); and chord_units, whose host-rate strings are units of the chord's jobs: C4, E4, G4 and C7 at the
+/// host rate, C#7 on C7's bridge segment and F7 on one of its own sub-stepped, two unison strings each, so
+/// that a row's folds take units alone, or units and sub-stepped strings. Blocks of 128 samples: quick 48
+/// blocks, the restrike at block 24; TSan 8 blocks, the restrike at block 6 (the quick schedule's would fall
+/// outside the cut); full 200 blocks, a restrike every 24. Its call buffer holds kCallSamples samples; Parts
+/// reads the shown sample and, observed (where takes_observer), the output in double.
+template <class T>
+class ChordScene final : public Scene<T> {
  public:
   static constexpr int kBlock = 128;
 
-  static std::unique_ptr<Scene<T>> build(Length length, std::uint64_t /*seed*/) {
-    auto s = std::unique_ptr<TopChordScene>(new TopChordScene());
+  /// The top octave's first N keys: top_chord_ff_<N>.
+  template <int N>
+  static std::unique_ptr<Scene<T>> top(Length length, std::uint64_t /*seed*/) {
     KeyChordSpec cs;
     cs.fs = 48000.0;
     cs.keys = N;
-    for (int k = 0; k < N; ++k) {
-      cs.key[k] = default_piano_key(108 - k, cs.fs);
-      const int K = substep_count(108 - k, cs.fs);
-      cs.key[k].substeps = K >= 2 ? K : 0;
+    for (int k = 0; k < N; ++k) cs.key[k] = at_table_k(108 - k, cs.fs);
+    return build(cs, N == 2 ? "top_chord_ff_2" : N == 5 ? "top_chord_ff_5" : "top_chord_ff_10", length);
+  }
+  /// chord_units.
+  static std::unique_ptr<Scene<T>> units(Length length, std::uint64_t /*seed*/) {
+    KeyChordSpec cs;
+    cs.fs = 48000.0;
+    constexpr int kNotes[] = {60, 64, 67, 96, 97, 101};
+    cs.keys = 6;
+    for (int k = 0; k < cs.keys; ++k) {
+      cs.key[k] = at_table_k(kNotes[k], cs.fs);
+      if (k < 4) cs.key[k].substeps = 0;  // at the host rate, whatever the table says
+      cs.key[k].unison = 2;
     }
+    set_chord_units(cs, true);
+    return build(cs, "chord_units", length);
+  }
+
+ private:
+  /// MIDI note's key at the selection table's K.
+  static StringKeySpec at_table_k(int note, double fs) {
+    StringKeySpec ks = default_piano_key(note, fs);
+    const int K = substep_count(note, fs);
+    ks.substeps = K >= 2 ? K : 0;
+    return ks;
+  }
+  static std::unique_ptr<Scene<T>> build(KeyChordSpec cs, const char* name, Length length) {
+    auto s = std::unique_ptr<ChordScene>(new ChordScene());
+    s->name_ = name;
     set_participant_bound(cs, kSceneParticipants);
     s->arena_ = std::make_unique<HeapArena>(KeyChord<T>::required_bytes(cs));
     s->chord_ = std::make_unique<KeyChord<T>>();
@@ -366,7 +415,7 @@ class TopChordScene final : public Scene<T> {
     }
     s->samples_ = static_cast<std::int64_t>(blocks) * kBlock;
     for (int b = 0; b < blocks; b += restrike)
-      for (int k = 0; k < N; ++k)
+      for (int k = 0; k < cs.keys; ++k)
         s->events_.push_back(strike_at(static_cast<std::int64_t>(b) * kBlock, k, 127.0));
     s->parts_.chords = {s->chord_.get()};
     s->parts_.float_outputs = {std::span<const float>(&s->out_, 1)};
@@ -375,7 +424,8 @@ class TopChordScene final : public Scene<T> {
     return s;
   }
 
-  [[nodiscard]] const char* name() const noexcept override { return kName; }
+ public:
+  [[nodiscard]] const char* name() const noexcept override { return name_; }
   bool apply(const Event& e) noexcept override {
     return e.kind == EventKind::strike && chord_->strike_velocity(e.a, e.value);
   }
@@ -398,11 +448,9 @@ class TopChordScene final : public Scene<T> {
   }
 
  private:
-  static constexpr const char* kName = N == 2   ? "top_chord_ff_2"
-                                       : N == 5 ? "top_chord_ff_5"
-                                                : "top_chord_ff_10";
-  TopChordScene() = default;
+  ChordScene() = default;
 
+  const char* name_ = "";
   std::unique_ptr<HeapArena> arena_;
   std::unique_ptr<KeyChord<T>> chord_;
   float out_call_[kCallSamples] = {};  ///< a process() call's output, a sample per index
@@ -598,7 +646,64 @@ enum class TypicalVariant : std::uint8_t {
   nonfinite,  ///< the same, and one non-finite effort (row 9's NaN run)
   ranges,     ///< efforts' run with the board split for the job path (P3.4)
   large,      ///< the same on the 3,433-mode board, the partition by the seed (row 12)
+  // P3.5's, each efforts' run with its strings as typical_options says:
+  units,         ///< every string a unit
+  split,         ///< every string split (runs: the fused kernels), one non-finite effort
+  split_banks,   ///< every string split, without runs (per bank, blocked)
+  split_arena,   ///< a sixth of the strings, split, in the arena (per bank, contiguous)
+  split_ports4,  ///< the same strings with four bank ports, in runs (two passes), one non-finite effort
+  split_long,    ///< a twelfth of them with six and eight bank ports (the generic path), split
 };
+
+/// The strings of a typical variant (builders.hpp's StringOptions). A string gets a mode range per block of
+/// its kernels at most, so the piano's shortest (3 modes) keep one, beside their port ranges.
+[[nodiscard]] inline StringOptions typical_options(TypicalVariant v) noexcept {
+  StringOptions o;
+  switch (v) {
+    case TypicalVariant::units:
+      o.units = true;
+      break;
+    case TypicalVariant::split:
+      o.mode_ranges = o.port_ranges = 2;
+      break;
+    case TypicalVariant::split_banks:
+      o.runs = false;
+      o.mode_ranges = 3;
+      o.port_ranges = 2;
+      break;
+    case TypicalVariant::split_arena:
+      o.arena = true;
+      o.mode_ranges = 3;
+      o.port_ranges = 3;
+      break;
+    case TypicalVariant::split_ports4:
+      o.interior = 3;
+      o.mode_ranges = 3;
+      o.port_ranges = 3;
+      break;
+    case TypicalVariant::split_long:
+      o.arena = true;
+      o.interior = 5;
+      o.interior_odd = 7;
+      o.mode_ranges = 4;
+      o.port_ranges = 3;
+      break;
+    default:
+      break;
+  }
+  return o;
+}
+
+/// The strings a typical variant has: the piano's 468, or every sixth or twelfth of them.
+[[nodiscard]] inline std::vector<DampedStringSpec> typical_strings(TypicalVariant v) {
+  const std::vector<DampedStringSpec> all = piano_strings(true);
+  const std::size_t every = v == TypicalVariant::split_long                                         ? 12
+                            : v == TypicalVariant::split_arena || v == TypicalVariant::split_ports4 ? 6
+                                                                                                    : 1;
+  std::vector<DampedStringSpec> out;
+  for (std::size_t i = 0; i < all.size(); i += every) out.push_back(all[i]);
+  return out;
+}
 
 /// large_bank's board: 3,433 modes, as many as the board stand-in's plate has up to 0.45 fs at 48 kHz
 /// (ADR-0004's full modal board), here make_damper_board's synthetic ones, 50 to 17,210 Hz.
@@ -630,7 +735,10 @@ inline constexpr int kLargeBoardModes = 3433;
 ///   - ranges: efforts' schedule with the board split 4 x 4 for the job path (typical_split), so that
 ///     known efforts on the board's rows land in its range units;
 ///   - large: the same on a board of kLargeBoardModes modes, split by the seed. Quick 1,600 samples,
-///     TSan 128, full 12,000 (its board costs eleven times typical's).
+///     TSan 128, full 12,000 (its board costs eleven times typical's);
+///   - units to split_long: efforts' schedule on strings in the forms, storages and port counts of
+///     typical_options (the overview's 13), split and split_ports4 with nonfinite's NaN too. Quick 1,200
+///     samples, TSan 192, full 12,000.
 template <class T>
 class TypicalScene final : public Scene<T> {
  public:
@@ -639,15 +747,17 @@ class TypicalScene final : public Scene<T> {
     auto s = std::unique_ptr<TypicalScene>(new TypicalScene());
     s->name_ = name;
     const bool large = v == TypicalVariant::large;
+    const bool forms = v >= TypicalVariant::units;  // P3.5's
     s->ds_ = std::make_unique<DampedStrings<T>>(
-        piano_strings(true), kRows, true, 0.0,
+        typical_strings(v), kRows, true, 0.0,
         v == TypicalVariant::rows ? StringOrder::by_row : StringOrder::source, kSceneParticipants,
-        typical_split(v, seed), large ? kLargeBoardModes : DampedStrings<T>::kBoardModes);
+        typical_split(v, seed), large ? kLargeBoardModes : DampedStrings<T>::kBoardModes, typical_options(v));
     DampedStrings<T>& ds = *s->ds_;
     if (!ds.ok || !ds.cluster.prepared()) return nullptr;
     s->length_ = length;
     s->samples_ = length == Length::quick ? 4800 : length == Length::tsan ? 256 : 24000;
     if (large) s->samples_ = length == Length::quick ? 1600 : length == Length::tsan ? 128 : 12000;
+    if (forms) s->samples_ = length == Length::quick ? 1200 : length == Length::tsan ? 192 : 12000;
     std::vector<Event>& ev = s->events_;
     if (v == TypicalVariant::pedal) {
       if (length == Length::tsan) {
@@ -664,10 +774,12 @@ class TypicalScene final : public Scene<T> {
       }
     } else if (v != TypicalVariant::plain && v != TypicalVariant::rows) {  // the variants with efforts
       Draw d(seed);
-      const auto damped = [&ds](int str) { return ds.placed[static_cast<std::size_t>(str)].dk.has_damper; };
+      const auto two = [&ds](int str) {
+        return ds.strings[static_cast<std::size_t>(str)]->interior_ports() > 1;
+      };
       const int n = static_cast<int>(ds.strings.size());
-      effort_events(ev, d, 0, s->samples_, n, kRows, damped);
-      if (v == TypicalVariant::nonfinite)
+      effort_events(ev, d, 0, s->samples_, n, kRows, two);
+      if (v == TypicalVariant::nonfinite || v == TypicalVariant::split || v == TypicalVariant::split_ports4)
         ev.push_back(Event{s->samples_ * 3 / 4, EventKind::string_effort, static_cast<int>(d.below(n)), 0,
                            std::numeric_limits<double>::quiet_NaN()});
       sort_events(ev);
@@ -798,6 +910,7 @@ enum class ProxyVariant : std::uint8_t {
   keys8,          ///< hammers on the 8 held keys, the profile study's undetuned strings
   keys8_detuned,  ///< the same with the review's detuned strings
   keys8_efforts,  ///< keys8_detuned with string and board efforts at random samples
+  keys8_split,    ///< the same with every string split for the job path (P3.5)
   chord88,        ///< hammers on all 88 keys (detuned), the 8 held keys struck: the ff chord
   top88,          ///< hammers on all 88 keys (detuned), the top ten (C8 down) struck
 };
@@ -810,7 +923,8 @@ enum class ProxyVariant : std::uint8_t {
 /// 23 live contacts); TSan 512, struck at 0 and again at 448, after the first throw's last catch (at
 /// 360; the first at 196). The 88-hammer scenes: quick 2,400, struck at 0 and 1,200; full 24,000,
 /// every 2,400; TSan: the chord's as the 8-key ones', the top ten's 256, struck at 0 and 160 (caught
-/// at 115-118). keys8_efforts adds string and board efforts at random samples (effort_events).
+/// at 115-118). keys8_efforts adds string and board efforts at random samples (effort_events), and
+/// keys8_split is its run with every string split (quick 2,400 samples, struck at 0 and 1,200).
 template <class T>
 class ProxyScene final : public Scene<T> {
  public:
@@ -821,7 +935,10 @@ class ProxyScene final : public Scene<T> {
     auto s = std::unique_ptr<ProxyScene>(new ProxyScene());
     s->name_ = name;
     const bool all = v == ProxyVariant::chord88 || v == ProxyVariant::top88;
-    s->piano_ = std::make_unique<ProxyPiano<T>>(all, v != ProxyVariant::keys8, kSceneParticipants);
+    const bool split = v == ProxyVariant::keys8_split;
+    StringOptions options;
+    if (split) options.mode_ranges = options.port_ranges = 2;
+    s->piano_ = std::make_unique<ProxyPiano<T>>(all, v != ProxyVariant::keys8, kSceneParticipants, options);
     ProxyPiano<T>& pp = *s->piano_;
     if (!pp.ok) return nullptr;
     s->length_ = length;
@@ -831,8 +948,8 @@ class ProxyScene final : public Scene<T> {
       s->samples_ = v == ProxyVariant::top88 ? 256 : 512;
       restrike = v == ProxyVariant::top88 ? 160 : 448;
     } else if (length == Length::quick) {
-      s->samples_ = all ? 2400 : 4800;
-      restrike = all ? 1200 : 2400;
+      s->samples_ = all || split ? 2400 : 4800;
+      restrike = all || split ? 1200 : 2400;
     } else {
       s->samples_ = 24000;
     }
@@ -856,7 +973,7 @@ class ProxyScene final : public Scene<T> {
          t += 16 + static_cast<std::int64_t>(d.below(97)))
       ev.push_back(Event{t, EventKind::impedance, static_cast<int>(d.below(static_cast<std::uint64_t>(n))), 0,
                          1.0 + 0.002 * d.sign()});
-    if (v == ProxyVariant::keys8_efforts) {
+    if (v == ProxyVariant::keys8_efforts || split) {
       const auto two = [&pp](int str) {
         return pp.strings[static_cast<std::size_t>(str)]->interior_ports() > 1;
       };
@@ -1365,16 +1482,32 @@ class RetuneScene final : public Scene<T> {
 /// min() in position and velocity (the strings' boundaries put on the board), and efforts of
 /// +-(1..4) x 64 min() N land on random string and board ports at random samples (one in four).
 /// Quick 960 samples, TSan 256, full 960 (read-tests.md 3.4: no full run of its own).
+///
+/// subnormal_split: the same with every string split for the job path (2 mode and 2 port ranges), and two
+/// more strings on no row whose modes are constructed (flushed_lanes) so that under flush-to-zero every lane
+/// of their first end flows is a sum of -0: with one string's modes in whole chunks the flows are -0, and the
+/// other's segment's padding makes them +0 (string_layout.hpp's "Zero signs"). A port-range unit that skipped
+/// the padding (mutant M23) gives -0 for both.
 template <class T>
 class SubnormalScene final : public Scene<T> {
  public:
   static constexpr int kRows = 4;
   static constexpr int kBoardModes = 16;
-  static constexpr int kStrings = 8;
+  static constexpr int kStrings = 8;      ///< the strings on the board's rows
+  static constexpr int kConstructed = 2;  ///< subnormal_split's constructed ones, after them
 
   static std::unique_ptr<Scene<T>> build(Length length, std::uint64_t seed) {
+    return build_as("subnormal", false, length, seed);
+  }
+  static std::unique_ptr<Scene<T>> build_split(Length length, std::uint64_t seed) {
+    return build_as("subnormal_split", true, length, seed);
+  }
+
+ private:
+  static std::unique_ptr<Scene<T>> build_as(const char* name, bool split, Length length, std::uint64_t seed) {
     auto s = std::unique_ptr<SubnormalScene>(new SubnormalScene());
-    if (!s->init()) return nullptr;
+    s->name_ = name;
+    if (!s->init(split)) return nullptr;
     s->length_ = length;
     s->samples_ = length == Length::tsan ? 256 : 960;
     const double tiny = 64.0 * static_cast<double>(std::numeric_limits<T>::min());
@@ -1394,7 +1527,8 @@ class SubnormalScene final : public Scene<T> {
     return s;
   }
 
-  [[nodiscard]] const char* name() const noexcept override { return "subnormal"; }
+ public:
+  [[nodiscard]] const char* name() const noexcept override { return name_; }
   bool apply(const Event& e) noexcept override {
     switch (e.kind) {
       case EventKind::bank_effort:
@@ -1427,10 +1561,41 @@ class SubnormalScene final : public Scene<T> {
  private:
   SubnormalScene() = default;
 
-  bool init() {
+  const char* name_ = "";
+
+  /// Modes of a constructed string: three chunks of the run kernels, and one mode less, a segment padded by
+  /// one slot.
+  static constexpr int constructed_modes(int i) noexcept { return 24 - i; }
+  /// Every lane of the string's end flows after its first step a sum of -0 under flush-to-zero: every mode
+  /// with q = +0, no coupling, decay 1/2 (v+ = v / 2, exactly) and y0 = 1; min the smallest normal number and
+  /// L the kernels' chunk, chunk 0 with v = 3 min, chunk 1 with -3.5 min, both of weight 1, the rest with
+  /// -3 min and weight +0. A lane adds 1.5 min, then -1.75 min: -0.25 min, subnormal, flushed to -0; the rest
+  /// add +0 x (-1.5 min) = -0, and a padding slot +0 x +0 = +0 (test_string_ranges.cpp's construct_flushed).
+  static void flushed_lanes(CBString<T>& str) {
+    ModalBank<T>& b = str.bank();
+    const auto L = static_cast<int>(ModalBank<T>::block_modes(b.ports()));
+    const auto min = static_cast<double>(std::numeric_limits<T>::min());
+    ModeCoeffs c;
+    c.delta = 0.5;
+    c.y0 = 1.0;
+    c.mass = 1.0;
+    constexpr double v[3] = {3.0, -3.5, -3.0};
+    for (int n = 0; n < b.modes(); ++n) {
+      const int chunk = std::min(n / L, 2);
+      b.set_mode(n, c);
+      for (int a = 0; a < b.ports(); ++a) b.set_weight(a, n, chunk < 2 ? 1.0 : 0.0);
+      b.set_state(n, 0.0, v[chunk] * min);
+    }
+  }
+
+  bool init(bool split) {
+    const int constructed = split ? kConstructed : 0;
+    StringOptions options;
+    if (split) options.mode_ranges = options.port_ranges = 2;
     std::vector<StringPhysics> sp;
     std::vector<DamperKeySpec> dk;
-    typename StringLayout<T>::Capacity lc{kStrings, 0, 3};
+    typename StringLayout<T>::Capacity lc{kStrings + constructed, 0, 3};
+    for (int i = 0; i < constructed; ++i) lc.modes += constructed_modes(i);
     for (int i = 0; i < kStrings; ++i) {
       const int note = 30 + 10 * i;
       sp.push_back(default_piano_key(note, kSceneFs).strings[0]);
@@ -1440,13 +1605,14 @@ class SubnormalScene final : public Scene<T> {
       lc.modes += string_mode_count(sp.back(), kSceneFs);
     }
     typename Cluster<T>::Capacity cap{.banks = 1,
-                                      .strings = kStrings,
+                                      .strings = kStrings + constructed,
                                       .ports = 1,
                                       .junctions = 0,
                                       .contacts = 0,
                                       .terms = 1,
                                       .host_ports = kRows};
     set_participant_bound(cap, kSceneParticipants);
+    set_string_room(cap, cap.strings, options);
     arena_ = std::make_unique<HeapArena>(ModalBank<T>::required_bytes(kBoardModes, kRows) +
                                          StringLayout<T>::required_bytes(lc) +
                                          Cluster<T>::required_bytes(cap) + 65536);
@@ -1471,7 +1637,21 @@ class SubnormalScene final : public Scene<T> {
       }
       strings_.push_back(std::move(str));
     }
-    if (cluster_.prepare() != Status::ok) return false;
+    for (int i = 0; i < constructed; ++i) {
+      // Designed as a string of that many modes first (its boundary's constants), its modes then replaced.
+      auto str = std::make_unique<CBString<T>>();
+      StringPhysics ph = default_piano_key(60, kSceneFs).strings[0];
+      ph.max_modes = constructed_modes(i);
+      const double pos[1] = {0.125};
+      if (string_mode_count(ph, kSceneFs) != constructed_modes(i) ||
+          str->init(layout_, constructed_modes(i), 1, kSceneFs) != Status::ok ||
+          configure_cb_string(*str, ph, pos) != Status::ok)
+        return false;
+      if (cluster_.add_string(str.get()) != kStrings + i) return false;
+      strings_.push_back(std::move(str));
+    }
+    if (!ask_string_forms(cluster_, kStrings + constructed, options) || cluster_.prepare() != Status::ok)
+      return false;
     const double tiny = 64.0 * static_cast<double>(std::numeric_limits<T>::min());
     const auto at = [tiny](int n, int salt) {
       return ((n + salt) % 2 == 0 ? 1.0 : -1.0) * static_cast<double>(1 + (n + 3 * salt) % 4) * tiny;
@@ -1481,6 +1661,7 @@ class SubnormalScene final : public Scene<T> {
       ModalBank<T>& b = strings_[static_cast<std::size_t>(i)]->bank();
       for (int n = 0; n < b.modes(); ++n) b.set_state(n, at(n, 2 + i), at(n, 3 + i));
     }
+    for (int i = 0; i < constructed; ++i) flushed_lanes(*strings_[static_cast<std::size_t>(kStrings + i)]);
     cluster_.sync_boundaries();
     Parts<T>& p = this->parts_;
     p.clusters = {&cluster_};
@@ -1503,9 +1684,9 @@ template <class T>
 [[nodiscard]] std::span<const SceneEntry<T>> library() noexcept {
   static const SceneEntry<T> entries[] = {
       {"wired_key", &WiredKeyScene<T>::build},
-      {"top_chord_ff_2", &TopChordScene<T, 2>::build},
-      {"top_chord_ff_5", &TopChordScene<T, 5>::build},
-      {"top_chord_ff_10", &TopChordScene<T, 10>::build},
+      {"top_chord_ff_2", &ChordScene<T>::template top<2>},
+      {"top_chord_ff_5", &ChordScene<T>::template top<5>},
+      {"top_chord_ff_10", &ChordScene<T>::template top<10>},
       {"damped_key_43_k2",
        [](Length l, std::uint64_t) { return DampedKeyScene<T>::build(43, 2, "damped_key_43_k2", l); }},
       {"damped_key_43_k4",
@@ -1582,6 +1763,36 @@ template <class T>
        [](Length l, std::uint64_t) {
          return SharedKeysScene<T>::build_split(l, "shared_keys_ranges", BoardSplit{3, 5});
        }},
+      {"typical_units",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::units, "typical_units", l, s);
+       }},
+      {"typical_split",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::split, "typical_split", l, s);
+       }},
+      {"typical_split_banks",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::split_banks, "typical_split_banks", l, s);
+       }},
+      {"split_arena",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::split_arena, "split_arena", l, s);
+       }},
+      {"split_ports4",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::split_ports4, "split_ports4", l, s);
+       }},
+      {"split_long",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::split_long, "split_long", l, s);
+       }},
+      {"proxy_8_split",
+       [](Length l, std::uint64_t s) {
+         return ProxyScene<T>::build(ProxyVariant::keys8_split, "proxy_8_split", l, s);
+       }},
+      {"chord_units", &ChordScene<T>::units},
+      {"subnormal_split", &SubnormalScene<T>::build_split},
   };
   return entries;
 }
