@@ -10,8 +10,9 @@
 // INVARIANT: the fakes refuse and accept as libdispatch does (work_interval.hpp's table, measured on macOS
 //            27), and where the system would end the process, or a rule of the pools' own is broken, they
 //            count it against that rule (Rule) and go on; a pretend workgroup's memory lasts as long as its
-//            world, so a call on a released one is a count too, never a crash; every fake call is made of
-//            atomics and thread-locals alone: no lock, no allocation once each thread is marked.
+//            world, so a call on a released one is a count too, never a crash; every call a real-time thread
+//            may make (PM_NONBLOCKING) is made of atomics and thread-locals alone: no lock, no allocation
+//            once the thread is marked.
 // ENFORCED:  test: test_workgroups.cpp's "the fakes keep libdispatch's rules" (each rule broken once on
 //            purpose, and counted once), and the mutants W11, W12, W15 and W16, which show as broken rules or
 //            failed starts (scripts/mutants); review: the agreement with the system, beside
@@ -175,12 +176,13 @@ inline void mark_audio_thread() noexcept { mark_thread().audio = true; }
 /// The odds that a call fails, in thousandths, for the random runs.
 struct Odds {
   int join = 0;    ///< a join, with EINVAL
-  int start = 0;   ///< a start, with EBUSY
-  int finish = 0;  ///< a finish, with EBUSY: the interval stays started
+  int start = 0;   ///< a start, with EBUSY or EINVAL
+  int finish = 0;  ///< a finish, with EBUSY or EINVAL: the interval stays started
 };
 
-/// The world of pretend workgroups (the overview). The test's, declared before whatever uses it. create()
-/// and broken() take a lock or walk the books: not on a real-time path; every other call is nonblocking.
+/// The world of pretend workgroups (the overview). The test's, declared before whatever uses it. create(),
+/// host_create(), held_by_us() and members() take a lock and breaches() builds a string: not on a real-time
+/// thread, whose calls are the ones marked PM_NONBLOCKING.
 class FakeDispatch {
  public:
   FakeDispatch() = default;
@@ -335,7 +337,7 @@ class FakeDispatch {
     }
     if (deadline_abs < start_abs || start_abs > now()) return EINVAL;
     if (take(failing_starts_)) return start_error_.load(std::memory_order_relaxed);
-    if (odd(me, odds_start_)) return EBUSY;
+    if (odd(me, odds_start_)) return refusal(me);
     if (g->cancelled.load(std::memory_order_relaxed)) return EINVAL;
     return g->started.exchange(true, std::memory_order_relaxed) ? EINVAL : 0;
   }
@@ -349,7 +351,7 @@ class FakeDispatch {
       return EINVAL;
     }
     if (take(failing_finishes_)) return finish_error_.load(std::memory_order_relaxed);
-    if (odd(me, odds_finish_)) return EBUSY;
+    if (odd(me, odds_finish_)) return refusal(me);
     return g->started.exchange(false, std::memory_order_relaxed) ? 0 : EINVAL;
   }
 
@@ -389,6 +391,11 @@ class FakeDispatch {
     me.rng ^= me.rng >> 7U;
     me.rng ^= me.rng << 17U;
     return static_cast<int>(me.rng % 1000U) < per_mille;
+  }
+
+  /// The error of a start or a finish made to fail at random: as the kernel's, not only EBUSY.
+  [[nodiscard]] static int refusal(const FakeThread& me) noexcept PM_NONBLOCKING {
+    return ((me.rng >> 32U) & 1U) != 0 ? EBUSY : EINVAL;
   }
 
   std::mutex making_;                                    ///< the books' growth

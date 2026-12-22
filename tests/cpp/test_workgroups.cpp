@@ -10,8 +10,9 @@
 //            only, which count it; every wait for a thread is bounded; what depends on the macOS version or
 //            on full cores is reported, not checked.
 // ENFORCED:  test (these cases), on macOS in every build of the tests; the threaded ones in the tsan label,
-//            RUN_SERIAL, each with a TIMEOUT (tests/cpp/CMakeLists.txt), under the watchdog where anything
-//            spins; and all of them under RealtimeSanitizer with -Werror=function-effects in CI's
+//            RUN_SERIAL, each with a TIMEOUT (tests/cpp/CMakeLists.txt), under the watchdog where a pool
+//            runs, but for the probe's case (its counts are the whole process's, a watchdog's thread
+//            included); and all of them under RealtimeSanitizer with -Werror=function-effects in CI's
 //            macos-pools job.
 // SEE:       workgroup_fakes.hpp (the pretend libdispatch, the log of calls); realtime_pool_fixture.hpp (the
 //            pool under test, the probe's run); the P6 plan's P6.3 "Tests" and "Mutants"
@@ -53,6 +54,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "pm/config.hpp"
 #include "pm/pools/block_pool.hpp"
@@ -339,7 +341,8 @@ TEST_CASE("private interval: what the system allows, and what it refuses", "[wor
   CHECK((ordinary == 0 || ordinary == EINVAL));
 
   std::atomic<pthread_t> member{};
-  std::atomic<int> stage{0};
+  std::atomic<int> stage{0};    // the worker's: 1 a member and waiting, 3 done, -1 refused
+  std::atomic<bool> go{false};  // the test's: set before the join whatever happened, so that the worker ends
   std::array<int, 14> got{};
   std::thread worker([&] {
     if (pm::pools::declare_own_time_constraint(pm::pools::pending_time_constraint(kPeriodS)) != Status::ok) {
@@ -366,7 +369,7 @@ TEST_CASE("private interval: what the system allows, and what it refuses", "[wor
     if (got[8] == 0) got[8] = os.finish(interval);
     // The front end gives the workers the caller's constraint through their ports, meanwhile.
     stage.store(1);
-    while (stage.load() == 1) std::this_thread::sleep_for(std::chrono::microseconds(100));
+    while (!go.load()) std::this_thread::sleep_for(std::chrono::microseconds(100));
     got[9] = os.join(interval, second);
     const std::uint64_t again = mach_absolute_time();
     got[10] = os.start(interval, again, again + period);
@@ -377,11 +380,13 @@ TEST_CASE("private interval: what the system allows, and what it refuses", "[wor
     got[13] = os.join(interval, token);
     stage.store(3);
   });
-  if (wait_until([&] { return stage.load() != 0; }, kBoundS * kSlow) && stage.load() == 1) {
+  const bool waiting = wait_until([&] { return stage.load() != 0; }, kBoundS * kSlow) && stage.load() == 1;
+  CHECK(waiting);
+  if (waiting) {
     CHECK(pm::pools::declare_time_constraint(member.load(),
                                              pm::pools::pending_time_constraint(kPeriodS / 2)) == Status::ok);
-    stage.store(2);
   }
+  go.store(true);
   worker.join();
   os_release(interval);
   REQUIRE(stage.load() == 3);
@@ -663,6 +668,7 @@ TEST_CASE("private interval: only a worker whose real-time class was accepted jo
   if (p < 3) SKIP("fewer than 3 participants: a worker that fails and one that does not");
   FakeDispatch world;
   Rig<FakeGroups, RtTestPool> rig(p, FakeGroupTraits{&world}, FakeIntervalTraits{&world});
+  const pmtest::Watchdog wd = guard("only real-time workers join", rig.pool);
   rig.pool.holds().fault_at[1].store(true);
   REQUIRE(rig.groups.prepare("pm tests") == Status::ok);
   REQUIRE(rig.pool.start(realtime_setup(), 2) == Status::ok);
@@ -687,14 +693,17 @@ TEST_CASE("private interval: only a worker whose real-time class was accepted jo
   CHECK(world.breaches() == no_breach);
 }
 
-// Claim: a failed call leaves nothing open behind it. A finish that fails (EBUSY) leaves the interval
-// started; the next block's start then fails (EINVAL), the driver finishes at once, and the block after that
-// runs inside the interval again. A start that fails for a reason of its own is followed by a finish too,
-// which finds nothing open. Each block makes at most one start and one finish, and every failure is counted
-// by its error. Method: the fakes made to fail the finish of block 3 and the start of block 6.
+// Claim: a failed call leaves nothing open behind it. A finish that fails, with EBUSY or with EINVAL (the
+// kernel's refusal, not the word that nothing was started), leaves the interval started; the next block's
+// start then fails (EINVAL), the driver finishes at once, and the block after that runs inside the interval
+// again. A start that fails for a reason of its own is followed by a finish too, which finds nothing open.
+// Each block makes at most one start and one finish, and every failure is counted by its error. Method: the
+// fakes made to fail the finish of block 3, with either error, and the start of block 6.
 TEST_CASE("private interval: a failed call is followed by the finish that closes what it left",
           "[workgroups][interval][errors][tsan]") {
   if (rt_participants(2) < 2) SKIP("one core: no worker can run beside the caller");
+  const int refusal = GENERATE(EBUSY, EINVAL);
+  INFO("the finish refused with " << refusal);
   FakeDispatch world;
   FakeRig rig(2, world);
   rig.start(1);
@@ -702,7 +711,7 @@ TEST_CASE("private interval: a failed call is followed by the finish that closes
   // Each block's calls, in order: a start as its error (0: none), a finish as 100 + its error.
   std::vector<std::vector<int>> per_block;
   for (int b = 0; b < 10; ++b) {
-    if (b == 3) world.fail_finishes(1, EBUSY);
+    if (b == 3) world.fail_finishes(1, refusal);
     if (b == 6) world.fail_starts(1, EBUSY);
     REQUIRE(rig.block(2, world.now()));
     REQUIRE(rig.settled());
@@ -717,16 +726,16 @@ TEST_CASE("private interval: a failed call is followed by the finish that closes
   }
   const std::vector<int> good{0, 100};
   for (const std::size_t b : {0U, 1U, 2U, 5U, 7U, 8U, 9U}) CHECK(per_block[b] == good);
-  CHECK(per_block[3] == std::vector<int>{0, 100 + EBUSY});  // the finish fails: still started
-  CHECK(per_block[4] == std::vector<int>{EINVAL, 100});     // so the start fails, and the finish closes it
+  CHECK(per_block[3] == std::vector<int>{0, 100 + refusal});  // the finish fails: still started
+  CHECK(per_block[4] == std::vector<int>{EINVAL, 100});       // so the start fails, and the finish closes it
   CHECK(per_block[6] == std::vector<int>{EBUSY, 100 + EINVAL});  // nothing was open: the finish says so
   const GroupsReport r = rig.groups.report();
   CHECK(r.interval.started == 8);
   CHECK(r.interval.finished == 7);
   CHECK(r.interval.start_failures == 2);
   CHECK(r.interval.finish_failures == 1);
-  CHECK(r.interval.ebusy == 2);
-  CHECK(r.interval.einval == 1);
+  CHECK(r.interval.ebusy == (refusal == EBUSY ? 2 : 1));
+  CHECK(r.interval.einval == (refusal == EBUSY ? 1 : 2));
   CHECK(r.interval.other == 0);
   CHECK_FALSE(r.interval_out);
   rig.pool.stop();
@@ -803,6 +812,7 @@ TEST_CASE("private interval: every teardown order, a thousand times, breaks no r
   FakeDispatch world;
   std::mt19937 rng(63);
   std::array<int, 4> done{};
+  int open_at_stop = 0;  // stops of the second kind that found the interval started
   {
     FakeRig rig(p, world);
     pmtest::Watchdog wd = guard("the teardown orders", rig.pool);
@@ -817,12 +827,14 @@ TEST_CASE("private interval: every teardown order, a thousand times, breaks no r
         case 0:  // between blocks
           rig.pool.stop();
           break;
-        case 1:  // inside a block, everyone in it, the interval started
+        case 1: {  // inside a block, everyone in it, the interval started
           REQUIRE(rig.open(p, world.now()));
-          REQUIRE(rig.groups.report().interval.started > rig.groups.report().interval.finished);
+          const pm::pools::IntervalCounts now = rig.groups.report().interval;
+          if (now.started > now.finished) ++open_at_stop;
           rig.pool.stop();
           rig.pool.end_block();
           break;
+        }
         case 2: {  // just after a block opened: its workers on their way in
           rig.pool.set_block_timing(BlockTiming{world.now(), world.now() + ticks(kPeriodS)});
           REQUIRE(rig.pool.begin_block(1'000'000U + static_cast<unsigned>(c), p) == Status::ok);
@@ -850,28 +862,34 @@ TEST_CASE("private interval: every teardown order, a thousand times, breaks no r
     }
   }
   for (const int n : done) CHECK(n == cycles);
+  // Not each time: a caller that loses its core here for the spin cap (50 ms) finds its workers gone.
+  CHECK(open_at_stop > 0);
 }
 
 // Claim: an interval that nothing could finish is abandoned, not released: with every finish failing from the
 // last block on, the driver's one more try as it leaves included, the interval is still started when the
-// workers have gone; releasing it would end the process, so release() lets it go unreleased and counts it,
-// and the next prepare starts with a new one. If that last try succeeds, it is released like any other.
+// workers have gone, also when the error is EINVAL; releasing it would end the process, so release() lets it
+// go unreleased and counts it, and the next prepare starts with a new one. If that last try succeeds, it is
+// released like any other.
 TEST_CASE("private interval: one that nothing could finish is abandoned, never released started",
           "[workgroups][interval][teardown][tsan]") {
   if (rt_participants(2) < 2) SKIP("one core: no worker can run beside the caller");
+  const int refusal = GENERATE(EBUSY, EINVAL);
+  INFO("the finishes refused with " << refusal);
   FakeDispatch world;
   FakeRig rig(2, world);
+  const pmtest::Watchdog wd = guard("an interval nothing could finish", rig.pool);
   rig.start(1);
   REQUIRE(rig.block(2, world.now()));
   REQUIRE(rig.settled());
-  world.fail_finishes(1, EBUSY);  // the block's; the try at the driver's leave succeeds
+  world.fail_finishes(1, refusal);  // the block's; the try at the driver's leave succeeds
   REQUIRE(rig.block(2, world.now()));
   rig.pool.stop();
   CHECK(rig.groups.release() == Status::ok);
   CHECK(rig.groups.report().interval.abandoned == 0);
   CHECK(world.held_by_us() == 0);
   rig.start(1);
-  world.fail_finishes(2, EBUSY);  // that one too
+  world.fail_finishes(2, refusal);  // that one too
   REQUIRE(rig.block(2, world.now()));
   rig.pool.stop();
   CHECK(rig.groups.release() == Status::ok);
@@ -1274,9 +1292,10 @@ TEST_CASE("membership: across a restart, and after the ring gave up", "[workgrou
 }
 
 // Claim: a join that fails leaves the worker in no workgroup, counted, and is not tried again at every block,
-// only once the ring has moved; the others are where they should be; and a driver that could not come back to
-// the interval does not drive it. Method: on fakes, worker 1's joins made to fail while a workgroup and then
-// a null are delivered.
+// only once the ring has moved; the others are where they should be, and the driver drives without it. A
+// workgroup whose every join fails (a device gone) leaves them all in none, and a null takes them back.
+// Method: on fakes at P = 3, worker 2's joins made to fail while a workgroup and then a null are delivered;
+// then a cancelled workgroup, and a null.
 TEST_CASE("membership: a join that fails is counted, and tried again only when the ring moves",
           "[workgroups][membership][errors][tsan]") {
   const int p = rt_participants(3);
@@ -1293,21 +1312,21 @@ TEST_CASE("membership: a join that fails is counted, and tried again only when t
     wd.tick();
   };
   blocks(1);
-  world.fail_joins(1, EINVAL);
+  world.fail_joins(2, EINVAL);
   MovedCounter::pass(1.0);
   deliver(rig.groups, a);
   blocks(6);
-  CHECK(rig.groups.place(1) == Workgroup::none);
-  CHECK(rig.groups.place(2) == Workgroup::host);
+  CHECK(rig.groups.place(1) == Workgroup::host);
+  CHECK(rig.groups.place(2) == Workgroup::none);
   CHECK(rig.groups.report().ring.join_failures == 1);  // one try, not one per block
   MovedCounter::pass(1.0);
   deliver<FakeGroups, FakeGroup*>(rig.groups, nullptr);
   blocks(6);
-  CHECK(rig.groups.place(1) == Workgroup::none);
-  CHECK(rig.groups.place(2) == Workgroup::interval);
+  CHECK(rig.groups.place(1) == Workgroup::interval);
+  CHECK(rig.groups.place(2) == Workgroup::none);
   CHECK(rig.groups.report().interval.join_failures == 1);
-  CHECK(rig.groups.report().interval.started == 1);  // the driver is outside: nobody drives
-  world.fail_joins(1, 0);
+  CHECK(rig.groups.report().interval.started == 7);  // the first block, and these six
+  world.fail_joins(2, 0);
   FakeDispatch::cancel(gone);  // the device has gone: every join fails
   MovedCounter::pass(1.0);
   deliver(rig.groups, gone);
@@ -1318,7 +1337,71 @@ TEST_CASE("membership: a join that fails is counted, and tried again only when t
   deliver<FakeGroups, FakeGroup*>(rig.groups, nullptr);
   blocks(2);
   CHECK(all_in(rig.groups, 2, Workgroup::interval));
-  CHECK(rig.groups.report().interval.started == 3);
+  CHECK(rig.groups.report().interval.started == 9);
+  rig.pool.stop();
+  CHECK(rig.groups.release() == Status::ok);
+  CHECK(world.breaches() == no_breach);
+}
+
+// Claim: no worker stays in the private interval when nobody can drive it, since an undriven one is worse
+// than none (work_interval.hpp). If its driver cannot come back from the host's workgroup, the interval is
+// given up: the others leave it at their next wake, no stamps are wanted, the report says so, and neither a
+// later null nor a start of the pool alone takes anyone there, until the next prepare puts every worker back.
+// If no worker could join it at the start there is no driver, and none goes there later, though its join
+// would work by then. Method: on fakes at P = 3, worker 1's joins made to fail as a null calls the workers
+// back; then every join at a start.
+TEST_CASE("membership: an interval that nobody can drive is given up, or never used",
+          "[workgroups][membership][errors][tsan]") {
+  const int p = rt_participants(3);
+  if (p < 3) SKIP("fewer than 3 participants: a driver that fails and a worker that does not");
+  FakeDispatch world;
+  FakeGroup* a = world.host_create();
+  FakeRig rig(3, world);
+  pmtest::Watchdog wd = guard("an interval without a driver", rig.pool);
+  // The ring moves, a second after the last time, and `count` blocks follow.
+  auto then = [&](FakeGroup* g, int count) {
+    MovedCounter::pass(1.0);
+    deliver(rig.groups, g);
+    for (int b = 0; b < count; ++b) REQUIRE(rig.block(3, world.now()));
+    REQUIRE(rig.settled());
+    wd.tick();
+  };
+  rig.start(2);
+  then(a, 2);
+  CHECK(all_in(rig.groups, 2, Workgroup::host));
+  world.fail_joins(1, EINVAL);
+  then(nullptr, 2);  // worker 2 may be in it for the first of these blocks, not for the second
+  CHECK(all_in(rig.groups, 2, Workgroup::none));
+  CHECK(rig.groups.report().interval_out);
+  CHECK(rig.groups.report().interval.started == 0);
+  CHECK_FALSE(rig.groups.wants_stamps());
+  world.fail_joins(1, 0);
+  then(a, 1);
+  CHECK(all_in(rig.groups, 2, Workgroup::host));
+  then(nullptr, 1);
+  CHECK(all_in(rig.groups, 2, Workgroup::none));
+  rig.pool.stop();
+  REQUIRE(rig.pool.start(realtime_setup(kPeriodS), 2) == Status::ok);  // the pool alone: given up still
+  CHECK(all_in(rig.groups, 2, Workgroup::none));
+  rig.pool.stop();
+  rig.start(2);
+  CHECK(all_in(rig.groups, 2, Workgroup::interval));
+  CHECK(rig.groups.wants_stamps());
+  REQUIRE(rig.block(3, world.now()));
+  REQUIRE(rig.settled());
+  CHECK(rig.groups.report().interval.started == 1);
+  rig.pool.stop();
+  // No driver from the start.
+  for (const int w : {1, 2}) world.fail_joins(w, EINVAL);
+  rig.start(2);
+  CHECK(rig.groups.interval().driver() == 0);
+  for (const int w : {1, 2}) world.fail_joins(w, 0);
+  then(a, 1);
+  CHECK(all_in(rig.groups, 2, Workgroup::host));
+  then(nullptr, 2);
+  CHECK(all_in(rig.groups, 2, Workgroup::none));
+  CHECK_FALSE(rig.groups.wants_stamps());
+  CHECK(rig.groups.report().interval.joins == 0);
   rig.pool.stop();
   CHECK(rig.groups.release() == Status::ok);
   CHECK(world.breaches() == no_breach);
@@ -1593,6 +1676,7 @@ TEST_CASE("membership: a cancelled workgroup counts as a failed join",
   const int p = rt_participants(3);
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   OsRig rig(p);
+  const pmtest::Watchdog wd = guard("a cancelled workgroup", rig.pool);
   rig.start(p - 1);
   const os_workgroup_interval_t gone =
       AudioWorkIntervalCreate("pm tests: gone", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
@@ -1626,6 +1710,7 @@ TEST_CASE("membership: a full ring of real workgroups keeps the workers out unti
   const int p = rt_participants(3);
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   OsRig rig(p);
+  const pmtest::Watchdog wd = guard("a full ring of real workgroups", rig.pool);
   rig.start(p - 1);
   auto blocks = [&](int count) {
     for (int b = 0; b < count; ++b) CHECK(rig.block(p, mach_absolute_time()));
@@ -1671,28 +1756,39 @@ namespace {
 
 /// What an identity run met.
 struct MovingRun {
-  int blocks = 0;         ///< blocks of jobs
-  int moved = 0;          ///< deliveries that changed the ring
-  int together = 0;       ///< blocks two workers joined (one, where there is only one)
-  int mixed = 0;          ///< blocks after which the workers were not all in the same place
-  GroupsReport report{};  ///< the workgroups' report at the end of the blocks
+  int blocks = 0;                   ///< blocks of jobs
+  int moved = 0;                    ///< deliveries that changed the ring
+  int together = 0;                 ///< blocks two workers joined (one, where there is only one)
+  int mixed = 0;                    ///< blocks after which the workers were not all in the same place
+  int prepares = 0;                 ///< prepares: the first, and one more whenever the interval was given up
+  std::uint64_t driven = 0;         ///< blocks the interval was driven in, over all of them
+  std::uint64_t failed_joins = 0;   ///< joins that failed, the interval's and the ring's
+  std::uint64_t failed_starts = 0;  ///< the interval's starts that failed
+  std::uint64_t failed_finishes = 0;  ///< and its finishes
 
+  /// What the workgroups counted since the last prepare, added (`last`: the ring's counts too, which no
+  /// prepare resets).
+  void add(const GroupsReport& r, bool last) {
+    driven += r.interval.started;
+    failed_joins += r.interval.join_failures + (last ? r.ring.join_failures : 0);
+    failed_starts += r.interval.start_failures;
+    failed_finishes += r.interval.finish_failures;
+  }
   /// Everything the case is about has happened at P = p: workers took part; with two or more of them they
-  /// were apart after a block, a join of a workgroup failed, the interval was driven, and a start or a
-  /// finish failed.
+  /// were apart after a block, a join failed, the interval was driven, and a start or a finish failed.
   [[nodiscard]] bool all_seen(int p) const {
     if (p == 1) return moved > 0;
     if (p == 2) return moved > 0 && together > 0;
-    return moved > 0 && together > 0 && mixed > 0 && report.ring.join_failures > 0 &&
-           report.interval.started > 0 &&
-           report.interval.start_failures + report.interval.finish_failures > 0;
+    return moved > 0 && together > 0 && mixed > 0 && failed_joins > 0 && driven > 0 &&
+           failed_starts + failed_finishes > 0;
   }
 };
 
 /// 400 blocks of jobs at P = p, and more, up to 10 s of them, until MovingRun::all_seen: on fakes that fail a
 /// tenth of the joins and a twentieth of the starts and finishes, the ring moved before one block in three (a
-/// workgroup, a null, the same again), blocks at a random P one time in four, workers resting every 5 ms, and
-/// a message thread that reclaims all the while: after every job the serial twin's bits.
+/// workgroup, a null, the same again), blocks at a random P one time in four, workers resting every 5 ms, a
+/// new prepare whenever the interval was given up (its driver's joins fail too), and a message thread that
+/// reclaims all the while: after every job the serial twin's bits.
 MovingRun moving_identity(int p, std::uint64_t seed) {
   INFO("P = " << p << ", seed " << seed);
   MovingRun out;
@@ -1712,9 +1808,13 @@ MovingRun moving_identity(int p, std::uint64_t seed) {
     RtPool pool(p, timing);
     pool.set_observer(&marks);
     REQUIRE(pool.set_groups(&groups) == Status::ok);
-    REQUIRE(groups.prepare("pm tests") == Status::ok);
-    REQUIRE(pool.start(realtime_setup(kPeriodS), p - 1) == Status::ok);
-    if (p > 1) REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
+    auto prepare = [&] {
+      ++out.prepares;
+      REQUIRE(groups.prepare("pm tests") == Status::ok);
+      REQUIRE(pool.start(realtime_setup(kPeriodS), p - 1) == Status::ok);
+      if (p > 1) REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
+    };
+    prepare();
     const Shape shape{3, true, true, p};
     SynthJob job(shape);
     REQUIRE(job.init() == Status::ok);
@@ -1724,8 +1824,18 @@ MovingRun moving_identity(int p, std::uint64_t seed) {
     Reclaimer message(groups, std::chrono::microseconds(50));
     std::mt19937_64 rng(seed);
     auto draw = [&rng](int k) { return static_cast<int>(rng() % static_cast<std::uint64_t>(k)); };
+    auto seen = [&] {
+      MovingRun so_far = out;
+      so_far.add(groups.report(), true);
+      return so_far.all_seen(p);
+    };
     const pmtest::block_pool::TimeBound on(5.0 * kBoundS * kSlow);
-    for (int b = 0; b < 400 || (!out.all_seen(p) && on.left()); ++b) {
+    for (int b = 0; b < 400 || (!seen() && on.left()); ++b) {
+      if (groups.interval().out()) {
+        out.add(groups.report(), false);
+        pool.stop();
+        prepare();
+      }
       if (b % 3 == 1) {
         REQUIRE(has_room(groups));
         MovedCounter::pass(1.0);
@@ -1752,12 +1862,11 @@ MovingRun moving_identity(int p, std::uint64_t seed) {
       for (int w = 2; w < p; ++w) same = same && groups.place(w) == groups.place(1);
       if (!same) ++out.mixed;
       ++out.blocks;
-      out.report = groups.report();
       if (b % 8 == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));
       wd.tick();
     }
     message.stop();
-    out.report = groups.report();
+    out.add(groups.report(), true);
     pool.stop();
     CHECK(groups.release() == Status::ok);
     CHECK(world.members() == 0);
@@ -1780,13 +1889,12 @@ TEST_CASE("workgroups: the twin's bits at every P with the membership moving and
   const int top = rt_participants(kTsan ? 4 : 8);
   for (int p = 1; p <= top; ++p) {
     const MovingRun r = moving_identity(p, 630U + static_cast<std::uint64_t>(p));
-    WARN("identity at P = " << p << ", the membership moving: " << r.blocks << " blocks, " << r.moved
-                            << " changes, " << r.together << " blocks with workers together, " << r.mixed
-                            << " with them apart; joins " << r.report.ring.joins + r.report.interval.joins
-                            << " (failed " << r.report.ring.join_failures + r.report.interval.join_failures
-                            << "), starts " << r.report.interval.started << " (failed "
-                            << r.report.interval.start_failures << "), finishes failed "
-                            << r.report.interval.finish_failures << ", missed " << r.report.missed);
+    WARN("identity at P = " << p << ", the membership moving: " << r.blocks << " blocks, " << r.prepares
+                            << " prepares, " << r.moved << " changes, " << r.together
+                            << " blocks with workers together, " << r.mixed
+                            << " with them apart; the interval"
+                            << " driven in " << r.driven << "; failed joins " << r.failed_joins << ", starts "
+                            << r.failed_starts << ", finishes " << r.failed_finishes);
     CHECK(r.all_seen(p));
   }
 }
@@ -1796,9 +1904,8 @@ TEST_CASE("workgroups: the twin's bits at every P with the membership moving and
 // allocation or free; on macOS no system call and no page fault of the task over participant 0's windows),
 // at most one wake per block on the audio thread and one park per worker; and the calls a worker may make
 // besides (ADR-0003 5.8: a join at its start, the driver's start and finish once each per block, a leave at
-// its stop) are made, on real intervals, all of them outside the regions. Method: run_rt_instance with the
-// workgroups around the pool, twice; a system call or a fault in a window counts if it recurs in the same
-// block of both runs (another thread of the task can land in one window).
+// its stop) are made, on real intervals, all of them outside the regions. Method: run_rt_instances with the
+// workgroups around the pool: twice and more, the windows judged as the pool's own case judges them.
 TEST_CASE("workgroups: the probe from block one, the named calls outside every region",
           "[workgroups][probe][rt][tsan]") {
   using pmtest::rt::Probe;
@@ -1808,8 +1915,8 @@ TEST_CASE("workgroups: the probe from block one, the named calls outside every r
   if (top > 2) ps.push_back(top);
   for (const int p : ps) {
     INFO("P = " << p);
-    std::vector<pmtest::rt_pool::RtRun> runs;
-    for (int again = 0; again < 2; ++again) {
+    // One instance with the workgroups around its pool, and the checks every instance must pass.
+    auto instance = [p] {
       CallLog log(1U << 14U);
       std::unique_ptr<WorkerMarks> marks;
       OsGroups groups(LoggedGroupTraits<OsGroupTraits>{OsGroupTraits{}, &log},
@@ -1827,8 +1934,7 @@ TEST_CASE("workgroups: the probe from block one, the named calls outside every r
         const std::uint64_t now = mach_absolute_time();
         if (groups.wants_stamps()) pool.set_block_timing(BlockTiming{now, now + ticks(kPeriodS)});
       };
-      runs.push_back(pmtest::rt_pool::run_rt_instance(p, hooks));
-      const pmtest::rt_pool::RtRun& run = runs.back();
+      const pmtest::rt_pool::RtRun run = pmtest::rt_pool::run_rt_instance(p, hooks);
       CHECK(groups.release() == Status::ok);
       CHECK(run.refused == 0);
       CHECK(run.late == 0);
@@ -1853,18 +1959,17 @@ TEST_CASE("workgroups: the probe from block one, the named calls outside every r
         CHECK(c.wakes_in_region + c.parks_in_region + c.extra_wakes + c.extra_parks == 0);
         CHECK(c.regions == run.blocks);
       }
-    }
-    std::array<std::uint64_t, 4> calls = runs[0].window.call_blocks, faults = runs[0].window.fault_blocks;
-    for (std::size_t i = 0; i < calls.size(); ++i) {
-      calls[i] &= runs[1].window.call_blocks[i];
-      faults[i] &= runs[1].window.fault_blocks[i];
-    }
-    if (Probe::exact_syscalls()) CHECK_FALSE(pmtest::rt_pool::any_window(calls));
-    if (Probe::exact_faults()) CHECK_FALSE(pmtest::rt_pool::any_window(faults));
+      return run;
+    };
+    const pmtest::rt_pool::RtRuns all = pmtest::rt_pool::run_rt_instances(instance);
+    const pmtest::rt::WindowCounts &first = all.runs[0].window, &fresh = all.fresh().window;
+    if (Probe::exact_syscalls()) CHECK_FALSE(all.calls_recur);
+    if (Probe::exact_faults()) CHECK_FALSE(all.faults_recur);
     std::printf(
-        "[P6.3 real time] P = %d, in the private interval: %d blocks; windows %ld, system calls %ld, "
-        "faults %ld\n",
-        p, runs[1].blocks, runs[1].window.windows, runs[1].window.syscalls, runs[1].window.faults);
+        "[P6.3 real time] P = %d, in the private interval: a fresh instance of %d blocks: windows %ld, "
+        "system calls %ld, faults %ld (the instance before it: %ld and %ld); %zu instances\n",
+        p, all.fresh().blocks, fresh.windows, fresh.syscalls, fresh.faults, first.syscalls, first.faults,
+        all.runs.size());
   }
 }
 
@@ -2043,7 +2148,8 @@ TEST_CASE("workgroup ring: an audio thread, its workers and a message thread, al
   FakeDispatch world;
   std::vector<FakeGroup*> g;
   for (int i = 0; i < 32; ++i) g.push_back(world.host_create());
-  std::uint64_t delivered = 0;  // the audio thread's; read once it has stopped
+  std::uint64_t delivered = 0;  // the audio thread's, as the next; read once it has stopped
+  int ran = 0;                  // blocks run
   GroupsReport r;
   {
     FakeRig rig(p, world);
@@ -2069,6 +2175,7 @@ TEST_CASE("workgroup ring: an audio thread, its workers and a message thread, al
         (void)rig.pool.run(nop, p);
         for (int i = 0; i < 200; ++i) pm::rt::cpu_relax();
         rig.pool.end_block();
+        ++ran;
         wd.tick();
       }
     });
@@ -2086,7 +2193,7 @@ TEST_CASE("workgroup ring: an audio thread, its workers and a message thread, al
   CHECK(world.members() == 0);
   CHECK(world.held_by_us() == 0);
   CHECK(world.breaches() == no_breach);
-  WARN("the ring at full speed, P = " << p << ": " << r.ring.changes << " deliveries in " << blocks
+  WARN("the ring at full speed, P = " << p << ": " << r.ring.changes << " deliveries in " << ran
                                       << " blocks, " << r.ring.joins << " joins, " << r.ring.reclaimed
                                       << " slots reclaimed while it ran");
 }

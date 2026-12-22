@@ -16,11 +16,12 @@
 //            kMaxChanges changes in a second, the ring gives up until reopen(): every worker is told to
 //            leave, and what is delivered meanwhile is dropped.
 // ENFORCED:  test: test_workgroups.cpp's "workgroup ring: ..." and "membership: ..." cases, on fake traits
-//            that record every call with its thread (no release on the audio thread; no join or leave of a
-//            released workgroup; slots that parked workers never joined reclaimed; the ring full, and
-//            hurried) and on real workgroups with workers running jobs while the "device" changes, with the
-//            ring's reference the last one among them; its stress case under ThreadSanitizer; the mutants
-//            W12 (a slot reclaimed while a worker is in it) and W15 (the audio thread releasing the
+//            that record every call with its thread (no release on the audio thread or a worker; no join or
+//            leave of a released workgroup; slots that parked workers never joined reclaimed; the ring full,
+//            and hurried) and on real workgroups with workers running jobs while the "device" changes, with
+//            the ring's reference the last one among them; its stress case under ThreadSanitizer, on a Mac
+//            (scripts/ci_local.sh tsan: CI's ThreadSanitizer job is Linux's, which has no workgroups); the
+//            mutants W12 (a slot reclaimed while a worker is in it) and W15 (the audio thread releasing the
 //            workgroup it replaces), checked patches of this file (scripts/mutants) that those cases must
 //            fail, W15 under RealtimeSanitizer too, which reports the free; static: push, target, changed,
 //            sync_self, join_self and leave_self are PM_NONBLOCKING, compiled from a nonblocking function
@@ -157,9 +158,10 @@ struct OsGroupTraits {
   /// The slot holds this workgroup. Its reference keeps the address from being another's.
   [[nodiscard]] static bool same(Stored s, Group g) noexcept PM_NONBLOCKING { return s == g; }
 
-  // Calls that do not block but carry no annotation, so that -Wfunction-effects needs the marks: the retain
-  // (ADR-0003 5.6: "a retain, no heap"), and the join and the leave, documented as real-time safe (5.2's P6
-  // note, item (e)). RealtimeSanitizer stays on in all three: it would report a free or a lock.
+  // Calls that do not block but carry no annotation, so that -Wfunction-effects needs the marks (their second
+  // use in escape.hpp): the retain (ADR-0003 5.6: "a retain, no heap"), and the join and the leave,
+  // documented as real-time safe (5.2's P6 note, item (e)). RealtimeSanitizer stays on in all three: it would
+  // report a free or a lock.
   PM_POOLS_ESCAPE_BEGIN
   /// Into an empty slot: one more reference to `g`.
   static void store(Stored& slot, Group g) noexcept PM_NONBLOCKING {

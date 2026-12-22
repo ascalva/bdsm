@@ -10,17 +10,19 @@
 //            its start, at a wake that finds the ring moved or the interval given up, and at its stop),
 //            never inside a region or a job, and tries a join that failed again only when the ring has moved
 //            once more; the driver starts and finishes the private interval once each per block it joins,
-//            with the block's stamps, only while it is in that interval itself; every worker is in none by
-//            the time its thread returns; prepare() and release() refuse while a worker runs.
+//            with the block's stamps, only while it is in that interval itself; no worker stays in that
+//            interval when nobody can drive it; every worker is in none by the time its thread returns;
+//            prepare() and release() refuse while a worker runs.
 // ENFORCED:  test: test_workgroups.cpp's "membership: ..." cases (the whole sequence interval, ring, null,
 //            ring, stop, with workers asleep through it; joins that fail; the interval given up after 8
-//            failed blocks; the teardown orders; a random life with random failures, no rule of libdispatch
-//            broken in any of them, by the fake traits' record), "workgroups: the twin's bits ..." (Level 0
-//            with the membership moving under the jobs) and "workgroups: the probe ..." (nothing in a
-//            region; the named calls outside it); static: block_entry, block_exit, push and wants_stamps
-//            are PM_NONBLOCKING, compiled from a nonblocking function (pools/workgroups/header_check.cpp),
-//            and RealtimeSanitizer watches them run in CI's macos-pools job; convention: declared before the
-//            pool it is given to, so that it outlives the workers.
+//            failed blocks, or when its driver cannot come back; the teardown orders; a random life with
+//            random failures, no rule of libdispatch broken in any of them, by the fake traits' record),
+//            "workgroups: the twin's bits ..." (Level 0 with the membership moving under the jobs) and
+//            "workgroups: the probe ..." (nothing in a region; the named calls outside it); static:
+//            block_entry, block_exit, push and wants_stamps are PM_NONBLOCKING, compiled from a nonblocking
+//            function (pools/workgroups/header_check.cpp), and RealtimeSanitizer watches them run in CI's
+//            macos-pools job; convention: declared before the pool it is given to, so that it outlives the
+//            workers.
 // SEE:       ADR-0003 5.6 (the AU's, the Standalone's and the VST3's workgroups), 5.8 and 5.2's P6 note of
 //            2026-12-20, items (d), (e) and (h) (the calls a worker may make, and who drives); the P6
 //            plan's P6.3 and question 10 (the private interval as every format's initial state);
@@ -35,7 +37,8 @@
 // From then on the ring's word decides, read at each wake (one load, if it has not moved):
 //
 //   the ring says             the worker goes to
-//   interval                  the private interval; none, if that was given up, was never made, or refuses it
+//   interval                  the private interval; none, if that was given up, was never made, has no
+//                             driver, or refuses it
 //   a slot's workgroup        that workgroup; none, if the join fails (the device has gone, for one)
 //   nothing (it gave up)      none, until the next prepare
 //
@@ -53,9 +56,13 @@
 //   block_exit(w, facts)            finish, if that start succeeded
 //   park
 //
+// Undriven, the interval is worse than none (work_interval.hpp). So if nobody can drive it, nobody is in it:
+// if no worker could join it at the start there is no driver, and no worker goes there later; and if the
+// driver cannot come back to it from the host's workgroup, the interval is given up, until the next prepare.
+//
 // The stamps are the front end's, given to the pool before each block (set_block_timing), and only wanted
-// while the workers belong in the interval: wants_stamps() tells the front end. Blocks the interval does not
-// cover are counted, by why:
+// while the workers belong in the interval: wants_stamps() tells the front end. The blocks it does not cover
+// meanwhile are counted, by why:
 //
 //   missed         the driver was not in the block: it rested, was not admitted, or slept past its end
 //   unstamped      the block's facts carried no stamps
@@ -63,8 +70,8 @@
 //
 // The driver sees a block it slept through only as a gap in the blocks' numbers (BlockInfo::seq) at its next
 // one, so what it missed after its last block is not counted; and a block on the caller alone (a cap of one,
-// or no worker admitted) has no number and is not a missed one. None of this can change a result: a worker
-// outside any workgroup runs the same units, only later under load.
+// or no worker admitted) has no number and is not a missed one. None of this can change a result: wherever a
+// worker is, it runs the same units, only sooner or later.
 //
 // Whose thread is whose. prepare() and release() run where the host prepares and releases the plug-in, with
 // the pool stopped: the message thread in most hosts, another ordinary thread in some, never a real-time one
@@ -124,7 +131,7 @@ struct GroupsReport {
   int in_host = 0;                 ///< running workers in the host's workgroup
   int width = 0;                   ///< PrivateInterval::width(): the threads the system recommends for it
   int driver = 0;                  ///< the private interval's driver; 0: none
-  bool interval_out = false;       ///< the private interval was given up (PrivateInterval::out)
+  bool interval_out = false;       ///< the private interval was given up, until the next prepare
   RingOut ring_out = RingOut::no;  ///< why the ring gave up, if it has
   std::uint64_t missed = 0;        ///< blocks the driver was not in, while it was in the interval
   std::uint64_t unstamped = 0;     ///< blocks it joined there whose facts carried no stamps
@@ -194,12 +201,13 @@ class Membership final : public WorkerGroups {
   /// The next block's stamps are of use: its workers belong in the private interval, and it has a driver.
   /// The front end then gives the pool the block's start and deadline (BlockPool::set_block_timing).
   [[nodiscard]] bool wants_stamps() const noexcept PM_NONBLOCKING {
-    return ring_.target().ask == RingAsk::interval && interval_.driver() != 0 && !interval_.out();
+    return ring_.target().ask == RingAsk::interval && drivable();
   }
 
   // -- The pool's calls (block_pool.hpp's WorkerGroups) -----------------------------------------------------
 
-  /// Worker w's start: into the private interval, if it is real time.
+  /// Worker w's start: into the private interval, if it is real time and the interval was not given up (a
+  /// pool started again without a new prepare).
   void worker_started(int w, bool realtime) noexcept override {
     running_.fetch_add(1, std::memory_order_relaxed);
     Worker& me = workers_[index(w)];
@@ -208,7 +216,7 @@ class Membership final : public WorkerGroups {
     me.driving = false;
     me.last_seq = 0;
     ring_.begin_self(w);
-    if (realtime) join_interval(w, me);
+    if (realtime && !interval_.out()) join_interval(w, me);
   }
 
   /// Every worker has started: the driver chosen.
@@ -297,10 +305,14 @@ class Membership final : public WorkerGroups {
     n.store(n.load(std::memory_order_relaxed) + k, std::memory_order_relaxed);
   }
 
-  /// Worker w into the private interval, from none; it stays in none if there is no interval, if it was
-  /// given up, or if the join fails.
+  /// The private interval has a driver and was not given up: it is worth being in.
+  [[nodiscard]] bool drivable() const noexcept PM_NONBLOCKING {
+    return interval_.driver() != 0 && !interval_.out();
+  }
+  /// Worker w into the private interval, from none; it stays in none if there is no interval or the join
+  /// fails.
   void join_interval(int w, Worker& me) noexcept PM_NONBLOCKING {
-    if (interval_.out() || interval_.join_self(w) != 0) return;
+    if (interval_.join_self(w) != 0) return;
     me.place.store(Workgroup::interval, std::memory_order_release);
   }
   /// Worker w out of whichever workgroup it is in.
@@ -327,12 +339,16 @@ class Membership final : public WorkerGroups {
       return;
     }
     ring_.sync_self(w, [this, w, &me](const RingTarget& to) noexcept PM_NONBLOCKING {
+      const bool interval = to.ask == RingAsk::interval && drivable();
       // Still in the interval, and wanted there: the ring came and went while it slept.
-      const bool stays = to.ask == RingAsk::interval && !interval_.out() &&
-                         me.place.load(std::memory_order_relaxed) == Workgroup::interval;
-      if (stays) return;
+      if (interval && me.place.load(std::memory_order_relaxed) == Workgroup::interval) return;
       leave(w, me);
-      if (to.ask == RingAsk::interval) join_interval(w, me);
+      if (interval) {
+        join_interval(w, me);
+        // Its driver could not come back: the others leave it at their next wake, or never go there.
+        if (w == interval_.driver() && me.place.load(std::memory_order_relaxed) == Workgroup::none)
+          interval_.give_up();
+      }
       if (to.ask == RingAsk::group && ring_.join_self(w, to.slot) == 0)
         me.place.store(Workgroup::host, std::memory_order_release);
     });

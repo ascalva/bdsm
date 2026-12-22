@@ -1981,7 +1981,6 @@ namespace {
 
 using pmtest::rt::Probe;
 using pmtest::rt::ThreadCounts;
-using pmtest::rt_pool::any_window;
 using pmtest::rt_pool::RtRun;
 using pmtest::rt_pool::run_rt_instance;
 
@@ -1992,7 +1991,7 @@ using pmtest::rt_pool::run_rt_instance;
 // system call and, in a fresh instance, no page fault), per block id at most one wake on the audio thread
 // and one park per worker, both outside regions; on macOS the task's counts over participant 0's windows
 // (after the wake, every worker in, closed before end_block), judged where a block recurs in every fresh
-// instance (as test_pool.cpp judges them); the twin's bits. Method: run_rt_instance, twice and more.
+// instance (as test_pool.cpp judges them); the twin's bits. Method: run_rt_instances: twice and more.
 TEST_CASE("realtime pool: the probe from block one in a fresh instance at P = 2 and min(4, the cores)",
           "[rt_pool][probe][rt][tsan]") {
   const int top = rt_participants(4);
@@ -2001,23 +2000,9 @@ TEST_CASE("realtime pool: the probe from block one in a fresh instance at P = 2 
   if (top > 2) ps.push_back(top);
   for (const int p : ps) {
     INFO("P = " << p);
-    const RtRun first = run_rt_instance(p);
-    const RtRun fresh = run_rt_instance(p);
-    bool calls_recur = true, faults_recur = true;
-    if (Probe::task_wide_counts()) {
-      std::array<std::uint64_t, 4> calls = fresh.window.call_blocks;
-      std::array<std::uint64_t, 4> faults = fresh.window.fault_blocks;
-      for (int again = 0; again < 2 && (any_window(calls) || any_window(faults)); ++again) {
-        const RtRun rerun = run_rt_instance(p);
-        for (std::size_t i = 0; i < calls.size(); ++i) {
-          calls[i] &= rerun.window.call_blocks[i];
-          faults[i] &= rerun.window.fault_blocks[i];
-        }
-      }
-      calls_recur = any_window(calls);
-      faults_recur = any_window(faults);
-    }
-    for (const RtRun* run : {&first, &fresh}) {
+    const pmtest::rt_pool::RtRuns all = pmtest::rt_pool::run_rt_instances([p] { return run_rt_instance(p); });
+    const RtRun& fresh = all.fresh();
+    for (const RtRun* run : {&all.runs[0], &fresh}) {
       const bool is_fresh = run == &fresh;
       INFO((is_fresh ? "a fresh instance" : "the first instance") << ", " << run->blocks << " blocks");
       CHECK(run->refused == 0);
@@ -2048,8 +2033,8 @@ TEST_CASE("realtime pool: the probe from block one in a fresh instance at P = 2 
       }
     }
     if (Probe::task_wide_counts() && fresh.window.measured) {
-      if (Probe::exact_syscalls() && calls_recur) CHECK(fresh.window.syscalls == 0);
-      if (Probe::exact_faults() && faults_recur) CHECK(fresh.window.faults == 0);
+      if (Probe::exact_syscalls() && all.calls_recur) CHECK(fresh.window.syscalls == 0);
+      if (Probe::exact_faults() && all.faults_recur) CHECK(fresh.window.faults == 0);
     }
     std::printf(
         "[P6.2 real time] P = %d: fresh instance %d blocks; windows %ld, system calls %ld, faults %ld\n", p,
