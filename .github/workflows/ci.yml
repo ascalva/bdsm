@@ -288,7 +288,7 @@ jobs:
           cmake --preset rtsan -DPM_WERROR=ON
           grep "PM_HAS_WFUNCTION_EFFECTS:INTERNAL=1" build/rtsan/CMakeCache.txt
       - name: Build
-        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups mutant_W15 pm_pool_facts
+        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups mutant_W15 pm_workgroup_bench pm_pool_facts
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
         run: build/rtsan/tests/cpp/pm_pool_facts
@@ -300,6 +300,9 @@ jobs:
           build/rtsan/tests/cpp/test_realtime_pool
           build/rtsan/tests/cpp/test_workgroups
           ctest --preset rtsan -R '^mutant_W15_free$'
+      - name: The workgroup calls' cost on this runner (report-only)
+        continue-on-error: true
+        run: build/rtsan/tests/cpp/pm_workgroup_bench --rounds 1
 
   # ThreadSanitizer (ADR-0003 7.4): the tsan preset runs the tsan label only: the threaded tests (the
   # region probe's participants, P1.1a), the planted race as an expected failure (ctest passes it on

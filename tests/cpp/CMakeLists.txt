@@ -147,6 +147,15 @@ if(TARGET pm_pools_workgroups)
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+  # pm_workgroup_bench (workgroup_bench.cpp): what the workers' workgroup calls cost, report-only, run by
+  # hand; workgroup_bench_smoke runs one tiny round, so that it keeps building and running.
+  add_executable(pm_workgroup_bench workgroup_bench.cpp)
+  target_link_libraries(pm_workgroup_bench PRIVATE pm::pools_workgroups pm_warnings)
+  if(PM_HAS_WFUNCTION_EFFECTS)
+    target_compile_options(pm_workgroup_bench PRIVATE -Werror=function-effects)
+  endif()
+  add_test(NAME workgroup_bench_smoke COMMAND pm_workgroup_bench --smoke)
+  set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
 endif()
 
 # The mutant W7 (the P6 plan, P6.2): a real-time pool instantiated with ParkWait, a policy that parks,
