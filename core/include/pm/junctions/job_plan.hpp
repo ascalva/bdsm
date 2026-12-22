@@ -380,9 +380,9 @@ struct TrailNames {
   int after_job;  ///< the name after_job
 };
 /// A hooks type's members and TrailNames' in one class, which nothing makes an object of: a name both have is
-/// ambiguous here, whatever Hooks calls by it (a template or not, its parameters, its access).
+/// ambiguous here, whatever Hooks, const or not, calls by it (a template or not, its parameters, its access).
 template <class Hooks>
-struct HooksBesideTrailNames : Hooks, TrailNames {
+struct HooksBesideTrailNames : std::remove_cv_t<Hooks>, TrailNames {
  protected:
   /// Declared alone, never defined: an implicit one would be public, which draws a warning where Hooks has
   /// virtual functions (an interface, its own destructor protected).

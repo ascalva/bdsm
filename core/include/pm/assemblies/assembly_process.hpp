@@ -157,9 +157,9 @@ struct StepsName {
   int stepped;  ///< the name stepped
 };
 /// An observer's members and StepsName's in one class, which nothing makes an object of: a name both have is
-/// ambiguous here, whatever the observer calls by it.
+/// ambiguous here, whatever the observer, const or not, calls by it.
 template <class Observer>
-struct ObserverBesideStepsName : Observer, StepsName {
+struct ObserverBesideStepsName : std::remove_cv_t<Observer>, StepsName {
  protected:
   ~ObserverBesideStepsName();  ///< declared alone, never defined (as job_plan.hpp's HooksBesideTrailNames)
 };
