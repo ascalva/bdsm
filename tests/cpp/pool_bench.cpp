@@ -3,7 +3,7 @@
 //            (timed_spin.hpp) on this machine and prints the minimum and the median of: per pool of P6.1's
 //            two (BlockPool<SpinWait>, OfflinePool) and worker count, start() and stop(); begin_block's
 //            cost on the caller when it wakes parked workers, and in back-to-back blocks with and without
-//            its notify_all; how long after begin_block began the first and the last worker enter the
+//            its wake; how long after begin_block began the first and the last worker enter the
 //            block's job; the offline pool's second wake (run()'s rejoin), on the caller and until its
 //            workers enter the job it wakes them for; and, in back-to-back blocks, the rest rule's rests
 //            per second and the share of the workers' blocks they cost; then P6.2's real-time pool: a
@@ -28,20 +28,21 @@
 //
 // What is measured, and why. A block pool costs the audio thread three things the job code does not
 // show: making and stopping its workers (off the audio thread, at prepare and release), waking them at
-// a block's start (begin_block's one notify_all, made only if a worker counted itself as a sleeper),
+// a block's start (begin_block's one wake, made only if a worker counted itself as a sleeper),
 // and, in an offline pool, a second wake per block for workers that parked between jobs. The rest rule
 // (a worker that has not blocked for 100 ms sits a block out) costs back-to-back blocks some of their
 // workers. None of these is a number of record before the pools' own measurement session (the P6
 // plan's P6.7); here they are measured at the machine's normal load, so that a later change can be
 // compared with them.
 //
-// A wake, and a system call. begin_block calls notify_all when the sleeper count is above 0, which
-// covers a worker in its wait and one that has just counted itself and will find the block open
-// without waiting (the fence pairing lets both happen). The library makes the system call
-// (__ulock_wake on macOS, FUTEX_WAKE on Linux) only if a thread is in the wait: it counts its waiters.
-// So begin_block costs a system call when its workers have parked (idle time between blocks, the usual
-// case) and almost nothing in back-to-back blocks, where its workers are between two blocks; the
-// report keeps the two apart.
+// A wake, and a system call. begin_block wakes when the sleeper count is above 0, which covers a worker
+// in its wait and one that has just counted itself and will find the block open without waiting (the
+// fence pairing lets both happen). On macOS the wake is the library's notify_all, which makes its system
+// call (__ulock_wake) only if a thread is in the wait: it counts its waiters. On Linux it is the futex
+// call itself, a system call either way. So begin_block costs a system call when its workers have parked
+// (idle time between blocks, the usual case) and almost nothing in back-to-back blocks, where they find
+// the next block as they check the word, before they count themselves (Linux) or as the library polls it
+// (macOS); the report keeps the two apart.
 //
 // P6.1's measurements, per pool (BlockPool<SpinWait>, OfflinePool) and worker count W (participants
 // W + 1; the spin pool only where W + 1 fits the usable CPUs, where a pure spin cannot stall):
@@ -55,7 +56,7 @@
 //                parked early (its 2 ms spin passed): run() until fn starts
 //                on the caller, and each worker's entry into that job
 //   back to back blocks of 500 us, each begun as the last ends, for --seconds:     as many as fit
-//                begin_block's time with and without notify_all; rests
+//                begin_block's time with and without its wake; rests
 //                per second per worker; the workers' blocks lost to rests
 //
 // P6.2's, on the timed spin and the real-time pool RealtimePool<TimedSpin>, at P = 2-4 (--rt-workers,
@@ -66,8 +67,8 @@
 //                as participant 0 waits at a timed site, on one thread, under  check count
 //                SpinWait and under TimedSpin at 16, 64 and 256 lazy checks
 //   the job      a block of one 32-sample synthetic job (job_fixture.hpp),     --synth-blocks
-//                back to back, under the same four policies: its time; and
-//                TimedSpin's cost per timed wait, from the round's medians
+//                back to back, under the same four policies: its time; the
+//                timed waits in it; and TimedSpin's median less SpinWait's
 //   paced        a block begun at its period's start (32 to 1,024 samples at   --paced-blocks per
 //                48 kHz), the caller asleep and then spinning until it:        period
 //                begin_block's time, and the last worker's entry into the
@@ -518,9 +519,9 @@ bool rejoin(int workers, int blocks, int round, Report& report) {
 /// Back-to-back blocks for `seconds` on a pool with the default timing (rest_after 100 ms): each block
 /// begun as the last ends, a job that does nothing, and the caller busy until 500 us after the block's
 /// start, so that a worker that joins never parks unless it rests. Timed: every begin_block, apart by
-/// whether it called notify_all (its statistics' wakes) or not. Counted: the rests (those that blocked,
-/// and those retried, from the workers' counts), the blocks the workers sat out (the statistics'
-/// rested), and the notify_all calls. False if the pool refused to start.
+/// whether it woke (its statistics' wakes) or not. Counted: the rests (those that blocked, and those
+/// retried, from the workers' counts), the blocks the workers sat out (the statistics' rested), and the
+/// wakes. False if the pool refused to start.
 template <class Pool>
 bool back_to_back(int workers, double seconds, int round, Report& report) {
   const std::string c = config<Pool>(workers);
@@ -543,12 +544,12 @@ bool back_to_back(int workers, double seconds, int round, Report& report) {
     rested += static_cast<std::uint64_t>(s.rested);
     wakes += static_cast<std::uint64_t>(s.wakes);
     ++blocks;
-    // A block's wake here means its begin_block found the sleeper count above 0 and called notify_all:
-    // a worker that rests is asleep, but one that has just counted itself (it then finds this block open
-    // and does not wait) is counted too. A notify that finds no thread in the wait makes no system call
-    // (the library counts its waiters), so the two costs differ.
-    report.add(s.wakes > 0 ? "begin_block with notify_all, back to back (a worker counted as a sleeper), us"
-                           : "begin_block without notify_all, back to back, us",
+    // A block's wake here means its begin_block found the sleeper count above 0 and woke: a worker that
+    // rests is asleep, but one that has just counted itself (it then finds this block open and does not
+    // wait) is counted too. On macOS a notify that finds no thread in the wait makes no system call (the
+    // library counts its waiters), so the two cost differently; on Linux every wake is one.
+    report.add(s.wakes > 0 ? "begin_block with a wake, back to back (a worker counted as a sleeper), us"
+                           : "begin_block without a wake, back to back, us",
                c, round, us(t0, t1));
   }
   const double elapsed = 1e-9 * static_cast<double>(stamp_ns() - start);
@@ -567,8 +568,7 @@ bool back_to_back(int workers, double seconds, int round, Report& report) {
              static_cast<double>(retries) / elapsed / w);
   report.add("back to back: the workers' blocks sat out to rest, %", c, round,
              blocks == 0 ? 0.0 : 100.0 * static_cast<double>(rested) / (static_cast<double>(blocks) * w));
-  report.add("back to back: begin_block's notify_all calls per second", c, round,
-             static_cast<double>(wakes) / elapsed);
+  report.add("back to back: begin_block's wakes per second", c, round, static_cast<double>(wakes) / elapsed);
   report.add("back to back: blocks per second", c, round, static_cast<double>(blocks) / elapsed);
   return true;
 }
@@ -668,9 +668,9 @@ SynthRun synth_blocks(const char* policy, int workers, int blocks, int round, Re
 }
 
 /// The synthetic job at P = workers + 1 in one round under the four policies in turn; then, per TimedSpin
-/// setting, its timed waits per block and its cost per timed wait: the difference of the round's median
-/// block times over those waits. A rough figure: the medians carry the workers' scheduling too. False if
-/// a pool refused to start.
+/// setting, its timed waits per block and the round's median block time less SpinWait's: everything TimedSpin
+/// adds to a block (the units counted, the counter read as each job starts, the timed waits) and whatever
+/// the workers' scheduling did in between, which is often larger. False if a pool refused to start.
 bool synth_configuration(int workers, int blocks, int round, Report& report) {
   const SynthRun spin = synth_blocks<SpinPool>("SpinWait", workers, blocks, round, report);
   const std::array<SynthRun, 3> timed{synth_blocks<pm::pools::RealtimePool<TimedAt<16>>>(
@@ -687,10 +687,8 @@ bool synth_configuration(int workers, int blocks, int round, Report& report) {
         "TimedSpin, " + std::to_string(lazy[k]) + " lazy checks, W = " + std::to_string(workers);
     report.add("the synthetic job: participant 0's timed waits per block", c, round,
                timed[k].waits_per_block);
-    if (timed[k].waits_per_block > 0.0) {
-      report.add("the synthetic job: TimedSpin's cost per timed wait (from the round's medians), ns", c,
-                 round, 1e3 * (timed[k].median_us - spin.median_us) / timed[k].waits_per_block);
-    }
+    report.add("the synthetic job: TimedSpin's median block less SpinWait's, ns", c, round,
+               1e3 * (timed[k].median_us - spin.median_us));
   }
   return true;
 }

@@ -601,6 +601,8 @@ TEST_CASE(
     all.stops += n.stops;
     all.begins += n.begins;
     all.begins_refused += n.begins_refused;
+    all.admitted += n.admitted;
+    all.joined += n.joined;
     all.ends += n.ends;
     all.jobs += n.jobs;
     all.jobs_refused += n.jobs_refused;
@@ -623,9 +625,11 @@ TEST_CASE(
   }
   WARN("lifecycle fuzz: starts " << all.starts << " (refused " << all.starts_refused << "), stops "
                                  << all.stops << ", blocks " << all.begins << " (refused "
-                                 << all.begins_refused << "), ends " << all.ends << ", jobs " << all.jobs
-                                 << " (refused " << all.jobs_refused << ", nested " << all.nested
-                                 << "), raw refused " << all.raw_refused << ", misuse in a job "
+                                 << all.begins_refused << "), ends " << all.ends
+                                 << " (of blocks that admitted "
+                                 << "a worker " << all.admitted << ", that one joined " << all.joined
+                                 << "), jobs " << all.jobs << " (refused " << all.jobs_refused << ", nested "
+                                 << all.nested << "), raw refused " << all.raw_refused << ", misuse in a job "
                                  << all.misuse_in_job << ", quiesces " << all.quiesces << ", rebinds "
                                  << all.rebinds << ", stamps " << all.stamps);
   CHECK(all.starts > 0);
@@ -634,6 +638,8 @@ TEST_CASE(
   CHECK(all.begins > 0);
   CHECK(all.begins_refused > 0);
   CHECK(all.ends > 0);
+  CHECK(all.admitted > 0);
+  CHECK(all.joined > 0);
   CHECK(all.jobs > 0);
   CHECK(all.jobs_refused > 0);
   CHECK(all.nested > 0);
@@ -1494,12 +1500,15 @@ TEST_CASE(
   const double bound = kJoinBoundS * kSlow;
   {
     using Pool = BlockPool<OfflinePool::Wait, TestHolds>;  // the offline pool, with hold points
-    const int p = std::max(2, std::min(4, max_p()));
+    // No more participants than cores, though the offline pool takes them: after job 2 the workers spin,
+    // on macOS at a higher class than this thread (user-interactive QoS against the default), and with one
+    // on every core this thread could not arm the hold points until one gave up its spin (P = 4 on CI's
+    // 3-vCPU macOS runner: PR #20's first CI run, and PR #23's third, whatever the spin cap).
+    const int p = std::max(2, std::min({4, max_p(), cores()}));
     auto rec = std::make_unique<Recorder>();
     // A spin cap of 100 ms, not the offline pool's 2 ms: after job 2 the workers spin for it before they
     // park early, and the hold points must be armed within it (they sit in the park's loop, which the
-    // rejoin's wake also passes, so they cannot be armed before job 2). On CI's 3-vCPU macOS runner, at
-    // P = 4, the caller missed 2 ms and a worker parked before its hold (PR #20's first CI run).
+    // rejoin's wake also passes, so they cannot be armed before job 2).
     PoolTiming t;
     t.spin_cap_s = 0.1 * kSlow;
     Pool pool(p, no_rest(t));

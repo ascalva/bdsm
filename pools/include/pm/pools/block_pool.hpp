@@ -50,16 +50,16 @@
 //            test_realtime_pool.cpp's cases on RealtimePool<TimedSpin>: the twin's bits with workers
 //            failing their class, pending, held, absent, resting and left out by the budget, and with the
 //            stall detector and the adaptive cap moving the cap; the class pending, matched, failed and
-//            unmatched; the budget across pools; the block's stamps and records; the probe's per-thread
-//            checks from block one; RealtimeSanitizer at P = 1, 2 and min(4, cores); the lifecycle fuzz with
-//            class failures; and the pool's mutants, checked patches of this file (scripts/mutants, W1-W6: a
-//            wake without the sleeper check, the sleepers read before the word's store, quiesce() without
-//            its floor, no rest, a smaller cap published, a dead pool that waits or joins; W8, the wake
-//            outside RealtimeOff, which CI's Linux rtsan job reports; W9, a worker whose class failed
-//            admitted), each of which its case must fail, and W7, a real-time pool instantiated with
-//            ParkWait, which must not compile; review: the fences (ThreadSanitizer models none): the
-//            fence pairing of begin_block and the workers' park, and of run()'s rejoin, and quiesce()'s
-//            seq_cst pair.
+//            unmatched; the budget across pools; the block's stamps and records, a stop inside the block
+//            included; the probe's per-thread checks from block one; RealtimeSanitizer at P = 1, 2 and
+//            min(4, cores); the lifecycle fuzz with class failures; and the pool's mutants, checked patches
+//            of this file (scripts/mutants, W1-W6: a wake without the sleeper check, the sleepers read
+//            before the word's store, quiesce() without its floor, no rest, a smaller cap published, a dead
+//            pool that waits or joins; W8, the wake outside RealtimeOff, which CI's Linux rtsan job reports;
+//            W9, a worker whose class failed admitted), each of which its case must fail, and W7, a
+//            real-time pool instantiated with ParkWait, which must not compile; review: the fences
+//            (ThreadSanitizer models none): the fence pairing of begin_block and the workers' park, and of
+//            run()'s rejoin, and quiesce()'s seq_cst pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
 //            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (b) the timed spin, (c) and
 //            (f) the class, (i) the rest rule, (j) the offline pool's parks and wakes and (k) the records),
@@ -242,8 +242,11 @@
 // are stopped and joined; found by apply_caller_class, none is ready any more, and they sleep, parked,
 // until the owner's stop(). They are not stopped there, because blocks may be running, and stop() writes
 // the caller's own state.
-// On Linux a real-time pool starts at most the usable CPUs less one workers, so spinning FIFO
-// participants never outnumber the CPUs (PL7 in the P6 plan).
+// On Linux a pool of real-time workers has at most the usable CPUs less one participants, the caller
+// among them (so start() takes at most the usable CPUs less two workers): one CPU stays free of its
+// spinning FIFO threads. A FIFO thread runs until it blocks, and one of equal priority never takes its
+// core, so with a FIFO thread on every CPU one more anywhere (another image's pool, the host's) could keep
+// a participant off its core while the others spin for it (PL7 in the P6 plan).
 //
 // The budget (ADR-0003 5.5). A ProcessBudget is one process-wide count of the workers every real-time
 // pool of the process may admit at once (the performance cores less one, in production): begin_block
@@ -435,8 +438,9 @@ struct BlockStats {
   int joined = 0;    ///< of them, those that joined the block (their records say so)
   int rested = 0;    ///< of them, those that sat it out to rest (the rest rule)
   int absent = 0;    ///< admitted - joined - rested: late past the block's end, or gone
-  /// The notify_all calls the caller made in the block (begin_block's, and run()'s rejoin): one whenever
-  /// a worker had counted itself as a sleeper, which is a system call only if a worker is in its wait.
+  /// The wakes the caller made in the block (begin_block's, and run()'s rejoin): one whenever a worker had
+  /// counted itself as a sleeper. On Linux each is a system call (FUTEX_WAKE), whether or not a worker is
+  /// in its wait yet; elsewhere the library makes one only if a worker is.
   int wakes = 0;
   BlockKind kind = BlockKind::step;  ///< the block's kind: always step
   /// The units each participant began in the block (UnitCount or TimedSpin; 0 under a policy without
@@ -743,8 +747,9 @@ static_assert(sizeof(std::atomic<std::uint32_t>) == sizeof(std::uint32_t) &&
 }
 
 /// Wakes every worker parked on `word`: FUTEX_WAKE on Linux (the park's own call: libstdc++'s notify
-/// would skip it, its waiter table empty), notify_all elsewhere. A system call when someone waits. Its
-/// callers are the escapes below (on the audio thread) and stop() (off it).
+/// would skip it, its waiter table empty), always a system call, waiter or not; notify_all elsewhere, a
+/// system call only when someone waits. Its callers are the escapes below (on the audio thread) and
+/// stop() (off it).
 inline void wake_word(std::atomic<std::uint32_t>& word) noexcept {
 #if defined(__linux__)
   syscall(SYS_futex, reinterpret_cast<std::uint32_t*>(&word), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr,
@@ -823,13 +828,13 @@ class BlockPool final : public rt::Executor {
   /// thread, outside any DenormalGuard, between blocks. Refused, making nothing: a dead pool, a pool whose
   /// workers run, or a block open (not_ready); workers outside 0 .. max_participants() - 1,
   /// ThreadClass::realtime in a parking pool, on Linux more real-time workers than the usable CPUs less
-  /// one, or a setup check_setup refuses (invalid_argument). If the system refuses a thread, the workers
-  /// already made are stopped and joined and the refusal is returned (status_from_pthread's mapping):
-  /// the pool is then stopped; Linux's EPERM for the real-time class also sets class_unmatched (the
-  /// overview's real-time pool). Then each worker's class: an interactive worker whose class read back is
-  /// ready at once, one whose did not stays out (class_failed); real-time workers are pending until
-  /// apply_caller_class, and if none took its pending class (macOS), they are stopped, class_unmatched is
-  /// set and not_ready returned. Clears an earlier start's class_unmatched.
+  /// two (the overview: one CPU is left free), or a setup check_setup refuses (invalid_argument). If the
+  /// system refuses a thread, the workers already made are stopped and joined and the refusal is returned
+  /// (status_from_pthread's mapping): the pool is then stopped; Linux's EPERM for the real-time class also
+  /// sets class_unmatched (the overview's real-time pool). Then each worker's class: an interactive worker
+  /// whose class read back is ready at once, one whose did not stays out (class_failed); real-time workers
+  /// are pending until apply_caller_class, and if none took its pending class (macOS), they are stopped,
+  /// class_unmatched is set and not_ready returned. Clears an earlier start's class_unmatched.
   [[nodiscard]] Status start(const WorkerSetup& setup, int workers) noexcept {
     if (forked_since(born_) || workers_.load(std::memory_order_relaxed) > 0 || gate_.open()) {
       return Status::not_ready;
@@ -840,9 +845,9 @@ class BlockPool final : public rt::Executor {
     const Status checked = check_setup(setup);
     if (checked != Status::ok) return checked;
 #if defined(__linux__)
-    // Spinning SCHED_FIFO participants never outnumber the CPUs (PL7 in the P6 plan): the caller and
-    // its workers at most the usable CPUs.
-    if (setup.cls == ThreadClass::realtime && workers > std::max(read_topology().usable_cpus - 1, 0)) {
+    // Spinning SCHED_FIFO participants, the caller among them, at most the usable CPUs less one (the
+    // overview; PL7 in the P6 plan).
+    if (setup.cls == ThreadClass::realtime && workers > std::max(read_topology().usable_cpus - 2, 0)) {
       return Status::invalid_argument;
     }
 #endif
@@ -1023,6 +1028,7 @@ class BlockPool final : public rt::Executor {
     open_.budget = admitted > 0 ? budget : nullptr;  // end_block returns the grant
     if (admitted == 0) return Status::ok;
     const std::uint64_t mask = lowest_bits(ready, admitted);
+    open_.admit_mask = mask;
     // 4. The facts, into the slot of the block before last (the overview: two slots). The release fence
     //    comes first: a worker whose field load sees one of these stores also sees, after its acquire
     //    fence, every store before this fence (block seq - 1's word among them), so its re-check
@@ -1071,9 +1077,10 @@ class BlockPool final : public rt::Executor {
       open_.budget->release(open_.admitted);
       open_.budget = nullptr;
     }
-    // 2. The statistics: each worker's record counts only if it carries this block's seq (acquire: then
-    //    its role, join stamp and units, written before the seq, are its own for this block). A record a
-    //    worker writes after this read is the next reader's, under its own seq.
+    // 2. The statistics: each admitted worker's record counts only if it carries this block's seq (acquire:
+    //    then its role, join stamp and units, written before the seq, are its own for this block). A record
+    //    a worker writes after this read is the next reader's, under its own seq. The admitted workers, not
+    //    the running ones: after a stop() inside the block none runs, but their records stand.
     BlockStats& s = last_;
     s.id = open_.id;
     s.seq = open_.seq;
@@ -1097,26 +1104,23 @@ class BlockPool final : public rt::Executor {
     s.p0.job_excess_s = static_cast<double>(p0.job_excess.load(std::memory_order_relaxed)) * tick_s_;
     s.p0.total_s = static_cast<double>(p0.total.load(std::memory_order_relaxed)) * tick_s_;
     s.p0.waits = p0.waits.load(std::memory_order_relaxed);
-    if (open_.seq != 0) {
-      const int running = workers_.load(std::memory_order_relaxed);
-      for (int w = 1; w <= running; ++w) {
-        const auto i = static_cast<std::size_t>(w);
-        const ParticipantRecord& r = records_[i];
-        if (r.seq.load(std::memory_order_acquire) != open_.seq) continue;
-        const RecordRole role = r.role.load(std::memory_order_relaxed);
-        if (role == RecordRole::joined) {
-          ++s.joined;
-          s.units[i] = r.clock.units.load(std::memory_order_relaxed);
-          if (s.timed) {
-            // A join stamped before the block's start can only be another core's counter a few ticks
-            // behind (a virtual machine's): it counts as a join at the start (ticks_between).
-            const std::uint64_t at = r.join.load(std::memory_order_relaxed);
-            s.join_s[i] = static_cast<double>(ticks_between(open_.start, at)) * tick_s_;
-            s.last_join_s = std::max(s.last_join_s, s.join_s[i]);
-          }
-        } else if (role == RecordRole::rested) {
-          ++s.rested;
+    for (std::uint64_t left = open_.admit_mask; left != 0; left &= left - 1) {
+      const auto i = static_cast<std::size_t>(std::countr_zero(left));  // the lowest worker left
+      const ParticipantRecord& r = records_[i];
+      if (r.seq.load(std::memory_order_acquire) != open_.seq) continue;
+      const RecordRole role = r.role.load(std::memory_order_relaxed);
+      if (role == RecordRole::joined) {
+        ++s.joined;
+        s.units[i] = r.clock.units.load(std::memory_order_relaxed);
+        if (s.timed) {
+          // A join stamped before the block's start can only be another core's counter a few ticks
+          // behind (a virtual machine's): it counts as a join at the start (ticks_between).
+          const std::uint64_t at = r.join.load(std::memory_order_relaxed);
+          s.join_s[i] = static_cast<double>(ticks_between(open_.start, at)) * tick_s_;
+          s.last_join_s = std::max(s.last_join_s, s.join_s[i]);
         }
+      } else if (role == RecordRole::rested) {
+        ++s.rested;
       }
     }
     s.absent = s.admitted - s.joined - s.rested;
@@ -1162,6 +1166,10 @@ class BlockPool final : public rt::Executor {
   /// The VST3 interval's stamps for the next block (the P6 plan's steps P6.3 and P6.5), which the next
   /// begin_block puts in the block's facts and then forgets. The caller's, before the block.
   void set_block_timing(const BlockTiming& next) noexcept PM_NONBLOCKING { timing_next_ = next; }
+
+  /// The workers the open block admitted (the budget's grant, if one is attached); 0 outside a block. The
+  /// caller's, between begin_block() and end_block().
+  [[nodiscard]] int admitted() const noexcept PM_NONBLOCKING { return gate_.open() ? open_.admitted : 0; }
 
   /// The statistics of the last block end_block() closed (default values before the first). The
   /// caller's, between end_block() and the next end_block().
@@ -1336,6 +1344,7 @@ class BlockPool final : public rt::Executor {
     int participants = 1;             ///< begin_block's participants
     int wanted = 0;                   ///< the workers it wanted (BlockStats::wanted)
     int admitted = 0;                 ///< the workers admitted (the budget's grant)
+    std::uint64_t admit_mask = 0;     ///< them, bit w: worker w (end_block reads their records)
     int wakes = 0;                    ///< the caller's wakes in it (BlockStats::wakes)
     std::uint64_t start = 0;          ///< the counter at its start (0 in the fallback)
     ProcessBudget* budget = nullptr;  ///< the budget its grant came from (end_block returns it); null: none
