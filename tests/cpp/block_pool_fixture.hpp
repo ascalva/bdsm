@@ -221,6 +221,25 @@ bool wait_until(Pred&& pred, double seconds) {
   return true;
 }
 
+/// The bound of a loop of blocks that runs on until something has happened on a worker (it joined one, ran a
+/// unit, held one). It is a time, not a count of blocks: a few hundred short blocks last 10-40 ms, and on a
+/// loaded machine, or on a runner's shared virtual CPU, a worker can be without a core for longer (a count
+/// failed so on CI's 3-vCPU macOS runner in the fork, facts and handover cases). A margin, as wait_until's: a
+/// pass never waits it out.
+class TimeBound {
+ public:
+  /// Begins now and ends `seconds` later.
+  explicit TimeBound(double seconds)
+      : until_(std::chrono::steady_clock::now() +
+               std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                   std::chrono::duration<double>(seconds))) {}
+  /// Whether it has not ended yet.
+  [[nodiscard]] bool left() const { return std::chrono::steady_clock::now() < until_; }
+
+ private:
+  std::chrono::steady_clock::time_point until_;  ///< its end
+};
+
 /// Busy for `seconds` on the calling thread (a block's own length: a caller that works, not one that
 /// sleeps, so that blocks stay back to back).
 inline void busy_for(double seconds) {
