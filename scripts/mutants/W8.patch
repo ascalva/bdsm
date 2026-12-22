@@ -1,0 +1,11 @@
+--- a/pools/include/pm/pools/block_pool.hpp
++++ b/pools/include/pm/pools/block_pool.hpp
+@@ -1465,7 +1465,7 @@
+   /// observer's note_wake, then one wake of the block word (wake_word: FUTEX_WAKE on Linux, notify_all
+   /// elsewhere), under RealtimeSanitizer's ScopedDisabler (RealtimeOff). It may make a system call.
+   void wake_block(std::uint64_t block_id) noexcept PM_NONBLOCKING {
+-    [[maybe_unused]] const RealtimeOff off{};
++    // W8: the wake outside RealtimeOff: RealtimeSanitizer sees its system call
+     if (observer_now_ != nullptr) observer_now_->note_wake(block_id);
+     wake_word(block_word_);
+   }

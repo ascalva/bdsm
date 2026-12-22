@@ -97,7 +97,8 @@ the write-up, the second one in the code (the tests) and two in the write-up, th
 code (the tests) and two in the write-up (one a nit), all fixed on the branch. P6.1, the block pool
 and the non-real-time pool on synthetic jobs (its entry below), merged as a14b247 (PR #20) after its
 one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
-(the rest rule on Linux, now stated; a race on the 3-vCPU macOS runner). P3.3, the cluster's
+(the rest rule on Linux, then stated, exact since P6.2; a race on the 3-vCPU macOS runner). P6.2, the
+real-time pool on synthetic jobs (its entry below), is on `m3/p6-2` (PR #23). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -347,6 +348,275 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### P6.2: the real-time pool, the timed spin and the block's records, on synthetic jobs (ADR-0003 5.2, 5.4-5.6, 5.8; P6's plan) — on `m3/p6-2` (PR #23)
+
+P6's third sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.2), from 299d4e5 with `main` merged
+in at 328b571 (PR #22) and at 053772b (PR #24). The API tier: validation written with the code, the
+lifecycle fuzz on the real-time pool and one check, a workflow of three agents, its findings fixed in
+one batch. It includes your decision of 2026-12-21: the rest rule is exact on Linux. No core file
+changes.
+
+The commits:
+- 700512e: the pool, `timed_spin.hpp`, `participation.hpp`, the real-time class in `thread_class.hpp`,
+  the tests and the mutants W7-W10b;
+- fff6b9c: P6.1's two Linux reports are checks again;
+- 167d7c1: four defects found on re-reading the pool, before the check (below);
+- 8d34f0d: P3.2's protocol mutants under `TimedSpin`; 59c214c: the bench; f5a294f: CI's two steps;
+- 26bb4ca: the poll before a Linux worker's park, after CI's first run (below); 36701b5: the priority
+  test's control;
+- 6afd9a9: the check's findings (below); 2eec747 and d52292d: test faults found by CI's fourth and fifth
+  runs and by rehearsing its runners here;
+- 7266937: the priority test's control in sanitizer builds; e5ed9a7: two faults of the bench (below);
+- c13ac25: the tests' run-on loops bounded by time, after CI's eighth run (below); and this entry.
+
+**What** (`pools/`, header-only, `pm::pools`):
+- *`timed_spin.hpp`:* `counter_now()` (arm64's CNTVCT_EL0; an invariant TSC on x86-64, its rate
+  measured once per process over 10 ms; a spin count where neither is usable, reported) and
+  `TimedSpin`: SpinWait's spin, with participant 0's waits on claimed units timed once they outlast 64
+  checks. Per block it keeps the longest wait at a sample-scope site, the wait in excess of the job's
+  own busy time at the job-scope site, and the total (reported only). The sites are a `switch` with no
+  default, so a new wait site fails the build until it is classified.
+- *`thread_class.hpp`, the real-time half.* macOS: each worker declares a pending time constraint as it
+  starts, and `apply_caller_class` gives every worker the caller's own values through its port, clamped
+  (constraint at least 50 us; computation in [max(constraint / 2, 50 us), min(constraint, 50 ms)]).
+  Linux: `SCHED_FIFO` at priority 1 at creation, then the caller's policy and priority through the
+  handles; the pool's participants at most the usable CPUs less one.
+- *`block_pool.hpp`:* `RealtimePool<Wait>` (a static_assert: the policy is real time); no worker
+  admitted while the class is pending; a worker whose class call fails left out, one participant fewer,
+  counted; a class that cannot be matched at all reported (`class_unmatched`); `ProcessBudget`, one
+  count of the process's real-time workers, reserved in `begin_block` and returned in `end_block`; the
+  block's stamps, each worker's join and participant 0's waits in `BlockStats`; the in-block loop
+  declared nonblocking, its spin cap (50 ms) read from the counter.
+- *`participation.hpp`:* `StallDetector` and `AdaptiveCap`, the front end's decisions after each block
+  (the plan's provisional values, question 11(b)).
+- *The rest rule on Linux* (your decision of 2026-12-21). The block word's park is the futex itself,
+  after a 4 us poll of the pool's own: a park blocked only if it lasted `rest_min` (10 us) and
+  `FUTEX_WAIT` returned 0, so the kernel put the worker to sleep. The other way you left open, the
+  kernel's switch count, is a system call per block that ADR-0003 5.8 does not allow. No contract
+  changes; the wake is the same one escape, a raw `FUTEX_WAKE`.
+- *CI:* a step that raises the Linux runner's real-time limit and runs the class cases and the fuzz
+  under `SCHED_FIFO` (your OK of 2026-12-20, question 8(b)), and the job `macos-pools`: the real-time
+  pool, its rules and the platform parts under RealtimeSanitizer on macOS, with
+  `-Werror=function-effects`.
+
+**Departures from the plan's text**, for review:
+- *Both backoffs count test blocks*, blocks with at least the participants of the one that fired (or
+  lowered the cap) last, not every block after a restore or a step up (the check's finding A1, below).
+- *The adaptive cap's wait* counts blocks of one as well as evidence blocks. As the plan words it ("256
+  evidence blocks later"), a cap of 1 would never rise again: a block at P = 1 is no evidence.
+- *A class that no worker matches* at `apply_caller_class` leaves the workers asleep until the owner's
+  `stop()`, not stopped there: the caller's blocks may be running (the first defect below).
+- *W7* is a build that must fail, run by ctest, in place of a `try_compile`. *W8* is caught on Linux
+  only: RealtimeSanitizer does not intercept macOS's `__ulock_wake`.
+- *Names:* `ProcessBudget` lives in `block_pool.hpp`; `RealtimePool` is an alias with a checked policy.
+
+**Four defects found on re-reading the pool** (167d7c1, before the check), each with a test:
+- `apply_caller_class` stopped the workers when every class call failed. It may run while the caller's
+  blocks do, and `stop()` writes the caller's own state. Now no worker is ready and they sleep until the
+  owner's `stop()`.
+- With a worker failed, `begin_block` admitted a higher-numbered one in its place, which no job of that
+  cap has a share for: it spun for nothing and held one of the budget's workers.
+- A difference of two counter reads could wrap where a thread moves to a core whose counter runs behind
+  (a virtual machine's TSC): a stall that never was.
+- A pool destroyed inside a block kept its grant from the budget.
+
+**CI's runs** (PR #23, 2026-12-21), each with its cause; none was a wrong bit or a sanitizer's report:
+- *Run 1, at fff6b9c.* Every Linux branch compiled at once (clang 18 and 20, GCC 14, Apple clang 17). It
+  found a defect of the Linux park in performance: the raw futex sleeps at once, where the standard
+  library first polls the word, so in back-to-back blocks the workers slept in the microsecond between
+  two blocks. Under ThreadSanitizer 99% of the workers' blocks were a context switch, and
+  `begin_block`'s median was 5.5 us. The 4 us poll, before a worker counts itself as a sleeper, fixes
+  it: such a block costs `begin_block` no system call.
+- *Run 2, at f5a294f:* `macos-pools` passed. In build-test macos-arm64 a 20 us block was stretched past
+  the late threshold on the 3-vCPU runner; the case now judges the blocks that stayed short.
+- *Run 3, at 36701b5.* On Linux the exact rule holds by the kernel's own count: P6.1's two rest cases
+  pass as checks, under ThreadSanitizer too (tsan 113/113, build-test 740/740 with clang and with GCC).
+  Two cases assumed a core for the test's own thread on the 3-vCPU macOS runner: the held wait's (now
+  without a margin in time) and P6.1's "the parking pool's second wake" (now at most the cores'
+  participants).
+- *Run 4, at 6afd9a9* (the check's fixes): three faults of its new tests, none of the pool's. The
+  class-failure case asked for more real-time workers than Linux's new limit allows; the fuzz's count of
+  failed class calls missed those of a pool of one worker, whose start they refuse; the M22b case under
+  `TimedSpin` expected a timed wait that need not come. Before the next push the runners were rehearsed
+  on this Mac, which found one more (the adaptive case could miss its hold): the tests at P up to 8, 4,
+  3 and 2, repeated, also with every core busy, and an emulated Linux (4 usable CPUs, the real-time
+  class refused, then granted; the park's return as the futex's).
+- *Run 5, at 2eec747:* two cases on the runners again, neither a fault of the pool's. Under
+  ThreadSanitizer the spin-count fallback's bound was too tight (a sanitizer slows a wait's checks more
+  than the measured spin), and on the 3-vCPU macOS runner a P6.1 case ended before each worker had read
+  both kinds of block. Both now wait, within a bound, for what they check (d52292d). The rest passed:
+  build-test 744/744 with clang and with GCC, float 742/742, rtsan 743/743, the `SCHED_FIFO` step (5
+  cases, 31,639 assertions), `macos-pools` (21 cases, 54,469 assertions) and the sanitizers' first
+  shard; the second was cancelled by the next push.
+- *Run 6, at d52292d:* green in every job. Build-test 744/744 with clang and with GCC and 730/730 on
+  macOS, tsan 114/114, rtsan 743/743, float 742/742, the sanitizers' shards 370/370 each, the
+  `SCHED_FIFO` step (5 cases, 31,645 assertions) and `macos-pools` (21 cases, 54,433 assertions).
+- *Run 7, at 4076157* (7266937 and e5ed9a7, with `main` at 053772b): green in every job that finished; the
+  next push stopped rtsan and the sanitizers' two shards.
+- *Run 8, at 539ba4b* (this entry's first version, docs only): one P6.1 case failed on the 3-vCPU macOS
+  runner, "the caller on a different thread every block". Neither worker ran a unit in its 360 blocks; the
+  whole case took 0.36 s. A count of blocks had been too short a bound there twice before (P3.3's fork case
+  and run 5's facts case), so every loop of the two pool files that runs on until a worker has taken part is
+  now bounded by time (c13ac25). The cases also require every worker ready first, so that a repeat would
+  tell a starved worker from one the pool left out. The failure could not be made here, with up to 28
+  threads spinning at the workers' own class. The runs after this entry are on the PR.
+
+**The check's findings** (2026-12-21, on 36701b5's tree but for a few lines of its tests: two reviewers,
+one of the pool and one of its evidence, then one verifier who re-ran what could be run): 17 findings,
+all confirmed, none a wrong bit, a race or a hang. Fixed in one batch (6afd9a9), so no second round:
+- *Code:*
+  - A1: both backoffs counted every evidence block after a restore or a step up. Threads on demand run
+    light blocks below the cap, which say nothing of whether the cap that failed holds now. In a
+    simulated load of 100 light blocks for every 20 heavy ones, a worker that always stalls at P = 4
+    fired the detector 1,670 times in a million blocks, and one always absent there lowered the cap
+    2,778 times. Counting test blocks only: 68 and 66, as with heavy blocks alone (69 and 67).
+  - A4: 4,096 clean blocks reset the adaptive cap's wait with a step still down, so the step after it
+    came too soon. It resets at the ceiling only.
+  - A2: on Linux a real-time caller whose policy carries `SCHED_RESET_ON_FORK` read as an ordinary
+    thread, and the pool would never have run. rtkit, through which desktop audio threads get real time,
+    asks for that flag. It is masked where the policy is read.
+  - A3: on Linux the pool took participants up to the usable CPUs; the plan's cap is one fewer (PL7).
+  - B13: after a `stop()` inside a block, its statistics showed the workers that had joined it as
+    absent.
+  - B4: the mutant table had a row for W8, whose target exists only in a Linux rtsan build, so the table
+    could never pass. The row is gone (W8 is ctest's `mutant_W8_wake`).
+- *Tests that showed less than they said:*
+  - B1: the identity case ran nearly every block at one participant, without a rest or a budget
+    exclusion. The rules now choose every third block's cap, and the case checks that each condition
+    happened at every P above 1.
+  - B2: on Linux without the real-time limit the lifecycle fuzz never had a worker. It now falls back to
+    interactive workers and checks that workers start, fail, are admitted and join; the `SCHED_FIFO`
+    step runs it with FIFO workers.
+  - B3: the budget case never compared what three pools held at once with the total. B5: the class
+    failures needed 4 cores, which no macOS runner has; they run at 3 participants too. B6: neither rule
+    was tested at the 64th block and the 65th. B10: the held wait's lower bounds were margins in time.
+    B11: nothing showed that a wait was timed in the mutants' runs under `TimedSpin`.
+- *Write-up:* B7, what a wake costs on Linux (always a system call); B8, how the adaptive case holds its
+  worker; B9, four sentences; B12, a cost "per timed wait" in the bench that was none.
+
+**Level 0** (dev, M2 Pro). The serial twin's bits at every P from 1 to 8 under
+`RealtimePool<TimedSpin>`: 400 blocks at each P, 1-3 jobs a block, the caps random, worker 2's class
+failed throughout, the class pending for the first 30 blocks. From the blocks' own statistics, at each P
+above 1:
+- all the block's workers together in 66-184 blocks; a worker resting in 62-213, absent in 36-57, left
+  out by the budget in 24-52;
+- the cap lowered by the rules in 84-110 (6-10 stall firings, 3-14 steps down, 2-4 up).
+
+The lifecycle fuzz on the real-time pool (3 seeds of 2,000 steps, P up to 4): 84 starts (63 with
+workers), 68 class calls made to fail, 442 blocks (37 admitted a worker, 34 were joined by one), 163
+jobs, the caller's class applied 67 times. Every refusal is the documented one, nothing hangs, and the
+bits are the twin's.
+
+**The real-time evidence:**
+- *The probe,* from block one in a fresh instance at P = 2 and 4 (2 and 3 on macos-15): nothing in a
+  region (no allocation, free or page fault; on Linux no system call), at most one wake on the audio
+  thread and one park per worker and block.
+- *RealtimeSanitizer* around a nonblocking block function at P = 1, 2 and 4 (3 on CI's macOS runner),
+  the workers' in-block loop included: no report, here, in CI's Linux rtsan job and in `macos-pools`.
+- *Priority* (macOS, P = 3, back-to-back 1,024-sample blocks): every worker stays at 97 for 60 s (2,813
+  blocks, 927 rests; the release build) and in each 10 s run of the dev build (469 blocks, 152-154
+  rests). The control, the rest rule off for 4 s: a worker falls to priority 0. Under ThreadSanitizer
+  the control shows nothing (there the workers sleep between blocks on their own, 6-8 times a second),
+  so in sanitizer builds it is reported, not checked.
+- *Blocks of a few microseconds,* P6.1's open question (P = 3, 5 s each, a scratch program): the workers
+  stayed at 97 in 500, 8, 5, 3 and 1 us blocks. The rests that blocked fell from 49 per worker to 6-8 at
+  1 us, with about 38,000 tried again there; the workers joined at least 97% of the blocks. So there is
+  no demotion, by a thin margin at 1 us; threads on demand would run such blocks at P = 1.
+
+**The mutants** (`scripts/mutants/run.sh`, its rows for P3.2's protocol and the pools; table in
+`artifacts/m3/p6/p6-2/mutants.md`): 39 rows, every one caught, and the 8 controls pass.
+- P3.2's protocol: 14 rows under `SpinWait` and 12 under `TimedSpin` (all but M6b and M22a's serial row,
+  which have no wait policy).
+- P6.1's W1-W6b: 10 rows. P6.2's: W9 (a worker whose class failed, admitted), W10 and W10b (the clamp
+  without its ceiling, and without its floor).
+- W7 and W8 are ctest's: W7 does not compile (`mutant_W7_compile`, in every ctest run) and
+  RealtimeSanitizer stops W8 (`mutant_W8_wake`, CI's Linux rtsan job).
+
+**Report-only numbers** (`pm_pool_bench`, the release build at e5ed9a7; 7 interleaved rounds under the
+lock, the 1-minute load 3.8-4.9 at the rounds' starts; `artifacts/m3/p6/p6-2/logs/ev2-bench.log`):
+- *A wait's cost* on one thread, medians in ns, with minima in parentheses:
+
+  | checks before it is met | `SpinWait` | `TimedSpin`, 16 lazy checks | 64 | 256 |
+  | --- | --- | --- | --- | --- |
+  | 8 | 72 (69) | 69 (67) | 73 (69) | 72 (69) |
+  | 100 | 889 (865) | 939 (882) | 907 (881) | 867 (863) |
+  | 1,000 | 8,710 (8,694) | 8,735 (8,672) | 8,852 (8,699) | 9,095 (8,685) |
+
+  So a wait shorter than the lazy checks costs what `SpinWait`'s does, and timing one adds about 16 ns
+  (the minima at 100 checks).
+- *The synthetic job* (a block of one 32-sample job, back to back; 16 pools per policy and round, the
+  policies in turn): a pool's median block in us, the median over the pools, with the lowest in
+  parentheses:
+
+  | workers | `SpinWait` | `TimedSpin`, 16 lazy checks | 64 | 256 | timed waits per block (64) |
+  | --- | --- | --- | --- | --- | --- |
+  | 1 | 41.6 (39.9) | 38.9 (37.1) | 38.9 (37.0) | 38.9 (36.9) | 0.01 |
+  | 2 | 37.5 (34.3) | 35.2 (33.8) | 35.5 (33.4) | 35.5 (33.6) | 0.16 |
+  | 3 | 40.0 (39.3) | 39.3 (38.6) | 39.4 (38.8) | 39.4 (38.7) | 0.86 |
+
+  `TimedSpin` costs no more than `SpinWait` here at any setting, so 64 stands. It is even 1.5-6.5%
+  faster; the cause is not looked into.
+- *Paced blocks* (idle time between them, the caller real time as in a host), medians in us at 1, 2 and
+  3 workers:
+
+  | period, samples | `begin_block`, which wakes | the last worker in the job |
+  | --- | --- | --- |
+  | 32 | 0.9, 1.0, 1.3 | 6.8, 7.5, 8.1 |
+  | 64 | 1.0, 1.3, 1.7 | 7.5, 9.0, 9.8 |
+  | 128 | 3.4, 4.1, 5.3 | 15.6, 16.0, 20.0 |
+  | 256 | 4.5, 5.7, 7.5 | 18.9, 21.2, 24.6 |
+  | 512 | 6.1, 7.6, 8.9 | 21.4, 23.7, 26.3 |
+  | 1,024 | 7.6, 9.2, 10.9 | 24.3, 26.2, 29.0 |
+
+  Every block woke its workers, and a wake takes longer after a longer idle time.
+- *Two faults of the bench,* seen in its first full run, each traced with a scratch program and fixed:
+  - One pool per policy and round compared where the system put the threads, not the policies. With
+    three workers a block takes 33-34 us with every thread in one cluster of performance cores and
+    114-120 us across both, and a pool keeps its placement. That run had `TimedSpin` 20 us faster than
+    `SpinWait`.
+  - The paced blocks' caller was an ordinary thread, and a real-time worker it woke could take its core.
+    With three workers at 512 samples it changed core in three blocks of four, and `begin_block`'s
+    median was 59-68 us, against 9 us from a real-time caller, which never moved.
+- *P6.1's pools* in the same run stay near its numbers: waking 3 and 7 parked workers takes 2.3 and 7.3
+  us (2.2 and 7.4 there), and a back-to-back `begin_block` 0.04-0.29 us.
+
+**Tests** (M2 Pro, each heavy run under the lock):
+- At c13ac25, dev: ctest 730/730 in 162 s, pytest 667 passed and 2 skipped in 64 s, no warning; with 14
+  threads spinning at the workers' own class and P up to 3 and 4, `test_block_pool` 0 of 4 runs fail and
+  `test_realtime_pool` 0 of 6.
+- At d52292d, dev, rehearsing CI's runners: `test_realtime_pool` at P up to 4 and 3 on a quiet machine,
+  and at P up to 8, 4 and 3 with 12 busy loops, 0 of 15 runs fail; `test_block_pool` with the loops, 0
+  of 2.
+- The pools' six test binaries and the bench's smoke run, in each build with `-Werror` and no warning,
+  at d52292d's tests: release (`test_realtime_pool` 84,490 assertions, `test_block_pool` 243,493);
+  RealtimeSanitizer (Homebrew clang 23), no report; ThreadSanitizer (the same clang, P up to 8), 0
+  reports, with one failure, the priority case's control. After 7266937 `test_realtime_pool` passes
+  there too.
+- ASan with UBSan and GCC ran in CI only, on Linux.
+
+**Open questions and what to watch:**
+- *ADR-0003 5.3* names `std::atomic<uint32_t>::wait` for the park between blocks. On Linux it is now the
+  futex itself, after a 4 us poll. For your approval, one line under 5.2's P6 note: "On Linux the block
+  word's park and wake are the futex calls (`FUTEX_WAIT`, `FUTEX_WAKE`), after a 4 us poll of the word,
+  so that a rest counts as blocking only if the worker slept."
+- *The rules' values are provisional* (question 11(b)): the detector's share and hold, the adaptive
+  cap's thresholds, the 64 lazy checks, the 50 ms spin cap. P6.7's session and A9 re-tune them.
+- *The poll could spare macOS a call too.* There a worker counts itself as a sleeper before libc++
+  polls, so `begin_block` calls `notify_all` in nearly every back-to-back block (no system call follows:
+  nobody is in the wait). Polling first, as on Linux, would spare it. Not done: P6.1's numbers stand.
+- *Linux real time is tested by CI alone* (no Linux machine here): the `SCHED_FIFO` step at P = 2 and 3
+  on 4 vCPUs. A workstation with a real-time limit has not run it.
+- *A budget exclusion or a failed class still wakes the worker*: the wake is one broadcast on the block
+  word, so a worker left out wakes, reads the facts and parks again. P6.1's design; P6.5 should start
+  only the workers its ceiling can use.
+- *Where the threads run matters more than the wait policy.* With three interactive workers a block took
+  3.4 times as long across the two performance clusters as within one, and more than half of the pools
+  ran across both (ADR-0003 3.7 found the same of four threads without a workgroup). ADR-0003 5.5's cap
+  of one cluster bounds how many threads there are, not where they run: P6.3's workgroup is to keep them
+  together, and P6.7 should record each number's placement.
+- *`TimedSpin` in T21* (the cluster's scenes on the real-time pool) is P6.6's.
+- Renders: none (P6.2 adds no sound).
 
 ### The field guide: the engine explained as a textbook, `docs/field-guide/` (2026-12-21) — on `docs/field-guide`
 
@@ -729,18 +999,22 @@ checks held, and the spin pool's workers rested.
     annotations);
   - or the kernel's switch count, a system call the per-block rule forbids on the audio path.
   - *Decided 2026-12-21:* P6.2 makes the rule exact on Linux, not P6.1 (open question 30's "Your
-    answers after P6.1's CI"); until then the Linux tests report what P6.2 will check.
+    answers after P6.1's CI"); until then the Linux tests report what P6.2 will check. *Done in P6.2:*
+    the first way, a park on the futex itself, after a 4 us poll; it needed no annotations.
 - *9f4e5ab* (above): the check found it correct; review still welcome.
 - *Back-to-back blocks of a few microseconds* (the check's first finding, above): a rest cannot block
   where the library's poll (4 us in libc++) outlasts what is left of the block, so there the workers
   sleep only by chance, and the retries sit out 3-4% of their blocks (3 us measured). Harmless to the
   offline pool, but a real-time worker on macOS would then risk the fail-safe's demotion after about a
   second: P6.2's real-time pool should decide what a worker does there (threads on demand would keep
-  such light blocks at P = 1).
+  such light blocks at P = 1). *P6.2 measured it* (its entry, "Blocks of a few
+  microseconds"): they stay at 97, by a thin margin at 1 us.
 - *`rest_min` rests on the library's poll:* 10 us is above libc++'s 4 us. libstdc++'s pauses and
   yields can outlast it on Linux (CI's first run, above), so there a rest that never slept can count as
   blocking. Nothing measures the poll: the facts tool could, but that is not built. With g++-16's
-  libstdc++ on this Mac the short blocks' case passes.
+  libstdc++ on this Mac the short blocks' case passes. *Since P6.2* the pool polls for 4 us itself on
+  Linux, and a rest counts only if the futex put the worker to sleep; on macOS `rest_min` still rests
+  on libc++'s poll.
 - *The plan's P6.1 text* gives 100 us for a park that counts as blocking; the code now has 10 us (the
   check's first finding). ADR-0003 5.2's P6 note, item (i), names no such value and stays as it is;
   the plan file (`artifacts/m3/p6/P6-plan.md`, gitignored) was not edited from this branch.
@@ -10089,6 +10363,13 @@ below.
       the two questions then open. The rest rule is made exact on Linux in P6.2, not in P6.1 (P6.1's
       open question "Linux: when does a worker sleep?"; the P6 plan's P6.2 lists it). CI's ASan job
       is split across two runners now, as its own PR (its entry under M3, above).
+    - **P6.2 built on 2026-12-21** on `m3/p6-2` (its entry under M3, above; 700512e to this entry): the
+      real-time pool with its worker classes, the timed spin, the process's budget and the block's
+      records, on synthetic jobs, and the exact rest rule on Linux (the futex itself, after a 4 us
+      poll). The serial twin's bits hold at every P from 1 to 8, with a worker's class failed or
+      pending, workers left out by the budget, absent or resting, and the cap lowered. Its one check
+      found 17 things, all confirmed, none a wrong bit, a race or a hang, fixed in one batch (6afd9a9).
+      One line of ADR-0003 waits for your approval (its entry's open questions).
 
 ---
 
