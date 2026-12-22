@@ -611,7 +611,7 @@ class Cluster {
 
   /// The most of each kind of part a cluster holds: init carves its arrays for these counts
   /// (required_bytes), and each add_* call refuses past its count (-1). Every count >= 0; banks and
-  /// strings at most kMaxOwners (capacity_fits).
+  /// strings at most kMaxOwners; the job path's limits with its fields, and capacity_fits checks them all.
   struct Capacity {
     int banks = 4;           ///< banks (add_bank)
     int strings = 4;         ///< strings (add_string, add_substep_string)
@@ -636,7 +636,9 @@ class Cluster {
     /// (set_bank_ranges: a board's passes cut into units, ADR-0003 4.3's L0; job_plan.hpp's "A split
     /// bank"), and the most port ranges. Each unit of mode-range room reserves a claim word and
     /// preference-map entries in the free and the modes tables, each of port-range room in the ports
-    /// table. 0 (the default): no bank can be split; each host bank's free pass is one unit.
+    /// table. 0 (the default): no bank can be split; each host bank's free pass is one unit. No table of
+    /// the plan may pass rt::JobPlan::kMaxEntries units (2^20): host_ports + strings + mode_ranges,
+    /// port_ranges and substep_groups each at most that.
     int mode_ranges = 0;
     int port_ranges = 0;  ///< as mode_ranges, for port ranges
     /// Trailing output units in the job's plan, 0 (the default) or 1 (ADR-0003 4.9; job_plan.hpp's "The
@@ -664,12 +666,15 @@ class Cluster {
   static constexpr int kMaxOwners = std::numeric_limits<std::int16_t>::max();
 
   /// Whether init takes capacity c on a target whose std::size_t holds at most size_max (a parameter, so
-  /// that a 64-bit host can check a 32-bit target's bound): every count non-negative, banks and strings at
-  /// most kMaxOwners, and every element count of init's storage (products such as the scratch's
-  /// max(ports, junctions, contacts, host_ports)^2 doubles, or the Woodbury scratch's 5 host_ports^2 + 4
-  /// host_ports), every byte count and their sum at most size_max. Before this check, on a 32-bit size_t,
-  /// 65536 ports wrapped a ports^2 block (the effective admittance, stored until the host update service,
-  /// step A2) to an empty block, and 65537 to one of 1 MB, which prepare() then indexed as 2^32 doubles.
+  /// that a 64-bit host can check a 32-bit target's bound): every count non-negative (input_log at least
+  /// -1, its default), banks and strings at most kMaxOwners, max_participants at most
+  /// rt::JobPlan::kMaxParticipants, trailing_units at most 1, with a participant bound the plan's tables at
+  /// most rt::JobPlan::kMaxEntries units each (Capacity::mode_ranges), and every element count of init's
+  /// storage (products such as the scratch's max(ports, junctions, contacts, host_ports)^2 doubles, or the
+  /// Woodbury scratch's 5 host_ports^2 + 4 host_ports), every byte count and their sum at most size_max.
+  /// Before this check, on a 32-bit size_t, 65536 ports wrapped a ports^2 block (the effective admittance,
+  /// stored until the host update service, step A2) to an empty block, and 65537 to one of 1 MB, which
+  /// prepare() then indexed as 2^32 doubles.
   /// Test: "Cluster capacities that its storage cannot count are refused (tools D0)".
   static constexpr bool capacity_fits(
       const Capacity& c, std::size_t size_max = std::numeric_limits<std::size_t>::max()) noexcept {
@@ -701,7 +706,9 @@ class Cluster {
   /// groups it holds through the groups themselves and reads nothing of the arena of its previous init,
   /// so the caller may free that arena, or reuse it after Arena::reset(), before this init(), and a key
   /// may carve its other parts before it calls its host cluster's init() (StringKey, BridgeKey and
-  /// KeyChord do). On a group's fast cluster, until its host's init() releases it, init() returns
+  /// KeyChord do); of a bound cluster only after its quiesce(), since a worker late to leave the last job
+  /// may still read the claim words there (cluster_job.hpp's "Who quiesces"; the keys call
+  /// unbind_executor() first). On a group's fast cluster, until its host's init() releases it, init() returns
   /// invalid_argument and changes nothing (the host keeps stepping the group). Tests: "a failed
   /// Cluster::init leaves the cluster uninitialized"; "Sub-stepping contract: a key initialized again
   /// reads nothing of its previous arena".
@@ -1730,11 +1737,13 @@ class Cluster {
   Status stage_string_effort(int sample, int string, int port, double e) noexcept PM_NONBLOCKING;
   /// Stage known effort e on bank `bank`'s port `port` of group `group`'s fast cluster (its own bank
   /// index), for sample `sample` of the next job: added there as the fast cluster's
-  /// external_bank_effort adds it, so it acts in every sub-step of that host step.
+  /// external_bank_effort adds it, so it acts in every sub-step of that host step. Dropped at its sample if
+  /// the row is gone by then: a prepare() that failed gave the group back, and its fast cluster is its
+  /// client's again, or came back initialized with fewer parts.
   Status stage_fast_bank_effort(int group, int sample, int bank, int port, double e) noexcept PM_NONBLOCKING;
   /// Stage known effort e on string `string`'s interior port `port` of group `group`'s fast cluster (its
   /// own string index), for sample `sample` of the next job: added there as the fast cluster's
-  /// external_string_effort adds it.
+  /// external_string_effort adds it, or dropped as stage_fast_bank_effort's.
   Status stage_fast_string_effort(int group, int sample, int string, int port,
                                   double e) noexcept PM_NONBLOCKING;
   /// Inputs staged for the next job.
@@ -4566,6 +4575,11 @@ class Cluster {
   // Internals: the uninitialized state
   // =========================================================================================================
 
+  /// Zero of everything, an uninitialized cluster's capacity (every add_* then refuses).
+  static constexpr Capacity no_capacity() noexcept {
+    static_assert(sizeof(Capacity) == 14 * sizeof(int), "a new field of Capacity needs its zero here");
+    return Capacity{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  }
   /// The uninitialized state (init's starting point and its failure result): zero capacity, no
   /// components, no storage, nothing prepared, every counter at zero. Not reset: the testing aids'
   /// settings (host_refresh_, forced_method_, runs_enabled_, freeze_pivot_limit_,
@@ -4573,7 +4587,7 @@ class Cluster {
   void reset_uninitialized() noexcept {
     initialized_ = false;
     prepared_ = false;
-    cap_ = Capacity{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    cap_ = no_capacity();
     plan_.forget();
     n_banks_ = n_strings_ = n_ports_ = n_junctions_ = n_contacts_ = n_terms_ = 0;
     n_hosts_ = n_hport_ = 0;
@@ -4626,9 +4640,9 @@ class Cluster {
   // =========================================================================================================
 
   // -- Capacity, rate and counts ----------------------------------------------------------------------------
-  Capacity cap_{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};  ///< zero until init succeeds: every add_* refuses
-  double fs_ = 48000.0;       ///< the sample rate fs [Hz], from init (48 kHz before)
-  double T_ = 1.0 / 48000.0;  ///< the step T = 1/fs [s]
+  Capacity cap_ = no_capacity();  ///< zero until init succeeds: every add_* refuses
+  double fs_ = 48000.0;           ///< the sample rate fs [Hz], from init (48 kHz before)
+  double T_ = 1.0 / 48000.0;      ///< the step T = 1/fs [s]
   /// Parts added: banks, strings, solver ports, junctions, contacts, and constraint-row entries
   /// (terms_[0, n_terms_)).
   int n_banks_ = 0, n_strings_ = 0, n_ports_ = 0, n_junctions_ = 0, n_contacts_ = 0, n_terms_ = 0;
@@ -4805,7 +4819,7 @@ class Cluster {
   JobTrailFn job_trail_audited_ = nullptr;  ///< trail<true>
   JobTrailFn job_after_ = nullptr;          ///< after_job<false>
   JobTrailFn job_after_audited_ = nullptr;  ///< after_job<true>
-  bool job_audit_ = false;                  ///< the running job's Audit, read by its driver
+  bool job_audit_ = false;                  ///< the running job's Audit, read by every participant
   /// run_job is inside the executor's run: a nested run_job or staging call (from a hook) is refused.
   bool job_running_ = false;
   /// The running sample's next step (JobStep): written by each stage of the driver for the next, read
@@ -4983,7 +4997,7 @@ class Cluster {
   /// The job's plan from the built slots (prepare(), and init()'s empty plan): the units and pieces,
   /// then job_init().
   Status build_job_plan() noexcept;
-  /// The protocol's plan carved again in the plan's block from the plan's spec, and every phase's
+  /// The protocol's plan carved again in the plan's block from the plan's spec, and every table's
   /// preferred owners for every cap (LPT).
   Status job_init() noexcept;
   /// The binding's members cleared: no driver, no hooks, no trailing unit's functions.
@@ -5057,10 +5071,15 @@ class Cluster {
   void unit_advance(int u) noexcept PM_NONBLOCKING;
   /// The run slot of a run piece's strings alone (a sub-range of its run's segments).
   [[nodiscard]] RunSlot piece_run(const PlanPiece& pc) const noexcept;
+  /// Whether this cluster has bank `bank` with port `port`, and string `string` with interior port `port`: a
+  /// staged input's target (the staging calls' check, and the replay's on a fast cluster).
+  [[nodiscard]] bool has_bank_row(int bank, int port) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool has_string_row(int string, int port) const noexcept PM_NONBLOCKING;
   /// One staging call's common part, after the target's checks: the cluster's, the sample's (in.sample
   /// set from it), the order's and the room's, then the input into the log.
   Status stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING;
-  /// One staged input added to its row by the per-step call it names.
+  /// One staged input added to its row by the per-step call it names; a fast cluster's dropped if its row is
+  /// gone (stage_fast_bank_effort).
   void replay_input(const JobInput& in) noexcept PM_NONBLOCKING;
 };
 

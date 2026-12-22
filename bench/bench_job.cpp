@@ -15,7 +15,8 @@
 //   m = 0: the serial step, step<false>() per sample; m = 1: jobs through the serial executor with
 //   SerialSync (no protocol word touched: the driver's stages and every unit on the caller);
 //   m = 2: the same executor with SpinWait (the threaded protocol at one participant: the release
-//   tickets, the claims and the completion counts of three phases per sample).
+//   tickets, the claims and the completion counts of three phases per sample; BM_JobChord's jobs also
+//   open the groups' phases, their begin, runs and commit).
 //   BM_JobWiredRanges/r/m: BM_JobWired/0/m with the board split into r mode ranges and r port ranges
 //     (Cluster::set_bank_ranges; ADR-0003 4.3's L0: three phases more per sample, R1b, B4a and B4b,
 //     and the board's passes as 2 r units), m = 1 or 2: what the split costs one participant, which
@@ -33,7 +34,8 @@
 //   BM_JobBridgeKeyTrailing/m: the same key at a participant bound of 2, its FDN, mics and outputs in the
 //     jobs' trailing output unit (bridge_key.hpp; ADR-0003 4.9): at one participant they run after the
 //     driver, from the ring the driver captures into, so m = 1 and 2 against BM_JobBridgeKey's show what
-//     the captures cost (the gain needs a second participant: the P3 plan's P4 measures it);
+//     moving them there costs one thread, the copies, less what no longer runs between the cluster's
+//     samples (the gain needs a second participant: the P3 plan's P4 measures it);
 //   BM_JobChord/m: BM_TopChordFF/10/1's chord (the top ten keys, sub-stepped at the selection table's
 //     K), blocks of 128, all ten struck ff every 24 blocks.
 

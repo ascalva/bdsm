@@ -3,6 +3,8 @@
 //   - the comparator on bit patterns: a one-ulp change and a signed-zero flip fail, NaNs of other
 //     bits are listed apart, a NaN against a number fails, in f64, f32 and integer words; the
 //     sinks check every quantity's kind and count; the hashes tell NaN bits apart;
+//   - the records' parts (the cluster's side of a sample, the scene's outputs, the state its trailing
+//     output unit carries) keep apart in a layout, a fill and a comparison;
 //   - filling, comparing and hashing records allocate nothing (T5's hook);
 //   - the reference driven twice in lockstep gives 0 differences, per sample and in the final
 //     states, on every scene of the library, in double and float, IEEE and flush-to-zero, at the

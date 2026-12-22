@@ -302,7 +302,7 @@ TEST_CASE("T21 library: the split scenes' boards are split, large_bank's partiti
                         Want{"wired_ranges", 1, 5, 7, 227}, Want{"large_bank", 1, 8, 8, 3433},
                         Want{"large_bank", 2, 3, 5, 3433}, Want{"large_bank", 3, 32, 1, 3433},
                         Want{"large_bank", 4, 1, 32, 3433}, Want{"large_bank", 5, 8, 8, 3433},
-                        Want{"typical", 1, 0, 0, 300}}) {
+                        Want{"shared_keys_ranges", 1, 3, 5, 227}, Want{"typical", 1, 0, 0, 300}}) {
     INFO(w.scene << ", seed " << w.seed);
     const pm::t21::SceneEntry<double>* e = entry<double>(w.scene);
     REQUIRE(e != nullptr);

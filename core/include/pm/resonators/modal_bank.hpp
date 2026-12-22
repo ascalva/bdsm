@@ -29,7 +29,7 @@
 //            with empty ranges and banks with no scalar tail included (test_mode_ranges.cpp: the
 //            kernels' sums of -0 on every sum path); test_board_ranges.cpp: the generic range form's
 //            units against free_pass and apply<false>, five to 32 ports, with and without elements,
-//            every partition of short banks and random ones of long banks, units in any order;
+//            every partition of short banks and random ones of long banks, the units reversed and rotated;
 //            test_realtime.cpp's "T5 no allocation in bank, string and cluster processing"; static:
 //            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
 //            (clang 20+); and at run time CI's rtsan job (RealtimeSanitizer).
@@ -416,7 +416,9 @@ class Cluster;
 /// prepare(); then per sample free_pass and apply, with control_tick after every kControlPeriod-th
 /// apply. The bank owns no memory: its columns are views of the arena or of the caller's storage,
 /// which must outlive it. It has no synchronization: one thread at a time calls it (the thread that
-/// builds the plan, then the audio thread, which steps it and may reconfigure it at control rate).
+/// builds the plan; then the audio thread, which steps it and may reconfigure it at control rate, or the
+/// participant that runs its unit in a job of its cluster), but for a split bank's range units, which
+/// several participants run at once, each on a range of its own.
 template <class T>
 class ModalBank {
  public:

@@ -717,6 +717,21 @@ struct JobPlanTestAccess {
   [[nodiscard]] static std::uint32_t subblock_count(const JobPlan& plan, int p) noexcept {
     return plan.subblock_counts_[static_cast<std::size_t>(p)].count.load(std::memory_order_acquire);
   }
+  /// How many of the plan's ticket words are not 0, of each kind.
+  struct Tickets {
+    std::size_t claims = 0;    ///< the units' and the sub-block units' claim words
+    std::size_t release = 0;   ///< the clusters' release words
+    std::size_t captured = 0;  ///< the clusters' captured words
+  };
+  /// Counts them (between jobs, or after a bind and before its first job: no worker inside fn).
+  [[nodiscard]] static Tickets tickets(const JobPlan& plan) noexcept {
+    const auto used = [](auto words) {
+      std::size_t n = 0;
+      for (const auto& w : words) n += w.ticket.load(std::memory_order_acquire) != 0 ? 1 : 0;
+      return n;
+    };
+    return {used(plan.claims_), used(plan.release_), used(plan.captured_)};
+  }
   /// The protocol's words (relaxed loads: a diagnostic, any time): per cluster its release and
   /// captured tickets as (generation, instance, kind) and its participants' counts; each sub-block
   /// unit's claim ticket; the participants' sub-block counts.

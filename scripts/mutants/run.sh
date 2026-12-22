@@ -169,7 +169,7 @@ for row in "${ROWS[@]}"; do
   IFS='|' read -r name build spec p policy form expect watch <<< "$row"
   expect="${expect:-fail}"
   target="mutant_$name"
-  log="$LOGS/$name-$build.log"
+  log="$LOGS/$name-$build-${spec//[^A-Za-z0-9]/}.log" # the row's own: a mutant may have two rows in one build
   if ! build_target "$build" "$target"; then
     result="BUILD FAILED"; caught="($LOGS/build-$target-$build.log)"; status=1
   else

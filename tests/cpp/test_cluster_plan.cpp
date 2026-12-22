@@ -19,15 +19,16 @@
 //   pattern, with the hooks around each sample (PlanScene twins in lockstep,
 //   cluster_job_fixture.hpp).
 // - The assemblies (StringKey, BridgeKey, KeyChord): their specs take their cluster's participant
-//   bound; their init() quiesces the bound executor before it carves anything again (a counting
-//   executor that records the arena's used bytes at each quiesce), and their destruction quiesces it
-//   (a count, which cannot show the order against their members' destruction: the case's comment).
+//   bound, and the last two's the split of their board; their init() quiesces the bound executor before
+//   it carves anything again (a counting executor that records the arena's used bytes at each quiesce),
+//   and their destruction quiesces it (a count, which cannot show the order against their members'
+//   destruction: the case's comment).
 // - The binding fuzz (the API tier's one fuzz): random jobs, bindings, unbindings, prepares, strings
-//   added, preference maps, clock jumps, staged impedances, init() again, destruction and fresh
-//   executors: every refusal the documented one, changing nothing; every job the serial twin's bits.
-//   With the test pool's threads (every seeded control on, the straggler among them), and a case
-//   where every worker is held as a straggler when prepare(), init() or the destruction comes: in the
-//   tsan label, RUN_SERIAL, under the watchdog.
+//   added, splits asked of the board, preference maps, clock jumps, staged impedances, init() again,
+//   destruction and fresh executors: every refusal the documented one, changing nothing; every job the
+//   serial twin's bits. With the test pool's threads (every seeded control on, the straggler among
+//   them), and a case where every worker is held as a straggler when prepare(), init() or the
+//   destruction comes: in the tsan label, RUN_SERIAL, under the watchdog.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -692,6 +693,8 @@ TEMPLATE_TEST_CASE(
 TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a bound cluster", "[cluster][bind]",
                    float, double) {
   LoneExecutor ex(4);  // outlives the scene, whose cluster quiesces it as it goes
+  const auto cap = PlanScene<TestType>::capacity(4);
+  pm::HeapArena second(pm::Cluster<TestType>::required_bytes(cap));  // as the scene, for its second init()
   int q = 0;
   {
     PlanScene<TestType> sc;
@@ -708,9 +711,8 @@ TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a boun
     REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);  // again: the same executor
     CHECK(ex.quiesces() > q);
     q = ex.quiesces();
-    // init() on its own arena again (reset first): quiesced, and unbound.
-    sc.oc->arena->reset();
-    REQUIRE(c.init(*sc.oc->arena, PlanScene<TestType>::capacity(4), sc.fs) == pm::Status::ok);
+    // init() again, on another arena: quiesced, and unbound.
+    REQUIRE(c.init(second, cap, sc.fs) == pm::Status::ok);
     CHECK(ex.quiesces() > q);
     CHECK_FALSE(c.executor_bound());
     REQUIRE(ex.begin_block(1, 1) == pm::Status::ok);
@@ -875,7 +877,7 @@ void check_lpt_maps(const pm::Cluster<T>& c, const pm::ClusterPlan& p) {
 // Claim: the sub-stepped groups are a table of their own, in group order, one unit per group whatever
 // rows its strings hang on: the groups table of a chord with a host-rate key and two sub-stepped ones (K =
 // 3 and 2) has two units and the row phases' tables none for them; a unit's estimate is its strings'
-// modes times its K; the maps are LPT's; a chord with no sub-stepped key, and PlanScene, have none.
+// modes times its K; the maps are LPT's; a chord with no sub-stepped key has none.
 // Method: KeyChord's cluster plans, the modes counted from the groups' own fast clusters.
 TEMPLATE_TEST_CASE("the sub-stepped groups are units of a table of their own", "[cluster][plan]", float,
                    double) {
@@ -1001,8 +1003,9 @@ TEMPLATE_TEST_CASE("set_bank_ranges refuses as documented, changing nothing", "[
 // is its modes, a port range's its ports times the bank's modes; every table's preferred owners are
 // LPT's, a permutation for every cap; a re-prepare keeps the split. The bar (2 ports) stays whole, the
 // plate and the hammer (no string) stay on the driver. Two banks split at once share the tables bank by bank,
-// each range costed by its own bank. Method: PlanScene's board (12 modes, 6 ports) split five ways, two of
-// them clamped (12 x 6 asked as 40 x 9); BoardPair's two boards (9 modes and 5 ports, 14 and 7).
+// each range costed by its own bank; a host of four ports, the most off the generic path, stays whole
+// whatever is asked. Method: PlanScene's board (12 modes, 6 ports) split five ways, one of them clamped
+// (40 x 9 asked: 12 x 6); BoardPair's two boards (9 modes and 5 ports, 14 and 7) and its bar (4 ports).
 TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the asked split clamped",
                    "[cluster][plan]", float, double) {
   const std::pair<int, int> splits[] = {{2, 3}, {5, 1}, {1, 6}, {12, 6}, {40, 9}};
@@ -1096,6 +1099,16 @@ TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the as
     CHECK(p.cost(pm::JobTable::ports, r) == (x.end - x.begin) * (x.bank == Pair::kA ? 9.0 : 14.0));
   }
   check_lpt_maps(pair.cl(), p);
+  // The bar's four ports are the most the fused kernels take, so it is not on the generic path: it stays
+  // whole whatever is asked, here with the room A gives up.
+  REQUIRE(pair.cl().set_bank_ranges(Pair::kA, 1, 1) == pm::Status::ok);
+  REQUIRE(pair.cl().set_bank_ranges(Pair::kBar, 2, 2) == pm::Status::ok);
+  REQUIRE(pair.cl().prepare() == pm::Status::ok);
+  CHECK(p.bank(Pair::kA).role == pm::BankRole::whole);
+  CHECK(p.bank(Pair::kBar).role == pm::BankRole::whole);
+  CHECK(p.bank(Pair::kB).role == pm::BankRole::split);
+  CHECK(p.mode_ranges() == 4);
+  CHECK(p.port_ranges() == 2);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1106,10 +1119,27 @@ TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the as
 // participant bound in their specs (StringKeySpec::max_participants, BridgeKeySpec's key's, and
 // KeyChordSpec's own), 0 .. 64, and refuse another ("max_participants"; required_bytes 0); a
 // sub-stepped key's fast cluster keeps Capacity's default (its host steps it; held, it refuses an
-// executor). Method: the bound read back from each cluster; the refusals at -1 and 65.
-TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound", "[cluster][plan][assembly]",
-                   float, double) {
+// executor). BridgeKey and KeyChord take the split of their board's passes too (BoardRanges, their specs'
+// board_ranges): asked at init(), its room carved with the participant bound, the board split so in the
+// plan, up to a range per mode and port; whole by default and, whatever is asked, without a job path (a
+// bound of 0); a count outside 1 .. BoardRanges::kMax refused ("board_ranges"). Method: the bound and the
+// ranges read back from each cluster and its plan, on an arena of exactly required_bytes; the refusals at
+// -1 and 65, and of counts of 0 and kMax + 1.
+TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound and its board's ranges",
+                   "[cluster][plan][assembly]", float, double) {
   const double fs = 48000.0;
+  // The plan splits the assembly's board (the stand-in's 227 modes, 32 ports) into just these ranges.
+  const auto check_split = [](const pm::ClusterPlan& p, int modes, int ports) {
+    CHECK(p.mode_ranges() == modes);
+    CHECK(p.port_ranges() == ports);
+    CHECK(p.bank(0).role == (modes > 0 ? pm::BankRole::split : pm::BankRole::whole));
+  };
+  constexpr int kMany = pm::BoardRanges::kMax;
+  std::vector<std::unique_ptr<pm::HeapArena>> arenas;  // before the assemblies: they outlive them
+  const auto arena_of = [&arenas](std::size_t bytes) -> pm::HeapArena& {
+    REQUIRE(bytes > 0);
+    return *arenas.emplace_back(std::make_unique<pm::HeapArena>(bytes));
+  };
   {
     pm::StringKeySpec spec = pm::default_piano_key(96, fs);
     spec.unison = 2;
@@ -1134,6 +1164,23 @@ TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound", "
     auto key = std::make_unique<pm::BridgeKey<TestType>>();
     REQUIRE(key->init(arena, spec) == pm::Status::ok);
     CHECK(key->cluster().participant_bound() == 7);
+    check_split(key->cluster().job_plan(), 0, 0);
+    // The board split: a range per mode and per port, so that the plan fills the room its cluster carved
+    // for the job's words (a count of too few units would refuse the prepare()); and the most a spec may
+    // ask for, clamped by the plan to the board's own.
+    for (const pm::BoardRanges r : {pm::BoardRanges{4, 5}, pm::BoardRanges{1, 2}, pm::BoardRanges{227, 32},
+                                    pm::BoardRanges{kMany, kMany}}) {
+      spec.board_ranges = r;
+      REQUIRE(key->init(arena_of(pm::BridgeKey<TestType>::required_bytes(spec)), spec) == pm::Status::ok);
+      check_split(key->cluster().job_plan(), std::min(r.modes, 227), std::min(r.ports, 32));
+    }
+    for (const pm::BoardRanges r : {pm::BoardRanges{0, 1}, pm::BoardRanges{1, 0},
+                                    pm::BoardRanges{kMany + 1, 1}, pm::BoardRanges{1, kMany + 1}}) {
+      spec.board_ranges = r;
+      CHECK(std::string(pm::BridgeKey<TestType>::invalid_field(spec)) == "board_ranges");
+      CHECK(pm::BridgeKey<TestType>::required_bytes(spec) == 0);
+    }
+    spec.board_ranges = {};
     spec.key.max_participants = pm::rt::JobPlan::kMaxParticipants + 1;
     CHECK(std::string(pm::BridgeKey<TestType>::invalid_field(spec)) == "max_participants");
   }
@@ -1152,12 +1199,23 @@ TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound", "
     REQUIRE(chord->init(arena, cs) == pm::Status::ok);
     CHECK(chord->cluster().participant_bound() == 3);
     CHECK(chord->contact_cluster(1).participant_bound() == 1);  // Capacity's default
+    check_split(chord->cluster().job_plan(), 0, 0);
+    cs.board_ranges = {6, 3};
+    REQUIRE(chord->init(arena_of(pm::KeyChord<TestType>::required_bytes(cs)), cs) == pm::Status::ok);
+    check_split(chord->cluster().job_plan(), 6, 3);
+    cs.max_participants = 0;  // no job path: nothing to split
+    REQUIRE(chord->init(arena_of(pm::KeyChord<TestType>::required_bytes(cs)), cs) == pm::Status::ok);
+    CHECK(chord->cluster().job_plan().mode_ranges() == 0);
     cs.max_participants = -1;
     CHECK(pm::KeyChord<TestType>::required_bytes(cs) == 0);  // refused: init() would refuse it
     pm::HeapArena board_arena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
     pm::StandinBoard board;
     REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
     CHECK(std::string(pm::KeyChord<TestType>::invalid_field(cs, board.description())) == "max_participants");
+    cs.max_participants = 3;
+    cs.board_ranges = {6, 0};
+    CHECK(pm::KeyChord<TestType>::required_bytes(cs) == 0);
+    CHECK(std::string(pm::KeyChord<TestType>::invalid_field(cs, board.description())) == "board_ranges");
   }
 }
 
@@ -1250,6 +1308,7 @@ namespace {
 struct FuzzCounts {
   int jobs = 0, refused_jobs = 0, binds = 0, refused_binds = 0, unbinds = 0, prepares = 0, topology = 0;
   int maps = 0, refused_maps = 0, clocks = 0, impedances = 0, inits = 0, destroys = 0, fresh = 0;
+  int splits = 0, refused_splits = 0, split_jobs = 0, whole_jobs = 0;
   int inits_bound = 0, destroys_bound = 0;
 };
 
@@ -1270,21 +1329,31 @@ struct FuzzExecutors {
 };
 
 /// The binding fuzz (the test's comment): `steps` random operations on PlanScene twins, a serial
-/// and a job-path one, with executors ex (and the pool, when not null); every refusal as documented
-/// and leaving the job-path twin as it was, every job the serial twin's bits, the hooks checked per
-/// job. tick() feeds the watchdog.
+/// and a job-path one (its board split 4 x 3 at first), with executors ex (and the pool, when not null);
+/// every refusal as documented and leaving the job-path twin as it was, every job the serial twin's
+/// bits, the hooks checked per job. tick() feeds the watchdog.
 template <class T, class Pool, class Tick>
 FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   constexpr int kBound = 8;
   constexpr int kExtra = 3;
+  constexpr std::pair<int, int> kSplit{4, 3};  // the ranges b's capacity has room for, and its first split
   std::mt19937 rng(seed);
   const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  // The splits' numbers come from a generator of their own: the other operations are the ones the fuzz
+  // drew before it asked for splits.
+  std::mt19937 split_rng(seed + 7919U);
+  const auto split_draw = [&split_rng](int n) {
+    return static_cast<int>(split_rng() % static_cast<unsigned>(n));
+  };
+  std::pair<int, int> asked = kSplit;  // the split asked of b's board last
+  std::pair<int, int> built = kSplit;  // the split b's plan was built with
   FuzzExecutors<Pool> ex;
   ex.pool = pool;
   const int executors = pool != nullptr ? 4 : 3;
   auto a = std::make_unique<PlanScene<T>>();
   auto b = std::make_unique<PlanScene<T>>();
   a->build(kBound, true, kExtra);
+  b->set_split(kSplit.first, kSplit.second);
   b->build(kBound, true, kExtra);
   HookLog log;
   FuzzCounts n;
@@ -1297,7 +1366,9 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
     a = std::make_unique<PlanScene<T>>();
     b = std::make_unique<PlanScene<T>>();
     a->build(kBound, true, kExtra);
+    b->set_split(kSplit.first, kSplit.second);
     b->build(kBound, true, kExtra);
+    asked = built = kSplit;
     bound_to = -1;
   };
   // Binds c to executor i (with SerialSync when sync, the hooks when with_hooks): ok, or for the
@@ -1328,6 +1399,18 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   };
   for (int step = 0; step < steps; ++step) {
     INFO("seed " << seed << ", step " << step);
+    if (split_draw(8) == 0) {
+      // A split asked of b's board (the serial twin's step reads no plan), in the capacity's room or past
+      // it, or none (1 x 1, one time in four): the plan keeps the split it was built with until the next
+      // prepare().
+      std::pair<int, int> want{1, 1};
+      if (split_draw(4) != 0) want = {1 + split_draw(5), 1 + split_draw(4)};
+      const bool room = want.first <= kSplit.first && want.second <= kSplit.second;
+      REQUIRE(b->cl().set_bank_ranges(0, want.first, want.second) ==
+              (room ? pm::Status::ok : pm::Status::out_of_memory));
+      if (room) asked = want;
+      ++(room ? n.splits : n.refused_splits);
+    }
     const int op = draw(100);
     pm::Cluster<T>& cb = b->cl();
     if (op < 45) {
@@ -1355,6 +1438,7 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
         REQUIRE(pmtest::plan::same_bits(before, b->snapshot()));
       } else {
         ++n.jobs;
+        ++(built == std::pair{1, 1} ? n.whole_jobs : n.split_jobs);
         serial_steps(a->cl(), len, audit);
         REQUIRE(cb.last_job_fault() == pm::Status::ok);
         REQUIRE(same());
@@ -1379,6 +1463,7 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       REQUIRE(a->cl().prepare() == pm::Status::ok);
       REQUIRE(cb.prepare() == pm::Status::ok);
       REQUIRE(cb.executor_bound() == (bound_to >= 0));
+      built = asked;
       ++n.prepares;
     } else if (op < 75) {
       // A string added to both (unprepared until the next prepare()).
@@ -1391,12 +1476,11 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       }
     } else if (op < 81) {
       // A preference map: a random permutation in random shares, or one with a unit repeated. The row
-      // and rowless units are shuffled; the free phase's table also holds the host banks' units after
-      // them, which go last, unshuffled, into the last share: so the fuzz draws the random numbers it
-      // drew before those units existed, and steps what it stepped then (Leg B compares its kernel
-      // digest across that change). For the same reason it draws one of the three row phases' tables,
-      // as it drew one of their three phases before the split board's tables (whose maps the split
-      // board's own test replaces) existed.
+      // and rowless units are shuffled; the free phase's table also holds the host banks' units and the
+      // split board's mode ranges after them, which go last, unshuffled, into the last share: so the
+      // fuzz draws the random numbers it drew before those units existed. For the same reason it draws
+      // one of the three row phases' tables, as it drew one of their three phases before the other
+      // tables existed (T21's Leg A redraws every table's maps: t21/candidates.hpp's redraw_maps).
       const int units = cb.job_plan().units();
       const auto kind = static_cast<pm::JobTable>(draw(3));
       const int table = cb.job_plan().table_units(kind);
@@ -1431,8 +1515,9 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       // init() again on both (the parts added again): b quiesced and unbound.
       if (bound_to >= 0) ++n.inits_bound;
       a->rebuild_cluster();
-      b->rebuild_cluster();
+      b->rebuild_cluster();  // forgets the split asked last, then asks for the scene's own again
       REQUIRE_FALSE(b->cl().executor_bound());
+      asked = built = kSplit;
       bound_to = -1;
       ++n.inits;
       if (draw(2) == 0) bind_to(b->cl(), pool != nullptr ? 3 : 1, false, draw(2) == 0);
@@ -1460,6 +1545,9 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       ex.serial = std::move(fresh);
       ++n.fresh;
     }
+    const bool split = built != std::pair{1, 1};
+    REQUIRE(b->cl().job_plan().mode_ranges() == (split ? built.first : 0));
+    REQUIRE(b->cl().job_plan().port_ranges() == (split ? built.second : 0));
     tick();
   }
   b.reset();  // b's cluster quiesces its executor before the executors go
@@ -1471,7 +1559,8 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
 // Claim (the API tier's fuzz of the job path's binding): through random sequences of jobs (lengths
 // and caps in range and just out of it, Audit at random), bindings (the serial executor with
 // SerialSync and SpinWait, one of 8 whose workers never come, one of 9, above the bound, refused; with
-// hooks and without), unbindings, re-prepares, strings added, preference maps (valid and broken),
+// hooks and without), unbindings, re-prepares, strings added, splits asked of the board (in the
+// capacity's room and past it, taken by the next prepare()), preference maps (valid and broken),
 // clock jumps (negative ones and ticks), staged impedances, init() again and destruction (bound or
 // not) and fresh executors whose generations start again, every refusal is the documented one and
 // changes nothing, every job gives the serial twin's bits with its hooks around each sample, and
@@ -1495,6 +1584,10 @@ TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial t
     all.topology += n.topology;
     all.maps += n.maps;
     all.refused_maps += n.refused_maps;
+    all.splits += n.splits;
+    all.refused_splits += n.refused_splits;
+    all.split_jobs += n.split_jobs;
+    all.whole_jobs += n.whole_jobs;
     all.clocks += n.clocks;
     all.impedances += n.impedances;
     all.inits += n.inits;
@@ -1510,6 +1603,10 @@ TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial t
   CHECK(all.topology > 0);
   CHECK(all.maps > 0);
   CHECK(all.refused_maps > 0);
+  CHECK(all.splits > 0);
+  CHECK(all.refused_splits > 0);
+  CHECK(all.split_jobs > 0);
+  CHECK(all.whole_jobs > 0);
   CHECK(all.clocks > 0);
   CHECK(all.impedances > 0);
   CHECK(all.inits > 0);

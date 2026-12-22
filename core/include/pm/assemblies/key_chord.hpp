@@ -67,6 +67,8 @@ struct KeyChordSpec {
   /// rt::JobPlan::kMaxParticipants; 0: no job path. Fixed at init(), whose prepare() builds the
   /// cluster's job plan for it. The keys' own (StringKeySpec::max_participants) are not used.
   int max_participants = 1;
+  /// The board's passes split into units of the chord's jobs (BoardRanges; 1 and 1: whole). Fixed at init().
+  BoardRanges board_ranges;
 };
 
 template <class T>
@@ -78,7 +80,7 @@ class KeyChord {
 
   /// The first invalid field ("keys", "fs", "segment", "high_band", "board", "damper" for a key
   /// with a damper (StringKey's alone takes one), or a key's own field name from
-  /// StringKey::invalid_field, "output_gain", "max_participants"), or nullptr.
+  /// StringKey::invalid_field, "output_gain", "max_participants", "board_ranges"), or nullptr.
   static const char* invalid_field(const KeyChordSpec& spec, const BoardDescription& board) noexcept {
     if (spec.keys < 1 || spec.keys > kMaxKeys) return "keys";
     if (invalid_board_field(board, spec.fs) != nullptr) return "board";
@@ -96,6 +98,7 @@ class KeyChord {
     if (!(std::fabs(spec.output_gain) <= StringKeySpec::kMaxOutputGain)) return "output_gain";
     if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
       return "max_participants";
+    if (!spec.board_ranges.valid()) return "board_ranges";
     return nullptr;
   }
 
@@ -169,6 +172,7 @@ class KeyChord {
     ib_ = cluster_.add_bank(&board_.board());
     for (int k = 0; k < spec.keys; ++k)
       if (Status s = build_key(arena, k, board); s != Status::ok) return s;
+    if (Status s = ask_board_ranges(cluster_, ib_, spec.board_ranges); s != Status::ok) return s;
     if (Status s = cluster_.prepare(); s != Status::ok) return s;
     for (int k = 0; k < spec.keys; ++k)
       for (int i = 0; i < spec.key[k].unison; ++i)
@@ -304,6 +308,7 @@ class KeyChord {
     cap.host_ports = 2 * ModalBank<T>::kMaxPorts;
     cap.substep_groups = 0;
     cap.max_participants = spec.max_participants;
+    add_range_room(cap, spec.board_ranges);
     for (int k = 0; k < spec.keys; ++k) {
       const int u = spec.key[k].unison;
       cap.strings += 2 * u;

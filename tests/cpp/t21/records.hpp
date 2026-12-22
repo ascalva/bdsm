@@ -54,10 +54,10 @@
 // made yet and the unit's state is another participant's; when its outputs are shown, after the job,
 // the cluster has stepped the job's other samples. So every quantity belongs to a part (Part): the
 // state, read as each sample ends; the shown outputs, read per sample after the job; and the state that
-// trails (the FDN's, the bridge's high-pass and the mics' carry, the balance's running values), read
-// at the job's last sample, when it is that sample's. A walk can fill, and a comparison compare, some
-// parts alone; an excluded trailing part is never evaluated (it may be being written). Where the outputs
-// do not trail, every part is read at the sample's end.
+// trails (the FDN's outputs, audit and energy, the last energy through the bridge's high-pass, the mics'
+// carry, the balance's running values), read at the job's last sample, when it is that sample's. A walk
+// can fill, and a comparison compare, some parts alone; an excluded trailing part is never evaluated (it
+// may be being written). Where the outputs do not trail, every part is read at the sample's end.
 //
 // A record is a span of 64-bit words: a double's bits, a float's bits (the low 32) or an integer.
 // compare_slot() compares two records on bit patterns, never with ==: equal bits pass; two NaNs of

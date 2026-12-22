@@ -225,7 +225,8 @@
 // control tick its host update service commits a string's damper or retune into the tables. The
 // group holds data only. Memory: the tables are spans of two blocks init() carves (block_, in double;
 // tblock_, the snapshot, in T); the group object, its fast cluster and their parts are the caller's
-// and must outlive the host's use of them. Threads: one at a time, the host's.
+// and must outlive the host's use of them. Threads: one at a time, the host's, or in a job of the host the
+// participant that runs the group's unit (cluster_job.hpp).
 //
 // Not here: the per-step algorithm, the "can close within the step" predicate, the passes, the
 // superposition and the energy audit (cluster_substep.hpp); the idle passes over the modes

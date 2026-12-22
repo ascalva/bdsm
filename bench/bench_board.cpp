@@ -96,8 +96,9 @@ BENCHMARK(BM_BoardBank<pm::sample_t>);
 // form"; the P3 plan, P3.4) on one thread: the free pass's mode-range units, then its port-range units,
 // the apply's driver part, mode-range and port-range units, at state.range(0) mode ranges and
 // state.range(1) port ranges, even splits. The same bits as BM_BoardBank's sample (test_board_ranges.cpp);
-// the difference in time is the cost of cutting the passes (each port's sum over every mode is one unit,
-// so the dots are the same work; the per-mode passes restart per range).
+// the difference in time is the cost of cutting the passes: each port's sum over every mode is one unit's,
+// the same sum, but the ports' dots run eight at a time, so a range of fewer ports runs them in smaller
+// blocks; and the per-mode passes restart per range.
 template <class T>
 void BM_BoardBankRanges(benchmark::State& state) {
   pm::DenormalGuard guard;

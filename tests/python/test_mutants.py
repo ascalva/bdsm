@@ -31,13 +31,13 @@ PATCHES = sorted(MUTANTS.glob("*.patch"))
 NAMES = (
     *("M5", "M6a", "M6b", "M7", "M8", "M9", "M14", "M22a", "M22b"),  # P3.2's: the job protocol
     *("M1", "M2", "M3", "M4", "M11", "M12a", "M12b", "M13", "M15", "M16", "M18", "M19"),  # P3.3's
-    *("M10", "M17", "M20", "M21"),  # P3.4's: the groups' runs, the board's ranges, the trailing unit
+    *("M10", "M17", "M20", "M21"),  # P3.4's: the groups' runs, the ranges, the trailing unit
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
 )
 # The headers each family may change: the protocol's mutants (M) the core's rt/ headers and, from
-# P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call), from P3.4 on
-# its resonators/ and assemblies/ headers (the banks' range form, the trailing output unit); the block
-# pool's (W) its own header.
+# P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call), from P3.4
+# on its resonators/ and assemblies/ headers (the banks' range form, the trailing output unit); the
+# block pool's (W) its own header.
 ALLOWED = {
     "M": (
         "core/include/pm/rt/",

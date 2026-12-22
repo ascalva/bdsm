@@ -122,8 +122,8 @@
 // Why the bits are step()'s. Every reduction that crosses rows (the host elimination, the solve, the
 // e_S scatter, the effort sums of a bank's ports, every audited sum, the tick's discards) runs on
 // the driver in step()'s order, in the functions step() calls (host_free_phase, solve_phase,
-// host_deltas, the sub-stepped passes) or in copies of step()'s own statements. What the units run
-// touches one row or one string: a row unit chains its row's R0H and its row's board effort in
+// host_deltas, the sub-stepped passes) or in copies of step()'s own statements. What a unit runs
+// touches its own row, bank, range or group: a row unit chains its row's R0H and its row's board effort in
 // string order, whole, wherever it runs (ADR-0003 2.2), with the per-string functions step() calls
 // (the run kernels on a sub-range of their segments, which is bit-identical to the whole run:
 // string_layout.hpp; string_reaction_step; the banks' passes). Each string keeps the path prepare()
@@ -208,6 +208,7 @@ template <class T>
 template <rt::WaitPolicy Wait, class Hooks>
 Status Cluster<T>::bind_executor(rt::Executor& executor, Hooks* hooks) noexcept {
   static_assert(!rt::kEmbeddedBuild || Wait::kSerial, "the Cortex-M7 runs SerialSync only (ADR-0003 5.7)");
+  static_assert(TrailsAsDocumented<Hooks>, "hooks with a trail need after_job too, both noexcept");
   // 1. The refusals, each before anything changes: a held fast cluster (its host steps it); no
   //    plan yet; an executor larger than the capacity's participant bound (a bound of 0: every one);
   //    a hooks type without its hooks; hooks with a trailing unit where the plan has none; a topology
@@ -334,17 +335,25 @@ Status Cluster<T>::job_init() noexcept {
 // ===========================================================================================================
 
 template <class T>
+bool Cluster<T>::has_bank_row(int bank, int port) const noexcept PM_NONBLOCKING {
+  return bank >= 0 && bank < n_banks_ && port >= 0 && port < banks_[static_cast<std::size_t>(bank)]->ports();
+}
+
+template <class T>
+bool Cluster<T>::has_string_row(int string, int port) const noexcept PM_NONBLOCKING {
+  return string >= 0 && string < n_strings_ && port >= 0 &&
+         port < strings_[static_cast<std::size_t>(string)].s->interior_ports();
+}
+
+template <class T>
 Status Cluster<T>::stage_bank_effort(int sample, int bank, int port, double e) noexcept PM_NONBLOCKING {
-  if (bank < 0 || bank >= n_banks_ || port < 0 || port >= banks_[static_cast<std::size_t>(bank)]->ports())
-    return Status::invalid_argument;
+  if (!has_bank_row(bank, port)) return Status::invalid_argument;
   return stage_input(sample, JobInput{e, bank, -1, static_cast<std::int16_t>(port), JobInputTarget::bank, 0});
 }
 
 template <class T>
 Status Cluster<T>::stage_string_effort(int sample, int string, int port, double e) noexcept PM_NONBLOCKING {
-  if (string < 0 || string >= n_strings_ || port < 0 ||
-      port >= strings_[static_cast<std::size_t>(string)].s->interior_ports())
-    return Status::invalid_argument;
+  if (!has_string_row(string, port)) return Status::invalid_argument;
   return stage_input(sample,
                      JobInput{e, string, -1, static_cast<std::int16_t>(port), JobInputTarget::string, 0});
 }
@@ -354,12 +363,11 @@ Status Cluster<T>::stage_fast_bank_effort(int group, int sample, int bank, int p
                                           double e) noexcept PM_NONBLOCKING {
   if (group < 0 || group >= n_groups_) return Status::invalid_argument;
   const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
-  // Only a group this cluster holds: its fast cluster cannot be initialized again before this
-  // cluster's init(), which empties the log, so a checked index stays valid until the job.
+  // Only a group this cluster holds: its fast cluster cannot be initialized again while it is held, so a
+  // checked row stays there until the job, unless a prepare() that fails gives the group back in between
+  // (replay_input looks again).
   if (g.holder_ != this) return Status::not_ready;
-  const Cluster& f = *g.fast_;
-  if (bank < 0 || bank >= f.n_banks_ || port < 0 || port >= f.banks_[static_cast<std::size_t>(bank)]->ports())
-    return Status::invalid_argument;
+  if (!g.fast_->has_bank_row(bank, port)) return Status::invalid_argument;
   return stage_input(sample,
                      JobInput{e, bank, group, static_cast<std::int16_t>(port), JobInputTarget::fast_bank, 0});
 }
@@ -370,10 +378,7 @@ Status Cluster<T>::stage_fast_string_effort(int group, int sample, int string, i
   if (group < 0 || group >= n_groups_) return Status::invalid_argument;
   const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
   if (g.holder_ != this) return Status::not_ready;  // as stage_fast_bank_effort
-  const Cluster& f = *g.fast_;
-  if (string < 0 || string >= f.n_strings_ || port < 0 ||
-      port >= f.strings_[static_cast<std::size_t>(string)].s->interior_ports())
-    return Status::invalid_argument;
+  if (!g.fast_->has_string_row(string, port)) return Status::invalid_argument;
   return stage_input(
       sample, JobInput{e, string, group, static_cast<std::int16_t>(port), JobInputTarget::fast_string, 0});
 }
@@ -624,13 +629,22 @@ void Cluster<T>::replay_input(const JobInput& in) noexcept PM_NONBLOCKING {
     case JobInputTarget::string:
       external_string_effort(in.index, in.port, in.effort);
       break;
-    case JobInputTarget::fast_bank:
-      groups_[static_cast<std::size_t>(in.group)]->fast_->external_bank_effort(in.index, in.port, in.effort);
+    // A fast cluster's row is looked for again, and the effort dropped if it is gone: since it was staged a
+    // prepare() that failed may have given the group back, and its client may have initialized the fast
+    // cluster smaller, the group held again or not. (The host's own rows only grow until its init(), which
+    // empties the log.)
+    case JobInputTarget::fast_bank: {
+      const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(in.group)];
+      if (g.holder_ == this && g.fast_->has_bank_row(in.index, in.port))
+        g.fast_->external_bank_effort(in.index, in.port, in.effort);
       break;
-    case JobInputTarget::fast_string:
-      groups_[static_cast<std::size_t>(in.group)]->fast_->external_string_effort(in.index, in.port,
-                                                                                 in.effort);
+    }
+    case JobInputTarget::fast_string: {
+      const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(in.group)];
+      if (g.holder_ == this && g.fast_->has_string_row(in.index, in.port))
+        g.fast_->external_string_effort(in.index, in.port, in.effort);
       break;
+    }
   }
 }
 
@@ -876,7 +890,7 @@ void Cluster<T>::job_tick() noexcept PM_NONBLOCKING {
 }
 
 // ===========================================================================================================
-// Per sample: the units (any participant; each touches its own row and its own strings and bank)
+// Per sample: the units (any participant; each touches its own row's strings, bank, range or group)
 // ===========================================================================================================
 
 template <class T>
@@ -1075,11 +1089,11 @@ void Cluster<T>::unit_apply_ports(int u) noexcept PM_NONBLOCKING {
   banks_[static_cast<std::size_t>(r.bank)]->apply_ports_generic(r.begin, r.end);
 }
 
-// -- A sub-stepped group's units (job_plan.hpp's "The groups' units"; the bodies are cluster_substep.hpp's)
-// -- Each steps its own group: its fast cluster inline (no nested job), its strings' tables and host-rate
-// records, its place in the plan. What it reads of the host stands still in its phase: the effort rows of
-// its strings (G0), the solve's deltas and the strings' boundaries (the runs), the boundaries R5 advanced
-// (G6). The driver calls the same functions for a group no phase opens for.
+// -- A sub-stepped group's units (job_plan.hpp's "The groups' units") ---------------------------------------
+// Each steps its own group (the bodies are cluster_substep.hpp's): its fast cluster inline (no nested job),
+// its strings' tables and host-rate records, its place in the plan. What it reads of the host stands still
+// in its phase: the effort rows of its strings (G0), the solve's deltas and the strings' boundaries (the
+// runs), the boundaries R5 advanced (G6). The driver calls the same functions for a group no phase opens for.
 
 template <class T>
 template <bool Audit>

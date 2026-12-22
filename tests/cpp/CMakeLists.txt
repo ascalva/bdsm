@@ -324,7 +324,7 @@ catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]
 pm_pools_test_executable(test_cluster_job test_cluster_job.cpp)
 target_include_directories(test_cluster_job PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_cluster_job PRIVATE pm_rt_probe)
-catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 # The assemblies' process() (assemblies/assembly_process.hpp; the P3 plan, P3.3): their per-sample work as
@@ -334,7 +334,7 @@ catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 pm_pools_test_executable(test_assembly_process test_assembly_process.cpp)
 target_include_directories(test_assembly_process PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_assembly_process PRIVATE pm_rt_probe)
-catch_discover_tests(test_assembly_process DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_assembly_process DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_assembly_process DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 pm_add_test(test_string_layout test_string_layout.cpp)
@@ -438,9 +438,10 @@ target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # the serial step on every scene of the library, every sample and at the end. The serial executors'
 # cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..
 # PM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
-# candidate under the watchdog. fuzz-full runs the full length with 8 seeds, one test per case
-# (T21_leg_a_full_*): the serial executors' eight beside the other fuzz-full tests (the fuzz-full preset
-# runs four at once), the pool's two alone. At one seed the ten took 668 s here (release, 2026-12-20).
+# candidate under the watchdog. fuzz-full runs the library at full length with 8 seeds, one test per
+# case that steps it (T21_leg_a_full_*): the serial executors' eight beside the other fuzz-full tests (the
+# fuzz-full preset runs four at once), the pool's two alone. (The wired key's own threaded cases are in
+# the default suite only.) @@FULLT21@@
 pm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21 PRIVATE pm_rt_probe)

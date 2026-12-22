@@ -16,8 +16,9 @@
 //   int drive_channels() const          the channels it takes (2K: 32 for 16 segments)
 //   void add_drive(int channel, double) accumulate this sample's drive on a channel
 //   void end_drive_sample()             the sample is complete: consume or store it
-// all noexcept and real-time safe (the bridge calls them on the audio thread, so no virtual
-// call or allocation is needed: the caller is a template on the sink). FdnDriveBuffer is a
+// all noexcept and real-time safe (the bridge calls them on the audio thread, or on the participant
+// that runs a BridgeKey's trailing output unit, one of them at a time; no virtual call or
+// allocation is needed, since the caller is a template on the sink). FdnDriveBuffer is a
 // sink that records the drive (tests, telemetry); HighBandTail (high_band_tail.hpp) is the FDN
 // tail as a sink, one line per channel. HighBandDrive below is the only high-pass on the path.
 
