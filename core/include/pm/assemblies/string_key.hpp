@@ -42,6 +42,7 @@
 #include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/junctions/contact.hpp"
+#include "pm/junctions/multi_cluster_job.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/string_modes.hpp"
@@ -487,6 +488,38 @@ class StringKey {
   /// run_job's), after which it stepped the rest of the call serially.
   [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
+  // -- In a job of several clusters (multi_cluster_job.hpp) ------------------------------------------------
+  // Off the audio thread: join, join_whole. On it, between that job's jobs: open_job. assembly_process.hpp's
+  // "In a job of several clusters" says what each kind runs.
+
+  /// The objects join and join_whole declare to a job (MultiClusterJob::Capacity::objects): none, since every
+  /// part of the key is its cluster's.
+  static constexpr int kJobObjects = 0;
+  /// List the key's cluster in `job` as stepped per sample, with the key's hooks (MultiClusterJob::
+  /// add_cluster). Its index there, or -1: a key not ready(), and as add_cluster refuses. The key must
+  /// outlive its membership; init(), unbind_executor() and the key's end dissolve the job.
+  int join(MultiClusterJob<T>& job) noexcept { return ready_ ? job.add_cluster(cluster_, &hooks_) : -1; }
+  /// List it in `job` as stepped whole by `unit`, the caller's, whose run<Audit>(n) calls process<Audit> for
+  /// the job's n samples (MultiClusterJob::add_whole). False: a key not ready(), and as add_whole refuses.
+  template <WholeJobUnit Unit>
+  bool join_whole(MultiClusterJob<T>& job, Unit* unit) noexcept {
+    return ready_ && job.add_whole(cluster_, unit);
+  }
+  /// The key is stepped per sample in a job of several clusters (join()).
+  [[nodiscard]] bool joined() const noexcept { return cluster_.joined_with(&hooks_); }
+  /// The buffers, telemetry and observer of the next jobs of the job the key has joined, as process()'s
+  /// arguments of those names, index 0 the job's first sample: call it before each run_job whose samples go
+  /// somewhere new. The observer sees the job's samples from the participant that drives the key. Real-time
+  /// safe.
+  template <class Observer = NoSampleObserver>
+  void open_job(float* out, const KeyTelemetry* tel = nullptr,
+                Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+    hooks_.out = out;
+    hooks_.tel = tel;
+    hooks_.obs = SampleObserverRef::of(obs);
+    hooks_.base = 0;
+  }
+
   // ---------------------------------------------------------------- queries
   // The parts these return (the clusters, the strings, the board, ...) are those of a key that is ready():
   // after an init() that failed they may still stand on what the last one carved.
@@ -671,10 +704,10 @@ class StringKey {
   }
 
   /// The key's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls them
-  /// on participant 0 around each sample): the serial loop's per-sample work, around the job's sample
+  /// on the driver around each sample): the serial loop's per-sample work, around the job's sample
   /// instead of step(). process() sets the call's output, telemetry, observer and (run_jobs) the job's
-  /// first sample's index in the call; the energy before the step and the caught energy pass from one
-  /// hook to the next as the loop's locals do.
+  /// first sample's index in the call, or open_job a job's of several clusters; the energy before the step
+  /// and the caught energy pass from one hook to the next as the loop's locals do.
   struct JobHooks {
     StringKey* key = nullptr;           ///< the key (set where the key is made)
     float* out = nullptr;               ///< the process() call's output, or null

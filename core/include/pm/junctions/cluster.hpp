@@ -314,7 +314,9 @@
 // inside a job function while the plan, the words or the memory change (the assemblies' specs take the bound:
 // StringKeySpec::max_participants, KeyChordSpec's); and a bound cluster refuses a topology that uses one part
 // twice, which two units would step at once (the serial step of an unbound cluster keeps accepting it,
-// unchanged).
+// unchanged). Several clusters that share nothing can run in one job of one executor (multi_cluster_job.hpp's
+// MultiClusterJob): each then takes that job's executor instead of its own, and quiesces it where it would
+// quiesce its own.
 //
 // Tests' seam (ADR-0003 7.3; the parallel step's check, P3). ClusterTestAccess, declared below and
 // defined by tests only (tests/cpp/t21/records.hpp), is a friend of Cluster (and of TwoAxisBridge,
@@ -591,6 +593,9 @@ inline int lcp_least_index(int n, const double* M, const double* reg, const doub
 /// audio path.
 struct ClusterTestAccess;
 
+template <class T>
+class MultiClusterJob;  // several clusters in one job (multi_cluster_job.hpp)
+
 /// One coupled system: banks, strings on host ports, junctions and contacts between solver ports, and
 /// sub-stepped groups, solved together every sample with no unit delay. The model, the solve and the
 /// phases of a step are the overview at the top of this file.
@@ -700,6 +705,22 @@ class Cluster {
     return sum.ok ? sum.total : std::numeric_limits<std::size_t>::max();
   }
 
+  /// The most the job's plan of a cluster of capacity c can take, as the job protocol counts it: what a job
+  /// of several clusters sums over its members to size its own (MultiClusterJob::Capacity::add). c is one
+  /// capacity_fits takes.
+  static constexpr rt::JobPlan::Shape job_shape(const Capacity& c) noexcept {
+    return ClusterPlan::job_shape(plan_sizes(c));
+  }
+
+  /// A cluster in a job of several clusters leaves it before it goes: the job's executor quiesced, the job
+  /// dissolved (MultiClusterJob::dissolve). Its own job's plan quiesces its own executor after that (job_).
+  /// Off the audio thread, where either is bound.
+  ~Cluster() { leave_multi_job(); }
+  Cluster() = default;
+  /// Neither copyable nor movable: groups, assemblies, jobs and their participants hold its address.
+  Cluster(const Cluster&) = delete;
+  Cluster& operator=(const Cluster&) = delete;
+
   /// Carve the cluster from the arena: a new, empty cluster (no components, nothing prepared, every
   /// counter at zero; the testing aids' settings and the commit hook stay as set). The sample rate fs_hz
   /// must be finite and positive, and the capacity one the cluster can hold (capacity_fits lists the
@@ -726,14 +747,17 @@ class Cluster {
   /// The job path (cluster_job.hpp). init() first quiesces a bound executor and forgets the binding
   /// (the job's memory is carved again from the new capacity: bind again after it), reading nothing of
   /// the previous arena either; with Capacity::max_participants >= 1 it then builds the empty cluster's
-  /// plan, so that an executor can be bound before the first prepare(). Off the audio thread when
-  /// bound (the quiesce blocks). Test: test_cluster_plan.cpp's "who quiesces: init(), prepare() and the
-  /// destructor of a bound cluster".
+  /// plan, so that an executor can be bound before the first prepare(). In a job of several clusters it
+  /// leaves that job, which is dissolved (MultiClusterJob). Off the audio thread when bound or in such a job
+  /// (the quiesce blocks). Test: test_cluster_plan.cpp's "who quiesces: init(), prepare() and the destructor
+  /// of a bound cluster".
   Status init(Arena& arena, const Capacity& cap, double fs_hz) noexcept {
     if (owner_ != nullptr) return Status::invalid_argument;  // a group's fast cluster: its host's
     // 0. A bound cluster: its executor quiesced (no worker inside a job function while the memory is
     //    carved again), then the job's plan and binding forgotten without reading the previous arena,
-    //    which the caller may have freed or reset (cluster_job.hpp's "Who quiesces").
+    //    which the caller may have freed or reset (cluster_job.hpp's "Who quiesces"); the same for a job of
+    //    several clusters it is in.
+    leave_multi_job();
     job_.reset();
     forget_hooks();
     // 1. Give back the groups this cluster holds, through the groups' own list (release_groups), then
@@ -1136,7 +1160,8 @@ class Cluster {
   ///   string not initialized();
   /// - invalid_argument for a bank outside the sleep rule with sleep enabled (below), or a solver port on
   ///   a string's dashpot port;
-  /// - invalid_argument on a cluster bound to an executor (bind_executor) whose topology uses one part
+  /// - invalid_argument on a cluster whose jobs share its parts out (bound to an executor, bind_executor, or
+  ///   stepped per sample in a job of several clusters, MultiClusterJob) and whose topology uses one part
   ///   twice: a bank added twice, a string added twice, or a string's bank also added as a plain bank,
   ///   by address (one part, one use: the overview's "The job path"), before anything changes; an unbound
   ///   cluster's prepare() accepts it, and its serial step advances that part twice, as it always has;
@@ -1155,16 +1180,19 @@ class Cluster {
   /// The job path (cluster_job.hpp). A bound cluster's prepare() first quiesces its executor (off the
   /// audio thread, then: it blocks), and every successful prepare() with a participant bound rebuilds
   /// the job's plan last (job_plan.hpp: its units, pieces and preferred owners, the protocol's words
-  /// zeroed); the serial step reads none of it. A failed prepare() leaves the plan of the last
-  /// successful one, which no job opens while the cluster is unprepared. Tests: test_cluster_plan.cpp's
+  /// zeroed); the serial step reads none of it. In a job of several clusters it quiesces that job's
+  /// executor, and the job runs again only once it is prepared again itself (MultiClusterJob::prepare). A
+  /// failed prepare() leaves the plan of the last successful one (an empty one, where the plan's own build
+  /// failed), which no job opens while the cluster is unprepared. Tests: test_cluster_plan.cpp's
   /// "a bound cluster refuses a topology that uses a part twice; the serial step keeps accepting it"
   /// and "a re-prepare rebuilds the plan after a topology change".
   Status prepare() noexcept {
     if (owner_ != nullptr) return Status::invalid_argument;  // a group's fast cluster: its host prepares it
     // 0. A bound cluster: its executor quiesced first, so that no worker is inside a job function while
     //    the plan and the protocol's words are rebuilt (cluster_job.hpp's "Who quiesces"). Unbound:
-    //    nothing.
+    //    nothing. A job of several clusters it is in: quiesced alike, and stale from here.
     job_.quiesce();
+    if (multi_job_ != nullptr) multi_job_->member_prepares();
     // 1. Unprepared from here: every failure below leaves the cluster so.
     prepared_ = false;
     if (!initialized_) return Status::not_ready;
@@ -1173,9 +1201,10 @@ class Cluster {
       if (!banks_[static_cast<std::size_t>(b)]->initialized()) return Status::not_ready;
     for (int s = 0; s < n_strings_; ++s)
       if (!strings_[static_cast<std::size_t>(s)].s->initialized()) return Status::not_ready;
-    //    A bound cluster steps no part twice (cluster_job.hpp's "One part, one use"): refused here,
-    //    before anything changes. The serial step of an unbound cluster accepts it, as it always has.
-    if (job_.bound() && uses_a_part_twice()) return Status::invalid_argument;
+    //    A cluster with a driver, bound or in a job of several clusters, steps no part twice
+    //    (cluster_job.hpp's "One part, one use"): refused here, before anything changes. The serial step of
+    //    any other accepts it, as it always has.
+    if (job_drive_ != nullptr && uses_a_part_twice()) return Status::invalid_argument;
     // 3. The groups' checks, which change nothing, then the sleep rule's refusals and locks.
     if (Status st = substep_check(); st != Status::ok) return st;  // the groups, before anything changes
     if (Status st = build_sleep_locks(); st != Status::ok) return st;
@@ -1624,7 +1653,8 @@ class Cluster {
   /// it), for an executor whose max_participants() exceeds Capacity::max_participants (every executor
   /// when it is 0), for a hooks type given no hooks (null), for hooks with a trailing output unit
   /// (TrailingJobHooks) on a cluster without one (Capacity::trailing_units 0: their outputs would never
-  /// be made), for a topology that uses one part twice (the overview's "The job path"), and for
+  /// be made), for a topology that uses one part twice (the overview's "The job path"), for a cluster in a
+  /// job of several clusters, which has that job's executor (MultiClusterJob), and for
   /// SerialSync on an executor of more than one participant; not_ready if the cluster is not
   /// initialized(), or (debug builds) if a worker of the executor bound before is still inside a job
   /// function after its quiesce(). Hooks that name a trailing output unit's member and do not have both as
@@ -1636,12 +1666,17 @@ class Cluster {
   template <rt::WaitPolicy Wait, class Hooks = NoJobHooks>
   Status bind_executor(rt::Executor& executor, Hooks* hooks = nullptr) noexcept;
   /// Forget the bound executor after its quiesce() (run_job then refuses, not_ready); nothing when
-  /// unbound. Off the audio thread. The plan stays built.
+  /// unbound. A cluster in a job of several clusters leaves it instead, and the job is dissolved
+  /// (MultiClusterJob::dissolve). Off the audio thread. The plan stays built.
   void unbind_executor() noexcept;
   /// The bound executor's quiesce(): on return no worker of it is inside a job function; nothing when
-  /// unbound. Blocking, off the audio thread, never while run_job runs. Whoever frees, resets or carves
-  /// again an arena a bound cluster was carved from calls it first.
-  void quiesce() noexcept { job_.quiesce(); }
+  /// unbound. In a job of several clusters, that job's executor's. Blocking, off the audio thread, never
+  /// while run_job runs. Whoever frees, resets or carves again an arena a bound cluster was carved from calls
+  /// it first.
+  void quiesce() noexcept {
+    job_.quiesce();
+    if (multi_job_ != nullptr) multi_job_->quiesce();
+  }
   /// An executor is bound (bind_executor, since the last init(), unbind_executor or failed binding).
   [[nodiscard]] bool executor_bound() const noexcept { return job_.bound(); }
   /// An executor is bound with `hooks` as its hooks (bind_executor's argument; null for NoJobHooks): an
@@ -1649,6 +1684,21 @@ class Cluster {
   /// with other hooks would skip the assembly's per-sample work (assembly_process.hpp).
   [[nodiscard]] bool executor_bound_with(const void* hooks) const noexcept {
     return job_.bound() && job_hooks_ == hooks;
+  }
+  /// The cluster is a member of a job of several clusters (MultiClusterJob::add_cluster, add_whole).
+  [[nodiscard]] bool in_multi_cluster_job() const noexcept { return multi_job_ != nullptr; }
+  /// It is stepped per sample in one, with `hooks` as its hooks (add_cluster's argument): an assembly checks
+  /// that its own are the ones the job calls (BridgeKey::joined).
+  [[nodiscard]] bool joined_with(const void* hooks) const noexcept {
+    return multi_job_ != nullptr && job_drive_ != nullptr && job_hooks_ == hooks;
+  }
+  /// The capacity the last successful init() carved (zeros when not initialized()).
+  [[nodiscard]] const Capacity& capacity() const noexcept { return cap_; }
+  /// Samples left before the cluster's next control tick, 1 .. kControlPeriod: the most one of its jobs may
+  /// run (sample_time() may be negative: 2^64 is a multiple of kControlPeriod, so the unsigned clock keeps
+  /// its place in the period).
+  [[nodiscard]] int samples_to_tick() const noexcept PM_NONBLOCKING {
+    return kControlPeriod - static_cast<int>(static_cast<std::uint64_t>(sample_time_) % kControlPeriod);
   }
   /// Capacity::max_participants: the most participants a job of this cluster may run with.
   [[nodiscard]] int participant_bound() const noexcept { return cap_.max_participants; }
@@ -1665,8 +1715,9 @@ class Cluster {
   /// fast cluster, for samples < 1 or more than are left before the next control tick (sample_time() a
   /// multiple of kControlPeriod: a job never crosses one), for an input staged at a sample the job does
   /// not reach (sample >= samples), and for participants outside 1 .. min(the bound, the executor's
-  /// maximum); not_ready when unbound, from inside one of its own jobs (a hook), and whatever the
-  /// executor refuses (a call outside a block). On an unprepared cluster each sample does what step()
+  /// maximum); not_ready when unbound (a cluster in a job of several clusters is: MultiClusterJob::run_job
+  /// runs it), from inside one of its own jobs (a hook), and whatever the executor refuses (a call outside a
+  /// block). On an unprepared cluster each sample does what step()
   /// does there (only the clock, the inputs into their rows and, with Audit, a zeroed audit) with the
   /// hooks around it. Real-time safe (PM_NONBLOCKING). Tests: test_cluster_plan.cpp's "a job gives the
   /// serial step's bits at every participant count and audit pattern"; test_cluster_job.cpp.
@@ -2037,6 +2088,8 @@ class Cluster {
   // ClusterTestAccess reads the per-sample vectors and the slots for the records of T21, the
   // thread-count invariance test (ADR-0003 7.3).
   friend struct ClusterTestAccess;
+  // A job of several clusters runs its members' drivers and units (multi_cluster_job.hpp).
+  friend class MultiClusterJob<T>;
 
   // -- Storage size (capacity_fits, required_bytes) ---------------------------------------------------------
 
@@ -4877,8 +4930,13 @@ class Cluster {
   JobTrailFn job_after_ = nullptr;          ///< after_job<false>
   JobTrailFn job_after_audited_ = nullptr;  ///< after_job<true>
   bool job_audit_ = false;                  ///< the running job's Audit, read by every participant
-  /// run_job is inside the executor's run: a nested run_job or staging call (from a hook) is refused.
+  /// run_job (or MultiClusterJob's) is inside the executor's run: a nested run_job or staging call (from a
+  /// hook) is refused.
   bool job_running_ = false;
+  /// The job of several clusters this one is a member of (MultiClusterJob), or null; and the next member in
+  /// that job's list (MultiClusterJob::joined_), null at its end and out of a job.
+  MultiClusterJob<T>* multi_job_ = nullptr;
+  Cluster* multi_next_ = nullptr;
   /// The running sample's next step (JobStep): written by each stage of the driver for the next, read
   /// by the driver alone.
   JobStep job_at_ = JobStep::start;
@@ -5067,8 +5125,37 @@ class Cluster {
   /// The protocol's plan carved again in the plan's block from the plan's spec, and every table's
   /// preferred owners for every cap (LPT).
   Status job_init() noexcept;
-  /// The binding's members cleared: no driver, no hooks, no trailing unit's functions.
+  /// This cluster's plan as the protocol's spec for jobs of at most `participants` (job_init's, and a job of
+  /// several clusters'): one cluster with this cluster's driver and units, and its trailing unit. The arrays
+  /// are the plan's scratch, good until the next call.
+  rt::JobSpec job_spec(int participants) noexcept;
+  /// Every table's preferred owners (LPT) for every cap 1 .. `participants`, into cluster `index`'s maps of
+  /// `job`, a plan built from job_spec().
+  Status job_preferences(rt::JobPlan& job, std::uint32_t index, int participants) noexcept;
+  /// The driver for both values of Audit, `hooks` and their trailing unit's functions, as its jobs call them
+  /// (bind_executor and MultiClusterJob::add_cluster, which check them).
+  template <class Hooks>
+  void set_hooks(Hooks* hooks) noexcept;
+  /// Those members cleared: no driver, no hooks, no trailing unit's functions.
   void forget_hooks() noexcept;
+  /// Out of the job of several clusters it is in, which is dissolved after its executor's quiesce(); nothing
+  /// otherwise.
+  void leave_multi_job() noexcept {
+    if (multi_job_ != nullptr) multi_job_->dissolve();
+  }
+  /// Before a job's executor publishes it, on the caller: what the driver and the units read after their
+  /// claims (the job's Audit, the input log's start), and the mark that refuses calls from its hooks.
+  void job_opens(bool audit) noexcept PM_NONBLOCKING {
+    job_audit_ = audit;
+    job_input_next_ = 0;
+    job_running_ = true;
+  }
+  /// After it, on the caller: a job that ran has added every staged input at its sample, or dropped it there
+  /// (replay_input); a refused one ran nothing and keeps them.
+  void job_closes(bool ran) noexcept PM_NONBLOCKING {
+    job_running_ = false;
+    if (ran) plan_.clear_inputs();
+  }
   /// The protocol's driver step (rt::DriverStepFn) for this cluster: the bound driver of the job's Audit.
   static int job_step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
   /// The trailing output unit (rt::TrailFn): the bound hooks' trail of the job's Audit for its sample
@@ -5207,5 +5294,6 @@ class Cluster {
 
 }  // namespace pm
 
-#include "pm/junctions/cluster_job.hpp"      // IWYU pragma: keep
-#include "pm/junctions/cluster_substep.hpp"  // IWYU pragma: keep
+#include "pm/junctions/cluster_job.hpp"        // IWYU pragma: keep
+#include "pm/junctions/cluster_substep.hpp"    // IWYU pragma: keep
+#include "pm/junctions/multi_cluster_job.hpp"  // IWYU pragma: keep
