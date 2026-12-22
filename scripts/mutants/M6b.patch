@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/executor.hpp
 +++ b/core/include/pm/rt/executor.hpp
-@@ -378,7 +378,7 @@
+@@ -385,7 +385,7 @@
      //    publish, the generation has moved, and the read is discarded. Tests: the positive control
      //    and the full-rate stress test; without this check (the mutant M6b) torn reads are accepted.
      std::atomic_thread_fence(std::memory_order_acquire);

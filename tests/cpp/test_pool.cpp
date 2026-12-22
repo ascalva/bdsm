@@ -21,6 +21,9 @@
 //   per worker, outside regions; the macOS windows from after begin_block's wake to before end_block.
 //   RealtimeSanitizer at P = 1, 2 and 4 with SpinWait, the jobs run from a nonblocking block function
 //   (and its canary: a worker's allocation in a job is reported).
+// - Jobs of two kinds in one block (ADR-0003 15.4): the synthetic job's step jobs beside a tick-kind job
+//   with a job function of its own, in random order, each with its own results; each job function refuses
+//   a descriptor of the other's kind.
 // - The misuse fuzz through the test pool, its seeded controls on; R12 refused by the executor, and
 //   through the plan (a call to run() from inside a job at P = 1 and 2: refused before it writes).
 // Every case runs threads: in the tsan label, RUN_SERIAL, with a TIMEOUT (tests/cpp/CMakeLists.txt).
@@ -63,8 +66,10 @@ using pm::pools::ParkWait;
 using pm::rt::SerialExecutor;
 using pm::rt::SerialSync;
 using pm::rt::SpinWait;
+using pmtest::job::KindSwap;
 using pmtest::job::Shape;
 using pmtest::job::SynthJob;
+using pmtest::job::TickJob;
 using pmtest::job::Twin;
 using pmtest::pool::Controls;
 using pmtest::pool::cores;
@@ -175,6 +180,74 @@ void check_pool(const char* what, int participants, const Controls& controls, co
   inspect(pool, job);
 }
 
+/// Jobs of two kinds on one executor `ex` with policy Wait, caps 1 .. `most`: `blocks` blocks of one to six
+/// jobs in random order, the synthetic job's (JobKind::step), each its serial twin's bits right after run(),
+/// and TickJob's (JobKind::tick), each unit once and the fold its own. One job in eight goes out under the
+/// other's kind (KindSwap; TickJob's own argument): the plan's is refused (invalid_argument) and leaves the
+/// synthetic job as it was, TickJob's runs nothing. Returns the tick-kind units that workers ran.
+template <class Wait>
+std::uint64_t two_kinds(pm::rt::Executor& ex, int most, int blocks, std::uint64_t seed, Watchdog& wd) {
+  std::mt19937_64 rng(seed);
+  const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
+  KindSwap swap(ex);
+  const Shape shape{3, true, true, most};
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<Wait>(swap) == Status::ok);
+  Twin twin(shape);
+  TickJob tick;
+  std::uint64_t ticks = 0;
+  std::uint64_t refusals = 0;  // the tick jobs published under the wrong kind: participant 0 refuses each
+  int steps = 0;
+  int swapped = 0;
+  for (int b = 0; b < blocks; ++b) {
+    INFO("seed " << seed << ", block " << b);
+    REQUIRE(ex.begin_block(static_cast<std::uint64_t>(b), most) == Status::ok);
+    for (int j = 0, n = 1 + draw(6); j < n; ++j) {
+      const int cap = 1 + draw(most);
+      const bool wrong = draw(8) == 0;
+      INFO("job " << j << ", a cap of " << cap << ", the kind " << (wrong ? "wrong" : "right"));
+      if (draw(2) == 0) {
+        const int len = 1 + draw(job.left_in_tick());
+        if (wrong) {
+          swap.as = pm::rt::JobKind::tick;
+          const auto before = job.digest();
+          REQUIRE(job.run(len, cap) == Status::invalid_argument);
+          REQUIRE(job.digest() == before);
+          swap.as.reset();
+          ++swapped;
+        }
+        REQUIRE(job.run(len, cap) == Status::ok);
+        twin.run(len);
+        REQUIRE(job.digest() == twin.job.digest());
+        ++steps;
+      } else {
+        const int number = b + j;
+        const double last = tick.result();
+        if (wrong) {
+          // Published (the executor knows nothing of kinds), and refused by the job function.
+          REQUIRE(tick.run(ex, number, cap, pm::rt::JobKind::step) == Status::ok);
+          REQUIRE(tick.result() == last);
+          ++refusals;
+        }
+        REQUIRE(tick.run(ex, number, cap) == Status::ok);
+        ++ticks;
+        REQUIRE(tick.result() == TickJob::fold(number));
+      }
+      for (int u = 0; u < TickJob::kUnits; ++u) REQUIRE(tick.runs(u) == ticks);
+      wd.tick();
+    }
+    ex.end_block();
+  }
+  ex.quiesce();
+  CHECK(tick.refused() >= refusals);
+  CHECK(refusals > 0);
+  CHECK(swapped > 0);
+  CHECK(steps > 0);
+  CHECK(ticks > 0);
+  return tick.by_workers();
+}
+
 std::uint64_t sum_all(const auto& pool, std::atomic<std::uint64_t> pmtest::pool::Counts::* field) {
   std::uint64_t n = (pool.counts(0).*field).load();
   return n + pool.workers_sum(field);
@@ -246,6 +319,39 @@ TEST_CASE("ParkWait in the test pool: the serial twin's bits at every P (TSan: P
   }
   WARN("ParkWait: parks inside jobs " << parks);
   if (ps.back() >= 2) CHECK(parks > 0);
+}
+
+// Claim: jobs of two kinds share a block and an executor (ADR-0003 15.4): whatever order they come in, a
+// JobPlan's step jobs give their serial twin's bits and a tick-kind job, with a job function of its own,
+// runs each of its units once and folds them in order; each takes the executor's next generation, so no
+// claim of one job, or of a worker late to leave it, matches another's; and each job function refuses a
+// descriptor of the other's kind, claiming nothing. Method: two_kinds() on the synthetic job and TickJob, at
+// P = 1 through the serial executor (SerialSync and SpinWait) and at P = 1 .. 8 through the test pool with
+// SpinWait (up to the cores) and ParkWait, workers claiming units of both kinds.
+TEST_CASE("jobs of two kinds in one block: each job's results, whatever runs beside it",
+          "[pool][kinds][tsan]") {
+  const int blocks = env_int("PM_P3_JOBS", kTsan ? 100 : 200);
+  {
+    SerialExecutor ex;
+    Watchdog wd("two kinds, the serial executor", [](std::FILE* f) { std::fprintf(f, "one thread\n"); });
+    CHECK(two_kinds<SerialSync>(ex, 1, blocks, 71, wd) == 0);
+    CHECK(two_kinds<SpinWait>(ex, 1, blocks, 72, wd) == 0);
+  }
+  std::uint64_t units = 0;
+  for (int p = 1; p <= max_p(); ++p) {
+    INFO("P = " << p);
+    const auto check = [&]<class Wait>(std::uint64_t seed) {
+      typename TestPool<Wait>::Options options;
+      options.workers = p - 1;
+      TestPool<Wait> pool(options);
+      Watchdog wd = guard("two kinds in one block", pool);
+      units += two_kinds<Wait>(pool, p, blocks, seed, wd);
+    };
+    if (p <= max_spin_p()) check.template operator()<SpinWait>(7100U + static_cast<unsigned>(p));
+    if (!kTsan) check.template operator()<ParkWait<>>(7200U + static_cast<unsigned>(p));
+  }
+  WARN("two kinds in one block: tick-kind units on workers " << units);
+  if (max_spin_p() >= 2) CHECK(units > 0);
 }
 
 TEST_CASE("no lost wake: ParkWait above the core count under the seeded controls, the watchdog on guard",
