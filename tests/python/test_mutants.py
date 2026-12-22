@@ -39,6 +39,7 @@ NAMES = (
     *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
     *("W13", "W14"),  # P6.4's: the stub piano's job and the engine facade
+    *("W17",),  # P6.5's: the plug-ins' pool
 )
 # Not in the table: the builds it uses (dev, tsan) have no target for these; ctest runs them, under
 # this test's name, in the one build that can see the mutation.
@@ -66,6 +67,7 @@ ALLOWED = {
         "pools/workgroups/include/pm/pools/workgroup_ring.hpp",
         "core/src/engine.cpp",
         "core/src/stub_piano.cpp",
+        "plugin/common/worker_pool.hpp",
     ),
 }
 
