@@ -4,13 +4,36 @@ include(PmDependencies)
 pm_fetch_catch2()
 include(Catch)
 
-add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_realtime.cpp)
+# test_plugin.cpp: parameters, buses, MIDI, state. test_plugin_pool.cpp: the instance's threads (ADR-0003
+# 5.4-5.6; the P6 plan, P6.5). test_plugin_realtime.cpp: what a block may do on each of them, by the
+# per-thread probe (tests/cpp/rt_probe.cpp), whose object holds the binary's only operator new.
+add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_pool.cpp test_plugin_realtime.cpp)
 # PmPiano is JUCE's shared-code library: the processor, the engine and the JUCE modules,
 # compiled once. It links the modules privately, so the tests add their include root.
 target_include_directories(test_plugin SYSTEM PRIVATE "${JUCE_MODULES_DIR}")
-target_include_directories(test_plugin PRIVATE "${PROJECT_SOURCE_DIR}/plugin/piano")
-target_link_libraries(test_plugin PRIVATE PmPiano pm::core pm_warnings Catch2::Catch2)
-catch_discover_tests(test_plugin DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "plugin")
+target_include_directories(test_plugin PRIVATE
+  "${PROJECT_SOURCE_DIR}/plugin/piano"
+  "${PROJECT_SOURCE_DIR}/tests/cpp")  # the pools' fixtures, the host's stand-ins and the probe
+target_link_libraries(test_plugin PRIVATE PmPiano pm_rt_probe pm_warnings Catch2::Catch2)
+if(APPLE)
+  # The file's one function must be compiled as JUCE's modules are (the file says why).
+  target_sources(test_plugin PRIVATE juce_workgroup_mac.cpp)
+  set_source_files_properties(juce_workgroup_mac.cpp PROPERTIES COMPILE_OPTIONS "-xobjective-c++")
+endif()
+# The cases with threads ("[pool]") one at a time: their workers spin, so they want the cores to themselves.
+catch_discover_tests(test_plugin DISCOVERY_MODE PRE_TEST TEST_SPEC "~[pool]"
+                     PROPERTIES LABELS "plugin" TIMEOUT 300)
+catch_discover_tests(test_plugin DISCOVERY_MODE PRE_TEST TEST_SPEC "[pool]"
+                     PROPERTIES LABELS "plugin" RUN_SERIAL TRUE TIMEOUT 900)
+
+# A validator's run in small: the environment asks PM Piano for a pool and a report, a hidden case plays three
+# spans, and the checker of such runs (scripts/check_pool_report.py) reads what it wrote.
+find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+add_test(NAME plugin_pool_report
+  COMMAND sh -c "rm -rf \"$1\" && mkdir -p \"$1\" && PM_PIANO_TEST_POOL=offline:2 PM_PIANO_POOL_REPORT=\"$1\" \"$2\" \"[.pool-report]\" && \"$3\" \"$4\" \"$1\" --expect any=offline:2"
+          sh "${CMAKE_CURRENT_BINARY_DIR}/pool-report" "$<TARGET_FILE:test_plugin>"
+          "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/check_pool_report.py")
+set_tests_properties(plugin_pool_report PROPERTIES LABELS "plugin" RUN_SERIAL TRUE TIMEOUT 300)
 
 # The built VST3 as a host sees it (vst3_bus_info.cpp): its sidechain must be a kAux bus.
 # macOS only (the inspector enters the bundle through bundleEntry); sanitized builds build
