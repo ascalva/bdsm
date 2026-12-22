@@ -1,17 +1,21 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -5054,7 +5054,7 @@
-   /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), a whole host bank's free
-   /// pass, or a split bank's mode range of its free pass.
+@@ -5119,10 +5119,10 @@
+   /// bank's free pass or a split bank's mode range of it, a string's free pass and hybrid terms, or a split
+   /// string's mode range of its free pass.
    template <bool Audit>
 -  void unit_free(int u) noexcept PM_NONBLOCKING;
 +  void unit_free(int u, int participant) noexcept PM_NONBLOCKING;  // M1: the participant's partials
-   /// R1b's unit u: a split bank's port range u of its free pass.
+   /// Row unit u in the row form: its strings' free terms, in string order, and its row's R0H chain.
+   template <bool Audit>
+-  void row_free(int u) noexcept PM_NONBLOCKING;
++  void row_free(int u, int participant) noexcept PM_NONBLOCKING;  // M1: u is a piece
+   /// R1b's unit u: a port range of a split bank's, or of a split string's, free pass.
+   template <bool Audit>
    void unit_free_ports(int u) noexcept PM_NONBLOCKING;
-   /// B4a's unit u: a split bank's mode range u of its apply.
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -200,6 +200,9 @@
+@@ -224,6 +224,9 @@
  
  namespace pm {
  
@@ -21,25 +25,25 @@
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
  // ===========================================================================================================
-@@ -499,6 +502,8 @@
+@@ -541,6 +544,8 @@
          // Every row's R0H from +0 (free_phase's zeroing): a unit stores its row's chain over it, and a
          // row no string hangs on (a junction's port) keeps +0.
          for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
 +        for (auto& m1_row : m1_partial)  // M1: every participant's partials from +0
 +          for (int a = 0; a < c.n_hport_; ++a) m1_row[a] = 0.0;
-         // No unit: no string, hence no host bank, no split bank and no phase; every step on the driver.
+         // No unit: no string, hence no host bank, nothing split and no phase; every step on the driver.
          if (c.plan_.units() == 0) {
            at = JobStep::solve;
-@@ -515,6 +520,8 @@
+@@ -567,6 +572,8 @@
          c.job_at_ = JobStep::solve;
-         return static_cast<int>(JobPhase::free_ports);
+         return static_cast<int>(JobPhase::free_folds);
        case JobStep::solve:
 +        for (int a = 0; a < c.n_hport_; ++a)  // M1: the partials added in participant order
 +          for (const auto& m1_row : m1_partial) c.R0H_[static_cast<std::size_t>(a)] += m1_row[a];
          c.job_solve();
          c.job_solves_ = 1;
          c.job_run_phases_ = 0;
-@@ -890,16 +897,16 @@
+@@ -951,16 +958,16 @@
  
  template <class T>
  template <JobPhase K>
@@ -59,44 +63,47 @@
    } else if constexpr (K == JobPhase::apply) {
      if (c.job_audit_)
        c.template unit_apply<true>(u);
-@@ -946,12 +953,12 @@
+@@ -1049,13 +1056,13 @@
  
  template <class T>
  template <bool Audit>
 -void Cluster<T>::unit_free(int u) noexcept PM_NONBLOCKING {
 +void Cluster<T>::unit_free(int u, int participant) noexcept PM_NONBLOCKING {
-   // After the row and rowless units: a whole host bank's unit, its free pass with its known efforts as
-   // free_phase's step 1 runs it; then a split bank's mode range, its modes' part of that pass (R1b's
-   // port ranges finish it).
--  if (u >= plan_.units()) {
--    const int i = u - plan_.units();
-+  if (u >= plan_.m1_free_units()) {  // M1: the free table's units are the plan's pieces
-+    const int i = u - plan_.m1_free_units();
-     if (i < plan_.bank_units()) {
-       const int b = plan_.unit_bank(i);
-       banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
-@@ -967,8 +974,12 @@
-   // 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
-   // itself, without a store per string into a line other rows' units store to. A rowless unit's
-   // chain is never stored (its strings load no row).
+   // R1. The kinds stand in the table in this order (ClusterPlan::lay_tables).
+   const PlanTask t = plan_.task(JobTable::free, u);
+   const auto i = static_cast<std::size_t>(t.index);
+   switch (t.kind) {
+     case TaskKind::row:
+-      row_free<Audit>(t.index);
++      row_free<Audit>(t.index, participant);
+       break;
+     case TaskKind::bank:  // a whole host bank, with its known efforts, as free_phase's step 1 runs it
+       banks_[i]->free_pass(&bank_ext_[i * kMaxBankPorts]);
+@@ -1082,14 +1089,17 @@
+ 
+ template <class T>
+ template <bool Audit>
+-void Cluster<T>::row_free(int u) noexcept PM_NONBLOCKING {
++void Cluster<T>::row_free(int u, int participant) noexcept PM_NONBLOCKING {
+   // A row's (or rowless) unit in the row form: its pieces in string order, each string's free terms as
+   // free_phase's step 2 makes them, and the row's R0H chain, R0H = sum_s w_s R0_s from +0 in string order
+   // (ADR-0003 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
+   // itself, without a store per string into a line other rows' units store to. A rowless unit's chain is
+   // never stored (its strings load no row).
 -  double r0h = 0.0;
--  for (const PlanPiece& pc : plan_.pieces(u)) {
-+  if (u >= plan_.pieces()) return;  // M1: an empty row's unit beyond the pieces
+-  const std::span<const PlanPiece> pieces = plan_.pieces(u);
 +  const PlanPiece m1_piece = plan_.pieces(0).data()[u];  // M1: unit u is piece u
 +  const int m1_row = strings_[static_cast<std::size_t>(m1_piece.first)].hidx;
 +  double m1_scratch = 0.0;
 +  double& r0h = m1_row >= 0 ? m1_partial[participant][m1_row] : m1_scratch;  // M1: this participant's partial
-+  for (const PlanPiece& pc : std::span<const PlanPiece>(&m1_piece, 1)) {
-     switch (pc.kind) {
-       case PieceKind::run: {
-         // The piece's segments in one pass of the run's kernel (run_free's, the dashpot path by the
-@@ -1009,11 +1020,7 @@
-       }
-     }
++  const std::span<const PlanPiece> pieces(&m1_piece, 1);
+   for (const PlanPiece& pc : pieces) {
+     const StringSlot* const slots = &strings_[static_cast<std::size_t>(pc.first)];
+     // A run piece's segments, or a per-bank string's bank; a sub-stepped string's R0^(K) stands since
+@@ -1102,8 +1112,7 @@
    }
--  // The row's chain, stored once at its row as its strings name it now (a host update may renumber
--  // rows: their strings stay together, so the unit's strings still share one row).
--  const std::span<const PlanPiece> pieces = plan_.pieces(u);
+   // The row's chain, stored once at its row as its strings name it now (a host update may renumber
+   // rows: their strings stay together, so the unit's strings still share one row).
 -  if (plan_.unit(u).row >= 0 && !pieces.empty())
 -    R0H_[static_cast<std::size_t>(strings_[static_cast<std::size_t>(pieces.front().first)].hidx)] = r0h;
 +  // M1: no store: the driver adds the participants' partials (job_drive, the solve step).
@@ -105,20 +112,13 @@
  template <class T>
 --- a/core/include/pm/junctions/job_plan.hpp
 +++ b/core/include/pm/junctions/job_plan.hpp
-@@ -913,7 +913,7 @@
-   [[nodiscard]] int table_units(JobTable t) const noexcept {
-     switch (t) {
-       case JobTable::free:
--        return n_units_ + bank_units_ + n_mode_ranges_;
-+        return m1_free_units() + bank_units_ + n_mode_ranges_;  // M1: a free unit per piece
-       case JobTable::apply:
-       case JobTable::advance:
-         return n_units_;
-@@ -926,6 +926,7 @@
+@@ -1205,7 +1205,8 @@
+       if (x.strings)
+         add(JobTable::folds, TaskKind::row, u, terms);
+       else
+-        add(JobTable::free, TaskKind::row, u, pass);
++        for (int i = 0; i < x.pieces; ++i)  // M1: a free unit per piece
++          add(JobTable::free, TaskKind::row, x.first_piece + i, pass);
+       add(JobTable::apply, TaskKind::row, u, x.strings ? fold : pass);
+       add(JobTable::advance, TaskKind::row, u, count);
      }
-     return 0;  // unreachable: every table is listed
-   }
-+  [[nodiscard]] int m1_free_units() const noexcept { return n_pieces_ > n_units_ ? n_pieces_ : n_units_; }
-   /// Pieces of the built plan, over every unit.
-   [[nodiscard]] int pieces() const noexcept { return n_pieces_; }
-   /// Row unit u.

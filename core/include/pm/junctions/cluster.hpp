@@ -290,20 +290,21 @@
 // synchronization: one thread at a time calls a cluster, and only a job (below) shares the work of
 // its samples out. The step is serial: the threaded step must match it bit for bit (ADR-0003 7.3).
 //
-// The job path (ADR-0003 4, 5; the P3 plan, P3.3-P3.4; job_plan.hpp, cluster_job.hpp). A cluster can run
+// The job path (ADR-0003 4, 5; the P3 plan, P3.3-P3.5; job_plan.hpp, cluster_job.hpp). A cluster can run
 // its samples as jobs on an executor whose participants (the audio thread, participant 0, and up to
 // Capacity::max_participants - 1 workers) share each sample's per-string passes out by host row. Its
 // capacity sizes everything that needs at init(): the plan's records, the job protocol's words, each
 // participant's scratch and the input log (a cluster keeps no arena after init()). Every successful
 // prepare() builds the plan (a unit per host row, its strings as pieces in string order, a unit per
 // piece of the strings on no row, a unit per host bank's free pass or, for a board set_bank_ranges
-// asked to split, units over ranges of its modes and ports, a unit per sub-stepped group, and each
-// table's preferred owners per participant cap) and the protocol's words in that memory.
+// asked to split, units over ranges of its modes and ports, a unit per sub-stepped group; for a row
+// set_string_units or set_string_ranges asked to, a unit per string or units over a string's own ranges;
+// and each table's preferred owners per participant cap) and the protocol's words in that memory.
 // bind_executor() binds one executor (off the audio thread), and run_job<Audit>() runs up to one control
 // period's samples on it (the audio thread). Each sample runs ADR-0003 4.3's schedule S1: the solver
 // and every reduction across rows or groups stay serial on participant 0, between the phases of units
-// (the rows' free terms, applies and boundary advance; a split board's ranges; the sub-stepped groups'
-// begin, runs and commit), and the bound hooks run where an assembly's process() runs its per-sample
+// (the rows' free terms, applies and boundary advance; a split board's or string's ranges; the sub-stepped
+// groups' begin, runs and commit), and the bound hooks run where an assembly's process() runs its per-sample
 // work around step() (cluster_job.hpp's table). Work that only reads a finished sample, an assembly's
 // outputs, can trail the driver on another participant (Capacity::trailing_units, ADR-0003 4.9;
 // job_plan.hpp's "The trailing output unit"). The known efforts of a job's later samples are
@@ -635,15 +636,22 @@ class Cluster {
     /// effort on every bank and string row, and on every group's rigid bodies, at every sample of a
     /// job of the most samples.
     int input_log = -1;
-    /// Room in the job's plan for range units: the most mode ranges, over every bank split into them
-    /// (set_bank_ranges: a board's passes cut into units, ADR-0003 4.3's L0; job_plan.hpp's "A split
-    /// bank"), and the most port ranges. Each unit of mode-range room reserves a claim word and
-    /// preference-map entries in the free and the modes tables, each of port-range room in the ports
-    /// table. 0 (the default): no bank can be split; each host bank's free pass is one unit. No table of
-    /// the plan may pass rt::JobPlan::kMaxEntries units (2^20): host_ports + strings + mode_ranges,
-    /// port_ranges and substep_groups each at most that.
+    /// Room in the job's plan for range units: the most mode ranges, over every bank and every string split
+    /// into them (set_bank_ranges: a board's passes cut into units, ADR-0003 4.3's L0; set_string_ranges;
+    /// job_plan.hpp's "A split bank" and "A split string"), and the most port ranges. Each unit of
+    /// mode-range room reserves a claim word and preference-map entries in the free and the modes tables,
+    /// each of port-range room in the ports and the free-ports tables, and each of both in the tables of the
+    /// strings' ranges where string_units gives them room. 0 (the default): nothing can be split; each host
+    /// bank's free pass is one unit, and each string is in its row's. No table of the plan may pass
+    /// rt::JobPlan::kMaxEntries units (2^20): host_ports + strings + mode_ranges, substep_groups, and
+    /// port_ranges (with host_ports + strings added, where string_units is not 0) each at most that.
     int mode_ranges = 0;
     int port_ranges = 0;  ///< as mode_ranges, for port ranges
+    /// Room in the job's plan for strings that are units of their own or split (set_string_units,
+    /// set_string_ranges; job_plan.hpp's "The strings form"): every host-rate string of a host row with one
+    /// such string, and each such string on no row that is split. 0 (the default): every row stays in the
+    /// row form, one unit with its strings. prepare() refuses a plan that needs more.
+    int string_units = 0;
     /// Trailing output units in the job's plan, 0 (the default) or 1 (ADR-0003 4.9; job_plan.hpp's "The
     /// trailing output unit"): with one, the job runs the bound hooks' trail behind the driver
     /// (TrailingJobHooks); an assembly whose hooks have one asks for it here.
@@ -1135,7 +1143,8 @@ class Cluster {
   /// - the first failure of the builds: a string's prepare() (unstable, CBString::prepare), a group's (its
   ///   fast cluster's prepare(), or unstable for a Z^(K) not positive and finite), a host block (unstable
   ///   for a Y_H not positive semidefinite, out_of_memory for more host rows than Capacity::host_ports),
-  ///   the junction factor (invalid_argument for a redundant rigid set).
+  ///   the junction factor (invalid_argument for a redundant rigid set), the job's plan (out_of_memory where
+  ///   the strings asked to be units or split need more than Capacity::string_units).
   ///
   /// Sleep rule (ADR-0001 8): a bank may sleep only if it hosts no string and has no rigid-junction port;
   /// Craig-Bampton string banks never sleep. prepare() returns invalid_argument if a bank outside the rule
@@ -1696,8 +1705,8 @@ class Cluster {
   ///
   /// Refused, changing nothing: invalid_argument on a sub-stepped group's fast cluster (its host's job
   /// steps it), for a bank index out of range or a count below 1; not_ready if the cluster is not
-  /// initialized(); out_of_memory when the splits asked of every bank would pass the capacity's room
-  /// (each split bank's mode ranges summed against Capacity::mode_ranges, its port ranges against
+  /// initialized(); out_of_memory when the splits asked of every bank and string would pass the capacity's
+  /// room (each split part's mode ranges summed against Capacity::mode_ranges, its port ranges against
   /// Capacity::port_ranges; a capacity with no job path, max_participants 0, has none). Tests:
   /// test_cluster_plan.cpp's "set_bank_ranges refuses as documented, changing nothing" and "a split
   /// board's ranges partition its modes and ports, the asked split clamped".
@@ -1706,6 +1715,45 @@ class Cluster {
     if (!initialized_) return Status::not_ready;
     if (bank < 0 || bank >= n_banks_ || mode_ranges < 1 || port_ranges < 1) return Status::invalid_argument;
     return plan_.ask_ranges(bank, mode_ranges, port_ranges) ? Status::ok : Status::out_of_memory;
+  }
+  /// Ask for string `string`, in this cluster's jobs, to be a unit of its own (`unit` true) or no longer
+  /// (false, every string's after init()): its host row then takes the strings form (job_plan.hpp's "The
+  /// strings form"; ADR-0003 15.4), a unit per host-rate string of the row for the passes over its modes
+  /// and two that fold the row's sums, for an instrument whose rows are long. A row is in that form while any
+  /// of its strings asks it. A string on no row is then a unit of its own instead of joining its neighbours'.
+  /// It takes effect at the next prepare(), as set_bank_ranges does, and changes no bit (Level 0). Plan time;
+  /// kept until the next init().
+  ///
+  /// Refused, changing nothing: invalid_argument on a sub-stepped group's fast cluster (its host's job
+  /// steps it), for a string index out of range and for a sub-stepped string (its group moves its modes);
+  /// not_ready if the cluster is not initialized(); out_of_memory for a capacity with no room for any
+  /// (Capacity::string_units 0, or no job path). How many the asked rows make is prepare()'s to say, which
+  /// then returns out_of_memory. Tests: test_cluster_plan.cpp's "set_string_units and set_string_ranges
+  /// refuse as documented, changing nothing" and "strings as units: a row in the strings form, its folds,
+  /// its strings' units".
+  Status set_string_units(int string, bool unit) noexcept {
+    if (const Status st = splittable_string(string); st != Status::ok) return st;
+    return plan_.ask_string_unit(string, unit) ? Status::ok : Status::out_of_memory;
+  }
+  /// Ask for string `string`'s passes, in this cluster's jobs, to be split into `mode_ranges` mode ranges
+  /// and `port_ranges` port ranges (job_plan.hpp's "A split string"; ADR-0003 4.3's note of 2026-12-21, item
+  /// (e)): units that participants share, for a string of hundreds of modes. 1 and 1 (every string's after
+  /// init()): not split. A split string's row is in the strings form (set_string_units). prepare() cuts the
+  /// ranges evenly, the mode ranges between whole blocks of the string's kernels, at most as many as it has
+  /// blocks (its modes, with more than four bank ports) and ports; a string whose bank holds one-port
+  /// elements stays whole, a unit of its own (job_plan().string(s).role says what each string is). An audited
+  /// job runs a split string's modal pass whole in one unit. It changes no bit (Level 0). Plan time; kept
+  /// until the next init().
+  ///
+  /// Refused, changing nothing: as set_string_units refuses, also for a count below 1; out_of_memory also
+  /// when the splits asked of every bank and string would pass the capacity's room (set_bank_ranges). Tests:
+  /// test_cluster_plan.cpp's "set_string_units and set_string_ranges refuse as documented, changing nothing"
+  /// and "a split string's ranges partition its slots on whole blocks and its ports, the asked split
+  /// clamped".
+  Status set_string_ranges(int string, int mode_ranges, int port_ranges) noexcept {
+    if (const Status st = splittable_string(string); st != Status::ok) return st;
+    if (mode_ranges < 1 || port_ranges < 1) return Status::invalid_argument;
+    return plan_.ask_string_ranges(string, mode_ranges, port_ranges) ? Status::ok : Status::out_of_memory;
   }
   /// The input log's capacity (Capacity::input_log, or its default): the known efforts one job may stage.
   [[nodiscard]] std::size_t input_log_capacity() const noexcept { return plan_.log_capacity(); }
@@ -2029,8 +2077,8 @@ class Cluster {
     // per-table limit (rt::JobPlan::validate refuses more), which also bounds the job plan's bytes well
     // inside std::size_t.
     if (c.max_participants < 0 || c.max_participants > rt::JobPlan::kMaxParticipants || c.input_log < -1 ||
-        c.mode_ranges < 0 || c.port_ranges < 0 || c.trailing_units < 0 || c.trailing_units > 1 ||
-        c.participant_scratch < 0 ||
+        c.mode_ranges < 0 || c.port_ranges < 0 || c.string_units < 0 || c.trailing_units < 0 ||
+        c.trailing_units > 1 || c.participant_scratch < 0 ||
         (c.max_participants > 0 && ClusterPlan::max_table_units(plan_sizes(c)) > rt::JobPlan::kMaxEntries)) {
       s.ok = false;
       return s;
@@ -2102,8 +2150,8 @@ class Cluster {
 
   /// The counts the job's memory is carved for (ClusterPlan::Sizes), from capacity c, whose job-path
   /// fields are valid (storage_bytes checks them first): a row unit per host row and per string; a
-  /// piece per string; a place per bank and per group; the range room; the input log's default when it
-  /// is -1.
+  /// piece per string; a place per bank, per string and per group; the ranges' and the string units' room;
+  /// the input log's default when it is -1.
   static constexpr ClusterPlan::Sizes plan_sizes(const Capacity& c) noexcept {
     ClusterPlan::Sizes z;
     const auto B = static_cast<std::size_t>(c.banks);
@@ -2117,6 +2165,7 @@ class Cluster {
     z.units = static_cast<std::size_t>(c.host_ports) + S;
     z.mode_ranges = static_cast<std::size_t>(c.mode_ranges);
     z.port_ranges = static_cast<std::size_t>(c.port_ranges);
+    z.string_units = static_cast<std::size_t>(c.string_units);
     z.trailing = static_cast<std::size_t>(c.trailing_units);
     z.groups = G;
     z.scratch = static_cast<std::size_t>(c.participant_scratch);
@@ -4582,8 +4631,8 @@ class Cluster {
 
   /// Zero of everything, an uninitialized cluster's capacity (every add_* then refuses).
   static constexpr Capacity no_capacity() noexcept {
-    static_assert(sizeof(Capacity) == 14 * sizeof(int), "a new field of Capacity needs its zero here");
-    return Capacity{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    static_assert(sizeof(Capacity) == 15 * sizeof(int), "a new field of Capacity needs its zero here");
+    return Capacity{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
   }
   /// The uninitialized state (init's starting point and its failure result): zero capacity, no
   /// components, no storage, nothing prepared, every counter at zero. Not reset: the testing aids'
@@ -4791,17 +4840,19 @@ class Cluster {
   /// `stage`, returning the next phase kind or rt::kSampleEnd, as rt::DriverStepFn does.
   using JobDriveFn = int (*)(Cluster& c, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
   /// Where a job's driver is in its sample: the serial work its next stage starts with (cluster_job.hpp's
-  /// table). The phases a sample opens depend on the plan (no unit, no split bank, fewer than two
-  /// groups), on the job's Audit and on the groups' passes, so each stage leaves the next one's step here
-  /// rather than counting stages.
+  /// table). The phases a sample opens depend on the plan (no unit, nothing split, no row in the strings
+  /// form, fewer than two groups), on the job's Audit and on the groups' passes, so each stage leaves the
+  /// next one's step here rather than counting stages.
   enum class JobStep : std::uint8_t {
     start,        ///< H0, X0; then the groups' begin: G0, or on the driver
     rows,         ///< R0H zeroed; then R1
-    free_ports,   ///< R1b: the split banks' port ranges of their free passes
+    free_ports,   ///< R1b: the split banks' and strings' port ranges of their free passes
+    free_folds,   ///< R1c: the folds of the rows in the strings form
     solve,        ///< X2; then the groups' passes, or on to X3
     pass,         ///< a pass's decisions; then its runs (a phase, or on the driver), or on to X3
     resolve,      ///< the host solved again after a pass's runs; then the next pass
     scatter,      ///< X3; then R3
+    strings,      ///< R4s: the modal passes of the strings that are units or split
     banks,        ///< B4's driver part; then B4a (a plain job with a split bank) or on to R5
     apply_ports,  ///< B4b: the split banks' port ranges of their applies
     advance,      ///< R5
@@ -4997,11 +5048,21 @@ class Cluster {
 
   // -- Declarations (cluster_job.hpp) -----------------------------------------------------------------------
 
+  /// Whether set_string_units and set_string_ranges take string `string`: not on a held fast cluster, nor on
+  /// an uninitialized one, the index in range, the string host-rate (their docs' refusals, in this order).
+  [[nodiscard]] Status splittable_string(int string) const noexcept {
+    if (owner_ != nullptr) return Status::invalid_argument;
+    if (!initialized_) return Status::not_ready;
+    if (string < 0 || string >= n_strings_ || strings_[static_cast<std::size_t>(string)].sub >= 0)
+      return Status::invalid_argument;
+    return Status::ok;
+  }
   /// One part used twice: a bank twice, a string twice, or a string's bank also a plain bank (by
   /// address: the plan's scratch, sorted). Plan time, O((banks + strings) log), no allocation.
   [[nodiscard]] bool uses_a_part_twice() noexcept;
-  /// The job's plan from the built slots (prepare(), and init()'s empty plan): the units and pieces,
-  /// then job_init().
+  /// The job's plan from the built slots (prepare(), and init()'s empty plan): what the plan needs to know
+  /// of each string, bank and group, then job_init(). out_of_memory when the strings asked to be units or
+  /// split need more room than the capacity gives them.
   Status build_job_plan() noexcept;
   /// The protocol's plan carved again in the plan's block from the plan's spec, and every table's
   /// preferred owners for every cap (LPT).
@@ -5051,15 +5112,25 @@ class Cluster {
   /// X7: the sleep tick.
   template <bool Audit>
   void job_tick() noexcept PM_NONBLOCKING;
-  /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), a whole host bank's free
-  /// pass, or a split bank's mode range of its free pass.
+  /// The driver, before R1: beta's slot of the known efforts' row of every split string on the generic path
+  /// zeroed, as free_phase zeroes it, since each of its mode ranges reads the whole row.
+  void clear_split_betas() noexcept PM_NONBLOCKING;
+  /// R1's unit u, by what its task names: a row's or rowless unit's free terms (row_free), a whole host
+  /// bank's free pass or a split bank's mode range of it, a string's free pass and hybrid terms, or a split
+  /// string's mode range of its free pass.
   template <bool Audit>
   void unit_free(int u) noexcept PM_NONBLOCKING;
-  /// R1b's unit u: a split bank's port range u of its free pass.
+  /// Row unit u in the row form: its strings' free terms, in string order, and its row's R0H chain.
+  template <bool Audit>
+  void row_free(int u) noexcept PM_NONBLOCKING;
+  /// R1b's unit u: a port range of a split bank's, or of a split string's, free pass.
+  template <bool Audit>
   void unit_free_ports(int u) noexcept PM_NONBLOCKING;
-  /// B4a's unit u: a split bank's mode range u of its apply.
+  /// R1c's unit u: a row in the strings form: its split strings' hybrid terms and its row's R0H chain.
+  void unit_free_folds(int u) noexcept PM_NONBLOCKING;
+  /// B4a's unit u: a split bank's mode range u of its apply (a plain job's).
   void unit_apply_modes(int u) noexcept PM_NONBLOCKING;
-  /// B4b's unit u: a split bank's port range u of its apply.
+  /// B4b's unit u: a split bank's port range u of its apply (a plain job's).
   void unit_apply_ports(int u) noexcept PM_NONBLOCKING;
   /// G0's unit u: group u's begin.
   template <bool Audit>
@@ -5070,13 +5141,58 @@ class Cluster {
   /// G6's unit u: group u's commit, its books into its place.
   template <bool Audit>
   void unit_group_commit(int u) noexcept PM_NONBLOCKING;
-  /// R3's unit u: its strings' dashpot efforts, reactions and modal passes.
+  /// R3's unit u, a row unit: its strings' dashpot efforts and reactions and, in the row form, their modal
+  /// passes; in the strings form, its split strings' efforts rows for R4s's units.
   template <bool Audit>
   void unit_apply(int u) noexcept PM_NONBLOCKING;
-  /// R5's unit u: its strings' boundaries advanced onto their hosts.
+  /// R4s's unit u: a string's modal pass, or a split string's mode range of it (audited: the whole pass, by
+  /// its first range's unit).
+  template <bool Audit>
+  void unit_apply_strings(int u) noexcept PM_NONBLOCKING;
+  /// R5's unit u: a row unit's strings' boundaries advanced onto their hosts, or a split string's port range
+  /// of its modal pass (audited: nothing, R4s's first unit made it).
+  template <bool Audit>
   void unit_advance(int u) noexcept PM_NONBLOCKING;
-  /// The run slot of a run piece's strings alone (a sub-range of its run's segments).
-  [[nodiscard]] RunSlot piece_run(const PlanPiece& pc) const noexcept;
+  // What those units run of the strings: a run's or a per-bank string's free terms (R1), and the six parts of
+  // a split string's step, each in the range form of the path the string takes (string_layout.hpp's, or
+  // modal_bank.hpp's fused or generic one).
+  /// The free passes and hybrid terms of run slot r's strings, chaining nothing (run_free without its R0H).
+  template <bool Audit>
+  void run_terms(const RunSlot& r) noexcept PM_NONBLOCKING;
+  /// A per-bank string's free pass, with its known efforts, and its hybrid terms (free_phase's step 2).
+  void string_terms(int s) noexcept PM_NONBLOCKING;
+  /// R1: the free pass of a split string's mode range r.
+  template <bool Audit>
+  void split_free_modes(const PlanRange& r) noexcept PM_NONBLOCKING;
+  /// R1b: the free pass of a split string's port range r.
+  template <bool Audit>
+  void split_free_ports(const PlanRange& r) noexcept PM_NONBLOCKING;
+  /// R1c: split string s's hybrid terms.
+  void split_free_terms(int s) noexcept PM_NONBLOCKING;
+  /// R3: split string s's efforts, kept for its apply's units; delta is its boundary's velocity change.
+  void split_keep_efforts(int s, double delta) noexcept PM_NONBLOCKING;
+  /// R4s: the modal pass of a split string's mode range r.
+  template <bool Audit>
+  void split_apply_modes(const PlanRange& r) noexcept PM_NONBLOCKING;
+  /// R5: the modal pass of a split string's port range r.
+  template <bool Audit>
+  void split_apply_ports(const PlanRange& r) noexcept PM_NONBLOCKING;
+  /// Calls f with a constant P, a string bank's ports, 1 to 4 (std::integral_constant, so that f fixes its
+  /// kernels' port count at compile time; `ports` past 4 is the generic path's, and never comes here).
+  template <class F>
+  static void with_ports(int ports, F&& f) noexcept PM_NONBLOCKING;
+  /// Run string s's segment in its run's layout.
+  [[nodiscard]] int segment_of(const StringSlot& ss, int s) const noexcept PM_NONBLOCKING {
+    const RunSlot& r = runs_[static_cast<std::size_t>(ss.run)];
+    return r.first_segment + (s - r.first_string);
+  }
+  /// The known efforts' row of string s as a run's kernels take it (run_free): none while no string has one.
+  [[nodiscard]] const double* run_efforts(int s) const noexcept PM_NONBLOCKING {
+    return string_ext_pending_ ? &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts] : nullptr;
+  }
+  /// The slot of `count` strings of run `run` alone from string `first` on (a sub-range of its segments): a
+  /// run piece's, or one string's.
+  [[nodiscard]] RunSlot sub_run(int run, int first, int count) const noexcept PM_NONBLOCKING;
   /// Whether this cluster has bank `bank` with port `port`, and string `string` with interior port `port`: a
   /// staged input's target (the staging calls' check, and the replay's: on a fast cluster too).
   [[nodiscard]] bool has_bank_row(int bank, int port) const noexcept PM_NONBLOCKING;

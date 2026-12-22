@@ -1,12 +1,12 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -967,7 +967,8 @@
-   // 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
-   // itself, without a store per string into a line other rows' units store to. A rowless unit's
-   // chain is never stored (its strings load no row).
+@@ -1088,7 +1088,8 @@
+   // (ADR-0003 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
+   // itself, without a store per string into a line other rows' units store to. A rowless unit's chain is
+   // never stored (its strings load no row).
 -  double r0h = 0.0;
 +  double& r0h = scratch_[0];  // M11: the chain in the cluster's shared scratch
 +  r0h = 0.0;
-   for (const PlanPiece& pc : plan_.pieces(u)) {
-     switch (pc.kind) {
-       case PieceKind::run: {
+   const std::span<const PlanPiece> pieces = plan_.pieces(u);
+   for (const PlanPiece& pc : pieces) {
+     const StringSlot* const slots = &strings_[static_cast<std::size_t>(pc.first)];

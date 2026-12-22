@@ -69,6 +69,10 @@ struct KeyChordSpec {
   int max_participants = 1;
   /// The board's passes split into units of the chord's jobs (BoardRanges; 1 and 1: whole). Fixed at init().
   BoardRanges board_ranges;
+  /// Each string of the host-rate keys a unit of its own in the chord's jobs, its row in the strings form
+  /// (Cluster::set_string_units; job_plan.hpp's "The strings form"); false, the default: a row is one unit
+  /// with its strings. It changes no bit; without a job path it asks nothing. Fixed at init().
+  bool string_units = false;
 };
 
 template <class T>
@@ -339,6 +343,7 @@ class KeyChord {
         cap.terms += 3 * u;
       }
     }
+    if (spec.string_units && spec.max_participants > 0) cap.string_units = cap.strings;
     return cap;
   }
   static Cluster<T>::Capacity fast_capacity(int unison) noexcept {
@@ -402,6 +407,9 @@ class KeyChord {
           return Status::out_of_memory;
       } else if (!board_.attach(cluster_, ib_, seg, &strings_[k][2 * i], &strings_[k][2 * i + 1], sv, sh)) {
         return Status::out_of_memory;
+      } else if (spec_.string_units && spec_.max_participants > 0) {  // both strings units of the jobs
+        for (const int s : {sv, sh})
+          if (Status st = cluster_.set_string_units(s, true); st != Status::ok) return st;
       }
       Term row[3];
       TwoAxisBridge<T>::hammer_row(ph, cc.string_port(sv, 0), cc.string_port(sh, 0),
