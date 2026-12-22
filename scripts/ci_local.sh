@@ -4,8 +4,8 @@
 #   scripts/ci_local.sh [-j N] [job...]
 #   scripts/ci_local.sh -h | --help      (this text)
 #   -j N, --jobs N: N parallel jobs for every build and ctest run (default 8, the presets')
-#   jobs: lint apple gcc asan rtsan tsan float release embedded python python-float bench
-#         fuzz-full plugins plugins-rtsan mutants
+#   jobs: lint apple gcc asan rtsan macos-pools tsan float release embedded python python-float
+#         bench fuzz-full plugins plugins-rtsan mutants
 #   default: lint apple gcc asan rtsan tsan float release python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
@@ -16,10 +16,17 @@
 #   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects); the job protocol's
 #              block function at P = 1, 2 and 4 with SpinWait, the cluster's job path the same way on
 #              T21's typical cut and wired key, and the pool's canary (a worker's allocation in a job
-#              function must be reported); the block pool's cases (P6.1)
+#              function must be reported); the block pool's cases (P6.1) and the real-time pool's (P6.2:
+#              a block function at P = 1, 2 and 4). Mutant W8's expected failure is Linux's (CI)
+#   macos-pools
+#              macos-pools: the pools' header check, the real-time pool's tests, its rules' and the
+#              platform parts' in the rtsan preset, Homebrew clang linked with its own libc++, as CI's
+#              job does where Xcode's clang has no RealtimeSanitizer (build/macos-pools). Not in the
+#              default list: rtsan runs the same tests
 #   tsan       tsan: ThreadSanitizer, Homebrew clang (CI: clang 18), the tsan label only (the
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
-#              job protocol's threaded checks and the block pool's cases at P = 1-8 (PM_P3_MAX_P=8
+#              job protocol's threaded checks (P3.2's mutants' under TimedSpin too), the block pool's
+#              cases and the real-time pool's at P = 1-8 (PM_P3_MAX_P=8
 #              unless set: the 8 performance cores; CI's 4-vCPU runner sets 4; OfflinePool's
 #              identity at P = 2 and 4), T21's Leg A in the test pool on the TSan cuts at the same P,
 #              its real-time, elastic and misuse checks, the mutants' checks, and mutant M6a as an
@@ -49,10 +56,11 @@
 #   plugins-rtsan
 #              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
 #              as C and C++ compiler, -Werror
-#   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, P3.3's and the
-#              block pool's W1-W6, each built from its patch and run in build/dev and build/tsan; the
-#              table in build/mutants-table.md). Local only: CI runs only M6a's expected failure
-#              (tsan)
+#   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, under SpinWait and
+#              TimedSpin, P3.3's, the block pool's W1-W6 and the real-time pool's W8-W10b, each built
+#              from its patch and run in build/dev and build/tsan; the table in build/mutants-table.md).
+#              Local only: CI runs M6a's expected failure (tsan), W7's failed compile (every C++ job)
+#              and W8's report (rtsan)
 #
 # The jobs that run the pool tests (apple, gcc, asan, rtsan, tsan, release) print the pool facts
 # (build/<tree>/tests/cpp/pm_pool_facts, tests/cpp/pool_facts.cpp) into their logs after the build,
@@ -71,7 +79,7 @@ usage() { # the header comment above, without its '#' marks
 }
 known_job() {
   case "$1" in
-    lint | apple | gcc | asan | rtsan | tsan | float | release | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan | mutants) return 0 ;;
+    lint | apple | gcc | asan | rtsan | macos-pools | tsan | float | release | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan | mutants) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -138,6 +146,8 @@ for job in "${JOBS[@]}"; do
       run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && (build/asan/tests/cpp/pm_pool_facts || true) && ctest --preset asan -j $PAR" ;;
     rtsan)
       run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && (build/rtsan/tests/cpp/pm_pool_facts || true) && ctest --preset rtsan -j $PAR" ;;
+    macos-pools)
+      run macos-pools "export LDFLAGS='-L$LLVM/lib/c++ -Wl,-rpath,$LLVM/lib/c++' && CXX=$LLVM/bin/clang++ cmake --preset rtsan -B build/macos-pools -DPM_WERROR=ON$CFG && cmake --build build/macos-pools -j $PAR --target pm_pools_header_check test_realtime_pool test_participation test_pool_platform pm_pool_facts && (build/macos-pools/tests/cpp/pm_pool_facts || true) && build/macos-pools/tests/cpp/test_pool_platform && build/macos-pools/tests/cpp/test_participation && build/macos-pools/tests/cpp/test_realtime_pool" ;;
     tsan)
       run tsan "export PM_P3_MAX_P=${PM_P3_MAX_P:-8} && CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && (build/tsan/tests/cpp/pm_pool_facts || true) && ctest --preset tsan -j $PAR" ;;
     float)
