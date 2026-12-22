@@ -99,7 +99,8 @@ and the non-real-time pool on synthetic jobs (its entry below), merged as a14b24
 one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
 (the rest rule on Linux, then stated, exact since P6.2; a race on the 3-vCPU macOS runner). P6.2, the
 real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P6.3, that pool's
-workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P3.3, the cluster's
+workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
+facade on an executor, with StubPiano's keys as its first job (its entry below), on `m3/p6-4` (PR #31). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -349,6 +350,106 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### P6.4: the engine facade on an executor, and StubPiano's keys as a job (ADR-0003 5.2, 5.5; P6's plan) — on `m3/p6-4` (PR #31)
+
+P6's fifth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.4), from c859f4d, with the ring's fallback
+(93622df, PR #30) merged in. The API tier for the facade, bit for bit for the stub's job. One check: two reviewers,
+one per commit, their findings fixed in one batch. A real instrument's threads come with the plug-in (P6.5, on the
+stub) and with A9 (on the piano).
+
+The commits:
+- 223d439: the facade; cc256f6: StubPiano's job, with its tests, two mutants, the benchmark and CI; and this entry.
+
+**What** (`core/include/pm/engine/`, `core/src/`):
+- *The facade takes an executor.* `prepare(rate, max_block, &executor)`; with none, as before, everything runs on the
+  calling thread. Each `process()` is one block on it, opened before the block's events and closed before the limiter,
+  which shares nothing. A block with nothing to share opens none, so it wakes nobody.
+- *How many participants a block gets.* The front end sets a ceiling, below which the instrument's own prediction
+  decides (`Count::at_most`, threads on demand), or a number that every block has, light ones too (`Count::exactly`).
+  The plan had the ceiling alone; a count the user sets, and the validators' test mode, need the second.
+- *StubPiano's job.* Its 88 keys are 22 units of four neighbours, which any participant may play. A unit writes each
+  key's envelope and sine into rows of its own, and the audio thread folds the rows into the sum in key order, with
+  the serial render's own multiply-add. The serial render stays beside it: as the reference, and as what plays if a
+  job is refused.
+- *The stub's prediction* is one participant at any rate below 710 kHz (4 ns per key and sample against a quarter of
+  the period), a placeholder until A8 calibrates one for the piano.
+
+**Level 0** (M2 Pro, dev; double and float):
+- The job has the serial render's bits on the real-time pool and on the offline one, at every P from 1 to 8, for every
+  block size from 1 to 4,096 between them, with a new choice of participants before every block. In one run a pool
+  plays 1,047,552 samples at each P; from P = 2 up, 204 to 336 of its 512 blocks were shared, and its workers played
+  132,000 to 356,000 units (caller and workers together, about 22 per 32 samples).
+- *Outputs alone would not show it.* The stub's sum is a double and its output a float, so a sum taken in another
+  order gives the same output nearly always. The tests therefore compare what the rounding drops: a second render of
+  the same score with the first one's output, negated, on the sidechain (an audio engineer's null test). On a million
+  samples of a busy score:
+
+  | the keys folded in another order | sums that differ | outputs that differ | samples of the null test |
+  | --- | --- | --- | --- |
+  | two neighbouring keys swapped | 1.3% | none | 0.4% |
+  | two units swapped | 10.9% | none | 3.6% |
+  | every unit, reversed | 70.7% | none | 23.5% |
+
+- Leg B (T21's references against the parent commit) on both commits: no bit differs, in 809 and 814 tests (double and
+  float), 124 scene runs and 17 renders each
+
+**The real-time evidence:**
+- *The probe* over the facade's blocks, from block one of a fresh instance at P = 2 and 4: no allocation on any
+  thread, no system call and no page fault inside a block, one wake per block and one park per worker outside it. In
+  three runs the workers played 4,755 to 5,264 of the 11,330 units at P = 2, and 8,004 to 8,188 at P = 4.
+- *Sanitizers:* no report from RealtimeSanitizer (3 runs of the new file, one each of `test_engine` and
+  `test_realtime`), ThreadSanitizer (3 runs of the new file) or AddressSanitizer with UBSan (both engine files),
+  Homebrew clang 23.
+- *The mutants:* W13 (the units mixed in the order they finished) fails the identity cases, and only through the null
+  test; W14 (a block never closed) fails the case that counts one wake per block. The controls, the same cases on the
+  real sources, pass.
+
+**The check's findings** (2026-12-22; `artifacts/m3/p6/p6-4/check/`): no defect in the code. Between them the two
+reviewers planted 114 wrong versions and 35 survived: 17 of those showed holes in the tests, now closed and each wrong
+version that mattered planted again and caught; the others change neither an output nor a documented rule. The holes
+that mattered most: a job refused in the middle of a stream; an executor of more than 8 participants, for which the
+job's memory was never tried; pools that come and go, a case that passed with no job at all; and a choice of
+participants that a prepare() could have lost. One build defect in a test (GCC 16) and some thirty statements that
+were false in some build or unclear, corrected.
+
+**Report-only numbers** (M2 Pro, release, ten interleaved rounds under the lock, load 5.5-8.2; ns per 128-sample
+block, the median of 30 runs with their minimum in parentheses; `artifacts/m3/p6/p6-4/logs/ab.log`):
+
+| `BM_EngineStub` (no executor) | c859f4d | the facade | with the job's code |
+| --- | --- | --- | --- |
+| no key | 750 (726) | 751 (734) | 756 (749) |
+| 10 keys | 5,842 (5,681) | 5,848 (5,681) | 5,865 (5,670) |
+| 88 keys | 43,297 (41,991) | 43,351 (42,438) | 43,389 (42,482) |
+
+| the job on one participant | serial render | no protocol word | the threaded protocol |
+| --- | --- | --- | --- |
+| no key | 754 (747) | 2,037 (1,989) | 2,077 (2,055) |
+| 10 keys | 5,876 (5,770) | 7,062 (6,933) | 7,358 (7,204) |
+| 88 keys | 43,226 (42,408) | 43,582 (42,963) | 44,242 (42,902) |
+
+- So without an executor the facade and the job's code cost nothing that can be seen (0.1-0.7% at the medians). Played
+  by one thread, the job costs 1.3 us a block without a key, six jobs of 22 units to go through, and 0.8% at 88 keys;
+  the threaded protocol adds 0.04 to 0.7 us.
+
+**Tests** (M2 Pro, each heavy run under the lock): ctest 827 of 827 in 235 s (16 of them new; one case is skipped in
+this build), pytest 688 passed and 2 skipped. `test_engine` has 30 cases and 13,422 assertions, `test_engine_jobs` 7
+cases and 131,685. The first commit's own tree: ctest 816 of 816, pytest 684 passed and 2 skipped. With the ring's
+fallback merged in, as pushed: ctest 828 of 828, pytest 688 passed and 2 skipped. GCC 16, upstream clang 23, the float
+build and the Cortex-M7 compile the changed files without a warning.
+
+**Departures from the plan's text**, for review:
+- *`Count::exactly`* (above), and a hook the plan did not name, `has_jobs()`: false, the default, keeps an instrument
+  without jobs from ever opening a block.
+- *Under an exact count the instrument is not asked*, so its prediction is not counted either. The plan wanted threads
+  on demand "still counted" in the validators' test mode; P6.5's report cannot have that number.
+- *The probe's case* is in the new `test_engine_jobs.cpp`, with the pools, not in `test_realtime.cpp`, whose
+  allocation check of the facade stays as it was.
+
+**Open questions and what to watch:**
+- *An exact count above the instrument's units* gives participants with nothing to do: the caller's business.
+- *P3.5 adds a second kind of job* (a control tick's) to `rt/executor.hpp`. The stub's stays a step's.
+- Renders: none (the stub sounds as before, bit for bit).
 
 ### P6.3: macOS workgroups: the private interval, the host's ring and each worker's membership (ADR-0003 5.6, 5.8; P6's plan) — merged as 33628ff (PR #28)
 
@@ -10782,6 +10883,11 @@ below.
       of P3 and P6, coming back to you only for decisions and to pick a night for the measurements, or
       stop after each step as before, you: "have them carry on to the end of P3 and P6". So P6.4, P6.5,
       P6.7 and P6.8 follow, one PR each, merged once CI is green; P6.6 goes to the session that builds P3.
+    - **P6.4 built on 2026-12-22** on `m3/p6-4` (its entry under M3, above; 223d439 to this entry): the
+      engine's facade opens one block of an executor per `process()`. The front end gives a ceiling or an exact
+      number of participants, and under a ceiling the instrument says how many the block needs. StubPiano's keys
+      are the first job of an instrument, with the serial render's bits at every P from 1 to 8. Its one check,
+      two reviewers, found no defect in the code and 17 holes in the tests, all closed. PR #31.
 
 ---
 
