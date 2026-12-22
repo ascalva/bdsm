@@ -15,14 +15,16 @@
 //            samples or before prepare(); what the audio thread calls is PM_NONBLOCKING and allocates
 //            nothing.
 // ENFORCED:  test: test_engine.cpp (the "B24 ..." cases: events, ticks and splits; "Engine ..." the
-//            queue, the refusals and the executor's block, on a recording executor), test_realtime.cpp's
-//            "T5 ... the engine facade" (no allocation); static: PM_NONBLOCKING, by -Wfunction-effects:
-//            an error in the tests (this header and the instruments' hooks) and in CI's builds
-//            (engine.cpp too); and RealtimeSanitizer in CI's rtsan jobs. Convention: one thread at a
-//            time drives an engine.
+//            queue, the refusals and the executor's block, on a recording executor), test_engine_jobs.cpp
+//            (the same bits with an instrument's jobs on the real pools at every count; one wake per
+//            block; the probe from block one), test_realtime.cpp's "T5 ... the engine facade" (no
+//            allocation); the mutant W14, a block never closed (scripts/mutants); static: PM_NONBLOCKING,
+//            by -Wfunction-effects: an error in the tests (this header and the instruments' hooks) and in
+//            CI's builds (engine.cpp too); and RealtimeSanitizer in CI's rtsan jobs. Convention: one
+//            thread at a time drives an engine.
 // SEE:       DESIGN.md "Host automation"; ADR-0003 5.2 (the executor's interface, prepare()'s signature) and
 //            5.5 (threads on demand); params.hpp (the parameter table); safety_limiter.hpp; rt/executor.hpp
-//            and rt/job.hpp (blocks and jobs); stub_piano.hpp (an instrument).
+//            and rt/job.hpp (blocks and jobs); stub_piano.hpp (an instrument with a job).
 //
 // A front end's calls, in order:
 //

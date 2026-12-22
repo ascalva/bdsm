@@ -5,7 +5,8 @@
 // INVARIANT: engine.hpp's: the output depends on absolute sample positions alone, never on the blocks or the
 //            participants; a block opened on the executor is closed in the same process(); nothing the audio
 //            thread calls allocates or blocks.
-// ENFORCED:  test: as engine.hpp says (test_engine.cpp, test_realtime.cpp).
+// ENFORCED:  test: as engine.hpp says (test_engine.cpp, test_engine_jobs.cpp, test_realtime.cpp; the mutant
+//            W14 removes process()'s end_block).
 // SEE:       engine.hpp (the interface, the timing rules and the threads, explained there).
 //
 // process() in order: the block's threads; then, until the last sample, the events due, a control tick if the

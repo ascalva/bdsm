@@ -232,7 +232,8 @@ jobs:
       # block function at P = 1, 2 and 4, with interactive workers (the runner refuses SCHED_FIFO: the test
       # mode realtime-normal), its workers' in-block loop and the jobs real-time contexts too; and
       # mutant_W8_wake, which passes only if RealtimeSanitizer reports begin_block's wake outside its
-      # escape, in a test that idles until every worker has parked.
+      # escape, in a test that idles until every worker has parked. The engine facade with an instrument's
+      # jobs (P6.4, test_engine_jobs): process() the block function on both pools, at every count up to 4.
       - name: Test (nproc printed)
         run: |
           echo "nproc: $(nproc)"
@@ -242,10 +243,11 @@ jobs:
   # ADR-0003 5.8's P6 item): the header check, and the real-time pool's tests (test_realtime_pool: the
   # block function at P = 1, 2 and 3, this runner's 3 vCPUs; the time constraints at 0-8,192 samples and
   # copied through the workers' ports; the class failures; the lifecycle fuzz), its rules'
-  # (test_participation), the platform parts' (test_pool_platform), and P6.3's workgroups
+  # (test_participation), the platform parts' (test_pool_platform), P6.3's workgroups
   # (test_workgroups: the private interval, the ring across device changes on real workgroups, each worker's
   # place), with mutant_W15_free, which passes only if RealtimeSanitizer reports the free of a workgroup
-  # released on the audio thread, the ring's reference the last. The compiler is the runner's Xcode
+  # released on the audio thread, the ring's reference the last, and P6.4's engine facade with an
+  # instrument's jobs on both pools (test_engine_jobs). The compiler is the runner's Xcode
   # clang if it has both -Wfunction-effects and RealtimeSanitizer's runtime (the probe below), else
   # Homebrew's current LLVM (the preinstalled llvm@18 has neither), linked with its own libc++, whose
   # headers are newer than macOS 15's library. RealtimeSanitizer does not intercept macOS's __ulock_wake,
@@ -288,7 +290,7 @@ jobs:
           cmake --preset rtsan -DPM_WERROR=ON
           grep "PM_HAS_WFUNCTION_EFFECTS:INTERNAL=1" build/rtsan/CMakeCache.txt
       - name: Build
-        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups mutant_W15 pm_workgroup_bench pm_pool_facts
+        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs mutant_W15 pm_workgroup_bench pm_pool_facts
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
         run: build/rtsan/tests/cpp/pm_pool_facts
@@ -299,6 +301,7 @@ jobs:
           build/rtsan/tests/cpp/test_participation
           build/rtsan/tests/cpp/test_realtime_pool
           build/rtsan/tests/cpp/test_workgroups
+          build/rtsan/tests/cpp/test_engine_jobs
           ctest --preset rtsan -R '^mutant_W15_free$'
       - name: The workgroup calls' cost on this runner (report-only)
         continue-on-error: true
