@@ -1,122 +1,218 @@
 #pragma once
-// Engine facade: the one interface the plugin layer drives (no JUCE, no allocation).
+// -- Engine / Engine: the one interface a front end drives an instrument through ----------------------------
+// OBJECT:    Engine, the facade between a front end (the plugin, a renderer, a test) and an instrument
+//            (a class derived from it): the queue of parameter changes and MIDI messages, each at its
+//            sample; the split of a block into sub-blocks at those events and at the control ticks; the
+//            block's threads, an executor's block opened around the sub-blocks for a chosen number of
+//            participants (this thread and some of the executor's workers); and the safety limiter on both
+//            outputs. MidiMessage, a message as an instrument gets it.
+// INVARIANT: the output is the same, bit for bit, however the host splits the stream into blocks, if the
+//            events sit at the same absolute samples, and whatever the number of participants (the
+//            instrument's part of that is its jobs' own rule: rt/job.hpp); an event acts at its sample,
+//            events at one sample in push order; a control tick comes before every sample whose absolute
+//            index is a multiple of kControlPeriod; the executor's block is opened at most once per
+//            process(), closed in the same call, and never opened for an instrument without jobs, for no
+//            samples or before prepare(); what the audio thread calls is PM_NONBLOCKING and allocates
+//            nothing.
+// ENFORCED:  test: test_engine.cpp (the "B24 ..." cases: events, ticks and splits; "Engine ..." the
+//            queue, the refusals and the executor's block, on a recording executor), test_engine_jobs.cpp
+//            (the same bits with an instrument's jobs on the real pools at every count; one wake per
+//            block; the probe from block one), test_realtime.cpp's "T5 ... the engine facade" (no
+//            allocation); the mutant W14, a block never closed (scripts/mutants); static: PM_NONBLOCKING,
+//            by -Wfunction-effects: an error in the tests (this header and the instruments' hooks) and in
+//            CI's builds (engine.cpp too); and RealtimeSanitizer in CI's rtsan jobs. Convention: one
+//            thread at a time drives an engine.
+// SEE:       DESIGN.md "Host automation"; ADR-0003 5.2 (the executor's interface, prepare()'s signature) and
+//            5.5 (threads on demand); params.hpp (the parameter table); safety_limiter.hpp; rt/executor.hpp
+//            and rt/job.hpp (blocks and jobs); stub_piano.hpp (an instrument with a job).
 //
-//   off the audio thread:  prepare(sample_rate_hz, max_block)
+// A front end's calls, in order:
+//
+//   off the audio thread:  prepare(sample_rate_hz, max_block[, &executor])
+//                          the instrument's bind_executor<Wait>(executor), if it has jobs (below)
 //   audio thread, per block:
+//     set_participants(count, rule)              the block's participants, at most or exactly
 //     set_param(index or ID, value, offset)...   host parameters (params(), by stable string ID)
 //     push_midi(bytes, size, offset)...          raw MIDI 1.0 messages
 //     process([in_l, in_r,] out_l, out_r, n)
 //
-// Output path: the instrument renders, then the safety limiter (pm/output/safety_limiter.hpp)
-// runs on each output channel: the identity at or below its knee (-1 dBFS), a smooth curve
-// up to its ceiling (0 dBFS), NaN to 0, no lookahead and no memory. So the plugin and every
-// render through the facade get it, and the plugin does no DSP of its own.
+// Output path. The instrument renders, then the safety limiter runs on each output channel: the identity at
+// or below its knee (-1 dBFS), a smooth curve up to its ceiling (0 dBFS), NaN to 0, no lookahead and no
+// memory. So the plugin and every render through the facade get it, and the plugin does no DSP of its own.
 //
-// Sample format: the buffers are float, the hosts' format (JUCE's float buffers pass through
-// unchanged), and they are the edge of the audio path. Behind them an instrument computes in
-// double (StubPiano always; an instrument built on the core's banks in pm::sample_t, double
-// unless this is the float configuration, PM_FLOAT): it widens the sidechain where it reads it
-// and rounds each output sample to float once, where it writes it. The limiter then works on
-// those float samples in place, its curve in double. No buffer is converted or allocated.
+// Sample format. The buffers are float, the hosts' format (JUCE's float buffers pass through unchanged), and
+// they are the edge of the audio path. Behind them an instrument computes in double (StubPiano always; one
+// built on the core's banks in pm::sample_t, double unless this is the float configuration, PM_FLOAT): it
+// widens the sidechain where it reads it and rounds each output sample to float once, where it writes it.
+// The limiter then works on those float samples in place, its curve in double. No buffer is converted or
+// allocated.
 //
-// Parameter changes and MIDI messages are events in one queue (DESIGN.md: "host parameters and
-// MIDI go into the core's control queue"), each with a sample offset into the next process()
-// block. The plugin pushes its parameter changes at offset 0 (host automation need not be
-// sample-accurate, DESIGN.md "Host automation"); a renderer or a host with sample-accurate
-// automation passes the exact offset.
+// Events. Parameter changes and MIDI messages are events in one queue (DESIGN.md: "host parameters and MIDI
+// go into the core's control queue"), each with a sample offset into the next process() block. The plugin
+// pushes its parameter changes at offset 0 (host automation need not be sample-accurate, DESIGN.md "Host
+// automation"); a renderer or a host with sample-accurate automation passes the exact offset.
 //
-// Timing (spec map B24). Time is the absolute sample count since prepare() or reset().
-//   - An event pushed with offset k takes effect before sample k of the next process() block;
-//     events at one sample apply in push order, whatever order their offsets came in.
-//   - A control tick (on_control_tick) runs before every sample whose absolute index is a
-//     multiple of kControlPeriod, after the events at that sample. A block that ends on a
-//     tick leaves the tick to the next block, after that block's events at offset 0.
-//   - An event with an offset >= n takes effect after the block's last sample: at the start of
-//     the next block, before that block's own events. A block of n = 0 applies its events at
-//     sample_time() and leaves the tick to the next block.
-// Every rule depends only on absolute sample positions, so the output is the same, bit for
-// bit, however the host splits the stream into blocks, provided the events sit at the same
-// absolute samples.
+// Timing. Time is the absolute sample count since prepare() or reset().
+//   - An event pushed with offset k takes effect before sample k of the next process() block; events at one
+//     sample apply in push order, whatever order their offsets came in.
+//   - A control tick (on_control_tick) runs before every sample whose absolute index is a multiple of
+//     kControlPeriod, after the events at that sample. A block that ends on a tick leaves the tick to the
+//     next block, after that block's events at offset 0.
+//   - An event with an offset >= n takes effect after the block's last sample: at the start of the next
+//     block, before that block's own events. A block of n = 0 applies its events at sample_time() and
+//     leaves the tick to the next block.
+// So the output does not depend on the blocks, if the events sit at the same absolute samples.
 //
-// Real time: set_param, push_midi, process and reset are PM_NONBLOCKING and allocate nothing;
-// the queue has a fixed capacity. The engine is not thread-safe: one thread at a time, and
-// prepare() never while process() runs.
+// Threads. An instrument may share the work of a sub-block among several threads: a job (rt/job.hpp). The
+// threads are the front end's, an executor (rt/executor.hpp: a pool of workers), which it hands over at
+// prepare(). The facade's part is the executor's block:
 //
-// An instrument derives from Engine and implements the protected hooks. The facade calls them
-// per event, per control tick and per sub-block (1 to kControlPeriod samples), never per
-// sample. The raw MIDI goes to on_midi() unchanged, so the control layer's decoder can take it
-// over later without any change to the plugin.
+//   process(n), on the audio thread
+//     choose P, the block's participants          this thread and P - 1 workers
+//     executor.begin_block(id, P)                 may wake its workers, once, if P > 1
+//     per sub-block: events, tick, render()       the instrument's jobs, each for at most P
+//     executor.end_block()                        the workers may sleep again
+//     the safety limiter on both outputs
+//
+// How P is chosen. The front end says at most how many (set_participants(count)): its preference, and what
+// its safety rules allow just now. Below that the instrument says how many this block needs, by the work it
+// predicts from what sounds (on_block_participants), so that a light block runs on the audio thread alone
+// and wakes nobody: threads on demand (ADR-0003 5.5). Or the front end says exactly how many
+// (Count::exactly): a number the user fixed, or a test's; light blocks get it too. The executor's maximum
+// bounds both. No choice changes a sample of the output, only how long the block takes. The count is what the
+// block is opened for, not a promise of threads: a worker that is not ready, rests or is over the pool's
+// budget stays away, and the job goes on without it.
+//
+// An instrument whose jobs are not bound (or that has none, or with no executor) renders on the calling
+// thread and never touches the executor, so nobody is woken for it. Binding is the concrete instrument's: a
+// job is compiled for its executor's wait policy, a template parameter that the core cannot name (the pools
+// live outside it), so the front end calls the instrument's bind_executor<Wait>(executor) right after
+// prepare(), through the concrete type.
+//
+// Should the executor refuse the block (its last one is still open: a bug somewhere), the block runs with one
+// participant and is counted (refused_blocks()): slower, never silent, the same bits. The facade closes only
+// what it opened, so the next blocks are refused too until that one is closed by whoever left it open.
+//
+// An instrument derives from Engine and implements the protected hooks. The facade calls them per event, per
+// control tick, per block and per sub-block (1 to kControlPeriod samples), never per sample. The raw MIDI
+// goes to on_midi() unchanged, so the control layer's decoder can take it over later without any change to
+// the plugin.
+//
+// Not here: the instruments (stub_piano.hpp); the pools and who may run how many workers (pools/, the
+// plugin); any DSP but the limiter's call.
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string_view>
 
 #include "pm/config.hpp"
 #include "pm/engine/params.hpp"
 #include "pm/output/safety_limiter.hpp"
+#include "pm/rt/executor.hpp"
 
 namespace pm::engine {
 
 /// One raw MIDI 1.0 message (1-3 bytes; SysEx is not taken) with its offset in the block.
 struct MidiMessage {
-  std::uint32_t offset = 0;  ///< samples from the start of the block passed to process()
-  std::uint8_t size = 0;     ///< 1-3
-  std::array<std::uint8_t, 3> bytes{};
+  std::uint32_t offset = 0;             ///< samples from the start of the block passed to process()
+  std::uint8_t size = 0;                ///< its bytes, 1-3
+  std::array<std::uint8_t, 3> bytes{};  ///< the status byte, then the data bytes
 };
 
+/// An instrument behind the facade (the overview). One per instance of the plugin, a render or a test; its
+/// owner holds the concrete type and never deletes it as an Engine; not copyable. One thread at a time calls
+/// it, prepare() never while process() runs; set_participants() alone may come from any thread.
 class Engine {
  public:
-  /// Events (MIDI and parameter changes) one block can queue. A push past it is refused and
-  /// counted in dropped_events(); the caller can process() up to the event's offset and push
-  /// it again at offset 0 of the rest of the block.
+  /// Events (MIDI and parameter changes) one block can queue. A push past it is refused and counted in
+  /// dropped_events(); the caller can process() up to the event's offset and push it again at offset 0 of
+  /// the rest of the block.
   static constexpr int kMaxEventsPerBlock = 1024;
+  /// The highest sample rate prepare() takes.
   static constexpr double kMaxSampleRateHz = 768000.0;
 
+  /// How set_participants() means its count.
+  enum class Count : std::uint8_t {
+    at_most,  ///< a ceiling: below it each block gets what the instrument predicts it needs
+    exactly,  ///< the number itself, for light blocks too
+  };
+
+  /// Not copyable: an instrument holds its playing state, and the threads that run its jobs hold its address.
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
   Engine(Engine&&) = delete;
   Engine& operator=(Engine&&) = delete;
+
+  // -- The parameter table ----------------------------------------------------------------------------------
 
   /// The instrument's parameter table: exposed and reserved entries (params.hpp).
   [[nodiscard]] std::span<const ParamSpec> params() const noexcept { return params_; }
   /// Index of the entry with this stable ID in params(), or -1.
   [[nodiscard]] int find_param(std::string_view id) const noexcept { return engine::find_param(params_, id); }
 
-  /// Off the audio thread, never concurrently with process(). Rebuilds for this rate, resets
-  /// the playing state, the sample count and the limiter's statistics, drops queued MIDI, and
-  /// keeps the parameter values (queued changes included) and the limiter's knee and ceiling.
-  /// sample_rate_hz must be finite and in (0, kMaxSampleRateHz];
-  /// max_block (the largest n a process() call is expected to take; any n still works) >= 0.
-  /// On failure the engine renders silence until a prepare() succeeds.
-  Status prepare(double sample_rate_hz, int max_block) noexcept;
+  // -- Off the audio thread ---------------------------------------------------------------------------------
+
+  /// Off the audio thread, never concurrently with process(). Rebuilds for this rate, resets the playing
+  /// state, the sample count and the limiter's statistics, drops queued MIDI, and keeps the parameter values
+  /// (queued changes included), the limiter's knee and ceiling, and set_participants()'s choice.
+  /// sample_rate_hz must be finite and in (0, kMaxSampleRateHz]; max_block (the largest n a process() call
+  /// is expected to take; any n still works) >= 0: invalid_argument otherwise. On failure the engine renders
+  /// silence until a prepare() succeeds.
+  ///
+  /// `executor`: whose workers may share the instrument's work, null for none (serial). The instrument sizes
+  /// its jobs for executor->max_participants() here, and waits until no worker of the executor before is
+  /// inside one; jobs run on it once the instrument's bind_executor has bound them (the overview), until the
+  /// next prepare(). It must outlive the engine, or the next prepare() that succeeds; and no other engine may
+  /// be processing on it at the same time (rt/executor.hpp: one caller per executor).
+  Status prepare(double sample_rate_hz, int max_block, rt::Executor* executor = nullptr) noexcept;
+  /// The last prepare() succeeded.
   [[nodiscard]] bool prepared() const noexcept { return prepared_; }
+  /// The sample rate of the last prepare() whose arguments were accepted; 0 before the first.
   [[nodiscard]] double sample_rate_hz() const noexcept { return sample_rate_hz_; }
+  /// And its max_block.
   [[nodiscard]] int max_block() const noexcept { return max_block_; }
 
-  /// Sets entry `index` of params() (exposed or reserved) to sanitize(value), taking effect at
-  /// `offset` in the next process() block (a negative offset counts as 0). Before prepare()
-  /// succeeds the value is stored at once. Returns false, and changes nothing, for an index
-  /// outside params() or when the queue is full (counted in dropped_events()).
+  /// Off the audio thread, never concurrently with process(): the limiter's knee and ceiling (defaults -1
+  /// and 0 dBFS). An invalid config returns invalid_argument and changes nothing.
+  Status configure_limiter(const output::LimiterConfig& cfg) noexcept { return limiter_.configure(cfg); }
+
+  // -- On the audio thread ----------------------------------------------------------------------------------
+
+  /// How many participants the blocks from the next one on may have (Count::at_most), or have
+  /// (Count::exactly): the overview's "How P is chosen". A count below 1 counts as 1, one above the
+  /// executor's maximum as that maximum. The default is no ceiling. Any thread: a relaxed store, and the
+  /// next process() reads it once.
+  void set_participants(int count, Count rule = Count::at_most) noexcept PM_NONBLOCKING {
+    const int c = count > 1 ? count : 1;
+    participants_.store(rule == Count::exactly ? -c : c, std::memory_order_relaxed);
+  }
+
+  /// Sets entry `index` of params() (exposed or reserved) to sanitize(value), taking effect at `offset` in
+  /// the next process() block (a negative offset counts as 0). Before prepare() succeeds the value is stored
+  /// at once. Returns false, and changes nothing, for an index outside params() or when the queue is full
+  /// (counted in dropped_events()).
   bool set_param(int index, float value, int offset = 0) noexcept PM_NONBLOCKING;
-  /// The same by stable string ID; an unknown ID returns false. A linear search: the plugin
-  /// looks the indices up once, renders and state loading may use the IDs.
+  /// The same by stable string ID; an unknown ID returns false. A linear search: the plugin looks the
+  /// indices up once, renders and state loading may use the IDs.
   bool set_param(std::string_view id, float value, int offset = 0) noexcept PM_NONBLOCKING;
   /// The value of entry `index` once every queued change has applied (0 for a bad index).
-  [[nodiscard]] float param(int index) const noexcept;
+  [[nodiscard]] float param(int index) const noexcept PM_NONBLOCKING;
 
-  /// Queues one message for the next process(). Returns false, and queues nothing, for a
-  /// message that is not 1-3 bytes starting with a status byte other than SysEx (0xF0, 0xF7)
-  /// with data bytes < 0x80, when the engine is not prepared, or when the queue is full
-  /// (counted in dropped_events()). A negative offset counts as 0.
+  /// Queues one message for the next process(). Returns false, and queues nothing, for a message that is not
+  /// 1-3 bytes starting with a status byte other than SysEx (0xF0, 0xF7) with data bytes < 0x80, when the
+  /// engine is not prepared, or when the queue is full (counted in dropped_events()). A negative offset
+  /// counts as 0.
   bool push_midi(const std::uint8_t* bytes, int size, int offset) noexcept PM_NONBLOCKING;
 
-  /// Renders n samples into out_l and out_r (overwritten; a null output is rendered and
-  /// discarded; the two must not overlap), applying the queued events at their offsets, passes
-  /// each output through the safety limiter (limiter()), then empties the queue. in_l and in_r
-  /// are the sidechain input: both null for none, one null for a silent channel. They may
-  /// alias the outputs (in-place buffers). Unprepared: writes silence, drops the queued MIDI
-  /// and keeps the parameter values.
+  /// Renders n samples into out_l and out_r (overwritten; a null output is rendered and discarded; the two
+  /// must not overlap), applying the queued events at their offsets, passes each output through the safety
+  /// limiter (limiter()), then empties the queue. in_l and in_r are the sidechain input: both null for none,
+  /// one null for a silent channel. They may alias the outputs (in-place buffers). With jobs bound, the
+  /// sub-blocks run inside one block of the executor (the overview). A negative n counts as 0. Unprepared:
+  /// writes silence, drops the queued MIDI and keeps the parameter values.
   void process(const float* in_l, const float* in_r, float* out_l, float* out_r,
                int n) noexcept PM_NONBLOCKING;
   /// process() without a sidechain.
@@ -124,33 +220,43 @@ class Engine {
     process(nullptr, nullptr, out_l, out_r, n);
   }
 
-  /// Silences the instrument and drops the queued MIDI; queued parameter changes apply at
-  /// once, the values stay, and the absolute sample count and the limiter's statistics restart.
+  /// Silences the instrument and drops the queued MIDI; queued parameter changes apply at once, and the
+  /// absolute sample count and the limiter's statistics restart. The parameter values stay, and so do
+  /// set_participants()'s choice, the executor and the jobs' binding.
   void reset() noexcept PM_NONBLOCKING;
 
-  /// The absolute index of the next sample process() renders (in a hook: of the sample the
-  /// event or tick precedes, or the first sample of the sub-block).
+  // -- Reports ----------------------------------------------------------------------------------------------
+
+  /// The absolute index of the next sample process() renders (in a hook: of the sample the event or tick
+  /// precedes, or the first sample of the sub-block).
   [[nodiscard]] std::uint64_t sample_time() const noexcept { return sample_time_; }
   /// Events refused because the queue was full, since construction.
   [[nodiscard]] std::uint64_t dropped_events() const noexcept { return dropped_events_; }
   /// Events waiting for the next process().
   [[nodiscard]] int queued_events() const noexcept { return queued_; }
+  /// Blocks opened on an executor since construction: unchanged by a process() that had nothing to share or
+  /// was refused, so a front end knows whether the executor's report on its last block is news.
+  [[nodiscard]] std::uint64_t opened_blocks() const noexcept PM_NONBLOCKING { return block_id_; }
+  /// Blocks the executor refused to open, since construction (the overview): each ran with one participant.
+  [[nodiscard]] std::uint64_t refused_blocks() const noexcept { return refused_blocks_; }
 
-  /// The safety limiter on both outputs: its knee and ceiling, and its statistics since
-  /// prepare() or reset() (samples above the knee, non-finite samples, their peak).
+  /// The safety limiter on both outputs: its knee and ceiling, and its statistics since prepare() or reset()
+  /// (samples above the knee, non-finite samples, their peak).
   [[nodiscard]] const output::SafetyLimiter& limiter() const noexcept { return limiter_; }
-  /// Off the audio thread, never concurrently with process(): the limiter's knee and ceiling
-  /// (defaults -1 and 0 dBFS). An invalid config returns invalid_argument and changes nothing.
-  Status configure_limiter(const output::LimiterConfig& cfg) noexcept { return limiter_.configure(cfg); }
 
  protected:
-  /// `params` must outlive the engine (the built-in tables are static) and pass valid_table();
-  /// entries past kMaxParams are ignored.
+  /// `params` must outlive the engine (the built-in tables are static) and pass valid_table(); entries past
+  /// kMaxParams are ignored.
   explicit Engine(std::span<const ParamSpec> params) noexcept;
   ~Engine() = default;  // instruments are owned by their concrete type, never deleted through Engine*
 
-  /// Off the audio thread: rebuild for this rate. The facade then replays every parameter
-  /// through on_param(). The playing state must be silent afterwards.
+  // -- What an instrument implements ------------------------------------------------------------------------
+
+  /// Off the audio thread: rebuild for this rate, and the jobs for executor() (null: none), which is the new
+  /// one already. An instrument with jobs first lets go of the last executor: it waits until no worker is
+  /// inside one, and unbinds them, so that has_jobs() is false until the next binding (rt::JobPlan::reset
+  /// does both). The facade then replays every parameter through on_param(). The playing state must be
+  /// silent afterwards.
   virtual Status on_prepare(double sample_rate_hz, int max_block) noexcept = 0;
   /// Silence everything now; keep the parameter values.
   virtual void on_reset() noexcept PM_NONBLOCKING = 0;
@@ -160,38 +266,64 @@ class Engine {
   virtual void on_param(int index, float value) noexcept PM_NONBLOCKING = 0;
   /// A control tick, before the sample whose absolute index is a multiple of kControlPeriod.
   virtual void on_control_tick() noexcept PM_NONBLOCKING {}
-  /// Render n (1 to kControlPeriod) samples, overwriting out_l and out_r (never null). in_l and
-  /// in_r are the sidechain (copies that never alias the outputs) or both null.
+  /// Render n (1 to kControlPeriod) samples, overwriting out_l and out_r (never null). in_l and in_r are the
+  /// sidechain (copies that never alias the outputs) or both null.
   virtual void render(const float* in_l, const float* in_r, float* out_l, float* out_r,
                       int n) noexcept PM_NONBLOCKING = 0;
+  /// The instrument has jobs bound to executor(): its blocks are opened there. The default: it has none, and
+  /// the executor is never touched.
+  [[nodiscard]] virtual bool has_jobs() const noexcept PM_NONBLOCKING { return false; }
+  /// The participants this block needs, of at most `cap`, by the work predicted from what sounds as it
+  /// starts, before its events (threads on demand; the overview). Asked once per block, only of an instrument
+  /// with jobs and never under Count::exactly; a value outside 1 .. cap is clamped. The default: all of them.
+  [[nodiscard]] virtual int on_block_participants(int cap) noexcept PM_NONBLOCKING { return cap; }
+
+  // -- What an instrument may ask ---------------------------------------------------------------------------
+
+  /// prepare()'s executor; null: none.
+  [[nodiscard]] rt::Executor* executor() const noexcept PM_NONBLOCKING { return executor_; }
+  /// In render(): the participants of this block, the most a job in it may ask for.
+  [[nodiscard]] int block_participants() const noexcept PM_NONBLOCKING { return block_participants_; }
 
  private:
   /// A queued event: a MIDI message (param < 0) or a parameter change.
   struct Event {
-    std::uint32_t offset = 0;
-    std::int16_t param = -1;
-    std::uint8_t size = 0;
-    std::array<std::uint8_t, 3> bytes{};
-    float value = 0.0F;
+    std::uint32_t offset = 0;             ///< its sample in the block
+    std::int16_t param = -1;              ///< the entry it changes; -1: a MIDI message
+    std::uint8_t size = 0;                ///< a message's length in bytes, 1-3
+    std::array<std::uint8_t, 3> bytes{};  ///< its bytes
+    float value = 0.0F;                   ///< a change's sanitized value
   };
 
+  /// Queues `ev` in order of offset; false, and counted, if the queue is full.
   bool enqueue(const Event& ev) noexcept PM_NONBLOCKING;
+  /// Hands `ev` to the instrument's hook.
   void dispatch(const Event& ev) noexcept PM_NONBLOCKING;
+  /// Chooses the block's participants and opens it on the executor (the overview's table). False if there is
+  /// no block to close: nothing to share, or the executor's refusal, counted.
+  bool open_block(int n) noexcept PM_NONBLOCKING;
 
-  std::span<const ParamSpec> params_;
-  std::array<float, kMaxParams> values_{};  ///< each entry's value after every queued change
-  std::array<Event, kMaxEventsPerBlock> queue_{};
-  int queued_ = 0;
-  std::array<float, kControlPeriod> side_l_{};
-  std::array<float, kControlPeriod> side_r_{};
-  std::array<float, kControlPeriod> discard_l_{};
-  std::array<float, kControlPeriod> discard_r_{};
-  output::SafetyLimiter limiter_;
-  double sample_rate_hz_ = 0.0;
-  int max_block_ = 0;
-  bool prepared_ = false;
-  std::uint64_t sample_time_ = 0;
-  std::uint64_t dropped_events_ = 0;
+  std::span<const ParamSpec> params_;              ///< the instrument's table
+  std::array<float, kMaxParams> values_{};         ///< each entry's value after every queued change
+  std::array<Event, kMaxEventsPerBlock> queue_{};  ///< the next block's events, by offset, then push order
+  int queued_ = 0;                                 ///< how many
+  std::array<float, kControlPeriod> side_l_{};     ///< the sub-block's sidechain, left (a copy)
+  std::array<float, kControlPeriod> side_r_{};     ///< right
+  std::array<float, kControlPeriod> discard_l_{};  ///< where a null left output goes
+  std::array<float, kControlPeriod> discard_r_{};  ///< and a null right one
+  output::SafetyLimiter limiter_;                  ///< the output stage of both channels
+  double sample_rate_hz_ = 0.0;                    ///< sample_rate_hz()
+  int max_block_ = 0;                              ///< max_block()
+  bool prepared_ = false;                          ///< prepared()
+  std::uint64_t sample_time_ = 0;                  ///< sample_time()
+  std::uint64_t dropped_events_ = 0;               ///< dropped_events()
+  rt::Executor* executor_ = nullptr;               ///< executor()
+  std::uint64_t block_id_ = 0;        ///< the next opened block's id, never reused: opened_blocks()
+  int block_participants_ = 1;        ///< block_participants()
+  std::uint64_t refused_blocks_ = 0;  ///< refused_blocks()
+  /// set_participants()'s choice in one word, so that the audio thread never reads half of it: the count,
+  /// negative for Count::exactly.
+  std::atomic<int> participants_{std::numeric_limits<int>::max()};
 };
 
 }  // namespace pm::engine

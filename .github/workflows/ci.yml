@@ -8,8 +8,12 @@ on:
     - cron: "17 3 * * *" # nightly: every job, plus fuzz-full (T4, 10 000 scenes per precision)
   workflow_dispatch:
 
+# One run at a time for each kind of event on each branch or PR: a newer push stops the run of the
+# push before it. The event is part of the group because the nightly run is on main too: while the
+# two shared a group, a merge stopped the night of 2026-12-22 after 90 minutes of fuzz-full. Now a
+# push to main stops only an older push's run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # The jobs only read the repository. Artifact uploads and the ccache cache use the runner's
@@ -52,10 +56,12 @@ jobs:
         run: |
           uv run --only-group dev ruff check tools tests/python bench
           uv run --only-group dev ruff format --check tools tests/python bench
+      # From the checkout's root: the mutants W13 and W14 are patched copies of two of these files, under
+      # build/dev/tests/cpp/mutants, and this job never makes them.
       - name: clang-tidy (core)
         run: |
           CXX=clang++-18 cmake --preset dev -DPM_BUILD_BENCH=OFF
-          run-clang-tidy-18 -p build/dev -quiet 'core/src/.*' 'build/dev/core/pm_all_headers.cpp'
+          run-clang-tidy-18 -p build/dev -quiet "^$PWD/core/src/.*" 'build/dev/core/pm_all_headers.cpp'
 
   build-test:
     name: build-test (${{ matrix.name }})
@@ -232,7 +238,8 @@ jobs:
       # block function at P = 1, 2 and 4, with interactive workers (the runner refuses SCHED_FIFO: the test
       # mode realtime-normal), its workers' in-block loop and the jobs real-time contexts too; and
       # mutant_W8_wake, which passes only if RealtimeSanitizer reports begin_block's wake outside its
-      # escape, in a test that idles until every worker has parked.
+      # escape, in a test that idles until every worker has parked. The engine facade with an instrument's
+      # jobs (P6.4, test_engine_jobs): process() the block function on both pools, at every count up to 4.
       - name: Test (nproc printed)
         run: |
           echo "nproc: $(nproc)"
@@ -242,10 +249,11 @@ jobs:
   # ADR-0003 5.8's P6 item): the header check, and the real-time pool's tests (test_realtime_pool: the
   # block function at P = 1, 2 and 3, this runner's 3 vCPUs; the time constraints at 0-8,192 samples and
   # copied through the workers' ports; the class failures; the lifecycle fuzz), its rules'
-  # (test_participation), the platform parts' (test_pool_platform), and P6.3's workgroups
+  # (test_participation), the platform parts' (test_pool_platform), P6.3's workgroups
   # (test_workgroups: the private interval, the ring across device changes on real workgroups, each worker's
   # place), with mutant_W15_free, which passes only if RealtimeSanitizer reports the free of a workgroup
-  # released on the audio thread, the ring's reference the last. The compiler is the runner's Xcode
+  # released on the audio thread, the ring's reference the last, and P6.4's engine facade with an
+  # instrument's jobs on both pools (test_engine_jobs). The compiler is the runner's Xcode
   # clang if it has both -Wfunction-effects and RealtimeSanitizer's runtime (the probe below), else
   # Homebrew's current LLVM (the preinstalled llvm@18 has neither), linked with its own libc++, whose
   # headers are newer than macOS 15's library. RealtimeSanitizer does not intercept macOS's __ulock_wake,
@@ -288,7 +296,7 @@ jobs:
           cmake --preset rtsan -DPM_WERROR=ON
           grep "PM_HAS_WFUNCTION_EFFECTS:INTERNAL=1" build/rtsan/CMakeCache.txt
       - name: Build
-        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups mutant_W15 pm_workgroup_bench pm_pool_facts
+        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs mutant_W15 pm_workgroup_bench pm_pool_facts
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
         run: build/rtsan/tests/cpp/pm_pool_facts
@@ -299,6 +307,7 @@ jobs:
           build/rtsan/tests/cpp/test_participation
           build/rtsan/tests/cpp/test_realtime_pool
           build/rtsan/tests/cpp/test_workgroups
+          build/rtsan/tests/cpp/test_engine_jobs
           ctest --preset rtsan -R '^mutant_W15_free$'
       - name: The workgroup calls' cost on this runner (report-only)
         continue-on-error: true
@@ -469,11 +478,15 @@ jobs:
     # with sub-stepped keys 1000 of each, about 4 minutes more; the sub-stepping configuration fuzz
     # with 20 000 sequences: under a minute. T21's Leg A at full length with 8 seeds (P3.3), one
     # test per case: at one seed its ten took 815 s locally (2026-12-21, with P3.4's four scenes, the
-    # machine shared), the serial executors' eight 385 s of it, so about 110 minutes of work with 8.
-    # The preset runs four tests at once (this runner's 4 vCPUs): the serial executors' cases beside
-    # T4, the pool's two alone (RUN_SERIAL). The job took 40 minutes on main on 2026-12-20, before
-    # those scenes; the budget is 150.
-    timeout-minutes: 150
+    # machine shared), the serial executors' eight 385 s of it, so about 110 minutes of work with 8
+    # on that Mac, not on this runner. The preset runs four tests at once (the runner's 4 vCPUs): the
+    # serial executors' cases beside T4, the pool's two alone (RUN_SERIAL).
+    # No run has finished all of T21's here yet. On 2026-12-22, still without P3.4's scenes, the job
+    # took 13 minutes to build and 55 for all tests but the pool's two; the first of those had run
+    # for 22, at least 2.6 times its time on the Mac, when a merge stopped the job. With P3.4's
+    # scenes the two are about 57 minutes of work on the Mac (430 s at one seed), so about 150 here
+    # or more, an estimate. Hence 350, until P3.6 splits the job (a hosted job may take 360).
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
