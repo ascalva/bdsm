@@ -348,7 +348,48 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### CI: the ASan job on two runners (2026-12-21; your decision of that day, open question 30) — on `ci/asan-split`
+### The field guide: the engine explained as a textbook, `docs/field-guide/` (2026-12-21) — on `docs/field-guide`
+
+Your request of 2026-12-21: a LaTeX companion document "that goes through the design and theory in a
+technical way [...] from the core physics engine, to the parallel work, to the implementation of the
+different instruments and uses", in language that "sounds like a human written technical text book".
+
+- **What it is.** `docs/field-guide/field-guide.pdf`, 419 pages: 14 chapters in four parts (the
+  physical model, the piano, the parallel engine, uses and instruments), a glossary and a map of the
+  repository. It describes `main` at 328b571 and says so. Each chapter tells what is built and what is
+  only designed, gives the alternatives and why they were rejected, and ends with "Notes and
+  sources", which lead from its statements to DESIGN.md, the ADRs, this log and the commits. Build:
+  `latexmk -pdf field-guide.tex` in that folder (TeX Live 2026); the PDF is in the repository, LaTeX's
+  working files are ignored.
+- **How it was checked.** Nine writers drafted it from the sources. Nine others compared every
+  chapter with its sources and reported 227 points (54 wrong, 67 misleading, 4 without a source, 102
+  small); each held when it was looked at again, and all are corrected. Nine editors then rewrote the
+  draft in the voice of a textbook, and eight readers compared the new text with the checked draft and
+  the sources: 145 more corrections, 95 of them for statements the rewriting had bent. A script
+  compared the labels, equations, numbers, tables, listings and figures of the versions, the records
+  of the 36 references were looked up online, and all 50 figures were looked at on the page. No
+  benchmark or test was run for it: its numbers are this log's, the ADRs' and
+  `bench/baseline.json`'s, or worked out from them where its notes say so.
+- **It is a snapshot.** P3.4 and P6.2, in progress today, will date parts of its chapters 6, 9, 10 and
+  11. The proposal is to bring it up to date at the end of M3 rather than with every sub-step.
+- **README.md**: links the guide, no longer names the removed `macos-universal` preset or a Windows
+  job of CI, and lists `pools/` and `docs/`.
+- **Mistakes it found in the repository's own texts.** About 60 small ones, in comments, this log,
+  DESIGN.md and the ADRs; none changes a result. Two are corrected here in this log's M2 entry (a
+  leftover piece of an old benchmark table; "no adhesion clamp"). The rest are listed with their
+  evidence in `artifacts/m3/cleanup/repo-text-errors.md` (gitignored) for the cleanup PR. Those in ADR
+  and DESIGN.md text need your approval; the ones that state something false are: ADR-0001 2.3 (the
+  lumped board's realized values hold at 48 kHz only), 5.4 (unison strings on one hammer are no
+  example of a singular B), section 7 (T4's bound means $H^{k+1}$; the default counts of scenes are 1000
+  double and 100 float) and question 8 (the damped and undamped frequencies differ by up to 0.0026
+  cent, not by less than $10^{-6}$ cent; still far below T1's 0.1); ADR-0002 3.3 (the range of $R_s$ is
+  the eight anchor keys'), 5.5 (the FDN sees the drive after the high-pass), 5.7 (the FDN as built has
+  32 lines) and 6.6-6.11 (an idle sub-stepped C7 costs 7-8% more than at the host rate, not the same);
+  ADR-0003 section 12 (2.8-31 µs is per fork-join, not per wake; "at most 5%" for explicit SIMD holds
+  for the float kernels); DESIGN.md L230 (the board's modes overlap from about 310 Hz with the
+  stand-in's values, not 1.5 kHz) and L535 (300 board and case modes; the case bank is not coupled).
+
+### CI: the ASan job on two runners (2026-12-21; your decision of that day, open question 30) — merged as 299d4e5 (PR #21)
 
 CI's `sanitizers` job (Debug ASan on ubuntu-24.04: 4 vCPUs, 16 GB) ran every test on one runner and
 had outgrown its limit. ctest keeps about seven tests running at once there, so its time is the
@@ -9308,7 +9349,7 @@ Not changed, documented in ADR 5.4:
 **Built**
 
 - `core/include/pm/junctions/contact.hpp`: Hunt-Crossley contact in discrete-gradient
-  form, with no adhesion clamp. Contacts run inside the cluster solve (ADR-0001 5.4).
+  form, with the no-adhesion clamp. Contacts run inside the cluster solve (ADR-0001 5.4).
   - The scalar Newton classifies the root's side of x = 0.
   - Two step variables: F when soft, log of the end compression when the elastic slope
     dominates.
@@ -9408,14 +9449,6 @@ before the reviews)
   it is layout, not solver work.
 - The rigid and spring-damper versions of the junction cluster cost the same: 1.69 and
   1.70 us. The fallback benchmark takes the fallback on 95% of its steps.
-
---- | --- | --- |
-| C4 key, 1 string (2 x 44 modes), hammer, board | 222 ns/sample (244) | 1.1% |
-| C4 key, 3 unison strings | 535 ns/sample (602) | 2.6% |
-| C4 key, 1 string capped at 40 modes (Cortex-M7 target size) | 216 ns/sample (240) | 1.0% |
-| Warm contact solve | 62.2 ns (69.1) | |
-| C4 unison-3 strike window (strike + 192 samples) | 1316 ns/sample (1872) | |
-| Multi-contact freeze (3-4 stiff contacts) | 125-250 ns per failed step | |
 
 ---
 

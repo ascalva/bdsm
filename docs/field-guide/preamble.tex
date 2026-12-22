@@ -1,0 +1,106 @@
+% The field guide's preamble: packages, colors, environments and macros shared by every chapter.
+% Chapters add no packages and no global macros of their own.
+% url.sty drops spaces unless told otherwise: \code{cmake --preset dev} must keep them, and may
+% break there.
+\PassOptionsToPackage{obeyspaces,spaces}{url}
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{bm}
+\usepackage{booktabs,array,tabularx,longtable,multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,shapes.geometric,shapes.misc,backgrounds,decorations.pathreplacing}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{placeins}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------------------------------------------
+% Repository paths and code identifiers: \file{core/include/pm/rt/job.hpp}, \code{Cluster::prepare()}.
+% Both break at URL break points and take _, #, % and & as they are. Not in headings or captions,
+% where \texttt{} with \_ is used instead.
+% ---------------------------------------------------------------------------------------------------
+\DeclareUrlCommand\file{\urlstyle{tt}}
+\DeclareUrlCommand\code{\urlstyle{tt}}
+
+% ---------------------------------------------------------------------------------------------------
+% Status of a mechanism on main at the guide's commit: built (in the code and tested), designed (in an
+% accepted ADR or plan, not built), planned (named in the plan, not yet designed in detail), research
+% (studied or wanted, outside the milestone track).
+% ---------------------------------------------------------------------------------------------------
+\definecolor{builtc}{RGB}{30,120,60}
+\definecolor{designc}{RGB}{30,98,176}
+\definecolor{planc}{RGB}{205,105,0}
+\definecolor{researchc}{RGB}{110,110,110}
+\newcommand{\statustag}[2]{\textsf{\footnotesize\textcolor{#1}{[#2]}}}
+\newcommand{\built}{\statustag{builtc}{built}}
+\newcommand{\designed}{\statustag{designc}{designed}}
+\newcommand{\planned}{\statustag{planc}{planned}}
+\newcommand{\research}{\statustag{researchc}{research}}
+
+% ---------------------------------------------------------------------------------------------------
+% Definitions, propositions, examples and remarks, numbered by chapter.
+% ---------------------------------------------------------------------------------------------------
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{example}{Example}[chapter]
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}[chapter]
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+% ---------------------------------------------------------------------------------------------------
+% Boxes: where a mechanism lives in the code, and how it is checked.
+% ---------------------------------------------------------------------------------------------------
+\tcbset{fgbox/.style={breakable, enhanced, colback=black!2, colframe=black!22, boxrule=0.4pt,
+  arc=1pt, left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\small\bfseries, coltitle=black,
+  colbacktitle=black!7, before skip=8pt, after skip=8pt,
+  before upper={\setlength{\parindent}{1.2em}\noindent}}}
+\newtcolorbox{inthecode}[1][]{fgbox, title={In the code}, #1}
+\newtcolorbox{howchecked}[1][]{fgbox, title={How it is checked}, #1}
+\newtcolorbox{keyidea}[1][]{fgbox, colback=blue!2, colframe=blue!25, colbacktitle=blue!7,
+  title={Key idea}, #1}
+
+% ---------------------------------------------------------------------------------------------------
+% The end of a chapter: where its statements come from in the project's documents and history, which the
+% running text leaves out. The chapter's last floats are placed before it.
+% ---------------------------------------------------------------------------------------------------
+\newenvironment{notes}{\FloatBarrier\section*{Notes and sources}%
+  \addcontentsline{toc}{section}{Notes and sources}\small}{\par}
+
+% ---------------------------------------------------------------------------------------------------
+% Code excerpts: short, copied exactly from the repository, with their file named in the text.
+% ---------------------------------------------------------------------------------------------------
+\lstset{language=C++, basicstyle=\ttfamily\fontsize{8.2}{10}\selectfont, columns=fullflexible, keepspaces=true,
+  breaklines=true, frame=single, rulecolor=\color{black!25}, numbers=none,
+  showstringspaces=false, keywordstyle=\color{blue!50!black}, commentstyle=\color{black!55},
+  upquote=true, xleftmargin=4pt, xrightmargin=4pt}
+
+% ---------------------------------------------------------------------------------------------------
+% Mathematics.
+% ---------------------------------------------------------------------------------------------------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\C}{\mathbb{C}}
+\newcommand{\fs}{f_{\mathrm{s}}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\ii}{\mathrm{i}}
+\DeclareMathOperator{\diag}{diag}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\captionsetup{font=small,labelfont=bf}
+
+% Wider number boxes in the table of contents, for sections up to 14.11.
+\makeatletter
+\renewcommand*\l@section{\@dottedtocline{1}{1.5em}{2.9em}}
+\renewcommand*\l@subsection{\@dottedtocline{2}{4.4em}{3.6em}}
+\makeatother
+
+% The chapter's name and the page number at the head of each page.
+\pagestyle{headings}

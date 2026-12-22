@@ -5,6 +5,8 @@ sample playback: every sound is computed from physical parameters.
 
 - Design and decisions: [docs/DESIGN.md](docs/DESIGN.md), [docs/adr/](docs/adr/)
 - Status, test numbers and renders to listen to: [docs/PROGRESS.md](docs/PROGRESS.md)
+- The physics, the numerics, the parallel engine and the instruments, explained as a book:
+  [docs/field-guide/field-guide.pdf](docs/field-guide/field-guide.pdf)
 - Working rules for Claude Code: [CLAUDE.md](CLAUDE.md)
 
 ## Build and test
@@ -18,7 +20,7 @@ uv sync && uv run pytest
 The audio path computes in double. Other presets: `release`, `float` (the float
 configuration, `PM_FLOAT`: float in the audio path, kept compiling and tested), `asan`,
 `rtsan` (needs upstream clang 20 or newer, for example
-`CXX=/opt/homebrew/opt/llvm/bin/clang++`), `macos-universal`, `embedded-m7`
+`CXX=/opt/homebrew/opt/llvm/bin/clang++`), `tsan`, `embedded-m7`
 (needs `arm-none-eabi-gcc`), and `plugins` and `plugins-rtsan` (below).
 
 ## Plugins
@@ -39,8 +41,8 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
 - `scripts/pluginval.sh` gets pluginval v1.0.4 for this OS (macOS, Linux or Windows) into
   `build/pluginval/` (once), checks the archive against the SHA-256 pinned in the script,
   and validates at strictness 8; options after the plugin go to pluginval (for example
-  `--skip-gui-tests`). CI's `plugins` job runs it on the VST3 on all three, under Xvfb on
-  Linux, and fails unless pluginval ran and passed.
+  `--skip-gui-tests`). CI's `plugins` job runs it on the VST3 on macOS and on Linux (there
+  under Xvfb), and fails unless pluginval ran and passed.
 - pluginval and auval find an AU only through the system's component registry, so CI's
   `plugins` job installs the AU on its runner and runs `auval -v aumu Pmpn Pmen` and
   pluginval on it. Locally only the VST3 is validated.
@@ -110,12 +112,14 @@ loudness-normalized C4 ladder, spectrograms and a feature table (see docs/PROGRE
 | Path | Contents |
 | --- | --- |
 | `core/` | dependency-free C++20 engine (`namespace pm`) |
+| `pools/` | the worker pools that run the core's parallel jobs, header-only |
 | `bindings/python/` | pybind11 module `pmcore` |
 | `tools/pmtools/` | Python tools: render, analysis, fem, impedance, calibrate |
 | `scenes/` | reference JSON scenes; `scenes/schema/` holds a copy of the schema, whose source is `tools/pmtools/render/scene.schema.json` (it ships with the package) |
 | `plugin/` | JUCE plugins: the shared template in `plugin/common` (with `cmake/PmPlugin.cmake`), PM Piano in `plugin/piano` |
 | `tests/cpp`, `tests/python`, `tests/plugin` | Catch2 and pytest suites; the plugin-layer tests |
 | `bench/` | Google Benchmark |
+| `docs/` | the design document, the ADRs, the progress log and the field guide (LaTeX and PDF) |
 | `artifacts/` | renders for listening (gitignored) |
 
 ## License

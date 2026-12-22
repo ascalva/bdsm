@@ -1,0 +1,1045 @@
+\chapter{Dynamics, control and the engine}
+\label{chap:control}
+
+Between the finger of a pianist and the strings of the engine lies a chain of conversions. A key goes
+down, the keyboard sends a few bytes, a plugin host passes them on together with a block of audio that
+is to be filled, and in the end a hammer of a given mass has to move at a given speed from a given
+sample onward. This chapter follows the chain. We begin with the question of what a musical gesture
+should mean to a physical model. The answer, that the velocity of a key is the speed of a hammer and
+nothing else, settles where the dynamics of the instrument come from. We then ask how gestures can be
+made to act at definite moments, although they arrive in blocks whose size the engine does not choose.
+
+From there we move outward, to the parameters of an instrument, which are sorted by what it costs to
+change them, and to the facade through which a plugin host drives the engine. The chapter ends with
+tuning, where a musical quantity, the pitch of a key, has to be turned back into a physical one, the
+tension of a string.
+
+Most of the chain is built, namely the conversion of velocity into speed, the control layer, the tables
+of parameters, the facade with its output limiter, and the equations that give the tension of a string
+for a wanted pitch. The control layer and the facade have not been joined yet. Parameters that change
+the physics while the engine plays, and all of tuning beyond the one equal-tempered table of the piano,
+are planned for the next milestone, M4.
+
+\begin{keyidea}
+The velocity of a note sets one physical input, the speed of the hammer, and it is the nonlinearity of
+the felt that makes a loud note differ from a soft one in more than its loudness. Every control action
+takes effect at an absolute position in the stream of samples, which the events alone determine, so the
+output does not depend on how a plugin host divides the audio into blocks.
+\end{keyidea}
+
+% ===================================================================================================
+\section{Velocity as a physical input}
+\label{sec:ctl-velocity}
+
+\subsection{The principle}
+
+When the hammer of a piano meets the strings it is in free flight. The key has let go of it, and the
+player can no longer influence it. At that moment the player has decided one thing only, the speed of
+the hammer. Whatever else changes between a soft and a loud note, the brighter attack, the shorter
+contact, the heavier thump of the key, has to follow from the mechanics.
+
+The engine takes the same view of every instrument. The velocity of a note sets one physical input,
+which is the speed of a hammer or a stick or the pressure with which a pipe is blown, and the change of
+timbre comes out of the nonlinearities of the model. A velocity is never made to control a filter or
+the brightness of a sound. Table~\ref{tab:ctl-families} shows for each family of instruments which
+nonlinearity gives it its dynamics, and which of these mechanisms exist.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}Xl@{}}
+\toprule
+Family & Nonlinearity & What is heard & Status \\
+\midrule
+Piano & felt stiffens under compression (Hunt-Crossley, exponent 2.2--3.5) & shorter contact, brighter
+& \built \\
+Piano & hammer and string interact; no scaled pulse & natural rebound and restrikes & \built \\
+Case and action & impact noise & louder key thump at ff & \built{} (alone) \\
+Strings, membranes & tension modulation & ff starts sharp and settles; tom and kick glides &
+\planned{} (M4, M7) \\
+Preparations, snare, hi-hat & gap contacts & buzz and rattle above a threshold & \planned{} (M6, M7) \\
+Cymbals, gongs & plate geometric nonlinearity & delayed wash at ff & \planned{} (M8) \\
+Reeds, flutes, brass & reed beating, jet against delay, wave steepening & register and timbre change
+& \planned{} (M9) \\
+\bottomrule
+\end{tabularx}
+\caption{The source of the dynamics in each family of instruments, with the status of each row. The
+impacts of the case are built as a standalone assembly, which the piano builder is to wire to the
+keys.}
+\label{tab:ctl-families}
+\end{table}
+
+\subsection{The mapping from velocity to speed}
+
+A MIDI velocity is a number between 0 and 127, and it has to become a speed. The mapping is
+exponential,
+\[
+  v = v_\text{min}\Big(\frac{v_\text{max}}{v_\text{min}}\Big)^{\text{vel}/127},
+\]
+and for the piano it runs from 0.5~m/s at velocity 0 to 6~m/s at 127. The exponential turns equal steps
+of velocity into equal ratios of speed. Each step multiplies the speed by $12^{1/127} \approx 1.0198$,
+or about 0.17~dB, and the whole range spans a factor of 12, or about 21.6~dB.
+
+The control layer uses a more general form of this map, the \emph{touch curve}, which adds two things
+that a performer needs. One is a finer resolution. A velocity can have 14 bits, of which the velocity
+byte of the MIDI~1.0 message gives the upper seven, and an optional message that precedes it the lower
+seven. This message is the High Resolution Velocity Prefix \cite{ca031}, which is sent as the controller
+CC88. The other is a \emph{touch exponent} $\gamma$, a parameter of the plugin, by which the response can
+be fitted to a keyboard and to a player. With
+\[
+  u = \min\!\Big(1, \frac{128\,\text{vel} + \text{cc}_{88}}{127\cdot 128}\Big),\qquad
+  v = v_\text{min}\Big(\frac{v_\text{max}}{v_\text{min}}\Big)^{u^\gamma}
+\]
+the fraction $u$ collects the 14 bits, and the exponent acts on it before the speed is computed. For
+$\gamma = 1$ and without a prefix the two forms carry out the same operations in the same order, so they
+agree bit for bit. A keyboard with seven bits thus has the simple map unchanged, and a prefix that
+arrives with the velocity byte 127 changes nothing either, because $u$ is limited to 1.
+
+Both forms return $v_\text{min}$ and $v_\text{max}$ without error at the two ends, and between them they
+are clamped to the interval that the two speeds enclose. This precaution has a history. In an earlier
+version, rounding put the value at velocity 127 slightly above $v_\text{max}$, and a key then refused
+the loudest note of a valid specification.
+
+\begin{inthecode}
+The simple form is \code{HammerSpec::speed_for_velocity} in
+\file{core/include/pm/assemblies/string_key.hpp}, which a key uses when it is struck through
+\code{strike_velocity}. The general one is \code{TouchCurve} in
+\file{core/include/pm/control/curves.hpp}. The document that defines the prefix is CA-031 of the MMA
+and the AMEI, and the tests refer to it by this number.
+\end{inthecode}
+
+\begin{howchecked}
+In \code{test_control.cpp}, ``with no CC88 and gamma 1 the touch curve is speed\_for\_velocity bit for
+bit'' compares the two forms at every velocity from 0 to 127, ``touch curve table over CC88 and gamma;
+exact endpoints; monotone'' checks the general form, and ``CC88 is the low seven bits of the next note
+message on its channel (CA-031)'' the prefix. In \code{test_string_key.cpp}, ``every velocity in 0-127
+maps to a speed between v\_min and v\_max'' covers the clamp, and ``a throw faster than kMaxSpeedMps is
+refused and cannot poison the key'' the upper limit on any throw, which is 100~m/s.
+\end{howchecked}
+
+\subsection{The felt and the timbre}
+
+We now have to see how a speed can change the timbre of a note. The felt is a Hunt-Crossley contact
+\cite{hunt1975}. If we write its damping as $c = \lambda k$, its force is
+\[
+  F = k\,d^{\alpha}\,(1 + \lambda\dot d)\quad\text{for } d > 0,\qquad F = 0 \text{ otherwise},
+\]
+where $d$ is the compression, $\alpha$ lies between 2.2 in the bass and 3.5 in the treble, and $k$ is
+set from the force at a compression of 1~mm (Section~\ref{sec:pno-parts}). The core solves this law in
+every sample in a discrete-gradient form that conserves the elastic energy exactly
+(Chapter~\ref{chap:junctions}).
+
+The change of timbre is due to the exponent. The stiffness of the felt,
+$\dd F/\dd d = \alpha k d^{\alpha-1}$, grows as the felt is compressed. A faster hammer compresses the
+felt further and so meets a stiffer one, its contact with the strings becomes shorter, and the spectrum
+of a shorter pulse reaches to higher frequencies. The note becomes brighter although there is no filter
+anywhere in the model.
+
+\begin{remark}
+For a hammer that strikes a rigid wall the trend can be worked out by hand. A mass $m$ that hits a
+lossless felt with the speed $v$ stops when its kinetic energy has been stored, so that
+$\tfrac12 m v^2 = k d_\text{max}^{\alpha+1}/(\alpha+1)$. It follows that
+$d_\text{max} \propto v^{2/(\alpha+1)}$, and that the contact time scales as
+$d_\text{max}/v \propto v^{(1-\alpha)/(1+\alpha)}$, which falls with the speed for every $\alpha > 1$.
+For the value $\alpha = 2.6$ of C4 the exponent is $-0.44$. The speeds at velocities 10 and 127 differ
+by a factor of about 10, so a contact with a wall would shrink to about 0.36 of its length. A string
+yields under the force, and the contact of the engine's C4 shrinks less, to 0.71 of its length.
+\end{remark}
+
+\begin{howchecked}
+The acceptance test T7 asks that the contact of C4 last between 1.5 and 5~ms and become strictly shorter
+as the velocity rises. On the M2 key, the single key on a lumped board of Section~\ref{sec:pno-code},
+with one string, it lasts 4.21, 4.08, 3.40, 3.27, 3.19, 3.08 and 2.98~ms at velocities 10, 30, 50, 70,
+90, 110 and 127. The test T8 asks that the spectral centroid at velocity 120 be at least 1.3 times that at
+velocity 20 when the two notes have been brought to the same loudness. The ratio is 2.06 for A0, 1.90 for
+C4 (from 551 to 1048~Hz) and 1.33 for C7. The whole chain can be followed on C4. Velocity 10 throws the
+hammer at 0.61~m/s, which gives a contact of 4.21~ms, a peak force of 4.2~N and a centroid of 512~Hz,
+whereas velocity 127 throws it at 6.00~m/s, which gives 2.98~ms, 47.9~N and 1079~Hz. With the placeholder
+table T8 has little to spare in the treble. C7 passes by 2\%, and some keys that the test does not assert
+fall below 1.3, namely MIDI 74, at 1.296, 75, 76, and 88 to 93, down to 1.04 at key 91.
+\end{howchecked}
+
+These numbers depend on the placeholder values of the key table, with which the contact of C4 lasts
+somewhat longer than the design expects (Section~\ref{sec:pno-parts}). The felts are to be fitted when the
+instrument is calibrated \planned. In the treble the contact becomes so short that the host rate resolves
+it poorly, which is the reason for the sub-stepping of Section~\ref{sec:pno-substep}.
+
+\subsection{Other sources of dynamics}
+
+The felt is not the only nonlinearity of a piano. A string that is struck hard is stretched by its own
+motion, so that its tension rises, and the note begins sharp and settles as the energy leaves it. The
+engine does not model this \emph{tension modulation} yet \planned. The plan is to let the tension follow
+the energy $E$ of the string as $T(t) = T_0(1 + \kappa E(t)/E_\text{ref})$, and to recompute the
+frequencies of the modes every 32 samples from the string's own dispersion relation at the new tension,
+with the bending term unchanged \cite{avanzini2012}.
+
+The noise of the case depends on the velocity too. A key reaches its bed at a speed proportional to that
+of its hammer, and the energy of its thump grows by 22.2~dB from velocity 20 to 120
+(Section~\ref{sec:brd-case}). Finally, the sound of the finger on the key differs between a key that is
+struck and one that is pressed. The design allows for a second, optional touch control that would change
+this noise and nothing else, but no milestone includes it \research.
+
+% ===================================================================================================
+\section{The control layer}
+\label{sec:ctl-layer}
+
+The speed of a hammer is only one of the inputs that a piano needs. The dampers have to be lifted and
+lowered, three pedals act on them or on the hammers, and all of this has to happen at the right sample.
+The part of the engine that sees to it is the \emph{control layer}. MIDI messages go into it, and what
+comes out are throws of hammers and the \emph{engagements} of the dampers, the numbers between 0 and 1
+that say how firmly each damper rests on its strings. The rules by which it works are the same for every
+instrument. What it has to be told about the piano, namely which notes are keys, which key lifts which
+damper and what each controller does, is data. Figure~\ref{fig:ctl-flow} shows the flow through it.
+
+The control layer is built and tested, but no instrument is played through it yet. The engagements that
+it computes reach the damper driver of Chapter~\ref{chap:piano} in the tests that join the two, and it
+also runs in a benchmark and in a smoke test of the firmware for the Cortex-M7. The engine that is
+behind the facade today, StubPiano (Section~\ref{sec:pno-stub}), still decodes its own MIDI, and it is
+for the piano builder to put the control layer in its place \designed.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small,
+  box/.style={draw=builtc, thick, rounded corners=2pt, align=center, inner sep=3pt, minimum height=9mm},
+  des/.style={draw=designc, thick, dashed, rounded corners=2pt, align=center, inner sep=3pt, minimum height=9mm},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (bytes) at (-0.3,0) {MIDI 1.0 bytes\\ at sample offsets};
+\node[box] (dec) at (3.5,0) {\texttt{MidiDecoder}\\ omni, key range,\\ CC88 prefix};
+\node[box, align=left] (cl) at (8.4,0) {\texttt{ControlLayer}\\[1pt] \scriptsize keys: down, pending, release ramps\\
+  \scriptsize pedals: smoothed positions, lift curves\\ \scriptsize sostenuto rod; una corda latch\\
+  \scriptsize ticks every 32 samples};
+\node[box] (throw) at (13.3,1.6) {\texttt{HammerThrow}\\ speed, una corda};
+\node[box] (rel) at (13.3,0) {\texttt{KeyRelease}\\ fall time};
+\node[box] (frame) at (13.3,-1.6) {\texttt{ControlFrame}\\ engagement $e_d$};
+\node[des] (keys) at (13.3,3.3) {the piano's keys\\ (step A5)};
+\node[box] (drv) at (13.3,-3.4) {\texttt{DamperDriver}\\ $c = e\,c_\text{full}$};
+\node[box] (hu) at (8.4,-3.4) {host update service\\ (commit at the tick)};
+\draw[arr] (bytes) -- (dec);
+\draw[arr] (dec) -- (cl);
+\draw[arr] (cl.east) -- (throw.west);
+\draw[arr] (cl.east) -- (rel.west);
+\draw[arr] (cl.east) -- (frame.west);
+\draw[arr, designc, dashed] (throw) -- (keys);
+\draw[arr] (frame) -- (drv);
+\draw[arr] (drv) -- (hu);
+\end{tikzpicture}
+\caption{The control layer's flow. Messages are decoded into events; the layer's state turns them into
+throws and releases at their samples and a frame of damper engagements at every control tick. Solid
+green is built; the dashed blue link is the piano builder's.}
+\label{fig:ctl-flow}
+\end{figure}
+
+\begin{inthecode}
+The control layer is in \file{core/include/pm/control/} and consists of four files. Messages are
+decoded in \file{midi.hpp}, the curves for touch, release and half pedal are in \file{curves.hpp}, the
+data that describe an instrument are in \file{control_spec.hpp}, and the state machine that joins them
+is the class \code{ControlLayer} in \file{control_layer.hpp}.
+\end{inthecode}
+
+\subsection{Decoding MIDI}
+
+The decoder takes one complete MIDI~1.0 message at a time, status byte first, in the form in which a
+plugin host's MIDI buffer or a Standard MIDI File delivers it. It returns one event, which is a key
+going down or up, a change of a controller, or one of the actions of the channel mode messages. It
+follows these rules.
+\begin{itemize}
+\item It works in \emph{omni} mode, in which every channel admitted by a channel mask plays the one
+keyboard. Notes outside the range of the keys, which is 21 to 108 for a piano with 88 keys, are ignored.
+\item A note-on with velocity 0 is a note-off with release velocity 64, as MIDI~1.0 prescribes.
+\item The value of CC88 supplies the low seven bits of the 14-bit velocity of the next note-on or
+note-off on the same channel, and other messages may come in between. That note message uses the prefix
+up, whatever becomes of it. A note-on with velocity 0 and a note outside the range use it up as well,
+although it has no effect on them.
+\item The controller CC121, which resets all controllers, also clears the prefix of its channel. This
+is the engine's own reading, since the recommended practice for this controller is older than CC88.
+\item CC123 (all notes off) and the mode messages CC124 to CC127 release every key, and CC120 (all
+sound off) is an action of its own. The change of mode itself is ignored.
+\item Everything else decodes to nothing. This includes system messages, aftertouch, pitch bend, program
+changes, CC122 and malformed messages.
+\end{itemize}
+
+\subsection{The curves}
+
+Besides the touch curve of Section~\ref{sec:ctl-velocity} the control layer uses two others, both for
+the dampers. All of their constants are parameters, so that they can be changed as data.
+
+The first gives the time that a damper takes to fall when its key is released. A real key that is let
+go quickly drops its damper quickly, and the release velocity of the note-off message says how quickly.
+If $u$ is this velocity as a fraction of full scale, the time is
+$t = t_\text{slow}(t_\text{fast}/t_\text{slow})^u$, which with the default values gives 100~ms at
+release velocity 0, 54.5~ms at 64 and 30~ms at 127. During this time the damper comes down along a
+\emph{smoothstep}, $s(x) = 3x^2 - 2x^3$ on $[0, 1]$, a curve that starts and ends with zero slope.
+
+The second describes the half pedal. A pianist can hold the sustain pedal at a point where the dampers
+only just touch the strings, and the control layer has to reproduce the transition. The position
+$p \in [0, 1]$ of the pedal lifts the dampers by
+$\text{lift}(p) = s\big((p - \text{bite})/\text{width} + \tfrac12\big)$, where the \emph{bite} is the
+position at which they are halfway up. With the default values, a bite of 0.5 and a width of 0.25, no
+damper lifts below $p = 0.375$ and all are fully lifted above 0.625. A width of 0 makes the pedal a
+switch at the bite.
+
+\subsection{Damper engagement}
+
+A damper is off its strings if its key is down or if a pedal has lifted it, and it can be partly lifted
+by either. To combine the two we compute for each damper $d$ the engagement
+\[
+  e_d = (1 - P_d)(1 - H_d) ,
+\]
+which is 0 when the damper is lifted and 1 when it rests fully on the strings. The first factor contains
+the largest lift $P_d$ of the pedals that act on the damper. The second contains its \emph{hold} $H_d$,
+the largest of several contributions. A key that is down counts as 1, and so does a \emph{pending} strike,
+one that has been received but, under an option described below, is thrown only after a fixed delay. After
+the release of the key the contribution is its release ramp
+$1 - s\big((t - t_\text{rel})/\tau_\text{rel}\big)$. The sostenuto pedal, to which we come below,
+contributes 1 while it holds the damper and a ramp of the same kind when it lets it go. Since the two
+factors are multiplied, the pedal and the key act together. With the sustain pedal at its bite, where
+$P_d = 0.5$, the damper of a released key comes down only halfway. The computation takes no more than a
+few lines, which we quote from \file{control_layer.hpp}.
+
+\begin{lstlisting}
+  /// (1 - pedal lift) (1 - hold) of damper d at time t, given every pedal's lift at t.
+  [[nodiscard]] double engagement_at(int d, std::int64_t t, const double* lift,
+                                     bool with_pending = true) const noexcept {
+    double pedal = 0.0;
+    for (int i = 0; i < spec_.num_pedals; ++i)
+      if (spec_.pedals[i].role == PedalRole::lift && spec_.pedals[i].dampers.test(d) && lift[i] > pedal)
+        pedal = lift[i];
+    double hold = 0.0;
+    const int key = spec_.damper_key[d];
+    if (key >= 0) hold = key_hold(key, t, with_pending);
+    const double sh = sostenuto_hold(d, t);
+    if (sh > hold) hold = sh;
+    return (1.0 - pedal) * (1.0 - hold);
+  }
+\end{lstlisting}
+
+Figure~\ref{fig:ctl-engagement} plots the result for one key, with the pedal up and with the pedal at
+its bite.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=40cm, y=3cm, font=\small]
+\draw[-{Stealth[length=2mm]}] (0,0) -- (0.37,0) node[below left] {$t$ [s]};
+\draw[-{Stealth[length=2mm]}] (0,0) -- (0,1.18) node[left] {$e_d$};
+\foreach \t in {0,0.1,0.2,0.3} \draw (\t,0) -- (\t,-0.03) node[below] {\t};
+\foreach \e in {0,0.5,1} \draw (0,\e) -- (-0.004,\e) node[left] {\e};
+\draw[black!25, dashed] (0.05,0) -- (0.05,1.1);
+\draw[black!25, dashed] (0.2,0) -- (0.2,1.1);
+\draw[black!25, dashed] (0.2545,0) -- (0.2545,1.1);
+\draw[very thick, builtc] (0,1) -- (0.05,1) -- (0.05,0) -- (0.2,0)
+  -- plot[domain=0:1, samples=40] ({0.2+0.0545*\x}, {3*\x*\x-2*\x*\x*\x}) -- (0.35,1);
+\draw[very thick, designc, dashed] (0,0.5) -- (0.05,0.5) -- (0.05,0.02) -- (0.2,0.02)
+  -- plot[domain=0:1, samples=40] ({0.2+0.0545*\x}, {0.02+0.48*(3*\x*\x-2*\x*\x*\x)}) -- (0.35,0.5);
+\node[font=\scriptsize, align=center, anchor=south] at (0.05,1.1) {note-on: lifted\\ at its sample};
+\node[font=\scriptsize, align=center, anchor=south] at (0.2,1.1) {note-off};
+\node[font=\scriptsize, align=left, anchor=west] at (0.258,0.82) {ramp 54.5 ms\\ (release velocity 64)};
+\node[font=\scriptsize, text=builtc, anchor=west] at (0.29,1.09) {pedal up};
+\node[font=\scriptsize, text=designc, anchor=west] at (0.29,0.42) {sustain at its bite};
+\end{tikzpicture}
+\caption{One damper's engagement $e_d$ for a key held from 0.05 to 0.2~s, with the sustain pedal up
+(solid) and held at its bite, lift 0.5 (dashed, drawn slightly above zero where the two curves
+coincide). The control layer emits the value once per 32-sample tick, so the drawn ramp is a staircase
+of 0.67~ms steps at 48~kHz; the note-on's lift is applied at its own sample.}
+\label{fig:ctl-engagement}
+\end{figure}
+
+\subsection{Sostenuto and una corda}
+
+The \emph{sostenuto} pedal (CC66) holds up those dampers that are raised at the moment when it is
+pressed, and lets all others work as usual, so that a chord can be sustained under notes that are not.
+The control layer treats it as a switch that is on at a value of 64 or more. When it is pressed it
+catches every damper whose total lift $1 - e_d$ is at least 0.5, because the rod of a real sostenuto
+catches any damper that has been raised far enough. If the sustain pedal is up these are the dampers of
+the keys that are down, together with any damper that is still in the first half of its fall; if it is
+down, all dampers are caught. This is the \emph{mechanical} mode and the default. There is a second mode
+as an option, which catches only the dampers of keys that are down. When the sostenuto is released, the
+dampers that it held fall as they would after a release velocity of 64.
+
+The \emph{una corda} pedal (CC67) is a switch as well, and its position is latched for each strike.
+Every throw of a hammer carries the state that the pedal had at that moment, so that moving the pedal
+later changes nothing for a note that has already been struck. What the pedal does to the strike is the
+subject of Section~\ref{sec:pno-parts}.
+
+\subsection{Time and the control tick}
+
+A plugin host chooses the size of its blocks, and it may change it from one block to the next. If the
+control layer acted at the boundaries of the blocks, the same performance would sound different at
+different block sizes. It therefore follows a set of rules that refer to absolute time only.
+\begin{itemize}
+\item Time is the absolute number of samples since the last reset. An event takes effect at its own
+sample, and events at the same sample apply in the order in which they arrived.
+\item A \emph{control tick} runs at every multiple of 32 samples of the absolute count, after the
+events at that sample. It emits a \emph{frame} that contains the engagement of every damper for the next
+32 samples, the states of the pedals, the keys that are down, the strikes that are pending and the
+dampers that the sostenuto holds. A tick that falls on the end of a block belongs to the next one.
+\item The position of a pedal is smoothed by a one-pole filter, with a time constant of 10~ms by
+default, but the filter is never run sample by sample. Its response is evaluated in closed form,
+$p(t) = p_\infty + (p(t_0) - p_\infty)\,e^{-(t - t_0)/(\tau\fs)}$ from the last change at $t_0$, and only
+at events and ticks. It counts as settled after 40 time constants. The ramps of the release and of the
+sostenuto are closed forms from their first sample too.
+\end{itemize}
+
+With these rules every change of state happens at an event or at a tick, at a time that the stream of
+events alone determines. If we divide the stream into blocks of other sizes, the control layer produces
+the same throws, the same releases and the same frames.
+
+The order of the events leaves one question open. When a key is struck, its damper has to be off the
+strings, and the strings have to be awake, before the hammer arrives, but the engagements are only
+issued at ticks. One solution is a \emph{pre-roll}. If every event is delayed by a fixed number of
+samples, and this number is at least the 32 of a control period, a tick always falls between a note-on and
+its throw, and the delay can be reported to the plugin host as latency. The other solution is to leave the
+ticks aside for this one change and to lift the damper at the sample of the note-on. The engine takes the
+second way, which adds no latency, and the damper driver of Chapter~\ref{chap:piano} carries it out. The
+control layer still offers a pre-roll of 32 to 4096 samples as an option, which is off by default. A
+strike that is waiting in the pre-roll is not caught by the sostenuto, since it comes after the pedal in
+the order of events.
+
+One difference has still to be reconciled before the control layer can go behind the facade. If the
+offset of an event is at or beyond the end of the block, the control layer moves the event to the last
+sample of the block, whereas the facade applies it at the start of the next one.
+
+\begin{inthecode}
+The decoder is the class \code{MidiDecoder}. The modes of the sostenuto are
+\code{SostenutoMode::mechanical} and \code{keys_down}, the state of the soft pedal travels in the field
+\code{una_corda} of \code{HammerThrow}, the interval of the tick is \code{kControlPeriod}, a frame is a
+\code{ControlFrame}, and the pre-roll is \code{ControlSpec::pre_roll_samples}. The control layer hands
+its results to a \emph{sink}, which receives calls in the order of time. It is asked for the samples
+between two actions by \code{render(offset, count)} and told of the actions by \code{on_throw},
+\code{on_release}, \code{on_sound_off} and \code{on_tick}. A sink derives from \code{ControlSink} and
+hides the functions that it uses. The calls are resolved by a template when the code is compiled, and
+none of them is virtual. The storage is fixed at about 14~kB. The function \code{process()}, those that
+handle events and ticks, and the setters are marked \code{PM_NONBLOCKING}, which is clang's attribute
+\texttt{[[clang::nonblocking]]} \cite{clangeffects} (\file{core/include/pm/config.hpp}). It promises that
+they neither allocate nor lock nor call the system. The compiler checks the promise, and the CI job with
+RealtimeSanitizer \cite{clangrtsan} checks it again at run time.
+\end{inthecode}
+
+\begin{howchecked}
+In \code{test_control_layer.cpp} the case ``block-size invariance: blocks of 1, 7, 32, 128, 1024 and
+random splits are bit-identical'' plays two seconds of a random stream with over 300 throws and releases
+in four variants, which are the map of the piano, the sostenuto of keys down, and pre-rolls of 32 and
+45 samples, and compares every throw, release, sound-off and frame. The behavior of the parts is covered
+by ``a note-on throws the hammer at its sample; the damper lifts at the tick at or after it'', ``a
+release ramps the damper in over the release-velocity time with a smoothstep'', ``the sustain pedal
+lifts dampers through the half-pedal curve; the lifts multiply'', ``sostenuto x sustain x key order: the
+state machine table'', ``una corda is latched per strike at the hammer throw'' and ``the pre-roll hook
+(B5): throws come pre\_roll samples late, the damper lifts at the first tick''. In
+\code{test_realtime.cpp}, ``T5 no allocation in the control layer: events, ticks, pre-roll, setters''
+applies the acceptance test for real-time safety, which forbids allocations, locks and system calls on
+the audio path. The adversarial review of the control layer found one defect, a pre-roll of 1 to 31
+samples that could strike before the damper lifted; it was corrected, and in the second review 11 of 11
+mutants were killed. In the benchmark \code{BM_ControlBlock} the control layer takes 1.07 to
+4.04~$\mu$s per block of 128 samples, or 0.04 to 0.15\% of a core.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Parameters and their tiers}
+\label{sec:ctl-params}
+
+\subsection{Three tiers by cost}
+
+Notes and pedals are not the only things that change while an instrument is played. Its parameters can
+be automated, and what a change costs differs greatly from one parameter to another. A gain is a factor
+in the output. A new tension changes the coefficients of every mode of a string, and a new set of
+objects changes the whole plan of the computation. The design therefore sorts the parameters into three
+\emph{tiers} by the cost of a change, which Table~\ref{tab:ctl-tiers} describes together with what
+exists of each. Most of the parameters that interest a musician, the tension and the wood of the board
+among them, belong to the middle one, Tier~B, so that they can be automated smoothly without anything
+being recompiled.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.27\textwidth}@{}}
+\toprule
+Tier & When and how & Examples & Built today \\
+\midrule
+A, audio & every sample, one-pole smoothing over 5--20~ms & gains, injection level, mic mix &
+StubPiano's gain and sidechain monitor (10~ms); pedal positions (10~ms, closed form) \\
+B, control & every 32 samples, coefficients interpolated per sample; mode coefficients, port weights
+and small junction inverses recomputed inline & tension, stiffness, strike and injection position,
+material morph, preparations, lid, damper engagement (the note-on lift at its sample) & the 32-sample
+tick everywhere; dampers through the host update service, constant per tick; the commit hook that
+takes a retune \\
+C, topology & background recompile and an atomic plan swap; unchanged parts keep their state by
+stable ID; removed parts fade out over 20~ms & adding or removing objects, mode counts, geometry
+tables, the sample rate & nothing: a rate change rebuilds in \code{prepare()}; a state load changes
+parameters only \\
+\bottomrule
+\end{tabularx}
+\caption{The tiers of the parameters, and what of each exists at 328b571.}
+\label{tab:ctl-tiers}
+\end{table}
+
+Tier~B is to have some rules of its own. It must not allocate, and it is to use vectorized approximations
+of the sine, the cosine and the exponential. A large recomputation, such as a sweep of the tension over
+all the modes of the strings, may be spread over several control periods, and a change that still costs
+more than 10\% of a block's budget moves to Tier~C. The tick on which all of this rests is built. It is
+respected by the host update service of the cluster, by the facade, and by the jobs of the parallel
+engine, which never cross one. The controls themselves, such as tension, stiffness and strike position
+with their coefficients interpolated for each sample, are still to come, and so are the compiler of plans
+and the atomic exchange of plans on which Tier~C depends \planned.
+
+\subsection{Parameter tables}
+
+An engine describes its parameters in a table. Each entry has an identifier, a display name and a unit,
+a kind (continuous, toggle or choice), a range and a default, optionally the step and the skew of its
+slider, and the version of the plugin that first exposed it. Version 0 reserves an identifier
+without exposing it. The identifier is the key under which plugin hosts store automation and projects,
+and the values are stored as positions within the range. A change of either would falsify everything
+that has been saved, so the table is subject to strict rules. An identifier is never renamed, reused or
+removed once a build that exposes it has been released. Entries are only appended and never reordered,
+and an exposed entry keeps its kind, its range, its step and its skew. Every value that arrives is
+clamped to the range, toggles and choices are rounded, and a NaN is replaced by the default.
+
+Table~\ref{tab:ctl-pianoparams} is version 1 of the table of PM Piano. It exposes fourteen entries,
+which are those that the present milestone can apply without the machinery of the next one, and reserves
+six more with placeholder ranges. A plugin is allowed at most 128 parameters that a plugin host can see.
+Everything beyond them is to be reached through the modulation matrix.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}Xl@{}}
+\toprule
+ID & Range, default & Exposed \\
+\midrule
+\texttt{output\_gain\_db} & $-60$ to $+12$~dB, 0 & yes \\
+\texttt{touch\_gamma} & 0.25 to 4, 1 & yes \\
+\texttt{hammer\_speed\_min\_mps}, \texttt{\_max\_mps} & 0.1--3~m/s, 0.5; 1--12~m/s, 6 & yes \\
+\texttt{damper\_strength\_scale} & 0 to 4, 1 & yes \\
+\texttt{damper\_ramp\_min\_s}, \texttt{\_max\_s} & 5--500~ms, 30~ms; 10--1000~ms, 100~ms & yes \\
+\texttt{half\_pedal\_bite}, \texttt{half\_pedal\_width} & 0--1, 0.5; 0.01--1, 0.25 & yes \\
+\texttt{una\_corda\_felt\_scale} & 0.1 to 1, 0.6 & yes \\
+\texttt{sostenuto\_mode} & Mechanical or Keys down only & yes \\
+\texttt{case\_noise\_level\_db}, \texttt{high\_band\_level\_db} & $-60$ to $+12$~dB, 0 & yes \\
+\texttt{sidechain\_monitor} & toggle, off & yes \\
+\texttt{string\_tension\_scale}, \texttt{string\_stiffness\_scale} & placeholders & reserved for M4 \\
+\texttt{unison\_detune\_scale}, \texttt{strike\_offset} & placeholders & reserved for M4 \\
+\texttt{board\_material}, \texttt{segment\_resistance\_kg\_s} & placeholders & reserved for M4 \\
+\bottomrule
+\end{tabularx}
+\caption{The parameters of PM Piano, version 1 of the table.}
+\label{tab:ctl-pianoparams}
+\end{table}
+
+StubPiano applies two of these parameters and stores the others, which the real engine is to apply
+\designed. Two entries refer to the high band of the present board, which the full modal board will
+replace: the level \code{high_band_level_db} and the reserved \code{segment_resistance_kg_s}.
+
+\begin{inthecode}
+The tables are defined in \file{core/include/pm/engine/params.hpp}. An entry is a \code{ParamSpec}, whose
+field \code{version} holds the version. The function \code{valid_table} checks every built-in table
+when the code is compiled, and \code{sanitize} clamps and rounds a value. The table of PM Piano is in
+\file{piano_params.hpp}, and the case ``B26 the PM Piano parameter table is pinned'' of
+\code{test_engine.cpp} holds it fixed. The limit of 128 is \code{kMaxHostParams}, and the tick is
+\code{kControlPeriod} = 32 in \file{core/include/pm/config.hpp}.
+\end{inthecode}
+
+\subsection{Automation, state and modulation}
+
+In the plugin every exposed entry of the table becomes one parameter that the plugin host can see, under
+its stable identifier and with its version, while reserved entries remain invisible. Automation is applied
+once per block. The plugin reads each parameter when a block begins and passes those that have changed to
+the engine at offset 0, and the engine smooths what it applies. The design does not ask for automation
+that is accurate to the sample, although a renderer can pass exact offsets. The state of the plugin is
+saved as JSON. It names its schema, so that a later version can migrate an older state, and it contains
+the scene, the parameters and additional data. Loading a state changes only the parameters at present.
+
+The 128 parameters of a plugin cannot cover every quantity in an instrument. The \emph{modulation matrix}
+is planned as the way to all the others \planned. Its sources are to include low-frequency oscillators
+synchronized to the tempo, envelopes, an envelope follower on the sidechain, MIDI controllers, the
+dimensions of MPE, velocity, note number, random and sample-and-hold sources, and macros. Its targets can
+be all the parameters of the tiers A and B, each with a scope, which may be the whole instrument, a
+register, a key, a drum or an object. It is to be evaluated at control rate, and sources at audio rate may
+drive Tier~A only. MPE itself, in which every note has expression of its own, is to come through JUCE's
+support for it. The piano has no voices to which it would apply, only 88 fixed keys.
+
+\begin{inthecode}
+The plugin side is in \file{plugin/common/engine_processor.hpp}. The parameters are read and passed on in
+\code{processBlock()}. The four fields of the saved state are \code{schema}, \code{scene}, \code{params}
+and \code{meta}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The engine facade}
+\label{sec:ctl-engine}
+
+\subsection{The interface}
+
+A plugin host should not have to deal with clusters, assemblies or control ticks. Between it and the
+instrument stands the \emph{engine facade}, the one interface that the layer of the plugin uses, and
+one that depends neither on JUCE nor on any other library. Away from the audio thread it is
+\emph{prepared} for a sample rate and a largest block size. This rebuilds the instrument for the rate,
+silences it, restarts the count of samples and gives the instrument the present value of every parameter
+again. On the audio thread it is then called for every block. The changed parameters and the raw MIDI
+messages of the block are pushed in, each with its offset, and the block is processed. The facade
+allocates nothing while it does so.
+
+What an instrument has to supply in return is a set of functions that the facade calls. There is one
+for a MIDI message and one for a new parameter value, each called at its sample, one for a control tick,
+and one that renders a \emph{sub-block}, a piece of the block of 1 to 32 samples between two such
+actions. No function is called for single samples. MIDI messages are passed on as they arrive, without
+being decoded, so that the decoder of the control layer can take them over later without any change to
+the plugin.
+
+\begin{inthecode}
+The facade is the class \code{Engine} in \file{core/include/pm/engine/engine.hpp} and
+\file{core/src/engine.cpp}. It is prepared by \code{prepare(sample_rate_hz, max_block)}. For each block
+there are \code{set_param(index or ID, value, offset)}, \code{push_midi(bytes, size, offset)} and
+\code{process([in_l, in_r,] out_l, out_r, n)}. In addition \code{reset()} silences the instrument and
+restarts the count, \code{sample_time()} gives the absolute index of the next sample,
+\code{dropped_events()} the number of events that have been refused, and \code{limiter()} reports on the
+output stage. An instrument derives from \code{Engine} and implements \code{on_prepare},
+\code{on_reset}, \code{on_midi}, \code{on_param}, \code{on_control_tick} and \code{render}.
+\end{inthecode}
+
+\subsection{One queue and one timeline}
+
+Parameter changes and MIDI messages go into a single queue, with room for 1024 events per block. An
+insertion keeps the queue sorted by offset without disturbing the order of events that have the same
+one. Events that arrive in order, as those of a plugin host's MIDI buffer do, are therefore appended
+without moving anything, and events at the same sample apply in the order in which they were pushed. If
+the queue is full, the event is refused and counted. The caller can then render the block up to the
+offset of that event and push it again as the first event of the rest, which is what the plugin does.
+
+To process a block, the facade walks through it from one action to the next. The loop that decides how
+far it can go is quoted here from \file{core/src/engine.cpp}.
+
+\begin{lstlisting}
+  for (;;) {
+    // At the end of the block every remaining event is due: offsets >= n land between this
+    // block's last sample and the next block's first.
+    const bool at_end = pos >= n;
+    while (e < queued_ && (at_end || std::cmp_less_equal(queue_[static_cast<std::size_t>(e)].offset, pos))) {
+      dispatch(queue_[static_cast<std::size_t>(e)]);
+      ++e;
+    }
+    if (at_end) break;
+    const std::uint64_t phase = sample_time_ % period;
+    if (phase == 0) on_control_tick();
+    // The sub-block ends at the next event, the next tick or the end of the block.
+    int end = n;
+    if (e < queued_) end = std::min<int>(end, static_cast<int>(queue_[static_cast<std::size_t>(e)].offset));
+    end = std::min<int>(end, pos + static_cast<int>(period - phase));
+    const int len = end - pos;  // 1 to kControlPeriod: every event at or before pos is out
+\end{lstlisting}
+
+The rest of the loop copies the sidechain input for the sub-block that has been found, renders it, and
+advances the absolute count of samples. The copy is made first, because the plugin host may have given
+the same memory for input and output, and the instrument may write its outputs before it reads its
+input. After the whole block the safety limiter runs over each output channel, and the queue is
+emptied. Figure~\ref{fig:ctl-block} shows how one block is divided.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+\foreach \a/\b/\l/\f in {0/10/10/black!6, 10/24/14/black!14, 24/40/16/black!6, 40/56/16/black!14,
+  56/88/32/black!6, 88/120/32/black!14, 120/128/8/black!6}
+{
+  \fill[\f] (\a,0) rectangle (\b,8);
+  \node at ({(\a+\b)/2},4) {\l};
+}
+\draw (0,0) rectangle (128,8);
+\foreach \x/\abs in {24/1024, 56/1056, 88/1088, 120/1120}
+{
+  \draw[thick, builtc] (\x,-2) -- (\x,11);
+  \node[text=builtc, anchor=south] at (\x,11) {tick \abs};
+}
+\draw[thick, designc, -{Stealth[length=1.6mm]}] (10,18) -- (10,8.5);
+\node[text=designc, anchor=south] at (10,18) {MIDI at offset 10};
+\draw[thick, designc, -{Stealth[length=1.6mm]}] (40,18) -- (40,8.5);
+\node[text=designc, anchor=south] at (40,18) {parameter at offset 40};
+\node[anchor=north] at (0,-2) {offset 0 (sample 1000)};
+\node[anchor=north] at (128,-2) {128};
+\node[anchor=north, align=center] at (64,-7) {seven \texttt{render} calls of 10, 14, 16, 16, 32, 32 and 8
+samples; then the limiter on the whole block};
+\end{tikzpicture}
+\caption{One 128-sample block that starts at absolute sample 1000, with a MIDI message at offset 10
+and a parameter change at offset 40. Control ticks fall at the absolute multiples of 32, offsets 24,
+56, 88 and 120 here. The facade splits the block at every event and tick, so no sub-block is longer
+than 32 samples and every action lands on its own sample.}
+\label{fig:ctl-block}
+\end{figure}
+
+The loop implements a few rules. An event that has been pushed at offset $k$ takes effect before sample
+$k$ of the block. A tick runs before every sample whose absolute index is a multiple of 32, after the
+events at that sample. If the offset of an event is at or beyond the end of the block, the event takes
+effect at the start of the next block, before that block's own events. A block with no samples applies
+its events and leaves the tick to the next block. All of these rules refer to absolute positions. The
+output is therefore the same, bit for bit, however the plugin host divides the stream, provided that the
+events stand at the same absolute samples.
+
+\subsection{Sample format and threads}
+
+The buffers that the facade exchanges with the outside are in single precision, which is the format of
+the plugin hosts, and they are the edge of the audio path. Behind them the instruments compute in
+double precision, unless the core has been built in its single-precision configuration. Each sample is
+rounded once, where it is written into the output. The outputs are to become double as well, first those
+of the piano, then those of the renderer and the Python bindings, and at last those of the facade and the
+plugin, so that the one rounding takes place where the audio leaves the engine \designed.
+
+The engine expects to be driven by one thread at a time, and it must not be prepared while it is
+processing a block. Other threads can nevertheless change things while the audio runs. In the plugin
+they do so only through the parameters that the plugin host can see, which JUCE stores in atomic
+variables, so that one thread may write them while another reads. The audio thread reads them at the
+start of a block. It then pushes the changes and the MIDI messages of the block into the engine and
+renders. Since loading a state does no more than set these parameters, a plugin host may load and save
+states from any thread while the audio runs. The function that processes a block allocates nothing, takes
+no lock and makes no system call.
+
+The design also provides for a queue that carries control messages from another thread to the audio
+thread. It is a ring for one producer and one consumer, and it is \emph{wait-free}, which means that a call
+on either side ends after a bounded number of steps, whatever the other thread is doing. Each of its two
+indices is written by one thread only. The producer writes a message into its slot and then publishes the
+new index with release order, and the consumer reads the index with acquire order before it reads the
+slot, so that it never sees an index whose message has not been written. (Section~\ref{sec:pool-slots}
+explains these terms.) The queue exists, but nothing uses it yet, and its tests run on a single thread.
+That the order between two threads is right is argued in the header and has not been tested.
+
+\begin{inthecode}
+The type of the core's banks is \code{pm::sample_t}, which is \code{double} by default; StubPiano always
+computes in \code{double}. The plugin processes its blocks in
+\code{EngineProcessor::processBlock()}, which also sets the guard against denormal numbers. That it
+allocates nothing is checked by the case ``T5 PM Piano's processBlock allocates nothing'' in
+\file{tests/plugin}, and once more by the build \code{plugins-rtsan} under RealtimeSanitizer. The queue
+is \code{SpscQueue<T>} in \file{core/include/pm/rt/spsc_queue.hpp}, for messages that can be copied
+trivially, in memory from an arena. Its tests are ``spsc queue preserves order and reports full and
+empty'' and ``a failed spsc queue init leaves an empty queue'' in \code{test_rt.cpp}.
+\end{inthecode}
+
+\subsection{The safety limiter}
+
+A chord at ff can exceed full scale, at least until the level of the piano has been calibrated, and no
+such signal may reach a plugin host. Every output of the facade therefore passes through the
+\emph{safety limiter} of Section~\ref{sec:brd-output-limiter}. At or below its \emph{knee} $k$, which is
+$-1$~dBFS, the limiter does not even write the sample, which thus keeps every bit. Above the knee, with a
+ceiling $c$ of 0~dBFS and $w = c - k$, the output is
+\[
+  y = \operatorname{sign}(x)\Big(k + w\,\frac{u}{\sqrt{1 + u^2}}\Big),\qquad u = \frac{|x| - k}{w} .
+\]
+The curve leaves the straight line at the knee with the same value, slope and curvature, and from there
+it rises strictly toward the ceiling, which it approaches as $u$ grows. An input of $\pm\infty$ gives
+$\pm c$ and a NaN gives 0, so that every output is finite and within the ceiling.
+
+The limiter has no lookahead, no memory and no latency, and it treats each channel by itself. What it
+costs is some distortion on loud signals. A sine of 1~kHz at $+3$~dBFS comes out with a peak of
+$-0.020$~dBFS and $-17.6$~dB of distortion, and the output in single precision reaches the ceiling only
+when the input is at $+43.4$~dBFS. Knee and ceiling can be set away from the audio thread and are not
+parameters of the plugin. The design has another safeguard for the resonator mode, a monitor of the
+energy that raises the damping of the whole instrument instead of clipping its output; it belongs to a
+later milestone \planned.
+
+\begin{inthecode}
+The limiter is in \file{core/include/pm/output/safety_limiter.hpp}, and its knee and ceiling are set by
+\code{Engine::configure_limiter}.
+\end{inthecode}
+
+\begin{howchecked}
+The central case in \code{test_engine.cpp} is ``B24 the output does not depend on how the stream is split
+into blocks''. It renders 96\,000 samples whole, in blocks of 1, 7, 32, 128 and 1024, in random splits
+of 1 to 300 samples, with the sidechain in place, and with empty blocks between the others, and finds
+every sample equal. It also moves one note-on and one parameter change by a sample and sees the
+difference at that sample. Beside it stand ``I8 B24 with the safety limiter engaged the output still
+does not depend on the block split'', ``B24 offsets past the block end and empty blocks'', ``Engine: a
+caller can split a block where the queue fills and lose nothing'' and ``I8 the facade passes each output
+through the safety limiter after the instrument renders''. The tests of the limiter's curve, in
+\code{test_safety_limiter.cpp}, are listed in Section~\ref{sec:brd-output-limiter}; between them they try
+every single-precision number from half the knee to 256. In \code{test_realtime.cpp}, ``T5 no allocation in
+the engine facade: set\_param, push\_midi, process, reset'' and ``T5 no allocation in the safety limiter
+and the facade's output stage'' check the use of memory.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Tuning}
+\label{sec:ctl-tuning}
+
+\subsection{The scope of tuning}
+
+The piano is tuned to equal temperament at present, with A4 at 440~Hz. This is only the default of a
+more general scheme. The project requires that tuning be flexible and open to configuration, and the
+plan for it is correspondingly wide \planned. It provides for a reference pitch for A4, for equal and
+other temperaments in a chosen key, for the \texttt{.scl} and \texttt{.kbm} files in which the program
+Scala describes microtonal scales and their mapping to a keyboard, and for MTS-ESP, a protocol by which
+all the plugins in a session take their tuning from one master. A piano tuner does not follow a
+temperament to the letter but stretches the octaves, tuning each note by a partial that it shares with
+another, and this is to be possible too. Drums are to be tuned drum by drum and head by head, as a
+drummer tunes a kit, with a target pitch for a chosen mode. The individual strings of a unison are to be
+tunable, and the pull of the bridge on the pitch is to be compensated.
+
+All of these are ways of naming a frequency. Whatever its source, the frequency has to be turned into a
+tension, and in the plan all of them pass through the same solution for it. For strings this solution
+is built, and we now look at it in detail.
+
+\subsection{The first partial of a stiff string}
+
+A piano string resists bending as well as stretching, so that its partials lie above the harmonic series.
+If its ends are hinged they are given by
+\[
+  f_n = n f_0\sqrt{1 + Bn^2},\qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}},\qquad
+  B = \frac{\pi^3 E d^4}{64\,T L^2},
+\]
+where $L$ is the speaking length, $\mu$ the linear density of core and winding together, $E$ Young's
+modulus of the core and $d$ its diameter. In this section $T$ is the tension of the string, as in the
+code that we are going to quote, and not the time step, which does not occur here. Chapter~\ref{chap:strings}
+writes $T_s$ for it.
+
+The tension enters twice, through $f_0$ and through $B$, and yet, as we have seen in
+Section~\ref{sec:str-stiff}, we can solve for it in closed form. The reason is that the product
+\[
+  K = BT = \frac{\pi^3 E d^4}{64\,L^2}\quad[\text{N}]
+\]
+does not depend on the tension. It measures the bending stiffness of the string as a force. Squaring
+the formula for the partials and writing $K$ for $BT$ we find
+\[
+  f_n^2 = \frac{n^2\,(T + n^2K)}{\mu\,(2L)^2},\qquad\text{in particular}\qquad
+  f_1^2 = \frac{T + K}{\mu\,(2L)^2}.
+\]
+The square of the first partial is thus a linear function of $T$ with a constant term, and it is
+inversely proportional to $\mu$. Either of the two can be found from a wanted $f_1$ without an iteration
+and without a table.
+
+\subsection{The solution in code}
+
+Three short functions in \file{core/src/string_modes.cpp} carry this out.
+
+\begin{lstlisting}
+/// T = mu (2 L f1)^2 - K [N]: the flexible string's tension for f1_hz, less the bending's share, so
+/// that T + K = mu (2 L f1)^2.
+double string_tension_for_f1(const StringPhysics& s, double f1_hz) noexcept {
+  return string_tension_for_f0(s, f1_hz) - string_bending_term_n(s);
+}
+
+/// mu = (T + K) / (2 L f1)^2 [kg/m]: the density that puts the stiff first partial at f1_hz at this
+/// tension (a bass string's winding is the difference to the core's mu).
+double string_mu_for_f1(const StringPhysics& s, double f1_hz) noexcept {
+  const double c = 2.0 * s.length_m * f1_hz;
+  return (s.tension_n + string_bending_term_n(s)) / (c * c);
+}
+
+/// T' = (T + K) 2^(cents / 600) - K [N], as one multiply-add; every other field is kept, so K is too and
+/// B = K / T' follows the tension.
+StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept {
+  StringPhysics out = s;
+  if (cents == 0.0) return out;  // exact identity: no (T + K) - K rounding
+  const double k = string_bending_term_n(s);
+  out.tension_n = fmadd(s.tension_n + k, std::exp2(cents / 600.0), -k);
+  return out;
+}
+\end{lstlisting}
+
+The first tunes a plain string by its tension. The second finds the linear density that a string must
+have to reach its pitch at a given tension, and the difference between it and that of the core is the
+winding of a bass string. The third shifts the first partial by a number of cents. A shift of $c$ cents
+is a ratio of $2^{c/1200}$ in frequency and therefore of $2^{c/600}$ in $f_1^2$, and since $f_1^2$ is
+proportional to $T + K$, the new tension satisfies $T' + K = (T + K)\,2^{c/600}$. The bending term is
+the same before and after, so $B = K/T'$ falls as the tension rises. The key table of
+Section~\ref{sec:pno-parts} uses all three. It tunes the first partial of every string to equal
+temperament, by the tension if the string is plain and by the mass of the winding if it is wound, and
+the detunings of the unison and of the polarization are applied by the third function.
+
+\begin{inthecode}
+The formulas for the partials are in \file{core/include/pm/resonators/string_modes.hpp}, and the
+tension is the field \code{tension_n} of the string. The key table is \code{default_piano_key}, and the
+detunings are applied by \code{StringKey::tuned} and \code{polarized}, both through
+\code{string_detuned}.
+\end{inthecode}
+
+\begin{howchecked}
+In \code{test_string_key.cpp} the case ``stiff-string tuning helpers put the first partial exactly where
+asked'' finds $f_1$ on its target to $10^{-13}$ in relative terms, also for a winding that is sized for
+29.135~Hz at 1700~N. A detuning between $-3$ and $+100$ cents is met within $10^{-9}$ cent with $K$
+unchanged, and one of 0 cents returns the string as it was, compared with \code{==}. The case ``every
+default key's isolated first partial is equal-tempered, A4 = 440 Hz'' covers all 88 keys. The worst of
+them is off by $6\cdot10^{-13}$ cent, and every detuning of a unison or a polarization is within
+$10^{-6}$ cent of its target.
+\end{howchecked}
+
+\subsection{Tuning by another partial}
+
+The same reasoning tunes a string by any of its partials. From
+$f_n^2 = n^2(T + n^2K)/(\mu(2L)^2)$ we obtain
+\[
+  T = \mu\Big(\frac{2L f_n}{n}\Big)^2 - n^2K,
+\]
+which is the first of the functions above when $n = 1$. The stretching of octaves needs the general form,
+which no function computes yet \planned. For each note one chooses a partial and the frequency that it
+should have. To tune an octave, for example, partial 1 of the upper note can be set to partial 2 of the
+lower one, so that the partial which the two strings share does not beat. In a stiff string
+$f_2/f_1 = 2\sqrt{(1 + 4B)/(1 + B)}$, which is greater than 2, and so an octave that is tuned in this
+way is a little wider than 2:1. The stretch of a piano's tuning follows from its inharmonicity and need
+not be prescribed.
+
+\subsection{The sounding key}
+
+So far we have tuned a string by itself, with rigid ends. On the instrument one of its ends stands on a
+bridge that moves, and the bridge pulls the pitch. To see how, let $Z_0 = \sqrt{T\mu}$ be the wave
+impedance of the string, $\beta$ the wavenumber, $Y_b$ the admittance of the bridge at the frequency of
+the partial and $\ii$ the imaginary unit. The partial then satisfies $\tan(\beta L) = \ii Z_0Y_b$, and to
+first order in $Z_0|Y_b|$ this gives
+\[
+  \operatorname{Re}\omega_1 = \omega_1\Big(1 - \frac{Z_0\,\operatorname{Im}Y_b}{\pi}\Big) .
+\]
+A board that reacts like a spring has $\operatorname{Im}Y_b > 0$ and flattens the string, and one that
+reacts like a mass sharpens it. The lumped board of the M2 key is like a spring below 503~Hz, so on
+this key the bass is flat. At 48~kHz the first partial of A0 is flat by 6.65 cents at the pickup on the
+string and by 7.42 cents at the output of the board, and that of C4 by 0.15 and 0.51 cents.
+
+What the default of the engine should be is still open. Its strings used to be tuned by $f_0$, which
+left the treble sharp, by up to 16.4 cents at C8. Tuning by the exact first partial has removed this
+error, but the octaves of the treble now beat faster; between C6 and C7 the rate has risen from 3.7 to
+12.3~Hz. The bass, on the placeholder board, is up to 7 cents flat. One possibility is to tune the key as
+it sounds, with a compensation for the bridge, and to stretch the octaves by matching partials. The
+decision belongs to the next milestone.
+
+\begin{howchecked}
+The first-order model is the helper \code{bridge_shift_cents} in \code{test_string_key.cpp}. The four
+measured values are held by the case ``the board flattens the rendered first partial: A0 and C4
+regression bands'', which guards against changes and makes no claim about the right tuning.
+\end{howchecked}
+
+\subsection{What remains to be built}
+
+Tuning is one part of the milestone that follows the piano, M4, ``Control''. The milestone is also to
+bring the parameters of Tier~B, the compiler of plans and their exchange, the modulation matrix and the
+modulation of the tension by the string's own energy. The following pieces concern tuning. None of them
+has been designed in detail \planned.
+
+The first is a source for the target frequencies, one for every key and an offset for every string of a
+unison. They can come from a reference pitch and a temperament in a chosen key, from a Scala scale with
+its keyboard map, or from an MTS-ESP master, and may be accompanied by the partial to be used for each key
+and by the correction for the bridge.
+
+The second is the path from a target to the string while the engine plays. Much of it exists. The host
+update service commits the new constants of a string at a control tick, and if a constant in which
+energy is stored has changed it books the difference as parametric work. A test that raises the
+stiffness of the constraint mode, $K_{bb} = T/L$, by 5\%, as a rise in tension would, books
+$4.3\cdot10^{-7}$~J, and the energy balance holds to $6.3\cdot10^{-16}$. Sub-stepped keys accept a new
+tuning as well. Two things are missing. The damper driver owns the only commit hook of the cluster, so
+that a dispatcher is needed before the tension can use it too, and the parametric work is measured only
+when the energy is audited, so that a release build has to book it in some other way.
+
+The third is a decision about the physics. When a string is retuned while it sounds, its state is
+carried over. A slow change then conserves $E/\omega$, the energy divided by the frequency, as it does
+on a real string that is slowly tightened. For changes in the manner of a pitch bend one may prefer
+that the amplitude stay the same, and a flag, \code{constant_amplitude}, is to provide for this. Either
+is well defined only because the state of a mode is stored as a position and a velocity and not as the
+memory of a filter.
+
+The whole is to be judged by the acceptance test T10, a sweep of the tension by an octave up and an
+octave down within 2~s. The pitch has to stay within 1 cent of the formula for the stiff string, and a
+detector of clicks must find nothing. The milestone also requires that automating the tension in Live
+produce no clicks.
+
+For drums the target is the pitch of a chosen mode. An ideal circular membrane has the modes
+$f_{mn} = \frac{j_{mn}}{2\pi a}\sqrt{T/\sigma}$, where $j_{mn}$ is a zero of a Bessel function, $a$ the
+radius, $T$ the tension per unit length and $\sigma$ the mass per unit area. The tension for a given
+$f_{mn}$ is therefore $T = \sigma(2\pi a f_{mn}/j_{mn})^2$. On a real drum the air and the bending
+stiffness of the head shift each mode by a different amount, and the solution will have to include
+these corrections, which the Python tools are to compute.
+
+The first controls already have a place in the parameter table. The identifiers
+\code{string_tension_scale}, \code{string_stiffness_scale} and \code{unison_detune_scale} are reserved,
+and will be exposed in the second version of the table once their ranges have been fixed.
+
+\begin{howchecked}
+The test of the parametric work is ``T3 holds across host updates; a damper or a lift does no parametric
+work'' in \code{test_host_updates.cpp}. That a sub-stepped key takes a new tuning is checked by
+``Sub-stepping contract: a retune's tables are prepare()'s, through the hook or a value commit'' in
+\code{test_substep_contract.cpp}.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:ctl-status}
+
+The engine treats the gestures of a player as physical inputs. A velocity is the speed of a hammer, a
+release velocity the time in which a damper falls, and the position of a pedal the height to which it
+lifts the dampers. The difference between a soft and a loud note is left to the mechanics, above all
+to the felt, which is stiffer the harder it is struck. Every action takes effect at an absolute sample.
+Events are applied where they stand, everything that varies slowly is recomputed at ticks of 32 samples,
+and the facade cuts each block at both, so that the size of the blocks leaves no trace in the output.
+
+This much exists, although the control layer and the facade have still to be joined, which is left to the
+piano builder. The next milestone turns the constants of the model into parameters that can move while the
+engine plays, and extends the tuning of the piano, for which the solution for the tension of a string is
+already at hand. Table~\ref{tab:ctl-status} gives the state of each mechanism.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xl@{}}
+\toprule
+Mechanism & Status \\
+\midrule
+Velocity to hammer speed; 14-bit velocity; touch exponent & \built \\
+Felt nonlinearity as the piano's dynamics (T7, T8 on single strings) & \built \\
+MIDI decoder; control layer with curves, pedal map, sostenuto, una corda latch, pre-roll option & \built \\
+Damper engagement to dashpots (damper driver, host update service) & \built \\
+Parameter tables, PM Piano's table v1, JUCE host parameters, JSON state & \built \\
+Engine facade: one queue, ticks, sub-blocks, block-split invariance & \built \\
+Safety limiter on every output & \built \\
+SPSC queue (built and tested on one thread, used by nothing) & \built \\
+First-partial tuning solve, winding solve, detune by cents & \built \\
+The control layer behind the facade; double output buffers & \designed{} (A5, A7, A9) \\
+Tier-B controls as parameters; plan compiler and swap; modulation matrix & \planned{} (M4) \\
+Tuning sources, tune-by-partial, bridge compensation, T10 & \planned{} (M4) \\
+Piano-string tension modulation & \planned{} (M4) \\
+MPE; per-drum tuning & \planned{} (M4, M7) \\
+Energy monitor & \planned{} (M5) \\
+Second touch control (struck or pressed) & \research \\
+\bottomrule
+\end{tabularx}
+\caption{Dynamics, control and the engine: status at 328b571.}
+\label{tab:ctl-status}
+\end{table}
+
+\begin{notes}
+The state described in this chapter is that of the repository at commit 328b571~\cite{pmengine}. Two
+milestones meet in it. M3, ``Piano v0'', built the control layer as its step I2 (merged as 8dba018) and
+the facade with the PM Piano plugin as its step I1 (cab701f), ahead of the piano itself. The single key
+whose measurements are quoted comes from M2, ``Contact and first string''. What the chapter calls the
+next milestone is M4, ``Control''. Its definition in DESIGN.md comprises the tiers of the parameters,
+recomputation at control rate, the plan compiler and its exchange of plans, the modulation matrix, host
+parameters, tuning and the modulation of the tension of piano strings, and it is complete when T10 passes
+and tension automation in Live has no clicks.
+
+\emph{Dynamics} (Section~\ref{sec:ctl-velocity}). The principle is DESIGN.md's, under ``Dynamics'':
+``Velocity sets one physical input (hammer or stick speed, or blowing pressure); the change in timbre
+comes out of the model's nonlinearities. Never map velocity to a filter or a brightness control.''
+Table~\ref{tab:ctl-families} is the table ``Where each family gives'' of the same section, to which the
+status has been added. The touch curve is gap B4 of ADR-0002. The measurements for T7 and T8 and the
+table of features of C4 are in M2's entry in PROGRESS.md, whose open question 8 records the limit of T8
+and open question 13 the contact time on the placeholder values. The tension modulation of piano strings
+is described in DESIGN.md and was assigned to M4 by part (b) of ADR-0002's question Q9. The energy of the
+thump was measured in step I7. The second touch control is DESIGN.md's.
+
+\emph{The control layer} (Section~\ref{sec:ctl-layer}). The rules of the decoder are those of the gaps
+B4, B11 and B25 of ADR-0002, the release ramp is gap B11, with DESIGN.md's range of 30 to 100~ms, the half
+pedal gap B12, the sostenuto gap B13, the rules of time gap B24, and the choice against the pre-roll gap
+B5. Until 6 December 2026 the sostenuto that catches only the dampers of keys down was the one rule of
+DESIGN.md; the text was then changed to the mechanical behavior, with the other as an option (commit
+0bbec57). The connection to the piano is a part of step A5. That the control layer and the facade treat
+an offset beyond the block differently is noted in the facade's entry in PROGRESS.md. The defect of the
+short pre-roll was corrected in 479e06d, and the figures for the cost are in the control layer's entry.
+
+\emph{Parameters} (Section~\ref{sec:ctl-params}). The three tiers, the limit of 128 parameters, the
+statement that ``sample-accurate automation is not required'' and the modulation matrix are in
+DESIGN.md, under ``Control: parameters, modulation, MIDI''. The table of PM Piano is gap B26 and the state
+of the plugin gap B27. The real engine is to apply the parameters in steps A5 and A9. The two entries for
+the high band refer to the board of ADR-0002, which ADR-0004 replaces.
+
+\emph{The facade} (Section~\ref{sec:ctl-engine}). The single queue follows DESIGN.md (``host parameters
+and MIDI go into the core's control queue''), and the timing rules are gap B24. That the audio path is in
+double precision was decided on 7 December 2026 as open question 23 of PROGRESS.md, and that the outputs
+join it on the same day as open question 25; the outputs change with steps A5, A7 and A9. The queue
+between threads is named in DESIGN.md's tree of the repository. The limiter is step I8, merged as
+adb5b74, and its entry in PROGRESS.md has the measurements. DESIGN.md had planned it for M5, and part (a)
+of Q9 brought it forward into M3 so that chords at ff could not exceed 0~dBFS in Live. The energy
+monitor is still planned for M5.
+
+\emph{Tuning} (Section~\ref{sec:ctl-tuning}). The scope is that of DESIGN.md's section on tuning, of open
+question 1 of PROGRESS.md and of its section ``What M4 needs'', which asks for ``all of it through the
+existing tension-for-target-partial solve at control rate''. The closed forms for the partials are in
+DESIGN.md; ADR-0001 writes the time step as $T$ and the tension as $T_s$. The accuracy of the tuned table
+is in the row on tuning of M2's entry. The solution for the $n$th partial and that for the tension of a
+membrane are derived here from the closed forms. The trade-offs of the default tuning are recorded under
+open question 1. The booking of the parametric work was measured in step A2, and the two missing pieces
+are noted in PROGRESS.md. The reserved identifiers are to be exposed with version 2 of the table in M4.
+\end{notes}

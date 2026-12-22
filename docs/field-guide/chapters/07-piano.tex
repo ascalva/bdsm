@@ -1,0 +1,1597 @@
+\chapter{The piano assembly}
+\label{chap:piano}
+
+The preceding chapters have given us the parts of a piano. We have strings whose ends move with the
+bridge (Chapter~\ref{chap:strings}), felt hammers whose contact with the strings is solved within the
+sample (Chapter~\ref{chap:junctions}), and a bridge and a soundboard that collect the motion of the
+strings and radiate it (Chapter~\ref{chap:board}). All of them rest on the modal bank of
+Chapter~\ref{chap:modes}. We now ask what else is needed to turn these parts into an instrument.
+
+The answer is that no new physics is needed. What is missing is data and wiring: the lengths, masses
+and losses that distinguish one key from the next, and the rules that say which part is joined to
+which, when a hammer is thrown, and how a pedal reaches the strings. We go through the parts of the
+instrument and see how a small amount of code joins them. We can then follow a single note through all
+of them, from the arrival of its MIDI message to the silence after its release
+(Section~\ref{sec:pno-life}). The rest of the chapter is concerned with the cost of such notes, which
+for 88 keys on one board is considerable, and at the end with the project itself, with the decisions
+behind the design, the plan by which the piano is being built (Section~\ref{sec:pno-steps}), and the
+tests that it has to pass.
+
+At the time of writing the parts exist, and each has been tested by itself. They have also been joined
+into single keys and into chords of up to sixteen keys. What does not exist yet is the builder that is
+to put all 88 keys on one board, and until it does the plugin, PM Piano, plays a substitute called
+StubPiano (Section~\ref{sec:pno-stub}). A few mechanisms, such as the sleep of silent strings, are
+designed but not built, and we say so where we come to them.
+
+\begin{keyidea}
+The piano adds no physics to the core of the engine. A key is a hammer, up to three strings with two
+polarizations each, a felt contact for every string and a damper, all in one cluster that the core
+solves in every sample, and the instrument is this pattern repeated 88 times on one board. What makes
+it a piano is data: the table of the keys, the table of the dampers and the map of the pedals.
+\end{keyidea}
+
+% ===================================================================================================
+\section{The piano as an assembly}
+\label{sec:pno-assembly}
+
+\subsection{Data and wiring}
+
+In Chapter~\ref{chap:junctions} we joined resonators into a cluster and solved it sample by sample. An
+instrument needs one thing more, the code that decides what goes into the cluster and what happens
+around its step.
+
+\begin{definition}[Assembly]
+An \emph{assembly} is code that builds parts of the core (modal banks, Craig-Bampton strings, contacts,
+junctions) into one cluster according to a specification, and that runs the step of the cluster once per
+sample together with the work that the instrument needs around it: the catching of the hammers, the
+outputs and the energy books.
+\end{definition}
+
+An assembly should contain as little as possible that is peculiar to one instrument, so that what is
+built for the piano can serve elsewhere. The damper shows how this is done. One could write a class for
+it that dealt with keys, pedals and felt all together, but the engine divides the matter differently.
+What acts on the string is a dashpot on one of its ports, a device that could as well represent the
+damping patch on a prepared string or a hand laid on a drum. When the dashpot acts is decided by a map
+from keys and pedals to the positions of the dampers, which is part of the data of the control layer
+(Chapter~\ref{chap:control}). The assembly joins the two by a list that says which strings belong to
+which damper, and how strongly each of them is damped when the felt rests on it.
+
+\begin{inthecode}
+The assemblies are in \file{core/include/pm/assemblies/}, and all they do is to wire data together.
+\code{DamperDriver} (\file{core/include/pm/assemblies/dampers.hpp}) is a list of pairs, each made of a
+string and its full damping coefficient. The map of the pedals is in \file{core/include/pm/control/}.
+The function \code{piano_control_spec()} returns the piano's, which is one \code{ControlSpec} among
+others that are possible, and nothing in the control layer branches on the piano.
+\end{inthecode}
+
+\subsection{The size of the instrument}
+
+How large the problem is follows from the table of the keys (Section~\ref{sec:pno-parts}), and
+Table~\ref{tab:pno-size} collects the numbers. The 88 keys have $8 + 2\cdot14 + 3\cdot66 = 234$ strings,
+and since each of the two polarizations of a string is a resonator of its own, the engine has 468
+strings to compute. The hammers act on them through 556 ports, one on each hammer and one on each of the
+468. Of every string the engine keeps the partials that lie below $\min(16~\text{kHz}, 0.45\,\fs)$, up
+to a limit of 96, which only the 22 lowest keys, from A0 to F\#2, reach. A string of C8 has no more than
+three partials to keep. The instrument as a whole has 18\,300 string modes, or 39 per string on average.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Quantity & Value \\
+\midrule
+Keys & 88, MIDI 21 (A0) to 108 (C8) \\
+Unisons & one string A0--E1 (8 keys), two F1--F\#2 (14 keys), three G2--C8 (66 keys) \\
+Strings & 234 \\
+Craig-Bampton strings & 468: two polarizations per string \\
+String modes & 18\,300 over both polarizations at 44.1--96~kHz \\
+Hammers, felt contacts & 88 hammers, 234 contacts, 556 hammer-side ports \\
+Dampers & 69, on the keys up to F6 (MIDI 89); none on the top 19 keys, F\#6--C8 \\
+Bridge, built & 16 segments, two axes each: 32 host rows \\
+Bridge, designed & two rows per string at its landing point: 468 host rows \\
+\bottomrule
+\end{tabularx}
+\caption{The size of the piano.}
+\label{tab:pno-size}
+\end{table}
+
+% ===================================================================================================
+\section{The parts of a key and of the instrument}
+\label{sec:pno-parts}
+
+Table~\ref{tab:pno-parts} lists the parts of the instrument, the model that represents each, the files
+that contain it and its state. The physics of the strings, the contacts and the board has been treated
+in the chapters that the table names. Here we dwell on the numbers that each part receives and on the
+way in which it is joined to the others.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.25\textwidth}l@{}}
+\toprule
+Part & Model & Where & Status \\
+\midrule
+Key table & per-key placeholder physics, interpolated between anchors & \file{piano_tables.cpp} & \built \\
+Strings & stiff strings, two Craig-Bampton polarizations each (Ch.~\ref{chap:strings}) &
+\file{cb_string.hpp}, \file{string_modes.hpp} & \built \\
+Hammer & rigid body on Hunt-Crossley felt; signed tilt; backcheck & \file{string_key.hpp},
+\file{contact.hpp} & \built \\
+Una corda & a shift latched per strike; strings missed; softer felt & \file{control_layer.hpp}
+(latch) & latch \built \\
+Dampers & a dashpot over the felt's span, warp-compensated & \file{cb_string.hpp},
+\file{dampers.hpp} & \built \\
+Pedals & sustain with half pedal, mechanical sostenuto, una corda (Ch.~\ref{chap:control}) &
+\file{control_spec.hpp} & \built \\
+Bridge & 16 segments with two axes each; 32 host rows (Ch.~\ref{chap:board}) & \file{bridge.hpp} &
+\built \\
+Board & analytic orthotropic stand-in; high-band elements and an FDN tail & \file{board_standin.hpp},
+\file{fdn_tail.hpp} & \built \\
+Full board & every mode to $0.45\,\fs$, a port pair per string (ADR-0004) & --- & \designed \\
+Case noise & a 64-mode case bank and Hunt-Crossley impactors & \file{case_bank.hpp},
+\file{case_noise.hpp} & \built \\
+Output & two virtual mics; the safety limiter & \file{bridge.hpp}, \file{safety_limiter.hpp} &
+\built \\
+Sub-stepping & the top keys' hammer side at $K\fs$ & \file{substep.hpp}, \file{substep_table.hpp} &
+\built \\
+String sleep & absolute rest behind a bridge gate & --- & \designed \\
+The keyboard & 88 keys on one board, wired to the control layer & --- (step A5) & \designed \\
+\bottomrule
+\end{tabularx}
+\caption{The parts of the piano. File names are under \texttt{core/include/pm/} or
+\texttt{core/src/}.}
+\label{tab:pno-parts}
+\end{table}
+
+\subsection{The key table}
+
+Everything that distinguishes one key from another is gathered in a \emph{key table}. For each of the 88
+keys it gives the number of strings and the physical properties of every one of them, the small
+detunings within the unison, the hammer, and the gain at the output. The table holds values at eight
+anchors, A0, C2, C3, C4, C5, C6, C7 and C8, between which the other keys are interpolated. For the
+speaking length the interpolation is logarithmic, as suits a quantity that falls by a factor of almost
+forty from one end of the keyboard to the other; for everything else it is linear.
+Table~\ref{tab:pno-anchors} shows three of the anchors. The values have the magnitudes that one finds
+in the literature, but they are placeholders, to be replaced by a calibration in a later milestone
+\planned.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Anchor & $L$ [m] & $d$ [mm] & hammer [g] & felt $\alpha$ & $F_{1\,\text{mm}}$ [N] & $b_1$ [1/s] & width [mm] \\
+\midrule
+A0 (21) & 2.000 & 1.55 & 11.0 & 2.2 & 40 & 0.30 & 20 \\
+C4 (60) & 0.620 & 1.05 & 8.0 & 2.6 & 130 & 0.50 & 14 \\
+C8 (108) & 0.052 & 0.79 & 4.5 & 3.5 & 380 & 1.50 & 9 \\
+\bottomrule
+\end{tabular}
+\caption{Three of the key table's eight anchors (\texttt{kAnchors} in \texttt{piano\_tables.cpp}):
+speaking length, core diameter, hammer mass, felt exponent, felt force at 1~mm compression,
+frequency-independent loss, hammer width. The second loss coefficient $b_2$ is $10^{-9}$~s on every
+key.}
+\label{tab:pno-anchors}
+\end{table}
+
+Between F\#2 and G2 (MIDI 42 and 43), where pairs of strings give way to triples, lies the \emph{bass
+break}. The strings change there from wound to plain, and the two kinds are brought to pitch in different
+ways. A plain string keeps the dimensions given by the table and takes whatever tension tunes it. A wound
+string is given a target tension, which falls linearly from 1800~N at A0 toward 1000~N at the break, and
+receives a copper winding of such a mass that its first partial is in tune. With the present table the two
+prescriptions do not meet, and the tension falls by about half across the break, from 1036~N at F\#2 to
+502~N at G2.
+
+The stiffness of a string raises its partials (Chapter~\ref{chap:strings}), and the first of them lies at
+$f_1 = f_0\sqrt{1 + B}$, where $f_0$ is the fundamental of the flexible string and $B$ the
+inharmonicity coefficient. Each string is tuned by itself so that $f_1$ is the equal-tempered pitch of
+its key, with A4 at 440~Hz; how the tension is found is a subject of Chapter~\ref{chap:control}. The
+strings of a unison are then detuned by 0, $+1$ and $-1$ cent, and their small differences give the
+slow beating of a real unison. The horizontal polarization can have a detuning of its own. On the first
+key that the project built, which we call the \emph{M2 key} after its milestone, both polarizations act
+on one port of the bridge, and the horizontal one sits 0.3 cent above the vertical one so that no dark
+mode remains between them. The later key with a two-axis bridge needs no such offset, and there the
+number is 0.0 (Section~\ref{sec:brd-bridge-why}).
+
+What the placeholder values cost in sound is known. The contact of hammer and string at C4 lasts from
+4.2 down to 3.0~ms over the range of velocities, where the design expects about 4 to 2~ms. C7 is about
+10~LU (loudness units, as defined in EBU R~128 \cite{ebur128}) quieter than A0 at the same velocity. The
+fundamental of A0 decays at a single rate, without the two stages that we expect of a piano.
+
+\begin{inthecode}
+The key table is the function \code{default_piano_key(midi_note, fs)} in
+\file{core/src/piano_tables.cpp}. It returns a \code{StringKeySpec}, in which the physics of each
+string is a \code{StringPhysics} with the speaking length, the core diameter, the density, Young's
+modulus, the tension, the mass of the winding and the two loss coefficients. The table of the two-axis
+key is \code{default_bridge_key}.
+\end{inthecode}
+
+\subsection{The hammer}
+
+The hammer is the simplest resonator of the instrument, a modal bank with a single mode of zero
+frequency and no loss, which is to say a rigid body (Section~\ref{sec:jun-rigid-body}). If $m_H$ is its
+mass and $u$ the effort on its one port, a step changes its velocity by $v_H^+ = v_H + (T/m_H)\,u$, so
+that its free flow is $v_H$ and its instantaneous admittance is $Y_0 = T/m_H$. Its flight toward the
+string, the contact and the rebound follow from the forces that act on this one mode and need no code of
+their own.
+
+Between the hammer and the string is the felt, which we describe as a Hunt-Crossley contact
+\cite{hunt1975} with the power law that is usual in the literature on piano strings \cite{chaigne1994}.
+A compression $d > 0$ produces the force $F = k d^\alpha + c\,d^\alpha \dot d$, and a felt that is not
+compressed exerts none. Section~\ref{sec:jun-law} explains the two terms, and also the discrete form in
+which the core evaluates them, limited so that the felt never pulls. In the key table the felt is given by
+its exponent $\alpha$ and by the force $F_{1\,\text{mm}}$ at a compression of 1~mm. From these we obtain
+$k = F_{1\,\text{mm}}/(10^{-3}~\text{m})^\alpha$ and $c = \lambda k$, with $\lambda = 0.1$~s/m unless the
+table says otherwise.
+
+The contact joins the hammer to both polarizations of every string of the unison at the strike point,
+by default one eighth of the speaking length from the fixed end. The hammer does not strike quite
+vertically, and through this small tilt a part of the blow reaches the horizontal polarization. If $x_H$
+is the position of the hammer, $y_v$ and $y_h$ are the vertical and horizontal displacements of the string
+at the strike point, and $\theta$ is the angle of the blow, the felt is compressed by
+\[
+  d = x_H - (\cos\theta\, y_v + \sin\theta\, y_h) ,
+\]
+as we found in Section~\ref{sec:jun-geometry}. The contact is therefore a constraint row
+$[1, -\cos\theta, -\sin\theta]$ over the port of the hammer and the two ports of the string, and its force
+$F$ is divided between the polarizations as $(\cos\theta, \sin\theta)F$. The tilt is specified by a signed
+horizontal fraction $h_f$, by default $+0.05$, through
+$\theta = \operatorname{sign}(h_f)\,\operatorname{atan2}(|h_f|, 1 - |h_f|)$. This gives $3.01^\circ$ at the
+default, and since the formula is odd in $h_f$ to the last bit, a tilt to the other side is its mirror
+image. On the two-axis bridge the same row is written in the frame of the board, whose vertical axis
+points away from the strings, and its vertical entry reads $+\cos\theta$.
+
+Two details are needed before the hammer behaves as it should in playing. The first is its width. A
+real hammer covers a short length of the string, and partials whose wavelength is comparable to this
+length are excited less than a point contact would excite them. We take this into account by averaging
+the weights of the hammer's port over a width $b$, which multiplies the weight of mode $n$ by
+$\operatorname{sinc}(n\pi b/2L)$. In the table $b$ falls from 20~mm at A0 to 9~mm at C8. The span must
+not reach the end of the string, which for C8, whose string is 52~mm long and is struck 6.5~mm from its
+end, allows a width of at most 13~mm.
+
+The second detail is the throw. It sets the velocity of the hammer and places it so that the nearest
+string is two samples of travel away, which ensures that the first step of the contact starts from zero
+force. The strings may still be ringing from an earlier blow, each at a height of its own. Because the
+hammer is a rigid body, the throw shifts the compression of every felt by the same amount and leaves
+these differences as they are, so that a repeated note meets its strings in whatever motion it finds
+them, as it does on a real piano.
+
+After the blow the hammer returns and is held by the \emph{backcheck}, a felt-covered catch that keeps
+it from bouncing back against the strings. In the engine a hammer is caught once it is moving away from
+the strings and every one of its felts is open by more than 1~cm. Its kinetic energy
+$\tfrac12 m_H v_H^2$ is then entered in the energy books as dissipated, and its state is set to zero.
+
+The soft pedal, or \emph{una corda}, shifts the whole action to one side, so that the hammer misses one
+string of each pair or triple and strikes with a softer region of its felt. In the design the pedal is
+read once for each note, when its hammer is thrown, and counts as pressed when its MIDI controller, CC67,
+is at or above 64. A triple then loses its leftmost string and a pair one of its two, whereas on a key
+with a single string only the felt changes. The softer felt is described by a factor on
+$F_{1\,\text{mm}}$, for which 0.6 is a placeholder. This factor may change only while the contact is open,
+because the energy stored in the felt depends on $k$. The reading of the pedal is built, and every throw
+that the control layer emits says whether the pedal was down. The effect on the strings and the felt is
+left to the builder of the full piano \designed.
+
+\begin{inthecode}
+The hammer, the throw and the catch are in \file{core/include/pm/assemblies/string_key.hpp}, as
+\code{StringKey::strike(v)} and \code{StringKey::catch_hammer} with the distance
+\code{catch_distance_m}. The law of the felt is made by \code{ContactLaw::from_reference} from the
+reference force, the exponent and \code{HammerSpec::felt_lambda_s_m}, and the width is
+\code{HammerSpec::width_m}. The angle comes from \code{hammer_tilt_rad} in
+\file{core/include/pm/assemblies/board_frame.hpp}, which also defines the frame of the board. The limit
+on C8's width is worked out in \file{piano_tables.cpp}. Each \code{HammerThrow} of the control layer
+carries the flag \code{una_corda}. The factor of the softer felt is already in the plugin's table of
+parameters, as \code{una_corda_felt_scale}, but nothing applies it yet.
+\end{inthecode}
+
+\subsection{The strings}
+
+Each string of a unison is represented by two Craig-Bampton strings \cite{craig1968}, one for each
+polarization, with the modes, the constraint mode and the hybrid relation of
+Chapter~\ref{chap:strings}. What the assembly has to decide is where they carry ports. Every string has
+a port at the strike point, averaged over the width of the hammer, and a string with a damper has
+another under the felt. The assemblies that exist today also have a pickup at $0.37L$, where tests can
+observe the motion of the string. The strings of the full piano are to have the ports of the hammer and
+the damper only, with a pickup where a test asks for one, which is estimated to save about 25\% of the
+work that the strings cause in each sample.
+
+\subsection{The dampers}
+\label{sec:pno-dampers}
+
+A \emph{damper} is a pad of felt that rests on the string while its key is up, and that is lifted while
+the key is down or the sustain pedal is pressed. We model it as a physical dashpot
+(Section~\ref{sec:jun-dampers}). At an interior port $d$ of the string, whose weights are the mode shapes
+averaged over the span of the felt, the damper exerts the effort $e_d = -c\bar f_d$, where $\bar f_d$ is
+the flow of the port averaged over the step and $c$ measures how strongly the felt damps the string.
+
+The dashpot need not be treated as a junction, because it can be eliminated inside the string. Seen from
+the end that stands on the bridge, the string obeys the \emph{hybrid relation} of
+Section~\ref{sec:str-hybrid}, $\bar R = Z_s\delta + R_0 + \sum_i G_ie_i$ and
+$f_i^+ = \tilde f_i + \sum_j Y_{ij}e_j - G_i\delta$. Here $\delta$ is the change in the velocity of the
+bridge end over the step, and $\bar R$ is the mean force that the bridge exerts on that end, so that the
+string pushes back on the bridge with $-\bar R$. The constants are the impedance $Z_s$ of the string at
+the bridge, the shares $G_i$ of the interior efforts that reach the bridge within the step, and the
+admittances $Y_{ij}$ of the interior ports. The free terms $R_0$ and $\tilde f_i$ depend on the state.
+When the effort of the dashpot is expressed by the other quantities and substituted, as in
+Section~\ref{sec:jun-dashpot-math}, the relation keeps its form and only its constants change. With
+$g = \frac{c/2}{1 + cY_{dd}/2}$ they become
+\[
+  Z_s' = Z_s + gG_d^2,\quad G_i' = G_i - gG_dY_{di},\quad Y_{ij}' = Y_{ij} - gY_{id}Y_{dj},
+\]
+\[
+  R_0' = R_0 - gG_d(f_d + \tilde f_d),\qquad \tilde f_i' = \tilde f_i - gY_{id}(f_d + \tilde f_d).
+\]
+To the rest of the instrument a damped string is therefore a string with other constants. It is still
+passive, because $Z_s' \ge Z_s$ and the dashpot dissipates the energy $Tc\bar f_d^{\,2} \ge 0$ in every
+step. It also behaves as a real one does. The felt touches the string at one place, so the dashpot couples
+the modes to one another, shifts their frequencies, and changes the way in which the string is coupled to
+the bridge. A loss added to each mode separately, which was the alternative, would have no such effect
+(Section~\ref{sec:jun-damper-decision}).
+
+One correction is needed. At a partial with the mapped frequency $\Omega_n$ the trapezoidal rule
+multiplies a loss that acts through a port by $1/(1 + (T\Omega_n/2)^2)$. Pole matching undoes this for the
+losses that belong to the modes themselves (Chapter~\ref{chap:modes}), but nothing undoes it for the
+dashpot. With plain averages over the span of the felt, the upper partials of the treble would decay up to
+2.9 times too slowly, and at C6 the error in $T_{60}$ would reach 187\% among partials 1 to 12. The
+weights of the felt's port are therefore multiplied by $\sqrt{1 + (T\Omega_n/2)^2}$. A weight acts twice,
+once when the modes move the port and once when the port pushes on the modes, and so the loss regains the
+whole factor that the rule had taken from it. This is the resonance anchor of
+Section~\ref{sec:mod-anchors}, applied to the port of the damper.
+
+It remains to choose the numbers, which come from a table of placeholders like that of the keys. The
+center of the felt moves from $0.12L$ at A0 to $0.14L$ at F6, linearly in the note, and the felt is 15~mm
+wide. The $T_{60}$ of the damped string falls geometrically from 0.5~s at A0 to 0.1~s at F6, that is, as
+$0.5\cdot 0.2^{(n-21)/68}$ for MIDI note $n$. From F\#6 (MIDI 90) upward there are no dampers. The
+coefficient that should produce such a decay is found by treating the first partial as if it were a single
+mode. Its decay rate in the presence of the dashpot is then $\sigma_1 + c\,w_1^2/(2m)$, where
+$m = \mu L/2$ is the modal mass and $w_1$ the weight of mode 1 averaged over the span. Setting this rate
+equal to $\ln(1000)/T_{60}$ gives the coefficient of a damper at rest on the string,
+\[
+  c_\text{full} = \frac{2m}{w_1^2}\Big(\frac{\ln 1000}{T_{60}} - \sigma_1\Big).
+\]
+Because the dashpot in fact couples the partials, the result is only approximate. At A0 the first
+partial of the damped string decays with $T_{60} = 0.595$~s, where the table asks for 0.5~s.
+Calibrating $c$ on the eigenvalues of the damped string is left to the calibration of the tables.
+
+\begin{inthecode}
+The elimination is \code{CBString::set_dashpot}, and its derivation is given in the header comment of
+\file{cb_string.hpp}. The function \code{configure_damper} prepares the port of the felt, and
+\code{warp_compensate_port} applies the correction for the trapezoidal rule, which is on by default.
+The table is \code{default_piano_damper(note)} in \file{core/src/dampers.cpp}, and
+\code{damper_c_for_t60} computes the coefficient.
+\end{inthecode}
+
+\begin{howchecked}
+Two of the tests in \code{test_dampers.cpp} that Section~\ref{sec:jun-dampers} describes support this
+section. ``the dashpot's elimination equals a monolithic solve of the step'' confirms the constants
+above. ``the table keys' damped decay against the exact complex eigenvalues'' compares the poles of the
+implementation with those of the continuous damped string on 19 keys from A0 to F6. The default damper is
+within 0.21\% in $T_{60}$ and 0.65 cent on partials 1 to 12 of every key, and within 1.13\% on every
+partial, whereas the per-mode loss that it replaced would be wrong by up to 347\% and 200 cents at A0. The
+0.595~s of A0's first partial comes from this test too.
+\end{howchecked}
+
+\subsection{The damper driver}
+
+The keys and pedals do not act on the strings themselves. The control layer
+(Chapter~\ref{chap:control}) sums up everything that the player does with them in one number per
+damper, its \emph{engagement} $e \in [0, 1]$, which is 0 when the damper is lifted and 1 when it rests
+on the string. It issues these numbers afresh at every \emph{control tick}, once in 32 samples, or
+0.67~ms at 48~kHz. The \emph{damper driver} receives them and gives every string of a damper the
+coefficient $c = e\,c_\text{full}$, which then stays constant until the next tick. Parameters that are
+recomputed at control ticks in this way form what Chapter~\ref{chap:control} calls Tier~B.
+Figure~\ref{fig:pno-damper-chain} shows the path that such a change takes.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small,
+  box/.style={draw=builtc, thick, rounded corners=2pt, align=center, inner sep=4pt, minimum height=9mm},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (frame) at (0,0) {Control frame\\ $e_d$ per damper};
+\node[box] (drv) at (4.6,0) {\texttt{DamperDriver}\\ $c = e\,c_\text{full}$};
+\node[box] (stage) at (9.6,0) {staged update\\ (\texttt{stage\_string\_update})};
+\node[box] (hook) at (9.6,-2.2) {commit hook at the tick\\ \texttt{CBString::set\_dashpot}};
+\node[box] (rows) at (4.6,-2.2) {$Z_s', G', Y'$ taken;\\ host rows updated};
+\node[box] (lift) at (0,-2.2) {note-on: \texttt{lift\_now}\\ at the note-on sample};
+\draw[arr] (frame) -- node[above, font=\scriptsize] {each tick} (drv);
+\draw[arr] (drv) -- (stage);
+\draw[arr] (stage) -- node[right, font=\scriptsize] {next tick} (hook);
+\draw[arr] (hook) -- (rows);
+\draw[arr] (lift) -- (rows);
+\end{tikzpicture}
+\caption{The damper chain from the pedal's side. A frame's engagement becomes a staged change of
+each string's dashpot; the host update service commits it at the next control tick through the
+driver's commit hook, so $Z_s$, $G$ and $Y$ change together. A note-on lifts its damper at once.}
+\label{fig:pno-damper-chain}
+\end{figure}
+
+A new coefficient may not be written into a string at an arbitrary moment, because the matrix that has been
+factored for the bridge contains the impedance of every string that stands on it. The driver therefore
+hands the change to the \emph{host update service} of the cluster (Section~\ref{sec:jun-host}). At the
+start of the next step that falls on a control tick, the service calls a function supplied by the driver,
+its commit hook, which sets the dashpot of the string, and then brings the rows of the bridge up to date by
+rank-one (Sherman-Morrison) updates. The control layer issues its frame before the sample of the tick is
+computed, so the change still takes effect at the tick to which the frame belongs. It alters neither the
+state of the string nor any constant in which energy is stored, and the parametric work that is booked for
+it is exactly zero.
+
+Only the lift at the beginning of a note cannot wait for a tick, because the damper has to be off the
+strings before the hammer arrives. At a note-on the driver sets the engagement to 0 and applies the update
+at once, at the sample of the note-on and before the hammer is thrown. The attack is then physical from
+its first sample, and the note need not be delayed.
+
+\begin{inthecode}
+The driver is \code{DamperDriver<T>}, and its method for the immediate lift is
+\code{DamperDriver::lift_now}. The period of the control tick is \code{kControlPeriod}. The host update
+service is in \file{core/include/pm/junctions/cluster.hpp} and \file{host_update.hpp}. A cluster has a
+single commit hook, which the driver owns while it is attached. A second client, such as a tension that
+changes at control rate, will need a dispatcher.
+\end{inthecode}
+
+\begin{howchecked}
+In \code{test_dampers.cpp} the case ``the damper wiring follows the control layer and T3 closes across
+engagement changes'' drives four keys through a scripted performance, with strikes off the tick grid,
+releases at release velocities from 0 to 127, sweeps of the half pedal, the sostenuto and a restrike.
+Over 15\,360 audited steps the energy balance T3 (Chapter~\ref{chap:proving}) closes to
+$6.8\cdot10^{-16}$ and every update books exactly zero parametric work. Each lift at a note-on lands on
+the sample of the note-on, and each update at a tick lands on a multiple of 32 of the absolute sample
+count. The case ``half-pedal and sostenuto set c as the control layer's engagement'' checks
+$c = (1 - \text{lift})\,c_\text{full}$ for all values from 0 to 127 of CC64, the controller of the sustain
+pedal. Finally, ``the output does not depend on how the host splits blocks'' holds for blocks of 1, 7, 32,
+128 and 1024 samples and for a mixed split, in the sample type of the build, on strings in banks of their
+own and on one run in a layout.
+\end{howchecked}
+
+\subsection{The bridge and the board}
+
+The strings end on the bridge, which carries their vibration into the soundboard. The bridge that is
+built today is divided into 16 segments, 6 in the bass and 10 in the treble, with 3 to 33 strings on
+each. A segment can move along two axes. We write $v_k$ for the velocity of its cap normal to the
+board, and $h_k$ for its velocity in the plane of the board, across the strings. The 16 segments
+together form $H = 32$ host rows. Each polarization of a string acts on the row of its own direction
+with weight 1, and the horizontal motion reaches the modes of the board through the rocking of the
+bridge. Behind the rows is the \emph{stand-in} for the soundboard, an analytic model of a simply
+supported orthotropic plate with 227 modes below $f_N = 1.5$~kHz. Above $f_N$, Kelvin-Voigt elements on
+every segment and axis load the bridge and drive a feedback delay network \cite{jot1991}, or FDN, of 32
+lines, a reverberator that takes the place of the dense high band.
+
+The second axis is there for the sake of the \emph{double decay} \cite{weinreich1977}. A note on the piano
+dies away quickly at first and then continues in a slow aftersound, and on this bridge it does so without
+any detuning between the polarizations. On the stand-in, the first partial of a C4 with one string, struck
+at velocity 90, decays at the first microphone with a $T_{60}$ of 2.68~s during the first second and with
+one of 11.99~s between 3 and 6~s.
+
+The stand-in will give way to a full modal board with every mode up to $0.45\,\fs$ and with a pair of
+ports for each string at the point where it lands, so that the bridge will have two host rows per string,
+or 468 in all \designed. The high-band elements and the delay network will leave the path of the board when
+the tests of the new one pass. Chapter~\ref{chap:board} treats the bridge, the stand-in and the full board
+in detail.
+
+\subsection{Case and action noise}
+
+Not every sound of a piano comes from its strings. A key that is struck hits its bed, the hammer falls
+back, and the mechanism of the pedals can be heard as they move. The engine is to produce these sounds
+from impacts on a resonating body, without samples. The body is a modal bank that represents the case, a
+placeholder with 64 modes between 80~Hz and 4~kHz, and rigid impactors strike it through Hunt-Crossley
+contacts of their own. Both have been built, as a separate assembly, and Section~\ref{sec:brd-case}
+describes them. What concerns us here is how they will be joined to the keys. The case can be struck at six
+ports along the keybed, at three on the rail and at one where the lyre of the pedals is attached. A key
+reaches its bed at the throw speed of its hammer divided by an action ratio of 5, a hammer returns with the
+speed at which the backcheck catches it, and there is an impactor for each of the three pedals.
+
+At present no key calls this assembly \designed. The builder of the full piano is to start the impact
+of a key when its hammer is thrown, that of a hammer when it is caught, and that of a pedal when it
+moves, and the energy of a caught hammer will then be booked as passed on to the case instead of
+dissipated. The case will not be coupled to the board. Their coupling along the rim is left to the
+milestone that deals with the materials of the instrument.
+
+\begin{inthecode}
+The bank is in \file{case_bank.hpp} and the impacts are in \file{case_noise.hpp}, as the class
+\code{CaseNoise}. The builder will call its functions \code{key_bottom}, \code{hammer_return} and
+\code{pedal_impact}.
+\end{inthecode}
+
+\begin{howchecked}
+Of the tests in \code{test_case_noise.cpp}, which Section~\ref{sec:brd-case} describes, two concern the
+keys. ``CaseNoise: louder key thump at ff (DESIGN.md L447, B20)'' finds that the peak force, the radiated
+energy and the peak pressure rise strictly over velocities 1 to 127. ``CaseNoise: the energy the M2
+backcheck discards is what hammer\_return puts into the case'' prepares the connection to the hammers.
+\end{howchecked}
+
+\subsection{Microphones and output}
+
+The sound of the two-axis key is taken by two virtual microphones (Section~\ref{sec:brd-output-today}).
+In every step each of them receives the far-field pressure that the modes of the board radiate, and the
+output of the delay network is added to it. A placeholder gain of 0.36 of full scale per pascal turns the
+pressure into a signal and puts a C4 struck ff at about $-6$~dBFS; the level will be calibrated when the
+full piano is assembled. The microphones have no propagation delay yet. Microphones that can be moved, the
+lid, and a separate output for each microphone are to come with the later work on radiation \planned.
+
+The engine facade, through which the plugin runs the engine, passes each of its outputs through the safety
+limiter of Section~\ref{sec:brd-output-limiter}. The two-axis key is not behind the facade yet, so its
+renders are not limited.
+
+% ===================================================================================================
+\section{The assembly in code}
+\label{sec:pno-code}
+
+\subsection{The assemblies}
+
+Three assemblies have been built so far. They serve for tests and benchmarks, and each joins the parts
+that were needed at the time it was written.
+
+\paragraph{A key on a lumped board.} The oldest is \code{StringKey}, the M2 key. It has one to three
+unison strings on one port of a lumped board, which is a single overdamped mode with a mass of 20~g, a
+resistance of 500~kg/s and a stiffness of $2\cdot10^5$~N/m. Both polarizations of a string act on this
+port, the horizontal one with the weight $\sqrt{0.1}$. The key can have a damper on every string, and it
+can be sub-stepped. Its output is the velocity of the board multiplied by the gain of the key table.
+
+\paragraph{A key on the two-axis bridge.} The assembly \code{BridgeKey} has one key on one segment of a
+two-axis bridge. The board behind the bridge is its own, by default the stand-in, and it has the
+high-band elements, the delay network and the two microphones as well. It accepts no damper.
+
+\paragraph{A chord.} The third, \code{KeyChord}, has up to 16 keys on one shared two-axis bridge, each
+of them at the host rate or sub-stepped, and solves them all in one cluster. The contacts that run at
+the host rate are found by one joint Newton iteration. It accepts no dampers either, and in place of
+microphones it gives out the volume velocity of the board. It was written to test sub-stepping on chords,
+and the benchmark of Section~\ref{sec:pno-substep} strikes this assembly.
+
+\paragraph{The piano.} The piano itself will be the fourth \designed. Its builder is to put 88 keys on
+one board, connect the dampers and the case, and calibrate the output. It will also prepare the piano
+for several threads, by ordering the strings according to the host row on which they stand, by keeping
+only the strings and contacts that are live in the loops of the solver, and by catching the hammers in
+a hook that runs once per sample.
+
+\subsection{Building a key}
+
+An assembly is built once, before it makes any sound. Its function \code{init(arena, spec)} takes all
+the memory that it will ever need from an \emph{arena} whose size has been computed beforehand, and
+nothing is allocated after that. The construction of \code{StringKey} shows the pattern that all the
+assemblies follow.
+\begin{enumerate}
+\item The specification is checked before anything is touched. An invalid field is refused by its name,
+and so are finite values that are so extreme that they rendered NaN before bounds were set.
+\item The board is built, as one mode with a mass, a resistance and a stiffness.
+\item The hammer is built, as one rigid-body mode at the rate $\fs$, or at $K\fs$ for a key that is
+sub-stepped $K$ times.
+\item For each unison string and each polarization a Craig-Bampton string is built, with the set of
+modes that belongs to the host rate, the weights of its interior ports and its constraint mode. The
+width of the hammer is then averaged into the port at the strike point, and if there is a damper the
+port of the felt is added with the full coefficient $c_\text{full}$.
+\item The cluster is put together from the bank of the board, the bank of the hammer, every string on
+its host row, and one contact for each string of the unison. The hammer and the contacts of a
+sub-stepped key go into a fast cluster of their own.
+\item The damper driver is connected to the commit hook, and the cluster is prepared, which factors
+the host block and builds the plan of its jobs. As a last step every felt is opened by the catching
+distance.
+\end{enumerate}
+
+The wiring of the strings and the felts takes a single loop in the fifth step, which we quote from
+\file{string_key.hpp}.
+
+\begin{lstlisting}
+    for (int i = 0; i < spec.unison; ++i) {
+      int sv = -1;
+      int sh = -1;
+      if (K > 0) {  // unattached in the fast cluster; their boundaries on the board at the host rate
+        sv = fast_.add_string(&strings_[2 * i]);
+        sh = fast_.add_string(&strings_[2 * i + 1]);
+        outer_[2 * i] = cluster_.add_substep_string(gi, sv, host, 0, 1.0);
+        outer_[2 * i + 1] = cluster_.add_substep_string(gi, sh, host, 0, wh);
+        if (outer_[2 * i] < 0 || outer_[2 * i + 1] < 0) return Status::out_of_memory;
+      } else {
+        sv = cluster_.add_string(&strings_[2 * i], host, 0, 1.0);
+        sh = cluster_.add_string(&strings_[2 * i + 1], host, 0, wh);
+        outer_[2 * i] = sv;
+        outer_[2 * i + 1] = sh;
+      }
+      const Term row[3] = {
+          {ph, 1.0}, {cc.string_port(sv, 0), -std::cos(theta)}, {cc.string_port(sh, 0), -std::sin(theta)}};
+      // The felt law was validated above, so only a full contact table fails here.
+      contacts_[i] = cc.add_contact(row, spec.hammer.felt_law());
+      if (contacts_[i] < 0) return Status::out_of_memory;
+    }
+\end{lstlisting}
+
+The vertical string hangs on the host row with weight 1, and the horizontal string with the weight
+\code{wh}, which is $\sqrt{0.1}$ here. The array \code{row} is the constraint row of the contact that
+we derived with the hammer. If the key is sub-stepped, its strings are added to the fast cluster
+without a host, and the group that connects the two clusters attaches their ends to the host row, so
+that the ends of the strings continue to move at the host rate (Section~\ref{sec:pno-substep}).
+
+Figure~\ref{fig:pno-key-structure} shows the parts of the two-axis key and their connections, together
+with the connections that are still to be made.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small,
+  box/.style={draw=builtc, thick, rounded corners=2pt, align=center, inner sep=3pt, minimum height=9mm},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  two/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick}]
+\node[box] (ham) at (0,0) {Hammer\\ rigid-body bank};
+\node[box] (felt) at (3.0,0) {Felt contacts\\ one per string};
+\node[box] (str) at (6.4,0) {Unison strings,\\ two polarizations\\ (Craig-Bampton)};
+\node[box] (rows) at (10.2,0) {Bridge rows\\ $v_k$, $h_k$};
+\node[box] (board) at (10.2,-2.3) {Board modes\\ (stand-in)};
+\node[box] (hb) at (6.4,-2.3) {High-band elements};
+\node[box] (fdn) at (6.4,-4.5) {FDN tail\\ (one-way)};
+\node[box] (mics) at (10.2,-4.5) {Two mics};
+\node[box] (lim) at (13.6,-4.5) {Safety limiter\\ (engine output)};
+\node[box] (drv) at (6.4,2.3) {Damper driver};
+\node[box] (ctl) at (3.0,2.3) {Control layer};
+\node[box] (case) at (0,-4.5) {Case bank and\\ impactors\\ (standalone)};
+\draw[two] (ham) -- (felt);
+\draw[two] (felt) -- (str);
+\draw[two] (str) -- (rows);
+\draw[two] (rows) -- (board);
+\draw[two] (rows) -- (hb);
+\draw[arr] (board) -- (mics);
+\draw[arr] (hb) -- (fdn);
+\draw[arr] (fdn) -- (mics);
+\draw[arr, designc, dashed] (mics) -- (lim);
+\draw[arr, designc, dashed] (ctl) -- node[above, font=\scriptsize] {frames} (drv);
+\draw[arr, designc, dashed] (drv) -- node[right, font=\scriptsize] {$c$ per tick} (str);
+\draw[arr, designc, dashed] (ctl) -| node[pos=0.25, above, font=\scriptsize] {throw (A5)} (ham);
+\draw[arr, designc, dashed] (ham) -- node[left, font=\scriptsize] {catch (A5)} (case);
+\draw[arr, designc, dashed] (case.south) -- ++(0,-0.5) -| node[pos=0.25, below, font=\scriptsize] {radiation to the mics (A5)} (mics.south);
+\begin{scope}[on background layer]
+\node[draw=black!30, fill=black!3, rounded corners=4pt, inner sep=6pt,
+  fit=(ham) (felt) (str) (rows) (board) (hb)] (cl) {};
+\end{scope}
+\node[anchor=north east, font=\scriptsize, text=black!60] at (cl.north east) {one cluster};
+\end{tikzpicture}
+\caption{One key on the two-axis bridge (\texttt{BridgeKey}). All the boxes are built. Solid arrows are
+the connections that \texttt{BridgeKey} has, and the two-headed ones are couplings that are solved
+together in every sample. Dashed arrows are connections that are still to be made, those of the control
+layer, the damper driver and the case by the builder of the piano (step A5). \texttt{BridgeKey} accepts no
+damper: the driver is part of \texttt{StringKey}, and only the tests feed a driver from the control layer.
+The limiter belongs to the engine facade, and this key is not behind the facade yet. The high-band
+elements and the FDN are to leave when the full modal board passes its tests.}
+\label{fig:pno-key-structure}
+\end{figure}
+
+\subsection{Running a key}
+
+Once a key has been built, the function \code{process(out, n)} advances it by $n$ samples. The loop
+that does this on a single thread is short, and we quote it from \file{string_key.hpp} as well.
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+    for (; k < n; ++k) {
+      [[maybe_unused]] const double e0 = sample_energy<Audit>();  // read only by the audit
+      observe_begin(obs, k, Audit);
+      cluster_.template step<Audit>();
+      const double caught = catch_hammers();
+      end_sample<Audit>(out, k, tel, e0, caught, obs);
+    }
+\end{lstlisting}
+\end{minipage}
+
+In every pass the cluster takes one step, a hammer is caught if it has moved far enough from the
+strings, and the outputs of the sample are written. The first line of the loop serves the energy books, and
+the second an observer, to which we come below. When the template parameter \code{Audit} is set, the
+stored energy is read before the step, and \code{end_sample} closes the balance
+\[
+  E^+ - E = W_\text{ext} - D - E_\text{caught} + W_\text{param} .
+\]
+The change of the stored energy on the left has to equal the work $W_\text{ext}$ done from outside,
+less the energy $D$ that the step has dissipated and the energy $E_\text{caught}$ of a hammer that the
+backcheck has taken out, plus the parametric work $W_\text{param}$ of a change made at control rate.
+The two sides must agree within $10^{-9}$ of the scale of the step in double precision, which is the
+bound of the test T3. Without the audit the same functions compute only the outputs and the telemetry.
+
+The work around the step has been put into functions because the loop above is not the only one that
+needs it. A key can also be bound to an \emph{executor}, the interface through which the core hands work to
+several threads (Chapter~\ref{chap:pools}). Its samples are then run as jobs of the cluster, whose hooks
+call the same three functions, in the same order, on the calling thread. A key that is run through jobs
+therefore gives the bits of the serial loop with any number of threads, which is the standard that we have
+called Level~0 (Section~\ref{sec:eng-threads}). To verify such a statement one has to compare the outputs
+before they are converted to single precision, since the conversion would hide most of the differences
+that the comparison is meant to find. For this purpose the outputs of every sample can be shown in
+double precision to an \emph{observer}. By default there is none, and the calls to it disappear when
+the code is compiled.
+
+\begin{inthecode}
+The assemblies are the class templates \code{StringKey<T>} in
+\file{core/include/pm/assemblies/string_key.hpp}, \code{BridgeKey<T>} in \file{bridge_key.hpp} and
+\code{KeyChord<T>} in \file{key_chord.hpp}. The gain at the output of the first is \code{output_gain}. A
+specification is checked by \code{invalid_field(spec)}, which returns the name of the first bad field,
+such as ``unison'', ``hammer.felt'', ``strings'' or ``damper''. The strings are of the class
+\code{CBString} and are set up by \code{configure_cb_string} and, for the felt, by
+\code{configure_damper}; \code{Cluster::prepare()} builds the plan. That nothing is allocated after
+\code{init} is a part of the test T5 for real-time safety (Chapter~\ref{chap:proving}).
+
+The three functions around the step are \code{sample_energy}, \code{catch_hammers} and
+\code{end_sample}, and the hooks that call them are \code{at_sample_begin}, \code{after_tail} and
+\code{at_sample_end}. How an assembly runs through jobs is described in
+\file{core/include/pm/assemblies/assembly_process.hpp}. The default observer is
+\code{NoSampleObserver}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The life of a note}
+\label{sec:pno-life}
+
+We can now follow a note through the instrument. Let it be middle C, struck as hard as a MIDI keyboard
+allows, held for a few seconds and then released, with no pedal down. Figure~\ref{fig:pno-life} shows
+the stages through which it passes. Nearly every mechanism in the story has been built, but no single
+assembly has all of them yet, and some of the links between them are still to be made by the builder of
+the piano \designed. We tell the story as it will run in the complete instrument, and say at the end
+which of the links exist today.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  ev/.style={draw=black!35, rounded corners=1.5pt, fill=white, align=left, text width=2.35cm,
+    inner sep=2pt},
+  head/.style={font=\scriptsize\bfseries, align=center, text width=2.5cm}]
+\foreach \y/\name in {0/{MIDI, control}, -1.25/Damper, -2.5/Hammer, -3.75/Strings,
+  -5.0/{Bridge, board}, -6.25/Output}
+{
+  \node[anchor=east, align=right, text width=1.6cm] at (-0.15,\y) {\name};
+  \draw[black!12, line width=5mm] (0,\y) -- (14.0,\y);
+}
+\node[head] at (1.35,0.95) {note-on, sample $n_0$};
+\node[head] at (4.15,0.95) {felt contact, a few ms};
+\node[head] at (6.95,0.95) {rebound, ringing};
+\node[head] at (9.75,0.95) {note-off, sample $n_1$};
+\node[head] at (12.55,0.95) {decay to silence};
+\node[ev] at (1.35,0) {decode; 14-bit velocity; touch curve $\to v$};
+\node[ev] at (1.35,-1.25) {lifted at $n_0$};
+\node[ev] at (1.35,-2.5) {thrown at $v$; two samples of travel};
+\node[ev] at (4.15,-2.5) {felt compresses; Newton each sample};
+\node[ev] at (4.15,-3.75) {modes driven at the strike point};
+\node[ev] at (4.15,-5.0) {reactions on the host rows};
+\node[ev] at (6.95,-2.5) {caught 1 cm below the string};
+\node[ev] at (6.95,-3.75) {two polarizations, unisons beat};
+\node[ev] at (6.95,-5.0) {board modes; FDN above $f_N$};
+\node[ev] at (6.95,-6.25) {two mics; limiter};
+\node[ev] at (9.75,0) {release velocity $\to$ ramp 30--100 ms};
+\node[ev] at (9.75,-1.25) {engagement rises, set per 32-sample tick};
+\node[ev] at (12.55,-3.75) {damped $T_{60}$ 0.5 s (A0) to 0.1 s (F6); then sleep at rest (A4, designed)};
+\draw[-{Stealth[length=2mm]}, thick] (0,-7.0) -- (14.1,-7.0) node[below left] {time, not to scale};
+\end{tikzpicture}
+\caption{The life of one note. The lanes are the parts of the instrument and the columns the stages of
+the note, so the figure shows what changes and when. In every sample the lanes of the damper, the
+hammer, the strings and the bridge are solved together inside one step of the cluster. The control layer
+acts between steps, at events and control ticks, and the output is read after each step.}
+\label{fig:pno-life}
+\end{figure}
+
+\subsection{From the key to the hammer}
+
+The note begins as a message of a few bytes. The plugin host delivers it together with a block of audio
+to be filled, and marks it with the sample $n_0$ at which the key was struck. The engine facade renders
+the block up to that sample and only then hands the message on, so that a note begins at its own sample
+wherever the boundaries of the blocks happen to fall (Chapter~\ref{chap:control}). The control layer
+reads from it the number of the key and the velocity, whose seven bits a preceding message can extend to
+fourteen. As a fraction $u$ of full scale the velocity then passes through the touch curve
+$v = v_\text{min}(v_\text{max}/v_\text{min})^{u^\gamma}$, whose exponent $\gamma$ is 1 by default. The
+result is the speed of the hammer, which lies between 0.5~m/s for the softest touch and 6~m/s for the
+hardest unless these limits are changed. Our note has $u = 1$ and receives the full 6~m/s.
+
+This is the last time that the velocity of the message is used. What enters the instrument is a hammer
+of 8.0~g moving at 6~m/s, with a kinetic energy of 0.14~J. A softer note would differ from ours in
+nothing but this speed, so whatever difference we hear between the two has to arise in the mechanics
+that follow.
+
+Two things happen at the sample $n_0$. The damper of the key is lifted, at once and without waiting for
+a control tick, so that the hammer never strikes a damped string. Then the hammer is thrown, from a
+distance of two samples of travel below the nearest of its strings, which at this speed and at 48~kHz is
+0.25~mm.
+
+\subsection{The contact}
+
+Two samples later the felt meets the strings and begins to be compressed. From now until the hammer
+leaves them again, every sample poses the same circular problem. The force of the felt depends on how
+far the hammer has advanced relative to each string, the motion of the string depends on this force and
+on what its end on the bridge is doing, and the bridge responds to all the strings that stand on it at
+once. The cluster finds the forces and motions that satisfy all of these relations together. Everything
+except the felt is linear and can be condensed into a few numbers, and with these a Newton iteration finds
+the forces of the contacts (Chapter~\ref{chap:junctions}). Other hammers that are in contact at the same
+time, as in a chord, are part of the same iteration, except on those keys, of which our C4 is one at
+48~kHz, whose contacts are solved at a higher rate of their own (Section~\ref{sec:pno-substep}).
+
+The force that comes out of this solution drives the modes of the three strings, each in proportion to
+its weight at the strike point. A partial that has an antinode near the hammer receives much, and the
+eighth partial, which has a node at one eighth of the length, receives nothing. The strings push back.
+A transverse wave travels along a string of C4 at the speed $2Lf_1$, or about 324~m/s, so the part of
+the disturbance that runs toward the near end of the string, 7.75~cm away, is reflected there and is
+back at the hammer after about half a millisecond, long before the contact is over. These reflections,
+together with the elasticity of the felt, stop the hammer and throw it back. No rule in the engine says
+how long the contact should last or what shape its force should have.
+
+How long it does last has a decisive influence on the sound. Felt becomes stiffer as it is compressed,
+so that a fast hammer meets a stiffer spring and is thrown back sooner. On a C4 with a single string the
+contact lasts 4.21~ms at velocity 10 and only 2.98~ms at velocity 127. The three strings of the
+complete key push back harder on the same hammer, and at velocity 127 they shorten the contact to
+1.85~ms. A short pulse contains higher frequencies than a long one. The hard blow therefore excites
+partials that the soft one leaves almost at rest, and the note is brighter as well as louder. We shall
+see in Chapter~\ref{chap:control} that the dynamics of the instrument need no other help than this.
+
+\subsection{Strings, bridge and board}
+
+The other part of the disturbance runs toward the bridge. It has seven eighths of 0.62~m to travel,
+which takes 1.7~ms, or about 80 samples. In the engine there is no delay line in which such a wave could
+be stored, and nothing travels. The modes of the string all start at the blow, with phases that cancel
+one another at the bridge, and because each oscillates at a frequency of its own it takes them those 80
+samples to come into step there. The travel of the wave is contained in the frequencies of the modes,
+and so is the slight dispersion that the stiffness of the string adds to it.
+
+When the wave arrives, the strings begin to pull on the bridge. Each polarization acts on the host row
+of its own direction, the vertical one with nearly all of the force, and the solution for these rows
+couples every string, both polarizations and all the modes of the board in the same sample, with no
+delay anywhere between them. The bridge moves, and with it the board and the ends of all the other
+strings. If the damper of another key is up, its strings can take up energy at the frequencies that
+they share with the note. This is the sympathetic resonance for which one of the acceptance tests looks
+(Section~\ref{sec:pno-tests}).
+
+At about the same time the force of the felt falls to zero, and the hammer leaves the strings. It moves
+away freely until it is 1~cm from them and still receding, and there the backcheck catches it. The energy
+that it has kept is booked as dissipated, and the hammer comes to rest, ready for the next blow.
+
+\subsection{The decay}
+
+What took a few thousandths of a second to begin now needs many seconds to die away. No force acts on
+the strings any more except at their ends. Part of their energy goes into losses of their own, and the
+rest passes through the bridge into the board, which radiates some of it as sound. The vertical motion,
+to which the bridge yields more easily, loses its energy quickly and the horizontal motion slowly, and
+the note accordingly falls fast at first and then settles into its long aftersound. With three strings
+there is a slow beat as well. At this pitch one cent is a difference of 0.15~Hz, so strings that are a
+cent apart drift out of step and back again in 6.6~s.
+
+In every one of these samples the motion of the modes of the board is turned into the pressure at two
+microphones, to which the delay network adds what lies above the modal range of the board. This is the
+sound of the note. In the complete instrument it will pass through the limiter of the engine facade
+before it reaches the plugin host.
+
+\subsection{The release}
+
+At a sample $n_1$ the key comes up. The message that reports it has a velocity of its own, which says
+how fast the key was released, and the control layer turns this velocity into the time that the damper
+takes to fall: 100~ms at release velocity 0, 54.5~ms at 64 and 30~ms at 127. During the fall the
+engagement of the damper rises from 0 to 1 along a smooth curve that begins at the sample of the
+release. The curve is read once in every control tick, so that in a fall of 54.5~ms the dashpot reaches
+its full strength in some eighty small steps. Had the sustain pedal been down, the damper would have
+stayed up and the note would have gone on, as the notes from F\#6 upward always do. Their keys have no
+dampers, and they ring until they have died away by themselves.
+
+With the felt at rest on them the strings are soon silent. For C4 the table of the dampers asks for a
+$T_{60}$ of 0.20~s, and the damped strings decay at roughly this rate; how roughly can be judged from
+A0, whose first partial takes 0.595~s where the table asks for 0.5~s. The note has now ended for the
+listener but not for the computer, which goes on advancing the modes of the three strings although
+hardly anything is left in them. Stopping this work when the instrument is silent is the purpose of
+string sleep (Section~\ref{sec:pno-sleep}), the one mechanism in this account that has not been built.
+
+\subsection{The links that exist today}
+
+We have told the story as if one instrument could play it from beginning to end. Today its stages are
+spread over several assemblies. The key on the lumped board has the damper and its driver, but it is not
+connected to the control layer. When it is struck by a velocity it applies the touch curve itself, and
+with the default curve and a velocity of seven bits it gets the same speed as the control layer to the
+last bit. The control layer in its turn throws hammers and moves dampers only in the tests, where it plays
+a scripted performance on a miniature piano of four keys, half pedal and sostenuto included. On the
+two-axis bridge a key has the rocking, the stand-in for the board, the delay network and the microphones,
+but no damper. The case is an assembly by itself, and although the facade and its limiter work, the engine
+behind them is StubPiano (Section~\ref{sec:pno-stub}). It is for the builder of the piano to bring all
+this together. It must deliver the throws and the engagements of the control layer to 88 keys on one
+bridge, connect the case, so that the key is heard as it reaches its bed and the hammer as it falls back,
+and give the whole the interface that the facade expects.
+
+\begin{inthecode}
+The control layer passes a note-on to the instrument as a \code{HammerThrow}. The damper is lifted by
+\code{DamperDriver::lift_now} and the hammer thrown by \code{strike(v)}. A key can also be struck by
+\code{StringKey::strike_velocity}, which uses \code{HammerSpec::speed_for_velocity}. That this agrees
+with the control layer is checked in \code{test_control.cpp}, by the case ``with no CC88 and gamma 1 the
+touch curve is speed\_for\_velocity bit for bit''.
+\end{inthecode}
+
+% ===================================================================================================
+\section{Top-octave sub-stepping}
+\label{sec:pno-substep}
+
+The contact of a hammer lasts a few milliseconds in the middle of the keyboard and much less in the
+treble. With the unisons of the key table, a contact at ff and at 48~kHz lasts 52 samples at C6 and 43
+at F6, but only 34 at C7 and 23 at C8. A pulse that is sampled so coarsely is wrong in its upper bands, on
+a C7 by almost 10~dB in the worst of them, and the keys concerned therefore compute their contacts at a
+higher rate than the rest of the instrument. Section~\ref{sec:str-substep} derives the scheme. We recall
+its outline here and then ask which keys need it and what it costs.
+
+We call the step $T$ at which the instrument runs the \emph{host step}. A sub-stepped key divides it
+into $K$ equal sub-steps of length $\tau = T/K$, in which it advances its hammer, the modes that its
+strings have when their ends are held fixed, its contacts and its dampers. Everything else continues
+to run at the host step. This includes the state of the ends of the strings, so the division
+introduces no new state, and no spurious mode can appear at the border between the two rates. The border
+is crossed without a delay and without a loss or gain of energy, and for $K = 1$ the scheme is the
+ordinary step of Chapter~\ref{chap:strings}, written in other variables.
+
+The number of sub-steps is chosen offline for each key and rests on measurement. For every key and every
+supported sample rate, a strike at ff is rendered with $K$ sub-steps and with $K = 16$ at the same host
+rate, and the error in the worst frequency band is called $e(K)$. The key takes the smallest $K \le 8$ for
+which $e(K)$ does not exceed a tolerance $e_\text{tol}$. The tolerance is 1~dB at present, and it is a
+parameter, so that a stricter choice later will change a table and no code. At 48~kHz the rule sub-steps
+48 of the 88 keys, most of them with $K = 2$ (Table~\ref{tab:str-selection}). The keys D7 to G\#7 need
+$K = 3$, and A7, A\#7 and C8 need 4. The worst key is B7, whose error is $e(1) = 12.3$~dB without sub-steps
+and still $e(4) = 1.25$~dB with four, so that it takes five. The model used in the design had predicted
+24 keys in all. Measured, the number is twice as large, because many keys exceed the tolerance by very
+little, and only in the band from 8 to 12~kHz, which lies about 31~dB below the loudest band. C4 is one of
+them, with $e(1) = 1.19$~dB and $e(2) = 0.26$~dB.
+
+\begin{inthecode}
+A sub-stepped key is a \code{SubstepGroup} (\file{core/include/pm/junctions/substep.hpp} and
+\file{cluster_substep.hpp}), whose fast side is a cluster of its own that runs at $K\fs$, so that the
+contact solver of Chapter~\ref{chap:junctions} works there without any change. While no contact can
+close, the $K$ sub-steps of a string are combined into one map of its modes. For a string with an
+engaged damper, which couples the modes to one another, this is the \emph{collapsed coupled map}, and
+it too is exact. The table of $K$ is in \file{substep_table.hpp} and is generated by
+\code{pmtools.analysis.substep_table}. The benchmark of the worst block, to which we now turn, is
+\code{BM_TopChordFF}.
+\end{inthecode}
+
+\begin{howchecked}
+Section~\ref{sec:str-substep} describes the tests. In \code{test_substep.cpp}, ``Sub-stepping: K = 1
+renders ADR-0001's step'' compares the motion of the board under a C7 with one string, in double
+precision, with that of the ordinary step, and finds them within $3.9\cdot10^{-14}$ of the peak.
+``Sub-stepping: the T3 matrix'' closes the energy balance within $6.3\cdot10^{-14}$ over 324
+configurations, in none of which a solution fails. Measured against a render at 192~kHz, the error in the
+level of C7's bands is 9.93~dB at 48~kHz, 2.31~dB with $K = 2$ and 0.70~dB with $K = 4$.
+\end{howchecked}
+
+The cost of sub-stepping shows in the worst block, the one in which several of the top keys are struck
+together. The benchmark for this case strikes the $n$ highest keys at ff at the start of a block of
+128 samples, which lasts 2.667~ms, on the stand-in for the board and with nothing else playing. In double
+precision, which is the default, the block takes on average 78\% of its own duration for five keys, 116\%
+for eight and 146\% for ten. In the single-precision build in which sub-stepping was first measured the
+shares were 58\%, 88\% and 111\%, and 67\%, 107\% and 132\% after the corrections that followed its
+review. Eight such keys therefore miss the deadline on one core even when they are played alone. This
+has not led to a cheaper model. Budgets are treated as targets for the work of optimization
+(Section~\ref{sec:pno-budget}), and the design of the parallel engine divides the sub-stepped keys of
+a chord among the cores.
+
+% ===================================================================================================
+\section{String sleep}
+\label{sec:pno-sleep}
+
+Most strings of a piano are silent most of the time, and it is natural to want to stop computing them.
+Section~\ref{sec:str-sleep} has described \emph{string sleep}, a design for doing this without changing
+the sound \designed. Each of the 468 strings is to have a sleep state of its own, and so is each host
+bank. A string that sleeps will be held at \emph{absolute rest}. It will begin every step at rest at the
+current position and velocity of the bridge, obey the equations of the awake string during the step, and be
+returned to rest at the end of it, and the energy that this removes will be booked as dissipation. Seen
+from the bridge, such a string is a passive combination of a mass, a dashpot and a spring, with the same
+$Z_s$, $G_i$ and $Y_{ij}$ as when it is awake, so that no matrix of the bridge or of the contacts will
+change when a string falls asleep or wakes. The energy that is discarded can never be negative, and the
+string can be woken at any sample without an error.
+
+A sleeping string does not respond to the bridge quite as a ringing one would, and the design has to
+make sure that this error cannot be heard. A string may sleep only behind a \emph{bridge gate}, which
+examines the motion of each host row and admits sleep on it only while the error of the sleeping
+strings stays below the equivalent of $-110$~dBFS. The gate is strict on purpose, and as a consequence
+no string sleeps while anything sounds, so that ordinary playing costs at least as much as a piano in
+which all strings are awake. What sleep will save is the work of an instrument that is silent. In the
+order of work it follows the executor of the parallel engine, so that it can be built on the parallel
+step at once.
+
+% ===================================================================================================
+\section{The cost of the piano}
+\label{sec:pno-budget}
+
+\subsection{Budgets and measurements}
+
+The project set the piano a budget before any of it was built. At 48~kHz and with buffers of 128 samples,
+typical playing was to take 25\% of one desktop core, and dense chords at ff with the pedal down 70\%
+(Section~\ref{sec:eng-budget}). One core has 20.83~$\mu$s for each sample at this rate. The measurements
+that followed as the model grew are the reason why the milestone that builds the piano now includes a
+parallel engine. Table~\ref{tab:pno-cost} collects them, each with its scene, its source and the precision
+of the build. They do not form a single series, because the scenes differ. The one that recurs most often
+is the \emph{typical scene} of Section~\ref{sec:eng-double-cost}, the 468 strings of the piano, all awake,
+on a board of 32 rows and 300 modes, with the pedal up and eight keys held, so that the dashpots of 308
+strings are engaged.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xrl@{}}
+\toprule
+Scene and state (source) & $\mu$s per sample & share of a core \\
+\midrule
+230 strings, 48-mode cap, 16-port board, all awake, before the layout; float (PROGRESS.md open
+question 10) & 35.9 & 172\% \\
+The same after the contiguous layout, step L; float (ADR-0002 section 2) & 15.43 / 15.88 & 74\% /
+76\% \\
+Every string awake, estimated with the two-axis bridge: the least that typical playing costs under the
+strict gate of string sleep, before the dampers' dashpots (about 5.5--22\% more), contacts, the FDN and
+sub-stepping (ADR-0002 3.9 and Q2) & --- & 88--99\% \\
+\code{BM_DamperTypical/0}: 468 strings, pedal up, 8 keys held, every string awake, dashpots engaged;
+float; at A3's merge (1c1b5e9) & 36.1 & 173\% \\
+The same after the dampers' cost work; float (393d17b) & 21.56 / 22.03 & 103.5\% / 105.8\% \\
+The typical scene (ADR-0003 3.1, \code{BM_DamperTypical/0}'s) in double, after P5's kernels
+written for double; benchmark session of 2026-12-19, at a 1-minute load near 5 (the protocol asks for
+less than 2) & 32.48 / 32.59 & 156\% / 156\% \\
+\bottomrule
+\end{tabularx}
+\caption{The piano's cost as measured on the M2 Pro (min / median where two values are given).
+The shares of the fourth and last rows are computed here from the times and the period of
+20.83~$\mu$s; the others are the sources'.}
+\label{tab:pno-cost}
+\end{table}
+
+Two of the changes in the table call for an explanation. When the dampers were first built they brought
+the typical scene to 36.1~$\mu$s, chiefly because the compiler had vectorized the loops for strings with
+three ports badly (Section~\ref{sec:jun-damper-cost}). The cost came down when these strings were given a
+fused kernel, which does all the work in one pass with loops over four lanes, when the terms of the
+dashpots were moved into contiguous records, and when the efforts at the interior ports were cleared inline
+instead of by one library call per string. The other change is the move from single to double precision. On
+the typical scene a plain recompilation in double precision took 2.14 times as long. Once the string
+kernels had been written for double precision the factor was 1.56, somewhat less than the 1.7 that had been
+expected.
+
+\subsection{The meaning of the budgets}
+
+A model that exceeds its budget several times over could be simplified until it fits. The project treats
+the budgets instead as targets for the work of optimization, which goes on alongside the physics
+(Section~\ref{sec:eng-budget-decisions}). The numbers themselves are provisional. They are to be revised
+once the assembled piano has been measured, and until then the performance test only reports against them
+and rejects nothing but regressions.
+
+With several threads a share of one core no longer says enough. Each scenario is now described by two
+numbers, both taken on the reference machine at 48~kHz with blocks of 128 samples. The \emph{deadline} is
+the wall-clock time of the worst block as a share of the duration of the block, and it tells us whether the
+sound will be interrupted. The \emph{CPU} is the mean processor time summed over all participants,
+spinning included, and is given in cores. The cost on a single thread is still reported, as the reference
+for offline rendering and for the Cortex-M7.
+
+A scene that misses its target is rendered offline until it has been made to fit, and the report on the
+assembled piano will say of every scenario by how much it misses. The memory that a sample touches, its
+working set, is treated in the same spirit. It is reported for each scene and rate and decides how many
+participants a scene needs, but it is not a limit on the model.
+
+\subsection{The benchmark gate}
+
+A \emph{benchmark gate} rejects a change that makes the engine slower. The acceptance test for
+performance asked for one from the beginning, in the form of a job in continuous integration that
+would flag regressions above 15\%. In practice there was none at first, because no baseline had been
+recorded and the comparison was not set to fail. There is a difficulty of principle as well. A gate
+needs a machine whose timings can be compared from one commit to the next, and a hosted runner, which the
+integration service lends for the length of a job, is not such a machine. The gate has therefore been
+moved to the reference machine.
+
+Two of its parts are built. One is the baseline, a file with the results of the whole benchmark suite,
+run on the reference machine with five repetitions. The other is the comparison, which takes the median
+real time of each benchmark. In its strict mode it fails if one of them has become more than 15\%
+slower or if there is nothing to compare; otherwise it only reports, and this is how the hosted runners
+use it. Two further parts are still to come \designed. The local script that runs the project's checks
+is to include the benchmarks by default, and to turn on the strict mode whenever the machine is the one
+that recorded the baseline; today they are outside its default list and are only reported. A separate
+check is to measure the scenarios of the performance test against the budgets themselves.
+
+\begin{inthecode}
+The baseline is \file{bench/baseline.json}, with a description of the machine but not its name. It was
+first recorded in double precision on 11 December 2026, with 210 benchmarks and a spread between runs of
+less than 5\%, and again on 19 December, after the kernels had been written for double precision, with
+215. The comparison is \file{bench/compare.py}, whose strict mode is set by \code{PM_BENCH_STRICT=1}. The
+local script is \code{scripts/ci_local.sh}, with the job \code{bench}, and the check against the budgets
+is to be \file{bench/check_budgets.py}. A related script, \file{bench/check_counters.py}, exists already
+and keeps the names of the benchmarks stable.
+\end{inthecode}
+
+% ===================================================================================================
+\section{A substitute behind the plugin}
+\label{sec:pno-stub}
+
+PM Piano can be loaded into a plugin host today. It is built in three formats and passes its
+validators, but there is no piano to put into it yet. In place of one it has a small engine called
+StubPiano, which plays a quiet sine tone for every key that sounds. It involves no physics and is not
+meant as an instrument. Its purpose is to show that MIDI, audio buses, parameters and state reach the
+engine from a plugin host.
+
+It plays the keys 21 to 108 in equal temperament with A4 at 440~Hz, except that a key whose pitch is at or
+above $0.45\,\fs$ stays silent. A note-on raises the amplitude of its key linearly within 5~ms to
+$0.05 \times \text{velocity}/127$, which is about $-26$~dBFS at velocity 127, and a note-off lets it
+fall to zero within 50~ms. While the sustain pedal is down, that is, while CC64 is at or above 64, this
+release is deferred. When CC64 falls below 64, or when CC121 resets the controllers, the keys that the
+pedal was holding are released. CC123 releases every key, and CC120 silences every key at once. The tone is
+produced by a rotating phasor with the components $c$ and $s$, which is multiplied in every sample by
+$g = 1.5 - 0.5(c^2 + s^2)$ to keep its magnitude at 1. Each key is mono, and both outputs carry the sum.
+
+Of the parameters of PM Piano, two have an effect. One is the output gain, which scales the output. The
+other is a monitor for the \emph{sidechain}, a second audio input to which a plugin host can send the sound
+of another track. It adds this input to the output, so that the routing can be checked by ear in a plugin
+host although the plugin itself does no signal processing. Each of the two passes through a one-pole
+smoother of 10~ms, which starts at the sample at which a change takes effect. The remaining parameters are
+stored and have no effect. Because everything is computed sample by sample, the output is the same to the
+last bit however the stream is divided into blocks.
+
+A plugin was built around so modest an engine because the shell of a plugin does not depend on the
+physics inside it. Its construction, its validation, the format of its saved state and the stable
+identifiers of its parameters could all be settled and reviewed while the piano was still being
+designed, and the timing rules of the engine facade could be tested on a simple instrument. The engine
+is named in a single line of the plugin's source, so that exchanging it will be a small change. One
+step of the plan builds the piano, and a later one puts it behind the plugin and validates the result
+\designed.
+
+\begin{inthecode}
+StubPiano is in \file{core/include/pm/engine/stub_piano.hpp} and \file{core/src/stub_piano.cpp}.
+The line that names the engine is \code{using PianoEngine = pm::engine::StubPiano;}, in
+\file{plugin/piano/piano_plugin.hpp}. The two parameters are \code{output_gain_db} and
+\code{sidechain_monitor}.
+\end{inthecode}
+
+\begin{howchecked}
+The cases in \code{test_engine.cpp} are ``StubPiano plays A4 at 440 Hz and its peak level at every
+supported rate'', ``StubPiano: every key at every rate stays finite; keys at or above 0.45 fs stay
+silent'', ``StubPiano: sustain holds, releases fade to silence, CC120, CC121 and CC123'', ``B28
+StubPiano: output gain and the sidechain monitor, each change at its sample'' and ``StubPiano takes the
+whole PM Piano table, by index and by ID; values survive prepare''. The tests of the facade's timing
+rules, among them ``the output does not depend on how the stream is split into blocks'', also run on
+StubPiano. With the limiter behind it, it takes 0.749, 5.80 and 42.64~$\mu$s per block of 128
+samples with 0, 10 and 88 keys sounding (\code{BM_EngineStub}).
+\end{howchecked}
+
+% ===================================================================================================
+\section{The design decisions}
+\label{sec:pno-decisions}
+
+The design of the piano is laid down in the decision record ADR-0002, ``Piano assembly (M3)'', which
+was accepted on 5 December 2026. The record covers the sleep of strings, the two-axis bridge, the
+loading of the bridge by the high band, sub-stepping and the benchmark gate. It also fixes the scope of
+the milestone, lists the tests that are to prove each part, and puts the questions that had to be
+decided first. Some features of the instrument would look arbitrary without these decisions, and we
+collect them here. The record starts from seven that were taken on 1 December 2026, when the first
+three milestones were reviewed. Table~\ref{tab:pno-decisions-1201} lists them and says what became of
+each.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Question & Decision (2026-12-01) & What became of it \\
+\midrule
+ADR-0001 & accepted as written & the numerical core of Chapters~\ref{chap:modes}--\ref{chap:junctions} \\
+String sleep & each string and each host owns its sleep state; a group rule by default, an
+independent policy kept for tests & ADR-0002 section~3: absolute rest behind a bridge gate
+(Section~\ref{sec:pno-sleep}), \designed{} \\
+Piano cost & the contiguous-mode layout with segmented reductions, benchmarked before the keyboard
+is built on it & built as step L (d423ea6) \\
+Horizontal polarization & a separate horizontal bridge degree of freedom per segment (16 to 32
+rows), for the sake of accuracy & built as step A1 \\
+Board above its modal range & a passive resistance per segment feeding a high-band FDN & built in
+A1 and I6, then superseded on 2026-12-06 by the full modal board (ADR-0004, \designed) \\
+Top octave at 48~kHz & the most accurate option: keys whose hammer contact
+is under-resolved run internally at a higher rate & built as step A6
+(Section~\ref{sec:pno-substep}) \\
+Benchmark gate & the baseline comes from the reference machine, an Apple M2 Pro, and
+\file{scripts/ci_local.sh} enforces it; GitHub Actions only reports & partly built (Section~\ref{sec:pno-budget}) \\
+\bottomrule
+\end{tabularx}
+\caption{The decisions from which ADR-0002 starts, and their fate.}
+\label{tab:pno-decisions-1201}
+\end{table}
+
+Four more were added once the designs had been written. The engine is licensed under the AGPL, version
+3.0 or later, and uses JUCE under the AGPLv3 option of that library's own license. JUCE 9.0.6 takes the
+place of JUCE 8, which the design document had named. The names of the plugin, its AU codes and its
+bundle identifier are placeholders until an identity has been chosen for it. The contiguous layout of
+the modes, finally, had already been merged by then.
+
+The record itself put thirteen questions, Q1 to Q13, which were answered on 5 December 2026.
+Table~\ref{tab:pno-decisions-1205} gives the answers that shape the piano, together with the later
+decisions that changed two of them.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Q & Answer (ADR-0002 section 11) \\
+\midrule
+Q1 & Strings sleep at absolute rest, not with frozen modes (amends ADR-0001 section 8, item 1). \\
+Q2 & (a) The strict bridge gate is the default; (b) a \texttt{sleep\_tolerance\_db} parameter, off,
+for experiments once an error measure exists; (c) DESIGN.md's piano budgets are revised after step
+A8 measures the assembled piano; until then the piano part of T19 reports against them and gates
+regressions only. \\
+Q3 & The physical damper, a dashpot over the felt's span, Tier B per control tick with the lift at
+the note-on sample. Two addenda of 2026-12-06: the damper port's weights are warp-compensated by
+default; and every damped key has physical dampers, whatever their cost, with the per-mode loss and
+any per-register mix withdrawn. \\
+Q4 & T9's damped half becomes ``at least 20~dB below the held-C3 run, and C3's partial~2 at least
+30~dB below the held run's''. \\
+Q5 & The horizontal degree of freedom couples by rocking through the board modes; polarization
+detune default 0.0; a signed hammer tilt. \\
+Q6 & High-band elements and FDN accepted as proposed; then on 2026-12-06 replaced by the board's full
+modal set up to the top of the audio band, for accuracy and without a statistical stand-in (designed
+in ADR-0004). \\
+Q7 & Board-case coupling at the rim deferred to M10. \\
+Q8 & Sub-stepping tolerance $e_\text{tol} = 1$~dB with integer $K \le 8$, kept a parameter; hammer
+width in M3. \\
+Q9 & The safety limiter in M3; piano-string tension modulation in M4. \\
+Q11 & One joint Newton over all active contacts, as ADR-0001 5.4 accepted it, chosen for its
+accuracy; the per-key solve the ADR proposed is withdrawn. \\
+Q12 & The sub-stepping scheme of ADR-0002 6.2--6.6, with its amendment to ADR-0001 section 1. \\
+Q13 & No hammer-return contact with the case for sub-stepped keys in M3; the interface has to be
+approved before it is built. \\
+\bottomrule
+\end{tabularx}
+\caption{ADR-0002's answers (2026-12-05) that shape the piano. Q10, the plugin's identity, was
+settled earlier as placeholders.}
+\label{tab:pno-decisions-1205}
+\end{table}
+
+The answers that changed did so because of two rules that the project adopted on 6 December 2026. By the
+first, the most accurate physical model is built whatever it costs, and the work of making it fast goes
+on alongside, never deferred. The second is the rule on budgets of Section~\ref{sec:pno-budget}, that
+they are targets for this work and never a reason to simplify the model. Two more decision records, both
+accepted on 7 December 2026, carry the rules out. ADR-0003 designs the parallel engine and ADR-0004 the
+full modal board. A third, ADR-0005, was accepted on the same day and deals with modes that are driven
+away from their poles. It makes the level of each mode exact where its role needs it, at its resonance
+or far below it, by a factor that is computed at plan time and costs nothing at run time; so far only
+the ports of the dampers take it. The change of the whole audio path to double precision, which removes
+the measurable errors of single precision at the cost that we have seen, was also decided on that day.
+
+The record also says what the milestone leaves to later ones. Tuning and the parameters that change at
+control rate belong to M4, the injection of an external signal in resonator mode to M5, and
+preparations to M6. The finite-element and wood tables, the lid, the movable microphones and the
+calibration are part of M10, and the HQ mode, presets and the WebView interface part of M11. Noise from
+the felts of the dampers, the CLAP format and a model with 97 keys are left for later. The SIMD layer took
+the opposite way, since ADR-0003 moved it forward from M11 into M3.
+
+% ===================================================================================================
+\section{The plan for the piano}
+\label{sec:pno-steps}
+
+The project is planned in twelve milestones, M0 to M11, each of which ends in a review, and the piano
+is the fourth of them, M3, ``Piano v0''. Before it came M0 (``Scaffold''), M1 (``Modal core'') and M2
+(``Contact and first string''), the last of which built the strings, the hammer and the lumped board
+of one key. After it come M4 (``Control''), M5 (``Resonator mode''), M6 (``Preparations''), M7 to M9
+(percussion, the cymbal spike and winds), M10 (``Materials and calibration'') and M11 (``Ship'').
+
+As the plan has stood since 7 December 2026, when ADR-0003 and ADR-0004 amended it, M3 asks for 88 keys
+with unisons, dampers and pedals, on an explicit bridge with the analytic orthotropic stand-in for the
+board, the strings being coupled at the points where they land. It also asks for case noise, for MIDI,
+and for the PM Piano plugin in the formats VST3, AU and Standalone with JUCE's generic editor, and for
+the parallel step of the cluster, the SIMD layer in its scalar and NEON forms, and pools of worker
+threads for the plugin and the renderer. The milestone is complete when four of the acceptance tests
+pass, namely T9 (sympathetic resonance), T18 (plugin validation), the piano part of T19 (performance)
+and T21 (thread-count invariance), and when the plugin has been tested in Ableton Live.
+
+ADR-0002 divided this work into steps, whose labels are used throughout the project's records. The
+steps I1 to I8 were independent of the record and could be carried out while it was under review. G
+stands for its approval and L for the contiguous layout of the modes. The steps A1 to A9 build the
+assembly in order. To these ADR-0003 added the steps P1 to P6 of the parallel engine and made some of
+the others wait for them: A4 depends on P3, A5 on P2, A7 and A9 on P6, and A8 on P4 and on the full
+board of ADR-0004. Table~\ref{tab:pno-steps} gives the state of each step, and
+Figure~\ref{fig:pno-steps} shows their order.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}Xll@{}}
+\toprule
+Step & What it builds & Merged & Status \\
+\midrule
+I1 & plugin scaffold: JUCE 9.0.6, PM Piano (VST3, AU, Standalone), generic editor, sidechain bus,
+stable parameter IDs, JSON state v1, the engine facade over StubPiano & cab701f & \built \\
+I2 & control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una
+corda latch, absolute-sample scheduling & 8dba018 & \built \\
+I3 & CI \texttt{plugins} job: pluginval at strictness 8, auval, the RealtimeSanitizer harness & with
+I1 & \built \\
+I4 & Python: piano scene schema, control events, the T19 MIDI files, T9 helpers & 85db871 & \built \\
+I5 & board stand-in & 684b938 & \built \\
+I6 & FDN tail & ea4be35 & \built \\
+I7 & case bank and action impactors & bba6862 & \built \\
+I8 & safety limiter & adb5b74 & \built \\
+L & contiguous-mode layout & d423ea6 & \built \\
+G & ADR-0002 approved & 2026-12-05 & done \\
+A1 & two-axis segment system and high-band elements; wired to I5 and I6 & e06a798, 1b1c45e & \built \\
+A2 & control-rate host update service & c133816 & \built \\
+A3 & dampers in the cluster (then their cost work and cleanup) & 1c1b5e9 & \built \\
+A4 & string sleep on the parallel step & --- & \designed \\
+A5 & piano builder: 88 keys, una corda, dampers, case, the live set, output & --- & \designed \\
+A6 & top-octave sub-stepping and its table; dampers on sub-stepped keys & 5e552aa & \built \\
+A7 & bindings and \texttt{pmrender} piano scenes; T9; T3, T5, T6, T7 on the piano; block-size
+and thread-count invariance; renders & --- & \designed \\
+A8 & T19 in the budget form, with the full board; the strict gate & --- & \designed \\
+A9 & the plugin on the real engine and its pool; pluginval and auval; the Live checklist; review &
+--- & \designed \\
+\bottomrule
+\end{tabularx}
+\caption{M3's steps (ADR-0002 8.4, ADR-0003 9.1) and their state at 328b571.}
+\label{tab:pno-steps}
+\end{table}
+
+Two changes that do not appear in the table affected every step after them. One was a set of rules for
+floating-point arithmetic, which made fused multiply-adds explicit, so that an expression is rounded in
+the same way wherever the compiler inlines it. The other was the change of the audio path to double
+precision. Since 19 December 2026, when the branch of the milestone was merged into the main branch,
+each sub-step has been developed on a short-lived branch and merged once its checks have passed.
+
+The steps of the parallel engine are the subject of Chapters~\ref{chap:exact} and~\ref{chap:pools},
+and here we only name them. P1 builds the harness for exactness and for measurements, and P2 makes the
+serial path smaller without changing its results. P3 provides the executor interface and the job
+protocol with the schedule S1, and P4 the schedule S2. These are the two bit-exact schedules of the
+parallel step; a third, S3, is a variant of S2 that agrees with it at Level~1. P5 is the SIMD layer,
+with double precision first, and P6 consists of the worker pools for the plugin and the renderer. At the
+time of writing P5 is complete, and parts of P1, P3 and P6 are merged.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small,
+  b/.style={draw=builtc, thick, rounded corners=2pt, align=center, minimum width=10mm, minimum height=8mm, inner sep=2pt},
+  d/.style={draw=designc, thick, dashed, rounded corners=2pt, align=center, minimum width=10mm, minimum height=8mm, inner sep=2pt},
+  m/.style={draw=black!45, thick, rounded corners=2pt, align=center, minimum height=8mm, inner sep=3pt},
+  arr/.style={-{Stealth[length=1.8mm]}, thick}]
+\node[b] (I) at (0,0.9) {I1--I8, L};
+\node[b] (G) at (0,-0.9) {G};
+\node[b] (A1) at (2.0,0) {A1};
+\node[b] (A2) at (3.6,0) {A2};
+\node[b] (A3) at (5.2,0) {A3};
+\node[b] (A6) at (5.2,-1.9) {A6};
+\node[d] (A4) at (7.0,0) {A4};
+\node[d] (A5) at (8.8,0) {A5};
+\node[d] (A7) at (10.6,0) {A7};
+\node[d] (A8) at (12.6,0.95) {A8};
+\node[d] (A9) at (12.6,-0.95) {A9};
+\node[m] (P) at (8.8,-1.9) {P1--P6\\ parallel engine};
+\node[d] (F) at (10.6,1.9) {ADR-0004\\ full board};
+\draw[arr] (I) -- (A1);
+\draw[arr] (G) -- (A1);
+\draw[arr] (A1) -- (A2);
+\draw[arr] (A2) -- (A3);
+\draw[arr] (A3) -- (A4);
+\draw[arr] (A4) -- (A5);
+\draw[arr] (A5) -- (A7);
+\draw[arr] (A7) -- (A8);
+\draw[arr] (A7) -- (A9);
+\draw[arr] (A1) |- (A6);
+\draw[arr] (A6) -- (P);
+\draw[arr] (P) -- (A4);
+\draw[arr] (P) -- (A5);
+\draw[arr] (P) -- (A7);
+\draw[arr] (P) -| (A9);
+\draw[arr] (F) -| (A8);
+\end{tikzpicture}
+\caption{The critical path of M3. Green solid: built; blue dashed: designed, not built; gray: the
+steps of the parallel engine, partly built (Chapters~\ref{chap:exact} and~\ref{chap:pools}). A6 was
+placed before P1 by ADR-0003; A8 also needs P4 and the full board.}
+\label{fig:pno-steps}
+\end{figure}
+
+% ===================================================================================================
+\section{The acceptance tests}
+\label{sec:pno-tests}
+
+What has to be shown before the piano can be called finished? ADR-0002 answers with a list of tests for
+every part, each with the number that was found in the design work and a bound that leaves some margin.
+Table~\ref{tab:pno-adr-tests} gives the groups of this list, under the numbers of the record's
+sections, and their state. The largest group consists of the acceptance tests of the design document
+that concern the milestone, and we discuss these one by one.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.3\textwidth}@{}}
+\toprule
+ADR-0002 & What it proves & State \\
+\midrule
+9.1 & string sleep: T-S1 to T-S12 & with A4 \\
+9.2 & the two-axis bridge: no dark mode on the engine; regressions; the algebra of the 32-row solve
+(rank-one updates against a rebuild, $2.5\cdot10^{-15}$ after 1000 updates; pivots at least 1); the
+signed tilt odd; T9's held half; benchmarks & built in A1 and the wiring; M2's regression at weight
+$\sqrt{0.1}$ untested; T9 with A7 \\
+9.3 & the high-band element, its resistance, audit, FDN and treble decay & built; leaves with
+ADR-0004 \\
+9.4 & sub-stepping: the $K = 1$ identity, condensation, T3 matrix, fallback, contact pulse, selection,
+real time, benchmarks & built in A6; its sleep rows with A4 \\
+9.5 & the gate's own tests & strict mode built; foreign-machine and host-name rules not \\
+9.6 & DESIGN.md's M3 tests: T9, T18, T19, and T3, T5, T6, T7 on the assembled piano & see below \\
+9.7 & ``tested in Live'', carried out by hand & with A9 \\
+\bottomrule
+\end{tabularx}
+\caption{The test groups of ADR-0002 section 9.}
+\label{tab:pno-adr-tests}
+\end{table}
+
+\subsection{Sympathetic resonance}
+
+T9 asks whether strings that are free to vibrate pick up a struck note through the bridge, as those of
+a real piano do. The key C3 is held down silently, which means that its damper is lifted without a
+throw of its hammer, and C4 is struck at ff. At 200~ms after the onset of C4's contact the energy in the
+strings of C3 must be within 40~dB of the energy in the strings of C4. The test is then repeated with C3
+damped. The energy of its strings must now lie at least 20~dB below that of the held run, and the
+energy of its second partial, which coincides with the fundamental of C4, at least 30~dB below. The
+strikes are made at velocities 112 and 127, in builds with single and with double precision, and
+through the Python bindings, \code{pmcore}, because MIDI has no message for a key that goes down in
+silence.
+
+The helper functions are built, but the test itself needs the assembled piano, on which it is to run in
+step A7 \designed. A preview with two strings on the lumped board gives an idea of what to expect. The
+held C3 lies 9.2~dB below C4, well within the 40~dB. With the damper of the table the damped C3 is
+25.0~dB below the held run, which meets the first of the two conditions, but its second partial is only
+25.9~dB below, which misses the other by 4.1~dB. A damper that stops the string in 0.1~s meets both,
+with 30.3 and 33.8~dB. The thresholds will be measured again on the assembled piano with the damper of
+the table.
+
+\subsection{Plugin validation}
+
+T18 asks that the validator pluginval pass at strictness 8 in continuous integration, and at strictness
+10 before a release, and that Apple's auval pass on macOS. The job that does this is built. It runs a
+release of pluginval that is pinned by its SHA-256 hash, at strictness 8, on the VST3 under Linux and
+macOS, and on macOS it also runs auval, and pluginval on the AU after installing it on the runner. A
+second job runs the tests of the plugin layer under RealtimeSanitizer \cite{clangrtsan}, which reports
+calls that could block the audio thread. In a recent local run the VST3 passed pluginval at strictness 8,
+and all 19 tests of the plugin layer passed. So far, however, the engine inside the plugin has been
+StubPiano, and the validation of the plugin with the real engine and its pool is a part of step A9
+\designed.
+
+\subsection{Performance}
+
+For the piano's part of T19 two synthetic MIDI files are played at 48~kHz in blocks of 128 samples on
+the reference machine. The test reports the mean and the worst block, of which the worst must stay below
+100\% of the duration of a block, and the number of bytes that a sample touches; the measurements are
+made at 44.1 and 96~kHz as well. The first file, called \emph{typical}, has 239 notes in 29.7~s between
+the keys 36 and 84, at velocities from 40 to 90, with the sustain pedal down for 1.5~s and up for 0.5~s
+in turn. The second, called \emph{dense}, has 190 single notes at ff over the whole keyboard and, in
+addition, a chord of ten notes at 1, 3, 5, 7 and 9~s, with the sustain pedal down throughout. Both are
+derived from a fixed stream of the SplitMix64 generator \cite{steele2014}, so that a given seed produces
+the same bytes on every machine. The files exist, and step A8 is to run them on the assembled piano
+\designed. It will report the deadline and the CPU of each, the two numbers of
+Section~\ref{sec:pno-budget}.
+
+\subsection{Invariance and the regression tests}
+
+T21 demands that the number of threads have no influence on any result. Renders, states, audits and the
+output of every sample in double precision must be bit-identical to the serial reference at 1, 2, 3, 4,
+6 and 8 threads. The test entered the definition of the milestone together with the parallel engine, and
+Chapter~\ref{chap:proving} describes it.
+
+Four older tests have to be repeated on the assembled piano. They are T3, the energy balance of every
+step; T5, real-time safety, which forbids allocations, locks and system calls on the audio path; T6, the
+frequencies of the partials of a string; and T7, the contact time of the hammer. The parts that have
+been built pass their own versions of the first two, and the M2 key passes T6 and T7. On the piano a
+further test is added, by which one MIDI file must give the same output in blocks of 1, 7, 32, 128 and 1024
+samples and in random splits. All of this belongs to step A7.
+
+\subsection{The test in Ableton Live}
+
+The last test is carried out by hand in Ableton Live~12 and follows a checklist \designed. The VST3 and
+the AU are loaded at 48~kHz with buffers of 128 samples, and the instrument is played with sustain, half
+pedal, sostenuto and una corda. A MIDI clip is exported twice, and the two exports must cancel when one
+is subtracted from the other, as must an export and a real-time freeze. The size of the buffer and the
+sample rate are changed while the plugin is loaded, two parameters are automated and the set is
+reopened, audio is routed into the sidechain in both formats, and Live's meter of the CPU is compared
+with the benchmarks. For the parallel engine the plugin is also to be run with its threads switched off
+and in automatic mode, and the offline exports made with the two settings must cancel exactly. The
+questions about workgroups and about the interval of the real-time threads, which Chapter~\ref{chap:pools}
+raises, are to be answered here too.
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:pno-status}
+
+For this engine a piano is an assembly, that is, a set of data and a pattern of wiring laid over parts
+that other instruments can use as well. A table gives each of the 88 keys its strings, its hammer and
+its damper. The assembly joins them to the bridge and solves them together in every sample, and
+around this solution it catches the hammers, takes the outputs and keeps the energy books. A note is
+then a chain of mechanical events. The velocity of a key becomes the speed of a hammer, the felt turns
+this speed into a force pulse whose length decides how bright the note is, the strings carry the pulse
+to the bridge and the board, and a dashpot brings the strings to rest when the key is released.
+
+The parts of this instrument are built and tested, as are three small assemblies of them, a key on a
+lumped board, a key on the two-axis bridge and a chord. What is still missing is the builder that joins
+88 keys on one board, and the renderer and the plugin have to wait for it. The measurements made on the
+way have shown that a piano of this accuracy does not fit on one core in real time. In double precision
+the typical scene takes 156\% of a core before any hammer has touched a string, and this is the reason
+for the parallel engine of Chapters~\ref{chap:exact} and~\ref{chap:pools}. Table~\ref{tab:pno-status}
+gives the state of each mechanism.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xl@{}}
+\toprule
+Mechanism & Status \\
+\midrule
+Key table, hammer, felt contact, signed tilt, hammer width, backcheck & \built \\
+Two Craig-Bampton polarizations per string, contiguous layout & \built \\
+Physical dampers, warp-compensated; damper driver; host update service & \built \\
+Two-axis bridge on the stand-in, high-band elements, FDN tail, two mics & \built \\
+Case bank and impactors, standalone & \built \\
+Top-octave sub-stepping with its selection table & \built \\
+Safety limiter; engine facade; StubPiano in PM Piano & \built \\
+Una corda's physics; the case wired to the keys; the 88-key builder & \designed{} (A5) \\
+String sleep & \designed{} (A4) \\
+Full modal board with a port pair per string & \designed{} (ADR-0004) \\
+T9 on the piano, T19 in budget form, the strict gate, the Live checklist & \designed{} (A7--A9) \\
+Rim coupling, calibration, lid and mics, phantom partials & \planned{} (M10) \\
+Piano-string tension modulation, tuning & \planned{} (M4; Chapter~\ref{chap:control}) \\
+Damper-felt noise, 97 keys & \planned{} (``later'') \\
+\bottomrule
+\end{tabularx}
+\caption{The piano's mechanisms and their status at 328b571.}
+\label{tab:pno-status}
+\end{table}
+
+\begin{notes}
+The state described in this chapter is that of the repository at commit 328b571 of 21 December
+2026~\cite{pmengine}. The commits of the steps named below are in Table~\ref{tab:pno-steps}.
+
+\emph{The assembly and its parts} (Sections~\ref{sec:pno-assembly} and~\ref{sec:pno-parts}). The piano
+is specified in DESIGN.md, under ``Piano assembly'', with the rule: ``Every item below is scene data and
+parameters, not piano-specific engine code.'' ADR-0002 compares the design document with what the
+milestone has to build and numbers the gaps between the two B1 to B37 (its section 8.3). Gap B15 settles
+how the rule is to be read, with the damper as a generic dashpot, a pedal map made of data, and
+assemblies that only wire data. The counts of Table~\ref{tab:pno-size} are those of
+\file{core/src/piano_tables.cpp} and of ADR-0002, section 1.1 (strings, contacts and ports) and gaps B1
+(18\,300 modes, where DESIGN.md says about 18.3k, and the 22 keys at the limit of 96) and B14 (the keys
+without dampers).
+
+What the placeholder values cost, the drop of the tension across the bass break included, is recorded
+in PROGRESS.md under open question 13, and their calibration is planned for M10. The hammer as a rigid
+body, the geometry of the contact and the felt are in ADR-0001, sections 5.1 to 5.3; in ADR-0002 the
+width of the hammer is gap B7 and question Q8, the soft pedal gap B3, the ports of the strings gap B2,
+and the missing detuning of the polarizations Q5. The physical damper is Q3. Its elimination starts
+from the hybrid relation of ADR-0001, section 3.3, and the measurements of the damped strings are
+recorded with step A3. The compensation of the port's weights has been the default since 6 December
+2026, and it is the weight factor of the resonance anchor in ADR-0005, section 5.2. The damper driver
+changes its coefficients in what DESIGN.md calls Tier~B, once per control tick, as Q3 decides. The host
+update service is step A2, and the lift at the note-on is gap B5. That a second client of the commit
+hook will need a dispatcher is noted in PROGRESS.md for M4.
+
+The two-axis bridge is ADR-0002's section 4 and step A1. The two decay times of C4 are in the entry of
+its wiring (1b1c45e), where they are fitted at the first microphone from 0.05 to 1~s and from 3 to 6~s;
+the 2.70 and 11.15~s of Section~\ref{sec:brd-bridge-result} are from the same entry and describe the
+volume velocity of the board, the aftersound from 10 to 15.5~s. The stand-in is step I5, and the dark
+mode is described in ADR-0001, section 5.2. The decision to replace the high-band elements and the network
+by a full modal board was taken on 6 December 2026, and ADR-0004 designs that board. DESIGN.md's opening
+sentence on the piano still speaks of 16 bridge segments; PROGRESS.md lists it among the lines that no
+approved text has amended yet. The noise of the case and the action is asked for by DESIGN.md, is gap B20
+and was built as step I7. The coupling of the case to the board is deferred to M10 by Q7, and movable
+microphones belong to the radiation work of the same milestone. The limiter is step I8.
+
+\emph{The code and the life of a note} (Sections~\ref{sec:pno-code} and~\ref{sec:pno-life}). What the
+builder has to do for the parallel engine is in ADR-0003, section 9.2. The joint iteration over all
+contacts is ADR-0001's section 5.4, confirmed by Q11. The functions around the step, the hooks of the
+job and the observer are the work of step P3.3, merged as 224bb9d. The sentence of DESIGN.md behind the
+contact is ``there is no fixed pulse shape''. The contact times of the C4 with one string are in the row
+for T7 of M2's entry in PROGRESS.md, and the 1.85~ms with three strings in ADR-0002, section 9.6. The
+speed and the travel times of the wave, the energy of the hammer and the period of the beat are computed
+here from the key table.
+
+\emph{Sub-stepping and sleep} (Sections~\ref{sec:pno-substep} and~\ref{sec:pno-sleep}). Sub-stepping is
+ADR-0002's section 6: the lengths of the contacts are in 6.1, the scheme in 6.2 and 6.3, and the rule for
+choosing $K$ in 6.7, with the tolerance from Q8. The measurements are in the entries of step A6 in
+PROGRESS.md, except that the shares of the worst block in double precision come from
+\file{bench/baseline.json} (19 December 2026). ADR-0003, sections 4.6 and 9.1, and open question 22 deal
+with the risk of the worst block. String sleep is ADR-0002's section 3 and step A4, which ADR-0003,
+section 9.1, places after P3. That every string and host owns its sleep state was decided on 1 December
+2026, absolute rest is Q1, and the strict gate and its cost are Q2; the threshold of $-110$~dBFS is
+DESIGN.md's. ADR-0002, section 9.1, lists the tests of string sleep, T-S1 to T-S12, which cover its
+constants, the elimination against a monolithic solve, the audits, the continuity of a wake, the absence
+of clicks, T9 with sleep, the full keyboard, the two policies, determinism, real time, and mutants and
+benchmarks. None of them is built.
+
+\emph{The cost and the plugin's engine} (Sections~\ref{sec:pno-budget} and~\ref{sec:pno-stub}). The budgets are
+in DESIGN.md, under ``Performance budget and real-time rules'', as is the statement on the working set.
+The work on the cost of the dampers was merged as cb5d1b6 and fc9d172. The change to double precision was
+merged as 80610cb, whose entry has the factor 2.14; the entry of step P5a has the factor 1.56, with a
+range of 1.49 to 1.63 over the rounds, and the expected 1.7 is that of ADR-0003, section 3. The revision
+of the budgets after step A8 is part (c) of Q2, the two numbers per scenario are ADR-0003's section 8
+(its question 4, approved on 7 December 2026), and the budget as a target is open question 22 (6 December
+2026). The gate is DESIGN.md's test T19 with its CI job. Open question 18 recorded that no baseline had
+been committed and that the strict mode was unset; the seventh decision of
+Table~\ref{tab:pno-decisions-1201} moved the gate to the M2 Pro, and ADR-0002, section 7, designs it,
+with the reason against hosted runners in 7.3 and the strict local job in 7.2. That job belongs to step
+A8. StubPiano came with step I1, which did not depend on ADR-0002. Its sidechain monitor is gap B28,
+the timing rules of the facade are gap B24, and its cost was measured in step I8. Steps A5 and A9 are the
+two that will replace it.
+
+\emph{The project} (Sections~\ref{sec:pno-decisions} to~\ref{sec:pno-tests}). ADR-0001 assigns the design
+of M3 to ADR-0002 in its section 10. In ADR-0002 the seven decisions are table 1.2, the four later
+ones section 1.3, the scope section 8, with the list of what is left to later milestones at the end of
+8.3, the tests section 9, the questions section 10 and the answers section 11, which prevails where an
+answer differs from a proposal. The rules of 6 December 2026 are open question 22 of PROGRESS.md, which
+numbers the open questions of the project and records the answer to each; the change to double precision
+is open question 23. The steps are ordered in ADR-0002, section 8.4, and ADR-0003, section 9.1. The
+floating-point rules were merged as 9447829, and the branch of the milestone as pull request 8. At
+commit 328b571 the merged parts of the parallel engine are P5a and P5b, P1.1a, P3.1 to P3.3 with the
+range kernels of P3.5, and P6.0 and P6.1, while P3.4 and P6.2 are in progress on branches of their own.
+
+The criterion of T9 is Q4, and its conditions and those of the piano's part of T19 are in ADR-0002,
+section 9.6. The preview of T9 is the case ``T9 preview on two strings: C3 held or damped, C4 struck'' of
+\file{test_dampers.cpp}, and its helper functions are in \file{tools/pmtools/analysis/t9.py} (step I4).
+The CI jobs \code{plugins} and \code{plugins-rtsan} came with steps I1 and I3, and the recent local run
+is recorded with step P6.0. The MIDI files of T19 are generated by \file{tools/pmtools/render/t19.py} and
+committed as \file{tests/python/data/t19_typical.mid} and \file{t19_dense.mid}. The checklist for Ableton
+Live is ADR-0002's section 9.7, and ADR-0003, section 9.2, adds the items for several threads.
+\end{notes}
