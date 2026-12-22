@@ -14,17 +14,22 @@
 //   alone (the threaded path on one thread), counting its quiesce() calls and, watching an arena,
 //   recording the arena's used bytes at each.
 // - HoldWait: SpinWait plus a hold at a worker's first claim attempt, for the rebinding test.
+// - TickJob: a small job of the reserved kind JobKind::tick with a job function of its own, claimed and
+//   counted as a JobPlan's units are, for the tests of two kinds in one block; and KindSwap, an executor
+//   that hands a job on under another kind.
 // - NestedRun: a call to the plan's run() from inside one of its jobs (R12), made by the main
 //   cluster's step.
 // - pm::rt::JobPlanTestAccess, the seam job.hpp declares: a plan's completion counts seeded and read
 //   (their 2^32 wrap), and its protocol words printed in a watchdog's report.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <span>
 #include <thread>
 #include <vector>
@@ -219,6 +224,108 @@ class LoneExecutor final : public pm::rt::Executor {
   const pm::Arena* watched_ = nullptr;   ///< the arena watch() names, or none
   std::size_t used_[kUsedRecords] = {};  ///< its used bytes at each recorded quiesce()
   int used_n_ = 0;                       ///< the quiesce() calls recorded
+};
+
+// ---- Jobs of another kind ------------------------------------------------------------------------------
+
+/// A synthetic job of the reserved kind JobKind::tick (executor.hpp), beside a JobPlan's step jobs on one
+/// executor: kUnits units, each claimed once per job by a ticket of the job's generation (sync.hpp's
+/// try_claim, as a JobPlan claims) and run on whoever claims it; participant 0 claims what is left, waits
+/// for every unit's count and folds their values in unit order. A call of another kind claims nothing,
+/// writes nothing of the job's and is counted. run() publishes it; the test reads it once run() has returned.
+class TickJob {
+ public:
+  static constexpr int kUnits = 12;
+
+  /// The job of number `number` (its units' values depend on it) on `ex` with `participants` at most, its
+  /// descriptor saying `kind`. Inside a block of ex's.
+  pm::Status run(pm::rt::Executor& ex, int number, int participants,
+                 pm::rt::JobKind kind = pm::rt::JobKind::tick) noexcept PM_NONBLOCKING {
+    number_ = number;
+    return ex.run(pm::rt::Job{&TickJob::fn, this, kind, pm::rt::fp_control_copy()}, participants);
+  }
+  /// Unit u's value in job `number`.
+  [[nodiscard]] static double value(int number, int u) noexcept PM_NONBLOCKING {
+    return 1.0 / (3.0 + number) + 0.1 * u;
+  }
+  /// The fold of job `number`: its units' values added in unit order.
+  [[nodiscard]] static double fold(int number) noexcept {
+    double s = 0.0;
+    for (int u = 0; u < kUnits; ++u) s += value(number, u);
+    return s;
+  }
+  /// The last job's fold, and how often unit u has run over every job.
+  [[nodiscard]] double result() const noexcept { return result_; }
+  [[nodiscard]] std::uint64_t runs(int u) const noexcept { return runs_[static_cast<std::size_t>(u)]; }
+  /// Units that workers ran, over every job.
+  [[nodiscard]] std::uint64_t by_workers() const noexcept {
+    std::uint64_t n = 0;
+    for (std::size_t p = 1; p < counts_.size(); ++p) n += counts_[p].count.load(std::memory_order_relaxed);
+    return n;
+  }
+  /// Calls of another kind, on every participant (read after a quiesce: a worker refuses at any time).
+  [[nodiscard]] std::uint64_t refused() const noexcept { return refused_.load(std::memory_order_relaxed); }
+
+ private:
+  static void fn(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+    TickJob& t = *static_cast<TickJob*>(call.ctx);
+    if (call.kind != pm::rt::JobKind::tick) {
+      t.refused_.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    const pm::rt::Ticket ticket = pm::rt::make_ticket(call.generation, 0, 0);
+    for (std::size_t u = 0; u < static_cast<std::size_t>(kUnits); ++u) {
+      if (!pm::rt::try_claim(t.claims_[u], ticket)) continue;
+      t.values_[u] = value(t.number_, static_cast<int>(u));
+      ++t.runs_[u];
+      pm::rt::advance(t.counts_[static_cast<std::size_t>(call.participant)]);
+    }
+    if (call.participant != 0) return;
+    // Every unit is claimed: wait for the counts of this job's participants, then fold.
+    t.done_ += static_cast<std::uint32_t>(kUnits);
+    for (;;) {
+      std::uint32_t n = 0;
+      for (const pm::rt::CountWord& w : t.counts_) n += w.count.load(std::memory_order_acquire);
+      if (n == t.done_) break;
+      pm::rt::cpu_relax();
+    }
+    t.result_ = 0.0;
+    for (const double v : t.values_) t.result_ += v;
+  }
+
+  std::array<pm::rt::TicketWord, kUnits> claims_{};
+  std::array<pm::rt::CountWord, 16> counts_{};  ///< per participant (the test pool's most: max_p())
+  std::array<double, kUnits> values_{};
+  std::array<std::uint64_t, kUnits> runs_{};
+  std::atomic<std::uint64_t> refused_{0};
+  std::uint32_t done_ = 0;  ///< units over every job so far, participant 0's
+  int number_ = 0;          ///< the running job's, written before it is published
+  double result_ = 0.0;
+};
+
+/// `inner` with the kind of every job it is handed replaced while `as` is set: a descriptor whose kind is
+/// not its function's.
+class KindSwap final : public pm::rt::Executor {
+ public:
+  explicit KindSwap(pm::rt::Executor& inner) noexcept : inner_(inner) {}
+  std::optional<pm::rt::JobKind> as;  ///< the kind written into each job, if any
+  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override {
+    return inner_.max_participants();
+  }
+  [[nodiscard]] pm::Status begin_block(std::uint64_t block_id,
+                                       int participants) noexcept PM_NONBLOCKING override {
+    return inner_.begin_block(block_id, participants);
+  }
+  void end_block() noexcept PM_NONBLOCKING override { inner_.end_block(); }
+  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
+    pm::rt::Job j = job;
+    if (as) j.kind = *as;
+    return inner_.run(j, participants);
+  }
+  void quiesce() noexcept override { inner_.quiesce(); }
+
+ private:
+  pm::rt::Executor& inner_;
 };
 
 // ---- HoldWait --------------------------------------------------------------------------------------
