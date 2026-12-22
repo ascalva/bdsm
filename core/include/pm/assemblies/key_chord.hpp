@@ -142,23 +142,28 @@ class KeyChord {
   ~KeyChord() { cluster_.quiesce(); }
 
   /// Build the chord on the board stand-in `standin`, built in the same arena first. Off the audio
-  /// thread. With an executor bound to the chord's cluster, it unbinds it first (Cluster::
-  /// unbind_executor, which quiesces it: the stand-in and the keys' parts are carved again before the
-  /// cluster's init()), so even an init() that fails leaves no binding: bind again after it.
+  /// thread. invalid_argument, touching nothing, for a stand-in validate() refuses: a chord built before
+  /// stays as it was, its executor bound. Otherwise an executor bound to the chord's cluster is unbound
+  /// first (Cluster::unbind_executor, which quiesces it: the stand-in and the keys' parts are carved again
+  /// before the cluster's init()): bind again after it. An arena too small (out_of_memory), or a chord spec
+  /// refused on the generated board (invalid_argument), leaves the chord not ready(), and unbound.
   Status init(Arena& arena, const KeyChordSpec& spec,
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
-    ready_ = false;
     if (validate(standin) != Status::ok) return Status::invalid_argument;
     cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
+    jobs_ = {};                  // the binding's cap and last refusal go with it
+    ready_ = false;
     if (Status s = standin_.init(arena, standin); s != Status::ok) return s;
     return init(arena, spec, standin_.description());
   }
 
-  /// Build the chord on board d. Off the audio thread; unbinds a bound executor first, as above.
+  /// Build the chord on board d. Off the audio thread. invalid_argument, touching nothing, for a spec
+  /// invalid_field() names a field of; otherwise a bound executor is unbound first, as above.
   Status init(Arena& arena, const KeyChordSpec& spec, const BoardDescription& board) noexcept {
-    ready_ = false;
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
     cluster_.unbind_executor();  // before the board and the keys' parts are carved again
+    jobs_ = {};                  // the binding's cap and last refusal go with it
+    ready_ = false;
     spec_ = spec;
     max_balance_error_ = 0.0;
     prev_gross_ = 0.0;
@@ -211,7 +216,8 @@ class KeyChord {
   /// (nullable; the default NoSampleObserver sees nothing, at no cost) sees each sample
   /// (assembly_process.hpp): begin_sample(k, Audit) before its step, stepped(k, Audit) after its catch (an
   /// observer that has it), end_sample(k, Audit, y) after its balance, y the output in double before its
-  /// cast (one value; computed for an observer even where out is null). Audio thread; real-time safe.
+  /// cast (one value; computed for an observer even where out is null). A chord that is not ready() renders
+  /// silence into out and calls no observer. Audio thread; real-time safe.
   ///
   /// Through jobs: with an executor bound to the chord (bind_executor), the samples run as the
   /// cluster's jobs (run_jobs: each to the next control tick at most), the same per-sample work in
@@ -219,6 +225,11 @@ class KeyChord {
   /// call. A job refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out, int n, Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+    if (!ready_) {
+      if (out != nullptr)
+        for (int i = 0; i < n; ++i) out[i] = 0.0f;
+      return;
+    }
     int s = 0;
     if (cluster_.executor_bound_with(&hooks_)) {
       hooks_.out = out;
@@ -268,9 +279,15 @@ class KeyChord {
   /// run_job's), after which it stepped the rest of the call serially.
   [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
+  // ---------------------------------------------------------------- queries
+  // The parts these return (the clusters, the strings, the board, ...) are those of a chord that is ready():
+  // after an init() that failed they may still stand on what the last one carved.
+
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   [[nodiscard]] const KeyChordSpec& spec() const noexcept { return spec_; }
-  [[nodiscard]] double energy() const noexcept { return cluster_.energy(); }
+  /// The cluster's stored energy (the board, its elements, the strings, the hammers) [J] (0 when not
+  /// ready()).
+  [[nodiscard]] double energy() const noexcept { return ready_ ? cluster_.energy() : 0.0; }
   [[nodiscard]] double max_balance_error() const noexcept { return max_balance_error_; }
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return cluster_.newton_failures(); }
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }

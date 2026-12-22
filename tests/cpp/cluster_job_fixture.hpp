@@ -578,9 +578,10 @@ struct TrailLog {
 static_assert(pm::TrailingJobHooks<TrailLog>);
 static_assert(!pm::TrailingJobHooks<HookLog> && !pm::TrailingJobHooks<pm::NoJobHooks>);
 
-/// Hooks with a trail and no after_job, and hooks whose trail may throw: neither has a trailing unit
-/// (TrailingJobHooks), so a cluster that took them would never call their trail; Cluster::bind_executor
-/// refuses both at compile time (TrailsAsDocumented, checked below, since a refusal is a build that fails).
+/// Hooks that name a trailing unit's member and do not have both as TrailingJobHooks asks: a trail alone, one
+/// that may throw, two that are no templates on Audit, two that take something else, two that are private. A
+/// cluster that took them would never call their trail; Cluster::bind_executor refuses them at compile time
+/// (TrailsAsDocumented, checked below, since a refusal is a build that fails).
 struct TrailWithoutEnd : pm::NoJobHooks {
   template <bool Audit>
   void trail(int /*sample*/) noexcept {}
@@ -591,8 +592,26 @@ struct ThrowingTrail : pm::NoJobHooks {
   template <bool Audit>
   void after_job(int /*samples*/) noexcept {}
 };
+struct UntemplatedTrail : pm::NoJobHooks {
+  void trail(int /*sample*/) noexcept {}
+  void after_job(int /*samples*/) noexcept {}
+};
+struct OtherTrail : pm::NoJobHooks {
+  template <bool Audit>
+  void trail(int /*sample*/, int /*samples*/) noexcept {}
+  template <bool Audit>
+  void after_job() noexcept {}
+};
+class HiddenTrail : public pm::NoJobHooks {
+  template <bool Audit>
+  void trail(int /*sample*/) noexcept {}
+  template <bool Audit>
+  void after_job(int /*samples*/) noexcept {}
+};
 static_assert(pm::TrailsAsDocumented<TrailLog> && pm::TrailsAsDocumented<HookLog> &&
               pm::TrailsAsDocumented<pm::NoJobHooks>);
-static_assert(!pm::TrailsAsDocumented<TrailWithoutEnd> && !pm::TrailsAsDocumented<ThrowingTrail>);
+static_assert(!pm::TrailsAsDocumented<TrailWithoutEnd> && !pm::TrailsAsDocumented<ThrowingTrail> &&
+              !pm::TrailsAsDocumented<UntemplatedTrail> && !pm::TrailsAsDocumented<OtherTrail> &&
+              !pm::TrailsAsDocumented<HiddenTrail>);
 
 }  // namespace pmtest::plan

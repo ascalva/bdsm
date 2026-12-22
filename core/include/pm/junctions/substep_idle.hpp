@@ -103,9 +103,9 @@
 // its kernel digest hook, which changed simd_guard's record in a Level-0 run. cluster_substep.hpp
 // checks that the limits equal SubstepString's (a static_assert).
 //
-// Life cycle: per host step, on the audio thread, from Cluster::substep_idle_commit, once per group
-// string on an idle step: fused_idle_pk or lifted_idle_p dispatches on the interior ports P (and on
-// K), then the pass runs. No allocation, no locks.
+// Life cycle: per host step, on the audio thread or, in a job, on the participant that runs the group's
+// commit, from Cluster::substep_idle_commit, once per group string on an idle step: fused_idle_pk or
+// lifted_idle_p dispatches on the interior ports P (and on K), then the pass runs. No allocation, no locks.
 //
 // Not here: the tables (substep.hpp; cluster_substep.hpp's substep_tables and
 // substep_dash_constants); the dashpot's efforts e_j and its dissipation, the rigid bodies' and the

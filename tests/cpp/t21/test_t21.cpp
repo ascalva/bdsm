@@ -292,9 +292,9 @@ namespace {
 /// caller passes r = P - 1) SpinWait and the hooked spin policy alternately (the plan's TSan cuts under
 /// SpinWait; the hooked policy adds no synchronization, so it counts as SpinWait). Else P = 1 ..
 /// max_p and the policies (SpinWait, the hooked spin policy, it with every control on, ParkWait, the
-/// hooked ParkWait) in turn, P stepping by 3 (coprime to 8) so that any 8 consecutive runs meet every
-/// P and any 5 every policy; a spinning policy above the cores runs ParkWait instead, but for the
-/// case's first elastic draw (r = 2), which runs at the cores when its P is above them.
+/// hooked ParkWait) in turn, P stepping by 3 (by 1 where max_p is a multiple of 3) so that any max_p
+/// consecutive runs meet every P and any 5 every policy; a spinning policy above the cores runs ParkWait
+/// instead, but for the case's first elastic draw (r = 2), which runs at the cores when its P is above them.
 CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
   CandidateSpec c;
   c.seed = seed * 977 + r;
@@ -304,7 +304,7 @@ CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
     c.policy = (r + seed) % 2 == 0 ? Policy::spin : Policy::hooked_spin;
     return c;
   }
-  c.participants = 1 + static_cast<int>((3 * r) % mp);
+  c.participants = 1 + static_cast<int>(((mp % 3 == 0 ? 1 : 3) * r) % mp);
   constexpr Policy kPool[] = {Policy::spin, Policy::hooked_spin, Policy::elastic, Policy::park,
                               Policy::hooked_park};
   c.policy = kPool[r % 5];
@@ -401,18 +401,24 @@ void pool_runs() {
   CHECK(runs > 0);
   CHECK(cov.straggler_units == 0);  // a straggler claims nothing of a job it was held in
   if (z.scene.empty()) {            // the whole library: every P, every policy, workers at work (coverage)
-    for (int p = 1; p <= max_p; ++p) {
-      INFO("P = " << p);
-      CHECK(per_p[static_cast<std::size_t>(p)] > 0);
+    // Every P and every cap drawn, where the case has the runs for it: a quick case's 15 or 16 meet them all
+    // up to 8, the default's most.
+    if (max_p <= 8 || runs >= 2 * max_p) {
+      for (int p = 1; p <= max_p; ++p) {
+        INFO("P = " << p);
+        CHECK(per_p[static_cast<std::size_t>(p)] > 0);
+      }
+      CHECK(cov.caps == (1U << static_cast<unsigned>(max_p)) - 1U);
     }
-    CHECK(cov.caps == (1U << static_cast<unsigned>(max_p)) - 1U);  // every cap 1 .. max_p drawn
-    // Workers in jobs: in at least half the threaded runs, not every one. A run is one scene's cut
-    // (about 30 jobs) and a worker may wake after its last job: every run had one in dev and under
-    // TSan here, 21 of 23 under ASan's Debug build on a loaded machine (2026-12-20). Its units are
+    // Workers in jobs (from P = 2 on): in at least half the threaded runs, not every one. A run is one
+    // scene's cut (about 30 jobs) and a worker may wake after its last job: every run had one in dev and
+    // under TSan here, 21 of 23 under ASan's Debug build on a loaded machine (2026-12-20). Its units are
     // counted over the case, which is what makes Leg A threaded (the hooked policies count them).
-    CHECK(cov.threaded_runs_with_workers > 0);
-    CHECK(2 * cov.threaded_runs_with_workers >= cov.threaded_runs);
-    CHECK(cov.worker_units > 0);
+    if (max_p > 1) {
+      CHECK(cov.threaded_runs_with_workers > 0);
+      CHECK(2 * cov.threaded_runs_with_workers >= cov.threaded_runs);
+      CHECK(cov.worker_units > 0);
+    }
     CHECK(cov.staged > 0);
     CHECK(cov.maps_redrawn > 0);
     CHECK(cov.audited_jobs > 0);
@@ -420,8 +426,10 @@ void pool_runs() {
       CHECK(policies[static_cast<int>(Policy::elastic)]);
       CHECK(policies[static_cast<int>(Policy::park)]);
       CHECK(policies[static_cast<int>(Policy::hooked_park)]);
-      CHECK(cov.straggles > 0);
-      CHECK(cov.lates > 0);
+      if (max_p > 1) {
+        CHECK(cov.straggles > 0);
+        CHECK(cov.lates > 0);
+      }
     }
     CHECK(policies[static_cast<int>(Policy::spin)]);
     CHECK(policies[static_cast<int>(Policy::hooked_spin)]);
@@ -532,13 +540,15 @@ class ChangedJobs final : public pm::t21::Stepper<T> {
 // Claim: Leg A compares every part of a job whose outputs trail its cluster (records.hpp's "Parts"): a
 // change to the candidate's key before one job makes the run fail, at the sample and in the part it
 // shows in, and the samples that differ are counted: a string's mode one ulp off, in the state at the
-// job's first sample, and every sample from it on; a small force on a string at the job's sixth sample, in
-// the state there, and every sample from it on; the caught hammer's place, which nothing hears, in the
+// job's first sample, and every sample from it on; one a thousandth off before an audited job, in the energy
+// recorded before that sample's step; a small force on a string at the job's sixth sample, in the state
+// there, and every sample from it on; the caught hammer's place, which nothing hears, in the
 // state alone until the restrike sets it; the FDN cleared, or the mics' carry, in a shown output at the
 // job's first sample (the carry in that one: the next is made of its own velocities); the balance's
 // carried gross work, in the trailing state at the job's last sample. Method: the wired key's TSan cut
 // through the serial executor, jobs of 32 samples, every other one audited, the change before the plain
-// job at sample 64 (the hammer's, caught at 329, before the audited one at 352; the restrike is at 400).
+// job at sample 64 (the energy's before the audited one at 96; the hammer's, caught at 329, before the
+// audited one at 352; the restrike is at 400).
 TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its part", "[t21][leg-a]") {
   const std::span<const SceneEntry<double>> lib = pm::t21::library<double>();
   const SceneEntry<double>& e = lib.front();
@@ -559,6 +569,12 @@ TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its
          b.set_state(0, std::nextafter(b.position(0), 1.0), b.velocity(0));
        },
        64, "bridge_key0.cluster", -1},
+      {"a string's mode, before an audited job",
+       [](pm::BridgeKey<double>& k) {
+         pm::ModalBank<double>& b = k.string(0, 0).bank();
+         b.set_state(0, 1.001 * b.position(0), b.velocity(0));
+       },
+       96, "bridge_key0.cluster.energy_before", -1, 96},
       {"a force on a string from the job's sixth sample",
        [](pm::BridgeKey<double>& k) {
          CHECK(k.cluster().stage_string_effort(5, 0, 0, 1e-3) == pm::Status::ok);

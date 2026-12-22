@@ -206,8 +206,9 @@
 // held flow with it (substep_carry), only in the cluster that holds the group; a known effort acts in
 // every sub-step of the next host step, in which the group runs its fast side (the idle map takes
 // none); a commit that retunes a string rebuilds its tables as prepare() builds them
-// (substep_retuned); and from the host's prepare() until its init() the group and its fast cluster
-// refuse configuration calls (Cluster::add_substep_group).
+// (substep_retuned); and while the host holds the group, from its prepare() until its init() (or a
+// prepare() that fails because the fast cluster's own refuses), the group and its fast cluster refuse
+// configuration calls (Cluster::add_substep_group).
 //
 // The string list and the held state. A string's held state (vhat, vhat_prev, vrun and the slow
 // record's u_b and v_b) is the string's, not its place in the list: an attach takes the entry the group
@@ -574,8 +575,7 @@ class SubstepGroup {
   ///
   /// Refusals: invalid_argument for a null fast cluster, K outside [1, kMaxSubsteps], total_modes
   /// below 1 or dashpot_modes outside [0, total_modes]; out_of_memory for an arena too small. A group
-  /// a host cluster holds (from the host's prepare() until the host's init():
-  /// Cluster::add_substep_group) refuses, invalid_argument, changing nothing: the host keeps stepping
+  /// a host cluster holds (holder()) refuses, invalid_argument, changing nothing: the host keeps stepping
   /// it. Any other call empties the group's string list and forgets every string's held state (the
   /// strings attached next start at rest: the overview's list), and a failure leaves the group not
   /// initialized (no fast cluster): a cluster that added it refuses it then (add_substep_string -1,
@@ -636,8 +636,8 @@ class SubstepGroup {
   [[nodiscard]] const Cluster<T>* fast() const noexcept { return fast_; }
   /// The strings in the list: attached since the last add_substep_group or init().
   [[nodiscard]] int strings() const noexcept { return n_str_; }
-  /// The host cluster that holds the group (from its prepare() until its init():
-  /// Cluster::add_substep_group), or nullptr.
+  /// The host cluster that holds the group (from its prepare() until its init(), or a prepare() that
+  /// fails because the fast cluster's own refuses: Cluster::add_substep_group), or nullptr.
   [[nodiscard]] const Cluster<T>* holder() const noexcept { return holder_; }
   /// Group string s (0 <= s < strings()): its slow record, tables and step state, read-only.
   [[nodiscard]] const SubstepString<T>& string(int s) const noexcept { return str_[s]; }
@@ -759,11 +759,11 @@ class SubstepGroup {
   int max_runs_ = 0;                ///< the most runs of one host step
 
   // -- The holder -------------------------------------------------------------------------------------------
-  // The host cluster that holds the group, from its prepare() until its init(): init() refuses
-  // meanwhile, and so do another cluster's add_substep_group and add_substep_string; only the
-  // holder's sync_boundaries() moves the group's records and held flows. The groups a
-  // cluster holds form a list through next_held_, in the groups' own memory, so that its init()
-  // finds them without reading the arena of its previous init (Cluster::release_groups).
+  // The host cluster that holds the group (holder()): init() refuses meanwhile, and so do another
+  // cluster's add_substep_group and add_substep_string; only the holder's sync_boundaries() moves the
+  // group's records and held flows. The groups a cluster holds form a list through next_held_, in the
+  // groups' own memory, so that its init() finds them without reading the arena of its previous init
+  // (Cluster::release_groups).
   const Cluster<T>* holder_ = nullptr;  ///< the holder, or nullptr
   SubstepGroup* next_held_ = nullptr;   ///< the next group its holder holds
 };

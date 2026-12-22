@@ -603,6 +603,16 @@ class FdnTail {
     return Status::ok;
   }
 
+  /// Forget the store: neither initialized() nor configured(), capacity() 0, so that process() writes
+  /// silence, energy() is 0 and clear() does nothing, until init() and configure(). What the last design
+  /// chose (lines(), params() and the like) stays to be read, as after an init(). For an owner that goes on
+  /// without a network while the store's arena may go. Plan time.
+  void drop() noexcept {
+    initialized_ = configured_ = false;
+    capacity_ = 0;
+    buf_ = {};
+  }
+
   /// Design the network for p and clear its state: line lengths, loss filters, taps (fdn_tail.cpp;
   /// the overview's sections). Not for the audio thread (it fits the filters: BM_FdnConfigure,
   /// about 14 ms at 48 kHz); allocates nothing ("T5 no allocation in the high-band FDN and its drive

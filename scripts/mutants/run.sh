@@ -27,8 +27,8 @@
 #
 # Build trees: build/dev (the dev preset) and build/tsan (the tsan preset, Homebrew clang as
 # scripts/ci_local.sh tsan configures it: LLVM_PREFIX, default /opt/homebrew/opt/llvm), each configured
-# here if it is not yet. Logs: build/mutants/<mutant>-<build>.log. Exit 0 if every mutant was caught in
-# every run and every control passed.
+# here if it is not yet. Logs: build/mutants/<mutant>-<build>-<spec>.log, <spec> the test spec's letters and
+# digits. Exit 0 if every mutant was caught in every run and every control passed.
 set -uo pipefail
 
 OUT=""
