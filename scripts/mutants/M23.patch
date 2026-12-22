@@ -1,6 +1,6 @@
 --- a/core/include/pm/resonators/string_layout.hpp
 +++ b/core/include/pm/resonators/string_layout.hpp
-@@ -835,9 +835,9 @@
+@@ -837,9 +837,9 @@
        const T* const b = block(g);
        const T* wp[P];
        for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
@@ -13,7 +13,7 @@
      }
      // 3. The unit's rows, in free_run's expressions.
      double* const fn = flow_now_.data() + g * pw;
-@@ -973,18 +973,18 @@
+@@ -975,18 +975,18 @@
      const T* const b = block(g);
      const T* wp[P];
      for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);

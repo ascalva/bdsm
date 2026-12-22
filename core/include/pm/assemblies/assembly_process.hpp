@@ -111,12 +111,16 @@
 //                                participant: its run<Audit>(n) is the      run calls process<Audit> with
 //                                assembly's serial process() of n samples   the caller's buffers
 //
-// Each declares to the job what the assembly holds beside its cluster (BridgeKey: its bridge and its FDN
-// tail), so that a job of two clusters that share one is refused. In such a job process() is not the way in:
-// the job's own run_job advances every member at once (called between two jobs, process() steps the assembly
-// alone, serially). The bits are the serial process()'s either way; the hooks and the observer then run on
-// the participant that drives the cluster, a worker for every member but the job's first. init(),
-// unbind_executor() and the assembly's end take its cluster out, which dissolves the job.
+// From join to the first open_job the samples are stepped and go nowhere: the buffers of an earlier
+// process() call are forgotten. Each declares to the job what the assembly holds beside its cluster
+// (BridgeKey: its bridge and its FDN tail; KeyChord: its bridge), so that a job of two clusters that share
+// one is refused. In such a job process() is not the way in: the job's own run_job advances every member at
+// once (called between two jobs, process() steps the assembly alone, serially). The bits are the serial
+// process()'s either way; the hooks and the observer then run on the participant that drives the cluster:
+// the caller for the job's first member, for any other whichever claimed it, the caller too where no worker
+// came (a BridgeKey's outputs that trail on whoever claimed their unit, and its observer's end_sample on the
+// caller, after the job). init(), unbind_executor() and the assembly's end take its cluster out, which
+// dissolves the job.
 //
 // Not here: the outputs themselves and their order (each assembly's file); the cluster's job and its
 // hooks' contract (cluster_job.hpp); a job of several clusters (multi_cluster_job.hpp); who opens the blocks

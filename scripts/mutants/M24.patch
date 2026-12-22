@@ -1,6 +1,6 @@
 --- a/core/include/pm/resonators/string_layout.hpp
 +++ b/core/include/pm/resonators/string_layout.hpp
-@@ -921,7 +921,7 @@
+@@ -923,7 +923,7 @@
      const T* const y0 = b + column_at(P, kY0);
      const auto i0 = static_cast<std::size_t>(m0);
      const auto i1 = static_cast<std::size_t>(m1);

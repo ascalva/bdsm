@@ -180,13 +180,19 @@ void check_pool(const char* what, int participants, const Controls& controls, co
   inspect(pool, job);
 }
 
+/// Units that workers ran, by the kind of their job.
+struct KindUnits {
+  std::uint64_t step = 0;  ///< the synthetic job's
+  std::uint64_t tick = 0;  ///< TickJob's
+};
+
 /// Jobs of two kinds on one executor `ex` with policy Wait, caps 1 .. `most`: `blocks` blocks of one to six
 /// jobs in random order, the synthetic job's (JobKind::step), each its serial twin's bits right after run(),
 /// and TickJob's (JobKind::tick), each unit once and the fold its own. One job in eight goes out under the
 /// other's kind (KindSwap; TickJob's own argument): the plan's is refused (invalid_argument) and leaves the
-/// synthetic job as it was, TickJob's runs nothing. Returns the tick-kind units that workers ran.
+/// synthetic job as it was, TickJob's runs nothing. Returns the units that workers ran.
 template <class Wait>
-std::uint64_t two_kinds(pm::rt::Executor& ex, int most, int blocks, std::uint64_t seed, Watchdog& wd) {
+KindUnits two_kinds(pm::rt::Executor& ex, int most, int blocks, std::uint64_t seed, Watchdog& wd) {
   std::mt19937_64 rng(seed);
   const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
   KindSwap swap(ex);
@@ -245,7 +251,10 @@ std::uint64_t two_kinds(pm::rt::Executor& ex, int most, int blocks, std::uint64_
   CHECK(swapped > 0);
   CHECK(steps > 0);
   CHECK(ticks > 0);
-  return tick.by_workers();
+  KindUnits by_workers;
+  for (int p = 1; p < most; ++p) by_workers.step += static_cast<std::uint64_t>(job.units_run(p));
+  by_workers.tick = tick.by_workers();
+  return by_workers;
 }
 
 std::uint64_t sum_all(const auto& pool, std::atomic<std::uint64_t> pmtest::pool::Counts::* field) {
@@ -334,10 +343,10 @@ TEST_CASE("jobs of two kinds in one block: each job's results, whatever runs bes
   {
     SerialExecutor ex;
     Watchdog wd("two kinds, the serial executor", [](std::FILE* f) { std::fprintf(f, "one thread\n"); });
-    CHECK(two_kinds<SerialSync>(ex, 1, blocks, 71, wd) == 0);
-    CHECK(two_kinds<SpinWait>(ex, 1, blocks, 72, wd) == 0);
+    CHECK(two_kinds<SerialSync>(ex, 1, blocks, 71, wd).tick == 0);
+    CHECK(two_kinds<SpinWait>(ex, 1, blocks, 72, wd).tick == 0);
   }
-  std::uint64_t units = 0;
+  KindUnits units;
   for (int p = 1; p <= max_p(); ++p) {
     INFO("P = " << p);
     const auto check = [&]<class Wait>(std::uint64_t seed) {
@@ -345,13 +354,18 @@ TEST_CASE("jobs of two kinds in one block: each job's results, whatever runs bes
       options.workers = p - 1;
       TestPool<Wait> pool(options);
       Watchdog wd = guard("two kinds in one block", pool);
-      units += two_kinds<Wait>(pool, p, blocks, seed, wd);
+      const KindUnits u = two_kinds<Wait>(pool, p, blocks, seed, wd);
+      units.step += u.step;
+      units.tick += u.tick;
     };
     if (p <= max_spin_p()) check.template operator()<SpinWait>(7100U + static_cast<unsigned>(p));
     if (!kTsan) check.template operator()<ParkWait<>>(7200U + static_cast<unsigned>(p));
   }
-  WARN("two kinds in one block: tick-kind units on workers " << units);
-  if (max_spin_p() >= 2) CHECK(units > 0);
+  WARN("two kinds in one block: units on workers, step kind " << units.step << ", tick kind " << units.tick);
+  if (max_spin_p() >= 2) {
+    CHECK(units.step > 0);
+    CHECK(units.tick > 0);
+  }
 }
 
 TEST_CASE("no lost wake: ParkWait above the core count under the seeded controls, the watchdog on guard",

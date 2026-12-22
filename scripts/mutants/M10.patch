@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -221,6 +221,7 @@
+@@ -222,6 +222,7 @@
  // tests' TestPool, P6's); the assemblies' hooks (assemblies/); a split bank's or string's arithmetic (the
  // range forms of modal_bank.hpp and string_layout.hpp) and a group's (cluster_substep.hpp).
  
@@ -8,7 +8,7 @@
  #include <cstddef>
  #include <cstdint>
  #include <span>
-@@ -232,6 +233,10 @@
+@@ -233,6 +234,10 @@
  #include "pm/rt/job.hpp"
  
  namespace pm {
@@ -19,7 +19,7 @@
  
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
-@@ -602,6 +607,7 @@
+@@ -605,6 +610,7 @@
            break;
          }
          c.job_at_ = JobStep::resolve;
@@ -27,7 +27,7 @@
          if (marked > 1 && c.job_run_phases_ < kJobRunPhases) {
            ++c.job_run_phases_;
            return static_cast<int>(JobPhase::group_run);
-@@ -611,7 +617,19 @@
+@@ -614,7 +620,19 @@
          break;
        }
        case JobStep::resolve:
@@ -48,7 +48,7 @@
          ++c.job_solves_;
          at = JobStep::pass;
          break;
-@@ -1446,12 +1464,16 @@
+@@ -1449,12 +1467,16 @@
  template <class T>
  template <bool Audit>
  void Cluster<T>::unit_group_run(int u) noexcept PM_NONBLOCKING {

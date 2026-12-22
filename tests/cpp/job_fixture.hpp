@@ -235,7 +235,7 @@ class LoneExecutor final : public pm::rt::Executor {
 /// writes nothing of the job's and is counted. run() publishes it; the test reads it once run() has returned.
 class TickJob {
  public:
-  static constexpr int kUnits = 12;
+  static constexpr int kUnits = 12;  ///< its units
 
   /// The job of number `number` (its units' values depend on it) on `ex` with `participants` at most, its
   /// descriptor saying `kind`. Inside a block of ex's.
@@ -267,6 +267,7 @@ class TickJob {
   [[nodiscard]] std::uint64_t refused() const noexcept { return refused_.load(std::memory_order_relaxed); }
 
  private:
+  /// The job function (rt::JobFn): the class comment.
   static void fn(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
     TickJob& t = *static_cast<TickJob*>(call.ctx);
     if (call.kind != pm::rt::JobKind::tick) {
@@ -293,22 +294,25 @@ class TickJob {
     for (const double v : t.values_) t.result_ += v;
   }
 
-  std::array<pm::rt::TicketWord, kUnits> claims_{};
+  std::array<pm::rt::TicketWord, kUnits>
+      claims_{};                                ///< per unit, its claim (a ticket of the job's generation)
   std::array<pm::rt::CountWord, 16> counts_{};  ///< per participant (the test pool's most: max_p())
-  std::array<double, kUnits> values_{};
-  std::array<std::uint64_t, kUnits> runs_{};
-  std::atomic<std::uint64_t> refused_{0};
-  std::uint32_t done_ = 0;  ///< units over every job so far, participant 0's
-  int number_ = 0;          ///< the running job's, written before it is published
-  double result_ = 0.0;
+  std::array<double, kUnits> values_{};         ///< the running job's values, each its claimer's
+  std::array<std::uint64_t, kUnits> runs_{};    ///< runs()
+  std::atomic<std::uint64_t> refused_{0};       ///< refused()
+  std::uint32_t done_ = 0;                      ///< units over every job so far, participant 0's
+  int number_ = 0;                              ///< the running job's, written before it is published
+  double result_ = 0.0;                         ///< result()
 };
 
 /// `inner` with the kind of every job it is handed replaced while `as` is set: a descriptor whose kind is
 /// not its function's.
 class KindSwap final : public pm::rt::Executor {
  public:
+  /// Around `inner`, which outlives it; no kind replaced.
   explicit KindSwap(pm::rt::Executor& inner) noexcept : inner_(inner) {}
   std::optional<pm::rt::JobKind> as;  ///< the kind written into each job, if any
+  // Executor's members: the inner one's, run() with the kind replaced.
   [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override {
     return inner_.max_participants();
   }
@@ -325,7 +329,7 @@ class KindSwap final : public pm::rt::Executor {
   void quiesce() noexcept override { inner_.quiesce(); }
 
  private:
-  pm::rt::Executor& inner_;
+  pm::rt::Executor& inner_;  ///< the executor that runs the jobs
 };
 
 // ---- HoldWait --------------------------------------------------------------------------------------

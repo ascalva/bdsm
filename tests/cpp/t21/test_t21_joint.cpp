@@ -3,12 +3,13 @@
 // stepped in one job of one executor, each give their own serial step's bits, every sample and at the end,
 // whatever runs them.
 //
-// The scenes are joint.hpp's: the scene the ADR names (a wired key per sample beside a string key on its own
+// The scenes are joint.hpp's: the scene 5.2 asks for (a wired key per sample beside a string key on its own
 // board stepped whole), the same with both per sample, four clusters of which two are stepped whole, the
-// claim order's (a main cluster beside two claimable ones, wired keys whose FDN and mics trail them), and a
-// main cluster of many units beside clusters whose phases are their sub-stepped groups'. Each member is held
-// against a serial reference of its own (driver.hpp's lanes), its records filled and compared on whatever
-// thread steps it, and its clock is read by the caller right after run() returns.
+// claim order's (a main cluster beside two claimable ones, wired keys whose FDN and mics trail them), a
+// main cluster of many units beside one with sub-stepped groups and one retuned at its ticks, and two chords
+// beside a wired key stepped whole. Each member is held against a serial reference of its own (driver.hpp's
+// lanes), its records filled and compared on whatever thread steps it (a wired key's trailing outputs by the
+// caller, after the job), and its clock is read by the caller right after run() returns.
 //
 // The runs. As Leg A's of one cluster (test_t21.cpp): the serial executor with SerialSync and SpinWait and an
 // executor of P whose workers never come, which need no thread; then the test pool at every P of 1 ..
@@ -176,9 +177,10 @@ int pool_max_p() {
 }
 
 /// Every joint scene at every P of 1 .. pool_max_p() on the test pool, the policies in turn (under
-/// ThreadSanitizer SpinWait and the hooked spin policy; a spinning one above the cores runs ParkWait), the
-/// precision by turns too: one run per scene, P and seed at the quick length and under a sanitizer, both
-/// precisions at the full one.
+/// ThreadSanitizer SpinWait and the hooked spin policy, by the scene and P, so that each precision meets both
+/// at P = 2 already; a spinning one above the cores runs ParkWait), the
+/// precision by turns too, so that each meets every P: one run per scene, P and seed at the quick length and
+/// under a sanitizer, both precisions at the full one.
 template <class T>
 void pool_runs() {
   const pm::t21::Sizes& z = sizes();
@@ -189,25 +191,29 @@ void pool_runs() {
   JointCoverage cov;
   int runs = 0;
   std::uint64_t r = 0;
-  bool elastic = false;
+  int index = 0;             // the scene's
+  std::int64_t elastic = 0;  // jobs the elastic runs' workers met: entered or sat out
   for (const JointScene* s : scenes()) {
+    ++index;
     for (int p = 1; p <= max_p; ++p, ++r) {
-      if (!both && z.scene.empty() && (r % 2 == 0) != std::is_same_v<T, double>) continue;
+      if (!both && z.scene.empty() && ((index + p) % 2 == 0) != std::is_same_v<T, double>) continue;
       const std::uint64_t seeds = both ? static_cast<std::uint64_t>(z.seeds) : 1;
       for (std::uint64_t seed = 1; seed <= seeds; ++seed) {
         CandidateSpec c;
         c.participants = p;
         constexpr Policy kPool[] = {Policy::spin, Policy::elastic, Policy::hooked_spin, Policy::hooked_park,
                                     Policy::park};
-        c.policy = kTsan ? (r / 2 % 2 == 0 ? Policy::spin : Policy::hooked_spin) : kPool[(r / 2 + seed) % 5];
+        c.policy = kTsan ? ((index / 2 + p) % 2 == 0 ? Policy::spin : Policy::hooked_spin)
+                         : kPool[(r / 2 + seed) % 5];
         if (pm::t21::spins(c.policy) && p > pmtest::pool::cores()) c.policy = Policy::park;
         if (kSanitized && c.policy == Policy::elastic) c.straggle = 0.5;  // test_t21.cpp's pool_candidate
         c.seed = seed * 977 + r;
         c.echo = (r / 2) % 3 == 1 ? Echo::behind : Echo::none;
         RunConfig cfg = config_of(r, seed, precision_name<T>());
         cfg.ftz = (r / 2) % 3 != 1;  // mostly under flush-to-zero, where the workers' copy of it matters
+        const std::int64_t met = cov.jobs.worker_jobs + cov.jobs.skips;
         run<T>(*s, seed, c, cfg, cov);
-        elastic = elastic || (c.policy == Policy::elastic && p > 1);
+        if (c.policy == Policy::elastic) elastic += cov.jobs.worker_jobs + cov.jobs.skips - met;
         ++runs;
       }
     }
@@ -226,7 +232,10 @@ void pool_runs() {
   CHECK(cov.jobs.staged > 0);
   CHECK(2 * cov.jobs.threaded_runs_with_workers >= cov.jobs.threaded_runs);
   CHECK(cov.jobs.worker_units > 0);
-  if (elastic) CHECK(cov.jobs.lates + cov.jobs.skips > 0);
+  // An elastic worker comes late to a job or sits it out with probability 0.23 (all_controls). It may meet
+  // few: a stop leaves it out of the rest of a block, and a run may have 8 blocks. So this asks only where
+  // they met 100, none of them late or sat out by chance once in 10^11 cases.
+  if (elastic >= 100) CHECK(cov.jobs.lates + cov.jobs.skips > 0);
 }
 
 }  // namespace

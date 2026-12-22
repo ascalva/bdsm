@@ -58,6 +58,9 @@ cd "$(dirname "$0")/../.." || exit 1
 LLVM="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
 LOGS=build/mutants
 mkdir -p "$LOGS"
+# ThreadSanitizer's options: no abort after a report (its exit status is 66 instead), and the tsan preset's
+# option (CMakePresets.json: on macOS it must be told to watch memcpy, memmove and memset).
+TSAN_OPTS="abort_on_error=0:ignore_interceptors_accesses=0"
 
 [ -f build/dev/CMakeCache.txt ] || cmake --preset dev > "$LOGS/configure-dev.log" 2>&1 || { echo "dev: configure failed"; exit 1; }
 [ -f build/tsan/CMakeCache.txt ] || CXX="$LLVM/bin/clang++" cmake --preset tsan > "$LOGS/configure-tsan.log" 2>&1 ||
@@ -211,7 +214,7 @@ for b in dev tsan; do # the controls: the real headers' checks pass
     [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10]"
     [ "$t" = test_workgroups ] && spec="[W11],[W12],[W15],[W16]"
     log="$LOGS/control-$t-$b.log"
-    TSAN_OPTIONS="abort_on_error=0" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
+    TSAN_OPTIONS="$TSAN_OPTS" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
     rc=$?
     n=$(grep -c 'WARNING: ThreadSanitizer' "$log")
     if [ $rc -eq 0 ] && [ "$n" -eq 0 ]; then
@@ -230,7 +233,7 @@ for row in "${ROWS[@]}"; do
     result="BUILD FAILED"; caught="($LOGS/build-$target-$build.log)"; status=1
   else
     start=$(date +%s)
-    PM_P3_WATCHDOG_S="${watch:-$WATCH}" TSAN_OPTIONS="abort_on_error=0" ASAN_OPTIONS="abort_on_error=0" \
+    PM_P3_WATCHDOG_S="${watch:-$WATCH}" TSAN_OPTIONS="$TSAN_OPTS" ASAN_OPTIONS="abort_on_error=0" \
       run_capped 1800 "$log" "build/$build/tests/cpp/$target" "$spec"
     rc=$?
     secs=$(($(date +%s) - start))

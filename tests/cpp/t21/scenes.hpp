@@ -41,12 +41,13 @@
 //                          where the tree has Cluster::set_string_units and set_string_ranges):
 //                          typical_efforts' cluster with every string a unit of its own;
 //      typical_split       with every string split, 2 mode and 2 port ranges: its runs' two- and three-port
-//                          strings, the fused kernels' range form; one non-finite effort near the end;
-//      typical_split_banks the same without runs (per bank, blocked columns), 3 mode ranges, the board
-//                          split beside them;
+//                          strings, the fused kernels' range form; one non-finite effort, at 3/4 of the
+//                          run;
+//      typical_split_banks the same strings without runs (per bank, blocked columns), 3 mode ranges, the
+//                          board split beside them; every effort finite;
 //      split_arena         a sixth of the strings, each in the arena (per bank, contiguous columns);
 //      split_ports4        the same strings in a layout with four bank ports each (runs of two passes), and a
-//                          non-finite effort near the end;
+//                          non-finite effort at 3/4 of the run;
 //      split_long          a twelfth of them with six and eight bank ports (the generic path);
 //      proxy_8_split       proxy_8_efforts with every string split: solved efforts on split strings, the
 //                          hammers' contacts, impedance changes at ticks;
@@ -657,7 +658,8 @@ enum class TypicalVariant : std::uint8_t {
 };
 
 /// The strings of a typical variant (builders.hpp's StringOptions). A string gets a mode range per block of
-/// its kernels at most, so the piano's shortest (3 modes) keep one, beside their port ranges.
+/// its kernels at most, so the piano's shortest (3 modes) keep one beside their port ranges, but on the
+/// generic path (split_long), which cuts anywhere: three.
 [[nodiscard]] inline StringOptions typical_options(TypicalVariant v) noexcept {
   StringOptions o;
   switch (v) {
@@ -740,8 +742,9 @@ inline constexpr int kLargeBoardModes = 3433;
 ///   - large: the same on a board of kLargeBoardModes modes, split by the seed. Quick 1,600 samples,
 ///     TSan 128, full 12,000 (its board costs eleven times typical's);
 ///   - units to split_long: efforts' schedule on strings in the forms, storages and port counts of
-///     typical_options (the overview's 13), split and split_ports4 with nonfinite's NaN too. Quick 1,200
-///     samples, TSan 192, full 12,000.
+///     typical_options (the overview's 13), split and split_ports4 with nonfinite's NaN too (on a string of
+///     two mode ranges or more, so that other units run beside its free pass). Quick 1,200 samples, TSan 192,
+///     full 12,000.
 template <class T>
 class TypicalScene final : public Scene<T> {
  public:
@@ -782,9 +785,17 @@ class TypicalScene final : public Scene<T> {
       };
       const int n = static_cast<int>(ds.strings.size());
       effort_events(ev, d, 0, s->samples_, n, kRows, two);
-      if (v == TypicalVariant::nonfinite || v == TypicalVariant::split || v == TypicalVariant::split_ports4)
-        ev.push_back(Event{s->samples_ * 3 / 4, EventKind::string_effort, static_cast<int>(d.below(n)), 0,
+      if (v == TypicalVariant::nonfinite || v == TypicalVariant::split || v == TypicalVariant::split_ports4) {
+        int str = static_cast<int>(d.below(n));
+        // On a split string it goes on to one of two mode ranges or more (over 16 modes: two blocks of its
+        // kernels at least). A non-finite effort's free pass is the whole segment's, one unit's work, and a
+        // second unit that ran it too would race: ThreadSanitizer sees that only where there is a second
+        // unit, and the draw can fall on a string of one block.
+        if (v != TypicalVariant::nonfinite)
+          while (ds.strings[static_cast<std::size_t>(str)]->bank().modes() <= 16) str = (str + 1) % n;
+        ev.push_back(Event{s->samples_ * 3 / 4, EventKind::string_effort, str, 0,
                            std::numeric_limits<double>::quiet_NaN()});
+      }
       sort_events(ev);
     }
     Parts<T>& p = s->parts_;

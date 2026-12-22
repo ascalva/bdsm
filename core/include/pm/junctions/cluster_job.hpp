@@ -88,7 +88,8 @@
 //                       sample's staged inputs into their rows; unprepared: the
 //                       audit zeroed, then straight to H7
 //                G0     units: a sub-stepped group's relation (substep_begin_group) 3
-//   rows                R0H_ zeroed (a row with no string keeps +0)                 4
+//   rows                R0H_ zeroed (a row with no string keeps +0); the beta slot  4
+//                       of a split string on the generic path cleared
 //                R1     units: a row's strings' free terms in string order, its     4
 //                       R0H chain from +0 in a local, stored once; a rowless
 //                       unit's free terms; a whole host bank's free pass; a split
@@ -319,8 +320,8 @@ Status Cluster<T>::build_job_plan() noexcept {
   // 1. What the plan needs to know, from the slots prepare() has just built (the runs, the host rows). A
   //    string: its row, its run, whether a group steps it; host-rate, its modes and ports, and what a split
   //    cuts: a run string's padded slots, a per-bank one's modes, between whole blocks of the kernels that
-  //    step it (one to four ports; the generic path cuts anywhere). No range form steps a string bank's
-  //    one-port elements, so a string that has any stays whole.
+  //    step it (one to four ports; the generic path cuts anywhere). The fused range forms step no one-port
+  //    element, so a string whose bank holds any stays whole, on the generic path too.
   const auto string_info = [this](int s) noexcept {
     const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     PlanString d;
@@ -457,6 +458,8 @@ Status Cluster<T>::stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING 
   // The caller checked the target's indices; here the cluster, a running job, the sample (on the
   // caller's int, before it narrows into the entry), the sample order, then the room.
   if (owner_ != nullptr) return Status::invalid_argument;  // a fast cluster: its host stages for it
+  if (multi_job_ != nullptr && job_drive_ == nullptr)      // stepped whole in a job of several: no driver
+    return Status::invalid_argument;                       // would add it at its sample
   if (job_running_) return Status::not_ready;              // a hook: the running job reads the log
   if (sample < 0 || sample >= kControlPeriod) return Status::invalid_argument;
   in.sample = static_cast<std::uint8_t>(sample);
