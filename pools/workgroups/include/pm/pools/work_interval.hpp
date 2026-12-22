@@ -117,9 +117,9 @@
 // Which threads may join. ADR-0003 5.6 has it that only a time-constraint (real-time) thread may:
 // XNU refuses any other for the workgroup type it calls CoreAudio's. But an ordinary thread joined an
 // interval from AudioWorkIntervalCreate on macOS 15 (CI's virtual machine) and on 27, where threads of every
-// class joined that and the output device's own workgroup (2026-12-22). So a join that succeeded does not
-// show that the thread is real time. The rule is kept all the same, by the caller: only a worker whose time
-// constraint was accepted joins (Membership's worker_started).
+// class joined that and the output device's own workgroup (2026-12-22; 5.2's P6 note says so since). So a
+// join that succeeded does not show that the thread is real time. The rule is kept all the same, by the
+// caller: only a worker whose time constraint was accepted joins (Membership's worker_started).
 //
 // What ends the process. libdispatch aborts on the misuses it can detect: a start or a finish by a thread
 // that is not a member; a leave with another thread's token, twice, or from another workgroup; the last

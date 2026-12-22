@@ -16,18 +16,19 @@
 //            worker runs.
 // ENFORCED:  test: test_workgroups.cpp's "membership: ..." cases (the whole sequence interval, ring, null,
 //            ring, stop, with workers asleep through it; joins that fail; the interval given up after 8
-//            failed blocks, or when its driver cannot come back; the teardown orders; a random life with
-//            random failures, no rule of libdispatch broken in any of them, by the fake traits' record),
-//            "workgroups: the twin's bits ..." (Level 0 with the membership moving under the jobs) and
-//            "workgroups: the probe ..." (nothing in a region; the named calls outside it); static:
+//            failed blocks, or when its driver cannot come back; the ring giving up; the teardown orders; a
+//            random life with random failures, no rule of libdispatch broken in any of them, by the fake
+//            traits' record), "workgroups: the twin's bits ..." (Level 0 with the membership moving under the
+//            jobs) and "workgroups: the probe ..." (nothing in a region; the named calls outside it); static:
 //            block_entry, block_exit, push and wants_stamps are PM_NONBLOCKING, compiled from a nonblocking
 //            function (pools/workgroups/header_check.cpp), and RealtimeSanitizer watches them run in CI's
 //            macos-pools job; convention: declared before the pool it is given to, so that it outlives the
 //            workers.
-// SEE:       ADR-0003 5.6 (the AU's, the Standalone's and the VST3's workgroups), 5.8 and 5.2's P6 note of
-//            2026-12-20, items (d), (e) and (h) (the calls a worker may make, and who drives); the P6
-//            plan's P6.3 and question 10 (the private interval as every format's initial state);
-//            block_pool.hpp (WorkerGroups, the seam this implements, and the worker's loop that calls it).
+// SEE:       ADR-0003 5.6 (the AU's, the Standalone's and the VST3's workgroups), 5.8 and 5.2's P6 note, its
+//            items (d), (e) and (h) (the calls a worker may make, and who drives) and its line of 2026-12-22
+//            on a ring that gives up; the P6 plan's P6.3 and question 10 (the private interval as every
+//            format's initial state); block_pool.hpp (WorkerGroups, the seam this implements, and the
+//            worker's loop that calls it).
 //
 // One worker, one workgroup. macOS lets a thread be in one workgroup at a time, and a join or a leave acts on
 // the thread that calls it. So each worker carries its own membership, and changes it where it may make a
@@ -41,7 +42,9 @@
 //   interval                  the private interval; none, if that was given up, was never made, has no
 //                             driver, or refuses it
 //   a slot's workgroup        that workgroup; none, if the join fails (the device has gone, for one)
-//   nothing (it gave up)      none, until the next prepare
+//
+// It says "interval" while the host has delivered nothing, after a null, and from the moment it gives up
+// (it is full, or was changed too often: workgroup_ring.hpp) until the next prepare.
 //
 // A worker parked through all this changes nothing: it follows the ring when it next wakes, in one step,
 // however often the ring moved. So for a while some workers may sit in the interval and others in the host's
