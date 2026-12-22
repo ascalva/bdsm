@@ -8,10 +8,11 @@
 //            the block pools' begin_block, set_block_timing, run, end_block, last_block and their class
 //            and readiness reports on the three pools (the spin pool, RealtimePool<TimedSpin> and
 //            OfflinePool), the stall detector's and the adaptive cap's members and the budget's, an
-//            escape as the pools write one, the fork epoch's reads, and the plain values and pure rules
-//            of topology.hpp and thread_class.hpp (the clamp among them); the functions that make system
-//            calls (start, stop, quiesce, apply_caller_class, the thread, class and topology calls, the
-//            counter's measurement, the fork guard's install) are compiled in ordinary functions.
+//            escape as the pools write one, the fork epoch's reads, the caller's name put in its slot, and
+//            the plain values and pure rules of topology.hpp and thread_class.hpp (the clamp among them);
+//            the functions that make system calls (start, stop, quiesce, apply_caller_class, the thread,
+//            class and topology calls, the caller's class read, the page touch, the counter's measurement,
+//            the fork guard's install) are compiled in ordinary functions.
 // ENFORCED:  static: -Werror=function-effects on this object (pools/CMakeLists.txt, wherever the compiler
 //            has -Wfunction-effects: clang 20+), so a blocking call on those paths outside an escape's
 //            marks fails every build that has the flag, the dev build included.
@@ -31,8 +32,10 @@
 
 #include "pm/config.hpp"
 #include "pm/pools/block_pool.hpp"
+#include "pm/pools/caller_class.hpp"
 #include "pm/pools/escape.hpp"
 #include "pm/pools/fork_guard.hpp"
+#include "pm/pools/page_touch.hpp"
 #include "pm/pools/park_wait.hpp"
 #include "pm/pools/participation.hpp"
 #include "pm/pools/thread_class.hpp"
@@ -184,6 +187,18 @@ void* check_entry(void* arg) noexcept { return arg; }
   return topology.levels + own.policy + (interactive ? 1 : 0) + static_cast<int>(qos.outcome()) +
          (guarded ? 1 : 0) + (declared ? 1 : 0) + priority + static_cast<int>(fifo) +
          static_cast<int>(counter.source) + static_cast<int>(pm::pools::spin_rate() > 0.0);
+}
+
+// caller_class.hpp: the audio thread leaves its name, and another thread reads its class. page_touch.hpp: off
+// the audio thread.
+[[maybe_unused]] void check_caller_name(pm::pools::CallerSlot& slot) noexcept PM_NONBLOCKING {
+  slot.publish();
+}
+[[maybe_unused]] bool check_caller_read(pm::pools::CallerSlot& slot) noexcept {
+  const auto c = slot.read();
+  slot.forget();
+  return slot.empty() && c.has_value() && pm::pools::same_class(*c, *c) &&
+         pm::pools::touch_image_pages(&slot).pages > 0;
 }
 
 }  // namespace
