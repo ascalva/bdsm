@@ -112,6 +112,7 @@ using pmtest::block_pool::most_realtime_workers;
 using pmtest::block_pool::realtime_granted;
 using pmtest::block_pool::Recorder;
 using pmtest::block_pool::TestHolds;
+using pmtest::block_pool::TimeBound;
 using pmtest::block_pool::wait_until;
 using pmtest::job::Shape;
 using pmtest::job::SynthJob;
@@ -815,6 +816,14 @@ TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; no
     if (k % 4 == 1) block(p - 1);  // the last worker is participant P - 1: no share in a job of P - 1
     if (k % 4 == 3) block(2);
   }
+  // More until every worker but the failed has joined one, within the bound.
+  auto others_joined = [&] {
+    for (int w = 1; w <= workers; ++w) {
+      if (w != failed && pool.worker_counts(w).joins == 0) return false;
+    }
+    return true;
+  };
+  for (const TimeBound on(kBoundS * kSlow); on.left() && !others_joined();) block(p);
   const WorkerCounts cf = pool.worker_counts(failed);
   INFO("worker " << failed << " of " << workers << ": joins " << cf.joins << ", declines " << cf.declines);
   CHECK(cf.joins == 0);  // W9: it joins
@@ -1040,6 +1049,15 @@ TEST_CASE("realtime pool, Linux: SCHED_FIFO refused without privilege (class_unm
     CHECK(matched.priority == 10);
   }
   for (int bp = 2; bp <= p; ++bp) blocks(bp, 200, static_cast<std::uint64_t>(1000 * bp));
+  // More until every worker has joined one, within the bound.
+  auto all_joined = [&] {
+    for (int w = 1; w < p; ++w) {
+      if (pool.worker_counts(w).joins == 0) return false;
+    }
+    return true;
+  };
+  std::uint64_t more = 100000;
+  for (const TimeBound on(kBoundS * kSlow); on.left() && !all_joined();) blocks(p, 1, more++);
   for (int w = 1; w < p; ++w) CHECK(pool.worker_counts(w).joins > 0);
   param.sched_priority = 0;
   pthread_setschedparam(pthread_self(), SCHED_OTHER, &param);
@@ -1059,16 +1077,16 @@ constexpr int kHoldSamples = pm::kControlPeriod;
 /// max(167 us, 250 us) = 250 us; the late threshold max(67 us, 100 us) = 100 us).
 constexpr double kHoldPeriodS = kHoldSamples / 48000.0;
 
-/// Runs HoldJob jobs of kHoldSamples at P = p on `pool` until `want()` is true after one (a worker took
-/// the held unit), at most `tries` jobs; returns the statistics of the last block, and whether `want`
-/// held.
+/// Runs HoldJob jobs of kHoldSamples at P = p on `pool`, a block each, until `want()` is true after one (a
+/// worker took the held unit), for at most kBoundS (x kSlow); returns the statistics of the last block, and
+/// whether `want` held.
 template <class Pool, class Want>
-std::pair<BlockStats, bool> hold_until(Pool& pool, HoldJob& job, int p, std::uint64_t& id, int tries,
-                                       Want&& want) {
-  for (int k = 0; k < tries; ++k) {
+std::pair<BlockStats, bool> hold_until(Pool& pool, HoldJob& job, int p, std::uint64_t& id, Want&& want) {
+  const TimeBound on(kBoundS * kSlow);
+  do {
     REQUIRE(hold_block(pool, job, id++, p, kHoldSamples) == Status::ok);
     if (want()) return {pool.last_block(), true};
-  }
+  } while (on.left());
   return {pool.last_block(), false};
 }
 
@@ -1082,7 +1100,7 @@ BlockStats hold_shown(Pool& pool, HoldJob& job, int p, std::uint64_t& id, Count&
   BlockStats out;
   for (int t = 0; t < kHoldTries; ++t) {
     const int before = holds();
-    const auto [s, held] = hold_until(pool, job, p, id, 400, [&] { return holds() > before; });
+    const auto [s, held] = hold_until(pool, job, p, id, [&] { return holds() > before; });
     REQUIRE(held);
     out = s;
     if (shows(out)) break;
@@ -1217,7 +1235,9 @@ TEST_CASE("realtime pool: a stop inside a block keeps the block's records", "[rt
   job.set(c);
   REQUIRE(pool.begin_block(0, p) == Status::ok);
   int jobs = 0;
-  for (; jobs < 400 && job.row_holds() == 0; ++jobs) REQUIRE(job.run(kHoldSamples, p) == Status::ok);
+  for (const TimeBound on(kBoundS * kSlow); on.left() && job.row_holds() == 0; ++jobs) {
+    REQUIRE(job.run(kHoldSamples, p) == Status::ok);
+  }
   REQUIRE(job.row_holds() > 0);
   pool.stop();
   REQUIRE(job.run(kHoldSamples, p) == Status::ok);
@@ -2041,9 +2061,9 @@ Status rt_block(RtPool& pool, SynthJob& job, const int* lengths, int jobs, int p
 
 // Claim: under RealtimeSanitizer (the rtsan build runs every case so), the real-time pool's block from a
 // nonblocking block function at P = 1, 2 and min(4, the cores: 3 on CI's macOS runner) makes no blocking
-// call outside its one escape, on the audio
-// thread or in a worker's in-block loop and jobs; elsewhere it is the same call shape's identity check.
-// Method: 120 blocks of 1-4 jobs at each P (up to the cores), more until every worker ran a job.
+// call outside its one escape, on the audio thread or in a worker's in-block loop and jobs; elsewhere it is
+// the same call shape's identity check. Method: 120 blocks of 1-4 jobs at each P (up to the cores), more
+// until every worker ran a job (within kBoundS x kSlow).
 TEST_CASE(
     "realtime pool: RealtimeSanitizer around a nonblocking block function at P = 1, 2 and min(4, cores)",
     "[rt_pool][rtsan][tsan]") {
@@ -2071,7 +2091,8 @@ TEST_CASE(
       return true;
     };
     int b = 0;
-    for (; b < 120 || (b < 2400 && !workers_ran()); ++b) {
+    const TimeBound on(kBoundS * kSlow);
+    for (; b < 120 || ((b < 2400 || on.left()) && !workers_ran()); ++b) {
       const int jobs = 1 + static_cast<int>(rng() % 4U);
       int left = job.left_in_tick();
       for (int j = 0; j < jobs; ++j) {
