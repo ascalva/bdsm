@@ -98,7 +98,8 @@ code (the tests) and two in the write-up (one a nit), all fixed on the branch. P
 and the non-real-time pool on synthetic jobs (its entry below), merged as a14b247 (PR #20) after its
 one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
 (the rest rule on Linux, then stated, exact since P6.2; a race on the 3-vCPU macOS runner). P6.2, the
-real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P3.3, the cluster's
+real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P6.3, that pool's
+workgroups on macOS, its own and the host's (its entry below), on `m3/p6-3` (PR #28). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -348,6 +349,209 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### P6.3: macOS workgroups: the private interval, the host's ring and each worker's membership (ADR-0003 5.6, 5.8; P6's plan) — on `m3/p6-3` (PR #28)
+
+P6's fourth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.3), from 4b84e11 with `main` merged in at
+0cc7d17 (PR #26). The API tier: validation written with the code, a random life on a pretend libdispatch and
+one check, a workflow of three agents, its findings fixed in one batch. No core file changes and there is no
+JUCE. The new code is a target of its own, `pm::pools_workgroups`, which links AudioToolbox; pmcore links no
+framework, and a test reads that from its load commands.
+
+The commits:
+- 3ddb780: the seam in the pool; e307906: the workgroups, their tests and the mutants; 1dc61d5: the bench;
+- 59a1a62: the check's findings (below), and a test fault that CI's first run found;
+- d531c1e: the second round's four corrections, comments only; and this entry.
+
+**What** (`pools/`, header-only, macOS):
+- *The seam* in `block_pool.hpp`: `WorkerGroups`, a runtime pointer (`set_groups`), null by default. Each worker
+  calls it at its start, around every block it wakes for, and last at its stop, never inside its region.
+- *`work_interval.hpp`:* `PrivateInterval`, a workgroup interval of the pool's own, for a VST3 plug-in, whose
+  host cannot pass its workgroup on. Every worker joins it. One of them, the driver, starts it as it enters a
+  block, with the block's own times, and finishes it as it leaves. The driver is the lowest-numbered worker
+  whose join worked, chosen once in `start()`. After 8 failed blocks in a row every worker leaves until the
+  next prepare.
+- *`workgroup_ring.hpp`:* `WorkgroupRing`, 16 slots through which the audio thread hands the host's workgroups to
+  the workers (AU and Standalone). The audio thread only takes references. The message thread drops them, once
+  no worker is in the slot or about to be. The same workgroup again is no change, null sends the workers back to
+  the private interval, and a full ring or a 9th change within a second takes them out of any workgroup until
+  the next prepare.
+- *`membership.hpp`:* `Membership`, the seam's implementation. Each worker is in one workgroup at most and moves
+  as it wakes, before its region opens. It starts in the private interval, for every format (your decision on
+  question 10). The blocks the interval did not cover are counted, by why, for P6.5's report.
+
+**What the system does** (this M2 Pro with macOS 27; CI's virtual machine with macOS 15 where it is named):
+- *Any thread may join,* real time or not, on both systems. ADR-0003 5.6 and the plan expect `EINVAL` for a
+  thread without a time constraint. The code keeps the rule: only workers whose class call succeeded join.
+- *`os_workgroup_max_parallel_threads`* gives 8 for our interval and for the default output device's workgroup
+  alike, as the plan inferred (3 on CI's 3 vCPUs).
+- *Either clock may be ahead.* Here the duration counter is 46.8 days behind `mach_absolute_time`; the plan had
+  it ahead after a sleep. A start stamped with it would be accepted, its deadline long past.
+- *`AudioWorkIntervalCreate`* takes 70-125 ms the first time in a process and a few microseconds after that: the
+  first `prepare` pays it, on the message thread.
+- *What ends the process,* each tried in a process of its own: a start or a finish by a thread that is not a
+  member; a leave with no join behind it, on another thread, twice, or with another workgroup's token; the last
+  release of a started interval; the exit of a thread that is a member. The code asks its own mark of membership
+  before every such call.
+
+**Where the workers run** (three workers, blocks of 128 samples, 300 us of work each, a quiet machine; report-only,
+`artifacts/m3/p6/p6-3/placement/`). A private interval helps only while it is driven:
+
+| the workers are in | runs on efficiency cores | the last worker is in the block after (a run's mean), us |
+| --- | --- | --- |
+| no workgroup | 7 of 10 | 18.7-22.0 in those runs, 10.7-16.7 in the others |
+| the private interval, not driven | 10 of 10 | 19.4-23.0 |
+| the private interval, driven in every block | 0 of 10 | 10.2-17.3 |
+| the caller's own workgroup (an AU's case) | 0 of 10 | 8.7-17.5 |
+
+- *An idle stretch cools the interval down.* When the patch is quiet, blocks run on the caller alone and the
+  driver sleeps. After up to 80 ms of that nothing changes. After 100 ms or more the workers' next block starts on
+  the efficiency cores, and at times the one after it: the last worker is in after 31-42 us instead of 9-16, and
+  works at a fraction of the speed. That is the first loud block after a silence.
+- *One block at P = 2 in every 80 ms prevents it* (0 of 8 runs cooled down, over idle stretches of 1 s): the
+  driver wakes and drives the interval. This is for P6.5's Auto mode.
+- The first block after the pool's start begins on the efficiency cores too.
+
+**Departures from the plan's text**, for review:
+- *The join before the time constraint* is reported, not checked, since the system lets it.
+- *A finish follows every failed start,* not only when the interval is known to be open. With nothing open it fails
+  with `EINVAL`, as it should, and is not counted.
+- *An interval that nothing could finish is abandoned.* If the driver's last finish fails, and its second try as
+  it leaves fails too, releasing the interval would end the process. It is let go and counted.
+- *The ring keeps the host's current workgroup across a prepare,* because the system calls the observer only when
+  the render context changes.
+- *W15 under RealtimeSanitizer* runs on the ring alone: with workers running jobs, libdispatch ends the mutant's
+  process first, at a worker's leave.
+- *That pmcore loads no framework* is read from the module's file, not from a running process: uv's Python loads
+  AudioToolbox itself.
+
+**The check's findings** (2026-12-22, on 1dc61d5: two reviewers, one of the code and one of its evidence, then one
+verifier who re-ran what could be run): ten, all confirmed, fixed in one batch (59a1a62):
+- *Code:*
+  - A1, the one serious defect. `EINVAL` from a finish was taken to mean that the interval was closed. It can also be
+    the kernel's refusal, after which libdispatch still counts the interval as started, so the pool's next release
+    would have ended the host's process. The reviewer provoked it by hand; nobody has seen it in normal use. Now only a
+    finish that returned 0 closes the interval, and one that nothing could finish is abandoned whatever the error. The
+    pretend libdispatch refuses with both errors now, and the old code fails three cases on it.
+  - A2: if the driver could not come back from the host's workgroup, or no worker could join at the start, the others
+    could sit in an interval that nobody drives, uncounted. Such an interval is given up until the next prepare.
+  - The verifier's own: a start that the kernel refuses returns -1 with its reason in `errno`. The reason is counted.
+- *Tests:*
+  - B1: the teardown case wanted the interval open still at the stop, which a caller without a core for 50 ms breaks (1
+    of 30 runs here with every core busy). B2: the platform case could hang if its worker came 2 s late.
+- *Write-up:* A3, the escape marks' second use (calls that do not block but carry no annotation); B3, which cases have
+  no watchdog; B4, a number of blocks in a report; B5, that only a Mac runs the ring under ThreadSanitizer; B6, which of
+  the fakes' calls lock.
+
+**The second round** (one reviewer of the fixes, one verifier, since A1 was a code defect): no code defect. Four
+statements said too much, and are corrected:
+- `membership.hpp` had it that no worker stays in an interval that nobody can drive. One case is left, which it names
+  now (the open questions, below).
+- `work_interval.hpp` had it that a block admits the driver before any other worker, and that a driver refused by the
+  caller's class is out until the next prepare. Neither always holds.
+- `tests/cpp/CMakeLists.txt` had it that every threaded case but the probe's has a watchdog. The case on the
+  platform's rules runs no pool, and has none.
+
+**CI's runs** (PR #28):
+- *Run 1, at 3d0467f* (before the check's fixes): green on Linux (745/745 with clang and with GCC, rtsan 744/744, tsan
+  115/115, float 743/743) and in `macos-pools`, whose log answered the questions about macOS 15 above. Build-test
+  macos-arm64 got no runner the first time. Run again, it failed one case: the probe's, by one page fault. The fault
+  was the test's method, not the pool: it compared the first instance in the process, which takes the faults of code
+  run for the first time, with one other. It now judges its windows as the pool's own case does, by the helper both
+  share (`run_rt_instances`).
+- *Run 2, at 59a1a62:* green in every job that ran: build-test 745/745 with clang and with GCC and 759/759 on macOS,
+  rtsan 744/744, tsan 115/115, float 743/743, `macos-pools` (the new file 175,326 assertions in 27 cases) and one of
+  the sanitizers' shards (370/370). `plugins (macos)` got no runner, and the other shard was still running at the next
+  push.
+
+**Level 0** (dev, M2 Pro). The serial twin's bits at every P from 1 to 8 with the membership moving under the jobs:
+400 blocks at each P, the ring moved before one block in three (a workgroup, a null, the same again), a tenth of
+the joins and a twentieth of the starts and finishes made to fail, the workers resting every 5 ms. In ten
+runs at P = 3 to 8 the workers were in one workgroup together in 142-361 of the 400 blocks, and in different ones in
+45-179.
+- *A random life* on the pretend libdispatch, which checks every call against the rules that end the process: 24
+  seeds at P = 4, 884 starts of the pool, 874 stops (410 inside a block), 12,094 deliveries, calls failing at
+  random. No rule broken, no reference left over but the 11-17 intervals a run that nothing could finish.
+- *The ring at full speed* on real workgroups (P = 4): the audio thread delivers, three workers follow and the
+  message thread reclaims all at once, up to 1,500 deliveries in 3,000 blocks.
+
+**The real-time evidence:**
+- *The probe,* from block one in a fresh instance at P = 2 and 4 (2 and 3 on CI), the workers in the private
+  interval: 48 blocks, no system call and no page fault in participant 0's windows, no allocation or free in a
+  region, one park per worker and block; and exactly the calls ADR-0003 5.8 names, all outside the regions: a join
+  and a leave per worker, a start and a finish per block, from the driver.
+- *RealtimeSanitizer* (Homebrew clang here and in `macos-pools`): no report in any case, real workgroups delivered,
+  replaced and withdrawn while jobs run included, where the ring's reference is the last. The mutant W15, which
+  releases the replaced workgroup on the audio thread, is reported there: libdispatch's `free`.
+- *ThreadSanitizer:* no report in either real-time pool file, the ring at full speed included. The new
+  one ran 3 times (27 cases, 70,958 assertions).
+
+**The mutants** (`scripts/mutants/run.sh`; table in `artifacts/m3/p6/p6-3/mutants.md`): 60 rows, 55
+caught and 5 that pass as they should (M1 to M3 where the change cannot show; M18 and M19, whose code both paths call).
+The 12 controls pass. P6.3's own four, all on the pretend libdispatch:
+- W11, a failed join taken for one that worked, so that a worker outside the interval would drive it;
+- W12, a slot reclaimed while a worker is in it;
+- W15, the replaced workgroup released on the audio thread (RealtimeSanitizer reports its `free` too, in a case of its
+  own, `mutant_W15_free`);
+- W16, the interval's start stamped with the duration counter.
+
+**Report-only numbers** (`pm_workgroup_bench`, the release build at 59a1a62; 7 rounds under the lock, the 1-minute load
+5.0-6.0 at the rounds' starts; `artifacts/m3/p6/p6-3/logs/bench.log`), medians in us with the 99th percentile in
+parentheses:
+- *The calls alone,* on a real-time thread:
+
+  | call | just awake | again at once |
+  | --- | --- | --- |
+  | join | 1.7 (8.4) | 0.9 (2.7) |
+  | start | 3.4 (8.5) | 2.8 (8.1) |
+  | finish | 2.5 (6.5) | 2.3 (6.2) |
+  | leave | 0.8 (2.8) | 0.8 (2.5) |
+
+- *In blocks of 128 samples,* paced as a host's, the caller real time and in an interval of its own:
+
+  | the workers are in | workers | `begin_block` | the last worker in, from the block's start | the driver's start | its finish |
+  | --- | --- | --- | --- | --- | --- |
+  | no workgroup | 1 | 2.2 (6.1) | 18.0 (24.4) | | |
+  | no workgroup | 3 | 4.3 (13.6) | 22.5 (32.2) | | |
+  | the private interval | 1 | 0.7 (5.2) | 9.3 (17.3) | 1.5 (4.4) | 5.6 (10.1) |
+  | the private interval | 3 | 1.3 (8.5) | 10.8 (19.7) | 1.9 (6.0) | 8.0 (12.0) |
+  | the caller's own workgroup | 1 | 0.7 (5.0) | 7.0 (13.8) | | |
+  | the caller's own workgroup | 3 | 1.3 (7.5) | 8.8 (15.7) | | |
+
+- So a workgroup about halves the time until the workers are in the block, and makes the caller's wake cheaper. The
+  driver pays 1.5-1.9 us before it can take its first unit; its finish comes after its last, on its own thread.
+
+**Tests** (M2 Pro, each heavy run under the lock):
+- At 59a1a62, dev: ctest 759/759 in 166 s, pytest 676 passed and 2 skipped in 65 s, no warning. The new file,
+  `test_workgroups`, has 27 cases and 240,700 assertions. The same counts again at d531c1e.
+- The new file repeated: at P up to 8, 3 and 2 on an idle machine (30 runs each), and up to 8 and 3 with 12 busy loops
+  (25 each). 0 of the 140 runs fail; before the check's fixes 1 of 30 busy ones did (B1).
+- RealtimeSanitizer and ThreadSanitizer (Homebrew clang 23, with `-Werror`), and ASan with UBSan: 3 runs each of the
+  new file, no report. `test_realtime_pool` passes under the first two.
+- An emulated Linux, where only the seam compiles: its case with the real-time class refused, then granted, 0 of 3 runs
+  fail each.
+
+**Open questions and what to watch:**
+- *Where the workers go once the ring gives up* (full, or a 9th change within a second). Built as ADR-0003 5.6 has it:
+  out of any workgroup until the next prepare. On a quiet machine that put them on efficiency cores in 7 runs of 10.
+  Recommended instead: back to the private interval, which the driver drives. It is a few lines and one sentence of
+  5.6's note, for your approval.
+- *ADR-0003 5.6 says that only a time-constraint thread may join a workgroup* (`EINVAL` otherwise). Neither macOS 15
+  nor 27 does so. For your approval, a dated line in the P6 note: "Measured on macOS 15 and 27 on 2026-12-22: any
+  thread may join. The pools join only workers whose class call succeeded, all the same."
+- *The private interval cools down after 100 ms without a parallel block* (above). P6.5's Auto mode should give the
+  driver a block in every 80 ms while the workers are in the interval, or accept a first loud block on efficiency
+  cores; P6.7 should measure it with real jobs, and A9 in Live, before Q6(a) is settled.
+- *What P6.5 owes these headers:* the stamps in every block `wants_stamps()` asks for; `reclaim()` about twice a
+  second from the message thread; `prepare()` before each `start()`; JUCE's traits for the ring, whose join does not
+  say whether it worked (PL3).
+- *An interval whose driver the blocks do not admit* stays undriven while other workers are in it. Two failures of
+  one worker's call alone lead there, neither ever seen: the caller's class refused for the driver, until a later
+  class call matches it; or a failed join at the start of a worker numbered below the driver, which comes into the
+  interval later and works alone in blocks too small for both. `missed` counts it; P6.5's report should show it. The
+  second could be closed in code by keeping that worker out, at the price of the driven interval in every full block.
+- *Real hosts are untested:* no plug-in links this yet (P6.5), and A9 is the test in Live.
+- Renders: none (P6.3 adds no sound).
 
 ### P6.2: the real-time pool, the timed spin and the block's records, on synthetic jobs (ADR-0003 5.2, 5.4-5.6, 5.8; P6's plan) — merged as a991f3b (PR #23)
 
@@ -2347,10 +2551,10 @@ straggler hold in the case. Every run's bits matched.
 
 ### P3.4: the board's L0 units, A6's group units, the trailing output unit (ADR-0003 4.3, 4.6, 4.9; P3's plan) — on `m3/p3-4` (PR #27)
 
-On `m3/p3-4`, cut from `main` at 299d4e5 and with `main` up to 0cc7d17 merged since, P6.2 in it (the plan,
-`artifacts/m3/p3/P3-plan.md`, its P3.4; question 29 decided it, its question 3 how it is checked, its
-question 4 the ADR note this step carries). Tier: adversarial, at most three rounds. The commits, each
-with its details and numbers in its message:
+On `m3/p3-4`, cut from `main` at 299d4e5 and with `main` up to 33628ff merged since, P6.2 and P6.3 in it
+(the plan, `artifacts/m3/p3/P3-plan.md`, its P3.4; question 29 decided it, its question 3 how it is
+checked, its question 4 the ADR note this step carries). Tier: adversarial, at most three rounds. The
+commits, each with its details and numbers in its message:
 - 5c69d62: ADR-0003 4.3's schedule note (question 4 and follow-up B, as you approved them on 2026-12-18
   and 2026-12-19), with pointers from 2.2, 4.6, 4.8, 7.1, 9.2 and 15.4;
 - 892946d: `ModalBank`'s generic range form, a board's step in units;
@@ -2469,7 +2673,8 @@ Clang 20, which warns of a `const` base class: round 3's name lookup had one for
 `const` hooks. Both are fixed in f2ca87c, whose run is green (GCC 14 and Clang 18 on Linux, float, tsan at
 P = 1-4, ASan with UBSan in two shards, rtsan, the plugins with GCC 14 and under rtsan, the Cortex-M7's
 build and its `nm` check, the Python tests, lint, bench) but for its four macOS jobs, which GitHub gave no
-runner in 15 minutes: they run on this entry's commit, and again until they have one.
+runner in 15 minutes. At 0f41fd0, this entry's commit, all 18 are green, two of the macOS jobs on a
+re-run.
 
 **Tests** at f2ca87c: ctest (dev) 782/782 in 211 s (one skip by design; 52 tests more than `main`), 0
 warnings; pytest 675 passed, 2 skipped. The suite's new time is T21's: with the four new scenes,
@@ -10536,6 +10741,14 @@ below.
       Merged into `main` as a991f3b (PR #23).
     - **ADR-0003's line on the park on Linux (2026-12-21).** Asked whether 5.2's P6 note should take the
       line in P6.2's open questions, you: "i approve adding it". It is the note's last bullet.
+    - **P6.3 built on 2026-12-21 and 22** on `m3/p6-3` (its entry under M3, above; 3ddb780 to this
+      entry): the real-time pool's workgroups on macOS, JUCE-free. A private interval, which one worker
+      drives with each block's own times (VST3); a ring that takes the host's workgroups from the audio
+      thread to the workers and never frees one there (AU, Standalone); and each worker's one
+      membership, changed outside its region. The serial twin's bits hold at every P from 1 to 8 with
+      the membership moving. Its one check found ten things, one of them a code defect that could have
+      ended a host's process, provoked only by hand; a second round on the fixes found none in the
+      code. Two changes to ADR-0003's P6 note wait for your approval (its open questions). PR #28.
 
 ---
 

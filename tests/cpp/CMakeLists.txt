@@ -135,6 +135,30 @@ catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsa
 catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
+# The real-time pool's macOS workgroups (pools/workgroups: work_interval.hpp, workgroup_ring.hpp,
+# membership.hpp; the P6 plan, P6.3), macOS only: the platform's rules on real intervals, one start and one
+# finish per block, the driver, the errors, the teardown orders and the clock on a pretend libdispatch
+# (workgroup_fakes.hpp), the ring's handshake step by step and at full speed, device changes on real
+# workgroups, the twin's bits and the probe with the workers in them, and a random life. As the other pool
+# tests: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog where a pool runs (but for the
+# probe's case, whose counts are the whole process's); every case with a TIMEOUT.
+if(TARGET pm_pools_workgroups)
+  pm_pools_test_executable(test_workgroups test_workgroups.cpp)
+  target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe)
+  catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+  catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+  # pm_workgroup_bench (workgroup_bench.cpp): what the workers' workgroup calls cost, report-only, run by
+  # hand; workgroup_bench_smoke runs one tiny round, so that it keeps building and running.
+  add_executable(pm_workgroup_bench workgroup_bench.cpp)
+  target_link_libraries(pm_workgroup_bench PRIVATE pm::pools_workgroups pm_warnings)
+  if(PM_HAS_WFUNCTION_EFFECTS)
+    target_compile_options(pm_workgroup_bench PRIVATE -Werror=function-effects)
+  endif()
+  add_test(NAME workgroup_bench_smoke COMMAND pm_workgroup_bench --smoke)
+  set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
+endif()
+
 # The mutant W7 (the P6 plan, P6.2): a real-time pool instantiated with ParkWait, a policy that parks,
 # must not compile (block_pool.hpp's RealtimePool static_asserts a real-time policy). w7_realtime_parkwait
 # is that instantiation, outside `all`; mutant_W7_compile builds it and passes only on the static_assert's
@@ -181,8 +205,9 @@ find_program(PM_PYTHON3 NAMES python3)
 if(PM_PYTHON3)
   set(PM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
   # pm_add_mutant(NAME SOURCE [ALL]): mutant_NAME, SOURCE built against NAME.patch's headers. A patch
-  # changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include, P6's W
-  # mutants): each patched copy's include root goes first on the binary's include path.
+  # changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include and
+  # pools/workgroups/include, P6's W mutants): each patched copy's include root goes first on the binary's
+  # include path.
   function(pm_add_mutant name source)
     set(patch ${PM_MUTANTS_DIR}/${name}.patch)
     set(out ${CMAKE_CURRENT_BINARY_DIR}/mutants/${name})
@@ -192,9 +217,9 @@ if(PM_PYTHON3)
     set(roots "")
     foreach(head IN LISTS heads)
       string(REGEX REPLACE "^\\+\\+\\+ b/([^\t ]+).*$" "\\1" rel "${head}")
-      string(REGEX MATCH "^(core|pools)/include/" root "${rel}")  # sets CMAKE_MATCH_1: core or pools
+      string(REGEX MATCH "^(core|pools|pools/workgroups)/include/" root "${rel}")  # sets CMAKE_MATCH_1
       if(NOT root)
-        message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches core/include or pools/include")
+        message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches the core's or the pools' headers")
       endif()
       list(APPEND generated ${out}/${rel})
       list(APPEND originals ${PROJECT_SOURCE_DIR}/${rel})
@@ -252,6 +277,31 @@ if(PM_PYTHON3)
     add_test(NAME mutant_W8_wake COMMAND mutant_W8 "[W8]")
     set_tests_properties(mutant_W8_wake PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
                          PASS_REGULAR_EXPRESSION "RealtimeSanitizer" LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+  endif()
+  # The workgroups' (P6.3, macOS only): W11 (a join's failure ignored) and W16 (the start stamped with the
+  # counter) of work_interval.hpp, W12 (a slot released while a worker is in it) and W15 (the replaced
+  # workgroup released on the audio thread) of workgroup_ring.hpp, built from test_workgroups.cpp, whose cases
+  # tagged with each name must fail on it (scripts/mutants/run.sh). In a macOS rtsan build W15 is built with
+  # the real build too, and ctest runs it on real workgroups ("[W15rt]"), where the ring's reference is the
+  # last one: that test passes only if RealtimeSanitizer reports the free, libdispatch's, by name.
+  if(TARGET pm_pools_workgroups)
+    set(w15_with_all "")
+    if("realtime" IN_LIST PM_SANITIZE)
+      set(w15_with_all ALL)
+    endif()
+    pm_add_mutant(W15 test_workgroups.cpp ${w15_with_all})
+    foreach(m W11 W12 W16)
+      pm_add_mutant(${m} test_workgroups.cpp)
+    endforeach()
+    foreach(m W11 W12 W15 W16)
+      target_link_libraries(mutant_${m} PRIVATE pm::pools_workgroups)
+    endforeach()
+    if("realtime" IN_LIST PM_SANITIZE)
+      add_test(NAME mutant_W15_free COMMAND mutant_W15 "[W15rt]")
+      set_tests_properties(mutant_W15_free PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
+                           PASS_REGULAR_EXPRESSION "real-time unsafe function .free" LABELS "tsan"
+                           RUN_SERIAL TRUE TIMEOUT 300)
+    endif()
   endif()
 else()
   message(STATUS "protocol and block pool mutants: not built (no python3 to apply their patches)")
