@@ -56,10 +56,12 @@ jobs:
         run: |
           uv run --only-group dev ruff check tools tests/python bench
           uv run --only-group dev ruff format --check tools tests/python bench
+      # From the checkout's root: the mutants W13 and W14 are patched copies of two of these files, under
+      # build/dev/tests/cpp/mutants, and this job never makes them.
       - name: clang-tidy (core)
         run: |
           CXX=clang++-18 cmake --preset dev -DPM_BUILD_BENCH=OFF
-          run-clang-tidy-18 -p build/dev -quiet 'core/src/.*' 'build/dev/core/pm_all_headers.cpp'
+          run-clang-tidy-18 -p build/dev -quiet "^$PWD/core/src/.*" 'build/dev/core/pm_all_headers.cpp'
 
   build-test:
     name: build-test (${{ matrix.name }})
