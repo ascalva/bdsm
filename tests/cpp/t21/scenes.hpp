@@ -42,7 +42,8 @@
 //                          typical_efforts' cluster with every string a unit of its own;
 //      typical_split       with every string split, 2 mode and 2 port ranges: its runs' two- and three-port
 //                          strings, the fused kernels' range form; one non-finite effort near the end;
-//      typical_split_banks the same without runs (per bank, blocked columns), 3 mode ranges;
+//      typical_split_banks the same without runs (per bank, blocked columns), 3 mode ranges, the board
+//                          split beside them;
 //      split_arena         a sixth of the strings, each in the arena (per bank, contiguous columns);
 //      split_ports4        the same strings in a layout with four bank ports each (runs of two passes), and a
 //                          non-finite effort near the end;
@@ -649,7 +650,7 @@ enum class TypicalVariant : std::uint8_t {
   // P3.5's, each efforts' run with its strings as typical_options says:
   units,         ///< every string a unit
   split,         ///< every string split (runs: the fused kernels), one non-finite effort
-  split_banks,   ///< every string split, without runs (per bank, blocked)
+  split_banks,   ///< every string split, without runs (per bank, blocked), and the board split
   split_arena,   ///< a sixth of the strings, split, in the arena (per bank, contiguous)
   split_ports4,  ///< the same strings with four bank ports, in runs (two passes), one non-finite effort
   split_long,    ///< a twelfth of them with six and eight bank ports (the generic path), split
@@ -709,11 +710,13 @@ enum class TypicalVariant : std::uint8_t {
 /// (ADR-0004's full modal board), here make_damper_board's synthetic ones, 50 to 17,210 Hz.
 inline constexpr int kLargeBoardModes = 3433;
 
-/// The board's split of a typical scene: typical_ranges' 4 x 4, large_bank's by its seed (1, 2, 3, 4, then
-/// again): even and small, uneven, a unit per 107 modes with every port in one, and one mode range with a
-/// unit per port. Not split for the other variants.
+/// The board's split of a typical scene: typical_ranges' 4 x 4, typical_split_banks' 3 x 5 (its ranges beside
+/// the strings', in the same tables), large_bank's by its seed (1, 2, 3, 4, then again): even and small,
+/// uneven, a unit per 107 modes with every port in one, and one mode range with a unit per port. Not split
+/// for the other variants.
 [[nodiscard]] inline BoardSplit typical_split(TypicalVariant v, std::uint64_t seed) noexcept {
   if (v == TypicalVariant::ranges) return BoardSplit{4, 4};
+  if (v == TypicalVariant::split_banks) return BoardSplit{3, 5};
   if (v != TypicalVariant::large) return BoardSplit{};
   constexpr BoardSplit kSplits[4] = {{8, 8}, {3, 5}, {32, 1}, {1, 32}};
   return kSplits[(seed + 3) % 4];

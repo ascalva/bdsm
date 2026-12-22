@@ -370,6 +370,7 @@ TEST_CASE("T21 library: the strings-form scenes' strings are units or split, on 
     CHECK(p.string_mode_ranges() == mode_ranges);
     CHECK(p.string_port_ranges() == port_ranges);
     CHECK((p.table_units(pm::JobTable::folds) > 0) == (w.role != R::row));
+    CHECK((p.mode_ranges() > 0) == (std::string_view(w.scene) == "typical_split_banks"));  // the board's
   }
   // The chord: four keys' strings are units, two sub-stepped keys' are their groups', and its rows are of
   // three kinds: units alone, both (C7 and C#7 on one bridge segment), sub-stepped strings alone, in the row
