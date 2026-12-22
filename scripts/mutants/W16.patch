@@ -1,0 +1,12 @@
+--- a/pools/workgroups/include/pm/pools/work_interval.hpp
++++ b/pools/workgroups/include/pm/pools/work_interval.hpp
+@@ -346,7 +346,8 @@
+   /// for any worker that is not the driver and a member.
+   bool start(int w, const BlockTiming& timing) noexcept PM_NONBLOCKING {
+     if (w != driver() || !member(w)) return false;
+-    const int error = traits_.start(handle_, timing.start_abs, timing.deadline_abs);
++    const std::uint64_t w16 = counter_now();  // W16: the duration counter, not mach_absolute_time
++    const int error = traits_.start(handle_, w16, w16 + (timing.deadline_abs - timing.start_abs));
+     if (error == 0) {
+       open_ = true;
+       bump(started_);
