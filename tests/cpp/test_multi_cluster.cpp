@@ -1,6 +1,7 @@
 // Several solver clusters in one job (core/include/pm/junctions/multi_cluster_job.hpp; ADR-0003 5.2's
 // amendment of 2026-12-14 and its protocol note's follow-up A; the P3 plan, P3.5), the API tier: validation
-// written with the code.
+// written with the code. The assemblies' clusters side by side, every sample's records at every participant
+// count, are T21's joint scenes (t21/test_t21_joint.cpp).
 // - Its memory: MultiClusterJob::required_bytes counts init()'s carving exactly, and what is carved for a
 //   capacity holds every job of members within it; a capacity out of range is refused.
 // - The list: what add_cluster, add_whole and add_trailing refuse, each refusal changing nothing; a cluster

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# The mutants' table: the protocol's (the P3 plan, P3.2 to P3.4; local, per adversarial round) and the
+# The mutants' table: the protocol's (the P3 plan, P3.2 to P3.5; local, per adversarial round) and the
 # block pool's (the P6 plan, P6.1; local). Each mutant is a patch in this directory, applied at build time to
 # a copy of the header it changes (apply_patch.py: no offset, no fuzz), first on the include path of
 # mutant_NAME:
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
 #   test_executor.cpp; P3.3's and P3.4's: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
-#   twin's bits; the watchdog) and under ThreadSanitizer. P3.2's run once more under TimedSpin, the
+#   twin's bits; the watchdog) and under ThreadSanitizer. Five of them run again on real clusters, several in
+#   one job (P3.5; t21/test_t21_joint_mutants.cpp: the rows NAME_joint, the same patches in binaries of
+#   their own, mutant_NAME_joint). P3.2's run once more under TimedSpin, the
 #   real-time pool's policy (the P6 plan's P6.2; the tags with a "t"): caught there as under SpinWait, they
 #   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row
 #   marked "pass" is a control the mutant must pass: M1, M2 and M10 at P = 1, M3 with an IEEE caller, and
@@ -80,6 +82,15 @@ ROWS=(
   "M22a|dev|[M22a][serial]|1|SerialSync (the serial executor)|a trailing unit claimable before its driver (R8b removed, R8c's order unchecked, sub-block units in plan order)"
   "M22a|dev|[M22a][spin]|min(4, cores)|SpinWait; every worker dropped|(the same)"
   "M22b|dev|[M22b]|3|hooked spin; free workers pass over the trailing units|a driver that claims another cluster's trailing unit while it waits (R8a broken; R8b kept)"
+  "M7_joint|dev|[M7]|2 to min(4, cores)|SpinWait; three and four clusters in one job|M7 on real clusters: claimed drivers, whole clusters, trailing outputs"
+  "M7_joint|tsan|[M7]|2 to min(4, cores)|SpinWait; three and four clusters in one job|(the same)"
+  "M8_joint|dev|[M8]|2 to min(4, cores)|SpinWait; three and four clusters in one job|M8 on real clusters"
+  "M8_joint|tsan|[M8]|2 to min(4, cores)|SpinWait; three and four clusters in one job|(the same)"
+  "M9_joint|dev|[M9]|2 to min(4, cores)|SpinWait; three and four clusters in one job|M9 on real clusters"
+  "M9_joint|tsan|[M9]|2 to min(4, cores)|SpinWait; three and four clusters in one job|(the same)"
+  "M22a_joint|dev|[M22a][serial]|1|SerialSync; the claim order's clusters, a further trailing unit of each listed first|M22a on real clusters"
+  "M22a_joint|dev|[M22a][spin]|min(4, cores)|SpinWait; the same, every worker dropped|(the same)"
+  "M22b_joint|dev|[M22b]|3|hooked spin; the claim order's clusters, free workers pass over the trailing units|M22b on real clusters"
   "M5|tsan|[M5t]|2 to min(4, cores)|TimedSpin|a count stored relaxed (as M5 above)"
   "M6a|dev|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|a claim without its generation (as M6a above)"
   "M6a|tsan|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|(the same)"
@@ -157,10 +168,13 @@ how() { # log -> how the run failed, or "nothing"
     what="${what:+$what; }the watchdog ($(grep -m1 -o 'no progress for [0-9]* s in [^,]*' "$log"))"
   fi
   first=$(grep -m1 -A1 'FAILED:' "$log" | tail -1 | sed -E 's/^ +//')
-  # A T21 run's report names its first difference (scene, P, policy, then sample, quantity, index).
+  # A T21 run's report names its first difference (scene, P, policy, then sample, quantity, index); a joint
+  # run's first line, what its candidate saw, where it stopped by itself.
   t21=$(grep -m1 '^\[t21-mut\].*FAILED' "$log")
   if [ -n "$t21" ]; then
-    first="Leg A: $(echo "$t21" | sed -E 's/^\[t21-mut\] scene=([^ ]+) .* P=([0-9]+) policy=([^ ]+) .*the first at (.*)$/\1, P = \2, \3: first difference at \4/' | cut -c1-400)"
+    first="Leg A: $(echo "$t21" | sed -E \
+      -e 's/^\[t21-mut\] scene=([^ ]+) .* P=([0-9]+) policy=([^ ]+) .*the first at (.*)$/\1, P = \2, \3: first difference at \4/' \
+      -e 's/^\[t21-mut\] scene=([^ ]+) P=([0-9]+) policy=([^ ]+): FAILED; (.*)$/\1, P = \2, \3: \4/' | cut -c1-400)"
   fi
   # The first failed check's expansion, if Catch2 printed one (the block pool's checks: what the values were).
   expanded=$(awk '/FAILED:/ { f = 1; next } f && /with expansion:/ { getline; sub(/^ +/, ""); print; exit }
@@ -180,7 +194,7 @@ declare -a TABLE=()
 status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
-CONTROLS=(test_mutants test_executor test_t21_mutants test_block_pool test_realtime_pool)
+CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_block_pool test_realtime_pool)
 [ "$(uname -s)" = Darwin ] && CONTROLS+=(test_workgroups)
 for b in dev tsan; do # the controls: the real headers' checks pass
   for t in "${CONTROLS[@]}"; do

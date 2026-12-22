@@ -204,13 +204,15 @@ catch_discover_tests(test_mutants DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsa
 find_program(PM_PYTHON3 NAMES python3)
 if(PM_PYTHON3)
   set(PM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
-  # pm_add_mutant(NAME SOURCE [ALL]): mutant_NAME, SOURCE built against NAME.patch's headers. A patch
-  # changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include and
+  # pm_add_mutant(NAME SOURCE [ALL] [SUFFIX S]): mutant_NAMES, SOURCE built against NAME.patch's headers. A
+  # patch changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include and
   # pools/workgroups/include, P6's W mutants): each patched copy's include root goes first on the binary's
-  # include path.
+  # include path. SUFFIX: another binary of the same patch, from another source (a copy of its own).
   function(pm_add_mutant name source)
+    cmake_parse_arguments(PARSE_ARGV 2 arg "ALL" "SUFFIX" "")
+    set(target mutant_${name}${arg_SUFFIX})
     set(patch ${PM_MUTANTS_DIR}/${name}.patch)
-    set(out ${CMAKE_CURRENT_BINARY_DIR}/mutants/${name})
+    set(out ${CMAKE_CURRENT_BINARY_DIR}/mutants/${name}${arg_SUFFIX})
     file(STRINGS ${patch} heads REGEX "^\\+\\+\\+ b/")
     set(generated "")
     set(originals "")
@@ -232,11 +234,11 @@ if(PM_PYTHON3)
                                --out ${out} ${patch}
                        DEPENDS ${patch} ${originals} ${PM_MUTANTS_DIR}/apply_patch.py
                        COMMENT "Mutant ${name}: ${name}.patch on a copy of the headers it changes" VERBATIM)
-    pm_pools_test_executable(mutant_${name} ${source} ${generated})
-    target_link_libraries(mutant_${name} PRIVATE pm_rt_probe)
-    target_include_directories(mutant_${name} BEFORE PRIVATE ${roots})
-    if(NOT "ALL" IN_LIST ARGN)
-      set_target_properties(mutant_${name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    pm_pools_test_executable(${target} ${source} ${generated})
+    target_link_libraries(${target} PRIVATE pm_rt_probe)
+    target_include_directories(${target} BEFORE PRIVATE ${roots})
+    if(NOT arg_ALL)
+      set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
   endfunction()
   pm_add_mutant(M6a test_mutants.cpp ALL)
@@ -248,6 +250,11 @@ if(PM_PYTHON3)
     pm_add_mutant(${m} test_mutants.cpp)
   endforeach()
   pm_add_mutant(M6b test_executor.cpp)
+  # The protocol's again, on real clusters: several in one job (P3.5; t21/test_t21_joint_mutants.cpp).
+  foreach(m M7 M8 M9 M22a M22b)
+    pm_add_mutant(${m} t21/test_t21_joint_mutants.cpp SUFFIX _joint)
+    target_include_directories(mutant_${m}_joint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  endforeach()
   # P3.3's mutants of the cluster's job path, the protocol's join and R9, and the code both paths call,
   # and P3.4's of the board's ranges, the sub-stepped groups' runs and the trailing output unit (the P3
   # plan, "Mutants"): each built from t21/test_t21_mutants.cpp, whose cases pass on the real headers
@@ -330,6 +337,15 @@ if(CMAKE_NM AND (NOT PM_SANITIZE OR APPLE))
                    -P ${PROJECT_SOURCE_DIR}/tests/embedded/check_symbols.cmake)
   set_tests_properties(embedded_job_host_symbols PROPERTIES TIMEOUT 300)
 endif()
+# The M7's three keys in one job (tests/embedded/firmware_multi.cpp; the P3 plan, P3.5), run on the host with
+# the host's core: the three keys' outputs are a lone twin's bits (exit status 0).
+add_executable(firmware_multi_host ${PROJECT_SOURCE_DIR}/tests/embedded/firmware_multi.cpp)
+target_link_libraries(firmware_multi_host PRIVATE pm::core pm_warnings)
+if(PM_HAS_WFUNCTION_EFFECTS)
+  target_compile_options(firmware_multi_host PRIVATE -Werror=function-effects)
+endif()
+add_test(NAME firmware_multi_host COMMAND firmware_multi_host)
+set_tests_properties(firmware_multi_host PROPERTIES TIMEOUT 120)
 
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
@@ -582,6 +598,28 @@ catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "~[timing-dep
 # test_cluster_plan's above.
 catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "[timing-dependent]"
                      ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
+# Leg A for a job of several clusters (t21/test_t21_joint.cpp, t21/joint.hpp; the P3 plan, P3.5): each
+# cluster of a joint scene against its own serial step, through the serial executors, then the test pool at
+# P = 1 .. PM_T21_MAX_P, and the claim order; the threaded cases in the tsan label, RUN_SERIAL, under the
+# watchdog. And the checks of the protocol's mutants on such jobs (t21/test_t21_joint_mutants.cpp), every
+# case passing on the real headers. fuzz-full runs the joint scenes at full length too, at one seed.
+foreach(t test_t21_joint test_t21_joint_mutants)
+  pm_pools_test_executable(${t} t21/${t}.cpp)
+  target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(${t} PRIVATE pm_rt_probe)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+  catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+endforeach()
+foreach(prec double float)
+  add_test(NAME T21_joint_full_serial_${prec}
+           COMMAND test_t21_joint "t21 joint: several clusters in one job\\, the serial executors\\, ${prec}")
+  add_test(NAME T21_joint_full_pool_${prec}
+           COMMAND test_t21_joint "t21 joint: several clusters in one job\\, the test pool's threads\\, ${prec}")
+  set_tests_properties(T21_joint_full_serial_${prec} T21_joint_full_pool_${prec} PROPERTIES
+                       ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=1" LABELS "fuzz-full" TIMEOUT 7200)
+  set_tests_properties(T21_joint_full_pool_${prec} PROPERTIES RUN_SERIAL TRUE)
+endforeach()
 # The checks of P3.3's and P3.4's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's
 # lockstep where each mutant must be caught, every case passing here; the threaded ones in the tsan
 # label, RUN_SERIAL.

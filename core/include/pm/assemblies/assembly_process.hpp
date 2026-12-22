@@ -24,8 +24,8 @@
 //            executors", "... with the test pool's threads" (in the tsan label) and "binding an
 //            assembly: refusals, unbinding, init(), a call outside a block, the participants";
 //            test_cluster_plan.cpp's "an assembly's spec takes its cluster's participant bound and its
-//            board's ranges" (BoardRanges); test_multi_cluster.cpp (the assemblies in a job of several
-//            clusters).
+//            board's ranges" (BoardRanges); test_multi_cluster.cpp and t21/test_t21_joint.cpp (the
+//            assemblies in a job of several clusters).
 // SEE:       key_chord.hpp (KeyChord::process), string_key.hpp (StringKey::process), bridge_key.hpp
 //            (BridgeKey::process); cluster_job.hpp (the cluster's job and its hooks), multi_cluster_job.hpp
 //            (a job of several clusters: join, join_whole, open_job); the P3 plan, P3.3
