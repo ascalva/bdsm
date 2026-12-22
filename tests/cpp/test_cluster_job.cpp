@@ -3,7 +3,7 @@
 // job's samples, the hooks; ADR-0003 2.1, 4.3, 4.8, 5.2, 15.4; the P3 plan, P3.3 to P3.5), Leg A's smoke test
 // at a few participant counts. The full matrix
 // (every T21 scene at P = 1-8, both precisions, flush-to-zero, every segmentation) is the check's,
-// tests/cpp/t21; this file shows the job path's identity on five scenes built to reach every piece and
+// tests/cpp/t21; this file shows the job path's identity on six scenes built to reach every piece and
 // stage, and its API.
 // - Identity (Level 0: bit for bit, signed zeros included). Twins in lockstep: a reference stepped
 //   serially (step<Audit>(), each sample's known efforts through the per-step calls before its step)
@@ -28,6 +28,9 @@
 //     and port ranges among them, run strings, per-bank ones and strings on no row.
 //   - BoardPair (cluster_job_fixture.hpp): two boards split at once, neither of them bank 0, so that a
 //     range unit that took the wrong bank would show.
+//   - A board with a string on each of its ports (BoardTwin), one string so light that a change of its
+//     impedance at a tick inside a job renumbers the board's host rows; and its strings made again with one
+//     interior port fewer between two jobs, a known effort left on the port that goes.
 //   - A KeyChord's cluster with one host-rate and two sub-stepped keys (A6's groups: their begin and
 //     commit as units, G0 and G6, and a pass's runs as units when both run, on the driver when one
 //     does), struck and struck again, efforts on its rows and on the sub-stepped keys' fast clusters
@@ -767,6 +770,92 @@ struct PairTwin {
   [[nodiscard]] static bool event_at(std::int64_t k) { return k == 700; }
 };
 
+/// A twin of a board (9 modes, 4 ports) with a per-bank string on each port, string s on port s and so on
+/// host row s, for a change of the rows between two samples of a job, or of the strings between two jobs.
+///
+/// The rows (built with `light`). A host's rows stand in the order [Z_H > 0 | Z_H = 0], each part by port
+/// (Cluster::build_hosts). String 0's weight is 1e-150, so its row's Z_H = w^2 Z is 1e-300 of its Z, above 0;
+/// with Z moved to 1e-30 kg/s the product underflows to 0. The commit of that Z, at a tick, puts its row
+/// behind the other three, which move up by one; the commit of its old Z brings it back. The plan keeps the
+/// rows of the last prepare() meanwhile.
+///
+/// The strings (reshape()): each initialized again with another count of interior ports, as a caller may
+/// between two prepare()s.
+template <class T>
+struct BoardTwin {
+  static constexpr int kStrings = 4;
+  static constexpr double kFs = 48000.0;
+  std::unique_ptr<pmtest::OwnedBank<T>> board;
+  std::vector<std::unique_ptr<pm::HeapArena>> arenas;  ///< the strings', one more for each reshape()
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+  pm::t21::Parts<T> parts;
+  bool light = false;  ///< string 0's row changes class at ticks
+  double z0 = 0.0;     ///< string 0's Z as prepare() makes it [kg/s]
+  int behind = 0;      ///< samples of the reference with string 0's row behind the others (coverage)
+  int in_place = 0;    ///< those with it before them (coverage)
+
+  /// The scene with participant bound `bound`, its strings of `interior` interior ports, asked for `forms`.
+  void build(int bound, const std::vector<StringForm>& forms, int interior, bool light_row) {
+    light = light_row;
+    board = std::make_unique<pmtest::OwnedBank<T>>(9, kStrings, kFs);
+    pmtest::plan::fill_bank(board->bank, 70.0, 12.0, 0.3, kFs, 0.29);
+    const auto [modes, ports] = pmtest::plan::range_room(forms);
+    typename pm::Cluster<T>::Capacity cap{.banks = 1,
+                                          .strings = kStrings,
+                                          .ports = 0,
+                                          .junctions = 0,
+                                          .contacts = 0,
+                                          .terms = 0,
+                                          .host_ports = kStrings};
+    cap.max_participants = bound;
+    cap.mode_ranges = modes;
+    cap.port_ranges = ports;
+    cap.string_units = kStrings;
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, kFs);
+    REQUIRE(cl().add_bank(&board->bank) == 0);
+    for (int s = 0; s < kStrings; ++s) strings.push_back(std::make_unique<pm::CBString<T>>());
+    make_strings(interior);
+    for (int s = 0; s < kStrings; ++s)
+      REQUIRE(cl().add_string(strings[static_cast<std::size_t>(s)].get(), 0, s,
+                              light && s == 0 ? 1e-150 : 1.0 - 0.1 * s) == s);
+    pmtest::plan::ask_forms(cl(), forms);
+    REQUIRE(cl().prepare() == pm::Status::ok);
+    z0 = strings[0]->Z();
+    parts.clusters = {&cl()};
+    parts.banks = {&board->bank};
+    for (const auto& s : strings) parts.strings.push_back(s.get());
+  }
+  /// Every string initialized on an arena of its own, with `interior` interior ports: 24 modes, three blocks
+  /// of the fused kernels.
+  void make_strings(int interior) {
+    std::vector<double> at;
+    for (int i = 0; i < interior; ++i) at.push_back(0.11 + 0.07 * i);
+    for (int s = 0; s < kStrings; ++s) {
+      const pm::StringPhysics ph = pmtest::plan::string_at(110.0 + 30.0 * s, 24);
+      REQUIRE(pm::string_mode_count(ph, kFs) == 24);
+      arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(24, interior)));
+      pm::CBString<T>& str = *strings[static_cast<std::size_t>(s)];
+      REQUIRE(str.init(*arenas.back(), 24, interior, kFs) == pm::Status::ok);
+      REQUIRE(pm::configure_cb_string(str, ph, at) == pm::Status::ok);
+    }
+  }
+  /// The strings again, with `interior` interior ports, and the cluster prepared.
+  void reshape(int interior) {
+    make_strings(interior);
+    REQUIRE(cl().prepare() == pm::Status::ok);
+  }
+  pm::Cluster<T>& cl() { return oc->cluster; }
+  pm::Cluster<T>& fast(int) { return cl(); }  // no groups
+  /// After each of the reference's steps (lockstep()): the order of its rows.
+  void stepped(bool /*audited*/) { ++(cl().string_host_row(1) == 0 ? behind : in_place); }
+  /// String 0's Z moved to 1e-30 kg/s, or back, every hundredth sample: committed at the next tick.
+  void events(std::int64_t k) {
+    if (event_at(k)) REQUIRE(cl().set_string_impedance(0, (k / 100) % 2 == 0 ? 1e-30 : z0) == pm::Status::ok);
+  }
+  [[nodiscard]] bool event_at(std::int64_t k) const { return light && k % 100 == 20; }
+};
+
 /// What one lockstep run covered.
 struct Covered {
   int jobs = 0;
@@ -1380,6 +1469,79 @@ TEMPLATE_TEST_CASE(
         CHECK(a.loaded > cov.jobs / 2);
         if (mode == 2) CHECK(cov.max_cap == 8);
       }
+}
+
+// Claim: a host update that renumbers the host rows inside a job leaves the job on the serial step's bits:
+// each row's strings chain their R0H into the row they name now, not into the plan's, whether the row is in
+// the row form, or its string a unit of its own or split. Method: BoardTwin's rows in two orders by turns, a
+// tick inside a job changing them, string 1 a unit, 2 split and 0 and 3 in the row form; lockstep(), 1,000
+// samples a run, through the serial executor with SerialSync and with SpinWait and one of 8 whose workers
+// never come; float and double. Exact bits. Coverage: more than 300 of the reference's samples with the rows
+// in each order.
+TEMPLATE_TEST_CASE("the job path gives the serial step's bits where a tick renumbers the host rows",
+                   "[cluster][job][strings]", float, double) {
+  for (int mode = 0; mode < 3; ++mode) {
+    INFO("mode " << mode);
+    SerialExecutor serial;
+    LoneExecutor lone(8);
+    BoardTwin<TestType> a;
+    BoardTwin<TestType> b;
+    a.build(8, {}, 1, true);
+    b.build(8, {{1, true, 1, 1}, {2, false, 2, 2}}, 1, true);
+    const pm::ClusterPlan& p = b.cl().job_plan();
+    REQUIRE(p.string(0).role == pm::StringRole::row);
+    REQUIRE(p.string(1).role == pm::StringRole::unit);
+    REQUIRE(p.string(2).role == pm::StringRole::split);
+    REQUIRE(p.string(3).role == pm::StringRole::row);
+    pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+    if (mode == 0)
+      bind<TestType, SerialSync>(b.cl(), serial);
+    else
+      bind<TestType, SpinWait>(b.cl(), ex);
+    const Covered cov = lockstep<TestType>(a, b, ex, mode == 2 ? 8 : 1, 1000,
+                                           1700U + static_cast<unsigned>(mode), 0.2, [] {});
+    CHECK(cov.jobs > 30);
+    CHECK(cov.efforts > 100);
+    CHECK(a.behind > 300);
+    CHECK(a.in_place > 300);
+  }
+}
+
+// Claim: a known effort left on an interior port that its string no longer has is dropped by a job as by
+// step(): the efforts' row is the cluster's, so a string initialized again with one interior port fewer
+// leaves the effort in the slot that is now its boundary port's (beta's), which the string's passes must read
+// as 0. Method: BoardTwin's strings of 3 to 6 interior ports, an effort on each one's last port and on its
+// first, then every string made again with one port fewer and the cluster prepared, on both twins; then
+// lockstep() for 96 samples: strings in the row form, as units and split, of three and four bank ports (the
+// fused kernels' range form) and of five and six (the generic one, whose units read beta's slot of the row);
+// serial executor and one of 8 whose workers never come; float and double. Exact bits.
+TEMPLATE_TEST_CASE("a known effort left on a port its string no longer has is dropped, as step() drops it",
+                   "[cluster][job][strings]", float, double) {
+  for (int interior = 2; interior <= 5; ++interior)
+    for (const bool workers : {false, true}) {
+      INFO("strings made again with " << interior << " interior ports, 8 participants " << workers);
+      SerialExecutor serial;
+      LoneExecutor lone(8);
+      BoardTwin<TestType> a;
+      BoardTwin<TestType> b;
+      a.build(8, {}, interior + 1, false);
+      b.build(8, {{1, true, 1, 1}, {2, false, 2, 2}, {3, false, 3, interior + 1}}, interior + 1, false);
+      pm::rt::Executor& ex = workers ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bind<TestType, SpinWait>(b.cl(), ex);
+      const unsigned seed = 1800U + 2U * static_cast<unsigned>(interior) + (workers ? 1U : 0U);
+      (void)lockstep<TestType>(a, b, ex, ex.max_participants(), 70, seed, 0.2, [] {});
+      for (BoardTwin<TestType>* x : {&a, &b}) {
+        for (int s = 0; s < BoardTwin<TestType>::kStrings; ++s) {
+          x->cl().external_string_effort(s, interior, 0.4);  // the port that goes
+          x->cl().external_string_effort(s, 0, -0.03);
+        }
+        x->reshape(interior);
+      }
+      REQUIRE(b.cl().job_plan().string(2).role == pm::StringRole::split);
+      REQUIRE(b.cl().job_plan().string(3).role == pm::StringRole::split);
+      const Covered cov = lockstep<TestType>(a, b, ex, ex.max_participants(), 96, seed + 100U, 0.2, [] {});
+      CHECK(cov.jobs >= 3);
+    }
 }
 
 // Claim: a job that splits two boards at once gives the serial step's bits: each range unit reads and

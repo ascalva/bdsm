@@ -1026,7 +1026,8 @@ enum class Role : std::uint8_t { driver, trailing, whole };
 
 /// A member's output, one double per sample (string 0's boundary velocity times a gain), added into the job's
 /// mix by after_job: the hooks of a per-sample member (captured at the sample's end, made by the trail) and
-/// the unit of one stepped whole. Adds of several members round by their order, which the mix then shows.
+/// the unit of one stepped whole. Adds of several members round by their order, which the mix then shows. It
+/// counts its calls, and those with Audit on, for the case to hold against the jobs it ran.
 template <class T>
 struct MixPart {
   const PlanScene<T>* scene = nullptr;
@@ -1034,11 +1035,25 @@ struct MixPart {
   double* mix = nullptr;                 ///< the job's mix, [kControlPeriod], or null: nothing mixed
   double seen[pm::kControlPeriod] = {};  ///< the captures
   double out[pm::kControlPeriod] = {};   ///< the member's output
+  int mixed = 0;                         ///< after_job calls
+  int mixed_audited = 0;                 ///< those with Audit on
+  int made = 0;                          ///< samples of the output made: the trail's, or the whole unit's
+  int made_audited = 0;                  ///< those with Audit on
   [[nodiscard]] double output() const noexcept PM_NONBLOCKING {
     return static_cast<double>(scene->strings[0]->v_b());
   }
+  /// Sample s of the output, by whoever makes it.
+  template <bool Audit>
+  void make(int s, double x) noexcept PM_NONBLOCKING {
+    out[s] = x;
+    ++made;
+    made_audited += Audit ? 1 : 0;
+  }
   /// Its samples' output into the mix, as after_job adds it.
+  template <bool Audit>
   void add(int samples) noexcept PM_NONBLOCKING {
+    ++mixed;
+    mixed_audited += Audit ? 1 : 0;
     if (mix != nullptr)
       for (int s = 0; s < samples; ++s) mix[s] += gain * out[s];
   }
@@ -1051,11 +1066,25 @@ struct MixHooks : pm::NoJobHooks, MixPart<T> {
   }
   template <bool Audit>
   void trail(int s) noexcept PM_NONBLOCKING {
-    this->out[s] = this->seen[s];
+    this->template make<Audit>(s, this->seen[s]);
   }
   template <bool Audit>
   void after_job(int samples) noexcept PM_NONBLOCKING {
-    this->add(samples);
+    this->template add<Audit>(samples);
+  }
+};
+/// A further trailing unit of a member (MultiClusterJob::add_trailing): its driver's captures again, into an
+/// output and a mix of its own.
+template <class T>
+struct MixTrail : MixPart<T> {
+  const MixHooks<T>* of = nullptr;  ///< the member's hooks, whose captures it reads
+  template <bool Audit>
+  void trail(int s) noexcept PM_NONBLOCKING {
+    this->template make<Audit>(s, of->seen[s]);
+  }
+  template <bool Audit>
+  void after_job(int samples) noexcept PM_NONBLOCKING {
+    this->template add<Audit>(samples);
   }
 };
 template <class T>
@@ -1065,12 +1094,12 @@ struct MixUnit : MixPart<T> {
   void run(int samples) noexcept PM_NONBLOCKING {
     for (int s = 0; s < samples; ++s) {
       cluster->template step<Audit>();
-      this->out[s] = this->output();
+      this->template make<Audit>(s, this->output());
     }
   }
   template <bool Audit>
   void after_job(int samples) noexcept PM_NONBLOCKING {
-    this->add(samples);
+    this->template add<Audit>(samples);
   }
 };
 
@@ -1115,26 +1144,29 @@ struct Member {
 // and the audit's, signed zeros included), whatever its role (participant 0's driver, a claimed driver, its
 // outputs in a trailing unit or not, a cluster stepped whole), with the hooks around each of its samples, its
 // staged inputs at their samples and its clock its own; and participant 0 mixes the units' outputs in plan
-// order: each claimed driver's own trailing unit and each whole cluster in the order they were listed, the
-// main cluster's last. Method: five PlanScene twins, the job's split and in the strings form, their clocks
-// started apart, in jobs of random length, cap and Audit through the serial executor (SerialSync and
-// SpinWait) and an executor of 8 whose workers never come, 1,200 samples each; exact bits; the mix against
-// the twins' outputs added in plan order, another order shown to differ.
+// order: each claimed driver's own trailing unit, each whole cluster and each further trailing unit
+// (add_trailing) in the order they were listed, the main cluster's last. Every unit's work and mix is called
+// once per job, with the job's Audit. And each per-sample member's units have the preferred owners of its own
+// jobs (LPT's, by their costs) at every cap. Method: five PlanScene twins, the job's split and in the strings
+// form, their clocks started apart, in jobs of random length, cap and Audit through the serial executor
+// (SerialSync and SpinWait) and an executor of 8 whose workers never come, 1,200 samples each; exact bits;
+// the mix against the twins' outputs added in plan order, another order shown to differ; the preference maps
+// read entry by entry, some of them shown to differ from the ones the protocol's init() leaves (the units in
+// order).
 TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits, the mix in plan order",
                    "[multi]", float, double) {
   constexpr int kMembers = 5;
   constexpr Role kRoles[kMembers] = {Role::trailing, Role::driver, Role::whole, Role::trailing, Role::whole};
-  // The mix's order: the listed units (member 1 mixes nothing, 2 whole, 3 its trail, 4 whole), then member
-  // 0's trail, the main cluster's.
-  constexpr int kMix[4] = {2, 3, 4, 0};
   for (int run = 0; run < 3; ++run) {
     INFO("executor " << run);
     SerialExecutor serial;
     LoneExecutor lone(8);
     std::vector<Member<TestType>> m(kMembers);
+    MixTrail<TestType> further;  // a further trailing unit of member 3, listed after every member
     typename MultiClusterJob<TestType>::Capacity cap;
     cap.max_participants = 8;
     cap.whole = 2;
+    cap.trailing = 1;
     double mix[pm::kControlPeriod] = {};
     std::mt19937 rng(300U + static_cast<unsigned>(run));
     for (int i = 0; i < kMembers; ++i) {
@@ -1145,14 +1177,47 @@ TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits,
       for (PlanScene<TestType>* s : {x.a.get(), x.b.get()}) s->cl().set_sample_time(7 * i - 11);
       if (kRoles[i] != Role::whole) cap.add(x.b->cl().capacity());
     }
+    further.of = &m[3].hooks;
+    further.gain = 0.17;
+    further.mix = mix;
     OwnedJob<TestType> oj(cap);
     for (Member<TestType>& x : m) REQUIRE(x.list(oj.job) >= 0);
+    REQUIRE(oj.job.add_trailing(2, &further));  // member 3 is the job's cluster 2
     REQUIRE(oj.job.prepare() == Status::ok);
+    // The mix's order, each unit's output by its member: the listed units (member 1 mixes nothing), then
+    // member 0's trail, the main cluster's.
+    struct Mixed {
+      int member;
+      const MixPart<TestType>* part;
+    };
+    const Mixed order[5] = {
+        {2, &m[2].unit}, {3, &m[3].hooks}, {4, &m[4].unit}, {3, &further}, {0, &m[0].hooks}};
+    // The preferred owners, as in each member's own job.
+    int index = 0;
+    int moved = 0;
+    for (Member<TestType>& x : m) {
+      if (x.role == Role::whole) continue;
+      for (int t = 0; t < pm::kJobTables; ++t) {
+        const auto table = static_cast<pm::JobTable>(t);
+        const auto units = static_cast<std::uint32_t>(x.b->cl().job_plan().table_units(table));
+        for (int c = 1; c <= 8; ++c)
+          for (std::uint32_t u = 0; u <= units; ++u) {
+            const std::uint32_t own = x.b->cl().job_preference(table, c, u);
+            REQUIRE((own == ~std::uint32_t{0}) == (u == units));
+            REQUIRE(oj.job.preference(index, table, c, u) == own);
+            moved += u < units && own != u ? 1 : 0;
+          }
+      }
+      ++index;
+    }
+    CHECK(index == oj.job.clusters());
+    CHECK(moved > 0);
     pm::rt::Executor& ex = run < 2 ? static_cast<pm::rt::Executor&>(serial) : lone;
     REQUIRE((run == 0 ? oj.job.template bind_executor<SerialSync>(ex)
                       : oj.job.template bind_executor<SpinWait>(ex)) == Status::ok);
     int other_order = 0;
     int staged = 0;
+    int jobs = 0, audited_jobs = 0, audited_samples = 0;
     for (int done = 0; done < 1200;) {
       int n = pm::kControlPeriod;
       for (Member<TestType>& x : m) n = std::min(n, x.b->cl().samples_to_tick());
@@ -1189,17 +1254,29 @@ TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits,
       for (int s = 0; s < n; ++s) {
         double want = 0.0;
         double reversed = 0.0;
-        for (int k = 0; k < 4; ++k) {
-          want += m[static_cast<std::size_t>(kMix[k])].unit.gain * out[kMix[k]][s];
-          reversed += m[static_cast<std::size_t>(kMix[3 - k])].unit.gain * out[kMix[3 - k]][s];
+        for (int k = 0; k < 5; ++k) {
+          want += order[k].part->gain * out[order[k].member][s];
+          reversed += order[4 - k].part->gain * out[order[4 - k].member][s];
         }
         REQUIRE(bits(mix[s]) == bits(want));
         other_order += bits(want) != bits(reversed) ? 1 : 0;
       }
       done += n;
+      ++jobs;
+      audited_jobs += audit ? 1 : 0;
+      audited_samples += audit ? n : 0;
+      for (const Mixed& x : order) {
+        INFO("member " << x.member << "'s unit, after " << jobs << " jobs");
+        REQUIRE(x.part->mixed == jobs);
+        REQUIRE(x.part->mixed_audited == audited_jobs);
+        REQUIRE(x.part->made == done);
+        REQUIRE(x.part->made_audited == audited_samples);
+      }
     }
     CHECK(other_order > 0);
     CHECK(staged > 0);
+    CHECK(audited_jobs > 0);
+    CHECK(audited_jobs < jobs);
   }
 }
 
