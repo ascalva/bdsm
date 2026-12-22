@@ -121,6 +121,11 @@ struct ClusterTestAccess {
   static int job_run_phases(const Cluster<T>& c) noexcept {
     return c.job_run_phases_;
   }
+  /// Bank b of c, to set its sleep in a test (KeyChord keeps its hammers to itself).
+  template <class T>
+  static ModalBank<T>* mutable_bank(Cluster<T>& c, int b) noexcept {
+    return c.banks_[at(b)];
+  }
   template <class T>
   static const ModalBank<T>* bank(const Cluster<T>& c, int b) noexcept {
     return c.banks_[at(b)];

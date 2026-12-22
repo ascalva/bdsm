@@ -12,15 +12,16 @@
 // call buffers and the same observer (the scene's begin_call(), the candidate's adapter), so bound
 // hooks that kept a former call's buffers or observer pass here; test_assembly_process.cpp's job
 // lockstep shows that, its calls each writing somewhere new with an observer of their own or none.
-// Six of the job's paths no scene takes, which smaller tests show: inputs staged on a sub-stepped
+// Ten of the job's paths no scene takes, which smaller tests show: inputs staged on a sub-stepped
 // key's rows or its fast cluster (test_cluster_job.cpp's chord); a solver port on a host bank, and
 // one on a row that carries strings, whose strings' reactions chain onto the effort the solve
 // scatters there; several solver ports on one bank port, whose efforts the scatter adds in port
 // order (PlanScene's junctions, three on the plate's one port, in test_cluster_job.cpp and
 // test_cluster_plan.cpp); a host solve that fails (a Newton failure) in a sample whose sub-stepped
-// groups solve the host again (test_cluster_job.cpp's chord built failing); and an unprepared sample
-// (test_cluster_job.cpp's unprepared case, test_assembly_process.cpp's, and test_t21_rt.cpp's misuse
-// case).
+// groups solve the host again, and a group that fails (test_cluster_job.cpp's chord with solves that
+// miss); two boards split at once (its BoardPair); a sub-stepped wired key, and one without volume
+// weights and FDN (test_assembly_process.cpp); and an unprepared sample (test_cluster_job.cpp's
+// unprepared case, test_assembly_process.cpp's, and test_t21_rt.cpp's misuse case).
 //
 // How it is shown. run_lockstep (driver.hpp) steps a reference and a candidate built from one scene
 // and seed in lockstep, job by job, and compares every sample's records (records.hpp: every bank's

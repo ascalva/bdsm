@@ -411,6 +411,10 @@ struct StringKeyPart {
 /// A BridgeKey of MIDI 60 (default_bridge_key: the board stand-in, its 32 high-band elements, the FDN
 /// tail and two mics), every telemetry output recorded (the elements' drive into a buffer, rewound
 /// before every call), struck at velocity 100 at 0 and at 60 at 1,200, after the first throw's catch.
+/// With `note` and `substeps`, another key, its hammer side sub-stepped in its fast cluster, where the
+/// catch and the force telemetry read the contacts. `bare`, the proxy's other paths: the stand-in without
+/// its volume weights, so that the proxy is the segment's vertical velocity, and no FDN, the elements'
+/// drive still recorded.
 /// With `proxy`, the volume-velocity output instead of the mics, and the radiation recorded on every
 /// other call only, so that the radiation's carry is primed after calls that skipped it (begin_call).
 /// Its run() without buffers writes no output but the same telemetry: what a call computes follows
@@ -424,7 +428,10 @@ struct BridgeKeyPart {
   static constexpr int kDoubles = 4;  ///< energy, balance_error, high_band, fdn_energy
   static constexpr int kMaxDrive = 64;
   bool proxy = false;
-  int bound = 1;  ///< the key's participant bound (its key spec's max_participants)
+  bool bare = false;  ///< the proxy on a board without volume weights, without the FDN
+  int note = 60;      ///< the key's MIDI note
+  int substeps = 0;   ///< its sub-steps K (its key spec's): 0, at the host rate
+  int bound = 1;      ///< the key's participant bound (its key spec's max_participants)
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::BridgeKey<T>> key;
   pm::FdnDriveBuffer drive;
@@ -439,13 +446,26 @@ struct BridgeKeyPart {
   /// The key built, its drive buffer for calls of up to max_block samples, its buffers max_block
   /// samples long.
   void build(int max_block) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+    pm::BridgeKeySpec spec = pm::default_bridge_key(note, 48000.0);
+    spec.key.substeps = substeps;
     spec.key.max_participants = bound;
-    if (proxy) spec.output = pm::BridgeKeyOutput::volume_velocity;
-    arena = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec) +
-                                            pm::FdnDriveBuffer::required_bytes(kMaxDrive, max_block));
+    if (proxy || bare) spec.output = pm::BridgeKeyOutput::volume_velocity;
+    if (bare) spec.fdn = false;
+    // The stand-in, built here so that its description can lose its weights; init() copies what it keeps.
+    const pm::BoardStandinSpec ss = pm::default_board_standin();
+    pm::HeapArena board_arena(pm::StandinBoard::required_bytes(ss));
+    pm::StandinBoard board;
+    REQUIRE(board.init(board_arena, ss) == pm::Status::ok);
+    pm::BoardDescription d = board.description();
+    if (bare) d.volume_m2 = {};
+    const std::size_t bytes =
+        bare ? pm::BridgeKey<T>::required_bytes(spec, d) : pm::BridgeKey<T>::required_bytes(spec);
+    REQUIRE(bytes > 0);
+    arena = std::make_unique<pm::HeapArena>(bytes + pm::FdnDriveBuffer::required_bytes(kMaxDrive, max_block));
     key = std::make_unique<pm::BridgeKey<T>>();
-    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    REQUIRE((bare ? key->init(*arena, spec, d) : key->init(*arena, spec)) == pm::Status::ok);
+    REQUIRE(key->bridge().volume_velocity_available() == !bare);
+    REQUIRE(key->tail().ready() == !bare);
     channels = key->bridge().high_band_elements();
     REQUIRE(channels > 0);
     REQUIRE(channels <= kMaxDrive);
@@ -490,7 +510,7 @@ struct BridgeKeyPart {
     t.high_band = d + 2 * m;
     t.fdn_energy = d + 3 * m;
     t.drive = &drive;
-    if (proxy && calls % 2 == 1) t.radiation[0] = t.radiation[1] = nullptr;
+    if ((proxy || bare) && calls % 2 == 1) t.radiation[0] = t.radiation[1] = nullptr;
     drive.rewind();
     key->template process<Audit>(buffers ? out0.data() + at : nullptr, buffers ? out1.data() + at : nullptr,
                                  n, telemetry ? &t : nullptr, obs);
@@ -740,15 +760,16 @@ TEMPLATE_TEST_CASE(
 // balance's carry and the radiation's carry included), the balance error, and every double the observer
 // sees (through the hooks' SampleObserverRef against the serial loop's direct calls), after every call;
 // for a KeyChord with a host-rate and two sub-stepped keys, a StringKey at the host rate and one
-// sub-stepped and damped through T21's damped-key cycle, and a BridgeKey with its FDN and mics and with
-// the proxy. Calls of 1-97 samples cross ticks (two or more jobs), with a random cap per call, each
-// call writing where a renderer's next block would (from its first sample of buffers as long as the
-// run), handed the first observer, the second or none in turn, an observed fifth call without an
-// output buffer and every seventh without telemetry: the bits are the serial call's whatever a call
-// is handed, and nothing is written where a call did not ask. Through the serial executor with
+// sub-stepped and damped through T21's damped-key cycle, and a BridgeKey with its FDN and mics, with
+// the proxy, with the proxy on a board without volume weights and no FDN, and sub-stepped (MIDI 100, K =
+// 2). Calls of 1-97 samples cross ticks (two or more jobs), with a
+// random cap per call, each call writing where a renderer's next block would (from its first sample of
+// buffers as long as the run), handed the first observer, the second or none in turn, an observed fifth call
+// without an output buffer and every seventh without telemetry: the bits are the serial call's whatever a
+// call is handed, and nothing is written where a call did not ask. Through the serial executor with
 // SerialSync and with SpinWait (P = 1), and one of 8 whose workers never come (caps 1-8: participant 0
-// runs every unit in each cap's preferred order). The BridgeKey at a participant bound of 8, its outputs
-// trailing its cluster (the trailing output unit), and on the serial executor at a bound of 1 too, its
+// runs every unit in each cap's preferred order). The BridgeKeys at a participant bound of 8, their outputs
+// trailing their cluster (the trailing output unit), and on the serial executor at a bound of 1 too, their
 // outputs after each sample. Method: job_lockstep(), float and double. Exact bits, no tolerance.
 TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits, serial executors",
                    "[assembly][job]", float, double) {
@@ -769,6 +790,16 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
     p.proxy = true;
     p.bound = 1;
   };
+  const auto bare = [](BridgeKeyPart<TestType>& p) { p.bare = true; };
+  const auto top = [](BridgeKeyPart<TestType>& p) {
+    p.note = 100;
+    p.substeps = 2;
+  };
+  const auto top_1 = [](BridgeKeyPart<TestType>& p) {
+    p.note = 100;
+    p.substeps = 2;
+    p.bound = 1;
+  };
   for (int mode = 0; mode < 3; ++mode) {
     INFO("mode " << mode);
     pm::rt::SerialExecutor serial;  // before the parts, which quiesce it as they go
@@ -784,12 +815,17 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
       job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 40, 2, proxy, none);
       job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 50, 2, mics_1, none);
       job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 60, 2, proxy_1, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 70, 2, top, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 80, 2, top_1, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 90, 2, bare, none);
     } else {
       job_run<TestType, ChordPart<TestType>, SpinWait>(ex, cap, 2400, seed, 5, chord, none);
       job_run<TestType, StringKeyPart<TestType>, SpinWait>(ex, cap, 2880, seed + 10, 2, m2, none);
       job_run<TestType, StringKeyPart<TestType>, SpinWait>(ex, cap, 2880, seed + 20, 2, damped, none);
       job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 30, 2, mics, none);
       job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 40, 2, proxy, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 70, 2, top, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 90, 2, bare, none);
       if (mode == 1) {
         job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 50, 2, mics_1, none);
         job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 60, 2, proxy_1, none);
@@ -808,8 +844,9 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
 // the caller takes the trailing unit itself, so it never waits on a worker that has not come). No race
 // (ThreadSanitizer, in the tsan label), no hang (the watchdog). Method: job_lockstep() on the chord (1,600
 // samples: the three first throws caught, the restrikes at 1,500 and 1,530 still in flight), the
-// sub-stepped damped key (2,000: the first throw caught, the restrike at 1,920 in flight) and the wired
-// key (1,500: the first throw caught, the restrike at 1,200 in flight), per P, float and double.
+// sub-stepped damped key (2,000: the first throw caught, the restrike at 1,920 in flight), the wired
+// key (1,500: the first throw caught, the restrike at 1,200 in flight) and the sub-stepped one (1,200: its
+// one throw caught), per P, float and double.
 TEMPLATE_TEST_CASE(
     "the assemblies through jobs give the serial process()'s bits with the test pool's threads",
     "[assembly][job][tsan]", float, double) {
@@ -839,6 +876,13 @@ TEMPLATE_TEST_CASE(
         tick);
     job_run<TestType, BridgeKeyPart<TestType>, W>(
         pool, P, 1500, seed + 20, 1, [](BridgeKeyPart<TestType>&) {}, tick);
+    job_run<TestType, BridgeKeyPart<TestType>, W>(
+        pool, P, 1200, seed + 40, 1,
+        [](BridgeKeyPart<TestType>& p) {
+          p.note = 100;
+          p.substeps = 2;
+        },
+        tick);
     if (P <= 3) {
       typename Pool::Options of;
       of.workers = P - 1;
