@@ -242,11 +242,14 @@ jobs:
   # ADR-0003 5.8's P6 item): the header check, and the real-time pool's tests (test_realtime_pool: the
   # block function at P = 1, 2 and 3, this runner's 3 vCPUs; the time constraints at 0-8,192 samples and
   # copied through the workers' ports; the class failures; the lifecycle fuzz), its rules'
-  # (test_participation) and the platform parts' (test_pool_platform). The compiler is the runner's Xcode
+  # (test_participation), the platform parts' (test_pool_platform), and P6.3's workgroups
+  # (test_workgroups: the private interval, the ring across device changes on real workgroups, each worker's
+  # place), with mutant_W15_free, which passes only if RealtimeSanitizer reports the free of a workgroup
+  # released on the audio thread, the ring's reference the last. The compiler is the runner's Xcode
   # clang if it has both -Wfunction-effects and RealtimeSanitizer's runtime (the probe below), else
   # Homebrew's current LLVM (the preinstalled llvm@18 has neither), linked with its own libc++, whose
   # headers are newer than macOS 15's library. RealtimeSanitizer does not intercept macOS's __ulock_wake,
-  # so mutant W8 is the Linux job's. No JUCE here; P6.3 adds the workgroups.
+  # so mutant W8 is the Linux job's. No JUCE here.
   macos-pools:
     runs-on: macos-15
     timeout-minutes: 45
@@ -285,7 +288,7 @@ jobs:
           cmake --preset rtsan -DPM_WERROR=ON
           grep "PM_HAS_WFUNCTION_EFFECTS:INTERNAL=1" build/rtsan/CMakeCache.txt
       - name: Build
-        run: cmake --build --preset rtsan --target pm_pools_header_check test_realtime_pool test_participation test_pool_platform pm_pool_facts
+        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups mutant_W15 pm_workgroup_bench pm_pool_facts
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
         run: build/rtsan/tests/cpp/pm_pool_facts
@@ -295,6 +298,11 @@ jobs:
           build/rtsan/tests/cpp/test_pool_platform
           build/rtsan/tests/cpp/test_participation
           build/rtsan/tests/cpp/test_realtime_pool
+          build/rtsan/tests/cpp/test_workgroups
+          ctest --preset rtsan -R '^mutant_W15_free$'
+      - name: The workgroup calls' cost on this runner (report-only)
+        continue-on-error: true
+        run: build/rtsan/tests/cpp/pm_workgroup_bench --rounds 1
 
   # ThreadSanitizer (ADR-0003 7.4): the tsan preset runs the tsan label only: the threaded tests (the
   # region probe's participants, P1.1a), the planted race as an expected failure (ctest passes it on
