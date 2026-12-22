@@ -8,6 +8,7 @@
 //            them the caller's; OfflinePool, the non-real-time instance (ParkWait<UnitCount> inside
 //            jobs), whose workers also park early between a block's jobs and which run() wakes once more
 //            per block; ProcessBudget, the process-wide count of workers the real-time pools may admit;
+//            WorkerGroups, the seam through which a real-time pool's workers join their macOS workgroup;
 //            the plain values a block leaves behind (BlockInfo, BlockStats, WorkerCounts), with the
 //            counter's stamps and participant 0's timed waits; UnitCount, the hooks that count each
 //            participant's units; and the tests' two seams, the observer (PoolObserver) and the hold
@@ -24,10 +25,11 @@
 //            and a worker's in-block loop are nonblocking (the counter, never a clock call), with
 //            begin_block's wake the one escape a real-time pool (Wait::kRealtime) instantiates and run()'s
 //            rejoin wake a second only in the others; no worker runs rest_after without a park that
-//            blocked, which on Linux means the kernel put it to sleep (the futex says so); once
-//            install_fork_guard() has run (pmcore and the tests; never the plugin), a pool from before a
-//            fork is dead in the child: it runs jobs on the caller alone, wakes nobody, waits for nothing
-//            and never joins its threads.
+//            blocked, which on Linux means the kernel put it to sleep (the futex says so); a worker calls
+//            its workgroups (WorkerGroups) on itself, outside its regions and its jobs, from its start to
+//            its last act before its thread returns; once install_fork_guard() has run (pmcore and the
+//            tests; never the plugin), a pool from before a fork is dead in the child: it runs jobs on the
+//            caller alone, wakes nobody, waits for nothing and never joins its threads.
 // ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are PM_NONBLOCKING, and so
 //            are the workers' in_block and take, checked where pools/header_check.cpp and the tests call
 //            them from a nonblocking function under -Werror=function-effects (clang 20+), with the wakes'
@@ -51,15 +53,17 @@
 //            failing their class, pending, held, absent, resting and left out by the budget, and with the
 //            stall detector and the adaptive cap moving the cap; the class pending, matched, failed and
 //            unmatched; the budget across pools; the block's stamps and records, a stop inside the block
-//            included; the probe's per-thread checks from block one; RealtimeSanitizer at P = 1, 2 and
-//            min(4, cores); the lifecycle fuzz with class failures; and the pool's mutants, checked patches
-//            of this file (scripts/mutants, W1-W6: a wake without the sleeper check, the sleepers read
-//            before the word's store, quiesce() without its floor, no rest, a smaller cap published, a dead
-//            pool that waits or joins; W8, the wake outside RealtimeOff, which CI's Linux rtsan job reports;
-//            W9, a worker whose class failed admitted), each of which its case must fail, and W7, a
-//            real-time pool instantiated with ParkWait, which must not compile; review: the fences
-//            (ThreadSanitizer models none): the fence pairing of begin_block and the workers' park, and of
-//            run()'s rejoin, and quiesce()'s seq_cst pair.
+//            included; WorkerGroups' calls, each worker's in order, around its regions and never in one; the
+//            probe's per-thread checks from block one; RealtimeSanitizer at P = 1, 2 and min(4, cores); the
+//            lifecycle fuzz with class failures; test_workgroups.cpp's (macOS), on the same pool with its
+//            workers in workgroups; and the pool's mutants, checked patches of this file (scripts/mutants,
+//            W1-W6: a wake without the sleeper check, the sleepers read before the word's store, quiesce()
+//            without its floor, no rest, a smaller cap published, a dead pool that waits or joins; W8, the
+//            wake outside RealtimeOff, which CI's Linux rtsan job reports; W9, a worker whose class failed
+//            admitted), each of which its case must fail, and W7, a real-time pool instantiated with
+//            ParkWait, which must not compile; review: the fences (ThreadSanitizer models none): the fence
+//            pairing of begin_block and the workers' park, and of run()'s rejoin, and quiesce()'s seq_cst
+//            pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
 //            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (b) the timed spin, (c) and
 //            (f) the class, (i) the rest rule, (j) the offline pool's parks and wakes and (k) the records),
@@ -257,6 +261,24 @@
 // once the block's P is chosen never holds four for a block that uses one. The front end attaches it;
 // pmcore, pmrender and the test mode run without one.
 //
+// The workers' workgroups (macOS; ADR-0003 5.6, and 5.2's P6 note, items (d), (e) and (h)). There the
+// workers of a real-time pool join an OS workgroup, so that the system schedules them together, toward the
+// block's deadline. That code, and the framework it links, is a target of its own (pools/workgroups, whose
+// Membership implements the seam), so that nothing that uses the pools alone loads CoreAudio. This header
+// knows only when a worker may touch its workgroup: WorkerGroups, a runtime pointer given with
+// set_groups() before start(), null by default. A worker calls it on itself:
+//
+//   worker_started    at its start, once its class is set: a workgroup is for real-time threads
+//   block_entry       at every wake that read a new block's facts, before its region opens; also in a
+//                     block that did not admit it or that it rests through, where it can still change its
+//                     workgroup
+//   block_exit        once it has left the block's loop, its region closed, before it parks
+//   worker_stopping   at stop(), its last act: a thread that exits inside a workgroup ends the process
+//
+// and start() calls workers_started() on its own thread, when every worker has started and before a block
+// can admit one. So the workgroup's system calls, the ones ADR-0003 5.8 allows a worker besides its park,
+// are never made inside a region or a job.
+//
 // quiesce()'s handshake. Before it enters a job a worker announces it (inside = g, seq_cst) and then
 // reads the retired floor (seq_cst); quiesce() raises the floor to the last generation published
 // (seq_cst) and then waits until no worker is inside. In the total order of those seq_cst operations,
@@ -283,14 +305,15 @@
 // any DenormalGuard (Linux threads inherit their creator's floating-point state). It makes the workers
 // with thread_class.hpp's create_thread, in setup's class, and returns once each has, on itself: set or
 // read back its class, touched its stack (setup.touch_bytes), made RealtimeSanitizer's thread state,
-// written its own blocks, attached to the observer if there is one, and reported. stop() quiesces, sets
-// the stop flag, moves the word, fences, wakes every sleeper and joins. A stopped pool keeps
-// max_participants(): its jobs run at the cap given, with the workers absent. Once install_fork_guard()
-// has run (pmcore and the tests install it; the plugin never does), a pool made before a fork is dead in
-// the child (fork_guard.hpp): begin_block opens no word and wakes nobody, run() runs fn on the caller
-// alone, quiesce() returns at once, stop() and the destructor forget the threads (they do not exist
-// there), and start() refuses. Without the guard the epoch never moves, so a pool in a forked child acts
-// as a live one (fork_guard.hpp: a host that forks with a plug-in's pool running is not supported).
+// written its own blocks, attached to the observer if there is one, joined its workgroup if the pool has
+// groups, and reported. stop() quiesces, sets the stop flag, moves the word, fences, wakes every sleeper
+// and joins. A stopped pool keeps max_participants(): its jobs run at the cap given, with the workers
+// absent. Once install_fork_guard() has run (pmcore and the tests install it; the plugin never does), a
+// pool made before a fork is dead in the child (fork_guard.hpp): begin_block opens no word and wakes
+// nobody, run() runs fn on the caller alone, quiesce() returns at once, stop() and the destructor forget
+// the threads (they do not exist there), and start() refuses. Without the guard the epoch never moves, so a
+// pool in a forked child acts as a live one (fork_guard.hpp: a host that forks with a plug-in's pool running
+// is not supported).
 //
 // The tests' seams. The observer (PoolObserver) is a runtime pointer, null in production, through
 // which a test's probe sees each worker's start, regions and parks and the caller's wakes; each thread
@@ -307,7 +330,8 @@
 // Not here: the job code and its protocol (rt/job.hpp); the descriptor's publication (rt::JobSlots);
 // ParkWait (park_wait.hpp); the counter and the timed spin (timed_spin.hpp); the workers' classes,
 // stacks and topology (thread_class.hpp, topology.hpp); the stall detector and the adaptive cap
-// (participation.hpp); workgroups (P6.3); which pool a front end runs and when (P6.4-P6.6).
+// (participation.hpp); the workgroups themselves (pools/workgroups, macOS); which pool a front end runs
+// and when (the P6 plan's P6.4-P6.6).
 
 #include <algorithm>
 #include <array>
@@ -660,6 +684,40 @@ static_assert(PoolHolds<NoHolds>);
 PM_NOINLINE inline void touch_realtime_state() noexcept PM_NONBLOCKING {}
 
 // ===========================================================================================================
+// The workers' workgroups, as the pool calls them (macOS: pools/workgroups)
+// ===========================================================================================================
+
+/// The workers' workgroups, as a pool calls them (the overview's table): what each worker does at its
+/// start, around each block and at its stop so that macOS schedules the workers together. A runtime
+/// pointer (BlockPool::set_groups), null by default; pools/workgroups' Membership implements it. Owned by
+/// the front end, declared before the pool: it outlives the pool's threads. The two calls made once per
+/// block are nonblocking, so that RealtimeSanitizer polices what a worker does there (no free, no lock);
+/// the others run outside every block and may make any call.
+class WorkerGroups {
+ public:
+  /// On worker `worker` (1 ..), at its start, after its class call and the observer's attach, before it
+  /// reports. `realtime`: it is a real-time worker whose class call succeeded.
+  virtual void worker_started(int worker, bool realtime) noexcept = 0;
+  /// On start()'s thread, once workers 1 .. `workers` have all started, before any block can admit one.
+  /// Not called by a start() that fails.
+  virtual void workers_started(int workers) noexcept = 0;
+  /// On worker `worker`, when it has read the facts of a block it had not handled, before its region opens
+  /// (`joins`) or, if the block did not admit it or it rests, before it parks (`joins` false).
+  virtual void block_entry(int worker, const BlockInfo& block, bool joins) noexcept PM_NONBLOCKING = 0;
+  /// On worker `worker`, once it has left the loop of a block it joined (the block over, the spin cap, or
+  /// stop()), its region closed.
+  virtual void block_exit(int worker, const BlockInfo& block) noexcept PM_NONBLOCKING = 0;
+  /// On worker `worker`, at stop(), its last call before its thread returns.
+  virtual void worker_stopping(int worker) noexcept = 0;
+
+ protected:
+  WorkerGroups() noexcept = default;
+  ~WorkerGroups() = default;  // owned by the front end, never deleted through this type
+  WorkerGroups(const WorkerGroups&) = default;
+  WorkerGroups& operator=(const WorkerGroups&) = default;
+};
+
+// ===========================================================================================================
 // The process-wide budget (ADR-0003 5.5)
 // ===========================================================================================================
 
@@ -897,6 +955,8 @@ class BlockPool final : public rt::Executor {
       stop();
       return Status::not_ready;
     }
+    // 4. The workgroups' own choice among the workers (the interval's driver), while none is ready yet.
+    if (groups_ != nullptr && made > 0) groups_->workers_started(made);
     if (!realtime_class_) ready_mask_.store(matched, std::memory_order_release);
     return Status::ok;
   }
@@ -982,6 +1042,18 @@ class BlockPool final : public rt::Executor {
   /// Sets the observer (tests; null: none), which each thread reads once per block. Set it before
   /// start(): a worker attaches only at its start.
   void set_observer(PoolObserver* observer) noexcept { observer_.store(observer, std::memory_order_release); }
+
+  /// Sets the workers' workgroups (null: none), which each worker calls from its start to its stop (the
+  /// overview). Off the audio thread, by the owner, while no worker runs: a worker leaves its workgroup
+  /// through the object it joined it by, so with workers running it is refused (not_ready). A parking pool
+  /// has no such call: its workers are not real time, and a workgroup is for threads that are.
+  [[nodiscard]] Status set_groups(WorkerGroups* groups) noexcept
+    requires(!kParking)
+  {
+    if (workers_.load(std::memory_order_relaxed) > 0) return Status::not_ready;
+    groups_ = groups;
+    return Status::ok;
+  }
 
   // -- The executor: the caller's calls (nonblocking; the audio thread's in a plugin) -----------------------
 
@@ -1520,7 +1592,8 @@ class BlockPool final : public rt::Executor {
     ParticipantRecord& rec = records_[i];
     // 1. The start (the overview), all before the report, so none of it falls in a block: the class set
     //    or read back on itself (another thread's QoS cannot be read); the stack touched;
-    //    RealtimeSanitizer's thread state made; its own blocks written; the observer's attach.
+    //    RealtimeSanitizer's thread state made; its own blocks written; the observer's attach; its
+    //    workgroup, last, since joining one needs the class.
     me.class_ok.store(own_class_start(w), std::memory_order_relaxed);
     touch_own_stack(setup_.touch_bytes);
     touch_realtime_state();
@@ -1529,6 +1602,8 @@ class BlockPool final : public rt::Executor {
     Cursor c;
     c.observer = observer_.load(std::memory_order_acquire);
     if (c.observer != nullptr) c.observer->attach(w);
+    if (groups_ != nullptr)
+      groups_->worker_started(w, realtime_class_ && me.class_ok.load(std::memory_order_relaxed));
     c.last_blocked = worker_now();  // the rest rule counts from the start
     me.phase.store(WorkerPhase::between, std::memory_order_relaxed);
     reported_.fetch_add(1, std::memory_order_release);
@@ -1570,6 +1645,7 @@ class BlockPool final : public rt::Executor {
         c.done = std::max(c.done, info.base);
         if (((info.admit_mask >> static_cast<unsigned>(w)) & 1U) == 0) {  // not admitted: its one park
           bump(me.declines);
+          if (groups_ != nullptr) groups_->block_entry(w, info, false);
           continue;
         }
         // 6. The rest rule (the overview): it has not blocked for rest_after, so it sits this block out,
@@ -1577,8 +1653,11 @@ class BlockPool final : public rt::Executor {
         if (!c.retry && ticks_between(c.last_blocked, worker_now()) >= rest_after_) {
           write_record(rec, info.seq, RecordRole::rested);
           rest = true;
+          if (groups_ != nullptr) groups_->block_entry(w, info, false);
           continue;
         }
+        // Its workgroup, before the join's stamp: a worker counts as joined once it can take a job.
+        if (groups_ != nullptr) groups_->block_entry(w, info, true);
         c.retry = false;
         c.joined = true;
         rec.clock.reset();
@@ -1594,6 +1673,7 @@ class BlockPool final : public rt::Executor {
       }
       // 8. In the block, until it ends, the spin cap passes without a job, or stop().
       const Leave why = in_block(w, e.word, info, c);
+      if (groups_ != nullptr) groups_->block_exit(w, info);
       if (why == Leave::stop) break;
       // 9. Reserved (ADR-0003 15, requirement 6; the overview): here, after a block's end and before the
       //    park (the rest rule's included), a later step would serve the second protocol class's
@@ -1606,6 +1686,7 @@ class BlockPool final : public rt::Executor {
         early = kParking;
       }
     }
+    if (groups_ != nullptr) groups_->worker_stopping(w);  // out of its workgroup before the thread exits
     me.phase.store(WorkerPhase::stopped, std::memory_order_relaxed);
   }
 
@@ -1811,6 +1892,7 @@ class BlockPool final : public rt::Executor {
   WorkerSetup setup_{};               ///< the workers' class and stack (start())
   bool realtime_class_ = false;       ///< setup_'s class is real time
   TimeConstraint pending_tc_{};       ///< macOS: the pending time constraint each worker declares
+  WorkerGroups* groups_ = nullptr;    ///< set_groups': the workers' workgroups; null: none
 
   // The words, each alone on its granule (one writer each where it can be).
   alignas(rt::kSharingGranule) std::atomic<std::uint32_t> block_word_{0};    ///< the overview's block word

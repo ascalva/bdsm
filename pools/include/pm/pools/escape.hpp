@@ -5,8 +5,10 @@
 //            RealtimeOff, which turns RealtimeSanitizer off for an escape's body; and PM_POOLS_RTSAN,
 //            defined where the build runs RealtimeSanitizer.
 // INVARIANT: an escape is a function declared nonblocking (PM_NONBLOCKING) whose body makes one
-//            blocking call; -Wfunction-effects stays on everywhere outside the two macros; RealtimeOff
-//            disables the sanitizer for its own scope only, and is an empty object in a build without
+//            blocking call, under RealtimeOff; the macros' only other use is around calls that do not
+//            block but carry no annotation, without RealtimeOff, so that RealtimeSanitizer polices them;
+//            -Wfunction-effects stays on everywhere outside the two macros; RealtimeOff disables the
+//            sanitizer for its own scope only, and is an empty object in a build without
 //            -fsanitize=realtime; the macros expand to nothing where the compiler has no
 //            -Wfunction-effects.
 // ENFORCED:  static: pools/header_check.cpp compiles an escape (RealtimeOff in a nonblocking body
@@ -14,8 +16,9 @@
 //            -Wfunction-effects (clang 20+) rejects a blocking call anywhere else; test: CI's rtsan
 //            job runs the test pool's "[rtsan]" cases, whose begin_block wake is an escape, and
 //            rtsan_pool_canary, which passes only when a worker's allocation inside a job (no escape)
-//            is reported; review: every use is a named escape, counted (ADR-0003 5.2's protocol notes),
-//            and the real-time path has one, begin_block's wake.
+//            is reported; review: every escape is named and counted (ADR-0003 5.2's protocol notes), and
+//            the real-time path has one, begin_block's wake; the calls without an annotation are the
+//            macOS workgroups' (pools/workgroups; 5.2's P6 note, item (e), and 5.6's retain).
 // SEE:       ADR-0003 5.2's protocol note of 2026-12-19, question 2(a) (a park and a wake as named
 //            escapes), and its P6 note of 2026-12-20, item (j) (the offline pool's run() wake); 5.8
 //            and 7.2 (the one wake on the real-time path, and how it is policed); park_wait.hpp (park
@@ -50,8 +53,16 @@
 //   would report the escape's own system call (the futex or __ulock call behind the wake).
 // Review counts the escapes: a new one is a decision, recorded in ADR-0003 (5.2's notes).
 //
-// Not here: the escapes themselves (park_wait.hpp: park and wake; the pools: begin_block's wake);
-// what nonblocking means and where the rule comes from (pm/config.hpp; ADR-0003 5.8 and 7.2).
+// The marks' second use. Some of the system's calls do not block, or are documented as real-time safe, but
+// carry no annotation that says so, and -Wfunction-effects refuses them in a nonblocking function like any
+// other. On macOS those are the workers' workgroup calls, which the ADR allows them (a join, a leave, a
+// start, a finish), and the retain the audio thread takes on a host's workgroup. They stand between the two
+// macros as well, but without RealtimeOff: RealtimeSanitizer stays on in them, and reports the free or the
+// lock that should not be there.
+//
+// Not here: the escapes themselves (park_wait.hpp: park and wake; the pools: begin_block's wake); the
+// workgroups' calls (pools/workgroups: work_interval.hpp, workgroup_ring.hpp); what nonblocking means and
+// where the rule comes from (pm/config.hpp; ADR-0003 5.8 and 7.2).
 
 #include "pm/config.hpp"
 

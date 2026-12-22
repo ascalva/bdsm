@@ -6,7 +6,9 @@
 //            failed and unmatched; the budget; the block's stamps and participant 0's waits; the stall
 //            detector and the adaptive cap on a real pool's blocks; the serial twin's bits through all of
 //            it; the probe's per-thread checks from block one; RealtimeSanitizer around a block function;
-//            the lifecycle fuzz with class failures).
+//            the lifecycle fuzz with class failures); and, of step P6.3, the seam the workers' workgroups
+//            are called through (WorkerGroups), on every system: the workgroups themselves are macOS's
+//            (test_workgroups.cpp).
 // INVARIANT: every job the pool runs gives its serial twin's bits, whoever joins it and whatever cap the
 //            rules choose; every wait these tests make for a thread is bounded (the watchdog, wait_until's
 //            limits), so a defect ends in a failure, never a hang; a timing bound is a margin (reported,
@@ -17,6 +19,7 @@
 //            (a block function, job functions, the observer's hooks) must be nonblocking.
 // SEE:       pools/include/pm/pools/{timed_spin.hpp, thread_class.hpp, block_pool.hpp, participation.hpp};
 //            tests/cpp/block_pool_fixture.hpp (the hold points, the observer, the lifecycle fuzz);
+//            tests/cpp/realtime_pool_fixture.hpp (the pool under test, the probe's run);
 //            tests/cpp/job_fixture.hpp (the synthetic job and its twin); tests/cpp/rt_probe.hpp (the probe);
 //            the P6 plan's P6.2 "Level 0", "Real-time checks", "Tests" and "Mutants"
 //            (artifacts/m3/p6/P6-plan.md, gitignored).
@@ -85,6 +88,7 @@
 
 #include "block_pool_fixture.hpp"
 #include "job_fixture.hpp"
+#include "realtime_pool_fixture.hpp"
 #include "rt_probe.hpp"
 #include "watchdog.hpp"
 
@@ -117,67 +121,229 @@ using pmtest::block_pool::wait_until;
 using pmtest::job::Shape;
 using pmtest::job::SynthJob;
 using pmtest::job::Twin;
+using pmtest::rt_pool::busy_counter;
+using pmtest::rt_pool::kBoundS;
+using pmtest::rt_pool::realtime_setup;
+using pmtest::rt_pool::rt_caller;
+using pmtest::rt_pool::rt_participants;
+using pmtest::rt_pool::rt_timing;
+using pmtest::rt_pool::RtPool;
+using pmtest::rt_pool::RtTestPool;
+using pmtest::rt_pool::start_workers;
 
-/// The production real-time pool, and the same with the tests' hold and fault points.
-using RtPool = RealtimePool<TimedSpin>;
-using RtTestPool = RealtimePool<TimedSpin, TestHolds>;
+// ===========================================================================================================
+// The workers' workgroups, as the pool calls them
+// ===========================================================================================================
 
-/// A bound on a worker's arrival or park (a margin: a pass never waits it out).
-constexpr double kBoundS = 2.0;
+namespace {
 
-/// A pool's timing in these tests: no rest (rest_after 60 s) for the cases that hold workers or pace
-/// their blocks, and under ThreadSanitizer a 1 s spin cap, so that a caller the sanitizer slows does not
-/// send its workers into early parks between jobs.
-PoolTiming rt_timing(bool rests = false) {
-  PoolTiming t;
-  if (!rests) t.rest_after_s = 60.0;
-  if (kTsan) t.spin_cap_s = 1.0;
-  return t;
-}
+/// The pool's two seams in one record: what each worker calls on its workgroups (WorkerGroups) and on the
+/// observer (PoolObserver), in the order it makes the calls. One counter over all threads says what came
+/// before what. Each thread writes its own row (row 0: start()'s thread); read once the pool has stopped.
+class SeamLog final : public pm::pools::WorkerGroups, public pm::pools::PoolObserver {
+ public:
+  /// One call.
+  struct Event {
+    char what = ' ';       ///< a letter, named where it is noted (below)
+    long at = 0;           ///< its place among all calls
+    std::uint64_t id = 0;  ///< the block's id; workers_started: its argument
+  };
+  /// What a worker's row says of its lives, one per start().
+  struct Lives {
+    bool in_order = true;       ///< every call came where the seam's contract has it (read_row)
+    std::string starts;         ///< one letter per life: S real time, s not
+    std::vector<long> started;  ///< each life's worker_started, its place among all calls
+    std::vector<long> entered;  ///< each life's first block entry's
+    std::uint64_t joined = 0;   ///< blocks entered and joined
+    std::uint64_t outside = 0;  ///< blocks entered and not joined
+  };
 
-/// The real-time setup at a pending period of `period_s` (max_block / the sample rate).
-WorkerSetup realtime_setup(double period_s = 1156.0 / 48000.0) {
-  WorkerSetup s;
-  s.cls = ThreadClass::realtime;
-  s.period_s = period_s;
-  return s;
-}
-
-/// A real-time caller's class (block_pool_fixture.hpp's realtime_caller) at a period of 128 samples at
-/// 48 kHz, priority 1 on Linux.
-CallerClass rt_caller() { return pmtest::block_pool::realtime_caller(128.0 / 48000.0, 1); }
-
-/// The participants, `most` at most, of a pool whose workers these cases make real time where they can: the
-/// cores, and on Linux with the class granted one fewer (block_pool.hpp's start: one CPU stays free of the
-/// pool's SCHED_FIFO threads, the caller's among them).
-int rt_participants(int most) {
-  const int p = std::min(most, max_spin_p());
-  return realtime_granted() ? std::min(p, most_realtime_workers() + 1) : p;
-}
-
-/// Starts `workers` workers on `pool`, of the real-time class where the system grants it (pending, then
-/// given rt_caller()'s class), else interactive (the test mode realtime-normal): ok and whether they are
-/// real time.
-template <class Pool>
-bool start_workers(Pool& pool, int workers, bool& realtime) {
-  realtime = false;
-  if (pool.start(realtime_setup(), workers) == Status::ok) {
-    if (workers == 0) return true;
-    if (pool.apply_caller_class(rt_caller()) == Status::ok) {
-      realtime = true;
-      return pool.ready_workers() == workers;
-    }
+  void worker_started(int w, bool realtime) noexcept override { note(w, realtime ? 'S' : 's', 0); }
+  void workers_started(int workers) noexcept override { note(0, 'A', static_cast<std::uint64_t>(workers)); }
+  void block_entry(int w, const pm::pools::BlockInfo& b, bool joins) noexcept PM_NONBLOCKING override {
+    note(w, joins ? 'E' : 'e', b.id);
   }
-  REQUIRE((pool.class_unmatched() || pool.workers() == 0));  // refused: the class could not be matched
-  return pool.start(WorkerSetup{}, workers) == Status::ok && pool.ready_workers() == workers;
-}
+  void block_exit(int w, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+    note(w, 'X', b.id);
+  }
+  void worker_stopping(int w) noexcept override { note(w, 'T', 0); }
+  void attach(int w) noexcept override { note(w, 'a', 0); }
+  void region_open(int w, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+    note(w, '(', b.id);
+  }
+  void region_close(int w, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+    note(w, ')', b.id);
+  }
+  void note_park(int w, std::uint64_t id) noexcept PM_NONBLOCKING override { note(w, 'p', id); }
+  void note_wake(std::uint64_t /*id*/) noexcept PM_NONBLOCKING override {}
 
-/// Busy on the calling thread until `seconds` of the counter have passed (a unit's own work in the
-/// tests' jobs): nonblocking, so a job function may call it. `hz` is the counter's rate.
-void busy_counter(double seconds, double hz) noexcept PM_NONBLOCKING {
-  if (seconds <= 0.0 || hz <= 0.0) return;
-  const std::uint64_t until = pm::pools::counter_now() + static_cast<std::uint64_t>(seconds * hz);
-  while (pm::pools::counter_now() < until) pm::rt::cpu_relax();
+  /// Row w's calls.
+  [[nodiscard]] std::vector<Event> row(int w) const {
+    const Row& r = rows_[static_cast<std::size_t>(w)];
+    return {r.events.begin(), r.events.begin() + static_cast<std::ptrdiff_t>(std::min(r.n, kCalls))};
+  }
+  /// Every call was kept.
+  [[nodiscard]] bool complete() const {
+    return std::all_of(rows_.begin(), rows_.end(), [](const Row& r) { return r.n <= kCalls; });
+  }
+  /// Worker w's row, read in order. In each life: the attach, worker_started; then, between parks, block
+  /// entries of increasing ids, each joined one followed by its region's opening, its close and block_exit,
+  /// all of the same id; last worker_stopping, and nothing after it but another life.
+  [[nodiscard]] Lives read_row(int w) const {
+    Lives out;
+    char after = 'T';      // the call before this one, a park or a block not joined read as '-'
+    std::uint64_t id = 0;  // the last entry's block, plus 1; 0: none in this life
+    for (const Event& e : row(w)) {
+      bool right = false;
+      switch (e.what) {
+        case 'a':
+          right = after == 'T';
+          id = 0;
+          break;
+        case 'S':
+        case 's':
+          right = after == 'a';
+          out.starts += e.what;
+          out.started.push_back(e.at);
+          break;
+        case 'E':
+        case 'e':
+          right = (after == 'S' || after == 's' || after == '-' || after == 'X') && e.id + 1 > id;
+          if (id == 0) out.entered.push_back(e.at);
+          id = e.id + 1;
+          ++(e.what == 'E' ? out.joined : out.outside);
+          break;
+        case '(':
+          right = after == 'E' && e.id + 1 == id;
+          break;
+        case ')':
+          right = after == '(' && e.id + 1 == id;
+          break;
+        case 'X':
+          right = after == ')' && e.id + 1 == id;
+          break;
+        default:  // a park, or worker_stopping: outside any block
+          right = after == 'S' || after == 's' || after == '-' || after == 'X';
+          break;
+      }
+      out.in_order = out.in_order && right;
+      after = e.what == 'p' || e.what == 'e' ? '-' : e.what;
+    }
+    out.in_order = out.in_order && after == 'T';
+    return out;
+  }
+
+ private:
+  static constexpr std::size_t kCalls = 1024;  ///< calls kept per row
+  /// One thread's calls, on a granule of its own.
+  struct alignas(pm::rt::kSharingGranule) Row {
+    std::array<Event, kCalls> events{};  ///< the first kCalls of them
+    std::size_t n = 0;                   ///< how many were made
+  };
+  /// One more call, from the row's own thread.
+  void note(int w, char what, std::uint64_t id) noexcept PM_NONBLOCKING {
+    Row& r = rows_[static_cast<std::size_t>(std::clamp(w, 0, 7))];
+    const long at = 1 + made_.fetch_add(1, std::memory_order_seq_cst);
+    if (r.n < kCalls) r.events[r.n] = Event{what, at, id};
+    ++r.n;
+  }
+  std::atomic<long> made_{0};  ///< calls made, over all threads
+  std::array<Row, 8> rows_{};  ///< by participant
+};
+
+}  // namespace
+
+// Claim: the seam's contract (block_pool.hpp's WorkerGroups), on every system. Each worker calls
+// worker_started once per start(), after its attach, saying whether it is real time; start() then calls
+// workers_started once, after every worker's and before any block; each block a worker wakes for is entered
+// once, before its region opens if it joins it, and left once after the region has closed; a block it is not
+// admitted to is entered as one it does not join; worker_stopping is its last call, also when stop() comes
+// inside a block. set_groups is refused while workers run, and a pool without groups calls nothing. Method:
+// P = min(3, cores), a log on both seams: 12 blocks, 4 under a budget of one worker, a stop inside a block;
+// then a start with interactive workers, 3 blocks and a stop; then one without groups.
+TEST_CASE("realtime pool: the workers' groups are called by each worker around its blocks, never in a region",
+          "[rt_pool][groups][tsan]") {
+  const int p = rt_participants(3);
+  if (p < 2) SKIP("one core: no worker can run beside the caller");
+  const int workers = p - 1;
+  auto log = std::make_unique<SeamLog>();  // before the pool: it outlives the workers
+  ProcessBudget budget(1);
+  RtPool pool(p, rt_timing());
+  pool.set_observer(log.get());
+  REQUIRE(pool.set_groups(log.get()) == Status::ok);
+  pmtest::Watchdog wd = guard("the workers' groups", pool);
+  std::uint64_t id = 0;
+  std::array<std::uint64_t, 3> joined{}, declined{};  // each worker's, over both lives
+  // One block, left open, that every worker below the cap handles: it joins it, or is left out of it.
+  auto open = [&] {
+    std::array<WorkerCounts, 3> before{};
+    for (int w = 1; w < p; ++w) before[static_cast<std::size_t>(w)] = pool.worker_counts(w);
+    REQUIRE(pool.begin_block(id++, p) == Status::ok);
+    REQUIRE(wait_until(
+        [&] {
+          for (int w = 1; w < p; ++w) {
+            const WorkerCounts now = pool.worker_counts(w), then = before[static_cast<std::size_t>(w)];
+            if (now.joins + now.declines == then.joins + then.declines) return false;
+          }
+          return true;
+        },
+        kBoundS * kSlow));
+    wd.tick();
+  };
+  auto stop = [&] {
+    pool.stop();
+    pool.end_block();
+    for (int w = 1; w < p; ++w) {
+      joined[static_cast<std::size_t>(w)] += pool.worker_counts(w).joins;
+      declined[static_cast<std::size_t>(w)] += pool.worker_counts(w).declines;
+    }
+  };
+  bool realtime = false;
+  REQUIRE(start_workers(pool, workers, realtime));
+  CHECK(pool.set_groups(nullptr) == Status::not_ready);
+  for (int b = 0; b < 12; ++b) {
+    open();
+    pool.end_block();
+  }
+  pool.set_budget(&budget);
+  for (int b = 0; b < 4; ++b) {
+    open();
+    pool.end_block();
+  }
+  pool.set_budget(nullptr);
+  open();
+  stop();  // inside the block
+  REQUIRE(pool.start(WorkerSetup{}, workers) == Status::ok);
+  for (int b = 0; b < 3; ++b) {
+    open();
+    pool.end_block();
+  }
+  stop();
+  REQUIRE(pool.set_groups(nullptr) == Status::ok);
+  pool.set_observer(nullptr);
+  REQUIRE(pool.start(WorkerSetup{}, workers) == Status::ok);
+  open();
+  pool.end_block();
+  pool.stop();
+  // The log: nothing of the last life, and the contract kept in the others.
+  REQUIRE(log->complete());
+  const std::vector<SeamLog::Event> all_started = log->row(0);
+  REQUIRE(all_started.size() == 2);
+  for (int w = 1; w < p; ++w) {
+    INFO("worker " << w);
+    const SeamLog::Lives r = log->read_row(w);
+    CHECK(r.in_order);
+    REQUIRE(r.starts == (realtime ? "Ss" : "ss"));
+    REQUIRE(r.entered.size() == 2);
+    for (std::size_t life = 0; life < 2; ++life) {
+      CHECK(all_started[life].id == static_cast<std::uint64_t>(workers));
+      CHECK(r.started[life] < all_started[life].at);
+      CHECK(all_started[life].at < r.entered[life]);
+    }
+    CHECK(r.joined == joined[static_cast<std::size_t>(w)]);
+    CHECK(r.outside == declined[static_cast<std::size_t>(w)]);
+  }
+  if (p > 2) CHECK(declined[2] == 4);
 }
 
 // ===========================================================================================================
@@ -1815,159 +1981,8 @@ namespace {
 
 using pmtest::rt::Probe;
 using pmtest::rt::ThreadCounts;
-
-/// The pool's observer as the probe's adapter (rt_probe.hpp): each worker attaches at its start, opens
-/// one region per block it joins, and notes its park; the caller's wake is noted inside the pool's
-/// escape. The probe's calls are not nonblocking (a region's own reads are system calls on Linux), so
-/// each is made in an escape of the tests, under RealtimeOff, as test_pool.hpp's workers make them in a
-/// loop RealtimeSanitizer does not police.
-class ProbeObserver final : public pm::pools::PoolObserver {
- public:
-  /// Workers attach to `probe`.
-  explicit ProbeObserver(Probe& probe) noexcept : probe_(probe) {}
-  /// Whether worker w attached.
-  [[nodiscard]] bool attached(int w) const noexcept { return attached_[slot(w)].load(); }
-
-  void attach(int participant) noexcept override {
-    attached_[slot(participant)].store(probe_.attach(participant));
-  }
-  void region_open(int participant, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
-    open(slot(participant), b.id);
-  }
-  void region_close(int participant, const pm::pools::BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {
-    close(slot(participant));
-  }
-  void note_park(int /*participant*/, std::uint64_t block_id) noexcept PM_NONBLOCKING override {
-    park(block_id);
-  }
-  void note_wake(std::uint64_t block_id) noexcept PM_NONBLOCKING override { wake(block_id); }
-
- private:
-  /// The row of participant w.
-  static std::size_t slot(int w) noexcept PM_NONBLOCKING {
-    return static_cast<std::size_t>(std::clamp(w, 0, 15));
-  }
-  PM_POOLS_ESCAPE_BEGIN
-  /// The probe's region for worker w's block (an escape of the tests).
-  void open(std::size_t w, std::uint64_t id) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
-    regions_[w].emplace(static_cast<long>(id));
-  }
-  /// Its end.
-  void close(std::size_t w) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
-    regions_[w].reset();
-  }
-  /// The shim's park and wake.
-  static void park(std::uint64_t id) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
-    Probe::note_park(static_cast<long>(id));
-  }
-  static void wake(std::uint64_t id) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
-    Probe::note_wake(static_cast<long>(id));
-  }
-  PM_POOLS_ESCAPE_END
-
-  Probe& probe_;                                          ///< the probe
-  std::array<std::optional<Probe::Region>, 16> regions_;  ///< each worker's open region
-  std::array<std::atomic<bool>, 16> attached_{};          ///< each worker attached
-};
-
-/// One instance's counts (as test_pool.cpp's RtRun).
-struct RtRun {
-  std::vector<ThreadCounts> threads;
-  std::vector<std::string> text;
-  pmtest::rt::WindowCounts window;
-  std::vector<std::int64_t> units;
-  std::vector<std::uint64_t> entered;
-  int blocks = 0, refused = 0, late = 0;
-  bool identical = false;
-};
-
-/// One fresh instance of the real-time pool, the probe and the synthetic job at P participants, run from
-/// its block one by a probe thread as test_pool.cpp's run_rt_instance runs the test pool: each block waits
-/// for every worker to join it, then opens the macOS window and its region around the jobs.
-RtRun run_rt_instance(int p) {
-  RtRun out;
-  Probe probe;
-#if defined(__linux__)
-  if (Probe::exact_syscalls()) REQUIRE(probe.supervisor_running());
-#endif
-  {
-    ProbeObserver obs(probe);
-    RtPool pool(p, rt_timing());  // after the probe; joined before it ends
-    pool.set_observer(&obs);
-    bool realtime = false;
-    REQUIRE(start_workers(pool, p - 1, realtime));
-    for (int w = 1; w < p; ++w) REQUIRE(obs.attached(w));
-    const Shape shape{3, true, true, p};
-    SynthJob job(shape);
-    REQUIRE(job.init() == Status::ok);
-    REQUIRE(job.bind<TimedSpin>(pool) == Status::ok);
-    std::vector<int> lengths;
-    lengths.reserve(3 * 200);
-    std::atomic<int> refused{0};
-    int blocks = 0, late = 0;
-    // The workers park before block one, past their wait's start (system calls a window would count).
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    REQUIRE(probe.spawn(0, [&] {
-      std::mt19937_64 rng(0x5EED0000U + static_cast<std::uint64_t>(p));
-      auto entered_all = [&] {
-        for (int w = 1; w < p; ++w) {
-          if (pool.worker_counts(w).jobs == 0) return false;
-        }
-        return true;
-      };
-      for (int b = 0; b < 48 || (b < 200 && !entered_all()); ++b) {
-        if (pool.begin_block(static_cast<std::uint64_t>(b), p) != Status::ok) refused.fetch_add(1);
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        bool in = true;
-        for (int w = 1; w < p; ++w) {
-          while (pool.worker_counts(w).joins < static_cast<std::uint64_t>(b) + 1) {
-            if (std::chrono::steady_clock::now() > until) {
-              in = false;
-              break;
-            }
-            pm::rt::cpu_relax();
-          }
-        }
-        if (!in) ++late;
-        probe.begin_window();
-        {
-          Probe::Region region(b);
-          for (int j = 0; j < 3; ++j) {
-            const int n = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(job.left_in_tick()));
-            if (job.run(n, p) != Status::ok) refused.fetch_add(1);
-            lengths.push_back(n);
-          }
-        }
-        probe.end_window(b);
-        pool.end_block();
-        blocks = b + 1;
-      }
-    }));
-    probe.join_all();
-    out.blocks = blocks;
-    out.refused = refused.load();
-    out.late = late;
-    Twin twin(shape);
-    for (const int n : lengths) twin.run(n);
-    out.identical = job.digest() == twin.job.digest();
-    for (int q = 0; q < p; ++q) {
-      out.units.push_back(job.units_run(q));
-      out.entered.push_back(q == 0 ? 0 : pool.worker_counts(q).jobs);
-    }
-  }
-  for (int q = 0; q < p; ++q) {
-    out.threads.push_back(probe.counts(q));
-    out.text.push_back(probe.describe(q));
-  }
-  out.window = probe.window();
-  return out;
-}
-
-bool any_window(const std::array<std::uint64_t, 4>& set) { return (set[0] | set[1] | set[2] | set[3]) != 0; }
+using pmtest::rt_pool::RtRun;
+using pmtest::rt_pool::run_rt_instance;
 
 }  // namespace
 
@@ -1976,7 +1991,7 @@ bool any_window(const std::array<std::uint64_t, 4>& set) { return (set[0] | set[
 // system call and, in a fresh instance, no page fault), per block id at most one wake on the audio thread
 // and one park per worker, both outside regions; on macOS the task's counts over participant 0's windows
 // (after the wake, every worker in, closed before end_block), judged where a block recurs in every fresh
-// instance (as test_pool.cpp judges them); the twin's bits. Method: run_rt_instance, twice and more.
+// instance (as test_pool.cpp judges them); the twin's bits. Method: run_rt_instances: twice and more.
 TEST_CASE("realtime pool: the probe from block one in a fresh instance at P = 2 and min(4, the cores)",
           "[rt_pool][probe][rt][tsan]") {
   const int top = rt_participants(4);
@@ -1985,23 +2000,9 @@ TEST_CASE("realtime pool: the probe from block one in a fresh instance at P = 2 
   if (top > 2) ps.push_back(top);
   for (const int p : ps) {
     INFO("P = " << p);
-    const RtRun first = run_rt_instance(p);
-    const RtRun fresh = run_rt_instance(p);
-    bool calls_recur = true, faults_recur = true;
-    if (Probe::task_wide_counts()) {
-      std::array<std::uint64_t, 4> calls = fresh.window.call_blocks;
-      std::array<std::uint64_t, 4> faults = fresh.window.fault_blocks;
-      for (int again = 0; again < 2 && (any_window(calls) || any_window(faults)); ++again) {
-        const RtRun rerun = run_rt_instance(p);
-        for (std::size_t i = 0; i < calls.size(); ++i) {
-          calls[i] &= rerun.window.call_blocks[i];
-          faults[i] &= rerun.window.fault_blocks[i];
-        }
-      }
-      calls_recur = any_window(calls);
-      faults_recur = any_window(faults);
-    }
-    for (const RtRun* run : {&first, &fresh}) {
+    const pmtest::rt_pool::RtRuns all = pmtest::rt_pool::run_rt_instances([p] { return run_rt_instance(p); });
+    const RtRun& fresh = all.fresh();
+    for (const RtRun* run : {&all.runs[0], &fresh}) {
       const bool is_fresh = run == &fresh;
       INFO((is_fresh ? "a fresh instance" : "the first instance") << ", " << run->blocks << " blocks");
       CHECK(run->refused == 0);
@@ -2032,8 +2033,8 @@ TEST_CASE("realtime pool: the probe from block one in a fresh instance at P = 2 
       }
     }
     if (Probe::task_wide_counts() && fresh.window.measured) {
-      if (Probe::exact_syscalls() && calls_recur) CHECK(fresh.window.syscalls == 0);
-      if (Probe::exact_faults() && faults_recur) CHECK(fresh.window.faults == 0);
+      if (Probe::exact_syscalls() && all.calls_recur) CHECK(fresh.window.syscalls == 0);
+      if (Probe::exact_faults() && all.faults_recur) CHECK(fresh.window.faults == 0);
     }
     std::printf(
         "[P6.2 real time] P = %d: fresh instance %d blocks; windows %ld, system calls %ld, faults %ld\n", p,
