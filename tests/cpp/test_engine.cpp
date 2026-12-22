@@ -4,10 +4,12 @@
 //            timing (B24), parameters by index and ID, MIDI intake, the sidechain and output buffers (B28),
 //            the safety limiter on both outputs (I8), and the block's threads, on an executor that writes
 //            down every call (RecordingExecutor); and the stub engine behind PM Piano, whose output does not
-//            depend on how a host splits the stream into blocks (B24), with the limiter idle or engaged.
-// INVARIANT: no case here starts a thread; the executor runs a job on the calling thread alone.
+//            depend on how a host splits the stream into blocks (B24), with the limiter idle or engaged, nor
+//            on being rendered as a job.
+// INVARIANT: no case here starts a thread; the executors run a job on the calling thread alone.
 // ENFORCED:  test (these cases), in every configuration's ctest, under the sanitizers too.
-// SEE:       test_realtime.cpp (no allocation); engine.hpp, stub_piano.hpp.
+// SEE:       engine_fixture.hpp (the scores, and rendering them); test_engine_jobs.cpp (the same jobs on the
+//            real pools); test_realtime.cpp (no allocation); engine.hpp, stub_piano.hpp.
 
 #include <algorithm>
 #include <array>
@@ -33,6 +35,10 @@
 #include "pm/engine/stub_piano.hpp"
 #include "pm/output/safety_limiter.hpp"
 #include "pm/rt/executor.hpp"
+#include "pm/rt/job.hpp"
+#include "pm/rt/sync.hpp"
+
+#include "engine_fixture.hpp"
 
 namespace {
 
@@ -41,6 +47,7 @@ using pm::engine::ParamSpec;
 namespace pp = pm::engine::piano::param;
 
 }  // namespace
+
 TEST_CASE("valid_table catches tables that would break host automation", "[engine][B26]") {
   using pm::engine::valid_table;
   static constexpr std::array<std::string_view, 2> two{"A", "B"};
@@ -198,53 +205,21 @@ namespace {
 using pm::engine::Engine;
 using pm::engine::MidiMessage;
 
-constexpr double kFs = 48000.0;
-constexpr int kPeriod = pm::kControlPeriod;
-
 // Events at absolute samples, and a driver that splits a stream into blocks as a host does.
+using pmtest::engine::cc;
+using pmtest::engine::first_difference;
+using pmtest::engine::kFs;
+using pmtest::engine::msg;
+using pmtest::engine::note_off;
+using pmtest::engine::note_on;
+using pmtest::engine::push_block;
+using pmtest::engine::score;
+using pmtest::engine::set;
+using pmtest::engine::short_msg;
+using pmtest::engine::Stereo;
+using pmtest::engine::Timed;
 
-/// One event at an absolute sample: a MIDI message, or a parameter change when param >= 0.
-struct Timed {
-  std::uint64_t t = 0;
-  std::array<std::uint8_t, 3> b{};
-  int size = 3;
-  int param = -1;
-  float value = 0.0F;
-};
-
-Timed msg(std::uint64_t t, int status, int d1, int d2) {
-  Timed e;
-  e.t = t;
-  e.b = {static_cast<std::uint8_t>(status), static_cast<std::uint8_t>(d1), static_cast<std::uint8_t>(d2)};
-  return e;
-}
-Timed note_on(std::uint64_t t, int key, int vel) { return msg(t, 0x90, key, vel); }
-Timed note_off(std::uint64_t t, int key) { return msg(t, 0x80, key, 64); }
-Timed short_msg(std::uint64_t t, std::uint8_t status, int size) {
-  Timed e = msg(t, status, 0, 0);
-  e.size = size;
-  return e;
-}
-Timed set(std::uint64_t t, int index, float value) {
-  Timed e;
-  e.t = t;
-  e.param = index;
-  e.value = value;
-  return e;
-}
-
-/// Pushes the events of `s` from index `e` that fall in [t0, t0 + n) with their offsets.
-template <class E>
-void push_block(E& eng, const std::vector<Timed>& s, std::size_t& e, std::uint64_t t0, int n) {
-  for (; e < s.size() && s[e].t < t0 + static_cast<std::uint64_t>(n); ++e) {
-    const auto offset = static_cast<int>(s[e].t - t0);
-    if (s[e].param >= 0) {
-      REQUIRE(eng.set_param(s[e].param, s[e].value, offset));
-    } else {
-      REQUIRE(eng.push_midi(s[e].b.data(), s[e].size, offset));
-    }
-  }
-}
+constexpr int kPeriod = pm::kControlPeriod;
 
 bool all_zero(const float* x, std::size_t n) {
   return std::all_of(x, x + n, [](float v) { return v == 0.0F; });
@@ -1052,70 +1027,7 @@ namespace {
 
 using pm::engine::StubPiano;
 
-Timed cc(std::uint64_t t, int num, int val) { return msg(t, 0xB0, num, val); }
-
-/// Two seconds of piano-like MIDI and parameter automation in time order: chords, restrikes,
-/// sustain, a velocity-0 note-off, notes outside the keyboard, other channels, system and
-/// program messages, CC120 and CC123, gain and monitor changes on and between control ticks,
-/// and events around the block edges of every block size the tests use (the last sample of
-/// a block, the first of the next, the one after), several at one sample.
-std::vector<Timed> score() {
-  std::vector<Timed> s{
-      set(0, pp::output_gain_db, -3.0F),
-      set(0, pp::sidechain_monitor, 1.0F),
-      note_on(0, 60, 100),
-      note_on(0, 64, 90),
-      note_on(31, 67, 80),
-      note_on(32, 72, 70),  // a tick boundary
-      cc(500, 64, 127),
-      note_off(4096, 60),  // sustained
-      note_off(4096, 64),
-      note_on(7001, 60, 127),                 // restrike while sustained
-      msg(7001, 0x95, 21, 64),                // A0 on channel 6
-      note_on(9000, 20, 100),                 // below A0: ignored
-      note_on(9000, 109, 100),                // above C8: ignored
-      cc(12000, 64, 0),                       // pedal up: releases 60 and 64
-      msg(12000, 0x90, 67, 0),                // velocity 0: note off
-      set(15003, pp::output_gain_db, -9.0F),  // between ticks
-      note_on(20000, 108, 64),
-      set(25000, pp::sidechain_monitor, 0.0F),
-      cc(30000, 123, 0),  // all notes off
-      note_on(40000, 33, 50),
-      note_on(40000, 45, 60),
-      note_on(40001, 57, 70),
-      short_msg(50000, 0xC0, 2),          // program change: ignored by the stub
-      short_msg(50001, 0xF8, 1),          // timing clock: ignored
-      set(55000, pp::touch_gamma, 2.0F),  // stored only
-      set(58016, pp::sidechain_monitor, 1.0F),
-      set(58016, pp::output_gain_db, 0.0F),
-      cc(60000, 120, 0),  // all sound off
-      note_on(70000, 69, 127),
-      note_off(90000, 69),
-  };
-  int key = 74;
-  for (const std::uint64_t edge : {21ULL, 350ULL, 5439ULL, 35000ULL,  // multiples of 7
-                                   96ULL, 3200ULL, 32000ULL,          // of 32
-                                   384ULL, 12800ULL, 64000ULL,        // of 128
-                                   1024ULL, 10240ULL, 81920ULL,       // of 1024
-                                   7168ULL, 14336ULL}) {              // of all four
-    s.push_back(note_on(edge - 1, key, 90));
-    s.push_back(note_on(edge, key + 1, 70));
-    s.push_back(note_off(edge, key));
-    s.push_back(set(edge, pp::output_gain_db, -1.0F - static_cast<float>(key % 5)));
-    s.push_back(note_off(edge + 1, key + 1));
-    s.push_back(set(edge + 1, pp::sidechain_monitor, static_cast<float>((key / 2) % 2)));
-    key += 2;
-  }
-  std::stable_sort(s.begin(), s.end(), [](const Timed& a, const Timed& b) { return a.t < b.t; });
-  return s;
-}
-
 enum class Side { separate, in_place, none, left_only };
-
-struct Stereo {
-  std::vector<float> l;
-  std::vector<float> r;
-};
 
 /// Renders `total` samples of `s` through a fresh StubPiano with blocks of the sizes
 /// `next_block` gives (0 allowed). The sidechain is noise, different on each channel.
@@ -1123,14 +1035,7 @@ Stereo render(const std::vector<Timed>& s, std::uint64_t total, const std::funct
               Side side = Side::separate) {
   auto eng = std::make_unique<StubPiano>();
   REQUIRE(eng->prepare(kFs, 512) == pm::Status::ok);
-  std::vector<float> side_l(total);
-  std::vector<float> side_r(total);
-  std::mt19937 noise(7);
-  std::uniform_real_distribution<float> u(-0.1F, 0.1F);
-  for (std::size_t i = 0; i < total; ++i) {
-    side_l[i] = u(noise);
-    side_r[i] = u(noise);
-  }
+  const Stereo noise = pmtest::engine::sidechain(total);
   Stereo out{std::vector<float>(total, 99.0F), std::vector<float>(total, 99.0F)};
   std::uint64_t t0 = 0;
   std::size_t e = 0;
@@ -1140,8 +1045,8 @@ Stereo render(const std::vector<Timed>& s, std::uint64_t total, const std::funct
     push_block(*eng, s, e, t0, n);
     float* ol = out.l.data() + t0;
     float* orr = out.r.data() + t0;
-    const float* il = side_l.data() + t0;
-    const float* ir = side_r.data() + t0;
+    const float* il = noise.l.data() + t0;
+    const float* ir = noise.r.data() + t0;
     switch (side) {
       case Side::separate:
         eng->process(il, ir, ol, orr, n);
@@ -1164,14 +1069,6 @@ Stereo render(const std::vector<Timed>& s, std::uint64_t total, const std::funct
   REQUIRE(eng->sample_time() == total);
   REQUIRE(eng->dropped_events() == 0);
   return out;
-}
-
-std::size_t first_difference(const std::vector<float>& a, const std::vector<float>& b) {
-  REQUIRE(a.size() == b.size());
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0) return i;
-  }
-  return a.size();
 }
 
 }  // namespace
@@ -1231,6 +1128,193 @@ TEST_CASE("B24 the output does not depend on how the stream is split into blocks
       if (e.t == 15003) e.t = 15004;
     }
     CHECK(first_difference(render(moved, total, whole).l, ref.l) == 15003);
+  }
+}
+
+// Claim: the stub rendered as a job has the serial render's bits, in blocks of any size and any split: on the
+// serial executor, also when it refuses the jobs from the middle of the stream on, and on one that lets every
+// count of participants open while the calling thread runs all the units; each sub-block was a job, for no
+// more participants than its block has; and so has the keys' sum, below what an output shows. Method: two
+// scores, one with dozens of keys down, against the serial render of each; then a null test.
+TEST_CASE("StubPiano: the job on the calling thread has the serial render's bits", "[engine][threads][B24]") {
+  const std::uint64_t total = 96000;
+  const Stereo side = pmtest::engine::sidechain(total);
+  const auto nothing = [](int /*n*/) {};
+  for (const bool busy : {false, true}) {
+    INFO((busy ? "the busy score" : "the written score"));
+    const auto s = busy ? pmtest::engine::busy_score(1, total) : score();
+    auto serial = std::make_unique<StubPiano>();
+    REQUIRE(serial->prepare(kFs, 512) == pm::Status::ok);
+    int most_keys = 0;
+    const Stereo ref = pmtest::engine::play(
+        *serial, s, side, [] { return 512; }, nothing,
+        [&](int /*n*/) { most_keys = std::max(most_keys, serial->sounding_keys()); });
+    if (busy) CHECK(most_keys >= 30);
+    pm::rt::SerialExecutor one;
+    auto on_one = std::make_unique<StubPiano>();
+    REQUIRE(on_one->prepare(kFs, 512, &one) == pm::Status::ok);
+    REQUIRE(on_one->bind_executor<pm::rt::SerialSync>(one) == pm::Status::ok);
+    std::mt19937 rng(3);
+    std::uniform_int_distribution<int> size(0, 300);
+    const Stereo a = pmtest::engine::play(*on_one, s, side, [&] { return size(rng); }, nothing, nothing);
+    CHECK(first_difference(a.l, ref.l) == total);
+    CHECK(first_difference(a.r, ref.r) == total);
+    CHECK(on_one->refused_blocks() == 0);
+    // An executor that runs out of generations in the middle: it refuses every job from there on, and the
+    // serial render takes over, at any point of a note.
+    pm::rt::SerialExecutor ending(pm::rt::kMaxGeneration - total / 64);
+    auto on_ending = std::make_unique<StubPiano>();
+    REQUIRE(on_ending->prepare(kFs, 512, &ending) == pm::Status::ok);
+    REQUIRE(on_ending->bind_executor<pm::rt::SerialSync>(ending) == pm::Status::ok);
+    const Stereo c = pmtest::engine::play(*on_ending, s, side, [&] { return size(rng); }, nothing, nothing);
+    CHECK(ending.generation() == pm::rt::kMaxGeneration);
+    CHECK(first_difference(c.l, ref.l) == total);
+    CHECK(first_difference(c.r, ref.r) == total);
+    for (const int block : {1, 7, 32, 128, 1024}) {
+      INFO("block size " << block);
+      RecordingExecutor many(6);
+      auto on_many = std::make_unique<StubPiano>();
+      REQUIRE(on_many->prepare(kFs, 512, &many) == pm::Status::ok);
+      REQUIRE(on_many->bind_executor<pm::rt::SpinWait>(many) == pm::Status::ok);
+      const Stereo b = pmtest::engine::play(
+          *on_many, s, side, [&] { return block; },
+          [&](int /*n*/) { on_many->set_participants(1 + size(rng) % 6, Engine::Count::exactly); }, nothing);
+      CHECK(first_difference(b.l, ref.l) == total);
+      CHECK(first_difference(b.r, ref.r) == total);
+      // A job per sub-block: at least one per control period and one per block (one per sample at block 1).
+      CHECK(many.jobs >= total / static_cast<std::uint64_t>(std::min(block, 32)));
+      CHECK(many.over == 0);
+      CHECK(many.shared > many.blocks / 2);
+      CHECK(on_many->refused_blocks() == 0);
+    }
+  }
+  INFO("the sum's low bits, which no output shows (engine_fixture.hpp's null test)");
+  const pmtest::engine::NullTest take = pmtest::engine::null_test(9, total);
+  RecordingExecutor ex(6);
+  auto eng = std::make_unique<StubPiano>();
+  REQUIRE(eng->prepare(kFs, 512, &ex) == pm::Status::ok);
+  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+  eng->set_participants(6, Engine::Count::exactly);
+  const Stereo low = pmtest::engine::play(*eng, take.score, take.side, [] { return 100; }, nothing, nothing);
+  CHECK(first_difference(low.l, take.low.l) == total);
+  CHECK(first_difference(low.r, take.low.r) == total);
+  CHECK(ex.jobs >= total / 32);
+}
+
+// Claim: blocks that the executor refuses have the serial render's bits with a job bound too: each
+// sub-block's job runs on one participant, inside the block left open. Method: an executor that leaves every
+// third block open for the length of two more, against the serial render.
+TEST_CASE("StubPiano: refused blocks have the serial render's bits", "[engine][threads]") {
+  const std::uint64_t total = 24000;
+  const auto s = pmtest::engine::busy_score(3, total);
+  const Stereo side = pmtest::engine::sidechain(total);
+  const auto nothing = [](int /*n*/) {};
+  auto serial = std::make_unique<StubPiano>();
+  REQUIRE(serial->prepare(kFs, 512) == pm::Status::ok);
+  const Stereo ref = pmtest::engine::play(*serial, s, side, [] { return 512; }, nothing, nothing);
+  RecordingExecutor ex(4);
+  auto eng = std::make_unique<StubPiano>();
+  REQUIRE(eng->prepare(kFs, 512, &ex) == pm::Status::ok);
+  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+  eng->set_participants(4, Engine::Count::exactly);
+  int block = 0;
+  const Stereo out = pmtest::engine::play(
+      *eng, s, side, [] { return 100; }, [&](int /*n*/) { ex.keep_open = block % 3 == 0; },
+      [&](int /*n*/) {
+        ++block;
+        if (block % 3 == 0) ex.end_block();  // the one left open two blocks ago
+      });
+  CHECK(first_difference(out.l, ref.l) == total);
+  CHECK(first_difference(out.r, ref.r) == total);
+  CHECK(eng->refused_blocks() == 2 * total / 300);
+  CHECK(ex.jobs >= total / 32);
+}
+
+// Claim: the job is bound only by its own prepare()'s executor, after it: before, without one, or with
+// another, bind_executor is refused and the stub renders serially, never touching an executor. A prepare()
+// waits for the executor before it, and unbinds, also when it is given the same one again: until
+// bind_executor is called again the render is serial. The job's memory is enough for an executor of as many
+// participants as a job plan may have; one that allows more fails prepare(). Method: a recording executor's
+// counts through these calls, and the output against the serial render's.
+TEST_CASE("StubPiano: who may bind the job, and when it is let go", "[engine][threads]") {
+  const std::uint64_t total = 9600;
+  const auto s = pmtest::engine::busy_score(2, total);
+  const Stereo side = pmtest::engine::sidechain(total);
+  const auto nothing = [](int /*n*/) {};
+  auto eng = std::make_unique<StubPiano>();
+  RecordingExecutor a(4);
+  RecordingExecutor b(4);
+  CHECK(eng->bind_executor<pm::rt::SpinWait>(a) == pm::Status::not_ready);
+  REQUIRE(eng->prepare(kFs, 64) == pm::Status::ok);
+  CHECK(eng->bind_executor<pm::rt::SpinWait>(a) == pm::Status::not_ready);
+  eng->set_participants(4, Engine::Count::exactly);
+  const auto run = [&] { return pmtest::engine::play(*eng, s, side, [] { return 64; }, nothing, nothing); };
+  const Stereo ref = run();
+  const auto same = [&](const Stereo& o) {
+    CHECK(first_difference(o.l, ref.l) == total);
+    CHECK(first_difference(o.r, ref.r) == total);
+  };
+  REQUIRE(eng->prepare(kFs, 64, &a) == pm::Status::ok);
+  CHECK(eng->bind_executor<pm::rt::SpinWait>(b) == pm::Status::invalid_argument);
+  same(run());  // prepared for an executor, not bound: serial
+  CHECK(a.blocks + a.jobs + b.blocks + b.jobs == 0);
+  REQUIRE(eng->prepare(kFs, 64, &a) == pm::Status::ok);
+  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(a) == pm::Status::ok);
+  same(run());
+  CHECK(a.blocks == total / 64);
+  CHECK(a.jobs >= total / 32);
+  const std::uint64_t jobs = a.jobs;
+  const int waited = a.quiesces;
+  CHECK(eng->prepare(-1.0, 64, &b) == pm::Status::invalid_argument);
+  CHECK(a.quiesces == waited);  // a refused prepare leaves the job where it was
+  REQUIRE(eng->prepare(kFs, 64, &b) == pm::Status::ok);
+  CHECK(a.quiesces > waited);
+  same(run());
+  CHECK(a.jobs == jobs);
+  CHECK(b.blocks == 0);
+  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(b) == pm::Status::ok);
+  REQUIRE(eng->prepare(kFs, 64) == pm::Status::ok);  // without an executor: serial again
+  same(run());
+  CHECK(b.blocks == 0);
+  RecordingExecutor most(pm::rt::JobPlan::kMaxParticipants);
+  REQUIRE(eng->prepare(kFs, 64, &most) == pm::Status::ok);
+  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(most) == pm::Status::ok);
+  same(run());
+  const std::uint64_t bound = most.jobs;
+  CHECK(bound >= total / 32);
+  REQUIRE(eng->prepare(kFs, 64, &most) == pm::Status::ok);  // the same one, and no longer bound to it
+  same(run());
+  CHECK(most.jobs == bound);
+  RecordingExecutor huge(pm::rt::JobPlan::kMaxParticipants + 1);
+  CHECK(eng->prepare(kFs, 64, &huge) == pm::Status::invalid_argument);
+  CHECK_FALSE(eng->prepared());
+}
+
+// Claim: threads on demand give the stub one participant at 48 kHz, all 88 keys sounding, whatever the
+// ceiling, so no worker is ever woken for it; and one more where its predicted work passes a quarter of the
+// period, at 768 kHz with every key down (4 ns a key and sample: 1.08 quarters). Method: the participants of
+// the blocks opened on a recording executor.
+TEST_CASE("StubPiano: a light block asks for one participant", "[engine][threads]") {
+  for (const double fs : {48000.0, 768000.0}) {
+    INFO(fs << " Hz");
+    RecordingExecutor ex(4);
+    auto eng = std::make_unique<StubPiano>();
+    REQUIRE(eng->prepare(fs, 256, &ex) == pm::Status::ok);
+    REQUIRE(eng->bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+    std::array<float, 256> l{};
+    std::array<float, 256> r{};
+    eng->process(l.data(), r.data(), 256);
+    CHECK(ex.last == 1);  // silent
+    for (int key = 21; key <= 108; ++key) {
+      const std::array<std::uint8_t, 3> on{0x90, static_cast<std::uint8_t>(key), 100};
+      REQUIRE(eng->push_midi(on.data(), 3, 0));
+    }
+    eng->process(l.data(), r.data(), 256);
+    CHECK(ex.last == 1);  // the keys come after the question
+    eng->process(l.data(), r.data(), 256);
+    CHECK(eng->sounding_keys() == StubPiano::kKeys);
+    CHECK(ex.last == (fs > 700000.0 ? 2 : 1));
+    CHECK(ex.blocks == 3);
   }
 }
 
@@ -1300,15 +1384,8 @@ TEST_CASE("Engine: a caller can split a block where the queue fills and lose not
   REQUIRE(eng->prepare(kFs, 1500) == pm::Status::ok);
   std::vector<float> l(1500);
   std::vector<float> r(1500);
-  std::vector<float> side_l(1500);
-  std::vector<float> side_r(1500);
-  std::mt19937 noise(7);  // the sidechain render() uses
-  std::uniform_real_distribution<float> u(-0.1F, 0.1F);
-  for (std::size_t i = 0; i < 1500; ++i) {
-    side_l[i] = u(noise);
-    side_r[i] = u(noise);
-  }
-  std::uint64_t t0 = 0;  // start of the rest of the host block
+  const Stereo side = pmtest::engine::sidechain(1500);  // as render() uses
+  std::uint64_t t0 = 0;                                 // start of the rest of the host block
   std::size_t e = 0;
   int splits = 0;
   while (t0 < 1500) {
@@ -1321,7 +1398,7 @@ TEST_CASE("Engine: a caller can split a block where the queue fills and lose not
       }
     }
     const auto n = static_cast<int>(t1 - t0);
-    eng->process(side_l.data() + t0, side_r.data() + t0, l.data() + t0, r.data() + t0, n);
+    eng->process(side.l.data() + t0, side.r.data() + t0, l.data() + t0, r.data() + t0, n);
     t0 = t1;
   }
   CHECK(splits >= 2);
