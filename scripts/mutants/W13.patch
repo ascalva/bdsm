@@ -1,0 +1,36 @@
+--- a/core/src/stub_piano.cpp
++++ b/core/src/stub_piano.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <cmath>
+ #include <cstddef>
+ #include <numbers>
+@@ -34,6 +35,10 @@
+ 
+ /// A MIDI note's place in keys_.
+ std::size_t key_index(int note) noexcept { return static_cast<std::size_t>(note - StubPiano::kLowestKey); }
++
++// W13: the units in the order they finished (every job runs all kUnits of them)
++std::array<std::atomic<void*>, StubPiano::kUnits> w13_order{};
++std::atomic<std::uint32_t> w13_finished{0};
+ 
+ }  // namespace
+ 
+@@ -294,10 +299,13 @@
+     key.env = env;
+     if (key.step == 0.0 && env <= 0.0) key = Key{};
+   }
++  w13_order[w13_finished.fetch_add(1) % kUnits].store(ctx);
+ }
+ 
+ void StubPiano::mix_run(void* ctx, int n, int /*participant*/) noexcept PM_NONBLOCKING {
+-  const KeyRun& run = *static_cast<const KeyRun*>(ctx);
++  // W13: the unit that finished in this one's place
++  const std::size_t place = static_cast<const KeyRun*>(ctx)->first / kKeysPerUnit;
++  const KeyRun& run = *static_cast<const KeyRun*>(w13_order[place].load());
+   Row& sum = run.piano->job_sum_;
+   const auto len = static_cast<std::size_t>(n);
+   // One fmadd per key and sample, in key order: the serial chain (stub_piano.hpp's overview).
