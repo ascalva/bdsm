@@ -2,9 +2,10 @@
 # of 2026-12-19, question 2(c), and its P6 note of 2026-12-20, item (a); the P3 plan, P3.2; the P6
 # plan, P6.1). It holds what 5.1 keeps out of core/ (threads, atomic wait and notify, system calls):
 # ParkWait, the spin-then-park policy, and the escapes' marks (escape.hpp); the platform parts the
-# pools are built from: the machine's topology, the workers' thread classes and the fork guard. The
-# test pools use them now; P6's pools, pmcore and the plugin later. Not on the Cortex-M7 (the
-# top-level file adds it only outside PM_EMBEDDED).
+# pools are built from: the machine's topology, the workers' thread classes and the fork guard; and the
+# pools (P6.1, P6.2): block_pool.hpp, with timed_spin.hpp and participation.hpp. The tests use them now;
+# pmcore, pmrender and the plugin later (P6.5, P6.6). Not on the Cortex-M7 (the top-level file adds it
+# only outside PM_EMBEDDED).
 add_library(pm_pools INTERFACE)
 add_library(pm::pools ALIAS pm_pools)
 target_include_directories(pm_pools INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
