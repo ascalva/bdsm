@@ -609,7 +609,8 @@ class MultiClusterJob;  // several clusters in one job (multi_cluster_job.hpp)
 /// calls it (the thread that builds the plan; then the audio thread, which steps it and may update it
 /// at control rate, or, of a sub-stepped group's fast cluster, the participant that runs the group's unit
 /// in a job of its host); a job (run_job, on a bound executor) shares a sample's work out to the
-/// executor's participants through the job protocol, the caller running the serial steps.
+/// executor's participants through the job protocol, the caller running the serial steps. In a job of
+/// several clusters (MultiClusterJob), read whichever participant claimed the cluster for the audio thread.
 template <class T>
 class Cluster {
  public:
@@ -648,8 +649,9 @@ class Cluster {
     /// each of port-range room in the ports and the free-ports tables, and each of both in the tables of the
     /// strings' ranges where string_units gives them room. 0 (the default): nothing can be split; each host
     /// bank's free pass is one unit, and each string is in its row's. No table of the plan may pass
-    /// rt::JobPlan::kMaxEntries units (2^20): host_ports + strings + mode_ranges, substep_groups, and
-    /// port_ranges (with host_ports + strings added, where string_units is not 0) each at most that.
+    /// rt::JobPlan::kMaxEntries units (2^20): host_ports + strings + mode_ranges, substep_groups,
+    /// port_ranges (with host_ports + strings added, where string_units is not 0) and string_units +
+    /// mode_ranges each at most that.
     int mode_ranges = 0;
     int port_ranges = 0;  ///< as mode_ranges, for port ranges
     /// Room in the job's plan for strings that are units of their own or split (set_string_units,
@@ -1828,12 +1830,13 @@ class Cluster {
   // rows the group's fast cluster has.
   //
   // Each staging call refuses, staging nothing: invalid_argument on a sub-stepped group's fast cluster
-  // (its host stages for it), for a sample outside 0 .. kControlPeriod - 1 or before the last staged
+  // (its host stages for it) and on a cluster that a job of several steps whole (MultiClusterJob::add_whole:
+  // no driver reads its log), for a sample outside 0 .. kControlPeriod - 1 or before the last staged
   // input's, and for an index out of range (a bank, its port below the bank's ports(); a string, its
   // port below the string's interior ports; a group); not_ready from inside a job (a hook: the running
   // job reads the log), and for a fast target, a group this cluster does not hold (add_substep_group's
   // "Holding."); out_of_memory when the log is full (or carved empty: Capacity::max_participants 0).
-  // Real-time safe, O(1). Tests: test_cluster_job.cpp.
+  // Real-time safe, O(1). Tests: test_cluster_job.cpp; on a cluster stepped whole, test_multi_cluster.cpp.
 
   /// Stage known effort e [N at a point port] on bank `bank`'s port `port` for sample `sample` of the
   /// next job: there it is added as external_bank_effort(bank, port, e) adds it (the section comment).

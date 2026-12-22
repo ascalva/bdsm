@@ -4,8 +4,8 @@
 //            work per sample cut into units that participants claim, in tables: one unit per host row,
 //            holding that row's strings as pieces in string order (a sub-range of a string run, a
 //            per-bank string, a sub-stepped string), one per piece of the strings that hang on no row;
-//            for a row asked to take the strings form, one per string, and units that fold the row's
-//            sums around them; for a string split into ranges, its mode ranges and its port ranges; one
+//            for a row asked to take the strings form, one per string and pass, and units between the two
+//            passes that fold the row's sums; for a string split into ranges, its mode and port ranges; one
 //            per host bank (its free pass) or, for a host bank split into ranges (ADR-0003 4.3's L0), its
 //            mode ranges, whose port ranges and apply ranges have tables of their own; one per sub-stepped
 //            group, in a table of theirs, with a place where a group's run mark and its commit's books
@@ -27,7 +27,7 @@
 //            decrease; the plan is rebuilt by every successful prepare() and changes nothing a serial
 //            step() reads (no bit of the serial step depends on it); count() and carve() take exactly
 //            the same bytes, in one order.
-// ENFORCED:  structural (build() visits the strings once, in order, and places each in the piece
+// ENFORCED:  structural (cut_units places the strings in one loop over them in order, each in the piece
 //            its row's last piece ends at, or a new one; the ranges are cut at split_at's points, which
 //            rise from 0 to the count; every table is laid by one loop per kind of unit); test:
 //            test_cluster_plan.cpp's "the plan's rows hold their strings in string order, as run sub-ranges,
@@ -124,7 +124,7 @@
 // is a coarse unit where few rows carry many modes (one long string on a row is that row's whole cost).
 // A row asked to take the strings form (Cluster::set_string_units, through any of its strings) has a unit
 // per host-rate string for the two passes over the modes, its free pass with its hybrid terms (R1) and its
-// modal pass (R4s), and two units of its own around them that fold the row's sums, each chain whole in
+// modal pass (R4s), and two units of its own between them that fold the row's sums, each chain whole in
 // string order with the row form's multiply-adds: R1c's, the free reactions onto R0H of the row, once every
 // string's R0 is known (after R1's count, and R1b's); and R3's, each string's dashpot effort and reaction,
 // chained onto the board's row effort, before any of their modes moves. Why the reactions may all come
@@ -146,9 +146,9 @@
 // or more the generic range form a board takes. The kernels of the first two require a range to start on a
 // whole block of their chunk (8 slots for one or two ports, 4 for three or four), so the cuts fall between
 // blocks; the split asked for is clamped to the string's blocks (its modes on the generic path) and ports.
-// A string whose bank holds one-port elements, which no string range form steps, is not split: it stays a
-// unit of its own. In an audited job a split string's free pass is split as in a plain one, and its modal
-// pass runs whole in its first mode range's unit, its dissipation one chain in mode order.
+// A string whose bank holds one-port elements is not split, whatever its ports (the fused range forms step
+// none): it stays a unit of its own. In an audited job a split string's free pass is split as in a plain
+// one, and its modal pass runs whole in its first mode range's unit, its dissipation one chain in mode order.
 //
 // The groups' units (ADR-0002 6; ADR-0003 4.6 with its note of 2026-12-21, 4.3(a)). A sub-stepped
 // group (a key: its strings in both polarizations and its hammer, stepped K times per sample) is one
@@ -188,11 +188,12 @@
 // the plan sorts the units by their cost estimate, longest first, and gives each to the participant
 // with the least work so far; each participant then tries its own units first (the job protocol's
 // preference maps, rt::JobPlan::set_preference) and helps with the others after. The estimates are
-// rough and relative (a string's modes plus a fixed overhead per string in R1, R3 and R4s, one per string
-// in R5; a whole host bank's modes times its ports plus one, its free pass's multiply-adds; a mode
-// range's modes; a port range's ports times its bank's or string's modes; a group's modes times its K, a
-// run's mode steps): they only order the units of one table. Cluster::set_job_preference replaces a map at
-// any tick, when sleep or dampers change the costs.
+// rough and relative (a string's modes plus a fixed overhead in its passes, R1, R3 in the row form and R4s;
+// in the strings form's folds the overhead alone, or in R1c, for a string that is not split, one; a string's
+// advance in R5, one; a whole host bank's modes times its ports plus one, its free pass's multiply-adds; a
+// mode range's modes; a port range's ports times its bank's modes or its string's slots, a sixteenth of it in
+// R5, beside the advances; a group's modes times its K, a run's mode steps): they only order the units of
+// one table. Cluster::set_job_preference replaces a map at any tick, when sleep or dampers change the costs.
 //
 // Its memory. A cluster carves every array at init() from its Capacity and keeps no arena after it
 // (cluster.hpp), so everything its job will need is carved then, for the most the capacity allows:
@@ -355,14 +356,14 @@ struct PlanString {
   int slots = 0;         ///< its mode ranges' extent: a run string's padded slots, else its modes
   int block = 1;         ///< the slots its mode ranges are cut on multiples of: its kernels' chunk, or 1 on
                          ///< the generic path
-  bool splits = false;   ///< a range form steps it: host-rate, and no one-port element on its bank
+  bool splits = false;   ///< it may be split: host-rate, and no one-port element on its bank
 };
 
 /// How a cluster's job steps one string (the overview's "The strings form" and "A split string";
 /// ClusterPlan::build, at every prepare()).
 enum class StringRole : std::uint8_t {
   row,      ///< in its row unit: its free pass in R1, its reaction and modal pass in R3
-  unit,     ///< a unit of its own in R1 and R4s, between its row's folds
+  unit,     ///< a unit of its own in R1 and R4s, its row's two folds between them
   split,    ///< its mode ranges units of R1 and R4s, its port ranges of R1b and R5; its string-wide work in
             ///< its row unit's folds
   substep,  ///< sub-stepped: its group moves its modes; its row unit reads its terms
@@ -377,7 +378,7 @@ struct PlanStringPlace {
   StringRole role = StringRole::row;  ///< the built plan's role
 };
 
-/// How a cluster's job runs one bank's passes (the overview; place_banks, at every prepare()).
+/// How a cluster's job runs one bank's passes (the overview; ClusterPlan::build, at every prepare()).
 enum class BankRole : std::uint8_t {
   driver,  ///< both on the driver: its free pass in X2, its apply in B4 (a bank that hosts no string)
   whole,   ///< its free pass one unit of R1, its apply on the driver in B4 (a host bank, not split)
@@ -390,7 +391,7 @@ enum class BankRole : std::uint8_t {
 struct PlanBank {
   int mode_ranges = 1;               ///< mode ranges asked for, >= 1 (with port_ranges 1: not split)
   int port_ranges = 1;               ///< port ranges asked for, >= 1
-  BankRole role = BankRole::driver;  ///< the built plan's role (place_banks)
+  BankRole role = BankRole::driver;  ///< the built plan's role
 };
 
 /// What the plan needs to know of one bank to place it (the cluster fills it from its slots).
@@ -1039,8 +1040,9 @@ class ClusterPlan {
       if (d.row >= 0 && !d.substep && asked_apart(static_cast<std::size_t>(s)))
         units_[static_cast<std::size_t>(d.row)].strings = true;
     }
-    // 2. Each string's role. A split asked of a string no range form steps, or of one with nothing to cut,
-    //    leaves it whole: a unit on its row; on no row, its own row unit, as asking it to be a unit does.
+    // 2. Each string's role. A split asked of a string that may not be (PlanString::splits), or of one with
+    //    nothing to cut, leaves it whole: a unit on its row; on no row, its own row unit, as asking it to be
+    //    a unit does.
     std::size_t apart = 0;
     for (int s = 0; s < strings; ++s) {
       const PlanString d = string_info(s);
@@ -1182,7 +1184,8 @@ class ClusterPlan {
   }
 
   /// Every table's units, kind after kind in the order JobTable lists them, each with its cost estimate:
-  /// relative, in modes' worth where a table mixes kinds. False when a table would pass its room.
+  /// relative within its table (in modes' worth, but in R5's, whose unit is an advance). False when a table
+  /// would pass its room.
   template <class StringInfo, class BankInfo, class GroupCost>
   bool lay_tables(int strings, int banks, StringInfo& string_info, BankInfo& bank_info,
                   GroupCost& group_cost) noexcept {

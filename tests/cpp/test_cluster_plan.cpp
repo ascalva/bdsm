@@ -1335,8 +1335,8 @@ TEMPLATE_TEST_CASE("strings as units: a row in the strings form, its folds, its 
 // port range its ports times the string's slots in R1b, a sixteenth of that in R5; LPT's maps for every cap.
 // Method: PlanScene with strings 1 and 10 (runs), 8 (per bank) and the rowless 5 and 11 split, the board 4 x
 // 3; the lists written out by hand. Then plans built alone (ClusterPlan): every string size of 1 to 70 slots
-// with blocks of 1, 4 and 8, 1 to 5 ports and 1 to 12 mode ranges asked; and a string no range form steps
-// (one-port elements on its bank) or with nothing to cut: a unit of its own instead.
+// with blocks of 1, 4 and 8, 1 to 5 ports and 1 to 12 mode ranges asked; and a string that may not be split
+// (PlanString::splits: one-port elements on its bank) or with nothing to cut: a unit of its own instead.
 TEMPLATE_TEST_CASE(
     "a split string's ranges partition its slots on whole blocks and its ports, the asked split clamped",
     "[cluster][plan][strings]", float, double) {
@@ -1455,8 +1455,8 @@ TEMPLATE_TEST_CASE(
         check_partition([&plan](int r) -> const pm::PlanRange& { return plan.string_port_range(r); }, 0, ep,
                         0, d.ports, 1);
       }
-  // No range form steps it, or it has no mode: whole, a unit beside its neighbour's on the row; on no row, a
-  // row unit of its own, in the row form.
+  // It may not be split, or has no mode: whole, a unit beside its neighbour's on the row; on no row, a row
+  // unit of its own, in the row form.
   d = {};
   d.modes = d.slots = 40;
   d.ports = 2;
@@ -1483,10 +1483,10 @@ TEMPLATE_TEST_CASE(
 // 1; out_of_memory with no room for any string unit (the default capacity, and one without a job path) and
 // when the splits asked of every bank and string would pass the range room, a bank's counted with a string's.
 // Asking for nothing (no unit, 1 and 1) needs no room. prepare() returns out_of_memory, the cluster
-// unprepared, when the asked rows hold more strings than Capacity::string_units, and prepares again once
-// they do not. An ask takes effect at the next prepare(), and init() forgets it. Method: the calls in turn on
-// PlanScene clusters, one with room for exactly the three strings of its board's first row, and on a
-// KeyChord's clusters.
+// unprepared, when the asked rows hold more strings than Capacity::string_units, a string on no row counted
+// only where it is split, and prepares again once they do not. An ask takes effect at the next prepare(), and
+// init() forgets it. Method: the calls in turn on PlanScene clusters, one with room for exactly the three
+// strings of its board's first row, and on a KeyChord's clusters.
 TEMPLATE_TEST_CASE("set_string_units and set_string_ranges refuse as documented, changing nothing",
                    "[cluster][plan][strings]", float, double) {
   {
@@ -1547,6 +1547,17 @@ TEMPLATE_TEST_CASE("set_string_units and set_string_ranges refuse as documented,
   REQUIRE(c.prepare() == pm::Status::ok);
   CHECK(p.string(1).role == pm::StringRole::split);
   CHECK(p.string(12).role == pm::StringRole::row);
+  // A per-bank string on no row (11) is a unit of its own whatever is asked: only split does it take room.
+  REQUIRE(c.set_string_units(11, true) == pm::Status::ok);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  CHECK(p.string(11).role == pm::StringRole::row);
+  CHECK(p.string_units() == 2);
+  REQUIRE(c.set_bank_ranges(0, 1, 1) == pm::Status::ok);  // range room for the string's 2 x 1
+  REQUIRE(c.set_string_ranges(11, 2, 1) == pm::Status::ok);
+  CHECK(c.prepare() == pm::Status::out_of_memory);
+  CHECK_FALSE(c.prepared());
+  REQUIRE(c.set_string_ranges(11, 1, 1) == pm::Status::ok);
+  REQUIRE(c.prepare() == pm::Status::ok);
   // init() forgets the asks.
   arena = std::make_unique<pm::HeapArena>(pm::Cluster<TestType>::required_bytes(cap));
   REQUIRE(c.init(*arena, cap, kFs) == pm::Status::ok);

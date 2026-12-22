@@ -8,7 +8,8 @@
 //            that did not advance by the job's samples: the candidate's error, never a silent pass); each
 //            member's events fall at the samples its reference takes them; a member's records are filled by
 //            the participant that steps it, compared at once, and read by the caller only after run()
-//            returned; a candidate allocates nothing per sample.
+//            returned (the outputs a trailing unit makes are filled and compared by the caller, after the
+//            job); a candidate allocates nothing per sample.
 // ENFORCED:  test: test_t21_joint.cpp (every joint scene at every P and policy, coverage asserted) and
 //            test_t21_joint_mutants.cpp (scripts/mutants: M7, M8, M9, M22a and M22b must each fail a run).
 // SEE:       driver.hpp (Lane, run_lanes), candidates.hpp (the policies, the events, the maps, the
@@ -25,7 +26,8 @@
 // How it is compared. Every member is a lane of the run (driver.hpp's Lane): a reference of its own, stepped
 // serially, whose records of the job are kept; and the joint candidate, whose lanes hand it their part of the
 // job one by one, the last one's call running the job. In the job each member's hooks (or, for a member
-// stepped whole, the unit around its serial step) fill and compare its records on whatever thread steps it.
+// stepped whole, the unit around its serial step) fill and compare its records on whatever thread steps it;
+// a wired key's outputs, which trail its cluster, participant 0 compares after the job (its after_job).
 // Right after run() returns the caller reads each member's clock: had run() returned early, the read would
 // find it short, and race with the member's driver under ThreadSanitizer.
 //
@@ -73,8 +75,8 @@ enum class Role : std::uint8_t {
 
 /// A member: a scene of the library, its role, and the sample of its own run at which the joint run starts.
 struct JointMember {
-  const char* scene;
-  Role role = Role::sampled;
+  const char* scene;            ///< its name in the library
+  Role role = Role::sampled;    ///< how it stands in the job
   std::int64_t from = 0;        ///< at the quick length, and at the full one unless full_from says
   std::int64_t tsan_from = 0;   ///< at the TSan cut, whose schedules are compressed
   std::int64_t full_from = -1;  ///< at the full length (-1: from), whose schedules may be stretched
@@ -86,13 +88,14 @@ struct JointMember {
 
 /// A joint scene: its name and its members, in the job's list order.
 struct JointScene {
-  const char* name;
-  std::vector<JointMember> members;
+  const char* name;                  ///< what PM_T21_SCENE and joint_scene() call it
+  std::vector<JointMember> members;  ///< the first `sampled` one is the main cluster
 };
 
 /// Every joint scene (the P3 plan, P3.5; read-tests.md 3.5):
-///   key_beside_key     the scene the ADR names (5.2): the wired key per sample, a string key on its own
-///                      board stepped whole, struck at other times;
+///   key_beside_key     the scene ADR-0003 5.2 asks for, two clusters, one of them a sub-block unit: the
+///                      wired key per sample, a string key on its own board stepped whole, struck at other
+///                      times;
 ///   two_drivers        the same two, both per sample: the string key's driver is claimed;
 ///   four_clusters      four clusters, two per sample and two whole (one a scene with efforts inside jobs);
 ///   claim_order        a main cluster beside two claimable ones, wired keys each with a trailing output unit
@@ -100,8 +103,11 @@ struct JointScene {
 ///                      is a long one (the typical scene with efforts inside jobs), so that workers come in
 ///                      time for both drivers;
 ///   piano_beside_keys  a main cluster of many units and phases (the typical scene, its board split) beside
-///                      one whose phases are its sub-stepped groups' and one retuned at its ticks:
-///                      participants help every one of them.
+///                      one with sub-stepped groups' phases besides its rows' and one retuned at its ticks:
+///                      participants help every one of them;
+///   chords_beside_key  three KeyChords, the main cluster (its strings units), a claimed one and one stepped
+///                      whole, beside the wired key stepped whole, its FDN and mics in the unit: with the
+///                      scenes above, every assembly in the job both ways.
 [[nodiscard]] inline const std::vector<JointScene>& joint_scenes() {
   static const std::vector<JointScene> scenes = {
       {"key_beside_key", {{"wired_key", Role::sampled, 701, 200}, {"damped_key_60_k4", Role::whole}}},
@@ -117,6 +123,11 @@ struct JointScene {
         {"wired_key", Role::sampled, 2033, 170}}},
       {"piano_beside_keys",
        {{"typical_ranges", Role::sampled}, {"shared_keys", Role::sampled}, {"retune", Role::sampled}}},
+      {"chords_beside_key",
+       {{"chord_units", Role::sampled},
+        {"top_chord_ff_2", Role::sampled, 1401, 600},
+        {"top_chord_ff_2", Role::whole},
+        {"wired_key", Role::whole, 701, 200}}},
   };
   return scenes;
 }
@@ -133,6 +144,7 @@ namespace detail {
 /// An observer that sees nothing: a lead-in's.
 template <class T>
 struct Unseen final : Observer<T> {
+  /// Nothing, before a sample and after it.
   void begin_sample(std::int64_t /*k*/, bool /*audited*/) noexcept override {}
   void end_sample(std::int64_t /*k*/, bool /*audited*/) noexcept override {}
 };
@@ -167,7 +179,8 @@ struct JointCoverage {
   std::int64_t wholes_on_caller = 0;    ///< whole clusters' jobs that ran on the caller
   std::int64_t wholes_on_workers = 0;   ///< ... and on a worker
   std::int64_t deferred_lanes = 0;      ///< members' jobs whose outputs trailed their cluster
-  std::int64_t echoes = 0;              ///< jobs with a further trailing unit per member (Echo)
+  std::int64_t echoes = 0;              ///< jobs with a further trailing unit per sampled member (Echo),
+                                        ///< each mixed once in the job
 };
 
 /// An executor of some type and the few things a joint candidate asks of it: made by joint_executor.
@@ -210,10 +223,12 @@ struct EchoTrail {
   std::int64_t clock = 0;           ///< the clock before the job (participant 0's, before run_job)
   std::int64_t jobs = 0;            ///< after_job calls
   bool wrong = false;               ///< some output was not its sample's
+  /// Sample s's capture echoed, on the unit's participant.
   template <bool Audit>
   void trail(int s) noexcept PM_NONBLOCKING {
     out[s] = seen[s];
   }
+  /// The job's echoes checked, on participant 0.
   template <bool Audit>
   void after_job(int samples) noexcept PM_NONBLOCKING {
     for (int s = 0; s < samples; ++s) wrong = wrong || out[s] != clock + s;
@@ -230,11 +245,13 @@ struct WhereObserver final : Observer<T> {
   EchoTrail* echo = nullptr;            ///< its echo, or null
   std::int64_t first = 0;               ///< the job's first sample in the member's run
   std::thread::id ran_on;  ///< who stepped the job: its driver's write, read after run() returned
+  /// Before sample k: the thread and the echo's capture noted, then the lane's.
   void begin_sample(std::int64_t k, bool audited) noexcept override {
     ran_on = std::this_thread::get_id();
     if (echo != nullptr) echo->seen[k - first] = cluster->sample_time();
     inner->begin_sample(k, audited);
   }
+  /// Once sample k's step is done, and after it: the lane's.
   void stepped(std::int64_t k, bool audited) noexcept override { inner->stepped(k, audited); }
   void end_sample(std::int64_t k, bool audited) noexcept override { inner->end_sample(k, audited); }
 };
@@ -244,9 +261,9 @@ struct WhereObserver final : Observer<T> {
 /// observer around each. It runs on whichever participant claims it.
 template <class T>
 struct WholeMember {
-  Scene<T>* scene = nullptr;
-  AssemblyRef<T> assembly;  ///< the scene's, or none
-  WhereObserver<T>* obs = nullptr;
+  Scene<T>* scene = nullptr;           ///< the member's scene
+  AssemblyRef<T> assembly;             ///< the scene's, or none
+  WhereObserver<T>* obs = nullptr;     ///< the member's observer
   JobSchedule<T>* schedule = nullptr;  ///< the member's event counts
   std::int64_t first = 0;              ///< the job's first sample in the scene's run
   CallBuffers buffers;                 ///< an assembly's call (Scene::begin_call, before the job)
@@ -256,6 +273,7 @@ struct WholeMember {
   // The scene's and the observer's members are virtual and unannotated: the escape for these bodies, as
   // candidates.hpp's hooks. They allocate nothing.
   PM_POOLS_ESCAPE_BEGIN
+  /// The job's samples.
   template <bool Audit>
   void run(int samples) noexcept PM_NONBLOCKING {
     if (assembly.bridge_key != nullptr) {
@@ -376,11 +394,17 @@ class JointJob {
   JointJob(const JointJob&) = delete;
   JointJob& operator=(const JointJob&) = delete;
 
+  /// No worker is inside the job on return.
+  void quiesce() noexcept { job_.quiesce(); }
+  /// Why the candidate stopped, or null.
   [[nodiscard]] const char* error() const noexcept { return error_; }
+  /// Its executor's policy, by name, and participants.
   [[nodiscard]] const char* policy() const noexcept { return policy_name(spec_.policy); }
   [[nodiscard]] int participants() const noexcept { return p_; }
+  /// Member i's scene, and the next sample of its run.
   [[nodiscard]] const Scene<T>& scene(std::size_t i) const noexcept { return *members_[i].scene; }
   [[nodiscard]] std::int64_t position(std::size_t i) const noexcept { return members_[i].k; }
+  /// Member i's events taken and refused so far.
   [[nodiscard]] const EventCounts& taken(std::size_t i) const noexcept {
     return members_[i].schedule.taken();
   }
@@ -405,6 +429,7 @@ class JointJob {
     if (error_ == nullptr && ex_.ex->begin_block(++block_, p_) != Status::ok)
       error_ = "begin_block was refused";
   }
+  /// That block closed.
   void end_block() noexcept { ex_.ex->end_block(); }
 
   /// Member i's part of the next job: n samples, Audit audit, its records compared by obs. The members come
@@ -424,8 +449,8 @@ class JointJob {
  private:
   /// A member: its scene, its place in the job, and what the job calls for it.
   struct Member {
-    std::unique_ptr<Scene<T>> scene;
-    Role role = Role::sampled;
+    std::unique_ptr<Scene<T>> scene;          ///< its twin of the scene
+    Role role = Role::sampled;                ///< how it stands in the job
     AssemblyRef<T> assembly;                  ///< the scene's, or none
     Cluster<T>* cluster = nullptr;            ///< the cluster the job steps
     std::vector<const Cluster<T>*> clusters;  ///< whose ticks bound a job
@@ -441,6 +466,7 @@ class JointJob {
     WholeMember<T> unit;                      ///< stepped whole
   };
 
+  /// The candidate stopped, for the first reason given. False.
   bool fail(const char* why) noexcept {
     if (error_ == nullptr) error_ = why;
     return false;
@@ -533,6 +559,8 @@ class JointJob {
       Member& m = members_[i];
       if (m.cluster->staged_inputs() != 0) return fail("a joint job left inputs staged");
       if (m.echo.wrong) return fail("a trailing unit ran before its driver's captures");
+      if (m.where.echo != nullptr && m.echo.jobs != cov_.jobs.jobs + 1)
+        return fail("a further trailing unit was not mixed once in the job");
       const bool here = m.where.ran_on == caller;
       if (m.role == Role::whole)
         ++(here ? cov_.wholes_on_caller : cov_.wholes_on_workers);
@@ -584,7 +612,10 @@ class JointJob {
 template <class T>
 class JointLane final : public Stepper<T> {
  public:
+  /// Member i of `joint`.
   JointLane(std::shared_ptr<JointJob<T>> joint, std::size_t i) : joint_(std::move(joint)), i_(i) {}
+  // The Stepper's members (driver.hpp), each the candidate's for member i; the block's two run once, for the
+  // first member.
   [[nodiscard]] const char* policy() const noexcept override { return joint_->policy(); }
   [[nodiscard]] int participants() const noexcept override { return joint_->participants(); }
   [[nodiscard]] const Scene<T>& scene() const noexcept override { return joint_->scene(i_); }
@@ -605,8 +636,8 @@ class JointLane final : public Stepper<T> {
   [[nodiscard]] const EventCounts& refused() const noexcept override { return joint_->refused(i_); }
 
  private:
-  std::shared_ptr<JointJob<T>> joint_;
-  std::size_t i_;
+  std::shared_ptr<JointJob<T>> joint_;  ///< the candidate, shared by its lanes
+  std::size_t i_;                       ///< the member
 };
 
 // ===========================================================================================================
@@ -615,7 +646,7 @@ class JointLane final : public Stepper<T> {
 
 /// A joint run's outcome: every member's report, and why it failed.
 struct JointReport {
-  bool ok = false;
+  bool ok = false;               ///< no member failed and the candidate did not stop
   std::string failure;           ///< the candidate's error, or else the member's that failed (empty when ok)
   std::vector<RunReport> lanes;  ///< a report per member, in the scene's order (none: the job was refused)
 
@@ -665,6 +696,9 @@ JointReport run_joint(const JointScene& joint, Length length, std::uint64_t seed
                                               std::make_unique<JointLane<T>>(candidate, i)));
   }
   out.lanes = run_lanes<T>(lanes, config);
+  // A job that returned early may have left a worker inside a member, whose hooks write into its lane: out
+  // of it before the lanes go.
+  candidate->quiesce();
   // What made the run stop: the candidate's error, else the lane that failed by itself, not those it stopped.
   (void)stopped();
   for (const bool stopped_too : {false, true})

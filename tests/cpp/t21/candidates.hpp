@@ -213,11 +213,12 @@ struct JobCoverage {
 // The hooks and the observer a job calls
 // ===========================================================================================================
 
-/// A cluster scene's job hooks (Cluster::bind_executor's Hooks; cluster_job.hpp calls them on
-/// participant 0): the observer's begin before the sample (H0, before its host update and clock, as
-/// the reference calls it before step()), the scene's work after the sample's step (after_step: the
-/// catch, the FDN, the mics) and then the observer's end (H7), as the reference runs them after step().
-/// first is the job's first sample's index in the run (the hooks get the job's sample index).
+/// A cluster scene's job hooks (Cluster::bind_executor's Hooks; cluster_job.hpp calls them on the
+/// participant that drives the cluster: participant 0, or in a joint job whichever claimed it): the
+/// observer's begin before the sample (H0, before its host update and clock, as the reference calls it before
+/// step()), the scene's work after the sample's step (after_step: the catch, the FDN, the mics) and then the
+/// observer's end (H7), as the reference runs them after step(). first is the job's first sample's index in
+/// the run (the hooks get the job's sample index).
 template <class T>
 struct SceneJobHooks {
   Scene<T>* scene = nullptr;   ///< the scene the job steps

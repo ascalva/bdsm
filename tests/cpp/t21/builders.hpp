@@ -9,12 +9,13 @@
 //   - scale_physics (bench_core's PianoScale::physics): the synthetic strings' physics.
 // Public API of the tree before P3 only, as every builder of the library (scene.hpp). Each builder
 // also takes the string order: the builder's own (the benchmarks') or sorted by host row (ADR-0003
-// 9.1's "strings ordered by row": the order A5's builder emits; the row-ordered scenes), the board's
-// split into mode and port ranges for the job path (BoardSplit: Cluster::set_bank_ranges, P3.4 on), and
-// what its strings are beyond the defaults: their storage, more interior ports, runs or none, and their
-// form in the job path, a unit of each or ranges (StringOptions: Cluster::set_string_units and
-// set_string_ranges, P3.5 on). A form is asked where the tree has it, so a tree without it builds the same
-// cluster unsplit, whose serial step is the same either way.
+// 9.1's "strings ordered by row": the order A5's builder emits; the row-ordered scenes), and the board's
+// split into mode and port ranges for the job path (BoardSplit: Cluster::set_bank_ranges, P3.4 on).
+// DampedStrings also takes what its strings are beyond the defaults: their storage, more interior ports,
+// runs or none, and their form in the job path, a unit of each or ranges (StringOptions:
+// Cluster::set_string_units and set_string_ranges, P3.5 on; proxy.hpp's ProxyPiano takes the form alone). A
+// form is asked where the tree has it, so a tree without it builds the same cluster unsplit, whose serial
+// step is the same either way.
 
 #include <algorithm>
 #include <cmath>

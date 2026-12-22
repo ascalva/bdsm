@@ -44,10 +44,11 @@
 //   add_cluster   the first: the main cluster's driver, its      participant 0, the caller (the audio thread)
 //                 schedule S1 over the job's samples
 //                 any other: its driver, one sub-block unit      whichever participant claims it, once
-//                 every one's phase units (rows, strings,        its driver's participant, and any other that
-//                 ranges, groups)                                holds no unit that waits (R8a)
-//                 its hooks' trailing unit, if it has one        a participant that holds nothing, once the
-//                                                                cluster's driver is claimed (R8b)
+//                 every one's phase units (rows, strings,        its driver's participant, any other that
+//                 ranges, groups)                                holds no unit that waits (R8a), and one that
+//                                                                trails the cluster, while it waits
+//                 its hooks' trailing unit, if its capacity      a participant that holds nothing, once the
+//                 has one                                        cluster's driver is claimed (R8b)
 //   add_whole     the cluster's whole job, one plain unit: its   whichever participant claims it, once
 //                 serial step() per sample, or its assembly's
 //                 process()
@@ -63,10 +64,10 @@
 // Plan order. The sub-block units stand in the order they were added (each claimable driver, its hooks'
 // trailing unit right after it), and the main cluster's hooks' trailing unit last: a worker that comes free
 // takes a driver or a whole cluster before it settles behind the main one. The protocol demands that every
-// driver stand before the units that trail it, and prepare() refuses a list that breaks it, since
-// participant 0 alone (no worker came) would otherwise wait for captures nobody makes. Participant 0 mixes
-// the units' outputs in this order too, after the last unit is done: whole units and trailing units may name
-// a function for it (after_job), so a sum of several outputs is one chain whoever ran them.
+// driver stand before the units that trail it (R8c: an order in which one participant can run them all), and
+// prepare() refuses a list that breaks it. Participant 0 mixes the units' outputs in this order too, after
+// the last unit is done: whole units and trailing units may name a function for it (after_job), so a sum of
+// several outputs is one chain whoever ran them.
 //
 // Why no two clusters may share an object. Two clusters of one job run at once. A bank, a string, a string
 // layout (its segments' rows lie side by side in one store), a sub-stepped group, its fast cluster or a part
@@ -92,10 +93,12 @@
 //
 // A member runs in this job alone: it takes no executor of its own (Cluster::bind_executor refuses, which is
 // also what keeps rule R12 for a cluster stepped whole: no job inside a job), and its own run_job refuses.
-// Between two jobs its owner may still step it serially, stage its inputs, strike it and update its host, as
-// between a single cluster's jobs. Its hooks run on the participant that drives it, which for every cluster
-// but the first may be a worker; what they need of the audio thread belongs in after_job, which runs on
-// participant 0 at the job's end.
+// Between two jobs its owner may still step it serially, strike it, update its host and, where the job steps
+// it per sample, stage its inputs, as between a single cluster's jobs. A cluster stepped whole takes no
+// staged input (the staging calls refuse): its unit adds its known efforts itself, before each step. A
+// per-sample cluster's hooks run on the participant that drives it, which for every one but the first may be
+// a worker; what they need of the audio thread belongs in after_job, which runs on participant 0 at the job's
+// end.
 //
 // Its memory. init() carves the list's records, the spec's arrays and the block rt::JobPlan takes, for the
 // most its capacity allows: the sum of what the per-sample clusters' plans can take (Capacity::add, from
@@ -103,8 +106,8 @@
 // cluster.
 //
 // Not here: a cluster's driver, phases and units (cluster_job.hpp); the protocol (rt/job.hpp); which clusters
-// an engine lists and how it splits a block into jobs (the facade's, P6); couplings between clusters (M7,
-// M9).
+// an engine lists and how it splits a block into jobs (the facade's, P6); couplings between clusters
+// (milestones M7 and M9).
 
 #include <cstddef>
 #include <cstdint>
@@ -203,10 +206,11 @@ class MultiClusterJob {
   ~MultiClusterJob() { dissolve(); }
 
   /// Carve an empty job for capacity `cap`: nothing listed, no executor. A job initialized before is
-  /// dissolved first (its executor quiesced, its members let go) and its binding forgotten, reading nothing
-  /// of the arena it was carved from, which may be gone. invalid_argument, before the arena is touched, for a
-  /// capacity that capacity_fits refuses; out_of_memory for an arena too small: the job is then
-  /// uninitialized. Plan time.
+  /// dissolved first (its executor quiesced, its members let go) and its binding forgotten. init() reads
+  /// nothing of the arena it was carved from, which may be gone, but of a bound job only after its quiesce():
+  /// until then a worker late to leave the last job may read it. invalid_argument, before the arena is
+  /// touched, for a capacity that capacity_fits refuses; out_of_memory for an arena too small: the job is
+  /// then uninitialized. Plan time.
   Status init(Arena& arena, const Capacity& cap) noexcept {
     // 1. Let the members go (through their own list), then forget the plan and the views of the last arena.
     dissolve();
@@ -248,8 +252,8 @@ class MultiClusterJob {
   /// initialized() or full (Capacity::clusters, objects), a cluster not initialized(), bound to an executor
   /// of its own, already in a job of several clusters, or a sub-stepped group's fast cluster; null hooks of a
   /// type of their own, or hooks with a trail on a cluster without a trailing unit
-  /// (Cluster::Capacity::trailing_units 0); a null object. The cluster is this job's member from then on.
-  /// O(holds).
+  /// (Cluster::Capacity::trailing_units 0) or listed as a unit before; a null object. The cluster is this
+  /// job's member from then on. O(units + holds).
   template <class Hooks = NoJobHooks>
   int add_cluster(Cluster<T>& c, Hooks* hooks = nullptr, std::span<const void* const> holds = {}) noexcept {
     static_assert(TrailsAsDocumented<Hooks>,
@@ -261,6 +265,7 @@ class MultiClusterJob {
     }
     if constexpr (TrailingJobHooks<Hooks>) {
       if (c.cap_.trailing_units == 0) return -1;  // their trail would never run
+      if (lists(hooks)) return -1;                // a unit already: two units of one object
     }
     // The main cluster has no unit of its own; any other's driver takes its place in the plan order.
     if (n_clusters_ > 0) {
@@ -279,9 +284,10 @@ class MultiClusterJob {
   /// List cluster `c` as stepped whole: one plain sub-block unit, `unit`'s run<Audit> for the job's samples
   /// (WholeJobUnit: the serial process() of the assembly that owns the cluster, say) and its after_job on
   /// participant 0. The unit must step no cluster but `c`, and `c` must run no jobs of its own, since the
-  /// unit runs inside this one's (rule R12): refused bound. `holds` as add_cluster's. False: the job not
-  /// initialized() or full (Capacity::whole, objects), a null unit, a unit listed before, a null object, or a
-  /// cluster add_cluster would refuse. O(units + holds).
+  /// unit runs inside this one's (rule R12): refused bound. No log of staged inputs is read for it: the
+  /// staging calls refuse while it is a member so (what was staged before stays for its own later jobs).
+  /// `holds` as add_cluster's. False: the job not initialized() or full (Capacity::whole, objects), a null
+  /// unit, a unit listed before, a null object, or a cluster add_cluster would refuse. O(units + holds).
   template <WholeJobUnit Whole>
   bool add_whole(Cluster<T>& c, Whole* unit, std::span<const void* const> holds = {}) noexcept {
     if (unit == nullptr) return false;
@@ -310,13 +316,18 @@ class MultiClusterJob {
   /// order, on whichever participant claims it, once the driver has ended the sample (at_sample_end), and
   /// its after_job on participant 0 (TrailingJobHooks' two members and contract: it reads what the cluster's
   /// hooks captured, never the cluster). False: the job not initialized() or full, an index outside the
-  /// capacity, a null unit, or a unit listed before. O(units).
+  /// capacity, a null unit, or one listed before, as a unit or as a member's hooks with a trail (a unit
+  /// already). Hooks without one, the driver's side of an output path, may be part of the object that trails
+  /// their cluster. O(units + clusters).
   template <class Trail>
     requires TrailingJobHooks<Trail>
   bool add_trailing(int cluster, Trail* unit) noexcept {
     if (n_trailing_ >= cap_.trailing || cluster < 0 || cluster >= cap_.clusters || unit == nullptr ||
         lists(unit))
       return false;
+    for (int i = 0; i < n_clusters_; ++i)
+      if (member(i)->job_trail_ != nullptr && member(i)->job_hooks_ == static_cast<const void*>(unit))
+        return false;
     Unit u;
     u.kind = rt::SubBlockKind::trailing;
     u.cluster = static_cast<std::uint32_t>(cluster);
@@ -355,18 +366,24 @@ class MultiClusterJob {
   /// (Cluster::set_string_commit_hook) is checked at the next prepare(). Plan time, off the audio thread:
   /// O(objects^2) for the shared ones.
   ///
-  /// Returns: not_ready if not initialized() or without a per-sample cluster; invalid_argument for a
-  /// per-sample cluster whose participant bound (Cluster::Capacity::max_participants) is below this job's or
-  /// which steps one part twice (Cluster::bind_executor's rule), for an object two members hold (the file
-  /// comment), and for a trailing unit listed before its cluster's driver or without one; out_of_memory where
-  /// the members' plans pass the capacity's. The job then runs nothing until a prepare() succeeds; the list
-  /// stays.
+  /// Returns: not_ready if not initialized() or without a per-sample cluster; invalid_argument for a member
+  /// that another cluster has taken since it was listed, as a sub-stepped group's fast cluster (its host
+  /// steps it: add_cluster refuses one taken before), for a per-sample cluster whose participant bound
+  /// (Cluster::Capacity::max_participants) is below this job's or which steps one part twice
+  /// (Cluster::bind_executor's rule), for an object two members hold (the file comment), and for a trailing
+  /// unit listed before its cluster's driver or without one; out_of_memory where the members' plans pass the
+  /// capacity's. The job then runs nothing until a prepare() succeeds; the list stays.
   Status prepare() noexcept {
     // 1. No worker inside the job while its plan is built again; nothing runs until it is whole.
     job_.quiesce();
     built_ = false;
     if (n_clusters_ == 0) return Status::not_ready;
-    // 2. Each per-sample cluster on its own.
+    // 2. Each member on its own: none that a host cluster has taken since it was listed (its host steps it),
+    //    and each per-sample one's bound and parts.
+    for (int a = 0; a < listed(); ++a) {
+      const Cluster<T>* const c = listed_cluster(a);
+      if (c == nullptr || c->owned_by_host()) return Status::invalid_argument;  // never null: a < listed()
+    }
     for (int i = 0; i < n_clusters_; ++i)
       if (member(i)->cap_.max_participants < cap_.max_participants || member(i)->uses_a_part_twice())
         return Status::invalid_argument;
@@ -480,8 +497,10 @@ class MultiClusterJob {
   /// The last job's fault: invalid_argument if a cluster's driver broke the plan's bounds (never, for plans
   /// prepare() built), else ok.
   [[nodiscard]] Status last_fault() const noexcept { return job_.last_fault(); }
-  /// Replace the preferred owners of cluster `cluster`'s table `t` for jobs of cap `cap`, as
-  /// Cluster::set_job_preference does in the cluster's own jobs. Between jobs; real-time safe.
+  /// Replace the preferred owners of per-sample cluster `cluster`'s table `t` for jobs of cap `cap`, as
+  /// Cluster::set_job_preference does in the cluster's own jobs. invalid_argument, changing nothing, unless
+  /// prepared(), for an index of no such cluster and for what rt::JobPlan::set_preference refuses. A
+  /// prepare() sets every map to LPT's again. Between jobs; real-time safe.
   Status set_preference(int cluster, JobTable t, int cap, std::span<const std::uint32_t> order,
                         std::span<const std::uint32_t> starts) noexcept PM_NONBLOCKING {
     if (!built_ || cluster < 0) return Status::invalid_argument;
@@ -502,8 +521,6 @@ class MultiClusterJob {
   [[nodiscard]] int clusters() const noexcept { return n_clusters_; }
   /// Clusters stepped whole listed.
   [[nodiscard]] int wholes() const noexcept { return n_whole_; }
-  /// The arena bytes the built plan's units and words may take: the block init carved.
-  [[nodiscard]] std::size_t plan_bytes() const noexcept { return block_.size_bytes(); }
 
  private:
   // =========================================================================================================
@@ -545,6 +562,7 @@ class MultiClusterJob {
     std::size_t subblocks = 0;  ///< sub-block specs: the units, and the clusters' own trailing units
     std::size_t granules = 0;   ///< granules of the plan's block
   };
+  /// The lengths for capacity `c`, one that capacity_fits takes.
   static constexpr Counts counts(const Capacity& c) noexcept {
     Counts n;
     n.members = n.clusters = static_cast<std::size_t>(c.clusters);
@@ -670,7 +688,7 @@ class MultiClusterJob {
 
   // -- The sub-block units' functions (rt/job.hpp's, with a Unit as their context) --------------------------
 
-  /// Cluster i's own trailing unit, if its hooks have one: its spec, for this job's index.
+  /// Cluster i's own trailing unit, if its capacity has one: its spec, for this job's index.
   template <class Put>
   void own_trailing(int i, Put&& put) noexcept {
     for (rt::SubBlockSpec s : member(i)->job_spec(cap_.max_participants).subblocks) {

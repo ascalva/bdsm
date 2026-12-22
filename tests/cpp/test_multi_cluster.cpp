@@ -8,12 +8,12 @@
 //   is in one job at a time, takes no executor of its own there, and one bound to an executor joins none
 //   (rule R12: no job inside a job).
 // - prepare(): two members that hold one object are refused, one case per kind of object; so are a member
-//   of a smaller participant bound, one that steps a part twice, and a trailing unit listed before the
-//   driver it trails (rule R8c).
+//   of a smaller participant bound, one that steps a part twice, one that a host cluster has taken since it
+//   was listed, and a trailing unit listed before the driver it trails (rule R8c).
 // - A job: refused outside its bounds, on each member's own clock, keeping every staged input; its members'
 //   bits are their serial twins', and participant 0 mixes the units' outputs in plan order.
 // - Who quiesces, and what each plan-time call on a member leaves of the job (a counting executor).
-// - The assemblies: join, join_whole, open_job, joined.
+// - The assemblies: join, join_whole, open_job, joined; no sample written before the first open_job.
 // - The misuse fuzz: random lists, bindings, jobs, member rebuilds and destructions, inputs and clock jumps,
 //   every refusal the documented one, every job the twins' bits; with the test pool's threads, stragglers
 //   among them, in the tsan label (RUN_SERIAL, under the watchdog).
@@ -27,6 +27,7 @@
 #include <memory>
 #include <random>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -79,14 +80,15 @@ std::uint32_t bits(float x) noexcept { return std::bit_cast<std::uint32_t>(x); }
 // ---------------------------------------------------------------------------------------------------
 
 /// A small cluster, prepared: a board (8 modes, 2 ports) and a string on its port 0, with room for whatever
-/// part a case adds beside them. Its parts are its own; Kinds (below) puts one of them, or one more, into
+/// part a case adds beside them. Its parts are its own; shared_status() puts one of them, or one more, into
 /// two.
 template <class T>
 struct Side {
-  pmtest::OwnedBank<T> board{8, 2, kFs};
-  pmtest::OwnedString<T> string{6, 1, kFs};
-  pmtest::OwnedCluster<T> oc;
+  pmtest::OwnedBank<T> board{8, 2, kFs};     ///< its host bank
+  pmtest::OwnedString<T> string{6, 1, kFs};  ///< its string
+  pmtest::OwnedCluster<T> oc;                ///< the cluster, with its arena
 
+  /// Its capacity, for a participant bound and that many trailing units.
   static typename Cluster<T>::Capacity capacity(int bound, int trailing) {
     typename Cluster<T>::Capacity c{.banks = 3,
                                     .strings = 3,
@@ -100,6 +102,7 @@ struct Side {
     c.trailing_units = trailing;
     return c;
   }
+  /// The string at f0 [Hz], the board's modes from 0.31 f0.
   explicit Side(double f0, int bound = 4, int trailing = 0) : oc(capacity(bound, trailing), kFs) {
     pmtest::plan::fill_bank(board.bank, 0.31 * f0, 9.0, 0.3, kFs, 0.13);
     const double pos[1] = {0.17};
@@ -108,10 +111,12 @@ struct Side {
     REQUIRE(cl().add_string(&string.str, 0, 0) == 0);
     REQUIRE(cl().prepare() == Status::ok);
   }
+  /// The cluster.
   Cluster<T>& cl() { return oc.cluster; }
 };
 
-/// A capacity for `clusters` clusters like the ones given, and what goes beside them.
+/// A capacity for per-sample clusters like those of `clusters`, with participant bound `bound` and room for
+/// `whole` clusters stepped whole, `trailing` further trailing units and `objects` declared objects.
 template <class T>
 typename MultiClusterJob<T>::Capacity room_for(std::initializer_list<const Cluster<T>*> clusters, int bound,
                                                int whole = 0, int trailing = 0, int objects = 0) {
@@ -127,8 +132,9 @@ typename MultiClusterJob<T>::Capacity room_for(std::initializer_list<const Clust
 /// A job of several clusters with an arena of just its capacity's bytes.
 template <class T>
 struct OwnedJob {
-  pm::HeapArena arena;
-  MultiClusterJob<T> job;
+  pm::HeapArena arena;     ///< its memory
+  MultiClusterJob<T> job;  ///< initialized, empty
+  /// The job initialized for `c`.
   explicit OwnedJob(const typename MultiClusterJob<T>::Capacity& c)
       : arena(MultiClusterJob<T>::required_bytes(c)) {
     REQUIRE(job.init(arena, c) == Status::ok);
@@ -138,14 +144,16 @@ struct OwnedJob {
 /// A cluster stepped whole that counts its calls (pm::WholeJobUnit): its steps, and after_job.
 template <class T>
 struct StepUnit {
-  Cluster<T>* cluster = nullptr;
-  int steps = 0;  ///< samples stepped (the participant that claimed the unit)
-  int jobs = 0;   ///< after_job calls (participant 0)
+  Cluster<T>* cluster = nullptr;  ///< the cluster it steps
+  int steps = 0;                  ///< samples stepped (the participant that claimed the unit)
+  int jobs = 0;                   ///< after_job calls (participant 0)
+  /// The job's samples, by the cluster's serial step.
   template <bool Audit>
   void run(int samples) noexcept PM_NONBLOCKING {
     for (int s = 0; s < samples; ++s) cluster->template step<Audit>();
     steps += samples;
   }
+  /// Counted; nothing to mix.
   template <bool Audit>
   void after_job(int /*samples*/) noexcept PM_NONBLOCKING {
     ++jobs;
@@ -216,11 +224,19 @@ TEMPLATE_TEST_CASE("MultiClusterJob::required_bytes is exact, and a capacity out
     c.trailing = draw(5);
     c.objects = draw(5);
     const int n = 1 + draw(5);
-    for (int k = 0; k < n; ++k) c.add(cluster_capacity(c.max_participants + draw(3) % 2));
+    std::vector<typename Cluster<TestType>::Capacity> parts;
+    for (int k = 0; k < n; ++k) parts.push_back(cluster_capacity(c.max_participants + draw(3) % 2));
+    Cap backwards = c;
+    for (int k = 0; k < n; ++k) {
+      c.add(parts[static_cast<std::size_t>(k)]);
+      backwards.add(parts[static_cast<std::size_t>(n - 1 - k)]);
+    }
     INFO("capacity " << i << ": " << n << " clusters, bound " << c.max_participants);
     REQUIRE(c.clusters == n);
     REQUIRE(Job::capacity_fits(c));
     const std::size_t need = Job::required_bytes(c);
+    CHECK(Job::required_bytes(backwards) == need);                    // the clusters' order is nothing to it,
+    CHECK(backwards.plan.max_table_units == c.plan.max_table_units);  // nor to its largest table's room
     pm::HeapArena arena(need);
     Job job;
     REQUIRE(job.init(arena, c) == Status::ok);
@@ -261,22 +277,53 @@ TEMPLATE_TEST_CASE("MultiClusterJob::required_bytes is exact, and a capacity out
 // The list, prepare() and the bindings: the refusals
 // ---------------------------------------------------------------------------------------------------
 
+namespace {
+
+/// The driver's side of an output path made of two types: hooks without a trail, counting the samples' ends.
+struct PathFront : pm::NoJobHooks {
+  int captured = 0;  ///< at_sample_end calls (the driver's)
+  /// Counted.
+  template <bool Audit>
+  void at_sample_end(int /*sample*/) noexcept PM_NONBLOCKING {
+    ++captured;
+  }
+};
+/// Its other side, in the same object: what trails the cluster whose hooks the front is (add_trailing).
+struct OutputPath : PathFront {
+  int trailed = 0;  ///< trail calls (the unit's)
+  int mixed = 0;    ///< after_job calls (participant 0's)
+  /// Counted.
+  template <bool Audit>
+  void trail(int /*sample*/) noexcept PM_NONBLOCKING {
+    ++trailed;
+  }
+  /// Counted.
+  template <bool Audit>
+  void after_job(int /*samples*/) noexcept PM_NONBLOCKING {
+    ++mixed;
+  }
+};
+
+}  // namespace
+
 // Claim: add_cluster, add_whole and add_trailing refuse as documented, each refusal changing nothing (the
-// counts, the job prepared and bound, the cluster refused left out of the job): on a job not initialized();
-// for a cluster not initialized(), bound to an executor of its own (a job inside this one: rule R12), in
-// this job or another already, or a sub-stepped group's fast cluster; null hooks of a type, hooks with a
-// trail where the cluster has no trailing unit, a null unit, a unit listed before, a null declared object,
-// an index outside the capacity; and past the capacity's room for clusters, whole clusters, trailing units
-// and objects. A member then takes no executor of its own and its own run_job refuses, a job of several
-// clusters being the only one that steps it, until it is let go (dissolve()). Method: the calls in turn
-// around a prepared, bound job of one cluster and one whole one.
+// counts, the job prepared and bound, a member's hooks, the cluster refused left out of the job and without
+// hooks of it): on a job not initialized(); for a cluster not initialized(), bound to an executor of its own
+// (a job inside this one: rule R12), in this job or another already, or a sub-stepped group's fast cluster;
+// null hooks of a type, hooks with a trail where the cluster has no trailing unit, a null unit, a unit listed
+// before (as a unit or as a member's trailing hooks, in either order, for its samples or another cluster's),
+// a null declared object, an index outside the capacity; and past the capacity's room for clusters, whole
+// clusters, trailing units and objects. Hooks without a trail that are part of the object that trails their
+// cluster are taken, in either order. A member then takes no executor of its own and its own run_job refuses,
+// a job of several clusters being the only one that steps it, until it is let go (dissolve()). Method: the
+// calls in turn around a prepared, bound job of one cluster and one whole one, and around a second job.
 TEMPLATE_TEST_CASE("listing refuses as documented, changing nothing, and a member runs in this job alone",
                    "[multi]", float, double) {
   using Job = MultiClusterJob<TestType>;
   SerialExecutor serial;
   Side<TestType> a(200.0), b(260.0), c(330.0), d(410.0, 4, 1);
   StepUnit<TestType> unit{&b.cl()}, other{&c.cl()};
-  TrailLog trail, trail2;
+  TrailLog trail, trail2, trail3, trail4;
   const int object = 0;
   const void* const held[2] = {&object, &object};
   const void* const none[1] = {nullptr};
@@ -311,6 +358,16 @@ TEMPLATE_TEST_CASE("listing refuses as documented, changing nothing, and a membe
   REQUIRE(chord->contact_cluster(0).owned_by_host());
   CHECK(job.add_cluster(chord->contact_cluster(0)) == -1);
   CHECK_FALSE(job.add_whole(chord->contact_cluster(0)));
+  // Its host stepped whole: no driver adds an effort staged on a group's fast cluster either.
+  Cluster<TestType>& host = chord->cluster();
+  REQUIRE(host.stage_fast_bank_effort(0, 0, 0, 0, 0.25) == Status::ok);
+  REQUIRE(host.stage_fast_string_effort(0, 0, 0, 0, 0.25) == Status::ok);
+  REQUIRE(host.drop_staged_inputs() == Status::ok);
+  REQUIRE(job.add_whole(host));
+  CHECK(host.stage_fast_bank_effort(0, 0, 0, 0, 0.25) == Status::invalid_argument);
+  CHECK(host.stage_fast_string_effort(0, 0, 0, 0, 0.25) == Status::invalid_argument);
+  CHECK(host.staged_inputs() == 0);
+  job.dissolve();
   HookLog* no_hooks = nullptr;
   StepUnit<TestType>* no_unit = nullptr;
   CHECK(job.add_cluster(a.cl(), no_hooks) == -1);
@@ -323,7 +380,8 @@ TEMPLATE_TEST_CASE("listing refuses as documented, changing nothing, and a membe
   CHECK(job.wholes() == 0);
   for (Side<TestType>* s : {&a, &b, &c}) CHECK_FALSE(s->cl().in_multi_cluster_job());
   // The job: a per sample, b whole, prepared and bound.
-  REQUIRE(job.add_cluster(a.cl()) == 0);
+  HookLog log;
+  REQUIRE(job.add_cluster(a.cl(), &log) == 0);
   REQUIRE(job.add_whole(b.cl(), &unit, std::span<const void* const>(held, 1)));
   REQUIRE(job.prepare() == Status::ok);
   REQUIRE(job.template bind_executor<SerialSync>(serial) == Status::ok);
@@ -346,15 +404,52 @@ TEMPLATE_TEST_CASE("listing refuses as documented, changing nothing, and a membe
   unchanged();
   {
     OwnedJob<TestType> second(room_for<TestType>({&d.cl(), &a.cl()}, 4, 2, 2, 1));
+    const std::span<const void* const> one(held, 1);
     CHECK(second.job.add_cluster(a.cl()) == -1);  // in the other job
     CHECK_FALSE(second.job.add_whole(b.cl()));
-    REQUIRE(second.job.add_whole(c.cl(), &other));
-    CHECK_FALSE(second.job.add_whole(d.cl(), &other));  // one unit twice
+    REQUIRE(second.job.add_whole(c.cl(), &other, one));
+    CHECK_FALSE(second.job.add_whole(d.cl(), &other));         // one unit twice
+    CHECK(second.job.add_cluster(d.cl(), &trail, one) == -1);  // the room for one object is c's
     REQUIRE(second.job.add_cluster(d.cl(), &trail) == 0);
+    CHECK_FALSE(second.job.add_trailing(0, &trail));  // d's own hooks: their trail is a unit already
     REQUIRE(second.job.add_trailing(0, &trail2));
     CHECK_FALSE(second.job.add_trailing(0, &trail2));
+    REQUIRE(second.job.prepare() == Status::ok);
+    REQUIRE(second.job.add_trailing(0, &trail3));  // accepted: to be prepared again
+    CHECK_FALSE(second.job.prepared());
+    CHECK_FALSE(second.job.add_trailing(0, &trail4));  // room for two (a whole cluster's unit is left)
     CHECK(second.job.clusters() == 1);
     CHECK(second.job.wholes() == 1);
+    second.job.dissolve();  // the other order: the unit first, then a cluster with it as its hooks
+    REQUIRE(second.job.add_trailing(0, &trail));
+    CHECK(second.job.add_cluster(d.cl(), &trail) == -1);
+    CHECK_FALSE(d.cl().in_multi_cluster_job());
+    CHECK(second.job.add_cluster(d.cl(), &trail2) == 0);
+    second.job.dissolve();  // the unit for another cluster's samples; the refused cluster gets no hooks of it
+    REQUIRE(second.job.add_trailing(1, &trail));
+    CHECK(second.job.add_cluster(d.cl(), &trail) == -1);
+    REQUIRE(second.job.add_whole(d.cl()));
+    CHECK(d.cl().stage_bank_effort(0, 0, 1, 0.25) == Status::invalid_argument);  // stepped whole: no driver
+    second.job.dissolve();  // a claimed cluster's own hooks, for its samples or for the main one's
+    REQUIRE(second.job.add_cluster(c.cl()) == 0);
+    REQUIRE(second.job.add_cluster(d.cl(), &trail) == 1);
+    CHECK_FALSE(second.job.add_trailing(1, &trail));
+    CHECK_FALSE(second.job.add_trailing(0, &trail));
+    for (const bool hooks_first : {true, false}) {
+      INFO("the hooks listed first: " << hooks_first);
+      second.job.dissolve();
+      OutputPath path;
+      PathFront* const front = &path;
+      if (!hooks_first) REQUIRE(second.job.add_trailing(0, &path));
+      REQUIRE(second.job.add_cluster(c.cl(), front) == 0);
+      if (hooks_first) REQUIRE(second.job.add_trailing(0, &path));
+      REQUIRE(second.job.prepare() == Status::ok);
+      REQUIRE(second.job.template bind_executor<SerialSync>(serial) == Status::ok);
+      REQUIRE(one_job(serial, second.job, 5, 1, false) == Status::ok);
+      CHECK(path.captured == 5);
+      CHECK(path.trailed == 5);
+      CHECK(path.mixed == 1);
+    }
   }  // the second job goes: its members are free again
   CHECK_FALSE(c.cl().in_multi_cluster_job());
   CHECK_FALSE(d.cl().in_multi_cluster_job());
@@ -370,6 +465,7 @@ TEMPLATE_TEST_CASE("listing refuses as documented, changing nothing, and a membe
   REQUIRE(one_job(serial, job, 3, 1, false) == Status::ok);
   CHECK(a.cl().sample_time() == 3);
   CHECK(b.cl().sample_time() == 3);
+  CHECK(log.is_job(3, false));  // the refused listings of a left it its hooks
   CHECK(unit.steps == 3);
   CHECK(unit.jobs == 1);
   // Let go: free for an executor of its own, or another list.
@@ -401,27 +497,31 @@ enum class Shared : int {
   hooks,            ///< one hooks object
   commit_hook,      ///< one context of both commit hooks
   unit_and_hooks,   ///< the first's hooks object as the second's whole unit
+  further_unit,     ///< a further trailing unit of the first, declared for the second
   bridge_and_tail,  ///< an object declared for both (an output tail)
   declared_part,    ///< the first's bank, declared for the second
   count
 };
 
-/// Hooks that are a whole unit too, so that one object can be the hooks of one cluster and the unit of
-/// another.
+/// Hooks without a trail that would be a whole unit too: they cannot, since a unit's after_job names half a
+/// trailing unit to add_cluster, which refuses such hooks at compile time (the assertion below).
 template <class T>
 struct HooksAndUnit : pm::NoJobHooks {
+  /// The unit's work: nothing.
   template <bool Audit>
   void run(int /*samples*/) noexcept PM_NONBLOCKING {}
+  /// Its mix: nothing.
   template <bool Audit>
   void after_job(int /*samples*/) noexcept PM_NONBLOCKING {}
 };
-// Its after_job alone would name half a trailing unit, which add_cluster refuses at compile time: so its
-// hooks are a member of it, at its address.
+/// One object that is the unit of one cluster and holds, at its own address, the hooks of another.
 template <class T>
 struct UnitAroundHooks {
   HookLog hooks;  ///< first: the object's own address
+  /// The unit's work: nothing.
   template <bool Audit>
   void run(int /*samples*/) noexcept PM_NONBLOCKING {}
+  /// Its mix: nothing.
   template <bool Audit>
   void after_job(int /*samples*/) noexcept PM_NONBLOCKING {}
 };
@@ -461,6 +561,7 @@ Status shared_status(Shared kind, bool second_whole) {
     REQUIRE(group[i].init(group_arena, of, 2, 4) == Status::ok);
   }
   HookLog log[2];
+  TrailLog further;
   UnitAroundHooks<T> around;
   StepUnit<T> unit{&y.cl()};
   int context[2] = {};
@@ -470,6 +571,7 @@ Status shared_status(Shared kind, bool second_whole) {
   Cluster<T>* second = &y.cl();
   std::span<const void* const> x_holds;
   std::span<const void* const> y_holds;
+  const void* const declared_unit[1] = {&further};
   const void* const declared_tail[1] = {&tail};
   const void* const declared_bank[1] = {&x.board.bank};
   switch (kind) {
@@ -495,6 +597,7 @@ Status shared_status(Shared kind, bool second_whole) {
     case Shared::none:  // a group each, and a bank and a string: nothing in common
       REQUIRE(x.cl().add_bank(&bank.bank) >= 0);
       REQUIRE(y.cl().add_string(&string.str, 0, 1) >= 0);
+      x_holds = declared_unit;  // x's own further unit, by both its names
       [[fallthrough]];
     case Shared::fast_cluster:
       REQUIRE(x.cl().add_substep_group(&group[0]) == 0);
@@ -512,6 +615,9 @@ Status shared_status(Shared kind, bool second_whole) {
       x.cl().set_string_commit_hook(commit, &context[0]);
       y.cl().set_string_commit_hook(commit, &context[0]);
       break;
+    case Shared::further_unit:
+      y_holds = declared_unit;
+      break;
     case Shared::bridge_and_tail:
       x_holds = declared_tail;
       y_holds = declared_tail;
@@ -528,7 +634,7 @@ Status shared_status(Shared kind, bool second_whole) {
     x.cl().set_string_commit_hook(commit, &context[0]);
     y.cl().set_string_commit_hook(commit, &context[1]);
   }
-  OwnedJob<T> oj(room_for<T>({&x.cl(), second}, 4, 1, 0, 2));
+  OwnedJob<T> oj(room_for<T>({&x.cl(), second}, 4, 1, 1, 2));
   HookLog* const x_hooks = kind == Shared::unit_and_hooks ? &around.hooks : &log[0];
   REQUIRE(oj.job.add_cluster(x.cl(), x_hooks, x_holds) == 0);
   if (kind == Shared::unit_and_hooks)
@@ -537,6 +643,7 @@ Status shared_status(Shared kind, bool second_whole) {
     REQUIRE(oj.job.add_whole(*second, &unit, y_holds));
   else
     REQUIRE(oj.job.add_cluster(*second, kind == Shared::hooks ? &log[0] : &log[1], y_holds) == 1);
+  if (kind == Shared::none || kind == Shared::further_unit) REQUIRE(oj.job.add_trailing(0, &further));
   const Status st = oj.job.prepare();
   CHECK(oj.job.prepared() == (st == Status::ok));
   CHECK(oj.job.clusters() + oj.job.wholes() == 2);  // refused or not, the list stays
@@ -548,9 +655,10 @@ Status shared_status(Shared kind, bool second_whole) {
 // Claim: prepare() refuses (invalid_argument, the job unprepared, the list kept) two members that hold one
 // object, whichever kind it is and whether the second is stepped per sample or whole: a bank (a board), a
 // string's bank, a string, a StringLayout, a sub-stepped group, a fast cluster, a bank of one, a fast cluster
-// that is a member itself, the job hooks, a commit hook's context, a unit that is another's hooks, an object
-// declared for both (an output tail) and one declared that is a part of the other. Two that hold two of each
-// are taken. Method: a pair of small clusters per kind (shared_status), one thing in common at a time.
+// that is a member itself, the job hooks, a commit hook's context, a unit that is another's hooks, a further
+// trailing unit of the other, an object declared for both (an output tail) and one declared that is a part of
+// the other. Two that hold two of each are taken. Method: a pair of small clusters per kind (shared_status),
+// one thing in common at a time.
 TEMPLATE_TEST_CASE("two clusters that hold one object are refused, one case per kind of object", "[multi]",
                    float, double) {
   for (int k = 0; k < static_cast<int>(Shared::count); ++k) {
@@ -565,11 +673,12 @@ TEMPLATE_TEST_CASE("two clusters that hold one object are refused, one case per 
 
 // Claim: prepare()'s other refusals: not_ready without a per-sample cluster; invalid_argument for a member
 // whose participant bound is below the job's, for one that steps a part twice (which its serial step
-// accepts), and for a trailing unit listed before the driver it trails, or for a cluster never listed (the
-// protocol's R8c: participant 0 alone would wait for captures nobody makes); out_of_memory for members whose
-// plans pass the capacity's. After each the job is unprepared, runs nothing and keeps its binding and its
-// list; the same list in an order that is allowed is taken. A member that joins and then adds a part twice is
-// refused by its own prepare(), as a bound cluster is. Method: each list in turn.
+// accepts), for one that another cluster has taken since as a sub-stepped group's fast cluster (its host
+// would step it beside the job), and for a trailing unit listed before the driver it trails, or for a cluster
+// never listed (the protocol's R8c: an order in which one participant can run every unit); out_of_memory for
+// members whose plans pass the capacity's. After each the job is unprepared, runs nothing and keeps its
+// binding and its list; the same list in an order that is allowed is taken. A member that joins and then adds
+// a part twice is refused by its own prepare(), as a bound cluster is. Method: each list in turn.
 TEMPLATE_TEST_CASE("prepare refuses as documented: bounds, a part twice, the claim order, the room",
                    "[multi]", float, double) {
   SerialExecutor serial;
@@ -610,6 +719,36 @@ TEMPLATE_TEST_CASE("prepare refuses as documented: bounds, a part twice, the cla
     oj.job.dissolve();
     CHECK(a.cl().prepare() == Status::ok);
   }
+  for (const bool whole : {false, true}) {
+    // A member, per sample or whole, that a host cluster then takes as its group's fast cluster (a string).
+    INFO("the fast cluster stepped whole: " << whole);
+    typename Cluster<TestType>::Capacity fc{
+        .banks = 0, .strings = 1, .ports = 0, .junctions = 0, .contacts = 0, .terms = 0, .host_ports = 0};
+    fc.max_participants = 4;
+    pmtest::OwnedString<TestType> string(5, 1, 2.0 * kFs);
+    const double pos[1] = {0.21};
+    REQUIRE(pm::configure_cb_string(string.str, pmtest::plan::string_at(350.0, 5), pos) == Status::ok);
+    pmtest::OwnedCluster<TestType> fast(fc, 2.0 * kFs);
+    REQUIRE(fast.cluster.add_string(&string.str) == 0);
+    REQUIRE(fast.cluster.prepare() == Status::ok);
+    pm::HeapArena group_arena(pm::SubstepGroup<TestType>::required_bytes(5, 2));
+    pm::SubstepGroup<TestType> group;
+    REQUIRE(group.init(group_arena, &fast.cluster, 2, 5) == Status::ok);
+    Side<TestType> host(270.0);
+    OwnedJob<TestType> oj(room_for<TestType>({&b.cl(), &fast.cluster}, 4, 1));
+    REQUIRE(oj.job.add_cluster(b.cl()) == 0);
+    REQUIRE((whole ? oj.job.add_whole(fast.cluster) : oj.job.add_cluster(fast.cluster) == 1));
+    REQUIRE(oj.job.prepare() == Status::ok);
+    REQUIRE(oj.job.template bind_executor<SerialSync>(serial) == Status::ok);
+    REQUIRE(host.cl().add_substep_group(&group) == 0);
+    REQUIRE(host.cl().add_substep_string(0, 0, 0, 1) == 1);
+    REQUIRE(host.cl().prepare() == Status::ok);
+    REQUIRE(fast.cluster.owned_by_host());
+    refuses(oj.job, Status::invalid_argument);
+    CHECK(fast.cluster.sample_time() == 0);
+    oj.job.dissolve();
+    CHECK(oj.job.add_cluster(fast.cluster) == -1);
+  }
   {
     // The claim order: a trailing unit before the driver it trails.
     OwnedJob<TestType> oj(room_for<TestType>({&b.cl(), &d.cl()}, 4, 0, 1));
@@ -631,6 +770,14 @@ TEMPLATE_TEST_CASE("prepare refuses as documented: bounds, a part twice, the cla
     oj.job.dissolve();
     b.cl().set_sample_time(0);
     d.cl().set_sample_time(0);
+  }
+  {
+    // A trailing unit of a member's own where the capacity was made for clusters without one.
+    OwnedJob<TestType> oj(room_for<TestType>({&a.cl()}, 4));
+    REQUIRE(oj.job.add_cluster(d.cl(), &trail) == 0);
+    CHECK(oj.job.prepare() == Status::out_of_memory);
+    CHECK_FALSE(oj.job.prepared());
+    CHECK(oj.job.clusters() == 1);
   }
   {
     // More units than the capacity was made for: a scene of 13 strings where one string's room was asked.
@@ -677,22 +824,29 @@ struct NestedCalls : pm::NoJobHooks {
 // member 5 samples past its tick, one 20: a negative clock), for an input staged at a sample the job does
 // not reach, for no participant and for more than the executor has. bind_executor refuses an executor above
 // the capacity's bound, and SerialSync on more than one participant, keeping the binding. A member stepped
-// whole counts too: its own clock bounds the job no less. Method: the calls in turn; the clocks and the
-// staged inputs read after each.
+// whole bounds nothing (its serial step crosses its own ticks) and takes no staged input: no driver would add
+// it. set_preference refuses an index that names no per-sample member. Method: the calls in turn; the clocks
+// and the staged inputs read after each; the whole member's clock 2 samples before its tick.
 TEMPLATE_TEST_CASE("a job's refusals: each member's own clock, the inputs kept", "[multi]", float, double) {
   SerialExecutor serial;
   LoneExecutor four(4);
   LoneExecutor five(5);
-  Side<TestType> a(200.0), b(260.0);
+  Side<TestType> a(200.0), b(260.0), whole(330.0);
   a.cl().set_sample_time(5);
   b.cl().set_sample_time(-12);  // 20 past a tick
+  whole.cl().set_sample_time(30);
   NestedCalls<TestType> nested;
   nested.cluster = &a.cl();
-  OwnedJob<TestType> oj(room_for<TestType>({&a.cl(), &b.cl()}, 4));
+  OwnedJob<TestType> oj(room_for<TestType>({&a.cl(), &b.cl()}, 4, 1));
   MultiClusterJob<TestType>& job = oj.job;
   nested.job = &job;
   REQUIRE(job.add_cluster(a.cl(), &nested) == 0);
   REQUIRE(job.add_cluster(b.cl()) == 1);
+  REQUIRE(whole.cl().stage_bank_effort(0, 0, 1, 0.25) == Status::ok);
+  REQUIRE(job.add_whole(whole.cl()));
+  CHECK(whole.cl().stage_bank_effort(0, 0, 1, 0.25) == Status::invalid_argument);
+  CHECK(whole.cl().stage_string_effort(0, 0, 0, 0.25) == Status::invalid_argument);
+  CHECK(whole.cl().staged_inputs() == 1);  // the one staged before, for a later job of its own
   CHECK(one_job(four, job, 1, 1, false) == Status::not_ready);  // unprepared
   CHECK(job.template bind_executor<SpinWait>(four) == Status::not_ready);
   REQUIRE(job.prepare() == Status::ok);
@@ -711,6 +865,7 @@ TEMPLATE_TEST_CASE("a job's refusals: each member's own clock, the inputs kept",
     CHECK(a.cl().sample_time() == 5);
     CHECK(b.cl().sample_time() == -12);
     CHECK(b.cl().staged_inputs() == 1);
+    CHECK(whole.cl().sample_time() == 30);
     CHECK(nested.calls == 0);
   };
   CHECK(one_job(four, job, 0, 1, false) == Status::invalid_argument);
@@ -720,11 +875,22 @@ TEMPLATE_TEST_CASE("a job's refusals: each member's own clock, the inputs kept",
   CHECK(one_job(four, job, 9, 1, false) == Status::invalid_argument);  // b's input is for sample 9
   CHECK(one_job(four, job, 12, 0, false) == Status::invalid_argument);
   CHECK(one_job(four, job, 12, 5, false) == Status::invalid_argument);
+  // Preferred owners: the per-sample clusters', by their index; the one stepped whole has none.
+  const int units = b.cl().job_plan().table_units(pm::JobTable::apply);
+  REQUIRE(units > 0);
+  std::vector<std::uint32_t> order(static_cast<std::size_t>(units));
+  for (std::size_t u = 0; u < order.size(); ++u) order[u] = static_cast<std::uint32_t>(order.size() - 1 - u);
+  const std::uint32_t starts[2] = {0, static_cast<std::uint32_t>(units)};
+  CHECK(job.set_preference(1, pm::JobTable::apply, 1, order, starts) == Status::ok);
+  for (const int none : {-1, 2})
+    CHECK(job.set_preference(none, pm::JobTable::apply, 1, order, starts) == Status::invalid_argument);
   kept();
   REQUIRE(one_job(four, job, 12, 3, true) == Status::ok);
   CHECK(a.cl().sample_time() == 17);
   CHECK(b.cl().sample_time() == 0);
   CHECK(b.cl().staged_inputs() == 0);
+  CHECK(whole.cl().sample_time() == 42);
+  CHECK(whole.cl().staged_inputs() == 1);
   CHECK(nested.calls == 12);
   CHECK(nested.refused == 36);
   CHECK(job.last_fault() == Status::ok);
@@ -740,9 +906,10 @@ TEMPLATE_TEST_CASE("a job's refusals: each member's own clock, the inputs kept",
 // unprepared, its list and binding kept (its plan held the member's units), and the job runs again once
 // prepared again; the job's own prepare() quiesces too. A member's init(), unbind_executor() and destruction
 // quiesce it and dissolve the job: every member let go, nothing listed, the binding kept for the next list.
-// The job's init() and destruction quiesce it, let every member go and forget the binding; an init() reads
-// nothing of the arena before. Cluster::quiesce() of a member is the job's. Method: a LoneExecutor counting
-// its quiesce() calls around each call; the arena of a job overwritten before its next init().
+// The job's init(), one it refuses too, and its destruction quiesce it, let every member go and forget the
+// binding; an init() reads nothing of the arena before. Cluster::quiesce() of a member is the job's. Method:
+// a LoneExecutor counting its quiesce() calls around each call; the arena of a job overwritten before its
+// next init().
 TEMPLATE_TEST_CASE("who quiesces a job of several clusters, and what each call leaves of it", "[multi]",
                    float, double) {
   LoneExecutor ex(4);
@@ -843,6 +1010,20 @@ TEMPLATE_TEST_CASE("who quiesces a job of several clusters, and what each call l
   REQUIRE(job->template bind_executor<SpinWait>(ex) == Status::ok);
   runs();
   (void)quiesced();
+  // An init() refused for its capacity: the job uninitialized and unbound, its members let go.
+  auto bad = cap;
+  bad.whole = -1;
+  CHECK(job->init(*other, bad) == Status::invalid_argument);
+  CHECK(quiesced());
+  CHECK_FALSE(job->initialized());
+  CHECK_FALSE(job->executor_bound());
+  dissolved();
+  other->reset();
+  REQUIRE(job->init(*other, cap) == Status::ok);
+  list();
+  REQUIRE(job->template bind_executor<SpinWait>(ex) == Status::ok);
+  runs();
+  (void)quiesced();
   job.reset();  // the job destroyed before its members
   CHECK(quiesced());
   for (Side<TestType>* s : {a.get(), b.get(), c.get()}) CHECK_FALSE(s->cl().in_multi_cluster_job());
@@ -854,15 +1035,96 @@ TEMPLATE_TEST_CASE("who quiesces a job of several clusters, and what each call l
 
 namespace {
 
-/// An assembly's serial process() of a job's samples as a whole unit: into `out`.
-template <class Key>
-struct ProcessUnit {
-  Key* key = nullptr;
-  float* out = nullptr;
+/// The cases' chord: two keys, one sub-stepped, its cluster's participant bound `bound`.
+pm::KeyChordSpec chord_spec(int bound) {
+  pm::KeyChordSpec cs;
+  cs.fs = kFs;
+  cs.keys = 2;
+  for (int k = 0; k < 2; ++k) {
+    cs.key[k] = pm::default_piano_key(100 - k, kFs);
+    cs.key[k].substeps = k == 0 ? 2 : 0;
+  }
+  cs.max_participants = bound;
+  return cs;
+}
+
+/// Where an assembly stands in the job of the case below.
+enum class Place : std::uint8_t {
+  main,     ///< per sample, the job's first cluster: participant 0 drives it
+  claimed,  ///< per sample, its driver a unit whichever participant claims
+  whole,    ///< its process() of the job's samples as one unit
+};
+constexpr Place kPlaces[3] = {Place::main, Place::claimed, Place::whole};  ///< each once, in list order
+
+/// An observer that counts what it is told.
+struct CallCount {
+  int calls = 0;  ///< begin_sample's and end_sample's calls
+  /// Counted.
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING { ++calls; }
+  /// Counted.
+  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept PM_NONBLOCKING {
+    ++calls;
+  }
+};
+
+/// An assembly of the case below and its serial twin, with a job's output of each; and, where the job steps
+/// the assembly whole, its unit (pm::WholeJobUnit). A BridgeKey has two channels, the others one.
+template <class T, class Key>
+struct Seat {
+  static constexpr bool kBridge = std::is_same_v<Key, pm::BridgeKey<T>>;  ///< a BridgeKey
+  static constexpr bool kChord = std::is_same_v<Key, pm::KeyChord<T>>;    ///< a KeyChord: no telemetry
+  static constexpr int kChannels = kBridge ? 2 : 1;                       ///< its output channels
+  static constexpr int kMost = 2 * pm::kControlPeriod;                    ///< the longest process() call
+  std::unique_ptr<Key> key = std::make_unique<Key>();                     ///< the assembly in the job
+  std::unique_ptr<Key> twin = std::make_unique<Key>();                    ///< its serial twin
+  Place place = Place::main;                                              ///< where list() last put it
+  float out[2][kMost] = {};                                               ///< the last output, per channel
+  float want[2][kMost] = {};                                              ///< the twin's
+  double energy[kMost] = {};                                              ///< its own jobs' telemetry
+  CallCount heard;                                                        ///< its own jobs' observer
+  /// What hands `energy` over (a chord's stays unused); a member, so that a call kept too long writes there.
+  std::conditional_t<kBridge, pm::BridgeKeyTelemetry, pm::KeyTelemetry> telemetry{};
+
+  /// n samples of the assembly's process() with all that a call may bring: outputs, telemetry, an observer.
+  void process_heard(int n) {
+    telemetry.energy = energy;
+    if constexpr (kBridge)
+      key->process(out[0], out[1], n, &telemetry, &heard);
+    else if constexpr (kChord)
+      key->process(out[0], n, &heard);
+    else
+      key->process(out[0], n, &telemetry, &heard);
+  }
+  /// Its cluster, for the job's capacity.
+  [[nodiscard]] const Cluster<T>& cluster() const { return std::as_const(*key).cluster(); }
+  /// Listed in `job` at `at`: its index per sample, 0 whole, -1 refused.
+  int list(MultiClusterJob<T>& job, Place at) {
+    place = at;
+    if (at == Place::whole) return key->join_whole(job, this) ? 0 : -1;
+    return key->join(job);
+  }
+  /// The buffers of the next job, where the job's hooks write them.
+  void open() {
+    if (place == Place::whole) return;
+    if constexpr (kBridge)
+      key->open_job(out[0], out[1]);
+    else
+      key->open_job(out[0]);
+  }
+  /// n samples of `of`'s serial process() into `to`.
+  template <bool Audit>
+  static void process(Key& of, float (&to)[2][kMost], int n) noexcept PM_NONBLOCKING {
+    if constexpr (kBridge)
+      of.template process<Audit>(to[0], to[1], n);
+    else
+      of.template process<Audit>(to[0], n);
+  }
+  /// The whole unit's work: the key's serial process().
   template <bool Audit>
   void run(int samples) noexcept PM_NONBLOCKING {
-    key->template process<Audit>(out, samples);
+    process<Audit>(*key, out, samples);
   }
+  /// Nothing mixed: the case compares `out`.
   template <bool Audit>
   void after_job(int /*samples*/) noexcept PM_NONBLOCKING {}
 };
@@ -871,39 +1133,160 @@ struct ProcessUnit {
 
 // Claim: an assembly joins a job of several clusters per sample (join, with the hooks its own jobs call; its
 // buffers from open_job) or whole (join_whole, a unit calling its process()), and its output is its serial
-// twin's; joined() and BridgeKey's outputs_deferred() say so; an assembly not ready() is refused; kJobObjects
-// is the room its declarations take; process() between two jobs steps it alone, as its twin; the assembly's
-// init(), unbind_executor() and end dissolve the job. Two keys are refused where they share a declared part
-// (the bridge or the tail: declared a second time here). Method: a BridgeKey (its outputs trailing at a bound
-// of 4, on the driver at 1), a KeyChord and a StringKey in one job in turn as its members, against twins;
-// 300 samples in jobs to each tick, exact bits of the float outputs. (Every state and double: T21's joint
-// scenes.)
+// twin's; before its first open_job there a per-sample one steps and writes nowhere, neither outputs nor
+// telemetry, and calls no observer, though jobs of its own had them before (they may be gone); a join() that
+// is refused leaves the buffers just opened; joined() and BridgeKey's outputs_deferred() say so; process()
+// between two jobs steps it alone, as its twin. Method: a BridgeKey (its outputs trailing at a bound of 4, on
+// the driver at 1), a KeyChord and a StringKey, each first through jobs of its own, then all in one job, each
+// in turn as its main cluster, a claimed one and one stepped whole, against twins; a job before any open_job,
+// all that the calls before brought marked; then 300 samples a turn in jobs to each tick, some audited, the
+// string key struck within them; exact bits of the float outputs and of the audited balance. (Every state and
+// double: T21's joint scenes.)
 TEMPLATE_TEST_CASE("the assemblies in a job of several clusters: join, join_whole, open_job", "[multi]",
                    float, double) {
   using Bridge = pm::BridgeKey<TestType>;
   using Chord = pm::KeyChord<TestType>;
   using String = pm::StringKey<TestType>;
+  for (const int bound : {4, 1})
+    for (int turn = 0; turn < 3; ++turn) {
+      INFO("participant bound " << bound << ", turn " << turn);
+      LoneExecutor ex(bound);
+      pm::BridgeKeySpec bs = pm::default_bridge_key(72, kFs);
+      bs.key.max_participants = bound;
+      const pm::KeyChordSpec cs = chord_spec(bound);
+      pm::StringKeySpec ss = pm::default_piano_key(88, kFs);
+      ss.max_participants = bound;
+      pm::HeapArena arena(
+          2 * (Bridge::required_bytes(bs) + Chord::required_bytes(cs) + String::required_bytes(ss)));
+      Seat<TestType, Bridge> bridge;
+      Seat<TestType, String> string;
+      Seat<TestType, Chord> chord;
+      for (Bridge* k : {bridge.key.get(), bridge.twin.get()}) REQUIRE(k->init(arena, bs) == Status::ok);
+      for (String* k : {string.key.get(), string.twin.get()}) REQUIRE(k->init(arena, ss) == Status::ok);
+      for (Chord* k : {chord.key.get(), chord.twin.get()}) REQUIRE(k->init(arena, cs) == Status::ok);
+      // Turn 0: the bridge key main, the string key claimed, the chord whole; then each moves on by one.
+      const auto each = [&](auto&& f) {
+        f(bridge, kPlaces[turn]);
+        f(string, kPlaces[(turn + 1) % 3]);
+        f(chord, kPlaces[(turn + 2) % 3]);
+      };
+      typename MultiClusterJob<TestType>::Capacity cap;
+      cap.max_participants = bound;
+      cap.whole = 1;
+      cap.objects = Bridge::kJobObjects + Chord::kJobObjects + String::kJobObjects;
+      each([&](auto& x, Place at) {
+        if (at != Place::whole) cap.add(x.cluster().capacity());
+      });
+      for (Bridge* k : {bridge.key.get(), bridge.twin.get()}) REQUIRE(k->strike_velocity(90.0));
+      for (Chord* k : {chord.key.get(), chord.twin.get()})
+        for (int i = 0; i < cs.keys; ++i) REQUIRE(k->strike_velocity(i, 110.0));
+      // A control period and a half each through two jobs of its own, with buffers, telemetry and an observer
+      // that a job of several must forget, and the second job's place in the call.
+      constexpr int kHalf = pm::kControlPeriod / 2;
+      constexpr int kOwn = pm::kControlPeriod + kHalf;
+      each([&](auto& x, Place) {
+        using X = std::remove_reference_t<decltype(x)>;
+        REQUIRE(x.key->template bind_executor<SpinWait>(ex) == Status::ok);
+        REQUIRE(ex.begin_block(~std::uint64_t{0}, bound) == Status::ok);
+        x.process_heard(kOwn);
+        ex.end_block();
+        CHECK(x.heard.calls == 2 * kOwn);
+        CHECK(x.key->last_job_status() == Status::ok);
+        x.key->unbind_executor();
+        X::template process<false>(*x.twin, x.want, kOwn);
+      });
+      OwnedJob<TestType> oj(cap);
+      for (const Place place : kPlaces)
+        each([&](auto& x, Place at) {
+          if (at == place) REQUIRE(x.list(oj.job, at) == (at == Place::claimed ? 1 : 0));
+        });
+      REQUIRE(oj.job.prepare() == Status::ok);
+      REQUIRE(oj.job.template bind_executor<SpinWait>(ex) == Status::ok);
+      // The other half before any open_job: every member steps, and only the whole one's unit writes.
+      each([](auto& x, Place) {
+        for (float (&channel)[std::remove_reference_t<decltype(x)>::kMost] : x.out)
+          std::fill(std::begin(channel), std::end(channel), 7.0f);
+        std::fill(std::begin(x.energy), std::end(x.energy), 7.0);
+        x.heard.calls = 0;
+      });
+      REQUIRE(one_job(ex, oj.job, kHalf, bound, false) == Status::ok);
+      each([](auto& x, Place at) {
+        using X = std::remove_reference_t<decltype(x)>;
+        X::template process<false>(*x.twin, x.want, kHalf);
+        for (int c = 0; c < 2; ++c)
+          for (int i = 0; i < X::kMost; ++i) {
+            const bool written = at == Place::whole && c < X::kChannels && i < kHalf;
+            CHECK(bits(x.out[c][i]) == bits(written ? x.want[c][i] : 7.0f));
+          }
+        CHECK(std::all_of(std::begin(x.energy), std::end(x.energy), [](double e) { return e == 7.0; }));
+        CHECK(x.heard.calls == 0);
+      });
+      each([&](auto& x, Place at) {
+        CHECK(x.key->joined() == (at != Place::whole));
+        CHECK(x.key->template bind_executor<SpinWait>(ex) == Status::invalid_argument);
+      });
+      CHECK(bridge.key->outputs_deferred() == (bound > 1 && bridge.place != Place::whole));
+      std::uint64_t seen[3] = {};
+      for (int k = 0; k < 300;) {
+        if (k == 96)
+          for (String* x : {string.key.get(), string.twin.get()}) REQUIRE(x->strike_velocity(80.0));
+        const int n = std::min(bridge.cluster().samples_to_tick(), 300 - k);
+        const bool audit = (k / 32) % 3 == 1;
+        each([&oj](auto& x, Place) {
+          x.open();
+          REQUIRE(x.key->join(oj.job) == -1);  // a member already: refused, the buffers just opened stay
+        });
+        REQUIRE(one_job(ex, oj.job, n, 1 + (k / 32) % bound, audit) == Status::ok);
+        int which = 0;
+        each([&](auto& x, Place) {
+          using X = std::remove_reference_t<decltype(x)>;
+          if (audit)
+            X::template process<true>(*x.twin, x.want, n);
+          else
+            X::template process<false>(*x.twin, x.want, n);
+          INFO("job at sample " << k << ", assembly " << which);
+          for (int c = 0; c < X::kChannels; ++c)
+            for (int i = 0; i < n; ++i) {
+              REQUIRE(bits(x.out[c][i]) == bits(x.want[c][i]));
+              seen[which] += x.want[c][i] != 0.0f ? 1U : 0U;
+            }
+          REQUIRE(bits(x.key->max_balance_error()) == bits(x.twin->max_balance_error()));
+          ++which;
+        });
+        k += n;
+      }
+      for (const std::uint64_t n : seen) CHECK(n > 150);
+      // Between two jobs an assembly may be stepped alone, by its process(): serially, as its twin.
+      each([](auto& x, Place) {
+        using X = std::remove_reference_t<decltype(x)>;
+        X::template process<false>(*x.key, x.out, 1);
+        X::template process<false>(*x.twin, x.want, 1);
+        CHECK(bits(x.out[0][0]) == bits(x.want[0][0]));
+      });
+    }
+}
+
+// Claim: what an assembly refuses of a job of several clusters, and what its own plan-time calls leave of it:
+// one that is not ready() joins none; a key or a chord, joined or joined whole, is refused beside a cluster
+// whose owner declares its bridge or its output tail (a declared part held twice); kJobObjects is the room
+// its declarations take; its init(), unbind_executor() and end dissolve the job. Method: a BridgeKey, a
+// StringKey and a KeyChord, the calls in turn, at a bound of 4 and of 1.
+TEMPLATE_TEST_CASE("an assembly not ready joins no job; its init, unbind and end dissolve the one it is in",
+                   "[multi]", float, double) {
+  using Bridge = pm::BridgeKey<TestType>;
+  using Chord = pm::KeyChord<TestType>;
+  using String = pm::StringKey<TestType>;
   for (const int bound : {4, 1}) {
     INFO("participant bound " << bound);
-    LoneExecutor ex(bound);
     pm::BridgeKeySpec bs = pm::default_bridge_key(72, kFs);
     bs.key.max_participants = bound;
-    pm::KeyChordSpec cs;
-    cs.fs = kFs;
-    cs.keys = 2;
-    for (int k = 0; k < 2; ++k) {
-      cs.key[k] = pm::default_piano_key(100 - k, kFs);
-      cs.key[k].substeps = k == 0 ? 2 : 0;
-    }
-    cs.max_participants = bound;
+    const pm::KeyChordSpec cs = chord_spec(bound);
     pm::StringKeySpec ss = pm::default_piano_key(88, kFs);
     ss.max_participants = bound;
-    pm::HeapArena arena(2 * (Bridge::required_bytes(bs) + Chord::required_bytes(cs)) +
-                        3 * String::required_bytes(ss));
-    auto bridge = std::make_unique<Bridge>(), bridge_twin = std::make_unique<Bridge>();
-    auto chord = std::make_unique<Chord>(), chord_twin = std::make_unique<Chord>();
-    auto string = std::make_unique<String>(), string_twin = std::make_unique<String>();
-    // Before init: not ready, so in no job.
+    pm::HeapArena arena(Bridge::required_bytes(bs) + Chord::required_bytes(cs) + String::required_bytes(ss));
+    Seat<TestType, Bridge> bridge;
+    Seat<TestType, String> string;
+    Seat<TestType, Chord> chord;
     typename MultiClusterJob<TestType>::Capacity cap;
     cap.max_participants = bound;
     cap.whole = 1;
@@ -911,107 +1294,144 @@ TEMPLATE_TEST_CASE("the assemblies in a job of several clusters: join, join_whol
     {
       typename Cluster<TestType>::Capacity any = Side<TestType>::capacity(bound, 1);
       OwnedJob<TestType> oj(typename MultiClusterJob<TestType>::Capacity(cap).add(any));
-      ProcessUnit<Chord> unit{chord.get(), nullptr};
-      CHECK(bridge->join(oj.job) == -1);
-      CHECK(chord->join(oj.job) == -1);
-      CHECK(string->join(oj.job) == -1);
-      CHECK_FALSE(chord->join_whole(oj.job, &unit));
+      for (const Place at : {Place::main, Place::whole}) {
+        CHECK(bridge.list(oj.job, at) == -1);
+        CHECK(string.list(oj.job, at) == -1);
+        CHECK(chord.list(oj.job, at) == -1);
+      }
       CHECK(oj.job.clusters() + oj.job.wholes() == 0);
     }
-    for (Bridge* k : {bridge.get(), bridge_twin.get()}) REQUIRE(k->init(arena, bs) == Status::ok);
-    for (Chord* k : {chord.get(), chord_twin.get()}) REQUIRE(k->init(arena, cs) == Status::ok);
-    for (String* k : {string.get(), string_twin.get()}) REQUIRE(k->init(arena, ss) == Status::ok);
-    // The bridge key drives (participant 0), the string key's driver is claimed, the chord is stepped whole.
-    float out[3][pm::kControlPeriod] = {};
-    float out1[pm::kControlPeriod] = {};
-    ProcessUnit<Chord> unit{chord.get(), out[2]};
-    cap.add(std::as_const(*bridge).cluster().capacity()).add(std::as_const(*string).cluster().capacity());
-    OwnedJob<TestType> oj(cap);
-    REQUIRE(bridge->join(oj.job) == 0);
-    REQUIRE(string->join(oj.job) == 1);
-    REQUIRE(chord->join_whole(oj.job, &unit));
-    REQUIRE(oj.job.prepare() == Status::ok);
-    REQUIRE(oj.job.template bind_executor<SpinWait>(ex) == Status::ok);
-    CHECK(bridge->joined());
-    CHECK(string->joined());
-    CHECK_FALSE(chord->joined());  // whole
-    CHECK(bridge->outputs_deferred() == (bound > 1));
-    CHECK(bridge->template bind_executor<SpinWait>(ex) == Status::invalid_argument);
-    REQUIRE(bridge->strike_velocity(90.0));
-    REQUIRE(bridge_twin->strike_velocity(90.0));
-    for (int k = 0; k < 2; ++k) {
-      REQUIRE(chord->strike_velocity(k, 110.0));
-      REQUIRE(chord_twin->strike_velocity(k, 110.0));
-    }
-    std::uint64_t seen = 0;
-    for (int k = 0; k < 300;) {
-      if (k == 96) {
-        REQUIRE(string->strike_velocity(80.0));
-        REQUIRE(string_twin->strike_velocity(80.0));
-      }
-      const int n = std::min(std::as_const(*bridge).cluster().samples_to_tick(), 300 - k);
-      const bool audit = (k / 32) % 3 == 1;
-      float want[4][pm::kControlPeriod] = {};
-      bridge->open_job(out[0], out1);
-      string->open_job(out[1]);
-      REQUIRE(one_job(ex, oj.job, n, 1 + (k / 32) % bound, audit) == Status::ok);
-      if (audit) {
-        bridge_twin->template process<true>(want[0], want[3], n);
-        string_twin->template process<true>(want[1], n);
-        chord_twin->template process<true>(want[2], n);
-      } else {
-        bridge_twin->template process<false>(want[0], want[3], n);
-        string_twin->template process<false>(want[1], n);
-        chord_twin->template process<false>(want[2], n);
-      }
-      INFO("job at sample " << k);
-      for (int s = 0; s < n; ++s) {
-        for (int m = 0; m < 3; ++m) REQUIRE(bits(out[m][s]) == bits(want[m][s]));
-        REQUIRE(bits(out1[s]) == bits(want[3][s]));
-        for (int m = 0; m < 4; ++m) seen += want[m][s] != 0.0f ? 1U : 0U;
-      }
-      k += n;
-    }
-    CHECK(seen > 800);
-    CHECK(bits(bridge->max_balance_error()) == bits(bridge_twin->max_balance_error()));
-    // Between two jobs an assembly may be stepped alone, by its process(): serially, as its twin.
-    float alone[2] = {};
-    string->process(&alone[0], 1);
-    string_twin->process(&alone[1], 1);
-    CHECK(bits(alone[0]) == bits(alone[1]));
-    // A part declared twice: another cluster whose owner says it holds the key's tail.
-    {
+    REQUIRE(bridge.key->init(arena, bs) == Status::ok);
+    REQUIRE(string.key->init(arena, ss) == Status::ok);
+    REQUIRE(chord.key->init(arena, cs) == Status::ok);
+    cap.add(bridge.cluster().capacity()).add(string.cluster().capacity());
+    // A part declared twice: another cluster whose owner says it holds a bridge, or the key's tail; and what
+    // no one else holds, taken.
+    const auto refused_beside = [&](auto& seat, const void* part, bool held) {
       Side<TestType> side(200.0, bound);
-      const void* const tail[1] = {&std::as_const(*bridge).tail()};
+      const void* const holds[1] = {part};
       auto wide = cap;
       wide.objects += 1;
-      oj.job.dissolve();
-      OwnedJob<TestType> shared(wide);
-      REQUIRE(bridge->join(shared.job) == 0);
-      REQUIRE(shared.job.prepare() == Status::ok);
-      REQUIRE(shared.job.add_cluster(side.cl(), static_cast<pm::NoJobHooks*>(nullptr), tail) == 1);
-      CHECK(shared.job.prepare() == Status::invalid_argument);
-    }
-    CHECK_FALSE(bridge->joined());
-    CHECK_FALSE(bridge->outputs_deferred());
+      OwnedJob<TestType> shared(wide.add(side.cl().capacity()));
+      for (const Place at : {Place::claimed, Place::whole}) {
+        INFO("stepped whole " << (at == Place::whole));
+        REQUIRE(shared.job.add_cluster(side.cl(), static_cast<pm::NoJobHooks*>(nullptr), holds) == 0);
+        REQUIRE(seat.list(shared.job, at) == (at == Place::whole ? 0 : 1));
+        CHECK(shared.job.prepare() == (held ? Status::invalid_argument : Status::ok));
+        shared.job.dissolve();
+      }
+    };
+    refused_beside(bridge, &std::as_const(*bridge.key).tail(), true);
+    refused_beside(bridge, &std::as_const(*bridge.key).bridge(), true);
+    refused_beside(chord, &std::as_const(*chord.key).bridge(), true);
+    refused_beside(bridge, &std::as_const(*chord.key).bridge(), false);
+    CHECK_FALSE(bridge.key->joined());
+    CHECK_FALSE(bridge.key->outputs_deferred());
     // init(), unbind_executor() and the end of a key: the job dissolved.
+    OwnedJob<TestType> oj(cap);
     const auto listed = [&] {
-      REQUIRE(bridge->join(oj.job) == 0);
-      REQUIRE(string->join(oj.job) == 1);
-      REQUIRE(chord->join_whole(oj.job, &unit));
+      REQUIRE(bridge.list(oj.job, Place::main) == 0);
+      REQUIRE(string.list(oj.job, Place::claimed) == 1);
+      REQUIRE(chord.list(oj.job, Place::whole) == 0);
       REQUIRE(oj.job.prepare() == Status::ok);
     };
     listed();
-    bridge->unbind_executor();
+    bridge.key->unbind_executor();
     CHECK(oj.job.clusters() == 0);
     listed();
     pm::HeapArena second(String::required_bytes(ss));
-    REQUIRE(string->init(second, ss) == Status::ok);
+    REQUIRE(string.key->init(second, ss) == Status::ok);
     CHECK(oj.job.clusters() + oj.job.wholes() == 0);
     listed();
-    chord.reset();
+    chord.key.reset();
     CHECK(oj.job.clusters() + oj.job.wholes() == 0);
-    CHECK_FALSE(bridge->joined());
+    CHECK_FALSE(bridge.key->joined());
+  }
+}
+
+// Claim: a BridgeKey's radiation telemetry has its serial twin's bits where some jobs and calls record it and
+// others skip it, whatever comes between open_job() and the job, and where a call's own job is refused and
+// its samples step serially. A pressure is a difference from the sample before, so the first one recorded
+// after samples that skipped it needs the velocities of just before its step (ready_radiation): a process()
+// call between open_job() and run_job() moves them. Method: a key with the volume-velocity output, which
+// computes the radiation only where it is recorded, at a bound of 4 (its outputs trail) and of 1, and its
+// twin, struck; 120 rounds of open_job(), a process() call of 0 to 5 samples alone and a job of 1 to 8; then
+// 60 calls of 8 samples through jobs of its own, half of them outside a block, where the job is refused; each
+// job and call recording or not by a draw; exact bits of the output and of both mics' pressures. Coverage:
+// recording after a job or call that did not, and the other way round.
+TEMPLATE_TEST_CASE("a BridgeKey's radiation is exact across jobs and calls that skip it", "[multi]", float,
+                   double) {
+  using Bridge = pm::BridgeKey<TestType>;
+  for (const int bound : {4, 1}) {
+    INFO("participant bound " << bound);
+    LoneExecutor ex(bound);
+    pm::BridgeKeySpec bs = pm::default_bridge_key(84, kFs);
+    bs.output = pm::BridgeKeyOutput::volume_velocity;
+    bs.key.max_participants = bound;
+    pm::HeapArena arena(2 * Bridge::required_bytes(bs));
+    auto key = std::make_unique<Bridge>();
+    auto twin = std::make_unique<Bridge>();
+    for (Bridge* k : {key.get(), twin.get()}) {
+      REQUIRE(k->init(arena, bs) == Status::ok);
+      REQUIRE(k->strike_velocity(100.0));
+    }
+    OwnedJob<TestType> oj(
+        room_for<TestType>({&std::as_const(*key).cluster()}, bound, 0, 0, Bridge::kJobObjects));
+    REQUIRE(key->join(oj.job) == 0);
+    REQUIRE(oj.job.prepare() == Status::ok);
+    REQUIRE(oj.job.template bind_executor<SpinWait>(ex) == Status::ok);
+    std::mt19937 rng(77U + static_cast<unsigned>(bound));
+    float out[2][8] = {};
+    float pressure[2][2][8] = {};  // per key and mic
+    pm::BridgeKeyTelemetry record[2];
+    for (int k = 0; k < 2; ++k)
+      for (int m = 0; m < 2; ++m) record[k].radiation[m] = pressure[k][m];
+    int starts = 0, stops = 0, sounding = 0;
+    for (int round = 0; round < 120; ++round) {
+      INFO("round " << round);
+      const bool job_records = (rng() & 1U) != 0;
+      const bool alone_records = (rng() & 1U) != 0;
+      const int alone = static_cast<int>(rng() % 6U);
+      key->open_job(out[0], nullptr, job_records ? &record[0] : nullptr);
+      key->process(nullptr, nullptr, alone, alone_records ? &record[0] : nullptr);
+      twin->process(nullptr, nullptr, alone, alone_records ? &record[1] : nullptr);
+      const int left = std::as_const(*key).cluster().samples_to_tick();
+      const int n = std::min(left, 1 + static_cast<int>(rng() % 8U));
+      REQUIRE(one_job(ex, oj.job, n, bound, round % 3 == 0) == Status::ok);
+      twin->process(out[1], nullptr, n, job_records ? &record[1] : nullptr);
+      for (int i = 0; i < n; ++i) {
+        REQUIRE(bits(out[0][i]) == bits(out[1][i]));
+        for (int m = 0; m < 2; ++m) REQUIRE(bits(pressure[0][m][i]) == bits(pressure[1][m][i]));
+        sounding += pressure[1][0][i] != 0.0f ? 1 : 0;
+      }
+      starts += alone > 0 && job_records && !alone_records ? 1 : 0;
+      stops += alone > 0 && !job_records && alone_records ? 1 : 0;
+    }
+    CHECK(starts > 10);
+    CHECK(stops > 10);
+    CHECK(sounding > 100);
+    // Through jobs of its own (unbinding takes it out of the job of several).
+    key->unbind_executor();
+    REQUIRE(key->template bind_executor<SpinWait>(ex) == Status::ok);
+    bool before = false;
+    int refused_starts = 0;
+    for (int round = 0; round < 60; ++round) {
+      INFO("jobs of its own, round " << round);
+      const bool records = (rng() & 1U) != 0;
+      const bool outside = (rng() & 1U) != 0;
+      if (!outside) REQUIRE(ex.begin_block(~std::uint64_t{0}, bound) == Status::ok);
+      key->process(out[0], nullptr, 8, records ? &record[0] : nullptr);
+      if (!outside) ex.end_block();
+      REQUIRE(key->last_job_status() == (outside ? Status::not_ready : Status::ok));
+      twin->process(out[1], nullptr, 8, records ? &record[1] : nullptr);
+      for (int i = 0; i < 8; ++i) {
+        REQUIRE(bits(out[0][i]) == bits(out[1][i]));
+        for (int m = 0; m < 2; ++m) REQUIRE(bits(pressure[0][m][i]) == bits(pressure[1][m][i]));
+      }
+      refused_starts += outside && records && !before ? 1 : 0;
+      before = records;
+    }
+    CHECK(refused_starts > 2);
   }
 }
 
@@ -1022,7 +1442,14 @@ TEMPLATE_TEST_CASE("the assemblies in a job of several clusters: join, join_whol
 namespace {
 
 /// How a member stands in the job.
-enum class Role : std::uint8_t { driver, trailing, whole };
+enum class Role : std::uint8_t {
+  driver,    ///< per sample, its hooks without a trail (HookLog)
+  trailing,  ///< per sample, its output made by its hooks' trailing unit (MixHooks)
+  whole,     ///< stepped whole by a unit (MixUnit)
+  bare,      ///< stepped whole by itself (add_whole's second form): nothing mixed
+};
+/// Stepped whole, by a unit or by itself.
+constexpr bool is_whole(Role r) { return r == Role::whole || r == Role::bare; }
 
 /// A member's output, one double per sample (string 0's boundary velocity times a gain), added into the job's
 /// mix by after_job: the hooks of a per-sample member (captured at the sample's end, made by the trail) and
@@ -1030,8 +1457,8 @@ enum class Role : std::uint8_t { driver, trailing, whole };
 /// counts its calls, and those with Audit on, for the case to hold against the jobs it ran.
 template <class T>
 struct MixPart {
-  const PlanScene<T>* scene = nullptr;
-  double gain = 1.0;
+  const PlanScene<T>* scene = nullptr;   ///< the member's scene
+  double gain = 1.0;                     ///< its gain in the mix
   double* mix = nullptr;                 ///< the job's mix, [kControlPeriod], or null: nothing mixed
   double seen[pm::kControlPeriod] = {};  ///< the captures
   double out[pm::kControlPeriod] = {};   ///< the member's output
@@ -1039,6 +1466,7 @@ struct MixPart {
   int mixed_audited = 0;                 ///< those with Audit on
   int made = 0;                          ///< samples of the output made: the trail's, or the whole unit's
   int made_audited = 0;                  ///< those with Audit on
+  /// The output now: string 0's boundary velocity.
   [[nodiscard]] double output() const noexcept PM_NONBLOCKING {
     return static_cast<double>(scene->strings[0]->v_b());
   }
@@ -1058,16 +1486,20 @@ struct MixPart {
       for (int s = 0; s < samples; ++s) mix[s] += gain * out[s];
   }
 };
+/// A per-sample member's output (pm::TrailingJobHooks): its driver captures it, its trailing unit makes it.
 template <class T>
 struct MixHooks : pm::NoJobHooks, MixPart<T> {
+  /// The capture of sample s, on the member's driver.
   template <bool Audit>
   void at_sample_end(int s) noexcept PM_NONBLOCKING {
     this->seen[s] = this->output();
   }
+  /// Sample s of the output, on the trailing unit's participant.
   template <bool Audit>
   void trail(int s) noexcept PM_NONBLOCKING {
     this->template make<Audit>(s, this->seen[s]);
   }
+  /// The output mixed, on participant 0.
   template <bool Audit>
   void after_job(int samples) noexcept PM_NONBLOCKING {
     this->template add<Audit>(samples);
@@ -1078,18 +1510,22 @@ struct MixHooks : pm::NoJobHooks, MixPart<T> {
 template <class T>
 struct MixTrail : MixPart<T> {
   const MixHooks<T>* of = nullptr;  ///< the member's hooks, whose captures it reads
+  /// Sample s of its output.
   template <bool Audit>
   void trail(int s) noexcept PM_NONBLOCKING {
     this->template make<Audit>(s, of->seen[s]);
   }
+  /// Its output mixed, on participant 0.
   template <bool Audit>
   void after_job(int samples) noexcept PM_NONBLOCKING {
     this->template add<Audit>(samples);
   }
 };
+/// The output of a member stepped whole (pm::WholeJobUnit), made as it is stepped.
 template <class T>
 struct MixUnit : MixPart<T> {
-  Cluster<T>* cluster = nullptr;
+  Cluster<T>* cluster = nullptr;  ///< the member's cluster
+  /// The job's samples, by the cluster's serial step.
   template <bool Audit>
   void run(int samples) noexcept PM_NONBLOCKING {
     for (int s = 0; s < samples; ++s) {
@@ -1097,6 +1533,7 @@ struct MixUnit : MixPart<T> {
       this->template make<Audit>(s, this->output());
     }
   }
+  /// The output mixed, on participant 0.
   template <bool Audit>
   void after_job(int samples) noexcept PM_NONBLOCKING {
     this->template add<Audit>(samples);
@@ -1106,11 +1543,12 @@ struct MixUnit : MixPart<T> {
 /// One member of a crew: a scene the job steps (b), its serial twin (a), its role, and what the job calls.
 template <class T>
 struct Member {
-  std::unique_ptr<PlanScene<T>> a, b;
-  Role role = Role::driver;
-  HookLog log;        ///< a driver's hooks (no trail)
-  MixHooks<T> hooks;  ///< a trailing member's
-  MixUnit<T> unit;    ///< a whole member's
+  std::unique_ptr<PlanScene<T>> a;  ///< the serial twin's scene
+  std::unique_ptr<PlanScene<T>> b;  ///< the job's
+  Role role = Role::driver;         ///< its role
+  HookLog log;                      ///< a driver's hooks (no trail)
+  MixHooks<T> hooks;                ///< a trailing member's
+  MixUnit<T> unit;                  ///< a whole member's
 
   /// Both twins built with a participant bound of `bound`: b's board split and two of its strings, one more a
   /// unit, where `split`; a trailing unit in b's plan.
@@ -1132,9 +1570,11 @@ struct Member {
   /// Listed in `job` by its role. The index of a per-sample member, 0 for a whole one; -1: refused.
   int list(MultiClusterJob<T>& job) {
     if (role == Role::whole) return job.add_whole(b->cl(), &unit) ? 0 : -1;
+    if (role == Role::bare) return job.add_whole(b->cl()) ? 0 : -1;
     if (role == Role::trailing) return job.add_cluster(b->cl(), &hooks);
     return job.add_cluster(b->cl(), &log);
   }
+  /// Both twins' states alike, bit for bit.
   [[nodiscard]] bool same() const { return pmtest::plan::same_bits(a->snapshot(), b->snapshot()); }
 };
 
@@ -1142,21 +1582,23 @@ struct Member {
 
 // Claim: a job of several clusters gives each member the bits of its serial twin (every state, the contacts'
 // and the audit's, signed zeros included), whatever its role (participant 0's driver, a claimed driver, its
-// outputs in a trailing unit or not, a cluster stepped whole), with the hooks around each of its samples, its
-// staged inputs at their samples and its clock its own; and participant 0 mixes the units' outputs in plan
-// order: each claimed driver's own trailing unit, each whole cluster and each further trailing unit
-// (add_trailing) in the order they were listed, the main cluster's last. Every unit's work and mix is called
-// once per job, with the job's Audit. And each per-sample member's units have the preferred owners of its own
-// jobs (LPT's, by their costs) at every cap. Method: five PlanScene twins, the job's split and in the strings
-// form, their clocks started apart, in jobs of random length, cap and Audit through the serial executor
-// (SerialSync and SpinWait) and an executor of 8 whose workers never come, 1,200 samples each; exact bits;
-// the mix against the twins' outputs added in plan order, another order shown to differ; the preference maps
-// read entry by entry, some of them shown to differ from the ones the protocol's init() leaves (the units in
-// order).
+// outputs in a trailing unit or not, a cluster stepped whole by a unit or by itself), with the hooks around
+// each of its samples, its staged inputs at their samples and its clock its own, a whole one's crossing ticks
+// inside a job; and participant 0 mixes the units' outputs in plan order: each claimed driver's own trailing
+// unit, each whole cluster and each further trailing unit (add_trailing) in the order they were listed, the
+// main cluster's last. Every unit's work and mix is called once per job, with the job's Audit. And each
+// per-sample member's units have the preferred owners of its own jobs (LPT's, by their costs) at every cap.
+// Method: six PlanScene twins, one claimed cluster's parts in rows and the other members' split and in the
+// strings form, their clocks started apart, in jobs of random length, cap and Audit through the serial
+// executor (SerialSync and SpinWait) and an executor of 8 whose workers never come, 1,200 samples each; exact
+// bits; the mix against the twins' outputs added in plan order, another order shown to differ; the preference
+// maps read entry by entry, some of them shown to differ from the ones the protocol's init() leaves (the
+// units in order).
 TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits, the mix in plan order",
                    "[multi]", float, double) {
-  constexpr int kMembers = 5;
-  constexpr Role kRoles[kMembers] = {Role::trailing, Role::driver, Role::whole, Role::trailing, Role::whole};
+  constexpr int kMembers = 6;
+  constexpr Role kRoles[kMembers] = {Role::trailing, Role::driver, Role::whole,
+                                     Role::trailing, Role::whole,  Role::bare};
   for (int run = 0; run < 3; ++run) {
     INFO("executor " << run);
     SerialExecutor serial;
@@ -1165,17 +1607,17 @@ TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits,
     MixTrail<TestType> further;  // a further trailing unit of member 3, listed after every member
     typename MultiClusterJob<TestType>::Capacity cap;
     cap.max_participants = 8;
-    cap.whole = 2;
+    cap.whole = 3;
     cap.trailing = 1;
     double mix[pm::kControlPeriod] = {};
     std::mt19937 rng(300U + static_cast<unsigned>(run));
     for (int i = 0; i < kMembers; ++i) {
       Member<TestType>& x = m[static_cast<std::size_t>(i)];
-      x.build(8, kRoles[i], i % 2 == 0);
+      x.build(8, kRoles[i], i != 1);
       x.hooks.gain = x.unit.gain = 1.0 / (3.0 + 4.0 * i);
       x.hooks.mix = x.unit.mix = mix;
       for (PlanScene<TestType>* s : {x.a.get(), x.b.get()}) s->cl().set_sample_time(7 * i - 11);
-      if (kRoles[i] != Role::whole) cap.add(x.b->cl().capacity());
+      if (!is_whole(kRoles[i])) cap.add(x.b->cl().capacity());
     }
     further.of = &m[3].hooks;
     further.gain = 0.17;
@@ -1184,11 +1626,11 @@ TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits,
     for (Member<TestType>& x : m) REQUIRE(x.list(oj.job) >= 0);
     REQUIRE(oj.job.add_trailing(2, &further));  // member 3 is the job's cluster 2
     REQUIRE(oj.job.prepare() == Status::ok);
-    // The mix's order, each unit's output by its member: the listed units (member 1 mixes nothing), then
+    // The mix's order, each unit's output by its member: the listed units (members 1 and 5 mix nothing), then
     // member 0's trail, the main cluster's.
     struct Mixed {
-      int member;
-      const MixPart<TestType>* part;
+      int member;                     // whose output
+      const MixPart<TestType>* part;  // the unit that makes and mixes it
     };
     const Mixed order[5] = {
         {2, &m[2].unit}, {3, &m[3].hooks}, {4, &m[4].unit}, {3, &further}, {0, &m[0].hooks}};
@@ -1196,7 +1638,7 @@ TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits,
     int index = 0;
     int moved = 0;
     for (Member<TestType>& x : m) {
-      if (x.role == Role::whole) continue;
+      if (is_whole(x.role)) continue;
       for (int t = 0; t < pm::kJobTables; ++t) {
         const auto table = static_cast<pm::JobTable>(t);
         const auto units = static_cast<std::uint32_t>(x.b->cl().job_plan().table_units(table));
@@ -1218,10 +1660,13 @@ TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits,
     int other_order = 0;
     int staged = 0;
     int jobs = 0, audited_jobs = 0, audited_samples = 0;
+    int crossed = 0;  // jobs in which a cluster stepped whole passed its tick
     for (int done = 0; done < 1200;) {
       int n = pm::kControlPeriod;
-      for (Member<TestType>& x : m) n = std::min(n, x.b->cl().samples_to_tick());
+      for (Member<TestType>& x : m)
+        if (!is_whole(x.role)) n = std::min(n, x.b->cl().samples_to_tick());
       n = 1 + static_cast<int>(rng() % static_cast<unsigned>(n));
+      for (Member<TestType>& x : m) crossed += is_whole(x.role) && n > x.b->cl().samples_to_tick() ? 1 : 0;
       const int cap_n = 1 + static_cast<int>(rng() % static_cast<unsigned>(ex.max_participants()));
       const bool audit = (rng() & 1U) != 0;
       for (int i = 0; i < kMembers; ++i) {
@@ -1275,6 +1720,7 @@ TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits,
     }
     CHECK(other_order > 0);
     CHECK(staged > 0);
+    CHECK(crossed > 0);
     CHECK(audited_jobs > 0);
     CHECK(audited_jobs < jobs);
   }
@@ -1286,36 +1732,42 @@ TEMPLATE_TEST_CASE("a job of several clusters gives each its serial twin's bits,
 
 namespace {
 
-/// Counts of what one fuzz run did, for its coverage checks.
+/// What fuzz runs did, by kind, for the cases' coverage checks.
+enum class Did : int {
+  job,             ///< a job that ran
+  whole_job,       ///< ... with a cluster stepped whole among its members
+  crowd,           ///< ... of all three members
+  refused_job,     ///< a run_job refused
+  list,            ///< a member listed
+  refused_list,    ///< a listing refused: no room, or in the job already
+  prepare,         ///< the job prepared
+  stale_prepare,   ///< its prepare() refused: no per-sample cluster
+  bind,            ///< the job bound
+  refused_bind,    ///< a binding refused
+  unbind,          ///< the job's binding dropped
+  own_bind,        ///< a member asked to take an executor of its own
+  member_prepare,  ///< a member's cluster prepared again
+  rebuild,         ///< a member's cluster initialized again
+  destroy,         ///< a member destroyed and made anew
+  dissolve,        ///< dissolve()
+  init,            ///< the job initialized again, or replaced
+  input,           ///< an input staged for a sample before its cluster's next tick
+  late_input,      ///< ... at the tick or past it: no job reaches it until the clock moves
+  refused_input,   ///< an input for a cluster stepped whole: refused
+  alone,           ///< a member stepped serially between two jobs
+  clock,           ///< a member's clock set
+  map,             ///< new preferred owners for a member
+  refused_map,     ///< ... of a job unprepared, or of a cluster it steps whole: refused
+  count            ///< the number of kinds
+};
+/// How often each kind of thing was done.
 struct FuzzCounts {
-  int jobs = 0, refused_jobs = 0, lists = 0, refused_lists = 0, prepares = 0, stale_prepares = 0;
-  int member_prepares = 0, binds = 0, refused_binds = 0, unbinds = 0, rebuilds = 0, destroys = 0;
-  int dissolves = 0, inputs = 0, late_inputs = 0, alone = 0, clocks = 0, maps = 0, inits = 0;
-  int own_binds = 0, whole_jobs = 0, crowds = 0;  // crowds: jobs of three members
-
+  int of[static_cast<std::size_t>(Did::count)] = {};  ///< by Did
+  /// One more of kind `what`.
+  void one(Did what) { ++of[static_cast<std::size_t>(what)]; }
+  /// The counts of `o` added.
   void add(const FuzzCounts& o) {
-    jobs += o.jobs;
-    refused_jobs += o.refused_jobs;
-    lists += o.lists;
-    refused_lists += o.refused_lists;
-    prepares += o.prepares;
-    stale_prepares += o.stale_prepares;
-    member_prepares += o.member_prepares;
-    binds += o.binds;
-    refused_binds += o.refused_binds;
-    unbinds += o.unbinds;
-    rebuilds += o.rebuilds;
-    destroys += o.destroys;
-    dissolves += o.dissolves;
-    inputs += o.inputs;
-    late_inputs += o.late_inputs;
-    alone += o.alone;
-    clocks += o.clocks;
-    maps += o.maps;
-    inits += o.inits;
-    own_binds += o.own_binds;
-    whole_jobs += o.whole_jobs;
-    crowds += o.crowds;
+    for (std::size_t k = 0; k < std::size(of); ++k) of[k] += o.of[k];
   }
 };
 
@@ -1342,7 +1794,7 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   std::vector<std::unique_ptr<Member<T>>> m;
   const auto member = [&](int i) {
     auto x = std::make_unique<Member<T>>();
-    x->build(kBound, static_cast<Role>(draw(3)), draw(2) == 0);
+    x->build(kBound, static_cast<Role>(draw(4)), draw(2) == 0);
     return i < 0 ? nullptr : std::move(x);
   };
   for (int i = 0; i < kMembers; ++i) m.push_back(member(i));
@@ -1384,7 +1836,7 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   const auto list_member = [&](int k) {
     const auto sk = static_cast<std::size_t>(k);
     Member<T>& y = *m[sk];
-    const bool whole = y.role == Role::whole;
+    const bool whole = is_whole(y.role);
     const bool fits = listed[sk] == -2 && (whole ? wholes() < 2 : per_sample() < 2);
     const int index = per_sample();
     const int got = y.list(*job);
@@ -1394,14 +1846,14 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       if (!whole) REQUIRE(got == index);
       prepared = false;
     }
-    ++(fits ? n.lists : n.refused_lists);
+    n.one(fits ? Did::list : Did::refused_list);
     REQUIRE(y.b->cl().in_multi_cluster_job() == (listed[sk] != -2));
   };
   const auto prepare_job = [&] {
     const Status want = per_sample() > 0 ? Status::ok : Status::not_ready;
     REQUIRE(job->prepare() == want);
     prepared = want == Status::ok;
-    ++(prepared ? n.prepares : n.stale_prepares);
+    n.one(prepared ? Did::prepare : Did::stale_prepare);
   };
   // Bound to one of the executors: the pool half the time, where there is one.
   const auto bind_job = [&] {
@@ -1416,7 +1868,7 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
     const Status want = !prepared ? Status::not_ready : e == 2 ? Status::invalid_argument : Status::ok;
     REQUIRE(got == want);
     if (got == Status::ok) bound_to = e;
-    ++(got == Status::ok ? n.binds : n.refused_binds);
+    n.one(got == Status::ok ? Did::bind : Did::refused_bind);
   };
   // One job, its length and cap in range or just out of it, short of a staged input now and then.
   const auto run_job = [&] {
@@ -1440,7 +1892,7 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
     const Status got = audit ? job->template run_job<true>(len, c) : job->template run_job<false>(len, c);
     e.end_block();
     REQUIRE(got == want);
-    ++(got == Status::ok ? n.jobs : n.refused_jobs);
+    n.one(got == Status::ok ? Did::job : Did::refused_job);
     // An input staged past the next tick refuses every job until its member's clock stands early enough in
     // a period: moved there, on both twins.
     for (int k = 0; need > left && k < kMembers; ++k) {
@@ -1451,8 +1903,8 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
     }
     if (got == Status::ok) {
       REQUIRE(job->last_fault() == Status::ok);
-      n.whole_jobs += wholes() > 0 ? 1 : 0;
-      n.crowds += per_sample() + wholes() == kMembers ? 1 : 0;
+      if (wholes() > 0) n.one(Did::whole_job);
+      if (per_sample() + wholes() == kMembers) n.one(Did::crowd);
       for (int k = 0; k < kMembers; ++k) {
         Member<T>& y = *m[static_cast<std::size_t>(k)];
         if (listed[static_cast<std::size_t>(k)] == -2) continue;
@@ -1489,13 +1941,13 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
     } else if (op < 65) {
       job->unbind_executor();
       bound_to = -1;
-      ++n.unbinds;
+      n.one(Did::unbind);
     } else if (op < 71) {
       // A member prepared again: the job stale.
       REQUIRE(x.a->cl().prepare() == Status::ok);
       REQUIRE(x.b->cl().prepare() == Status::ok);
       if (listed[si] != -2) prepared = false;
-      ++n.member_prepares;
+      n.one(Did::member_prepare);
     } else if (op < 78) {
       // An input for a sample of a member's next job.
       const int s = draw(8) == 0 ? pm::kControlPeriod - 1 : draw(x.b->cl().samples_to_tick());
@@ -1504,7 +1956,11 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
         REQUIRE(x.b->cl().stage_bank_effort(s, 0, 1, 0.03) == Status::ok);
         pending[i][s] += 0.03;
         late[i] = s;
-        ++(s < x.b->cl().samples_to_tick() ? n.inputs : n.late_inputs);
+        n.one(s < x.b->cl().samples_to_tick() ? Did::input : Did::late_input);
+      } else if (listed[si] == -1) {  // stepped whole: no driver would add it
+        REQUIRE(x.b->cl().stage_bank_effort(s, 0, 1, 0.03) == Status::invalid_argument);
+        REQUIRE(x.b->cl().staged_inputs() == 0);
+        n.one(Did::refused_input);
       }
     } else if (op < 84) {
       // The member stepped alone between two jobs, and events: as its twin. (Its staged inputs wait.)
@@ -1515,12 +1971,12 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       x.b->events(t);
       serial_steps(x.a->cl(), len, audit);
       serial_steps(x.b->cl(), len, audit);
-      ++n.alone;
+      n.one(Did::alone);
     } else if (op < 87) {
       const std::int64_t t = static_cast<std::int64_t>(draw(200)) - 100;
       x.a->cl().set_sample_time(t);
       x.b->cl().set_sample_time(t);
-      ++n.clocks;
+      n.one(Did::clock);
     } else if (op < 89) {
       // A member takes no executor of its own; a cluster in no job does (and is then listed nowhere).
       const Status got = x.b->cl().template bind_executor<SpinWait>(lone);
@@ -1529,7 +1985,7 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
         REQUIRE(x.list(*job) == -1);
         x.b->cl().unbind_executor();
       }
-      ++n.own_binds;
+      n.one(Did::own_bind);
     } else if (op < 93) {
       // New preferred owners for a member's rows: any permutation gives the same bits.
       if (prepared && listed[si] >= 0) {
@@ -1541,7 +1997,14 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
                                          static_cast<std::uint32_t>(units)};
         REQUIRE(job->set_preference(listed[si], pm::JobTable::apply, 2, order, starts) == Status::ok);
         if (units > 0) REQUIRE(job->preference(listed[si], pm::JobTable::apply, 2, 0) == order[0]);
-        ++n.maps;
+        n.one(Did::map);
+      } else {
+        // None of an unprepared job, nor of a cluster it does not step per sample.
+        const int none = !prepared ? 0 : draw(2) == 0 ? -1 : job->clusters();
+        const std::uint32_t starts[2] = {0, 0};
+        REQUIRE(job->set_preference(none, pm::JobTable::apply, 1, {}, starts) == Status::invalid_argument);
+        REQUIRE(job->preference(none, pm::JobTable::apply, 1, 0) == ~std::uint32_t{0});
+        n.one(Did::refused_map);
       }
     } else if (op < 95) {
       // A member's init() again: out of the job, which is dissolved.
@@ -1550,7 +2013,7 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       x.b->rebuild_cluster();
       drop_inputs(i);
       if (was) gone();
-      ++n.rebuilds;
+      n.one(Did::rebuild);
     } else if (op < 97) {
       // A member destroyed, and another in its place.
       const bool was = listed[si] != -2;
@@ -1558,11 +2021,11 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       if (was) gone();
       m[si] = member(i);
       drop_inputs(i);
-      ++n.destroys;
+      n.one(Did::destroy);
     } else if (op < 98) {
       job->dissolve();
       gone();
-      ++n.dissolves;
+      n.one(Did::dissolve);
     } else {
       // The job initialized again on a new arena, or replaced by a new one.
       auto next = std::make_unique<pm::HeapArena>(MultiClusterJob<T>::required_bytes(cap));
@@ -1574,7 +2037,7 @@ FuzzCounts multi_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       arena = std::move(next);
       gone();
       bound_to = -1;
-      ++n.inits;
+      n.one(Did::init);
     }
     REQUIRE(job->prepared() == prepared);
     REQUIRE(job->executor_bound() == (bound_to >= 0));
@@ -1606,28 +2069,10 @@ TEMPLATE_TEST_CASE(
   FuzzCounts all;
   for (int s = 0; s < seeds; ++s)
     all.add(multi_fuzz<TestType, NoPool>(1200U + static_cast<unsigned>(s), steps, nullptr, [] {}));
-  CHECK(all.jobs > 0);
-  CHECK(all.refused_jobs > 0);
-  CHECK(all.lists > 0);
-  CHECK(all.refused_lists > 0);
-  CHECK(all.prepares > 0);
-  CHECK(all.stale_prepares > 0);
-  CHECK(all.member_prepares > 0);
-  CHECK(all.binds > 0);
-  CHECK(all.refused_binds > 0);
-  CHECK(all.unbinds > 0);
-  CHECK(all.rebuilds > 0);
-  CHECK(all.destroys > 0);
-  CHECK(all.dissolves > 0);
-  CHECK(all.inputs > 0);
-  CHECK(all.late_inputs > 0);
-  CHECK(all.alone > 0);
-  CHECK(all.clocks > 0);
-  CHECK(all.maps > 0);
-  CHECK(all.inits > 0);
-  CHECK(all.own_binds > 0);
-  CHECK(all.whole_jobs > 0);
-  CHECK(all.crowds > 0);
+  for (std::size_t k = 0; k < std::size(all.of); ++k) {
+    INFO("kind " << k << " of Did");
+    CHECK(all.of[k] > 0);
+  }
 }
 
 // Claim: the misuse fuzz with the test pool's threads among the executors (the hooked spin policy, every
@@ -1668,8 +2113,9 @@ TEMPLATE_TEST_CASE("misuse fuzz of a job of several clusters, with threads: stra
     WARN("misuse fuzz with threads, seed "
          << s << ": " << rounds << " round(s) of " << steps << " operations; worker units "
          << count(&pmtest::pool::Counts::units) << ", straggler holds "
-         << count(&pmtest::pool::Counts::straggles) << "; last round: jobs " << n.jobs
-         << ", of three clusters " << n.crowds);
+         << count(&pmtest::pool::Counts::straggles) << "; last round: jobs "
+         << n.of[static_cast<std::size_t>(Did::job)] << ", of three clusters "
+         << n.of[static_cast<std::size_t>(Did::crowd)]);
     CHECK(count(&pmtest::pool::Counts::units) > 0);
     CHECK(count(&pmtest::pool::Counts::straggles) > 0);
     CHECK(count(&pmtest::pool::Counts::straggler_units) == 0);

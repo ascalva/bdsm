@@ -490,7 +490,7 @@ struct StringKeyPart {
 /// its volume weights, so that the proxy is the segment's vertical velocity, and no FDN, the elements'
 /// drive still recorded.
 /// With `proxy`, the volume-velocity output instead of the mics, and the radiation recorded on every
-/// other call only, so that the radiation's carry is primed after calls that skipped it (begin_call).
+/// other call only, so that the radiation's carry is primed after calls that skipped it (ready_radiation).
 /// Its run() without buffers writes no output but the same telemetry: what a call computes follows
 /// its telemetry (the radiation, the volume velocity), and the parts must compute alike. Without
 /// telemetry it records none (the job lockstep's calls, both twins alike).

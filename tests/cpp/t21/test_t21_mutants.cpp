@@ -31,9 +31,8 @@
 //            ranges are counted (the apply's)                        with delays (the hooked spin policy)
 //   [M21]    the trailing output unit reads the live board, not      Leg A at every P: the wired key's
 //            its sample's capture                                    outputs; ThreadSanitizer at P >= 2
-//   [M23]    a split string's port-range units skip its segment's    Leg A at every P: the strings whose
-//   lanes
-//            padding                                                 are -0, under flush-to-zero
+//   [M23]    a split string's port-range units skip its segment's    Leg A at every P: strings with lanes of
+//            padding                                                 -0, under flush-to-zero
 //   [M24]    a split string's fused apply takes the free increment   Leg A at every P: plain jobs' second
 //            from dv, which a precomputed free pass did not store    sample
 //
@@ -290,8 +289,9 @@ TEST_CASE("t21 mutants: M21's check, the wired key's trailing outputs at P >= 2"
     CHECK(run("wired_key", Policy::spin, p, false, Audits::alternate, true).ok);
   }
 }
-// M23 and M24 are job-only code, wrong at every participant count: one serial run catches each. Plain jobs:
-// an audited one applies a split string whole, by its first unit, where neither mutation is.
+// M23 and M24 are job-only code, wrong at every participant count: one serial run catches each. Plain jobs,
+// whose applies run split: an audited one runs a split string's apply whole, in its first unit, so only the
+// half of M23 in the free pass would act there.
 TEST_CASE("t21 mutants: M23's check, split strings with lanes of -0 under flush-to-zero at P = 1",
           "[t21][mutant][M23]") {
   CHECK(run("subnormal_split", Policy::serial_sync, 1, true, Audits::plain, true).ok);

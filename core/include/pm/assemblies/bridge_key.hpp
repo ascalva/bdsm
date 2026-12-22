@@ -12,14 +12,16 @@
 //            FDN, the network's input booked as outside work) holds to the cluster's T3 bound
 //            (max_balance_error).
 // ENFORCED:  structural (the serial loop, the job's hooks and the trailing unit call one set of
-//            per-sample functions: begin_call, sample_energy, drive_tail, catch_hammers, end_sample and
-//            its pieces); test: test_assembly_process.cpp's "BridgeKey: the observer sees each output in
-//            double, the bits process() casts, and changes nothing", "the assemblies through jobs give
-//            the serial process()'s bits, serial executors" and its threaded twin, "an assembly whose
-//            host update fails inside a job keeps its per-sample work, as the serial twin" and its
-//            threaded twin; test_wire.cpp's "the combined audit closes per step: the cluster, its 32
-//            elements and the 32-line FDN", "the key's output is independent of the block size" and "the
-//            proxy skips radiate() unless the mics' radiation is recorded; the recording stays exact".
+//            functions: plan_call and ready_radiation, then per sample sample_energy, drive_tail,
+//            catch_hammers, end_sample and its pieces); test: test_assembly_process.cpp's "BridgeKey: the
+//            observer sees each output in double, the bits process() casts, and changes nothing", "the
+//            assemblies through jobs give the serial process()'s bits, serial executors" and its threaded
+//            twin, "an assembly whose host update fails inside a job keeps its per-sample work, as the
+//            serial twin" and its threaded twin; test_wire.cpp's "the combined audit closes per step: the
+//            cluster, its 32 elements and the 32-line FDN", "the key's output is independent of the block
+//            size" and "the proxy skips radiate() unless the mics' radiation is recorded; the recording
+//            stays exact"; test_multi_cluster.cpp's "a BridgeKey's radiation is exact across jobs and calls
+//            that skip it".
 // SEE:       ADR-0002 4 (the two-axis bridge), 5 (the high band and the FDN), 6 (sub-stepping);
 //            ADR-0003 4.9 (the output path trailing the cluster); assembly_process.hpp (the observer and
 //            the job path); cluster.hpp, cluster_job.hpp and job_plan.hpp (the cluster, its job and the
@@ -83,8 +85,9 @@
 //                                                                           end: after the balance
 //
 // While a job runs, then, the tail, the bridge's high-pass (HighBandDrive) and the mics' carry belong
-// to the unit, and the balance's running values to participant 0 after it; every other state is the
-// driver's and its units'. The bits are the serial process()'s: the same functions on the same values
+// to the unit (the driver readies the carry before the job's first sample, whose capture the unit waits
+// for), and the balance's running values to participant 0 after it; every other state is the driver's
+// and its units'. The bits are the serial process()'s: the same functions on the same values
 // (the captures are copies), each state's samples in order on one participant at a time. An unprepared
 // cluster (a host update that failed) still ends its samples, so its outputs go on as serially.
 
@@ -396,7 +399,8 @@ class BridgeKey {
   /// (nullable). With Audit, each step's combined energy balance (the cluster and the FDN,
   /// the network's input booked as outside work) is tracked, normalized as StringKey's.
   ///
-  /// Per call: begin_call (the call's buffers and what it computes; the radiation's carry primed).
+  /// Per call: plan_call (the call's buffers and what it computes), and before the first step
+  /// ready_radiation (the mics' carry primed after samples that skipped it).
   /// Per sample: the energy before the step (with Audit: sample_energy, the cluster's and the FDN's),
   /// the cluster's step, the FDN's drive and step (drive_tail), the catch (catch_hammers), then the
   /// mics, the outputs, the balance and the telemetry (end_sample). obs (nullable; the default
@@ -408,7 +412,8 @@ class BridgeKey {
   /// side is another participant's: begin_sample and stepped must not read the key's tail(), fdn_energy() or
   /// the bridge's drive(), which end_sample finds as the job's last sample left them. (The balance is made
   /// after the job, each sample's just before its end_sample, which finds max_balance_error() as the serial
-  /// loop's does.) A key that is not ready() calls no observer. Audio thread; real-time safe.
+  /// loop's does.) A key that is not ready() calls no observer. Real-time safe; on the audio thread, or on
+  /// the participant that steps the key whole in a job of several clusters (join_whole).
   ///
   /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
   /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
@@ -426,11 +431,12 @@ class BridgeKey {
       }
       return;
     }
-    const Call call = begin_call(out0, out1, tel);
+    const Call call = plan_call(out0, out1, tel);
     int k = 0;
     if (executor_bound())
       k = trailing_ ? run_through<Audit>(trailing_hooks_, call, obs, n)
                     : run_through<Audit>(hooks_, call, obs, n);
+    if (k < n) ready_radiation(call);  // the jobs' hooks do so themselves
     for (; k < n; ++k) {
       [[maybe_unused]] const double e0 = sample_energy<Audit>(call);
       observe_begin(obs, k, Audit);
@@ -510,13 +516,18 @@ class BridgeKey {
   static constexpr int kJobObjects = 2;
   /// List the key's cluster in `job` as stepped per sample, with the key's hooks (MultiClusterJob::
   /// add_cluster), its outputs in their trailing unit where the key's participant bound is above 1. Its
-  /// index there, or -1: a key not ready(), and as add_cluster refuses. The key must outlive its membership;
-  /// init(), unbind_executor() and the key's end dissolve the job.
+  /// index there, or -1: a key not ready(), and as add_cluster refuses. The job's samples go nowhere until
+  /// the first open_job. The key must outlive its membership; init(), unbind_executor() and the key's end
+  /// dissolve the job.
   int join(MultiClusterJob<T>& job) noexcept {
     if (!ready_) return -1;
     const void* const holds[kJobObjects] = {&board_, &tail_};
-    return trailing_ ? job.add_cluster(cluster_, &trailing_hooks_, holds)
-                     : job.add_cluster(cluster_, &hooks_, holds);
+    const int index = trailing_ ? job.add_cluster(cluster_, &trailing_hooks_, holds)
+                                : job.add_cluster(cluster_, &hooks_, holds);
+    // The buffers of the last process() call through jobs may be gone; and the hooks' plan (whether the FDN
+    // and the mics run) is this key's from the first job on.
+    if (index >= 0) open_job(nullptr, nullptr);
+    return index;
   }
   /// List it in `job` as stepped whole by `unit`, the caller's, whose run<Audit>(n) calls process<Audit> for
   /// the job's n samples (MultiClusterJob::add_whole). False: a key not ready(), and as add_whole refuses.
@@ -528,14 +539,13 @@ class BridgeKey {
   /// The key is stepped per sample in a job of several clusters (join()).
   [[nodiscard]] bool joined() const noexcept { return cluster_.joined_with(job_hooks()); }
   /// The buffers, telemetry and observer of the next job of the job the key has joined, as process()'s
-  /// arguments of those names, index 0 the job's first sample: call it before every run_job, since a call's
-  /// plan (begin_call) also readies the mics' carry (on a key in no job, the next process() call's, no more).
-  /// The observer sees the job's samples from the participant that drives the key, their ends as
-  /// outputs_deferred() says. Audio thread; real-time safe.
+  /// arguments of those names, index 0 the job's first sample: call it before each run_job whose samples go
+  /// somewhere new. The observer sees the job's samples from the participant that drives the key, their ends
+  /// as outputs_deferred() says. Audio thread; real-time safe.
   template <class Observer = NoSampleObserver>
   void open_job(float* out0, float* out1, const BridgeKeyTelemetry* tel = nullptr,
                 Observer* obs = nullptr) noexcept PM_NONBLOCKING {
-    const Call call = begin_call(out0, out1, tel);
+    const Call call = plan_call(out0, out1, tel);
     if (trailing_)
       open_hooks(trailing_hooks_, call, SampleObserverRef::of(obs));
     else
@@ -797,13 +807,14 @@ class BridgeKey {
   }
 
   // -- The per-sample work around the cluster's step --------------------------------------------------------
-  // process() runs, per call, begin_call; per sample: sample_energy (with Audit), the cluster's step,
-  // drive_tail, catch_hammers, then end_sample (the mics, the outputs, the balance and the telemetry).
-  // Each is a function so that every caller runs the same statements in the same order. They run on the
-  // audio thread, or, where the outputs trail, the unit's part of them on the participant that runs the
-  // unit; real-time safe, allocating nothing.
+  // process() runs, per call, plan_call and ready_radiation; per sample: sample_energy (with Audit), the
+  // cluster's step, drive_tail, catch_hammers, then end_sample (the mics, the outputs, the balance and the
+  // telemetry). Each is a function so that every caller runs the same statements in the same order. They run
+  // where the key is stepped (the audio thread; in a job of several clusters, the participant that claimed
+  // it) and, where the outputs trail, the unit's part of them on the participant that runs the unit;
+  // real-time safe, allocating nothing.
 
-  /// One process() call's buffers and what it computes for every one of its samples (begin_call).
+  /// One process() call's buffers and what it computes for every one of its samples (plan_call).
   struct Call {
     float* out0 = nullptr;                    ///< channel 0, or null
     float* out1 = nullptr;                    ///< channel 1, or null
@@ -818,10 +829,7 @@ class BridgeKey {
 
   /// The call's plan: its buffers, the ports, and what it computes per sample. The mics' radiation
   /// (O(mics N) per sample) runs only where it is heard or recorded, and the proxy (O(N)) likewise.
-  /// radiate() carries the previous step's velocities: after samples that skipped it, the carry is
-  /// primed from the velocities before this call's first step, the sum radiate() would have carried,
-  /// so the first pressure recorded is exact (radiating_ remembers whether the last sample ran it).
-  Call begin_call(float* out0, float* out1, const BridgeKeyTelemetry* tel) noexcept PM_NONBLOCKING {
+  Call plan_call(float* out0, float* out1, const BridgeKeyTelemetry* tel) const noexcept PM_NONBLOCKING {
     Call c;
     c.out0 = out0;
     c.out1 = out1;
@@ -833,9 +841,16 @@ class BridgeKey {
     c.want_radiation =
         c.mics || (tel != nullptr && (tel->radiation[0] != nullptr || tel->radiation[1] != nullptr));
     c.want_volume = !c.mics || (tel != nullptr && tel->volume != nullptr);
+    return c;
+  }
+  /// The mics' carry, for samples with plan c, on the thread that is about to step the first of them.
+  /// radiate() carries the previous step's velocities: after samples that skipped it, the carry is primed
+  /// from the velocities now, before that step, the sum radiate() would have carried, so the first pressure
+  /// recorded is exact (radiating_ remembers whether the last sample ran it). A job's hooks call it at the
+  /// job's first sample, not where the job is planned (open_job): the key may have stepped in between.
+  void ready_radiation(const Call& c) noexcept PM_NONBLOCKING {
     if (c.want_radiation && !radiating_) board_.prime_radiation();
     radiating_ = c.want_radiation;
-    return c;
   }
 
   /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
@@ -1083,21 +1098,23 @@ class BridgeKey {
 
   /// The key's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls them
   /// on the driver around each sample) at a participant bound of 1: the serial loop's per-sample
-  /// work, around the job's sample instead of step(). process() sets the call's plan (begin_call: its
+  /// work, around the job's sample instead of step(). process() sets the call's plan (plan_call: its
   /// buffers, telemetry and what it computes), its observer and (run_jobs) the job's first sample's index
   /// in the call, or open_job a job's of several clusters; the energy before the step and the caught energy
   /// pass from one hook to the next as the loop's locals do.
   struct JobHooks {
     BridgeKey* key = nullptr;  ///< the key (set where the key is made)
-    Call call{};               ///< the process() call's plan (begin_call)
+    Call call{};               ///< the process() call's plan (plan_call)
     int base = 0;              ///< the call's index of the running job's first sample
     SampleObserverRef obs{};   ///< the call's observer, or none
     double e0 = 0.0;           ///< the sample's energy before its step, the FDN's too (with Audit)
     double caught = 0.0;       ///< the energy the sample's catch booked
 
-    /// Before the sample (before its host update and clock): the audit's energy, the observer's begin.
+    /// Before the sample (before its host update and clock): the mics' carry, at the job's first; the
+    /// audit's energy; the observer's begin.
     template <bool Audit>
     void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+      if (sample == 0) key->ready_radiation(call);
       e0 = key->template sample_energy<Audit>(call);
       observe_begin(&obs, base + sample, Audit);
     }
@@ -1122,15 +1139,17 @@ class BridgeKey {
   /// JobHooks'; the unit reads them alone (set before the job, not written while it runs).
   struct TrailingHooks {
     BridgeKey* key = nullptr;  ///< the key (set where the key is made)
-    Call call{};               ///< the process() call's plan (begin_call)
+    Call call{};               ///< the process() call's plan (plan_call)
     int base = 0;              ///< the call's index of the running job's first sample
     SampleObserverRef obs{};   ///< the call's observer, or none
     double caught = 0.0;       ///< the energy the sample's catch booked (the driver's)
 
-    /// Before the sample (before its host update and clock): the cluster's energy (with Audit), captured;
-    /// the observer's begin.
+    /// Before the sample (before its host update and clock): the mics' carry, at the job's first (the unit
+    /// reads it only behind that sample's capture); the cluster's energy (with Audit), captured; the
+    /// observer's begin.
     template <bool Audit>
     void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+      if (sample == 0) key->ready_radiation(call);
       if constexpr (Audit)
         key->captures_.cluster[static_cast<std::size_t>(sample)].e0 = key->cluster_.energy();
       observe_begin(&obs, base + sample, Audit);

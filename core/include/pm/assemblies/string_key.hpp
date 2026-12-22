@@ -423,7 +423,8 @@ class StringKey {
   /// (assembly_process.hpp): begin_sample(k, Audit) before its step, stepped(k, Audit) after its catch (an
   /// observer that has it), end_sample(k, Audit, y) after its telemetry, y the output in double before
   /// its cast (one value; computed for an observer even where out is null). A key that is not ready()
-  /// calls no observer. Audio thread; real-time safe.
+  /// calls no observer. Real-time safe; on the audio thread, or on the participant that steps the key whole
+  /// in a job of several clusters (join_whole).
   ///
   /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
   /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
@@ -496,9 +497,14 @@ class StringKey {
   /// part of the key is its cluster's.
   static constexpr int kJobObjects = 0;
   /// List the key's cluster in `job` as stepped per sample, with the key's hooks (MultiClusterJob::
-  /// add_cluster). Its index there, or -1: a key not ready(), and as add_cluster refuses. The key must
-  /// outlive its membership; init(), unbind_executor() and the key's end dissolve the job.
-  int join(MultiClusterJob<T>& job) noexcept { return ready_ ? job.add_cluster(cluster_, &hooks_) : -1; }
+  /// add_cluster). Its index there, or -1: a key not ready(), and as add_cluster refuses. The job's samples
+  /// go nowhere until the first open_job. The key must outlive its membership; init(), unbind_executor() and
+  /// the key's end dissolve the job.
+  int join(MultiClusterJob<T>& job) noexcept {
+    const int index = ready_ ? job.add_cluster(cluster_, &hooks_) : -1;
+    if (index >= 0) open_job(nullptr);  // the buffers of the last process() call through jobs may be gone
+    return index;
+  }
   /// List it in `job` as stepped whole by `unit`, the caller's, whose run<Audit>(n) calls process<Audit> for
   /// the job's n samples (MultiClusterJob::add_whole). False: a key not ready(), and as add_whole refuses.
   template <WholeJobUnit Unit>
@@ -641,7 +647,8 @@ class StringKey {
   // -- The per-sample work around the cluster's step --------------------------------------------------------
   // process() runs, per sample: sample_energy (with Audit), the cluster's step, catch_hammers, then
   // end_sample (the output, the balance and the telemetry). Each is a function so that every caller
-  // runs the same statements in the same order; audio thread, real-time safe, allocating nothing.
+  // runs the same statements in the same order; real-time safe, allocating nothing. They run where the key
+  // is stepped: the audio thread, or in a job of several clusters the participant that claimed it.
 
   /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
   /// energy() (its banks, strings, group and contacts) with Audit, 0 without (not read).

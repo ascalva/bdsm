@@ -428,7 +428,7 @@ struct RunConfig {
   Segmentation segmentation;
   Audits audits = Audits::drawn;
   std::int64_t threaded_from = 0;  ///< the threaded part: [threaded_from, samples)
-  // Filled from the candidate by run_lockstep.
+  // Filled from the candidate by its Lane.
   int participants = 0;
   std::string policy;
 
@@ -590,6 +590,7 @@ class Lane {
   Lane(const Lane&) = delete;
   Lane& operator=(const Lane&) = delete;
 
+  /// The lane has failed.
   [[nodiscard]] bool failed() const noexcept { return !r_.failure.empty(); }
   /// The lane fails for `why`; the first reason stays.
   void fail(const std::string& why) {
@@ -598,6 +599,7 @@ class Lane {
   /// The samples from here to the scene's end.
   [[nodiscard]] std::int64_t samples_left() const noexcept { return ref_->scene().samples() - k_; }
 
+  /// A block of `samples` samples opened on both steppers, and closed.
   void begin_block(int samples) noexcept {
     ref_->begin_block(samples);
     cand_->begin_block(samples);
@@ -669,6 +671,7 @@ class Lane {
   }
 
  private:
+  /// The lane fails at a job of n samples that `whose` stepper ("reference" or "candidate") refused or broke.
   void fail_job(const char* whose, int n) {
     const char* const why = std::string_view(whose) == "candidate" ? cand_->error() : ref_->error();
     fail("the " + std::string(whose) + " refused or broke the job of samples " + std::to_string(k_) + "-" +
@@ -755,14 +758,14 @@ class Lane {
       fail("the threaded part misses event kinds the run has: it holds " + detail::counts_text(r_.scheduled));
   }
 
-  std::unique_ptr<Stepper<T>> ref_;
-  std::unique_ptr<Stepper<T>> cand_;
-  RunReport r_;
-  std::optional<Recorder<T>> rrec_, crec_;    // the reference's records, the candidate's
-  std::optional<LockstepBuffer> buf_;         // the reference's of the running job
-  std::optional<RecordingObserver<T>> robs_;  // which this fills
-  std::optional<ComparingObserver<T>> cobs_;  // and this compares, into r_.samples
-  std::vector<std::uint64_t> final_ref_, final_cand_;
+  std::unique_ptr<Stepper<T>> ref_;                            // the reference
+  std::unique_ptr<Stepper<T>> cand_;                           // the candidate
+  RunReport r_;                                                // the lane's report
+  std::optional<Recorder<T>> rrec_, crec_;                     // the reference's records, the candidate's
+  std::optional<LockstepBuffer> buf_;                          // the reference's of the running job
+  std::optional<RecordingObserver<T>> robs_;                   // which this fills
+  std::optional<ComparingObserver<T>> cobs_;                   // and this compares, into r_.samples
+  std::vector<std::uint64_t> final_ref_, final_cand_;          // the final states' hashes, two words each
   std::int64_t first_ = 0;                                     // the lane's first sample in its scene
   std::int64_t k_ = 0;                                         // the next
   std::size_t split_ = 0;                                      // the next event that must fall between jobs

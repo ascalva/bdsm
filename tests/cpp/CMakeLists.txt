@@ -242,10 +242,11 @@ if(PM_PYTHON3)
     endif()
   endfunction()
   pm_add_mutant(M6a test_mutants.cpp ALL)
+  # Its TSAN_OPTIONS replace the tsan preset's, so they repeat that one's option (CMakePresets.json).
   add_test(NAME mutant_M6a_straggler COMMAND mutant_M6a "[M6]")
   set_tests_properties(mutant_M6a_straggler PROPERTIES
                        WILL_FAIL TRUE LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600
-                       ENVIRONMENT "PM_P3_WATCHDOG_S=5;TSAN_OPTIONS=abort_on_error=0;ASAN_OPTIONS=abort_on_error=0")
+                       ENVIRONMENT "PM_P3_WATCHDOG_S=5;TSAN_OPTIONS=abort_on_error=0:ignore_interceptors_accesses=0;ASAN_OPTIONS=abort_on_error=0")
   foreach(m M5 M7 M8 M9 M14 M22a M22b)
     pm_add_mutant(${m} test_mutants.cpp)
   endforeach()
@@ -412,7 +413,7 @@ pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
 # A cluster's job plan, its memory and its binding (junctions/{job_plan,cluster_job}.hpp; the P3 plan,
-# P3.3 and P3.4), the API tier. It reads the groups' parts through T21's ClusterTestAccess (so the t21
+# P3.3 to P3.5), the API tier. It reads the groups' parts through T21's ClusterTestAccess (so the t21
 # headers). The binding fuzz with threads runs the test pool (pools/, the probe's shim), in the tsan
 # label, RUN_SERIAL; every case has a TIMEOUT, and the threaded one a watchdog.
 pm_pools_test_executable(test_cluster_plan test_cluster_plan.cpp)
@@ -428,8 +429,9 @@ catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]
 # catch_discover_tests (a ";" splits it into properties).
 catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan][timing-dependent]"
                      ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 900)
-# The cluster's job path (cluster_job.hpp: schedule S1's driver and row units, the staged inputs, the
-# hooks; the P3 plan, P3.3), Leg A's smoke test: twins in lockstep, compared by T21's records after
+# The cluster's job path (cluster_job.hpp: schedule S1's driver and row units, a split board's ranges,
+# the groups' units, strings as units and split, the staged inputs, the hooks and their trailing unit; the
+# P3 plan, P3.3 to P3.5), Leg A's smoke test: twins in lockstep, compared by T21's records after
 # every job (so the t21 headers), through the serial executor and, in the tsan label (RUN_SERIAL,
 # under the watchdog), the test pool's threads; the input log's API; the hooks' places; the
 # unprepared cluster.
@@ -486,9 +488,10 @@ if("thread" IN_LIST PM_SANITIZE)
   target_link_libraries(tsan_planted_race PRIVATE pm_warnings pm_sanitizers Threads::Threads)
   add_test(NAME tsan_planted_race COMMAND tsan_planted_race)
   # abort_on_error=0: on macOS the sanitizers abort after a report by default (ctest's "Subprocess
-  # aborted"), so the test would fail whatever it printed; TSan's exit status 66 instead.
+  # aborted"), so the test would fail whatever it printed; TSan's exit status 66 instead. The other
+  # option is the tsan preset's, which this list replaces.
   set_tests_properties(tsan_planted_race PROPERTIES LABELS "tsan"
-                       ENVIRONMENT "TSAN_OPTIONS=abort_on_error=0"
+                       ENVIRONMENT "TSAN_OPTIONS=abort_on_error=0:ignore_interceptors_accesses=0"
                        PASS_REGULAR_EXPRESSION "WARNING: ThreadSanitizer: data race")
   add_test(NAME T4_fuzz_tsan COMMAND test_fuzz "[T4]")
   set_tests_properties(T4_fuzz_tsan PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=300" LABELS "tsan")
@@ -553,8 +556,10 @@ target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
 # (T5's hook), the reference driven twice on every scene (PM_T21_SIZE, PM_T21_SEEDS, PM_T21_SCENE),
-# changes injected mid-run caught at their sample, and the driver's rules.
-pm_add_test(test_t21_reference t21/test_t21_reference.cpp)
+# changes injected mid-run caught at their sample, and the driver's rules. Their TIMEOUT: under
+# RealtimeSanitizer half the library driven twice took 1,025 s on a slow CI runner (2026-12-22).
+pm_test_executable(test_t21_reference t21/test_t21_reference.cpp)
+catch_discover_tests(test_t21_reference DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 3000)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # T21, Leg A (t21/test_t21.cpp; the P3 plan, P3.3): the cluster's job path (t21/candidates.hpp) against
@@ -563,13 +568,15 @@ target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # PM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
 # candidate under the watchdog. fuzz-full runs the library at full length with 8 seeds, one test per
 # case that steps it (T21_leg_a_full_*): the serial executors' eight beside the other fuzz-full tests (the
-# fuzz-full preset runs four at once), the pool's two alone. (The wired key's own threaded cases are in
-# the default suite only.) At one seed the ten took 815 s here (2026-12-21, the machine shared): the serial
-# executors' eight 385 s, the pool's two 430 s.
+# fuzz-full preset runs four at once), the pool's two alone, in parts of their own in CI's nightly (the tests
+# named *_full_pool_*). (The wired key's own threaded cases, and those of the scenes whose strings are units
+# or split, are in the default suite only.) At one seed the ten took 815 s here (2026-12-21, 31 scenes, the
+# machine shared): the serial executors' eight 385 s, the pool's two 430 s; @@NINE@@.
+# The serial parts' TIMEOUT: under RealtimeSanitizer one took 496 s on a slow CI runner (2026-12-22).
 pm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21 PRIVATE pm_rt_probe)
-catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 1200)
 catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
 foreach(prec double float)
