@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -5034,7 +5034,7 @@
+@@ -5048,7 +5048,7 @@
    /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), a whole host bank's free
    /// pass, or a split bank's mode range of its free pass.
    template <bool Audit>
@@ -21,7 +21,7 @@
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
  // ===========================================================================================================
-@@ -491,6 +494,8 @@
+@@ -496,6 +499,8 @@
          // Every row's R0H from +0 (free_phase's zeroing): a unit stores its row's chain over it, and a
          // row no string hangs on (a junction's port) keeps +0.
          for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
@@ -30,7 +30,7 @@
          // No unit: no string, hence no host bank, no split bank and no phase; every step on the driver.
          if (c.plan_.units() == 0) {
            at = JobStep::solve;
-@@ -507,6 +512,8 @@
+@@ -512,6 +517,8 @@
          c.job_at_ = JobStep::solve;
          return static_cast<int>(JobPhase::free_ports);
        case JobStep::solve:
@@ -39,7 +39,7 @@
          c.job_solve();
          c.job_solves_ = 1;
          c.job_run_phases_ = 0;
-@@ -881,16 +888,16 @@
+@@ -895,16 +902,16 @@
  
  template <class T>
  template <JobPhase K>
@@ -59,7 +59,7 @@
    } else if constexpr (K == JobPhase::apply) {
      if (c.job_audit_)
        c.template unit_apply<true>(u);
-@@ -937,12 +944,12 @@
+@@ -951,12 +958,12 @@
  
  template <class T>
  template <bool Audit>
@@ -75,7 +75,7 @@
      if (i < plan_.bank_units()) {
        const int b = plan_.unit_bank(i);
        banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
-@@ -958,8 +965,12 @@
+@@ -972,8 +979,12 @@
    // 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
    // itself, without a store per string into a line other rows' units store to. A rowless unit's
    // chain is never stored (its strings load no row).
@@ -90,7 +90,7 @@
      switch (pc.kind) {
        case PieceKind::run: {
          // The piece's segments in one pass of the run's kernel (run_free's, the dashpot path by the
-@@ -1000,11 +1011,7 @@
+@@ -1014,11 +1025,7 @@
        }
      }
    }
@@ -105,7 +105,7 @@
  template <class T>
 --- a/core/include/pm/junctions/job_plan.hpp
 +++ b/core/include/pm/junctions/job_plan.hpp
-@@ -876,7 +876,7 @@
+@@ -889,7 +889,7 @@
    [[nodiscard]] int table_units(JobTable t) const noexcept {
      switch (t) {
        case JobTable::free:
@@ -114,7 +114,7 @@
        case JobTable::apply:
        case JobTable::advance:
          return n_units_;
-@@ -889,6 +889,7 @@
+@@ -902,6 +902,7 @@
      }
      return 0;  // unreachable: every table is listed
    }

@@ -25,8 +25,9 @@
 //   caller, or the caller first) are the pool's and work under any policy. The controls inside a job
 //   (delays, stops, a perturbed claim order, the straggler's hold) need switch points: TestHooks
 //   gives them to the hooked spin policy (HookedSpinWait) and to ParkWait (HookedParkWait).
-// - Per-participant coverage counts, and records of each participant's last switch point, which
-//   the watchdog (watchdog.hpp) prints, through dump(), instead of hanging.
+// - Per-participant coverage counts (units per phase kind among them: which phases a job opened), and
+//   records of each participant's last switch point, which the watchdog (watchdog.hpp) prints, through
+//   dump(), instead of hanging.
 //
 // Nothing the pool or the hooks add orders the job's data: the hooks' state is per participant, their
 // records and every control word are relaxed atomics, and the hooks make no acquire or release
@@ -190,10 +191,16 @@ struct alignas(pm::rt::kSharingGranule) Record {
   std::atomic<std::uint64_t> beats{0};  ///< switch points passed
 };
 
+/// The phase kinds whose units are counted apart (Counts::phase_units): a cluster's job has nine.
+inline constexpr std::uint32_t kCountedKinds = 16;
+
 /// Per-participant counts (relaxed: the test reads them between jobs or after quiesce).
 struct Counts {
-  std::atomic<std::uint64_t> jobs{0};             ///< fn entered (workers)
-  std::atomic<std::uint64_t> units{0};            ///< units started (hooked policies)
+  std::atomic<std::uint64_t> jobs{0};   ///< fn entered (workers)
+  std::atomic<std::uint64_t> units{0};  ///< units started (hooked policies)
+  /// Units started in published phases of each kind below kCountedKinds, whichever the cluster (hooked
+  /// policies): not a sub-block unit, nor one the driver runs alone after a refused phase.
+  std::array<std::atomic<std::uint64_t>, kCountedKinds> phase_units{};
   std::atomic<std::uint64_t> parks{0};            ///< parks inside jobs (HookedParkWait)
   std::atomic<std::uint64_t> skips{0};            ///< jobs sat out (skip_job)
   std::atomic<std::uint64_t> lates{0};            ///< late entries
@@ -271,6 +278,8 @@ class TestHooks {
     if (at.what == pm::rt::Switch::unit_begin) {
       note(Doing::unit, at);
       bump(me_->counts.units);
+      const std::uint32_t kind = pm::rt::ticket_kind(at.ticket);
+      if (at.ticket != 0 && kind < kCountedKinds) bump(me_->counts.phase_units[kind]);
       if (at.generation == me_->straggled_generation) bump(me_->counts.straggler_units);
       if (me_->rng.chance(c.delay_inside)) delay(c);  // holding the claim: the others wait, bounded
     } else {
@@ -486,6 +495,15 @@ class TestPool final : public pm::rt::Executor {
   /// Jobs run() has run.
   [[nodiscard]] std::uint64_t completed() const noexcept {
     return completed_.load(std::memory_order_relaxed);
+  }
+  /// The units every participant, the caller included, started in phases of kind `kind` (< kCountedKinds;
+  /// hooked policies). Exact between jobs: a unit is counted before its completion count, which the caller
+  /// has acquired when run() returns.
+  [[nodiscard]] std::uint64_t phase_units(std::uint32_t kind) const noexcept {
+    std::uint64_t n = 0;
+    for (int p = 0; p <= workers_; ++p)
+      n += parts_[static_cast<std::size_t>(p)].counts.phase_units[kind].load(std::memory_order_relaxed);
+    return n;
   }
   /// A sum of a count over the workers (1 .. workers).
   [[nodiscard]] std::uint64_t workers_sum(std::atomic<std::uint64_t> Counts::* field) const noexcept {

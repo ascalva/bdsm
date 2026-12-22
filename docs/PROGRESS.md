@@ -108,7 +108,9 @@ none in the job path either, and four in the checks (two job paths no test took,
 early unbind unchecked, a coverage check that failed under Leg B's load), fixed with its write-up
 defects in one batch too. Round 3 found none in the job path either, and two in the checks
 (several solver ports on one bank port, and a bound assembly's calls with new buffers, which no
-check took), fixed with its write-up defects in one batch too. A6 took the dampers'
+check took), fixed with its write-up defects in one batch too. P3.4, the board's passes
+in mode and port ranges, the sub-stepped groups as units of the job and the outputs trailing the cluster
+(its entry below), is built on `m3/p3-4`. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -2009,6 +2011,139 @@ straggler hold in the case. Every run's bits matched.
 - *The probe's first instance* faulted in block 0 (the job code's first execution): reported, not
   judged, as in P3.2.
 - Renders: none (P3.3 adds no sound).
+
+### P3.4: the board's L0 units, A6's group units, the trailing output unit (ADR-0003 4.3, 4.6, 4.9; P3's plan) — on `m3/p3-4`
+
+On `m3/p3-4`, cut from `main` at 299d4e5 (the plan, `artifacts/m3/p3/P3-plan.md`, its P3.4; question
+29 decided it, its question 3 how it is checked, its question 4 the ADR note this step carries). Tier:
+adversarial, at most three rounds. The commits, each with its details and numbers in its message:
+- 5c69d62: ADR-0003 4.3's schedule note (question 4 and follow-up B, as you approved them on 2026-12-18
+  and 2026-12-19), with pointers from 2.2, 4.6, 4.8, 7.1, 9.2 and 15.4;
+- 892946d: `ModalBank`'s generic range form, a board's step in units;
+- 8c3c640: the cluster's job splits a board's passes into mode and port ranges;
+- 892738b: T21's scenes with a split board, and a large board;
+- 4bd8f0d: A6's begin, passes and commit as per-group bodies (an extraction);
+- 0a1a36c: A6's groups as units of the job;
+- f19613d: the output path on given rows (an extraction);
+- 2de0621: the trailing output unit;
+- ff0bb57: the mutants M10, M17, M20 and M21, and the job tests' scenes for paths nothing took;
+- this entry.
+
+**What:**
+- *The board's ranges* (4.3's L0). `ModalBank`'s generic path (more than four ports) gains its passes
+  over mode ranges and port ranges (`free_modes_generic`, `free_ports_generic`, `apply_ranges_begin`,
+  `apply_modes_generic`, `apply_ports_generic`); the serial passes are untouched.
+  `Cluster::set_bank_ranges(bank, m, p)` asks for a host bank's split, which the next `prepare()` cuts
+  into min(m, modes) mode ranges and min(p, ports) port ranges; by default no board is split. A split
+  bank opens three phases more per plain sample: its mode ranges join R1, then R1b (its ports' free
+  flows); in B4 the driver keeps the solved efforts, then B4a (modes) and B4b (ports). An audited job
+  runs the apply whole, since its dissipation is one chain in mode order.
+- *A6's groups as units* (4.6, the note's item (a)). `substep_begin`, the passes and `substep_commit`
+  became per-group bodies, which `step()` still calls in order; a commit writes its audit terms into the
+  group's own `SubstepBooks`, added in group order. In a job, G0 runs the begins, a phase per pass the
+  marked groups' runs (the decisions before it, serial on the driver, in group order), G6 the commits,
+  whose books the driver folds: one Newton failure a sample at most.
+- *The trailing output unit* (4.9). `Capacity::trailing_units` puts a unit of the protocol's trailing
+  kind in a cluster's plan, and hooks with `trail(sample)` and `after_job(samples)` run there. A
+  `BridgeKey` whose participant bound is above 1 uses it: at each sample's end the driver copies what
+  the outputs read (the board's mode velocities, the elements' drives, the volume velocity, the audit)
+  into a ring of one job's samples; the unit runs the FDN's drive and step, the mics and the casts on
+  the copies, in sample order, behind the driver; participant 0 makes the combined balance after the
+  job. No latency: the call returns when both are done. An observer may have `stepped(k, audited)`, once a
+  sample's step and catch are done; where the outputs trail, its `end_sample` follows the whole job.
+- *The plan* (`job_plan.hpp`): the phase kinds (nine, `JobPhase`) apart from the unit tables (six,
+  `JobTable`), a preference map per table and cap, a role per bank, a place per group. The job's driver
+  is a step machine (`JobStep`), since the phases a sample opens (three with strings alone, twelve at
+  most) depend on the plan, the job's Audit and the passes.
+- *T21*: three scenes at the library's end, `typical_ranges` (4 x 4, with `typical_efforts`' inputs),
+  `wired_ranges` (5 x 7, ports with several elements) and `large_bank` (3,433 modes, 32 ports, split 8x8,
+  3x5, 32x1 or 1x32 by the seed). Its records know when a quantity can be read (`Part`): where the
+  outputs trail, the state is compared as each sample steps, the outputs per sample after the job, and
+  what trails (the FDN's state, the high-pass's, the mics' carry, the balance's running values) at each
+  job's last sample.
+- *Departures from the plan's text*, for code review: the ranges' count is asked per bank
+  (`set_bank_ranges`), `Capacity` giving the room only (the plan: a `Capacity` field); the groups' phases
+  open for two groups or more, a pass's for two marked ones and four times a sample at most, and one
+  group alone runs on the driver by the same calls (the plan: every group a unit of every pass, "an
+  unmarked one completes at once"); a `BridgeKey`'s outputs trail only at a bound above 1, where another
+  participant can run them.
+
+**Level 0.** Leg A (`t21/test_t21.cpp`) steps every scene of the library through the job path in
+lockstep with today's serial step; Leg B (`scripts/level0/run.sh`) compares each commit that changes a
+core line with its parent. The serial path's own lines change in the two extractions (4bd8f0d, f19613d),
+and 2de0621 adds the observer's `stepped` to the three `process()` loops (nothing without an observer).
+
+| Check | Result |
+| --- | --- |
+| Leg B's scenes, the head's library on both cores: 8c3c640 against 5c69d62 (892946d in it), then 4bd8f0d, 0a1a36c, f19613d and 2de0621 each against its parent | each 120 scene runs (30 scenes, both precisions, IEEE and flush-to-zero): 0 differ, 0 in NaN bits or zero signs; 48 observed doubles' digests compared, 0 differ |
+| Leg B whole (tests, scenes, renders), the branch with `main` merged against `main` at 328b571 | (pending) |
+| Leg A, the serial executors (`SerialSync` and `SpinWait` at P = 1; an executor of P whose workers never come, P = 2-8), quick, 2 seeds | per precision 60 runs, 90,992 jobs (45,617 audited, 5,427 with their outputs trailing), 237,824 samples, 10,862 efforts staged, the maps redrawn 2,509 times: 0 differences |
+| Leg A, the test pool's threads at P = 1-8 (dev), quick | double 16 runs, float 14, every cap, every threaded run with a worker in a job: 959,974 and 641,369 units run by workers, 378 and 155 straggler holds with 0 units after one, 2,883 and 1,184 late entries: 0 differences |
+| The wired key's outputs trailing its cluster, every P (dev) | 14 runs and 24,220 jobs per precision, every job's outputs trailing: 0 differences |
+| Leg A and the job tests under ThreadSanitizer at P = 1-8 (`ci_local.sh tsan`) | (pending) |
+| `ModalBank`'s range form against its whole passes (`test_board_ranges.cpp`) | every partition of short banks, random ones of long banks (5 to 32 ports, 7 to 227 modes, with and without elements), the units in any order, signed zeros, subnormals, 1e39, NaN and infinite efforts: 2,144 runs in each precision and FP mode, 0 differences |
+| The job path on the job tests' own scenes (`test_cluster_job.cpp`: `PlanScene` whole, split and with a trailing unit, two boards split at once, the chord with and without missed solves, the eight keys at the solve cap) | the serial step's bits, compared by T21's records after every job, through the serial executors and the test pool at P = 2-8 with every seeded control |
+| The assemblies through jobs (`test_assembly_process.cpp`: the chord, two `StringKey`s, five `BridgeKey`s, one with a host update failing inside a job) | the serial `process()`'s bits (records, outputs, telemetry, the observed doubles), the outputs trailing and, at a bound of 1, not |
+
+Ten of the job's paths no scene of T21's library takes (test_t21.cpp's header names them and the tests
+that show each): P3.3's six, a sub-stepped group whose own solve fails (0 such steps in the library's 60
+quick runs), two boards split at once, and a wired key sub-stepped or without volume weights and FDN. The
+last four came from mutants of my own before the first round (38 of the new job code, `selfmut` in the
+session's scratch): 33 are caught now, 5 are equivalent (a range unit that decides an element's
+effort term from its own ports, one for each pass; a range pass that does not void a layout's precomputed
+free pass, which no board has; the groups' places not cleared at a `prepare()`; the run phases counted
+across samples, which only moves runs to the driver).
+
+**The mutants** (`scripts/mutants/run.sh`, 14.5 minutes, exit 0; the table in `artifacts/m3/p3/p3-4/mutants.md`, gitignored). P3.4's four:
+
+| Mutant | Form | Caught (build) |
+| --- | --- | --- |
+| M10 | a pass's runs folded into R0H in the order their units finished, not in key order | Leg A at P = 2 on top_chord_ff_5 (sample 2, `R0H[1]`, two ulps); P = 1 passes (dev) |
+| M17 | a port's chain split across the modes: the port-range units sum two halves apart | Leg A at P = 1 on typical_ranges (sample 1, `rhs_h[25]`) (dev) |
+| M20 | a split board's port ranges started before its mode ranges are counted (no join after B4a) | TSan, 34 reports, and Leg A (tsan); Leg A at P = 2 with delays inside units under the hooked spin policy (typical_ranges, sample 10, `bank0.flow_end[0]`) (dev) |
+| M21 | the trailing output unit reads the live board, not its sample's capture | Leg A at P = 1 on the wired key (sample 0, the outputs) (dev); TSan and Leg A at P = 2 (tsan) |
+
+M1, M2, M12a and M12b were written again for the driver's steps, and six more moved with the lines;
+every mutant of P3.2, P3.3 and P6.1 is caught as before and every control passes.
+
+**The sanitizers and the builds** (`scripts/ci_local.sh`, at the branch with `main` merged, one job at a time under the
+shared lock, the machine shared with P6.2's session): (pending)
+
+**Tests** at ff0bb57: ctest (dev) 729/729 in 189 s (one skip by design; 693 before the branch), 0 warnings; pytest 667
+passed, 2 skipped (659 before: test_mutants.py checks the four new patches). The suite's new time is T21's:
+the three scenes (large_bank above all) and the wired key's own case take the serial executors' 8 cases from
+13-17 s to 18-25 s each.
+
+**Benchmarks** (report-only, the machine not quiet: load1 3-9, P6.2's session beside; release, double, 6
+interleaved rounds, each commit against its parent, minima; each commit's message has its rows):
+- the serial step and the job path at one participant, unchanged within noise by every commit but one:
+  892946d (37 rows) and 8c3c640 (21 rows, -2.1% to +2.5%), 4bd8f0d (104 rows x0.959-1.033, geomean 1.000),
+  0a1a36c (58 rows x0.987-1.041, geomean 1.004), f19613d (10 rows x0.985-1.025), 2de0621 (46 rows
+  x0.963-1.035, geomean 0.997);
+- the one: `BM_JobChord/2`, ten sub-stepped keys under `SpinWait` at one participant, 1,057 -> 1,100 us a
+  block of 128 (+4.1%; medians +3.2%) with 0a1a36c: the groups' phases, a claim and a count a unit with
+  nobody to share them. Under `SerialSync` 1,048 -> 1,056 us;
+- the cost of a cut on one thread, which runs every unit: `BM_BoardBankRanges` (227 modes, 32 ports) 1,723
+  ns whole, 1,912 in 4 x 4, 2,371 in 8 x 8; `BM_JobWiredRanges` 33.1 us unsplit, 33.8 at 2 x 2, 34.5 at 8 x
+  8, 40.8 at 32 x 32 (`SerialSync`);
+- `BM_JobBridgeKeyTrailing`, the wired key's outputs after the job's samples on one participant: 126.4 us a
+  block of 48 (`SerialSync`), 135.1 (`SpinWait`), against 138.0 and 136.8 with the outputs after each sample:
+  the copies cost less there than the outputs' place between the samples.
+
+**Adversarial round 1:** (running)
+
+**Open questions and what to watch:**
+- *Speed is P4's.* Nothing here measures a threaded job: the placement (the runs per key, the board
+  overlapped with the strings, a participant kept for the outputs, G6 merged into R5) and a default split
+  are P4's, on P3's own session (7.5).
+- *The capture's cost.* The driver copies the board's mode velocities at each sample's end: 27 KB a sample
+  on the full board in double, into a ring of 32 samples (879 KB; the stand-in's 227 modes: 80 KB). It
+  frees the mics' 8.3 us (4.9), but it is on the critical path; B4a's units could copy their own ranges.
+- *Shared cache lines.* The trailing unit writes the bridge's high-pass, the mics' carry and the tail's
+  members, beside members the driver and the board's units read each sample. A line or two a sample may
+  move between cores; P4 measures it.
+- *T21's library and the ten configurations above*: P3.6 (T21 at the exit) is where they would land.
+- Renders: none (P3.4 adds no sound).
 
 ### P3.5's range kernels: the fused kernels' range form, below the cluster (question 4(e); P3's plan, P3.5) — merged as 86f4814 (PR #18)
 
@@ -9758,6 +9893,8 @@ below.
       (e) as the alternative. A string's mode ranges are built now for the strings the fused
       kernels step (one to four ports), as kernels of their own in P3.5 (about 1,300 more
       lines, with tests and benchmarks), so every string can be split at Level 0.
+      **The note landed on 2026-12-21** as ADR-0003 4.3's schedule note, with P3.4, follow-up B in it;
+      2.2, 4.6, 4.8, 7.1, 9.2 and 15.4 point to it.
     - **Q5-Q6:** as recommended. P3 builds P1.2's scene library, the proxy's port and the T21
       driver, and P1.5's threaded runner. The quick check runs in the default ctest; TSan runs
       at P <= 4 in CI and at 1-8 locally before every merge.
@@ -9850,6 +9987,10 @@ below.
       into `main` as 86f4814 (PR #18) once CI passed (16 checks; the sanitizers job after one
       re-run: its first runner, slow on every test, hit the job's 90-minute limit with no test
       failing).
+    - **P3.4 built on 2026-12-21** on `m3/p3-4` (its entry under M3, above): a host bank's passes split
+      into mode and port ranges when asked, the sub-stepped groups' begin, runs and commit as units, and
+      a wired key's outputs in a unit that trails the cluster; T21's Leg A on 30 scenes, 0 differences at
+      P = 1-8; every commit that changes core lines, 0 differences in Leg B; M10, M17, M20 and M21 caught.
     - **Branches and merges (decided 2026-12-19).** You had `milestone/m3` merged into `main` (PR
       #8), then: "i don't like long living feature branches". So each sub-step is a short-lived
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points

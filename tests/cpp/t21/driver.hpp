@@ -8,7 +8,9 @@
 //     samples as one job (1 <= n <= kMaxJob, never across a host-update tick, max_job()),
 //     applying the scene's events (its seed's schedule) at their samples and calling the observer
 //     around every sample: begin_sample after the sample's events and before its step (T3's
-//     energies on an audited sample), end_sample after the step and its tail. begin_block and
+//     energies on an audited sample), end_sample after the step and its tail. A candidate whose
+//     outputs trail its cluster (defers_outputs) calls stepped at each sample's end and every
+//     end_sample after the job's last sample, in order. begin_block and
 //     end_block bracket an executor block's jobs. ReferenceStepper is the serial step as today's
 //     API drives it (Scene::step: every cluster's step<Audit>(), every assembly's
 //     process<Audit>(..., 1)); P3.3-P3.5's candidates and P1.2's ReferenceCluster implement the

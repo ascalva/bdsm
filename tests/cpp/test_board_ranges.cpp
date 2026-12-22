@@ -11,16 +11,20 @@
 //   units (a pass's mode-range units back to front, then its port-range units rotated by one), and after
 //   every pass its whole state is compared with the reference's, value by value: every mode's q, v and dv,
 //   the port rows (flow_now, flow_free, flow_end, the kept known and solved efforts), every element's q, v
-//   and drive. No tolerance.
-// - Configurations: 5, 9, 16 and 32 ports (the generic path: more than four), 1 to 227 modes; no element,
-//   and elements with several on one port; designed resonant modes, rigid bodies and modes left at init's
+//   and drive, and the last audit. No tolerance.
+// - Configurations: 5, 9, 16 and 32 ports (the generic path: more than four), 7 to 227 modes; no element,
+//   elements with two on one port, and three or four on every port (their scatter's order is the sum's); one
+//   soft element at v = -0 whose spring increment underflows to -0, so that an effort term added there, even
+//   of a zero effort, shows; designed resonant modes, rigid bodies and modes left at init's
 //   zero coefficients (their increments of -0, the sign the source gives); weights with zeros of both
 //   signs; states with -0 and subnormals. The scenario's steps take every decision a pass makes: no
 //   effort; known efforts on some ports; a row of zero known efforts with -0s (no block gathered, the
 //   elements' term skipped: an element's fmadd with a zero would turn an increment of -0 into +0); solved
 //   efforts, and both; efforts that are not finite (NaN, infinite); 1e39 (infinite once rounded to float)
 //   and 1e-50 (zero once rounded to float: the variant follows the doubles, as free_pass decides it); a
-//   state set directly between steps. IEEE subnormals and flush-to-zero; float and double.
+//   state set directly between steps; and a step whose apply is audited, whole on both banks as an audited
+//   job runs it, whose audit the plain steps after it must keep. IEEE subnormals and flush-to-zero; float and
+//   double.
 // - The partitions: every partition of the modes and of the ports of a short bank (7 modes, 5 ports: 64 x
 //   16), with empty ranges first, inside and last; on longer banks the whole range, one range per mode or
 //   port where that is short, and random partitions.
@@ -28,11 +32,13 @@
 //   enabled on an awake bank, the control tick after the units' steps puts the bank to sleep exactly when
 //   it puts the reference to sleep.
 // Mutants planted by hand (2026-12-21): a free port-range unit that sums each port over two halves of the
-// modes (the P3 plan's M17 in kind) fails at once, at the first step of the first partition. An element's
-// known-effort term decided from its own port's effort alone, not the whole row, survives and is
-// equivalent: the only bits it changes are an increment of -0 against +0 on an element at rest with
-// v = +0 and q = -0 (an fmadd with a zero effort), and from there v + dv, q + h (v + v+) and the flows,
-// sums that start from +0, are +0 either way.
+// modes (the P3 plan's M17 in kind) fails at once, at the first step of the first partition; so do units
+// that do not keep the known efforts; a driver's part without the quiet test fails in the quiet test's own
+// case. The adversarial round's (2026-12-21) showed what the first version missed: an element's effort term,
+// the known effort's or the solved one's, decided from its own port's effort and not from the whole row,
+// which changes one bit, the sign of an increment of -0, and is seen only on an element at v = -0 (the soft
+// element); the elements of one port scattered in another order; and a driver's part that clears the last
+// audit.
 
 #include <algorithm>
 #include <bit>
@@ -124,8 +130,10 @@ void build(Bank<T>& b, const Config& c, std::uint64_t state_seed) {
     }
   for (int i = 0; i < c.elements; ++i) {
     pm::ModeCoeffs ec;
-    REQUIRE(pm::design_bilinear_mode(uni(1e-4, 1e-2), uni(0.0, 50.0), uni(0.0, 1e5), fs, ec) ==
-            pm::Status::ok);
+    // Element 1 is soft (c_q far below 1/6 per second), so that its spring's increment underflows (its state
+    // below).
+    REQUIRE(pm::design_bilinear_mode(uni(1e-4, 1e-2), uni(0.0, 50.0), i == 1 ? 1e-3 : uni(0.0, 1e5), fs,
+                                     ec) == pm::Status::ok);
     const int port = i == c.elements - 1 ? 0 : i % c.ports;  // the last on port 0 too: two elements share it
     REQUIRE(b.bank.set_element(i, port, ec) == pm::Status::ok);
   }
@@ -148,6 +156,15 @@ void build(Bank<T>& b, const Config& c, std::uint64_t state_seed) {
       b.bank.set_state(n, value(n), value(n + 1));
   }
   for (int i = 0; i < c.elements; ++i) b.bank.set_element_state(i, value(i + 2), value(i + 3));
+  // Element 1 (port 1) at v = -0 and a tiny q > 0: its increment -c_q q underflows to -0, so v+ keeps its -0
+  // where no effort term is added and becomes +0 where one is, even a zero one: whether a unit adds the term
+  // (from the whole row's efforts, as free_pass and apply do) shows in the element's velocity and drive.
+  if (c.elements > 1) {
+    volatile T half = std::numeric_limits<T>::min();
+    half = half * T(0.5);  // +0 under flush-to-zero, where a subnormal q would be read as 0
+    b.bank.set_element_state(
+        1, half == T(0) ? static_cast<double>(std::numeric_limits<T>::min()) : subnormal<T>(), -0.0);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -160,6 +177,7 @@ struct Step {
   std::vector<double> known;
   std::vector<double> solved;
   std::uint64_t reset = 0;  ///< nonzero: set the state from this seed first
+  bool audited = false;     ///< the apply is apply<true>, whole, on both banks (an audited job's)
 };
 
 /// The scenario's steps for a bank of `ports` ports (the file comment lists what each takes).
@@ -178,10 +196,10 @@ std::vector<Step> scenario(int ports, std::uint64_t seed) {
     return r;
   };
   std::vector<Step> s;
-  s.push_back({{}, {}, 0});                    // 0: no effort
-  s.push_back({row(2.0, 3), {}, 0});           // 1: known efforts on some ports
-  s.push_back({{}, row(2.0, 2), 0});           // 2: solved efforts
-  s.push_back({row(1.0, 1), row(1.0, 4), 0});  // 3: both
+  s.push_back({{}, {}, 0});                          // 0: no effort
+  s.push_back({row(2.0, 3), {}, 0});                 // 1: known efforts on some ports
+  s.push_back({{}, row(2.0, 2), 0});                 // 2: solved efforts
+  s.push_back({row(1.0, 1), row(1.0, 4), 0, true});  // 3: both, audited
   std::vector<double> zeros(static_cast<std::size_t>(ports), 0.0);
   for (int p = 0; p < ports; p += 2) zeros[static_cast<std::size_t>(p)] = -0.0;
   s.push_back({zeros, zeros, 0});  // 4: rows of zeros, some -0: no term anywhere
@@ -224,12 +242,18 @@ std::string differ(const pm::ModalBank<T>& a, const pm::ModalBank<T>& b) {
     if (!same(a.element_velocity(i), b.element_velocity(i))) return "v of element " + std::to_string(i);
     if (!same(a.element_drive(i), b.element_drive(i))) return "the drive of element " + std::to_string(i);
   }
+  const pm::BankStepAudit& x = a.last_audit();  // the last audited step's, which plain ones leave
+  const pm::BankStepAudit& y = b.last_audit();
+  if (!same(x.dissipated, y.dissipated) || !same(x.port_work, y.port_work) || !same(x.ext_work, y.ext_work) ||
+      !same(x.gross_work, y.gross_work) || !same(x.element_dissipated, y.element_dissipated))
+    return "the last audit";
   return {};
 }
 
 /// What a set of runs covered: the partitions run, and how many free increments of -0 the reference held
-/// after its free passes (so that a unit that lost a zero's sign had one to lose). (The flows are never -0
-/// on the generic path: every sum starts from +0, and -0 + +0 is +0.)
+/// after its free passes (so that a unit that lost a zero's sign had one to lose). (In IEEE arithmetic the
+/// flows are never -0 on the generic path: every sum starts from +0, and -0 + +0 is +0. Under flush-to-zero
+/// one is where a sum underflows from below.)
 struct Tally {
   long runs = 0;
   long negative_zero_increments = 0;
@@ -286,13 +310,18 @@ void check_partition(const Config& c, const std::vector<Span>& modes, const std:
       if (std::bit_cast<std::uint64_t>(ref.bank.free_increment(n)) == std::bit_cast<std::uint64_t>(-0.0))
         ++tally.negative_zero_increments;
     // The apply: whole, then the driver's part and the units.
-    ref.bank.template apply<false>(solved);
-    cut.bank.apply_ranges_begin(solved);
-    for (std::size_t i = modes.size(); i-- > 0;)
-      cut.bank.apply_modes_generic(static_cast<int>(modes[i].begin), static_cast<int>(modes[i].end));
-    for (std::size_t i = 0; i < ports.size(); ++i) {
-      const Span& p = ports[(i + 1) % ports.size()];
-      cut.bank.apply_ports_generic(static_cast<int>(p.begin), static_cast<int>(p.end));
+    if (st.audited) {
+      ref.bank.template apply<true>(solved);
+      cut.bank.template apply<true>(solved);
+    } else {
+      ref.bank.template apply<false>(solved);
+      cut.bank.apply_ranges_begin(solved);
+      for (std::size_t i = modes.size(); i-- > 0;)
+        cut.bank.apply_modes_generic(static_cast<int>(modes[i].begin), static_cast<int>(modes[i].end));
+      for (std::size_t i = 0; i < ports.size(); ++i) {
+        const Span& p = ports[(i + 1) % ports.size()];
+        cut.bank.apply_ports_generic(static_cast<int>(p.begin), static_cast<int>(p.end));
+      }
     }
     if (const std::string d = differ(ref.bank, cut.bank); !d.empty())
       FAIL(name(k, "after the apply") + ": " + d);
@@ -356,10 +385,10 @@ template <class T>
 void check_all(Tally& tally) {
   check_every<T>(Config{5, 7, 0, 11}, tally);
   check_every<T>(Config{5, 7, 3, 12}, tally);
-  check_random<T>(Config{9, 13, 5, 13}, 8, tally);
+  check_random<T>(Config{9, 13, 29, 13}, 8, tally);  // three or four elements on a port
   check_random<T>(Config{16, 37, 16, 14}, 8, tally);
   check_random<T>(Config{32, 227, 0, 15}, 6, tally);
-  check_random<T>(Config{32, 227, 33, 16}, 6, tally);
+  check_random<T>(Config{32, 227, 97, 16}, 6, tally);  // three or four
 }
 
 }  // namespace

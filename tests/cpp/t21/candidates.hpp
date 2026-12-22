@@ -13,7 +13,9 @@
 //            every sample runs inside a job (a refused job, or a process() call that fell back to the
 //            serial step, is the candidate's error, never a silent pass); the observer sees each
 //            sample's begin before its host update and its end after the scene's work after it, as
-//            the reference's begin and end fall; a candidate allocates nothing per sample.
+//            the reference's begin and end fall, or, where the scene's outputs trail its cluster
+//            (Stepper::defers_outputs), each sample's cluster at its step's end (stepped) and every
+//            end after the job's last sample, in order; a candidate allocates nothing per sample.
 // ENFORCED:  test: test_t21.cpp (every scene against the reference, at every P, policy, precision,
 //            FP mode, segmentation and audit pattern, coverage asserted), its mutants
 //            (scripts/mutants: each must make a run fail); structural (the executor's jobs counted
@@ -400,7 +402,7 @@ class JobStepper final : public Stepper<T> {
       }
       ++(took ? taken_ : refused_).n[static_cast<int>(e.kind)];
     }
-    // 2. At a tick, now and then, new preferred owners for every phase and cap.
+    // 2. At a tick, now and then, new preferred owners for every table and cap.
     if (spec_.redraw_maps && cluster_->sample_time() % kControlPeriod == 0 && rng_() % 3 == 0) {
       if (!redraw_maps()) return false;
     }
@@ -483,8 +485,10 @@ class JobStepper final : public Stepper<T> {
       key.template process<Audit>(b.out0, n, b.key_telemetry, &adapter_);
       st = key.last_job_status();
     }
-    // A refused job makes process() step the rest serially, with the same bits: not the job path.
+    // A refused job makes process() step the rest serially, with the same bits: not the job path. Nor is a
+    // job whose phases the protocol refused: it runs their units on the driver, with the same bits too.
     if (st != Status::ok) return fail("a job of the process() call was refused");
+    if (cluster_->last_job_fault() != Status::ok) return fail("a job of the process() call faulted");
     return true;
   }
   // The candidate stops with `why` as its error(); false, for the caller's return.

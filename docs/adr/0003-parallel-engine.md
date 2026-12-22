@@ -1351,7 +1351,7 @@ Names are settled in code review; R1, R1b, R3, B4a, B4b, R5, G0 and G6 name the 
   commit span the rows of both polarizations, and its contact compressions mix them, so no row owner
   can compute them without segment ownership. Each group is a unit of a begin phase (G0, after the
   sample's host updates and inputs, before R1) and of a commit phase (G6, after the tail), whose
-  per-group audit records the solver participant folds in group order (with `fmin` and `booked`).
+  per-group audit records the solver participant folds in group order (with `min_num` and `booked`).
   Its runs are units of each pass: the decisions stay serial on the solver participant (they write
   the cluster's law-evaluation count), every group is a unit of every pass (an unmarked one completes
   at once), and the re-solve stays serial. 9.2's "its passes join the parallel step in P4" means they
@@ -1368,7 +1368,9 @@ Names are settled in code review; R1, R1b, R3, B4a, B4b, R5, G0 and G6 name the 
   first, then the strings, the held groups, the junctions and the contacts, not "the strings, then the
   banks". Reductions 2.2 leaves out, each kept as one chain in this order:
   - the groups: their energies in group order; their commit audits in group order, the least contact
-    work by `fmin` with `booked` (after the host's contacts);
+    work by `min_num` with `booked` (after the host's contacts). (`min_num` is `pm/fp.hpp`'s minimum,
+    here and below: the approved text said `fmin`, whose sign of two zeros depends on the compiler;
+    PR #19 replaced it in the code);
   - the tick's discarded energy: the banks in bank order, then the strings' banks in string order;
   - $Z_H$ per row: the row's strings in string order (at prepare and at host updates);
   - the solver efforts' scatter onto the effort rows: the solver ports in port order, several onto
@@ -1388,7 +1390,7 @@ Names are settled in code review; R1, R1b, R3, B4a, B4b, R5, G0 and G6 name the 
   4. per string, in string order: an engaged dashpot's dissipation (also into the damper part), the
      gross-work term, the constraint-mode external work;
   5. the junctions in junction order; then the contacts in contact order (the laws' dissipation, the
-     actual work, its least by `fmin`), added to the dissipation after the junctions';
+     actual work, its least by `min_num`), added to the dissipation after the junctions';
   6. the groups in group order (each group's record: dissipation, the damper part, external work, the
      contacts' parts, the least contact work with `booked`, the gross work);
   7. the tick's discarded energy: banks, then strings.

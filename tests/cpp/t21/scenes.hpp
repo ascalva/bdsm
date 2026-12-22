@@ -33,7 +33,8 @@
 //                          job path (ADR-0003 4.3's L0), another partition per seed;
 //      typical_ranges      typical_efforts' cluster with its board split 4 x 4;
 //      wired_ranges        wired's with its board split 5 x 7 (its 32 high-band elements inside the
-//                          port ranges).
+//                          port ranges);
+//      shared_keys_ranges  shared_keys with its board split 3 x 5: range units beside the groups'.
 //                          (Split where the tree has Cluster::set_bank_ranges, P3.4 on; the serial
 //                          step's bits are the same split or not.)
 // Not here: the two-cluster scenes (3.5) come with P3.5; T4's random scenes (row 13) are T4's. The seeded
@@ -955,7 +956,13 @@ class SharedKeysScene final : public Scene<T> {
   static constexpr int kPorts = 3;  // hammer, pickup, damper
 
   static std::unique_ptr<Scene<T>> build(Length length, std::uint64_t /*seed*/) {
+    return build_split(length, "shared_keys", BoardSplit{});
+  }
+  /// As build, the board split for the job path as `split` says.
+  static std::unique_ptr<Scene<T>> build_split(Length length, const char* name, BoardSplit split) {
     auto s = std::unique_ptr<SharedKeysScene>(new SharedKeysScene());
+    s->name_ = name;
+    s->split_ = split;
     if (!s->init()) return nullptr;
     s->length_ = length;
     if (length == Length::tsan) {
@@ -980,7 +987,7 @@ class SharedKeysScene final : public Scene<T> {
     return s;
   }
 
-  [[nodiscard]] const char* name() const noexcept override { return "shared_keys"; }
+  [[nodiscard]] const char* name() const noexcept override { return name_; }
   bool apply(const Event& e) noexcept override {
     if (e.a < 0 || e.a >= kKeys) return false;
     switch (e.kind) {
@@ -1035,6 +1042,7 @@ class SharedKeysScene final : public Scene<T> {
     hc.host_ports = 2 * ModalBank<T>::kMaxPorts;
     hc.substep_groups = kKeys;
     set_participant_bound(hc, kSceneParticipants);  // the host's; the fast clusters' stay at the default
+    set_range_room(hc, split_);
     std::size_t bytes = StandinBoard::required_bytes(standin) + TwoAxisBridge<T>::required_bytes(d0, ne);
     int strings = 0;
     for (int k = 0; k < kKeys; ++k) {
@@ -1075,6 +1083,7 @@ class SharedKeysScene final : public Scene<T> {
       return false;
     if (host_.init(*arena_, hc, kSceneFs) != Status::ok) return false;
     const int ib = host_.add_bank(&br_.board());
+    if (!ask_split(host_, ib, split_)) return false;
     if (drv_.init(*arena_, host_, strings, kKeys) != Status::ok) return false;
     for (int k = 0; k < kKeys; ++k)
       if (!build_key(k, ib, d)) return false;
@@ -1186,6 +1195,8 @@ class SharedKeysScene final : public Scene<T> {
     caught_[k] = true;
   }
 
+  const char* name_ = "shared_keys";
+  BoardSplit split_;
   std::unique_ptr<HeapArena> arena_;
   StringKeySpec spec_[kKeys];
   typename Cluster<T>::Capacity fast_cap_[kKeys];
@@ -1566,6 +1577,10 @@ template <class T>
       {"large_bank",
        [](Length l, std::uint64_t s) {
          return TypicalScene<T>::build(TypicalVariant::large, "large_bank", l, s);
+       }},
+      {"shared_keys_ranges",
+       [](Length l, std::uint64_t) {
+         return SharedKeysScene<T>::build_split(l, "shared_keys_ranges", BoardSplit{3, 5});
        }},
   };
   return entries;

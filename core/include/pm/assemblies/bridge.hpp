@@ -336,6 +336,7 @@ class TwoAxisBridge {
     if (Status s = board_.init(arena, d.modes, 2 * K, fs, E); s != Status::ok) return s;
     volume_ = {};
     elements_ = {};
+    drive_ = {};  // the last init()'s high-pass, its memory in that arena: made again below with elements
     mic_now_ = mic_prev_ = {};
     mics_ = 0;
     if (!d.volume_m2.empty()) {

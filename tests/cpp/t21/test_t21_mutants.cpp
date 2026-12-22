@@ -24,7 +24,8 @@
 //   [M19]    string_reaction_step's fmadd split (both paths)         passes Leg A; Leg B fails
 //   [M10]    a pass's runs folded into R0H in the order their        Leg A at P >= 2: chords whose keys
 //            units finished, not in key order                        share a row; P = 1 passes ([M10p1])
-//   [M17]    a port's chain split across ranges of a split board     Leg A at every P, P = 1 included
+//   [M17]    a port's chain summed over two halves of the modes      Leg A at every P, P = 1 included
+//            (a split board's port ranges)
 //   [M20]    a split board's port ranges started before its mode     ThreadSanitizer under SpinWait; Leg A
 //            ranges are counted (the apply's)                        with delays (the hooked spin policy)
 //   [M21]    the trailing output unit reads the live board, not      Leg A at every P: the wired key's
@@ -245,8 +246,11 @@ TEST_CASE("t21 mutants: M10's check, chords of sub-stepped keys at P >= 2", "[t2
       CHECK(run(scene, Policy::spin, p, false, Audits::drawn, false).ok);
     }
 }
-TEST_CASE("t21 mutants: M10's control, two sub-stepped keys at P = 1 (LPT's maps)", "[t21][mutant][M10p1]") {
-  CHECK(run("top_chord_ff_2", Policy::serial_sync, 1, false, Audits::drawn, false).ok);
+TEST_CASE("t21 mutants: M10's control, its check's chords at P = 1 (LPT's maps)", "[t21][mutant][M10p1]") {
+  for (const char* scene : {"top_chord_ff_2", "top_chord_ff_5"}) {
+    INFO(scene);
+    CHECK(run(scene, Policy::serial_sync, 1, false, Audits::drawn, false).ok);
+  }
 }
 TEST_CASE("t21 mutants: M17's check, split boards at P = 1", "[t21][mutant][M17]") {
   for (const char* scene : {"typical_ranges", "wired_ranges", "large_bank"}) {

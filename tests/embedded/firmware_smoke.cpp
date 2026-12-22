@@ -41,6 +41,17 @@
 #endif
 
 namespace {
+/// A cluster's default capacity but for its participants' scratch: 2^29 doubles, 4 GiB.
+constexpr pm::Cluster<float>::Capacity huge_scratch() {
+  pm::Cluster<float>::Capacity c;
+  c.participant_scratch = 1 << 29;
+  return c;
+}
+// On this target, whose std::size_t has 32 bits, a capacity whose bytes pass it is refused, not wrapped to
+// a few granules that init() would carve and the job overrun (ClusterPlan::scratch_granules).
+static_assert(sizeof(std::size_t) == 4, "the Cortex-M7's std::size_t");
+static_assert(!pm::Cluster<float>::capacity_fits(huge_scratch()));
+
 pm::rt::SerialExecutor g_executor;  // before the key, whose end quiesces it (the binding's rule)
 pm::StaticArena<64 * 1024> g_arena;
 pm::StringKey<float> g_key;

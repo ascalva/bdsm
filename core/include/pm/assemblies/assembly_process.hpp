@@ -4,8 +4,9 @@
 //            observer a caller may hand process() to see each sample's outputs in double, before their
 //            cast to float (NoSampleObserver, the default, sees nothing), and the helpers that call it;
 //            and the job path's pieces: the observer behind function pointers (SampleObserverRef) that
-//            the jobs' hooks call, the split of a process() call into jobs (run_jobs), and what an
-//            assembly keeps for its jobs (AssemblyJobs).
+//            the jobs' hooks call, the split of a process() call into jobs (run_jobs), what an
+//            assembly keeps for its jobs (AssemblyJobs), and the split of its board's passes into units
+//            of those jobs that its spec may ask for (BoardRanges).
 // INVARIANT: an observer changes no state of the assembly and no bit of its outputs: process() with an
 //            observer writes the bits it writes without one, and a sample's output handed to the
 //            observer is the double whose cast process() writes, to the bit; a process() call of an
@@ -21,7 +22,9 @@
 //            output in double, the bits process() casts, and changes nothing" and its StringKey and
 //            BridgeKey twins; "the assemblies through jobs give the serial process()'s bits, serial
 //            executors", "... with the test pool's threads" (in the tsan label) and "binding an
-//            assembly: refusals, unbinding, init(), a call outside a block, the participants".
+//            assembly: refusals, unbinding, init(), a call outside a block, the participants";
+//            test_cluster_plan.cpp's "an assembly's spec takes its cluster's participant bound and its
+//            board's ranges" (BoardRanges).
 // SEE:       key_chord.hpp (KeyChord::process), string_key.hpp (StringKey::process), bridge_key.hpp
 //            (BridgeKey::process); cluster_job.hpp (the cluster's job and its hooks); the P3 plan, P3.3
 //            ("the per-sample outputs in double", which T21's records compare: tests/cpp/t21/
@@ -48,8 +51,8 @@
 // An observer's interface (NoSampleObserver shows it):
 //
 //   call                           when                                         sees
-//   begin_sample(k, audited)       sample k of the call, before the cluster's   the state before
-//                                  step (and after the energy an audited          the sample
+//   begin_sample(k, audited)       sample k of the call, before the cluster's   the cluster's state
+//                                  step (and after the energy an audited          before the sample
 //                                  sample's balance takes)
 //   stepped(k, audited)            after sample k's step and catch, before its   the cluster's state
 //                                  outputs; optional: an observer without it     after the sample
@@ -60,9 +63,10 @@
 // The three come in this order for each sample, sample by sample, except where an assembly's outputs
 // trail its cluster (BridgeKey's trailing output unit, through jobs): there every end_sample of a job
 // comes after the job's last sample has stepped, still in sample order, so that only stepped() finds the
-// cluster as its own sample left it (BridgeKey::outputs_deferred()). All of them come on the thread
-// that calls process(). k counts the call's samples from 0 (out[k] is sample k's output); `audited` is
-// process()'s Audit.
+// cluster as its own sample left it (BridgeKey::outputs_deferred()); and until then the output side (the
+// FDN, the bridge's high-pass and mics' carry, the balance) belongs to the unit, so that begin_sample and
+// stepped must not read it. All of them come on the thread that calls process(). k counts the call's
+// samples from 0 (out[k] is sample k's output); `audited` is process()'s Audit.
 // What y holds is each assembly's: KeyChord's and StringKey's one output channel; BridgeKey's two
 // channels, then the output path's double intermediates (BridgeKey::ObservedValue).
 //
@@ -103,6 +107,7 @@
 
 #include "pm/config.hpp"
 #include "pm/rt/executor.hpp"
+#include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
 
 namespace pm {
@@ -140,15 +145,20 @@ void observe_begin(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
   if (observing(obs)) obs->begin_sample(k, audited);
 }
 
-/// Whether an observer has the optional stepped(k, audited).
+/// Whether an observer has the optional stepped(k, audited), noexcept.
 template <class Observer>
 concept ObservesSteps = requires(Observer& o) {
   { o.stepped(0, false) } noexcept;
 };
+/// An observer without a stepped, or with one that is noexcept, as ObservesSteps has it. One that is not
+/// would never be called: process() refuses it at compile time.
+template <class Observer>
+concept StepsAsDocumented = ObservesSteps<Observer> || !requires(Observer& o) { o.stepped(0, false); };
 
 /// obs->stepped(k, audited), when observing(obs) an observer that has it.
 template <class Observer>
 void observe_stepped(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+  static_assert(StepsAsDocumented<Observer>, "an observer's stepped(int, bool) must be noexcept");
   if constexpr (ObservesSteps<Observer>) {
     if (observing(obs)) obs->stepped(k, audited);
   }
@@ -169,6 +179,7 @@ class SampleObserverRef {
   /// The reference to obs (an observer that observing() calls, else an empty one).
   template <class Observer>
   [[nodiscard]] static SampleObserverRef of(Observer* obs) noexcept PM_NONBLOCKING {
+    static_assert(StepsAsDocumented<Observer>, "an observer's stepped(int, bool) must be noexcept");
     SampleObserverRef r;
     if (observing(obs)) {
       r.obs_ = static_cast<void*>(obs);
@@ -229,6 +240,43 @@ class SampleObserverRef {
 /// multiple of kControlPeriod, so its place in the period is kept).
 [[nodiscard]] constexpr int samples_to_tick(std::int64_t sample_time) noexcept PM_NONBLOCKING {
   return kControlPeriod - static_cast<int>(static_cast<std::uint64_t>(sample_time) % kControlPeriod);
+}
+
+/// The split of an assembly's board in its cluster's jobs, asked in its spec (Cluster::set_bank_ranges;
+/// ADR-0003 4.3's L0; job_plan.hpp's "A split bank"): at most `modes` mode ranges and `ports` port ranges
+/// (the plan clamps each to the board's own), units that a job's participants share. 1 and 1, the default:
+/// the board's passes whole. It changes no bit, only how the work can be shared; a cluster with no job path
+/// (a participant bound of 0) ignores it. Plain data.
+struct BoardRanges {
+  /// The most of each a spec may ask for: a sanity limit, four for each of the most participants.
+  static constexpr int kMax = 4 * rt::JobPlan::kMaxParticipants;
+  int modes = 1;  ///< mode ranges at most, 1 .. kMax
+  int ports = 1;  ///< port ranges at most, 1 .. kMax
+
+  /// Both counts within 1 .. kMax.
+  [[nodiscard]] constexpr bool valid() const noexcept {
+    return modes >= 1 && modes <= kMax && ports >= 1 && ports <= kMax;
+  }
+  /// No split is asked.
+  [[nodiscard]] constexpr bool whole() const noexcept { return modes == 1 && ports == 1; }
+};
+
+/// Gives capacity `cap` (a Cluster<T>::Capacity, its max_participants set) the room for just `r`'s ranges:
+/// none for a whole board or without a job path. Plan time.
+template <class Capacity>
+constexpr void add_range_room(Capacity& cap, const BoardRanges& r) noexcept {
+  if (cap.max_participants < 1 || r.whole()) return;
+  cap.mode_ranges = r.modes;
+  cap.port_ranges = r.ports;
+}
+
+/// Asks cluster c (carved with add_range_room) to split its bank `bank`, the board, as `r` says: ok, also
+/// where there is nothing to ask (a whole board, no job path); else set_bank_ranges' status. Before the
+/// cluster's prepare(), which makes the ranges. Plan time.
+template <class C>
+Status ask_board_ranges(C& c, int bank, const BoardRanges& r) noexcept {
+  if (c.participant_bound() < 1 || r.whole()) return Status::ok;
+  return c.set_bank_ranges(bank, r.modes, r.ports);
 }
 
 /// What an assembly keeps for its jobs (bind_assembly fills it): each job's participant cap, the most

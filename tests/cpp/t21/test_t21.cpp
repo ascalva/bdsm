@@ -12,16 +12,33 @@
 // call buffers and the same observer (the scene's begin_call(), the candidate's adapter), so bound
 // hooks that kept a former call's buffers or observer pass here; test_assembly_process.cpp's job
 // lockstep shows that, its calls each writing somewhere new with an observer of their own or none.
-// Ten of the job's paths no scene takes, which smaller tests show: inputs staged on a sub-stepped
-// key's rows or its fast cluster (test_cluster_job.cpp's chord); a solver port on a host bank, and
-// one on a row that carries strings, whose strings' reactions chain onto the effort the solve
-// scatters there; several solver ports on one bank port, whose efforts the scatter adds in port
-// order (PlanScene's junctions, three on the plate's one port, in test_cluster_job.cpp and
-// test_cluster_plan.cpp); a host solve that fails (a Newton failure) in a sample whose sub-stepped
-// groups solve the host again, and a group that fails (test_cluster_job.cpp's chord with solves that
-// miss); two boards split at once (its BoardPair); a sub-stepped wired key, and one without volume
-// weights and FDN (test_assembly_process.cpp); and an unprepared sample (test_cluster_job.cpp's
-// unprepared case, test_assembly_process.cpp's, and test_t21_rt.cpp's misuse case).
+//
+// Paths of the job no scene takes (the sources' coverage, 2026-12-21), and the smaller tests that do:
+//
+//   path                                                              test
+//   inputs staged on a sub-stepped key's rows or its fast cluster     test_cluster_job.cpp's chord
+//   a junction; a solver port on a host bank, or on a row that        PlanScene (test_cluster_job.cpp and
+//   carries strings, whose reactions chain onto the effort the        test_cluster_plan.cpp), three of
+//   solve scatters there; several solver ports on one bank port,      its junctions on the plate's one
+//   whose efforts the scatter adds in port order                      port
+//   strings on no row; a dashpot on a per-bank string                 PlanScene
+//   a cluster with no unit: no phase opens                            test_cluster_plan.cpp's plan with
+//                                                                     fewer units than participants
+//   a host solve that fails in a sample whose groups solve the host   the chord with solves that miss
+//   again; a group that fails
+//   the cap on a sample's host solves deciding                        the eight keys (CapTwin)
+//   a group that starts at the last host solve or after it: the       the late starts (LateTwin)
+//   fourth phase of runs, and a pass past it on the driver
+//   a hammer that falls asleep at a tick beside running groups        the chord
+//   two boards split at once                                          BoardPair
+//   a split board beside groups that run in two passes or more of     the chord and the eight keys, their
+//   a sample; known efforts on the ports of its elements              board split
+//   a sub-stepped wired key; one without volume weights and FDN;      test_assembly_process.cpp
+//   one at a participant bound of 1, its outputs after each sample;
+//   the volume-velocity proxy as the output
+//   an unprepared sample                                              test_cluster_job.cpp's unprepared
+//                                                                     case, test_assembly_process.cpp's
+//                                                                     and test_t21_rt.cpp's misuse case
 //
 // How it is shown. run_lockstep (driver.hpp) steps a reference and a candidate built from one scene
 // and seed in lockstep, job by job, and compares every sample's records (records.hpp: every bank's
@@ -218,7 +235,9 @@ void serial_executors(std::size_t part) {
     CHECK(policies[static_cast<int>(Policy::lone)]);
     CHECK(cov.audited_jobs > 0);
     CHECK(cov.audited_jobs < cov.jobs);
-    if (part == 0) CHECK(cov.deferred_jobs > 0);  // the wired key's (the library's first), outputs trailing
+    // The wired key's (the library's first, so in part 0) with its outputs trailing, unless PM_T21_SCENE
+    // names one scene, which part 0 then holds alone.
+    if (part == 0 && z.scene.empty()) CHECK(cov.deferred_jobs > 0);
   }
   std::printf(
       "[t21-job] serial executors, part %zu, %s: %d runs, %lld jobs (%lld audited, %lld with their "
@@ -293,7 +312,7 @@ CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
   // all above the cores of CI's runners (4 vCPUs on Linux, 3 on macOS), where every one ran ParkWait
   // and the case saw no straggler and no late entry, which only the elastic controls make (PR #19's
   // first CI run). So the first runs at the cores instead. The others keep their P under ParkWait:
-  // P = 6 comes only from r = 7, and P = 7 also from r = 10.
+  // P = 6 comes only from r = 7 (and from r = 15 where a case has 16 runs), and P = 7 also from r = 10.
   if (r == 2 && c.policy == Policy::elastic) c.participants = std::min(c.participants, pmtest::pool::cores());
   if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
   // Under a sanitizer the runs are the TSan cut, so the one elastic run at the cores has a scene's
@@ -512,11 +531,14 @@ class ChangedJobs final : public pm::t21::Stepper<T> {
 
 // Claim: Leg A compares every part of a job whose outputs trail its cluster (records.hpp's "Parts"): a
 // change to the candidate's key before one job makes the run fail, at the sample and in the part it
-// shows in: a string's mode one ulp off, in the state at the job's first sample; the FDN cleared, or the
-// mics' carry, in a shown output there (the carry in that one sample: the next is made of its own
-// velocities); the balance's carried gross work, in the trailing state at the job's last sample.
-// Method: the wired key's TSan cut through the serial executor, jobs of 32 samples, every other one
-// audited, the change before the plain job at sample 64.
+// shows in, and the samples that differ are counted: a string's mode one ulp off, in the state at the
+// job's first sample, and every sample from it on; a small force on a string at the job's sixth sample, in
+// the state there, and every sample from it on; the caught hammer's place, which nothing hears, in the
+// state alone until the restrike sets it; the FDN cleared, or the mics' carry, in a shown output at the
+// job's first sample (the carry in that one: the next is made of its own velocities); the balance's
+// carried gross work, in the trailing state at the job's last sample. Method: the wired key's TSan cut
+// through the serial executor, jobs of 32 samples, every other one audited, the change before the plain
+// job at sample 64 (the hammer's, caught at 329, before the audited one at 352; the restrike is at 400).
 TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its part", "[t21][leg-a]") {
   const std::span<const SceneEntry<double>> lib = pm::t21::library<double>();
   const SceneEntry<double>& e = lib.front();
@@ -526,7 +548,8 @@ TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its
     std::function<void(pm::BridgeKey<double>&)> change;
     std::int64_t sample;     ///< the first difference's
     const char* name;        ///< how its quantity's name starts
-    std::int64_t differing;  ///< samples that differ (0: not checked)
+    std::int64_t differing;  ///< samples that differ (0: not checked; -1: every one from `sample` on)
+    std::int64_t at = 64;    ///< the first sample of the job the change comes before
   };
   const Case cases[] = {
       {"nothing", [](pm::BridgeKey<double>&) {}, -1, "", 0},
@@ -535,7 +558,15 @@ TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its
          pm::ModalBank<double>& b = k.string(0, 0).bank();
          b.set_state(0, std::nextafter(b.position(0), 1.0), b.velocity(0));
        },
-       64, "bridge_key0.cluster", 0},
+       64, "bridge_key0.cluster", -1},
+      {"a force on a string from the job's sixth sample",
+       [](pm::BridgeKey<double>& k) {
+         CHECK(k.cluster().stage_string_effort(5, 0, 0, 1e-3) == pm::Status::ok);
+       },
+       69, "bridge_key0.cluster", -1},
+      {"the caught hammer's place",
+       [](pm::BridgeKey<double>& k) { k.hammer().set_state(0, 1e-3, k.hammer().velocity(0)); }, 352,
+       "bridge_key0.cluster", 400 - 352, 352},
       {"the FDN cleared", [](pm::BridgeKey<double>& k) { k.tail().clear(); }, 64, "outputs.", 0},
       {"the mics' carry", [](pm::BridgeKey<double>& k) { k.bridge().reset_radiation(); }, 64, "outputs.", 1},
       {"the balance's carried gross work", [](pm::BridgeKey<double>& k) { k.reset_balance_error(); }, 95,
@@ -554,7 +585,7 @@ TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its
         pm::t21::reference_of(e, Length::tsan, 1),
         [&]() -> std::unique_ptr<pm::t21::Stepper<double>> {
           return std::make_unique<ChangedJobs<double>>(
-              pm::t21::candidate_of(e, Length::tsan, 1, spec, nullptr)(), 64, c.change);
+              pm::t21::candidate_of(e, Length::tsan, 1, spec, nullptr)(), c.at, c.change);
         },
         cfg);
     INFO(r.summary());
@@ -566,7 +597,8 @@ TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its
     CHECK(r.samples.first.sample == c.sample);
     INFO(r.first_text);
     CHECK(r.first_name.starts_with(c.name));
-    if (c.differing > 0) CHECK(r.samples.differing_samples == c.differing);
+    if (c.differing != 0)
+      CHECK(r.samples.differing_samples == (c.differing > 0 ? c.differing : r.samples_run - c.sample));
   }
 }
 

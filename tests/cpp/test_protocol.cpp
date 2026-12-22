@@ -14,8 +14,9 @@
 // - R9: workers run the caller's floating-point control and restore their own.
 // - Rebinding while a worker is still inside fn (an executor whose quiesce did not wait) is refused
 //   in debug builds. A used plan bound to a fresh executor, whose generations start again, runs its
-//   twin's bits (bind zeroes the claim, release and captured words): the serial executor, and from
-//   one SpinHarness to a fresh one.
+//   twin's bits, its claim, release and captured words zeroed by the bind (read there: a stale captured
+//   word shows in the bits only when a worker claims a trailing unit before participant 0's first
+//   store): the serial executor, and from one SpinHarness to a fresh one.
 // - Participant 0 comes back for every sub-block unit it passed over, while workers drive and leave
 //   (a policy that passes over claims and leaves at random).
 // - The counts across their 2^32 wrap (seeded near it through JobPlanTestAccess): the twin's bits at
@@ -800,8 +801,10 @@ namespace {
 
 /// A used plan bound to a fresh executor: `used` jobs on `first`, then the plan bound to `fresh`, whose
 /// generations start again at 1, and `again` jobs there; caps 1 .. `participants`, one block per job,
-/// every job against the twin. Without bind's zeroing every word would still hold a ticket of a later
-/// generation than the fresh executor's: no claim could succeed, and the first job would hang.
+/// every job against the twin. Without bind's zeroing the words would still hold tickets of later
+/// generations than the fresh executor's: no claim could succeed (the first job would hang), a trailing
+/// unit claimed before participant 0's first store would take the old captured word for this job's
+/// samples. Words of each kind are in use before the second bind, and none after it.
 template <class Ex>
 void fresh_executor_check(Ex& first, Ex& fresh, int participants, unsigned seed, int used, int again,
                           Watchdog& wd) {
@@ -824,7 +827,16 @@ void fresh_executor_check(Ex& first, Ex& fresh, int participants, unsigned seed,
   };
   REQUIRE(job.bind<SpinWait>(first) == Status::ok);
   jobs(first, used);
-  REQUIRE(job.bind<SpinWait>(fresh) == Status::ok);  // quiesces `first`, zeroes the words
+  using Access = pm::rt::JobPlanTestAccess;
+  const Access::Tickets before = Access::tickets(job.plan());
+  CHECK(before.claims > 0);
+  CHECK(before.release > 0);
+  CHECK(before.captured == job.spec().clusters.size());  // each has a trailing unit
+  REQUIRE(job.bind<SpinWait>(fresh) == Status::ok);      // quiesces `first`, zeroes the words
+  const Access::Tickets after = Access::tickets(job.plan());
+  CHECK(after.claims == 0);
+  CHECK(after.release == 0);
+  CHECK(after.captured == 0);
   jobs(fresh, again);
   CHECK(job.scope_violations() == 0);
 }

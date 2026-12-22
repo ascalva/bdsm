@@ -67,10 +67,11 @@
 //                                           (substep_active_commit), the audit; the held flows move
 //
 // Phases 3, 7 and 9 have a body per group (substep_begin_group, substep_judge and substep_run,
-// substep_commit_group), which reads the host and writes the group alone: what crosses the groups, the
-// host's rows, solves and counts, and the audit's sums, stays with the phase, in group order. So a job
-// (cluster_job.hpp) runs the groups' begins, runs and commits as units, on any participants, and keeps
-// the rest on its driver.
+// substep_commit_group). The begin, the run and the commit read the host and write the group alone; the
+// judge also counts its law evaluations in the host. What crosses the groups, the host's rows, solves and
+// counts, and the audit's sums, stays with the phase, in group order. So a job (cluster_job.hpp) runs the
+// groups' begins, runs and commits as units, on any participants, and keeps the rest, the judging
+// included, on its driver.
 //
 // The "can close within the step" predicate (substep_can_close; ADR-0002 6.6 left its form to the
 // implementation). The idle map is exact only while every contact's force is zero in every
@@ -1457,7 +1458,8 @@ void Cluster<T>::recompute_r0h() noexcept PM_NONBLOCKING {
 /// step's first solve: each re-solve starts from it, so only the last solve's failures count. Per
 /// sample. Tests: test_substep_review.cpp's "Sub-stepping verification: a contact that a host solve's
 /// flow closes starts late and closes" and "... one Newton failure per step across the passes' host
-/// solves".
+/// solves"; test_cluster_job.cpp's "the job path gives the serial step's bits where a group starts at the
+/// last host solve or later" (steps of P_max + 1 and P_max + 2 solves).
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING {

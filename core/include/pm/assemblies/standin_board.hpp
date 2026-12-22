@@ -67,6 +67,9 @@ class StandinBoard {
     return Status::ok;
   }
 
+  /// Forget the board: not ready(), its description empty, until init() generates one again (for an owner
+  /// initialized again on another board: this one's arrays lie in an arena that may be gone). Plan time.
+  void drop() noexcept { ready_ = false; }
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   [[nodiscard]] const BoardStandin& standin() const noexcept { return s_; }
   /// The segment that carries MIDI note `note` (21..108), or -1.

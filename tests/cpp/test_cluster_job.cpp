@@ -2,7 +2,7 @@
 // units, a split board's range units, the inputs staged for a job's samples, the hooks; ADR-0003 2.1,
 // 4.3, 4.8, 5.2; the P3 plan, P3.3 and P3.4), Leg A's smoke test at a few participant counts. The full matrix
 // (every T21 scene at P = 1-8, both precisions, flush-to-zero, every segmentation) is the check's,
-// tests/cpp/t21; this file shows the job path's identity on three scenes built to reach every piece and
+// tests/cpp/t21; this file shows the job path's identity on five scenes built to reach every piece and
 // stage, and its API.
 // - Identity (Level 0: bit for bit, signed zeros included). Twins in lockstep: a reference stepped
 //   serially (step<Audit>(), each sample's known efforts through the per-step calls before its step)
@@ -37,6 +37,10 @@
 //   - Eight keys on one bridge segment (CapTwin), six of them sub-stepped, thrown again or let go at
 //     random every seventh sample, so that groups start at a host solve and, in float, still miss at the
 //     last solve a sample may take: the job knows which solve is the last (job_judge).
+//   - Six sub-stepped keys on one segment (LateTwin), four of them at rest at compressions found by
+//     bisection, so that in some samples groups are first found closable at the P_max-th host solve, and at
+//     the solve after it: they run there, and the host is solved a fifth and a sixth time (ADR-0002 6.10's
+//     exception), a pass's runs in the fourth phase of runs and, past kJobRunPhases, on the driver.
 //   Executors: the serial executor with SerialSync and with SpinWait, one of 8 whose workers never
 //   come (participant 0 claims every unit, in each cap's preferred order), and, in the tsan label, the
 //   test pool's threads at P = 2 .. 8 (4 under ThreadSanitizer, as test_pool.hpp's max_spin_p says)
@@ -44,7 +48,8 @@
 //   claim order, the straggler).
 // - The input log (the API tier): each refusal as documented, staging nothing; a job refused for an
 //   input beyond its samples, the log kept; several efforts on one row in one sample, -0.0 and NaN
-//   land as the per-step calls land them.
+//   land as the per-step calls land them; an effort on a sub-stepped group's fast cluster whose row is
+//   gone by its sample is dropped.
 // - The hooks' places: at_sample_begin before the sample's host update and clock (the energy, the
 //   clock and the sleep tick's count the reference shows before step()), after_tail and at_sample_end
 //   after the sleep tick (those after step()), at every sample; calls from a hook into run_job or the
@@ -58,6 +63,7 @@
 //   their rows, a zeroed audit) with the hooks around it, as its serial twin; prepared again, the
 //   twins go on alike.
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -71,6 +77,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -79,6 +86,7 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/config.hpp"
@@ -322,6 +330,13 @@ struct PlanTwin {
   }
 };
 
+/// Checks that a plan splits its chord's board into `ranges` (all of them: the stand-in's board has more
+/// modes and ports than any asked here), or, at 1 x 1, into none.
+inline void check_board_ranges(const pm::ClusterPlan& p, const pm::BoardRanges& ranges) {
+  REQUIRE(p.mode_ranges() == (ranges.whole() ? 0 : ranges.modes));
+  REQUIRE(p.port_ranges() == (ranges.whole() ? 0 : ranges.ports));
+}
+
 /// Which contact solves of a ChordTwin miss (its overview).
 enum class Misses : std::uint8_t {
   none,  ///< none
@@ -366,8 +381,9 @@ struct ChordTwin {
   pm::ModalBank<T>* hammer = nullptr;  ///< key 84's, the cluster's bank 1
   bool was_asleep = false;             ///< it slept after the last step
   int slept_audited = 0;               ///< audited samples whose tick put it to sleep (coverage)
-  /// The chord, its cluster's participant bound `bound`, the solves of `miss` missing (above).
-  void build(int bound, Misses miss = Misses::none) {
+  /// The chord, its cluster's participant bound `bound`, the solves of `miss` missing (above), its board (227
+  /// modes, 32 ports, an element on each) split into `ranges` in its jobs.
+  void build(int bound, Misses miss = Misses::none, pm::BoardRanges ranges = {}) {
     misses = miss;
     pm::KeyChordSpec cs;
     cs.keys = 3;
@@ -380,9 +396,11 @@ struct ChordTwin {
       if (ks[k] > 0) group_key.push_back(k);
     }
     cs.max_participants = bound;
+    cs.board_ranges = ranges;
     arena = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
     chord = std::make_unique<pm::KeyChord<T>>();
     REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
+    check_board_ranges(chord->cluster().job_plan(), ranges);
     if (miss != Misses::none) chord->cluster().set_scalar_iteration_limit(1);
     if (miss == Misses::all)
       for (const int k : group_key) chord->contact_cluster(k).set_scalar_iteration_limit(1);
@@ -437,8 +455,8 @@ struct CapTwin {
   pm::t21::Parts<T> parts;
   std::mt19937 rng{3};  ///< the events' draws: both twins make the same
   int capped = 0;  ///< samples whose P_max-th solve left a group with runs to spare unaccepted (coverage)
-  /// The chord, its cluster's participant bound `bound`.
-  void build(int bound) {
+  /// The chord, its cluster's participant bound `bound`, its board split into `ranges` in its jobs.
+  void build(int bound, pm::BoardRanges ranges = {}) {
     const int notes[8] = {108, 107, 105, 102, 100, 97, 93, 91};
     const int ks[8] = {3, 5, 4, 2, 8, 2, 0, 0};
     pm::KeyChordSpec cs;
@@ -450,9 +468,11 @@ struct CapTwin {
       cs.segment[k] = 14;
     }
     cs.max_participants = bound;
+    cs.board_ranges = ranges;
     arena = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
     chord = std::make_unique<pm::KeyChord<T>>();
     REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
+    check_board_ranges(chord->cluster().job_plan(), ranges);
     parts.chords = {chord.get()};
   }
   pm::Cluster<T>& cl() { return chord->cluster(); }
@@ -483,15 +503,192 @@ struct CapTwin {
   [[nodiscard]] static bool event_at(std::int64_t k) { return k % 7 == 0; }
 };
 
+/// One sample of LateTwin's schedule: the late keys' contact compressions [m] before it (-1: far off).
+struct LateStart {
+  static constexpr int kLate =
+      4;  ///< the late keys: 0 and 1 to start at the P_max-th solve, 2 and 3 after it
+  std::int64_t sample = 0;
+  double d[kLate] = {-1.0, -1.0, -1.0, -1.0};
+};
+
+/// A twin of the late starts' lockstep: six sub-stepped keys on segment 14 of the stand-in's bridge. Keys 0
+/// and 1 are thrown every 160 samples and run in passes 1 to P_max - 1; keys 2 to 5 rest, one string each,
+/// their contacts far off but in the schedule's samples, whose compressions late_starts() finds: there a
+/// group's bound first reaches its contact at the P_max-th host solve, or at the solve after that one, so its
+/// first run follows it and the host is solved once more. With `misses`, the thrown keys' contact solves are
+/// capped at one iteration (Cluster::set_scalar_iteration_limit), so that some still miss at the P_max-th
+/// solve, where a late key's run follows and theirs must not. The arena is a SubArena over the twin's own
+/// bytes, so that the search can put a step's start back.
+template <class T>
+struct LateTwin {
+  std::vector<std::byte> memory;
+  std::unique_ptr<pm::SubArena> arena;
+  std::unique_ptr<pm::KeyChord<T>> chord;
+  pm::t21::Parts<T> parts;
+  std::vector<LateStart> schedule;
+  int late = 0;        ///< samples solved more than P_max times (coverage)
+  int late_pairs = 0;  ///< those with two groups started at the solve after the P_max-th (coverage)
+  int missed = 0;      ///< those in which a thrown key's group still missed (coverage)
+  int max_solves = 0;  ///< the most host solves of a sample (coverage)
+  /// The chord, its cluster's participant bound `bound`, the thrown keys' solves capped with `misses`, its
+  /// board split into `ranges` in its jobs.
+  void build(int bound, bool misses, pm::BoardRanges ranges = {}) {
+    const int notes[6] = {96, 97, 100, 102, 105, 107};
+    const int ks[6] = {3, 2, 2, 3, 2, 4};
+    pm::KeyChordSpec cs;
+    cs.keys = 6;
+    for (int k = 0; k < 6; ++k) {
+      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k].substeps = ks[k];
+      cs.key[k].unison = k < 2 ? 2 : 1;
+      cs.key[k].hammer.felt_lambda_s_m = 1.0;
+      cs.segment[k] = 14;
+    }
+    cs.max_participants = bound;
+    cs.board_ranges = ranges;
+    memory.resize(pm::KeyChord<T>::required_bytes(cs) + pm::Arena::kMaxAlign);
+    arena = std::make_unique<pm::SubArena>(std::span<std::byte>(memory));
+    chord = std::make_unique<pm::KeyChord<T>>();
+    REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
+    check_board_ranges(chord->cluster().job_plan(), ranges);
+    if (misses)
+      for (int k = 0; k < 2; ++k) chord->contact_cluster(k).set_scalar_iteration_limit(1);
+    parts.chords = {chord.get()};
+    for (int i = 0; i < LateStart::kLate; ++i) rest(i);
+  }
+  /// Late key i's hammer at rest (1e-12 m/s), its contact far off.
+  void rest(int i) {
+    REQUIRE(chord->strike(2 + i, 1e-12));
+    place(i, -1.0);
+  }
+  /// Late key i's contact at compression d [m].
+  void place(int i, double d) {
+    chord->contact_cluster(2 + i).set_contact_compression(chord->contact_id(2 + i, 0), d);
+  }
+  pm::Cluster<T>& cl() { return chord->cluster(); }
+  pm::Cluster<T>& fast(int g) { return chord->contact_cluster(g); }  // every key is a group, in order
+  /// After each of the reference's steps (lockstep()): counts the samples solved more than P_max times.
+  void stepped(bool /*audited*/) {
+    const int solves = cl().substep_last_solves();
+    max_solves = std::max(max_solves, solves);
+    if (solves <= pm::SubstepGroup<T>::kMaxPasses) return;
+    ++late;
+    missed += cl().substep_group(0).last_failed() || cl().substep_group(1).last_failed() ? 1 : 0;
+    late_pairs += solves > pm::SubstepGroup<T>::kMaxPasses + 1 && cl().substep_group(4).last_runs() == 1 &&
+                          cl().substep_group(5).last_runs() == 1
+                      ? 1
+                      : 0;
+  }
+  /// The throws of sample k.
+  void throws(std::int64_t k) {
+    if (k % 160 == 0) REQUIRE(chord->strike(0, 20.0 + 9.0 * static_cast<double>(k % 7)));
+    if (k % 160 == 3) REQUIRE(chord->strike(1, 35.0 + 7.0 * static_cast<double>(k % 5)));
+  }
+  /// The throws, the schedule's compressions, and the late keys at rest again the sample after.
+  void events(std::int64_t k) {
+    throws(k);
+    for (const LateStart& e : schedule)
+      for (int i = 0; i < LateStart::kLate; ++i) {
+        if (e.sample == k) place(i, e.d[i]);
+        if (e.sample + 1 == k) rest(i);
+      }
+  }
+  /// A throw, a scheduled sample (a job of its own: its phases are then its job's last sample's) or the one
+  /// after it.
+  [[nodiscard]] bool event_at(std::int64_t k) const {
+    return k % 160 == 0 || k % 160 == 3 ||
+           std::any_of(schedule.begin(), schedule.end(),
+                       [k](const LateStart& e) { return k == e.sample || k == e.sample + 1; });
+  }
+};
+
+/// LateTwin's schedule over its first `samples` samples, at most `want` entries, found on a serial twin. At a
+/// sample whose passes take P_max host solves with the late keys far off, bisection on the doubles gives the
+/// compression below which late key i stays idle; just above it the key starts at the solve whose flow
+/// brings its bound highest. Where that is the P_max-th solve, the largest compression that still starts it
+/// there is kept (the run then has the most force to give the host), for late keys 0 and 1; then the same
+/// for late keys 2 and 3 at the solve that follows their runs. The search runs again on every toolchain,
+/// since the compressions depend on the last bits of the flows.
+template <class T>
+std::vector<LateStart> late_starts(std::int64_t samples, std::size_t want, bool misses) {
+  using Chord = pm::KeyChord<T>;
+  constexpr int kPmax = pm::SubstepGroup<T>::kMaxPasses;
+  LateTwin<T> s;
+  s.build(1, misses);
+  std::vector<std::byte> bytes(s.memory.size());
+  std::vector<std::byte> object(sizeof(Chord));
+  std::vector<LateStart> found;
+  for (std::int64_t k = 0; k < samples && found.size() < want; ++k) {
+    s.events(k);
+    std::memcpy(bytes.data(), s.memory.data(), bytes.size());
+    std::memcpy(object.data(), static_cast<const void*>(s.chord.get()), object.size());
+    LateStart e;
+    e.sample = k;
+    // The step from the kept start with the late keys at e.d: its host solves.
+    const auto trial = [&] {
+      std::memcpy(s.memory.data(), bytes.data(), bytes.size());
+      std::memcpy(static_cast<void*>(s.chord.get()), object.data(), object.size());
+      for (int i = 0; i < LateStart::kLate; ++i)
+        if (e.d[i] != -1.0) s.place(i, e.d[i]);
+      s.cl().template step<false>();
+      return s.cl().substep_last_solves();
+    };
+    const auto starts_at = [&](int i, int solve) {
+      return trial() == solve + 1 && s.chord->group(2 + i).last_runs() == 1;
+    };
+    // Between in (a compression that `keep` holds for) and out (one it fails for), the doubles' boundary.
+    const auto boundary = [](double in, double out, auto&& keep) {
+      for (double mid = in + 0.5 * (out - in); mid != in && mid != out; mid = in + 0.5 * (out - in))
+        (keep(mid) ? in : out) = mid;
+      return std::pair<double, double>(in, out);
+    };
+    const auto tune = [&](int i, int solve) {
+      const double start = boundary(-0.1, -1e-30, [&](double d) {
+                             e.d[i] = d;
+                             (void)trial();
+                             return !s.chord->group(2 + i).last_active();
+                           }).second;
+      e.d[i] = start;
+      if (!starts_at(i, solve)) return e.d[i] = -1.0, false;
+      e.d[i] = boundary(start, -1e-30, [&](double d) {
+                 e.d[i] = d;
+                 return starts_at(i, solve);
+               }).first;
+      return true;
+    };
+    if (k > 20 && trial() == kPmax) {
+      // Two keys at each solve, each tuned with the other far off.
+      const auto tune_pair = [&](int i, int solve) {
+        (void)tune(i, solve);
+        const double d = e.d[i];
+        e.d[i] = -1.0;
+        const bool second = tune(i + 1, solve);
+        e.d[i] = d;
+        return second || d != -1.0;
+      };
+      if (tune_pair(0, kPmax) && trial() == kPmax + 1) {
+        (void)tune_pair(2, kPmax + 1);
+        found.push_back(e);
+      }
+    }
+    if (found.empty() || found.back().sample != k) std::fill(std::begin(e.d), std::end(e.d), -1.0);
+    s.schedule = found;
+    (void)trial();
+  }
+  return found;
+}
+
 /// A twin of the two boards' lockstep: BoardPair, its hammer struck again while the boards ring.
 template <class T>
 struct PairTwin {
   pmtest::plan::BoardPair<T> sc;
   pm::t21::Parts<T> parts;
   int coupled = 0;  ///< jobs that began with the spring between the boards carrying a force (coverage)
-  /// The scene with participant bound `bound`, the boards split as asked (BoardPair::build).
-  void build(int bound, std::pair<int, int> a = {1, 1}, std::pair<int, int> b = {1, 1}) {
-    sc.build(bound, a, b);
+  /// The scene with participant bound `bound`, the boards split as asked, `bar` asked of the bar
+  /// (BoardPair::build).
+  void build(int bound, std::pair<int, int> a = {1, 1}, std::pair<int, int> b = {1, 1},
+             std::pair<int, int> bar = {1, 1}) {
+    sc.build(bound, a, b, bar);
     parts.clusters = {&sc.cl()};
     for (const auto& x : sc.banks) parts.banks.push_back(&x->bank);
     for (const auto& x : sc.strings) parts.strings.push_back(x.get());
@@ -512,11 +709,25 @@ struct PairTwin {
 struct Covered {
   int jobs = 0;
   int audited = 0;
+  std::int64_t samples = 0;          ///< the jobs' samples
+  std::int64_t audited_samples = 0;  ///< those of audited jobs
   int efforts = 0;
   int max_cap = 0;
   int one_sample_jobs = 0;
   int run_phase_jobs = 0;  ///< jobs whose last sample opened a phase for the sub-stepped groups' runs
+  std::int64_t run_phases_seen = 0;  ///< the phases of runs those last samples opened
+  int most_phases = 0;               ///< the most phases one of those last samples opened (phases_opened)
 };
+
+/// The phases the last sample of c's last job opened, by the plan and the driver's own count of the runs'
+/// (cluster_job.hpp's table): R1, R3 and R5; R1b, and in a plain job B4a and B4b, with a split board; G0 and
+/// G6 with two groups or more; the runs'.
+template <class T>
+int phases_opened(const pm::Cluster<T>& c, bool audited) {
+  const pm::ClusterPlan& p = c.job_plan();
+  const int split = p.port_ranges() > 0 ? (audited ? 1 : 3) : 0;
+  return 3 + split + (p.groups() > 1 ? 2 : 0) + ClusterTestAccess::job_run_phases(c);
+}
 
 /// Twins in lockstep (the file comment) for `samples` samples: a stepped serially, b in jobs on ex
 /// (bound by the caller) with caps 1 .. max_cap; the efforts at `rate` per sample; every job compared
@@ -547,7 +758,7 @@ Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64
     b.events(k);
     int n = std::min<int>(left_in_tick(b.cl()), static_cast<int>(samples - k));
     for (int i = 1; i < n; ++i)
-      if (Twin::event_at(k + i)) {
+      if (b.event_at(k + i)) {
         n = i;
         break;
       }
@@ -580,19 +791,89 @@ Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64
     REQUIRE(diff.empty());
     ++cov.jobs;
     cov.audited += audit ? 1 : 0;
+    cov.samples += n;
+    cov.audited_samples += audit ? n : 0;
     cov.efforts += static_cast<int>(efforts.size());
     cov.max_cap = std::max(cov.max_cap, cap);
     cov.one_sample_jobs += n == 1 ? 1 : 0;
     cov.run_phase_jobs += ClusterTestAccess::job_run_phases(b.cl()) > 0 ? 1 : 0;
+    cov.run_phases_seen += ClusterTestAccess::job_run_phases(b.cl());
+    cov.most_phases = std::max(cov.most_phases, phases_opened(b.cl(), audit));
     k += n;
   }
   return cov;
 }
 
-/// Binds c to executor ex: SerialSync on the serial executor when sync, else the executor's policy.
+/// The units each phase kind ran through a test pool with a hooked policy (TestPool::phase_units).
+using PhaseUnits = std::array<std::uint64_t, pm::kJobPhases>;
+template <class Pool>
+PhaseUnits phase_units(const Pool& pool) {
+  PhaseUnits n{};
+  for (int k = 0; k < pm::kJobPhases; ++k)
+    n[static_cast<std::size_t>(k)] = pool.phase_units(static_cast<std::uint32_t>(k));
+  return n;
+}
+
+/// A lockstep run of c's jobs through `pool` (its coverage in cov, the pool's counts as it began in `before`)
+/// opened every phase c's plan has: each kind ran every unit of its table once at every sample that opens
+/// it, and none elsewhere. A job that kept a phase's units on its driver would give the same bits, so only
+/// these counts tell it from one that shares them out. The runs' phases open when a pass marks two groups
+/// or more, so their count is only bounded: whole phases, at least those the jobs' last samples showed.
+template <class T, class Pool>
+void check_phases_opened(const pm::Cluster<T>& c, const Pool& pool, const PhaseUnits& before,
+                         const Covered& cov) {
+  const pm::ClusterPlan& p = c.job_plan();
+  const PhaseUnits now = phase_units(pool);
+  const auto all = static_cast<std::uint64_t>(cov.samples);
+  const auto plain = static_cast<std::uint64_t>(cov.samples - cov.audited_samples);
+  const std::uint64_t groups = p.groups() > 1 ? static_cast<std::uint64_t>(p.groups()) : 0;
+  for (int k = 0; k < pm::kJobPhases; ++k) {
+    const auto kind = static_cast<pm::JobPhase>(k);
+    const std::uint64_t ran = now[static_cast<std::size_t>(k)] - before[static_cast<std::size_t>(k)];
+    const auto units = static_cast<std::uint64_t>(p.table_units(pm::job_table(kind)));
+    INFO("phase kind " << k << ", " << units << " units, " << all << " samples, " << plain << " plain");
+    switch (kind) {
+      case pm::JobPhase::free:
+      case pm::JobPhase::apply:
+      case pm::JobPhase::advance:
+      case pm::JobPhase::free_ports:
+        CHECK(ran == all * units);
+        break;
+      case pm::JobPhase::apply_modes:
+      case pm::JobPhase::apply_ports:
+        CHECK(ran == plain * units);  // an audited job runs a split board's apply whole, on its driver
+        break;
+      case pm::JobPhase::group_begin:
+      case pm::JobPhase::group_commit:
+        CHECK(ran == all * groups);
+        break;
+      case pm::JobPhase::group_run:
+        CHECK(ran >= static_cast<std::uint64_t>(cov.run_phases_seen) * groups);
+        CHECK(ran <= all * static_cast<std::uint64_t>(pm::kJobRunPhases) * groups);
+        CHECK((groups == 0 ? ran : ran % groups) == 0);
+        break;
+    }
+  }
+}
+
+/// Binds c to executor ex with wait policy Wait.
 template <class T, class Wait>
 void bind(pm::Cluster<T>& c, pm::rt::Executor& ex) {
   REQUIRE(c.template bind_executor<Wait>(ex) == pm::Status::ok);
+}
+
+/// The chords' boards in the serial executors' runs, by mode: whole, then split beside the groups.
+constexpr pm::BoardRanges kChordRanges[3] = {{1, 1}, {5, 7}, {3, 4}};
+
+/// Binds b to the test pool, runs lockstep() with caps up to the pool's participants, and checks that the
+/// jobs opened every phase of b's plan (check_phases_opened).
+template <class T, class Twin, class Pool, class Tick>
+void pool_lockstep(Twin& a, Twin& b, Pool& pool, std::int64_t samples, std::uint64_t seed, double rate,
+                   Tick&& tick) {
+  bind<T, typename Pool::Wait>(b.cl(), pool);
+  const PhaseUnits before = phase_units(pool);
+  const Covered cov = lockstep<T>(a, b, pool, pool.max_participants(), samples, seed, rate, tick);
+  check_phases_opened(b.cl(), pool, before, cov);
 }
 
 }  // namespace
@@ -651,24 +932,28 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene, seri
 
 // Claim: the same with sub-stepped groups (A6: each group's begin and commit units of G0 and G6, the
 // passes' decisions and host solves on the driver, a pass's runs units when it runs both groups, on
-// the driver when it runs one): a KeyChord's cluster with a
-// host-rate key and two sub-stepped ones (K = 3 and 2), every key struck and two struck again while
-// the others ring, efforts on the host's rows (the board, the hammers, the strings, the sub-stepped
-// strings' host rows) and on the groups' fast clusters (a sub-stepped hammer's bank, its strings'
-// interior ports: staged through the host, added before the groups begin); and the chord with solves
-// that miss (ChordTwin's Misses): the host's, in samples where the groups' passes solve it again, so that
-// the failure count the job keeps for the passes and the commit is read; and the groups' too, so that the
-// sample's one failure is booked from the groups' books; the host-rate hammer sleeping between its throws,
-// so that a tick's discarded energy follows the groups' books. Method: lockstep() over 2,400 samples through
-// the serial executor (SerialSync, SpinWait) and one of 8 whose workers never come, float and double, each
-// chord in turn. Coverage (measured 2026-12-21, every executor and both precisions), the host's solve
-// missing: samples of the reference whose host failed and was solved again (96, of 149 Newton failures of
-// the host; without misses none); the groups' too: samples in which a group failed alone (6), both did (31
-// or 32) and one did with the host (85); in every run, jobs whose last sample opened a phase for the runs (6
-// to 13 jobs), and over the runs, audited ticks that put the hammer to sleep (5 to 11 a run).
+// the driver when it runs one): a KeyChord's cluster with a host-rate key and two sub-stepped ones (K = 3
+// and 2), every key struck and two struck again while the others ring, efforts on the host's rows (the
+// board, the hammers, the strings, the sub-stepped strings' host rows) and on the groups' fast clusters (a
+// sub-stepped hammer's bank, its strings' interior ports: staged through the host, added before the groups
+// begin); and the chord with solves that miss (ChordTwin's Misses): the host's, in samples where the
+// groups' passes solve it again, so that the failure count the job keeps for the passes and the commit is
+// read; and the groups' too, so that the sample's one failure is booked from the groups' books; the
+// host-rate hammer sleeping between its throws, so that a tick's discarded energy follows the groups'
+// books; and the board whole (SerialSync) or split beside the groups, 5 x 7 and 3 x 4 (its 32 one-port
+// elements in the port ranges, known efforts landing on them), where a plain sample opens every phase kind
+// there is and the runs' more than once, within the plan's bound: no job faults. Method: lockstep() over
+// 2,400 samples through the serial executor (SerialSync, SpinWait) and one of 8 whose workers never come,
+// float and double, each chord in turn. Coverage (measured 2026-12-21, every executor and both
+// precisions), the host's solve missing: samples of the reference whose host failed and was solved again
+// (96, of 149 Newton failures of the host; without misses none); the groups' too: samples in which a group
+// failed alone (6), both did (31 or 32) and one did with the host (85); in every run, jobs whose last
+// sample opened a phase for the runs (6 to 13 jobs); over the runs, audited ticks that put the hammer to
+// sleep (5 to 11 a run), and with the board split a plain sample of more phases than there are kinds.
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped keys, serial executors",
                    "[cluster][job]", float, double) {
   int slept_audited = 0;
+  int most_phases = 0;  // with the board split
   for (const Misses misses : {Misses::none, Misses::host, Misses::all})
     for (int mode = 0; mode < 3; ++mode) {
       INFO("misses " << static_cast<int>(misses) << ", mode " << mode);
@@ -677,7 +962,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
       ChordTwin<TestType> a;
       ChordTwin<TestType> b;
       a.build(8, misses);
-      b.build(8, misses);
+      b.build(8, misses, kChordRanges[mode]);
       REQUIRE(a.cl().substep_groups() == 2);
       pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
       if (mode == 0)
@@ -690,6 +975,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
       CHECK(cov.jobs > 80);
       CHECK(cov.efforts > 100);
       CHECK(cov.run_phase_jobs > 0);
+      if (mode > 0) most_phases = std::max(most_phases, cov.most_phases);
       WARN("chord, misses " << static_cast<int>(misses) << ", mode " << mode << ": Newton failures "
                             << a.cl().newton_failures() << ", the host's in " << a.failed_with_passes
                             << " samples the groups' passes solved again; a group failed alone in "
@@ -697,8 +983,9 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
                             << a.group_failed_with_host << ", with the other in " << a.groups_failed_together
                             << "; at most " << a.cl().substep_max_solves() << " host solves a sample; "
                             << cov.run_phase_jobs << " of " << cov.jobs
-                            << " jobs ended on a sample with a phase of runs; the hammer slept at "
-                            << a.slept_audited << " audited ticks");
+                            << " jobs ended on a sample with a phase of runs, the most phases there "
+                            << cov.most_phases << "; the hammer slept at " << a.slept_audited
+                            << " audited ticks");
       slept_audited += a.slept_audited;
       if (misses != Misses::none) CHECK(a.failed_with_passes > 0);
       if (misses == Misses::all) {
@@ -708,15 +995,17 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
       }
     }
   CHECK(slept_audited > 0);
+  CHECK(most_phases > pm::kJobPhases);
 }
 
 // Claim: the job path gives the serial step's bits where the cap on a sample's host solves decides: at the
 // P_max-th solve no group runs again, however many runs it has left (ADR-0002 6.10), and the job's driver
 // knows that solve from its own count. Eight keys on one segment, thrown again or let go at random every
-// seventh sample (CapTwin), efforts on every row now and then. Method: lockstep() over 6,000 samples through
-// the serial executor (SerialSync, SpinWait) and one of 8 whose workers never come, float and double. Exact
-// bits. Coverage: in float, samples the cap decides (5, 8 and 7 in the three runs, measured 2026-12-21; none
-// in double); in every run, jobs whose last sample opened a phase for the runs (555 to 574 of 2,400).
+// seventh sample (CapTwin), efforts on every row now and then, their board whole and split (kChordRanges).
+// Method: lockstep() over 6,000 samples through the serial executor (SerialSync, SpinWait) and one of 8 whose
+// workers never come, float and double. Exact bits. Coverage: in float, samples the cap decides (5, 8 and 7
+// in the three runs, measured 2026-12-21; none in double); in every run, jobs whose last sample opened a
+// phase for the runs (555 to 574 of 2,400).
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits where the cap on host solves decides",
                    "[cluster][job]", float, double) {
   for (int mode = 0; mode < 3; ++mode) {
@@ -726,7 +1015,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits where the cap on h
     CapTwin<TestType> a;
     CapTwin<TestType> b;
     a.build(8);
-    b.build(8);
+    b.build(8, kChordRanges[mode]);
     REQUIRE(a.cl().substep_groups() == 6);
     pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
     if (mode == 0)
@@ -737,9 +1026,64 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits where the cap on h
                                            1100U + static_cast<unsigned>(mode), 0.02, [] {});
     WARN("eight keys, mode " << mode << ": " << a.capped << " samples held at the cap, at most "
                              << a.cl().substep_max_solves() << " host solves a sample; " << cov.run_phase_jobs
-                             << " of " << cov.jobs << " jobs ended on a sample with a phase of runs");
+                             << " of " << cov.jobs
+                             << " jobs ended on a sample with a phase of runs, the most "
+                             << "phases there " << cov.most_phases);
     CHECK(cov.run_phase_jobs > 0);
     if constexpr (std::is_same_v<TestType, float>) CHECK(a.capped > 0);
+  }
+}
+
+// Claim: the job path gives the serial step's bits where a group is first found closable at the P_max-th host
+// solve or after it: it runs there and the host is solved again (ADR-0002 6.10), so a sample takes five or
+// six host solves, a pass's runs in the fourth phase of runs (the last a sample may open, kJobRunPhases: with
+// the board split, a plain sample then opens as many phases as the plan allows) and the next pass's on the
+// driver. (The first round's mutant that ended the passes at the P_max-th solve passed every other test.)
+// Method: lockstep() over LateTwin's schedule (late_starts), a job for each of its samples, the board whole
+// and split (kChordRanges), through the serial executor (SerialSync, SpinWait) and one of 8 whose workers
+// never come, float and double. Exact bits. Coverage (measured 2026-12-21, and under 25 starts moved by
+// 1e-15 to 1e-2): samples solved more than P_max times, in both precisions; in float, two groups started at
+// the solve after the P_max-th, whose runs the driver takes, and a sample of kJobPhasesPerSample phases.
+TEMPLATE_TEST_CASE(
+    "the job path gives the serial step's bits where a group starts at the last host solve or later",
+    "[cluster][job]", float, double) {
+  int late = 0;
+  int late_pairs = 0;
+  int most_phases = 0;
+  const std::size_t want = std::is_same_v<TestType, float> ? 10 : 5;  // float has them ten times as often
+  for (const bool misses : {false, true}) {
+    const std::vector<LateStart> schedule = late_starts<TestType>(6000, want, misses);
+    if (schedule.empty()) continue;  // the coverage below is over both
+    for (int mode = 0; mode < 3; ++mode) {
+      INFO("misses " << misses << ", mode " << mode);
+      SerialExecutor serial;
+      LoneExecutor lone(8);
+      LateTwin<TestType> a;
+      LateTwin<TestType> b;
+      a.build(8, misses);
+      b.build(8, misses, kChordRanges[mode]);
+      a.schedule = b.schedule = schedule;
+      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      if (mode == 0)
+        bind<TestType, SerialSync>(b.cl(), serial);
+      else
+        bind<TestType, SpinWait>(b.cl(), ex);
+      const Covered cov = lockstep<TestType>(a, b, ex, mode == 2 ? 8 : 1, schedule.back().sample + 8,
+                                             1300U + static_cast<unsigned>(mode), 0.0, [] {});
+      WARN("late starts, misses " << misses << ", mode " << mode << ": " << a.late
+                                  << " samples solved more than P_max times, at most " << a.max_solves
+                                  << " host solves; a thrown key's group missed in " << a.missed
+                                  << " of them, two groups started after the P_max-th in " << a.late_pairs
+                                  << "; the most phases a job's last sample opened " << cov.most_phases);
+      late += a.late;
+      late_pairs += a.late_pairs;
+      most_phases = std::max(most_phases, cov.most_phases);
+    }
+  }
+  CHECK(late > 0);
+  if constexpr (std::is_same_v<TestType, float>) {
+    CHECK(late_pairs > 0);
+    CHECK(most_phases == pm::kJobPhasesPerSample);
   }
 }
 
@@ -748,11 +1092,12 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits where the cap on h
 // perturbed claim order, the straggler), and the caller under flush-to-zero (DenormalGuard) at odd P, which
 // the workers take from it (rt/job.hpp's rule R9), the job path still gives the serial step's bits on
 // PlanScene, on the chord, without misses and with each kind of them (ChordTwin's Misses), and on the eight
-// keys (CapTwin), at P = 2 .. pmtest::pool::max_spin_p() (8, or 4 under ThreadSanitizer unless PM_P3_MAX_P
-// says more; never above the cores) with a random cap per job; and the workers ran units, and, where they
-// are made to miss, the host's solve failed in a sample its groups' passes solved again and the groups'
-// failed. No race (ThreadSanitizer, in the tsan label), no hang (the watchdog). Method: lockstep() as above,
-// 1,200 samples per scene and P, float and double.
+// keys (CapTwin), the chords' board split 4 x 5 at even P, at P = 2 .. pmtest::pool::max_spin_p() (8, or 4
+// under ThreadSanitizer unless PM_P3_MAX_P says more; never above the cores) with a random cap per job; and
+// the workers ran units, every phase of the plan opened (check_phases_opened: G0's, G6's and the runs' among
+// them), and, where they are made to miss, the host's solve failed in a sample its groups' passes solved
+// again and the groups' failed. No race (ThreadSanitizer, in the tsan label), no hang (the watchdog). Method:
+// lockstep() as above, 1,200 samples per scene and P, float and double.
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool's threads",
                    "[cluster][job][tsan]", float, double) {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
@@ -772,19 +1117,17 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool
       PlanTwin<TestType> b;
       a.build(8, true);
       b.build(8, true);
-      REQUIRE(b.cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
-      (void)lockstep<TestType>(a, b, pool, P, 1200, 300U + static_cast<unsigned>(P), 0.08,
-                               [&wd] { wd.tick(); });
+      pool_lockstep<TestType>(a, b, pool, 1200, 300U + static_cast<unsigned>(P), 0.08, [&wd] { wd.tick(); });
     }
+    const pm::BoardRanges ranges = P % 2 == 0 ? pm::BoardRanges{4, 5} : pm::BoardRanges{};  // split at even P
     for (const Misses misses : {Misses::none, Misses::host, Misses::all}) {
       ChordTwin<TestType> a;
       ChordTwin<TestType> b;
       a.build(8, misses);
-      b.build(8, misses);
-      REQUIRE(b.cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
-      (void)lockstep<TestType>(a, b, pool, P, 1200,
-                               400U + static_cast<unsigned>(P) + 50U * static_cast<unsigned>(misses), 0.1,
-                               [&wd] { wd.tick(); });
+      b.build(8, misses, ranges);
+      pool_lockstep<TestType>(a, b, pool, 1200,
+                              400U + static_cast<unsigned>(P) + 50U * static_cast<unsigned>(misses), 0.1,
+                              [&wd] { wd.tick(); });
       if (misses != Misses::none) CHECK(a.failed_with_passes > 0);
       if (misses == Misses::all) CHECK(a.group_failed_alone + a.group_failed_with_host > 0);
     }
@@ -792,10 +1135,8 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool
       CapTwin<TestType> a;
       CapTwin<TestType> b;
       a.build(8);
-      b.build(8);
-      REQUIRE(b.cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
-      (void)lockstep<TestType>(a, b, pool, P, 1200, 1150U + static_cast<unsigned>(P), 0.02,
-                               [&wd] { wd.tick(); });
+      b.build(8, ranges);
+      pool_lockstep<TestType>(a, b, pool, 1200, 1150U + static_cast<unsigned>(P), 0.02, [&wd] { wd.tick(); });
     }
     pool.quiesce();
     std::uint64_t units = 0;
@@ -805,17 +1146,17 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool
   }
 }
 
-// Claim: with PlanScene's board split into mode and port ranges (five splits, two of them clamped to
+// Claim: with PlanScene's board split into mode and port ranges (five splits, one of them clamped to
 // its 12 modes and 6 ports), a job's samples are still the serial step's, bit for bit, every state and
 // per-sample vector the records show (the board's modes and its port rows among them), with and without
 // dashpots: a plain job runs the board's free pass as R1's mode ranges and R1b's port ranges and its
 // apply as the driver's part, then B4a's mode ranges and B4b's port ranges; an audited one its free
 // pass so and its apply whole on the driver. Known efforts land on the board's rows in random samples
-// (the efforts' term of both mode-range passes, and has_ext decided from the whole row). Through the
-// serial executor with SerialSync and with SpinWait (P = 1) and one of 8 whose workers never come (caps
-// 1-8: participant 0 runs every unit, in each cap's preferred order). Method: lockstep(), 1,200 samples a
-// run, the serial twin unsplit (the serial step reads no plan), float and double. Exact bits, no
-// tolerance.
+// (the efforts' term of both mode-range passes; this board has no one-port elements, the chords' split
+// board has). Through the serial executor with SerialSync and with SpinWait (P = 1) and one of 8 whose
+// workers never come (caps 1-8: participant 0 runs every unit, in each cap's preferred order). Method:
+// lockstep(), 1,200 samples a run, the serial twin unsplit (the serial step reads no plan), float and
+// double. Exact bits, no tolerance.
 TEMPLATE_TEST_CASE(
     "the job path gives the serial step's bits on PlanScene with its board split, serial executors",
     "[cluster][job]", float, double) {
@@ -851,25 +1192,29 @@ TEMPLATE_TEST_CASE(
 // writes its own bank's modes, ports and rows, whichever bank it is. BoardPair's boards A (bank 1: 9 modes, 5
 // ports) and B (bank 3: 14 modes, 7 ports) with the bar, a host bank never split, between them, efforts on
 // every bank's and string's rows; both split, one of them clamped (12 mode ranges asked of A's 9 modes) and
-// into a range per mode and port, and one whole beside the other. The plan holds the ranges bank by bank.
+// into a range per mode and port, and one whole beside the other; the bar whole and stepped whole also where
+// a split was asked of it (four ports: off the generic path). The plan holds the ranges bank by bank.
 // Method: lockstep(), 1,400 samples a run, through the serial executor with SerialSync and with SpinWait and
 // one of 8 whose workers never come; the serial twin unsplit; float and double. Exact bits. Coverage: the
 // boards' spring carries a force at the start of more than half the jobs.
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits with two boards split at once",
                    "[cluster][job]", float, double) {
   using Split = std::pair<int, int>;
-  const std::pair<Split, Split> splits[] = {{{3, 2}, {4, 3}}, {{12, 5}, {1, 7}}, {{1, 1}, {5, 2}}};
+  struct Asked {
+    Split a, b, bar;
+  };
+  const Asked splits[] = {{{3, 2}, {4, 3}, {1, 1}}, {{12, 5}, {1, 7}, {2, 2}}, {{1, 1}, {5, 2}, {3, 1}}};
   unsigned run = 0;
-  for (const auto& [sa, sb] : splits)
+  for (const auto& [sa, sb, sbar] : splits)
     for (int mode = 0; mode < 3; ++mode, ++run) {
-      INFO("A " << sa.first << " x " << sa.second << ", B " << sb.first << " x " << sb.second << ", mode "
-                << mode);
+      INFO("A " << sa.first << " x " << sa.second << ", B " << sb.first << " x " << sb.second << ", the bar "
+                << sbar.first << " x " << sbar.second << ", mode " << mode);
       SerialExecutor serial;
       LoneExecutor lone(8);
       PairTwin<TestType> a;
       PairTwin<TestType> b;
       a.build(8);
-      b.build(8, sa, sb);
+      b.build(8, sa, sb, sbar);
       using Pair = pmtest::plan::BoardPair<TestType>;
       const pm::ClusterPlan& p = b.cl().job_plan();
       const bool whole = sa.first == 1 && sa.second == 1;
@@ -901,11 +1246,11 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with two boards sp
 // Claim: the same with the test pool's threads (the hooked spin policy, every seeded control on, the
 // caller under flush-to-zero at odd P, which the workers take from it), at P = 2 ..
 // pmtest::pool::max_spin_p() with a random cap per job, the board split 3 x 2 and 12 x 6 (a unit per
-// mode pair and per port), and BoardPair's two boards split at once (3 x 2 and 4 x 3): the job's bits are
-// the serial step's and the workers ran units. No race (ThreadSanitizer, in the tsan label): a range unit
-// writes its own range of its board alone, and the port ranges read the modes only after the completion
-// count that closes the mode ranges. No hang (the watchdog). Method: lockstep(), 1,200 samples per split
-// and P, float and double.
+// mode and per port), and BoardPair's two boards split at once (3 x 2 and 4 x 3): the job's bits are
+// the serial step's, the workers ran units and every phase of the plan opened, R1b, B4a and B4b among them
+// (check_phases_opened). No race (ThreadSanitizer, in the tsan label): a range unit writes its own range of
+// its board alone, and the port ranges read the modes only after the completion count that closes the mode
+// ranges. No hang (the watchdog). Method: lockstep(), 1,200 samples per split and P, float and double.
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with its board split, threads",
                    "[cluster][job][tsan]", float, double) {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
@@ -927,9 +1272,8 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with 
       PlanTwin<TestType> b;
       a.build(8, true);
       b.build(8, true, m, q);
-      REQUIRE(b.cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
-      (void)lockstep<TestType>(a, b, pool, P, 1200, 700U + static_cast<unsigned>(P * 16 + m), 0.08,
-                               [&wd] { wd.tick(); });
+      pool_lockstep<TestType>(a, b, pool, 1200, 700U + static_cast<unsigned>(P * 16 + m), 0.08,
+                              [&wd] { wd.tick(); });
     }
     {
       INFO("two boards");
@@ -937,9 +1281,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with 
       PairTwin<TestType> b;
       a.build(8);
       b.build(8, {3, 2}, {4, 3});
-      REQUIRE(b.cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
-      (void)lockstep<TestType>(a, b, pool, P, 1200, 950U + static_cast<unsigned>(P), 0.08,
-                               [&wd] { wd.tick(); });
+      pool_lockstep<TestType>(a, b, pool, 1200, 950U + static_cast<unsigned>(P), 0.08, [&wd] { wd.tick(); });
     }
     pool.quiesce();
     std::uint64_t units = 0;
@@ -959,8 +1301,8 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with 
 // cluster; not_ready for a fast target on a group the cluster does not hold; out_of_memory when the
 // log is full (Capacity::input_log) or carved empty (a participant bound of 0). A job refuses an input
 // staged beyond its samples (invalid_argument, running nothing and keeping the log); drop_staged_inputs
-// empties it. Method: the calls in turn on PlanScene's cluster with a log of 6 entries, on a cluster
-// of bound 0, and on a KeyChord's (its groups, its fast cluster).
+// empties it. Method: the calls in turn on PlanScene's cluster, on one with a log of 6 entries, on one
+// of bound 0, on a KeyChord's (its groups, its fast cluster), and on one whose group was only added.
 TEMPLATE_TEST_CASE("the input log refuses as documented, staging nothing", "[cluster][job][inputs]", float,
                    double) {
   using Cl = pm::Cluster<TestType>;
@@ -1045,6 +1387,155 @@ TEMPLATE_TEST_CASE("the input log refuses as documented, staging nothing", "[clu
   CHECK(host.staged_inputs() == 3);
   CHECK(ch.fast(0).stage_bank_effort(0, 0, 0, 0.1) == pm::Status::invalid_argument);  // a held fast cluster
   CHECK(ch.fast(0).staged_inputs() == 0);
+  // A group added but not held yet (its host never prepared): its fast rows refuse, whatever the indices.
+  {
+    typename Cl::Capacity fc{
+        .banks = 1, .strings = 0, .ports = 0, .junctions = 0, .contacts = 0, .terms = 0, .host_ports = 0};
+    typename Cl::Capacity hc = fc;
+    hc.banks = 0;
+    hc.substep_groups = 1;
+    pmtest::OwnedBank<TestType> hammer(1, 1, 96000.0);
+    pmtest::OwnedCluster<TestType> fast(fc, 96000.0);
+    REQUIRE(fast.cluster.add_bank(&hammer.bank) == 0);
+    pm::HeapArena arena(pm::SubstepGroup<TestType>::required_bytes(4, 2));
+    pm::SubstepGroup<TestType> group;
+    REQUIRE(group.init(arena, &fast.cluster, 2, 4) == pm::Status::ok);
+    pmtest::OwnedCluster<TestType> unprepared(hc, 48000.0);
+    REQUIRE(unprepared.cluster.add_substep_group(&group) == 0);
+    CHECK(unprepared.cluster.stage_fast_bank_effort(0, 0, 0, 0, 0.1) == pm::Status::not_ready);
+    CHECK(unprepared.cluster.stage_fast_string_effort(0, 0, 0, 0, 0.1) == pm::Status::not_ready);
+    CHECK(unprepared.cluster.staged_inputs() == 0);
+  }
+}
+
+namespace {
+
+/// A host with one sub-stepped group, small enough to take apart: a board (6 modes, 6 ports) whose first two
+/// ports carry a string each, and the group's fast cluster at K = 2 with those strings and two rigid bodies.
+/// Its fast cluster can be initialized again with fewer parts, on `second`.
+template <class T>
+struct SmallGroup {
+  static constexpr double kFs = 48000.0;
+  static constexpr int kK = 2;
+  static constexpr int kModes = 6;  ///< each string's modes
+  using Cl = pm::Cluster<T>;
+  pmtest::OwnedBank<T> board{6, 6, kFs}, hammer{1, 1, kK * kFs}, weight{1, 1, kK * kFs};
+  pm::HeapArena string_arena[2] = {pm::HeapArena(pm::CBString<T>::required_bytes(kModes, 1)),
+                                   pm::HeapArena(pm::CBString<T>::required_bytes(kModes, 1))};
+  pm::CBString<T> strings[2];
+  pm::StaticArena<16384> second;  ///< the fast cluster's second arena, compared byte by byte
+  pmtest::OwnedCluster<T> fast{capacity(2, 2), kK * kFs};
+  pm::HeapArena group_arena{pm::SubstepGroup<T>::required_bytes(2 * kModes, 2)};
+  pm::SubstepGroup<T> group;
+  pmtest::OwnedCluster<T> host{typename Cl::Capacity{.banks = 2,
+                                                     .strings = 2,
+                                                     .ports = 0,
+                                                     .junctions = 0,
+                                                     .contacts = 0,
+                                                     .terms = 0,
+                                                     .host_ports = 6,
+                                                     .substep_groups = 1},
+                               kFs};
+  double m_bb = 0.0, k_bb = 0.0;  ///< string 0's boundary constants, to mend it
+
+  static typename Cl::Capacity capacity(int banks, int strings) {
+    return {.banks = banks,
+            .strings = strings,
+            .ports = 0,
+            .junctions = 0,
+            .contacts = 0,
+            .terms = 0,
+            .host_ports = 0};
+  }
+  /// The host prepared, the group held.
+  void build() {
+    pmtest::plan::fill_bank(board.bank, 80.0, 8.0, 0.3, kFs, 0.11);
+    for (pmtest::OwnedBank<T>* b : {&hammer, &weight}) {
+      pm::ModeCoeffs c;
+      REQUIRE(pm::design_rigid_body(0.006, kK * kFs, c) == pm::Status::ok);
+      b->bank.set_mode(0, c);
+      b->bank.set_weight(0, 0, 1.0);
+      b->bank.prepare();
+    }
+    const double pos[1] = {0.12};
+    for (int i = 0; i < 2; ++i) {
+      REQUIRE(strings[i].init(string_arena[i], kModes, 1, kK * kFs) == pm::Status::ok);
+      REQUIRE(pm::configure_cb_string(strings[i], pmtest::plan::string_at(1500.0, kModes), pos) ==
+              pm::Status::ok);
+    }
+    m_bb = strings[0].boundary_mass();
+    k_bb = strings[0].boundary_stiffness();
+    add_parts(2);
+    REQUIRE(group.init(group_arena, &fast.cluster, kK, 2 * kModes) == pm::Status::ok);
+    REQUIRE(host.cluster.add_bank(&board.bank) == 0);
+    REQUIRE(host.cluster.add_substep_group(&group) == 0);
+    for (int i = 0; i < 2; ++i) REQUIRE(host.cluster.add_substep_string(0, i, 0, i) == i);
+    REQUIRE(host.cluster.prepare() == pm::Status::ok);
+    REQUIRE(fast.cluster.owned_by_host());
+  }
+  /// The fast cluster's parts: the first `banks` rigid bodies and both strings.
+  void add_parts(int banks) {
+    REQUIRE(fast.cluster.add_bank(&hammer.bank) == 0);
+    if (banks > 1) REQUIRE(fast.cluster.add_bank(&weight.bank) == 1);
+    for (int i = 0; i < 2; ++i) REQUIRE(fast.cluster.add_string(&strings[i]) == i);
+  }
+  /// A prepare() that fails: string 0's boundary impossible (Z < 0), so that the fast cluster's own
+  /// prepare() refuses, and the host gives the group back.
+  void fail() {
+    strings[0].set_boundary(1e-9 * m_bb, k_bb);
+    REQUIRE(host.cluster.prepare() == pm::Status::unstable);
+    REQUIRE_FALSE(fast.cluster.owned_by_host());
+  }
+};
+
+}  // namespace
+
+// Claim: an effort staged on a sub-stepped group's fast cluster whose row is gone by its sample is dropped,
+// and touches nothing: a failing prepare() gave the group back, and its client initialized the fast cluster
+// again. So while the group is its client's, whatever parts the fast cluster has, and, where a prepare() has
+// taken it again, for a part it no longer has (whose row the index checked at the staging would miss). The
+// job itself only counts its samples (its host unprepared), so nothing else writes the fast cluster. Method:
+// SmallGroup, efforts staged on its two rigid bodies and its second string while the host holds the group, a
+// failing prepare(); then the fast cluster initialized for one body and one string, or for one body and both
+// strings, held again (the host then unprepared by a bank added); its arena's every byte compared before
+// and after the job.
+TEMPLATE_TEST_CASE("a staged effort whose fast row is gone by its sample is dropped",
+                   "[cluster][job][inputs]", float, double) {
+  using Scene = SmallGroup<TestType>;
+  SerialExecutor serial;  // before the scene, whose host quiesces it as it goes
+  auto sc = std::make_unique<Scene>();
+  sc->build();
+  pm::Cluster<TestType>& host = sc->host.cluster;
+  pm::Cluster<TestType>& fast = sc->fast.cluster;
+  REQUIRE(host.template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  REQUIRE(host.stage_fast_bank_effort(0, 0, 1, 0, 0.1) == pm::Status::ok);
+  SECTION("the group given back") {
+    REQUIRE(host.stage_fast_bank_effort(0, 1, 0, 0, 0.3) == pm::Status::ok);
+    REQUIRE(host.stage_fast_string_effort(0, 1, 1, 0, 0.2) == pm::Status::ok);
+    sc->fail();
+    REQUIRE(fast.init(sc->second, Scene::capacity(1, 1), Scene::kK * Scene::kFs) == pm::Status::ok);
+    REQUIRE(fast.add_bank(&sc->hammer.bank) == 0);  // the first body's row is there: no less its client's
+  }
+  SECTION("the group held again, its fast cluster smaller") {
+    sc->fail();
+    sc->strings[0].set_boundary(sc->m_bb, sc->k_bb);
+    REQUIRE(fast.init(sc->second, Scene::capacity(1, 2), Scene::kK * Scene::kFs) == pm::Status::ok);
+    sc->add_parts(1);
+    REQUIRE(host.prepare() == pm::Status::ok);
+    REQUIRE(fast.owned_by_host());
+    REQUIRE(host.add_bank(&sc->weight.bank) == 1);  // unprepared, the group still held
+    REQUIRE_FALSE(host.prepared());
+  }
+  CHECK(host.staged_inputs() > 0);
+  std::vector<unsigned char> before(sizeof sc->second);
+  std::memcpy(before.data(), &sc->second, sizeof sc->second);
+  const std::int64_t t0 = host.sample_time();
+  REQUIRE(serial.begin_block(1, 1) == pm::Status::ok);
+  CHECK(host.template run_job<false>(4, 1) == pm::Status::ok);
+  serial.end_block();
+  CHECK(host.sample_time() == t0 + 4);
+  CHECK(host.staged_inputs() == 0);
+  CHECK(std::memcmp(before.data(), &sc->second, sizeof sc->second) == 0);
 }
 
 // Claim: staged inputs land as the per-step calls land them, exactly: a NaN effort (and the NaNs it
@@ -1256,16 +1747,16 @@ struct OutputHooks {
   };
   /// The unit's state (one participant per job; participant 0's between jobs).
   struct alignas(pm::rt::kSharingGranule) Unit {
-    double state = 0.0;            ///< the filter's
-    int next = 0;                  ///< the job's sample it must see next
-    int misplaced = 0;             ///< trails out of place
-    const char* ran_on = nullptr;  ///< the thread of the last trail (thread_mark)
+    double state = 0.0;        ///< the filter's
+    int next = 0;              ///< the job's sample it must see next
+    int misplaced = 0;         ///< trails out of place
+    std::thread::id ran_on{};  ///< the thread of the last trail (this_thread)
   };
   pm::Cluster<T>* c = nullptr;
   const pm::ModalBank<T>* board = nullptr;
-  double* out = nullptr;         ///< the outputs, sample k of the run at out[k]
-  std::int64_t first = 0;        ///< the running job's first sample in the run
-  const char* caller = nullptr;  ///< the thread that calls run_job
+  double* out = nullptr;     ///< the outputs, sample k of the run at out[k]
+  std::int64_t first = 0;    ///< the running job's first sample in the run
+  std::thread::id caller{};  ///< the thread that calls run_job
   Capture ring[pm::kControlPeriod];
   Unit unit;
   double sum = 0.0;        ///< participant 0's fold
@@ -1274,14 +1765,12 @@ struct OutputHooks {
   int on_a_worker = 0;     ///< jobs whose last trail ran on another thread than the caller's
   int off_the_caller = 0;  ///< after_job calls on another thread than the caller's: must stay 0
 
-  // The thread's mark is a thread_local, which -Wfunction-effects forbids in nonblocking code: the
-  // pools' escape for these test hooks.
+  // std::this_thread::get_id() carries no annotation for -Wfunction-effects: the pools' escape for these
+  // test hooks. (Not a thread_local's address: macOS allocates a thread's copy at its first use, and
+  // RealtimeSanitizer stopped that calloc in the unit, 2026-12-21.)
   PM_POOLS_ESCAPE_BEGIN
-  /// An address of the calling thread's own.
-  static const char* thread_mark() noexcept PM_NONBLOCKING {
-    thread_local char mark = 0;
-    return &mark;
-  }
+  /// The calling thread (pthread_self(): no allocation, no system call).
+  static std::thread::id this_thread() noexcept PM_NONBLOCKING { return std::this_thread::get_id(); }
   template <bool Audit>
   void at_sample_begin(int /*s*/) noexcept PM_NONBLOCKING {}
   template <bool Audit>
@@ -1302,7 +1791,7 @@ struct OutputHooks {
     for (const double f : r.flow) x += f;
     unit.state = 0.75 * unit.state + x;
     out[first + s] = unit.state;
-    unit.ran_on = thread_mark();
+    unit.ran_on = this_thread();
   }
   template <bool Audit>
   void after_job(int n) noexcept PM_NONBLOCKING {
@@ -1311,7 +1800,7 @@ struct OutputHooks {
     for (int s = 0; s < n; ++s) sum = 0.5 * sum + out[first + s];
     ++jobs;
     on_a_worker += unit.ran_on == caller ? 0 : 1;
-    off_the_caller += thread_mark() == caller ? 0 : 1;
+    off_the_caller += this_thread() == caller ? 0 : 1;
   }
   PM_POOLS_ESCAPE_END
 };
@@ -1335,7 +1824,7 @@ int trailing_lockstep(pm::rt::Executor& ex, int max_cap, std::int64_t samples, u
     h->c = &t->cl();
     h->board = &t->sc.banks[0]->bank;
     h->out = o->data();
-    h->caller = OutputHooks<T>::thread_mark();
+    h->caller = OutputHooks<T>::this_thread();
   }
   REQUIRE(b.cl().template bind_executor<Wait>(ex, &hb) == pm::Status::ok);
   const pm::t21::Recorder<T> ra(a.parts), rb(b.parts);

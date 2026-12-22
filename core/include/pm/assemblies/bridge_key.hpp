@@ -53,8 +53,8 @@
 // radiation.
 //
 // The trailing output unit (ADR-0003 4.9; the P3 plan, P3.4). Nothing after the cluster's step feeds
-// back into it: the FDN takes the elements' drives, the mics sum every board mode's velocity (one serial
-// chain per mic, O(mics N) per sample: 8.3 us at 48 kHz on the full board's 3,433 modes, of a 20.8 us
+// back into it: the FDN takes the elements' drives, the mics sum every board mode's velocity (two serial
+// chains per mic, O(mics N) per sample: 8.3 us at 48 kHz on the full board's 3,433 modes, of a 20.8 us
 // period, ADR-0003 4.9). So a key whose participant bound is above 1 (StringKeySpec::max_participants)
 // puts this work in its jobs' trailing unit (job_plan.hpp), which a participant runs behind the driver,
 // in sample order. It must read each sample as the step left it while the driver steps on, so the driver
@@ -173,6 +173,8 @@ struct BridgeKeySpec {
   /// The mics output's gain [1/Pa] (kBridgeKeyMicGainPerPa, a placeholder until step A5),
   /// |mic_gain_per_pa| <= StringKeySpec::kMaxOutputGain. key.output_gain scales the proxy only.
   double mic_gain_per_pa = kBridgeKeyMicGainPerPa;
+  /// The board's passes split into units of the key's jobs (BoardRanges; 1 and 1: whole). Fixed at init().
+  BoardRanges board_ranges;
 };
 
 /// Per-sample telemetry (each nullable, length n). No two of a call's buffers, these and its output
@@ -245,9 +247,9 @@ class BridgeKey {
   /// fdn_calibration on the board (a level_scale out of [0, 1e6] or NaN, a band_octaves not
   /// finite and > 0, or a band without any of the board's modes), "output" when it is out of
   /// range or the mics on a board without mics, "mic_gain_per_pa" when its magnitude exceeds
-  /// StringKeySpec::kMaxOutputGain or it is NaN, "damper" for a key with a damper (StringKey's
-  /// alone takes one), or StringKey's names for the key's own fields), or nullptr: then init()
-  /// builds the key in an arena of required_bytes.
+  /// StringKeySpec::kMaxOutputGain or it is NaN, "board_ranges" when a count of them is out of range,
+  /// "damper" for a key with a damper (StringKey's alone takes one), or StringKey's names for the key's
+  /// own fields), or nullptr: then init() builds the key in an arena of required_bytes.
   static const char* invalid_field(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (const char* f = StringKey<T>::invalid_field(spec.key)) return f;
     if (spec.key.damper.has_damper) return "damper";  // StringKey's damper only (the piano's: A5)
@@ -274,6 +276,7 @@ class BridgeKey {
     // The mics hear the board's far-field mics: with none, both channels would be silent.
     if (spec.output == BridgeKeyOutput::mics && board.mics < 1) return "output";
     if (!(std::fabs(spec.mic_gain_per_pa) <= StringKeySpec::kMaxOutputGain)) return "mic_gain_per_pa";
+    if (!spec.board_ranges.valid()) return "board_ranges";
     return nullptr;
   }
   /// On the default board stand-in (or `standin`).
@@ -305,8 +308,7 @@ class BridgeKey {
       for (int pol = 0; pol < 2; ++pol)
         b += CBString<T>::required_bytes(
             string_mode_count(StringKey<T>::polarized(spec.key, i, pol), spec.key.fs), kInterior);
-    b += Cluster<T>::required_bytes(
-        capacity(spec.key.unison, spec.key.substeps > 0, spec.key.max_participants));
+    b += Cluster<T>::required_bytes(capacity(spec));
     if (spec.key.substeps > 0) {
       int modes = 0;
       for (int i = 0; i < spec.key.unison; ++i)
@@ -345,6 +347,7 @@ class BridgeKey {
   Status init(Arena& arena, const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
     cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
+    standin_.drop();             // the key stands on the caller's board: a stand-in the last init() made goes
     return build(arena, spec, board);
   }
   /// Build the key on the board stand-in `standin` (default: default_board_standin()),
@@ -392,8 +395,10 @@ class BridgeKey {
   /// begin_sample(k, Audit) before its step, stepped(k, Audit) after its catch (an observer that has it),
   /// end_sample(k, Audit, y) after its telemetry (through jobs whose outputs trail the cluster, after the
   /// job: outputs_deferred()), y the sample's kObserved doubles (ObservedValue: the two channels before
-  /// their cast, each mic's radiation and FDN part, the volume velocity). A key that is not ready() calls
-  /// no observer. Audio thread; real-time safe.
+  /// their cast, each mic's radiation and FDN part, the volume velocity). While such a job runs, the output
+  /// side is another participant's: begin_sample and stepped must not read the key's tail(), fdn_energy(),
+  /// the bridge's drive() or max_balance_error(), which end_sample finds as the job's last sample left them.
+  /// A key that is not ready() calls no observer. Audio thread; real-time safe.
   ///
   /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
   /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
@@ -547,6 +552,7 @@ class BridgeKey {
     max_balance_error_ = 0.0;
     prev_gross_ = 0.0;
     fdn_gain_[0] = fdn_gain_[1] = 0.0;
+    tail_.drop();  // the last init()'s network: a key without one must not step it (its store may be gone)
     for (int& c : contacts_) c = -1;
     spec_ = spec;
     segment_ = segment_of(spec, board);
@@ -588,8 +594,7 @@ class BridgeKey {
             return s;
         modes += str.bank().modes();
       }
-    if (Status s = cluster_.init(arena, capacity(ks.unison, K > 0, ks.max_participants), fs); s != Status::ok)
-      return s;
+    if (Status s = cluster_.init(arena, capacity(spec), fs); s != Status::ok) return s;
     // The trailing output unit's captures, with a participant to run it (the file comment).
     trailing_ = trails(spec);
     captures_ = Captures{};
@@ -622,6 +627,7 @@ class BridgeKey {
       contacts_[i] = cc.add_contact(row, ks.hammer.felt_law());
       if (contacts_[i] < 0) return Status::out_of_memory;
     }
+    if (Status s = ask_board_ranges(cluster_, ib_, spec.board_ranges); s != Status::ok) return s;
     if (Status s = cluster_.prepare(); s != Status::ok) return s;  // prepares the fast cluster too
     for (int i = 0; i < ks.unison; ++i) cc.set_contact_compression(contacts_[i], -ks.hammer.catch_distance_m);
     ready_ = true;
@@ -629,8 +635,10 @@ class BridgeKey {
   }
 
   /// The key's cluster: the board's bank (two host rows), its strings, and the hammer and contacts
-  /// at the host rate; `bound` its participant bound (StringKeySpec::max_participants).
-  static Cluster<T>::Capacity capacity(int unison, bool substepped, int bound) noexcept {
+  /// at the host rate; the key's participant bound, the board's ranges and the trailing output unit.
+  static Cluster<T>::Capacity capacity(const BridgeKeySpec& spec) noexcept {
+    const int unison = spec.key.unison;
+    const bool substepped = spec.key.substeps > 0;
     typename Cluster<T>::Capacity cap;
     cap.banks = substepped ? 1 : 2;  // a sub-stepped key's hammer and contacts are in its fast cluster
     cap.strings = 2 * unison;
@@ -640,8 +648,9 @@ class BridgeKey {
     cap.terms = substepped ? 0 : 3 * unison;
     cap.host_ports = 2;
     cap.substep_groups = substepped ? 1 : 0;
-    cap.max_participants = bound;
-    cap.trailing_units = bound > 1 ? 1 : 0;  // trails(): the output path behind the cluster
+    cap.max_participants = spec.key.max_participants;
+    add_range_room(cap, spec.board_ranges);
+    cap.trailing_units = trails(spec) ? 1 : 0;  // the output path behind the cluster
     return cap;
   }
   static Cluster<T>::Capacity fast_capacity(int unison) noexcept {
@@ -659,7 +668,8 @@ class BridgeKey {
   // -- The trailing output unit's captures (the file comment) -----------------------------------------------
 
   /// Whether a key of this spec has its jobs' outputs trail the cluster: with a participant bound above
-  /// 1, some participant may run them behind the driver; at 1 the captures would only add copies.
+  /// 1, some participant may run them behind the driver; at 1 none can, and each sample's outputs follow its
+  /// step as in the serial loop.
   [[nodiscard]] static bool trails(const BridgeKeySpec& spec) noexcept {
     return spec.key.max_participants > 1;
   }
@@ -692,10 +702,10 @@ class BridgeKey {
     std::span<OutputCapture> output;    ///< [kControlPeriod]
     std::span<double> drives;           ///< [kControlPeriod][drive_stride]: the elements' drives u
     std::span<T> velocities;            ///< [kControlPeriod][mode_stride]: the board's mode velocities
-    std::size_t drive_stride = 0;
-    std::size_t mode_stride = 0;
-    std::size_t elements = 0;  ///< a drive row's values
-    std::size_t modes = 0;     ///< a velocity row's values
+    std::size_t drive_stride = 0;       ///< a drive row's stride, in doubles (row_stride)
+    std::size_t mode_stride = 0;        ///< a velocity row's stride, in values of type T (row_stride)
+    std::size_t elements = 0;           ///< a drive row's values
+    std::size_t modes = 0;              ///< a velocity row's values
 
     /// Carve the ring for a board of this many modes and high-band elements: capture_bytes of them.
     Status init(Arena& arena, int board_modes, int board_elements) noexcept {
@@ -736,8 +746,9 @@ class BridgeKey {
   // -- The per-sample work around the cluster's step --------------------------------------------------------
   // process() runs, per call, begin_call; per sample: sample_energy (with Audit), the cluster's step,
   // drive_tail, catch_hammers, then end_sample (the mics, the outputs, the balance and the telemetry).
-  // Each is a function so that every caller runs the same statements in the same order; audio thread,
-  // real-time safe, allocating nothing.
+  // Each is a function so that every caller runs the same statements in the same order. They run on the
+  // audio thread, or, where the outputs trail, the unit's part of them on the participant that runs the
+  // unit; real-time safe, allocating nothing.
 
   /// One process() call's buffers and what it computes for every one of its samples (begin_call).
   struct Call {

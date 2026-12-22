@@ -264,7 +264,8 @@ namespace pm {
 /// (bank_storage); Cluster::prepare() finds the runs; per sample a Cluster calls free_run and
 /// apply_run for each run. The layout owns no memory: its spans are views of the arena, which must
 /// outlive it and every string carved from it. No synchronization: one thread at a time calls it
-/// (the thread that builds the plan, then the audio thread, which steps it).
+/// (the thread that builds the plan, then the audio thread, which steps it), but for a job's row units,
+/// which several participants run at once, each on its own rows' segments (Cluster's job path).
 template <class T>
 class StringLayout {
  public:

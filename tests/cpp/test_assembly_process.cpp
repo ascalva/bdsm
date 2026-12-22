@@ -28,7 +28,9 @@
 //   observer's ends after each job; the serial executors run it at a bound of 1 too. And the binding's
 //   API: its refusals, unbinding, init(), an init() that fails (no binding left), a call outside a
 //   block (serial, the bits the same, the refusal kept), a cluster bound with other hooks (serial),
-//   the participant cap.
+//   the participant cap. And a BridgeKey over its owner's calls: initialized again with another bound,
+//   board or output path, it runs by the new spec alone; an audited call's balance starts from the last
+//   one's gross work.
 #include <algorithm>
 #include <bit>
 #include <cstdint>
@@ -140,6 +142,19 @@ struct NotingObserver {
   }
   [[nodiscard]] double at(int k, int j = 0) const { return buf[static_cast<std::size_t>(k * width + j)]; }
 };
+
+/// An observer without a stepped, which is optional, and one whose stepped may throw: process() would never
+/// call that one (pm::ObservesSteps), so it is refused at compile time (pm::StepsAsDocumented).
+struct NoSteps {
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
+  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept PM_NONBLOCKING {}
+};
+struct ThrowingSteps : NoSteps {
+  void stepped(int /*k*/, bool /*audited*/) {}
+};
+static_assert(pm::ObservesSteps<NotingObserver> && pm::StepsAsDocumented<NotingObserver>);
+static_assert(!pm::ObservesSteps<NoSteps> && pm::StepsAsDocumented<NoSteps>);
+static_assert(!pm::StepsAsDocumented<ThrowingSteps>);
 
 /// The bits of x as float equal f's.
 bool same_float(double x, float f) {
@@ -271,6 +286,7 @@ struct ChordPart {
   static constexpr int kWidth = 1;     ///< the observer's values per sample: the output
   static constexpr int kChannels = 1;  ///< of which output channels
   int bound = 1;                       ///< the chord's participant bound (KeyChordSpec::max_participants)
+  pm::BoardRanges ranges{};            ///< its board's split in its jobs (KeyChordSpec::board_ranges)
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::KeyChord<T>> chord;
   pm::t21::Parts<T> parts;
@@ -278,6 +294,7 @@ struct ChordPart {
   void build(int max_block) {
     pm::KeyChordSpec cs;
     cs.max_participants = bound;
+    cs.board_ranges = ranges;
     cs.keys = 3;
     const int notes[3] = {84, 96, 103};
     const int ks[3] = {0, 3, 2};
@@ -428,10 +445,14 @@ struct BridgeKeyPart {
   static constexpr int kDoubles = 4;  ///< energy, balance_error, high_band, fdn_energy
   static constexpr int kMaxDrive = 64;
   bool proxy = false;
-  bool bare = false;  ///< the proxy on a board without volume weights, without the FDN
-  int note = 60;      ///< the key's MIDI note
-  int substeps = 0;   ///< its sub-steps K (its key spec's): 0, at the host rate
-  int bound = 1;      ///< the key's participant bound (its key spec's max_participants)
+  bool bare = false;         ///< the proxy on a board without volume weights, without the FDN
+  bool given = false;        ///< on a board's description (as `bare`), not on the key's own stand-in
+  bool fdn = true;           ///< with the FDN tail (BridgeKeySpec::fdn), where not `bare`
+  bool elements = true;      ///< with the board's high-band elements (without them no FDN either)
+  int note = 60;             ///< the key's MIDI note
+  int substeps = 0;          ///< its sub-steps K (its key spec's): 0, at the host rate
+  int bound = 1;             ///< the key's participant bound (its key spec's max_participants)
+  pm::BoardRanges ranges{};  ///< its board's split in its jobs (BridgeKeySpec::board_ranges)
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::BridgeKey<T>> key;
   pm::FdnDriveBuffer drive;
@@ -444,13 +465,18 @@ struct BridgeKeyPart {
   /// call's struct is not the last call's.
   pm::BridgeKeyTelemetry tel[2];
   /// The key built, its drive buffer for calls of up to max_block samples, its buffers max_block
-  /// samples long.
-  void build(int max_block) {
+  /// samples long. A part built before is built again as it now stands: the same key, initialized again
+  /// on its arena, reset, so that its new parts are carved over its last ones (the first build's arena
+  /// has `room` bytes at least).
+  void build(int max_block, std::size_t room = 0) {
     pm::BridgeKeySpec spec = pm::default_bridge_key(note, 48000.0);
     spec.key.substeps = substeps;
     spec.key.max_participants = bound;
+    spec.board_ranges = ranges;
     if (proxy || bare) spec.output = pm::BridgeKeyOutput::volume_velocity;
-    if (bare) spec.fdn = false;
+    spec.fdn = fdn && !bare;
+    spec.high_band = elements;
+    const bool described = given || bare;
     // The stand-in, built here so that its description can lose its weights; init() copies what it keeps.
     const pm::BoardStandinSpec ss = pm::default_board_standin();
     pm::HeapArena board_arena(pm::StandinBoard::required_bytes(ss));
@@ -459,17 +485,24 @@ struct BridgeKeyPart {
     pm::BoardDescription d = board.description();
     if (bare) d.volume_m2 = {};
     const std::size_t bytes =
-        bare ? pm::BridgeKey<T>::required_bytes(spec, d) : pm::BridgeKey<T>::required_bytes(spec);
+        described ? pm::BridgeKey<T>::required_bytes(spec, d) : pm::BridgeKey<T>::required_bytes(spec);
     REQUIRE(bytes > 0);
-    arena = std::make_unique<pm::HeapArena>(bytes + pm::FdnDriveBuffer::required_bytes(kMaxDrive, max_block));
-    key = std::make_unique<pm::BridgeKey<T>>();
-    REQUIRE((bare ? key->init(*arena, spec, d) : key->init(*arena, spec)) == pm::Status::ok);
+    if (key == nullptr) {
+      arena = std::make_unique<pm::HeapArena>(
+          std::max(room, bytes + pm::FdnDriveBuffer::required_bytes(kMaxDrive, max_block)));
+      key = std::make_unique<pm::BridgeKey<T>>();
+    } else {
+      key->cluster().quiesce();  // before its arena is reset (Cluster::init); init() then unbinds it
+      arena->reset();
+    }
+    REQUIRE((described ? key->init(*arena, spec, d) : key->init(*arena, spec)) == pm::Status::ok);
     REQUIRE(key->bridge().volume_velocity_available() == !bare);
-    REQUIRE(key->tail().ready() == !bare);
+    REQUIRE(key->tail().ready() == (spec.fdn && elements));  // no network a former init() made
+    REQUIRE(key->standin().ready() == !described);           // nor its stand-in
     channels = key->bridge().high_band_elements();
-    REQUIRE(channels > 0);
+    REQUIRE((channels > 0) == elements);
     REQUIRE(channels <= kMaxDrive);
-    REQUIRE(drive.init(*arena, channels, max_block) == pm::Status::ok);
+    if (elements) REQUIRE(drive.init(*arena, channels, max_block) == pm::Status::ok);
     parts.bridge_keys = {key.get()};
     size(max_block);
   }
@@ -489,7 +522,7 @@ struct BridgeKeyPart {
   [[nodiscard]] bool event_at(std::int64_t k) const { return k == 0 || k == 1200; }
   /// One process() call of n samples, observed by obs (nullable), writing from sample `at` of the
   /// buffers: the channels with `buffers` (none without), and with `telemetry` every telemetry output
-  /// and the drive (copied into frames), else no telemetry.
+  /// and, of a key with elements, the drive (copied into frames), else no telemetry.
   template <bool Audit, class Obs>
   void run(int n, bool buffers, Obs* obs, int at = 0, bool telemetry = true) {
     const std::size_t m = out0.size();
@@ -509,12 +542,14 @@ struct BridgeKeyPart {
     t.balance_error = d + m;
     t.high_band = d + 2 * m;
     t.fdn_energy = d + 3 * m;
-    t.drive = &drive;
+    if (elements) {
+      t.drive = &drive;
+      drive.rewind();
+    }
     if ((proxy || bare) && calls % 2 == 1) t.radiation[0] = t.radiation[1] = nullptr;
-    drive.rewind();
     key->template process<Audit>(buffers ? out0.data() + at : nullptr, buffers ? out1.data() + at : nullptr,
                                  n, telemetry ? &t : nullptr, obs);
-    REQUIRE(drive.frames_written() == (telemetry ? n : 0));
+    if (elements) REQUIRE(drive.frames_written() == (telemetry ? n : 0));
     if (telemetry)
       for (int i = 0; i < n; ++i)
         for (int ch = 0; ch < channels; ++ch)
@@ -570,7 +605,8 @@ struct JobCovered {
 /// observer it was not handed. After every call: the outputs and telemetry so far (every sample
 /// before k + n), each observer's samples (the one handed on: n, with the twin's doubles; the other:
 /// none), the records (T21's) and the balance errors, on bit patterns; b's call ran through jobs (its
-/// last job status ok). `tick` feeds a watchdog.
+/// last job status ok), its last job as its plan has it (no fault: a phase the protocol refused would run
+/// on the driver, with the same bits). `tick` feeds a watchdog.
 template <class T, class Part, class Tick>
 JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std::int64_t samples,
                         int max_block, std::uint64_t seed, Tick&& tick) {
@@ -629,6 +665,7 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
     INFO("call at " << k << ", " << n << " samples, audit " << audit << ", cap " << cap << ", observer "
                     << pick << ", buffers " << buffers << ", telemetry " << telemetry);
     REQUIRE(b.assembly().last_job_status() == pm::Status::ok);
+    REQUIRE(b.assembly().cluster().last_job_fault() == pm::Status::ok);
     for (int i = 0; i < 2; ++i) {
       INFO("observer " << i);
       const int seen = i == pick ? n : 0;  // the one handed on sees the call's samples, the other none
@@ -676,6 +713,11 @@ void job_run(pm::rt::Executor& ex, int max_cap, std::int64_t samples, std::uint6
   CHECK_FALSE(outputs_deferred(std::as_const(b.assembly())));  // unbound
   REQUIRE(b.assembly().template bind_executor<Wait>(ex) == pm::Status::ok);
   constexpr bool kBridgeKey = std::is_same_v<Part, BridgeKeyPart<T>>;
+  if constexpr (requires { b.ranges; }) {  // the board's split, as asked
+    const pm::ClusterPlan& p = b.assembly().cluster().job_plan();
+    REQUIRE(p.mode_ranges() == (b.ranges.whole() ? 0 : b.ranges.modes));
+    REQUIRE(p.port_ranges() == (b.ranges.whole() ? 0 : b.ranges.ports));
+  }
   CHECK(outputs_deferred(std::as_const(b.assembly())) == (kBridgeKey && b.bound > 1));
   const JobCovered cov = job_lockstep<T>(a, b, ex, max_cap, samples, 97, seed, tick);
   CHECK((cov.most_behind > 1) == (kBridgeKey && b.bound > 1));
@@ -769,14 +811,18 @@ TEMPLATE_TEST_CASE(
 // call is handed, and nothing is written where a call did not ask. Through the serial executor with
 // SerialSync and with SpinWait (P = 1), and one of 8 whose workers never come (caps 1-8: participant 0
 // runs every unit in each cap's preferred order). The BridgeKeys at a participant bound of 8, their outputs
-// trailing their cluster (the trailing output unit), and on the serial executor at a bound of 1 too, their
-// outputs after each sample. Method: job_lockstep(), float and double. Exact bits, no tolerance.
+// trailing their cluster (the trailing output unit); and on the serial executor, all but the one without
+// volume weights at a bound of 1 too (the sub-stepped one with SerialSync only), their outputs after each
+// sample. With SpinWait the chord's board split 5 x 7 beside its groups, and the mics' key's 4 x 5, its
+// elements' drives captured from the split board. Method: job_lockstep(), float and double. Exact bits, no
+// tolerance.
 TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits, serial executors",
                    "[assembly][job]", float, double) {
   using pm::rt::SerialSync;
   using pm::rt::SpinWait;
   const auto none = [] {};
   const auto chord = [](ChordPart<TestType>&) {};
+  const auto split_chord = [](ChordPart<TestType>& p) { p.ranges = {5, 7}; };
   const auto m2 = [](StringKeyPart<TestType>&) {};
   const auto damped = [](StringKeyPart<TestType>& p) {
     p.note = 84;
@@ -784,6 +830,7 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
     p.damper = true;
   };
   const auto mics = [](BridgeKeyPart<TestType>&) {};
+  const auto split_mics = [](BridgeKeyPart<TestType>& p) { p.ranges = {4, 5}; };
   const auto proxy = [](BridgeKeyPart<TestType>& p) { p.proxy = true; };
   const auto mics_1 = [](BridgeKeyPart<TestType>& p) { p.bound = 1; };
   const auto proxy_1 = [](BridgeKeyPart<TestType>& p) {
@@ -819,10 +866,10 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
       job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 80, 2, top_1, none);
       job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 90, 2, bare, none);
     } else {
-      job_run<TestType, ChordPart<TestType>, SpinWait>(ex, cap, 2400, seed, 5, chord, none);
+      job_run<TestType, ChordPart<TestType>, SpinWait>(ex, cap, 2400, seed, 5, split_chord, none);
       job_run<TestType, StringKeyPart<TestType>, SpinWait>(ex, cap, 2880, seed + 10, 2, m2, none);
       job_run<TestType, StringKeyPart<TestType>, SpinWait>(ex, cap, 2880, seed + 20, 2, damped, none);
-      job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 30, 2, mics, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 30, 2, split_mics, none);
       job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 40, 2, proxy, none);
       job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 70, 2, top, none);
       job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 90, 2, bare, none);
@@ -840,8 +887,9 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
 // order, the straggler), and the caller under flush-to-zero (DenormalGuard) at odd P, which the workers
 // take from it: P = 2 .. pmtest::pool::max_spin_p() (8, or 4 under ThreadSanitizer unless PM_P3_MAX_P
 // says more; never above the cores), a random cap per call; and the workers ran units. The wired key, whose
-// outputs trail its cluster, also with every worker held until the caller has left the job (caller_first:
-// the caller takes the trailing unit itself, so it never waits on a worker that has not come). No race
+// outputs trail its cluster, also, at P = 2 and 3, with every worker held until the caller has left the job
+// (caller_first: the caller takes the trailing unit itself, so it never waits on a worker that has not
+// come). The chord's board split 4 x 5 at even P, the wired key's at odd P. No race
 // (ThreadSanitizer, in the tsan label), no hang (the watchdog). Method: job_lockstep() on the chord (1,600
 // samples: the three first throws caught, the restrikes at 1,500 and 1,530 still in flight), the
 // sub-stepped damped key (2,000: the first throw caught, the restrike at 1,920 in flight), the wired
@@ -865,7 +913,10 @@ TEMPLATE_TEST_CASE(
     std::optional<pm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
     if (P % 2 == 1) ftz.emplace();
     const std::uint64_t seed = 1000U + 100U * static_cast<std::uint64_t>(P);
-    job_run<TestType, ChordPart<TestType>, W>(pool, P, 1600, seed, 3, [](ChordPart<TestType>&) {}, tick);
+    const pm::BoardRanges whole{};
+    const pm::BoardRanges split{4, 5};
+    job_run<TestType, ChordPart<TestType>, W>(
+        pool, P, 1600, seed, 3, [&](ChordPart<TestType>& p) { p.ranges = P % 2 == 0 ? split : whole; }, tick);
     job_run<TestType, StringKeyPart<TestType>, W>(
         pool, P, 2000, seed + 10, 1,
         [](StringKeyPart<TestType>& p) {
@@ -875,7 +926,8 @@ TEMPLATE_TEST_CASE(
         },
         tick);
     job_run<TestType, BridgeKeyPart<TestType>, W>(
-        pool, P, 1500, seed + 20, 1, [](BridgeKeyPart<TestType>&) {}, tick);
+        pool, P, 1500, seed + 20, 1,
+        [&](BridgeKeyPart<TestType>& p) { p.ranges = P % 2 == 0 ? whole : split; }, tick);
     job_run<TestType, BridgeKeyPart<TestType>, W>(
         pool, P, 1200, seed + 40, 1,
         [](BridgeKeyPart<TestType>& p) {
@@ -994,8 +1046,10 @@ TEMPLATE_TEST_CASE(
   g = serial.generation();
   step_both(a, b, 30, true, false);
   CHECK(serial.generation() == g);
-  // init() unbinds (the arena reset first: the key's parts carved again), and binding again works.
+  // init() unbinds (the arena reset first, after a quiesce: the key's parts carved again), and binding
+  // again works.
   REQUIRE(b.key->template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  serial.quiesce();
   for (StringKeyPart<TestType>* x : {&a, &b}) {
     x->arena->reset();
     REQUIRE(x->key->init(*x->arena, x->key->spec()) == pm::Status::ok);
@@ -1076,6 +1130,120 @@ TEMPLATE_TEST_CASE(
     failed_init(chord, arena, [&](pm::Arena& x) {
       return described ? chord->init(x, cs, board.description()) : chord->init(x, cs);
     });
+  }
+}
+
+// Claim: a BridgeKey initialized again runs by its new spec alone, whatever its last init() left. Its outputs
+// trail its cluster exactly when the new participant bound is above 1 (outputs_deferred(), its observer's
+// ends, the hooks its cluster takes); it has a network, a high-pass and a stand-in only where this init()
+// made them (tail().ready(), standin().ready(), the records' high-pass energy: the last network's delay
+// lines lie where the new parts are carved, so a key that went on stepping them would write over itself);
+// and through jobs it gives a fresh key's process()'s bits. Method: one key initialized six times on one
+// arena, reset each time, so that every init() changes what the one before it made (the bound 8, 1, 2, 3,
+// 1 and 2, the FDN, the elements, whose board), each time bound to an executor whose workers never come
+// and run in job_lockstep() against a fresh key of the same spec, 400 samples from a strike, past its
+// catch. (At the host rate: a sub-stepped key's records hold its strings' edit counts, which count over a
+// string's life, whatever inits it.) Exact bits, no tolerance.
+TEMPLATE_TEST_CASE("a BridgeKey initialized again runs by its new spec alone", "[assembly][job][init]", float,
+                   double) {
+  struct Init {
+    int bound;      // the participant bound
+    bool fdn;       // with the FDN
+    bool elements;  // with the board's high-band elements
+    bool given;     // on a board's description, not the key's own stand-in
+  };
+  constexpr Init kInits[] = {
+      {8, true, true, false},   // the outputs trail; the network and the stand-in made
+      {1, false, true, true},   // the outputs after each sample; neither
+      {2, true, true, false},   // the smallest bound they trail at; both again
+      {3, false, false, true},  // no elements either
+      {1, true, true, true},    // the network on a board's description
+      {2, false, true, false},  // the network off, all else a default key's
+  };
+  constexpr std::size_t kRoom = std::size_t{8} << 20;            // bytes: more than any of these keys takes
+  pmtest::job::LoneExecutor one(1), two(2), three(3), eight(8);  // before the keys, which quiesce them
+  BridgeKeyPart<TestType> b;                                     // the key initialized again
+  std::uint64_t seed = 7100;
+  for (const Init& i : kInits) {
+    INFO("bound " << i.bound << ", FDN " << i.fdn << ", elements " << i.elements << ", a board's description "
+                  << i.given);
+    BridgeKeyPart<TestType> a;  // a fresh key of the same spec, processed serially
+    for (BridgeKeyPart<TestType>* p : {&a, &b}) {
+      p->bound = i.bound;
+      p->fdn = i.fdn;
+      p->elements = i.elements;
+      p->given = i.given;
+      p->build(97, kRoom);
+    }
+    CHECK_FALSE(b.key->executor_bound());
+    pm::rt::Executor& ex = i.bound == 1 ? one : i.bound == 2 ? two : i.bound == 3 ? three : eight;
+    REQUIRE(b.key->template bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+    REQUIRE(b.key->outputs_deferred() == (i.bound > 1));
+    const JobCovered cov = job_lockstep<TestType>(a, b, ex, i.bound, 400, 97, ++seed, [] {});
+    CHECK((cov.most_behind > 1) == (i.bound > 1));
+    CHECK(cov.catches == 1);
+  }
+}
+
+namespace {
+
+/// Every state of p's key scaled by s: the strings' and the board's modes; the hammer, the elements, the
+/// high-pass and the FDN at rest; the cluster's boundary flows summed again. Between process() calls.
+template <class T>
+void scale_state(BridgeKeyPart<T>& p, double s) {
+  pm::BridgeKey<T>& k = *p.key;
+  const auto scale = [s](pm::ModalBank<T>& b) {
+    for (int i = 0; i < b.modes(); ++i) b.set_state(i, s * b.position(i), s * b.velocity(i));
+  };
+  for (int i = 0; i < k.spec().key.unison; ++i)
+    for (int pol = 0; pol < 2; ++pol) scale(k.string(i, pol).bank());
+  scale(k.bridge().board());
+  for (int e = 0; e < k.bridge().high_band_elements(); ++e) k.bridge().board().set_element_state(e, 0.0, 0.0);
+  k.hammer().set_state(0, 0.0, 0.0);
+  k.bridge().drive().reset();
+  k.tail().clear();
+  k.cluster().sync_boundaries();
+}
+
+}  // namespace
+
+// Claim: the first balance of an audited process() call through jobs takes the last audited call's gross
+// work into its scale (BridgeKey::balance), as the serial loop's does, whether the outputs trail the cluster
+// (a bound of 8) or not (1): balance_error is the serial twin's bits at every sample. Where a key's state
+// is of one size over both calls the stored energy decides the scale and hides a carry that is lost, so
+// here all but 1e-16 of the energy goes between them (the state scaled by 1e-8), and the last call's gross
+// work decides. Method: twins struck alike, 320 audited samples, the scaling, 32 more, b on the serial
+// executor; and a third key, serial, whose carry is dropped between the calls (reset_balance_error()): its
+// first error is another, so the case sees the carry. Exact bits, no tolerance.
+TEMPLATE_TEST_CASE("BridgeKey through jobs: an audited call's balance starts from the last one's gross work",
+                   "[assembly][job][balance]", float, double) {
+  constexpr int kFirst = 320, kSecond = 32;
+  pm::NoSampleObserver* const none = nullptr;
+  for (const int bound : {8, 1}) {
+    INFO("bound " << bound);
+    pm::rt::SerialExecutor serial;  // before the keys
+    BridgeKeyPart<TestType> a, b, dropped;
+    for (BridgeKeyPart<TestType>* p : {&a, &b, &dropped}) {
+      p->bound = bound;
+      p->build(kFirst + kSecond);
+    }
+    REQUIRE(b.key->template bind_executor<pm::rt::SerialSync>(serial) == pm::Status::ok);
+    REQUIRE(serial.begin_block(1, 1) == pm::Status::ok);
+    for (BridgeKeyPart<TestType>* p : {&a, &b, &dropped}) {
+      p->events(0);
+      p->template run<true>(kFirst, true, none);
+      scale_state(*p, 1e-8);
+      if (p == &dropped) p->key->reset_balance_error();
+      p->template run<true>(kSecond, true, none, kFirst);
+    }
+    serial.end_block();
+    REQUIRE(b.key->last_job_status() == pm::Status::ok);
+    REQUIRE(a.same_outputs(b, kFirst + kSecond));
+    const auto error = [](const BridgeKeyPart<TestType>& p, int k) {  // balance_error: td's second array
+      return p.td[p.out0.size() + static_cast<std::size_t>(k)];
+    };
+    CHECK(error(a, kFirst) > 0.0);
+    CHECK(error(dropped, kFirst) != error(a, kFirst));
   }
 }
 

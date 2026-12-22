@@ -68,11 +68,12 @@
 //
 // (The units' work and the serial steps between the phases are the job path's, cluster_job.hpp.)
 //
-// A unit is the work one participant does on one row in one phase. Rows are the natural cut: every
-// reduction of these passes (the row's R0H chain, the board's effort at the row) runs over one row's
-// strings in string order (ADR-0003 2.2), so a unit that holds a whole row runs each chain whole, in
-// its source order, wherever it runs: the bits do not depend on who runs which unit. Strings that
-// hang on no row touch no chain; each of their pieces is a unit of its own.
+// A unit is the work one participant does in one phase: on one row, one bank, one range of a split bank
+// or one group. For the strings, rows are the natural cut: every reduction of their passes (the row's R0H
+// chain, the board's effort at the row) runs over one row's strings in string order (ADR-0003 2.2), so a
+// unit that holds a whole row runs each chain whole, in its source order, wherever it runs: the bits do not
+// depend on who runs which unit. Strings that hang on no row touch no chain; each of their pieces is a unit
+// of its own.
 //
 // Tables and phases. A phase kind runs the units of one table (job_table), and the job protocol keeps
 // one claim word per unit of a table and one preference map per table and cap (rt::JobPlan). The
@@ -197,7 +198,7 @@ inline constexpr int kJobPhases = 9;
 /// The group_run phases one sample opens at most: a pass past them runs its marked groups on the
 /// driver. SubstepGroup::kMaxPasses: the reruns fit in the first P_max - 1 passes and the groups found
 /// closable at the P_max-th solve in the P_max-th, so past them run only groups found closable later
-/// still (cluster_substep.hpp's "Runs and passes").
+/// still (cluster_substep.hpp's "Runs and passes"; test_cluster_job.cpp's late starts reach both).
 inline constexpr int kJobRunPhases = 4;
 /// The phases one sample opens at most (rt::ClusterSpec::max_phases_per_sample): every kind once, the
 /// runs up to kJobRunPhases times.
@@ -367,6 +368,15 @@ concept TrailingJobHooks = requires(Hooks& h) {
   { h.template after_job<true>(0) } noexcept;
   { h.template after_job<false>(0) } noexcept;
 };
+/// A hooks type with a trail or an after_job, whether or not as TrailingJobHooks has them.
+template <class Hooks>
+concept NamesATrail = requires(Hooks& h) { h.template trail<false>(0); } ||
+                      requires(Hooks& h) { h.template after_job<false>(0); };
+/// A hooks type with neither a trail nor an after_job, or with both, as TrailingJobHooks has them. One in
+/// between (one of the two missing, or not noexcept) has no trailing unit, and its trail would never run:
+/// Cluster::bind_executor refuses it at compile time.
+template <class Hooks>
+concept TrailsAsDocumented = TrailingJobHooks<Hooks> || !NamesATrail<Hooks>;
 
 /// One 128-byte sharing granule of bytes (rt::kSharingGranule): the unit the job's block and the
 /// participants' scratch are carved in, so that each starts on a granule of its own.
@@ -434,9 +444,12 @@ class ClusterPlan {
   [[nodiscard]] static constexpr std::size_t job_granules(const Sizes& z) noexcept {
     return (rt::JobPlan::required_bytes(job_shape(z)) + sizeof(PlanGranule) - 1) / sizeof(PlanGranule);
   }
-  /// Granules of one participant's scratch: its doubles, rounded up to whole granules.
+  /// Granules of one participant's scratch: its doubles, rounded up to whole granules, by the doubles a
+  /// granule holds: their bytes (z.scratch sizeof(double)) could pass a 32-bit std::size_t and wrap to a
+  /// few granules before the byte sum's check sees them (firmware_smoke.cpp checks it on the M7).
   [[nodiscard]] static constexpr std::size_t scratch_granules(const Sizes& z) noexcept {
-    return (z.scratch * sizeof(double) + sizeof(PlanGranule) - 1) / sizeof(PlanGranule);
+    constexpr std::size_t kDoubles = sizeof(PlanGranule) / sizeof(double);
+    return z.scratch / kDoubles + (z.scratch % kDoubles != 0 ? 1 : 0);
   }
 
   /// Every allocation carve() makes for z, in its order, added to `sum` (Cluster's checked byte sum:
