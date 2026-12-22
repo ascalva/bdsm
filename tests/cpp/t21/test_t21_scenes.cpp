@@ -286,6 +286,37 @@ TEST_CASE("T21 library: typical_nonfinite is NaN from its non-finite effort on, 
   }
 }
 
+TEST_CASE("T21 library: the split scenes' boards are split, large_bank's partition by its seed",
+          "[t21][ranges]") {
+  // The builders ask for a split only where the tree has Cluster::set_bank_ranges (Leg B compiles the
+  // library against older trees): on this tree every one must be in the plan, or Leg A would run these
+  // scenes unsplit and show nothing of the range units.
+  struct Want {
+    const char* scene;
+    std::uint64_t seed;
+    int modes;
+    int ports;
+    int board;  ///< the board's modes
+  };
+  for (const Want& w : {Want{"typical_ranges", 1, 4, 4, 300}, Want{"typical_ranges", 2, 4, 4, 300},
+                        Want{"wired_ranges", 1, 5, 7, 227}, Want{"large_bank", 1, 8, 8, 3433},
+                        Want{"large_bank", 2, 3, 5, 3433}, Want{"large_bank", 3, 32, 1, 3433},
+                        Want{"large_bank", 4, 1, 32, 3433}, Want{"large_bank", 5, 8, 8, 3433},
+                        Want{"shared_keys_ranges", 1, 3, 5, 227}, Want{"typical", 1, 0, 0, 300}}) {
+    INFO(w.scene << ", seed " << w.seed);
+    const pm::t21::SceneEntry<double>* e = entry<double>(w.scene);
+    REQUIRE(e != nullptr);
+    const auto s = e->build(Length::tsan, w.seed);
+    REQUIRE(s != nullptr);
+    const pm::ClusterPlan& p = s->stepped_cluster()->job_plan();
+    CHECK(p.mode_ranges() == w.modes);
+    CHECK(p.port_ranges() == w.ports);
+    CHECK(p.bank(0).role == (w.modes > 0 ? pm::BankRole::split : pm::BankRole::whole));
+    if (w.modes > 0) CHECK(p.mode_range(w.modes - 1).end == w.board);
+    if (w.ports > 0) CHECK(p.port_range(w.ports - 1).end == 32);
+  }
+}
+
 TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered by host row", "[t21][rows]") {
   // typical's source order puts the damped strings first (two layout runs), wired's goes string by
   // string; the _rows variants sort them by host row at build time, the order A5's builder emits.

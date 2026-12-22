@@ -1,0 +1,14 @@
+--- a/core/include/pm/assemblies/bridge_key.hpp
++++ b/core/include/pm/assemblies/bridge_key.hpp
+@@ -992,9 +992,9 @@
+     const ClusterCapture& cap = captures_.cluster[static_cast<std::size_t>(s)];
+     OutputCapture& o = captures_.output[static_cast<std::size_t>(s)];
+     if constexpr (Audit) o.fdn0 = c.net ? tail_.energy() : 0.0;
+-    drive_tail<Audit>(c, captures_.drive_row(s));
++    drive_tail<Audit>(c, board_.board().element_drive_row());  // M21: the live board's drives
+     for (double& x : o.p) x = 0.0;
+-    if (c.want_radiation) board_.radiate(std::span<const T>(captures_.velocity_row(s)), o.p);
++    if (c.want_radiation) board_.radiate(o.p);  // M21: and its live mode velocities
+     fdn_parts(c, o.y);
+     channels(c, o.p, o.y, cap.v, o.ch);
+     write_channels(c, k, o.ch);

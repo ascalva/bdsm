@@ -1,0 +1,68 @@
+--- a/core/include/pm/junctions/cluster_job.hpp
++++ b/core/include/pm/junctions/cluster_job.hpp
+@@ -188,6 +188,7 @@
+ // tests' TestPool, P6's); the assemblies' hooks (assemblies/); a split bank's arithmetic (modal_bank.hpp's
+ // generic range form) and a group's (cluster_substep.hpp).
+ 
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <span>
+@@ -199,6 +200,10 @@
+ #include "pm/rt/job.hpp"
+ 
+ namespace pm {
++
++// M10: the groups in the order their units of the pass's phase finished (a slot each, by a relaxed counter).
++inline int m10_order[256];
++inline std::atomic<int> m10_count{0};
+ 
+ // ===========================================================================================================
+ // Plan time: binding, quiescing, the plan's build
+@@ -530,6 +535,7 @@
+           break;
+         }
+         c.job_at_ = JobStep::resolve;
++        m10_count.store(0, std::memory_order_relaxed);  // M10: a new arrival order per pass
+         if (marked > 1 && c.job_run_phases_ < kJobRunPhases) {
+           ++c.job_run_phases_;
+           return static_cast<int>(JobPhase::group_run);
+@@ -539,7 +545,19 @@
+         break;
+       }
+       case JobStep::resolve:
+-        c.substep_resolve(c.job_failures0_);
++        // M10: substep_resolve with the runs' relations folded in arrival order.
++        for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
++        for (int s = 0; s < c.n_strings_; ++s)
++          if (c.strings_[static_cast<std::size_t>(s)].sub < 0)
++            c.add_free_reaction(c.strings_[static_cast<std::size_t>(s)]);
++        for (int i = 0, n = m10_count.load(std::memory_order_relaxed); i < n; ++i) {
++          const SubstepGroup<T>& g = *c.groups_[static_cast<std::size_t>(m10_order[i])];
++          for (int k = 0; k < g.n_str_; ++k)
++            c.add_free_reaction(c.strings_[static_cast<std::size_t>(g.str_[k].outer)]);
++        }
++        c.newton_failures_ = c.job_failures0_;
++        c.host_free_phase();
++        c.solve_phase();
+         ++c.job_solves_;
+         at = JobStep::pass;
+         break;
+@@ -1099,12 +1117,16 @@
+ template <class T>
+ template <bool Audit>
+ void Cluster<T>::unit_group_run(int u) noexcept PM_NONBLOCKING {
+-  if (!plan_.group(u).run) return;  // not marked in this pass: nothing to do
++  if (!plan_.group(u).run) {
++    m10_order[m10_count.fetch_add(1, std::memory_order_relaxed)] = u;  // M10: its place in the arrival order
++    return;
++  }
+   SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(u)];
+   // The flows the pass judged the group at: the same function of the same deltas (job_judge).
+   double v[SubstepGroup<T>::kMaxStrings];
+   substep_flows(g, v);
+   substep_run<Audit>(g, v);
++  m10_order[m10_count.fetch_add(1, std::memory_order_relaxed)] = u;  // M10: its place in the arrival order
+ }
+ 
+ template <class T>

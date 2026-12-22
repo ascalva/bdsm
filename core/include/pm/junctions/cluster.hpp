@@ -227,8 +227,9 @@
 // again from the solved flow until it is accepted, solving the host again after each round of runs
 // (at most P_max = 4 host solves, and one more for each group first found able to close at the last
 // of them or later); substep_commit maps an idle group's modes, or superposes a running group's state
-// onto the solved flow. From this cluster's prepare() until its init(), a group and its fast cluster
-// are this cluster's (SubstepGroup::holder_, owner_), and their configuration calls refuse.
+// onto the solved flow. From this cluster's prepare() until its init() (or a prepare() that fails because
+// the fast cluster's own refuses) a group and its fast cluster are this cluster's (SubstepGroup::holder_,
+// owner_), and their configuration calls refuse.
 // cluster_substep.hpp defines those functions; substep.hpp holds the data and the slow equation.
 //
 // Sleep (ADR-0001 8). A sleeping bank is exactly a bank at rest: zero flows, Y0 kept, so nothing the
@@ -289,26 +290,30 @@
 // synchronization: one thread at a time calls a cluster, and only a job (below) shares the work of
 // its samples out. The step is serial: the threaded step must match it bit for bit (ADR-0003 7.3).
 //
-// The job path (ADR-0003 4, 5; the P3 plan, P3.3; job_plan.hpp, cluster_job.hpp). A cluster can run
+// The job path (ADR-0003 4, 5; the P3 plan, P3.3-P3.4; job_plan.hpp, cluster_job.hpp). A cluster can run
 // its samples as jobs on an executor whose participants (the audio thread, participant 0, and up to
 // Capacity::max_participants - 1 workers) share each sample's per-string passes out by host row. Its
 // capacity sizes everything that needs at init(): the plan's records, the job protocol's words, each
 // participant's scratch and the input log (a cluster keeps no arena after init()). Every successful
 // prepare() builds the plan (a unit per host row, its strings as pieces in string order, a unit per
-// piece of the strings on no row, a unit per host bank's free pass, and each phase's preferred owners
-// per participant cap) and the protocol's words in that memory. bind_executor() binds one executor
-// (off the audio thread), and run_job<Audit>() runs up to one control period's samples on it (the
-// audio thread). Each sample runs ADR-0003 4.3's schedule S1: the solver and every reduction across
-// rows stay serial on participant 0, between three phases of row units (the free terms, the applies,
-// the boundary advance), and the bound hooks run where an assembly's process() runs its per-sample
-// work around step() (cluster_job.hpp's table). The known efforts of a job's later samples are staged
-// with their sample (stage_bank_effort and the rest), and the job adds them at that sample through
-// the per-step calls. A job gives the bits of as many step() calls. A bound cluster's prepare(),
-// init() and destructor, and its assembly's init() and destructor, quiesce the executor first, so
-// that no worker is inside a job function while the plan, the words or the memory change (the
-// assemblies' specs take the bound: StringKeySpec::max_participants, KeyChordSpec's); and a bound
-// cluster refuses a topology that uses one part twice, which two units would step at once (the serial
-// step of an unbound cluster keeps accepting it, unchanged).
+// piece of the strings on no row, a unit per host bank's free pass or, for a board set_bank_ranges
+// asked to split, units over ranges of its modes and ports, a unit per sub-stepped group, and each
+// table's preferred owners per participant cap) and the protocol's words in that memory.
+// bind_executor() binds one executor (off the audio thread), and run_job<Audit>() runs up to one control
+// period's samples on it (the audio thread). Each sample runs ADR-0003 4.3's schedule S1: the solver
+// and every reduction across rows or groups stay serial on participant 0, between the phases of units
+// (the rows' free terms, applies and boundary advance; a split board's ranges; the sub-stepped groups'
+// begin, runs and commit), and the bound hooks run where an assembly's process() runs its per-sample
+// work around step() (cluster_job.hpp's table). Work that only reads a finished sample, an assembly's
+// outputs, can trail the driver on another participant (Capacity::trailing_units, ADR-0003 4.9;
+// job_plan.hpp's "The trailing output unit"). The known efforts of a job's later samples are
+// staged with their sample (stage_bank_effort and the rest), and the job adds them at that sample through the
+// per-step calls. A job gives the bits of as many step() calls. A bound cluster's prepare(), init() and
+// destructor, and its assembly's init() and destructor, quiesce the executor first, so that no worker is
+// inside a job function while the plan, the words or the memory change (the assemblies' specs take the bound:
+// StringKeySpec::max_participants, KeyChordSpec's); and a bound cluster refuses a topology that uses one part
+// twice, which two units would step at once (the serial step of an unbound cluster keeps accepting it,
+// unchanged).
 //
 // Tests' seam (ADR-0003 7.3; the parallel step's check, P3). ClusterTestAccess, declared below and
 // defined by tests only (tests/cpp/t21/records.hpp), is a friend of Cluster (and of TwoAxisBridge,
@@ -595,8 +600,9 @@ struct ClusterTestAccess;
 /// with host updates staged at control rate (prepare() again after any topology change). The cluster
 /// owns no part: its banks, strings, groups and their fast clusters must outlive its use of them, and
 /// so must the arena its arrays were carved from. It has no synchronization: one thread at a time
-/// calls it (the thread that builds the plan, then the audio thread, which steps it and may update it
-/// at control rate); a job (run_job, on a bound executor) shares a sample's work out to the
+/// calls it (the thread that builds the plan; then the audio thread, which steps it and may update it
+/// at control rate, or, of a sub-stepped group's fast cluster, the participant that runs the group's unit
+/// in a job of its host); a job (run_job, on a bound executor) shares a sample's work out to the
 /// executor's participants through the job protocol, the caller running the serial steps.
 template <class T>
 class Cluster {
@@ -606,8 +612,9 @@ class Cluster {
   // =========================================================================================================
 
   /// The most of each kind of part a cluster holds: init carves its arrays for these counts
-  /// (required_bytes), and each add_* call refuses past its count (-1). Every count >= 0; banks and
-  /// strings at most kMaxOwners (capacity_fits).
+  /// (required_bytes), and each add_* call refuses past its count (-1). Every count >= 0 (but input_log's
+  /// -1); banks and strings at most kMaxOwners; the job path's limits with its fields, and capacity_fits
+  /// checks them all.
   struct Capacity {
     int banks = 4;           ///< banks (add_bank)
     int strings = 4;         ///< strings (add_string, add_substep_string)
@@ -628,12 +635,19 @@ class Cluster {
     /// effort on every bank and string row, and on every group's rigid bodies, at every sample of a
     /// job of the most samples.
     int input_log = -1;
-    /// Room in each phase table of the job's plan for range units: the most mode ranges and port
-    /// ranges into which the board (still to be built: the P3 plan's P3.4) and long strings (P3.5)
-    /// may be split. Today's plan has none; each unit of room reserves a claim word and preference-map
-    /// entries in every phase's table.
+    /// Room in the job's plan for range units: the most mode ranges, over every bank split into them
+    /// (set_bank_ranges: a board's passes cut into units, ADR-0003 4.3's L0; job_plan.hpp's "A split
+    /// bank"), and the most port ranges. Each unit of mode-range room reserves a claim word and
+    /// preference-map entries in the free and the modes tables, each of port-range room in the ports
+    /// table. 0 (the default): no bank can be split; each host bank's free pass is one unit. No table of
+    /// the plan may pass rt::JobPlan::kMaxEntries units (2^20): host_ports + strings + mode_ranges,
+    /// port_ranges and substep_groups each at most that.
     int mode_ranges = 0;
     int port_ranges = 0;  ///< as mode_ranges, for port ranges
+    /// Trailing output units in the job's plan, 0 (the default) or 1 (ADR-0003 4.9; job_plan.hpp's "The
+    /// trailing output unit"): with one, the job runs the bound hooks' trail behind the driver
+    /// (TrailingJobHooks); an assembly whose hooks have one asks for it here.
+    int trailing_units = 0;
     /// Doubles of scratch per participant, each participant's on 128-byte granules of its own (one
     /// granule by default).
     int participant_scratch = 16;
@@ -655,12 +669,15 @@ class Cluster {
   static constexpr int kMaxOwners = std::numeric_limits<std::int16_t>::max();
 
   /// Whether init takes capacity c on a target whose std::size_t holds at most size_max (a parameter, so
-  /// that a 64-bit host can check a 32-bit target's bound): every count non-negative, banks and strings at
-  /// most kMaxOwners, and every element count of init's storage (products such as the scratch's
-  /// max(ports, junctions, contacts, host_ports)^2 doubles, or the Woodbury scratch's 5 host_ports^2 + 4
-  /// host_ports), every byte count and their sum at most size_max. Before this check, on a 32-bit size_t,
-  /// 65536 ports wrapped a ports^2 block (the effective admittance, stored until the host update service,
-  /// step A2) to an empty block, and 65537 to one of 1 MB, which prepare() then indexed as 2^32 doubles.
+  /// that a 64-bit host can check a 32-bit target's bound): every count non-negative (input_log at least
+  /// -1, its default), banks and strings at most kMaxOwners, max_participants at most
+  /// rt::JobPlan::kMaxParticipants, trailing_units at most 1, with a participant bound the plan's tables at
+  /// most rt::JobPlan::kMaxEntries units each (Capacity::mode_ranges), and every element count of init's
+  /// storage (products such as the scratch's max(ports, junctions, contacts, host_ports)^2 doubles, or the
+  /// Woodbury scratch's 5 host_ports^2 + 4 host_ports), every byte count and their sum at most size_max.
+  /// Before this check, on a 32-bit size_t, 65536 ports wrapped a ports^2 block (the effective admittance,
+  /// stored until the host update service, step A2) to an empty block, and 65537 to one of 1 MB, which
+  /// prepare() then indexed as 2^32 doubles.
   /// Test: "Cluster capacities that its storage cannot count are refused (tools D0)".
   static constexpr bool capacity_fits(
       const Capacity& c, std::size_t size_max = std::numeric_limits<std::size_t>::max()) noexcept {
@@ -677,9 +694,8 @@ class Cluster {
 
   /// Carve the cluster from the arena: a new, empty cluster (no components, nothing prepared, every
   /// counter at zero; the testing aids' settings and the commit hook stay as set). The sample rate fs_hz
-  /// must be finite and positive, every capacity non-negative, and the capacity one the cluster can hold
-  /// (capacity_fits: at most kMaxOwners banks and strings, and storage whose size std::size_t can
-  /// count). Plan time.
+  /// must be finite and positive, and the capacity one the cluster can hold (capacity_fits lists the
+  /// limits). Plan time.
   ///
   /// The cluster is initialized() only once init has returned ok. Every failure (invalid_argument,
   /// returned before the arena is touched, or out_of_memory) leaves it uninitialized, also when an
@@ -692,10 +708,12 @@ class Cluster {
   /// groups it holds through the groups themselves and reads nothing of the arena of its previous init,
   /// so the caller may free that arena, or reuse it after Arena::reset(), before this init(), and a key
   /// may carve its other parts before it calls its host cluster's init() (StringKey, BridgeKey and
-  /// KeyChord do). On a group's fast cluster, until its host's init() releases it, init() returns
-  /// invalid_argument and changes nothing (the host keeps stepping the group). Tests: "a failed
-  /// Cluster::init leaves the cluster uninitialized"; "Sub-stepping contract: a key initialized again
-  /// reads nothing of its previous arena".
+  /// KeyChord do); of a bound cluster only after its quiesce(), since a worker late to leave the last job
+  /// may still read the claim words there (cluster_job.hpp's "Who quiesces"; the keys call
+  /// unbind_executor() first). On a group's fast cluster that its host holds (add_substep_group's
+  /// "Holding."), init() returns invalid_argument and changes nothing (the host keeps stepping the group).
+  /// Tests: "a failed Cluster::init leaves the cluster uninitialized"; "Sub-stepping contract: a key
+  /// initialized again reads nothing of its previous arena".
   ///
   /// The job path (cluster_job.hpp). init() first quiesces a bound executor and forgets the binding
   /// (the job's memory is carved again from the new capacity: bind again after it), reading nothing of
@@ -709,8 +727,7 @@ class Cluster {
     //    carved again), then the job's plan and binding forgotten without reading the previous arena,
     //    which the caller may have freed or reset (cluster_job.hpp's "Who quiesces").
     job_.reset();
-    job_drive_ = job_drive_audited_ = nullptr;
-    job_hooks_ = nullptr;
+    forget_hooks();
     // 1. Give back the groups this cluster holds, through the groups' own list (release_groups), then
     //    start from the uninitialized state, so that every failure below leaves the cluster in it.
     release_groups();
@@ -933,21 +950,22 @@ class Cluster {
   /// of the string rebuilt at the commit exactly as prepare() builds them (stage_string_update).
   ///
   /// Holding. From this cluster's prepare() (once it has prepared the fast cluster) until this cluster's
-  /// init(), the fast cluster and the group are this cluster's: this cluster's prepare() prepares the
-  /// fast cluster, its step steps it, and its host update service commits the fast strings (by this
-  /// cluster's string index). Meanwhile every configuration call on the fast cluster refuses, changing
-  /// nothing: its init() and prepare() (invalid_argument), set_string_runs and set_spring_damper
-  /// (invalid_argument), add_bank, add_string, the port, junction and contact calls and the sub-stepping
-  /// calls (-1), and its update service (set_string_impedance, stage_string_update,
-  /// update_string_impedances: invalid_argument); so does the group's init(). Run there, they would leave
-  /// the fast cluster unprepared or re-carved while this cluster keeps stepping the group, or point a
-  /// fast string's step back at the string's own dashpot record (prepare() its G row and boundary as
-  /// well), which the group's tables, idle map and audit do not follow. The fast cluster's control-rate
-  /// calls that leave it prepared take effect (set_contact_law, set_contact_compression,
-  /// set_sample_time, refresh_hosts, refresh_contact_blocks, the testing aids' limits), and so do its
-  /// known efforts (external_bank_effort, external_string_effort: every sub-step of the next host step,
-  /// as an effort given here for the group's string). This cluster's init() releases the fast cluster
-  /// (and the group): reconfigure them then, and prepare() the cluster that holds them.
+  /// init(), or until a later prepare() that fails because the fast cluster's own refuses, the fast cluster
+  /// and the group are this cluster's: this cluster's prepare() prepares the fast cluster, its step steps
+  /// it, and its host update service commits the fast strings (by this cluster's string index). Meanwhile
+  /// every configuration call on the fast cluster refuses, changing nothing: its init() and prepare()
+  /// (invalid_argument), set_string_runs and set_spring_damper (invalid_argument), add_bank, add_string,
+  /// the port, junction and contact calls and the sub-stepping calls (-1), and its update service
+  /// (set_string_impedance, stage_string_update, update_string_impedances: invalid_argument); so does the
+  /// group's init(). Run there, they would leave the fast cluster unprepared or re-carved while this
+  /// cluster keeps stepping the group, or point a fast string's step back at the string's own dashpot
+  /// record (prepare() its G row and boundary as well), which the group's tables, idle map and audit do
+  /// not follow. The fast cluster's control-rate calls that leave it prepared take effect (set_contact_law,
+  /// set_contact_compression, set_sample_time, refresh_hosts, refresh_contact_blocks, the testing aids'
+  /// limits), and so do its known efforts (external_bank_effort, external_string_effort: every sub-step of
+  /// the next host step, as an effort given here for the group's string). This cluster's init(), or such a
+  /// prepare(), releases the fast cluster (and the group): reconfigure them then, and prepare() the cluster
+  /// that holds them.
   ///
   /// Groups of other clusters. A group that another cluster holds is refused here and by
   /// add_substep_string (-1, changing nothing: that cluster keeps stepping it), and its fast cluster by
@@ -1465,12 +1483,12 @@ class Cluster {
   /// its fast side's held flow moves by the change of the record's v_b (substep_carry), so that its modes
   /// are carried with the boundary as a host-rate string's are (v_n + c_n vhat, their velocity, moves by
   /// c_n dv_b: at K = 1 the host-rate string's sync) and a call with nothing changed changes nothing. Only
-  /// a group this cluster holds (from its prepare() until its init(): add_substep_group) is moved so: a
-  /// group another cluster holds, or one no cluster holds (whose string list another cluster or the
-  /// group's init() may have rebuilt since this cluster attached its strings), is left alone, and the
-  /// prepare() that takes a group puts its strings' records on the host. A state set directly on a fast
-  /// string's bank (relative to the string's held flow, its own boundary record's v_b) needs no call: the
-  /// next step takes it (substep_begin). Real-time safe, O(host modes) per string. Tests:
+  /// a group this cluster holds (add_substep_group's "Holding.") is moved so: a group another cluster
+  /// holds, or one no cluster holds (whose string list another cluster or the group's init() may have
+  /// rebuilt since this cluster attached its strings), is left alone, and the prepare() that takes a group
+  /// puts its strings' records on the host. A state set directly on a fast string's bank (relative to the
+  /// string's held flow, its own boundary record's v_b) needs no call: the next step takes it
+  /// (substep_begin). Real-time safe, O(host modes) per string. Tests:
   /// "sync_boundaries puts string boundaries on a host moved directly"; "Sub-stepping contract:
   /// sync_boundaries() with nothing changed changes nothing".
   void sync_boundaries() noexcept PM_NONBLOCKING {
@@ -1595,14 +1613,17 @@ class Cluster {
   ///
   /// Refused, changing nothing: invalid_argument on a sub-stepped group's fast cluster (its host steps
   /// it), for an executor whose max_participants() exceeds Capacity::max_participants (every executor
-  /// when it is 0), for a hooks type given no hooks (null), for a topology that uses one part twice
-  /// (the overview's "The job path"), and for SerialSync on an executor of more than one participant;
-  /// not_ready if the cluster is not initialized(), or (debug builds) if a worker of the executor
-  /// bound before is still inside a job function after its quiesce(). Binding again (the same
-  /// executor or another) is allowed. init() unbinds: bind again after it. The executor and the hooks
-  /// must outlive the binding (unbind_executor, init(), or the cluster's destruction). Tests:
-  /// test_cluster_plan.cpp's "bind_executor refuses as documented, changing nothing" and the binding
-  /// fuzz ("binding fuzz: refusals as documented, otherwise the serial twin's bits", with threads too).
+  /// when it is 0), for a hooks type given no hooks (null), for hooks with a trailing output unit
+  /// (TrailingJobHooks) on a cluster without one (Capacity::trailing_units 0: their outputs would never
+  /// be made), for a topology that uses one part twice (the overview's "The job path"), and for
+  /// SerialSync on an executor of more than one participant; not_ready if the cluster is not
+  /// initialized(), or (debug builds) if a worker of the executor bound before is still inside a job
+  /// function after its quiesce(). Hooks that name a trailing output unit's member and do not have both as
+  /// TrailingJobHooks asks do not compile (TrailsAsDocumented). Binding again (the same executor or another)
+  /// is allowed. init() unbinds: bind again after it. The executor and the hooks must outlive the binding
+  /// (unbind_executor, init(), or the cluster's destruction). Tests: test_cluster_plan.cpp's "bind_executor
+  /// refuses as documented, changing nothing" and the binding fuzz ("binding fuzz: refusals as documented,
+  /// otherwise the serial twin's bits", with threads too).
   template <rt::WaitPolicy Wait, class Hooks = NoJobHooks>
   Status bind_executor(rt::Executor& executor, Hooks* hooks = nullptr) noexcept;
   /// Forget the bound executor after its quiesce() (run_job then refuses, not_ready); nothing when
@@ -1625,8 +1646,8 @@ class Cluster {
 
   /// One job: `samples` samples, as many calls of step<Audit>() with the bound hooks around each, run on
   /// the bound executor with at most `participants` participants; the caller is participant 0 and runs
-  /// the serial steps (the audio thread, inside the executor's block), the other participants claim
-  /// the row units (cluster_job.hpp's schedule). Before each sample's step the job adds that sample's
+  /// the serial steps (the audio thread, inside the executor's block), every participant claims units
+  /// (cluster_job.hpp's schedule). Before each sample's step the job adds that sample's
   /// staged inputs (stage_bank_effort and the rest), as the per-step calls made before step() would;
   /// the log is empty once the job has run. Returns when the samples are done. A job's samples are all
   /// audited or all plain: split a run where Audit changes.
@@ -1645,23 +1666,46 @@ class Cluster {
   /// The last job's fault: invalid_argument if its driver broke the plan's bounds (rt::JobPlan's
   /// last_fault: never, for a plan prepare() built), else ok.
   [[nodiscard]] Status last_job_fault() const noexcept { return job_.last_fault(); }
-  /// The job's plan as the last successful prepare() built it (job_plan.hpp): its rows, units, pieces
-  /// and cost estimates. Read off the audio thread, or between jobs.
+  /// The job's plan as the last successful prepare() built it (job_plan.hpp): its rows, units, pieces,
+  /// the banks' roles and ranges, and the cost estimates. Read off the audio thread, or between jobs.
   [[nodiscard]] const ClusterPlan& job_plan() const noexcept { return plan_; }
-  /// Entry i of phase k's preference map for jobs of cap `cap`: the order in which participants try
+  /// Entry i of table t's preference map for jobs of cap `cap`: the order in which participants try
   /// its units, participant p's own first (rt::JobPlan::preference); ~0 out of range or with no plan.
-  [[nodiscard]] std::uint32_t job_preference(JobPhase k, int cap, std::uint32_t i) const noexcept {
-    return job_.preference(0, static_cast<std::uint32_t>(k), cap, i);
+  [[nodiscard]] std::uint32_t job_preference(JobTable t, int cap, std::uint32_t i) const noexcept {
+    return job_.preference(0, static_cast<std::uint32_t>(t), cap, i);
   }
-  /// Replace phase k's preferred owners for jobs of cap `cap` (LPT on new cost estimates, when sleep
-  /// or dampers change them): `order` a permutation of the plan's units, participant p's share
+  /// Replace table t's preferred owners for jobs of cap `cap` (LPT on new cost estimates, when sleep
+  /// or dampers change them): `order` a permutation of the table's units, participant p's share
   /// order[starts[p], starts[p + 1]). Changes no bit, only who tries which unit first. Between jobs
   /// (at any tick): real-time safe, O(units + cap). invalid_argument, changing nothing, for a cap
   /// outside 1 .. the bound, a unit missing or repeated, shares out of order, or no plan
   /// (rt::JobPlan::set_preference). A re-prepare() resets every map to LPT's.
-  Status set_job_preference(JobPhase k, int cap, std::span<const std::uint32_t> order,
+  Status set_job_preference(JobTable t, int cap, std::span<const std::uint32_t> order,
                             std::span<const std::uint32_t> starts) noexcept PM_NONBLOCKING {
-    return job_.set_preference(0, static_cast<std::uint32_t>(k), cap, order, starts);
+    return job_.set_preference(0, static_cast<std::uint32_t>(t), cap, order, starts);
+  }
+  /// Ask for bank `bank`'s passes, in this cluster's jobs, to be split into `mode_ranges` mode ranges and
+  /// `port_ranges` port ranges (job_plan.hpp's "A split bank"; ADR-0003 4.3's L0): units that participants
+  /// share, where a whole bank's free pass is one unit and its apply runs on the driver. 1 and 1 (every
+  /// bank's after init()): not split. The split takes effect at the next prepare(), which builds the
+  /// plan; until then jobs run the plan they had, and the serial step reads none of it (its bits are
+  /// the same, split or not, Level 0). prepare() splits only a host bank on ModalBank's generic path (more
+  /// than four ports: a board), into min(mode_ranges, its modes) and min(port_ranges, its ports) ranges
+  /// cut evenly; any other bank keeps its place (job_plan().bank(b).role says which it took). An audited
+  /// job runs a split bank's apply whole on the driver. Plan time; kept until the next init().
+  ///
+  /// Refused, changing nothing: invalid_argument on a sub-stepped group's fast cluster (its host's job
+  /// steps it), for a bank index out of range or a count below 1; not_ready if the cluster is not
+  /// initialized(); out_of_memory when the splits asked of every bank would pass the capacity's room
+  /// (each split bank's mode ranges summed against Capacity::mode_ranges, its port ranges against
+  /// Capacity::port_ranges; a capacity with no job path, max_participants 0, has none). Tests:
+  /// test_cluster_plan.cpp's "set_bank_ranges refuses as documented, changing nothing" and "a split
+  /// board's ranges partition its modes and ports, the asked split clamped".
+  Status set_bank_ranges(int bank, int mode_ranges, int port_ranges) noexcept {
+    if (owner_ != nullptr) return Status::invalid_argument;
+    if (!initialized_) return Status::not_ready;
+    if (bank < 0 || bank >= n_banks_ || mode_ranges < 1 || port_ranges < 1) return Status::invalid_argument;
+    return plan_.ask_ranges(bank, mode_ranges, port_ranges) ? Status::ok : Status::out_of_memory;
   }
   /// The input log's capacity (Capacity::input_log, or its default): the known efforts one job may stage.
   [[nodiscard]] std::size_t input_log_capacity() const noexcept { return plan_.log_capacity(); }
@@ -1679,15 +1723,18 @@ class Cluster {
   // per-step calls on the fast cluster land before the host's step(). Inputs are staged in sample order (a
   // sample before the last staged one is refused), between jobs, on the audio thread; run_job consumes them.
   // Per-step calls made before run_job still act at the job's first sample, before its staged inputs. step()
-  // reads and clears nothing of the log.
+  // reads and clears nothing of the log. An effort is dropped if by its sample its row is gone (a bank or a
+  // string initialized again with fewer ports since it was staged, a group's fast cluster with fewer parts),
+  // or its group is no longer this cluster's (a prepare() that failed gave it back to its client), whatever
+  // rows the group's fast cluster has.
   //
   // Each staging call refuses, staging nothing: invalid_argument on a sub-stepped group's fast cluster
   // (its host stages for it), for a sample outside 0 .. kControlPeriod - 1 or before the last staged
   // input's, and for an index out of range (a bank, its port below the bank's ports(); a string, its
   // port below the string's interior ports; a group); not_ready from inside a job (a hook: the running
-  // job reads the log), and for a fast target, a group this cluster does not hold (from its prepare()
-  // until its init()); out_of_memory when the log is full (or carved empty: Capacity::max_participants
-  // 0). Real-time safe, O(1). Tests: test_cluster_job.cpp.
+  // job reads the log), and for a fast target, a group this cluster does not hold (add_substep_group's
+  // "Holding."); out_of_memory when the log is full (or carved empty: Capacity::max_participants 0).
+  // Real-time safe, O(1). Tests: test_cluster_job.cpp.
 
   /// Stage known effort e [N at a point port] on bank `bank`'s port `port` for sample `sample` of the
   /// next job: there it is added as external_bank_effort(bank, port, e) adds it (the section comment).
@@ -1741,9 +1788,9 @@ class Cluster {
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return newton_failures_; }
   /// Sub-stepped groups added since init (add_substep_group), for telemetry.
   [[nodiscard]] int substep_groups() const noexcept { return n_groups_; }
-  /// Whether this cluster is a sub-stepped group's fast cluster that its host holds (from the
-  /// host's prepare() until the host's init(): add_substep_group), so that its configuration calls
-  /// refuse.
+  /// Whether this cluster is a sub-stepped group's fast cluster that its host holds (from the host's
+  /// prepare() until its init(), or a prepare() that fails because this cluster's own refuses:
+  /// add_substep_group), so that its configuration calls refuse.
   [[nodiscard]] bool owned_by_host() const noexcept { return owner_ != nullptr; }
   /// Group g, for telemetry (its counters, runs and records: substep.hpp).
   [[nodiscard]] const SubstepGroup<T>& substep_group(int g) const noexcept {
@@ -1978,12 +2025,13 @@ class Cluster {
       return s;
     }
     // The job path's counts: the participant bound within the protocol's sanity limit, the others
-    // non-negative (the log's -1 its default); with a bound, every phase table's units within the
-    // protocol's per-table limit (rt::JobPlan::validate refuses more), which also bounds the job
-    // plan's bytes well inside std::size_t.
+    // non-negative (the log's -1 its default); with a bound, every table's units within the protocol's
+    // per-table limit (rt::JobPlan::validate refuses more), which also bounds the job plan's bytes well
+    // inside std::size_t.
     if (c.max_participants < 0 || c.max_participants > rt::JobPlan::kMaxParticipants || c.input_log < -1 ||
-        c.mode_ranges < 0 || c.port_ranges < 0 || c.participant_scratch < 0 ||
-        (c.max_participants > 0 && plan_sizes(c).units > rt::JobPlan::kMaxEntries)) {
+        c.mode_ranges < 0 || c.port_ranges < 0 || c.trailing_units < 0 || c.trailing_units > 1 ||
+        c.participant_scratch < 0 ||
+        (c.max_participants > 0 && ClusterPlan::max_table_units(plan_sizes(c)) > rt::JobPlan::kMaxEntries)) {
       s.ok = false;
       return s;
     }
@@ -2053,8 +2101,9 @@ class Cluster {
   }
 
   /// The counts the job's memory is carved for (ClusterPlan::Sizes), from capacity c, whose job-path
-  /// fields are valid (storage_bytes checks them first): a unit per host row and per string plus the
-  /// range room, per phase table; a piece per string; the input log's default when it is -1.
+  /// fields are valid (storage_bytes checks them first): a row unit per host row and per string; a
+  /// piece per string; a place per bank and per group; the range room; the input log's default when it
+  /// is -1.
   static constexpr ClusterPlan::Sizes plan_sizes(const Capacity& c) noexcept {
     ClusterPlan::Sizes z;
     const auto B = static_cast<std::size_t>(c.banks);
@@ -2063,9 +2112,13 @@ class Cluster {
     z.participants = static_cast<std::size_t>(c.max_participants);
     z.rows = static_cast<std::size_t>(c.host_ports);
     z.strings = S;
+    z.banks = B;
     z.parts = B + S;
-    z.units = static_cast<std::size_t>(c.host_ports) + S + static_cast<std::size_t>(c.mode_ranges) +
-              static_cast<std::size_t>(c.port_ranges);
+    z.units = static_cast<std::size_t>(c.host_ports) + S;
+    z.mode_ranges = static_cast<std::size_t>(c.mode_ranges);
+    z.port_ranges = static_cast<std::size_t>(c.port_ranges);
+    z.trailing = static_cast<std::size_t>(c.trailing_units);
+    z.groups = G;
     z.scratch = static_cast<std::size_t>(c.participant_scratch);
     z.log = c.input_log >= 0
                 ? static_cast<std::size_t>(c.input_log)
@@ -4527,6 +4580,11 @@ class Cluster {
   // Internals: the uninitialized state
   // =========================================================================================================
 
+  /// Zero of everything, an uninitialized cluster's capacity (every add_* then refuses).
+  static constexpr Capacity no_capacity() noexcept {
+    static_assert(sizeof(Capacity) == 14 * sizeof(int), "a new field of Capacity needs its zero here");
+    return Capacity{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  }
   /// The uninitialized state (init's starting point and its failure result): zero capacity, no
   /// components, no storage, nothing prepared, every counter at zero. Not reset: the testing aids'
   /// settings (host_refresh_, forced_method_, runs_enabled_, freeze_pivot_limit_,
@@ -4534,7 +4592,7 @@ class Cluster {
   void reset_uninitialized() noexcept {
     initialized_ = false;
     prepared_ = false;
-    cap_ = Capacity{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    cap_ = no_capacity();
     plan_.forget();
     n_banks_ = n_strings_ = n_ports_ = n_junctions_ = n_contacts_ = n_terms_ = 0;
     n_hosts_ = n_hport_ = 0;
@@ -4587,9 +4645,9 @@ class Cluster {
   // =========================================================================================================
 
   // -- Capacity, rate and counts ----------------------------------------------------------------------------
-  Capacity cap_{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};  ///< zero until init succeeds: every add_* refuses
-  double fs_ = 48000.0;       ///< the sample rate fs [Hz], from init (48 kHz before)
-  double T_ = 1.0 / 48000.0;  ///< the step T = 1/fs [s]
+  Capacity cap_ = no_capacity();  ///< zero until init succeeds: every add_* refuses
+  double fs_ = 48000.0;           ///< the sample rate fs [Hz], from init (48 kHz before)
+  double T_ = 1.0 / 48000.0;      ///< the step T = 1/fs [s]
   /// Parts added: banks, strings, solver ports, junctions, contacts, and constraint-row entries
   /// (terms_[0, n_terms_)).
   int n_banks_ = 0, n_strings_ = 0, n_ports_ = 0, n_junctions_ = 0, n_contacts_ = 0, n_terms_ = 0;
@@ -4624,15 +4682,16 @@ class Cluster {
   bool prepared_ = false;
   bool runs_enabled_ = true;         ///< set_string_runs (a testing aid: not reset by init)
   bool string_ext_pending_ = false;  ///< external_string_effort since the last step (rows to clear)
-  /// A sub-stepped group's fast cluster (set by the host cluster's substep_prepare; the host's init()
-  /// clears it, release_groups): its strings' dashpots are the group's committed records
+  /// A sub-stepped group's fast cluster, while its host holds it (with owner_: set by the host's
+  /// substep_prepare, cleared with it): its strings' dashpots are the group's committed records
   /// (sync_dashpot_record), which its admittance entries (string_y) and its strings' reactions
   /// (StringSlot::G) read too.
   bool committed_dash_ = false;
   /// The host cluster that holds this one as a group's fast cluster, from the host's prepare() (once it
-  /// has prepared it) until the host's init() (release_groups), with committed_dash_: every configuration
-  /// call and the update service refuse meanwhile (add_substep_group), so the host's step never meets it
-  /// unprepared and no step checks it.
+  /// has prepared it) until the host's init() (release_groups), or until a prepare() of the host that this
+  /// cluster's own prepare() fails (substep_prepare): every configuration call and the update service
+  /// refuse meanwhile (add_substep_group's "Holding."), so the host's step never meets it unprepared and no
+  /// step checks it.
   const Cluster* owner_ = nullptr;
   /// The groups this cluster holds (SubstepGroup::holder_, set with their fast clusters' owner_), listed
   /// through SubstepGroup::next_held_: in object memory, so that init() releases them without reading the
@@ -4731,6 +4790,25 @@ class Cluster {
   /// A job's driver for one value of Audit and the bound hooks (cluster_job.hpp): the sample's stage
   /// `stage`, returning the next phase kind or rt::kSampleEnd, as rt::DriverStepFn does.
   using JobDriveFn = int (*)(Cluster& c, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+  /// Where a job's driver is in its sample: the serial work its next stage starts with (cluster_job.hpp's
+  /// table). The phases a sample opens depend on the plan (no unit, no split bank, fewer than two
+  /// groups), on the job's Audit and on the groups' passes, so each stage leaves the next one's step here
+  /// rather than counting stages.
+  enum class JobStep : std::uint8_t {
+    start,        ///< H0, X0; then the groups' begin: G0, or on the driver
+    rows,         ///< R0H zeroed; then R1
+    free_ports,   ///< R1b: the split banks' port ranges of their free passes
+    solve,        ///< X2; then the groups' passes, or on to X3
+    pass,         ///< a pass's decisions; then its runs (a phase, or on the driver), or on to X3
+    resolve,      ///< the host solved again after a pass's runs; then the next pass
+    scatter,      ///< X3; then R3
+    banks,        ///< B4's driver part; then B4a (a plain job with a split bank) or on to R5
+    apply_ports,  ///< B4b: the split banks' port ranges of their applies
+    advance,      ///< R5
+    finish,       ///< F, X6; then the groups' commit: G6, or on the driver
+    tick,         ///< the commits' books folded, X7
+    end,          ///< H7: the hooks after the sample, which ends it
+  };
   /// The plan: its records and the job's memory, carved at init() (Capacity's job-path fields), built
   /// at every successful prepare().
   ClusterPlan plan_;
@@ -4740,12 +4818,24 @@ class Cluster {
   JobDriveFn job_drive_ = nullptr;  ///< the driver of a job without audits (Audit false), set by binding
   JobDriveFn job_drive_audited_ = nullptr;  ///< the driver of an audited job (Audit true), set by binding
   void* job_hooks_ = nullptr;               ///< the bound hooks (bind_executor), or null
-  bool job_audit_ = false;                  ///< the running job's Audit, read by its driver
+  /// The bound hooks' trailing output unit (TrailingJobHooks), as the driver above: a member per Audit.
+  /// job_trail_ runs a sample's trail, job_after_ the job's after_job; null when the hooks have none.
+  using JobTrailFn = void (*)(void* hooks, int n) noexcept PM_NONBLOCKING;
+  JobTrailFn job_trail_ = nullptr;          ///< trail<false>, set by binding
+  JobTrailFn job_trail_audited_ = nullptr;  ///< trail<true>
+  JobTrailFn job_after_ = nullptr;          ///< after_job<false>
+  JobTrailFn job_after_audited_ = nullptr;  ///< after_job<true>
+  bool job_audit_ = false;                  ///< the running job's Audit, read by every participant
   /// run_job is inside the executor's run: a nested run_job or staging call (from a hook) is refused.
   bool job_running_ = false;
+  /// The running sample's next step (JobStep): written by each stage of the driver for the next, read
+  /// by the driver alone.
+  JobStep job_at_ = JobStep::start;
   /// The running sample's Newton-failure count before its first solve (X2), which A6's passes and its
   /// commit read (step()'s failures0); written and read by the driver alone.
   std::uint64_t job_failures0_ = 0;
+  int job_solves_ = 0;      ///< host solves of the running sample so far (the passes'; the driver's)
+  int job_run_phases_ = 0;  ///< group_run phases the running sample has opened (at most kJobRunPhases)
   /// The next staged input the running job adds (the driver's cursor into the input log).
   std::size_t job_input_next_ = 0;
   /// The job protocol's plan, built in plan_'s block at every prepare() and bound to the executor
@@ -4843,15 +4933,33 @@ class Cluster {
   void substep_load_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   /// H_s at the host node of each group string, plus the rigid bodies and the contacts' potentials.
   [[nodiscard]] double substep_energy(const SubstepGroup<T>& g) const noexcept;
+  // The step's phases, each with one group's body (and one pass's parts) as functions of their own: a
+  // group's body writes that group alone. step() runs the groups in order; a job runs them as units.
   /// Phase 3: each group's relation for this step, idle or from a run at the predicted flow.
   template <bool Audit>
   void substep_begin() noexcept PM_NONBLOCKING;
+  /// Phase 3 for one group.
+  template <bool Audit>
+  void substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   /// Phase 7: the passes, at most P_max host solves (plus one per group found closable late).
   template <bool Audit>
   void substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  /// One pass's decision for one group at the latest solve's flows v: whether it must run from them.
+  [[nodiscard]] bool substep_judge(SubstepGroup<T>& g, const double* v,
+                                   bool last_solve) noexcept PM_NONBLOCKING;
+  /// The host solved again after a pass's runs, from the failure count failures0.
+  void substep_resolve(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  /// The end of the passes: the last solve's deltas stand, the counts of solves are kept.
+  void substep_passes_end(int solves) noexcept PM_NONBLOCKING;
   /// Phase 9: each group's commit onto its boundaries' solved step-mean flows; one failure per step.
   template <bool Audit>
   void substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  /// Phase 9 for one group: its state committed, its audit terms and its failure into `books`.
+  template <bool Audit>
+  void substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept PM_NONBLOCKING;
+  /// One group's books added to the step's audit, in group order (booked: its least contact work
+  /// already holds a contact of the step).
+  void substep_book(const SubstepBooks& books, bool& booked) noexcept PM_NONBLOCKING;
   /// One run: the group's K sub-steps of its fast cluster at the held flows vrun (the jump first), from
   /// the step's snapshot; its R0^(K) into the slow records.
   template <bool Audit>
@@ -4875,13 +4983,14 @@ class Cluster {
   void substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   /// The fast state put back to the step's start before each rerun.
   void substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
-  /// An idle group's commit onto the solved flow v: the jump and the K-step map. booked: the audit's
-  /// least contact work already holds a contact of this step (substep_commit).
+  /// An idle group's commit onto the solved flow v: the jump and the K-step map; its audit terms into
+  /// `books`.
   template <bool Audit>
-  void substep_idle_commit(SubstepGroup<T>& g, const double* v, bool& booked) noexcept PM_NONBLOCKING;
-  /// A running group's commit: its state superposed onto the solved flow v (booked as above).
+  void substep_idle_commit(SubstepGroup<T>& g, const double* v, SubstepBooks& books) noexcept PM_NONBLOCKING;
+  /// A running group's commit: its state superposed onto the solved flow v (books as above).
   template <bool Audit>
-  void substep_active_commit(SubstepGroup<T>& g, const double* v, bool& booked) noexcept PM_NONBLOCKING;
+  void substep_active_commit(SubstepGroup<T>& g, const double* v,
+                             SubstepBooks& books) noexcept PM_NONBLOCKING;
   /// R0H_ again from every string's free reaction: before each of the passes' host solves, after the runs
   /// moved their R0^(K).
   void recompute_r0h() noexcept PM_NONBLOCKING;
@@ -4894,11 +5003,23 @@ class Cluster {
   /// The job's plan from the built slots (prepare(), and init()'s empty plan): the units and pieces,
   /// then job_init().
   Status build_job_plan() noexcept;
-  /// The protocol's plan carved again in the plan's block from the plan's spec, and every phase's
+  /// The protocol's plan carved again in the plan's block from the plan's spec, and every table's
   /// preferred owners for every cap (LPT).
   Status job_init() noexcept;
+  /// The binding's members cleared: no driver, no hooks, no trailing unit's functions.
+  void forget_hooks() noexcept;
   /// The protocol's driver step (rt::DriverStepFn) for this cluster: the bound driver of the job's Audit.
   static int job_step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+  /// The trailing output unit (rt::TrailFn): the bound hooks' trail of the job's Audit for its sample
+  /// `sample`; nothing when they have none.
+  static void job_trail(void* ctx, int sample, int participant) noexcept PM_NONBLOCKING;
+  /// The unit's end on participant 0 (rt::SubBlockFn, its mix): the hooks' after_job of the job's Audit.
+  static void job_mix(void* ctx, int samples, int participant) noexcept PM_NONBLOCKING;
+  /// JobTrailFn for hooks of type Hooks: hooks->trail<Audit>(sample), and hooks->after_job<Audit>(samples).
+  template <class Hooks, bool Audit>
+  static void hooks_trail(void* hooks, int sample) noexcept PM_NONBLOCKING;
+  template <class Hooks, bool Audit>
+  static void hooks_after(void* hooks, int samples) noexcept PM_NONBLOCKING;
   /// The driver of a job with hooks Hooks and audit Audit: sample `sample`'s stage `stage`.
   template <class Hooks, bool Audit>
   static int job_drive(Cluster& c, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
@@ -4909,20 +5030,46 @@ class Cluster {
   /// X0: the host updates at a tick, the clock, the sample's staged inputs; unprepared, a zeroed audit.
   template <bool Audit>
   void job_start(int sample) noexcept PM_NONBLOCKING;
-  /// X2 (the other banks' free passes, the start flows, the host elimination, the solve), A6's passes,
-  /// X3 (the host deltas, the effort rows cleared, the solver efforts scattered).
-  template <bool Audit>
+  /// X2: the other banks' free passes, the start flows, the host elimination, the first solve.
   void job_solve() noexcept PM_NONBLOCKING;
-  /// B4: every bank's apply, in bank order.
+  /// One pass of the groups at the latest solve: every group's decision in group order, its run marked
+  /// in its place; the groups marked.
+  int job_judge() noexcept PM_NONBLOCKING;
+  /// X3: the host deltas, the effort rows cleared, the solver efforts scattered.
+  void job_scatter() noexcept PM_NONBLOCKING;
+  /// B4's driver part, in bank order: every bank's apply, but in a plain job a split bank's
+  /// apply_ranges_begin, whose ranges B4a and B4b run.
   template <bool Audit>
   void job_banks() noexcept PM_NONBLOCKING;
-  /// The audited folds (F3, B4's, F5), X6 (the end flows, the junctions, the contacts' tails, the
-  /// clears, the audit), A6's commit and X7 (the tick).
+  /// The audited folds (F3, B4's, F5) and X6 (the end flows, the junctions, the contacts' tails, the
+  /// clears, the audit).
   template <bool Audit>
   void job_finish() noexcept PM_NONBLOCKING;
-  /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), or a host bank's free pass.
+  /// The groups' commits folded in group order: their books into the audit, one failure per step.
+  template <bool Audit>
+  void job_fold_groups() noexcept PM_NONBLOCKING;
+  /// X7: the sleep tick.
+  template <bool Audit>
+  void job_tick() noexcept PM_NONBLOCKING;
+  /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), a whole host bank's free
+  /// pass, or a split bank's mode range of its free pass.
   template <bool Audit>
   void unit_free(int u) noexcept PM_NONBLOCKING;
+  /// R1b's unit u: a split bank's port range u of its free pass.
+  void unit_free_ports(int u) noexcept PM_NONBLOCKING;
+  /// B4a's unit u: a split bank's mode range u of its apply.
+  void unit_apply_modes(int u) noexcept PM_NONBLOCKING;
+  /// B4b's unit u: a split bank's port range u of its apply.
+  void unit_apply_ports(int u) noexcept PM_NONBLOCKING;
+  /// G0's unit u: group u's begin.
+  template <bool Audit>
+  void unit_group_begin(int u) noexcept PM_NONBLOCKING;
+  /// A pass's unit u: group u's run at the latest solve's flows if the pass marked it, else nothing.
+  template <bool Audit>
+  void unit_group_run(int u) noexcept PM_NONBLOCKING;
+  /// G6's unit u: group u's commit, its books into its place.
+  template <bool Audit>
+  void unit_group_commit(int u) noexcept PM_NONBLOCKING;
   /// R3's unit u: its strings' dashpot efforts, reactions and modal passes.
   template <bool Audit>
   void unit_apply(int u) noexcept PM_NONBLOCKING;
@@ -4930,10 +5077,15 @@ class Cluster {
   void unit_advance(int u) noexcept PM_NONBLOCKING;
   /// The run slot of a run piece's strings alone (a sub-range of its run's segments).
   [[nodiscard]] RunSlot piece_run(const PlanPiece& pc) const noexcept;
+  /// Whether this cluster has bank `bank` with port `port`, and string `string` with interior port `port`: a
+  /// staged input's target (the staging calls' check, and the replay's: on a fast cluster too).
+  [[nodiscard]] bool has_bank_row(int bank, int port) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool has_string_row(int string, int port) const noexcept PM_NONBLOCKING;
   /// One staging call's common part, after the target's checks: the cluster's, the sample's (in.sample
   /// set from it), the order's and the room's, then the input into the log.
   Status stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING;
-  /// One staged input added to its row by the per-step call it names.
+  /// One staged input added to its row by the per-step call it names, or dropped where its row is gone or its
+  /// group given back since it was staged (the job's inputs' section comment).
   void replay_input(const JobInput& in) noexcept PM_NONBLOCKING;
 };
 

@@ -15,7 +15,12 @@
 //   m = 0: the serial step, step<false>() per sample; m = 1: jobs through the serial executor with
 //   SerialSync (no protocol word touched: the driver's stages and every unit on the caller);
 //   m = 2: the same executor with SpinWait (the threaded protocol at one participant: the release
-//   tickets, the claims and the completion counts of three phases per sample).
+//   tickets, the claims and the completion counts of three phases per sample; BM_JobChord's jobs also
+//   open the groups' phases, their begin, runs and commit).
+//   BM_JobWiredRanges/r/m: BM_JobWired/0/m with the board split into r mode ranges and r port ranges
+//     (Cluster::set_bank_ranges; ADR-0003 4.3's L0: three phases more per sample, R1b, B4a and B4b,
+//     and the board's passes as 2 r units), m = 1 or 2: what the split costs one participant, which
+//     runs every unit (its gain needs more participants: the P3 plan's P4 measures it).
 //
 // The assemblies (assemblies/assembly_process.hpp), process() through the cluster's jobs at one
 // participant against the serial process(): one iteration = one block, each job block inside an
@@ -26,6 +31,11 @@
 //     struck every 0.5 s;
 //   BM_JobBridgeKey/m: BM_BridgeKey/0's wired key (MIDI 60 on the stand-in: 32 high-band elements, the
 //     FDN tail, both mics), blocks of 48, struck every 0.5 s;
+//   BM_JobBridgeKeyTrailing/m: the same key at a participant bound of 2, its FDN, mics and outputs in the
+//     jobs' trailing output unit (bridge_key.hpp; ADR-0003 4.9): at one participant they run after the
+//     driver, from the ring the driver captures into, so m = 1 and 2 against BM_JobBridgeKey's show what
+//     moving them there costs one thread, the copies, less what no longer runs between the cluster's
+//     samples (the gain needs a second participant: the P3 plan's P4 measures it);
 //   BM_JobChord/m: BM_TopChordFF/10/1's chord (the top ten keys, sub-stepped at the selection table's
 //     K), blocks of 128, all ten struck ff every 24 blocks.
 
@@ -112,6 +122,20 @@ void BM_JobWired(benchmark::State& state) {
 }
 BENCHMARK(BM_JobWired)->ArgsProduct({{0, 1}, {0, 1, 2}})->Unit(benchmark::kMicrosecond);
 
+void BM_JobWiredRanges(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  pm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
+  const auto r = static_cast<int>(state.range(0));
+  pm::t21::PianoScaleWired<S> w(230, 48, true, pm::t21::StringOrder::source, 1, pm::t21::BoardSplit{r, r});
+  if (!w.ok || !w.cluster.prepared() || w.cluster.job_plan().port_ranges() != r) {
+    state.SkipWithError("the scene did not build split");
+    return;
+  }
+  run_mode(state, w.cluster, ex);  // the mode m is the second argument, as run_mode reads it
+  state.counters["strings"] = static_cast<double>(w.strings.size());
+}
+BENCHMARK(BM_JobWiredRanges)->ArgsProduct({{2, 8, 32}, {1, 2}})->Unit(benchmark::kMicrosecond);
+
 // ---- the assemblies -------------------------------------------------------------------------------
 
 /// Binds `key` (an assembly) to ex by mode m (the file comment); false, with the benchmark's error set,
@@ -174,10 +198,12 @@ void BM_JobStringKey(benchmark::State& state) {
 }
 BENCHMARK(BM_JobStringKey)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
 
-void BM_JobBridgeKey(benchmark::State& state) {
+/// BM_JobBridgeKey's and BM_JobBridgeKeyTrailing's body: the wired key at participant bound `bound`.
+void bridge_key_blocks(benchmark::State& state, int bound) {
   pm::DenormalGuard guard;
   pm::rt::SerialExecutor ex;  // before the key, which quiesces it at its end
-  const pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+  spec.key.max_participants = bound;
   pm::HeapArena arena(pm::BridgeKey<S>::required_bytes(spec));
   auto key = std::make_unique<pm::BridgeKey<S>>();
   if (key->init(arena, spec) != pm::Status::ok) {
@@ -196,7 +222,10 @@ void BM_JobBridgeKey(benchmark::State& state) {
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
 }
+void BM_JobBridgeKey(benchmark::State& state) { bridge_key_blocks(state, 1); }
 BENCHMARK(BM_JobBridgeKey)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
+void BM_JobBridgeKeyTrailing(benchmark::State& state) { bridge_key_blocks(state, 2); }
+BENCHMARK(BM_JobBridgeKeyTrailing)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
 
 void BM_JobChord(benchmark::State& state) {
   pm::DenormalGuard guard;

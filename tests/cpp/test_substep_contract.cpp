@@ -1746,7 +1746,7 @@ TEST_CASE("Sub-stepping contract: a retune's tables are prepare()'s, through the
       CHECK(balance < 1e-11);
     }
   }
-  // The explicit reference retuned alike, at K = 2 and 4.
+  // The explicit reference retuned alike, at K = 2 and 4 (one run a step counted where the other idles).
   for (const int K : {2, 4}) {
     Shape s;
     s.note = 60;
@@ -1758,6 +1758,7 @@ TEST_CASE("Sub-stepping contract: a retune's tables are prepare()'s, through the
     Retune<double> rr(*r, 0.995);
     Agreement ag;
     double balance = 0.0;
+    int idle = 0, miscounted = 0;  // steps a idles through, and those of them r counts other than one run for
     for (int n = 0; n < 1200; ++n) {
       if (n == 60)
         for (auto* x : {a.get(), r.get()}) {
@@ -1771,7 +1772,13 @@ TEST_CASE("Sub-stepping contract: a retune's tables are prepare()'s, through the
       balance = std::max(balance, a->step<true>());
       (void)r->step<false>();
       ag.add(*a, *r, true);
+      if (!a->group.last_active()) {
+        ++idle;
+        miscounted += r->group.last_runs() == 1 ? 0 : 1;
+      }
     }
+    CHECK(idle > 100);
+    CHECK(miscounted == 0);  // last_runs(): not the run the reference makes from the solved flow
     INFO("K " << K << ": reference board " << ag.board() << ", states " << ag.state() << ", balance "
               << balance);
     CHECK(ag.board() <= 1e-11);

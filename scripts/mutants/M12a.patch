@@ -1,60 +1,20 @@
---- a/core/include/pm/junctions/cluster.hpp
-+++ b/core/include/pm/junctions/cluster.hpp
-@@ -4918,8 +4918,8 @@
-   void job_banks() noexcept PM_NONBLOCKING;
-   /// The audited folds (F3, B4's, F5), X6 (the end flows, the junctions, the contacts' tails, the
-   /// clears, the audit), A6's commit and X7 (the tick).
--  template <bool Audit>
--  void job_finish() noexcept PM_NONBLOCKING;
-+  template <class Hooks, bool Audit>
-+  void job_finish(Hooks* hooks, int sample) noexcept PM_NONBLOCKING;  // M12a: the catch inside
-   /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), or a host bank's free pass.
-   template <bool Audit>
-   void unit_free(int u) noexcept PM_NONBLOCKING;
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -375,7 +375,7 @@
-       // No unit: no string, hence no host bank and no row phase. Every stage here, in order.
-       c.template job_solve<Audit>();
-       c.template job_banks<Audit>();
--      c.template job_finish<Audit>();
-+      c.template job_finish<Hooks, Audit>(hooks, sample);
-       break;
-     case 1:
-       c.template job_solve<Audit>();
-@@ -384,13 +384,13 @@
-       c.template job_banks<Audit>();
-       return static_cast<int>(JobPhase::advance);
-     default:
--      c.template job_finish<Audit>();
-+      c.template job_finish<Hooks, Audit>(hooks, sample);
-       break;
-   }
-   // H7: the catch after the commit and the tick (it reads the contacts' compressions the commit
-   // rewrites), then the sample's outputs and balance, as an assembly's process() runs them after step().
-   if constexpr (!std::is_same_v<Hooks, NoJobHooks>) {
--    hooks->template after_tail<Audit>(sample);
-+    if (!c.prepared_) hooks->template after_tail<Audit>(sample);  // M12a: a prepared sample's ran inside
-     hooks->template at_sample_end<Audit>(sample);
-   }
-   return rt::kSampleEnd;
-@@ -504,8 +504,8 @@
- }
- 
- template <class T>
--template <bool Audit>
--void Cluster<T>::job_finish() noexcept PM_NONBLOCKING {
-+template <class Hooks, bool Audit>
-+void Cluster<T>::job_finish([[maybe_unused]] Hooks* hooks, [[maybe_unused]] int sample) noexcept PM_NONBLOCKING {
-   // The audited folds, in apply_phase's interleaved order (its steps 4, 5 and 6), from stored state:
-   // R3 wrote each string's bank audit, B4 each bank's, R5 advanced each boundary, and nothing has
-   // written them since. Each sum is one chain on the driver (ADR-0003 2.2), so it does not matter
-@@ -623,6 +623,8 @@
-     audit_.high_band_dissipated = high_band;
-     audit_.damper_dissipated = damper;
-   }
-+  // M12a: the catch here, between X6 and A6's commit (the likely mistake).
-+  if constexpr (!std::is_same_v<Hooks, NoJobHooks>) hooks->template after_tail<Audit>(sample);
-   // A6's commit (step()'s phase 9), onto the boundaries' solved step-mean flows.
-   if (n_groups_ > 0) substep_commit<Audit>(job_failures0_);
-   // X7 (step()'s phase 10): every kControlPeriod-th prepared sample, the sleep decisions, after every
+@@ -574,6 +574,8 @@
+         return static_cast<int>(JobPhase::advance);
+       case JobStep::finish:
+         c.template job_finish<Audit>();
++        // M12a: the catch here, between X6 and the groups' commit (the likely mistake).
++        if constexpr (!std::is_same_v<Hooks, NoJobHooks>) hooks->template after_tail<Audit>(sample);
+         // G6: a phase for two groups or more; one group's commit runs here.
+         c.job_at_ = JobStep::tick;
+         if (c.n_groups_ > 1) return static_cast<int>(JobPhase::group_commit);
+@@ -590,7 +592,7 @@
+         // rewrites), then the sample's outputs and balance, as an assembly's process() runs them after
+         // step().
+         if constexpr (!std::is_same_v<Hooks, NoJobHooks>) {
+-          hooks->template after_tail<Audit>(sample);
++          if (!c.prepared_) hooks->template after_tail<Audit>(sample);  // M12a: a prepared sample's ran above
+           hooks->template at_sample_end<Audit>(sample);
+         }
+         return rt::kSampleEnd;

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# The mutants' table: the protocol's (the P3 plan, P3.2 and P3.3; local, per adversarial round) and the
+# The mutants' table: the protocol's (the P3 plan, P3.2 to P3.4; local, per adversarial round) and the
 # block pool's (the P6 plan, P6.1; local). Each mutant is a patch in this directory, applied at build time to
 # a copy of the header it changes (apply_patch.py: no offset, no fuzz), first on the include path of
 # mutant_NAME:
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
-#   test_executor.cpp; P3.3's, M1-M19: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
+#   test_executor.cpp; P3.3's and P3.4's: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
 #   twin's bits; the watchdog) and under ThreadSanitizer. P3.2's run once more under TimedSpin, the
 #   real-time pool's policy (the P6 plan's P6.2; the tags with a "t"): caught there as under SpinWait, they
 #   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row
-#   marked "pass" is a control the mutant must pass: P3.3's M1 and M2 at P = 1, M3 with an IEEE caller, and
+#   marked "pass" is a control the mutant must pass: M1, M2 and M10 at P = 1, M3 with an IEEE caller, and
 #   M18 and M19, which change code both the serial step and the job path call, so Leg A passes them and only
 #   Leg B (scripts/level0/run.sh with the patch applied to a copy of the tree) sees them. A T21 run that
 #   fails names its first difference (its "[t21-mut]" report line), which the table keeps;
@@ -109,6 +109,13 @@ ROWS=(
   "M16|dev|[M16]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|the audited boundary fold (F5) in reverse string order"
   "M18|dev|[M18]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|boundary_audit's gross fmadd split into a rounded product and an add (code both paths call)|pass"
   "M19|dev|[M19]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|string_reaction_step's fmadd onto the board's row effort split (code both paths call)|pass"
+  "M10|dev|[M10]|2 to min(4, cores)|SpinWait; LPT's maps|a pass's runs folded into the host's free reactions in the order their units finished, not in key order"
+  "M10|dev|[M10p1]|1|SerialSync; LPT's maps|(the same: one participant runs the groups in key order)|pass"
+  "M17|dev|[M17]|1|SerialSync|a port's chain split: the board's port-range units sum two halves of the modes apart, then add them"
+  "M20|tsan|[M20]|2 to min(4, cores)|SpinWait; plain jobs|a port-range unit started before its phase's mode-range count (no join after B4a)"
+  "M20|dev|[M20delays]|2 to min(4, cores)|hooked spin; delays inside units; plain jobs|(the same)"
+  "M21|dev|[M21]|1|SerialSync|the trailing output unit reads the live board (its drives and mode velocities), not its sample's capture"
+  "M21|tsan|[M21threads]|2 to min(4, cores)|SpinWait|(the same)"
   "W1|dev|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|begin_block's wake without the sleeper check (D6a)"
   "W1|tsan|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|(the same)"
   "W2|dev|[W2]|2 (the worker held before it counts itself; the caller between its read and its store)|BlockPool<SpinWait> and OfflinePool, with hold points|the sleepers read before the word's store, the hold point between the two (D6b)"

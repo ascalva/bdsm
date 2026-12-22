@@ -1,12 +1,13 @@
 #pragma once
 // -- Junctions / Cluster's job path: a cluster's samples shared out to an executor's participants --------
-// OBJECT:    the definitions of Cluster's job path (ADR-0003 4, 5; the P3 plan, P3.3), included at the
-//            end of cluster.hpp: binding an executor (bind_executor, unbind_executor, quiesce), a job
-//            of up to one control period's samples on it (run_job), the inputs staged for a job's
-//            samples (stage_bank_effort and the rest), the job's driver (schedule S1's serial stages
-//            and the hooks) and its units (the row phases' work) as the job protocol (rt/job.hpp)
-//            calls them, and the plan's build at prepare() (build_job_plan) with its preferred owners
-//            and the one-part-one-use check.
+// OBJECT:    the definitions of Cluster's job path (ADR-0003 4, 5; the P3 plan, P3.3 and P3.4), included
+//            at the end of cluster.hpp: binding an executor (bind_executor, unbind_executor, quiesce), a
+//            job of up to one control period's samples on it (run_job), the inputs staged for a job's
+//            samples (stage_bank_effort and the rest), the job's driver (schedule S1's serial steps and
+//            the hooks), its units (the row phases' work, a split bank's ranges and the sub-stepped
+//            groups' work) and its trailing output unit (the hooks' trail), as the job protocol
+//            (rt/job.hpp) calls them, and the plan's build at
+//            prepare() (build_job_plan) with its preferred owners and the one-part-one-use check.
 // INVARIANT: a job's samples give the bits of as many calls of step<Audit>() with the hooks around
 //            each and the staged inputs added before each, every state, audit and per-sample vector
 //            the same, signed zeros included, at every participant count, cap, row map and arrival
@@ -16,14 +17,18 @@
 //            destructor, quiesce the executor first); a bound cluster steps no part twice; the job
 //            functions are nonblocking (PM_NONBLOCKING) and allocate nothing.
 // ENFORCED:  structural (every reduction across rows runs on the driver, in step()'s order; a unit
-//            writes only its own row's chain and its own strings and bank; the functions step() calls
-//            are called unchanged, its other statements are copied with their arithmetic);
-//            test: test_cluster_job.cpp (twins in lockstep: the job path against step() through the
-//            serial executor and the test pool's threads, the staged inputs, the hooks' places, the
-//            unprepared cluster), test_cluster_plan.cpp's "a job gives the serial step's bits at every
-//            participant count and audit pattern", "bind_executor refuses as documented, changing
-//            nothing", "a bound cluster refuses a topology that uses a part twice; the serial step keeps
-//            accepting it", "who quiesces: init(), prepare() and the destructor of a bound cluster",
+//            writes only its own row's chain and its own strings and bank, its own range of a split
+//            bank, or its own sub-stepped group; the functions step() calls are called unchanged, its
+//            other statements are copied with their arithmetic, a split bank's passes are ModalBank's
+//            range form, shown equal to them by test_board_ranges.cpp); test: test_cluster_job.cpp
+//            (twins in lockstep: the job path against step() through the serial executor and the test
+//            pool's threads, PlanScene's board whole and split, a chord's sub-stepped groups, the staged
+//            inputs, the hooks' places, the trailing output unit, the unprepared cluster),
+//            test_cluster_plan.cpp's "a job gives the serial step's bits at every participant count
+//            and audit pattern", "set_bank_ranges refuses as documented, changing nothing",
+//            "bind_executor refuses as documented, changing nothing", "a bound cluster refuses a
+//            topology that uses a part twice; the serial step keeps accepting it", "who quiesces:
+//            init(), prepare() and the destructor of a bound cluster",
 //            "an assembly's init() and destructor quiesce its cluster's executor" and, with the test
 //            pool's threads (in the tsan label), "prepare, init and destruction of a bound cluster with
 //            every worker held as a straggler"; property: the "binding fuzz: refusals as documented,
@@ -55,49 +60,70 @@
 //
 // One sample of a job (ADR-0003 4.3's schedule S1). The driver (job_drive) is a step function: the
 // protocol calls it stage by stage, and each stage runs serial work on participant 0 (the driver)
-// and names the row phase that follows, whose units every participant claims and runs; the next
-// stage starts once every unit of it is done (its completion count). Labels: H the hooks, X a serial
-// step on the driver, R row units, B the banks' applies, F an audited fold, A6 the sub-stepped groups'
-// functions (cluster_substep.hpp; the keys run at K times the rate, step A6 of milestone M3).
+// and names the phase that follows, whose units every participant claims and runs; the next stage
+// starts once every unit of it is done (its completion count). Which phases a sample opens depends on
+// the plan (a split bank adds three; two sub-stepped groups or more, two and their passes'), the job's
+// Audit and the passes, so each stage leaves the next one's step (JobStep) in job_at_, and a step
+// whose phase the plan lacks runs straight on. Labels: H the hooks, X
+// a serial step on the driver, R row units (R1 also a split bank's mode ranges, R1b its port ranges),
+// B the banks' applies (B4a and B4b a split bank's ranges), F an audited fold, A6 the sub-stepped
+// groups' functions (cluster_substep.hpp; the keys run at K times the rate, step A6 of milestone M3).
 // (The R1, R3 and R5 here are phases, not rt/job.hpp's rules R1-R12, which this file names as rules.)
 //
-//   stage  label  work                                                              step()'s phase
-//   0      H0     hooks->at_sample_begin                                            (before step())
-//          X0     the host updates at a control tick, ++sample_time_, the           1, 2
-//                 sample's staged inputs into their rows; unprepared: the audit
-//                 zeroed, then straight to H7
-//          A6     substep_begin: the sub-stepped groups' relations                  3
-//                 R0H_ zeroed (a row with no string keeps +0)                       4
-//          R1     units: a row's strings' free terms in string order, its R0H       4
-//                 chain from +0 in a local, stored once; a rowless unit's free
-//                 terms; a host bank's free pass
-//   1      X2     the other banks' free passes (bank order), f_start_, the host     4, 5, 6
-//                 elimination, the junctions, every contact, e_S (solve_phase)
-//          A6     substep_passes: the runs and the host solves again                7
-//          X3     host_deltas, the effort rows cleared, e_S scattered in port order 8 (steps 1, 2)
-//          R3     units: dashpot efforts, reactions chained onto the row's board    8 (step 3)
-//                 effort from the scattered e_S, modal passes, in string order
-//   2      B4     every bank's apply, in bank order                                 8 (step 5)
-//          R5     units: every string's boundary advanced onto its host             8 (step 6)
-//   3      F      audited: the strings' bank audits (string order), the banks'      8 (steps 4-6)
-//                 (bank order), the boundary terms (string order: boundary_audit)
-//          X6     f_end_, the prediction error, the junctions, every contact's      8 (steps 7-11)
-//                 tail, the known efforts cleared, the audit assigned
-//          A6     substep_commit                                                    9
-//          X7     the sleep tick (every 32nd prepared sample)                       10
-//          H7     hooks->after_tail, then hooks->at_sample_end                      (after step())
+//   JobStep      label  work                                                        step()'s phase
+//   start        H0     hooks->at_sample_begin                                      (before step())
+//                X0     the host updates at a control tick, ++sample_time_, the     1, 2
+//                       sample's staged inputs into their rows; unprepared: the
+//                       audit zeroed, then straight to H7
+//                G0     units: a sub-stepped group's relation (substep_begin_group) 3
+//   rows                R0H_ zeroed (a row with no string keeps +0)                 4
+//                R1     units: a row's strings' free terms in string order, its     4
+//                       R0H chain from +0 in a local, stored once; a rowless
+//                       unit's free terms; a whole host bank's free pass; a split
+//                       bank's mode range: its increments and known efforts' term
+//   free_ports   R1b    units: a split bank's port range: its flows, sums over      4
+//                       every mode, elements (only with a split bank)
+//   solve        X2     the driver's banks' free passes (bank order), f_start_, the 4, 5, 6
+//                       host elimination, the junctions, every contact, e_S
+//   pass         A6     each group judged at the solve, in group order: which runs   7
+//                runs   units: a marked group's run (substep_run)                   7
+//   resolve      A6     R0H_ again from every string, the host solved again; pass   7
+//   scatter      X3     host_deltas, the effort rows cleared, e_S scattered in port 8 (steps 1, 2)
+//                       order
+//                R3     units: dashpot efforts, reactions chained onto the row's    8 (step 3)
+//                       board effort from the scattered e_S, modal passes
+//   banks        B4     every bank's apply, in bank order; a plain job's split      8 (step 5)
+//                       bank: its efforts kept and its quiet test (the driver's)
+//                B4a    units, a plain job's split bank: a mode range's efforts'    8 (step 5)
+//                       term and update
+//   apply_ports  B4b    units: a port range's end flows over every mode, elements   8 (step 5)
+//   advance      R5     units: every string's boundary advanced onto its host       8 (step 6)
+//   finish       F      audited: the strings' bank audits (string order), the       8 (steps 4-6)
+//                       banks' (bank order), the boundary terms (string order)
+//                X6     f_end_, the prediction error, the junctions, every          8 (steps 7-11)
+//                       contact's tail, the known efforts cleared, the audit
+//                G6     units: a group's commit, its books (substep_commit_group)   9
+//   tick         A6     the books folded in group order, the step's one failure     9
+//                X7     the sleep tick (every 32nd prepared sample)                 10
+//   end          H7     hooks->after_tail, then hooks->at_sample_end                (after step())
+//   (behind)     T      the trailing output unit, on the participant that claimed   (after step())
+//                       it: hooks->trail for this sample, once H7 has ended it
+//                       (only with Capacity::trailing_units and hooks that have it)
 //
-// The A6 rows exist only with sub-stepped groups; they stay whole and serial on the driver here (the
-// P3 plan's P3.4 makes their begin, runs and commit group units). A cluster with no unit (no string,
-// hence no host bank) runs every stage in stage 0 and opens no phase. After the job's last sample the
-// protocol releases the job's end (rt/job.hpp's rule R5), on a prepared cluster and an unprepared one
-// alike.
+// and after the job's last trail, participant 0 calls hooks->after_job once (job_plan.hpp's "The
+// trailing output unit").
+//
+// The G0, A6, runs and G6 rows exist only with sub-stepped groups. Their phases open for two groups or
+// more (a pass's: two marked ones, and at most kJobRunPhases passes); fewer run on the driver, in group
+// order, by the same calls. A cluster with no unit (no string, hence no host bank and no group) runs
+// every step in stage 0 and opens no phase. After the job's last sample the protocol releases the
+// job's end (rt/job.hpp's rule R5), on a prepared cluster and an unprepared one alike.
 //
 // Why the bits are step()'s. Every reduction that crosses rows (the host elimination, the solve, the
 // e_S scatter, the effort sums of a bank's ports, every audited sum, the tick's discards) runs on
 // the driver in step()'s order, in the functions step() calls (host_free_phase, solve_phase,
-// host_deltas, the sub-stepped passes) or in copies of step()'s own statements. What the units run
-// touches one row or one string: a row unit chains its row's R0H and its row's board effort in
+// host_deltas, the sub-stepped passes) or in copies of step()'s own statements. What a unit runs
+// touches its own row, bank, range or group: a row unit chains its row's R0H and its row's board effort in
 // string order, whole, wherever it runs (ADR-0003 2.2), with the per-string functions step() calls
 // (the run kernels on a sub-range of their segments, which is bit-identical to the whole run:
 // string_layout.hpp; string_reaction_step; the banks' passes). Each string keeps the path prepare()
@@ -109,8 +135,24 @@
 //   again before the folds read them, and the folds add them in apply_phase's order;
 // - a row's R0H is zeroed by the driver and then stored once by its unit, not chained in place: the
 //   same chain from +0, in a register;
-// - a bank's free pass runs in R1 or before X2's elimination, not before every string's: no string's
-//   pass reads a bank's state, nor a bank's a string's.
+// - a bank's free pass runs in R1 (R1 and R1b, split) or before X2's elimination, not before every
+//   string's: no string's pass reads a bank's state, nor a bank's a string's;
+// - the groups' begins, runs and commits run in any order, each group's work reading what its phase
+//   does not write (the host's effort rows, solved deltas and boundaries) and writing its own group;
+//   a pass's decisions come before its runs, not between them, since a decision reads its own group and
+//   the solve alone; and the commits' books are added after every commit, each audit field in the same
+//   chain over the groups as when each commit is followed by its booking (substep_commit);
+// - a split bank's passes run as ModalBank's range form: each mode's work in the one unit that holds
+//   it, each port's sum over every mode whole in the one unit that holds the port, after the count
+//   that closes the mode ranges, its elements after it in element order (modal_bank.hpp's "Why the
+//   bits are free_pass's and apply<false>'s"); the driver's part of the apply (the solved efforts kept,
+//   the quiet test) runs before B4a, and a bank's other applies, on the driver, touch no other bank.
+//
+// The trailing unit's bits are the serial loop's as far as its hooks make them so: trail runs in sample
+// order, one participant for the whole job, on what H7 captured of its sample (its writes come before
+// the captured word's release, which trail's acquire follows), and nothing it writes is read by the
+// cluster or by the driver before after_job. Which state is captured and which is the unit's own is the
+// hooks' contract (bridge_key.hpp's "The trailing output unit").
 //
 // Two departures from ADR-0003 4.3's S1, both the same bits as step() (the P3 plan's question 4(f)):
 // the known efforts' rows are cleared at the end of the sample (X6), as step() clears them, not by the
@@ -143,8 +185,8 @@
 // so does bind_executor, by the parts' addresses (every bank's and every string's bank's, sorted).
 //
 // Not here: the plan's units and memory (job_plan.hpp); the protocol (rt/job.hpp); the pools (the
-// tests' TestPool, P6's); the assemblies' hooks (assemblies/); the board's range units, the groups'
-// units and the trailing output units (the P3 plan's P3.4).
+// tests' TestPool, P6's); the assemblies' hooks (assemblies/); a split bank's arithmetic (modal_bank.hpp's
+// generic range form) and a group's (cluster_substep.hpp).
 
 #include <cstddef>
 #include <cstdint>
@@ -166,14 +208,21 @@ template <class T>
 template <rt::WaitPolicy Wait, class Hooks>
 Status Cluster<T>::bind_executor(rt::Executor& executor, Hooks* hooks) noexcept {
   static_assert(!rt::kEmbeddedBuild || Wait::kSerial, "the Cortex-M7 runs SerialSync only (ADR-0003 5.7)");
+  static_assert(TrailsAsDocumented<Hooks>,
+                "hooks that name a trail or an after_job have trail<Audit>(int) and after_job<Audit>(int), "
+                "both noexcept");
   // 1. The refusals, each before anything changes: a held fast cluster (its host steps it); no
   //    plan yet; an executor larger than the capacity's participant bound (a bound of 0: every one);
-  //    a hooks type without its hooks; a topology that uses one part twice.
+  //    a hooks type without its hooks; hooks with a trailing unit where the plan has none; a topology
+  //    that uses one part twice.
   if (owner_ != nullptr) return Status::invalid_argument;
   if (!initialized_) return Status::not_ready;
   if (executor.max_participants() > cap_.max_participants) return Status::invalid_argument;
   if constexpr (!std::is_same_v<Hooks, NoJobHooks>) {
     if (hooks == nullptr) return Status::invalid_argument;
+  }
+  if constexpr (TrailingJobHooks<Hooks>) {
+    if (cap_.trailing_units == 0) return Status::invalid_argument;  // their trail would never run
   }
   if (uses_a_part_twice()) return Status::invalid_argument;
   // 2. The protocol's binding: the executor bound before quiesced (no worker inside fn), the claim,
@@ -181,17 +230,33 @@ Status Cluster<T>::bind_executor(rt::Executor& executor, Hooks* hooks) noexcept 
   //    for Wait stored (rt::JobPlan::bind; SerialSync needs an executor of one participant).
   if (const Status st = job_.template bind<Wait>(executor); st != Status::ok) return st;
   // 3. The driver for both values of Audit, and the hooks: a job picks one by its own Audit.
+  forget_hooks();
   job_drive_ = &Cluster::template job_drive<Hooks, false>;
   job_drive_audited_ = &Cluster::template job_drive<Hooks, true>;
   job_hooks_ = static_cast<void*>(hooks);
+  // 4. Their trailing output unit, if they have one (a cluster whose plan has the unit runs it empty
+  //    for hooks without a trail).
+  if constexpr (TrailingJobHooks<Hooks>) {
+    job_trail_ = &Cluster::template hooks_trail<Hooks, false>;
+    job_trail_audited_ = &Cluster::template hooks_trail<Hooks, true>;
+    job_after_ = &Cluster::template hooks_after<Hooks, false>;
+    job_after_audited_ = &Cluster::template hooks_after<Hooks, true>;
+  }
   return Status::ok;
+}
+
+template <class T>
+void Cluster<T>::forget_hooks() noexcept {
+  job_drive_ = job_drive_audited_ = nullptr;
+  job_hooks_ = nullptr;
+  job_trail_ = job_trail_audited_ = nullptr;
+  job_after_ = job_after_audited_ = nullptr;
 }
 
 template <class T>
 void Cluster<T>::unbind_executor() noexcept {
   job_.unbind();  // quiesces first
-  job_drive_ = job_drive_audited_ = nullptr;
-  job_hooks_ = nullptr;
+  forget_hooks();
 }
 
 template <class T>
@@ -215,14 +280,26 @@ Status Cluster<T>::build_job_plan() noexcept {
     return PlanString{ss.hidx, ss.run, ss.sub >= 0, ss.sub >= 0 ? 0 : ss.s->bank().modes()};
   });
   if (!built) return Status::out_of_memory;  // never: the capacity bounds the strings and the rows
-  // 2. A free-phase unit per host bank, in bank order (build_hosts lists the hosts so), costed by its
-  //    free pass's multiply-adds: the increment of each mode and each port's dot over the modes.
-  const bool banks = plan_.add_bank_units(n_hosts_, [this](int h) noexcept {
-    const ModalBank<T>& b = *banks_[static_cast<std::size_t>(hosts_[static_cast<std::size_t>(h)].bank)];
-    return static_cast<double>(b.modes()) * static_cast<double>(b.ports() + 1);
+  // 2. Every bank's place, in bank order: on the driver (no string hangs on it), whole (a unit of R1,
+  //    its apply on the driver) or split into ranges (a host bank on the generic path with a split
+  //    asked for: set_bank_ranges). A host is a bank a string hangs on: the banks build_hosts lists, and
+  //    whose sleep build_sleep_locks has refused and locked (the range form needs the bank awake).
+  const bool placed = plan_.place_banks(n_banks_, [this](int b) noexcept {
+    const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(b)];
+    bool host = false;
+    for (int h = 0; h < n_hosts_ && !host; ++h) host = hosts_[static_cast<std::size_t>(h)].bank == b;
+    return PlanBankInfo{host, bank.ports() > ModalBank<T>::kMaxBlockPorts, bank.modes(), bank.ports()};
   });
-  if (!banks) return Status::out_of_memory;  // never: a host holds a string, which has no unit of its own
-  // 3. The protocol's plan in the block init() carved, then each phase's preferred owners per cap.
+  if (!placed) return Status::out_of_memory;  // never: set_bank_ranges keeps the splits within the room
+  // 3. A unit per sub-stepped group, costed by a run's mode steps: its strings' modes times K.
+  const bool grouped = plan_.place_groups(n_groups_, [this](int gi) noexcept {
+    const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+    double modes = 0.0;
+    for (int k = 0; k < g.n_str_; ++k) modes += static_cast<double>(g.str_[k].modes);
+    return modes * static_cast<double>(g.K_);
+  });
+  if (!grouped) return Status::out_of_memory;  // never: the capacity bounds the groups
+  // 4. The protocol's plan in the block init() carved, then each table's preferred owners per cap.
   return job_init();
 }
 
@@ -231,19 +308,24 @@ Status Cluster<T>::job_init() noexcept {
   // The protocol's records and words, carved again from the start of the block (zeroed: older than
   // every ticket) from the plan's spec; init quiesces a bound executor first. The block holds the
   // largest plan the capacity allows (ClusterPlan::job_granules), so a spec of this plan fits.
-  static constexpr rt::UnitFn kUnits[kJobPhases] = {&Cluster::template job_unit<JobPhase::free>,
-                                                    &Cluster::template job_unit<JobPhase::apply>,
-                                                    &Cluster::template job_unit<JobPhase::advance>};
+  static constexpr rt::UnitFn kUnits[kJobPhases] = {
+      &Cluster::template job_unit<JobPhase::free>,        &Cluster::template job_unit<JobPhase::apply>,
+      &Cluster::template job_unit<JobPhase::advance>,     &Cluster::template job_unit<JobPhase::free_ports>,
+      &Cluster::template job_unit<JobPhase::apply_modes>, &Cluster::template job_unit<JobPhase::apply_ports>,
+      &Cluster::template job_unit<JobPhase::group_begin>, &Cluster::template job_unit<JobPhase::group_run>,
+      &Cluster::template job_unit<JobPhase::group_commit>};
+  static_assert(kJobRunPhases >= SubstepGroup<T>::kMaxPasses, "the regular reruns' passes open phases");
   SubArena block(plan_.job_block());
-  if (const Status st = job_.init(block, plan_.spec(&Cluster::job_step, this, kUnits, cap_.max_participants));
+  if (const Status st = job_.init(block, plan_.spec(&Cluster::job_step, this, kUnits, &Cluster::job_trail,
+                                                    &Cluster::job_mix, cap_.max_participants));
       st != Status::ok)
     return st;
-  // LPT's maps for every phase and cap (rt::JobPlan::init left identity maps in contiguous shares).
-  for (int k = 0; k < kJobPhases; ++k)
+  // LPT's maps for every table and cap (rt::JobPlan::init left identity maps in contiguous shares).
+  for (int t = 0; t < kJobTables; ++t)
     for (int cap = 1; cap <= cap_.max_participants; ++cap) {
-      plan_.lpt(static_cast<JobPhase>(k), cap);
+      plan_.lpt(static_cast<JobTable>(t), cap);
       if (const Status st =
-              job_.set_preference(0, static_cast<std::uint32_t>(k), cap, plan_.order(), plan_.starts(cap));
+              job_.set_preference(0, static_cast<std::uint32_t>(t), cap, plan_.order(), plan_.starts(cap));
           st != Status::ok)
         return st;  // never: lpt makes a permutation in shares
     }
@@ -255,17 +337,25 @@ Status Cluster<T>::job_init() noexcept {
 // ===========================================================================================================
 
 template <class T>
+bool Cluster<T>::has_bank_row(int bank, int port) const noexcept PM_NONBLOCKING {
+  return bank >= 0 && bank < n_banks_ && port >= 0 && port < banks_[static_cast<std::size_t>(bank)]->ports();
+}
+
+template <class T>
+bool Cluster<T>::has_string_row(int string, int port) const noexcept PM_NONBLOCKING {
+  return string >= 0 && string < n_strings_ && port >= 0 &&
+         port < strings_[static_cast<std::size_t>(string)].s->interior_ports();
+}
+
+template <class T>
 Status Cluster<T>::stage_bank_effort(int sample, int bank, int port, double e) noexcept PM_NONBLOCKING {
-  if (bank < 0 || bank >= n_banks_ || port < 0 || port >= banks_[static_cast<std::size_t>(bank)]->ports())
-    return Status::invalid_argument;
+  if (!has_bank_row(bank, port)) return Status::invalid_argument;
   return stage_input(sample, JobInput{e, bank, -1, static_cast<std::int16_t>(port), JobInputTarget::bank, 0});
 }
 
 template <class T>
 Status Cluster<T>::stage_string_effort(int sample, int string, int port, double e) noexcept PM_NONBLOCKING {
-  if (string < 0 || string >= n_strings_ || port < 0 ||
-      port >= strings_[static_cast<std::size_t>(string)].s->interior_ports())
-    return Status::invalid_argument;
+  if (!has_string_row(string, port)) return Status::invalid_argument;
   return stage_input(sample,
                      JobInput{e, string, -1, static_cast<std::int16_t>(port), JobInputTarget::string, 0});
 }
@@ -275,12 +365,11 @@ Status Cluster<T>::stage_fast_bank_effort(int group, int sample, int bank, int p
                                           double e) noexcept PM_NONBLOCKING {
   if (group < 0 || group >= n_groups_) return Status::invalid_argument;
   const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
-  // Only a group this cluster holds: its fast cluster cannot be initialized again before this
-  // cluster's init(), which empties the log, so a checked index stays valid until the job.
+  // Only a group this cluster holds: its fast cluster cannot be initialized again while it is held, so a
+  // checked row stays there until the job, unless its bank or string is itself initialized again with fewer
+  // ports, or a prepare() that fails gives the group back in between (replay_input looks again).
   if (g.holder_ != this) return Status::not_ready;
-  const Cluster& f = *g.fast_;
-  if (bank < 0 || bank >= f.n_banks_ || port < 0 || port >= f.banks_[static_cast<std::size_t>(bank)]->ports())
-    return Status::invalid_argument;
+  if (!g.fast_->has_bank_row(bank, port)) return Status::invalid_argument;
   return stage_input(sample,
                      JobInput{e, bank, group, static_cast<std::int16_t>(port), JobInputTarget::fast_bank, 0});
 }
@@ -291,10 +380,7 @@ Status Cluster<T>::stage_fast_string_effort(int group, int sample, int string, i
   if (group < 0 || group >= n_groups_) return Status::invalid_argument;
   const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
   if (g.holder_ != this) return Status::not_ready;  // as stage_fast_bank_effort
-  const Cluster& f = *g.fast_;
-  if (string < 0 || string >= f.n_strings_ || port < 0 ||
-      port >= f.strings_[static_cast<std::size_t>(string)].s->interior_ports())
-    return Status::invalid_argument;
+  if (!g.fast_->has_string_row(string, port)) return Status::invalid_argument;
   return stage_input(
       sample, JobInput{e, string, group, static_cast<std::int16_t>(port), JobInputTarget::fast_string, 0});
 }
@@ -333,7 +419,8 @@ Status Cluster<T>::run_job(int samples, int participants) noexcept PM_NONBLOCKIN
   job_running_ = true;
   const Status st = job_.run(samples, participants, static_cast<std::uint64_t>(sample_time_));
   job_running_ = false;
-  // A job that ran has added every staged input (each at its sample); a refused one ran nothing.
+  // A job that ran has added every staged input at its sample, or dropped it there (replay_input); a refused
+  // one ran nothing.
   if (st == Status::ok) plan_.clear_inputs();
   return st;
 }
@@ -346,6 +433,35 @@ int Cluster<T>::job_step(void* ctx, int sample, int stage, int participant) noex
   return drive != nullptr ? drive(c, sample, stage, participant) : rt::kSampleEnd;
 }
 
+template <class T>
+void Cluster<T>::job_trail(void* ctx, int sample, int /*participant*/) noexcept PM_NONBLOCKING {
+  // The trailing output unit's sample: the bound hooks' trail of the running job's Audit, which
+  // participant 0 wrote before it published the job (as the units read it, after the claim).
+  const Cluster& c = *static_cast<Cluster*>(ctx);
+  const JobTrailFn trail = c.job_audit_ ? c.job_trail_audited_ : c.job_trail_;
+  if (trail != nullptr) trail(c.job_hooks_, sample);
+}
+
+template <class T>
+void Cluster<T>::job_mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+  // Participant 0, once the trailing unit is counted (its writes visible): the hooks' after_job.
+  const Cluster& c = *static_cast<Cluster*>(ctx);
+  const JobTrailFn after = c.job_audit_ ? c.job_after_audited_ : c.job_after_;
+  if (after != nullptr) after(c.job_hooks_, samples);
+}
+
+template <class T>
+template <class Hooks, bool Audit>
+void Cluster<T>::hooks_trail(void* hooks, int sample) noexcept PM_NONBLOCKING {
+  static_cast<Hooks*>(hooks)->template trail<Audit>(sample);
+}
+
+template <class T>
+template <class Hooks, bool Audit>
+void Cluster<T>::hooks_after(void* hooks, int samples) noexcept PM_NONBLOCKING {
+  static_cast<Hooks*>(hooks)->template after_job<Audit>(samples);
+}
+
 // ===========================================================================================================
 // Per sample: the driver and its serial stages (the overview's table; participant 0)
 // ===========================================================================================================
@@ -353,47 +469,133 @@ int Cluster<T>::job_step(void* ctx, int sample, int stage, int participant) noex
 template <class T>
 template <class Hooks, bool Audit>
 int Cluster<T>::job_drive(Cluster& c, int sample, int stage, int /*participant*/) noexcept PM_NONBLOCKING {
-  // The sample's stages, each the serial work before a row phase (the overview's table). The
-  // protocol calls stage 0, then stage k + 1 once the phase stage k named is complete; returning
-  // kSampleEnd ends the sample.
+  // The sample's steps, each the serial work before a phase (the overview's table). The protocol calls
+  // stage 0, then stage k + 1 once the phase stage k named is complete; returning kSampleEnd ends the
+  // sample. Which phases a sample opens depends on the plan and the job's Audit, so each stage leaves
+  // the next one's step in job_at_; a step whose phase the plan does not have runs on to the next.
   Hooks* const hooks = static_cast<Hooks*>(c.job_hooks_);
-  switch (stage) {
-    case 0:
-      // H0, before anything of the sample: an assembly takes its energy before step() (and before a
-      // tick's host update, which may book parametric work).
-      if constexpr (!std::is_same_v<Hooks, NoJobHooks>) hooks->template at_sample_begin<Audit>(sample);
-      c.template job_start<Audit>(sample);
-      // Unprepared (never prepared, or a host update failed just now): step() returns here, so the
-      // job opens no phase and runs no tick on a plan that may be stale; the hooks still close the
-      // sample, as an assembly's process() runs its work around such a step.
-      if (!c.prepared_) break;
-      if (c.n_groups_ > 0) c.template substep_begin<Audit>();
-      // Every row's R0H from +0 (free_phase's zeroing): a unit stores its row's chain over it, and a
-      // row no string hangs on (a junction's port) keeps +0.
-      for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
-      if (c.plan_.units() > 0) return static_cast<int>(JobPhase::free);
-      // No unit: no string, hence no host bank and no row phase. Every stage here, in order.
-      c.template job_solve<Audit>();
-      c.template job_banks<Audit>();
-      c.template job_finish<Audit>();
-      break;
-    case 1:
-      c.template job_solve<Audit>();
-      return static_cast<int>(JobPhase::apply);
-    case 2:
-      c.template job_banks<Audit>();
-      return static_cast<int>(JobPhase::advance);
-    default:
-      c.template job_finish<Audit>();
-      break;
+  JobStep at = stage == 0 ? JobStep::start : c.job_at_;
+  for (;;) {
+    switch (at) {
+      case JobStep::start:
+        // H0, before anything of the sample: an assembly takes its energy before step() (and before
+        // a tick's host update, which may book parametric work).
+        if constexpr (!std::is_same_v<Hooks, NoJobHooks>) hooks->template at_sample_begin<Audit>(sample);
+        c.template job_start<Audit>(sample);
+        // Unprepared (never prepared, or a host update failed just now): step() returns here, so the
+        // job opens no phase and runs no tick on a plan that may be stale; the hooks still close the
+        // sample, as an assembly's process() runs its work around such a step.
+        if (!c.prepared_) {
+          at = JobStep::end;
+          break;
+        }
+        // G0: a phase for two groups or more; one group's begin runs here (none: nothing).
+        c.job_at_ = JobStep::rows;
+        if (c.n_groups_ > 1) return static_cast<int>(JobPhase::group_begin);
+        if (c.n_groups_ > 0) c.template substep_begin<Audit>();
+        at = JobStep::rows;
+        break;
+      case JobStep::rows:
+        // Every row's R0H from +0 (free_phase's zeroing): a unit stores its row's chain over it, and a
+        // row no string hangs on (a junction's port) keeps +0.
+        for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
+        // No unit: no string, hence no host bank, no split bank and no phase; every step on the driver.
+        if (c.plan_.units() == 0) {
+          at = JobStep::solve;
+          break;
+        }
+        c.job_at_ = JobStep::free_ports;
+        return static_cast<int>(JobPhase::free);
+      case JobStep::free_ports:
+        // R1b, once R1's mode ranges have stored every mode's increment the port sums read.
+        if (c.plan_.port_ranges() == 0) {
+          at = JobStep::solve;
+          break;
+        }
+        c.job_at_ = JobStep::solve;
+        return static_cast<int>(JobPhase::free_ports);
+      case JobStep::solve:
+        c.job_solve();
+        c.job_solves_ = 1;
+        c.job_run_phases_ = 0;
+        at = c.n_groups_ > 0 ? JobStep::pass : JobStep::scatter;
+        break;
+      case JobStep::pass: {
+        // A6's pass at the latest solve: the decisions first, in group order, then the runs, as units
+        // when several groups run (and the sample has a phase left for them), else here in group order.
+        const int marked = c.job_judge();
+        if (marked == 0) {
+          c.substep_passes_end(c.job_solves_);
+          at = JobStep::scatter;
+          break;
+        }
+        c.job_at_ = JobStep::resolve;
+        if (marked > 1 && c.job_run_phases_ < kJobRunPhases) {
+          ++c.job_run_phases_;
+          return static_cast<int>(JobPhase::group_run);
+        }
+        for (int g = 0; g < c.n_groups_; ++g) c.template unit_group_run<Audit>(g);
+        at = JobStep::resolve;
+        break;
+      }
+      case JobStep::resolve:
+        c.substep_resolve(c.job_failures0_);
+        ++c.job_solves_;
+        at = JobStep::pass;
+        break;
+      case JobStep::scatter:
+        c.job_scatter();
+        if (c.plan_.units() == 0) {
+          at = JobStep::banks;
+          break;
+        }
+        c.job_at_ = JobStep::banks;
+        return static_cast<int>(JobPhase::apply);
+      case JobStep::banks:
+        c.template job_banks<Audit>();
+        // A plain job's split banks: B4a's mode ranges, then B4b's port ranges. An audited job ran
+        // every apply whole (job_banks): its dissipation is one chain in mode order.
+        if (Audit || c.plan_.mode_ranges() == 0) {
+          at = JobStep::advance;
+          break;
+        }
+        c.job_at_ = JobStep::apply_ports;
+        return static_cast<int>(JobPhase::apply_modes);
+      case JobStep::apply_ports:
+        // B4b, once B4a's mode ranges have stored every mode's v+ the port sums read.
+        c.job_at_ = JobStep::advance;
+        return static_cast<int>(JobPhase::apply_ports);
+      case JobStep::advance:
+        if (c.plan_.units() == 0) {
+          at = JobStep::finish;
+          break;
+        }
+        c.job_at_ = JobStep::finish;
+        return static_cast<int>(JobPhase::advance);
+      case JobStep::finish:
+        c.template job_finish<Audit>();
+        // G6: a phase for two groups or more; one group's commit runs here.
+        c.job_at_ = JobStep::tick;
+        if (c.n_groups_ > 1) return static_cast<int>(JobPhase::group_commit);
+        if (c.n_groups_ > 0) c.template unit_group_commit<Audit>(0);
+        at = JobStep::tick;
+        break;
+      case JobStep::tick:
+        if (c.n_groups_ > 0) c.template job_fold_groups<Audit>();
+        c.template job_tick<Audit>();
+        at = JobStep::end;
+        break;
+      case JobStep::end:
+        // H7: the catch after the commit and the tick (it reads the contacts' compressions the commit
+        // rewrites), then the sample's outputs and balance, as an assembly's process() runs them after
+        // step().
+        if constexpr (!std::is_same_v<Hooks, NoJobHooks>) {
+          hooks->template after_tail<Audit>(sample);
+          hooks->template at_sample_end<Audit>(sample);
+        }
+        return rt::kSampleEnd;
+    }
   }
-  // H7: the catch after the commit and the tick (it reads the contacts' compressions the commit
-  // rewrites), then the sample's outputs and balance, as an assembly's process() runs them after step().
-  if constexpr (!std::is_same_v<Hooks, NoJobHooks>) {
-    hooks->template after_tail<Audit>(sample);
-    hooks->template at_sample_end<Audit>(sample);
-  }
-  return rt::kSampleEnd;
 }
 
 template <class T>
@@ -422,35 +624,32 @@ void Cluster<T>::job_start(int sample) noexcept PM_NONBLOCKING {
 
 template <class T>
 void Cluster<T>::replay_input(const JobInput& in) noexcept PM_NONBLOCKING {
-  // The per-step call the input names, with its own +=: the sum and its order are the caller's.
-  switch (in.target) {
-    case JobInputTarget::bank:
-      external_bank_effort(in.index, in.port, in.effort);
-      break;
-    case JobInputTarget::string:
-      external_string_effort(in.index, in.port, in.effort);
-      break;
-    case JobInputTarget::fast_bank:
-      groups_[static_cast<std::size_t>(in.group)]->fast_->external_bank_effort(in.index, in.port, in.effort);
-      break;
-    case JobInputTarget::fast_string:
-      groups_[static_cast<std::size_t>(in.group)]->fast_->external_string_effort(in.index, in.port,
-                                                                                 in.effort);
-      break;
+  // The input's row is looked for again, and the effort dropped where it is gone. 1. The row's cluster: this
+  // one, or the fast cluster of a group this cluster still holds (since the effort was staged, a prepare()
+  // that failed may have given the group back, and its client may have initialized the fast cluster again).
+  Cluster* c = this;
+  if (in.target == JobInputTarget::fast_bank || in.target == JobInputTarget::fast_string) {
+    const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(in.group)];
+    if (g.holder_ != this) return;
+    c = g.fast_;
+  }
+  // 2. The row there (a client may have initialized a bank or a string again with fewer ports, or a group's
+  //    fast cluster with fewer parts), and the per-step call the input names, with its own +=: the sum and
+  //    its order are the caller's.
+  if (in.target == JobInputTarget::bank || in.target == JobInputTarget::fast_bank) {
+    if (c->has_bank_row(in.index, in.port)) c->external_bank_effort(in.index, in.port, in.effort);
+  } else if (c->has_string_row(in.index, in.port)) {
+    c->external_string_effort(in.index, in.port, in.effort);
   }
 }
 
 template <class T>
-template <bool Audit>
 void Cluster<T>::job_solve() noexcept PM_NONBLOCKING {
-  // X2. 1. The free passes R1 did not run: every bank that hosts no string, in bank order. Each
-  //        touches its own bank alone, so this order and R1's give the bits of free_phase's.
-  //        hosts_ lists the host banks in bank order, R1's bank units in the same order.
-  for (int b = 0, h = 0; b < n_banks_; ++b) {
-    if (h < plan_.bank_units() && hosts_[static_cast<std::size_t>(h)].bank == b) {
-      ++h;
-      continue;
-    }
+  // X2. 1. The free passes R1 and R1b did not run: every bank the plan left on the driver (one that
+  //        hosts no string), in bank order. Each touches its own bank alone, so this order and the
+  //        units' give the bits of free_phase's.
+  for (int b = 0; b < n_banks_; ++b) {
+    if (plan_.bank(b).role != BankRole::driver) continue;
     banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
   }
   // 2. Every solver port's start-of-step flow (free_phase's step 3: after every free pass, which
@@ -466,13 +665,34 @@ void Cluster<T>::job_solve() noexcept PM_NONBLOCKING {
   host_free_phase();
   job_failures0_ = newton_failures_;
   solve_phase();
-  // 4. A6's passes, whole on the driver (phase 7).
-  if (n_groups_ > 0) substep_passes<Audit>(job_failures0_);
-  // X3 (apply_phase's steps 1 and 2). 5. The host deltas of the solved efforts (already formed by
+}
+
+template <class T>
+int Cluster<T>::job_judge() noexcept PM_NONBLOCKING {
+  // substep_passes' decisions (phase 7) for every group, in group order, with every run left for after
+  // the last: a decision reads its own group and the solve's deltas, which no run changes. The mark is
+  // the group's own place; the run's unit reads the flows again from the same deltas (unit_group_run).
+  host_deltas();
+  const bool last_solve = job_solves_ >= SubstepGroup<T>::kMaxPasses;
+  double v[SubstepGroup<T>::kMaxStrings];
+  int marked = 0;
+  for (int gi = 0; gi < n_groups_; ++gi) {
+    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+    substep_flows(g, v);
+    const bool run = substep_judge(g, v, last_solve);
+    plan_.group(gi).run = run;
+    marked += run ? 1 : 0;
+  }
+  return marked;
+}
+
+template <class T>
+void Cluster<T>::job_scatter() noexcept PM_NONBLOCKING {
+  // X3 (apply_phase's steps 1 and 2). 1. The host deltas of the solved efforts (already formed by
   //    the passes after their last solve).
   if (!deltas_fresh_) host_deltas();
   deltas_fresh_ = false;
-  // 6. The effort rows start with the solver-port efforts at their ports: every row cleared first,
+  // 2. The effort rows start with the solver-port efforts at their ports: every row cleared first,
   //    then e_S added in port order (several solver ports may share a slot), so that R3's chain onto
   //    a row's board effort starts from the scattered e_S, as in step().
   for (int b = 0; b < n_banks_; ++b) {
@@ -497,10 +717,17 @@ template <bool Audit>
 void Cluster<T>::job_banks() noexcept PM_NONBLOCKING {
   // B4 (apply_phase's step 5): every bank, in bank order; a host's efforts now hold every string's
   // -w Rbar (R3), so its end flow is flow_now + delta to rounding. The audits are folded later, in
-  // apply_phase's order (job_finish): a bank's audit is not written again before then.
-  for (int b = 0; b < n_banks_; ++b)
-    banks_[static_cast<std::size_t>(b)]->template apply<Audit>(
-        &bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+  // apply_phase's order (job_finish): a bank's audit is not written again before then. A plain job's
+  // split bank gets only its driver part here, its solved efforts kept and its quiet test made
+  // (apply_ranges_begin); B4a's and B4b's units then run its modes and ports, and no unit of either
+  // reads another bank, so each bank's apply is whole in its own order, as apply<false> runs it.
+  for (int b = 0; b < n_banks_; ++b) {
+    const double* e = &bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts];
+    if (!Audit && plan_.bank(b).role == BankRole::split)
+      banks_[static_cast<std::size_t>(b)]->apply_ranges_begin(e);
+    else
+      banks_[static_cast<std::size_t>(b)]->template apply<Audit>(e);
+  }
 }
 
 template <class T>
@@ -623,8 +850,27 @@ void Cluster<T>::job_finish() noexcept PM_NONBLOCKING {
     audit_.high_band_dissipated = high_band;
     audit_.damper_dissipated = damper;
   }
-  // A6's commit (step()'s phase 9), onto the boundaries' solved step-mean flows.
-  if (n_groups_ > 0) substep_commit<Audit>(job_failures0_);
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::job_fold_groups() noexcept PM_NONBLOCKING {
+  // substep_commit's fold (step()'s phase 9), after every group's commit: the books in group order onto
+  // the audit X6 assigned, and one Newton failure of the step if any group failed and the host's own
+  // last solve counted none.
+  bool failed = false;
+  [[maybe_unused]] bool booked = n_contacts_ > 0;  // X6 booked the host-rate contacts' least work
+  for (int gi = 0; gi < n_groups_; ++gi) {
+    const SubstepBooks& books = plan_.group(gi).books;
+    if constexpr (Audit) substep_book(books, booked);
+    failed = failed || books.failed;
+  }
+  if (failed && newton_failures_ == job_failures0_) ++newton_failures_;
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::job_tick() noexcept PM_NONBLOCKING {
   // X7 (step()'s phase 10): every kControlPeriod-th prepared sample, the sleep decisions, after every
   // part has moved; a bank that falls asleep reports its whole energy, booked as dissipation.
   if (++tick_ >= kControlPeriod) {
@@ -639,7 +885,7 @@ void Cluster<T>::job_finish() noexcept PM_NONBLOCKING {
 }
 
 // ===========================================================================================================
-// Per sample: the units (any participant; each touches its own row and its own strings and bank)
+// Per sample: the units (any participant; each touches its own row's strings, bank, range or group)
 // ===========================================================================================================
 
 template <class T>
@@ -659,8 +905,29 @@ void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int /*participant*/) no
       c.template unit_apply<true>(u);
     else
       c.template unit_apply<false>(u);
-  } else {
+  } else if constexpr (K == JobPhase::advance) {
     c.unit_advance(u);
+  } else if constexpr (K == JobPhase::free_ports) {
+    c.unit_free_ports(u);
+  } else if constexpr (K == JobPhase::apply_modes) {
+    c.unit_apply_modes(u);
+  } else if constexpr (K == JobPhase::apply_ports) {
+    c.unit_apply_ports(u);
+  } else if constexpr (K == JobPhase::group_begin) {
+    if (c.job_audit_)
+      c.template unit_group_begin<true>(u);
+    else
+      c.template unit_group_begin<false>(u);
+  } else if constexpr (K == JobPhase::group_run) {
+    if (c.job_audit_)
+      c.template unit_group_run<true>(u);
+    else
+      c.template unit_group_run<false>(u);
+  } else {
+    if (c.job_audit_)
+      c.template unit_group_commit<true>(u);
+    else
+      c.template unit_group_commit<false>(u);
   }
 }
 
@@ -680,11 +947,19 @@ typename Cluster<T>::RunSlot Cluster<T>::piece_run(const PlanPiece& pc) const no
 template <class T>
 template <bool Audit>
 void Cluster<T>::unit_free(int u) noexcept PM_NONBLOCKING {
-  // A host bank's unit (after the row and rowless units): its free pass with its known efforts, as
-  // free_phase's step 1 runs it.
+  // After the row and rowless units: a whole host bank's unit, its free pass with its known efforts as
+  // free_phase's step 1 runs it; then a split bank's mode range, its modes' part of that pass (R1b's
+  // port ranges finish it).
   if (u >= plan_.units()) {
-    const int b = hosts_[static_cast<std::size_t>(u - plan_.units())].bank;
-    banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+    const int i = u - plan_.units();
+    if (i < plan_.bank_units()) {
+      const int b = plan_.unit_bank(i);
+      banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+    } else {
+      const PlanRange& r = plan_.mode_range(i - plan_.bank_units());
+      banks_[static_cast<std::size_t>(r.bank)]->free_modes_generic(
+          r.begin, r.end, &bank_ext_[static_cast<std::size_t>(r.bank) * kMaxBankPorts]);
+    }
     return;
   }
   // A row's (or rowless) unit: its pieces in string order, each string's free terms as free_phase's
@@ -780,6 +1055,65 @@ void Cluster<T>::unit_advance(int u) noexcept PM_NONBLOCKING {
                              : ss.bd->v_b;
       CBString<T>::advance(*ss.bd, vb1);
     }
+}
+
+// -- A split bank's range units (job_plan.hpp's "A split bank"; ModalBank's generic range form) ----------
+// Each writes its own range of one bank and reads what the phase before it stored: R1b's port ranges the
+// increments R1's mode ranges stored, B4b's the v+ B4a's stored, and every unit the bank's rows, which no
+// unit of its phase writes (the known efforts' row until X6 clears it; the solved efforts the driver kept).
+
+template <class T>
+void Cluster<T>::unit_free_ports(int u) noexcept PM_NONBLOCKING {
+  // R1b: the port range's free flows over every mode, then its elements.
+  const PlanRange& r = plan_.port_range(u);
+  banks_[static_cast<std::size_t>(r.bank)]->free_ports_generic(
+      r.begin, r.end, &bank_ext_[static_cast<std::size_t>(r.bank) * kMaxBankPorts]);
+}
+
+template <class T>
+void Cluster<T>::unit_apply_modes(int u) noexcept PM_NONBLOCKING {
+  // B4a: the mode range's solved efforts' term and state update (the efforts kept by job_banks).
+  const PlanRange& r = plan_.mode_range(u);
+  banks_[static_cast<std::size_t>(r.bank)]->apply_modes_generic(r.begin, r.end);
+}
+
+template <class T>
+void Cluster<T>::unit_apply_ports(int u) noexcept PM_NONBLOCKING {
+  // B4b: the port range's end flows over every mode's v+, then its elements.
+  const PlanRange& r = plan_.port_range(u);
+  banks_[static_cast<std::size_t>(r.bank)]->apply_ports_generic(r.begin, r.end);
+}
+
+// -- A sub-stepped group's units (job_plan.hpp's "The groups' units") ---------------------------------------
+// Each steps its own group (the bodies are cluster_substep.hpp's): its fast cluster inline (no nested job),
+// its strings' tables and host-rate records, its place in the plan. What it reads of the host stands still
+// in its phase: the effort rows of its strings (G0), the solve's deltas and the strings' boundaries (the
+// runs), the boundaries R5 advanced (G6). The driver calls the same functions for a group no phase opens for.
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::unit_group_begin(int u) noexcept PM_NONBLOCKING {
+  substep_begin_group<Audit>(*groups_[static_cast<std::size_t>(u)]);
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::unit_group_run(int u) noexcept PM_NONBLOCKING {
+  if (!plan_.group(u).run) return;  // not marked in this pass: nothing to do
+  SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(u)];
+  // The flows the pass judged the group at: the same function of the same deltas (job_judge).
+  double v[SubstepGroup<T>::kMaxStrings];
+  substep_flows(g, v);
+  substep_run<Audit>(g, v);
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::unit_group_commit(int u) noexcept PM_NONBLOCKING {
+  // The books start from zeros at every commit (substep_commit_group writes the fields it has).
+  SubstepBooks books;
+  substep_commit_group<Audit>(*groups_[static_cast<std::size_t>(u)], books);
+  plan_.group(u).books = books;
 }
 
 }  // namespace pm

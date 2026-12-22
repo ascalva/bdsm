@@ -1,18 +1,23 @@
 #pragma once
 // Test fixtures for a cluster's job plan and job path (core/include/pm/junctions/{job_plan,
-// cluster_job}.hpp; the P3 plan, P3.3):
+// cluster_job}.hpp; the P3 plan, P3.3 and P3.4):
 // - PlanScene: a hand-built cluster whose plan has every kind of unit and piece: host rows of two
 //   hosts holding run pieces of one and of two strings, per-bank pieces, rows that carry only a
-//   junction's port, strings on no row (a run piece of two, a per-bank string); a hammer with
-//   contacts on three strings, a rigid junction and two spring-dampers, one of them on a row that
-//   carries strings (the board's port 0, so that its strings' reactions chain onto the effort the
-//   solve scatters there, e_S). The three junctions meet on the plate's one port, each through a
+//   junction's port, strings on no row (a run piece of two, a per-bank string), and, when asked
+//   (set_split), the board (6 ports: ModalBank's generic path) split into mode and port ranges; a
+//   hammer with contacts on three strings, a rigid junction and two spring-dampers, one of them on a
+//   row that carries strings (the board's port 0, so that its strings' reactions chain onto the effort
+//   the solve scatters there, e_S). The three junctions meet on the plate's one port, each through a
 //   solver port of its own, so that the solve's three efforts there are summed into the plate's
 //   effort in port order (the scatter's order). Its expected plan is written out by hand
 //   (expected_rows, expected_rowless). Templated on the sample type T.
+// - BoardPair: two boards on that path at once, neither of them the cluster's first bank, each split as
+//   asked, with a host bank that is never split between them, so that a range unit that took another
+//   bank's modes, ports or rows would show.
 // - snapshot(): every state a step changes, as doubles, compared bit for bit.
 // - HookLog: hooks that log each call (which hook, the sample, Audit), checked against the samples
 //   a job ran.
+// - TrailLog: hooks with a trailing output unit that count their calls and those out of order.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -152,6 +157,9 @@ struct PlanScene {
   int bound_ = 1;                                ///< build()'s participant bound
   bool runs_ = true;                             ///< build()'s runs
   int extra_ = 0;                                ///< build()'s room for extra strings
+  int split_modes_ = 1;                          ///< the board's mode ranges asked (set_split)
+  int split_ports_ = 1;                          ///< the board's port ranges asked (set_split)
+  bool trailing_ = false;                        ///< the job's trailing output unit asked (set_trailing)
   /// The strings build() gives a dashpot (on their one interior port, c = kDashC) when asked: two of
   /// run A (so its pieces take the dashpot path), one of run B, a per-bank string on a row and the
   /// rowless per-bank one. None of them carries a contact (strings 0, 3 and 7 do: a dashpot's port is
@@ -161,8 +169,11 @@ struct PlanScene {
 
   pm::Cluster<T>& cl() { return oc->cluster; }
 
-  /// The capacity: room for the scene and for `extra_strings` more, with participant bound `bound`.
-  static typename pm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0) {
+  /// The capacity: room for the scene and for `extra_strings` more, with participant bound `bound`,
+  /// room for `mode_room` mode ranges and `port_room` port ranges (Capacity::mode_ranges and
+  /// port_ranges), and `trailing` trailing output units (Capacity::trailing_units).
+  static typename pm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0, int mode_room = 0,
+                                                    int port_room = 0, int trailing = 0) {
     typename pm::Cluster<T>::Capacity c{.banks = 6,
                                         .strings = 13 + extra_strings,
                                         .ports = 16,
@@ -171,8 +182,30 @@ struct PlanScene {
                                         .terms = 24,
                                         .host_ports = 8};
     c.max_participants = bound;
+    c.mode_ranges = mode_room;
+    c.port_ranges = port_room;
+    c.trailing_units = trailing;
     return c;
   }
+  /// The capacity build() and rebuild_cluster() carve: build()'s arguments, the split's room and the
+  /// trailing unit asked.
+  [[nodiscard]] typename pm::Cluster<T>::Capacity asked_capacity() const {
+    return capacity(bound_, extra_, split() ? split_modes_ : 0, split() ? split_ports_ : 0,
+                    trailing_ ? 1 : 0);
+  }
+
+  /// Ask build() (and rebuild_cluster()) to split the board's passes into m mode ranges and p port
+  /// ranges (Cluster::set_bank_ranges, before prepare()), with just that much room in the capacity;
+  /// 1 and 1 (the default): no split and no room. Call before build().
+  void set_split(int m, int p) {
+    split_modes_ = m;
+    split_ports_ = p;
+  }
+  /// A split is asked (set_split other than 1 and 1): the capacity has room for just that one.
+  [[nodiscard]] bool split() const { return split_modes_ != 1 || split_ports_ != 1; }
+  /// Ask build() (and rebuild_cluster()) for a trailing output unit in the cluster's jobs, which a
+  /// hooks type with a trail needs (pm::TrailingJobHooks); none by default. Call before build().
+  void set_trailing(bool on) { trailing_ = on; }
 
   /// Build the scene: the banks, the strings (layout strings carved in segment order), the cluster
   /// with participant bound `bound` and room for `extra_strings` more strings, prepared; runs off
@@ -227,7 +260,7 @@ struct PlanScene {
         REQUIRE(s.set_dashpot(kDashC) == pm::Status::ok);
       }
     }
-    oc = std::make_unique<pmtest::OwnedCluster<T>>(capacity(bound, extra_strings), fs);
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(asked_capacity(), fs);
     add_parts();
     REQUIRE(cl().prepare() == pm::Status::ok);
     strike(2.5);
@@ -249,13 +282,14 @@ struct PlanScene {
     return true;
   }
 
-  /// The cluster initialized again on its own arena (reset first, as an assembly's init() resets and
-  /// carves again), its parts added again as build() adds them, the extra strings included, and
-  /// prepared. The parts keep their state; the cluster's own (contacts, junctions, clock) starts
-  /// again, and its binding is gone (Cluster::init).
+  /// The cluster initialized again on a new arena, its parts added again as build() adds them, the extra
+  /// strings included, and prepared. The parts keep their state; the cluster's own (contacts, junctions,
+  /// clock) starts again, and its binding is gone (Cluster::init). The last arena goes only after the
+  /// init(), whose quiesce it waits for: until then a worker late to leave the last job may read it.
   void rebuild_cluster() {
-    oc->arena->reset();
-    REQUIRE(cl().init(*oc->arena, capacity(bound_, extra_), fs) == pm::Status::ok);
+    auto arena = std::make_unique<pm::HeapArena>(pm::Cluster<T>::required_bytes(asked_capacity()));
+    REQUIRE(cl().init(*arena, asked_capacity(), fs) == pm::Status::ok);
+    oc->arena = std::move(arena);
     add_parts();
     REQUIRE(cl().prepare() == pm::Status::ok);
   }
@@ -308,6 +342,8 @@ struct PlanScene {
     string_row_junction = c.add_spring_damper(string_row, 2e4, 1.5);
     REQUIRE(string_row_junction >= 0);
     plate_junctions[2] = string_row_junction;
+    // The board's split, asked before prepare() builds the plan (init() forgets it).
+    if (split()) REQUIRE(c.set_bank_ranges(0, split_modes_, split_ports_) == pm::Status::ok);
   }
 
   /// Throw the hammer at its strings at speed v [m/s] (from just outside contact).
@@ -359,6 +395,99 @@ struct PlanScene {
                            a.contact_actual_dissipated, a.gross_work, a.prediction_error, a.parametric_work})
       x.push_back(v);
     return x;
+  }
+};
+
+/// Two boards split at once (the file comment). Banks: 0 the hammer (a rigid body, 1 port), 1 board A (9
+/// modes, 5 ports), 2 the bar (3 modes, 4 ports: off the generic path, so never split), 3 board B (14 modes,
+/// 7 ports). Seven strings, each in an arena of its own (the per-bank path), on rows of A, B and the bar in
+/// turn (kPlaces); the hammer in contact with a string of each board; a spring-damper from A's port 4, a
+/// row with no string, to B's port 1, which carries two.
+template <class T>
+struct BoardPair {
+  static constexpr int kA = 1;    ///< board A's bank index
+  static constexpr int kBar = 2;  ///< the bar's
+  static constexpr int kB = 3;    ///< board B's
+  /// One string's place: its host bank and port, its weight there, its fundamental [Hz], its modes at most.
+  struct Place {
+    int bank;
+    int port;
+    double weight;
+    double f0;
+    int max_modes;
+  };
+  static constexpr Place kPlaces[7] = {
+      {kA, 0, 1.0, 110.0, 9},   {kB, 1, 0.8, 147.0, 8}, {kA, 3, 1.0, 196.0, 7}, {kB, 1, 1.0, 220.0, 6},
+      {kBar, 0, 1.0, 262.0, 6}, {kB, 6, 1.0, 330.0, 5}, {kA, 0, 0.6, 392.0, 5}};
+
+  double fs = 48000.0;
+  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> banks;
+  std::vector<std::unique_ptr<pm::HeapArena>> arenas;
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+  std::vector<int> contacts;  ///< the hammer's: on string 0 (A) and string 3 (B)
+  int spring = -1;            ///< the spring-damper between the boards
+
+  pm::Cluster<T>& cl() { return oc->cluster; }
+
+  /// Build the scene, prepared, with participant bound `bound`, board A's passes split into a.first mode
+  /// ranges and a.second port ranges and board B's into b's (1 and 1: that board whole), and `bar`'s asked
+  /// of the bar, which stays whole; the capacity's room just what is asked; the hammer flies at its strings.
+  void build(int bound, std::pair<int, int> a, std::pair<int, int> b, std::pair<int, int> bar = {1, 1}) {
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));   // 0: the hammer
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(9, 5, fs));   // 1: board A
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 4, fs));   // 2: the bar
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(14, 7, fs));  // 3: board B
+    pm::ModeCoeffs hc;
+    REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+    banks[0]->bank.set_mode(0, hc);
+    banks[0]->bank.set_weight(0, 0, 1.0);
+    banks[0]->bank.prepare();
+    fill_bank(banks[1]->bank, 62.0, 12.0, 0.3, fs, 0.05);
+    fill_bank(banks[2]->bank, 150.0, 8.0, 0.05, fs, 0.21);
+    fill_bank(banks[3]->bank, 48.0, 9.0, 0.5, fs, 0.33);
+    for (const Place& p : kPlaces) {
+      const pm::StringPhysics ph = string_at(p.f0, p.max_modes);
+      const int modes = pm::string_mode_count(ph, fs);
+      arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, 1)));
+      strings.push_back(std::make_unique<pm::CBString<T>>());
+      REQUIRE(strings.back()->init(*arenas.back(), modes, 1, fs) == pm::Status::ok);
+      const double pos[1] = {0.13};
+      REQUIRE(pm::configure_cb_string(*strings.back(), ph, pos) == pm::Status::ok);
+    }
+    typename pm::Cluster<T>::Capacity c{
+        .banks = 4, .strings = 7, .ports = 8, .junctions = 1, .contacts = 2, .terms = 8, .host_ports = 8};
+    c.max_participants = bound;
+    const auto split = [](std::pair<int, int> x) { return x.first > 1 || x.second > 1; };
+    c.mode_ranges = (split(a) ? a.first : 0) + (split(b) ? b.first : 0) + (split(bar) ? bar.first : 0);
+    c.port_ranges = (split(a) ? a.second : 0) + (split(b) ? b.second : 0) + (split(bar) ? bar.second : 0);
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(c, fs);
+    pm::Cluster<T>& cl = oc->cluster;
+    for (auto& x : banks) REQUIRE(cl.add_bank(&x->bank) >= 0);
+    for (std::size_t s = 0; s < strings.size(); ++s)
+      REQUIRE(cl.add_string(strings[s].get(), kPlaces[s].bank, kPlaces[s].port, kPlaces[s].weight) ==
+              static_cast<int>(s));
+    const int ph = cl.bank_port(0, 0);
+    const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+    for (const int s : {0, 3}) {
+      const pm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
+      contacts.push_back(cl.add_contact(row, felt));
+      REQUIRE(contacts.back() >= 0);
+    }
+    const pm::Term row[2] = {{cl.bank_port(kA, 4), 1.0}, {cl.bank_port(kB, 1), -1.0}};
+    spring = cl.add_spring_damper(row, 2e4, 1.5);
+    REQUIRE(spring >= 0);
+    REQUIRE(cl.set_bank_ranges(kBar, bar.first, bar.second) == pm::Status::ok);
+    REQUIRE(cl.set_bank_ranges(kA, a.first, a.second) == pm::Status::ok);
+    REQUIRE(cl.set_bank_ranges(kB, b.first, b.second) == pm::Status::ok);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    strike(2.5);
+  }
+
+  /// Throw the hammer at its two strings at speed v [m/s] (from just outside contact).
+  void strike(double v) {
+    for (const int k : contacts) cl().set_contact_compression(k, -2e-5);
+    banks[0]->bank.set_state(0, 0.0, v);
   }
 };
 
@@ -415,5 +544,118 @@ struct HookLog {
     return true;
   }
 };
+
+/// Hooks with a trailing output unit (pm::TrailingJobHooks) that count their calls: the driver's ends of
+/// samples, the unit's trails, participant 0's after_job. A trail out of its job's sample order, or an
+/// after_job before the job's last trail, counts as misplaced.
+struct TrailLog {
+  int ends = 0;       ///< at_sample_end calls (the driver's)
+  int jobs = 0;       ///< after_job calls (participant 0's)
+  int trails = 0;     ///< trail calls (the unit's, one participant per job)
+  int next = 0;       ///< the sample the unit's next trail must be
+  int misplaced = 0;  ///< trails out of sample order, and after_jobs before the job's last trail
+  template <bool Audit>
+  void at_sample_begin(int /*sample*/) noexcept PM_NONBLOCKING {}
+  template <bool Audit>
+  void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {}
+  template <bool Audit>
+  void at_sample_end(int /*sample*/) noexcept PM_NONBLOCKING {
+    ++ends;
+  }
+  template <bool Audit>
+  void trail(int sample) noexcept PM_NONBLOCKING {
+    misplaced += sample == next ? 0 : 1;
+    ++next;
+    ++trails;
+  }
+  template <bool Audit>
+  void after_job(int samples) noexcept PM_NONBLOCKING {
+    misplaced += next == samples ? 0 : 1;
+    next = 0;
+    ++jobs;
+  }
+};
+static_assert(pm::TrailingJobHooks<TrailLog>);
+static_assert(!pm::TrailingJobHooks<HookLog> && !pm::TrailingJobHooks<pm::NoJobHooks>);
+
+/// Hooks that name a trailing unit's member and do not have both as TrailingJobHooks asks: a trail alone, an
+/// after_job alone, a trail that may throw, two that are no templates on Audit, two that take something else,
+/// two that are private. A cluster that took them would never call them; Cluster::bind_executor refuses them
+/// at compile time (TrailsAsDocumented, checked below, since a refusal is a build that fails).
+struct TrailWithoutEnd : pm::NoJobHooks {
+  template <bool Audit>
+  void trail(int /*sample*/) noexcept {}
+};
+struct EndWithoutTrail : pm::NoJobHooks {
+  template <bool Audit>
+  void after_job(int /*samples*/) noexcept {}
+};
+struct ThrowingTrail : pm::NoJobHooks {
+  template <bool Audit>
+  void trail(int /*sample*/) {}
+  template <bool Audit>
+  void after_job(int /*samples*/) noexcept {}
+};
+struct UntemplatedTrail : pm::NoJobHooks {
+  void trail(int /*sample*/) noexcept {}
+  void after_job(int /*samples*/) noexcept {}
+};
+struct OtherTrail : pm::NoJobHooks {
+  template <bool Audit>
+  void trail(int /*sample*/, int /*samples*/) noexcept {}
+  template <bool Audit>
+  void after_job() noexcept {}
+};
+class HiddenTrail : public pm::NoJobHooks {
+  template <bool Audit>
+  void trail(int /*sample*/) noexcept {}
+  template <bool Audit>
+  void after_job(int /*samples*/) noexcept {}
+};
+static_assert(pm::TrailsAsDocumented<TrailLog> && pm::TrailsAsDocumented<HookLog> &&
+              pm::TrailsAsDocumented<pm::NoJobHooks>);
+static_assert(!pm::TrailsAsDocumented<TrailWithoutEnd> && !pm::TrailsAsDocumented<EndWithoutTrail> &&
+              !pm::TrailsAsDocumented<const EndWithoutTrail> && !pm::TrailsAsDocumented<ThrowingTrail> &&
+              !pm::TrailsAsDocumented<UntemplatedTrail> && !pm::TrailsAsDocumented<OtherTrail> &&
+              !pm::TrailsAsDocumented<HiddenTrail>);
+
+/// Hooks that name neither member, of shapes a lookup that derives from them could refuse, or draw a warning
+/// from: an interface (a virtual function, its destructor protected), hooks that only they may destroy (a
+/// private virtual destructor) or that nothing destroys (a deleted one), a union, a final class and const
+/// ones. All are taken. A trail of another form is still seen in an interface, and one that may throw beside
+/// a virtual destructor: refused.
+class HooksInterface : public pm::NoJobHooks {
+ public:
+  virtual void tell(int sample) noexcept = 0;
+
+ protected:
+  ~HooksInterface() = default;
+};
+class SelfOwnedHooks : public pm::NoJobHooks {
+  virtual ~SelfOwnedHooks() = default;
+};
+struct EndlessHooks : pm::NoJobHooks {
+  virtual ~EndlessHooks() = delete;
+};
+union UnionHooks {
+  int i;
+  float f;
+};
+class InterfaceWithTrail : public HooksInterface {
+ public:
+  virtual void trail(int sample) noexcept = 0;
+
+ protected:
+  ~InterfaceWithTrail() = default;
+};
+struct FinalHooks final : pm::NoJobHooks {};
+struct VirtualThrowingTrail : ThrowingTrail {
+  virtual ~VirtualThrowingTrail() = default;
+};
+static_assert(pm::TrailsAsDocumented<HooksInterface> && pm::TrailsAsDocumented<SelfOwnedHooks> &&
+              pm::TrailsAsDocumented<EndlessHooks> && pm::TrailsAsDocumented<UnionHooks> &&
+              pm::TrailsAsDocumented<FinalHooks> && pm::TrailsAsDocumented<const HookLog>);
+static_assert(!pm::TrailsAsDocumented<InterfaceWithTrail> && !pm::TrailsAsDocumented<const HiddenTrail> &&
+              !pm::TrailsAsDocumented<VirtualThrowingTrail>);
 
 }  // namespace pmtest::plan

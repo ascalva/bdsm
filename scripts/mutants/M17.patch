@@ -1,0 +1,20 @@
+--- a/core/include/pm/resonators/modal_bank.hpp
++++ b/core/include/pm/resonators/modal_bank.hpp
+@@ -1875,6 +1875,17 @@
+   void dot_ports(const T* PM_RESTRICT x, int a0, int a1, double* out) const noexcept PM_NONBLOCKING {
+     constexpr int kBlock = kernels::kDotBlockPorts;
+     const auto N = static_cast<std::size_t>(n_);
++    if (const std::size_t half = N / 2 / 64 * 64; half > 0) {  // M17: each port's chain in two, then added
++      for (int p = a0; p < a1; ++p) {
++        const T* lo = w_[static_cast<std::size_t>(p)].data();
++        const T* hi = lo + half;
++        double s0 = 0.0, s1 = 0.0;
++        dot_block_kernel<1>(half, &lo, x, &s0);
++        dot_block_kernel<1>(N - half, &hi, x + half, &s1);
++        out[p] = s0 + s1;
++      }
++      return;
++    }
+     const T* wp[kBlock];
+     int a = a0;
+     for (; a + kBlock <= a1; a += kBlock) {

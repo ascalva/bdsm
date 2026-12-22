@@ -28,10 +28,18 @@
 //      typical_nonfinite
 //      proxy_8_efforts     the same on the proxy;
 //  10. subnormal           a small cluster at 64 x min(): results underflowing into subnormals;
-//      retune              a host update whose commit hook changes tensions: parametric work.
-// Not here: the two-cluster scenes (3.5) and the large bank (row 12) come with P3.5's and the
-// board's units; T4's random scenes (row 13) are T4's. The seeded schedules draw from mt19937_64's
-// raw output (Draw), so a seed gives one schedule with every standard library.
+//      retune              a host update whose commit hook changes tensions: parametric work;
+//  12. large_bank          typical's strings on a 3,433-mode, 32-port synthetic board split for the
+//                          job path (ADR-0003 4.3's L0), another partition per seed;
+//      typical_ranges      typical_efforts' cluster with its board split 4 x 4;
+//      wired_ranges        wired's with its board split 5 x 7 (its 32 high-band elements inside the
+//                          port ranges);
+//      shared_keys_ranges  shared_keys with its board split 3 x 5: range units beside the groups'.
+//                          (Split where the tree has Cluster::set_bank_ranges, P3.4 on; the serial
+//                          step's bits are the same split or not.)
+// Not here: the two-cluster scenes (3.5) come with P3.5; T4's random scenes (row 13) are T4's. The seeded
+// schedules draw from mt19937_64's raw output (Draw), so a seed gives one schedule with every standard
+// library.
 //
 // Each scene also shows the job path's seams (scene.hpp's "The job path's seams"): a cluster scene
 // its cluster and the work after its step (after_step), an assembly scene its assembly and call
@@ -588,7 +596,23 @@ enum class TypicalVariant : std::uint8_t {
   pedal,      ///< pedal ramps: host updates at every tick of a ramp (row 2)
   efforts,    ///< external efforts at random samples (row 9)
   nonfinite,  ///< the same, and one non-finite effort (row 9's NaN run)
+  ranges,     ///< efforts' run with the board split for the job path (P3.4)
+  large,      ///< the same on the 3,433-mode board, the partition by the seed (row 12)
 };
+
+/// large_bank's board: 3,433 modes, as many as the board stand-in's plate has up to 0.45 fs at 48 kHz
+/// (ADR-0004's full modal board), here make_damper_board's synthetic ones, 50 to 17,210 Hz.
+inline constexpr int kLargeBoardModes = 3433;
+
+/// The board's split of a typical scene: typical_ranges' 4 x 4, large_bank's by its seed (1, 2, 3, 4, then
+/// again): even and small, uneven, a unit per 107 modes with every port in one, and one mode range with a
+/// unit per port. Not split for the other variants.
+[[nodiscard]] inline BoardSplit typical_split(TypicalVariant v, std::uint64_t seed) noexcept {
+  if (v == TypicalVariant::ranges) return BoardSplit{4, 4};
+  if (v != TypicalVariant::large) return BoardSplit{};
+  constexpr BoardSplit kSplits[4] = {{8, 8}, {3, 5}, {32, 1}, {1, 32}};
+  return kSplits[(seed + 3) % 4];
+}
 
 /// bench_dampers' typical scene (BM_DamperTypical/0, DampedStrings): the piano's 468 strings (88
 /// keys, the table's unisons, two polarizations) in one StringLayout on a 300-mode, 32-row board
@@ -602,7 +626,11 @@ enum class TypicalVariant : std::uint8_t {
 ///   - efforts: string and board efforts at random samples (effort_events), seeded;
 ///   - nonfinite: the same, and a NaN effort on one string's hammer port at 3/4 of the run (quick
 ///     3,600, TSan 192, full 18,000): every value of the cluster is NaN from then on (the layout's
-///     per-segment path for a non-finite effort; Level 0 compares a NaN as a NaN).
+///     per-segment path for a non-finite effort; Level 0 compares a NaN as a NaN);
+///   - ranges: efforts' schedule with the board split 4 x 4 for the job path (typical_split), so that
+///     known efforts on the board's rows land in its range units;
+///   - large: the same on a board of kLargeBoardModes modes, split by the seed. Quick 1,600 samples,
+///     TSan 128, full 12,000 (its board costs eleven times typical's).
 template <class T>
 class TypicalScene final : public Scene<T> {
  public:
@@ -610,13 +638,16 @@ class TypicalScene final : public Scene<T> {
                                          std::uint64_t seed) {
     auto s = std::unique_ptr<TypicalScene>(new TypicalScene());
     s->name_ = name;
+    const bool large = v == TypicalVariant::large;
     s->ds_ = std::make_unique<DampedStrings<T>>(
         piano_strings(true), kRows, true, 0.0,
-        v == TypicalVariant::rows ? StringOrder::by_row : StringOrder::source, kSceneParticipants);
+        v == TypicalVariant::rows ? StringOrder::by_row : StringOrder::source, kSceneParticipants,
+        typical_split(v, seed), large ? kLargeBoardModes : DampedStrings<T>::kBoardModes);
     DampedStrings<T>& ds = *s->ds_;
     if (!ds.ok || !ds.cluster.prepared()) return nullptr;
     s->length_ = length;
     s->samples_ = length == Length::quick ? 4800 : length == Length::tsan ? 256 : 24000;
+    if (large) s->samples_ = length == Length::quick ? 1600 : length == Length::tsan ? 128 : 12000;
     std::vector<Event>& ev = s->events_;
     if (v == TypicalVariant::pedal) {
       if (length == Length::tsan) {
@@ -631,7 +662,7 @@ class TypicalScene final : public Scene<T> {
             ev.push_back(Event{t0 + 960 + 32 * j, EventKind::pedal, 0, 0, (j + 1) / 16.0});
         }
       }
-    } else if (v == TypicalVariant::efforts || v == TypicalVariant::nonfinite) {
+    } else if (v != TypicalVariant::plain && v != TypicalVariant::rows) {  // the variants with efforts
       Draw d(seed);
       const auto damped = [&ds](int str) { return ds.placed[static_cast<std::size_t>(str)].dk.has_damper; };
       const int n = static_cast<int>(ds.strings.size());
@@ -705,15 +736,17 @@ class TypicalScene final : public Scene<T> {
 /// every string's first mode at velocity 1e-3. A sample: the cluster's step, the elements' drive
 /// into the FDN, its step, the mics' radiation. Quick 4,800, TSan 256, full 24,000; no events.
 /// wired_rows: the same strings sorted by host row (the vertical rows', then the horizontal ones').
+/// wired_ranges: wired with its board split 5 x 7 for the job path, uneven in modes (227) and ports, so
+/// that the elements' scatter runs inside every port range.
 template <class T>
 class WiredScene final : public Scene<T> {
  public:
-  static std::unique_ptr<Scene<T>> build(bool by_row, const char* name, Length length,
-                                         std::uint64_t /*seed*/) {
+  static std::unique_ptr<Scene<T>> build(bool by_row, const char* name, Length length, std::uint64_t /*seed*/,
+                                         BoardSplit split = {}) {
     auto s = std::unique_ptr<WiredScene>(new WiredScene());
     s->name_ = name;
     s->w_ = std::make_unique<PianoScaleWired<T>>(
-        230, 48, true, by_row ? StringOrder::by_row : StringOrder::source, kSceneParticipants);
+        230, 48, true, by_row ? StringOrder::by_row : StringOrder::source, kSceneParticipants, split);
     PianoScaleWired<T>& w = *s->w_;
     if (!w.ok || !w.tail.ready() || w.br.mics() < 1) return nullptr;
     s->length_ = length;
@@ -923,7 +956,13 @@ class SharedKeysScene final : public Scene<T> {
   static constexpr int kPorts = 3;  // hammer, pickup, damper
 
   static std::unique_ptr<Scene<T>> build(Length length, std::uint64_t /*seed*/) {
+    return build_split(length, "shared_keys", BoardSplit{});
+  }
+  /// As build, the board split for the job path as `split` says.
+  static std::unique_ptr<Scene<T>> build_split(Length length, const char* name, BoardSplit split) {
     auto s = std::unique_ptr<SharedKeysScene>(new SharedKeysScene());
+    s->name_ = name;
+    s->split_ = split;
     if (!s->init()) return nullptr;
     s->length_ = length;
     if (length == Length::tsan) {
@@ -948,7 +987,7 @@ class SharedKeysScene final : public Scene<T> {
     return s;
   }
 
-  [[nodiscard]] const char* name() const noexcept override { return "shared_keys"; }
+  [[nodiscard]] const char* name() const noexcept override { return name_; }
   bool apply(const Event& e) noexcept override {
     if (e.a < 0 || e.a >= kKeys) return false;
     switch (e.kind) {
@@ -1003,6 +1042,7 @@ class SharedKeysScene final : public Scene<T> {
     hc.host_ports = 2 * ModalBank<T>::kMaxPorts;
     hc.substep_groups = kKeys;
     set_participant_bound(hc, kSceneParticipants);  // the host's; the fast clusters' stay at the default
+    set_range_room(hc, split_);
     std::size_t bytes = StandinBoard::required_bytes(standin) + TwoAxisBridge<T>::required_bytes(d0, ne);
     int strings = 0;
     for (int k = 0; k < kKeys; ++k) {
@@ -1043,6 +1083,7 @@ class SharedKeysScene final : public Scene<T> {
       return false;
     if (host_.init(*arena_, hc, kSceneFs) != Status::ok) return false;
     const int ib = host_.add_bank(&br_.board());
+    if (!ask_split(host_, ib, split_)) return false;
     if (drv_.init(*arena_, host_, strings, kKeys) != Status::ok) return false;
     for (int k = 0; k < kKeys; ++k)
       if (!build_key(k, ib, d)) return false;
@@ -1154,6 +1195,8 @@ class SharedKeysScene final : public Scene<T> {
     caught_[k] = true;
   }
 
+  const char* name_ = "shared_keys";
+  BoardSplit split_;
   std::unique_ptr<HeapArena> arena_;
   StringKeySpec spec_[kKeys];
   typename Cluster<T>::Capacity fast_cap_[kKeys];
@@ -1523,6 +1566,22 @@ template <class T>
       {"shared_keys", &SharedKeysScene<T>::build},
       {"retune", &RetuneScene<T>::build},
       {"subnormal", &SubnormalScene<T>::build},
+      {"typical_ranges",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::ranges, "typical_ranges", l, s);
+       }},
+      {"wired_ranges",
+       [](Length l, std::uint64_t s) {
+         return WiredScene<T>::build(false, "wired_ranges", l, s, BoardSplit{5, 7});
+       }},
+      {"large_bank",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::large, "large_bank", l, s);
+       }},
+      {"shared_keys_ranges",
+       [](Length l, std::uint64_t) {
+         return SharedKeysScene<T>::build_split(l, "shared_keys_ranges", BoardSplit{3, 5});
+       }},
   };
   return entries;
 }
