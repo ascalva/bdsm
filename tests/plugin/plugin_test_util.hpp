@@ -1,28 +1,68 @@
 #pragma once
-// Helpers for the plugin-layer tests: a PM Piano processor made through JUCE's entry point,
-// host parameters set and read as plain values, and buffer peaks.
+// -- Tests / Plug-in helpers: a PM Piano as a host gets it, its settings, its parameters and its buffers ----
+// OBJECT:    what the plug-in layer's tests share: make_piano, a processor made through JUCE's entry point;
+//            SettingsFile, a thread settings file of the test's own; param, set_plain and plain, host
+//            parameters as plain values; and peak, the largest sample of a buffer.
+// INVARIANT: no test reads or writes the settings of whoever runs it: a processor from make_piano() looks for
+//            them in a file that is not there, until the test gives it one.
+// ENFORCED:  structural (make_piano is the tests' one way to a PM Piano); test: test_plugin_pool.cpp's
+//            settings case, which writes one and finds it unchanged.
+// SEE:       engine_processor.hpp (set_settings_file, settings_options); thread_settings.hpp (the entries).
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_data_structures/juce_data_structures.h>
 
 #include "engine_processor.hpp"
 #include "piano_plugin.hpp"
 
 namespace pm::plugin::test {
 
-/// A PM Piano processor from createPluginFilter(), as a host gets it.
+/// A PM Piano processor from createPluginFilter(), as a host gets it, but without the user's own thread
+/// settings: with none it takes the automatic number of threads.
 inline std::unique_ptr<EngineProcessor> make_piano() {
   std::unique_ptr<juce::AudioProcessor> p(createPluginFilter());
   auto* engine_processor = dynamic_cast<EngineProcessor*>(p.get());
   REQUIRE(engine_processor != nullptr);
   static_cast<void>(p.release());
+  engine_processor->set_settings_file(juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                          .getChildFile("pm-tests-without-settings.settings"));
   return std::unique_ptr<EngineProcessor>(engine_processor);
 }
+
+/// A thread settings file of the test's own, removed at the end.
+class SettingsFile {
+ public:
+  /// Not there yet: write() makes it.
+  SettingsFile() = default;
+  ~SettingsFile() { file_.deleteFile(); }
+  SettingsFile(const SettingsFile&) = delete;
+  SettingsFile& operator=(const SettingsFile&) = delete;
+
+  /// Its entries, in place of those before; an empty text leaves the entry out.
+  void write(const juce::String& threads, const juce::String& test_pool = {},
+             const juce::String& pool_report = {}) {
+    file_.deleteFile();
+    juce::PropertiesFile properties(file_, EngineProcessor::settings_options());
+    for (const auto& [name, text] : {std::pair{"threads", &threads}, std::pair{"test_pool", &test_pool},
+                                     std::pair{"pool_report", &pool_report}}) {
+      if (text->isNotEmpty()) properties.setValue(name, *text);
+    }
+    REQUIRE(properties.save());
+  }
+  /// Where it is.
+  [[nodiscard]] const juce::File& file() const noexcept { return file_; }
+
+ private:
+  /// A name no other file has.
+  const juce::File file_ = juce::File::createTempFile("settings");
+};
 
 /// The host parameter for `id`; fails the test if there is none.
 inline juce::RangedAudioParameter& param(const EngineProcessor& p, std::string_view id) {
@@ -55,6 +95,7 @@ inline float peak(const juce::AudioBuffer<float>& b, int ch, int from, int to) {
   return m;
 }
 
+/// Largest |sample| of the whole buffer.
 inline float peak(const juce::AudioBuffer<float>& b) {
   float m = 0.0F;
   for (int ch = 0; ch < b.getNumChannels(); ++ch) m = std::max(m, peak(b, ch, 0, b.getNumSamples()));
