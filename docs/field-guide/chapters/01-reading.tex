@@ -1,0 +1,716 @@
+\chapter{Introduction}
+\label{chap:reading}
+
+The usual way to make a computer sound like a piano is to record the notes of a real one and to play the
+recordings back. The PM Engine, the subject of this guide, plays no recordings. It describes a string by
+its length, its diameter, its tension and its stiffness, a soundboard by its wood, and a hammer by its mass
+and its felt, and from the laws of mechanics it computes how all these bodies move together when a key is
+struck. The sound follows from their motion, which is worked out sample by sample while the instrument is
+being played. The same machinery is meant to serve a grand piano, which may be prepared with objects
+placed on its strings, as well as a drum kit and a family of wind instruments. Each of them is to be played
+live, and each is to be able to take an audio signal, instead of a player's strokes, as the source of its
+excitation.
+
+The calculation has to follow a chain of causes that runs through the whole instrument. A hammer stays in
+contact with its strings for a few milliseconds, and all that time the force between the felt and the
+strings depends on how the strings are moving. Their motion depends in turn on the bridge over which they
+pass, the bridge moves with the soundboard, and through the soundboard every string of the instrument acts
+on every other. What reaches the listener is the sound that the board radiates, and it goes on long after
+the hammer has fallen back.
+
+Two difficulties stand in the way, and between them they shape the whole engine. The first is that the
+parts of an instrument act on one another without delay. A program that moved them one after another,
+each according to where its neighbors were one sample earlier, would add delays that the real instrument
+does not have, and such delays can feed energy into the model until the computation diverges. The forces
+between the parts have to be found together, within each sample, and in such a way that we can be certain
+that they never create energy. The second difficulty is the amount of work. As the engine models them,
+the strings of a piano have between them about 18\,300 modes of vibration. At a sample rate of 48~kHz a new
+sample is due every 20.8~$\mu$s, and within that time all the modes must be advanced and all the forces
+between the parts be found. A single core of the computer on which the engine is developed is not fast
+enough for that. The work of one sample must therefore be divided among several cores, and the result must
+not depend on the division.
+
+In this first chapter we sketch the engine as a whole and say what the reader is expected to know. We
+then settle the language of the guide: its units and notation, the tags that separate what has
+been built from what has only been designed, and the names that the project gives to its documents, its
+steps and its tests. The text describes the engine as it stood on 21 December 2026, at commit 328b571 of
+its repository~\cite{pmengine}. By then the parts of a piano, among them its strings, hammers, dampers
+and bridge and a simplified soundboard, had been built and tested, singly and in assemblies of up to
+sixteen keys. The complete instrument was still under construction, and the drums and winds existed only
+in plans and research.
+
+% ===================================================================================================
+\section{The engine in outline}
+\label{sec:rd-engine}
+
+The engine takes an instrument to be a collection of bodies that vibrate and act on one another, and it
+builds every instrument from the same few kinds of part. The bodies are called \emph{resonators}. A
+string is a resonator, and so are a soundboard, a drum head and the column of air in the bore of a wind
+instrument. Each of them can vibrate in a number of patterns, its \emph{modes}, each with its own
+frequency and rate of decay, and the engine represents a resonator as a bank of modes, with
+one damped oscillator for each.
+
+A resonator meets the rest of the instrument at its \emph{ports}. A port may be a point, such as the
+place where a hammer strikes a string, or a region whose points count with different weights. Two
+quantities are exchanged there, an \emph{effort} and a \emph{flow}. At the port of a solid body they are
+a force and a velocity, and at that of a column of air a pressure and a volume flow. In either case their
+product is the power that passes through the port, and because every coupling is expressed in these two
+quantities we shall be able to keep account of the energy of a whole instrument.
+
+What sets the resonators in motion is an \emph{exciter}: a hammer, a stick, a reed. An exciter senses the
+flows at the ports it touches and answers with efforts, according to its own state and to what the player
+does. What ties the parts to one another is a \emph{junction}, a relation between the efforts and flows
+of several ports. Two bodies glued together at a point are joined by a junction that gives them the same
+velocity there. The contact between a hammer and a string is a junction too, one in which the force grows
+as the felt is compressed and vanishes when the two come apart.
+
+Parts that are joined in this way form a \emph{solver cluster}, and a cluster is always solved as a
+whole. Each sample is computed in three phases. First every resonator works out how it would move if no
+new force acted on it. Then the engine finds all the forces in the cluster at once, namely those that
+make every junction hold. Finally the forces are applied, and every part moves forward by one sample. No
+force within a cluster is taken from the sample before, so the delays that we set out to avoid do not
+arise.
+
+An instrument built from such parts is an \emph{assembly}. Since the parts are the same for every
+instrument, an assembly consists mainly of data, a list of resonators with their ports and of the
+junctions between them. Before the instrument is played, this description is turned into a \emph{plan}, a
+fixed arrangement of arrays and precomputed matrices. While it is played, the thread that has to deliver
+the samples, the \emph{audio thread}, does nothing but carry the plan out. The slow part of the physics,
+such as finding the modes of a soundboard, belongs to the time before.
+
+The core of the engine, which does all this, is a C++20 library without dependencies. Around it there are
+tools written in Python, which render its sound to files and measure the result, and a plugin layer built
+with the JUCE framework, through which it is to be played inside a digital audio workstation. The first
+plugin is called PM Piano. The core can also share the work of each sample among several threads, and it
+is arranged so that the result is then the same, to the last bit, as that of a single thread.
+
+A small number of decisions stands behind this picture, and Table~\ref{tab:eng-settled} in the next
+chapter lists them all. The most consequential are that every resonator is described by its modes, that
+every coupling within a cluster is solved within the sample in which it acts, and that the rule which
+advances a mode keeps its frequency and its decay exact and at the same time lets us prove that an
+instrument assembled from passive parts cannot become unstable. Chapter~\ref{chap:engine} returns to the
+whole picture and fills it in.
+
+% ===================================================================================================
+\section{The reader and the approach}
+\label{sec:rd-who}
+
+The guide is written for anyone who wants to understand the engine thoroughly, whether in order to work
+on it, to build an instrument with it, or out of curiosity about how the sound of an instrument can be
+computed from its physics. We assume that the reader can read C++ and has had the mathematics of an
+undergraduate course in engineering or physics: calculus, linear algebra, ordinary differential equations
+and some numerical analysis. We do not assume any acquaintance with musical acoustics or concurrent
+programming, and we assume nothing about the project itself. What we need from these fields we explain
+when we come to it. Readers who want to go further will find the acoustics of instruments in the book of
+Fletcher and Rossing~\cite{fletcher1998}, the numerical methods in that of Bilbao~\cite{bilbao2009}, and
+the theory of concurrent programs in that of Herlihy and his coauthors~\cite{herlihy2020}.
+
+Whenever a mechanism is introduced we proceed in the same order. We begin with the physical or
+engineering problem that calls for it, write down a model and its equations, and derive from them the
+discrete form that the code computes. Where a choice had to be made, we give the alternatives and the
+reasons for which they were rejected. Only then do we turn to the code itself and to the checks that support
+it. The names and numbers that this last part involves would often interrupt the argument, and so they are
+set apart in boxes. A box headed ``In the code'' names the files, types and functions in which a mechanism is
+found. One headed ``How it is checked'' describes the tests and measurements behind it. Here and there a box
+headed ``Key idea'' puts into a few sentences something on which later chapters rely.
+
+% ===================================================================================================
+\section{The plan of the guide}
+\label{sec:rd-parts}
+
+The guide has four parts, and each of them builds on the ones before it (Figure~\ref{fig:rd-map}).
+Part~\ref{part:physics} develops the physical model. Chapter~\ref{chap:engine} makes a tour of the
+engine, follows a block of audio and a single sample through it, and fixes the vocabulary that the later
+chapters use. We then take the engine apart. Chapter~\ref{chap:modes} builds the modal resonator and the
+rule that advances it by one sample, and shows how a processor computes a large number of modes at once.
+Chapter~\ref{chap:strings} treats strings, and above all strings whose ends move, because that is how they
+are coupled to a bridge. It also explains how all the strings of a piano are stored and stepped together, and
+why the shortest hammer contacts are computed at a multiple of the sample rate.
+Chapter~\ref{chap:junctions} is about the forces between the parts and the way in which a cluster finds them
+all at once, those of the felt hammers and of the dampers included. Chapter~\ref{chap:board} describes the
+bridge, the soundboard and the radiation of sound.
+
+Part~\ref{part:piano} puts these pieces together. Chapter~\ref{chap:piano} assembles a piano and follows
+one of its notes from the key to the end of its sound. Chapter~\ref{chap:control} explains how the
+instrument is played and controlled, through MIDI and the pedals, through its parameters, and through its
+tuning.
+
+Part~\ref{part:parallel} is about computing the piano on several cores. Chapter~\ref{chap:exact} asks
+what it means for a parallel computation to be exact, and divides the work of a sample among threads in such
+a way that it is. Chapter~\ref{chap:pools} describes the threads that carry out the divided work, how they
+are woken, how they agree on who does what, and when they sleep. Chapter~\ref{chap:proving} shows how the
+claims made for the engine are tested, those of the physics as well as that of exactness, and how the tests
+are tested in their turn.
+
+Part~\ref{part:uses} begins with Chapter~\ref{chap:using}, a practical guide to building the engine and
+to rendering, analyzing and playing with it. Chapter~\ref{chap:beyond} looks past the piano to drums,
+wind instruments, microphones and other uses of the same core. Chapter~\ref{chap:numbers} explains where
+the numbers in this guide come from and how one of them can be judged and reproduced. The guide closes with
+a glossary (Appendix~\ref{app:glossary}), a map of the repository (Appendix~\ref{app:files}) and the
+references.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  ch/.style={draw=black!45, rounded corners=1pt, minimum width=2.4cm, minimum height=0.6cm,
+    font=\scriptsize, align=center, fill=white},
+  part/.style={draw=black!25, fill=black!3, rounded corners=2pt, inner sep=5pt},
+  dep/.style={-{Stealth[length=1.8mm]}, black!50, thick},
+  lab/.style={font=\scriptsize\bfseries, align=center, text width=3.4cm}]
+  % Part I
+  \node[ch] (c2) at (0,0) {2 The engine};
+  \node[ch] (c3) at (0,-0.8) {3 Modes};
+  \node[ch] (c4) at (0,-1.6) {4 Strings};
+  \node[ch] (c5) at (0,-2.4) {5 Junctions};
+  \node[ch] (c6) at (0,-3.2) {6 Board};
+  % Part II
+  \node[ch] (c7) at (3.9,0) {7 Piano};
+  \node[ch] (c8) at (3.9,-0.8) {8 Control};
+  % Part III
+  \node[ch] (c9) at (7.8,0) {9 Exactness};
+  \node[ch] (c10) at (7.8,-0.8) {10 Pools};
+  \node[ch] (c11) at (7.8,-1.6) {11 Proving};
+  % Part IV
+  \node[ch] (c12) at (11.7,0) {12 Using};
+  \node[ch] (c13) at (11.7,-0.8) {13 Beyond};
+  \node[ch] (c14) at (11.7,-1.6) {14 Numbers};
+  \begin{scope}[on background layer]
+    \node[part, fit=(c2)(c6)] (p1) {};
+    \node[part, fit=(c7)(c8)] (p2) {};
+    \node[part, fit=(c9)(c11)] (p3) {};
+    \node[part, fit=(c12)(c14)] (p4) {};
+  \end{scope}
+  \node[lab, above=1pt of p1.north] {Part I\\the physical model};
+  \node[lab, above=1pt of p2.north] {Part II\\the piano};
+  \node[lab, above=1pt of p3.north] {Part III\\the parallel engine};
+  \node[lab, above=1pt of p4.north] {Part IV\\uses and instruments};
+  \node[ch, minimum width=3cm] (c1) at (0,-4.4) {1 Introduction};
+  \draw[dep] (c1) -- (p1.south);
+  \draw[dep] (c2.east) -- (c7.west);
+  \draw[dep] (c7.east) -- (c9.west);
+  \draw[dep] (c9.east) -- (c12.west);
+\end{tikzpicture}
+\caption{The chapters by part, in reading order. Each part builds on the parts before it, and
+Chapter~\ref{chap:engine}, which treats the engine as a whole, leads into all of them.}
+\label{fig:rd-map}
+\end{figure}
+
+\subsection{Shorter paths}
+\label{sec:rd-paths}
+
+The chapters are written to be read in order. Most of them can also be taken up on their own once
+Chapter~\ref{chap:engine} has been read, since a chapter introduces its terms where it first needs them
+and the glossary collects them all. Readers with a particular aim may prefer one of the paths in
+Table~\ref{tab:rd-paths}.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.5cm}
+  >{\raggedright\arraybackslash}p{4.9cm} >{\raggedright\arraybackslash}X@{}}
+\toprule
+Aim & Chapters & What they offer \\
+\midrule
+A first reading & \ref{chap:engine}, \ref{chap:modes}, \ref{chap:piano}, \ref{chap:exact} and
+\ref{chap:using} & the engine, its basic part, the instrument, the standard that the parallel engine
+keeps, and how to run it \\
+The physics in full & \ref{chap:engine} to \ref{chap:board} in order, then \ref{chap:piano} & the
+complete derivations, each of which builds on the chapter before \\
+The parallel engine & the cluster and the schedule of a sample in \ref{chap:engine}, the kernels in
+\ref{sec:mod-simd}, then \ref{chap:exact}, \ref{chap:pools} and \ref{chap:proving} & what exactness requires,
+the threads that keep it, and the evidence \\
+Rendering and playing today & \ref{chap:using}, then \ref{chap:control} and \ref{chap:piano} & the tools
+as they are, and what stands behind them \\
+Judging a number, or a failing run & \ref{chap:numbers} and \ref{chap:proving}, with
+Appendix~\ref{app:files} & the conditions of a number, the tests, and the place of each file \\
+Deciding what comes next & \ref{chap:beyond} & to be read beside the open questions of the progress log
+(Section~\ref{sec:rd-sources}) \\
+\bottomrule
+\end{tabularx}
+\caption{Shorter paths through the guide.}
+\label{tab:rd-paths}
+\end{table}
+
+% ===================================================================================================
+\section{Units, precision and notation}
+\label{sec:rd-conventions}
+
+\subsection{Units and precision}
+\label{sec:rd-units}
+
+Inside the core every quantity is expressed in SI units, and the name of a variable ends with its unit. A
+frequency is called \code{freq_hz}, a tension \code{tension_n}, a mass \code{mass_kg} and a position
+\code{pos_m}. In the text we write the unit after the number, as in 48~kHz or 2.5~ms.
+
+The \emph{audio path}, by which we mean everything that is computed between the arrival of a note and the
+delivery of its samples, uses double precision, and so do the calculation of the coefficients and the
+tests. The first version of the engine advanced its modes in single precision, and
+Section~\ref{sec:eng-double} tells what led to the change. A single-precision build is still compiled and
+tested, as an option. In every build the samples leave the engine in single precision, the format of the
+programs that run plugins.
+
+\subsection{Notation}
+\label{sec:rd-notation}
+
+The mathematical notation is collected in Table~\ref{tab:rd-notation}, together with the names that the
+quantities have in the code. Time advances in steps of length $T = 1/\fs$, where $\fs$ is the sample
+rate. A superscript $+$ marks a quantity at the end of a step, and a quantity without a mark is taken at
+the start. A bar denotes the mean of the two, so that $\bar x = (x + x^+)/2$.
+
+Each mode $n$ of a resonator is a damped oscillator. Its state consists of two physical quantities, the
+coordinate $q_n$, which tells how far the mode is displaced, and the velocity $v_n = \dot q_n$. The mode
+is driven by the efforts at the ports, and the flow at a port is felt as a sum over the modes:
+\begin{equation}
+  \ddot q_n + 2\sigma_n \dot q_n + \omega_n^2 q_n = \frac{1}{m_n}\sum_p w_{pn}\, e_p,
+  \qquad f_p = \sum_n w_{pn}\, \dot q_n .
+  \label{eq:rd-mode}
+\end{equation}
+Here $e_p$ is the effort at port $p$ and $f_p$ the flow there, and the weight $w_{pn}$ is the value of
+the shape of mode $n$ at that port. The same weight appears in both equations, so a port that drives a
+mode strongly also feels it strongly. Chapter~\ref{chap:modes} takes these equations as its starting
+point.
+
+When time is divided into steps, the flows at the end of a step depend on the efforts applied during it
+in the simplest possible way. They are an affine function of the efforts, $f^+ = f_\text{free} + Y_0\, e$, in
+which $f_\text{free}$ is the flow that would be there without any new effort, and the matrix $Y_0$, the
+\emph{admittance}, tells how much each flow changes per unit of each effort. This relation is the
+\emph{port contract}. Everything that the engine does to couple one part to another is built on it, and
+Section~\ref{sec:eng-port-contract} explains it.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l l >{\raggedright\arraybackslash}X@{}}
+\toprule
+Symbol & Code & Meaning \\
+\midrule
+$T$, $\fs$ & \code{fs()} & the step $1/\fs$ [s] and the sample rate [Hz]; a bank stores $T/2$ as
+\code{half_T_} \\
+$q_n$, $v_n$ & \code{q}, \code{v} & mode $n$'s coordinate [m] and velocity $\dot q_n$ [m/s], a
+bank's two state columns \\
+$m_n$ & \code{mass} & modal mass [kg]; \code{mass_kg} where it is an argument \\
+$\sigma_n$ & \code{decay_per_s} & decay rate [1/s]: free motion decays as $e^{-\sigma_n t}$, and
+$T_{60} = 3\ln 10/\sigma_n$ \\
+$\omega_n$, $\omega_{dn}$ & & natural and damped angular frequency [rad/s],
+$\omega_n^2 = \omega_{dn}^2 + \sigma_n^2$ \\
+$\Sigma_n$, $\Omega_n$ & & the mapped parameters pole matching chooses so the discrete poles are
+exact (Section~\ref{sec:mod-poles}) \\
+$x_n$ & & $\omega_n T/2$, the bilinear rule's warp variable (Section~\ref{sec:mod-anchors}) \\
+$w_{pn}$ & & mode $n$'s shape at port $p$, the port's weight; a bank stores one weight column
+per port \\
+$e_p$, $f_p$ & \code{e}, \code{flow_end} & effort [N or Pa] and flow [m/s or m$^3$/s] at port
+$p$; $e_p f_p$ is power [W] \\
+$Y_0$ & \code{Y0} & the one-step admittance between ports, $\sum_n w_{pn} w_{qn} y_{0,n}$
+[m/(N\,s)] \\
+\bottomrule
+\end{tabularx}
+\caption{The notation used throughout. The names in the code are those of \texttt{modal\_bank.hpp},
+the file that defines the bank of modes.}
+\label{tab:rd-notation}
+\end{table}
+
+A few letters serve twice in the project's documents and have to be read by their context. With the index
+of a port, $f$ is a flow; with the index of a mode, or with a $0$, it is a frequency in hertz, as in the
+partials $f_n$ of a string. The letter $H$ stands for the stored energy wherever an energy balance is
+written down, whereas in the elimination of the strings from the equations of their bridge, and
+throughout the design of the piano and of the parallel engine, it counts the rows of the system that is
+left. Finally, $T$ is always the length of a step. The tension of a string is written $T_s$ in this guide,
+although the design document uses a plain $T$ for it.
+
+Some words have two meanings as well, and we keep them apart. The \emph{host} of a string is the
+resonator on which the string hangs, such as a soundboard, while the program that runs a plugin is always
+called the \emph{plugin host}. A \emph{cluster} is a solver cluster, a set of parts whose coupling is
+solved within the sample; a group of processor cores that share a cache is called a cluster of cores. A
+\emph{step} is a step in time, of length $T$, unless we are speaking of the project's plan, whose steps
+have names such as P3. A \emph{block} is a block of audio samples, unless it is called a kernel block,
+which is a group of modes in memory.
+
+% ===================================================================================================
+\section{The project and its documents}
+\label{sec:rd-sources}
+
+The engine is developed in a public repository, and nearly everything that this guide says about it can be
+traced to a document or a file there. It helps to know which documents these are and what authority each
+of them has (Figure~\ref{fig:rd-sources}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  doc/.style={draw=black!50, rounded corners=1pt, minimum width=2.6cm, minimum height=0.95cm,
+    font=\small, align=center, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, black!60},
+  note/.style={font=\scriptsize, text=black!65, align=center}]
+  \node[doc] (design) at (0,0) {DESIGN.md\\[-1pt]\scriptsize and the ADRs};
+  \node[doc] (code) at (4.35,0) {The code\\[-1pt]\scriptsize core, tools, plugin};
+  \node[doc] (tests) at (8.7,0) {Tests, checks\\[-1pt]\scriptsize ctest, pytest, CI};
+  \node[doc] (prog) at (13.05,0) {PROGRESS.md\\[-1pt]\scriptsize status, numbers};
+  \draw[arr] (design) -- node[note, above] {decides} (code);
+  \draw[arr] (code) -- node[note, above] {checked by} (tests);
+  \draw[arr] (tests) -- node[note, above] {recorded in} (prog);
+  \draw[arr] (prog.north) -- ++(0,0.55) -| node[note, pos=0.25, above]
+    {open questions; their answers become ADRs or amend them} (design.north);
+  \node[doc, draw=blue!45, fill=blue!3, minimum width=5.6cm] (guide) at (6.525,-1.95)
+    {This field guide\\[-1pt]\scriptsize explains and points; decides nothing};
+  \foreach \t in {design, code, tests, prog}
+    \draw[arr, dashed, blue!50] (guide.north) -- (\t.south);
+\end{tikzpicture}
+\caption{The documents of the project. The design document and the decision records say what is to be
+built, the code builds it, the tests check the code, and the progress log records the state of the work,
+the numbers and the open questions, whose answers become decision records or amend them. This guide
+explains all four and decides nothing.}
+\label{fig:rd-sources}
+\end{figure}
+
+\paragraph{The design document.} What the engine is meant to be is laid down in \file{docs/DESIGN.md}. The
+document describes the instruments, states the contract between the parts, fixes the decisions on which
+everything else depends, and lists the tests to be passed and the order of the work. The project treats
+it as its source of truth, and none of its decisions is changed informally.
+
+\paragraph{The decision records.} A change to the design is first argued in writing, in an
+\emph{architecture decision record}, or ADR for short. The records are numbered documents in the folder
+\file{docs/adr/}. Each of them describes the situation that calls for a decision, derives what it
+proposes, weighs the alternatives, and lists the questions that have to be answered before the proposal
+can be adopted; the answers are added when they have been given. An accepted record amends the design
+document. It contains replacement text for the lines that it changes, and this text is put in place when
+the record is accepted or soon afterward. Five records had been accepted at the time of writing
+(Table~\ref{tab:rd-adrs}).
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X l@{}}
+\toprule
+ADR & Title and scope & Accepted \\
+\midrule
+0001 & Numerical core: the port contract, the pole-matched mode update, Craig-Bampton coupling,
+linear junctions, the Hunt-Crossley contact, energy audits, sleep and wake & 2026-12-01 \\
+0002 & Piano assembly (M3): string sleep, the two-axis bridge, high-band loading, top-octave
+sub-stepping, the benchmark gate, M3's scope and tests & 2026-12-05 \\
+0003 & Parallel engine: multi-core and SIMD from the math up (M3): what ``exact'' means, the
+row-partitioned step, the job protocol, the pools, the SIMD layer, budgets, the M3 order of work
+& 2026-12-07 \\
+0004 & The full modal board (M3): every board mode to $0.45\,\fs$ replacing the high-band elements
+and the feedback delay network & 2026-12-07 \\
+0005 & Modes driven away from their poles (the core ADR): the exactness anchors that set each
+mode's level & 2026-12-07 \\
+\bottomrule
+\end{tabularx}
+\caption{The accepted decision records.}
+\label{tab:rd-adrs}
+\end{table}
+
+\paragraph{The code.} The code shows what has been built. When it differs from a decision record, it is
+the code that tells us what exists, and we point out the difference. The decision is not overruled by it,
+however, and stands until another record changes it. The code is also meant to be read alongside this
+guide. By the project's documentation standard, \file{docs/CODE-DOCS.md}, a file opens with a header of
+four fields that name the object it describes, the invariants that hold for it, the means by which they
+are enforced and the places where more can be found (OBJECT, INVARIANT, ENFORCED, SEE). An overview
+follows that teaches the model, the mathematics and the flow of the computation. Banners divide the file
+into sections, every type, field and function has its own comment, and wherever a step could puzzle
+its reader the reason for it is given. Not every file has been brought to this standard. Those of the
+cluster, the strings, the test assemblies, the job protocol and the pools have been, and they are the best
+places to begin reading. The example that the standard itself recommends is
+\file{core/include/pm/resonators/modal_bank.hpp}.
+
+\paragraph{The progress log.} What happened, and when, is recorded in \file{docs/PROGRESS.md}, with the
+newest entries first. An entry describes one milestone or one step, with its state, its tests and their
+numbers, its benchmarks, the questions it leaves open, and the sound files that it produced for
+listening. The log also keeps a numbered list of open questions that concern the project as a whole,
+thirty of them at the time of writing, and enters the answer and its date once there is one. Unless an
+entry says otherwise its numbers were measured at a sample rate of 48~kHz on one computer, which we call the
+\emph{reference machine}. It is an Apple M2 Pro with eight performance cores, in two clusters of four, and
+four efficiency cores, under macOS 27 and with Apple clang 21.
+
+\paragraph{The plans.} Larger pieces of work are planned in writing before they are begun. A plan divides
+the work into numbered parts and raises further questions, whose answers are recorded in the progress
+log and, where they change the design, in a note added to the decision record concerned. The plans are
+kept with other working material in the folder \file{artifacts/}, which is not part of the public
+repository, and we refer to them only where a public document does so.
+
+Two further files stand at the root of the repository, \file{CLAUDE.md}, which holds the working rules of
+the project, and \file{README.md}, which gives the commands for building, testing and rendering.
+Appendix~\ref{app:files} describes the rest of the tree. Secondary documents such as the README, and the
+comments in configuration files too, can fall behind the code, and where one of them contradicts it, the
+code shows what exists. This guide has no authority of its own either. It explains the documents and the
+code, and where it departs from the design, the design stands.
+
+% ===================================================================================================
+\section{The status tags}
+\label{sec:rd-status}
+
+The engine was still growing when this guide was written, and a good part of what we describe had been
+designed but not yet programmed. To keep the two apart we use four tags, which Table~\ref{tab:rd-tags}
+defines. They describe the branch \code{main} of the repository at commit 328b571.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}p{5.2cm}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+Tag & Meaning & Examples \\
+\midrule
+\built & in the code and tested on \code{main} & the modal bank with its pole-matched modes (milestone
+M1); a cluster's parallel job path on rows (step P3.3) \\
+\designed & in an accepted ADR or an approved plan, not built & string sleep (ADR-0002, section 3; step
+A4); the full modal board (ADR-0004) \\
+\planned & named in a plan or among the milestones of the design document, not designed in detail &
+tension modulation (M4); membranes and snare wires (M7) \\
+\research & studied or wanted, outside the sequence of milestones & the research on drums and winds of
+13 December 2026, whose implementation waits for decision records of its own \\
+\bottomrule
+\end{tabularx}
+\caption{The four status tags.}
+\label{tab:rd-tags}
+\end{table}
+
+A chapter says near its beginning, in a sentence, how much of its subject has been built. After that a
+tag appears only where a mechanism is in a different state from what the reader would then expect, and in
+tables and figures that compare several. The tenses follow the same distinction. When we write that
+something is done or computed in a certain way, it exists and has been tested. Of what has only been
+designed we say that it will be done, or that the design calls for it.
+
+Work that has not reached \code{main} counts as not built, even when it is well advanced on a separate
+branch. At commit 328b571 this was so for two pieces of the parallel engine. One is the division of the
+board, of the sub-stepped keys and of the output into units of parallel work, and the other is the pool of
+real-time threads. Both are therefore called designed. A mechanism may also be in two states at once, and
+then the text says which part of it is in which. The \emph{anchors} of Chapter~\ref{chap:modes}, which
+correct the level of a mode that is driven away from its own frequency, are an example: the gain of one of
+them is already applied at the ports of the dampers, while another, which corrects the mass of the mode, has
+not been built yet.
+
+% ===================================================================================================
+\section{Milestones, steps and tests}
+\label{sec:rd-names}
+
+Like most projects of some length, this one has given short names to its pieces of work, and its
+documents and its code use them freely. We avoid them in the running text where we can. The notes at the
+ends of the chapters, the tables and some of the figures need them, however, and so we collect them here.
+
+\subsection{Milestones}
+\label{sec:rd-milestones}
+
+The design document builds the engine from the bottom up in twelve milestones, M0 to M11, and calls for a
+review after each (Table~\ref{tab:rd-milestones}). One change to the original order explains the shape of
+this guide. Computing on several cores and with vector instructions had been left to the last milestone.
+When it became clear that a piano of the intended accuracy would not fit on one core, this work was
+brought forward into M3, the milestone that builds the piano, and that is why the parallel engine of
+Part~\ref{part:parallel} belongs to the same milestone as the instrument of Part~\ref{part:piano}.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.45cm}
+  >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{3.9cm} l@{}}
+\toprule
+Milestone & Scope (shortened) & Definition of done & Status \\
+\midrule
+M0 Scaffold & repository, CMake presets, CI, sanitizer jobs, Cortex-M7 compile job, pybind11
+module, render skeleton, test frameworks & CI green; \code{pmrender} writes a silent WAV; ADR-0001
+merged & done \\
+M1 Modal core & the modal bank, the port contract, rigid and spring-damper junctions, the
+Craig-Bampton port, energy audits, sleep and wake & T1, T2, T4, T5 & done \\
+M2 Contact and first string & Hunt-Crossley contact, hammer, stiff string with two polarizations on
+one bridge segment of a lumped board, telemetry, analysis tools & T3, T6, T7; T8 on one string &
+done \\
+M3 Piano v0 & 88 keys, dampers and pedals, explicit bridge on the analytic board stand-in, case
+noise, MIDI, PM Piano, the parallel cluster step, the SIMD layer, worker pools & T9, T18, the piano
+part of T19, T21; tested in Live & in progress \\
+M4 Control & parameter tiers, control-rate recompute, plan compiler and swap, modulation, host
+parameters, tuning, string tension modulation & T10; tension automation in Live without clicks &
+planned \\
+M5 Resonator mode & injection modes, PM Resonator FX, input conditioning & T11; Live routing
+verified & planned \\
+M6 Preparations & fixed, rattle, buzz, between-unison, damping patch & T12 & planned \\
+M7 Percussion v0 & membranes, cavities, sticks, snare wires, hi-hat, linear cymbal, kit air, mic
+matrix, PM Kit & T13, T14, T15 & planned \\
+M8 Cymbal spike & nonlinear modal core and high-frequency wash, judged blind against the fallback &
+T16, or an ADR keeps the fallback & planned \\
+M9 Winds & bores by vector fitting, reed, lip and jet exciters, breath, voice pool, organ, PM Winds
+& T17 & planned \\
+M10 Materials and calibration & FEM tables, lid and mic radiation, calibration, phantom partials &
+the targets its ADR sets & planned \\
+M11 Ship & x86 SIMD tuning, wider threading, CLAP host pools, HQ mode, WebView UI, presets, signing
+& budgets met; release checklist & planned \\
+\bottomrule
+\end{tabularx}
+\caption{The milestones of the design document and their status at commit 328b571.}
+\label{tab:rd-milestones}
+\end{table}
+
+\subsection{Steps}
+\label{sec:rd-steps}
+
+The work of M3 is cut into steps, each of which has a letter and a number. The letter shows which
+decision record defines the step (Table~\ref{tab:rd-steps}). Large steps are divided once more in the
+plans, so that P3.3, for example, is the third part of step P3.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X
+  >{\raggedright\arraybackslash}p{4.4cm}@{}}
+\toprule
+Label & What it names, and where & Status at 328b571 \\
+\midrule
+I1--I8 & M3's steps that did not wait for ADR-0002 (its section 8.4): the plugin scaffold, the
+control layer, CI's plugin job, the Python piano scenes, the board stand-in, the high-band FDN
+tail, the case bank with the action impactors, the safety limiter & all built \\
+L & the contiguous-mode layout of the strings (ADR-0002 section 2) & built \\
+A1--A9 & M3's assembly steps (ADR-0002 section 8.4, in ADR-0003 section 9.1's order): A1 two-axis
+bridge, A2 host update service, A3 dampers, A4 string sleep, A5 piano builder, A6 top-octave
+sub-stepping, A7 bindings, \code{pmrender} and the M3 tests, A8 T19 and budgets, A9 the plugin on
+the engine & A1, A2, A3, A6 built; the rest not \\
+P1--P6 & the parallel engine's steps (ADR-0003 section 9.1): P1 the exactness and measurement
+harness, P2 the serial path made smaller, P3 the executor and job protocol, P4 schedule S2, P5 the
+SIMD layer, P6 the pools & P5 built; P1.1a, P3.1--P3.3, P3.5's range kernels, P6.0--P6.1 built;
+P3.4 and P6.2 in progress \\
+P3.3 etc. & a sub-step of a step, numbered in its plan (P3-plan.md, P6-plan.md) & as above \\
+G, G3 & the acceptance of ADR-0002 and of ADR-0003 & done \\
+L-steps & Level-1 changes (Chapter~\ref{chap:exact}), each made only after it has been approved &
+one approved and merged (P5b's signed zeros) \\
+\bottomrule
+\end{tabularx}
+\caption{The step families of M3.}
+\label{tab:rd-steps}
+\end{table}
+
+\subsection{Tests and other labels}
+\label{sec:rd-labels}
+
+The acceptance tests of the design document are numbered T1 to T22 (Table~\ref{tab:rd-tests}), and the
+definitions of done of the milestones M1 to M9 name the tests that each of them has to pass.
+Chapter~\ref{chap:proving} describes the tests themselves. Table~\ref{tab:rd-other} explains the other
+labels that occur in the notes and in the code.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}l l l@{\hspace{2.2em}}l l l@{}}
+\toprule
+ID & Test & Milestone & ID & Test & Milestone \\
+\midrule
+T1 & Modal bank accuracy & M1 & T12 & Preparation & M6 \\
+T2 & Energy conservation & M1 & T13 & Membrane & M7 \\
+T3 & Energy balance with contacts & M2 & T14 & Snare & M7 \\
+T4 & Stability fuzz & M1 & T15 & Hi-hat & M7 \\
+T5 & Real-time safety & M1 & T16 & Cymbal & M8 \\
+T6 & String partials & M2 & T17 & Reed & M9 \\
+T7 & Hammer contact & M2 & T18 & Plugin validation & M3 \\
+T8 & Velocity timbre & M2 & T19 & Performance & M3 (piano part) \\
+T9 & Sympathetic resonance & M3 & T20 & Golden renders & (across commits) \\
+T10 & Tension sweep & M4 & T21 & Thread-count invariance & M3 \\
+T11 & Resonator mode & M5 & T22 & Mode anchors & (ADR-0005) \\
+\bottomrule
+\end{tabular}
+\caption{The acceptance tests and the milestone that first requires each.}
+\label{tab:rd-tests}
+\end{table}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.6cm}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+Label & Meaning \\
+\midrule
+Open question $n$ & the $n$th question in the list that the progress log keeps for the whole project,
+numbered 1 to 30 at commit 328b571 \\
+Q$n$ & question $n$ of one decision record or one plan \\
+B1 to B37 & the gaps between the design document and a piano that can be built, as the specification map
+behind ADR-0002 found them (its section 8.3). The code calls the list the spec map, as in ``spec map
+B26'' \\
+Level 0, Level 1 & ADR-0003's classes of change: results that are bit-identical, and the same equations
+rounded differently (Chapter~\ref{chap:exact}) \\
+S1, S2, S3 & ADR-0003's three schedules of a parallel sample \\
+L0, A, B, B$'$, O & ADR-0004's forms of the board's arithmetic. L0 is the way of splitting one large bank
+that keeps Level~0, and is not to be confused with Level~0 itself \\
+R1 to R12 & the rules of the job protocol (\file{core/include/pm/rt/job.hpp}) \\
+Mutants M1, M2, \dots{} and W1 to W6 & defects planted on purpose, which a named check must catch
+(\file{scripts/mutants/}). Mutant M3 has nothing to do with milestone M3 \\
+Leg A, Leg B & the two halves of the check of Level~0 (Chapter~\ref{chap:proving}) \\
+Round & one pass of an adversarial review, in which independent reviewers try to break a step before it
+is merged \\
+\bottomrule
+\end{tabularx}
+\caption{Other labels.}
+\label{tab:rd-other}
+\end{table}
+
+% ===================================================================================================
+\section{Sources and citations}
+\label{sec:rd-citing}
+
+The running text of a chapter says how things are and why. Where a statement comes from is told at the
+end of the chapter, under the heading ``Notes and sources'', which follows the order of the chapter and
+points back to its sections. Published works are the exception and are cited where they are used, by a
+number that refers to the list at the end of the guide.
+
+The notes refer to a decision record by its number and section, as in ``ADR-0001, section 2.2'', which is
+the section on pole matching. The questions of a record are numbered as well. Question Q12 of ADR-0003,
+for example, asked whether the design of the parallel engine should already provide for the physics of the
+later milestones, and when it was answered the record was accepted. An ``open question'' without further
+qualification is one of the numbered questions of the progress log, and since a number alone says little
+we add its subject, as in ``open question 23, on the precision of the audio path''. The entries of the
+progress log are cited by their title and date, commits by the first digits of their hash, such as
+328b571, and pull requests by their number, such as PR~\#19.
+
+The code is cited by name. A file is given by its path from the root of the repository, such as
+\file{core/include/pm/rt/job.hpp}, a type or a function by its identifier, such as \code{ModalBank} or
+\code{Cluster::prepare()}, and a test by its title in quotation marks with the file that contains it, such
+as ``bank energy balance is exact per step in double, 1 to 16 ports'' in
+\file{tests/cpp/test_modal_bank.cpp}. We give no line numbers, since they go out of date with the next
+edit. Short excerpts of code are copied from the repository without change, and the text says from which
+file they come.
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:rd-summary}
+
+The PM Engine computes the sound of an instrument from the motion of its parts. Its resonators are banks
+of modes, joined at ports through which they exchange efforts and flows, and all the forces between parts
+that are directly coupled are found together within each sample. The rest of the guide derives this model,
+assembles a piano from it, and shows how the work of a sample can be shared among several cores without
+changing the result.
+
+Throughout we use SI units, the notation of Table~\ref{tab:rd-notation} and, for everything that is
+computed inside the engine, double precision. Where something that we describe has not been built, the
+tense of the text or a tag says so. The notes at the end of each chapter lead from its statements to the
+documents of the project, in which the decisions and the measurements have their authoritative form.
+
+\begin{notes}
+The aims of the engine are stated in DESIGN.md under ``Product summary'', which puts it into one sentence:
+one modal physics engine, whose C++ namespace is \code{pm}, drives instrument assemblies built from the
+same parts, namely resonators with ports, exciters, and junctions solved every sample. The number of
+string modes is from its section ``Strings''. The cost of the piano on one core is discussed, with its
+sources, in Section~\ref{sec:eng-budget-now}. Milestones M0 to M2 were reviewed and merged into
+\code{main} on 1 December 2026 (PR~\#1), and M3, ``Piano v0'', was in progress at commit 328b571, dated
+21 December 2026.
+
+The convention on units is in DESIGN.md, ``Conventions''. The sources of what is said about precision are
+given in the notes to Chapter~\ref{chap:engine}.
+
+The notation is that of ADR-0001 and of \file{core/include/pm/resonators/modal_bank.hpp}. The mode
+equation~\eqref{eq:rd-mode} is DESIGN.md's, and that the state of a mode is stored as $(q, \dot q)$ and
+never as the memories of a filter is a core rule of CLAUDE.md. The port contract is section 1 of ADR-0001,
+the mapped parameters $\Sigma_n$ and $\Omega_n$ of pole matching are introduced in its section 2.2, and
+the warp variable $x_n$ is ADR-0005's. The letter $H$ is an energy in the balances of ADR-0001 and a
+number of rows in its section 3.4, in ADR-0002 and in ADR-0003, and it is ADR-0002 that writes $T_s$ for
+the tension of a string.
+
+DESIGN.md is dated 29 November 2026. That it is the source of truth, and that its decisions change only
+through an approved ADR, is laid down at the top of CLAUDE.md, which also prescribes the form of an entry in
+PROGRESS.md. The ADRs run from \file{docs/adr/0001-numerical-core.md} to
+\file{docs/adr/0005-modes-away-from-poles.md}. An example of an amendment is ADR-0005, whose acceptance
+commit applied its section 8. It changed DESIGN.md's settled decision on the discretization of a mode and
+added the test T22. The texts of ADR-0002 went into DESIGN.md on 6 December 2026, a day after its
+acceptance, and the text with which ADR-0003 is to replace the table of budgets is still to be written. The
+files on which step P3.3 built were brought to the documentation standard under the entry ``Documentation
+pass 1'' of PROGRESS.md, and the test assemblies and the pools with steps P3.3 and P6.1. The two plans most
+often mentioned are those of step P3, on the executor and the
+job protocol (\file{artifacts/m3/p3/P3-plan.md}), and of step P6, on the pools
+(\file{artifacts/m3/p6/P6-plan.md}); their questions are answered in PROGRESS.md under open questions 29 and
+30. At commit 328b571 README.md still listed a preset \code{macos-universal}, which had been removed from
+\file{CMakePresets.json} when Intel Macs were dropped on 13 December 2026 (open question 27); the README
+that accompanies this guide no longer does.
+
+The two pieces of work of Section~\ref{sec:rd-status} that were on separate branches are steps P3.4
+and P6.2. The anchors are defined in ADR-0005; the gain already in use is its resonance anchor, and the
+corrected mass belongs to its static anchor. Multi-core and SIMD work was moved from M11 to M3 on
+6 December 2026. The core's executor interface and the job protocol, to which many labels of
+Table~\ref{tab:rd-other} belong, are described in ADR-0003, section 5.2, and the way of citing follows
+section 8 of CODE-DOCS.md.
+\end{notes}

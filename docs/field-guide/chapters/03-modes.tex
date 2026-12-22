@@ -1,0 +1,2025 @@
+\chapter{Modes}
+\label{chap:modes}
+% Chapter 3: modes. The continuous mode, the physical state, the trapezoidal update, pole matching, the
+% energy balance, the port quantities, the anchors, the bank, the kernels and the SIMD layer, and the
+% floating-point care. Sources: ADR-0001 1-3, 5.1, 6, 8, 9; ADR-0002 2, 3, 5.3-5.7; ADR-0003 2, 6, 15.3;
+% ADR-0004 6.9; ADR-0005; DESIGN.md; docs/PROGRESS.md; the code and the tests at 328b571. The notes at
+% the end trace each section.
+
+Strike a bell, a drum or a stretched string, and the motion that follows looks complicated. It can
+nevertheless be taken apart into simple pieces. Each piece is a pattern in which the whole body
+swings at a single frequency while its amplitude dies away, and each goes its own way without
+disturbing the others. These patterns are the normal modes of the body, and it is through them that
+the engine describes the resonators of an instrument. A string, a soundboard, a hammer and the case
+of a piano are all banks of modes, and they differ only in the numbers those banks hold.
+
+In this chapter we build such a bank from the bottom up. We begin with a single mode in continuous
+time and ask what to store as its state. We then derive the rule that advances it by one sample, and
+show that this rule reproduces the frequency and the decay of the mode exactly and obeys an energy
+balance of its own. The frequency and the decay describe a mode that rings by itself, however. How
+strongly it responds when it is driven is a separate question, and the answer leads to the anchors
+of Section~\ref{sec:mod-anchors}, which are to set the level of every mode. The second half of the
+chapter is about computing many modes at once: how a bank arranges them in memory, how its kernels,
+the loops that run over the modes, advance several of them with one instruction, and what care is
+needed for the floating-point results to agree, bit for bit, whichever thread computes them. At the
+time of writing the bank and its kernels are built and tested. Of the anchors only one is in use,
+the factor applied at the ports of the dampers, and the others exist as a design.
+
+We write $T = 1/\fs$ for the length of a step, where $\fs$ is the sample rate. A superscript $^+$
+marks a quantity at the end of a step, and a quantity without one is taken at the start. A bar
+denotes the mean of the two, so that $\bar x = (x + x^+)/2$. The word \emph{bank} always means a
+modal resonator.
+
+% ===================================================================================================
+\section{A body as a sum of modes}
+\label{sec:mod-why}
+
+\subsection{From the body to its modes}
+\label{sec:mod-body}
+
+Consider a body whose vibrations are small enough to be linear: a string, a membrane, a plate, or
+the air in a bore. Let $y(x,t)$ be its displacement at the point $x$ and the time $t$. The theory of
+linear vibration \cite{fletcher1998,bilbao2009} tells us that the body has normal modes, shapes
+$\phi_n(x)$ in each of which all its parts vibrate at one frequency, and that any motion it can make
+is a sum of them,
+\begin{equation}
+  y(x, t) = \sum_n \phi_n(x)\, q_n(t).
+\end{equation}
+The coefficient $q_n(t)$, the \emph{modal coordinate}, tells us how much of the $n$th shape is
+present at time $t$. The decomposition is useful because the shapes are orthogonal with respect to
+the mass and the stiffness of the body. When we project the equation of motion onto one of them, the
+contributions of all the others vanish, and what is left is the equation of a single damped
+oscillator.
+
+These oscillators do not act on one another, but the rest of the instrument acts on all of them. It
+does so at particular places, which we call \emph{ports}. At port $p$ the outside world applies an
+\emph{effort} $e_p$ and meets a \emph{flow} $f_p$; if the port is a point on a string, the effort is
+a force and the flow is the velocity of the string at that point. How strongly the port is coupled
+to mode $n$ is expressed by a weight $w_{pn}$, the value of the mode's shape at the port. A force
+applied at a node of a mode, for example, does not move that mode at all, because the weight there
+is zero. With $v_n = \dot q_n$ for the velocity of mode $n$, the whole bank is described by
+\begin{equation}
+  m_n\bigl(\ddot q_n + 2\sigma_n \dot q_n + \omega_n^2 q_n\bigr) = u_n, \qquad
+  u_n = \sum_p w_{pn}\, e_p, \qquad
+  f_p = \sum_n w_{pn}\, v_n .
+  \label{eq:mod-continuous}
+\end{equation}
+The generalized force $u_n$ gathers the efforts at all the ports into one force on mode $n$, and the
+flow $f_p$ gathers the velocities of all the modes into the one velocity seen at port $p$. The
+symbols and their units are as follows.
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Symbol & Meaning \\
+\midrule
+$q_n$, $v_n = \dot q_n$ & the mode's coordinate [m] and its velocity [m/s] \\
+$m_n$ & the modal mass [kg], for the chosen normalization of the shape \\
+$\sigma_n$ & the decay rate [1/s]: free motion decays as $e^{-\sigma_n t}$, and $T_{60} = 3\ln 10/\sigma_n$ \\
+$\omega_n$ & the natural angular frequency [rad/s] \\
+$w_{pn}$ & mode $n$'s shape at port $p$: dimensionless at a point port \\
+$e_p$ & the effort at port $p$ [N at a point port], one value per step: its mean over the step \\
+$u_n$ & the generalized force on mode $n$ [N] \\
+$f_p$ & the flow at port $p$ [m/s at a point port] \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The damping is modal, which means that each mode has a decay rate of its own, measured or fitted.
+For the strings of the piano we use the fit $\sigma_n = b_1 + b_2\omega_n^2$, with a pair of
+constants for every note. The decay time $T_{60}$ says the same thing in the language of acoustics.
+It is the time in which the amplitude falls by 60~dB, to a thousandth of what it was. The weights
+are the mode shapes evaluated where the port is. At a point on a string of length $L$ the weight is
+$\sin(n\pi x/L)$, and at a point on a circular membrane of radius $a$ it is $J_m(j_{mn}
+r/a)\cos(m\theta)$, where $j_{mn}$ is the $n$th zero of the Bessel function $J_m$. A port need not
+be a point, however. The felt of a hammer or of a damper covers a short length of the string, and
+its weight is the shape averaged over that length, while a port that moves a volume of air takes the
+integral of the shape over its area. The modal mass, finally, depends on how the shapes are
+normalized. For the sine shapes of a string it is $m_n = \mu L/2$, half the mass of the string,
+where $\mu$ is the mass per unit length.
+
+\begin{example}[The stiff string]
+A piano string resists bending as well as stretching, and this raises its \emph{partials}, the
+frequencies of its modes, above the harmonic series. For a string with tension $T_s$, Young's
+modulus $E$ and diameter $d$ they lie at $f_n = n f_0\sqrt{1 + Bn^2}$, with $f_0 =
+\frac{1}{2L}\sqrt{T_s/\mu}$ and $B = \pi^3 E d^4/(64\,T_s L^2)$. In a modal bank each partial is one
+entry of a table, with its own frequency, decay, mass and weights, so a stretched partial costs no
+more to compute than a harmonic one. We return to the stiff string in Chapter~\ref{chap:strings}.
+\end{example}
+
+\subsection{Reciprocity and energy}
+\label{sec:mod-reciprocity}
+
+The weight $w_{pn}$ appears twice in \eqref{eq:mod-continuous}. Through it an effort at port $p$
+drives mode $n$, and through it the velocity of mode $n$ is felt at port $p$. This symmetry is
+called \emph{reciprocity}, and its first consequence concerns power. The power delivered through the
+ports is
+\begin{equation}
+  \sum_p e_p f_p = \sum_p e_p \sum_n w_{pn} v_n = \sum_n u_n v_n ,
+\end{equation}
+which is the power that the generalized forces deliver to the modes, so nothing is gained or lost in
+passing from the ports to the modes and back. Reciprocity is also the reason why the one-step
+admittance of Section~\ref{sec:mod-ports} is a symmetric matrix.
+
+We can now follow the energy of the bank. It is the sum of the kinetic and potential energies of the
+modes,
+\begin{equation}
+  H = \sum_n \frac{m_n}{2}\bigl(v_n^2 + \omega_n^2 q_n^2\bigr) \quad\text{[J]},
+\end{equation}
+and if we multiply the equation of motion of each mode by its velocity $v_n$ and add the results, we
+find the rate at which it changes:
+\begin{equation}
+  \frac{\dd H}{\dd t} = \sum_n v_n\bigl(m_n\dot v_n + m_n\omega_n^2 q_n\bigr)
+  = \sum_p e_p f_p - \sum_n 2\sigma_n m_n v_n^2 .
+\end{equation}
+The first term is the power that enters through the ports. The second is the power lost to damping,
+which can only lower the energy. The discrete update that we derive in the following sections keeps
+an exact counterpart of this balance, and it is this counterpart that will let us argue about the
+stability of a whole instrument from the properties of its parts.
+
+\subsection{Why the engine is modal}
+\label{sec:mod-gives}
+
+There are other ways to compute a vibrating body. Digital waveguides \cite{smithpasp} send traveling
+waves along delay lines, and finite-difference schemes \cite{bilbao2009} advance the displacement on
+a grid of points. The core of the engine uses neither. It represents its resonators by damped
+second-order modes, with one exception at present, the dense high band of the soundboard.
+Chapter~\ref{chap:board} describes what stands in for the modes of that band and a design in which
+every one of them is computed.
+
+There are several reasons for this choice, and they will recur throughout this guide. One is control
+over the partials. The frequency and the decay of each mode are inputs to the model, and the
+discretization of Section~\ref{sec:mod-poles} preserves them exactly, so partials that have been
+measured, computed or deliberately detuned are reproduced as given. Another is that the slow part of
+the physics can be done in advance. The finite-element analysis of a soundboard, the calculation of
+a bore's impedance and the fitting of a model to recordings can all be reduced to tables of
+frequencies, decay rates, mode shapes at the ports and radiation weights. The tools for these
+calculations are still to be written, and until they exist the modes of the strings and of the
+soundboard are taken from closed formulas when the instrument is built. In either case the audio
+thread has only to advance oscillators and to solve the couplings between them while the instrument
+is being played. A third reason concerns coupling. Before a step is taken, a bank can state how its
+port flows will respond to whatever efforts the step brings, and this makes it possible to solve
+every coupling in the instrument within the same sample (Chapter~\ref{chap:engine}). Finally, the
+state of a bank has a physical meaning, so its energy is a known function of its state and every
+step of the computation can be audited.
+
+There is a computational advantage as well. Within a step the update of a mode reads only its own
+state and coefficients, and the modes meet only in the sums that form the port flows. The
+kernels of Section~\ref{sec:mod-simd} rely on this independence to advance several modes with a
+single instruction.
+
+\begin{keyidea}
+A mode is a damped oscillator with its own mass, frequency and decay. A port is a place where the
+rest of the instrument pushes on the sum of the modes and feels their velocity, and the same weights
+serve in both directions.
+\end{keyidea}
+
+% ===================================================================================================
+\section{The physical state}
+\label{sec:mod-state}
+
+Each mode stores two numbers, its position $q$ and its velocity $v$. This may look like the obvious
+choice, but it is not the usual one in digital signal processing, where a second-order resonator is
+normally written as a recursion on its own past outputs, the so-called direct form. The numbers that
+such a recursion stores have no fixed physical meaning. What they imply about position, velocity or
+energy depends on the coefficients in force, so when a coefficient changes, as it does whenever a
+string is retuned, the meaning of the stored state changes with it.
+
+With the pair $(q, v)$, every question about the body has a direct answer. The energy is a function
+of the stored state and the stored coefficients. A hammer is thrown by writing a velocity into its
+one mode. The displacement at a port, $\sum_n w_{pn} q_n$, can be read at any moment, and this is
+how the end of a string learns the motion of the bridge that carries it
+(Chapter~\ref{chap:strings}). A body at rest is one with $q = v = 0$, so a bank that has been put to
+sleep to save work is, in the literal sense, a bank at rest. When the coefficients of a mode change,
+its position and velocity are kept, and the resulting change in its stored energy can be computed
+and booked as work done by whatever changed the parameter.
+
+\begin{inthecode}
+The bank is declared in \file{core/include/pm/resonators/modal_bank.hpp}, whose overview gives the
+reasons for the physical state under ``Why the state is physical''. The operations mentioned above
+are \code{energy()}, \code{set_state(n, q, v)}, \code{port_displacement(p)} and \code{set_element},
+which replaces the coefficients of an element and keeps its state. The caller finds the parametric
+work by calling \code{element_energy()} before and after the change. The mode shapes of a string,
+averaged over a felt where one is present, are in
+\file{core/include/pm/resonators/string_modes.hpp}, and the independence of the modes within a step
+is documented in \file{core/include/pm/resonators/mode_kernels.hpp}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The trapezoidal update}
+\label{sec:mod-trap}
+
+\subsection{Choosing a discretization}
+\label{sec:mod-why-trap}
+
+To advance \eqref{eq:mod-continuous} by one sample we must replace its derivatives by operations on
+numbers, and there are many ways to do so. For a single oscillator in isolation the choice is not
+critical: the impulse-invariant method and the zero-order hold, to name two common ones, both give
+an isolated mode its correct frequency and decay. The difficulty appears when modes are connected.
+An instrument is a network of resonators joined at their ports, and we need to know that the network
+as a whole cannot generate energy.
+
+The trapezoidal rule, known in filter design as the bilinear transform, provides this assurance. It
+keeps the admittance seen at every port positive-real, which is the mathematical statement that a
+passive body can absorb energy but never supply more than it has received. Passive parts joined by
+lossless or dissipative junctions cannot become unstable. The impulse-invariant and zero-order-hold
+methods lose this guarantee as soon as their resonators are interconnected. The reason why the
+trapezoidal rule succeeds is that it works with the step means of both the state and the input, and
+Section~\ref{sec:mod-energy} shows that a discrete energy is then balanced exactly.
+
+\subsection{The update rule}
+\label{sec:mod-update}
+
+We drop the index $n$ and consider one mode with state $(q, v)$, where $v = \dot q$. The parameters
+of the discretized equation are written $\Sigma$ and $\Omega$ instead of $\sigma$ and $\omega$,
+because they need not be equal to them; choosing them well is the subject of
+Section~\ref{sec:mod-poles}. The generalized force enters through its mean over the step, $u$, which
+is the one value per step that the port contract provides. The trapezoidal rule sets the change of
+each quantity over a step equal to $T$ times the mean of its derivative at the two ends:
+\begin{equation}
+  q^+ - q = \tfrac{T}{2}\,(v + v^+), \qquad
+  v^+ - v = T\bigl[-\Omega^2 \bar q - 2\Sigma \bar v + u/m\bigr].
+  \label{eq:mod-trap}
+\end{equation}
+These are two linear equations for the two unknowns $q^+$ and $v^+$. The first gives $\bar q = q +
+\tfrac{T}{4}(v + v^+)$, while $\bar v = (v + v^+)/2$ by definition. Substituting both into the
+second and collecting the terms in $v^+$, we obtain
+\begin{equation}
+  v^+\Bigl[1 + T\Sigma + \bigl(\tfrac{T\Omega}{2}\bigr)^2\Bigr]
+  = v\Bigl[1 - T\Sigma - \bigl(\tfrac{T\Omega}{2}\bigr)^2\Bigr] - T\Omega^2 q + \frac{T}{m}u .
+\end{equation}
+It remains to divide by the bracket on the left, $\Delta = 1 + T\Sigma + (T\Omega/2)^2$, and to
+write the result as a correction to the present velocity:
+\begin{equation}
+  v^+ = v - c_v v - c_q q + y_0 u, \qquad q^+ = q + \tfrac{T}{2}(v + v^+),
+  \label{eq:mod-delta}
+\end{equation}
+where
+\begin{equation}
+  c_v = \frac{2\bigl(T\Sigma + (T\Omega/2)^2\bigr)}{\Delta}, \qquad
+  c_q = \frac{T\Omega^2}{\Delta}\ \text{[1/s]}, \qquad
+  y_0 = \frac{T}{m\Delta}\ \text{[m/(N s)]} .
+  \label{eq:mod-coeffs}
+\end{equation}
+The coefficient $c_q$ measures how strongly the position acts on the velocity during one step. The
+coefficient $y_0$ is the change in the end-of-step velocity per unit of generalized force. It is the
+\emph{instantaneous admittance} of the mode, by which the mode will later enter the junction solver.
+
+An update written in this way, as a small increment added to $v$, is said to be in \emph{delta
+form}. Algebraically we could just as well store the coefficient $1 - c_v$ and multiply by it.
+Numerically the two are very different, as an estimate shows. A low mode that rings for $T_{60} =
+30$~s at a sample rate of 48~kHz has $\sigma T \approx 4.8\cdot10^{-6}$. If a coefficient near 1 is
+rounded to single precision, it carries an absolute error of about $6\cdot10^{-8}$, and this amounts
+to an error of 1\% in $\sigma$.
+
+\subsection{The decay-separated form}
+\label{sec:mod-separated}
+
+The delta form protects the decay of the low modes, but the difficulty returns at the other end of
+the spectrum. The parameter $\Omega$ that Section~\ref{sec:mod-poles} will give us grows without
+bound near the Nyquist frequency, half the sample rate. The term $(T\Omega/2)^2$ is then by far the
+largest in $\Delta$, the coefficient $c_v$ approaches 2, and the decay is once more a small
+difference between numbers of order one. The effect was found by the acceptance test T1, which lets
+single modes ring and compares their frequency and decay with the targets
+(Chapter~\ref{chap:proving}). In single precision, a mode at 20~kHz that should have rung for
+$T_{60} = 60$~s had an error of 2.4\% in its decay time.
+
+The remedy is to store the decay by itself. Consider the combination
+\begin{equation}
+  \delta = c_v - \tfrac{T}{2}\,c_q ,
+\end{equation}
+which by \eqref{eq:mod-coeffs} is equal to $2T\Sigma/\Delta$, so that it contains the damping and is
+free of the large term. If we replace $c_v$ by $\delta + \frac{T}{2}c_q$ in the update
+\eqref{eq:mod-delta} and collect the terms in $c_q$, we obtain
+\begin{equation}
+  v^+ = v - c_q\bigl(q + \tfrac{T}{2}v\bigr) - \delta\, v + y_0 u, \qquad
+  q^+ = q + \tfrac{T}{2}(v + v^+).
+  \label{eq:mod-separated}
+\end{equation}
+This is still the trapezoidal rule, since $c_q(q + \frac{T}{2}v) + \delta v = c_q q + c_v v$. We
+call it the \emph{decay-separated form}, because the decay now depends on $\delta$ and on nothing
+else. To see this we write one step as a matrix and compute its determinant.
+
+\begin{proposition}[The determinant of the update]
+\label{prop:mod-det}
+Let $h = T/2$. With $u = 0$, the update \eqref{eq:mod-separated} takes $(q, v)$ to $(q^+, v^+)$ by
+the matrix
+\begin{equation}
+  A = \begin{bmatrix} 1 - h c_q & h\,(2 - h c_q - \delta) \\ -c_q & 1 - h c_q - \delta \end{bmatrix},
+  \qquad \det A = 1 - \delta ,
+\end{equation}
+and this value of the determinant holds for any $h$ and $c_q$, rounded or not.
+\end{proposition}
+
+\begin{proof}
+For $u = 0$ the first equation of \eqref{eq:mod-separated} reads $v^+ = -c_q q + (1 - hc_q -
+\delta)v$, which is the second row of $A$. Inserting it into $q^+ = q + hv + hv^+$ gives the first
+row, $q^+ = (1 - hc_q)q + h(2 - hc_q - \delta)v$. The determinant is therefore
+\begin{align*}
+  \det A &= (1 - hc_q)(1 - hc_q - \delta) + hc_q(2 - hc_q - \delta) \\
+         &= 1 - 2hc_q + h^2c_q^2 - \delta + \delta hc_q + 2hc_q - h^2c_q^2 - \delta hc_q ,
+\end{align*}
+in which all the terms that contain $h$ cancel in pairs, and $1 - \delta$ remains.
+\end{proof}
+
+The eigenvalues $z_1$ and $z_2$ of $A$ are the \emph{poles} of the discrete mode. After $k$ steps of
+free motion the state is a combination of $z_1^k$ and $z_2^k$, so the poles determine both the
+frequency and the decay. Their product is the determinant. When the mode rings they form a conjugate
+pair of radius $r = e^{-\sigma T}$, the factor by which the amplitude falls in one step, and it
+follows that
+\begin{equation}
+  \delta = 1 - z_1z_2 = 1 - r^2 = -\mathrm{expm1}(-2\sigma T),
+\end{equation}
+where $\mathrm{expm1}(x) = e^x - 1$ is the library function that forms this difference without
+cancellation. The decay of the mode is thus contained in a single small number, and a floating-point
+format holds a small number with the same relative precision as a large one. The rounding of $h$ and
+$c_q$ can still shift the frequency by a minute amount, but it cannot reach the decay.
+
+With the new form, and still in single precision, T1 measured a worst error of 0.06\% in $T_{60}$
+and of 0.0005~cent in frequency, where a \emph{cent} is a hundredth of a semitone. The measurement
+covered modes from 20~Hz to 0.45~$\fs$ with $T_{60}$ from 0.05 to 60~s, at sample rates of 44.1, 48
+and 96~kHz.
+
+\begin{inthecode}
+The coefficients of a mode are collected in \code{ModeCoeffs}, declared in
+\file{core/include/pm/resonators/mode_design.hpp}. It holds, all in double precision, $c_v$, $c_q$,
+$\delta$, $y_0$, the mass, and the stiffness $m\Omega^2$ and the damping $2\Sigma m$ of the
+discretized equation, which the code calls \emph{mapped}. \code{ModalBank::set_mode} rounds each of
+them once to the type of the bank. It stores $c_q$ and $\delta$ with their signs reversed, as
+\code{ncq} and \code{ndk} (Section~\ref{sec:mod-padding} gives the reason), and the damping
+multiplied by $T$, as \code{diss}; it does not need $c_v$. The trapezoidal step itself is taken by
+the apply kernel in \file{core/include/pm/resonators/mode_kernels.hpp}. In the following lines
+\code{d} is the increment of the step, and \code{hv} is a vector whose elements are all equal to
+$h$.
+\begin{lstlisting}
+      // v+ = v + d, then q+ = q + h (v + v+), the trapezoidal rule's q+ - q = T vbar.
+      const V v0 = V::load(v + m);
+      const V v1 = simd::add(v0, d);
+      simd::store(q + m, simd::fmadd(hv, simd::add(v0, v1), V::load(q + m)));
+      simd::store(v + m, v1);
+\end{lstlisting}
+\end{inthecode}
+
+% ===================================================================================================
+\section{Pole matching}
+\label{sec:mod-poles}
+
+\subsection{The characteristic polynomial and its inversion}
+\label{sec:mod-inversion}
+
+It remains to choose the parameters $\Sigma$ and $\Omega$. The free motion of the continuous mode is
+a combination of two exponentials $e^{st}$, whose exponents $s = -\sigma \pm \ii\omega_d$ are its
+poles, and $\omega_d = \sqrt{\omega^2 - \sigma^2}$ is its damped angular frequency. In one step
+these exponentials are multiplied by $e^{sT}$, so this is where the poles of the discrete mode ought
+to lie. The obvious choice, which is to set $\Sigma$ and $\Omega$ equal to the physical $\sigma$ and
+$\omega$, does not put them there. The trapezoidal rule then sends each pole $s$ to its bilinear
+image $(1 + sT/2)/(1 - sT/2)$, and this lowers the frequency of a mode, the more so the higher the
+mode is. At a sample rate of 48~kHz, a mode of 10~kHz would sound at about 8.85~kHz, more than two
+semitones flat.
+
+\emph{Pole matching} starts from the other end. It prescribes the poles of the discrete mode, namely
+$e^{(-\sigma \pm \ii\omega_d)T}$, and chooses $\Sigma$ and $\Omega$ so that the update has them. To
+do so we need the poles as functions of the two parameters. They are the roots of the characteristic
+polynomial $z^2 + a_1 z + a_2$ of the matrix $A$, in which $a_1 = -\operatorname{tr}A$ and $a_2 =
+\det A$. With the coefficients \eqref{eq:mod-coeffs} we find
+\begin{equation}
+  a_1 = -\frac{2\bigl(1 - (T\Omega/2)^2\bigr)}{\Delta}, \qquad
+  a_2 = \frac{1 - T\Sigma + (T\Omega/2)^2}{\Delta}.
+\end{equation}
+The unknowns can now be separated by forming three combinations, namely the values of the polynomial
+at $z = 1$ and at $z = -1$ and the difference $1 - a_2$:
+\begin{equation}
+  1 + a_1 + a_2 = \frac{T^2\Omega^2}{\Delta}, \qquad
+  1 - a_1 + a_2 = \frac{4}{\Delta}, \qquad
+  1 - a_2 = \frac{2T\Sigma}{\Delta} .
+\end{equation}
+Apart from $\Delta$, the first contains only $\Omega$ and the last only $\Sigma$. Dividing each of
+them by the second eliminates $\Delta$ and gives the inversion
+\begin{equation}
+  \Omega^2 = \frac{4}{T^2}\,\frac{1 + a_1 + a_2}{1 - a_1 + a_2}, \qquad
+  \Sigma = \frac{2}{T}\,\frac{1 - a_2}{1 - a_1 + a_2},
+  \label{eq:mod-invert}
+\end{equation}
+in which $a_1 = -(z_1 + z_2)$ and $a_2 = z_1z_2$ are formed from the target poles $z_1$ and $z_2$.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=2.1, >=Stealth, font=\small]
+  \draw[->] (-1.35,0) -- (1.55,0) node[right] {$\mathrm{Re}\,z$};
+  \draw[->] (0,-1.2) -- (0,1.3) node[above] {$\mathrm{Im}\,z$};
+  \draw[black!45] (0,0) circle (1);
+  \coordinate (z1) at (40:0.82);
+  \coordinate (z2) at (-40:0.82);
+  \draw (0,0) -- node[above left=-2pt, font=\scriptsize] {$r$} (z1);
+  \draw (0.28,0) arc (0:40:0.28);
+  \node[font=\scriptsize] at (20:0.4) {$\theta$};
+  \fill (z1) circle (0.03) node[above=2pt, fill=white, inner sep=1pt] {$z_1 = re^{\ii\theta}$};
+  \fill (z2) circle (0.03) node[below=2pt, fill=white, inner sep=1pt] {$z_2 = re^{-\ii\theta}$};
+  \fill (1,0) circle (0.025) node[below right=-1pt] {$1$};
+  \fill (-1,0) circle (0.025) node[below left=-1pt] {$-1$, Nyquist};
+  \draw[->, thick, blue!60!black] (z1) -- (1,0);
+  \node[anchor=west, font=\scriptsize, text=blue!60!black] at (0.97,0.3) {$\varepsilon_1 = 1 - z_1$};
+  \node[align=left, font=\scriptsize, anchor=west] at (1.15,0.95) {$r = e^{-\sigma T}$,\
+    $\theta = \omega_d T$};
+\end{tikzpicture}
+\caption{The targets of pole matching in the $z$-plane, the complex plane of the discrete poles, for a
+mode that rings. The difference $\varepsilon_i = 1 - z_i$ between the point 1 and a pole is small for a
+low mode, and the distance $1 - r$ from the unit circle is small for a mode that decays slowly. The
+design computes these small numbers directly instead of forming them from $z_i$ and $r$. A pole at
+$z = -1$, the Nyquist frequency, is refused.}
+\label{fig:mod-zplane}
+\end{figure}
+
+For a mode that rings, the targets are $z = re^{\pm\ii\theta}$ with $r = e^{-\sigma T}$ and $\theta
+= \omega_d T$ (Figure~\ref{fig:mod-zplane}). The inversion is easily followed when there is no loss.
+Then $r = 1$, and because $1 + a_1 + a_2 = |1 - z|^2 = 4\sin^2(\theta/2)$ and $1 - a_1 + a_2 = |1 +
+z|^2 = 4\cos^2(\theta/2)$, we have $(T\Omega/2)^2 = \tan^2(\theta/2)$, that is
+\begin{equation}
+  \Omega = \frac{2}{T}\tan\frac{\omega T}{2}, \qquad \Sigma = 0 .
+\end{equation}
+Filter design knows this step as the \emph{prewarping} of the bilinear transform \cite{smithpasp}:
+the frequency is raised beforehand by as much as the transform will lower it. Pole matching can be
+regarded as the same step, applied to every mode separately and extended to its decay.
+
+Nothing in the inversion requires the poles to be complex. It also covers an overdamped mode, which
+has two real poles, and a free mass, for which $z_1 = z_2 = 1$ and therefore $\Omega = \Sigma = 0$.
+The hammer is a mode of the second kind. An example of the first is the \emph{lumped board}, a
+single heavily damped mode that stands for the whole soundboard in the engine's earliest instrument,
+a single piano key.
+
+\subsection{Coefficients without cancellation}
+\label{sec:mod-cancellation}
+
+The formulas \eqref{eq:mod-invert} are correct, but it would be unwise to evaluate them as they
+stand. A low mode has its poles near $z = 1$, where $1 - z$ is tiny, and a mode that decays slowly
+has them near the unit circle, where $1 - r$ is tiny. If we computed $z$ or $r$ first and then
+subtracted it from 1, most of the significant digits would cancel, and it is these small numbers
+that carry the pitch and the decay of the mode. We therefore rearrange the design so that it starts
+from them.
+
+Let $\varepsilon_i = 1 - z_i$, and let $s = \varepsilon_1 + \varepsilon_2$ and $p =
+\varepsilon_1\varepsilon_2$ be their sum and their product. Then $a_1 = -(2 - s)$ and $a_2 = 1 - s +
+p$, and the three combinations used above become
+\begin{equation}
+  1 + a_1 + a_2 = p, \qquad 1 - a_2 = s - p, \qquad 1 - a_1 + a_2 = 4 - 2s + p ,
+\end{equation}
+so that every coefficient of the update can be expressed by $s$ and $p$:
+\begin{equation}
+\begin{gathered}
+  \Delta = \frac{4}{4 - 2s + p}, \quad
+  c_v = s - \frac{p}{2}, \quad
+  \delta = s - p, \quad
+  c_q = \frac{p}{T}, \\
+  y_0 = \frac{T(4 - 2s + p)}{4m}, \quad
+  \Omega^2 = \frac{p\,\Delta}{T^2}, \quad
+  2\Sigma = \frac{(s - p)\,\Delta}{T}.
+\end{gathered}
+  \label{eq:mod-eps}
+\end{equation}
+
+The sum and the product must themselves be computed from small numbers, and here we distinguish the
+kinds of mode. For a resonant pair $s = 2 - 2r\cos\theta$ and $p = |1 - z|^2$, which we rewrite as
+\begin{equation}
+  s = 2(1 - r) + 4r\sin^2(\theta/2), \qquad p = (1 - r)^2 + 4r\sin^2(\theta/2) .
+\end{equation}
+The difference $1 - r$ is obtained as $-\mathrm{expm1}(-\sigma T)$. The term $4r\sin^2(\theta/2)$ is
+equal to $2r(1 - \cos\theta)$ but avoids the cancellation in $1 - \cos\theta$ at low frequencies,
+and each of the two sums then takes one multiply-add. If the continuous system has two real poles
+$s_i \le 0$, which are not to be confused with the sum $s$, we have directly $\varepsilon_i =
+-\mathrm{expm1}(s_iT)$. For a free mass $s = p = 0$, so that $c_q = \delta = 0$ and $y_0 = T/m$. In
+every case the coefficients are formed in double precision and rounded once, when they are stored in
+the type of the audio path.
+
+The expressions \eqref{eq:mod-eps} are valid as long as $4 - 2s + p = (1 + z_1)(1 + z_2)$ is
+positive, and this fails only when a pole lies at $z = -1$. Every mode must therefore have $\theta <
+\pi$, which means a frequency below $\fs/2$. Two further conditions guarantee that the design is
+passive. The first, $\Sigma \ge 0$, holds if and only if $|z_1z_2| \le 1$, and the second, $\Omega^2
+\ge 0$, holds for any conjugate pair and for any two real poles below 1.
+
+Near $z = 1$ nothing cancels any more. At high frequencies two differences between numbers of order
+one are left, and we should see what they cost. The first is $\delta = s - p$. Both $s$ and $p$
+contain the term $4r\sin^2(\theta/2)$, which exceeds 1 in a lightly damped mode above $\fs/6$,
+whereas their difference no longer contains it. The resulting absolute error is below about
+$5\cdot10^{-16}$. For the slowest decays, where $\delta$ itself is smallest, this is a relative
+error of up to $1.2\cdot10^{-10}$ ($T_{60} = 60$~s at 96~kHz), far inside the 1\% that T1 allows.
+The second is $4 - 2s + p$, which becomes small as the poles approach $z = -1$. It enters $y_0$ and
+the coefficients of the energy but never the poles. Its relative error is a few times $\epsilon/(4 -
+2s + p)$, where $\epsilon = 2.2\cdot10^{-16}$ is the machine epsilon of double precision, and in our
+checks the factor stayed below 7. At 48~kHz the error was then at most $1.5\cdot10^{-14}$ for a mode
+at 0.45~$\fs$ and $3.6\cdot10^{-11}$ for one at 0.499~$\fs$.
+
+\begin{inthecode}
+The function \code{from_eps_sums} in \file{core/src/mode_design.cpp} turns $(s, p)$ into the
+coefficients. It refuses a pole at $z = -1$ or a mass that is not positive before it writes
+anything, and it returns \code{Status::unstable} for a design that would not be passive.
+\begin{lstlisting}
+Status from_eps_sums(double s, double p, double mass, double T, ModeCoeffs& out) noexcept {
+  const double d4 = fmadd(-2.0, s, 4.0) + p;  // (1 + z1)(1 + z2) = 4 / Delta
+  if (!(d4 > 0.0) || !(mass > 0.0) || !std::isfinite(s) || !std::isfinite(p)) return Status::invalid_argument;
+  // Named delta, this is Delta = 1 + T Sigma + (T Omega / 2)^2 = 4 / d4: not out.delta (1 - z1 z2).
+  const double delta = 4.0 / d4;
+  out.mass = mass;
+  out.c_v = fmadd(-0.5, p, s);
+  out.c_q = p / T;
+  out.delta = s - p;  // 1 - z1 z2
+  out.y0 = T * d4 / (4.0 * mass);
+  // m Omega^2 with Omega^2 = p Delta / T^2, and 2 Sigma m with 2 Sigma = (s - p) Delta / T.
+  out.stiffness = mass * p * delta / (T * T);
+  out.damping = mass * (s - p) * delta / T;
+  // Passivity: Omega^2 >= 0 and Sigma >= 0 (|z1 z2| <= 1).
+  if (out.stiffness < 0.0 || out.damping < -1e-12 * mass / T) return Status::unstable;
+  // A damping below zero by no more than rounding (1e-12 m / T) stands for an exact 0.
+  if (out.damping < 0.0) out.damping = 0.0;
+  return Status::ok;
+}
+\end{lstlisting}
+The designs themselves are in the same file. They are used at plan time and at control rate, and all
+but the last of them end in \code{from_eps_sums}.
+\begin{itemize}
+  \item \code{design_resonant_mode(freq_hz, decay_per_s, mass_kg, fs, out)} designs a resonant pair at
+        the damped frequency, with $0 < f < \fs/2$ and $\sigma \ge 0$.
+  \item \code{design_real_pole_mode(s1, s2, mass_kg, fs, out)} takes two real poles $s_i \le 0$.
+  \item \code{design_physical_mode(mass_kg, damping_kg_per_s, stiffness_n_per_m, fs, out)} takes the
+        roots of $ms^2 + cs + k$. They are a resonant pair when the mode is underdamped and otherwise
+        two real poles, of which the slow one is computed as $-2k/(c + \sqrt{c^2 - 4mk})$ to avoid a
+        cancellation.
+  \item \code{design_rigid_body(mass_kg, fs, out)} designs a free mass, with $y_0 = T/m$.
+  \item \code{design_bilinear_mode} is the one design without pole matching
+        (Section~\ref{sec:mod-bilinear}).
+\end{itemize}
+\end{inthecode}
+
+\subsection{The limits of pole matching}
+\label{sec:mod-exactness}
+
+Pole matching makes the poles of the discrete mode exact, and with them its frequency and its decay
+in free vibration. This is true by construction, so the test T1 measures the rounding of the
+arithmetic and not an error of the method. One convention enters. The targets contain the damped
+frequency $\omega_d$, and for a string we take the value given by the stiff-string formula to be
+$\omega_d$, although that formula was derived without loss. The two frequencies differ by
+$\sigma^2/(2\omega)$, which over the default table of the piano's strings is at most 0.003~cent, at
+the first partial of the lowest key (27.5~Hz, $\sigma = 0.30$/s), and stays below $10^{-4}$~cent
+from C4 upward. This is far below the 0.1~cent that T1 allows.
+
+The strength of the response is another matter. We describe it by the \emph{mobility} of the mode,
+its velocity per unit force as a function of frequency, whose real part is called the
+\emph{conductance}. The discrete mode is the trapezoidal image of a different oscillator, its
+\emph{prototype} $\ddot q + 2\Sigma\dot q + \Omega^2 q = u/m$. The parameters of the prototype have
+been chosen to put the poles in the right place, and they do not at the same time give the response
+its right level. With the modal mass and unmodified weights a mode responds too weakly below its
+resonance and also at the resonance itself, where its conductance is $\cos^2 x$ of the physical one,
+with $x = \omega T/2$. The effect is negligible for low modes and severe near the top of the band.
+Section~\ref{sec:mod-anchors} examines it and describes how it is to be corrected.
+
+In one case the error is not confined to high frequencies. Consider a mode designed from a physical
+mass, damping $c$ and stiffness $k$, and damped so heavily that both its poles are real, one of
+them, $s_f$, very fast. The damping $2\Sigma m$ and the stiffness $m\Omega^2$ of its prototype are
+then the physical $c$ and $k$ scaled by about $\tanh(x)/x$, where now $x = |s_f|T/2$. The poles are
+still exact, but the level of the impedance, the inverse of the mobility, is shifted at every
+frequency, zero included. At 48~kHz the lumped board (0.02~kg, 500~kg/s, $2\cdot10^5$~N/m) is
+realized with 489.5~kg/s and $1.957\cdot10^5$~N/m, and its mobility is therefore 2.0 to 2.2\% too
+high from 10~Hz to 1~kHz and 0.9\% too high at 3~kHz. This has been accepted for what is only a
+provisional model. In a lighter and stiffer element the same effect would be ruinous: at the same
+rate a piece of felt of 2~g, with 2000~kg/s and $2\cdot10^6$~N/m, would be realized at about a tenth
+of its physical impedance. Physical elements with two real poles that are added from now on, the
+first of them among the preparations of the strings, are therefore to use the design of the next
+subsection \designed.
+
+\subsection{The bilinear design for synthetic elements}
+\label{sec:mod-bilinear}
+
+Not every mode in a bank represents a resonance. The bridge, for example, carries a number of
+\emph{synthetic elements} that stand for the part of the soundboard's spectrum above the modes that
+are computed one by one (Chapter~\ref{chap:board}). Each of them is a \emph{Kelvin-Voigt element}, a
+spring and a dashpot in parallel, to which a small mass has been added. The poles of such an element
+have no meaning of their own, but its mobility decides how fast the treble strings lose their
+energy, so it needs the right level more than the right poles. Pole matching would give it the
+opposite, and would realize only 0.497, 0.595 and 0.925 of the element's resistance at 44.1, 48 and
+96~kHz.
+
+For these elements we apply the trapezoidal rule to the physical equation $m\ddot q + c\dot q + kq =
+u$ as it stands. With $D = m + cT/2 + kT^2/4$ the coefficients become
+\begin{equation}
+  \delta = \frac{cT}{D}, \qquad c_q = \frac{kT}{D}, \qquad y_0 = \frac{T}{D} .
+\end{equation}
+Only sums, products and quotients of non-negative numbers occur, so nothing cancels, and an element
+without loss has $\delta = 0$ and loses nothing. The update now realizes $m$, $c$ and $k$ exactly,
+apart from rounding. What we give up is the exactness of the poles, which lie at the bilinear images
+$z_i = (1 + s_iT/2)/(1 - s_iT/2)$ of the roots of $ms^2 + cs + k$. The whole response is warped in
+frequency, in the sense that the discrete mobility at the frequency $f$ equals the continuous
+mobility at the angular frequency $(2/T)\tan(\pi fT)$.
+
+A design of either kind can be read back from its coefficients. If we invert the trapezoidal rule,
+we obtain from $(c_q, \delta, y_0)$ alone first $D = T/y_0$ and then the stiffness $k = c_q/y_0$,
+the mass $m = D(2 - c_qT/2 - \delta)/2$ and the damping $c = (2/T)(D - m - kT^2/4)$ that the update
+realizes. For a bilinear design these are its targets, and for a pole-matched design they reveal the
+error in its level. The same three coefficients give the discrete mobility, which we define as the
+step-mean velocity per unit effort,
+\begin{equation}
+  Y_d(z) = \frac{y_0\,(z + 1)(z - 1)}
+               {2\bigl[(z - 1)(z - 1 + c_qT/2 + \delta) + c_q(T/2)(z + 1)\bigr]},
+  \qquad z = e^{\ii 2\pi fT}.
+\end{equation}
+For any update this is the continuous mobility of the realized mass, damping and stiffness,
+evaluated at the warped frequency.
+
+\begin{inthecode}
+The bilinear design is \code{design_bilinear_mode}. The two readings of a finished design are
+\code{realized_physical_mode}, which returns the realized mass, damping and stiffness, and
+\code{discrete_mobility}, which evaluates $Y_d$ at a given frequency. All three are declared in
+\file{core/include/pm/resonators/mode_design.hpp}.
+\end{inthecode}
+
+\begin{howchecked}
+Most of the designs are checked in \file{tests/cpp/test_modal_bank.cpp}. The test ``pole matching
+puts the discrete poles on the targets'' runs at 44.1, 48 and 96~kHz, with frequencies from 1~Hz to
+0.499~$\fs$ and decay rates from 0 to 300/s. It requires $a_1$ and $a_2$ to be within $10^{-13}$ of
+$-2r\cos\theta$ and $r^2$ (the worst errors measured are $1.3\cdot10^{-15}$ and $3.3\cdot10^{-16}$),
+$y_0 > 0$ and a damping that is not negative. The test ``overdamped, physical and rigid-body modes
+match their poles'' requires the two real poles of the lumped board to be right within $10^{-13}$,
+an underdamped physical mode to equal the resonant design, and a rigid body to have $y_0 = T/m$.
+
+The acceptance test T1 consists of ``T1 modal bank accuracy, float'' and ``T1 modal bank accuracy,
+double''. Each mode of a bank whose frequencies run from 20~Hz to 0.45~$\fs$, with $T_{60}$ of 0.05
+to 60~s, is tracked for 2~s, or for 1.8 of its $T_{60}$ if that is shorter (108~dB of decay). Its
+frequency must be within 0.1~cent and its $T_{60}$ within 1\%. When the audio path was changed to
+double precision, the worst errors in frequency at 44.1, 48 and 96~kHz were $3.3\cdot10^{-9}$,
+$4.3\cdot10^{-9}$ and $6.7\cdot10^{-9}$~cent in double precision, and $5.1\cdot10^{-4}$,
+$3.5\cdot10^{-4}$ and $4.9\cdot10^{-4}$~cent in single precision.
+
+In \file{tests/cpp/test_high_band.cpp}, ``the bilinear Kelvin-Voigt element realizes R, k\_c and
+m\_c and the warped mobility'' holds the bilinear design to $10^{-12}$, and ``an element in a bank
+has the designed discrete mobility, measured in time'' compares a driven element with $Y_d$ to
+$10^{-9}$. The level error of the lumped board is pinned in \file{tests/cpp/test_string_key.cpp} by
+``the key's board is 2.0-2.2\% too mobile to 1 kHz and 0.9\% at 3 kHz (ADR-0001 2.3)''.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Energy and the exact discrete balance}
+\label{sec:mod-energy}
+
+The poles tell us how a mode behaves when it is left alone. For the instrument as a whole we need a
+statement about energy, and we chose the trapezoidal rule because it provides one. As the energy of
+a discrete mode we take the expression of the continuous theory, with the parameter $\Omega$ of the
+discretized equation in place of $\omega$, and ask how it changes in one step.
+
+\begin{proposition}[The discrete energy balance]
+\label{prop:mod-balance}
+Let $H = \frac{m}{2}\bigl(v^2 + \Omega^2 q^2\bigr)$. The update \eqref{eq:mod-trap} satisfies the
+identity
+\begin{equation}
+  H^+ - H = T\,u\,\bar v - T\,2\Sigma m\,\bar v^2 .
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+We multiply the velocity equation of \eqref{eq:mod-trap} by $m\bar v$. The left-hand side becomes
+$m\bar v(v^+ - v) = \frac{m}{2}(v^{+2} - v^2)$, the change of the kinetic energy. On the right, the
+stiffness term is $-Tm\Omega^2\bar q\,\bar v$. By the position equation $T\bar v = q^+ - q$, so this
+term equals $-m\Omega^2\bar q\,(q^+ - q) = -\frac{m\Omega^2}{2}(q^{+2} - q^2)$, the change of the
+potential energy with its sign reversed. Taking it to the left completes $H^+ - H$, and $Tu\bar v -
+T\,2\Sigma m\bar v^2$ remains on the right.
+\end{proof}
+
+This is the counterpart of the continuous balance of Section~\ref{sec:mod-reciprocity}. The first
+term is the work done by the generalized force during the step, the second is the energy lost to
+damping, and in both the velocity is the step mean. When we add the balances of all the modes of a
+bank and use reciprocity once more, in the form $\sum_n u_n\bar v_n = \sum_p e_p\bar f_p$, we obtain
+\begin{equation}
+  H^+ - H = T\sum_p e_p \bar f_p - D, \qquad D = T\sum_n 2\Sigma_n m_n\bar v_n^{\,2} \ge 0 .
+  \label{eq:mod-bank-balance}
+\end{equation}
+This is the identity that the port contract promises for every bank (Chapter~\ref{chap:engine}).
+
+The energy in this balance contains the stiffness $m\Omega^2$ of the discretized equation, and not
+the physical $m\omega^2$. It is the energy of the discrete system, the one for which the balance
+holds, and all the audits of the engine use it. It differs from the physical energy by terms of
+order $(\omega T)^2$, which are negligible for low modes. When the energy of a body is needed inside
+the model, as it will be for the modulation of a string's tension by its own vibration, the same
+quantity should be used, so that the modulation remains consistent with the discrete energy.
+
+The balance also shows that every bank is passive. All the designs give $y_0 = T/(m\Delta) > 0$, and
+$D$ is never negative, so a bank can return no more energy than it has received. The interconnection
+argument of Chapter~\ref{chap:engine} extends this to any network of banks and passive junctions. In
+floating-point arithmetic the statement needs a small qualification. Each coefficient is rounded to
+the type of the bank by itself, so the update realizes a mass, a damping and a stiffness that differ
+from the stored ones by that rounding, and the balance holds to rounding.
+
+We finally note a property that will be needed in Section~\ref{sec:mod-anchors}. Under a constant
+force a mode comes to rest where $v^+ = v = 0$, and \eqref{eq:mod-delta} then gives $c_q q = y_0 u$.
+The displacement per unit of static force, the \emph{static compliance} of the discrete mode, is
+therefore $y_0/c_q$. By \eqref{eq:mod-eps} we have $y_0/c_q = T^2(4 - 2s + p)/(4mp) =
+1/(m\Omega^2)$, which is the compliance of the prototype, while that of the continuous mode is
+$1/(m\omega^2)$.
+
+\begin{inthecode}
+\code{ModalBank::energy()} returns $\sum_n \frac12(m_n v_n^2 + m_n\Omega_n^2 q_n^2)$, computed from
+the stored mass and mapped stiffness and accumulated in double precision in the order of the modes.
+The audited form of the apply, \code{apply<true>}, fills a record of the type \code{BankStepAudit}.
+Its field \code{port_work} is $T\sum_p e_p\bar f_p$ over all the efforts, and \code{ext_work} is the
+part of it that is due to known efforts. The field \code{dissipated} is $\sum_n \text{diss}_n\bar
+v_n^{\,2}$ with $\text{diss}_n = 2\Sigma_n m_n T$. The field \code{gross_work}, which is
+$T\sum_p(|e_{\text{ext},p}| + |e_p|)\max(|f_p|, |f_{\text{free},p}|, |f^+_p|)$ with $e_p$ the solved
+effort alone, measures the scale on which rounding acts. The check of a whole cluster includes it in
+the quantity by which the residual of the balance is divided (Chapter~\ref{chap:engine}, where the
+quotient is called $\epsilon_k$).
+\end{inthecode}
+
+\begin{howchecked}
+The test ``bank energy balance is exact per step in double, 1 to 16 ports'' in
+\file{tests/cpp/test_modal_bank.cpp} steps a bank of 20 modes with 1 to 16 ports 4000 times, under
+known and solved efforts and through a quiet stretch. At every step the residual $(H^+ - H) -
+(\text{port\_work} - \text{dissipated})$ must stay below $10^{-12}$ of $\max(H, H^+,
+|\text{port\_work}| + \text{dissipated})$. At the level of a network, the acceptance test T2, which
+follows a lossless network without input, measured a drift of $1.2\cdot10^{-14}$ over 10~s.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Port quantities}
+\label{sec:mod-ports}
+
+\subsection{The free pass and the one-step admittance}
+\label{sec:mod-free-pass}
+
+The rest of the instrument sees a bank only through its ports, and we now ask what the bank must
+tell the junction solver about them. The efforts of a step are not known when the step begins, since
+it is the task of the solver to find them. The bank can, however, state in advance how its flows at
+the end of the step will depend on them.
+
+We split the change of each velocity into the part that the state of the mode causes by itself and
+the part that the efforts add. The first part is the \emph{free increment}, $\mathit{dv}_n =
+-(c_{q,n}(q_n + \frac{T}{2}v_n) + \delta_n v_n)$. With its help we define, for every port, the flow
+at the start of the step and the flow that would be reached at its end if no further effort acted,
+and, for every pair of ports, an admittance:
+\begin{equation}
+  \texttt{flow\_now}(p) = \sum_n w_{pn} v_n, \qquad
+  \texttt{flow\_free}(p) = \sum_n w_{pn}(v_n + \mathit{dv}_n), \qquad
+  Y_0(p, q) = \sum_n w_{pn} w_{qn}\, y_{0,n}.
+\end{equation}
+
+\begin{proposition}[The port contract]
+\label{prop:mod-contract}
+For efforts $e_q$ applied during the step, the end-of-step flows are $f_p^+ = \texttt{flow\_free}(p)
++ \sum_q Y_0(p, q)\, e_q$, and $Y_0$ is symmetric and positive semidefinite.
+\end{proposition}
+
+\begin{proof}
+The update gives $v_n^+ = v_n + \mathit{dv}_n + y_{0,n}u_n$ with $u_n = \sum_q w_{qn}e_q$. Weighting
+these velocities and adding them up, we find $f_p^+ = \sum_n w_{pn}v_n^+ = \texttt{flow\_free}(p) +
+\sum_q\bigl(\sum_n w_{pn}w_{qn}y_{0,n}\bigr)e_q$. If $W$ is the matrix of the weights, the inner
+sums form $Y_0 = W\diag(y_0)W^\mathsf{T}$, a Gram matrix with the positive factors $y_{0,n}$. It is
+symmetric, and $x^\mathsf{T}Y_0x = \sum_n y_{0,n}(\sum_p w_{pn}x_p)^2 \ge 0$ for every vector $x$.
+\end{proof}
+
+No approximation has been made here. The proposition is the update itself, rewritten in terms of the
+ports, and Figure~\ref{fig:mod-bank} shows the weights that carry it in both directions. The matrix
+$Y_0$ is the discrete counterpart of a positive-real admittance. It depends on the coefficients and
+the weights but not on the state, so it remains constant until one of these is changed at control
+rate or the instrument is rebuilt. The bank also reports \code{flow_now}, because the flow that has
+to be multiplied by an effort to give the power is the step mean $\bar f_p = (f_p + f_p^+)/2$
+(Chapter~\ref{chap:engine}). In all, a step costs about $4 + 4P$ multiply-adds per mode for a bank
+with $P$ ports.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth,
+  port/.style={draw, circle, minimum size=0.8cm, fill=blue!6, inner sep=0pt},
+  mode/.style={draw, rounded corners=2pt, minimum width=2.6cm, minimum height=0.6cm, fill=builtc!8}]
+  \foreach \p/\y in {0/1.4, 1/0, 2/-1.4} \node[port] (p\p) at (0,\y) {$p_{\p}$};
+  \foreach \n/\y in {1/2.1, 2/0.7, 3/-0.7, 4/-2.1}
+    \node[mode] (m\n) at (5.2,\y) {mode $\n$: $(q_{\n}, v_{\n})$};
+  \foreach \p in {0,1,2} \foreach \n in {1,2,3,4} \draw[black!30] (p\p) -- (m\n.west);
+  \draw[thick, blue!60!black] (p0) -- node[above, sloped, font=\scriptsize] {$w_{01}$} (m1.west);
+  \foreach \p in {0,1,2} {
+    \draw[->] ($(p\p.west)+(-1.5,0.13)$) -- node[above, font=\scriptsize] {$e_{\p}$}
+              ($(p\p.west)+(0,0.13)$);
+    \draw[<-] ($(p\p.west)+(-1.5,-0.13)$) -- node[below, font=\scriptsize] {$f_{\p}$}
+              ($(p\p.west)+(0,-0.13)$);
+  }
+  \node[font=\scriptsize, align=center] at (2.6,-2.9) {$u_n = \sum_p w_{pn}e_p$ \qquad
+    $f_p = \sum_n w_{pn}v_n$ \qquad $Y_0(p, q) = \sum_n w_{pn}w_{qn}y_{0,n}$};
+\end{tikzpicture}
+\caption{A bank as ports and modes. The effort at a port drives every mode through a weight, and the
+flow at the port gathers the velocities of all the modes through the same weights. The modes do not act
+on one another directly.}
+\label{fig:mod-bank}
+\end{figure}
+
+Some efforts are decided before the step begins, for instance those of an audio injection, of a test
+impulse or of an external force on a string. They enter in the \emph{free pass}, which computes the
+free increments and the flows that follow from them, so that \code{flow_free} already contains the
+response to these efforts and the unknowns of the solver are the junction efforts alone. When the
+solver has found the junction efforts, they enter in a second pass, the \emph{apply}, which moves
+the state. A step of the bank thus has two phases. Between them the whole \emph{solver cluster} is
+solved, that is, the set of all the parts that are coupled to one another within the sample. The
+following table numbers the phases as the documentation of the bank does, where phase 1 is the
+preparation of the known efforts; the cluster numbers the phases of its own step differently
+(Chapter~\ref{chap:junctions}).
+
+\begin{center}\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Phase & Function & Reads & Writes \\
+\midrule
+2, free pass & \code{free_pass(ext)} & $q$, $v$, the known efforts & \code{flow_now}, \code{dv}, \code{flow_free} \\
+3, solve & (the cluster) & \code{flow_now}, \code{flow_free}, $Y_0$ & the solved efforts $e$ \\
+4, apply & \code{apply<Audit>(e)} & \code{dv}, $e$ & $q$, $v$, \code{flow_end}, the audit \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Kinds of port}
+\label{sec:mod-port-kinds}
+
+The contract asks of a port only that its flow is a weighted sum of the modal velocities and that
+its effort acts through the same weights. What the weights mean is left open, and the engine uses
+this freedom in several ways.
+
+The simplest is the \emph{point port}. Its weights are the mode shapes at a point, which are
+dimensionless, its effort is a force and its flow is a velocity. A \emph{span port} averages the
+shapes over the length of string that a felt covers, and it serves for the contact of a hammer and
+for the felt of a damper. The largest bank of the engine, the soundboard, has ports of neither kind.
+Its 32 \emph{segment ports} belong to a bridge that is divided into 16 segments, each of which can
+move along two axes. The vertical port of a segment takes the shapes averaged along that segment.
+The horizontal port stands for a rocking of the bridge, and its weights are the averaged slope of
+the shapes multiplied by the lever arm of the bridge (Chapter~\ref{chap:board}).
+
+In two further kinds, effort and flow are no longer a force and a velocity. The \emph{$\beta$ port}
+of a string carries its coupling to the bridge in the Craig-Bampton form \cite{craig1968}, which is
+the subject of Chapter~\ref{chap:strings}. Its weights are masses $M_{qb,n}$ [kg], its effort is
+minus the mean acceleration of the boundary [m/s$^2$], and its flow is a momentum [kg m/s], so that
+their product is still a power. A \emph{mic port} is read and never driven. The case has one for
+each virtual microphone, with weights that express how each mode radiates toward it, and the change
+of its flow over a step, $(f^+ - f)/T$, is the sound pressure at that microphone.
+
+A bank may, finally, contain modes that sit on a single port. Such a \emph{one-port element} is a
+synthetic mode with weight 1 at its own port and weight 0 at every other, and the Kelvin-Voigt
+elements of Section~\ref{sec:mod-bilinear} are of this kind. It adds its $y_0$ to the diagonal entry
+$Y_0(g, g)$ of its port $g$, and its velocity to the flows of that port.
+
+\begin{example}[The hammer]
+A hammer is a bank with a single rigid-body mode and a single port of weight 1. Because $c_q =
+\delta = 0$, its update is $v_H^+ = v_H + (T/m_H)u$. Its \code{flow_free} is $v_H$ and its $Y_0$ is
+$T/m_H$. Free flight, contact and rebound need no code of their own, since the contact law of
+Chapter~\ref{chap:junctions} provides the effort in all three.
+\end{example}
+
+\begin{inthecode}
+The weights of a span port are computed by \code{span_averaged_weight} and written by
+\code{set_span_port}, both in \file{core/include/pm/resonators/string_modes.hpp}. The segment ports
+of the board are set up in \file{core/include/pm/assemblies/bridge.hpp} and the mic ports of the
+case in \file{core/include/pm/assemblies/case_bank.hpp}.
+\end{inthecode}
+
+\begin{howchecked}
+The contract is tested in \file{tests/cpp/test_modal_bank.cpp} by ``port contract for 1 to 16 ports:
+flows match a reference, f+ = flow\_free + Y0 e, Y0 PSD'', with 1, 2, 3, 4, 5, 8, 13 and 16 ports on
+12 and 37 modes. The end flows $f^+$ are compared with a plain reference of the update in double
+precision and with \code{flow_free} $+\,Y_0e$, and the \code{flow_now} of each step must be exactly
+equal to the \code{flow_end} of the step before. The worst errors, measured on 19 December 2026,
+were $7.1\cdot10^{-15}$ in double precision (2 units in the last place of the largest flow, against
+a tolerance of $10^{-13}$) and $3.0\cdot10^{-6}$ in single precision (tolerance $10^{-5}$). $Y_0$
+must be symmetric to the last bit. A Cholesky factorization shows that it is positive definite where
+the ports are independent ($P \le N$) and, after a regularization far below its scale, positive
+semidefinite where they are not.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Modes driven away from their poles}
+\label{sec:mod-anchors}
+
+A mode that rings by itself is described completely by its poles, and pole matching makes these
+exact. In an instrument, however, modes are driven by other modes. A string pushes on the soundboard
+at the frequencies of its own partials, some of which lie at a resonance of the board and others far
+from one. A damper acts on all the partials of its string. A string that vibrates is stretched
+periodically, and this drives its longitudinal modes at frequencies far below their own. In all
+these cases the sound depends on how strongly a mode responds, and we saw in
+Section~\ref{sec:mod-exactness} that a pole-matched mode is in error there. In this section we find
+the one freedom that remains to correct the error, determine how large the error is, and ask how the
+freedom should be used for each kind of mode.
+
+The correction is designed but, with one exception, not yet built \designed. The exception is the
+factor applied at the ports of the dampers, which was introduced before the general rule was worked
+out and turned out to be a case of it.
+
+\subsection{The free gain of a mode}
+\label{sec:mod-free-gain}
+
+Suppose that the poles of a mode have been matched, and consider \eqref{eq:mod-eps} again. The
+coefficients that govern the free motion, $c_q = p/T$ and $\delta = s - p$, depend only on $s$ and
+$p$. The mass enters only in $y_0$ and in the coefficients of the energy, and the weights only in
+the port quantities. We may therefore multiply the admittance $w^2/m$ of the mode by any positive
+number $g$ without disturbing its poles. Such a \emph{gain} can be applied in two equivalent ways,
+as a mass $m' = m/g$ or as a factor $\sqrt g$ on every weight of the mode.
+
+The other properties of the mode survive as well. The poles keep their values to the last bit, $Y_0$
+remains a Gram matrix with positive factors, so that the bank is still passive, and the exact
+balance of Proposition~\ref{prop:mod-balance} holds with $m'$ in place of $m$. Each mode thus offers
+one number by which its level can be adjusted, and we have to find out which value of it is right.
+
+\subsection{The errors of a plain mode}
+\label{sec:mod-plain}
+
+A mode whose gain is 1 has its modal mass and unmodified weights, and we call it \emph{plain}. To
+compare it with the continuous mode that it represents, we drive both at the angular frequency
+$\omega$. In this section we write $u = \omega T/2$ for the drive and $x = \omega_n T/2$ for the
+resonance of the mode, so that both are angles between 0 and $\pi/2$; elsewhere $u$ is the
+generalized force. The discrete mobility is the continuous mobility of the prototype, taken at the
+warped frequency $\hat\omega = (2/T)\tan u$. For a mode without loss the prototype has $\Omega =
+(2/T)\tan x$, and the ratio of the discrete to the continuous mobility is a real number,
+\begin{equation}
+  R(u, x) = \frac{Y_d}{Y_c}
+  = \frac{\hat\omega/\bigl(\Omega^2 - \hat\omega^2\bigr)}{\omega/\bigl(\omega_n^2 - \omega^2\bigr)}
+  = \frac{\tan u}{u}\,\frac{x^2 - u^2}{\tan^2 x - \tan^2 u} .
+\end{equation}
+
+Three limits of this ratio are of interest. Far below the resonance, as $u \to 0$, it tends to
+$(x/\tan x)^2$. This is the ratio of the static compliances, and because it is less than 1 the
+discrete mode is too stiff. At the resonance, as $u \to x$, it tends to $\cos^2 x$. The conductance
+is too small there, and the energy that an impulse or any other broadband effort leaves in the mode
+is reduced by the same factor. Far above the resonance the ratio tends to $u/\tan u$, which does not
+contain $x$ any more and expresses only the warping of the drive frequency. A free mass discretized
+by the trapezoidal rule shows the same ratio (a spring shows the inverse, $\tan u/u$), so relative
+to such a mass a plain mode is exact in this limit.
+
+The size of the errors depends on how high the mode lies. At a sample rate of 48~kHz a mode at
+16~kHz has $x = \pi/3$, and we find a static stiffness of 2.74 times and a conductance at resonance
+of 0.25 times the physical value. The first two rows of Table~\ref{tab:mod-plain} give the factors
+for other frequencies, and Figure~\ref{fig:mod-anchors} shows them as curves. A higher sample rate
+does not remove the problem. No mode is kept above 0.45~$\fs$, a limit that we call the \emph{cap},
+and a mode at the cap has $x = 0.45\pi$ whatever the rate, so the errors at the top of the band are
+always the same.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+At 48~kHz & 4~kHz & 8~kHz & 16~kHz & the cap, 0.45~$\fs$ \\
+\midrule
+plain: static compliance, $(x/\tan x)^2$ & 0.955 & 0.822 & 0.366 & 0.050 \\
+plain: conductance at resonance, $\cos^2 x$ & 0.933 & 0.750 & 0.250 & 0.024 \\
+static anchor: conductance at resonance, $(\sin x/x)^2$ & 0.977 & 0.912 & 0.684 & 0.488 \\
+resonance anchor: static compliance, $(x/\sin x)^2$ & 1.023 & 1.097 & 1.462 & 2.049 \\
+\bottomrule
+\end{tabular}
+\caption{The level of a mode relative to that of the continuous mode, in the lossless limit. The first
+two rows belong to a plain mode and the last two to the anchors of
+Section~\ref{sec:mod-three-anchors}.}
+\label{tab:mod-plain}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=25cm, y=2.9cm, >=Stealth, font=\small]
+  \draw[black!20] (0,1) -- (0.45,1);
+  \draw[dashed, black!40] (0.3333,0) -- (0.3333,2.15) node[above, font=\scriptsize] {16~kHz at 48~kHz};
+  \draw[->] (0,0) -- (0.475,0) node[right] {$f_n/\fs$};
+  \draw[->] (0,0) -- (0,2.3) node[above, font=\scriptsize] {ratio to the continuous mode};
+  \foreach \t in {0.1,0.2,0.3,0.4} \draw (\t,0) -- (\t,-0.04) node[below, font=\scriptsize] {\t};
+  \draw (0.45,0) -- (0.45,-0.04) node[below, font=\scriptsize] {0.45};
+  \foreach \v in {0.5,1,1.5,2} \draw (0,\v) -- (-0.005,\v) node[left, font=\scriptsize] {\v};
+  \draw[very thick, black, domain=0.004:0.45, samples=90]
+    plot (\x, {(pi*\x/tan(deg(pi*\x)))^2});
+  \draw[very thick, blue!70!black, dashed, domain=0.004:0.45, samples=90]
+    plot (\x, {(cos(deg(pi*\x)))^2});
+  \draw[very thick, red!70!black, domain=0.004:0.45, samples=90]
+    plot (\x, {(pi*\x/sin(deg(pi*\x)))^2});
+  \draw[very thick, builtc, dashed, domain=0.004:0.45, samples=90]
+    plot (\x, {(sin(deg(pi*\x))/(pi*\x))^2});
+  % legend
+  \draw[very thick, black] (0.015,2.0) -- (0.045,2.0) node[right, font=\scriptsize]
+    {plain: static compliance $(x/\tan x)^2$};
+  \draw[very thick, blue!70!black, dashed] (0.015,1.82) -- (0.045,1.82) node[right, font=\scriptsize]
+    {plain: conductance at resonance $\cos^2 x$};
+  \draw[very thick, red!70!black] (0.015,1.64) -- (0.045,1.64) node[right, font=\scriptsize]
+    {resonance anchor: static compliance $(x/\sin x)^2$};
+  \draw[very thick, builtc, dashed] (0.015,1.46) -- (0.045,1.46) node[right, font=\scriptsize]
+    {static anchor: conductance at resonance $(\sin x/x)^2$};
+\end{tikzpicture}
+\caption{The factors that remain with each choice of the gain, in the lossless limit, with
+$x = \pi f_n/\fs$. Each choice makes the mode exact in one place. For a plain mode this is far above
+the resonance, relative to a trapezoidal mass; the static anchor makes the mode exact at zero
+frequency, and the resonance anchor at its peak.}
+\label{fig:mod-anchors}
+\end{figure}
+
+\subsection{Three anchors}
+\label{sec:mod-three-anchors}
+
+The gain that is chosen for a mode is called its \emph{anchor}, since it holds one point of the
+response to its physical value. We now show that one gain cannot do this at two places. So that the
+argument covers damped modes as well, we use the frequency $\Omega_n$ that the pole design realizes,
+which is $\sqrt{\text{stiffness}/\text{mass}}$ for the stiffness and the mass of the prototype,
+instead of its lossless value $(2/T)\tan x$. We write $\omega_n^2 = \omega_{dn}^2 + \sigma_n^2$ for
+the square of the undamped frequency of the mode and $k_n = m_n\omega_n^2$ for its physical
+stiffness. A relation between the damping of the mode and that of its prototype is needed first.
+
+\begin{proposition}[Damping under pole matching]
+\label{prop:mod-damping}
+For a pole-matched mode, $\tanh(\sigma T) = T\Sigma/\bigl(1 + (T\Omega/2)^2\bigr)$.
+\end{proposition}
+
+\begin{proof}
+Pole matching gives the determinant its target value, $z_1z_2 = r^2 = e^{-2\sigma T}$. In terms of
+the prototype, $z_1z_2 = a_2 = (1 - T\Sigma + (T\Omega/2)^2)/(1 + T\Sigma + (T\Omega/2)^2) = (g_0 -
+T\Sigma)/(g_0 + T\Sigma)$ with $g_0 = 1 + (T\Omega/2)^2$. Solving for $T\Sigma/g_0$ we find $(1 -
+e^{-2\sigma T})/(1 + e^{-2\sigma T})$, which is $\tanh(\sigma T)$.
+\end{proof}
+
+\begin{proposition}[One gain, one exact place]
+\label{prop:mod-onegain}
+Let a mode have the gain $g$ on its admittance, and let $g_0 = 1 + (T\Omega_n/2)^2$. Its static
+compliance is exact, for any damping, if and only if $g = \Omega_n^2/\omega_n^2$. Its peak
+conductance is $g/g_0\cdot\sigma T/\tanh(\sigma T)$ times that of the continuous mode, so that in
+the lossless limit it is exact if and only if $g = g_0$. The two gains agree only at $x_n = 0$.
+\end{proposition}
+
+\begin{proof}
+The static compliance of the discrete mode is $y_0/c_q = 1/(m\Omega^2)$, as we saw in
+Section~\ref{sec:mod-energy}, and that of the continuous mode is $1/(m\omega^2)$. With the gain
+their ratio is $g\,\omega^2/\Omega^2$, which gives the first condition.
+
+For the peak we start from the continuous mode. The real part of its mobility $Y_c(\omega) =
+\ii\omega/\bigl(m(\omega_n^2 - \omega^2 + 2\ii\sigma\omega)\bigr)$ is largest at $\omega_n$, where
+it equals $1/(2\sigma m)$. The discrete mobility is the continuous mobility of the prototype at the
+warped frequency, so its real part is largest where $\hat\omega = \Omega$ and equals $g/(2\Sigma m)$
+there. The ratio of the two peaks is $g\sigma/\Sigma$, and Proposition~\ref{prop:mod-damping} turns
+it into $(g/g_0)\,\sigma T/\tanh(\sigma T)$. In the lossless limit the two conditions are $g = (\tan
+x/x)^2$ and $g = 1/\cos^2 x$. They are equal only where $\sin x = x$, which is at $x = 0$.
+\end{proof}
+
+A mode can therefore carry only one anchor. There are three to choose from, and the choice depends
+on the way in which the mode is driven.
+
+\paragraph{The plain anchor} leaves the gain at 1, with the modal mass and unmodified weights. As we
+have seen, the mode is then exact only far above its resonance, relative to a trapezoidal mass.
+
+\paragraph{The static anchor} replaces the mass by $m' = m\,\omega_n^2/\Omega_n^2$, which is
+$m(x/\tan x)^2$ in the lossless limit. Then $m'\Omega_n^2 = k_n$, so the static stiffness is the
+physical one for any damping, and the stored energy $\frac12(m'v^2 + k_n q^2)$ is the physical
+energy both under a static load and when the mode rings at its resonance. The conductance at
+resonance is $(\sin x/x)^2$ of the physical one. This anchor is meant for modes that are driven far
+below their resonance through a coupling inside the body.
+
+\paragraph{The resonance anchor} multiplies the weights by $\sqrt{g_0} = \sqrt{1 +
+(T\Omega_n/2)^2}$, which is $1/\cos x$ in the lossless limit. The factor applies to the weights of a
+port and to the velocity weights of a microphone. Where a weight multiplies an acceleration instead,
+as in the coupling of a string to its bridge or in the acceleration term of a microphone, the factor
+is $x_{dn}/\sin x_{dn}$ with $x_{dn} = \pi f_{dn}/\fs$, where $f_{dn}$ is the damped frequency in
+hertz. In the lossless limit the conductance, the power and the velocity at resonance are then
+exact, while the static compliance is $(x/\sin x)^2$ times the physical one. This anchor is meant
+for ports that drive modes at their resonances.
+
+\begin{proposition}[The peak of a resonance-anchored mode with loss]
+\label{prop:mod-peak}
+With the resonance anchor, the peak conductance of a mode is $\sigma T/\tanh(\sigma T)$ times that
+of the continuous mode, which to leading order is $1 + (\sigma T)^2/3$.
+\end{proposition}
+
+\begin{proof}
+Set $g = g_0$ in Proposition~\ref{prop:mod-onegain}. The leading order follows from the series of
+$a/\tanh a$.
+\end{proof}
+
+The departure from 1 is very small. A mode at the cap with a loss factor $2\sigma/\omega$ of 0.02
+has $\sigma T = 0.028$ at every rate, and the factor is $1 + 2.7\cdot10^{-4}$. The result also tells
+us in which form the factor should be computed. When $\sqrt{1 + (T\Omega_n/2)^2}$ is formed from the
+$\Omega_n$ of the pole design, the ratio of the peaks is the one stated, without approximation. Its
+lossless limit $1/\cos x_{dn}$ would do almost as well, but at a loss factor of 0.02 it would miss
+the tolerance of $10^{-9}$ that the acceptance test T22 prescribes for this ratio, and it would do
+so from 44 to 97~Hz upward, depending on the sample rate.
+
+It was at the dampers that this anchor was first needed. A damper is a loss that acts through
+a port, and such a loss moves the pole of a mode as if it had been multiplied by $1/(1 +
+(T\Omega_n/2)^2)$. For the loss that belongs to the mode itself pole matching undoes this factor,
+but nothing undoes it for a loss that comes from outside. With plain weights, averaged over the span
+of the felt, and with the provisional table of the dampers' strengths, the error in the damped
+$T_{60}$ reached 187\% (over partials 1 to 12, at C6). With the factor it is at most 0.21\% for
+these partials and 1.13\% over all of them.
+
+\subsection{An anchor for each role}
+\label{sec:mod-roles}
+
+Because a mode can be exact in one place only, the design asks that it be exact in the place where
+it is driven. Most modes of an instrument are driven at or near their resonances, and they are to
+take the resonance anchor. This leaves their static response too large, but the static response need
+not come from the modes at all. It can be represented exactly at the ports, either by a spring or, as
+in the strings, by the constraint mode of a Craig-Bampton component, the static shape that a body
+assumes when its boundary is displaced (Chapter~\ref{chap:strings}). Modes that are driven far
+below their resonance through a coupling inside the body, which passes through no port, are to take
+the static anchor. Elements that are not modes of any body take no anchor and use the bilinear
+design. Table~\ref{tab:mod-roles} applies these rules to the parts of the instruments and says what
+is built.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.17\textwidth}@{}}
+\toprule
+Modes & Anchor, or design & Status \\
+\midrule
+Strings, transverse & resonance at the dampers' ports; resonance on the bridge coupling (ADR-0004
+question 9); the hammer's contact port plain until a check under the nonlinear contact (ADR-0005
+question 5); static part exact through the constraint mode & dampers \built; bridge coupling \designed \\\addlinespace[3pt]
+Board modes (bending; the coupled table with the bridge and membrane) & resonance on every port and
+mic weight (ADR-0004 question 10), plus the spring MA-R+ at the ports (below) & \designed \\\addlinespace[3pt]
+Strings' longitudinal modes; plates' in-plane modes & static (driven far below resonance through an
+internal coupling) & \designed\ (M8) \\\addlinespace[3pt]
+Cavity modes to 0.45~$\fs$ & resonance, with MA-R+ if the air ADR adds a spring & \designed\ (M7) \\\addlinespace[3pt]
+Synthetic elements: the bridge's high-band elements; the ports' springs & the bilinear design, not an anchor & elements \built; springs \designed \\\addlinespace[3pt]
+Overdamped physical elements, from M6 & the bilinear design & \designed\ (M6) \\\addlinespace[3pt]
+The M2 lumped board & plain pole matching, 2.0-2.2\% too mobile & \built \\\addlinespace[3pt]
+Hammers (rigid bodies) & none needed: $\Omega = \Sigma = 0$ & \built \\\addlinespace[3pt]
+Case modes & plain until M10's case table names roles & \built\ (plain) \\\addlinespace[3pt]
+Bores (M9) & open, decided in M9's ADR & \planned \\
+\bottomrule
+\end{tabularx}
+\caption{The anchor that each kind of mode takes, and what is built.}
+\label{tab:mod-roles}
+\end{table}
+
+The static and the resonance anchor must not be combined in one mode. A mode with both would be too
+compliant statically by the factor $1/\cos^2 x$ and too conductive at its resonance by $(\tan
+x/x)^2$, so a mode with the static anchor keeps plain weights. Nor is the static anchor suitable for
+the transverse modes of the strings. These would then have only $(\sin x/x)^2$ of their conductance
+at resonance, and on some keys the mass matrix of the Craig-Bampton string would become indefinite.
+
+\subsection{The static part at the ports}
+\label{sec:mod-static-part}
+
+The resonance anchor makes a mode too compliant below its resonance, by the factor $(x/\sin x)^2$.
+Instead of changing the mode again, we can correct the sum of all the modes. The idea is known in
+structural dynamics as the \emph{mode acceleration method} \cite{craigkurdila2006}: the static
+response is computed completely by other means, and the modes are left to contribute only what is
+dynamic. Expressed for ports, it leads to a single spring, discretized by the trapezoidal rule, that
+connects all the ports of the body. Its compliance is the exact static compliance of the body less
+that of the discrete modes that are kept,
+\begin{equation}
+  C_\text{spring} = C_\text{exact} - \sum_\text{kept}\frac{g_n\,w_nw_n^\mathsf{T}}{m_n\Omega_n^2}
+  = C_\text{res} + \sum_\text{kept}\Bigl(\frac{1}{k_n} - \frac{g_n}{m_n\Omega_n^2}\Bigr)w_nw_n^\mathsf{T},
+\end{equation}
+where $w_n$ is the vector of the weights of mode $n$ and $C_\text{res}$ is the residual compliance
+of the modes that have been omitted. The design of the full soundboard has a spring for this
+residual in any case (Chapter~\ref{chap:board}), and the correction only changes its value. The
+static compliance is then exact between every pair of ports, whatever the gains of the modes are.
+
+Such a spring is passive if its compliance matrix is positive semidefinite, and whether it is
+depends on the anchor. Plain modes are too stiff, so each kept term in the second form is positive
+and the spring is always passive. This variant is called \emph{MA}. Resonance-anchored modes are too
+compliant and their terms are negative. The spring, now called \emph{MA-R}, is passive only if the
+omitted modes outweigh them. At the 88 points where the strings of the keys land on the bare
+\emph{board stand-in}, today's closed-form soundboard, they do not, and 26 or 27 of the 88
+eigenvalues are negative, depending on the sample rate. At the ports in the plane of the board that
+were studied, none is. A third variant, \emph{MA-R+}, removes the difficulty by a projection. When
+the plan of the instrument is compiled, the spring is to be projected onto its positive semidefinite
+part, which means that its negative eigenvalues are set to zero. The static compliance will then
+remain exact except in the projected directions, and the plan will report the error that is left
+there. The soundboard is to use MA-R+.
+
+The energy audit cannot take over this check. A trapezoidal spring with the port forces $e_s$ stores
+$\frac12 e_s^\mathsf{T}Ce_s$ and balances for every symmetric $C$, positive semidefinite or not. In
+one experiment the balance of an indefinite spring closed to $6.7\cdot10^{-16}$ while its energy
+became negative. The audit is equally blind to an anchor that is wrong or has been applied twice,
+because the energy of the altered mode balances too. The passivity of the spring must therefore be
+ensured by the projection, at plan time, and the anchors must be tested by the mobility that they
+produce.
+
+\subsection{Implementation and tests}
+\label{sec:mod-anchor-engine}
+
+The anchors leave the audio path as it is. The kernels, the port contract, the junctions and the
+contact laws do not change, since an anchor is only another value of a mass or a weight, computed at
+plan time. For the resonance anchor the weights are to be multiplied once by their
+factor. For the static anchor the mass becomes $m' = k/\Omega^2 = kT^2(4 - 2s + p)/(4p)$, which is
+formed from the $s$ and $p$ of the pole design and needs no further transcendental function. Then
+$y_0 = c_q/k$, and the static compliance $y_0/c_q$ is $1/k$. The static anchor could equally be
+written as a factor on the weights, but the mass has two advantages. It takes a single pass over the
+$N$ modes instead of one for every port, and the weights and the coordinate $q$ keep the
+normalization of the table.
+
+The table of a body will store the role of each mode in one byte. The role does not depend on the
+sample rate, and the factor that it calls for is to be computed for each rate at plan time. In a
+Craig-Bampton string an anchor also changes the \emph{Schur mass} $S$, the part of the mass $M_{bb}$
+of the constraint mode that the other modes do not take up, and $S$ has to remain positive
+(Chapter~\ref{chap:strings}). The preparation of a string already requires $S > 10^{-6}M_{bb}$ and
+forms $S$ from the stored weights and masses, so it will judge every anchor without new code.
+
+The anchors cost nothing at run time. In a trial implementation the step of the soundboard took
+0.996 to 0.998 of its previous time, a difference within the noise of the measurement, and each mode
+design took 2.2 to 2.4~ns longer. A spring at the ports does have a cost. It needs one or two
+products with an $H\times H$ matrix in every sample, where $H$ is the number of the bank's port
+rows, and at 468 rows this takes 27 to 53~$\mu$s on a single thread. For the soundboard it is no
+additional expense, because the spring is needed there for the omitted modes. At plan time the
+computation of the projected spring is estimated to take 1 to 2~s per table and rate at 468 rows and
+48~kHz, with the scalar code of the engine.
+
+The acceptance test for the anchors, T22, is to work with mobilities, since the audit cannot tell one
+anchor from another. The poles of a mode with the static anchor must be identical, bit for bit, to
+those of pole matching, and its static compliance must be within $10^{-12}$ of the physical one. The
+peak conductance of a mode with the resonance anchor must be $\sigma T/\tanh(\sigma T)$ times the
+continuous one within $10^{-9}$, for every mode up to 0.45~$\fs$. Synthetic and overdamped elements
+must realize their resistance, stiffness and mass within $10^{-12}$. Further criteria concern
+the static compliances of the ports, a bound on the mobility of each bank, the agreement of time
+stepping with the closed form to $10^{-9}$, the passivity of every port spring at plan time and the
+energy balance of T3.
+
+\begin{inthecode}
+The factor of the resonance anchor is applied to the port of a damper by \code{warp_compensate_port}
+in \file{core/include/pm/resonators/string_modes.hpp}. The Schur mass of a string is checked by
+\code{CBString::prepare()}. The overview of \file{core/include/pm/resonators/mode_design.hpp}
+records what exists of the anchors so far, and that the mass of the static anchor is not built yet.
+\end{inthecode}
+
+\begin{keyidea}
+Pole matching fixes the poles of a mode and leaves one gain free, and one gain can make the mode
+exact at one frequency only. Each mode should therefore be given the gain that suits the way it is
+driven, which is the resonance anchor for modes driven at their peaks and the static anchor for
+modes driven far below them. The static part of the response is then carried at the ports, where a
+constraint mode or a passive spring can represent it.
+\end{keyidea}
+
+% ===================================================================================================
+\section{The bank}
+\label{sec:mod-bank}
+
+The theory of the preceding sections was concerned with one mode at a time. An instrument has many
+thousands of modes, and every one of them has to be advanced in every sample. We begin with the
+question of how they should be arranged in memory.
+
+\subsection{Modes, ports and storage}
+\label{sec:mod-one-body}
+
+In the code a bank is an object of the class \code{ModalBank<T>}, which represents one linear body
+by $N$ damped modes and $P$ ports. The parameter \code{T} is the number type in which the modes are
+stored. It is \code{double} in the engine as it is normally built and \code{float} in the optional
+single-precision build. The flows and efforts at the ports and the matrix $Y_0$ are kept in double
+precision in both builds, and the energy and its audit are computed in double precision.
+
+A pass over the modes reads the same few quantities of every mode. The bank therefore stores each
+quantity in an array of its own, an arrangement known as a \emph{struct of arrays}, so that a vector
+instruction, which operates on several numbers at once, can load the values of neighboring modes
+together. There are nine such columns. The state and the free increment are \code{q}, \code{v} and
+\code{dv}. The coefficients of the update are \code{ndk} $= -\delta$, \code{ncq} $= -c_q$ and
+\code{y0}, and the energy and the audit need \code{mass}, \code{stiff} ($m\Omega^2$) and \code{diss}
+($2\Sigma mT$). Each port $a$ adds a column \code{w[a]} that holds its weights. The quantities that
+belong to the ports are few by comparison. They are the $P^2$ entries of $Y_0$, stored row by row,
+and six rows with one entry for every port, namely the flows \code{flow_now}, \code{flow_free} and
+\code{flow_end}, the known efforts \code{ext}, the solved efforts \code{eff}, and the quiet
+thresholds that decide when the bank may sleep (Section~\ref{sec:mod-sleep}).
+
+A bank can have at most 32 ports, which is what a bridge of 16 segments with two axes requires. A
+bank that stands alone can also hold up to 256 one-port elements. They are kept in a separate list
+after the modes, because an element acts on one port only. If they were treated as ordinary modes,
+the work would grow with the number of elements times the number of ports, whereas in the list it
+grows with the number of elements alone.
+
+The bank owns no memory. Its columns are views of storage that it is given when it is initialized,
+and this storage is of one of two kinds. A bank that stands alone takes its columns from the arena of
+the instrument (Section~\ref{sec:eng-realtime}). They are then contiguous and zeroed, and the number
+of bytes that they occupy is known beforehand. The bank of a string can instead be given a place in a
+store that it shares with many other strings, as we shall see in Section~\ref{sec:mod-layout}. In
+both cases nothing is allocated while the instrument is being played. The following table lists the
+calls that a bank receives.
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+When & Call & What it does \\
+\midrule
+plan time & \code{init} & carves the columns; every mode a unit mass with zero coefficients \\
+plan time, control rate & \code{set_mode}, \code{set_weight}, \code{set_element} & the coefficients and weights, rounded once to \code{T} \\
+plan time, control rate & \code{prepare()} & $Y_0$ in double, in mode order, $O(P^2N)$; the cached flows \\
+per sample & \code{free_pass(ext)}, \code{apply(e)} & the two phases of the step \\
+every 32 samples & \code{control_tick()} & the sleep decision \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Fused kernels and the generic path}
+\label{sec:mod-dispatch}
+
+How the loops over the modes are best written depends on the number of ports. Every port needs
+running sums of its own, and a processor has only a limited number of registers in which to hold
+them. Banks with one to four ports, among them the hammers and the strings, are advanced by
+\emph{fused kernels}. In each phase of the step a fused kernel makes a single pass over the modes,
+in which it updates a mode and adds its contribution to the flow sums of all the ports before it
+goes on to the next. The kernel is compiled separately for every number of ports and for steps with
+and without effort. The running sums can therefore stay in registers, and a step without effort does
+not compute the effort sums at all. The bank selects the right instance once per phase. For each
+mode, a fused free pass needs two multiply-adds and one multiplication for the increment and $P$
+multiply-adds for the flow sums, and $P + 1$ more when a known effort acts.
+
+A soundboard with 16 or 32 ports has too many running sums for this. Above four ports the bank
+follows a \emph{generic path} instead, which makes several passes over the modes, each with few
+enough sums. One pass computes the increments, another adds the efforts in blocks of up to four
+ports, leaving out the ports whose effort is zero, a third updates the state, and the flow sums are
+formed in blocks of eight ports.
+
+\subsection{Sleep and wake}
+\label{sec:mod-sleep}
+
+A bank at rest costs as much to step as a bank in motion, since the same operations are then carried
+out on zeros. A bank for which this has been enabled can therefore be put to \emph{sleep}. It is
+examined at every control tick, that is every 32 samples, and the tick counts as quiet if the energy
+of the bank is below a chosen sleep energy $E_\text{sleep}$ and if no port has received, since the
+last tick, a net effort above a threshold of its own. After $\lceil t_\text{hold}\fs/32\rceil$ quiet
+ticks in succession, where $t_\text{hold}$ is 50~ms by default, the next quiet tick puts the bank to
+sleep. Its state is set to zero, and the energy that is discarded in this way is reported to the
+cluster, which books it as dissipation.
+
+A sleeping bank does no work on its modes. It reports zero flows and keeps its $Y_0$, which is how a
+bank at rest behaves, so nothing that the cluster has prepared becomes invalid. Any nonzero effort
+wakes it, and the step in which this happens is computed as it would be for an awake bank at rest.
+No effort is dropped, and the audit remains exact.
+
+The thresholds of the ports follow from the sleep energy. Suppose that an effort $e$ acts at port
+$p$ for one step on a bank at rest. The flow at the port rises from zero to $Y_{0,pp}e$, its step
+mean is half of this, and by \eqref{eq:mod-bank-balance} the energy that the bank gains is at most
+$\frac12T\,Y_{0,pp}e^2$. If we require it to be no larger than $E_\text{sleep}$, we obtain the
+default threshold
+\begin{equation}
+  e_{\text{wake},p} = \sqrt{\frac{2E_\text{sleep}}{T\,Y_{0,pp}}} .
+\end{equation}
+
+Not every bank may sleep. A sleeping bank is equivalent to a bank at rest only if no other part of
+the cluster keeps a quantity that depends on its state. The strings that stand on a soundboard, for
+example, store the velocity of the bridge under them, and a rigid junction assumes that its
+constraint was satisfied when the step began. The cluster therefore prevents the sleep of
+Craig-Bampton strings, of the banks on which strings stand, and of banks with a port on a rigid
+junction, since its audit could not follow them. For the strings, which are by far the most
+numerous, a form of sleep that avoids the difficulty has been designed but not built
+(Section~\ref{sec:str-sleep}) \designed.
+
+\subsection{Many strings in one store}
+\label{sec:mod-layout}
+
+A piano has more than two hundred strings, and each of them vibrates in two directions, which the
+engine treats as two banks. At first every one of these small banks was stepped by a separate call.
+On a benchmark at the scale of the piano, with 230 strings in two polarizations, at most 48 modes in
+each, and a soundboard with 16 ports, one sample then took 172\% of the time available on a core, and
+most of this was the overhead of the calls.
+
+The modes of the strings are therefore stored together. A \emph{string layout} holds the modes of
+many strings in a single store of the same struct-of-arrays form. Each string occupies a
+\emph{segment} of the store, which consists of a slot for every mode followed by a few \emph{inert}
+slots, filled with zeros, that bring its length up to a whole number of the chunks in which the
+kernels work (Section~\ref{sec:mod-order}). The bank of a string still exists, as a view of its
+segment, so everything that can be done with a single string can still be done. When the plan is
+built, however, the cluster gathers neighboring strings with the same number of ports into
+\emph{runs}, and in every step it advances a whole run with one pass per phase.
+
+For strings with one to three ports a further saving is possible. The apply at the end of one step
+and the free pass at the beginning of the next go over the same modes, and as a rule nothing happens
+to the string in between. The run therefore takes a \emph{fused step}, which computes the next free
+increment while it applies the present efforts, so that each sample requires one pass over these
+modes instead of two. The flow sums of the next free pass are then available in advance. A flag
+records whether they still hold, and if the string has changed in the meantime they are computed
+again.
+
+On the same benchmark, in single precision, the layout reduced the time per sample from 35.39 to
+15.43~$\mu$s in the fastest of the repeated runs, that is, from 169.9\% to 74.1\% of a core, and
+from 36.36 to 15.88~$\mu$s at the median.
+
+It remains to decide how a segment is arranged in memory. If every column were contiguous, a pass
+over a three-port string would read eight separate streams of memory. The fused kernels take the
+modes in chunks of $L$, with $L = 8$ for one or two ports and $L = 4$ for three or four, and the
+layout is cut accordingly into \emph{kernel blocks}, one for each chunk. A block holds $L$ values of
+every column that the fused kernels read, namely of $q$, $v$, \code{ndk}, \code{ncq}, $y_0$ and the
+$P$ weights, which makes $L(5 + P)$ elements (Figure~\ref{fig:mod-blocks}). A pass over a string now
+reads a single stream. The first block of every segment starts on a 64-byte boundary. The columns
+\code{dv}, \code{mass}, \code{stiff} and \code{diss}, which the fused step does not read, remain
+contiguous and lie outside the blocks.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \b/\lab in {0/{block 0: modes 0--3}, 1/{block 1: modes 4--7}, 2/{block 2: modes 8, 9;\\ slots 10, 11 inert}} {
+    \node[anchor=east, align=right] at (-0.15, -\b*0.8+0.27) {\lab};
+    \foreach [count=\i from 0] \c in {q, v, ndk, ncq, y0, w0, w1, w2} {
+      \pgfmathsetmacro{\x}{\i*1.3}
+      \pgfmathsetmacro{\y}{-\b*0.8}
+      \ifnum\b=2 \fill[black!14] (\x+0.625,\y) rectangle ++(0.625,0.55); \fi
+      \draw (\x,\y) rectangle ++(1.25,0.55);
+      \node at (\x+0.625,\y+0.275) {\texttt{\c}};
+    }
+  }
+  \draw[decorate, decoration={brace, amplitude=4pt}] (0,0.65) -- (10.35,0.65)
+    node[midway, above=5pt, align=center] {one block: $L(5 + P) = 4 \times 8 = 32$ elements;\\
+    each cell holds the chunk's $L = 4$ values of one column};
+  \node[anchor=west, align=left] at (0,-2.3) {\texttt{dv}, \texttt{mass}, \texttt{stiff},
+    \texttt{diss}: contiguous columns at the segment's slots, outside the blocks};
+\end{tikzpicture}
+\caption{The block layout of a three-port string with 10 modes ($P = 3$, $L = 4$). It takes three blocks
+of 32 elements, and the last two slots are inert (gray). All their coefficients, weights and states are
+$+0$, except for the negated coefficients, which are $-0$. In the strided column of \texttt{q}, mode 5 is
+element $32 + 1 = 33$.}
+\label{fig:mod-blocks}
+\end{figure}
+
+A column of such a string is no longer contiguous, since the $L$ values of one chunk are separated
+from those of the next by the rest of the block. The type \code{ModeColumn<T>} hides this from code
+that wants to read a single mode. It finds mode $n$ at the element
+\begin{equation}
+\begin{gathered}
+  \texttt{data()}\bigl[(n / \text{chunk})\,\text{chunk\_stride} + n \bmod \text{chunk}\bigr]
+  = \texttt{data()}\bigl[n + (n/\text{chunk})\,\text{gap}\bigr], \\
+  \text{gap} = \text{chunk\_stride} - \text{chunk},
+\end{gathered}
+\end{equation}
+where $n/\text{chunk}$ is an integer division, the chunk is the number of modes in a block and the
+chunk stride is the length of a block in elements. A gap of 0 describes an ordinary contiguous
+column. The computation involves integers only, so a value read in this way has the bits that were
+stored.
+
+In measurements of the kernels alone, in single precision, the arrangement in blocks reduced the
+time for the full piano from 12.52 to 10.35~$\mu$s in the fastest run and from 13.12 to 10.83~$\mu$s
+at the median, which is 17\%.
+
+\begin{inthecode}
+The bank and its audit record \code{BankStepAudit} are in
+\file{core/include/pm/resonators/modal_bank.hpp}. The limits on ports and elements are
+\code{kMaxPorts} and \code{kMaxElements}. A bank is initialized either by
+\texttt{init(Arena\&, modes, ports, fs, elements)}, which carves \code{required_bytes()} from the
+arena (\file{core/include/pm/rt/arena.hpp}) to the byte, or by \texttt{init(const Storage\&, ...)}
+on storage that the caller provides. It is configured by \code{set_mode}, \code{set_weight},
+\code{set_element} and \code{set_sleep}, completed by \code{prepare()}, and stepped by
+\code{free_pass}, \code{apply} and \code{control_tick}, while \code{energy()} reads its state and
+\code{set_state} writes it. The generic path consists of \code{free_generic}, \code{apply_generic},
+\code{add_efforts_blocked} and \code{multi_dot}, the last of which uses the kernel
+\code{kernels::dot_block}. The engine's banks are built with the type \code{pm::sample_t}.
+
+Strided columns are described by \code{ModeColumn} and \code{ModeOffsets} in
+\file{core/include/pm/resonators/mode_column.hpp}, together with \code{column_dot}, a dot product
+over two of them. The layout is \code{StringLayout<T>} in
+\file{core/include/pm/resonators/string_layout.hpp}. Its run kernels are \code{free_run} and
+\code{apply_run}, the flag mentioned above is called \code{fresh}, and the string that a segment
+holds is a \code{CBString} (Chapter~\ref{chap:strings}). The cluster that calls the phases of the
+banks is in \file{core/include/pm/junctions/cluster.hpp}.
+\end{inthecode}
+
+\begin{howchecked}
+In \file{tests/cpp/test_modal_bank.cpp}, ``ModalBank::required\_bytes is exactly what init uses''
+compares the memory that a bank announces with the memory that it takes, to the byte. The tests ``a
+bank on caller storage runs bit for bit as an arena bank; short storage is refused'' and ``a bank on
+caller storage in blocks runs bit for bit as an arena bank; bad blocks are refused'' show that the
+kind of storage does not influence the results, and ``the decay coefficients are stored negated and
+read back as set'' covers the reversed signs. Among the tests of sleep are ``sleep only after at
+least 50 ms of observed quiet, within one control period'' and ``a sleeping bank wakes on any
+nonzero effort and integrates it exactly''.
+
+The addressing of strided columns is tested in \file{tests/cpp/test_mode_column.cpp} by ``ModeColumn
+addresses mode n at (n / chunk) stride + n \% chunk and touches nothing else'' and ``column\_dot is
+simd::dot bit for bit on strided columns''. \file{tests/cpp/test_string_layout.cpp} steps the same
+strings through the run kernels and through their own banks and compares the two bit for bit, on
+random scenes among others (``random scenes: the run kernels and the per-bank path agree bit for
+bit''). That nothing is allocated is shown by ``T5 no allocation in bank, string and cluster
+processing'' and ``T5 no allocation in the StringLayout run kernels'' in
+\file{tests/cpp/test_realtime.cpp}.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The kernels and the SIMD layer}
+\label{sec:mod-simd}
+
+\subsection{The kernels}
+\label{sec:mod-kernel}
+
+A \emph{kernel} is a loop over the modes that carries out a phase of the step, or an apply together
+with the next free pass, and forms the flow sums on the way. The kernels for banks with one to four
+ports, and the flow sums of banks with more, are written once for all the processors that the engine
+supports. A bank that stands alone runs them on its own modes and a string layout runs them on the
+modes of many strings, and because both use the same code they compute the same values. The other
+loops of the generic path, which form the increments, add the efforts and update the state of a bank
+with more than four ports, are ordinary loops in the header of the bank. In the following table,
+which gives the work of each kernel, \texttt{fmadd(a, b, c)} stands for $ab + c$
+(Section~\ref{sec:mod-fmadd}), $u_x$ is the generalized force of the known efforts and $u$ that of
+the solved ones, and $h$ is $T/2$ rounded to the type \code{T} of the columns.
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{4.2cm}@{}}
+\toprule
+Kernel & Per mode & Per port \\
+\midrule
+\code{free_modes} & \texttt{dv = fmadd(ncq, fmadd(h, v, q), ndk v)}, plus $y_0 u_x$ with a known effort & $\sum_n w_{an}\,\mathit{dv}_n$ \\
+\code{apply_modes} & $d = \mathit{dv} + y_0 u$; $v^+ = v + d$; $q^+ = q + h(v + v^+)$ & $\sum_n w_{an} v^+_n$ \\
+\code{step_modes} & the apply, then the next step's free increment from $q^+$, $v^+$ & both sums \\
+\code{dot_block} & --- & $\sum_n w_{bn} x_n$ for up to 8 ports (banks with more than four ports) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+When the step is audited, the apply also returns the dissipation $\sum_n \text{diss}_n\bar
+v_n^{\,2}$, which is accumulated in double precision as a single chain in the order of the modes.
+
+The expressions evaluated for each mode are written as two small functions. The kernels
+\code{free_modes} and \code{step_modes} use both of them, and \code{apply_modes} uses the second. A
+given expression is thus evaluated in the same way in every loop, including the scalar loop that
+takes the modes left over after the last whole chunk.
+\begin{lstlisting}
+template <class V>
+PM_ALWAYS_INLINE V increment(V q, V v, V ndk, V ncq, V h) noexcept PM_NONBLOCKING {
+  return simd::fmadd(ncq, simd::fmadd(h, v, q), simd::mul(ndk, v));
+}
+
+/// sum_a w_a e_a over the P ports, from +0 in port order, one multiply-add per port: P efforts'
+/// generalized force on each of W modes.
+template <class V, int P>
+PM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept PM_NONBLOCKING {
+  V u = V::zero();
+  PM_SIMD_UNROLL
+  for (int a = 0; a < P; ++a) u = simd::fmadd(w[a], e[a], u);
+  return u;
+}
+\end{lstlisting}
+
+\subsection{A fixed order of summation}
+\label{sec:mod-order}
+
+A flow is a sum with one term for every mode, and floating-point addition is not associative. Since
+$(a + b) + c$ and $a + (b + c)$ can differ in the last bit, the value of such a sum depends on the
+order in which its terms are added. The results of the engine, however, are held to the standard of
+Level~0 (Section~\ref{sec:eng-threads}). For a given plan every output sample, every state variable
+and every intermediate result of a step must have the same bits, signed zeros included, whatever the
+number of threads, the assignment of the work to them, the block size and the timing. The same bits
+are asked of the versions of a kernel for different instruction sets, a scalar one and those for the
+vector instructions NEON (arm64) and AVX2 (x86-64), and these can meet the demand if every
+multiply-add is fused or not according to one rule (Section~\ref{sec:mod-fp}). All of this is
+possible only if the order of each sum is fixed in the source.
+
+Figure~\ref{fig:mod-lanes} shows the order that has been chosen. As we have seen, a kernel takes the
+modes in chunks of $L$. For each port it keeps $L$ partial sums, which we call \emph{lanes}. With
+more ports there are more sums to keep, and a chunk of four instead of eight holds their number
+within the registers of the processor. Mode $i + l$ of a chunk that begins at mode $i$ is added to
+lane $l$. Each lane thus accumulates the modes $l, l + L, l + 2L, \ldots$ in this order, with one
+multiply-add for each. At the end the lanes are combined by one fixed tree of pairwise additions,
+which for eight lanes is $((a_0 + a_1) + (a_2 + a_3)) + ((a_4 + a_5) + (a_6 + a_7))$. The tree is
+evaluated in the type \code{T}, and its result is converted to double precision once. If the number
+of modes is not a multiple of $L$, the last ones are taken by a scalar loop, the \emph{tail}, which
+puts mode $\text{chunk\_end} + l$ on lane $l$, the lane that it would have had in a longer run.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth,
+  cell/.style={draw, minimum width=1.0cm, minimum height=0.5cm, inner sep=1pt},
+  sum/.style={draw, rounded corners=2pt, minimum height=0.5cm, inner sep=2pt, fill=builtc!10}]
+  \foreach \l in {0,1,2,3} \node[font=\scriptsize] at (\l*1.3, 0.55) {lane \l};
+  \node[anchor=east, font=\scriptsize] at (-0.65,0) {chunk 0};
+  \node[anchor=east, font=\scriptsize] at (-0.65,-0.65) {chunk 1};
+  \node[anchor=east, font=\scriptsize] at (-0.65,-1.3) {tail};
+  \foreach \l in {0,1,2,3} {
+    \pgfmathtruncatemacro{\b}{\l+4}
+    \node[cell] at (\l*1.3, 0) {$m_{\l}$};
+    \node[cell] at (\l*1.3, -0.65) {$m_{\b}$};
+  }
+  \node[cell] at (0, -1.3) {$m_8$};
+  \node[cell] at (1.3, -1.3) {$m_9$};
+  \foreach \l in {0,1,2,3} \node[sum] (a\l) at (\l*1.3, -2.25) {$a_{\l}$};
+  \foreach \l in {0,1} \draw[->, black!50] (\l*1.3, -1.55) -- (a\l);
+  \foreach \l in {2,3} \draw[->, black!50] (\l*1.3, -0.9) -- (a\l);
+  \node[sum] (s01) at (0.65, -3.15) {$a_0 + a_1$};
+  \node[sum] (s23) at (3.25, -3.15) {$a_2 + a_3$};
+  \node[sum] (s) at (1.95, -4.05) {$(a_0 + a_1) + (a_2 + a_3)$};
+  \draw[->] (a0) -- (s01); \draw[->] (a1) -- (s01);
+  \draw[->] (a2) -- (s23); \draw[->] (a3) -- (s23);
+  \draw[->] (s01) -- (s); \draw[->] (s23) -- (s);
+  \node[align=left, font=\scriptsize, anchor=west] at (5.0,-0.6) {lane $l$ takes modes $l$, $l + L$,
+    $l + 2L$, \ldots\\ in order, one multiply-add each;\\ the tail puts mode $8 + l$ on lane $l$};
+  \node[align=left, font=\scriptsize, anchor=west] at (5.0,-3.6) {the lanes combined by one fixed
+    pairwise\\ tree in \texttt{T}, then widened to double once};
+\end{tikzpicture}
+\caption{The order of a flow sum for $L = 4$ lanes, as in a bank with three or four ports, with 10 modes
+and the sum of one port. Every version of the kernel, whatever the width of its vectors, adds the same
+values in this order.}
+\label{fig:mod-lanes}
+\end{figure}
+
+\subsection{The SIMD layer}
+\label{sec:mod-layer}
+
+A modern processor can apply one instruction to several numbers at once, which is known as SIMD
+(single instruction, multiple data). Compilers often produce such instructions by themselves from an
+ordinary loop over the lanes, and the first kernels relied on this. Twice, however, the heuristics
+of the compiler turned a kernel into scalar code. The block of eight flow sums for the board ran
+three times slower as a result, and the chunks of four lanes needed a directive to the compiler to
+remain vectors. The kernels are therefore written explicitly in terms of vectors, by means of a thin
+layer of the engine's own. Its purpose is predictability more than speed, and with it the core
+remains free of any dependency on a vector library.
+
+The layer provides vector types of a fixed width and the operations that the kernels need, which are
+the elementary arithmetic with the multiply-add, a few operations on the bits of a number, the
+conversions between the two precisions, and the fixed tree of additions over the lanes. It has one
+implementation, or \emph{backend}, for each instruction set. The backend is chosen when the engine
+is compiled, and a build contains only one.
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Backend & Native types \\
+\midrule
+NEON (arm64) & \code{f64x2}, \code{f32x4} \\
+x86-64, SSE2 (its floor) & \code{f64x2}, \code{f32x4} \\
+x86-64 built for AVX2 & \code{f64x2}, \code{f32x4}, \code{f64x4}, \code{f32x8} \\
+scalar (\code{PM_SIMD_SCALAR}, the Cortex-M7) & none: the reference \code{simd::ref<T, W>} \\
+\bottomrule
+\end{tabular}
+\end{center}
+A choice at run time could make a render depend on the machine that computes it, because the
+versions for different processors do not all fuse their multiply-adds, and for this reason the
+engine does not offer one. (The mathematical library can still differ from one version of the
+operating system to another.)
+
+The $L$ lanes of a chunk are held in $L/W$ vectors of $W$ lanes each, where $W$ is the width of the
+widest vector of the build but not more than $L$. On NEON a vector holds two numbers in double
+precision or four in single precision. The scalar backend uses a reference type, \code{ref<T, W>},
+which keeps its lanes in an array and evaluates every operation lane by lane. Each vector operation
+carries out in every lane the corresponding scalar operation of the IEEE standard \cite{ieee754}, so
+a kernel gives the same bits at every width, signed zeros included. For the present,
+performance is measured only for the scalar and NEON versions, on the reference machine, an M2 Pro.
+The AVX2 version is written and is checked against the scalar one, bit for bit, in the automatic
+tests on x86 processors, but it has not been tuned for speed yet.
+
+\subsection{Kernels for double precision}
+\label{sec:mod-double}
+
+The audio path computes in double precision, and a vector register then holds only half as many
+numbers as in single precision. When the code was merely recompiled for the change, the typical
+scene of Section~\ref{sec:eng-double-cost}, all the strings of the piano on their board, took 2.06
+to 2.10 times as long. A trial version of the string step that was written for double precision from
+the start gave the same bits in 1.69 to 1.70 times the single-precision time, and the kernels of the
+engine were rewritten accordingly.
+
+The obstacle is the number of registers. A fused step for a two-port string keeps two sums for each
+port, those of the present end flows and those of the next free pass, and in double precision a
+chunk of eight modes takes four NEON vectors, so that sixteen of the 32 vector registers are
+occupied by partial sums before anything else is loaded. In the runs of the layout the compiler ran
+out of registers and moved partial sums to the stack. The step for padded segments therefore takes
+the vectors of a chunk in several passes over the string. A pass handles at most two vectors of each
+chunk and eight vectors of partial sums, and in double precision at most ten vectors of partial sums
+and efforts together. On NEON this means two vectors per pass for strings with one or two ports and
+one vector for strings with three, and one also for two-port strings on which known and solved
+efforts act at the same time. The division into passes does not change a bit of the result. Each
+lane adds the same modes in the same order in whichever pass it falls, and each pass forms whole
+subtrees of the final tree of additions.
+
+The passes reduced the time of the typical scene from 37.7 to 33.8~$\mu$s per sample.
+Table~\ref{tab:mod-p5a} shows the combined effect of the new kernels on a single bank.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\code{BM_ModalBank/96/P}, double & before & after & ratio \\
+\midrule
+1 port & 0.068~$\mu$s & 0.063~$\mu$s & $\times0.925$ \\
+2 ports & 0.082~$\mu$s & 0.076~$\mu$s & $\times0.935$ \\
+3 ports & 0.210~$\mu$s & 0.096~$\mu$s & $\times0.454$ \\
+4 ports & 0.229~$\mu$s & 0.112~$\mu$s & $\times0.488$ \\
+\bottomrule
+\end{tabular}
+\caption{The step of a single bank of 96 modes before and after the kernels were written for double precision
+(release build, 7 interleaved rounds, minimum times). The kernels for three and four ports had suffered most
+from the change of format: when the audio path was switched to double precision, they took 3.3 to 3.8 times
+as long as in single precision.}
+\label{tab:mod-p5a}
+\end{table}
+
+\subsection{Padding and the negated columns}
+\label{sec:mod-padding}
+
+Two details of the kernels concern only the sign of zero. The IEEE standard defines two zeros, $+0$
+and $-0$, which are equal in a comparison although their bits differ. Because Level~0 compares bits,
+a difference in this sign counts like any other.
+
+The first detail is the way in which the free increment is written. The natural form is $-(c_q(q +
+hv) + \delta v)$, and the early kernels used it. A compiler may compute such a negated multiply-add
+as one instruction, $\mathrm{fma}(-a, b, -c)$. The two forms agree in every nonzero value. When the
+two terms cancel, however, or are zeros of opposite signs, the instruction gives $+0$ and the IEEE
+negation gives $-0$. The compilers used the instruction in scalar loops and not in vector loops, so
+that the signs of the zeros in a build depended on which loops had been vectorized. The bank
+therefore stores $-c_q$ and $-\delta$ in the columns \code{ncq} and \code{ndk}, and the kernels
+compute \texttt{fmadd(ncq, fmadd(h, v, q), ndk v)}. No result is negated any longer, and the sign of
+a zero increment is determined by the source in every build. The change of sign of an operand is
+exact, so that every value remains what it was.
+
+The second detail is the padding of the segments. A segment is padded with inert slots to a whole
+number of chunks, so that the runs need no scalar tail. Every coefficient, weight and state of an
+inert slot is $+0$, except for the negated coefficients, which are $-0$. The slot adds an exact zero
+to its own lane of each sum, and so the padded sum equals the unpadded one in value. Only the sign
+of a zero may change, since a product of $+0$ turns a lane that holds $-0$ into $+0$.
+
+The argument assumes that the efforts are finite. An effort that is infinite or not a number would
+leave a NaN in the padding, since $0\cdot\infty$ and $0\cdot\text{NaN}$ are NaN, and no reset of the
+string would reach it there. A step with such an effort is therefore computed on the modes of the
+string alone, with the scalar tail.
+
+\subsection{The range form}
+\label{sec:mod-ranges}
+
+The kernels described so far take a string from its first mode to its last on one thread. The
+parallel engine may have to share the work on one string among several threads
+(Chapter~\ref{chap:exact}), and we must ask how a pass can be divided without changing its result.
+The update of the modes can be cut anywhere, because the new value of a mode does not depend on any
+other mode. A flow sum cannot be cut. If a lane were computed in two pieces that are added
+afterward, its terms would be associated differently and the bits would change.
+
+The \emph{range form} of the kernels therefore separates the two kinds of work. A pass is divided
+into \emph{mode-range units}, each of which updates the modes of a range of whole chunks, and
+\emph{port-range units}, each of which forms the complete sums of some of the ports over all the
+slots. The port-range units begin only when all the mode-range units have finished, which is
+established by a completion count (Chapter~\ref{chap:pools}). Every unit then gives the bits of the
+undivided kernel, however the modes and the ports are partitioned. These kernels are built and
+tested, and so are the functions that apply them to a segment of a layout and to a single bank, but
+the cluster will use them only in the next stage of its parallel step.
+
+\begin{inthecode}
+The kernels are in \file{core/include/pm/resonators/mode_kernels.hpp}, whose overview explains the
+lanes, the signs and the padding at length. The fixed tree is \code{reduce_tree}, and the number of
+vectors per pass is computed by \code{step_pass_vectors}. The vector types are in
+\file{core/include/pm/simd/simd.hpp}, with the operations \code{load}, \code{store},
+\code{broadcast}, \code{zero}, \code{add}, \code{sub}, \code{mul}, \code{neg}, \code{fmadd},
+\code{bit_clear}, \code{abs}, \code{widen} and \code{narrow}. The treatment of efforts that are not
+finite, and the units that apply the range form to a segment, are in
+\file{core/include/pm/resonators/string_layout.hpp}.
+\end{inthecode}
+
+\begin{howchecked}
+The SIMD layer and the kernels are tested in \file{tests/cpp/test_simd.cpp}, which on x86-64 is also
+built for AVX2, as \code{test_simd_avx2}. The test ``the SIMD backend is the build's instruction-set
+level'' checks the choice of the backend, and ``the reduction tree has one fixed order on every
+backend'' covers the sums over the lanes. When the layer was introduced, ``every native operation
+equals the scalar reference bit for bit'' compared 20\,000 sets of arguments per type and width,
+with IEEE subnormals and with flush-to-zero, and found no difference. The kernels are run against
+frozen copies of the old ones by ``the layer's kernels equal the scalar kernels they replaced in
+value, and with the negated columns bit for bit'' (18\,924 runs per type and setting at that time,
+no difference). For the blocks this is done by ``the kernels on blocked columns equal the kernels on
+contiguous columns, bit for bit'' and ``the board's dot blocks equal the four-port blocks they
+replaced, bit for bit''. The padding and the signs are covered by ``a padded run one inert chunk
+short gives the full padding's values'' and ``the sign of an exactly zero free increment follows its
+terms on every backend''.
+
+The range form is tested in \file{tests/cpp/test_mode_ranges.cpp} by ``the range form gives the
+whole kernels' bits in every partition of a short string'' and ``the range form gives the whole
+kernels' bits in random partitions of long strings''.
+
+Two further checks go beyond single tests. The first, \code{simd_guard}
+(\file{tests/cpp/simd_guard.cpp} and \file{tests/cpp/check_simd_guard.py}), counts the vector
+instructions of every string kernel in the object code of the build, so that a kernel that has
+become scalar is noticed. It has grown with the kernels, from 76 checks when they were first written
+with the layer to 200 with the blocks and 644 with the range form. The other, called Leg B
+(\file{scripts/level0/}), computes a digest of the state and the flows written by every kernel pass
+in every test, before and after a change. When the kernels were rewritten for double precision all
+444 digests were identical, in double and in single precision. When the blocks, the padding and the
+negated columns were introduced no value differed, and in each precision 62 tests differed in the
+signs of zeros alone, as intended.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Floating-point care}
+\label{sec:mod-fp}
+
+A fixed order of summation is one condition for reproducible results. The other is that each single
+operation rounds as its source says, in every function into which the compiler has copied it, with
+every compiler and on every thread. The fusing of multiplications and additions, the sign of a zero
+and the treatment of very small numbers can all interfere with this. The engine brings them under
+control with two small headers and one compiler option.
+
+\subsection{Fused multiply-adds}
+\label{sec:mod-fmadd}
+
+A \emph{fused multiply-add} computes $a \cdot b + c$ and rounds once, at the end, whereas a
+multiplication followed by an addition rounds twice. The two results can differ in the last bit. If
+the choice between them is left to the compiler, it is not made consistently. GCC fuses late in its
+optimization and across statements, and it fused the free increment of one kernel differently from
+that of another. The loop vectorizer of clang could split a fused sum into a vector product and an
+unfused addition, while the same statement remained fused in a loop that it did not vectorize. In
+both cases the rounding was decided by the optimizer.
+
+The engine is therefore compiled with the option \code{-ffp-contract=off}, which forbids the
+compiler to fuse operations of its own accord. Where a multiply-add should be fused, the source says
+so by calling \code{pm::fmadd(a, b, c)}. On a processor with fast hardware support for the type in
+question this is the fused operation of the standard library, \code{std::fma}, with one rounding.
+Elsewhere it is $a \cdot b + c$ with two. Processors of the arm64 family fuse in both precisions.
+Those of the x86-64 family fuse only if the program has been built for the FMA extension and the
+headers of the compiler announce it. The same source is then rounded in the same way wherever it
+appears, and two code paths that carry out the same arithmetic, such as the runs of a string layout
+and the step of a single bank, give the same bits. The guarantee does not extend across platforms,
+since a platform that fuses rounds differently from one that does not.
+
+\subsection{The sign of zero}
+\label{sec:mod-min-num}
+
+Since we compare results by their bits, a $-0$ in the place of a $+0$ is a failure. In most places
+the sign of a zero is determined by the source, as it now is for the free increment
+(Section~\ref{sec:mod-padding}). In one place it was determined by the standard library, since the C
+standard leaves it open which of the two zeros \code{std::fmin(-0, +0)} returns.
+
+This came to light in an automatic test. The audit of a step records the least work done by any of
+its contacts, and the engine computes this minimum in two places, once in the serial step and once
+in the parallel one. Compiled by GCC for an x86-64 processor, the same expression gave $-0$ in one
+place and $+0$ in the other, in scenes with two or more contacts at the ordinary sample rate, while
+every other value agreed. We therefore define a minimum of our own, in which the source decides.
+\begin{lstlisting}
+template <class T>
+PM_ALWAYS_INLINE T min_num(T a, T b) noexcept PM_NONBLOCKING {
+  if (a == b) return std::signbit(a) ? a : b;  // equal, two zeros of either sign included: -0 first
+  return std::fmin(a, b);                      // distinct, or a NaN: fmin's result is specified
+}
+\end{lstlisting}
+Of two equal values the function returns $-0$ if either of them is $-0$. Otherwise it is
+\code{std::fmin}, whose result is then fully specified, a NaN being ignored unless both arguments
+are NaN. This is the operation that the IEEE standard, in its version of 2019, calls
+\emph{minimumNumber}. It is symmetric in its arguments to the last bit, so that no reordering can
+change a result. On arm64 it agrees with \code{std::fmin}, because the instruction \texttt{FMINNM}
+of these processors behaves in this way already.
+
+One kind of value has to be excepted from the comparison by bits. When an operation produces a NaN,
+nothing in the source determines its sign bit, and whether a compiler folds a negation into a
+multiply-add depends on the surrounding code. Any two NaNs are therefore counted as equal, whatever
+their sign bits and payloads, while all other values are compared bit for bit.
+
+\subsection{Subnormal numbers}
+\label{sec:mod-denormal}
+
+The smallest positive normal number is $2^{-126}$ in single precision and $2^{-1022}$ in double
+precision. Below it lie the \emph{subnormal} numbers. A decaying mode passes through them on its way
+to zero, and arithmetic with them can be slow on some processors; on x86 it is completed by
+microcode. Every thread that runs audio work therefore treats them as zero, a mode of operation
+known as \emph{flush-to-zero}, which the processor offers through its floating-point control
+register. The engine switches it on with a small object, the \emph{denormal guard}. The guard reads
+the control register of the calling thread, sets the flush bits for as long as it exists and
+restores the register when it ends. The plugin's audio callback, the renders of the Python module
+and the benchmarks that step banks run under such a guard.
+
+A guard acts only on the thread that creates it, but in a parallel step the work is shared with
+other threads. Without further measures, results near the subnormal range would then depend on which
+thread computed them, and differences of up to $2.2\cdot10^{-36}$ have been observed. The control
+state is therefore made part of the job. The caller records its own register with each job, without
+the status flags that some processors keep in the same register, and each worker loads this copy
+when it claims its first piece of work and restores its own state when it leaves the job
+(Chapter~\ref{chap:pools}). When the copy was deliberately disabled, 299 of the 300 jobs of a test
+in this range differed from the serial computation.
+
+Flush-to-zero has one more consequence. A result below the smallest normal number is replaced by a
+zero of its own sign, and this is one of the ways in which a lane of a sum comes to hold the $-0$ of
+Section~\ref{sec:mod-padding}.
+
+\begin{inthecode}
+\code{pm::fmadd} and \code{pm::min_num} are in \file{core/include/pm/fp.hpp}. The constant
+\code{kFastFma<T>} tells whether the first of them fuses for a type, and it is set from the macros
+\code{FP_FAST_FMA} and \code{FP_FAST_FMAF} of the standard headers. The compiler option is set in
+\file{cmake/PmCompilerOptions.cmake}. The guard is \code{pm::DenormalGuard} in
+\file{core/include/pm/rt/denormal.hpp}. On x86 it sets FTZ (bit 15, subnormal results become zero)
+and DAZ (bit 6, subnormal inputs are read as zero) in the register MXCSR, on AArch64 the bit FZ (bit
+24) of FPCR, and on the Cortex-M7 the bit FZ (bit 24) of FPSCR. The plugin's callback is
+\code{processBlock}, and the Python module is \code{pmcore}. The copy that a job carries is
+\code{rt::fp_control_copy()}, which leaves out the six sticky status flags of x86. Loading it and
+restoring the worker's own register is rule R9 of the job protocol.
+\end{inthecode}
+
+\begin{howchecked}
+In \file{tests/cpp/test_simd.cpp}, ``min\_num: -0 below +0 and NaN ignored, in either order'' takes
+every pair of signed zeros, ones, subnormals, infinities, a NaN and 2.5, in both orders, in single
+and double precision, and compares bit for bit. The test ``every native operation equals the scalar
+reference bit for bit'' also shows, on values whose two roundings differ, that \code{pm::fmadd}
+fuses where \code{kFastFma<T>} holds and nowhere else. The guard and the control register are tested
+in \file{tests/cpp/test_rt.cpp} by ``denormal guard flushes subnormal results'', ``the
+floating-point control register round-trips, and FTZ is set and restored through it'' and ``a job's
+copy of the control state keeps the control bits and drops the status flags'', and the rule for the
+workers in \file{tests/cpp/test_protocol.cpp} by ``R9: workers run the caller's floating-point
+control and restore their own''. The automatic build for the Cortex-M7 prints that processor's
+\code{FP_FAST_FMA} and \code{FP_FAST_FMAF}.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:mod-summary}
+
+A linear body is a sum of damped oscillators on which the rest of the instrument acts only through
+ports. The engine stores the position and the velocity of each oscillator and advances them by the
+trapezoidal rule, with parameters chosen so that the poles of the discrete mode fall on those of the
+continuous one. The frequency and the decay are then exact, and a discrete balance of energy holds
+in every step, from which it follows that every bank is passive. At its ports a bank can state,
+before the efforts of a step are known, how its flows at the end of the step will depend on them.
+What pole matching does not fix is the level of the response. It leaves one gain per mode free,
+which is to be used to make each mode exact where it is driven, while the static part of the
+response is to be carried at the ports.
+
+The bank arranges its modes in columns, and many strings can share one store, so that the kernels
+advance many modes with few instructions and few calls. The coefficients are formed without
+cancellation near $z = 1$, and the rounding of everything that is computed from them is determined by
+the source. Every multiply-add is fused or not as it says, every sum has one written order, the signs
+of zeros are fixed, and the treatment of subnormal numbers follows a control state that is carried to
+every worker. It is this that will allow us, in Chapters~\ref{chap:exact} and~\ref{chap:pools}, to
+divide the work of a single sample among several threads and still obtain the same bits.
+
+\begin{notes}
+The modal description of linear vibration is standard. Fletcher and Rossing~\cite{fletcher1998}
+present it for musical instruments, and Bilbao~\cite{bilbao2009} for numerical sound synthesis. That
+every resonator is a bank of damped second-order modes is one of the settled decisions of DESIGN.md.
+The same document gives the equation of a mode under ``Mode model'' and the trapezoidal rule, with
+the reasons for it, under ``Discretization (fixed)''. The example of the stiff string and the fit of
+the decay rates are from its section ``Strings'', and the offline tables are described under
+``Offline Python toolchain and data formats''. The symbols and their units are those of
+\file{core/include/pm/resonators/modal_bank.hpp}. The rule that a mode's state is stored as $(q, v)$
+and never as filter memories is also one of the core rules of CLAUDE.md.
+
+The update of Section~\ref{sec:mod-update} and the estimate for a mode of 30~s are derived in
+ADR-0001, section 2.1, which also fixes the notation used here; the modal mass of a string is in its
+section 3.1. The booking of parametric work when an element's coefficients change is described in
+ADR-0002, section 5.5. The bank was built in milestone M1, ``Modal core''.
+
+The decay-separated form of Section~\ref{sec:mod-separated} was introduced during the same
+milestone, after T1 had shown the error of a stored $c_v$. ADR-0001, section 2.1, describes it with
+the measurements before and after. Pole matching, its inversion and the coefficients without
+cancellation are in section 2.2. The error figures at the end of Section~\ref{sec:mod-cancellation}
+were obtained for this guide by comparing the arithmetic of the code with an evaluation in 60
+digits. For $\delta$ this was done at 200\,000 frequencies for each decay time and sample rate, and
+for $4 - 2s + p$ with 120\,000 random decay rates up to 1000/s at each of the two frequencies. The
+project's own measurement of 19 December 2026, quoted in
+\file{core/include/pm/resonators/mode_design.hpp}, used a coarser grid of decay rates and gave
+$10^{-14}$ and $2.4\cdot10^{-11}$ for the second quantity.
+
+That pole matching targets the damped frequency is question 8 of ADR-0001. The record puts the
+difference between the two frequencies below $10^{-6}$~cent, which the default table of the piano's
+strings does not confirm; the larger values of Section~\ref{sec:mod-exactness} were computed from
+that table. The error in the level of heavily damped modes is treated in ADR-0001, section 2.3. It
+was found in milestone M2, to which the lumped board belongs, and was accepted for that board on 1
+December 2026. According to question 6 of ADR-0005, overdamped physical elements are to use the
+bilinear design from milestone M6 on. This design (Section~\ref{sec:mod-bilinear}) is in ADR-0002,
+section 5.4, where it answers question 6(c), and the elements of the bridge for which it was made
+are in section 5.3. The accuracy of T1 in both precisions is recorded in PROGRESS.md, in the entry
+on the switch to double precision.
+
+The energy balance of Section~\ref{sec:mod-energy} is in ADR-0001, section 2.3, and the use of the
+discrete energy for the modulation of tension is its question 10. The drift found by T2 is in the
+entry on milestone M1 in PROGRESS.md. The port quantities of Section~\ref{sec:mod-ports}, with the
+count of multiply-adds, are in ADR-0001, section 2.4. That record calls the free increment $\delta
+v_n$ and writes it as $-(c_{v,n}v_n + c_{q,n}q_n)$, which is the same number; we use the code's name
+$\mathit{dv}_n$, so that it is not read as a product with $\delta_n$. The numbering of the phases is
+that of its section 6. The $\beta$ port is in section 3.2 and the hammer in section 5.1, and the
+one-port elements are in ADR-0002, sections 5.3, 5.5 and 5.7.
+
+The anchors of Section~\ref{sec:mod-anchors} are the subject of ADR-0005, ``Modes driven away from
+their poles'', which was accepted on 7 December 2026, with all seven of its questions settled as it
+had recommended. DESIGN.md took over its text on the same day, including the acceptance test T22,
+``Mode anchors'', and gives the errors of a mode at 16~kHz as its example. The ratio $R$ is derived
+in section 3.1 of the record. The factors of Table~\ref{tab:mod-plain} are in sections 2.2 and 3.3,
+the anchors themselves in sections 3.2 and 3.3, the peak with loss in section 6.1, the spring at the
+ports in section 3.6 and the limits of the audit in section 3.5. The roles are in section 4.1, the
+case against the static anchor for the transverse modes of the strings in section 4.2, and the
+consequences for the engine, with the costs, in section 5.
+
+The factor at the ports of the dampers was decided on 6 December 2026, before ADR-0005 existed,
+under question 3 of ADR-0002, and was recognized later as the resonance anchor. ADR-0004 had written
+this factor as $1/\cos x_n$, and ADR-0005 amended that text to name the form that the code computes.
+The use of the anchor for the coupling of the strings to the bridge and for the ports of the board
+goes back to questions 9 and 10 of ADR-0004. The spring for the omitted modes is its question 5,
+with the cost in section 6.9, and the choice of MA-R+ for the board is question 2 of ADR-0005.
+
+The order in which the anchors are to be built in milestone M3 is laid down in ADR-0005, section
+7.1. First comes the machinery, which must leave every result unchanged to the last bit. It consists
+of the static anchor in the form of a mass, a role for every mode that defaults to plain, the Python
+bindings, and the tests that need no spring. With the residual spring of ADR-0004, or after it, the
+static correction of that spring follows, with its projection and an eigensolver of the project's
+own that runs at plan time; all of this is switched off by default. Questions 10 and 9 of ADR-0004
+are then put into effect, each in a commit of its own. After them the correction is applied to the
+spring on the landing-point ports of the stand-in, and at last to the board's coupled table with its
+membrane. Later milestones apply the rule to their own banks.
+
+The sleep of banks (Section~\ref{sec:mod-sleep}) is in ADR-0001, section 8, as amended after the
+review of milestone M2, and the sleep of strings in ADR-0002, section 3, which is its step A4. The
+cost of stepping every string by itself is open question 10 of PROGRESS.md. The string layout that
+answered it is in ADR-0002, section 2, and was merged as d423ea6, and the benchmark in
+Section~\ref{sec:mod-layout} is \code{BM_PianoScaleCluster<float>/230/48}. The kernel blocks came
+with step P5b, the second half of the SIMD step of ADR-0003. They are in section 6.3 of that record,
+as amended on 13 December 2026, together with the measurements of the kernels.
+
+Level~0 (Section~\ref{sec:mod-order}) is defined in ADR-0003, section 2.1. Its section 2.2 makes
+``the modes in the kernel's fixed lane order'' the order in which a flow is summed. Section 2.5 asks
+every SIMD backend for the same bits and rules out a choice of the backend at run time, and section
+2.6 describes what the mathematical library of the system can still change. The SIMD layer
+(Section~\ref{sec:mod-layer}) is in section 6.2, and DESIGN.md excludes a third-party SIMD
+dependency from the core. The speed of the scalar and NEON backends is measured in milestone M3, and
+that of the AVX2 backend is to be tuned in M11.
+
+The comparison between recompiled and rewritten kernels in Section~\ref{sec:mod-double} comes from
+the project's precision study, whose trial step was written with the NEON type \code{float64x2} and
+which ADR-0003 summarizes in sections 6.1 and 6.2. The kernels for double precision were step P5a,
+the first half of the SIMD step, merged as 190be64. The entry on this step in PROGRESS.md contains
+the times of the typical scene and those of Table~\ref{tab:mod-p5a}, while the factors of 3.3 to 3.8
+are from the entry on the switch to double precision.
+
+The negated columns and the padding of three- and four-port segments to four slots
+(Section~\ref{sec:mod-padding}) came with step P5b. The layout had padded its segments since its
+first version, but always to eight slots. Because the two changes affect the signs of some zeros,
+they were approved, on 13 December 2026, as a change of Level 1, the class in which the same
+equations are rounded differently (ADR-0003, section 2.1). The details are documented in
+\file{mode_kernels.hpp} under ``Signs'' and ``Padding'', and in \file{string_layout.hpp} under
+``Non-finite efforts''. The range form (Section~\ref{sec:mod-ranges}) answers item 4 of ADR-0003,
+section 15.3. Its kernels belong to step P3.5 of the parallel engine's plan and were merged as
+86f4814, and the phases of the cluster are to be built on them in the rest of that step, after P3.4.
+The numbers of digests and of guarded kernels are in PROGRESS.md, in the entries on P5a, P5b and
+P3.5.
+
+The floating-point rules of Section~\ref{sec:mod-fp} are in ADR-0003, sections 2.5 and 2.6. The sign
+of zero came up in the first automatic run of the pull request for step P3.3, with GCC 14 on x86-64,
+where \code{fmin(least, w)} was evaluated in \code{step()} and again on the path through the job.
+Any two NaNs have been counted as equal since 12 December 2026 (ADR-0003, section 2.1). The flushing
+of subnormal numbers is required by DESIGN.md, under ``Rules''. The difference of $2.2\cdot10^{-36}$
+is from ADR-0003, section 2.4, item 3, and the count of 299 jobs from the entry on step P3.2 in
+PROGRESS.md.
+\end{notes}

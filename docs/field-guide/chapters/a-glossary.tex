@@ -1,0 +1,1192 @@
+\chapter{Glossary}
+\label{app:glossary}
+
+This appendix collects the terms of the guide in alphabetical order, for the reader who meets one of
+them again some chapters after it was introduced. An entry says what the thing is and what it does or
+why it matters, and it ends with the chapter that explains it. A word in italics within an entry
+either has an entry of its own or is defined there. Names that come from the code are set in
+typewriter. What an entry describes has been built unless the entry says otherwise, and where the
+wording alone could mislead, a tag gives the state of the thing. The tags are defined in
+Section~\ref{sec:rd-status}.
+
+\section{A to C}
+\label{sec:gl-a}
+
+\begin{description}[style=standard, leftmargin=1.2em, itemsep=4pt, parsep=0pt]
+\item[Acceptance tests.] The 22 tests of the design document, T1 to T22. Each states a property of
+the finished engine and the condition for passing, and a milestone is complete only when the tests
+that it names have passed (Chapters~\ref{chap:reading} and \ref{chap:proving}).
+\item[Accuracy gate.] The test that a change of \emph{Level~1} has to pass before it is made. Old
+and new computation are both compared with a reference of higher precision on every scene that
+exercises the change, and the new one may not be farther from it in any quantity, nor have more
+Newton failures or fallbacks \designed\ (Chapter~\ref{chap:exact}).
+\item[Acquire load.] See \emph{release store}.
+\item[Action impactors.] The masses that land through felt on the \emph{case bank} when a key
+reaches its bed, a hammer falls back or a pedal meets its stop. In this way the noises of the
+action, the mechanism between the keys and the hammers, are computed and not played from recordings
+(Chapter~\ref{chap:board}).
+\item[Active set.] The contacts that a step has to solve, those that are closed or could close
+within it. All others have no force and are skipped (Chapter~\ref{chap:junctions}).
+\item[Adaptive cap.] A mechanism of the real-time pool that is to lower the number of participants
+by one when workers are often absent or late, and to raise it again on trial \designed\
+(Chapter~\ref{chap:pools}).
+\item[Admittance.] Flow per unit of effort, the inverse of an impedance. As a function of frequency
+it is also called \emph{mobility}, and within one step of the computation it is the
+\emph{instantaneous admittance} (Chapters~\ref{chap:modes} and \ref{chap:board}).
+\item[ADR.] An architecture decision record, or \emph{decision record}, is a numbered document in
+\file{docs/adr/} in which a change to the design is argued, with its derivation, its alternatives
+and the questions that have to be answered before it can be adopted. An accepted record amends the
+\emph{design document} (Chapter~\ref{chap:reading}).
+\item[Adversarial round.] A review in which a reviewer other than the author of a change tries to
+break it with planted defects and probes. A change to physics or numerics that the engine uses
+receives at most three rounds, and only a defect in the code leads to another one
+(Chapter~\ref{chap:proving}).
+\item[Aftersound.] See \emph{double decay}.
+\item[Amdahl's law.] The statement that the part of a computation which cannot be divided limits the
+speed that any number of threads can give. For the piano it means that the contact solve has to be
+made shorter before threads can help with loud chords (Chapter~\ref{chap:exact}).
+\item[Anchor.] A choice of the gain of a pole-matched mode by which its response becomes exact where
+the mode is driven, while its poles stay where they are. The \emph{resonance} anchor multiplies the
+weights of ports and the velocity weights of microphones by $\sqrt{1 + (T\Omega_n/2)^2}$ and weights
+read through an acceleration by $x_{dn}/\sin x_{dn}$; the \emph{static} anchor, for modes driven far
+below their frequency, gives the mode the mass $m_n\omega_n^2/\Omega_n^2$. The resonance factor is
+applied at the ports of the dampers, and everything else is still to come \designed\
+(Chapter~\ref{chap:modes}).
+\item[Apply.] The second phase of a bank's step, in which the efforts that the solver has found act
+on the modes and the state moves to the end of the step. The first phase is the \emph{free pass}
+(Chapter~\ref{chap:modes}).
+\item[Arena.] The one block of memory from which all the parts of an instrument carve their arrays
+when they are initialized. Its size is fixed when the plan is built, so that the audio path never
+allocates memory (Chapter~\ref{chap:engine}).
+\item[Arrowhead system.] A system of equations with a large block-diagonal part and a narrow border.
+The equations of a cluster have this form because each string touches the rest only through its host
+row, and for the same reason the work can be divided by rows (Chapter~\ref{chap:exact}).
+\item[\texttt{artifacts/}.] The folder for renders, spectrograms, telemetry and the evidence behind
+the numbers. Git ignores it, so that its contents stay on the machine that produced them
+(Chapters~\ref{chap:using} and \ref{chap:numbers}).
+\item[Assembly.] An instrument, or a part of one, built from the elements of the core: a list of its
+resonators, ports and junctions, and the code that advances its cluster. Three exist so far,
+\code{StringKey} and \code{BridgeKey} with one key each and \code{KeyChord} with up to 16
+(Chapters~\ref{chap:engine} and \ref{chap:piano}).
+\item[Audio path.] Everything that is computed between the arrival of a note and the delivery of its
+samples. It computes in double precision and obeys the real-time rules (Chapters~\ref{chap:reading}
+and \ref{chap:engine}).
+\item[Audio thread.] The thread on which a plugin host asks for each block and which has to deliver
+the samples in time. It does nothing but carry out the plan, and in the parallel engine it is
+participant~0, the \emph{caller} (Chapters~\ref{chap:engine} and \ref{chap:pools}).
+\item[Audit.] The energy bookkeeping of a step. Every bank, junction, contact and damper reports the
+energy that it stores and loses, and the cluster checks that the stored energy has changed by the
+work of the known efforts and the \emph{parametric work} less the losses. In double precision test
+T3 holds the error below $10^{-9}$ of the step's scale (Chapter~\ref{chap:junctions}).
+\item[Backcheck.] The felt-covered catch that holds a hammer after its blow. In the engine a hammer
+is caught when it moves away from its strings and is more than 1~cm from all of them, and its
+remaining energy is booked as dissipated (Chapter~\ref{chap:piano}).
+\item[Backend.] See \emph{SIMD layer}.
+\item[Bank.] A modal resonator as the engine stores it: $N$ damped modes, each with its physical
+state $(q, v)$, and $P$ ports. Strings, soundboards, hammers and the case of the piano are all
+banks; the class is \code{ModalBank} (Chapter~\ref{chap:modes}).
+\item[Baseline.] The benchmark results of record, 215 benchmarks in double precision on the
+reference machine, which are kept in the repository (\file{bench/baseline.json}). The
+\emph{benchmark gate} compares new results with them (Chapters~\ref{chap:proving} and
+\ref{chap:numbers}).
+\item[Benchmark gate.] The rule that rejects a change by which a benchmark becomes more than 15\%
+slower than the \emph{baseline}. The comparison enforces it only in its \emph{strict mode}, which is
+meant for the reference machine; otherwise it reports (Chapters~\ref{chap:piano} and
+\ref{chap:numbers}).
+\item[Beta port.] The last port of a Craig-Bampton string, which carries the string's coupling to
+the bridge. Its effort is minus the mean acceleration of the string's end and its flow is a
+momentum, so that their product is a power as at any other port (Chapters~\ref{chap:modes} and
+\ref{chap:strings}).
+\item[Bilinear design.] The trapezoidal rule applied to a physical mass, damping and stiffness as
+they stand, without pole matching. It keeps the three constants and lets the poles shift, which
+suits \emph{synthetic elements}, whose level matters more than their poles
+(Chapter~\ref{chap:modes}).
+\item[Bite.] The position of the sustain pedal at which the dampers are halfway up, 0.5 by default
+(Chapter~\ref{chap:control}).
+\item[Block.] The samples that a plugin host asks for in one call. The engine divides them at events
+and control ticks into \emph{sub-blocks}. A \emph{kernel block} is something else, a group of modes
+in memory (Chapters~\ref{chap:engine} and \ref{chap:pools}).
+\item[Block pool.] The pool from which the others are made (\code{BlockPool}). Its workers are
+created once, sleep on the \emph{block word} between the blocks, and during a block run its jobs
+beside the caller (Chapter~\ref{chap:pools}).
+\item[Block word.] The 32-bit word on which all the workers of a block pool sleep. It holds the
+number of the block, a bit that says whether the block is open, and the \emph{rejoin} bit of the
+offline pool. Every block that is opened for more than one participant changes it
+(Chapter~\ref{chap:pools}).
+\item[Blocking.] See \emph{spin}.
+\item[Bloom.] The delayed rise of a cymbal's high frequencies after a strong stroke, in which the
+nonlinearity of the plate carries energy from the low modes to the high ones. A linear bank of modes
+cannot produce it (Chapter~\ref{chap:beyond}).
+\item[Board frame.] The one set of axes by which the signs of the board, the bridge, the hammer and
+the microphones are fixed: $x$ along the strings toward the bridge, $y$ across them from A0 to C8,
+and $z$ normal to the board and away from the strings (Chapter~\ref{chap:board}).
+\item[Board stand-in.] The soundboard that the engine has today, an \emph{orthotropic plate} whose
+227 modes up to 1.5~kHz are known in closed form. Its values are placeholders until modes computed
+by finite elements replace them (Chapter~\ref{chap:board}).
+\item[Bordered form.] A cheaper form of the linear step inside the \emph{joint Newton method}, with
+one block of the matrix for each struck key and a coupling of low rank through the bridge. It would
+round differently and is therefore a change of Level~1 \designed\ (Chapters~\ref{chap:junctions} and
+\ref{chap:exact}).
+\item[Boundary impedance.] $Z_s$ [kg/s], the additional force on the bridge end of a string per unit
+change of the end's velocity over a step. It is about the characteristic impedance $\sqrt{T_s\mu}$
+of the string, because no echo can return from the far end within one step
+(Chapter~\ref{chap:strings}).
+\item[Bridge gate.] The rule by which a string may sleep only while the bridge under it is so quiet
+that the error of the sleeping strings on its host row stays below the equivalent of $-110$~dBFS
+\designed\ (Chapters~\ref{chap:strings} and \ref{chap:piano}).
+\item[\texttt{BridgeKey}.] The assembly with one key on one segment of a \emph{two-axis bridge},
+together with the high-band elements, the delay network and two microphones of the board stand-in
+(Chapters~\ref{chap:board} and \ref{chap:piano}).
+\item[Budget.] What the computation of a scene may cost. It is to be stated as two numbers, the
+\emph{deadline}, which is the time of the worst block as a share of the block's period, and the
+\emph{CPU}, the mean processor time of all participants in cores, spinning included. A budget is a
+target for optimization and never a reason to simplify the model (Chapters~\ref{chap:engine} and
+\ref{chap:piano}).
+\item[Caller, worker.] The two kinds of \emph{participant}. The caller is participant~0, in a plugin
+the audio thread, which publishes each job and runs its serial part; the workers are the threads of
+the pool (Chapter~\ref{chap:pools}).
+\item[Canary.] A test that commits a forbidden allocation on purpose and passes only if
+RealtimeSanitizer reports it, which shows that the check is working (Chapters~\ref{chap:pools} and
+\ref{chap:proving}).
+\item[Cap.] In the physics, a limit on the modes that are kept: the frequency $0.45\,\fs$, and for a
+string also the number 96 (Chapters~\ref{chap:modes} and \ref{chap:strings}). In the parallel
+engine, the largest number of participants that may take part in a job or a block
+(Chapter~\ref{chap:pools}). The cap of the bridge is the strip at its top on which the strings rest
+(Chapter~\ref{chap:board}).
+\item[Capture.] A copy of the quantities that a cluster's trailing units will need, such as the
+velocities of the board's modes, made by the driver at every sample and kept in a ring over the
+samples of the block (Chapter~\ref{chap:pools}).
+\item[Case bank.] A placeholder bank of 64 modes for the keybed, the action rail and the pedal lyre
+of the piano, which the \emph{action impactors} strike. It is not yet coupled to the soundboard, nor
+is its sound part of an instrument's output (Chapter~\ref{chap:board}).
+\item[Catch.] See \emph{backcheck}.
+\item[CC88.] The controller message that carries the High Resolution Velocity Prefix \cite{ca031},
+the lower seven bits of the velocity of the note that follows. With it the \emph{touch curve} reads
+a velocity of 14 bits (Chapter~\ref{chap:control}).
+\item[Ceiling.] See \emph{safety limiter}.
+\item[Cent.] A hundredth of a semitone, that is, a ratio of frequencies of $2^{1/1200}$
+(Chapter~\ref{chap:modes}).
+\item[Chunk, lane, tail.] A kernel takes the modes $L$ at a time, in \emph{chunks} of 8 for one or
+two ports and of 4 for three or four. For each port it keeps $L$ partial sums, the \emph{lanes}, and
+the modes left over after the last whole chunk are taken by a scalar loop, the \emph{tail}. This
+fixes the order of every sum (Chapter~\ref{chap:modes}).
+\item[Claim.] The act by which a participant takes a unit: it writes the \emph{ticket} of the open
+phase into the unit's \emph{claim word} by a compare-and-swap. A claim succeeds only over an older
+ticket, so that a unit is taken at most once in a phase (Chapter~\ref{chap:pools}).
+\item[Claimable driver.] See \emph{sub-block unit}.
+\item[Cluster.] In full a \emph{solver cluster}: the parts of an instrument that act on one another
+so directly that all the forces between them are found together within each sample. All the strings
+of a piano share one bridge and so belong to one cluster. A group of processor cores is called a
+\emph{cluster of cores} (Chapters~\ref{chap:engine} and \ref{chap:junctions}).
+\item[Cluster of cores.] A group of processor cores that share an L2 cache, four of them on the
+reference machine. Threads on two such clusters need about three times as long to meet as threads on
+one (Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Coherence.] Of two points on the bridge, the mean over a band of the real part of the mobility
+between them, divided by the geometric mean of their conductances. It is 1 where the two move as
+one, and it shows how far the segments of today's bridge misrepresent a real one
+(Chapter~\ref{chap:board}).
+\item[Coincidence.] The frequency at which the bending waves of the board become as fast as sound in
+air, about 2~kHz on the stand-in. Above it each mode radiates in beams, so that far-field weights
+are no longer right close to the board (Chapter~\ref{chap:board}).
+\item[Collapsed map.] The matrix $A_n^K$ that takes a mode of a sub-stepped key through all $K$
+sub-steps at once, used while no contact of the key can close. For a string with an engaged damper,
+which couples the modes to one another, a correction of rank $K$ is added, and the result is called
+the \emph{collapsed coupled map} (Chapter~\ref{chap:strings}).
+\item[Commit hook.] See \emph{host update service}.
+\item[Compare-and-swap.] An operation of the processor that replaces a word only if it still holds
+an expected value, in one step that no other thread can interrupt. It decides which of two
+participants gets a unit (Chapter~\ref{chap:pools}).
+\item[Completion count.] A counter that each participant keeps for each cluster and advances after
+every unit that it completes. The driver waits until the counts together have grown, since the job
+began, by the number of units that it has opened, and so it waits for units and never for a
+particular participant (Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Conductance.] The real part of the mobility at a port. It describes the velocity in phase with
+the force, and so the power that a body absorbs and the rate at which a string that stands on it
+dies away (Chapters~\ref{chap:modes} and \ref{chap:board}).
+\item[Constraint mode.] The shape that a body assumes when its boundary is displaced by one unit and
+nothing else acts on it. For a string whose bridge end moves it is the straight line $\psi(x) =
+x/L$, which carries the motion that the fixed-end modes lack (Chapter~\ref{chap:strings}).
+\item[Constraint work.] The work of the rigid joins in a step, which would be zero in exact
+arithmetic. The audit records it beside the balance and requires it to stay at the level of rounding
+(Chapter~\ref{chap:junctions}).
+\item[Contact.] A junction between two parts that push on each other only while they overlap, such
+as the felt of a hammer and a string. Its force follows the \emph{Hunt-Crossley law} and has to be
+found by Newton's method in every sample (Chapter~\ref{chap:junctions}).
+\item[Contact sample.] A sample in which at least one contact is live, that is, exerts a force
+(Chapter~\ref{chap:exact}).
+\item[Continuous integration (CI).] The building and testing of every change on clean machines, here
+those of GitHub, with macOS and with Linux. The jobs run on every pull request and every push to the
+main branch, and also every night (Chapters~\ref{chap:proving} and \ref{chap:numbers}).
+\item[Control, in testing.] In the table of the mutants, a run that the mutant has to pass, because
+its defect has no effect there or lies where the check cannot see it. A \emph{negative control} is
+an experiment in which a difference is known to be present, made to learn whether a check would see
+it (Chapter~\ref{chap:proving}).
+\item[Control layer.] The part of the engine that turns MIDI messages into physical actions, the
+throws of hammers and the \emph{engagements} of dampers, each at its own sample
+(\code{ControlLayer}). It is tested, but no instrument is played through it yet
+(Chapter~\ref{chap:control}).
+\item[Control rate, control tick.] Work on quantities that change slowly is done at the control
+rate, once in 32 samples. The moment at which it is done, before every sample whose index in the
+stream is a multiple of 32, is a control tick (Chapters~\ref{chap:engine} and \ref{chap:control}).
+\item[Core.] The library in \file{core/} that contains all of the physics and the \emph{job
+protocol}. It is written in C++20, depends on no other library and creates no threads. The word also
+stands for a processor core (Chapters~\ref{chap:engine} and \ref{chap:using}).
+\item[CPU, of a budget.] See \emph{budget}.
+\item[Craig-Bampton reduction.] The description of a body by its modes with the boundary held fixed
+and one static constraint mode for each degree of freedom of the boundary \cite{craig1968}. The
+engine couples its strings to the bridge in this way, and the modes keep the frequencies that they
+have on a rigid support (Chapter~\ref{chap:strings}).
+\end{description}
+
+\section{D to H}
+\label{sec:gl-d}
+
+\begin{description}[style=standard, leftmargin=1.2em, itemsep=4pt, parsep=0pt]
+\item[Damper.] The pad of felt that rests on a string while its key is up and is lifted while the
+key or the sustain pedal is down. The engine models it as a \emph{dashpot} on each string, whose
+strength follows the damper's \emph{engagement}. The piano has 69 dampers, and the top 19 keys have
+none (Chapters~\ref{chap:junctions} and \ref{chap:piano}).
+\item[Damper driver.] The code that turns the engagement of a damper into the coefficients of the
+dashpots on its strings and hands them to the host update service. At a note-on it lifts the damper
+at once, before the hammer is thrown (Chapter~\ref{chap:piano}).
+\item[Dark mode.] A motion of a string in both polarizations whose two pushes on the bridge cancel,
+so that it never reaches the board. It is exact when both hang on one port of the board and have the
+same frequency, as they could on the M2 key; the two-axis bridge gives each polarization a row of
+its own and removes it (Chapters~\ref{chap:strings} and \ref{chap:board}).
+\item[Dashpot.] A pure loss whose force is proportional to the velocity, $e_d = -c\,\bar f_d$ with
+the mean flow $\bar f_d$ of the step. The dashpot of a damper acts at a port averaged over the span
+of the felt and is eliminated inside the string's hybrid relation, so that it adds nothing to the
+system the cluster solves (Chapter~\ref{chap:junctions}).
+\item[Dead pool.] See \emph{fork guard}.
+\item[Deadline.] The moment by which the samples of a block must be ready, for which the engine has
+one \emph{period}. In a \emph{budget}, the time of the worst block as a share of that period
+(Chapters~\ref{chap:engine} and \ref{chap:pools}).
+\item[Deadlock.] A state in which two participants wait for each other and neither can go on. Rules
+of the \emph{job protocol} exclude it for the trailing units of several clusters
+(Chapter~\ref{chap:pools}).
+\item[Decay-separated form.] The form of the mode update that stores the loss of one step, $\delta =
+1 - r^2$, by itself in place of the delta form's coefficient $c_v$, which nears 2 at the Nyquist
+frequency. The decay is then one small stored number and keeps its relative precision over the whole
+band (Chapter~\ref{chap:modes}).
+\item[Decision record.] See \emph{ADR}.
+\item[Delta form.] An update written as a small increment added to the velocity, instead of a
+product with a coefficient close to 1. It keeps the decay of low modes from being lost in rounding
+(Chapter~\ref{chap:modes}).
+\item[Denormal guard.] An object that switches the calling thread to flush-to-zero for as long as it
+exists and restores the thread's settings afterward (\code{DenormalGuard}). A job carries the
+caller's settings to its workers, so that no result depends on the thread that computed it
+(Chapters~\ref{chap:modes} and \ref{chap:pools}).
+\item[Descriptor.] The published record of a job, which holds its function, its context, its cap and
+the caller's floating-point control. It is protected by a \emph{sequence lock}, so that no worker
+acts on a \emph{torn} copy, one that mixes the records of two jobs (Chapter~\ref{chap:pools}).
+\item[Design document.] \file{docs/DESIGN.md}, which says what the engine is meant to be: the
+instruments, the settled decisions, the milestones and the acceptance tests. It is the project's
+source of truth, and its settled decisions change only through accepted decision records
+(Chapter~\ref{chap:reading}).
+\item[Digest.] A short hash that stands for a long stream of values. Two streams with the same
+digest are, with overwhelming probability, the same, so that \emph{Leg~B} can compare two versions
+of the engine without storing all that they computed (Chapter~\ref{chap:proving}).
+\item[Discrete gradient.] A discrete force whose work over a step is the change of its potential,
+here the slope of the chord of $V$ between the compressions at the two ends of the step, $(V(d^+) -
+V(d))/(d^+ - d)$. The elastic part of the felt's force has this form, so that the contact returns no
+more energy than it has stored (Chapter~\ref{chap:junctions}).
+\item[Documentation standard.] The rules of \file{docs/CODE-DOCS.md}, by which a file of the code
+opens with a block of four entries (OBJECT, INVARIANT, ENFORCED, SEE) and an overview of its model,
+and every type, field and function has a comment. Not every file has been brought to it
+(Chapters~\ref{chap:reading} and \ref{chap:proving}).
+\item[Double decay.] The two stages in which a piano note dies away, a loud \emph{prompt sound} that
+falls quickly and a weaker \emph{aftersound} that lasts. The first comes from the vertical
+polarization, which drives the bridge strongly, and the second mainly from the horizontal one
+(Chapters~\ref{chap:strings} and \ref{chap:board}).
+\item[Double-double arithmetic.] Arithmetic in which a number is the unevaluated sum of two doubles
+and carries about twice their precision. The reference of the \emph{accuracy gate} is to be computed
+in it \designed\ (Chapter~\ref{chap:exact}).
+\item[Drive.] The signal $u_E = \sqrt R\,\bar v_E$ of a high-band element, whose square is the power
+that the element absorbs. After a high-pass filter it enters the feedback delay network
+(Chapter~\ref{chap:board}).
+\item[Driver.] The loop over the samples of a cluster inside a job. It does the serial work, opens
+each phase, claims units itself and waits for the completion counts. That of the main cluster runs
+on the audio thread, so that the solver stays there (Chapters~\ref{chap:exact} and
+\ref{chap:pools}).
+\item[Early park.] See \emph{offline pool}.
+\item[Effective admittance.] The matrix $\mathcal Y$ that gives the end flows of the solver ports
+from the efforts on them when the strings have been eliminated from the bridge. It includes the
+influence that ports have on one another through the bridge, and its entries are evaluated on demand
+and never stored as a whole (Chapters~\ref{chap:strings} and \ref{chap:junctions}).
+\item[Effort, flow.] The two quantities exchanged at a port, whose product is the power that passes
+through it. They are a force and a velocity at the port of a solid body, and a pressure and a volume
+flow at that of a column of air (Chapters~\ref{chap:engine} and \ref{chap:junctions}).
+\item[Elastic job.] A job whose units may be claimed by any participant, so that nobody waits for a
+thread that has claimed nothing; Chapter~\ref{chap:exact} speaks of dynamic claiming. In a
+\emph{static gang} each thread owns a fixed share and all wait for all, so that one suspended thread
+stalls the sample (Chapter~\ref{chap:pools}).
+\item[Elimination onto the host rows.] The step by which the reaction of every string at the bridge
+is expressed by the motion of the host row on which it stands. The strings then no longer appear as
+unknowns in the system that is solved for every sample (Chapters~\ref{chap:engine} and
+\ref{chap:junctions}).
+\item[Engagement.] How firmly a damper rests on its strings, a number from 0 (lifted) to 1 (fully
+down) by which the full coefficient of its dashpots is multiplied. The control layer issues it at
+every control tick (Chapters~\ref{chap:junctions} and \ref{chap:control}).
+\item[Engine facade.] The one interface through which the plugin layer drives an instrument
+(\code{Engine}). It takes parameters and MIDI messages with their positions in the block, divides
+the block at events and control ticks, and passes every output through the safety limiter
+(Chapters~\ref{chap:engine} and \ref{chap:control}).
+\item[Exciter.] An element with a state of its own that turns the flows at some ports, its state and
+the player's control into efforts: a hammer, a stick, a reed. The hammer is the only one built so
+far (Chapter~\ref{chap:engine}).
+\item[Executor.] The interface through which the core hands a job to threads that it does not own.
+The \emph{serial executor} runs every job on the calling thread alone, and the pools are the others
+(Chapter~\ref{chap:pools}).
+\item[Explicit bridge.] The bridge of the full modal board, a stiff beam that is joined to the plate
+and spreads the force of a string over it, in place of today's 16 segments \designed\
+(Chapter~\ref{chap:board}).
+\item[Facts of a block.] What the caller tells the workers when it opens a block: its number, its
+participants, the workers admitted and the last job published before it. They are written into one
+of two slots before the block word changes (Chapter~\ref{chap:pools}).
+\item[Fallback.] What a step applies when the joint Newton method has not converged. Several
+candidate sets of forces are tried in order, namely Gauss-Seidel sweeps, the \emph{freeze} and the
+\emph{glue}, and the first whose predicted work creates no energy is taken. A step for which none
+passes is counted as \emph{unverified} (Chapter~\ref{chap:junctions}).
+\item[Fast side, slow side.] The two parts of an instrument with a sub-stepped key. The fast side is
+the key with its hammer, the fixed-end modes of its strings, its contacts and its dampers, and it
+advances in $K$ sub-steps. The slow side is everything else, the ends of the key's strings included,
+and keeps the ordinary step (Chapter~\ref{chap:strings}).
+\item[FDN.] See \emph{feedback delay network}.
+\item[Feedback delay network (FDN).] A set of delay lines whose outputs are filtered, mixed and fed
+back into their inputs, so that together they respond like a body with a very large number of modes.
+On the board stand-in a network of 32 lines (\code{FdnTail}) makes audible what the high-band
+elements absorb. The full modal board is to replace it there, though the network stays in the core,
+where a closed lid may call for one (Chapter~\ref{chap:board}).
+\item[Fence.] See \emph{release store}.
+\item[Fixed-end modes.] The modes that a string has when both its ends are held; for a body in
+general the \emph{fixed-interface modes}. A Craig-Bampton string consists of these modes and its
+constraint mode (Chapter~\ref{chap:strings}).
+\item[Flow.] See \emph{effort}.
+\item[Flush-to-zero.] A mode of operation in which the processor treats subnormal numbers as zero.
+Every thread that computes audio uses it, because arithmetic with such numbers can be slow
+(Chapter~\ref{chap:modes}).
+\item[\texttt{fmadd}.] See \emph{fused multiply-add}.
+\item[Fold unit.] A unit that is to chain the sums of a host row in string order when the strings of
+the row are units of their own \designed\ (Chapter~\ref{chap:exact}).
+\item[Fork guard.] A counter, the \emph{fork epoch}, that grows by one in every child process made
+by \texttt{fork()}. By it a pool finds out that it has been copied into a process in which its
+threads do not exist, and as a \emph{dead pool} it then runs every job on the caller alone
+(Chapter~\ref{chap:pools}).
+\item[Fork-join.] The simplest meeting of threads, in which one releases the others and waits until
+all of them are done. The time that it takes with no work to do measures the cost of synchronization
+(Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Frame.] What the control layer issues at a control tick: the engagement of every damper for
+the next 32 samples, together with the states of the pedals and keys (Chapter~\ref{chap:control}).
+\item[Free flow.] The flow $f_\text{free}$ that a port would have at the end of a step if no new
+effort acted on it (\code{flow_free}). A resonator can state it before the efforts are known, and
+this makes it possible to solve a coupling within the sample (Chapters~\ref{chap:engine} and
+\ref{chap:modes}).
+\item[Free increment.] The change of a mode's velocity over a step that is caused by the mode's own
+state, before any effort is added (Chapter~\ref{chap:modes}).
+\item[Free pass.] The first phase of a step, in which every part computes how it would move if no
+unknown effort acted on it. Efforts that are known beforehand, such as an injected audio signal,
+enter here (Chapter~\ref{chap:modes}).
+\item[Free reaction.] $R_0$, the force on the bridge end of a string when the end's velocity does
+not change over the step and no effort is left to be solved for. Added up over the strings of a host
+row, the free reactions are the load $R_{0,H}$ that the strings put on the bridge
+(Chapters~\ref{chap:strings} and \ref{chap:exact}).
+\item[Free terms.] The parts of a string's hybrid relation that depend on its state and are computed
+anew in every sample: the free reaction $R_0$ and the free flows of its interior ports
+(Chapters~\ref{chap:strings} and \ref{chap:exact}).
+\item[Freeze, glue.] Two candidates of the \emph{fallback}. The freeze lets no contact be compressed
+any further, which leads to a linear complementarity problem (LCP); the glue holds every contact in
+its place (Chapter~\ref{chap:junctions}).
+\item[Front end.] A program through which the core is reached: the renderer \code{pmrender}, the
+Python module \code{pmcore}, the plugin PM Piano and the build for the Cortex-M7. The front ends own
+the threads (Chapters~\ref{chap:pools} and \ref{chap:using}).
+\item[Full modal board.] The design of a soundboard that computes every mode up to $0.45\,\fs$, on
+an explicit bridge with a pair of ports for every string. It is to replace the board stand-in's
+segments, high-band elements and delay network \designed\ (Chapter~\ref{chap:board}).
+\item[Function effects.] An analysis of the clang compiler, which rejects in a function marked as
+nonblocking every allocation, every lock and every call that might block. The functions through
+which the audio path is entered carry the mark, in the core \code{PM_NONBLOCKING}, and so do most of
+those that run for every sample (Chapters~\ref{chap:pools} and \ref{chap:proving}).
+\item[Fused kernel, generic path.] A fused kernel advances the modes of a bank with one to four
+ports and forms the sums of its flows in the same pass. Banks with more ports, such as the
+soundboard, follow the generic path, which makes several passes (Chapter~\ref{chap:modes}).
+\item[Fused multiply-add.] The operation $ab + c$ computed with one rounding instead of two. The
+core writes it as \code{pm::fmadd}, so that the source and not the compiler decides how each
+expression is rounded (Chapter~\ref{chap:modes}).
+\item[Fused step.] An \emph{apply} that also computes the next step's \emph{free increment} and its
+sums of the flows, so that a sample needs one pass over the modes instead of two. It exists for
+strings with one to three ports (Chapter~\ref{chap:modes}).
+\item[Futex.] See \emph{park}.
+\item[Fuzz test.] A test that runs the code on a large number of random inputs and checks properties
+that must hold for every one of them. The stability fuzz, test T4, assembles random instruments and
+requires that their energy stay bounded by the energy that was put in (Chapter~\ref{chap:proving}).
+\item[Gain of a mode.] A positive factor on a mode's admittance $w^2/m$, applied as a mass $m/g$ or
+as weights multiplied by $\sqrt g$. It changes how strongly the mode responds and leaves its poles
+and its passivity as they are; an \emph{anchor} is a particular choice of it
+(Chapter~\ref{chap:modes}).
+\item[Gap contact.] A contact that opens and closes many times during one note, as that between
+snare wires and a head or between the two plates of a hi-hat will do. It is to follow the
+\emph{Hunt-Crossley law} like the felt of a hammer \planned\ (Chapter~\ref{chap:beyond}).
+\item[Generation.] The number that an executor gives to each job, one higher than that of the job
+before. Claims carry it, so that a participant which is still inside an older job can take nothing
+from a newer one (Chapter~\ref{chap:pools}).
+\item[Generic path.] See \emph{fused kernel}.
+\item[Glue.] See \emph{freeze}.
+\item[Glue line.] The line along which the bridge and the soundboard are joined. How firmly the
+board, in its own plane, holds this line decides how much of the board bends together with the
+bridge (Chapter~\ref{chap:board}).
+\item[Golden digests.] Stored hashes of the reference step's intermediate results on the scenes of
+T21. They are to be committed when the frozen copy of the serial
+step is retired, and none exist yet \designed\ (Chapters~\ref{chap:proving} and \ref{chap:numbers}).
+\item[Golden renders.] The subject of test T20, which is to compare measured features of reference
+scenes from commit to commit and to keep them within a tolerance. Because of the tolerance they
+cannot establish \emph{Level~0} \planned\ (Chapters~\ref{chap:proving} and \ref{chap:numbers}).
+\item[Gram matrix.] A matrix whose entries are weighted inner products, as those of $Y_0$ are of the
+weights of two ports. With positive factors it is positive semidefinite whatever the weights, and
+this is what keeps a bank passive (Chapters~\ref{chap:modes} and \ref{chap:board}).
+\item[Gross work.] The sum over the ports of the magnitude of each effort times the largest
+magnitude of the port's flow during the step, times $T$; also called gross port work. Rounding in a
+solve grows with this quantity and not with the stored energy, so the audits and test T4 measure
+their errors against it (Chapters~\ref{chap:junctions} and \ref{chap:proving}).
+\item[Half pedal.] A sustain pedal held where the dampers just touch the strings. The engine reads
+the pedal (CC64) as a continuous position and lowers the dampers over a range of positions with the
+\emph{bite} at its center (Chapter~\ref{chap:control}).
+\item[Hammer.] The exciter of the piano, a bank with one \emph{rigid-body mode} and one port. Its
+felt is a contact with each string of the key, and its mass, about 11~g in the bass and 4.5~g in the
+treble, is a placeholder until calibration (Chapters~\ref{chap:junctions} and \ref{chap:piano}).
+\item[Held velocity.] The one constant velocity $\hat v$ that a sub-stepped key sees at the end of a
+string during a host step, the mean of the end's velocity over that step. Because the bridge does
+its work with the same mean, the energy balance stays exact (Chapter~\ref{chap:strings}).
+\item[High band, high-band elements.] The part of the soundboard's spectrum above the modes of the
+stand-in, that is, above 1.5~kHz. The high-band elements, one \emph{Kelvin-Voigt element} for each
+segment and axis of the bridge, give the strings the mean conductance of the modes that are missing
+there (Chapter~\ref{chap:board}).
+\item[High-quality mode.] The option \texttt{-{}-hq} of the renderer, with which the engine runs at
+twice the sample rate and the sound is reduced to the requested rate afterward. It is meant for
+offline renders and for scenes with many contacts (Chapter~\ref{chap:using}).
+\item[Hold point.] A place in the block pool at which a test can stop a thread in order to force an
+unfavorable order of events. In production there are none (Chapters~\ref{chap:pools} and
+\ref{chap:proving}).
+\item[Hooks, of the job path.] The three places in each sample of a job at which the driver calls
+the work of an assembly: before the sample, for the catch of the hammers, and for the outputs and
+the energy balance. For the hook of the host update service see \emph{host update service}
+(Chapter~\ref{chap:exact}).
+\item[Horizontal-like mode, vertical-like mode.] The two modes of a string's coupled polarizations,
+named after the direction in which the string mainly moves in each. The horizontal-like one is
+usually, but not always, the slower to decay and so the aftersound (Chapter~\ref{chap:board}).
+\item[Host, host bank.] The bank on which strings hang, in a piano the bridge with its soundboard.
+The program that runs a plugin is always called the \emph{plugin host} (Chapters~\ref{chap:engine}
+and \ref{chap:strings}).
+\item[Host row.] A port of the host bank that carries strings or on which the solver acts, so called
+because it contributes one row to the system that is solved for every sample. Today's bridge has 32
+rows, and the parallel step divides its work by them (Chapters~\ref{chap:strings} and
+\ref{chap:exact}).
+\item[Host step, host rate, host node.] As seen from a sub-stepped key, the ordinary step $T$ of the
+instrument, the rate of these steps, and the instants between two of them
+(Chapter~\ref{chap:strings}).
+\item[Host update service.] The part of the cluster that keeps the matrices of the bridge current
+when the impedance of a string changes, as it does when a damper comes down. A change is first
+\emph{staged} and then committed at the next control tick, where a function supplied by its owner,
+the \emph{commit hook}, alters the string (Chapter~\ref{chap:junctions}).
+\item[Hunt-Crossley law.] The contact law $F = k\,d^\alpha(1 + \lambda\dot d)$ for a compression $d
+> 0$, and $F = 0$ otherwise \cite{hunt1975}. It describes a spring that stiffens as it is squeezed
+and a loss that vanishes at the first touch (Chapter~\ref{chap:junctions}).
+\item[Hybrid relation.] The equations that describe a string from its bridge end over one step. The
+mean force on the end is $\bar R = Z_s\,\delta + R_0 + \sum_i G_i e_i$, affine in the change
+$\delta$ of the end's velocity and in the interior efforts $e_i$, and a companion equation gives the
+flows at the interior ports. Through them the strings are eliminated onto the host rows
+(Chapter~\ref{chap:strings}).
+\end{description}
+
+\section{I to O}
+\label{sec:gl-i}
+
+\begin{description}[style=standard, leftmargin=1.2em, itemsep=4pt, parsep=0pt]
+\item[Idle path.] The way in which a sub-stepped key is advanced while none of its contacts exerts a
+force or can close. All $K$ sub-steps of a mode are then taken at once by the \emph{collapsed map}
+(Chapter~\ref{chap:strings}).
+\item[Impedance.] Effort per unit of flow, for a mechanical port in kg/s; the inverse of a
+\emph{mobility} (Chapter~\ref{chap:board}).
+\item[Implicit coupling.] A coupling in which forces and motions are found together, so that they
+agree at the end of the same step. An \emph{explicit} coupling takes the forces from the previous
+sample and so contains a \emph{unit delay} (Chapter~\ref{chap:junctions}).
+\item[Inert slot.] A slot of a string's segment that holds no mode. All its values are zero, and it
+brings the segment up to a whole number of \emph{chunks} (Chapter~\ref{chap:modes}).
+\item[Inharmonicity.] The stretching of a string's partials by its bending stiffness. Partial $n$
+lies at $f_n = n f_0\sqrt{1 + Bn^2}$ with the inharmonicity coefficient $B = \pi^3 E d^4/(64\,T_s
+L^2)$, where $E$ is Young's modulus, $d$ the diameter of the core, $T_s$ the tension and $L$ the
+length (Chapter~\ref{chap:strings}).
+\item[Input log.] The record of the efforts that are applied from outside to the later samples of
+the next job, each with the index of its sample. The driver applies them at the start of that
+sample, in the order in which they were logged (Chapter~\ref{chap:exact}).
+\item[Instantaneous admittance.] The change in a port's flow at the end of a step per unit of effort
+applied during the step, written $Y_0(p, q) = \sum_n w_{pn}w_{qn}y_{0,n}$ for two ports of one body.
+The matrix $Y_0$ is symmetric and positive semidefinite, and it stays constant until a coefficient
+or a weight changes (Chapters~\ref{chap:engine} and \ref{chap:modes}).
+\item[Interleaved rounds.] The way in which two versions of the code are timed, one round of the
+first, one of the second, and so on in alternation, so that both meet the same drift of the machine
+(Chapters~\ref{chap:proving} and \ref{chap:numbers}).
+\item[Item, reduction.] The two kinds of quantity that a sample computes. An item, such as a mode, a
+string or a contact, is advanced from values that are already final and can be computed by any
+thread. A reduction is a sum over several items, and to keep its bits it must be formed as one chain
+in its \emph{source order} (Chapter~\ref{chap:exact}).
+\item[Job.] The parallel work of one sub-block. To an executor it is a function that every
+participant calls; inside, the \emph{job protocol} divides it into units (Chapters~\ref{chap:exact}
+and \ref{chap:pools}).
+\item[Job path.] The second way in which a cluster can compute its samples, as jobs shared by
+several participants according to schedule S1. It gives the bits of the serial step, and so far only
+tests and benchmarks use it (Chapter~\ref{chap:exact}).
+\item[Job plan.] The fixed description of what there is to do in a job: the driver of each cluster,
+the tables of units for its phases, and the sub-block units. It is made from the \emph{cluster plan}
+of each cluster, which holds the cluster's units and the memory that its jobs need, whenever the
+cluster is prepared (Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Job protocol.] The rules, R1 to R12, by which several participants share one job and obtain
+the bits of the serial computation, whoever runs which part of it and whenever they arrive
+(Chapter~\ref{chap:pools}).
+\item[\texttt{JobCall}.] The record that every participant of a job receives: the job's context, its
+generation, its cap, the participant's number and the caller's floating-point control
+(Chapter~\ref{chap:pools}).
+\item[Joint Newton method.] Newton's method applied to all the live contacts of a cluster at once,
+with the linear system solved again in each iteration. It has converged when the \emph{joint
+residual} of every contact is within the tolerance. The contacts of a sub-stepped key are solved
+apart, in the key's own fast cluster (Chapter~\ref{chap:junctions}).
+\item[Joint residual.] For one contact, its force less the force that its law gives when all the
+final forces act at once. It is the measure by which the forces of several contacts are judged
+(Chapter~\ref{chap:junctions}).
+\item[Junction.] A relation between the efforts and the flows of several ports: a rigid join, a
+spring with a damper, or a contact. Linear junctions are solved through a matrix that is factored in
+advance, and contacts by Newton's method in every sample (Chapter~\ref{chap:junctions}).
+\item[Kelvin-Voigt element.] A spring and a dashpot side by side, in the engine with a small mass
+added. At low frequencies the spring carries the force, and at high ones the element acts as a
+resistance; the \emph{high-band elements} of the bridge are of this kind (Chapters~\ref{chap:modes}
+and \ref{chap:board}).
+\item[Kernel.] A loop over the modes of a bank or of many strings that carries out a phase of the
+step, the \emph{free pass} or the \emph{apply}, and forms the sums of the flows on the way
+(Chapter~\ref{chap:modes}).
+\item[Kernel block.] The part of a string layout that holds one chunk of a string's modes, with all
+the columns that the fused kernels read, so that a pass reads a single stream of memory. It has
+nothing to do with a block of audio (Chapter~\ref{chap:modes}).
+\item[Key table.] The data that distinguish the 88 keys: for each its strings, their dimensions and
+detunings, its hammer and its gain. All values are placeholders until the instrument is calibrated
+(Chapter~\ref{chap:piano}).
+\item[\texttt{KeyChord}.] The assembly with up to 16 keys on one shared two-axis bridge, all solved
+in one cluster. It was written to test \emph{sub-stepping} on chords (Chapter~\ref{chap:piano}).
+\item[Kit air.] An air resonator of low order that all the drums of a kit are to share, driven by
+their \emph{volume ports}, so that the snare buzzes when the kick is struck \planned\
+(Chapter~\ref{chap:beyond}).
+\item[Knee.] See \emph{safety limiter}.
+\item[L0.] A way of dividing the board's pass over its modes among threads that keeps the bits of
+the serial step: ranges of modes are updated first, and when all of them are done the complete sums
+are formed for ranges of ports. L0 is a computation and \emph{Level~0} the requirement that it
+satisfies \designed\ (Chapter~\ref{chap:board}).
+\item[Landing point.] The place at which a string meets the bridge. On today's bridge all the
+strings that land on one segment share its motion; on the explicit bridge each will have a pair of
+ports of its own, 468 rows for 234 strings \designed\ (Chapter~\ref{chap:board}).
+\item[Lane.] See \emph{chunk}.
+\item[LCP.] See \emph{freeze}.
+\item[Leg~A, Leg~B.] The two halves of the check of Level~0. Leg~A runs the job path and the serial
+step side by side within one build and compares every sample. Leg~B compares digests of the serial
+step at two commits, and so finds changes in code that both paths share (Chapters~\ref{chap:proving}
+and \ref{chap:numbers}).
+\item[Level~0.] The standard of the parallel engine: every output, every state and every
+double-precision intermediate result has the bits of the serial step on the same platform, the signs
+of zeros included, for any number of participants, any assignment of the work, any block size and
+any timing (Chapters~\ref{chap:engine} and \ref{chap:exact}).
+\item[Level~1.] The class of changes that evaluate the same equations in another order, so that
+results differ at the level of rounding. Each needs a decision of its own, is made in the serial
+step as well, and must first pass the \emph{accuracy gate} (Chapter~\ref{chap:exact}).
+\item[Lever arm.] See \emph{rocking}.
+\item[Live set.] The contacts that the solver will have to examine in a sample: those whose key's
+hammer is in flight, and those that a conservative bound cannot prove to stay open. The others are
+to be skipped, with the same bits \designed\ (Chapter~\ref{chap:exact}).
+\item[Livelock.] The state in which threads that spin keep every processor busy, so that the thread
+for which they are waiting never runs and nothing progresses (Chapter~\ref{chap:pools}).
+\item[Load.] The one-minute load average of the machine, roughly the number of threads that were
+running or ready to run during the last minute. Every timing in the project is reported together
+with it (Chapter~\ref{chap:numbers}).
+\item[Loaded row.] A host row that carries strings (Chapter~\ref{chap:junctions}).
+\item[Lockstep.] The way in which \emph{Leg~A} proceeds. The reference and the candidate advance the
+same scene one job at a time, and the records of every sample are compared as soon as the candidate
+has made them (Chapter~\ref{chap:proving}).
+\item[Loss factor.] The number $\eta$ that sets the decay of every mode of a body through $\sigma_n
+= \eta\,\omega_n/2$. For the board stand-in it is 0.02 (Chapter~\ref{chap:board}).
+\item[Lost wake.] A signal that is given after a waiting thread has looked at its condition and
+before it goes to sleep, so that it might sleep forever. Two fences, one on each side, exclude it
+(Chapter~\ref{chap:pools}).
+\item[LPT.] \emph{Longest processing time first}, the rule by which work is distributed: the units
+are sorted by their estimated cost, and each in turn is given to the participant with the least work
+so far. The estimates influence the time and never a bit (Chapters~\ref{chap:exact} and
+\ref{chap:pools}).
+\item[Lumped board.] A single heavily damped mode that stands for the whole soundboard in the M2 key
+(Chapters~\ref{chap:modes} and \ref{chap:piano}).
+\item[M2 key.] The first key that the project built, in milestone M2 (\code{StringKey}): one to
+three strings on one port of a \emph{lumped board}. In Chapter~\ref{chap:junctions} it is called the
+test key, because the contact solver was developed on it (Chapters~\ref{chap:junctions} and
+\ref{chap:piano}).
+\item[MA, MA-R, MA-R+.] See \emph{mode acceleration method}.
+\item[Masking.] The effect by which a loud sound hides a faint one. A model of it, not a listening
+test, was used to judge whether the difference between single and double precision could be heard
+(Chapters~\ref{chap:engine} and \ref{chap:numbers}).
+\item[Mean-value method.] The replacement of a sum over many overlapping modes by its mean, which
+depends only on their density and on the mass of the body \cite{skudrzyk1980}. From it follows the
+resistance $R = 4M/n$ of the high-band elements (Chapter~\ref{chap:board}).
+\item[Mic port.] See \emph{point port}.
+\item[Milestones.] The stages of the project, M0 to M11, from the scaffold to the release. M0 to M2
+are complete, and M3, the first version of the piano, is in progress (Chapter~\ref{chap:reading}).
+\item[Mindlin modes.] The modes of a thick plate, whose theory includes the shear deformation that
+the thin-plate theory of Kirchhoff neglects \cite{mindlin1951}. The board stand-in uses Kirchhoff's
+modes, and the full modal board is to use Mindlin's \designed\ (Chapter~\ref{chap:board}).
+\item[Missed solve.] A scalar contact solve that has used up its iterations. It returns a force that
+is known to create no energy, in general an end of the bracket in which the root lies (the
+\emph{passive end}), and it can be continued from there (Chapter~\ref{chap:junctions}).
+\item[Mobility.] The velocity at one port per unit of force at another, for a steady vibration at a
+given frequency [s/kg]; also called \emph{admittance}. Its inverse is an impedance and its real part
+a \emph{conductance} (Chapters~\ref{chap:modes} and \ref{chap:board}).
+\item[Modal density.] The number of modes per hertz, $n$. For the soundboard it determines the
+resistance of the high band and the total length $n\,\fs$, in samples, of the lines of the delay
+network (Chapter~\ref{chap:board}).
+\item[Mode.] A pattern in which a body can vibrate by itself, with a frequency and a rate of decay
+of its own. The engine computes each mode as a damped oscillator, $m_n(\ddot q_n + 2\sigma_n\dot q_n
++ \omega_n^2 q_n) = \sum_p w_{pn}e_p$, whose state is its displacement and its velocity
+(Chapter~\ref{chap:modes}).
+\item[Mode acceleration method.] The correction of a body's static response by a spring on its
+ports, whose compliance is the exact static compliance less that of the modes that are kept. It is
+called MA with plain modes, MA-R with resonance-anchored ones, and MA-R+ when the spring is also
+made passive, the form that the full modal board is to use \designed\ (Chapter~\ref{chap:modes}).
+\item[Mode-range unit.] See \emph{range form}.
+\item[Modulation matrix.] A table by which envelopes, oscillators, controllers and other sources are
+to act on the parameters of an instrument, also on those beyond the 128 that a plugin host can see
+\planned\ (Chapter~\ref{chap:control}).
+\item[Monotone.] Said of a relation between flows and efforts in which a larger flow never meets a
+smaller opposing effort. If all the relations of a step are monotone its equations have a single
+solution; the laws of a reed's valve and of friction, which the winds and the drums will need, are
+not (Chapters~\ref{chap:strings} and \ref{chap:beyond}).
+\item[MPE.] An extension of MIDI in which every note has continuous controls of its own. The drums
+and the winds are to respond to it \planned\ (Chapters~\ref{chap:control} and \ref{chap:beyond}).
+\item[Mutant.] A copy of the code in which one small defect has been planted, to find out whether
+the checks notice it, a practice called \emph{mutation testing}. A mutant on which a check fails is
+\emph{caught}, or killed, a \emph{survivor} passes every test and reveals a blind spot, and an
+\emph{equivalent} mutant changes no result (Chapter~\ref{chap:proving}).
+\item[Named escape.] One of the few functions of the pools that make a blocking call on purpose,
+such as the wake of the workers. Each is exempted by name from the checks that forbid such calls and
+is counted in review (Chapter~\ref{chap:pools}).
+\item[NaN.] ``Not a number'', the result of an undefined operation such as $\infty - \infty$. In a
+comparison at Level~0 any two NaNs count as equal, because no way of writing the source fixes the
+sign bit of one (Chapters~\ref{chap:modes} and \ref{chap:exact}).
+\item[Near-field microphone weights.] Radiation weights computed from the \emph{Rayleigh integral},
+which adds up the sound that every element of the board sends to the actual position of a
+microphone. They are to replace today's far-field weights, which are too low near the board at high
+frequencies \designed\ (Chapter~\ref{chap:board}).
+\item[Newton failure.] A step in which the contact solve did not converge, so that the forces of the
+\emph{fallback} were applied. Test T3 allows none on a piano key (Chapter~\ref{chap:junctions}).
+\item[Node jump.] The impulse that the modes of a sub-stepped string receive at a host node, when
+the held velocity changes. It leaves their velocities in the absolute frame unchanged and so moves
+no energy (Chapter~\ref{chap:strings}).
+\item[Observer.] An object to which an assembly shows the outputs of every sample in double
+precision, so that a test can compare them before the conversion to single precision hides a
+difference (Chapter~\ref{chap:piano}).
+\item[Offline pool.] The block pool for work without a deadline, such as offline renders
+(\code{OfflinePool}). Its workers may go to sleep before a block has ended, an \emph{early park},
+and the caller may then wake them once more through the block word's rejoin bit
+(Chapter~\ref{chap:pools}).
+\item[One-port element.] A mode with weight 1 at one port of its bank and weight 0 at every other,
+kept in a list of its own after the bank's modes. The high-band elements of the bridge are the ones
+in use (Chapter~\ref{chap:modes}).
+\item[Open question.] A numbered entry in the \emph{progress log}'s list of matters to be decided
+for the project as a whole, to which the answer is added when there is one
+(Chapter~\ref{chap:reading}).
+\item[Orthotropic plate.] A plate whose stiffnesses along and across the grain differ, as they do in
+wood. The board stand-in is one, simply supported, with its ribs smeared into a stiffness and a mass
+(Chapter~\ref{chap:board}).
+\item[Owner, of a row.] The participant that computes everything belonging to a host row in one
+phase. In schedule S1 a row may have another owner in every phase (Chapter~\ref{chap:exact}).
+\end{description}
+
+\section{P to S}
+\label{sec:gl-p}
+
+\begin{description}[style=standard, leftmargin=1.2em, itemsep=4pt, parsep=0pt]
+\item[Pair analysis.] The treatment of a string's two polarizations as a weakly coupled pair in a
+$2\times2$ problem of first order, by which the two decays of every key can be estimated without
+running the engine (Chapter~\ref{chap:board}).
+\item[Parallel engine.] The part of the project that lets several threads compute one sample
+together: the \emph{job path} of the cluster, the \emph{job protocol}, the executors and the pools.
+No instrument uses it yet (Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Parameter table.] An engine's list of its parameters, each with a permanent identifier, a
+unit, a range and a default. Automation and saved projects depend on it, so that entries are only
+ever appended (Chapter~\ref{chap:control}).
+\item[Parametric work.] The change of the stored energy that is caused by a change of a parameter
+and by no motion, such as the tightening of a string that is stretched. The audit books it as an
+entry of its own, so that the balance holds across the change (Chapter~\ref{chap:junctions}).
+\item[Park.] To go to sleep on an atomic word until it is changed and notified; on Linux the system
+call behind this is the \emph{futex}. Workers park between blocks and are woken by the audio thread
+(Chapter~\ref{chap:pools}).
+\item[\texttt{ParkWait}.] See \emph{wait policy}.
+\item[Partial.] One of the frequencies at which a string vibrates, the frequency of one of its
+modes. Stiffness raises the partials above the harmonic series (Chapters~\ref{chap:modes} and
+\ref{chap:strings}).
+\item[Participant.] A thread that computes a part of a job, the audio thread included. $P$ is the
+number of participants; participant~0 is the \emph{caller} and the others are workers
+(Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Pass, of a sub-stepped key.] One round of the iteration by which a sub-stepped key in contact
+and its host come to agree within a step: the key's sub-steps are run, the host is solved, the
+result is superposed, and the contact laws are checked (Chapter~\ref{chap:strings}).
+\item[Passive.] Said of a part or a law that can store or lose the work done on it but never gives
+back more. Passive parts joined by passive junctions cannot become unstable, however they are
+connected (Chapters~\ref{chap:engine} and \ref{chap:junctions}).
+\item[Passive end.] See \emph{missed solve}.
+\item[Per-bank path.] See \emph{run path}.
+\item[Per-sample region.] The code that a participant runs within the samples of a block, in which
+no allocation, system call, page fault, wake or park is allowed (Chapter~\ref{chap:proving}).
+\item[Period.] The time that a sample or a block lasts, $1/\fs$ or $n/\fs$ for $n$ samples. It is
+the deadline for the work on it, and costs are stated as shares of it (Chapters~\ref{chap:exact} and
+\ref{chap:pools}).
+\item[Phase.] One pass over a table of independent units, which all the participants claim and run.
+The driver opens it, and it is closed when the completion counts show that every unit is done; the
+\emph{phase kind} says which table it is. The word also stands for the numbered parts of a step of a
+bank or a cluster (Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Piano builder.] The code that is to put all 88 keys on one board and connect them with the
+dampers, the case, the control layer and the output \designed\ (Chapter~\ref{chap:piano}).
+\item[Piano proxy.] A test scene that has the piano's 468 strings on the board stand-in with its
+output path, and hammers on all 88 keys, with 234 contacts, or on eight held keys only. It stands
+for the piano until the piano exists (Chapters~\ref{chap:exact} and \ref{chap:proving}).
+\item[Piece.] Strings of one unit that are advanced together: a part of a run, a single string with
+a bank of its own, or a sub-stepped string (Chapter~\ref{chap:exact}).
+\item[Placeholder.] A physical value chosen so that the engine can run before it has been
+calibrated, such as those of the key table, the dampers and the board stand-in
+(Chapter~\ref{chap:piano}).
+\item[Plan.] The compiled and immutable form in which an instrument is executed: flat arrays,
+precomputed matrices and the order of the work, all made off the audio thread. At present every
+assembly builds its own, and a compiler is to turn a scene into a plan and to exchange plans while
+the engine runs \planned\ (Chapter~\ref{chap:engine}).
+\item[Plan, of the project.] A written document that divides a larger piece of work into numbered
+parts before it is begun. The plans are kept in \file{artifacts/}, outside the public repository
+(Chapter~\ref{chap:reading}).
+\item[Platform.] A processor architecture, a version of the system's mathematical library, a
+compiler and its flags. Identical bits are promised only where all of these are the same
+(Chapter~\ref{chap:exact}).
+\item[Plugin host.] The program that runs a plugin and asks it for audio one block at a time. The
+guide never calls it \emph{host} alone, since that word is kept for the body on which strings hang
+(Chapters~\ref{chap:reading} and \ref{chap:engine}).
+\item[\texttt{pluginval}, \texttt{auval}.] Two programs that examine a plugin in place of the plugin
+hosts that will run it. The second is Apple's validator for Audio Units (Chapters~\ref{chap:proving}
+and \ref{chap:using}).
+\item[\texttt{pmcore}, \texttt{pmrender}, \texttt{pmtools}.] The module that opens the core to
+Python, the program that renders a scene to a sound file, and the Python package that contains the
+renderer and the analysis tools (Chapter~\ref{chap:using}).
+\item[Point port, span port, segment port, mic port.] Kinds of port that differ in what their
+weights mean: the shapes of the modes at a point; their averages over the length of string that a
+felt covers; their averages, or averaged slopes, along a segment of the bridge; and the strength
+with which each mode radiates toward a microphone (Chapter~\ref{chap:modes}).
+\item[Polarization.] One of the two directions in which a string can swing, vertical (toward the
+board) or horizontal (parallel to it). The engine computes each as a string of its own, so that the
+piano's 234 strings count as 468 (Chapter~\ref{chap:strings}).
+\item[Pole matching.] The choice of the \emph{mapped} parameters $\Sigma_n$ and $\Omega_n$ of the
+trapezoidal rule for which the poles of the discrete mode fall on $e^{(-\sigma_n \pm
+\ii\omega_{dn})T}$, so that its frequency and its decay are exact. How strongly the mode responds
+when it is driven is a separate question, to which the \emph{anchors} are the answer
+(Chapter~\ref{chap:modes}).
+\item[Poles.] The two eigenvalues of the update that takes a mode through one step of free motion.
+Their angle gives the frequency of the mode and their radius its decay (Chapter~\ref{chap:modes}).
+\item[Pool.] Worker threads together with the rules for when they wake, sleep and take part. A pool
+belongs to a front end and decides only who computes, never what is computed. The block pool and the
+offline pool are built, but so far they have run only synthetic jobs (Chapter~\ref{chap:pools}).
+\item[Pool facts.] What the pools assume about a machine, such as the number of its cores, its clock
+and its classes of threads. A small program prints them in the logs of continuous integration
+(Chapters~\ref{chap:pools} and \ref{chap:proving}).
+\item[Port.] A point or a weighted region of a resonator at which it exchanges an effort and a flow
+with the rest of the instrument. Its weights, one for every mode, say how strongly it drives and
+feels each of them (Chapters~\ref{chap:engine} and \ref{chap:modes}).
+\item[Port contract.] The relation $f^+ = f_\text{free} + Y_0\,e$, by which a resonator states,
+before the efforts of a step are known, how its flows at the end of the step will depend on them.
+Every coupling in the engine is solved through it (Chapters~\ref{chap:engine} and \ref{chap:modes}).
+\item[Port-range unit.] See \emph{range form}.
+\item[Pre-roll.] An optional delay of every event, long enough for a control tick to fall between a
+note-on and its throw. It is off by default, because the damper is lifted at the sample of the
+note-on itself (Chapter~\ref{chap:control}).
+\item[Prediction error.] The largest difference, relative to the flows, between the end flows that
+the solver predicts at its ports and those that the parts reach. An audited step records it, and it
+stays at the level of rounding (Chapter~\ref{chap:junctions}).
+\item[Preference map.] The job plan's proposal of the units that each participant should try to
+claim first. Any participant may still take any unit (Chapter~\ref{chap:pools}).
+\item[Preset.] A named set of options for CMake that builds into a tree of its own,
+\file{build/<preset>} (Chapter~\ref{chap:using}).
+\item[Prewarping.] The raising of a design frequency beforehand by as much as the trapezoidal rule
+will lower it. \emph{Pole matching} can be regarded as the same step, applied to every mode by
+itself and extended to its decay (Chapter~\ref{chap:modes}).
+\item[Priority inversion.] The state in which a thread of high priority waits for one of low
+priority. The pools avoid it by the \emph{scheduling-class rule} (Chapter~\ref{chap:pools}).
+\item[Probe.] See \emph{real-time probe}.
+\item[Progress log.] \file{docs/PROGRESS.md}, the record of what was built, measured and decided,
+newest first, with the numbered list of the project's open questions (Chapter~\ref{chap:reading}).
+\item[Progress word, sleeper count.] The word on which participants park inside a job, which every
+signal changes, and the number of those that may be asleep on it. A thread that signals makes a
+system call only if the count is not zero (Chapter~\ref{chap:pools}).
+\item[Prompt sound.] See \emph{double decay}.
+\item[Prototype, of a mode.] The continuous oscillator with the parameters $\Sigma$ and $\Omega$
+whose image under the trapezoidal rule is the discrete mode. Pole matching gives it the right poles
+but not the right level (Chapter~\ref{chap:modes}).
+\item[Proxy.] See \emph{piano proxy}.
+\item[Quadrature part.] The part of a mode's radiation that is a quarter of a period out of phase
+with the mode's acceleration. The engine lets it act on the velocity of the mode
+(Chapter~\ref{chap:board}).
+\item[Quality of service (QoS).] The rank that macOS gives to ordinary threads. On Apple silicon it
+also influences whether a thread runs on a performance core or on an efficiency core
+(Chapter~\ref{chap:pools}).
+\item[Quiesce.] To wait, off the audio thread, until no worker is inside any job function. It is
+done before a job plan is rebuilt or freed (Chapter~\ref{chap:pools}).
+\item[R1 to R12.] See \emph{job protocol}.
+\item[Radiation weight.] The number by which the acceleration or the velocity of a mode contributes
+to the pressure at a microphone (Chapter~\ref{chap:board}).
+\item[Range form.] The form of the kernels in which one pass over a string can be shared among
+threads without changing a bit. \emph{Mode-range units} update the modes of a range of whole chunks,
+and when all of them have finished, \emph{port-range units} form the complete sums of some of the
+ports. It is built and tested, but no cluster uses it yet (Chapters~\ref{chap:modes} and
+\ref{chap:exact}).
+\item[Real-time pool.] The pool that is to run the plugin's jobs, with workers in the scheduling
+class of the audio thread that never sleep within a block \designed\ (Chapter~\ref{chap:pools}).
+\item[Real-time probe.] The part of the tests that counts allocations, system calls, page faults,
+wakes and parks in order to check the \emph{real-time rules}. On macOS it can count system calls and
+page faults only for the whole process, on Linux thread by thread (Chapter~\ref{chap:proving}).
+\item[Real-time rules.] On the audio thread, and on workers that compute audio, there are no memory
+allocations, locks, system calls, log messages or file operations. The exceptions are one wake of
+the workers per block, at most one park per block for each worker, and the calls of macOS workgroups
+(Chapters~\ref{chap:engine} and \ref{chap:pools}).
+\item[Reciprocity.] The symmetry by which one weight couples a port and a mode in both directions,
+so that a port that drives a mode strongly also feels it strongly. It makes the instantaneous
+admittance a symmetric matrix (Chapter~\ref{chap:modes}).
+\item[Reduction.] See \emph{item}.
+\item[Reference machine.] The computer on which the project's numbers were measured: an Apple M2 Pro
+with eight performance cores in two clusters of four, and four efficiency cores
+(Chapter~\ref{chap:reading}).
+\item[Reference scenes.] Four short scenes, one of silence and three of a single key, which
+continuous integration renders on every run (Chapter~\ref{chap:using}).
+\item[Rejoin.] See \emph{offline pool}.
+\item[Release store, acquire load.] The pair of operations by which C++ orders memory between
+threads. A thread that reads, with an acquire load, a value written by a release store also sees
+everything that the writer had written before it. A \emph{relaxed} operation gives no such order,
+and a \emph{fence} supplies it to the relaxed operations around it (Chapter~\ref{chap:pools}).
+\item[Release word.] The word of a cluster that holds the ticket of its open phase, or the mark that
+the job has ended for it (Chapter~\ref{chap:pools}).
+\item[Residual compliance.] The static flexibility of the modes that a truncated bank leaves out. In
+the full modal board a spring at the ports is to supply it, so that the static response stays right
+\designed\ (Chapter~\ref{chap:board}).
+\item[Residual mass.] The part of the mass at the end of a string that its modes do not take up
+within one step. It exceeds the \emph{Schur mass} by the \emph{warping slack}
+(Chapter~\ref{chap:strings}).
+\item[Resonator.] A body that vibrates, represented by a bank of modes: a string, a membrane, a
+plate, a bar, a bore, an air cavity, a soundboard, a case (Chapter~\ref{chap:engine}).
+\item[Resonator mode.] A mode in which a sound from another track is to excite the instrument, while
+the notes only open its resonators by lifting their dampers \planned\ (Chapter~\ref{chap:beyond}).
+\item[Rest, absolute rest.] The state of a string whose interior does not move while it is stretched
+straight from its fixed end to the present position of the bridge. A sleeping string is to be held
+in this state \designed\ (Chapters~\ref{chap:strings} and \ref{chap:piano}).
+\item[Rest model.] The mass, dashpot and spring at the bridge to which a sleeping string is to be
+equivalent. Such a string begins every step at \emph{rest}, obeys the equations of an awake string
+during the step, and is then returned to rest \designed\ (Chapter~\ref{chap:strings}).
+\item[Rest rule.] The rule by which a worker that has not blocked for 100~ms sits out one block and
+sleeps, even when the blocks follow one another without a pause. macOS demotes a real-time thread
+that computes for about a second without blocking (Chapter~\ref{chap:pools}).
+\item[Retired floor.] The generation of the last job that a pool has withdrawn. A worker reads it
+before it enters a job and passes over every job at or below it, which is how the pool can
+\emph{quiesce} (Chapter~\ref{chap:pools}).
+\item[Rigid-body mode.] A mode with neither stiffness nor damping, which represents a free mass. A
+hammer is a bank with this one mode (Chapters~\ref{chap:modes} and \ref{chap:junctions}).
+\item[Rigid join.] A junction that gives two ports the same velocity at the end of every step
+(Chapter~\ref{chap:junctions}).
+\item[Rocking.] The sideways motion of the bridge's cap when the bending board tilts the bridge. It
+is the horizontal motion of the two-axis bridge, proportional to the \emph{lever arm}, which is the
+height of the cap plus half the thickness of the board (Chapter~\ref{chap:board}).
+\item[Row.] See \emph{host row}.
+\item[Run.] In a string layout, neighboring strings with the same number of ports, which the cluster
+advances with one pass per phase (Chapter~\ref{chap:modes}). On a sub-stepped key, one computation
+of its $K$ sub-steps (Chapter~\ref{chap:strings}).
+\item[Run path, per-bank path.] The two ways in which a string can be advanced, in a run of the
+string layout or as a bank by itself. They agree in every value and may differ in the sign of a zero
+sum, so that a string keeps the path that was chosen when its cluster was prepared
+(Chapters~\ref{chap:strings} and \ref{chap:exact}).
+\item[S1, S2, S3.] See \emph{schedule}.
+\item[Safeguarded Newton method.] See \emph{scalar solve}.
+\item[Safety limiter.] The last stage of every output. It leaves a sample unchanged at or below its
+\emph{knee}, $-1$~dBFS, and bends larger ones smoothly toward its \emph{ceiling}, 0~dBFS, with no
+lookahead and no memory (Chapters~\ref{chap:board} and \ref{chap:control}).
+\item[Sanitizers.] Modes of the compiler that make a program report a class of defects while it
+runs: invalid memory accesses (AddressSanitizer), undefined behavior (UBSan), data races
+(ThreadSanitizer) and blocking calls in real-time code (RealtimeSanitizer)
+(Chapter~\ref{chap:proving}).
+\item[Scalar solve.] The solution for the force of a single contact by a safeguarded Newton method.
+The root is kept inside a \emph{bracket}, a step that leaves the bracket is replaced by a bisection,
+and at most 6 iterations are made before the solve counts as missed (Chapter~\ref{chap:junctions}).
+\item[Scene.] For the renderer, a JSON file that names an \emph{assembly}, its parameters, the
+events to be played on it and the settings of the render (Chapter~\ref{chap:using}). In the tests
+and benchmarks, a configuration that is built in C++, such as the 27 scenes of test T21, the random
+instruments of T4 or the \emph{typical scene} (Chapter~\ref{chap:proving}).
+\item[Schedule.] The rule that says which participant computes what in a sample, and in which order.
+In S1, the schedule that is built, the participants meet three times in a sample. S2, at which the
+design aims, has one barrier and two events and lets the work of the board overlap with that of the
+strings, and S3 is a variant of S2 at Level~1 \designed\ (Chapter~\ref{chap:exact}).
+\item[Scheduling-class rule.] A worker takes part only if it is in the caller's scheduling class and
+has the caller's priority. If the workers cannot be matched to the caller, the pool runs with one
+participant and reports it (Chapter~\ref{chap:pools}).
+\item[Schur complement.] What remains of a matrix when some of its unknowns have been eliminated.
+The \emph{Schur mass} is one, and so is the system that is left on the host rows when the strings
+are eliminated (Chapters~\ref{chap:strings} and \ref{chap:exact}).
+\item[Schur mass.] $S$, the mass at the end of a string that the kept modes do not account for, the
+Schur complement of the mass matrix with respect to them. It must be positive if the string is to be
+passive, and the engine refuses a string for which it is not (Chapter~\ref{chap:strings}).
+\item[Scope, of a claim.] How long a claim lasts: for one phase, for one sample, or for the whole
+sub-block (Chapter~\ref{chap:pools}).
+\item[Seeded controls.] The means by which the pool of the tests makes its participants late, absent
+or slow, drawn from one random seed so that a failure can be repeated (Chapter~\ref{chap:pools}).
+\item[Segment.] Of the bridge: one of the 16 pieces into which today's bridge is divided, each of
+which moves as a whole along two axes and so has two ports; the full modal board is to do without
+them (Chapter~\ref{chap:board}). Of a string layout: the consecutive slots that hold the modes of
+one string (Chapters~\ref{chap:modes} and \ref{chap:strings}).
+\item[Segment port.] See \emph{point port}.
+\item[Self-timed worker.] A worker that sleeps until just before the next block is expected and so
+needs no wake. When the calls of the plugin host come at irregular times such workers miss many
+blocks, and they are not the default. In a variant that has not been measured, a single one, the
+\emph{sentinel}, wakes the others \research\ (Chapter~\ref{chap:pools}).
+\item[Sentinel.] See \emph{self-timed worker}.
+\item[Sequence lock.] A scheme that lets readers detect that a record was overwritten while they
+were copying it: the writer numbers every version, and a reader discards a copy if the number has
+changed. The writer never waits (Chapter~\ref{chap:pools}).
+\item[Serial executor.] See \emph{executor}.
+\item[Serial step.] The step of a cluster as a single thread computes it (\code{Cluster::step()}).
+Its bits are the reference for every other way of computing the same step (Chapters~\ref{chap:exact}
+and \ref{chap:proving}).
+\item[Serial twin.] The same job run by participant~0 alone, with which the tests compare every
+threaded job, bit for bit (Chapter~\ref{chap:pools}).
+\item[Session of record.] An unattended session of interleaved timings on the reference machine
+whose results are to stand as the numbers of record. The machine runs at its normal idle load, and
+each number is given with that load and with its minimum, its median and its range
+(Chapters~\ref{chap:proving} and \ref{chap:numbers}).
+\item[Shard.] One of the two halves into which the slowest job of continuous integration divides the
+list of tests, each run on a machine of its own (Chapter~\ref{chap:proving}).
+\item[Sharing granule.] 128 bytes, the length of a cache line on Apple silicon. Every word that
+another participant writes has one to itself, so that cores do not take lines from one another
+without need (Chapter~\ref{chap:pools}).
+\item[Sidechain.] A second audio input of a plugin, to which a plugin host can send the sound of
+another track. In \emph{resonator mode} it is to bring in the sound that excites the instrument
+(Chapters~\ref{chap:piano} and \ref{chap:beyond}).
+\item[Sign of zero.] IEEE arithmetic has two zeros, $+0$ and $-0$, which compare equal but differ in
+a bit. Level~0 counts the difference, so the source has to determine the sign of every zero
+(Chapters~\ref{chap:modes} and \ref{chap:exact}).
+\item[SIMD layer, backend.] The engine's own thin layer of fixed-width vector types, in which the
+kernels are written. It has one implementation, or backend, for each instruction set; the backend is
+chosen when the engine is compiled, and each gives the bits of the scalar reference
+(Chapter~\ref{chap:modes}).
+\item[Single-precision build.] An optional configuration in which the modes are advanced in
+\code{float}. It is compiled and tested with every change, while the default build computes the
+whole audio path in \code{double} (Chapter~\ref{chap:engine}).
+\item[Sleep, of a bank.] The state of a bank that is no longer computed because it is at rest. A
+bank falls asleep when its energy and the effort at each of its ports have stayed below their
+thresholds for a holding time, 50~ms by default, and any nonzero effort wakes it
+(Chapter~\ref{chap:modes}). For the sleep of strings see \emph{string sleep}.
+\item[Sleeper count.] See \emph{progress word}.
+\item[Slow side.] See \emph{fast side}.
+\item[Smoothstep.] The curve $s(x) = 3x^2 - 2x^3$ on $[0, 1]$, which begins and ends with zero
+slope. A damper falls back on its strings along it (Chapter~\ref{chap:control}).
+\item[Solver port.] A port on which a junction or a contact acts: a port of a plain bank or of the
+host, or the interior port of a string under a hammer. The port of a damper is not one, because its
+dashpot is eliminated inside the string (Chapters~\ref{chap:strings} and \ref{chap:junctions}).
+\item[Sostenuto.] The middle pedal (CC66), which holds up those dampers that are at least halfway up
+at the moment when it is pressed and leaves the others free (Chapter~\ref{chap:control}).
+\item[Soundboard transducer.] In \emph{resonator mode}, the force at a chosen point of the board by
+which the incoming sound is to enter the piano \planned\ (Chapter~\ref{chap:beyond}).
+\item[Source order.] The order in which the serial code adds the terms of a sum. A computation at
+Level~0 has to keep it (Chapter~\ref{chap:exact}).
+\item[Span port.] See \emph{point port}.
+\item[Spec map.] A list of the gaps between the design document and a piano that can be built,
+numbered B1 to B37, which was drawn up before the piano's design. Comments in the code refer to it
+(Chapter~\ref{chap:reading}).
+\item[Spin.] To wait by reading a shared word again and again until it changes. A thread that
+\emph{blocks} instead asks the operating system to suspend it, which takes far longer than a sample
+allows, so participants spin within a block (Chapter~\ref{chap:pools}).
+\item[Spin cap.] The time without a job after which a worker stops spinning in a block, 50~ms by
+default in a pool that only spins and 2~ms in one that may park (Chapter~\ref{chap:pools}).
+\item[\texttt{SpinWait}.] See \emph{wait policy}.
+\item[Spring-damper.] A linear junction of a spring and a damper side by side between two ports,
+with the extension of the spring as its state (Chapter~\ref{chap:junctions}).
+\item[SPSC queue.] A wait-free ring through which one thread passes messages to one other, meant for
+control messages to the audio thread (\code{SpscQueue}). It is built, but nothing uses it yet
+(Chapter~\ref{chap:control}).
+\item[Stage.] One piece of the serial work that a driver does in a sample before it names the
+\emph{phase} that follows. A sample has four stages in schedule S1, and the driver's \emph{step
+function} carries out one at each call (Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Stall detector.] A mechanism of the real-time pool that is to lower the cap to 1 after a block
+in which the audio thread has waited too long for a unit that another participant had claimed
+\designed\ (Chapter~\ref{chap:pools}).
+\item[Static compliance.] The displacement of a body per unit of static force; for a discrete mode
+it is $1/(m\Omega^2)$ (Chapter~\ref{chap:modes}).
+\item[Static gang.] See \emph{elastic job}.
+\item[Status tags.] The marks \built, \designed, \planned\ and \research, by which the guide says
+how far a thing has come. The first stands for what is in the code and tested, the second for what
+is designed but not built, the third for what is named in a plan only, and the last for what is
+studied outside the milestones (Chapter~\ref{chap:reading}).
+\item[Step.] An advance in time by $T = 1/\fs$, one sample. In the project's plans the word means a
+piece of the work, which has a letter and a number (Chapter~\ref{chap:reading}).
+\item[Straggler.] A participant that is still inside a job after the job has ended. Every claim that
+it tries fails, because its ticket is older than what the unit's claim word already holds
+(Chapter~\ref{chap:pools}).
+\item[Strict mode.] See \emph{benchmark gate}.
+\item[String layout.] One store in memory for the modes of many strings, in which each string
+occupies a \emph{segment} (\code{StringLayout}). The strings of a piano can then be advanced with
+few calls (Chapters~\ref{chap:modes} and \ref{chap:strings}).
+\item[String sleep.] A design by which the strings of a piano are to stop computing when neither
+their own sound nor their effect on the bridge can be heard. Each string will have a sleep state of
+its own, and while it sleeps the \emph{rest model} will take its place. At present no string sleeps
+\designed\ (Chapters~\ref{chap:strings} and \ref{chap:piano}).
+\item[\texttt{StringKey}.] See \emph{M2 key}.
+\item[\texttt{StubPiano}.] The engine that stands behind the plugin PM Piano today: a quiet sine
+tone for each key, with no physics, by which MIDI, parameters and audio buses can be checked in a
+plugin host (Chapter~\ref{chap:piano}).
+\item[Sub-block.] The piece of an audio block between two events or control ticks, 1 to 32 samples
+long. The engine facade calls the instrument for one sub-block at a time, and a \emph{job} computes
+one (Chapters~\ref{chap:control} and \ref{chap:pools}).
+\item[Sub-block unit.] A unit that is claimed once per job. A \emph{plain} one steps a cluster that
+need not synchronize with any other, a \emph{claimable driver} is the driver of a cluster other than
+the main one, and a \emph{trailing unit} computes an output (Chapter~\ref{chap:pools}).
+\item[Sub-stepping.] The computation of a key in $K$ equal smaller steps within each step of the
+rest of the instrument. It is used for keys whose hammer contact is too short for the sample rate to
+resolve, at 48~kHz 48 of the 88 keys, most of them with $K = 2$ (Chapter~\ref{chap:strings}).
+\item[Subnormal numbers.] The numbers between zero and the smallest normal number of a
+floating-point format. A decaying mode passes through them on its way to zero, and arithmetic with
+them can be slow (Chapter~\ref{chap:modes}).
+\item[Super-block.] In the Level-1 forms of the full board, one of the partial sums into which a sum
+over the modes is divided. Their number is fixed by the plan and never by the number of
+participants, so that the result does not depend on it \designed\ (Chapter~\ref{chap:board}).
+\item[Survivor.] See \emph{mutant}.
+\item[Switch point.] A place in the job code, before every claim and at the beginning and end of
+every unit, at which the wait policy of a test may delay a participant or change its course
+(Chapter~\ref{chap:pools}).
+\item[Sympathetic resonance.] The sounding of undamped strings that were not struck, excited through
+the bridge by strings with partials at nearly the same frequencies. Test T9 is to measure it on the
+complete piano (Chapters~\ref{chap:board} and \ref{chap:proving}).
+\item[Synthetic element.] A mode that represents no resonance of its own but stands for a part of
+the spectrum that is not computed mode by mode, as the high-band elements of the bridge do. It is
+made by the \emph{bilinear design} (Chapter~\ref{chap:modes}).
+\end{description}
+
+\section{T to Y}
+\label{sec:gl-t}
+
+\begin{description}[style=standard, leftmargin=1.2em, itemsep=4pt, parsep=0pt]
+\item[T1 to T22.] See \emph{acceptance tests}.
+\item[T21.] See \emph{thread-count invariance}.
+\item[$T_{60}$.] The time in which a vibration falls by 60~dB, to a thousandth of its amplitude; for
+a mode it is $3\ln 10/\sigma_n$ (Chapter~\ref{chap:modes}).
+\item[Tail, of a kernel.] See \emph{chunk}.
+\item[Telemetry.] Internal quantities that a render records beside its sound, such as the force of a
+contact, the velocity of the hammer and the energy of the key. The tests and the analysis tools read
+them (Chapter~\ref{chap:using}).
+\item[Tension modulation.] The rise of a string's or a membrane's tension with its own energy, which
+makes a loud note begin sharp and settle \planned\ (Chapters~\ref{chap:control} and
+\ref{chap:beyond}).
+\item[Test key.] See \emph{M2 key}.
+\item[Test mode, of the plugin.] A setting in which every block is to run with a fixed number of
+participants and to be reported, so that the plugin is validated with its threads at work \designed\
+(Chapter~\ref{chap:pools}).
+\item[Thread-count invariance.] The property that test T21 checks: the parallel step gives the bits
+of the serial step whatever the number of threads. The test runs on 27 scenes today, and its
+complete form waits for the whole piano \designed\ (Chapter~\ref{chap:proving}).
+\item[Threads on demand.] The plugin's setting Auto, by which each block is to run on the smallest
+number of participants whose predicted time fits a target share of the period \designed\
+(Chapter~\ref{chap:pools}).
+\item[Throw.] The moment at which a hammer receives its speed. The engine places it two samples of
+travel from the nearest string and sets the velocity of its one mode; everything after that follows
+from the mechanics (Chapter~\ref{chap:piano}).
+\item[Ticket.] A 64-bit number made of a job's generation, the number of a phase within the job and
+the kind of the phase. Of two tickets the larger is the newer, and the claim, release and captured
+words hold them (Chapter~\ref{chap:pools}).
+\item[Tiers, of parameters.] The three classes into which the parameters are sorted by the cost of a
+change. Tier~A changes at every sample, Tier~B at control ticks, and Tier~C requires a new plan. The
+controls of Tier~B and the plan compiler are still to come \planned\ (Chapter~\ref{chap:control}).
+\item[Tiers, of verification.] The division of the work of checking by risk. A change to the physics
+or the numerics goes through \emph{adversarial rounds}, while a change at the programming interface
+needs validation, a \emph{fuzz test} where the surface is large, and one independent check
+(Chapter~\ref{chap:proving}).
+\item[Torn read.] See \emph{descriptor}.
+\item[Touch curve.] The map $v = v_\text{min}(v_\text{max}/v_\text{min})^{u^\gamma}$ from the
+velocity of a note to the speed of the hammer, where $u$ is the velocity as a fraction of full scale
+and the \emph{touch exponent} $\gamma$ fits the response to a keyboard and a player. By default it
+runs from 0.5 to 6~m/s (Chapter~\ref{chap:control}).
+\item[Trailing unit.] A sub-block unit that computes something on which the cluster does not depend,
+such as the signal of a microphone. It follows the driver through the samples of the block and reads
+its \emph{captures}, and it adds no latency. The protocol runs such units, but the engine's own are
+still to come \designed\ (Chapter~\ref{chap:pools}).
+\item[Trapezoidal rule.] The discretization of the modes: over a step each quantity changes by $T$
+times the mean of its derivative at the two ends. It keeps every port passive, which is why the
+engine uses it. In filter design it is called the \emph{bilinear transform}
+(Chapter~\ref{chap:modes}).
+\item[Trigger.] In \emph{resonator mode}, a use of the incoming sound only to strike: an onset
+detector is to fire the hammers, with a velocity taken from the level of the transient \planned\
+(Chapter~\ref{chap:beyond}).
+\item[Two-axis bridge.] Today's bridge, divided into 16 \emph{segments} that move along two axes, so
+that each polarization of a string is attached to a row of its own. Its vertical motion is that of
+the board, its horizontal motion the \emph{rocking} (Chapter~\ref{chap:board}).
+\item[Typical scene.] The benchmark to which most costs in the guide refer: the piano's 468 strings
+with 18\,300 modes, all awake, on a board of 32 rows and 300 modes, with the pedal up and eight keys
+held, so that 308 dashpots are engaged. It has neither hammers nor output, and it is not the MIDI
+file of the same name that test T19 plays (Chapters~\ref{chap:engine} and \ref{chap:exact}).
+\item[Ulp.] A unit in the last place, the smallest step between neighboring floating-point numbers
+of a given size (Chapter~\ref{chap:exact}).
+\item[Una corda.] The soft pedal (CC67), which shifts the action so that the hammer misses one
+string of each pair or triple and strikes with a softer region of its felt. The control layer reads
+the pedal at every throw; its effect on the strike is left to the piano builder \designed\
+(Chapters~\ref{chap:piano} and \ref{chap:control}).
+\item[Unison.] The one, two or three strings of a key, tuned to the same note up to small detunings.
+They are struck by one hammer and meet at the bridge, where their coupling makes the tone beat and
+shapes its decay (Chapter~\ref{chap:strings}).
+\item[Unit.] A piece of parallel work that one participant claims and runs from beginning to end,
+such as the strings of one host row in one phase together with the row's sums. The units of a table
+write to separate memory (Chapters~\ref{chap:exact} and \ref{chap:pools}).
+\item[Unit delay.] The delay of one sample that arises in a coupling when a force is computed from
+the motion at the previous sample. Such a delay can create energy and shift the pitch, so the engine
+has none inside a cluster (Chapter~\ref{chap:junctions}).
+\item[Vector fitting.] The approximation of a frequency response by a rational function, that is, by
+a sum of poles with their residues \cite{gustavsen1999}. It is to turn the computed impedance of a
+bore into 10 to 30 pairs of poles, which the core can treat as modes \planned\
+(Chapter~\ref{chap:beyond}).
+\item[Velocity, of a note.] The number between 0 and 127 with which a MIDI keyboard reports how fast
+a key was struck. In the engine it sets one physical input, the speed of a hammer or later the
+pressure of a breath, and the change of timbre follows from the nonlinearities of the model
+(Chapter~\ref{chap:control}).
+\item[Velocity ladder.] A sound file in which one note is heard at a series of rising velocities,
+each time played by a fresh key (Chapter~\ref{chap:using}).
+\item[Vertical-like mode.] See \emph{horizontal-like mode}.
+\item[Virtual microphone.] A weighted sum of the accelerations and velocities of a body's modes that
+gives the sound pressure at a point in the air. The board stand-in has two, but no code applies the
+delay that corresponds to their distance yet (Chapters~\ref{chap:board} and \ref{chap:beyond}).
+\item[Volume port.] A port of a drum's head whose weights are the area integrals of its modes,
+through which the head is to act on the air enclosed behind it \planned\
+(Chapter~\ref{chap:beyond}).
+\item[Volume velocity.] The velocity of a vibrating surface integrated over its area. That of the
+soundboard is the output of the assembly \code{KeyChord}, and the guide compares the stages of a
+decay by it (Chapter~\ref{chap:board}).
+\item[Wait policy.] The template parameter of a job that says how its participants wait.
+\code{SpinWait} only spins, \code{ParkWait} spins and then parks and is meant for pools without a
+deadline, and \code{SerialSync} is the policy of a single participant, which never waits
+(Chapter~\ref{chap:pools}).
+\item[Warm start.] The value from which a contact solve begins, extrapolated from the forces of the
+two preceding steps (Chapter~\ref{chap:junctions}).
+\item[Warping.] The distortion of frequency by the trapezoidal rule, whose response at the frequency
+$f$ is that of the continuous system at the angular frequency $(2/T)\tan(\pi f T)$. Pole matching
+undoes it at a mode's own frequency; what remains is an error in the level of modes near the top of
+the band (Chapters~\ref{chap:modes} and \ref{chap:board}).
+\item[Warping slack.] The amount by which the residual mass at a string's end exceeds its Schur
+mass. Because of it a positive impedance $Z_s$ does not prove that the string is passive
+(Chapter~\ref{chap:strings}).
+\item[Watchdog.] A thread of the test programs that ends a test which hangs and reports the last
+\emph{switch point} of every participant (Chapters~\ref{chap:pools} and \ref{chap:proving}).
+\item[Weight, of a port.] See \emph{port}.
+\item[Wired scene.] A benchmark with 230 synthetic strings, each in two polarizations, on the board
+stand-in with its complete output path (Chapter~\ref{chap:exact}).
+\item[Worker.] See \emph{caller}.
+\item[Workgroup.] On macOS, a set of threads that are declared to the operating system as working
+toward one deadline. The workers of the real-time pool are to join that of the plugin host, or one
+of their own where the plugin host offers none \designed\ (Chapter~\ref{chap:pools}).
+\item[Working set.] The memory that the computation of one sample touches. It is reported for each
+scene and rate and helps to decide how many participants a scene needs (Chapter~\ref{chap:piano}).
+\item[$Y_0$.] The matrix of the instantaneous admittances between the ports of a bank; see
+\emph{instantaneous admittance} (Chapter~\ref{chap:modes}).
+\end{description}

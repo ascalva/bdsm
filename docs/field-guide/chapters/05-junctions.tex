@@ -1,0 +1,2492 @@
+\chapter{Junctions, clusters and contact}
+\label{chap:junctions}
+
+When a pianist strikes a key, a small mass covered with felt is thrown against one, two or three
+strings. For a few milliseconds the hammer and the strings push on each other. The far ends of the
+strings meanwhile push on the bridge, and through the bridge and the soundboard all the other
+strings of the instrument feel the blow. Each of these forces depends on the motion of the two
+bodies it acts between, and each body moves under the sum of the forces that act on it. There is no
+natural place to begin the calculation, since every force is needed in order to compute the motion
+that determines it.
+
+This chapter is about finding those forces. The question that runs through it is how to find all the
+forces of a time step together, from the motion of that same step, without ever creating energy. For
+linear couplings, such as a rigid join or a spring, the answer is a system of linear equations, and
+we begin there. A felt hammer is harder, because its force depends nonlinearly on the compression of
+the felt and vanishes when hammer and string are apart. We treat one such contact first, with
+Newton's method, then several that act on the same parts, and then the step in which the method does
+not converge and some force must nevertheless be applied. The last part of the chapter is about the
+dampers, about the changes that an instrument undergoes while it is being played, and about the
+energy audits by which the whole is checked.
+
+All of this is built and tested in the form described here, apart from a few refinements that wait
+for the full keyboard or for later instruments; we name them where they come up. The string itself,
+with its hybrid relation, its sleep and the sub-stepped keys of the top octave, is the subject of
+Chapter~\ref{chap:strings}, and the bridge, the soundboard and the system of 32 rows that they form
+are treated in Chapter~\ref{chap:board}. Chapter~\ref{chap:exact} explains how the work of a sample
+is shared among threads without changing a single bit of the result. The keys and tables of the
+piano are in Chapter~\ref{chap:piano}, and the pedal map that drives the dampers is in
+Chapter~\ref{chap:control}.
+
+As before, $T = 1/\fs$ is the length of a step, a superscript $^+$ marks a quantity at the end of
+the step, a quantity without one is taken at its start, and a bar denotes the mean of the two, so
+that $\bar x = (x + x^+)/2$.
+
+% ===================================================================================================
+\section{Coupling within the sample}
+\label{sec:jun-why}
+
+On a C4 string the hammer stays in contact for 4.21~ms when the key is struck at MIDI velocity~10,
+and for 2.98~ms at velocity~127. At 48~kHz this amounts to between 140 and 200 samples, and in every
+one of them the forces between hammer, string and bridge have to be found anew.
+
+There are two ways of advancing such a system by one step. An \emph{explicit} coupling computes each
+force from the motion at the previous sample and then advances every part on its own. It is easy to
+program, but each force now arrives one sample late, and we say that there is a \emph{unit delay} in
+the coupling. An \emph{implicit} coupling looks for forces and motions that agree with each other at
+the end of the same step, which means that all of them have to be solved for together. The parts of
+the engine that act on one another directly are always coupled in the second way.
+
+The reason for this choice is energy. Consider a body at the displacement $x$ that is held by a
+spring of stiffness $k$, and suppose that the force of the spring responds to the position which the
+body had a short time $\tau$ earlier. For slow motion $x(t - \tau) \approx x - \tau\dot x$, so the
+force is approximately $-kx + k\tau\dot x$. The first term is the spring we wanted. The second is a
+damper with the wrong sign: it pushes in the direction of the motion and feeds the power $k\tau\dot
+x^2$ into the body for as long as the body moves. A delay of one sample is such a $\tau$, and where
+parts are coupled in a loop, the energy it creates can go round the loop and grow.
+
+An implicit coupling has no such error, and for it we can prove a strong statement.
+Section~\ref{sec:jun-ports} will show that every part of the instrument is \emph{passive}, in the
+sense that over a step it stores at most the work that has been done on it. The coupling laws are
+passive as well, since each of them stores or dissipates the work it absorbs and never creates any.
+Passive parts joined by passive laws form a passive whole, which cannot gain energy that it has not
+been given (Proposition~\ref{prop:jun-passive}). The argument requires every law to hold at the
+flows of the step itself, and a law that lags by a sample does not satisfy this condition.
+
+In a wind instrument there is a second reason. The reed or the lips form a loop with the air in the
+bore, and the phase around this loop decides at what pitch the instrument sounds and how hard one
+has to blow before it speaks. A unit delay in the loop would shift both. The same objection holds
+against a scheme that suggests itself when the work is divided among several threads, namely to let
+each thread use the values that the others computed for the previous sample. The threads would
+hardly have to wait for one another, but the lag would change the physics.
+
+The design allows a single exception, a lagged term between two groups of parts whose coupling is
+weak, such as the drums of a kit that share the air around them, and only for as long as the energy
+audit still passes \planned. Nothing in the piano makes use of it.
+
+\begin{keyidea}
+The flows that a part shows at the end of a step are affine in the efforts it receives during the
+step. Every coupling law can therefore be written in terms of the efforts alone, and all the laws
+can be solved together within the sample: the linear junctions by one system of linear equations,
+and the contacts by Newton's method, with the linear system solved again inside each iteration. If
+every part is passive and no law creates energy, the coupled instrument cannot create energy either.
+\end{keyidea}
+
+% ===================================================================================================
+\section{Ports, efforts and flows}
+\label{sec:jun-ports}
+
+To solve for all the forces at once we need a description in which a hammer, a string and a
+soundboard look alike, and the ports of Chapter~\ref{chap:modes} provide it. We recall how a body
+responds at its ports within one step, and then follow the energy, first through one body and then
+through a network of them.
+
+\subsection{Effort, flow and power}
+\label{sec:jun-effort}
+
+A port is a place where a part of the instrument does work on the rest. It carries an effort $e$ and
+a flow $f$, and the product $e f$ is the power [W] that passes through it. At a point on a string or
+on a bridge the effort is a force [N] and the flow a velocity [m/s]. At an acoustic port, such as
+the opening of a bore, they are a pressure [Pa] and a volume flow [m$^3$/s]. In the discrete model
+every port has a single effort value $e_p$ within a step, namely the effort averaged over the step.
+
+\subsection{The port contract}
+\label{sec:jun-contract}
+
+Each resonator is a bank of modes, and its response to the efforts at its ports is linear. The flows
+at the end of a step are therefore an affine function of the efforts that act during the step
+(Section~\ref{sec:mod-ports}):
+\begin{equation}
+  f^+ = f_\text{free} + Y_0\, e .
+  \label{eq:jun-contract}
+\end{equation}
+This port contract is all that a junction ever needs to learn about a body. The entries of
+$f_\text{free}$ are the flows with which the step would end if every unknown effort were zero. They
+contain the body's own motion, and also the effect of efforts that are known in advance, such as an
+audio signal injected at a port or a test impulse. The matrix $Y_0$ is the instantaneous admittance.
+Its entry $Y_0(p,q) = \partial f^+_p/\partial e_q$ tells us by how much a unit of effort at port $q$
+changes the flow at port $p$ by the end of the same step; between point ports it has the unit
+m/(N\,s). For a bank it is $Y_0(p,q) = \sum_n w_{pn} w_{qn} y_{0,n}$, where $w_{pn}$ is the weight
+of mode $n$ at port $p$ and $y_{0,n} > 0$ is the response of the mode, within one step, to a unit
+effort. This is a Gram matrix with positive weights, so it is symmetric and positive semidefinite
+(PSD). It stays constant until a parameter of the body is changed at control rate or the topology of
+the instrument changes.
+
+The contract does not yet say anything about energy. For that we recall the balance that
+Section~\ref{sec:mod-energy} derives from the trapezoidal update. For one mode of mass $m$, with the
+parameters $\Omega$ and $\Sigma$ of the discretized equation and the generalized force $u = \sum_p
+w_p e_p$, it reads
+\[
+  \tfrac{m}{2}\big(v^{+2} - v^2\big) + \tfrac{m\Omega^2}{2}\big(q^{+2} - q^2\big)
+  = T u \bar v - T\,2\Sigma m\,\bar v^2 .
+\]
+The left side is the change of the mode's energy $H = \tfrac m2 (v^2 + \Omega^2 q^2)$. When we add
+the modes of a bank, the terms $u\bar v$ combine into the power $\sum_p e_p \bar f_p$ at the ports,
+and the last terms into the dissipation $D$. In exact arithmetic every bank therefore satisfies
+\begin{equation}
+  H^+ - H = T \sum_p e_p \bar f_p - D, \qquad D \ge 0 .
+  \label{eq:jun-bank-balance}
+\end{equation}
+The energy of the body changes by the work done at its ports, less a loss that is never negative.
+This is what passivity means for a body in the discrete model.
+
+The balance pairs each effort with the mean flow $\bar f_p$ of the step, whereas the contract speaks
+of the flow $f^+_p$ at its end. Since the flow $f_p$ at the start of the step is known, an affine
+statement about the one can always be turned into one about the other. We keep the contract in terms
+of $f^+$ and write every junction law below in such a way that its energy involves $\bar f$.
+
+\subsection{Junctions and passivity}
+\label{sec:jun-passivity}
+
+A junction is a relation between the efforts and the flows of some ports which, together with
+the affine maps~\eqref{eq:jun-contract}, determines the efforts. The design provides for three
+kinds, the rigid join, the spring-damper and the contact across a gap. The first two are linear and
+are the subject of Section~\ref{sec:jun-linear}; the third is the Hunt-Crossley contact of
+Section~\ref{sec:jun-law}. Each of them acts on a relative flow, a combination of port flows such as
+the difference between the velocities of the two bodies that a spring connects. We write it as
+$f_{\text{rel},j} = C_j f$, where the row $C_j$ holds the coefficients of the combination. If the
+junction carries the force $\lambda_j$, it pushes on its ports with the efforts $e = -C_j^{\mathsf
+T}\lambda_j$, and the minus sign says that this force opposes the relative motion. With so much in
+common, the three kinds can be covered by one argument.
+
+\begin{proposition}[Passive interconnection]
+\label{prop:jun-passive}
+Let every part satisfy~\eqref{eq:jun-bank-balance}, and let every junction $j$ act on its relative
+flow $f_{\text{rel},j} = C_j f$ with a force $\lambda_j$, push on its ports with $e = -C_j^{\mathsf
+T}\lambda_j$, and store or dissipate what it absorbs, so that $T\lambda_j \bar f_{\text{rel},j} =
+\Delta H_j + D_j$ with $D_j \ge 0$. Then the total stored energy changes in each step by the work of
+the known efforts minus a dissipation that is not negative.
+\end{proposition}
+\begin{proof}
+The efforts of junction $j$ deliver to its ports the power $\sum_p e_p \bar f_p = -\lambda_j C_j\bar
+f = -\lambda_j \bar f_{\text{rel},j}$. When we sum~\eqref{eq:jun-bank-balance} over all the parts,
+the junctions therefore contribute $-T\sum_j \lambda_j\bar f_{\text{rel},j} = -\sum_j(\Delta H_j +
+D_j)$. We move the terms $\Delta H_j$ to the left side, which then is the change of the total stored
+energy. On the right remain the work of the known efforts and the loss $\sum D + \sum_j D_j \ge 0$,
+which is subtracted from it.
+\end{proof}
+
+Energy arguments of this kind are the usual means of proving that a scheme for sound synthesis is
+stable \cite{bilbao2009}. Here the argument is made at the ports, and it asks nothing of the parts
+beyond the balance~\eqref{eq:jun-bank-balance}. Any passive parts may therefore be joined by any
+passive laws, and the energy of the whole is bounded by what has been put into it. The statement can
+also be checked while the program runs, by comparing the change of the stored energy in every step
+with the work and the losses that have been booked for it. This is the purpose of the energy audits
+of Section~\ref{sec:jun-audits}.
+
+\begin{inthecode}
+The port contract is implemented by \code{ModalBank} in
+\file{core/include/pm/resonators/modal_bank.hpp}. Its \code{free_pass} prepares a step,
+\code{flow_now} returns the flow $f$ at the start of the step, \code{flow_free} returns
+$f_\text{free}$, and \code{Y0} returns the instantaneous admittance. Once the efforts have been
+solved, \code{apply(e)} advances the state with them, and \code{energy()} returns the stored energy
+$H$.
+
+In \file{core/include/pm/junctions/cluster.hpp} the ports on which junctions and contacts act are
+called solver ports. A solver port is a port of a bank (\code{Cluster::bank_port}) or an interior
+port of a string (\code{Cluster::string_port}). The row of a junction is a list of \code{Term}s,
+each of which names a solver port and a coefficient, so that $f_\text{rel} = \sum_t \text{coeff}_t\,
+f_{\text{port}(t)}$, and the junction's force pushes on each of these ports with $e =
+-\text{coeff}_t\,\lambda$. Several solver ports may share one port of a bank, and their efforts then
+add.
+\end{inthecode}
+
+% ===================================================================================================
+\section{Linear junctions}
+\label{sec:jun-linear}
+
+Of the two linear laws, one joins two ports so that they move together, and the other connects them
+by a spring and a damper. Both have the same algebraic form, so that all the linear junctions of an
+instrument lead to one system of linear equations.
+
+\subsection{The rigid join}
+\label{sec:jun-rigid}
+
+Two ports that are rigidly joined have the same velocity, so their relative flow vanishes. In a
+discrete model we have to say at which moment of the step this is meant. The engine imposes it at
+the end:
+\begin{equation}
+  C_j f^+ = 0 .
+  \label{eq:jun-rigid}
+\end{equation}
+It might seem more natural to let the mean flow vanish, that is, to require $f_\text{rel} +
+f^+_\text{rel} = 0$. This form is exactly energy-neutral, and it is the limit $g \to \infty$ of the
+trapezoidal damper that we meet in the next subsection. It never forgets a violation, however. If
+the relative flow is $\epsilon$ at the start of a step, it is $-\epsilon$ at the end, $+\epsilon$
+one step later, and so on, an alternation at $\fs/2$ that never decays. The constraint on the end
+flow removes such a violation in a single step. The power that the join absorbs is then $\lambda\bar
+f_\text{rel} = \lambda f_\text{rel}/2$, and it differs from zero only through the rounding error
+that the previous step has left in the relative flow. The audit reports it under the name
+\emph{constraint work} and requires it to stay at rounding level.
+
+A rigid join may also be added between parts that are already moving apart. Their mismatch is then
+dissipated within one step, as in an inelastic collision. The design accepts this, because changes
+of topology, such as adding or removing a part, are to be covered by a fade of 20~ms in any case
+\planned.
+
+\subsection{The spring-damper}
+\label{sec:jun-spring}
+
+A spring $k$ [N/m] and a damper $c$ [kg/s] in parallel form a junction with a state of its own, the
+extension $x$ [m] of the spring. The extension follows the relative flow by the trapezoidal rule,
+$x^+ = x + T\bar f_\text{rel}$, and the force is formed with the means over the step, $\lambda =
+k\bar x + c\bar f_\text{rel}$. To separate what is known at the start of the step from what is not,
+we substitute $\bar x = x + \tfrac T2\bar f_\text{rel}$ and $\bar f_\text{rel} = (f_\text{rel} +
+f^+_\text{rel})/2$ and obtain
+\begin{equation}
+  \lambda = k x + g\,(f_\text{rel} + f^+_\text{rel}), \qquad g = \frac{kT}{4} + \frac{c}{2}
+  \;[\text{kg/s}] .
+  \label{eq:jun-spring}
+\end{equation}
+The first term is the force of the spring as it stands at the start of the step. The coefficient $g$
+gathers what the motion of the step adds to it: the damper responds to the flow directly, and the
+spring responds because the flow stretches it further while the step lasts.
+
+The energy of this junction is accounted for exactly, whatever the length of the step. It absorbs
+the work
+\[
+  T\lambda\bar f_\text{rel} = k\bar x\,(x^+ - x) + Tc\,\bar f_\text{rel}^2
+  = \tfrac k2(x^{+2} - x^2) + Tc\,\bar f_\text{rel}^2 ,
+\]
+of which the first part is the change of the energy stored in the spring and the second the loss in
+the damper, which is never negative.
+
+\subsection{One linear solve}
+\label{sec:jun-linsolve}
+
+Both laws can be written as rows of one linear relation,
+\[
+  C f^+ - S\lambda = r, \qquad
+  S_{jj} = 1/g_j,\; r_j = -\big(k_j x_j/g_j + f_{\text{rel},j}\big) \text{ (spring-damper)}, \qquad
+  S_{jj} = r_j = 0 \text{ (rigid)} .
+\]
+The ports on which these rows act are the solver ports. Like the ports of a single body they obey an
+affine relation, $f^+ = \varphi + \mathcal{Y} e$, in which $\varphi$ holds the free flows, those
+that would result without any solved effort. The matrix $\mathcal{Y}$ is the \emph{effective
+admittance} of Section~\ref{sec:str-admittance}, which also accounts for ports that influence one
+another through a common bridge. With $e = -C^{\mathsf T}\lambda$ the unknown flows drop out, and
+what remains is a system for the junction forces,
+\begin{equation}
+  \underbrace{\big(C\mathcal{Y}C^{\mathsf T} + S\big)}_{A}\,\lambda = C\varphi - r, \qquad
+  e = -C^{\mathsf T}\lambda .
+  \label{eq:jun-A}
+\end{equation}
+The matrix $A$ is symmetric and positive definite (SPD), unless the rigid rows are redundant through
+$\mathcal{Y}$, that is, unless some of them demand what the others already enforce. It depends on
+the parameters of the instrument but not on its motion, so it can be factored in advance, once when
+the instrument is prepared and again when one of these parameters changes at control rate. We use
+Cholesky's factorization $A = LL^{\mathsf T}$, in which $L$ is lower triangular, and what is left
+for each sample is a pair of triangular solves. The solved efforts are thus a fixed matrix,
+$-C^{\mathsf T}A^{-1}$, times the residual that the free flows leave in the constraints.
+
+In the code, the per-sample solve begins with this system. The function below forms the right side
+of \eqref{eq:jun-A} with every contact force set to zero, solves it with the stored factor, and then
+turns to the contacts:
+\begin{lstlisting}
+  void solve_phase() noexcept PM_NONBLOCKING {
+    const int J = n_junctions_;
+    // 1. Linear junctions with contact forces zero: A lambda0 = C phi - r, r = -(k x / g + frel) for a
+    //    spring-damper and 0 for a rigid join (frel_ = C f_start, kept for the junctions' update).
+    for (int j = 0; j < J; ++j) {
+      const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      const double cphi = row_dot(js.first, js.count, phi_);
+      const double frel = row_dot(js.first, js.count, f_start_);
+      frel_[static_cast<std::size_t>(j)] = frel;
+      const double r = js.kind == JunctionKind::spring_damper ? -(js.k * js.x / js.g + frel) : 0.0;
+      rhs_j_[static_cast<std::size_t>(j)] = cphi - r;
+    }
+    if (J > 0) la::cholesky_solve(A_.data(), J, rhs_j_.data());
+    for (int j = 0; j < J; ++j) lambda_[static_cast<std::size_t>(j)] = rhs_j_[static_cast<std::size_t>(j)];
+
+    // 2. The contact forces F_, with the junctions eliminated (the overview's step 5).
+    solve_contacts();
+\end{lstlisting}
+The force $\lambda^0$ that it finds is the force the junctions would carry if nothing were in
+contact. Section~\ref{sec:jun-scalar} shows how the contacts correct it.
+
+\begin{inthecode}
+The listing is from \code{Cluster::solve_phase} in \file{core/include/pm/junctions/cluster.hpp},
+where the effective admittance is called \code{Yc}. A junction is added by \code{Cluster::add_rigid}
+or \code{Cluster::add_spring_damper}, which copy its row. \code{set_spring_damper} changes $k$ and
+$c$ at control rate and leaves the cluster unprepared, because $1/g$ stands on the diagonal of $A$.
+The function \code{factor_junctions} computes $g$, builds $A$ and factors it. A pivot at or below
+$10^{-13}$ of the largest diagonal entry of $A$ (\code{la::cholesky_factor}) reveals a redundant set
+of rigid rows, and \code{prepare()} then returns \code{invalid_argument}. After the solve,
+\code{apply_phase} advances the extension of each spring by $x^+ = x + T\bar f_\text{rel}$ from the
+actual end flows, books the damper's $Tc\bar f_\text{rel}^2$ as dissipation, and books the work
+$T\lambda\bar f_\text{rel}$ of a rigid row as \code{ClusterAudit::constraint_work}.
+\end{inthecode}
+
+\begin{howchecked}
+The tests of the linear junctions are in \file{tests/cpp/test_cluster.cpp} and run in double
+precision at 48~kHz. In ``rigid junction makes two oscillators one'' the joined flows agree within
+$10^{-14}$ at every step, the pair rings within 0.5~cent of the warped frequency of the combined
+oscillator, the balance of each step holds within $10^{-12}$, and the constraint work stays within
+$10^{-20}$~J. The test ``spring junction between two masses oscillates at the warped frequency''
+asks for 0.5~cent of the frequency to which the trapezoidal rule warps the oscillation, and for the
+same balance of $10^{-12}$. In ``damper junction dissipates exactly what the audit reports'' that
+balance holds while the damper removes more than half the energy in 0.5~s, and ``redundant rigid
+constraints are rejected at prepare'' covers the case in which $A$ cannot be factored.
+
+Test T2 of the acceptance tests requires that a lossless network without input drift by less than
+$10^{-7}$ in relative energy over 10~s. In ``T2 lossless network conserves energy over 10 s'' this
+network is a board that carries two Craig-Bampton strings, together with a rigid join and a lossless
+spring. The drift measured was $1.2\cdot10^{-14}$, and the balance of each step held within
+$1.9\cdot10^{-15}$.
+
+The benchmark baseline, in double precision, puts the cost of a 300-mode board joined to four bridge
+banks by 16 rigid rows at 2.08~$\mu$s per sample, 10.0\% of a core at 48~kHz. Changing a
+spring-damper at control rate and preparing the cluster again takes 3.9~$\mu$s. When the banks were
+still computed in single precision, the two figures were 1.69~$\mu$s (8.1\%) and 2.5~$\mu$s.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The cluster}
+\label{sec:jun-cluster}
+
+In the preceding section we took the effective admittance $\mathcal{Y}$ for granted. For ports on a
+single bank it would be the bank's own $Y_0$. In a piano there is more to it, because the ports on
+which the hammers act belong to strings, and the strings stand on a common bridge. Whoever pushes on
+one string moves the bridge within the same step, and with the bridge every other string.
+Chapter~\ref{chap:strings} has shown how a string presents itself to its neighbors, and how all the
+strings can be eliminated from the bridge. We now put these results together with the junctions and
+the contacts into one system and solve it.
+
+A set of ports that are linked by junctions and solved together is called a solver cluster, or
+cluster for short. The hammer of a key, the strings that it strikes and the bridge on which they
+stand form one, and because all the strings of the piano stand, by way of its bridges, on one
+soundboard, all of them belong to the same cluster. Table~\ref{tab:jun-parts} lists the kinds of
+parts that a cluster can contain. Recall that the bank on which strings stand is their host, and
+that those of its ports that carry strings or solver ports are its host rows. In the code the
+cluster is a class that advances one such coupled system of the instrument by one sample at a time.
+It refers to its parts and does not own them.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Part & What it is \\
+\midrule
+banks & \code{ModalBank}: a body as damped modes with ports (a board, a plate, a hammer with one
+rigid-body mode). A bank that strings stand on is a host. \\
+strings & \code{CBString}: a Craig-Bampton string (Chapter~\ref{chap:strings}), its fixed-end
+modes plus one constraint mode at its bridge end, hung on a host port with a weight $w$. \\
+solver ports & the ports a junction or a contact acts on: a port of a bank, or an interior port of a
+string, such as the one where a hammer strikes. A damper felt's port is not one: its dashpot is
+eliminated inside the string (Section~\ref{sec:jun-dampers}). \\
+junctions & rigid joins and spring-dampers on a row of solver-port flows. \\
+contacts & Hunt-Crossley laws on such a row: a felt hammer on a string, a wall. \\
+groups & sub-stepped groups: a key run at $K$ times the rate in a fast cluster of its own, seen
+here on host rows (Chapter~\ref{chap:strings}). \\
+\bottomrule
+\end{tabularx}
+\caption{The parts of a cluster.}
+\label{tab:jun-parts}
+\end{table}
+
+\subsection{The one-step relations}
+\label{sec:jun-relations}
+
+Over one step each part offers an affine relation between its efforts and its flows, and each
+coupling adds a law:
+\begin{align*}
+  \text{bank:}\quad & f^+ = f_\text{free} + Y_0 e,\\
+  \text{string, bridge end:}\quad & \bar R = Z\,\delta + R_0 + \textstyle\sum_i G_i e_i,\\
+  \text{string, interior port } i\text{:}\quad & f_i^+ = \tilde f_i + \textstyle\sum_j Y_{ij} e_j
+    - G_i\,\delta,\\
+  \text{attachment:}\quad & v_b = w f_h,\quad \delta = w\Delta_h,\quad
+    \text{the host port takes } -w\bar R,\\
+  \text{junction:}\quad & \text{rigid } C_j f^+ = 0;\quad
+    \text{spring-damper } \lambda = kx + g(f_\text{rel} + f_\text{rel}^+),\\
+  \text{contact:}\quad & F = \Phi(d, d^+),\quad d^+ = d + \tfrac T2(\dot d + \dot d^+),\quad
+    \dot d = C_c f .
+\end{align*}
+The first line is the port contract. The next two are the hybrid relation that
+Section~\ref{sec:str-hybrid} derives from the Craig-Bampton model \cite{craig1968}, written here for
+a single string, so that its impedance $Z_s$ appears as $Z$. Recall that $v_b$ is the velocity of
+the string's end on the bridge, $\delta = v_b^+ - v_b$ its change over the step, and $\bar R$ the
+mean force that the host exerts on this end. The boundary impedance $Z > 0$ [kg/s] tells us how much
+force a change of the velocity requires, and the free reaction $R_0$ is the force that remains when
+$\delta = 0$ and there is no solved effort. The dimensionless number $G_i$ is the part of an effort
+at the interior port $i$, such as the blow of a hammer, that reaches the boundary within the step.
+By reciprocity the same $G_i$ appears in the relation for the port, where $\tilde f_i$ is the end
+flow with no solved effort and with $\delta = 0$.
+
+The attachment ties the end of the string to the flow $f_h$ of a host port with a weight $w$, and
+$\Delta_h = f^+_h - f_h$ is the change of that flow over the step. For the contact, finally, $d$ is
+the compression, and $\Phi$ is the law that we derive in Section~\ref{sec:jun-law}.
+
+\subsection{The effort solve}
+\label{sec:jun-solve-steps}
+
+The piano has 468 strings when each direction of vibration is counted as a string of its own, but
+none of them has to enter the system that is solved in each sample. All the strings that stand on
+the same host row share its velocity, and Section~\ref{sec:str-hosts} has shown how they are
+eliminated, so that only the motion of the rows is left to be found, of which the bridges of the
+piano have 32. Every string then follows from its own relation. The solve that results has seven
+steps, which Figure~\ref{fig:jun-flow} shows in order.
+
+\begin{enumerate}
+\item The free terms of all parts are computed. Every bank makes its free pass, with its known
+  efforts folded in, and every string makes its own and forms the terms $R_0$ and $\tilde f$ of its
+  relation. Each host row adds up the free reactions of its strings, $R_{0,H} = \sum_s w_s R_{0,s}$,
+  in the order of the strings.
+\item The strings are eliminated from the host. When the reaction of each string is expressed by the
+  motion of its row, the port contract of the host becomes a linear equation for the velocity
+  changes $\Delta$ of the rows, in which the strings appear through the sums of their impedances and
+  of their free reactions:
+  \begin{equation}
+    (I + Y_H Z_H)\,\Delta = (f_\text{free} - f)_H + Y_H\big(g_e - R_{0,H}\big),
+    \qquad Z_H = \diag_h\Big(\sum_{s\in h} w_s^2 Z_s\Big).
+    \label{eq:jun-host}
+  \end{equation}
+  Here $Y_H$ is the $Y_0$ of the host over its rows, and $g_e$ is the load that the solver efforts
+  put on the rows, directly or through the strings, which step~7 supplies. We write $\mathcal{M} =
+  (I + Y_H Z_H)^{-1}$. When there is no solver effort, the rows move by
+  \[
+    \Delta^0 = \mathcal{M}(f_\text{free} - f)_H - \mathcal{M}Y_H R_{0,H}
+    = \text{rhs} - \mathcal{M}Y_H\big(Z_H\,\text{rhs} + R_{0,H}\big),
+    \qquad \text{rhs} = (f_\text{free} - f)_H .
+  \]
+  The second form uses $\mathcal{M} = I - (\mathcal{M}Y_H)Z_H$. It takes one product with the matrix
+  $\mathcal{M}Y_H$ instead of two products, and the preparation stores $\mathcal{M}Y_H$ and never
+  $\mathcal{M}$. The free flows $\varphi$ of the solver ports follow from $\Delta^0$.
+  Chapter~\ref{chap:board} describes how the block of the host is factored and what its 32 rows on
+  the bridges of the piano are.
+\item The effective admittance describes how the solver ports respond when they are pushed. Their
+  end flows are affine in their efforts, $f_S^+ = \varphi + \mathcal{Y}e_S$, with
+  \begin{gather*}
+    \mathcal{Y}_{si,s'j} = [s = s']\,Y_{s,ij} + G_{si}\,w_s(\mathcal{M}Y_H)_{h(s)h(s')}w_{s'}G_{s'j},\\
+    \mathcal{Y}_{si,h} = -G_{si}\,w_s(\mathcal{M}Y_H)_{h(s)h}, \qquad
+    \mathcal{Y}_{h,h'} = (\mathcal{M}Y_H)_{hh'} ,
+  \end{gather*}
+  for the ports $(s,i)$ of strings and the host-row ports $h$ of banks; between two ports of a plain
+  bank it is the bank's own $Y_0$. The matrix is never stored. Each of its entries takes $O(1)$
+  operations once $\mathcal{M}Y_H$ is known and is evaluated on demand, so that a change at control
+  rate has nothing of size ports$^2$ to rebuild (Section~\ref{sec:jun-host}).
+\item The linear junctions are solved with every contact force set to zero. This is
+  equation~\eqref{eq:jun-A}, now written $A\lambda^0 = C_L\varphi - r$, where the rows of $C_L$ are
+  those of the linear junctions.
+\item The contact forces $F$ are found with the junctions eliminated, which is the subject of
+  Sections~\ref{sec:jun-scalar} to~\ref{sec:jun-fallback}.
+\item The forces are turned into efforts at the solver ports. The contacts change the junction
+  forces to $\lambda = \lambda^0 - KF$, with a matrix $K$ that we derive in
+  Section~\ref{sec:jun-reduced}, and the efforts are $e_S = -C_L^{\mathsf T}\lambda - C_C^{\mathsf
+  T}F$, where the rows of $C_C$ are those of the contacts.
+\item The motion of the host rows is completed. A solver effort at a host-row port of a bank enters
+  $g_e$ as it is, and one at a port of an attached string enters as $-wG\,e_S$. The rows then move
+  by $\Delta = \Delta^0 + \mathcal{M}Y_H g_e$. Each string takes $\delta = w\Delta_{h(s)}$ from its
+  row, and its reaction $\bar R$ loads the host port with $-w\bar R$.
+\end{enumerate}
+Every part can now apply the efforts it has received and end the step at the motion that has been
+solved for. We return to the order of these operations in Section~\ref{sec:jun-schedule}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, minimum height=8mm,
+    text width=4.4cm, fill=black!3},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  note/.style={font=\footnotesize, align=left, text width=6.4cm, anchor=west}
+]
+\node[box] (free) {1. Free terms};
+\node[box, below=4mm of free] (host) {2. Host elimination: $\Delta^0$, $\varphi$};
+\node[box, below=4mm of host] (phi) {3. Effective admittance:\\ $f_S^+ = \varphi + \mathcal{Y}e_S$};
+\node[box, below=4mm of phi] (junc) {4. Junctions: $A\lambda^0 = C_L\varphi - r$};
+\node[box, below=4mm of junc] (cont) {5. Contacts: $F_c = \Phi_c\big(d_c, x_c(F)\big)$};
+\node[box, below=4mm of cont] (eff) {6. Efforts $e_S = -C_L^{\mathsf T}\lambda - C_C^{\mathsf T}F$};
+\node[box, below=4mm of eff] (delta) {7. Host deltas $\Delta = \Delta^0 + \mathcal{M}Y_H g_e$};
+\node[box, below=4mm of delta] (apply) {Apply: modes, boundaries, $x$, $d$, audit};
+\foreach \a/\b in {free/host, host/phi, phi/junc, junc/cont, cont/eff, eff/delta, delta/apply}
+  \draw[arr] (\a) -- (\b);
+\draw[arr] (apply.west) -- ++(-7mm,0) |- node[pos=0.25, left, font=\footnotesize] {next sample}
+  (free.west);
+\node[note] at ($(free.east)+(4mm,0)$) {banks' and strings' free passes: $f_\text{free}$, $f$,
+  $R_0$, $\tilde f$; $R_{0,H}$ summed per row};
+\node[note] at ($(host.east)+(4mm,0)$) {$\mathcal{M}Y_H$ from \texttt{prepare()} or a host update};
+\node[note] at ($(junc.east)+(4mm,0)$) {Cholesky factor of $A$ from \texttt{prepare()} or a host update};
+\node[note] at ($(cont.east)+(4mm,0)$) {nothing solved unless a contact can close; else Newton,
+  with the linear solve in closed form ($a$, $B$)};
+\node[note] at ($(apply.east)+(4mm,0)$) {every part ends at its solved motion: no unit delay};
+\end{tikzpicture}
+\caption{One step of a cluster: the seven steps of the solve, after which every part applies its
+efforts. Each box uses only quantities of the same sample.}
+\label{fig:jun-flow}
+\end{figure}
+
+Two details of the arithmetic deserve a remark. The attachment of a string to its host is lossless
+by construction, since over a step the host gains the energy $-Tw\bar R\bar f_h$ and the string
+$T\bar R\bar v_b = T\bar R w\bar f_h$, and the two cancel. In floating-point arithmetic they cancel
+only if both sides hold the same velocity of the boundary. The apply therefore sets every boundary
+to $w$ times the end flow that its host port has in fact reached, as we saw in
+Section~\ref{sec:str-hosts}.
+
+The products with $\mathcal{M}Y_H$ are formed column by column, which the symmetry of the matrix
+allows, and each term is a single multiply-add, rounded alike in vector and in scalar code. The
+result for a row therefore does not depend on which rows the compiler has chosen to vectorize. In
+step~7 the columns that would be multiplied by zero are skipped, and a step whose solver efforts
+reach no host row needs no product there.
+
+\subsection{Construction, preparation and stepping}
+\label{sec:jun-lifecycle}
+
+The life of a cluster has three stages, which differ in what is allowed. While an instrument is
+being built, the cluster takes all its arrays from one arena, whose size follows from a declared
+capacity: the number of banks, strings, solver ports, junctions, contacts, row terms, host rows and
+sub-stepped groups, and the memory that the parallel execution of Chapter~\ref{chap:exact} needs.
+Parts and couplings are then added one by one, and each addition leaves the cluster unprepared.
+
+Preparing the cluster builds everything that a step reads, each table after the ones on which it
+depends. It begins with the locks that keep certain banks from falling asleep and with the constants
+of the banks and strings, and goes on to the tables of the sub-stepped groups, the host blocks with
+$Z_H$ and $\mathcal{M}Y_H$, the factor of the junction matrix $A$, the contact matrices $W$, $K$ and
+$B$ of Section~\ref{sec:jun-reduced}, and the runs of strings that are advanced together. At the end
+every string's boundary is put on its host. The preparation can fail, because a string is not
+passive, a host block is not positive semidefinite, a set of rigid rows is redundant, or there are
+too many host rows. The cluster then stays unprepared, and a step does nothing but advance its
+clock.
+
+While the instrument plays, the known efforts of a step are handed over first, and then the step is
+taken. During a step the cluster allocates no memory, takes no lock and makes no system call.
+Between steps, at control rate, the impedances of the strings can be updated
+(Section~\ref{sec:jun-host}), a contact can be given a different law, which needs no new
+preparation, and its compression can be set, as it is when a hammer is thrown. Only one thread at a
+time may call a cluster. How several threads can share the work of a sample inside such a call, and
+still reproduce the serial step bit for bit, is the subject of Chapter~\ref{chap:exact}.
+
+\subsection{The small dense solves}
+\label{sec:jun-dense}
+
+After all these eliminations the systems that remain are small and dense, and two classical
+factorizations in double precision are enough for them. Symmetric positive definite matrices are
+factored by Cholesky's method. They are the junction matrix $A$, the matrix $I +
+Z_s^{1/2}Y_{ss}Z_s^{1/2}$ of each host, in which $Z_s$ and $Y_{ss}$ are the parts of $Z_H$ and $Y_H$
+on the \emph{loaded} rows, those that carry strings, and the scaled matrix of the contact freeze
+with its basic blocks, which we shall meet in Section~\ref{sec:jun-fallback}. The factorization
+gives up when a pivot is at or below $10^{-13}$ of the largest diagonal entry, since the matrix is
+then not positive definite to working precision. The Jacobian $I + \diag(\Phi')\tfrac T2 B$ of the
+joint Newton method in Section~\ref{sec:jun-joint} is not symmetric. Systems with this matrix are
+solved on the audio path by LU factorization with partial pivoting, in which the largest entry of
+each column is moved to the diagonal.
+
+\begin{inthecode}
+The cluster is the class \code{Cluster<T>} in \file{core/include/pm/junctions/cluster.hpp}, the
+largest file of the core. The overview at the head of the file lists the parts of
+Table~\ref{tab:jun-parts} and the seven steps in the same order as here. Step~1 is
+\code{free_phase}, step~2 \code{host_free_phase}, steps~4 and~6 are in \code{solve_phase}, step~5 is
+\code{solve_contacts}, and step~7 is \code{host_deltas}. The columns of the host products are added
+by \code{column_update} with the multiply-add \code{pm::fmadd}. The host blocks are built by
+\code{build_hosts} and \code{factor_host}, and the matrices $W$, $K$ and $B$ by
+\code{build_contact_matrices}.
+
+The memory is laid out by \code{init(arena, capacity, fs)}, where the arena must have the size that
+\code{required_bytes} gives for the \code{Capacity}. The parts and couplings are added by
+\code{add_bank}, \code{add_string}, \code{bank_port}, \code{string_port}, \code{add_rigid},
+\code{add_spring_damper} and \code{add_contact}, and \code{prepare()} builds the tables. In every
+sample the known efforts go through \code{external_bank_effort} and \code{external_string_effort},
+and \code{step<Audit>()} takes the step. Every function that runs once per sample is marked
+\code{PM_NONBLOCKING}, clang's nonblocking attribute \cite{clangeffects}, which the tests check with
+\code{-Werror=function-effects} wherever the compiler has it. At control rate \code{set_contact_law}
+and \code{set_contact_compression} change a contact. After setting the state of a host with
+\code{ModalBank::set_state} or \code{clear}, the caller has to call \code{sync_boundaries}, which
+\code{prepare()} does by itself. The results of a step can be read through \code{contact_state},
+\code{junction_force}, \code{port_flow}, \code{string_reaction}, \code{effective_admittance} and
+\code{last_audit}.
+
+The dense solves are in \file{core/include/pm/la/dense.hpp}. Its four functions work on matrices
+stored by rows, in memory that the caller passes in. \code{cholesky_factor} factors in place and
+returns false when a pivot is too small, \code{cholesky_solve} runs the two triangular solves,
+\code{lu_factor} returns false on a zero pivot, and \code{lu_solve} goes with it. Every inner
+product is a chain of \code{pm::fmadd}.
+\end{inthecode}
+
+\begin{howchecked}
+Several tests in \file{tests/cpp/test_cluster.cpp} are about the life of a cluster rather than about
+its physics. ``add\_string validates its arguments and step() does nothing until prepare()'' and ``a
+failed re-prepare leaves the cluster unprepared, and step() does nothing'' cover an unprepared
+cluster, ``sync\_boundaries puts string boundaries on a host moved directly'' covers the boundaries,
+and ``Cluster capacities that its storage cannot count are refused (tools D0)'' covers the declared
+capacity. The arithmetic of step~2 is pinned by ``the host elimination adds each row's terms in the
+documented order and rounding''.
+
+Test T5 of the acceptance tests is about real-time safety. It requires that nothing be allocated
+while audio is processed and that the RealtimeSanitizer \cite{clangrtsan} find nothing to report.
+Its case ``T5 no allocation in bank, string and cluster processing'' in
+\file{tests/cpp/test_realtime.cpp} counted 0 allocations over 20\,000 steps of a cluster with a
+contact, a rigid junction and a spring-damper.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The hammer and its geometry}
+\label{sec:jun-hammer}
+
+Nothing in the system that we have assembled moves of its own accord. What sets an instrument in
+motion is an exciter, an element with a state of its own that turns the flows at some ports,
+its state and the control inputs into efforts. The exciter of the piano is the felt hammer, a mass
+on a spring of felt that is thrown at the string and leaves it again by itself. We first describe
+the mass and the direction in which it pushes; the felt, which is the difficult part, follows in
+Section~\ref{sec:jun-law}.
+
+\subsection{The hammer as a bank}
+\label{sec:jun-rigid-body}
+
+A hammer in free flight moves with constant velocity. This is the motion of a mode that has neither
+stiffness nor damping, $\Omega = \Sigma = 0$, so that both of its discrete poles lie at $z = 1$. The
+trapezoidal update of such a mode reduces to
+\[
+  v_H^+ = v_H + \frac{T}{m_H}\,u ,
+\]
+and the hammer can be represented by a bank with this single \emph{rigid-body mode}. With one port
+of weight 1, its port contract has $f_\text{free} = v_H$ and $Y_0 = T/m_H$. Flight, contact and
+rebound then need no special treatment, because the hammer is a bank like any other and its contact
+with the string is a junction like any other.
+
+The masses of the hammers fall from about 11~g in the bass to 4.5~g in the treble in the engine's
+placeholder table, and a hammer for which no mass is given has 8~g. The admittance of such a mass is
+small. For the project's first string key, on which the contact solver was developed and which we
+shall call the \emph{test key}, $T/m_H \approx 2\cdot10^{-3}$~s/kg, whereas the admittance of a
+string at the point where it is struck is about 0.2~s/kg. Within a step the string thus yields to
+the contact a hundred times more readily than the hammer does. We shall use this fact when several
+strings share one hammer.
+
+\subsection{From hammer to string}
+\label{sec:jun-geometry}
+
+A piano string can vibrate in two directions, vertically, that is toward the board, and
+horizontally, across it (Section~\ref{sec:str-unison}). In the engine each of these polarizations is
+a string of its own, with an interior port of its own at the strike point.
+If the hammer pushes in a direction that is tilted from the vertical by the angle $\theta$, the felt
+is compressed by
+\[
+  d = x_H - \big(\cos\theta\, y_v + \sin\theta\, y_h\big),
+\]
+the displacement of the hammer less that of the string in the direction of the blow, where $y_v$ and
+$y_h$ are the displacements of the two polarizations at the strike point. The rate $\dot d$ is a
+relative flow of the kind that we know from the junctions, and its row is $C = [1, -\cos\theta,
+-\sin\theta]$ over the hammer port, the vertical port and the horizontal port. The contact force $F$
+is therefore split between the polarizations as $(\cos\theta, \sin\theta)F$, and the power of the
+contact is $F\dot d$ for any tilt.
+
+A strike is meant to act mostly in the vertical direction, with 95\% of the force there and 5\% in
+the horizontal. If we took these fractions as the components of a vector, 0.95 and 0.05, its length
+would not be 1, and the string would receive a smaller force than the felt exerts. We read them as a
+direction instead, with $\tan\theta = 0.05/0.95$ and hence $\theta = 3.0^\circ$. The horizontal
+fraction $h_f$ may have either sign, since a hammer can lean to one side or the other. It lies in
+$[-1, 1]$, its default is $+0.05$, and it determines the tilt by
+\[
+  \theta = \operatorname{sign}(h_f)\,\operatorname{atan2}\big(|h_f|, 1 - |h_f|\big) .
+\]
+This is an odd function, so that opposite fractions give opposite angles. The more obvious
+$\operatorname{atan2}(h_f, 1 - h_f)$, which was used at first, is not odd, and for $h_f = \pm0.05$
+it gave $+3.01^\circ$ and $-2.73^\circ$.
+
+The horizontal polarization must be attached to the bridge as well. On the test key both
+polarizations stand on the same port, the horizontal one with the weight $w = \sqrt{0.1}$, and we
+have seen the consequence in Section~\ref{sec:str-unison}. If both have the same frequency, the
+combination $-w\,y_v + y_h$ exerts no net force on the bridge. This dark mode takes up about a
+quarter of the hammer's excitation, by amplitude, and never reaches the board. A small detuning
+breaks it, by the mechanism with which Weinreich explained the two-stage decay of piano tones
+\cite{weinreich1977}, and with 0.3~cent the engine's C4 had a first stage with $T_{60} = 2.3$~s and
+an aftersound with 13.7~s. But the bridge of a real piano moves sideways too, and it is more
+accurate to give each of its segments a horizontal degree of freedom of its own. The system of the
+segments then grows from 16 to 32 rows, each polarization stands on its own row with $w = 1$, and
+the default of the detuning is 0.0. This is the bridge that Chapter~\ref{chap:board} describes. The
+older arrangement is kept in an assembly that serves for regression tests.
+
+A key with two or three strings still has only one hammer. It is modeled by one rigid hammer with
+one contact for each string, and all these contacts act on the hammer's single port, $d_i = x_H -
+y_i$. When the key is struck again while its strings are still moving, the hammer is moved and the
+offsets of the strings are kept, so that each string meets the hammer where it really is. The
+impulses that the strings receive in this way were found to equal those of a rigid-hammer reference.
+
+\begin{inthecode}
+The properties of a hammer are collected in \code{HammerSpec}, in
+\file{core/include/pm/assemblies/string_key.hpp}. There \code{StringKey::init}, the older
+arrangement with the shared port, builds the row $\{(p_H, 1), (v, -\cos\theta), (h, -\sin\theta)\}$
+for each string of the unison. On the two-axis bridge the row is built by
+\code{TwoAxisBridge::hammer_row} in \file{core/include/pm/assemblies/bridge.hpp}, for
+\code{BridgeKey} and \code{KeyChord}. The vertical axis of the board points away from the strings,
+so in this frame the row reads $\{(p_H, 1), (v, +\cos\theta), (h, -\sin\theta)\}$. The tilt is
+computed by \code{hammer_tilt_rad} in \file{core/include/pm/assemblies/board_frame.hpp}.
+\code{HammerSpec::felt_law()} makes the law of the felt from its force at 1~mm
+(Section~\ref{sec:jun-law}), and \code{HammerSpec::width_m} spreads the port of the hammer over a
+short span of the string.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The contact law}
+\label{sec:jun-law}
+
+We come to the one element of the struck string that is not linear, the force of the felt. We first
+describe the law as it is known in continuous time and then look for a discrete form of it that
+keeps the energy balance.
+
+\subsection{The continuous law}
+\label{sec:jun-hc}
+
+The felt of a piano hammer is a spring that stiffens as it is squeezed. It also loses energy as it
+works, because it pushes harder while it is being compressed than while it recovers. When we plot
+the force of a strike against the compression, the curve does not return along the path on which it
+came, but encloses an area. Such a curve is called a \emph{hysteresis} loop, and its area is the
+energy lost, so that the hammer leaves the string slower than it came (Figure~\ref{fig:jun-loop}).
+The law of Hunt and Crossley \cite{hunt1975} describes both properties. Let $d$ [m] be the
+compression, positive when the parts are in contact and zero or negative when there is a gap between
+them, and let $\dot d$ be its rate. Then
+\begin{equation}
+  F = k d^\alpha + c\, d^\alpha \dot d = k d^\alpha (1 + \lambda\dot d), \quad d > 0;
+  \qquad F = 0 \text{ otherwise}.
+  \label{eq:jun-hc}
+\end{equation}
+The stiffness $k$ has the unit N/m$^\alpha$. The exponent $\alpha \ge 1$ says how fast the spring
+stiffens; it is 1.5 for a Hertz contact and between 2.2 and 3.5 for piano felt. The damping is given
+by $c$, or by the ratio $\lambda = c/k$ [s/m], which is the loss per unit of compression rate and
+should not be confused with the junction forces of the preceding sections. Power laws of this kind
+are the usual model of piano felt in simulations of struck strings \cite{chaigne1994}.
+
+The damping term is the elastic force times $\lambda\dot d$, so it vanishes at the first touch, and
+the force starts from zero. An ordinary dashpot, whose force is proportional to the velocity alone,
+would make the force jump to $c\dot d$ at the instant when hammer and string meet.
+
+The elastic part of the law stores the potential
+\[
+  V(d) = \frac{k\,[d]_+^{\alpha+1}}{\alpha + 1}, \qquad [d]_+ = \max(d, 0) .
+\]
+The stiffness $k$ itself is an awkward entry for a table, because its unit depends on the exponent,
+and a value interpolated between two keys with different exponents would mix units. The tables of
+the piano therefore give $\alpha$ and the force $F_1$ at a compression of 1~mm, from which $k =
+F_1/(10^{-3})^\alpha$ follows.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=5cm, y=2.6cm, >=Stealth]
+\draw[->] (0,0) -- (1.15,0) node[right, font=\small] {$d/d_{\max}$};
+\draw[->] (0,0) -- (0,1.3) node[above, font=\small] {$F/(k d_{\max}^{\alpha})$};
+\draw[thick, dashed, domain=0:1, samples=50, smooth] plot (\x, {\x*\x*sqrt(\x)});
+\draw[thick, red!60!black, domain=0:180, samples=90, smooth]
+  plot ({sin(\x)}, {abs(sin(\x))*abs(sin(\x))*sqrt(abs(sin(\x)))*(1+0.5*cos(\x))});
+\node[font=\footnotesize, red!60!black, anchor=east] at (0.62,0.62) {loading, $\dot d > 0$};
+\node[font=\footnotesize, red!60!black, anchor=west] at (0.78,0.33) {unloading, $\dot d < 0$};
+\node[font=\footnotesize, anchor=west] at (1.04,0.82) {elastic $k d^\alpha$ (dashed)};
+\draw[->, red!60!black] (0.50,0.30) -- (0.56,0.37);
+\draw[->, red!60!black] (0.86,0.50) -- (0.80,0.41);
+\end{tikzpicture}
+\caption{Sketch of the continuous Hunt-Crossley law~\eqref{eq:jun-hc} over one compression cycle,
+$d = d_{\max}\sin\omega t$, with illustrative values $\alpha = 2.5$ and $\lambda\,\omega d_{\max} =
+0.5$ (not a measurement). The force is above the elastic curve on the way in and below it on the
+way out; the area between the branches is the energy lost.}
+\label{fig:jun-loop}
+\end{figure}
+
+\subsection{The discrete law}
+\label{sec:jun-discrete-law}
+
+A step takes the compression from $d$ to $d^+$, and we write $\Delta d = d^+ - d$. The contact
+exerts one force during the whole step, and we have to decide which. We might evaluate the elastic
+force at the start of the step, at its end, or at the middle. In each case the work $F\,\Delta d$
+would differ a little from the change $V(d^+) - V(d)$ of the stored energy, and a felt that is
+compressed and released would return more or less energy than it took, for no physical reason. We
+therefore turn the question around and choose the force that does the right amount of work. It is
+the slope of the chord of the potential between the two compressions, and it is called a
+\emph{discrete gradient}:
+\begin{equation}
+  F_\text{el}(d, d^+) = \frac{V(d^+) - V(d)}{d^+ - d}, \qquad
+  \Phi(d, d^+) = \max\!\Big(0,\; F_\text{el}\Big(1 + \frac ck\frac{\Delta d}{T}\Big)\Big) .
+  \label{eq:jun-phi}
+\end{equation}
+The elastic force $F_\text{el}$ is also the mean of $k[s]_+^\alpha$ over all the compressions $s$
+between $d$ and $d^+$ (Figure~\ref{fig:jun-secant}). The damping factor has the same form as in the
+continuous law, with the mean rate $\Delta d/T$ of the step in place of $\dot d$. As $T \to 0$,
+$F_\text{el}$ tends to $kd^\alpha$ and the factor to $1 + \lambda\dot d$, so that $\Phi$ tends to
+the continuous law.
+
+The maximum with zero is an addition to that law. When the felt is released very fast, the factor $1
++ \lambda\dot d$ becomes negative, and the continuous law would then pull the hammer and the string
+together. Felt does not adhere to the string, so the force is cut off at zero.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=4.4cm, y=1.55cm, >=Stealth]
+\draw[->] (-0.35,0) -- (1.32,0) node[right, font=\small] {$d$};
+\draw[->] (0,-0.1) -- (0,2.25) node[above, font=\small] {$V$};
+\draw[thick] (-0.32,0) -- (0,0);
+\draw[thick, domain=0:1.16, samples=60, smooth] plot (\x, {1.2*\x*\x*\x*sqrt(\x)});
+\coordinate (A) at (0.55, {1.2*0.55*0.55*0.55*sqrt(0.55)});
+\coordinate (B) at (1.05, {1.2*1.05*1.05*1.05*sqrt(1.05)});
+\coordinate (C) at (1.05, {1.2*0.55*0.55*0.55*sqrt(0.55)});
+\draw[blue!60!black, thick] ($(A)!-0.12!(B)$) -- ($(B)!-0.12!(A)$);
+\draw[densely dotted] (A) -- (C) -- (B);
+\fill (A) circle (1.3pt) (B) circle (1.3pt);
+\draw[dashed] (A) -- (0.55,0) node[below, font=\small] {$d$};
+\draw[dashed] (C) -- (1.05,0) node[below, font=\small] {$d^+$};
+\node[font=\footnotesize, above] at ($(A)!0.5!(C)$) {$\Delta d$};
+\node[font=\footnotesize, right] at ($(C)!0.5!(B)$) {$V(d^+) - V(d)$};
+\node[font=\footnotesize, blue!60!black, anchor=south east] at (0.80,0.80)
+  {slope $F_\text{el}(d,d^+)$};
+\node[font=\footnotesize, anchor=west] at (0.05,1.9) {$V(d) = k[d]_+^{\alpha+1}/(\alpha+1)$};
+\end{tikzpicture}
+\caption{The discrete gradient. The elastic force over a step is the slope of the chord of the
+potential, so $F_\text{el}\,\Delta d = V(d^+) - V(d)$ exactly, whatever the step size.}
+\label{fig:jun-secant}
+\end{figure}
+
+We can now show that the discrete law is passive, whatever the length of the step.
+
+\begin{proposition}[The discrete law is passive]
+\label{prop:jun-law}
+Over any step the work done on the contact is $\Phi\,\Delta d = \Delta V + D_c$ with $\Delta V =
+V(d^+) - V(d)$ and $D_c = (\Phi - F_\text{el})\,\Delta d \ge 0$.
+\end{proposition}
+\begin{proof}
+By the definition~\eqref{eq:jun-phi}, $F_\text{el}\Delta d = \Delta V$, and therefore $\Phi\Delta d
+= \Delta V + (\Phi - F_\text{el})\Delta d$. Since $V$ never decreases, $F_\text{el} \ge 0$. If the
+force is not clamped, $D_c = \tfrac ck F_\text{el}\,\Delta d^2/T \ge 0$. If it is clamped, $\Phi =
+0$, the damping factor is zero or negative, which requires $\Delta d < 0$, and then $D_c =
+-F_\text{el}\,\Delta d \ge 0$.
+\end{proof}
+
+The contact is thus a passive law in the sense of Proposition~\ref{prop:jun-passive}, for any $T$.
+Its spring gives back what it has stored, and the power that the felt dissipates is never negative.
+All this holds, however, only for a force that satisfies the law, that is, for a solution of $F =
+\Phi(d, d^+)$, and a numerical method may stop short of the solution. Most of
+Sections~\ref{sec:jun-scalar} to~\ref{sec:jun-fallback} is concerned with preserving passivity when
+it does.
+
+The quotient in \eqref{eq:jun-phi} also needs some care in floating-point arithmetic, and the code
+uses three forms of it, each where it is accurate. If the contact is open at both ends of the step,
+$d, d^+ \le 0$, the elastic force is $F_\text{el} = 0$. If both compressions are positive and nearly
+equal, $|\Delta d| < 10^{-4}\bar d$, the quotient would divide a tiny difference between two nearly
+equal potentials by another tiny difference. The slope of the chord is then taken from its Taylor
+expansion about the midpoint,
+\[
+  F_\text{el} = k\Big[\bar d^{\,\alpha} + \frac{\alpha(\alpha-1)}{6}\,\bar d^{\,\alpha-2}h^2\Big],
+  \qquad h = \Delta d/2 ,
+\]
+whose truncation error is $O((h/\bar d)^4) < 10^{-16}$. In all other cases the quotient itself is
+used. It loses at most four digits there, which leaves an accuracy of $10^{-12}$ relative. The
+derivative $\partial F_\text{el}/\partial d^+$, which Newton's method will need, is computed with
+the matching expressions.
+
+The function that evaluates the law returns the force and its derivatives:
+\begin{lstlisting}
+  [[nodiscard]] Eval eval(double d0, double d1, double T) const noexcept PM_NONBLOCKING {
+    Eval e;
+    double dfe = 0.0;
+    elastic(d0, d1, e.fe, dfe);
+    // The damping factor at the step's mean compression rate (d1 - d0) / T; lam = lambda.
+    const double lam = c / k;
+    const double factor = 1.0 + lam * (d1 - d0) / T;
+    if (factor <= 0.0 || e.fe <= 0.0) return e;  // clamped: no adhesion
+    e.phi = e.fe * factor;
+    // d/dd1 of F_el times the factor: the elastic part (dF_el/dd1 times the factor) plus F_el times
+    // the factor's own slope, lambda / T (the damping part).
+    e.dphi_el = dfe * factor;
+    e.dphi = e.dphi_el + e.fe * lam / T;
+    return e;
+  }
+\end{lstlisting}
+We count the cost of the solver in calls of this function, each of which is one evaluation of the
+law. Where $\Phi$ is clamped the call still returns $F_\text{el}$, because the solver needs it in
+order to find its way out of the clamped region (Section~\ref{sec:jun-scalar}).
+
+\begin{inthecode}
+The listing is \code{ContactLaw::eval} in \file{core/include/pm/junctions/contact.hpp}. A
+\code{ContactLaw} consists of the three numbers $k$, $\alpha$ and $c$, held by value. It is accepted
+by \code{valid()} if they are finite with $k > 0$, $\alpha \ge 1$ and $c \ge 0$, and
+\code{Cluster::add_contact} and \code{set_contact_law} refuse any other. \code{from_reference} makes
+a law from the force at a given compression. \code{potential} returns $V$, \code{elastic} returns
+$F_\text{el}$ with its derivative, \code{force} returns $\Phi$, and \code{step_dissipation} returns
+$D_c$.
+\end{inthecode}
+
+\begin{howchecked}
+The law is tested in \file{tests/cpp/test_contact.cpp}. ``discrete-gradient force conserves the
+potential exactly'' checks that $F_\text{el}\Delta d = \Delta V$ to $10^{-10}$ relative over gaps,
+touches and deep compressions, and compares both sides of the switch to the series with a quotient
+computed in long double precision. ``damping dissipates and never creates energy, clamped or not''
+checks the sign of $D_c$, and ``contact law validation: from\_reference and valid() refuse bad or
+non-finite input'' the validation.
+
+In ``hammer bouncing off a rigid wall: restitution and energy'' a hammer of 8~g meets a wall at
+2~m/s. With elastic felt it rebounds with the speed of the impact, to $10^{-9}$. With $\lambda =
+0.3$~s/m its restitution, the ratio of the two speeds, lies between 0.5 and 1. The balance of every
+step holds within $10^{-12}$ in both cases. ``contact audit: actual dissipation matches the law's
+and is never negative'' compares the two measures of a contact's loss that we shall meet in
+Section~\ref{sec:jun-measured}.
+\end{howchecked}
+
+% ===================================================================================================
+\section{One contact}
+\label{sec:jun-scalar}
+
+We now put the felt between the hammer and the string and look for the force of this one contact. It
+depends on the compression at the end of the step, and the compression depends on the force in turn,
+through the motion of the hammer, of the string, and of everything that is joined to them. We first
+condense all these surroundings into a few numbers. What is left is an equation in a single unknown,
+which Newton's method solves, provided that it is guarded with some care.
+
+\subsection{The reduced system}
+\label{sec:jun-reduced}
+
+Everything around a contact is linear, and we can eliminate it. The efforts at the solver ports come
+from the linear junctions and from the contacts, $e_S = -C_L^{\mathsf T}\lambda - C_C^{\mathsf T}F$.
+When the contact forces are included in equation~\eqref{eq:jun-A}, the junction forces become
+\[
+  \lambda = \lambda^0 - KF, \qquad K = A^{-1}C_L\mathcal{Y}C_C^{\mathsf T}, \qquad
+  \lambda^0 = A^{-1}(C_L\varphi - r) ,
+\]
+where $\lambda^0$ is the solution without contacts and $K$ says how the junctions respond to them.
+We insert this into the end flows of the solver ports and find that the rates of compression at the
+end of the step are affine in the contact forces:
+\begin{equation}
+  \dot d^+ = C_C f^+ = a - BF, \qquad
+  a = C_C\varphi - W\lambda^0, \quad W = C_C\mathcal{Y}C_L^{\mathsf T}, \qquad
+  B = C_C\mathcal{Y}C_C^{\mathsf T} - WK .
+  \label{eq:jun-B}
+\end{equation}
+The vector $a$ holds the rates that would result if none of the contacts exerted a force, and $BF$
+is the amount by which the forces slow the compression down. The matrix $B$ is the Schur complement
+of the junction block, and it is symmetric and positive semidefinite. The compression itself is
+advanced by the trapezoidal rule, like the extension of a spring:
+\begin{equation}
+  \Delta d = \tfrac T2(\dot d + \dot d^+) = \Delta d_\text{free} - \tfrac T2 BF, \qquad
+  \Delta d_\text{free} = \tfrac T2(\dot d + a) .
+  \label{eq:jun-dd}
+\end{equation}
+
+These two equations are the complete linear solve of the cluster in closed form. A Newton iteration
+that evaluates them solves the linear system anew for its current guess of the forces, at the cost
+of a few multiplications. The matrices $W$, $K$ and $B$ are computed when the cluster is prepared,
+and only $a$ and $\Delta d_\text{free}$ are formed in each sample.
+
+\subsection{The scalar problem}
+\label{sec:jun-scalar-problem}
+
+For a single contact the unknown is one number, its force $F$, and the matrix $B$ is reduced to the
+number $b = B_{cc} \ge 0$. Let $x(F) = d + \Delta d_\text{free} - \tfrac T2 bF$ be the compression
+at the end of the step (here $x$ is not the extension of a spring). The force must satisfy the law,
+$F = \Phi(d, x(F))$, so it is the root of
+\begin{equation}
+  R(F) = F - \Phi\big(d,\, x(F)\big), \qquad R'(F) = 1 + \kappa, \quad \kappa = \tfrac T2 b\,\Phi' .
+  \label{eq:jun-R}
+\end{equation}
+The number $\kappa$ measures how stiff the problem is. When it is small, the contact force hardly
+changes the compression on which it depends, and the root is close to the value that the law gives
+for the free motion. When it is large, the law answers a small change of the force with a much
+larger one in the opposite direction.
+
+The function $R$ has a simple shape. The law $\Phi$ never falls as $x$ rises, because the slope of a
+chord of the convex function $V$ rises with its end point, and the damping factor rises as well. The
+compression $x$ falls as $F$ rises. Hence $R$ is strictly increasing, with a slope of at least 1. At
+$F = 0$ it has the value $R(0) = -\Phi(x(0)) \le 0$. At $F = \Phi(x(0))$, the force that the law
+would give if the contact did not yield at all, we have $R(\Phi(x(0))) \ge 0$. There is thus exactly
+one root, and it lies in the \emph{bracket} $[0, \Phi(x(0))]$ (Figure~\ref{fig:jun-bracket}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=6cm, y=1.7cm, >=Stealth]
+\draw[->] (-0.05,0) -- (1.42,0) node[right, font=\small] {$F$};
+\draw[->] (0,-1.35) -- (0,0.85) node[above, font=\small] {$R(F)$};
+\draw[thick, smooth] plot coordinates {(0,-1.2) (0.4,-0.6) (0.9,0) (1.2,0.38) (1.33,0.55)};
+\fill (0,-1.2) circle (1.3pt) node[left, font=\footnotesize] {$-\Phi(x(0))$};
+\fill (0.9,0) circle (1.3pt) node[above left, font=\footnotesize] {$F^\ast$};
+\draw[dashed] (1.2,0.38) -- (1.2,0) node[below, font=\footnotesize] {$\Phi(x(0))$};
+\draw[dashed] (1.03,0.17) -- (1.03,0) node[below, font=\footnotesize] {$F_0$};
+\fill (1.03,0.17) circle (1.3pt);
+\node[font=\footnotesize, anchor=west] at (0.45,-0.75) {slope $1 + \kappa \ge 1$};
+\draw[decorate, decoration={brace, mirror, amplitude=4pt}] (0,-1.5) -- (1.2,-1.5)
+  node[midway, below=4pt, font=\footnotesize] {the bracket $[0, \Phi(x(0))]$: $R(0) \le 0 \le
+  R(\Phi(x(0)))$};
+\draw[decorate, decoration={brace, mirror, amplitude=4pt}] (0,-2.05) -- (1.03,-2.05)
+  node[midway, below=4pt, font=\footnotesize] {after the root-side test here: $[0, F_0]$};
+\end{tikzpicture}
+\caption{The scalar contact problem. $R$ is strictly increasing with slope at least one, so its
+root $F^\ast$ is unique and bracketed. $F_0$ is the force that ends the step at $x = 0$; one law
+evaluation at $x = 0$ exactly gives the sign of $R(F_0)$ and splits the bracket (here $R(F_0) > 0$,
+so $F_0$ becomes the upper end). A schematic; the numbers are illustrative.}
+\label{fig:jun-bracket}
+\end{figure}
+
+\subsection{A safeguarded Newton method}
+\label{sec:jun-newton}
+
+From a good starting point Newton's method finds such a root in a few iterations, and the forces of
+the preceding steps usually provide one, a \emph{warm start}. The engine allows at most 6~iterations
+and asks for a relative tolerance of $10^{-9}$. Over a whole keyboard, and at every speed at which a
+key can be struck, the awkward cases do occur, however. A contact opens or closes in the middle of a
+step, the damping factor is clamped, or the problem is so stiff that a test of convergence loses its
+meaning. The method is therefore surrounded with safeguards, and it proceeds as follows.
+
+\begin{enumerate}
+\item If the contact is open and cannot close within the step, that is, if $d \le 0$ and $d + \Delta
+  d_\text{free} \le 0$, then $R(0) = 0$ exactly and $F = 0$ without any evaluation of the law. Such
+  a contact is skipped, and the others form the \emph{active set}. Two more cases need no iteration.
+  If the free motion produces no force, $F = 0$, and if $b = 0$, $F = \Phi(x(0))$.
+\item The force $F_0 = (d + \Delta d_\text{free})/(\tfrac T2 b)$ would end the step at $x = 0$, the
+  point of separation. If it lies inside the bracket, the sign of $R(F_0)$ tells us on which side of
+  this point the root lies. To find the sign, the law is evaluated once, at $x = 0$ exactly and not
+  at $x(F_0)$, which rounds; for $d \le 0$ we have $\Phi(d, 0) = 0$, and no evaluation is needed. If
+  the root has $x^\ast < 0$, the contact opens within the step, and $F_0$ becomes the lower end of
+  the bracket. Otherwise it becomes the upper end, whose residual is then known.
+\item The iteration starts from the warm start if that lies inside the bracket. If it does not, and
+  $F_0$ is the upper end, the iteration starts from the secant point between $(0, -\Phi(x(0)))$ and
+  $(F_0, R(F_0))$. In the remaining case it starts from the end of the bracket on the side of the
+  warm start.
+\item Each iteration evaluates $\Phi$ at $x(F)$, shrinks the bracket according to the sign of $R$,
+  and takes a Newton step in one of two variables, which are discussed below. A step that leaves the
+  bracket or is not finite is replaced by a bisection.
+\item The iteration has converged when the step is finite and satisfies both
+  \[
+    |F_{k+1} - F_k| \le 10^{-9}\max(F_{k+1}, F_\text{tiny}) \quad\text{and}\quad
+    |R(F_k)| \le 2(1 + \kappa)\,10^{-9}\max(F_k, F_\text{tiny})
+  \]
+  with $F_\text{tiny} = 10^{-15}$~N. The first condition asks that the step be small, and the second
+  that the residual agree with it, since near the root $|R| = (1 + \kappa)|F_{k+1} - F_k|$. The
+  result is $F_{k+1}$, which lies one Newton step beyond the last evaluation; we call this final
+  step a \emph{polish}.
+\item If the iterations run out, we say that the solve has \emph{missed}. It then returns a force
+  that is known to be passive, in general an end of the bracket, and it records where the iterations
+  stopped, so that they can be continued.
+\end{enumerate}
+
+Four points of this algorithm answer difficulties that showed themselves in tests.
+
+\paragraph{Two step variables.}
+When the power law is stiff, $\kappa > 1$, and the free prediction overshoots, Newton's method in
+$F$ converges only linearly. Each step then multiplies the error by a factor of about $1 -
+1/\alpha$. For $\alpha = 2.5$ this is 0.6, and six steps still leave about 5\% of the error. In the
+variable $\log x$ a power law is nearly a straight line, on which a Newton step lands close to the
+root. The step in this variable is the Newton step for $L(x) = \log\Phi(x) - \log F(x)$, where $F(x)
+= (d + \Delta d_\text{free} - x)/(\tfrac T2 b)$ is the force that ends the step at $x$. In the
+stability fuzz, test T4, which runs random scenes, about 50\,000 solves in 98 scenes in double
+precision had failed to converge before this variable was introduced, and none did afterwards.
+
+The logarithm helps only where it straightens the problem, and the step in $\log x$ is therefore
+taken only under four conditions. The problem must be stiff, $\kappa > 1$. The elastic part of
+$\Phi'$ must be at least as large as its damping part, because $\log x$ straightens the power law
+but not the damping factor; with a felt of $\lambda = 1$~s/m, 15 of 63 runs in the treble failed
+test T3 before this condition was added. The slope of the law in logarithmic coordinates,
+$x\Phi'/\Phi$, must be at least 1. Finally, $x$ must be positive and the root must have $x^\ast >
+0$. The last two conditions guard against a deceptive case. If the step starts from $d > 0$, the
+force does not fall to zero with $x$ but levels off as $x \to 0^+$, because the slope of the chord
+tends to $V(d)/d$. The iteration in $\log x$ then crawls toward zero in small steps, and a test of
+the step size takes the crawl for convergence. Forces up to 99.9\% below the root had once been
+accepted in this way.
+
+\paragraph{The clamped region.}
+Where the damping factor clamps the force, $\Phi = 0$ for every $x \le x_c = d - Tk/c$, and a Newton
+step from such a point would jump to $F = 0$. The solver leaves the region by way of its boundary
+instead. The bracket shrinks to the force $f_c$ that ends the step at $x_c$, where $R(f_c) = f_c$,
+and the Newton step is taken from $f_c$ with the one-sided slope of $R$ at the boundary, $1 + \tfrac
+T2 b\,F_\text{el}\tfrac ck/T$.
+
+\paragraph{The confirming evaluation.}
+The condition on the residual in step~5 becomes weaker as the problem becomes stiffer. Where $(1 +
+\kappa)\,10^{-9} > 1$ it allows $|R| > F$ and decides nothing. A contact that was barely touching,
+with $d = 6\cdot10^{-12}$~m, once met the condition from $x = 0$, where $\kappa = 2\cdot10^{14}$,
+and stopped at a force that lay below the root by a fraction $6\cdot10^{-5}$ of its value. In this
+range a step counts as converged only if one more evaluation shows that
+\[
+  |R(F_{k+1})| \le 10^{-9}\max(F_{k+1}, F_\text{tiny}) + 8\varepsilon\,\Phi'\,x_\text{scale},
+  \qquad x_\text{scale} = |d| + |\Delta d_\text{free}| + \tfrac T2 bF .
+\]
+The last term is the rounding of $x$ expressed as a force, with $\varepsilon = 2^{-52}$, the machine
+epsilon of double precision. Because $R' \ge 1$, we have $|F_{k+1} - F^\ast| \le |R(F_{k+1})|$, so
+that the residual now bounds the error itself.
+
+\paragraph{The passive end.}
+When the iterations run out, the obvious thing to do is to keep the last iterate, but this is not
+safe. A force that does not satisfy the law may feed energy into the contact, and a scene of test T4
+blew up in this way. The bracket offers something better, since at its ends we can say on which side
+of the law the force lies. If the contact is still being compressed at the upper end, hi, then $F =
+\text{hi} \ge \Phi \ge F_\text{el}$ and $\Delta d > 0$, so that $F\Delta d \ge \Delta V$, and the
+contact absorbs at least the energy that it stores. If it is being released at the lower end, lo,
+then $F = \text{lo} \le \Phi \le F_\text{el}$ with $\Delta d < 0$, and the same inequality holds. In
+the remaining case the bracket contains the force that leaves $d$ unchanged, which does no work. A
+missed solve returns the one of these three forces that applies. The result always lies in $[0,
+\Phi(x(0))]$. A single contact therefore creates no energy when its solve misses, and none beyond
+the tolerance when it converges. A step whose contact is still not solved after the retries that we
+describe next is counted all the same, because its force is not the one that the law asks for, and
+test T3 requires the count to be zero.
+
+\subsection{Retries and warm starts}
+\label{sec:jun-retries}
+
+A solve that has missed after 6 iterations is not given up at once. It is continued from its bracket
+and its next iterate for up to 12 more, the same iterations as those of one longer solve, and if
+that misses too, a fresh solve of 6 iterations starts from the passive end. The two retries serve
+different cases. The continuation is for fast closures, in which the damping dominates and the
+iterates climb linearly. A contact that closes again at 100~m/s, the cap on the speed of a hammer,
+on a felt of $\lambda = 1$~s/m needs 13 iterations, 7 of them in the continuation. The fresh start
+is for a contact that releases within about $10^{-11}$~m of $x = 0$, where the root lies within
+rounding of the passive end. Only a step that has missed incurs this extra work.
+
+The warm start of time step $k$ is extrapolated from the forces of the two steps before it, as
+$2F_{k-1} - F_{k-2}$. At the onset of a contact, when $F_{k-2}$ is still zero, the solver starts
+\emph{cold}, that is, without an estimate, since after a restrike the root is 10 to 25 times the
+small force of the onset. Placing a hammer or throwing it again also clears the history of its
+force. In an earlier version a hammer that was struck again during contact kept the warm start of
+the old contact, and on note~82 the solver then began at 164.3~N when the root was at 32.6~N.
+
+A lone contact that has missed is finally judged in the same way as several contacts are. If its
+passive force meets the tolerance on the joint residual, which we define in
+Section~\ref{sec:jun-joint}, the step counts as converged. A scalar solve that has converged by its
+own test is not examined a second time, although for very light and very stiff contacts the two
+tests can differ. When bodies of a few milligrams are pushed into walls with forces of meganewtons,
+so that $\kappa \ge 10^6$, a converged solve can leave a joint residual above the tolerance, and no
+counter reports it. The keys of a piano stay far away from this case.
+
+After the solve, every compression is advanced with the actual end flows of its ports, $d^+ = d +
+\tfrac T2(\dot d + \dot d^+)$. This keeps the state of the contact consistent with the banks bit for
+bit.
+
+\begin{inthecode}
+The scalar solve is \code{solve_contact} in \file{core/include/pm/junctions/contact.hpp}. Steps~4
+to~6 are in \code{detail::contact_iterate}, and \code{solve_contact_resume} continues a solve that
+has missed. The result is a \code{ContactSolve}, the record of where the iterations stopped a
+\code{ContactResume}, and the two tests of convergence are \code{solve_contact_step_converged} and
+\code{solve_contact_confirmed}.
+
+In \file{cluster.hpp}, \code{solve_contacts} forms $a$, $\Delta d_\text{free}$, the warm start and
+the active set. \code{contact_update} and \code{contact_resume} call the scalar solver, and
+\code{contact_update_retried} adds the retries. The constants are \code{kContactRelTol} ($10^{-9}$),
+\code{kScalarIterations} (6) and \code{kRetryIterations} (12). \code{set_scalar_iteration_limit}
+lowers the limit for tests that need a solve to miss. \code{set_contact_compression} clears the
+history of a contact's force, \code{apply_phase} advances the compressions, and
+\code{Cluster::newton_failures} counts the steps that have missed.
+\end{inthecode}
+
+\begin{howchecked}
+The central test in \file{tests/cpp/test_contact.cpp} is ``solve\_contact on random problems over
+the fuzz law ranges matches bisection''. It solves 120\,000 problems in four families and compares
+each result with a bisection. There is no false convergence, and 4.57\% of the problems miss the
+tolerance in 6 iterations. The number of misses in each family is bounded at about twice the
+measured one, so that the loss of a safeguard makes the test fail. ``solve\_contact converges and
+returns a passive force when capped'' and ``single-contact solve failures return the passive end of
+the bracket'' cover the passive end, ``solve\_contact\_resume continues a missed solve exactly'' the
+continuation, and ``set\_contact\_compression starts a new contact: the next warm start is cold''
+the warm start.
+
+Three more tests pin cases that reviews of the solver had found, and their names carry the labels of
+those findings: ``solve\_contact: a release past x = 0 from d0 > 0 is solved, not stalled
+(conf11)'', ``solve\_contact: an overflowing log-x step bisects instead of converging (conf13)'' and
+``solve\_contact: an F step with kappa > 1 / rel\_tol converges only when confirmed (numerics D3)''.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Several contacts}
+\label{sec:jun-joint}
+
+The two or three strings of a unison share one hammer, several hammers can strike at the same time,
+and in later instruments the snare wires will rest on one head and the cymbals of a hi-hat will meet
+at several points of their rims. Contacts of this kind share ports, and each of them has to satisfy
+its law with the forces of all the others in place, $F_c = \Phi_c(x_c(F))$ with $x = d + \Delta
+d_\text{free} - \tfrac T2 BF$. Through the matrix $B$ every force moves every compression, so the
+forces must be found together.
+
+\subsection{The joint residual}
+\label{sec:jun-joint-residual}
+
+We first need a criterion that tells us when the forces are right. We measure by how much each
+contact fails to satisfy its law when all the final forces act at once. This is the \emph{joint
+residual}, and the solve has converged when it is small for every contact:
+\[
+  G_c = F_c - \Phi_c\big(x_c(F)\big), \qquad
+  |G_c| \le 10^{-9}\max(F_c, F_\text{tiny}) + 8\varepsilon\,\Phi'_c\,x_{\text{scale},c}
+  \quad\text{for every } c .
+\]
+
+A natural first idea is to reuse the scalar solver. We could go through the contacts in turn, solve
+each one with the forces of the others held, and repeat the round until the forces settle. This is
+the block Gauss-Seidel method, and an early version of the engine used it with 8 rounds, or
+\emph{sweeps}. For the strings of one piano hammer the contacts are only weakly coupled, because the
+admittance of the hammer that they share is a hundredth of theirs, and a few sweeps suffice. In
+general, however, the method has a weakness. Each scalar solve leaves its contact passive against
+the other forces as they stood at that moment of the sweep. By the end of the sweep these forces
+have changed, and nothing can be said any more about the work that the contacts do together.
+
+\begin{example}[Two walls on one light port]
+A body of 10~mg is pressed into two stiff lossless walls that stand side by side, so that two
+contacts share its single port and $B$ has rank one. Each sweep of the Gauss-Seidel method
+multiplies the error by about $\kappa_0\kappa_1
+B_{01}^2/\big((1+\kappa_0)(1+\kappa_1)B_{00}B_{11}\big)$, which is close to 1 when both contacts are
+stiff and share a light port. For $\kappa_0 = \kappa_1 = 50$, for instance, the factor is 0.96, and
+8 sweeps leave almost three quarters of the error. In the scene that was tested, the cap of 8 sweeps
+cut the solve short on 2\,237 steps, every flag reported convergence, and the scene created 170
+times the energy with which it had started. With the joint solve of the next subsection the same
+scene has no failed step, and its balance holds to about $10^{-16}$ in each step.
+\end{example}
+
+\subsection{The joint Newton method}
+\label{sec:jun-joint-algorithm}
+
+The engine applies Newton's method to all the contacts at once. The solve has four stages
+(Figure~\ref{fig:jun-solve}).
+
+The first stage is a gate. The joint residual is evaluated at the warm start, and each contact whose
+$|G_c|$ exceeds $10^{-3}$ of the larger of $F_c$ and $\Phi_c$ receives a scalar solve with the
+others held, retried in the way described above. These are the contacts that are just beginning,
+ending or being clamped. The bracket, the test at $x = 0$ and the variable $\log x$ of the scalar
+solver bring them into the right region, where a joint step in the variables $F$ would only crawl.
+
+The second stage is the joint method itself. It works on the set $\mathcal{A}$ of live contacts,
+those with $F_c > 0$ or $\Phi_c > 0$, and those that were live at an earlier evaluation of the same
+step, so that a contact on the border between touching and not touching cannot enter and leave the
+set from one evaluation to the next. The step $\delta F$ solves
+\begin{equation}
+  \big(I + \diag(\Phi')\tfrac T2 B_{\mathcal{A}\mathcal{A}}\big)\,\delta F = -G_{\mathcal{A}} .
+  \label{eq:jun-joint}
+\end{equation}
+The matrix is $\partial G/\partial F$, and it is never singular. For $\Phi' > 0$ the product
+$\diag(\Phi')B$ is similar to the PSD matrix $\diag(\Phi')^{1/2}B\,\diag(\Phi')^{1/2}$, so its
+eigenvalues are real and not negative, and those of the matrix in~\eqref{eq:jun-joint} are at least
+1. The system is solved by LU factorization with partial pivoting.
+
+A full Newton step may overshoot, and its length is therefore controlled by \emph{Armijo
+backtracking}. The merit of a point is $\sum_c G_c^2$, and every trial point has its forces
+projected onto $F \ge 0$. A trial with the step length $t$ is accepted if it meets the tolerance, or
+if its merit is at most $(1 - 2\cdot10^{-4}t)$ times the present one. After a rejected trial $t$ is
+halved, or quartered if the merit was above $10^3$ times the present one ($10^4$ after the full
+step). Two cases are treated separately. A contact that is clamped by its damping has $\Phi' = 0$
+and would give the method no direction. It enters the step with the linear extension of its law past
+the clamp, $F_\text{el}$ times the unclamped damping factor, provided that the root of this
+extension is a positive force. And if only one contact is live, the problem is scalar, and the
+scalar solve with its retries takes over; if it misses, its passive force is kept.
+
+The third stage is the polish. Once $G$ meets the tolerance, one more Newton step is taken from the
+point that has been evaluated, as at the end of the scalar solve, so that the residual left in the
+energy balance is of second order.
+
+The fourth is a limit on the work. A step may take at most 16 joint evaluations. A step that
+converges stops at its first acceptable evaluation, so that only a failing step uses them all. The
+method can fail in three ways. The evaluations can run out, a Newton step may not be finite, or,
+when a single live contact is left, the root to which its scalar solve has converged may miss the
+tolerance on the joint residual. In each case the forces are replaced by those of the fallback, to
+which we come in Section~\ref{sec:jun-fallback}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  st/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, text width=4.3cm,
+    minimum height=7mm, fill=black!3},
+  side/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, text width=4.6cm,
+    minimum height=7mm},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lab/.style={font=\scriptsize, midway}
+]
+\node[st] (any) {can any contact close in this step?};
+\node[side, right=10mm of any] (zero) {$F = 0$ exactly; nothing solved};
+\node[st, below=6mm of any] (one) {one contact?};
+\node[side, right=10mm of one] (scal) {scalar Newton (6), continue (12), restart (6); a missed one
+  judged by the joint residual};
+\node[st, below=6mm of one] (gate) {gate: scalar solves where $|G_c| > 10^{-3}$ of the force};
+\node[st, below=6mm of gate] (jn) {joint Newton on the live set, at most 16 evaluations};
+\node[side, right=10mm of jn] (pol) {met: polish once; converged};
+\node[st, below=8mm of jn] (fb) {fallback candidates, each checked:\\ (1) up to 8 Gauss-Seidel sweeps\\
+  (2) the freeze\\ (3) the glue\\ (4) else the least negative, unverified};
+\node[side, right=10mm of fb] (fail) {the first candidate whose predicted work per contact is
+  $\ge -10^{-12}\mathcal{E}$; the step counts as a Newton failure};
+\draw[arr] (any) -- node[lab, above] {no} (zero);
+\draw[arr] (any) -- node[lab, left] {yes} (one);
+\draw[arr] (one) -- node[lab, above] {yes} (scal);
+\draw[arr] (one) -- node[lab, left] {no} (gate);
+\draw[arr] (gate) -- (jn);
+\draw[arr] (jn) -- node[lab, above] {met} (pol);
+\draw[arr] (jn) -- node[lab, left, align=right] {evaluations out,\\ or step not finite} (fb);
+\draw[arr] (fb) -- (fail);
+\end{tikzpicture}
+\caption{The contact solve of one step, \texttt{Cluster::solve\_contacts}. $\mathcal{E}$ is the
+step's energy scale (Section~\ref{sec:jun-fallback}). With one live contact left in the joint
+Newton, the scalar solve runs. If it misses, it keeps its passive force; if it converges to a root
+that the joint residual does not confirm, the fallback takes over.}
+\label{fig:jun-solve}
+\end{figure}
+
+When a chord is played, the hammers of several keys are in contact at the same time, and the board
+couples them all. The coupling between contacts of different keys is tiny, and it would be cheaper
+to solve each key by itself and to take the cross terms from the preceding iterate. We have
+chosen accuracy over this saving, and one joint Newton method runs over all the contacts of the
+cluster that are active at the host rate, whatever key they belong to. Only the contacts of a
+sub-stepped key (Chapter~\ref{chap:strings}) are treated apart. They are solved in the key's own
+fast cluster, at each of its sub-steps, and meet the other contacts only through the host.
+
+How much the joint solve costs for a chord played fortissimo has not been measured yet, because the
+measurement needs the full keyboard. A cheaper form of the linear step has been designed in case it
+is wanted \designed. In this \emph{bordered} form the matrix $B$ is split into a block diagonal,
+with one block for each key, and a coupling of low rank through the host rows that the struck keys
+touch. The algebra is the same as that of the dense LU factorization, but the rounding is not. The
+result would therefore agree with the present one only within a stated tolerance, which this guide
+calls Level~1, and the change would have to pass the accuracy gate of Chapter~\ref{chap:exact}.
+
+\begin{inthecode}
+The joint solve is \code{Cluster::solve_coupled_contacts} in \file{cluster.hpp}. \code{KeyChord},
+the assembly that puts several keys on one bridge, is the test bed for chords. The benchmark that is
+to measure a chord on the full keyboard is named \code{BM_PianoChordFF}.
+\end{inthecode}
+
+\begin{howchecked}
+Three scenes in \file{tests/cpp/test_contact.cpp} are chosen to be difficult. ``two stiff walls on
+one light port: the joint contact solve is exact and passive'' is the scene of the example. In ``a
+light hammer on two heavy bodies: the joint impact conserves energy'' a lossless hammer of 0.1~g
+strikes two bodies of 1 and 1.3~kg, and the energy after 1~s is within $10^{-9}$ of the energy at
+the start. ``three parallel walls on one light port: the joint solve converges and stays passive''
+is the reason for the limit of 16 evaluations: with 8, the solve stopped one step short of
+convergence on 4\,799 steps in each second.
+
+The keys themselves are covered by test T3 of the acceptance tests, the energy balance with
+contacts. It requires a balance error below $10^{-9}$ in every sample, in double precision, and no
+Newton failure at all. Its cases in the same file run from ``T3 energy balance with contacts on the
+M2 key'', which takes the test key at notes 21, 60 and 96, with unisons of 1 and 3 strings and
+velocities 10, 64 and 127, to ``T3 at the speed cap on damped felt: the joint step from the damping
+clamp''. Beyond these, a review of the solver made 815\,808 runs of the key, over all 88 keys,
+unisons of 1 to 3 strings and sample rates from 22.05 to 96~kHz, with dense restrikes and throws at
+100~m/s. There was no Newton failure, and the worst balance was $8.9\cdot10^{-15}$.
+\end{howchecked}
+
+% ===================================================================================================
+\section{When Newton's method fails}
+\label{sec:jun-fallback}
+
+The audio thread cannot wait for a method that does not converge. When the joint solve has used up
+its evaluations, some forces must be applied all the same, and the ones at hand satisfy no law. They
+might feed energy into a light and stiff contact, and a few steps later the sound might be lost
+altogether. The keys of the piano hardly ever come to this point, as we shall see at the end of the
+section, but scenes put together at random from light bodies and stiff contacts do, and an engine
+that is meant for instruments of all kinds has to be prepared for it.
+
+We can no longer demand that the forces be right, but we can still demand that they be harmless, and
+this is a property that can be checked before they are applied. The fallback therefore consists of a
+check and of several candidates that are put to it.
+
+\subsection{The passivity check}
+\label{sec:jun-check}
+
+Suppose that a set of forces $F$ is proposed. The reduced system tells us what motion it will cause,
+$\Delta d = \Delta d_\text{free} - \tfrac T2BF$. For this motion we can compute the work that each
+contact absorbs beyond the change of its potential,
+\[
+  w_c = \big(F_c - F_\text{el}(d_c, d_c + \Delta d_c)\big)\,\Delta d_c = F_c\,\Delta d_c - \big(V(d_c
+  + \Delta d_c) - V(d_c)\big) .
+\]
+For a passive contact this quantity is a loss and cannot be negative. In floating point we have to
+allow for rounding, and so a candidate passes the check if every $w_c \ge -10^{-12}\,\mathcal{E}$,
+where $\mathcal{E}$ is the energy scale of the step. We take for it the largest of three quantities:
+the energy stored in the contacts before the step, the energy stored in them after it, and the gross
+work $T|e|\max(|f|, |f_\text{free}|)$ at the bank ports whose effort is the solver's alone. The
+scale $\mathcal{E}$ never exceeds the one by which the audit judges a step
+(Section~\ref{sec:jun-audits}). A candidate that passes is therefore passive within $10^{-12}$ of
+the audit's scale at the predicted motion, which is a thousand times stricter than the check that
+test T4 makes for each contact in double precision.
+
+\subsection{The candidates}
+\label{sec:jun-candidates}
+
+The candidates are tried in a fixed order, which begins with the one that respects the laws of the
+contacts most closely, and the first that passes is applied.
+
+\begin{enumerate}
+\item From the forces at which the Newton method stopped, up to 8 Gauss-Seidel sweeps are made. If a
+  sweep meets the tolerance on the joint residual, the step has converged after all, and its forces
+  are polished. Otherwise the first sweep that passes the check is taken. Because the sweeps solve
+  the laws themselves, they keep the damping of the contacts, and chains of stiff damped contacts
+  settle.
+\item The second candidate, the \emph{freeze}, gives up the laws and asks only that no contact be
+  compressed any further. A closed contact is held where it is or allowed to open, and an open one
+  may close its gap but may not go beyond the point of touching. This leads to a \emph{linear
+  complementarity problem} (LCP), in which we look for forces such that each $F_c$ and its slack
+  $w_c$ (which here is not the work of the check) are non-negative and at least one of the two is
+  zero:
+  \[
+    F \ge 0, \qquad w = (g - \Delta d_\text{free}) + \tfrac T2(B + E)F \ge 0, \qquad F\cdot w = 0 .
+  \]
+  The number $g_c = \max(0, -d_c)$ is the gap of an open contact and 0 for a closed one, and $E$ is
+  a small diagonal regularization. A contact with $F_c > 0$ ends at $\Delta d_c = g_c$, so that a
+  closed contact stops compressing and an open one stops at $x = 0$. A contact with $F_c = 0$ has
+  $\Delta d_c \le g_c$ and releases or stays open. In exact arithmetic the work of every contact is
+  then non-negative. It is zero for a contact that is held, $-\Delta V \ge 0$ for one that releases,
+  and $F_c g_c \ge 0$ for an open one that comes to touch. The freeze conserves energy rather than
+  dissipating it.
+\item The third, the \emph{glue}, solves $\tfrac T2(B + E)F = \Delta d_\text{free}$ and thereby
+  holds every contact in its place. Every $\Delta d$ is about zero, and so is the work of every
+  contact, whatever the sign of $F$, because a glued contact is allowed to pull.
+\item If none of these passes, the candidate whose worst contact does the least negative work is
+  applied, and the step is counted as \emph{unverified}.
+\end{enumerate}
+Unless the sweeps converge, a step that comes here counts as a Newton failure, whichever candidate
+it takes, and separate counters record which one it was.
+
+The freeze needs a solver of its own, and this solver needs care, because the matrix $B$ can be
+singular, as it is when two walls press on one port. The freeze works on the matrix scaled to a unit
+diagonal, $\mathcal{S}\tfrac T2(B + E)\mathcal{S}$ with $\mathcal{S} = \diag(\tfrac T2
+B_{cc})^{-1/2}$. The regularization $E_{cc}$ is at least $10^{-12}B_{cc}$, and larger in rows whose
+rounding is amplified by junctions. Up to 3 steps of iterative refinement then bring the solution
+back toward the equations without regularization. The LCP itself is solved by Murty's principal
+pivoting with the least-index rule \cite{murty1974}. At any moment some of the contacts are
+\emph{basic}, which means that their forces are unknowns and their slacks are zero, and for the
+others it is the reverse. The equations of the basic block are solved by Cholesky's method. Then the
+least index at which a basic force or a non-basic slack is negative beyond its rounding changes
+sides, and the block is solved again. When every principal minor of the matrix is positive (a
+\emph{P-matrix}), this procedure never returns to a basis in exact arithmetic and ends after at most
+$2^n - 1$ pivots.
+
+In floating point it can cycle. The reviewers of the solver had written a fuzz of 1\,000 scenes with
+2 to 8 contacts, and in its scene 481, which has 8, the index 2 went in and out of the basis on
+rounding alone until a cap of $2^{\min(n,20)}$ pivots ended it. With 12 open contacts added to the
+scene this one step took 150~ms. The solver now stops at a basis that repeats one of the last 16,
+which it recognizes by a 64-bit hash, and in any case after $2n^2 + 8$ pivots.
+If it fails, the glue is still available. A contact that is held by rigid junctions is left out of
+the freeze and of the glue and keeps its law, because no force can move it; it is recognized by a
+$B_{cc}$ below $10^{-9}$ of the admittance that its row has without the junctions.
+
+\subsection{Simpler fallbacks and their failures}
+\label{sec:jun-history}
+
+All this may seem an elaborate way of dealing with a rare event. It is instructive to go through the
+simpler ideas, each of which the engine used at some time, and to see what is wrong with them.
+
+The first idea is to need no fallback at all. When several contacts are solved by Gauss-Seidel
+sweeps, each of the scalar solves returns a passive force, and nothing seems to be left that could
+fail. The example in Section~\ref{sec:jun-joint-residual} has shown the error in this reasoning,
+since the forces are passive one at a time and not together. Only the joint residual can tell
+whether the solve has succeeded, and a solve that is judged by it can fail.
+
+The second idea is to run the joint Newton method and to end a failed step with one Gauss-Seidel
+sweep, in the hope that a single sweep of passive scalar solves does no great harm. It is open to
+the same objection, for each contact is again passive only against the forces of the others as they
+stood in the middle of the sweep. On stiff and light bodies the energy grew without bound. Two walls
+on a body of 16~mg went from 0.12~J to $1.4\cdot10^9$~J in 1\,322 steps.
+
+The third idea is to replace the forces of a failed step by forces that are passive by construction,
+as those of the freeze are. The proof of their passivity holds in exact arithmetic, however. In a
+scene whose junctions amplify the rounding, the freeze as it was first built did work of $-0.17$ of
+the energy scale of the step, and its pivoting could cycle, as we have seen. It has another defect
+that would remain even without rounding. The freeze dissipates nothing, so a step that takes it
+loses the damping of the contacts. A chain of stiff bodies with damped contacts between them ought
+to come to rest. Such chains locked into an orbit of period~2 instead, in which 23\,999 of 48\,000
+steps failed.
+
+We conclude that no way of producing the forces deserves to be trusted for its derivation alone,
+whereas the work that a given set of forces will do can always be computed before they are applied.
+This is why the engine separates the two tasks and lets several methods propose forces while one
+check decides about all of them.
+
+Table~\ref{tab:jun-history} summarizes this development, together with some improvements that belong
+to it. What has been gained over the bare freeze can be measured. A damped chain of a wall, three
+bodies of 10~mg and a second wall fails 1 step in 1~s where the freeze had failed 23\,999, and its
+kinetic energy is at most $4\cdot10^{-33}$~J from 0.1~s on. In the reviewers' fuzz the number of
+failed steps in which the contacts together did work below $-10^{-6}$ of the scale fell from 70 to 0
+in the scenes with a junction.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}p{2.1cm}XX@{}}
+\toprule
+When & Multi-contact solve & What broke it \\
+\midrule
+M1 & block Gauss-Seidel, 8 sweeps & forces that create energy with every flag converged: two stiff
+lossless walls on a 10~mg port created 170~$E_0$ \\
+Round 1 & joint residual; gate; joint safeguarded Newton (LU, Armijo, projection); one Gauss-Seidel
+sweep as the last resort & that sweep created energy without bound on stiff light bodies: two walls
+on 16~mg went from 0.12~J to $1.4\cdot10^9$~J in 1\,322 steps \\
+Round 2 & the freeze LCP; 16 evaluations; a sticky live set; a cold start at onset; one retry & the
+freeze was not passive as built ($-0.17$ of the step scale in a junction-amplified scene), its LCP
+cycled to $2^{20}$ pivots, and, lossless, it locked damped stiff chains into a period-2 orbit
+(23\,999 of 48\,000 steps failed) \\
+Round 3 & checked candidates in order: sweeps, freeze (regularized per row, refined), glue; the LCP's
+repeated-basis stop and $2n^2 + 8$ budget; the 12-iteration continuation and the restart; the joint
+step from the damping clamp & the key still failed rare runs: 140 of 1.64~M in a fuzz over its whole
+specified range \\
+Round 4 & the clamp step only where its extension has a positive root; quartering after a large merit
+rise; the law-evaluation bound tested by a counter & 3 failing runs of 1.64~M remain (unison 3,
+felt $\lambda$ of 6.0 and 9.0~s/m at 22.05~kHz and 0.81~s/m at 11.025~kHz), each failing before
+round 3 too \\
+\bottomrule
+\end{tabularx}
+\caption{The development of the solve of several contacts, from the engine's first milestone, M1,
+through the four rounds of review in the second. The last column tells what broke each version or,
+for the last one, what remains.}
+\label{tab:jun-history}
+\end{table}
+
+\subsection{Cost and limits}
+\label{sec:jun-bounds}
+
+The work of one contact solve is bounded, and the engine counts it. A lone contact takes at most 29
+evaluations of the law. For $C \ge 2$ contacts, $R$ of them held by rigid junctions, the bound is
+$139C + 16R + 448$, which is 865 for a unison of three strings and 1\,560 for 8 contacts, and the
+freeze adds at most $2n^2 + 8$ pivots. As long as no key is sub-stepped there is one such solve in
+every sample. With sub-stepped keys the host may have to be solved several times in a sample, up to
+$P_\text{max} = 4$ times, and once more for each key that is first found able to close at the last
+of these solves or later. A sub-stepped key itself runs at most $P_\text{max}$ times, and every run
+solves the key's own contacts at each of its $K$ sub-steps, to which the evaluations that decide
+whether a run is accepted must be added.
+
+A step that fails is expensive, and a scene in which every step fails cannot run in real time. Eight
+walls on a body of 0.14~mg at 96~kHz take 24.4~$\mu$s per step, which is 2.3 times the sampling
+period, and with 32 and 64 contacts the worst steps of such scenes took 24 and 42 periods. The keys
+of the piano are far from this. The test key in its default form did not use the fallback once in
+79\,200 runs, which covered 88 notes, unisons of 2 and 3 strings, felts with $\lambda$ of 0.1, 0.4
+and 1~s/m, speeds from 0.5 to 100~m/s and sample rates from 11.025 to 96~kHz, in single and in
+double precision. The statement holds for these runs only; the last row of
+Table~\ref{tab:jun-history} records three runs of a much wider test that do fail.
+
+The check has limits as well, because it judges the motion that the solver \emph{predicts}, in
+double precision. Three effects escape it, and all of them have been measured in extreme scenes. The
+first is the rounding of the prediction where junctions amplify it. In one scene with a junction,
+candidates that had passed the check did work down to $-4.5\cdot10^{-3}$ of the step's scale on a
+single contact. The second appears when the banks are in single precision, so that their actual
+motion differs from the prediction, and there the work reached $-0.11$ of the scale, in a regime
+that the single-precision scenes of test T4 do not reach. The third is found in steps whose gross
+work is far greater than the energy stored.
+
+There is also a class of problems on which the joint method cannot converge at all. In chains of
+milligram bodies whose contacts have no damping, failed steps occur again and again, although each
+of them is passive within the check. No instrument for which the engine is designed comes near this
+regime; the hammer of the test key has 8~g, and the bodies in test T4 have at least 0.1~g. If one
+ever does, a joint Newton method in the variables $\log x$, or a semismooth one, would be the way to
+make such steps converge. For contacts that are distributed along a body, such as snare wires, the
+methods of energy quadratization \cite{ducceschi2021}, which avoid the iteration altogether, are an
+alternative in case Newton's method proves too costly. Both are ideas for later work \research.
+
+\begin{inthecode}
+All of this is in \file{cluster.hpp}. \code{solve_contacts} decides between a lone contact and
+several, and \code{solve_coupled_contacts} runs the joint solve with \code{joint_residual},
+\code{joint_step}, \code{joint_newton} and \code{joint_polish}. The fallback is
+\code{Cluster::contact_fallback}. Its check is \code{passivity_margin}, for which
+\code{gross_lower_bound} gives the gross work, and the freeze and the glue are \code{freeze_setup},
+\code{freeze_lcp}, \code{freeze_refine} and \code{freeze_glue}. The pivoting is the function
+\code{lcp_least_index}, which stands above the class.
+
+The constants are \code{kJointEvaluations} (16), \code{kContactWarmTol} ($10^{-3}$, the gate),
+\code{kMeritJump} ($10^3$), \code{kFallbackSweeps} (8), \code{kPassiveTol} ($10^{-12}$),
+\code{kFreezeReg} and \code{kFreezeTol} (both $10^{-12}$) and \code{kFreezeRigid} ($10^{-9}$). The
+counters \code{contact_fallback_sweeps()}, \code{contact_freezes()}, \code{contact_glues()} and
+\code{contact_unverified()} give the steps that took each candidate, and
+\code{Cluster::contact_law_evaluations} counts the evaluations of the law.
+\code{set_freeze_pivot_limit} is an aid for tests.
+\end{inthecode}
+
+\begin{howchecked}
+The scenes that broke the earlier versions are now tests in \file{tests/cpp/test_contact.cpp}.
+``multi-contact solve failures take a passive force: a stiff three-contact chain'' and ``damped
+stiff chains settle: the fallback keeps the laws' damping (contact-freeze D2)'' cover the chains.
+``review fuzz scenes: every multi-contact fallback stays passive (contact-freeze D1, D3)'' covers
+the scenes in which junctions amplify the rounding. It adds to each contact the floor that its
+rounding sets, so that it holds on Apple clang, g++-16, clang 23 and x86-64 without fused
+multiply-adds alike. ``the fallback's check decides on gross-dominated steps (contact D3)'' covers
+the third effect named above, ``freeze LCP: random small problems match the enumeration of every
+basis'' the pivoting, and ``the contact solve's law evaluations per sample stay within their bound''
+the bounds. The cost of eight walls on a light body is measured by the benchmark
+\code{BM_ContactFallback}.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Dampers}
+\label{sec:jun-dampers}
+
+\subsection{The damper as a dashpot}
+\label{sec:jun-damper-decision}
+
+A piano damper is a pad of felt that rests on the strings of a key and stops them when the key is
+released. It is lifted when the key goes down or the sustain pedal is pressed, and after the release
+it comes back to the strings over 30 to 100~ms. We need a model of what it does to the string.
+
+The simplest model gives every mode of the string an additional loss while the damper is on. This
+costs nothing in the sample loop, because every mode has a decay rate anyway, but it assumes that
+the felt acts on each mode by itself. A real felt acts at one place. It resists the velocity of the
+string at that place, to which all the modes contribute, and so it couples the modes to one another
+and shifts their frequencies. The alternative is to model it as a \emph{dashpot}, a pure loss
+proportional to the velocity, $e_d = -c\,\bar f_d$, at an interior port of the string. The weights
+of this port are the mode shapes averaged over the span of the felt. The dashpot is a linear element
+whose strength follows the engagement of the damper, and not a gap contact like the hammer; the
+small noise that the felts make when all the dampers lift is left for later \planned.
+
+The two models can be compared with an exact solution, because the damped string has complex
+eigenvalues that can be computed. With the placeholder table of the piano, the loss per mode errs in
+the decay time by up to 347\% and in the pitch by up to 200~cents at A0. The dashpot stays within
+0.21\% in $T_{60}$ and within 0.65~cent, for the partials 1 to 12 of all 19 keys that were tested
+between A0 and F6. We have therefore put a physical dashpot on every damped key, although it costs
+more. The loss per mode was given up, and so was a mixed solution that would have used the dashpot
+in one register and the loss per mode in another. The effort went into making the dashpot faster
+instead.
+
+\subsection{The elimination}
+\label{sec:jun-dashpot-math}
+
+The dashpot could be treated as a junction, with its port among the solver ports, but the system of
+the junctions would then have a row for each damped string, and with the pedal up there are some
+three hundred of them. This is unnecessary, because a dashpot acts on one string only and can be
+eliminated inside the hybrid relation of that string, as Section~\ref{sec:str-hybrid} has shown. The
+cluster then sees an ordinary string with somewhat different constants
+(Figure~\ref{fig:jun-damper}). We go through the result once more, since the passivity of the
+dampers and their update at control rate rest on it.
+
+The hybrid relation gives the end flow $f_d^+ = \tilde f_d + \sum_j Y_{dj}e_j - G_d\delta$ at the
+port $d$ of the dashpot, the term $j = d$ included, and the dashpot itself requires $e_d = -\tfrac
+c2(f_d + f_d^+)$. Together they determine the effort,
+\begin{equation}
+  e_d = -g\Big(f_d + \tilde f_d + \sum_{j\ne d} Y_{dj}e_j - G_d\delta\Big), \qquad
+  g = \frac{c/2}{1 + cY_{dd}/2} .
+  \label{eq:jun-dashpot}
+\end{equation}
+The denominator of $g$ says that the string gives way to the dashpot within the step. A dashpot may
+therefore be as strong as we like. As $c$ grows, $g$ tends to $1/Y_{dd}$, the value for which the
+mean flow at the port vanishes. With $e_d$ inserted, the relations for $\bar R$ and for the flows
+$f_i^+$ at the other ports $i \ne d$ keep their form, with new constants:
+\[
+  Z' = Z + gG_d^2, \quad G_i' = G_i - gG_dY_{di}, \quad Y_{ij}' = Y_{ij} - gY_{id}Y_{dj},
+\]
+\[
+  R_0' = R_0 - gG_d(f_d + \tilde f_d), \qquad \tilde f_i' = \tilde f_i - gY_{id}(f_d + \tilde f_d) .
+\]
+The antisymmetric pattern of the relation, with $+G'$ in $\bar R$ and $-G'$ in $f^+$, stays intact.
+At the port itself the code sets $G_d' = 0$, because the effort of the dashpot now reaches $\bar R$
+only through the new constants.
+
+\begin{proposition}[The dashpot is passive]
+For $c \ge 0$ we have $0 \le g \le c/2$, so that $Z' \ge Z$, and the dashpot absorbs $Tc\,\bar f_d^2
+\ge 0$ in each step.
+\end{proposition}
+\begin{proof}
+Since $Y_0$ is PSD, $Y_{dd} \ge 0$. Hence $1 + cY_{dd}/2 \ge 1$ and $0 \le g \le c/2$, and it
+follows that $gG_d^2 \ge 0$. The work done on the string by $e_d = -c\bar f_d$ is $Te_d\bar f_d =
+-Tc\bar f_d^2$.
+\end{proof}
+
+The coefficient $c$ does not occur in the stored energy. Changing it therefore moves no energy, and
+the update that does so at control rate books no parametric work (Section~\ref{sec:jun-host}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1.45cm, y=1cm, >=Stealth]
+\draw[very thick] (0,0) -- (10,0);
+\fill (0,0) -- (-0.25,0.35) -- (-0.25,-0.35) -- cycle;
+\node[font=\footnotesize, align=center] at (-0.3,-0.75) {fixed end\\ $x = 0$};
+\draw[fill=black!12] (1.12,0.08) rectangle (1.48,0.55);
+\node[font=\footnotesize, align=left, anchor=south west] at (1.6,0.3)
+  {damper felt over a span (0.015~m): port $d$,\\ weights averaged over the span and scaled by
+  $\sqrt{1 + (T\Omega_n/2)^2}$;\\ $e_d = -c\,\bar f_d$, $c = e\,c_\text{full}$, engagement $e \in [0,1]$};
+\draw[->, thick] (1.25,-0.9) -- (1.25,-0.08);
+\node[font=\footnotesize, align=left, anchor=north west] at (1.4,-0.3)
+  {hammer port at the strike point:\\ the contact's solver port};
+\draw[fill=black!5] (9.7,-0.95) rectangle (10.3,-0.45);
+\draw (10,0) -- (10,-0.45);
+\node[font=\footnotesize, align=right, anchor=north east] at (9.6,-0.3)
+  {bridge end on a host row:\\ $\bar R = Z'\delta + R_0' + \sum_{i\ne d} G_i' e_i$};
+\end{tikzpicture}
+\caption{A damped string as the cluster sees it (positions schematic). The felt's port is
+eliminated inside the string's relation; only the hammer port is a solver port, and the bridge end
+offers the relation with the dashpot's constants.}
+\label{fig:jun-damper}
+\end{figure}
+
+\subsection{Weights and strength}
+\label{sec:jun-damper-table}
+
+As we saw in Section~\ref{sec:mod-three-anchors}, the trapezoidal rule weakens a loss that acts
+through a port, for a partial of the mapped frequency $\Omega_n$ by the factor $1/(1 +
+(T\Omega_n/2)^2)$. With plain weights, averaged over the span of the felt, the upper partials of the
+treble would decay up to 2.9 times too slowly, and at C6 the errors of $T_{60}$ would reach 187\%.
+The weights of the damper port are therefore scaled by $\sqrt{1 + (T\Omega_n/2)^2}$, which is the
+resonance anchor of that section. Passivity and the audit are not affected, since the element is
+still $e_d = -c\bar f_d$ on a port.
+
+The strength of a damper is specified by a decay time, the $T_{60}$ that the string should have
+while the felt rests on it. To turn it into a coefficient we use the simple picture of a loss per
+mode, in which partial 1 decays at the rate $\sigma_1 + c\,w_1^2/(2m)$ with $m = \mu L/2$ and $w_1$
+the weight of mode 1 averaged over the span. The full coefficient of the string is then
+\[
+  c_\text{full} = \Big(\frac{\ln 1000}{T_{60}} - \sigma_1\Big)\frac{2m}{w_1^2},
+\]
+or 0 if the string already decays that fast by itself. The first partial of the real damped string
+decays at a different rate, because the dashpot couples the modes. At A0, for instance, a table
+value of 0.5~s leads to 0.595~s. The coefficient will later be calibrated on the exact eigenvalues,
+which is a computation on the tables and changes nothing in the engine \planned.
+
+The table of the dampers holds placeholders at present, and every column of it is a parameter. The
+felt sits at a position of 0.12~$L$ at A0, which rises to 0.14~$L$ at F6, and it is 0.015~m wide.
+The damped $T_{60}$ is $0.5\cdot 0.2^{(\text{note}-21)/68}$~s, which falls from 0.5~s at A0 to 0.1~s
+at F6. From F\#6 (MIDI 90) upward there is no damper, so that the top 19 keys ring on after they are
+released.
+
+\subsection{Driving the dampers}
+\label{sec:jun-damper-driver}
+
+While the piano is played, the control layer gives each damper an \emph{engagement} $e \in [0, 1]$,
+which is 0 when the damper is lifted and 1 when it rests on the strings. It depends on the sustain
+pedal with its half-pedal curve, on the sostenuto pedal, and on a ramp that follows the release of
+the key (Chapter~\ref{chap:control}). Each string of the damper then has the coefficient $c =
+e\,c_\text{full}$. Changes are made at the control rate, once in 32 samples. The new coefficient is
+staged, and at the next control tick the dashpot of the string is set, so that $Z'$, $G'$ and $Y'$
+change together in one update of the host (Section~\ref{sec:jun-host}).
+
+The beginning of a note is an exception, because it cannot wait for the tick. The damper is lifted
+at the very sample of the note-on, before the hammer is thrown. The end of a note, on the other
+hand, is gradual. After the release of the key the engagement follows a smoothstep that lasts
+$100~\text{ms}\cdot 0.3^{v_r/127}$, where $v_r$ is the release velocity. This gives 100, 54.5 and
+30~ms for the velocities 0, 64 and 127.
+
+The dashpot enters a step in three places, in the free terms, in the effort that is applied and in
+the dissipation that the audit books, and it must take part in all of them or in none. The cluster
+therefore keeps one value for each string that decides the question: the port of the dashpot, if it
+was engaged when the string was last prepared or committed, and $-1$ otherwise. In an earlier
+version the free terms read the live coefficient and the effort the committed one. A coefficient
+that was set outside the regular update could then bring in the free terms without the effort, or
+the reverse.
+
+Nothing in this mechanism is peculiar to the piano. A damper is a list of strings with their
+coefficients, acting on a general loss element, and the hand that damps a drum, or a patch of
+damping material, will be another such list \planned.
+
+\begin{inthecode}
+The physics of the dashpot is in \file{core/include/pm/resonators/cb_string.hpp}, whose comments
+derive the elimination. The functions are \code{CBString::set_dashpot_port}, \code{set_dashpot},
+\code{dashpot_free}, \code{dashpot_effort} and \code{dashpot_dissipation}, and \code{Y} returns the
+interior admittance with the dashpot included.
+
+The assembly is in \file{core/include/pm/assemblies/dampers.hpp} and \file{core/src/dampers.cpp}.
+\code{DamperKeySpec} describes the damper of a key, and \code{default_piano_damper} fills it with
+the placeholders. \code{damper_c_for_t60} computes $c_\text{full}$, and \code{configure_damper} sets
+the port with its weights, scaled by \code{warp_compensate_port} unless this is switched off.
+\code{DamperDriver} holds for every damper a list of pairs (string, $c_\text{full}$) and stages the
+changes; its \code{lift_now} is the immediate lift at a note-on.
+
+In the cluster, the value that decides whether the dashpot takes part is
+\code{StringSlot::dash_port}, with \code{string_dashpot_engaged} to read it and the \code{DashSlot}
+for the terms of the step. The dissipation of the dashpots is
+\code{ClusterAudit::damper_dissipated}. \code{prepare()} refuses a solver port on the port of a
+dashpot.
+\end{inthecode}
+
+\begin{howchecked}
+The central test in \file{tests/cpp/test_dampers.cpp} is ``the dashpot's elimination equals a
+monolithic solve of the step''. It takes a C3 string with a hammer port and a damper port on a row
+of a board and compares the eliminated form with one dense solve of the whole step without any
+elimination. From the same state the two differ by at most $8.1\cdot10^{-15}$ per step, after 600
+free steps by $1.04\cdot10^{-12}$, and the balance of T3 holds within $6.9\cdot10^{-16}$. ``the
+dashpot is passive: Z' >= Z, g >= 0, and a run books its dissipation'' draws 1\,200 cases over the
+keys A0 to F6 with $c$ between $10^{-3}$ and $10^4$~kg/s, and ``the table keys' damped decay against
+the exact complex eigenvalues'' makes the comparison quoted above.
+
+The driver is tested by ``staging rules: a hook is never dropped, and the last request decides Z'',
+``the release-velocity ramp sets c per tick (B11)'', ``half-pedal and sostenuto set c as the control
+layer's engagement'' and ``the output does not depend on how the host splits blocks''. In ``the
+damper wiring follows the control layer and T3 closes across engagement changes'' a scripted
+performance runs for 15\,360 audited steps. The balance holds within $6.8\cdot10^{-16}$, and every
+update books exactly zero parametric work. \file{test_dampers_layout.cpp} compares the same strings
+in arenas, in a layout and in runs bit for bit, and \file{test_dampers_rt.cpp} applies test T5.
+\end{howchecked}
+
+\subsection{The cost of the dashpots}
+\label{sec:jun-damper-cost}
+
+The dashpot is the more expensive of the two models, and Table~\ref{tab:jun-damper-cost} shows by
+how much. It follows the typical scene of Section~\ref{sec:eng-double-cost} through the development
+of the code. The scene holds the piano's 468 strings on their board, with 18\,600 modes in all; the
+pedal is up, 8 keys are held, so that 308 dashpots are engaged, and every string is awake. The first
+version of the dashpot nearly doubled the time that the loss per mode had needed. The arithmetic was
+only a small part of this. A damped string has one more port, which had been estimated at about four
+more multiply-adds per mode, but the third port also took the strings out of the fused kernel that
+advances a string with two ports in one pass, and the compiler had assembled the kernels for three
+ports from pieces of two lanes. A fused pass for three ports was written, and the records of the
+dashpots were moved into the memory layout of the strings, which brought the cost down again. The
+change of the audio path to double precision then more than doubled it, and kernels written for
+double precision recovered part of that. On one thread the scene now takes about 160\% of a core at
+48~kHz, and this is one reason why the work of a sample must be shared among threads
+(Chapter~\ref{chap:exact}).
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lllr@{}}
+\toprule
+Damper model and state of the code & Precision & Time per sample [$\mu$s] & Share of a core \\
+\midrule
+loss per mode & single & 18.50 / 19.21 & 88.8\% / 92.2\% \\
+dashpot, first version & single & 36.10 / 37.26 & 173.3\% / 178.8\% \\
+dashpot, fused three-port kernels & single & 21.56 / 22.03 & 103.5\% / 105.8\% \\
+the same in double precision & double & 45.77 / 47.22 & 219.7\% / 226.7\% \\
+kernels written for double precision & double & 33.03 / 33.28 & 158.5\% / 159.7\% \\
+\bottomrule
+\end{tabular}
+\caption{The cost of the typical scene with either model of the dampers (the benchmark
+\texttt{BM\_DamperTypical}) on one thread of the reference machine, minimum / median of the runs. A
+sample at 48~kHz lasts 20.83~$\mu$s.}
+\label{tab:jun-damper-cost}
+\end{table}
+
+A pedal event, in which the coefficients of all the damped strings change at once, costs about
+23~$\mu$s on average, or 3.5\% of a control tick of 32 samples. By a rule that belongs to the next
+section, every third such event also refactors the block of the host.
+
+% ===================================================================================================
+\section{Changing the solve at control rate}
+\label{sec:jun-host}
+
+\subsection{The cost of a change}
+\label{sec:jun-host-problem}
+
+Much of the work of a step has been done in advance, in the tables that the preparation of the
+cluster builds. When the instrument changes, these tables have to follow. A damper that comes down
+or is lifted changes the boundary impedance $Z_s$ of its strings, as we have just seen, and a change
+of tension will do the same. When $Z_s$ changes, so does the $Z_H$ of the host row, and with it the
+matrix $\mathcal{M} = (I + Y_HZ_H)^{-1}$ of equation~\eqref{eq:jun-host}.
+
+Such changes are frequent. While a pedal is moving they may occur at every control tick, and a tick
+of 32 samples lasts 667~$\mu$s at 48~kHz. To factor the block of 32 rows anew takes $O(n^3)$
+operations, or about 40~$\mu$s. If only $k$ rows have changed, $k$ updates of rank one do the same
+in $O(n^2k)$ operations, or about 0.14~$\mu$s for each row at $n = 32$. The cluster therefore
+updates its tables instead of building them again. The part of it that does so, the \emph{host
+update service}, keeps the blocks of the hosts current while the instrument plays, so that a damper
+never makes a new preparation necessary, and neither will a change of tension.
+
+\subsection{Rank-one updates}
+\label{sec:jun-sherman}
+
+Suppose that the impedance of row $a$ changes by $\Delta Z$. The matrix $I + Y_HZ_H$ then gains a
+term of rank one and becomes $(I + Y_HZ_H) + \Delta Z\,(Y_He_a)e_a^{\mathsf T}$, where $e_a$ is the
+unit vector of the row. The formula of Sherman and Morrison gives the inverse of a matrix to which
+such a term has been added. For our block it yields
+\begin{equation}
+  (\mathcal{M}Y_H)' = \mathcal{M}Y_H - c\,u\,u^{\mathsf T}, \qquad u = (\mathcal{M}Y_H)_{:a}, \qquad
+  c = \frac{\Delta Z}{1 + \Delta Z\,(\mathcal{M}Y_H)_{aa}} ,
+  \label{eq:jun-sm}
+\end{equation}
+where $c$ is the coefficient of the update and has nothing to do with a damping. The formula makes
+use of $(\mathcal{M}Y_H)_{a:} = u^{\mathsf T}$, which holds because the block is symmetric to the
+bit. Its denominator deserves attention, since a small denominator would magnify the rounding
+errors. On a row that carries strings we have $0 \le (\mathcal{M}Y_H)_{aa} \le 1/Z_a$. The
+denominator is therefore at least 1 when the impedance increases, and at least $Z_a'/Z_a > 0$ when
+it decreases to $Z_a'$, so that only a large decrease can make it small. The code refuses the update
+in that case, before anything has been written:
+\begin{lstlisting}
+inline bool host_rank_one_update(double* PM_RESTRICT a, int ld, int n, int r, double dz, double min_den,
+                                 double* PM_RESTRICT u, double& den) noexcept PM_NONBLOCKING {
+  // 1. u = column r of M Y_H, copied from row r (the block is symmetric to the bit), and the
+  //    denominator; refuse, before anything is written, below min_den or for a NaN.
+  const double* row = a + static_cast<std::size_t>(r) * static_cast<std::size_t>(ld);
+  for (int i = 0; i < n; ++i) u[i] = row[i];  // row r = column r (symmetric)
+  den = fmadd(dz, u[r], 1.0);
+  if (!(den >= min_den)) return false;
+  // 2. The term -c u u^T as +-(sqrt|c| u)(sqrt|c| u)^T, so that the downdate's products commute.
+  const double c = dz / den;
+  const double s = std::sqrt(std::fabs(c));
+  const double neg = c > 0.0 ? -1.0 : 1.0;
+  for (int i = 0; i < n; ++i) u[i] *= s;
+  host_block_downdate(a, ld, n, u, &neg, 1);
+  return true;
+}
+\end{lstlisting}
+The second step of the function writes the term as $\pm(\sqrt{|c|}u)(\sqrt{|c|}u)^{\mathsf T}$.
+Entry $(i,j)$ and entry $(j,i)$ are then the same product, rounded in the same way, and the block
+stays symmetric to the bit through any number of updates.
+
+When $k$ rows of one block change at the same tick, the service has three ways of bringing the block
+up to date. It can make $k$ rank-one updates, in the order of the rows, it can make a single update
+of rank $k$ by Woodbury's formula, which extends that of Sherman and Morrison to more than one row,
+or it can factor the block again. Which way is fastest depends on $n$ and $k$, and one might let the
+program measure it. But the three ways round differently, and the timing of the moment would then
+decide the bits of the result. The service uses a cost model instead, a function of $n$ and $k$
+alone that was fitted once to timings on the reference machine, an M2 Pro. The same events then
+always take the same path and give the same bits, whatever the size of the audio block. With the
+present fit the rank-one updates win for every $1 \le k \le n$.
+
+In two cases the block is factored again in any event, when a denominator falls below $10^{-3}$ and
+when the block would pass 64 updates since its last factorization, so that rounding cannot
+accumulate without bound. Every block is built again when a row changes class, that is, when it
+becomes loaded or ceases to be, or when the table of a host bank has changed.
+
+\subsection{The update service}
+\label{sec:jun-host-service}
+
+A change is first \emph{staged}, which may be done at any time while the cluster is prepared. It
+comes in one of two forms. Either a new value of $Z_s$ is given, or the service is asked to call a
+function, the \emph{commit hook}, which will change the constants of the string when the time has
+come. The staged strings are committed at the start of the first step whose sample count is a
+multiple of 32, or at once if the caller asks for it, as is done for the lift at a note-on. The
+update then proceeds in three stages.
+
+\begin{enumerate}
+\item The strings are committed in their order. Each hook runs, the new $Z$ enters the boundary
+  record of the string, and the cluster's view of the string's dashpot is brought up to date.
+\item The blocks of the hosts follow. The $Z_H$ of each row that has been touched is summed again
+  from the list of its strings, in string order. This is the same sum that the preparation makes, so
+  nothing drifts. Each block that has changed then updates its $\mathcal{M}Y_H$ in one of the three
+  ways described above.
+\item The tables of the solver are refreshed once for the whole update. The factor of the junctions
+  and the matrices $W$ and $K$ are rebuilt if a junction has a port on a changed block or on a
+  committed string. A contact is affected under the same condition. The affected contacts refresh
+  their diagonal entries of $B$, and those of them that are active refresh their rows. The rows of
+  the other affected contacts become stale. Their entries are evaluated on demand until the contact
+  is able to close, and at that moment the row is stored again.
+\end{enumerate}
+Nothing in an update grows with the square of the number of ports or of contacts. In an audited run
+the change of the stored energy that the commit brings about is measured. At a control tick the step
+books it as its parametric work, whereas after an update that was asked for directly, between two
+steps, only the report of the update contains it.
+
+Four rules make the service safe. The first is that the constants of a string change together. A
+dashpot changes $Z_s$, $G$ and the interior $Y$ at the same time, and to change $Z_s$ alone would
+not be physical, because it would act like a mass $T\Delta Z$ added at the boundary. In a
+deliberately faulty version of the code that raised $Z_s$ by 50\% and left the rest, the energy
+balance of test T3 was off by $6.45\cdot10^{-8}$. The dampers therefore go through the commit hook,
+which sets the dashpot at the update itself. The constants $Z'$, $G'$ and $Y'$ are then computed
+from the prepared ones in $O(\text{ports})$ operations, and the bank is not touched. A hook that
+moves a mode or a constant of the boundary, as tension will, has to prepare the string again as
+well.
+
+The second rule concerns several requests for the same string. A staged hook is never dropped, and
+the request that was made last decides $Z$. The third is that every committed string refreshes the
+solver's entries for its block, whether or not its $Z_H$ has changed. When a strike point moves, for
+example, only $G$ and the interior $Y_0$ change, but they enter the effective admittance together
+with every port of the block. A narrower rule was tried first, and it left the $W$ and $K$ of a
+junction stale.
+
+The fourth rule is about energy. A change of tension moves the stiffness $K_{bb}$ of the string's
+boundary, which is a constant of the stored energy, so the stored energy changes although no part
+has moved. The change is booked as \emph{parametric work}, and the balance $E^+ - E = W_\text{ext} -
+D + W_p$ still closes. A change of $Z_s$ alone moves no such constant and books exactly zero.
+
+The commit hook has a single owner at present. The driver of the dampers installs its own, and a
+second client would replace it unnoticed, so a dispatcher has to be added before tension can use the
+service as well \planned.
+
+The ticks at which updates take effect are counted by a clock of the cluster that advances with
+every step and can be set from outside. A cluster whose clock has been aligned with the engine's own
+count of samples therefore updates on the engine's control ticks, whatever the size of the audio
+block. The decisions about sleep use another clock, which counts the prepared steps and is not moved
+when the first is set.
+
+\begin{inthecode}
+The kernels are in \file{core/include/pm/junctions/host_update.hpp}. The listing is
+\code{host_rank_one_update}, which relies on \code{host_block_downdate}, and
+\code{host_woodbury_update} makes the update of rank $k$. The cost model is
+\code{host_update_costs}, which returns \code{HostUpdateCosts}, and \code{host_update_method}
+chooses the path. Static assertions pin its choice at $(n,k) = (16,1)$, $(32,8)$ and $(35,35)$.
+\code{HostUpdateReport} is the report of an update.
+
+In \file{cluster.hpp}, \code{set_string_impedance} stages a value and \code{stage_string_update} a
+call of the hook, which \code{set_string_commit_hook} installs; for the dampers
+\code{DamperDriver::attach()} does this. \code{apply_host_updates} carries the update out, and
+\code{update_string_impedances} stages a list of strings and applies the update at once.
+\code{refresh_hosts} builds every block again from scratch, and \code{contact_b} evaluates an entry
+of a stale row. The last report is \code{last_host_update()}, and the parametric work of a step is
+\code{ClusterAudit::parametric_work}. The two limits are \code{kHostRefreshUpdates} (64) and
+\code{kHostMinDenominator} ($10^{-3}$). The first clock is \code{sample_time()}, set by
+\code{set_sample_time}, and the clock of the sleep decisions is \code{tick_}.
+\end{inthecode}
+
+\begin{howchecked}
+The tests are in \file{tests/cpp/test_host_updates.cpp}. ``host updates agree with a full rebuild
+after long random sequences'' allows a difference of $10^{-13}$. The difference measured was
+$3.67\cdot10^{-15}$ after 1\,001 updates at $H = 32$ rows. After $10^4$ toggles without a refresh it
+was $9.91\cdot10^{-15}$ for strings drawn at random and $5.62\cdot10^{-14}$ for a single one, with
+the blocks symmetric to the bit.
+``Woodbury and the refactor agree with the rank-one path'' compares the three ways, and ``a host
+block refactors after 64 updates and below the smallest denominator'' covers the two limits.
+
+``T3 holds across host updates; a damper or a lift does no parametric work'' runs 12\,000 steps with
+48 updates at ticks, three hammers, and a junction on a host row. The worst balance is
+$1.03\cdot10^{-15}$. A change of $K_{bb}$ through the hook books $4.3\cdot10^{-7}$~J, and T3 holds
+at $6.3\cdot10^{-16}$. The solver's tables are covered by ``the incremental contact refresh equals
+an eager one, bit for bit'' and ``a moved strike point refreshes the solver blocks as prepare()
+does'', and the clock by ``host updates land on ticks of the absolute sample counter, whatever the
+block size''. Further cases that a review contributed are in \file{test_host_updates_review.cpp},
+and \file{test_host_updates_rt.cpp} applies test T5.
+
+The rank-one kernel by itself takes 46~ns at 16 rows and 137~ns at 32, and the update of one row
+through the service takes 96 and 198~ns. When all the damped strings receive new impedances at once,
+as they do from the sustain pedal (362 strings on 30 of the 32 rows), an update takes 10.9~$\mu$s
+with 159 contacts present. This benchmark switches off the factorization after 64 updates. With it,
+every third such event also refactors the block, which takes about 38~$\mu$s.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The schedule of a sample}
+\label{sec:jun-schedule}
+
+We can now put the parts of the computation in order. In outline a sample has the four stages of
+Section~\ref{sec:eng-sample}. First the exciters and injections read their controls, and the known
+efforts are folded into the free passes. In the second stage every bank that is awake runs its free
+pass, and in the third each cluster solves for its efforts. In the fourth the banks apply these
+efforts, the strings advance their boundaries, the junctions and contacts advance $x$ and $d$, and
+the outputs are written. The step of a cluster carries this out in ten numbered phases, which
+Table~\ref{tab:jun-phases} lists together with the stage to which each belongs. At no point does a
+value of the preceding sample take the place of one that belongs to the present sample.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}clXl@{}}
+\toprule
+Phase & Function & What it does & Stage \\
+\midrule
+1 & \texttt{apply\_host\_updates} & at a control tick with strings staged: commit, host blocks, solver
+blocks; parametric work & (control rate) \\
+2 & (the clock) & \texttt{sample\_time} $+1$; an unprepared cluster stops here & \\
+3 & \texttt{substep\_begin} & sub-stepped groups load their relation (Chapter~\ref{chap:strings}) & \\
+4 & \texttt{free\_phase} & free passes, $R_0$, $\tilde f$, $R_{0,H}$, start flows & 2 \\
+5 & \texttt{host\_free\_phase} & $\Delta^0$ and the free solver-port flows $\varphi$ & 3 \\
+6 & \texttt{solve\_phase} & $\lambda^0$, the contact forces $F$, $\lambda$, $e_S$ & 3 \\
+7 & \texttt{substep\_passes} & groups whose contact can close run again; phases 5 and 6 again & 3 \\
+8 & \texttt{apply\_phase} & host deltas, strings, banks, boundaries, $x$, $d$, the audit & 4 \\
+9 & \texttt{substep\_commit} & groups commit onto the solved flow & 4 \\
+10 & (sleep tick) & every 32nd prepared step: the banks' sleep decisions, discards booked & \\
+\bottomrule
+\end{tabularx}
+\caption{The phases of \texttt{Cluster::step()}. The last column gives the stage of the outline in the
+text to which a phase belongs; stage~1, the known efforts, is completed before \texttt{step()} is
+called. Phases 3, 7 and 9 run only with sub-stepped groups.}
+\label{tab:jun-phases}
+\end{table}
+
+The solve of a step may be repeated in phase~7, when sub-stepped keys need it. If the contact solve
+fails, the step nevertheless counts as one Newton failure, however many times the host has been
+solved.
+
+In phase~8 the efforts are applied, in a fixed order. The velocity changes of the host rows are
+completed with the solved efforts. Each string takes its $\delta$ and the effort of its dashpot,
+loads its host port with its reaction, and advances its modes. Then every bank is advanced, the
+hosts included, and each host ends the step at $f + \Delta$ to rounding. Every boundary is set to
+the actual end flow of its host. The actual end flows of the solver ports are read, and from them
+each spring advances its extension and each contact its compression. The known efforts are cleared,
+and an audited step finally makes its audit. Among other things the audit records the
+\emph{prediction error}, the largest value of $|f_\text{end} - (\varphi + \mathcal{Y}e_S)|$ over the
+solver ports, relative to the flows. It measures the solve against the actual end flows of the
+parts, and it stays at rounding level.
+
+The step described here is serial. When threads share its work, they have to reproduce its result
+bit for bit, and the algebra of this chapter also shows where the work can be divided. The equations
+of the cluster have the shape of an arrowhead, because each string touches the rest only through its
+host row, and the elimination of~\eqref{eq:jun-host} is the Schur complement onto these rows. Before
+and after the solve the strings can therefore be computed independently of one another. The parallel
+step of Chapter~\ref{chap:exact} is built on this structure.
+
+\begin{inthecode}
+The ten phases are the body of \code{Cluster::step()}, where each stands under a comment with its
+number; phases 4 to 6 share one comment, and so do 8 and 9. Phase~2 only advances a counter, and
+phase~10 is a loop over the banks. \code{step()} records the count of \code{newton_failures()}
+before phase~6, and the passes of phase~7 and the commit of the sub-stepped groups compare against
+it, which is how a step comes to count once.
+\end{inthecode}
+
+% ===================================================================================================
+\section{Energy audits}
+\label{sec:jun-audits}
+
+Proposition~\ref{prop:jun-passive} says that an instrument built from passive parts and passive laws
+cannot create energy. It is a statement about equations. The program that solves them rounds every
+operation, stops its iterations at a tolerance, and may contain mistakes. The energy audit confronts
+the statement with the program. In every step that is audited, the energy stored in the instrument
+before and after the step is computed from the state of its parts, and the difference is compared
+with the work and the losses that the parts report.
+
+\subsection{The energy that is booked}
+\label{sec:jun-booked}
+
+Every bank, string boundary, junction and contact reports the energy that it stores. Every bank,
+damper and contact reports what it dissipates, and the known efforts report the work that they put
+in, $W = T\sum e_\text{ext}\bar f$. The stored energy of a cluster is the sum over its banks, its
+strings with their boundary terms, the sub-stepped groups that it holds, its springs with
+$\tfrac12kx^2$ each, and its contacts with their potentials $V(d)$. For an audited step the balance
+\begin{equation}
+  E^+ - E = W_\text{ext} - D + W_p
+  \label{eq:jun-audit}
+\end{equation}
+holds to rounding and to the residual of the contact solve, where $W_\text{ext}$ is the work of the
+known efforts, $D$ the dissipation and $W_p$ the parametric work of a host update.
+Table~\ref{tab:jun-audit} lists everything that an audited step records.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Field & Meaning \\
+\midrule
+\texttt{dissipated} & $D$: banks, dashpots, spring-dampers, contacts (by their laws), groups, sleep
+discards \\
+\texttt{ext\_work} & $W_\text{ext}$, the known efforts' work, a string port's constraint-mode share
+$T\sum_i e_i\psi_i\bar v_b$ included \\
+\texttt{parametric\_work} & $W_p$, the stored-energy change of this step's host update \\
+\texttt{constraint\_work} & rigid rows' $T\lambda\bar f_\text{rel}$: rounding level, outside the
+balance \\
+\texttt{contact\_dissipated} & the laws' $\sum(\Phi - F_\text{el})\Delta d$ at the actual motion,
+part of $D$ \\
+\texttt{contact\_actual\_dissipated} & $\sum\big(F\Delta d - \Delta V\big)$ with the applied force:
+the passivity measure \\
+\texttt{contact\_actual\_dissipated\_min} & the least per-contact $F\Delta d - \Delta V$ of the
+step \\
+\texttt{gross\_work} & $T\sum|e|\max(|f|, |f_\text{free}|, |f^+|)$ over bank ports, plus the
+strings' $T|\bar R|\max(|v_b|, |v_b^+|)$: the scale rounding acts on \\
+\texttt{prediction\_error} & the solve against the actual end flows \\
+\texttt{high\_band\_dissipated}, \texttt{damper\_dissipated} & parts of $D$: the banks' one-port
+elements (the bridge's high band, Chapter~\ref{chap:board}) and the dashpots \\
+\bottomrule
+\end{tabularx}
+\caption{\texttt{ClusterAudit}, the record of one audited step, in double precision. All entries are in
+joules except \texttt{prediction\_error}, which is a ratio.}
+\label{tab:jun-audit}
+\end{table}
+
+The table contains two measures of what a contact dissipates. The balance uses the loss that the law
+prescribes for the actual motion, $(\Phi - F_\text{el})\Delta d$. It equals the work that the
+contact has really absorbed beyond the change of its potential, $F\Delta d - \Delta V$, only where
+the law is met, so that the balance also tests how well the contacts have been solved. The actual
+value is recorded beside it as the measure of passivity, which is valid whether the solve has
+converged or not.
+
+\subsection{The error of the balance}
+\label{sec:jun-measured}
+
+An error of so many joules means little by itself, and the error of the balance is therefore
+normalized by the scale of the step:
+\[
+  \epsilon_k = \frac{\big|(H^{k+1} - H^k) - (W_k - D_k)\big|}
+  {\max\big(H^k, H^{k+1}, |W_k| + D_k, G_k, G_{k-1}, H_\text{floor}\big)} .
+\]
+Here $W_k$ is the input work of the step, in which the parametric work $W_p$ of a host update is
+included, and the constant $H_\text{floor}$ keeps the quotient defined for an instrument at rest.
+The presence of the gross work $G$ in the denominator needs a word of explanation. Rounding in a
+junction solve follows the efforts and flows that the solve handles, and not the energy that is
+stored, and the two can differ by fifteen orders of magnitude. In one scene of the stability fuzz an
+impulse of 100~N acted on a port that was rigidly grounded. The energy stored was $10^{-39}$~J,
+while an external work and a constraint work of $10^{-24}$~J canceled each other. The gross work of
+the preceding step enters as well, because a rigid junction projects away the rounding residual that
+was left by that step.
+
+Three of the acceptance tests examine the balance. Test T2, which we have met with the linear
+junctions, is about conservation. Test T3 is the energy balance with contacts. It requires
+$\epsilon_k < 10^{-9}$ in double precision and allows no Newton failure. On the test key the error
+of a sample is typically $2\cdot10^{-15}$.
+
+Test T4 is the stability fuzz to which we have referred several times. It runs random scenes of 1~s
+each. No value may become infinite or undefined, and at every step $k$ the energy must obey the
+bound
+\[
+  H^k - H^0 - W_{0..k} - \sum_{j\le k,\ \text{impulse}}\min\big(|r_j|, c_\text{cap}S_j\big)
+  \le \tau\big(H^0 + \max(W_{0..k}, 0)\big) + 100\,\varepsilon\sum_{j\le k} G_j .
+\]
+The left side is the energy that has appeared beyond the work put in. The sum in it makes an
+allowance for the steps that carry an impulse, about ten in each scene, where $r_j$ is the residual
+of the audit and $S_j$ the scale of the step. In double precision $\tau = 10^{-9}$, $c_\text{cap} =
+\tau$, and $\varepsilon$ is the machine epsilon of \code{double}. In single precision $\tau =
+10^{-2}$, $c_\text{cap} = 100\varepsilon$, and $\varepsilon$ is that of \code{float}. The two terms
+on the right separate rounding from defects. Rounding grows with the gross work and is covered by
+the second term, whereas an energy source grows with the stored energy and runs into the first. In
+single precision, every growth of 2\% of the input or more that was injected on purpose failed the
+test, and a growth of 1\% passed it, as $\tau = 10^{-2}$ allows.
+
+In double precision T4 also checks the balance of every converged step, and on every step it
+requires the actual work $F\Delta d - \Delta V$ of each contact to be at least $-10^{-9}$ of the
+step's scale. It reports the steps on which Newton's method did not converge, but it does not fail
+because of them, since its random contacts span regimes far stiffer and faster than any instrument.
+For the hammer, T3 allows none.
+
+\subsection{Precision of the audits}
+\label{sec:jun-audit-double}
+
+Every quantity of the solver is in double precision in every build, because the relative tolerance
+of $10^{-9}$ in the contact solve cannot be met in single precision, where the relative rounding
+error is about $10^{-7}$. The record of the audit is in double precision as well. The banks,
+however, use the sample type of the audio path, which is \code{double} by default and \code{float}
+only in an optional configuration, and the balance can be no better than the banks. With banks in
+single precision its error was measured at $10^{-8}$ to $1.1\cdot10^{-7}$ per step, above the
+$10^{-9}$ that T3 requires. Only a build in double precision can therefore certify the balance. This
+was one of the arguments for computing the whole audio path in double precision. The
+single-precision configuration has only the bound that T4 sets for it, and no check of the single
+step.
+
+\subsection{Audited and plain steps}
+\label{sec:jun-odd}
+
+An audit takes time that a released instrument should not spend. The step therefore exists in two
+forms, which are compiled from one template. The plain step computes no audit and leaves the last
+record as it was, and the audited step fills the record. The two must give the same state, bit for
+bit.
+
+The tools with which test T21 compares one version of the serial code with another
+(Section~\ref{sec:prv-legb}) use both forms in one run, auditing the odd samples and stepping
+plainly on the even ones. They read the audit only after an audited sample, since after a plain step
+the record is stale. One of the scenes that they run, in which a string is retuned while it sounds,
+therefore starts the clock of its cluster at 1. Its control ticks then fall on odd samples, and the
+parametric work of its host updates is booked and checked.
+
+\begin{inthecode}
+\code{Cluster::energy()} returns the stored energy of a cluster. \code{step<true>()} is the audited
+step and \code{step<false>()} the plain one, and the record is the \code{ClusterAudit} that
+\code{last_audit()} returns. The least contact work of a step is formed with \code{pm::min_num}, a
+minimum that takes $-0$ below $+0$ on every compiler, so that the serial and the parallel step agree
+even in the sign of a zero. The library function \code{fmin} does not promise this, and in glibc it
+was found to pick between two zeros by their order.
+
+The tests form $\epsilon_k$ with \code{AuditRun} in \file{tests/cpp/test_util.hpp}, which has the
+denominator given above; the tests of the host updates add $W_p$ to the work. The configuration with
+banks in single precision is \code{PM_FLOAT}. The tools that mix audited and plain steps are the
+scene digest, \file{scripts/level0/scene_digest.cpp}, which hashes every value that the scenes of
+T21 show, and the census, \file{tests/cpp/t21/census.hpp}, which counts what the scenes have
+exercised.
+\end{inthecode}
+
+\begin{howchecked}
+Most of the tests that have been named in this chapter audit their steps. ``T3 balance holds through
+sleep and wake in a cluster'' in \file{test_cluster.cpp} adds the case in which parts fall asleep.
+The stability fuzz is in \file{tests/cpp/test_fuzz.cpp}, with the cases ``T4 stability fuzz, float''
+and ``T4 stability fuzz, double with per-step balance and contact passivity''. By default the second
+runs 1\,000 scenes, because \code{double} is the type of the audio path, and the first runs 100. The
+full run, \code{fuzz-full}, has 10\,000 scenes in each precision.
+
+Two runs give an idea of the margins. In a run of the default T4 from the time when the audio path
+was in single precision, 995 of 1\,000 scenes ran, since 5 had redundant rigid joins and were
+rejected. None violated the bound, the worst excess was $2.2\cdot10^{-3}$ of it, and no Newton
+failure was counted in 19.1 million steps of active contacts, where an earlier version of the solver
+had 3. In a full run, 9\,928 scenes ran in double precision and reached at most $1.2\cdot10^{-2}$ of
+the bound. The balance of a step was at worst $6.9\cdot10^{-13}$, the least work of a contact was
+$-6.0\cdot10^{-16}$ of the scale, and none of the 185.0 million contact steps failed to converge.
+
+The bound itself has been tested on real defects. In single precision, scenes with a negative damper
+scored 24 to 570 times the bound and scenes with a growing pole 1.04 to 600 times, while the same
+scenes without the defect scored at most $6.3\cdot10^{-4}$ of it. When the external work was booked
+at 98\% of its true value, 735 of 995 scenes failed.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The choices behind the cluster}
+\label{sec:jun-decisions}
+
+Many of the choices in this chapter could have been made differently, and we have given the reasons
+for them where they came up. Table~\ref{tab:jun-decisions} collects them, since other chapters rely
+on them. When the numerical core was specified, each open point was written down as a numbered
+question with a proposal for its answer, and the first column gives these numbers.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.6cm}XX@{}}
+\toprule
+Question & Asked & Decided, and its effect \\
+\midrule
+9.1 & mean flow or end-of-step flow in the contract & end-of-step contract kept; every law's
+energy uses $\bar f$; rigid rows constrain $f^+$ \\
+9.2 & solver precision & junction and contact math in double precision in every build; since 7
+December 2026 the whole audio path \\
+9.3 & Hunt-Crossley damping and adhesion & discrete damping $F_\text{el}\tfrac ck\Delta d/T$ and the
+clamp $F \ge 0$ \\
+9.4 & the hammer's force split & a direction, $\tan\theta = 0.05/0.95$; signed with an odd tilt map
+since ADR-0002 4.3 \\
+9.5 & horizontal bridge admittance & the alternative: a separate horizontal degree of freedom per
+segment, 16 to 32 host rows (Chapter~\ref{chap:board}); ADR-0004, accepted on 7 December 2026 and
+not built, replaces them by two rows per string at its landing point, 468 in all \\
+9.6 & board loading above the modal range & a passive per-segment resistance; to be replaced by
+the board's full modal set (decided on 6 December 2026; ADR-0004, not built,
+Chapter~\ref{chap:board}) \\
+9.9 & felt units & tables give $\alpha$ and $F_1$ at 1~mm; $k = F_1/(10^{-3})^\alpha$ \\
+9.18 & ``keep the last iterate'' when Newton's method does not converge & the bracket's passive end
+for one contact; a checked fallback for several \\
+9.19 & T4 and Newton counts & T4 reports non-convergences; T3 requires zero \\
+9.20 & joint solve of several contacts & joint Newton on the joint residual, with the checked
+fallback and its $-10^{-12}$ tolerance \\
+9.21 & changes to the scalar solver beyond those of the review & all kept, with their testing aids \\
+9.22 & T4 generator and bound & banks of 1 to 16 ports, up to 3 contacts; the impulse-step rule \\
+9.23 & joint budget and a failed step's cost & 16 evaluations; the bounds per sample; recurring
+passive failures in undamped light chains accepted until an instrument needs more \\
+ADR-0002 Q11 & a joint Newton per key, or one over all & one joint Newton over all active contacts,
+for accuracy \\
+\bottomrule
+\end{tabularx}
+\caption{The questions that shaped the cluster and how they were decided. The numbers are those of
+ADR-0001, section~9, whose questions were decided on 1 December 2026; the last row is question~11 of
+ADR-0002, decided on 5 December 2026.}
+\label{tab:jun-decisions}
+\end{table}
+
+Where a cheaper and a more accurate model were both at hand, the more accurate one was chosen, as it
+was again for the dashpots of Section~\ref{sec:jun-dampers}. In three places the engine departs from
+its original design. The design asked for the last iterate to be kept when Newton's method does not
+converge, but the last iterate can create energy. It asked for at most 6 iterations. This limit
+holds for a scalar solve, whereas the joint method may make 16 evaluations, because a limit of 8 cut
+it off one step short of convergence. And its contact law could turn attractive at the end of
+restitution, which the clamp at zero prevents. A fourth choice, the joint Newton method, returns to
+the design, which had asked for Newton's method on the reduced system. The first version of the
+engine used Gauss-Seidel sweeps in its place, and the review of that version showed that these can
+stop with forces that create energy.
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:jun-status}
+
+The parts of an instrument push on one another, and every force depends on motions that are
+themselves the result of the forces. We have resolved this circle within each sample. A part is
+described by an affine relation between the efforts that it receives during a step and the flows
+that it shows at the end. The strings, of which there are many, are eliminated from the bridge on
+which they stand, so that only a small system remains to be solved. The linear junctions follow from
+one system of linear equations, whose matrix is factored in advance, and the contacts from Newton's
+method, for a single force inside a bracket and for several forces on their joint residual. Because
+every part is passive and every law stores or dissipates what it absorbs, the whole cannot gain
+energy that it has not been given. When a solve does not converge, the forces that take its place
+are chosen by the work that they would do, and an audited step tests the balance of the energy.
+Dampers, and in time tension, enter as small changes of the prepared tables, made at control rate
+while the instrument plays.
+
+The main line of the chapter is built and tested, and Table~\ref{tab:jun-status} gives the status of
+each mechanism. The junctions have been kept general with a view to what is to come. The
+preparations of a prepared piano will be junctions of the same kinds, whether they are attached to a
+string, a drumhead or a plate. Snare wires and the hi-hat are contacts across a gap, a reed beats
+against its lay through another, and a drummer's hand is a soft contact with much damping.
+Chapter~\ref{chap:beyond} follows these instruments. They will be built on what we have described
+here, on ports that keep the contract and laws that create no energy, solved together in every
+sample and audited in the same way.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}Xll@{}}
+\toprule
+Mechanism & Status & Where it came from \\
+\midrule
+Port contract, cluster, host elimination, effective admittance & \built & M1 \\
+Rigid and spring-damper junctions & \built & M1 \\
+Hunt-Crossley law in discrete-gradient form, no adhesion & \built & M1, M2 \\
+Safeguarded scalar Newton, retries, warm and cold starts & \built & M1, M2 and its review \\
+Joint Newton over all active contacts, checked fallback & \built & M2 review; ADR-0002 Q11 \\
+Physical dampers (dashpot), \code{DamperDriver} & \built & step A3 and follow-ups \\
+Host update service (rank-one, Woodbury, refactor) & \built & step A2 \\
+Signed hammer tilt, separate horizontal rows & \built & ADR-0002 4.3; step A1 \\
+Bank sleep and wake under the cluster's sleep rule (ADR-0001 \S8) & \built & M1; rule in M2 review \\
+Piano builder and the chord measurement \code{BM_PianoChordFF} & \designed & step A5 \\
+Bordered linear step for chords (Level~1) & \designed & ADR-0003 4.5 \\
+String sleep: rest model, gate, policies (Chapter~\ref{chap:strings}) & \designed & step A4 \\
+Tension through the host update service, a hook dispatcher & \planned & M4 \\
+Damper strength calibrated on exact eigenvalues & \planned & M10 \\
+Preparations, snare wires, hi-hat and reed contacts as junctions & \planned & M6, M7, M9 \\
+A lagged cross-cluster term for weak couplings & \planned & DESIGN.md (kit air) \\
+$\log x$ or semismooth joint Newton; energy quadratization & \research & ADR-0001 9.23; DESIGN.md \\
+\bottomrule
+\end{tabularx}
+\caption{Status of the mechanisms of this chapter on 21 December 2026 (\texttt{main} at 328b571). The
+last column names the milestone, step or document from which each comes.}
+\label{tab:jun-status}
+\end{table}
+
+\begin{notes}
+The chapter describes the code of \code{main} at commit 328b571, of 21 December 2026
+\cite{pmengine}. Its main sources are ADR-0001, on the numerical core, sections 1 and 3 to 10, and
+ADR-0002, on the piano assembly, sections 3.6, 3.7 and 4.3 with questions 3 and 11, together with
+the code in \file{core/include/pm/junctions/} and \file{core/include/pm/assemblies/dampers.hpp}. The
+notation is that of ADR-0001. DESIGN.md is the project's design document, which also defines the
+acceptance tests, and PROGRESS.md is its log.
+
+\emph{Coupling and ports.} The contact times in Section~\ref{sec:jun-why} are from test T7, in the
+entry of PROGRESS.md for milestone M2, ``Contact and first string''. The rule that there is no unit
+delay inside a cluster, the remark on the loops of the winds, the exception for weak couplings such
+as the air of a drum kit, and the three kinds of junction are in DESIGN.md. A lag of one sample
+between threads is rejected in ADR-0003, section 12. The port contract of
+Section~\ref{sec:jun-contract} is in section 1 of ADR-0001, and the admittance of a bank in 2.4. The
+pairing of an end-of-step contract with step-mean flows in the energy was its question 9.1, accepted
+on 1 December 2026.
+
+\emph{Junctions and the cluster.} The linear junctions of Section~\ref{sec:jun-linear}, with the
+remark that the fade of 20~ms implies an inelastic join, are in section 4 of ADR-0001 and were built
+in milestone M1, ``Modal core''. DESIGN.md states the solve as ``$e = K$ times the constraint
+residual of the free flows'', with $K = -C^{\mathsf T}A^{-1}$, and defines the cluster. In
+Section~\ref{sec:jun-solve-steps} the elimination of the strings follows section 3.4 of ADR-0001 and
+the effective admittance section 3.5. The numbers of tests T2 and T5 are from the entry for M1 in
+PROGRESS.md. The benchmarks in double precision are from \file{bench/baseline.json} of 19 December
+2026, and those in single precision from the entry for M2, at commit 328099d.
+
+\emph{Hammer and law.} The hammer as a bank is in ADR-0001, section 5.1, its geometry and the dark
+mode in 5.2, and the comparison of admittances, for the test key of milestone M2, in 5.4. The masses
+are in the entry for M2. The figures of 95\% and 5\%, the definition of an exciter, the range of the
+exponent $\alpha$ and the requirement that the dissipated power never be negative are DESIGN.md's.
+To read the two figures as a direction was question 4 of ADR-0001; the signed fraction and the odd
+tilt map came with ADR-0002, section 4.3, and replaced the map of M2. The separate horizontal degree
+of freedom was question 5, decided on 1 December 2026 for the sake of accuracy, and ADR-0002,
+section 4.3, puts each polarization on its own row. The width of the hammer was question 17 and was
+built in step A6. The impulses of a restruck unison were compared with the reference in the review
+of M2. The discrete law of Section~\ref{sec:jun-discrete-law} and the numerical forms of
+$F_\text{el}$ are in ADR-0001, section 5.3; the clamp was question 3, and the units of the felt
+question 9. Other modal treatments of contact in musical instruments are given in
+\cite{vanwalstijn2016}, for contact that is distributed along a string, and in \cite{issanchou2017},
+for a string that vibrates against a rigid obstacle at one point.
+
+\emph{Contact solve.} The solves of Sections~\ref{sec:jun-scalar} and~\ref{sec:jun-joint} are in
+ADR-0001, section 5.4, which also records the failure behind each safeguard. DESIGN.md had asked for
+a ``cheap linear solve re-run inside each iteration'', for the active set, for at most 6 iterations,
+and for the last iterate on non-convergence. The change to the passive end was question 18, the
+further changes of the scalar solver question 21, and the joint solve question 20. Block
+Gauss-Seidel belongs to milestone M1, and the scene with two walls to round 1 of the review of M2.
+One joint Newton method over all contacts was question 11 of ADR-0002, which had proposed one per
+key, and settles its gap B6, simultaneous contacts across keys; it was decided on 5 December 2026,
+for accuracy. The measurement of chords belongs to step A5, the piano builder. The bordered form is
+in ADR-0003, section 4.5; as a change at Level~1 it was approved on 7 December 2026 (question 10),
+to be decided by that measurement.
+
+\emph{Fallback.} The check, the candidates and the limits of Section~\ref{sec:jun-fallback} are in
+ADR-0001, section 5.4, and in its questions 18, 20 and 23. The ADR writes $S$ for the energy scale
+$\mathcal{E}$, which is renamed here to keep it apart from the junction matrix $S$. The development
+is recorded in PROGRESS.md under ``M2 review: four adversarial rounds and fixes''. In these rounds
+reviewers tried to break the code, and others then ran each fix again. The code after rounds 2, 3
+and 4 is that of commits ee3eba7, e0d0d72 and 328099d. The 815\,808 runs in
+Section~\ref{sec:jun-joint-algorithm} belong to the fourth round and the 79\,200 runs to its
+verification. The time of the eight walls is from the benchmarks of M2, the 24 and 42 periods are
+from question 23, and the bound with sub-stepped keys is in ADR-0002, section 6.10. A joint Newton
+method in $\log x$ is suggested under question 23, and energy quadratization in the table of risks
+of DESIGN.md. The code cites the pivoting method as ``Murty 1974''.
+
+\emph{Dampers.} DESIGN.md had first described the damper as an extra loss on every mode. The range
+of the damped keys, the control rate of one update in 32 samples (its Tier~B) and the decision to
+leave the noise of the lifting felts for later are also from there. The dashpot was question 3 of
+ADR-0002, accepted on 5 December 2026. Section 11 of the ADR records the decision of 6 December 2026
+to use it on every damped key whatever it costs, for accuracy and flexibility and without an
+idealized assumption. It was built as step A3, whose entry in PROGRESS.md has the comparison with
+the exact eigenvalues, the decay of 0.595~s at A0 and the tests. The elimination follows section 3.3
+of ADR-0001. The compensation of the weights was confirmed on 6 December 2026 and is the resonance
+anchor of ADR-0005. The calibration belongs to milestone M10, ``Materials and calibration'', and the
+damping patch to M6. The lift at the note-on settles the gap B5 of ADR-0002, the release ramp the
+gap B11, and the general form of the loss element the gap B15. The value that decides whether a
+dashpot takes part came out of the fourth review round of step A3. The estimate of four
+multiply-adds per mode is from question 3 of ADR-0002 and rests on the count $4 + 4P$ for $P$ ports
+in ADR-0001, section 2.4. In Table~\ref{tab:jun-damper-cost} the first two rows are from the merge
+of step A3 (1c1b5e9), the third from its follow-up, merged as cb5d1b6 and, after a cleanup, as
+fc9d172, the fourth from the change to double precision (80610cb), and the last from steps P5a and
+P5b of ADR-0003. The cleanup removed the loss per mode from the benchmark, where it had been run for
+comparison only.
+
+\emph{Host updates and schedule.} The host update service of Section~\ref{sec:jun-host} is ADR-0002,
+section 3.7, and the parametric work section 3.6. It was built as step A2, whose entry in
+PROGRESS.md has the measurements, the faulty version with a raised $Z_s$ and the review that found
+the stale $W$ and $K$; the rule for several requests was settled with the dampers. Tension comes
+with milestone M4. The four stages of Section~\ref{sec:jun-schedule} are those of ADR-0001, section
+6. ADR-0003 requires the threaded step to match the serial one in its section 7.3 and describes the
+arrowhead in 4.1.
+
+\emph{Audits.} The audits and the bound of test T4 are in ADR-0001, section 7, which writes $c$ for
+$c_\text{cap}$ and also records how the bound was tested against defects. T4's treatment of failed
+Newton solves was question 19, the generator and the bound of its scenes question 22, and the
+precision of the solver question 2. The typical error of T3 is from the entry for M2. The run of
+1\,000 scenes in single precision is in the entry for M1, as of the end of the review of M2, and the
+full run under ``CI status'', a local run at commit 328099d. The error of the balance in single
+precision was measured for the open question 23 of PROGRESS.md, which led to the decision of 7
+December 2026 to compute the whole audio path in double precision, merged as 80610cb. That glibc's
+\code{fmin} depends on the order of two zeros was found in the first CI run of pull request 19.
+
+\emph{Choices.} The 23 questions of Section~\ref{sec:jun-decisions} are in section 9 of ADR-0001,
+and section 10 records the answers of 1 December 2026. Every proposal was accepted as written. Three
+answers were spelled out: the sleep of strings of section 8 was approved with each string and each
+host owning its sleep state, question 5 was answered with the alternative, and question 6 with the
+proposal. ADR-0004, which changes the answers to questions 5 and 6, was accepted on 7 December 2026.
+Table~\ref{tab:jun-status} follows PROGRESS.md. That preparations are generic junctions, which work
+on drum heads and plates as well, and what the snare wires, the hi-hat, the reeds and a drummer's
+hand require, is in DESIGN.md.
+\end{notes}

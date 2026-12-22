@@ -1,0 +1,1802 @@
+\chapter{Exactness and the parallel formulation}
+\label{chap:exact}
+
+A piano is a single \emph{solver cluster}. Its strings, its soundboard and its hammers act on one
+another so directly that all the forces between them must be found within the same sample, and the
+serial step of Chapter~\ref{chap:junctions} finds them in one long loop. For a whole piano this loop is
+too long for one processor core, since a sample of typical playing takes about half as much time again
+as the sample lasts. The natural remedy is to share the work among several cores, but it meets a
+difficulty. The result of a floating-point sum depends on the order in which its terms are added, and
+when several threads share a computation, the order of events changes from one run to the next. Can the
+work be divided without changing the sound?
+
+In this chapter we show that it can, and in the strictest sense. For every number of threads, and
+whatever their timing, the parallel step gives the same result as the serial one down to the last bit.
+We begin by saying what it means for two results to be the same, and why we ask for identical bits
+instead of agreement within a tolerance. From the properties of floating-point arithmetic we then derive
+a rule that guarantees identical bits. The rule tells us what a division of the work must respect, and
+the equations of the cluster tell us where the work can be divided. Each string acts on the rest of the
+instrument through a single port of the board, and this is enough to cut the loop into units that obey
+the rule. The second half of the chapter follows these units into the code and asks what they cost.
+
+At the time of writing, the first of three schedules, called S1, is built, and it reproduces the serial
+step on every scene of the test library. So far only tests and benchmarks use it. The Python module and the
+offline renderer still run the serial step, and the plugin, in which a stub stands in for the piano, has no
+cluster to step. The faster schedules, the reduction of the work that remains serial and the division of the
+soundboard are designed but not built, and the passages on them say so. The SIMD layer and the mode kernels
+were the subject of Chapter~\ref{chap:modes}. How threads are woken, claim their work and wait for one
+another is left to Chapter~\ref{chap:pools}, and the tests that establish exactness to
+Chapter~\ref{chap:proving}.
+
+% ---------------------------------------------------------------------------------------------------
+\section{The need for several cores}
+\label{sec:exa-budget}
+
+The plugin host asks the plugin for audio one block at a time, and each block must be ready before its own
+duration has passed. At a sample rate of 48~kHz, which we assume throughout, a sample lasts 20.83~$\mu$s and a
+block of 128 samples 2.667~ms. We call the time that a sample or a block lasts its \emph{period}, and usually
+state a cost as a share of it. The engine's budget does not ask for all of this time. On one core, typical
+playing is meant to use 25\% of the period, and dense fortissimo (ff) playing with the pedal down 70\%. Both
+targets are to be revised once the piano can be measured.
+
+All measurements in this chapter were made on the reference machine, an M2 Pro with 8 performance cores in two
+clusters of 4 and with 4 efficiency cores. The 4 cores of a performance cluster share 16~MiB of L2 cache, and a
+cache line has 128 bytes. The standard workload is the typical scene of Section~\ref{sec:eng-double-cost}. It
+holds all the strings of the piano, with the pedal up, 8 keys held down, and the dampers of the other keys
+resting on their strings, which engages 308 dashpots. Since every string is computed once for each of its two
+polarizations, there are 468 Craig-Bampton strings, with 18\,300 modes in all. They hang on a board of 300
+modes, their \emph{host bank}, at 32 of its ports, the \emph{host rows}, which we shall call rows for short.
+Today the bridge is divided into 16 segments, each of which moves along both axes, so the number of rows is
+$H = 32$.
+
+In the study that preceded the design, one sample of the typical scene took 22.48~$\mu$s on one thread, which is
+108\% of the period, so that even this scene was too much for one core. Harder scenes were much worse. An ff
+chord needed 848\% of the period in its worst block when the contact solver had every hammer of the piano in its
+loops. Eight keys of the top octave, struck ff together, needed 114\% in their worst block with nothing else
+playing. (The contacts of these keys are too short for the sample rate to resolve, so each key is
+\emph{sub-stepped}, that is, computed internally at $K$ times the rate; Section~\ref{sec:str-substep}.)
+
+These times belong to the single-precision build, with which the study was made. The audio path has since
+moved to double precision, and this has made it slower. The same code compiled for double precision took 2.06
+to 2.10 times as long on the typical scene, and with string kernels written for double precision the factor was
+1.69 to 1.70. After the SIMD work of Section~\ref{sec:exa-simd} the scene takes 32.48~$\mu$s per sample on one
+thread (the minimum; the median is 32.59~$\mu$s), about 156\% of the period. The times in the rest of the
+chapter are those of single precision unless we say otherwise, and until they have been measured again these
+factors show what to expect of them today.
+
+How can the work be shared? The easiest way is closed to us. If every part of the instrument could work with
+the forces of the previous sample, all the parts could be computed side by side, and the cores would have to
+meet only once in each sample to exchange their results. But a force that arrives one sample late is a unit
+delay inside the cluster, and it changes the physics. The argument that a coupled system cannot gain energy
+(Chapter~\ref{chap:junctions}) requires every law to hold at the flows of its own sample. We therefore keep
+every coupling within the sample and accept that the threads must meet several times in each of them.
+
+The threads do not make the arithmetic cheaper. In a prototype with 4 threads each of them was busy for
+9.1~$\mu$s per sample, some of it spent waiting for the others, against 22.3~$\mu$s for the serial step. The
+typical scene thus occupied about 1.8 cores for work that takes 1.06 cores on one thread, which is 63\% more
+processor time. What the threads provide is an earlier end of the block. This is the reason why each scenario is
+to be judged by two numbers, its deadline and its CPU (Section~\ref{sec:eng-budget}). And because the additional
+processor time is lost to the other tracks of a session, the pools of Chapter~\ref{chap:pools} are to use
+threads on demand, in the blocks that need them \designed.
+
+These figures also settled when the work had to be done. The original design had left threads and vector
+instructions to the last milestone, and it let the piano run on a single thread because its coupling is per
+sample. The parallel step now comes before the assembly of the piano, so that the piano is built on it and need
+not be adapted to it afterward. A scene that still does not fit is rendered offline while the work on its speed
+goes on, and the model is not simplified to make it fit (Section~\ref{sec:eng-budget-decisions}).
+
+% ---------------------------------------------------------------------------------------------------
+\section{The meaning of exactness}
+\label{sec:exa-exact}
+
+\subsection{Bit identity}
+
+The standard for the parallel step is the serial one. Whatever the threads do, the numbers they produce
+should be the numbers that one thread would have produced. To turn this into a definition we need a name for
+the threads. A \emph{participant} is any thread that takes part in the computation, the audio thread
+included, and we write $P$ for the number of participants. The plan, we recall, is the compiled form of an
+instrument, that is, its parts, the connections between them, and the order in which they are stepped.
+
+\begin{definition}[Level 0, bit-identical]
+For a fixed plan, every output sample, every state variable and every double-precision intermediate of the
+step (the rows' summed free reactions $R_{0,H}$, the host rows' efforts, their velocity changes $\Delta$,
+the solver ports' efforts, the contact forces) is bit-identical, signed zeros included, for any number of
+participants ($P=1$ included), any assignment of work to them (including one that changes at every control
+tick), any block size and any timing, and equal to that of the serial step on the same platform.
+\end{definition}
+
+The number of participants may therefore decide which core computes which row, and when, but it must never
+select one way of doing the arithmetic instead of another. Since no result depends on the assignment of the
+work, the assignment may change whenever that helps: at a control tick after some strings have fallen asleep,
+when a worker is late, or when the engine goes on with fewer participants.
+
+One may ask whether so strict a standard is needed, given that nobody can hear a change in the last bit of
+a sample. The reason for it is practical. A tolerance would have to be chosen for every quantity, and once
+it was chosen a test could no longer tell a harmless difference from the first trace of a defect. If the
+bits must agree, every difference is a defect. This holds for the sign of a zero as well, so work that is
+skipped must leave behind the same signed zeros as the loops that would have done it. A difference also
+shows where to look, because the first sample and the first quantity that disagree mark the point at which
+the two computations part. In one experiment each participant was given a partial sum of its own for the
+reactions of the rows, a mistake that no listener would notice. The comparison stopped at sample~1 and
+named a single element of $R_{0,H}$, which was wrong by one \emph{ulp}, a unit in the last place.
+
+There are two further advantages. The serial step can be consulted as a reference at every number of
+participants. It will not stay as it is, so a frozen copy of it is to be kept in the test programs, and
+once the whole piano exists, stored digests of its intermediate values are to take the place of the copy
+\designed. The other advantage is that an offline render has the bits of a live run, so that a scene too slow
+for real time can be rendered with the sound it would have had. When the plugin has threads, this can even be
+tested from outside. A track that the plugin host renders offline with threads and the same track rendered
+without them must cancel completely when one is subtracted from the other.
+
+Tests of this kind need some care. They must compare the double-precision intermediates of the step and not
+only its outputs, for in a control experiment the conversion to single precision concealed every difference
+over 4\,800 samples. And the serial step has to be the reference. The design document also provides for \emph{golden
+renders}, reference scenes whose features are to be compared from version to version, but that comparison
+will allow a tolerance, and it cannot establish Level~0.
+
+The definition needs one exception. The result of an undefined operation, such as $\infty - \infty$, is a
+NaN (``not a number''). IEEE~754 \cite{ieee754} does not specify the sign bit of a NaN that an operation
+produces, and no way of writing the source fixes it (Section~\ref{sec:mod-min-num}). When the string kernels
+were rewritten with the SIMD layer, the sign bits of the NaNs changed in most of the scenes that contained a
+non-finite effort, while every finite value and the sign of every zero stayed as it was. Any two NaNs
+therefore count as equal, and every other value is compared bit for bit, signed zeros included.
+
+One word of the definition also needs an explanation. By a \emph{platform} we mean the processor
+architecture, the version of the operating system's mathematical library, the compiler and its flags, and
+bit identity is promised only when all of these are the same. The library is on the list because the plugin
+calls it dynamically, for \code{pow} in the contact law and for \code{sin}, \code{cos} and \code{exp} in
+the updates at control rate, so that one binary may render differently under two versions of the system.
+The architecture is on it because of the multiply-add. On arm64 it is fused, and so rounded only once, in both
+precisions, and on x86-64 only in a program built for the instruction, with headers that report it
+(Section~\ref{sec:mod-fmadd}). The build for the Cortex-M7 runs the same algorithm in the same order, but it
+is bit-identical only to itself.
+
+\begin{inthecode}
+The serial step is \code{Cluster::step<false>()}, and the copy of it that is to be frozen for the tests is
+to be called \code{ReferenceCluster}. The multiply-add is \code{pm::fmadd} in \file{core/include/pm/fp.hpp},
+where the constant \code{kFastFma<T>} says whether it is fused for the type \code{T}. The functions named
+above come from the system's \code{libm}. In the experiment with partial sums the comparison named the element
+\code{cluster0.R0H[3]}.
+\end{inthecode}
+
+\subsection{Changes of rounding}
+
+Some improvements cannot meet this standard. A sum may be quicker to form in another order, or a linear
+system may take less work when it is eliminated in blocks. Such a change leaves the equations alone and
+alters only the way in which their evaluation is rounded. We place it in a class of its own.
+
+\begin{definition}[Level 1, the same equations rounded differently]
+The same equations evaluated in another order: a re-associated sum, a block elimination instead of a dense
+one, a displacement computed instead of integrated. Differences are bounded by rounding in direct
+computations and by the solvers' tolerances where an iteration stops on one (the joint Newton's $10^{-9}$
+relative; the acceptance of a sub-stepped key's run at $10^{-12}$ and $10^{-9}$), and iteration counts and
+branches may change.
+\end{definition}
+
+Level~1 should not be mistaken for a lower grade of accuracy. The equations, the model and its parameters
+are unchanged, and nothing makes one order of summation more correct than another. We treat such changes
+with caution all the same. Level~0 is the default. Each Level-1 change requires a decision of its own, is
+made one at a time, and is made in the serial step as well, so that the serial and the parallel step stay
+identical to each other. Before that, it must pass the \emph{accuracy gate}, which has to show that the new
+computation is at least as accurate as the one it replaces \designed.
+
+The gate is to compare both computations, the old one and the new, with a reference of higher precision. For
+results in double precision the reference will be a test build of the Level-0 step in double-double arithmetic,
+where a number is the unevaluated sum of two doubles and carries about twice their precision. Every function
+that the step evaluates per sample has to run in that arithmetic, the contact law included, and this calls
+for an in-house \code{pow}, with the \code{exp} and \code{log} it needs, and a square root. For a change that
+only re-associates sums a simpler reference may serve, the Level-0 step with \emph{compensated} sums, in which
+the rounding error of each addition is carried along and corrected. The error of the double-double build itself
+is to be measured on the contact scenes before the gate is first used.
+
+Both computations will then be run on every scene that exercises the change, scenes with contacts among them. For
+each scene and each quantity (the outputs, the end flows of the board, the contact forces, the final state,
+and the energy balance of every step, which is the acceptance test T3) the largest difference from the reference
+over the whole run is taken, and the root-mean-square difference. Neither may be larger for the new computation
+than for the old one, and the new one may have no more Newton failures or fallbacks. A change that passes will be
+made alone, and the stored reference digests will be renewed once, in a commit that reports the numbers of the
+gate. A change that fails will not be made, and the gate will not be relaxed in order to admit it.
+
+Table~\ref{tab:exa-level1} gives an idea of the sizes involved. It shows how far three changes that are under
+consideration moved the results of two contact scenes. The first is the row identity of the
+schedule S3 (Section~\ref{sec:exa-schedules}), the second computes several strings side by side in the
+lanes of a vector (Section~\ref{sec:exa-simd}), and the third solves the linear system inside the contact
+solver in a different way (Section~\ref{sec:exa-serial}).
+
+\begin{table}[t]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}Xll@{}}
+\toprule
+Level-1 option, double build & Board end flows, max diff./peak & Contact forces, rel.\ above 1~mN \\
+\midrule
+S3, the row identity & $1.7\cdot10^{-13}$; $7.1\cdot10^{-14}$ & $9.8\cdot10^{-11}$; $1.2\cdot10^{-11}$ \\
+Strings across SIMD lanes, two accumulators & $6.9\cdot10^{-14}$; $6.0\cdot10^{-14}$ & $4.1\cdot10^{-11}$; $1.4\cdot10^{-11}$ \\
+The Newton's linear step changed at rounding level & $8.0\cdot10^{-14}$; $8.9\cdot10^{-14}$ & $5.9\cdot10^{-11}$; $2.7\cdot10^{-11}$ \\
+\bottomrule
+\end{tabularx}
+\caption{The effect of three Level-1 changes on contact scenes in double precision. Each cell gives the
+value for an 8-key chord with dampers and detuned strings, then the value for the top ten keys struck ff;
+each value is the largest over a run of 24\,000 samples. No change caused a Newton failure or fallback. The
+two variants in which the third was emulated added 50 and 127 iterations to 98\,937 on the chord.}
+\label{tab:exa-level1}
+\end{table}
+
+Some methods are excluded at either level. A result must never depend on the number of threads or on their
+timing. This rules out partial sums whose number follows the number of threads, floating-point atomics,
+reductions in order of arrival, and reductions over chunks of dynamic size. Nor may a change alter the physics
+or add a delay. Couplings inside a cluster may not lag by a sample or a block, and there may be no iteration
+to a tolerance where the serial solve is direct, as in waveform relaxation, Jacobi or Gauss-Seidel iteration
+across the strings, Parareal and asynchronous relaxation. For the same reason we use no state that is left out
+of date to save work, no reduced precision, no fast-math mode of a compiler, and no truncated or reduced-order
+model.
+
+% ---------------------------------------------------------------------------------------------------
+\section{The order of a sum}
+\label{sec:exa-rule}
+
+We first ask what a parallel computation can change. It cannot change the elementary operations. IEEE~754
+prescribes that an addition, a multiplication or a fused multiply-add return the exact result rounded to the
+nearest representable number, so the same operands give the same result on every thread. What rounding
+discards, however, depends on the operands, and in a sum of several terms the operands of each addition depend
+on the additions that came before. A small example shows the effect. In double precision the next number above
+1 is $1 + 2^{-52}$. If we add $2^{-53}$ to 1, the exact sum lies halfway between the two and is rounded back
+to 1, and the same happens when we add $2^{-53}$ once more, so that $(1 + 2^{-53}) + 2^{-53} = 1$. If we first
+add the two small numbers to each other, no rounding takes place, and
+$1 + (2^{-53} + 2^{-53}) = 1 + 2^{-52}$. Floating-point addition is commutative but not associative, and a sum
+can be reproduced only if its order is fixed.
+
+To apply this to the step, we divide the quantities that it computes in a sample into two kinds. The first is
+the \emph{update of one item}. A mode, a string, a hammer, a contact or the board is advanced from values of
+its own and from others that are already final. The second is the \emph{reduction}, a sum over several items,
+for which the serial code fixes an order that we call its \emph{source order}.
+Table~\ref{tab:exa-reductions} lists the reductions that carry the coupling and the audits, with their source
+order and the participants that form them in the schedule S1. The symbols are those of
+Section~\ref{sec:exa-algebra}, and the phases R1, X3 and R3 are those of Table~\ref{tab:exa-stages}. The code
+contains further reductions, which are listed in the notes at the end of the chapter, and each of them is
+likewise one chain in a fixed order.
+
+\begin{table}[t]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}p{3.3cm}Xp{3.9cm}@{}}
+\toprule
+Reduction & Source order & Run in S1 as built by \\
+\midrule
+$R_{0,H,h}$, row $h$'s free reaction & the row's strings in string order, a chain of fused
+multiply-adds from $+0$ (free pass) & the row's unit, phase R1; participant 0 again after each round of
+runs of sub-stepped keys \\
+the board's effort at row $h$ & the row's solver effort, then $-w_s\bar R_s$ of the row's strings in
+string order (apply pass) & participant 0 (the scatter in X3), then the row's unit, phase R3 \\
+a port's flow & the modes in the kernel's fixed lane order & whoever runs the string or bank \\
+$\delta_{0,i}$ and $\Delta_i$ & the columns $j$ in order (\code{column_update}) & participant 0,
+serial \\
+$(\hat G e_S)_h$ & the solver ports in port order & participant 0, serial \\
+the contacts' joint residual and merit & the contacts in contact order & participant 0, serial \\
+a contact's rate & its row's ports in term order (\code{row_dot}) & participant 0, serial \\
+audited sums & the strings' bank audits, then the banks', then per-string boundary terms, then
+junctions, then contacts & participant 0, after the last row phase \\
+the cluster's energy (T3) & banks, strings, sub-stepped groups, junctions, contacts & participant 0, at
+the sample's boundary \\
+\bottomrule
+\end{tabularx}
+\caption{The principal reductions of the step, their source order in the serial code, and the participants
+that form them under schedule S1 as built.}
+\label{tab:exa-reductions}
+\end{table}
+
+We can now state the rule on which the parallel step rests. A \emph{schedule} says which participant computes
+what, and in which order. A \emph{synchronization} is a point at which participants wait until the results that
+they need are complete.
+
+\begin{keyidea}
+A schedule gives the serial result bit for bit when each of its reductions runs as one chain in its source
+order, in practice whole on one thread. Items may be computed by any thread. Two consecutive phases that divide
+the work along different indices need a synchronization between them. The number of threads and their timing
+then determine who computes a value and when, and they have no influence on the value.
+\end{keyidea}
+
+It is worth putting the rule in the form of a proposition, because the proof shows where each assumption is
+used.
+
+\begin{proposition}[Level 0 by construction]
+\label{prop:exa-level0}
+Suppose that (i) every value of the sample is either an item's update, computed from operands that are final
+when it runs, or a reduction, run as one chain in its source order by one participant at a time, where any
+hand-over of the chain from one participant to another is one of the synchronizations of (iii); (ii) every
+participant runs the same compiled code under the audio thread's floating-point control state; and (iii) a
+value written in one phase is read in a later phase only after the synchronization that closes the writer's
+phase. Then each value is produced by the same sequence of floating-point operations on the same operands as
+in the serial step, so the results are bit-identical to it for every participant count, assignment and
+timing.
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+We use induction over the phases of the sample. Each basic operation of the kernels (add, subtract, multiply,
+and the fused multiply-add where the engine fuses) rounds its exact result once to the nearest number, so its
+result is a function of its operands and of the floating-point control state. By (iii), every operand that an
+item or a chain reads is the value that its writer left. By (i), each chain applies the same operations in
+the same order as the serial loop. By (ii), each operation rounds in the same way on every thread. The
+exceptions are the operations whose result the standard or the library leaves open. These are the sign bit
+of a NaN, which we compare as a NaN, the sign of a zero returned by \code{std::fmin}, to which we come in
+Section~\ref{sec:exa-zeros}, and library functions such as \code{pow}, which are fixed by the platform.
+\end{proof}
+
+The proposition suggests how the strings should be divided. Two reductions run over strings, the sum
+$R_{0,H,h}$ of the free reactions in the free pass and the board's effort at row $h$ in the apply pass, and both
+run over the strings of a single row. If one participant does the work of a whole row within a phase, each chain
+is carried out by one participant in its source order, and nothing in the result depends on which participant
+has which row, or on how many participants there are. A single row, on the other hand, must not be divided. One
+might cut its chain into chunks that are fixed by the plan and combine them in the order of the chunks. The
+result would still be independent of the number of threads, but the sum would be re-associated, and the change
+would be one of Level~1. Its size was measured in double precision on the \emph{wired scene}, in which 230
+synthetic strings, each in two polarizations, hang on the board stand-in, today's closed-form soundboard, with
+its complete output path. The end flows of the board moved by up to $6.1\cdot10^{-16}$ of their scale and the
+state by up to $5.4\cdot10^{-15}$.
+
+It is easy to violate the rule without noticing. The studies that preceded the implementation, and the review of
+the design, found ten \emph{invariants} that a parallel step has to keep, each of them by an experiment in which
+it was broken. We number them for later reference.
+\begin{enumerate}
+  \item Within a phase, the work on one string is independent of the work on every other. Sums over strings
+  exist only as the chains of the rows, in the string order of the plan.
+  \item There is no partial sum per thread, no floating-point atomic, and no reduction in order of arrival
+  or over chunks of dynamic size. In a control experiment, rows that lay across two parts were summed in one
+  partial sum per part, and these were added in the order of the parts. The result differed from the serial
+  one in 120 of 132 runs, by up to $2.8\cdot10^{-17}$ in $R_{0,H}$, although for a given partition it was the
+  same at every number of threads. A naive division with one part per thread differed by $2.6\cdot10^{-7}$ to
+  $5.7\cdot10^{-7}$ of the peak output.
+  \item Every participant runs under the floating-point control state of the audio thread, which decides
+  whether subnormal numbers are flushed to zero (FPCR.FZ on arm64, FTZ and DAZ in the MXCSR register on
+  x86-64). It is copied when a participant enters a job and restored when it leaves. Without the copy, results
+  near the subnormal range differed, in single precision by at most $2.2\cdot10^{-36}$.
+  \item\label{inv:exa-buffer} A shared buffer that is written in one phase of a sample and read in another is
+  protected by a synchronization or kept twice, for even and for odd samples. A prototype without this
+  protection raced and made errors of up to $1.5\cdot10^{-2}$ of the scale at $P\ge2$.
+  \item\label{inv:exa-external} An external effort is consumed once. When the clearing of these efforts was
+  left in the wrong place in a version of schedule S2, 4\,679 of 4\,800 samples differed.
+  \item\label{inv:exa-compression} The compression of every contact integrates the flows at its ports in every
+  sample, whether or not the solver has to examine the contact. Freezing it changed the output after a restrike
+  by 7 to 10\% of its peak.
+  \item Every thread runs the same compiled kernels. There is one level of the instruction set per build and
+  no dispatch at run time.
+  \item The audited sums and the energy are formed on one thread, in the order of the plan.
+  \item The tests compare the double-precision intermediates bit for bit, and not only the single-precision
+  state.
+  \item A participant touches the shared state of a job, even to read it, only through a unit that it has
+  claimed for that job (Chapter~\ref{chap:pools}).
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The sign of a zero}
+\label{sec:exa-zeros}
+
+IEEE arithmetic has two zeros, $+0$ and $-0$. They compare equal, but their bits differ, and Level~0
+compares bits. For additions, multiplications and fused multiply-adds the standard says which of the two is
+the result, so that a fixed order of operations fixes the signs of the zeros too. There are nevertheless three
+places in the engine where the sign of a zero needed attention. We have met them in Chapter~\ref{chap:modes},
+and we return to them because each has consequences for a step that is divided.
+
+The first is the padding of the string kernels (Section~\ref{sec:mod-padding}). A lane, one of the partial sums
+in which a kernel adds up the modes of a string, starts from $+0$. It turns to $-0$ only when the result of a
+multiply-add is negative but too small for the type. If subnormal numbers are in use, this requires a result of
+at most half the smallest subnormal, which only a fused multiply-add can produce; if they are flushed to zero,
+any negative result smaller in magnitude than the smallest normal number will do. In the contiguous memory
+layout a string is padded with inert slots, and where an inert slot adds its product of $+0$ to such a lane, the
+lane becomes $+0$. A bank that is stepped by itself has no padding and leaves the lane at $-0$. There are thus
+two paths on which a string can be advanced, the \emph{run path} for strings in the contiguous layout and the
+\emph{per-bank path}, and they agree in every value but only up to the sign of a zero sum.
+
+Two rules for the parallel step follow. A string keeps the path that was chosen for it when the cluster was
+prepared, and no unit may advance a string of the run path through the per-bank path or the reverse. And when
+several units share the port sums of one string, each of them must run over every slot of the padded segment,
+inert slots included, because a sum that skipped them could end in the other zero. We shall need the second
+rule in Section~\ref{sec:exa-ranges}.
+
+The second place is the way in which a negation is written. A compiler may replace $-\mathrm{fma}(a,b,c)$ by
+$\mathrm{fma}(-a,b,-c)$, which has the same value but differs in the sign of an exact zero, and it makes the
+replacement in some loops and not in others. The kernels therefore negate operands and never a result. They
+store the two coefficients of the free increment with their signs already reversed, and an increment that
+vanishes because its two terms cancel, or are zeros of opposite signs, is $+0$ in every build. (A mode at rest
+still gives $-0$, as it did before.) For a similar reason a unit whose string has only zero efforts must run the
+variant of the kernel without the effort term, since $\mathrm{fmadd}(y_0, +0, -0)$ would turn an increment of
+$-0$ into $+0$.
+
+The reversed coefficients were introduced together with a reduction of the padding, from eight slots to four for
+strings with three or four ports, after which a lane sum of $-0$ keeps its sign where the inert chunk had made it
+$+0$. Both changes altered the signs of some exact zeros and no value, and by our definitions both belong to
+Level~1. They could be made before the accuracy gate exists, because their differences from its reference would
+be those of the code that they replace.
+
+The third place is a library function, and it was found by the comparison of the two steps. When a step is
+audited, the least work done by any contact is recorded, and both the serial step and the parallel one formed it
+as \code{std::fmin(least, w)}. When the parallel step was first compiled with GCC for x86-64, this one value came
+out as $-0$ in one of the two and as $+0$ in the other in scenes with two or more contacts on the host. In one
+test 94 samples of 4\,800 differed, by that value alone.
+
+The reason is that C leaves the sign of \code{fmin}'s result to the implementation when both operands are
+zeros. On x86-64 GCC calls the function of the C library, glibc, which chooses between two zeros by their
+order and not by their sign, and the compiler had passed the operands of the two copies in different orders.
+(Why it did so has not been confirmed; a minimal copy of the code keeps the order of the source.) On arm64
+the call becomes the instruction FMINNM, which returns $-0$ for two zeros in either order, so the difference
+had never appeared there. The remedy is again to let the source decide. The function \code{min_num} of
+Section~\ref{sec:mod-min-num} returns $-0$ whenever its operands are zeros and one of them is $-0$. Since it
+is symmetric, no reordering of its operands can change a bit, and on arm64 its results are those of
+\code{std::fmin}. It has taken the place of \code{std::fmin} at the five sites where a least contact work is
+formed, one in the serial step, one in the parallel step, and three in the code of the sub-stepped keys.
+
+\begin{howchecked}
+The case ``min\_num: -0 below +0 and NaN ignored, in either order'' of \file{tests/cpp/test_simd.cpp} checks
+every pair of signed zeros, ones, subnormals, infinities and a NaN, in both orders, in \code{float} and
+\code{double}. A comparison of the scene digests before and after the change (Leg~B,
+Section~\ref{sec:prv-legb}) found no difference in 108 scene runs, audits included, so \code{min_num} changes no
+bit on arm64. The benchmarks of the job path before and after differed by factors of 0.972 to 1.026 in their
+minima, with a geometric mean of 1.000.
+\end{howchecked}
+
+The same care is needed wherever a library function leaves the sign of a zero open. The contact solver clamps
+its forces at zero with \code{std::fmax(0.0, x)} at six sites (in the solve, in the fallback that freezes the
+active contacts, and in the warm start), and there $x$ can be $-0$. No compiler has shown a difference so far.
+If one does, a \code{max_num} beside \code{min_num} would settle the matter in the same way.
+
+\begin{inthecode}
+The note ``Zero signs'' in \file{core/include/pm/resonators/string_layout.hpp} follows a zero through the
+kernels, \file{core/include/pm/junctions/job_plan.hpp} states the rule on paths under ``Pieces'', and
+\file{core/include/pm/simd/simd.hpp} explains the folding of negations under ``Bits''. The audited value is
+\code{contact_actual_dissipated_min}. \code{min_num} is in \file{core/include/pm/fp.hpp}, and the clamps are
+in \file{core/include/pm/junctions/cluster.hpp}.
+\end{inthecode}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The cost of one sample}
+\label{sec:exa-start}
+
+Before we divide the work we should know where it is. The study that preceded the design placed probes between
+the phases of the serial step and timed three scenes. The first is the typical scene. The other two are played on
+the \emph{piano proxy}, in which the same strings hang on the stand-in, with its output path, and the 88 hammers
+of the piano are added, with 234 contacts between hammers and strings. In both of them 8 keys are held with their
+dampers lifted and are struck ff, at MIDI velocity 127, every 2\,400 samples. They differ in the contacts that the
+solver has to examine. In the second column of Table~\ref{tab:exa-phases} all 234 contacts are in its loops, and in
+the third only the 23 contacts of the struck keys. The figures for these chords are means over the \emph{contact
+samples}, those in which at least one contact is live.
+
+All the measurements of this section were made in single precision and on a machine that was busy with other work.
+The one-minute load lay between about 3 and 35, so the times for several threads remain to be confirmed on a quiet
+machine, and ratios taken from interleaved rounds deserve more trust than absolute times. Statements about bit
+identity do not depend on the load.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Phase ($\mu$s per sample, float) & typical & ff chord & 23 contacts \\
+\midrule
+strings: free pass & 4.43 & 4.38 & 4.42 \\
+strings: apply pass & 14.08 & 14.35 & 14.06 \\
+strings: boundary advance & 0.95 & 0.96 & 0.97 \\
+effort rows: clear and scatter & 0.56 & 1.52 & 0.72 \\
+banks: free (board; hammers) & 0.67 & 2.17 & 0.79 \\
+banks: apply (board and elements; hammers) & 1.44 & 2.39 & 1.34 \\
+host right-hand side and 32-row elimination & 0.28 & 0.28 & 0.27 \\
+solver ports: start flows, $\varphi$, efforts, $\Delta$ & 0.03 & 3.76 & 0.53 \\
+contact solve & 0.00 & 135.01 & 9.24 \\
+end flows and contact states & 0.01 & 2.70 & 0.30 \\
+control tick & 0.03 & 0.06 & 0.03 \\
+output path (high band, FDN, mics) & -- & 0.78 & 0.74 \\
+\midrule
+total & 22.48 & 168.36 & 33.41 \\
+\bottomrule
+\end{tabular}
+\caption{The time that each phase of the serial step takes, in $\mu$s per sample and in single precision. The
+two columns for the chord are means over contact samples. The typical scene takes 108\% of a core, and the
+apply pass alone is 63\% of it.}
+\label{tab:exa-phases}
+\end{table}
+
+Most of the work can be divided. The free pass, the apply pass and the boundary advance of a string, and the
+clearing of the rows, do not depend on the other strings, and together they take 20.02 of the 22.48~$\mu$s of the
+typical scene, or 89\%. The strings meet only in the two sums of each row, in the audited sums and in the energy.
+
+The rest is serial, because it needs the results of all the rows at once. The board takes 2.1~$\mu$s for its free
+and apply passes, and the apply pass cannot begin before every string has delivered its reaction. The elimination
+of the host needs the sum $R_{0,H}$ of every row. The loops over the solver's ports, the solution of the contacts and
+the catch of each hammer by its backcheck come after it, and in the contact samples of a sub-stepped key the host is
+solved again after every pass. Other serial work occurs only at control ticks: a pedal event costs 23.9~$\mu$s at one
+tick, and while the dampers are moving, for 30 to 100~ms, the updates of the host add about 0.75~$\mu$s per sample.
+There is also a third kind of work, which depends on the cluster but does not act back on it. Nothing in the cluster
+reads the feedback delay network (FDN) \cite{jot1991}, the microphones or the case, so they can be computed at the
+same time as the cluster.
+
+One entry of the table stands out, the 135~$\mu$s that the contacts of the chord take in a contact sample. Most of
+this time goes into scans whose cost grows as $C^2$ with the number $C$ of contacts, and most of these contacts
+belong to hammers at rest. With only the 23 contacts of the struck keys in the cluster the solve takes 9.2~$\mu$s,
+and it follows the same Newton path to the same output (196\,928 iterations and 330\,751 evaluations of the contact
+law in both cases, without a failure, over 48\,000 samples). Threads would do little for the longer version. Serial
+work makes up 88\% of such a contact sample, and we shall see in a moment that this limits any speed-up to a factor
+of 1.13.
+
+\subsection{Amdahl's law}
+
+How much can threads achieve in general? An old argument of Amdahl's \cite{amdahl1967} gives the answer. The part of a
+computation that cannot be divided takes the same time however many threads share the rest. For the sample loop we
+write the argument in the form
+\[
+T(P) = \text{path} + \max\!\Big(\frac{\text{PAR}\cdot\text{imb}/e + \text{ovl}}{P},\ \text{ovl}\Big)
+       + n_\times\, b(P).
+\]
+The first term, path, is the time of the serial work with which nothing can overlap. In the second term PAR is the time
+that the divisible work of the strings takes on one thread, and two factors keep the threads from sharing it perfectly.
+The rows cannot be divided into equal parts, and imb is the ratio of the largest part to the average one. A thread also
+computes more slowly while others are at work beside it, which is expressed by the efficiency $e$. The time ovl belongs to
+work, such as that of the board, that cannot be divided but can be done while the strings are computed. It is added to
+the shared work, yet the phase can never be shorter than ovl itself, and this is the meaning of the maximum. The last
+term is the cost of synchronization. The threads meet $n_\times$ times in every sample, at a cost of $b(P)$ each time. If
+synchronization cost nothing and $P$ grew without limit, the speed-up would approach the inverse of the serial share.
+
+Table~\ref{tab:exa-amdahl} evaluates the formula with two sets of parameters, which bracket what can be expected.
+Each set takes the efficiency and the cost of a meeting from one experiment. The first experiment ran real-time threads
+in a \emph{workgroup}, by which macOS is told that several threads work toward one deadline, and 4 of them reached
+$e = 0.87$. The second was an emulation without a workgroup, and there 4 threads reached $e = 0.57$. The schedules S1 and
+S2 are those of Section~\ref{sec:exa-schedules}. For the typical scene we may expect 4 threads to be between two and a
+little over three times as fast as one. For the chords the serial share decides, and little can be gained before it has
+been reduced.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Scene & 1 thread & serial & limit & S1 at 4 & S2 at 4 & S2 at 4 \\
+ & ($\mu$s) & share & & (workgroup) & (workgroup) & (no workgroup) \\
+\midrule
+typical & 22.48 & 10.9\% & $9.1\times$ & 8.61, $2.61\times$ & 6.81, $3.30\times$ & 10.55, $2.13\times$ \\
+proxy, reduced path & 26.48 & 15.6\% & $6.4\times$ & 10.96, $2.42\times$ & 8.60, $3.08\times$ & 12.70, $2.08\times$ \\
+chord, reduced path & 35.80 & 37.4\% & $2.7\times$ & 20.23, $1.77\times$ & 17.86, $2.00\times$ & 21.97, $1.63\times$ \\
+ff chord today & 168.36 & 88.0\% & $1.1\times$ & \multicolumn{3}{l}{at most $1.13\times$ at any count} \\
+\bottomrule
+\end{tabular}
+\caption{Amdahl's law applied to the measured phases, in single precision, with times in $\mu$s per sample. The
+rows marked ``reduced path'' assume the smaller serial path of Section~\ref{sec:exa-serial}; for the proxy the
+tails of the idle contacts are then divided as items of their own. The rows for the chord are contact samples,
+and in the last one all 234 contacts are in the solver's loops.}
+\label{tab:exa-amdahl}
+\end{table}
+
+\subsection{The prototypes}
+
+Two of the schedules were also tried out as prototypes. The prototype of S1 computed a sample of the typical scene in
+9.12~$\mu$s with 4 threads (median 9.20), a little more than the 8.61~$\mu$s of the model, against 22.0 to 22.5~$\mu$s
+with one thread. This is 43 to 44\% of the period, and in 1\,500 blocks no deadline was missed. In all of 132 runs of
+4\,800 samples, with 1, 2, 3, 4, 6 and 8 threads and with the strings divided into anything from 1 to 468 parts, the
+result was bit-identical to that of the serial step. (The comparison covered the single-precision state and, for every
+sample, the sums in double precision.)
+
+Two observations influenced the design. A first version of the prototype formed the sums of the rows in serial loops
+after the threads had met, which took 2.6~$\mu$s, and reached only 11.4 to 12.0~$\mu$s. The time fell to 9.1~$\mu$s when
+these sums were moved into the parts. The other observation is that more threads did not help. With 5 to 8 threads the
+prototype was slower than with 4 (the minima at 5 and 6 threads were 11.39 and 11.71~$\mu$s), because at least one thread
+then sits in the other cluster of cores.
+
+The prototype of S2 was restricted to scenes without dampers or contacts. It too was bit-identical. Over 48\,000 samples in
+single precision, at $P = 1$, 2, 3, 4, 6 and 8, none of the 1\,536\,000 end flows of the board that were compared differed.
+On one thread it ran 6 to 9\% faster than the serial step, although a detail could undo such gains, since the modal pass
+became 3.6 times slower when its callback was passed as a lambda by reference. The order of S2 with contacts was tested by
+a serial emulation in which every row was given to a random owner in every job. It showed no mismatch over 24\,000 samples
+in either precision.
+
+The last measurement concerns the cost of a meeting. A \emph{fork-join}, in which one thread starts the others and waits
+until all have finished, costs 0.1 to 0.15~$\mu$s for real-time threads of a workgroup inside one cluster of 4 cores,
+provided that they wait by spinning, without giving up their cores in the meantime. Across the two clusters of cores it
+costs about three times as much. A few meetings in every sample are therefore affordable. Chapter~\ref{chap:pools} starts
+from these figures (Table~\ref{tab:pool-sync}) and from what they say about the ways in which a thread may wait.
+
+\begin{inthecode}
+The typical scene is the benchmark \code{BM_DamperTypical/0} of \file{bench/bench_dampers.cpp}. The probes were placed in a
+scratch copy of \code{Cluster::step}, and the prototype of S1, \code{Cluster::step_par2}, was written in such a copy as well
+and compared with \code{step<false>()}. Neither is part of the engine.
+\end{inthecode}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The parallel formulation}
+\label{sec:exa-formulation}
+
+The rule of Section~\ref{sec:exa-rule} tells us how a sum has to be treated once the work is divided. To see
+where it can be divided we return to the equations of the cluster. They have a structure that a loop over
+strings conceals, and once it is written out, the units of the parallel step can be read from it.
+
+\subsection{An arrowhead system}
+\label{sec:exa-algebra}
+
+Recall how a string is attached to its host (Section~\ref{sec:str-hosts}). String $s$ hangs on the host row $h(s)$
+with a weight $w_s$, and over one step of length $T$ its end at the bridge obeys the \emph{hybrid relation} of
+Section~\ref{sec:str-hybrid},
+\[
+\bar R_s = Z_s\,\delta_s + R_{0,s} + \sum_i G_{si}\,e_{si}, \qquad \delta_s = w_s\,\Delta_{h(s)}.
+\]
+Here $\bar R_s$ is the mean force that the host exerts on the end of the string during the step, and $\delta_s$ is the
+change in the velocity of that end. The end moves with its row, so this change is the change $\Delta_{h(s)}$ of the
+row's velocity multiplied by the weight. The boundary impedance $Z_s$ tells us how much force such a change
+requires. The free reaction $R_{0,s}$ is the force that acts when no effort is solved for and the velocity of
+the end does not change ($\delta_s = 0$). The remaining term collects the interior efforts $e_{si}$, those of a
+hammer or a damper, of which the part $G_{si}$ reaches the boundary within the step.
+
+The rows of the host, for their part, obey the port contract of a bank (Section~\ref{sec:mod-ports}). At the
+end of the step they have the velocity $f_\text{free}$ that they would have reached without any effort, plus
+their admittance $Y_H$ times the efforts that act on them. These efforts are the solver's, $e_{J,H}$, and the
+push-back $-w_s\bar R_s$ of every string on its own row. If $f$ is the velocity at the start of the step, the
+change of the rows' velocities is therefore
+\[
+\Delta = (f_\text{free} - f)_H + Y_H\Big(e_{J,H} - \big(\textstyle\sum_{s\in h} w_s\bar R_s\big)_h\Big).
+\]
+
+Each string touches the rest of the system only through its row. To make this visible we write the equations of
+the $S$ strings first and those of the rows last. Let $W$ be the $S\times H$ matrix of the weights, with
+$W_{s,h(s)} = w_s$ and zeros elsewhere, and let $Z = \diag(Z_s)$. The linear part of the step is then
+\[
+\begin{pmatrix} I_S & -W \\ Y_H W^{\mathsf T} Z & I_H \end{pmatrix}
+\begin{pmatrix} \delta \\ \Delta \end{pmatrix}
+=
+\begin{pmatrix} 0 \\ (f_\text{free}-f)_H + Y_H\big(e_{J,H} - R_{0,H} - \hat G e_S\big) \end{pmatrix}.
+\]
+The first block of equations says that the end of every string follows its row, and the second that every row
+feels the impedance of its strings. What the strings contribute to the right-hand side has been gathered in two
+sums per row,
+\[
+R_{0,H,h} = \sum_{s\in h} w_s R_{0,s}, \qquad (\hat G e_S)_h = \sum_{s\in h} w_s \sum_i G_{si}e_{si}.
+\]
+
+A system with this pattern of entries is called an \emph{arrowhead}, or bordered block-diagonal, system
+(Figure~\ref{fig:exa-arrowhead}). Its unknowns are eliminated from the diagonal block first. The first block of
+equations gives $\delta = W\Delta$, and when we insert this into the second, the strings disappear. What remains
+is the Schur complement of the system on the $H$ rows. The strings enter it through the product
+\[
+W^{\mathsf T} Z W = \diag_h\Big(\sum_{s\in h} w_s^2 Z_s\Big) = Z_H,
+\]
+which is diagonal because no string hangs on two rows, and the equation of the rows becomes
+\[
+(I + Y_H Z_H)\,\Delta = (f_\text{free} - f)_H + Y_H\big(e_{J,H} - R_{0,H} - \hat G e_S\big).
+\]
+This is the elimination that we met in equation~\eqref{eq:str-host}. Its matrix is constant between control ticks,
+and the service of Section~\ref{sec:jun-host-service} keeps the inverse $\mathcal M = (I + Y_H Z_H)^{-1}$ up to
+date. Since $\mathcal M = I - \mathcal M Y_H Z_H$, the change of the rows' velocities without any effort of the
+solver can be written
+\[
+\delta_0 = \mathcal M\big(\mathrm{rhs} - Y_H R_{0,H}\big) = \mathrm{rhs} - \mathcal M Y_H\, c,
+\qquad c_j = Z_j\,\mathrm{rhs}_j + R_{0,H,j},\qquad \mathrm{rhs} = (f_\text{free}-f)_H,
+\]
+where $Z_j$ is the $j$th diagonal entry of $Z_H$. The solver's efforts load the rows with
+$g_e = e_{J,H} - \hat G e_S$ and add their part, so that $\Delta = \delta_0 + \mathcal M Y_H\, g_e$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \fill[black!15] (0,0) rectangle (4.4,1.6);
+  \foreach \i/\r in {1/1,2/1,3/1,4/2,5/2,6/2,7/3,8/3} {
+    \fill[black!75] ({0.55*(\i-1)},{6-0.55*\i}) rectangle ({0.55*\i},{6-0.55*(\i-1)});
+    \fill[blue!55] ({4.4+0.5333*(\r-1)},{6-0.55*\i}) rectangle ({4.4+0.5333*\r},{6-0.55*(\i-1)});
+  }
+  \foreach \j in {1,2,3}
+    \fill[black!75] ({4.4+0.5333*(\j-1)},{1.6-0.5333*\j}) rectangle ({4.4+0.5333*\j},{1.6-0.5333*(\j-1)});
+  \draw[black!50] (0,0) rectangle (6,6);
+  \draw[black!50] (4.4,0) -- (4.4,6);
+  \draw[black!50] (0,1.6) -- (6,1.6);
+  \node[font=\footnotesize, above] at (2.2,6) {$\delta_1,\dots,\delta_S$: strings};
+  \node[font=\footnotesize, above] at (5.2,6) {$\Delta$: rows};
+  \node[font=\footnotesize, left, align=right] at (-0.1,3.8) {one equation\\per string};
+  \node[font=\footnotesize, left, align=right] at (-0.1,0.8) {one equation\\per row};
+  \node[font=\scriptsize] at (2.2,0.8) {$Y_H W^{\mathsf T} Z$, dense};
+  \node[font=\scriptsize, anchor=west, align=left] at (6.15,4.7) {$-W$: one entry per\\string, in its row};
+  \draw[-{Stealth}, thick] (6.4,2.6) -- node[above, font=\scriptsize, align=center] {eliminate\\$\delta = W\Delta$} (8.0,2.6);
+  \fill[black!45] (8.2,1.8) rectangle (9.8,3.4);
+  \node[font=\scriptsize, below, align=center] at (9.0,1.8) {$I + Y_H Z_H$\\$H\times H$, dense};
+\end{tikzpicture}
+\caption{The linear step of a cluster as an arrowhead system, drawn for eight strings on three rows. The dark
+squares are identity blocks, the blue ones are the weights, one per string, and the gray areas are dense. The
+equation of a string touches only the string's own row. When the strings are eliminated, the $H\times H$ system
+of the host is left.}
+\label{fig:exa-arrowhead}
+\end{figure}
+
+We can now read the equations as a flow of data. The strings of a row reduce to two numbers per sample, the sums
+above. The system that has to be solved in the middle is small. With $H = 32$ the
+product $\mathcal M Y_H c$ takes $H^2 = 1024$ multiply-adds, and in samples with contacts the product
+$\mathcal M Y_H\,g_e$ is added, over those columns in which $g_e$ is not zero. What returns to the strings is
+$\Delta$, a vector of 32 numbers. The contacts repeat the pattern one level higher, since their own Schur
+complement is block diagonal by key, apart from a coupling of low rank through the host rows that the keys touch.
+
+\begin{inthecode}
+The code stores the product $\mathcal M Y_H$ and never $\mathcal M$ itself. The product is the member \code{MY_}
+of the class \code{Cluster} in \file{core/include/pm/junctions/cluster.hpp}, where $g_e$ has the name \code{ge_}.
+\end{inthecode}
+
+\subsection{Dependencies within a sample}
+\label{sec:exa-dag}
+
+Figure~\ref{fig:exa-dag} shows the same flow for one complete sample. Work is gathered and spread out in turn. The
+free terms of the strings are gathered into the sums $R_{0,H}$ of their rows, and the rows are gathered into the
+solution of the host. The result $\Delta$ is spread over all the strings, each of which computes its reaction and
+applies the efforts to its modes. The reactions are gathered into the efforts of the rows on the board, and the
+rows into the apply pass of the board. Finally the end flows of the board are spread over the strings, whose
+boundaries are advanced.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,>={Stealth[length=1.5mm]},
+  st/.style={draw, rounded corners=1pt, fill=white, minimum width=1.0cm, minimum height=0.36cm, inner sep=1pt, font=\tiny},
+  ch/.style={draw, fill=blue!8, minimum width=1.0cm, minimum height=0.42cm, inner sep=1pt, font=\tiny},
+  se/.style={draw, fill=black!10, text width=1.5cm, minimum height=3.2cm, inner sep=2pt, font=\tiny, align=center},
+  un/.style={draw=blue!55, dashed, rounded corners=2pt, inner sep=2.5pt}]
+  \node[st] (f1) at (0,1.8) {$s_1$ free};
+  \node[st] (f2) at (0,1.3) {$s_2$ free};
+  \node[st] (f3) at (0,0.8) {$s_3$ free};
+  \node[st] (f4) at (0,-0.3) {$s_4$ free};
+  \node[st] (f5) at (0,-0.8) {$s_5$ free};
+  \node[ch] (ra) at (1.7,1.3) {$R_{0,H,a}$};
+  \node[ch] (rb) at (1.7,-0.55) {$R_{0,H,b}$};
+  \node[se] (hs) at (3.75,0.5) {host elimination\\$\delta_0$, $\varphi$\\[2pt] junctions,\\contacts\\[2pt] $e_S$, then $\Delta$};
+  \node[st] (a1) at (5.8,1.8) {$s_1$ apply};
+  \node[st] (a2) at (5.8,1.3) {$s_2$ apply};
+  \node[st] (a3) at (5.8,0.8) {$s_3$ apply};
+  \node[st] (a4) at (5.8,-0.3) {$s_4$ apply};
+  \node[st] (a5) at (5.8,-0.8) {$s_5$ apply};
+  \node[ch] (ea) at (7.5,1.3) {effort $e_a$};
+  \node[ch] (eb) at (7.5,-0.55) {effort $e_b$};
+  \node[se] (ba) at (9.55,0.5) {board apply\\(needs every\\row's effort)\\[2pt] end flows};
+  \node[st] (v1) at (11.6,1.8) {$s_1$ advance};
+  \node[st] (v2) at (11.6,1.3) {$s_2$ advance};
+  \node[st] (v3) at (11.6,0.8) {$s_3$ advance};
+  \node[st] (v4) at (11.6,-0.3) {$s_4$ advance};
+  \node[st] (v5) at (11.6,-0.8) {$s_5$ advance};
+  \node[un, fit=(f1)(f3)(ra)] {};
+  \node[un, fit=(f4)(f5)(rb)] {};
+  \node[un, fit=(a1)(a3)(ea)] {};
+  \node[un, fit=(a4)(a5)(eb)] {};
+  \node[un, fit=(v1)(v3)] {};
+  \node[un, fit=(v4)(v5)] {};
+  \foreach \s in {1,2,3} \draw[->] (f\s.east) -- (ra.west);
+  \foreach \s in {4,5} \draw[->] (f\s.east) -- (rb.west);
+  \draw[->] (ra.east) -- (hs.west |- ra.east);
+  \draw[->] (rb.east) -- (hs.west |- rb.east);
+  \foreach \s in {1,...,5} \draw[->] (hs.east |- a\s.west) -- (a\s.west);
+  \foreach \s in {1,2,3} \draw[->] (a\s.east) -- (ea.west);
+  \foreach \s in {4,5} \draw[->] (a\s.east) -- (eb.west);
+  \draw[->] (ea.east) -- (ba.west |- ea.east);
+  \draw[->] (eb.east) -- (ba.west |- eb.east);
+  \foreach \s in {1,...,5} \draw[->] (ba.east |- v\s.west) -- (v\s.west);
+  \node[font=\scriptsize] at (0.85,-1.55) {R1: row units};
+  \node[font=\scriptsize] at (3.75,-1.55) {serial};
+  \node[font=\scriptsize] at (6.65,-1.55) {R3: row units};
+  \node[font=\scriptsize] at (9.55,-1.55) {serial};
+  \node[font=\scriptsize] at (11.6,-1.55) {R5: row units};
+\end{tikzpicture}
+\caption{The dependencies of one sample, for five strings on two rows $a$ and $b$. The dashed boxes are units, in
+which one participant runs the strings of a row together with the row's chain. An arrow from a dashed box to a
+gray one means that all the units must be finished first, which requires a synchronization.}
+\label{fig:exa-dag}
+\end{figure}
+
+Every place where work is gathered is a reduction with a source order, and the figure shows two kinds of them.
+When strings are gathered into their own row, one participant can carry out the whole reduction. When rows are
+gathered, into the host's solution or into the board, all of them must have been finished, whoever computed them,
+and the threads have to meet. The same is true in the other direction, so that every change from work divided by
+rows to serial work, or back, is a synchronization. If we join the strings of a row with the chain of the row, we
+obtain a piece of work that can be handed out as a whole. We call such a piece a \emph{unit}. It is the part of
+one phase that one participant runs from beginning to end.
+
+\subsection{Rows and units}
+\label{sec:exa-rows}
+
+The row, that is, one segment of the bridge along one axis, is thus the natural unit of the work. In every phase one
+participant does everything that belongs to a row. It computes the items of the row's strings and carries the chain
+of that phase from its first string to its last. We call this participant the \emph{owner} of the row. In the
+schedule that is built a row finds its owner anew in every phase, so that its two chains may run on two different
+participants within one sample. In the schedule that is to follow it an owner keeps its rows for a whole sample
+\designed. By Proposition~\ref{prop:exa-level0} both are exact for every assignment.
+
+The strings of a row should be neighbors in memory. In the design they are therefore ordered by row, and within each
+row they keep the order they had. The chains of the rows do not notice the change, and each row becomes one or two
+contiguous runs of the memory layout of Section~\ref{sec:str-layout}. Only the audited sums and the energy, which run
+over all the strings, are formed in another order, so that audited values will move once, at the level of rounding,
+for scenes that are built in the new order. The piano's builder is to produce this order from the start, and the
+existing scenes will keep theirs \designed.
+
+Which participant receives which row matters for the speed. The rows are distributed by the rule of the
+\emph{longest processing time first} (LPT). They are sorted by their estimated cost, and each of them in turn, the
+most expensive first, is given to the participant with the least work so far. In the study the cost of a row was the
+number of its modes weighted by the number of ports, plus a term for each string. When the rows of the typical scene
+were distributed in this way, the ratio of the largest part to the average one was 1.000, 1.008, 1.001, 1.023 and
+1.024 with 2, 3, 4, 6 and 8 parts, and 1.171 with 16. (The heaviest row holds 7.3\% of the work, whereas a sixteenth
+is only 6.25\%.) The design counts the board as one more item, and the ratio then lies between 1.02 and 1.06 for 8
+parts. The estimates of the plan that is built are rougher (Section~\ref{sec:exa-plan-file}). They change no bit, and
+the assignment may be renewed at any control tick. Since the rows stop balancing only above about 12 participants,
+there is no need to divide a row, which would be a change of Level~1.
+
+Some of the work does not belong to a single row. The contact of a hammer involves the port of the hammer and the
+strings of both polarizations at the strike point, and these hang on two rows, one for the vertical and one for the
+horizontal axis of the same segment, which may have different owners. The flows and the compression of a contact, the
+catch of the hammer and the hammer's free pass need values from both rows and from the solver. The schedule must
+therefore place them after a synchronization. If they were given without one to the owner of the key's vertical row,
+the threads would race.
+
+Nothing in the argument depends on the number of rows. $H$ is a quantity of the plan, without a limit at compile
+time. It is 32 today, and it would be 468 if each of the piano's 234 strings had a vertical and a horizontal port of
+its own on the bridge. The plan that is built already takes $H$ from the cluster, but a bank in the core is limited to 32
+ports (\code{ModalBank::kMaxPorts}). This limit is to become a quantity of the plan as well when the strings receive
+ports of their own \designed.
+
+\subsection{Three schedules}
+\label{sec:exa-schedules}
+
+Within this structure we can still choose where the threads meet. The design considers three schedules. All of them
+keep the four steps of a sample (the known efforts, the free pass, the solution and the apply pass) and introduce no
+delay. In all of them a meeting is a \emph{completion count}. The work that follows may begin when a certain number
+of units has been completed for the present sample, and nobody waits for a particular participant. They also have in
+common that the modal part of the free pass remains fused with the apply pass of the sample before, as the kernels of
+Chapter~\ref{chap:modes} compute it. The \emph{free terms} of a string that appear below are therefore only its scalar
+terms.
+
+\paragraph{S1.} The first schedule meets three times in every sample. It was the subject of the first prototype, and
+it is the one that has been built. A sample consists of six steps.
+\begin{enumerate}
+  \item The work forks. The owners of the rows compute the free terms of their strings and the chains $R_{0,H}$ of
+  their rows, and one participant also runs the free pass of the board. The participants join.
+  \item The solver participant, which is the audio thread, runs the free passes of the hammers and forms the flows of
+  the solver ports at the start of the step and their free flows $\varphi$. (It does this for every solver port. A
+  later version is to restrict it to the live contacts.) It then forms the host's right-hand side, eliminates the
+  strings, solves the junctions and the contacts, and scatters the solver's efforts onto the rows.
+  \item The work forks again. For each string the owners compute $\delta_s$, the efforts of the dashpots and
+  $\bar R_s$, run the fused modal pass, and chain $-w_s\bar R_s$ onto the board's effort at the row. The participants
+  join.
+  \item The solver participant runs the apply passes of the board and of the hammers.
+  \item The work forks for the last time. The owners advance the boundary of each string onto the end flows of the
+  board. The participants join.
+  \item The solver participant completes the sample with the end flows and the states of junctions and contacts, and
+  then with the work of each key between two samples, such as the catch of its hammer.
+\end{enumerate}
+
+\paragraph{S2.} The second schedule has one barrier and two events, and lets the work of the board overlap with that
+of the strings. It is the schedule at which the design aims \designed. Let $b$ be the participant that has the board.
+In sample $k$ the participants are to proceed as follows.
+\begin{enumerate}
+  \item After the event $E_2$ of sample $k-1$ the owners advance the boundaries of their strings, compute the free
+  terms of the strings for sample $k$, and form the chains $R_{0,H}$ of their rows.
+  \item At a barrier the participants wait until the $R_{0,H}$ of every row has been published for sample $k$.
+  \item The solver participant does the work of the live contacts. If a solver port is active in this sample, it also
+  computes the solution and releases $\Delta$ to the others. Every other participant computes $\delta_0$ itself for the
+  rows it needs, from the $R_{0,H}$ of all the rows. It uses the same chain over the columns for each
+  row, so that the redundant computation needs no broadcast and changes no bit.
+  \item The owners compute $\delta_s$, the efforts of the dashpots and $\bar R_s$ for each string, and chain
+  $-w_s\bar R_s$ onto the board's efforts at their rows before they run the modal passes. This order is exact, because
+  $\bar R_s$ never reads the result of the modes' apply pass. The event $E_1$ occurs when all rows are done.
+  \item Participant $b$ waits for $E_1$, applies the board and publishes the end flows, which is the event $E_2$. It
+  then runs the next free pass of the board.
+  \item The owners run their fused modal passes, wait for $E_2$, and continue with the first step of sample $k+1$.
+\end{enumerate}
+The two events will cost nothing as long as the apply pass of the board, about 1.4~$\mu$s, is shorter than the modal
+pass of one part, about 3.5~$\mu$s with 4 participants. On the other hand, some free passes will run before the previous
+sample has been completed. This is where invariants~\ref{inv:exa-buffer} and~\ref{inv:exa-external} of
+Section~\ref{sec:exa-rule} become important. An external effort has to be cleared by the free pass that reads it, and
+buffers shared between two samples have to be kept twice, for even and for odd samples.
+
+\paragraph{S3.} The third schedule adds an identity to the second. If we multiply the hybrid relation by $w_s$ and sum
+it over the strings of a row, we find that in exact arithmetic
+$\sum_{s\in h} w_s\bar R_s = (Z_H\Delta + R_{0,H} + \hat G e_S)_h$. The total reaction of a row, then, is known as soon
+as the host has been solved, and so is the board's effort at the row,
+\[
+e_h = e_{J,h} - \big(Z_H\Delta + R_{0,H} + \hat G e_S\big)_h .
+\]
+The event $E_1$ and the chains of the reactions disappear, and the apply pass of the board can overlap with the modal
+passes of the strings from the beginning. But the sum is rounded differently, and the schedule belongs to Level~1. One
+consequence is that the energy exchanged between string and host balances to rounding and no longer by construction,
+which does not affect the tolerance of the energy test T3, $10^{-9}$. On the busy machine of the study the identity
+saved 1.2~$\mu$s per sample at $P = 1$ and 0.5 to 1~$\mu$s at $P = 2$ and 3, while no gain was confirmed at 4 to 8
+participants. The schedule will be adopted if a quiet machine confirms the gain, and only through the accuracy gate
+\designed.
+
+\medskip
+S1 and S2 are both exact, so the choice between them is a matter of speed alone. S1 was built first because it was the
+one that had been measured, and S2 will replace it if it proves faster on a quiet machine.
+
+Two extensions need more synchronizations than these lists show. The first concerns the sub-stepped keys. In a sample in
+which one of them may be in contact, the solution of the host is followed by passes, up to 4 of them. In each pass every
+such key runs its $K$ sub-steps, and the host is then solved again with the forces of these runs held fixed. The keys,
+with their physical dampers, are built, and the job path runs their passes whole on participant~0. In the parallel form
+the run of each key is to be an item, a completion count is to close the pass, and the host is to be solved serially, so
+that a pass adds one synchronization and one solution of the host to the critical path \designed. The results of the runs
+are folded into the rows in the order of the keys, which makes the form exact wherever the runs are computed.
+
+The second extension is the complete modal soundboard (Section~\ref{sec:brd-full-l0}), which is too large to be the item
+of a single participant. Its exact form, called L0, divides the board into ranges of modes, followed by a completion
+count, and then into ranges of ports, where each port's chains stay whole with one participant \designed.
+
+\subsection{The serial path}
+\label{sec:exa-serial}
+
+Amdahl's law tells us to reduce the serial work before we add threads. Much of it can be reduced without changing a
+bit, and some of it can be moved to another thread.
+
+\paragraph{The live set.} At any moment most hammers of a piano are at rest, and yet the loops of the solver visit all
+their contacts. The design therefore gives the solver a \emph{live set} $L(k)$ for every sample $k$ \designed. It is to
+hold every contact whose key's hammer is in flight, and every contact that a conservative bound cannot prove to stay
+open. The bound uses the fact that the energy of a mode cannot increase while no contact force acts on it. The solver's
+scans will then skip the contacts outside the set, and the banks of resting hammers will be skipped from the second sample
+after their catch. The compression of every contact still has to integrate its flows in every sample
+(invariant~\ref{inv:exa-compression}). When it was frozen in an experiment, the output of the board after a restrike
+moved by 7.3 to 10.2\% of its peak. One could instead reset the compression when the hammer is thrown, but this would be
+a change of Level~1 and has been ruled out.
+
+There is a good reason to expect that the live set is exact. The items that are skipped contribute exact zeros to chains
+that start from $+0$, and their own outputs are the same $+0$ that the full loops write. A test with the set switched on
+and off is to compare the bits, signed zeros included. On the piano proxy the idle hammers, contacts and ports cost
+9.8~$\mu$s per sample, of which 5.9 to 7.4~$\mu$s would be saved, and the contact solve of the ff chord would fall from 135
+to 9.2~$\mu$s per contact sample.
+
+\paragraph{The contact solve.} All active contacts are solved together by one Newton iteration, which stays on the solver
+participant. The linear algebra of a Newton step takes 1 to 3~$\mu$s and is not divided. The evaluations of the contact
+laws could be divided at Level~0, because each law is a pure function and the merit is summed in the order of the
+contacts. But every round of evaluations would cost two synchronizations, and with four participants there would be a
+gain only from about 13 live contacts on, so that a measurement will have to decide. Another possibility is to use the
+structure noted at the end of Section~\ref{sec:exa-algebra} and to solve the linear step in bordered form, block
+diagonal by key plus the rows that are touched. This is a change of Level~1, to be decided by a measurement on the
+chords of the complete piano.
+
+\paragraph{Sleep, ticks and inputs.} Three smaller kinds of serial work have to keep their place in the order of
+operations. A sleeping string contributes a constant to the sum of its row, and the owner of the row will add it at the
+string's place in the plan \designed. Events, and the control ticks of the engine's facade, are handled by the audio
+thread between sub-blocks of 1 to 32 samples, while the cluster's own work at a tick is done on participant~0 in the
+sample to which it belongs. The updates of the host open the sample, and the decisions about sleep close it. Each of
+them therefore falls between the same two operations as in the serial step. Efforts that are to act in the middle of a
+sub-block are recorded beforehand together with their samples (Section~\ref{sec:exa-hooks}), so that the sub-block need
+not be cut up to deliver them.
+
+\paragraph{The output path.} The high-band drive, the tail of the FDN, the microphones and the case take signals from
+the cluster and give none back. Another participant is to compute them, following the cluster within the same block and
+reading values that the cluster has captured for each sample. The block will be returned when both are finished, so that
+no latency is added \designed. In a prototype none of 38\,400 outputs changed, over 9\,600 samples.
+
+\paragraph{Several samples at once.} It is also possible to advance several samples between two synchronizations, by
+looking one step ahead or by superposing the responses over a block of $N$ samples. In exact arithmetic these forms are
+equivalent to the step. In floating-point arithmetic they are at best of Level~1, and they cost more work than the
+synchronizations they save, which were measured at 0.1 to 0.7~$\mu$s. The superposition would also set the end of each
+string to a velocity that agrees with the host's only up to rounding, against the rule of Section~\ref{sec:str-hosts} that
+keeps the two from drifting apart. For these reasons the engine advances one sample at a time.
+
+% ---------------------------------------------------------------------------------------------------
+\section{The first schedule as built}
+\label{sec:exa-s1}
+
+We now follow the schedule S1 into the code. The cluster has kept its serial step, and beside it there is a second
+way to compute the same samples, which we call the \emph{job path}. The job path uses the protocol of
+Chapter~\ref{chap:pools}, by which several threads share a job, and we take that protocol for granted here. The path is
+optional. A cluster runs its samples as jobs only after an executor, the interface to a set of threads
+(Section~\ref{sec:pool-executor}), has been bound to it, which so far happens only in the tests, in the benchmarks and in
+the test program for the Cortex-M7.
+
+\subsection{Jobs, stages and units}
+
+A \emph{job} covers one sub-block of the engine's facade, 1 to 32 samples, and never crosses a control tick.
+Participant~0 is the caller, the audio thread. It runs the \emph{driver}, which is the serial part of the cluster's work,
+so that the solver remains on the audio thread. The driver takes a sample in \emph{stages}. In every stage it does some
+serial work and then names the \emph{phase} that follows. A phase is one pass over a table of units. All the
+participants, the audio thread among them, \emph{claim} units from the table, each unit going to one of them only
+(Section~\ref{sec:pool-claims}), and run what they have claimed. When their completion counts show that every unit of the
+phase has been finished, the driver enters its next stage.
+
+Under S1 a participant claims a row for one phase and not for the whole sample. The reason is that the work of a row is
+light in the free pass and heavy in the apply pass. If a claim held for the whole sample, the timing of the light work
+would decide how the heavy work is balanced.
+
+\subsection{The cluster plan}
+\label{sec:exa-plan-file}
+
+The units of a cluster, and the memory that its jobs need, are held in its \emph{cluster plan}, and the protocol makes
+its own plan of the jobs from this one (Section~\ref{sec:pool-job}). The cluster plan has three kinds of phase, named
+after the steps of the list in Section~\ref{sec:exa-schedules} to which they belong:
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Phase & \code{JobPhase} & Work of a unit, for each of its strings in string order \\
+\midrule
+R1 & \code{free} & free pass and hybrid terms, its free reaction chained onto the row's $R_{0,H}$; \\
+ & & and a unit per host bank: the bank's free pass \\
+R3 & \code{apply} & dashpot effort, reaction chained onto the row's board effort, modal pass \\
+R5 & \code{advance} & boundary advance onto its host port's end flow \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Units 0 to $H-1$ are the host rows in their order. They are followed by the strings that hang on no row, and in the free
+phase by one unit for each host bank. A row's unit holds its strings in string order, grouped into \emph{pieces} that can
+be advanced together. A piece may be part of a run, that is, consecutive strings of one memory layout that a single
+segmented pass advances; on any part of the segments this pass gives the bits that it gives on the whole run. It may also
+be a single string with a bank of its own, or a sub-stepped string. A string extends the last piece of its row when it is
+the next string of the same run, and otherwise it opens a new piece. The strings on no row have a unit for each piece. For
+the reason given in Section~\ref{sec:exa-zeros}, every string keeps the path that was chosen for it when the cluster was
+prepared.
+
+It may seem odd to find the free pass of a host bank among the units of the rows. The free passes of all banks must be
+finished before the host is eliminated, since the elimination reads the free flows, but each of them touches only its own
+bank, and so they may run in any order and on any thread. The free pass of a board costs as much as several rows and
+deserves a unit. A bank that carries no string, such as the single mode of a hammer or a plate that is held by a junction,
+costs less than the claim of a unit, and the driver runs it itself.
+
+The plan also proposes who should run what. For every phase, and for every limit on the number of participants that may be
+set, it distributes the units by the rule of the longest processing time first. A participant tries the units proposed to it
+before it helps with the others. The estimates of the cost are rough and only relative. In R1 and R3 a string counts as the
+number of its modes plus 16, and in R5 as one; the free pass of a host bank counts as its number of modes times one more than
+its number of ports. They influence the time and never a bit, and the proposal can be replaced at any control tick.
+
+A cluster reserves its memory when it is initialized, from a declared capacity, and allocates nothing afterward. Its jobs
+must obey the same rule. The memory for the units, the pieces and the estimates is therefore set aside at initialization, for
+the largest plan that the capacity allows, and so is the memory for the plan that the protocol makes anew whenever the cluster is
+prepared. Each participant receives some scratch memory, which begins on a boundary of 128 bytes so that no two participants
+write to one cache line. The last item is the \emph{input log}, which holds the inputs of the next job.
+
+One further precaution is needed. The serial step tolerates a cluster in which the same part occurs twice, whether a bank, a
+string, or the bank of a string that has also been added as a bank, and advances such a part twice in every sample. Two units
+that did so at the same moment would race. A cluster to which an executor is bound therefore compares the addresses of its parts
+when it is prepared, and refuses a topology in which one occurs twice. Without an executor the serial step accepts it as before.
+
+\begin{inthecode}
+The cluster plan is the class \code{ClusterPlan} in \file{core/include/pm/junctions/job_plan.hpp}. \code{build()} forms the units
+(\code{PlanUnit}) and their pieces (\code{PlanPiece}), \code{add_bank_units()} adds the host banks, \code{lpt()} distributes the
+units, \code{spec()} describes the result to the protocol, and \code{repeats()} finds the parts that occur twice.
+\code{Cluster::set_job_preference} replaces a distribution. The plan of the protocol, \code{rt::JobPlan}, is built again at every
+\code{prepare()}. The memory is carved at \code{init()} from fields of \code{Capacity}. These are \code{max_participants}, a number
+from 0 to 64, which is 1 by default and with 0 reserves nothing; \code{input_log}; \code{mode_ranges} and \code{port_ranges}, 0 by
+default, which make room for the ranges of Section~\ref{sec:exa-ranges}; and \code{participant_scratch}, 16 doubles.
+\end{inthecode}
+
+\subsection{The job path}
+\label{sec:exa-path}
+
+Figure~\ref{fig:exa-s1} shows how the job path computes one sample, and Table~\ref{tab:exa-stages} sets its stages beside the
+numbered phases of the serial step. The labels are those of the code. H stands for a hook, X for serial work on the driver, R for
+the units of the rows, B for the apply passes of the banks, and F for the summation of an audit. The label A6 marks the work on
+sub-stepped keys and occurs only when a cluster has some.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+  sr/.style={draw, fill=black!12, minimum height=0.55cm, inner sep=1pt, font=\tiny, align=center, anchor=west},
+  pu/.style={draw, fill=blue!14, minimum height=0.55cm, inner sep=1pt, font=\tiny, align=center, anchor=west},
+  sp/.style={draw=black!30, dashed, minimum height=0.55cm, inner sep=1pt, font=\tiny, text=black!50, align=center, anchor=west}]
+  \foreach \y/\t in {0/participant 0, -0.75/worker 1, -1.5/worker 2, -2.25/worker 3}
+    \node[anchor=east, font=\scriptsize] at (-0.15,\y) {\t};
+  \node[sr, text width=1.1cm, minimum width=1.2cm] at (0,0) {H0, X0,\\A6 begin};
+  \foreach \y in {-0.75,-1.5,-2.25} \node[sp, text width=1.1cm, minimum width=1.2cm] at (0,\y) {spin};
+  \foreach \y in {0,-0.75,-1.5,-2.25} \node[pu, text width=1.5cm, minimum width=1.6cm] at (1.2,\y) {R1: rows'\\free terms};
+  \node[sr, text width=2.1cm, minimum width=2.2cm] at (2.8,0) {X2 solve, A6\\passes, X3 scatter};
+  \foreach \y in {-0.75,-1.5,-2.25} \node[sp, text width=2.1cm, minimum width=2.2cm] at (2.8,\y) {spin};
+  \foreach \y in {0,-0.75,-1.5,-2.25} \node[pu, text width=3.3cm, minimum width=3.4cm] at (5.0,\y) {R3: rows' reactions,\\chains and modal passes};
+  \node[sr, text width=1.0cm, minimum width=1.1cm] at (8.4,0) {B4 board\\apply};
+  \foreach \y in {-0.75,-1.5,-2.25} \node[sp, text width=1.0cm, minimum width=1.1cm] at (8.4,\y) {spin};
+  \foreach \y in {0,-0.75,-1.5,-2.25} \node[pu, text width=0.95cm, minimum width=1.05cm] at (9.5,\y) {R5:\\advance};
+  \node[sr, text width=2.0cm, minimum width=2.1cm] at (10.55,0) {F, X6, A6 commit,\\X7, H7};
+  \foreach \y in {-0.75,-1.5,-2.25} \node[sp, text width=2.0cm, minimum width=2.1cm] at (10.55,\y) {spin};
+  \foreach \x/\t in {2.8/R1 done, 8.4/R3 done, 10.55/R5 done} {
+    \draw[densely dashed, thick] (\x,0.5) -- (\x,-2.65);
+    \node[font=\tiny, above] at (\x,0.5) {\t};
+  }
+  \draw[-{Stealth}] (0,-2.95) -- node[below, font=\scriptsize] {one sample (widths not to scale)} (12.65,-2.95);
+\end{tikzpicture}
+\caption{One sample of schedule S1 on the job path. The serial stages on participant~0 are gray and the phases on all the
+participants blue. Each phase is closed by a completion count (dashed). Participant~0 claims units too while a phase is open. The
+steps labeled A6 occur only with sub-stepped keys.}
+\label{fig:exa-s1}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}clXl@{}}
+\toprule
+Stage & Label & Work & \code{step()}'s phase \\
+\midrule
+0 & H0 & hook \code{at_sample_begin}: an assembly's energy before the sample & (before) \\
+  & X0 & host updates at a control tick, the clock, the sample's staged inputs into their rows & 1, 2 \\
+  & A6 & \code{substep_begin}: the sub-stepped groups' relations & 3 \\
+  & R1 & units: a row's strings' free terms in string order, its $R_{0,H}$ chain from $+0$ in a local,
+  stored once; rowless units; a host bank's free pass & 4 \\
+1 & X2 & the other banks' free passes, start flows, host elimination, junctions, contacts, $e_S$ & 4--6 \\
+  & A6 & \code{substep_passes}: the runs and the host solves again & 7 \\
+  & X3 & host deltas, the effort rows cleared, $e_S$ scattered in port order & 8 \\
+  & R3 & units: dashpot efforts, reactions chained onto the row's board effort from the scattered
+  $e_S$, modal passes & 8 \\
+2 & B4 & every bank's apply, in bank order & 8 \\
+  & R5 & units: every string's boundary advanced onto its host & 8 \\
+3 & F & audited: strings' bank audits (string order), banks' (bank order), boundary terms (string
+order) & 8 \\
+  & X6 & end flows, the prediction error, junctions, every contact's tail, known efforts cleared & 8 \\
+  & A6 & \code{substep_commit} & 9 \\
+  & X7 & the sleep tick, every 32nd prepared sample & 10 \\
+  & H7 & hooks \code{after_tail} (the catch), then \code{at_sample_end} (outputs, balance) & (after) \\
+\bottomrule
+\end{tabularx}
+\caption{The stages of one sample on the job path and the numbered phases of the serial \texttt{Cluster::step()} to which they
+correspond. A cluster with no unit runs every stage in stage~0.}
+\label{tab:exa-stages}
+\end{table}
+
+The driver is written as a function that is called once for every stage. Each call does the serial work of its stage and returns the
+phase to be opened, or the end of the sample. This is the central part of \code{Cluster::job_drive}:
+\begin{lstlisting}
+      for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
+      if (c.plan_.units() > 0) return static_cast<int>(JobPhase::free);
+      // No unit: no string, hence no host bank and no row phase. Every stage here, in order.
+      c.template job_solve<Audit>();
+      c.template job_banks<Audit>();
+      c.template job_finish<Audit>();
+      break;
+    case 1:
+      c.template job_solve<Audit>();
+      return static_cast<int>(JobPhase::apply);
+    case 2:
+      c.template job_banks<Audit>();
+      return static_cast<int>(JobPhase::advance);
+    default:
+      c.template job_finish<Audit>();
+      break;
+  }
+\end{lstlisting}
+The function \code{job_solve} carries out X2, the passes of the sub-stepped keys and X3. B4 is done by \code{job_banks}, and
+\code{job_finish} does F, X6, the commit of the sub-stepped keys and X7. After the \code{switch} the hooks of H7 run, and the driver
+returns the end of the sample.
+
+Let us follow one of the reductions from the serial step into a unit. In the serial step every string adds its free reaction to the
+sum of its row as soon as its own free pass is done:
+\begin{lstlisting}
+  /// A string's free reaction loads its host row: R0H += w R0, in string order.
+  void add_free_reaction(const StringSlot& ss) noexcept PM_NONBLOCKING {
+    if (ss.hidx >= 0)
+      R0H_[static_cast<std::size_t>(ss.hidx)] =
+          fmadd(ss.w, ss.bd->R0, R0H_[static_cast<std::size_t>(ss.hidx)]);
+  }
+\end{lstlisting}
+In a job, the unit of the row runs the same fused multiply-adds over its strings, in string order. It forms the sum in a local
+variable \code{r0h}, which starts at $+0$, and stores it once at the end:
+\begin{lstlisting}
+  // The row's chain, stored once at its row as its strings name it now (a host update may renumber
+  // rows: their strings stay together, so the unit's strings still share one row).
+  const std::span<const PlanPiece> pieces = plan_.pieces(u);
+  if (plan_.unit(u).row >= 0 && !pieces.empty())
+    R0H_[static_cast<std::size_t>(strings_[static_cast<std::size_t>(pieces.front().first)].hidx)] = r0h;
+\end{lstlisting}
+The chain is the same, and only the stores differ. Beforehand the driver sets the sums of all rows to zero, so that a row on
+which no string hangs, such as a port that only a junction uses, keeps its $+0$. A single store is also faster. Since the sums of
+several rows share a cache line, units that wrote to it once for every string would keep taking the line from one another. That
+the sums of the rows belong inside the units had already been the lesson of the prototype in Section~\ref{sec:exa-start}.
+
+The chain of the apply pass stays where the serial step has it. The units of R3 call the serial step's own function
+\code{string_reaction_step}, which adds $-w_s\bar R_s$ to the board's effort at the row by \code{fmadd(-ss.w, ss.reaction, eff)}. This
+chain begins with the solver's effort, which the driver scattered onto the rows in X3, and all the strings of the row belong to one unit.
+It is therefore begun by participant~0, continued by one other participant at most, and formed in the order of the strings. The opening of
+the phase lies between the two parts, so the chain is handed over at one of the synchronizations that
+Proposition~\ref{prop:exa-level0} requires.
+
+\subsection{Inputs, hooks and audits}
+\label{sec:exa-hooks}
+
+So far we have followed the strings through a sample. Several other things happen in it, and each of them must keep its place among the
+operations of the serial step.
+
+We begin with the inputs. An effort that is applied from outside may belong to any sample of the job. What the caller applies before the job
+acts at its first sample, as it would before a serial step. Efforts for later samples are entered in the input log together with the
+index of their sample, and this index may never decrease from one entry to the next. At the start of each sample, in X0, the driver takes the
+entries of that sample and applies them in the order in which they were logged, through the same functions that a serial caller would use. An
+effort of $-0$ or a NaN thus has the effect that it has in the serial step. A job refuses inputs that were logged for a sample beyond its end.
+
+An assembly, such as a piano key or a chord of keys, does work of its own around each step. It measures its energy
+before the step, and afterward it lets the hammers be caught and computes its outputs and its energy balance. On the job
+path the driver calls this work through three \emph{hooks}, whose places decide bits. The first runs before the host is
+updated at the start of the sample, because an update at a tick may book parametric work, which the energy taken before
+must not include. The second performs the catch. It runs after the sub-stepped keys have been committed and after the
+tick, because the commit rewrites the compressions that the catch reads. The third computes the outputs and the balance.
+The hooks are a template parameter of the driver, so that the calls are static.
+
+The assemblies \code{KeyChord}, \code{StringKey} and \code{BridgeKey} of Chapter~\ref{chap:piano} have been adapted to this scheme. Their work
+per sample is contained in functions that the serial path and the hooks both call. With an executor bound, an assembly divides its samples at
+the control ticks into jobs, and if a job is refused it computes the remaining samples serially, with the same bits. For the tests it can hand
+the outputs of every sample to an observer, in double precision and before their conversion to single precision.
+
+When a step is audited, the units leave the record of each string in place. Participant~0 adds the records after the
+boundaries have advanced, in the order of the serial step, first the audits of the strings' banks in string order, then
+those of the banks in bank order, and at last the boundary terms of each string, for which both paths call one function.
+Every audited sum is therefore a single chain on a single thread, whoever ran the units.
+
+There is also the case of a cluster that has never been prepared, or in which an update of the host has failed at a tick.
+In a serial step such a cluster does little. It advances its clock, sets the audit to zero and leaves the inputs in their
+rows. A job does the same at every sample, with the hooks around it, and opens no phase. As in a prepared cluster it
+announces the end of the job only after the last sample. The units that are to compute the output in a later version
+(the trailing units of Section~\ref{sec:pool-job}) must see every sample, as the serial processing of an assembly does,
+and this order will make sure that they do.
+
+The design of S1 contains two refinements that the built path leaves out, without changing a bit. In the design,
+an external effort is cleared by the free pass that reads it. The built path clears these efforts at the end of the sample, in X6, as the serial
+step does, since only S2 needs the change. In the design, too, the idle contacts complete their sample as units of the next fork. The built path
+completes all contacts serially in X6, because it cannot tell idle contacts from live ones before the live set of Section~\ref{sec:exa-serial}
+exists.
+
+Finally, the plan itself has to be protected. When a job has returned, a worker may still be on its way out of it, reading
+the protocol's words and the records of the plan. Before these are rebuilt or their memory is freed, the executor must
+therefore be brought to rest, in the way that Section~\ref{sec:pool-quiesce} explains. A cluster with an executor sees to
+this when it is prepared, initialized or destroyed, and so does its assembly when it is initialized or destroyed;
+initializing the cluster also dissolves the binding. None of this happens on the audio thread.
+
+\begin{inthecode}
+The job path is defined in \file{core/include/pm/junctions/cluster_job.hpp}. \code{Cluster::bind_executor()} binds an executor, off the audio
+thread, and \code{build_job_plan()} builds the plan. The audio thread enters inputs (\code{JobInput}) in the log with \code{stage_bank_effort},
+\code{stage_string_effort} and two further calls for the fast cluster of a sub-stepped group, which is reached through its host. It then calls
+\code{run_job<Audit>(n, P)} for a job of \code{n} samples and at most \code{P} participants. The driver \code{job_drive()} consists of
+\code{job_start()}, \code{job_solve()}, \code{job_banks()} and \code{job_finish()}, which call the serial step's \code{host_free_phase},
+\code{solve_phase} and \code{host_deltas}, and the units \code{job_unit<K>} of \code{unit_free()}, \code{unit_apply()} and
+\code{unit_advance()}. The 32 samples of a control period are the constant \code{kControlPeriod}. The hooks are
+\code{at_sample_begin}, \code{after_tail} and \code{at_sample_end}, and \code{NoJobHooks} takes their place where there are none. The boundary
+terms of an audit are formed by \code{boundary_audit}, the \code{process()} of an assembly forms its jobs in \code{run_jobs}
+(\file{core/include/pm/assemblies/assembly_process.hpp}), and the wait for the executor is its \code{quiesce()}. The protocol is in
+\file{core/include/pm/rt/job.hpp}, and the serial reference, \code{Cluster::step()} with \code{add_free_reaction}, in
+\file{core/include/pm/junctions/cluster.hpp}.
+\end{inthecode}
+
+\subsection{Exactness of the job path}
+\label{sec:exa-survives}
+
+Proposition~\ref{prop:exa-level0} names three conditions under which a schedule is exact, and we can now check that the job path satisfies them.
+
+The first condition concerns the sums. All the reductions that cross rows run on participant~0 in the order of the serial
+step. They are the elimination of the host, the solution, the scatter of $e_S$, the sums of the efforts at the ports of a
+bank, every audited sum, and the energy discarded at a tick. The driver uses the functions of the serial step for them, or
+copies of its statements. A unit, on the other hand, touches only a single row, a string that hangs on no row, or a single
+bank. The unit of a row carries the row's chains in string order, wherever it runs, and it does so with the functions that
+the serial step calls for each string.
+
+The second condition concerns the arithmetic. A worker loads the caller's floating-point control register when it
+claims its first unit in a job, and restores its own when it leaves (Section~\ref{sec:pool-fp}). The participants may
+wait for one another in different ways, from the serial executor, where nobody waits, to the spinning of the real-time
+pool, but the functions that do the arithmetic do not depend on the way of waiting, and the same machine code runs in all
+these cases (Section~\ref{sec:pool-wait}).
+
+The third condition concerns the time at which values are read. A completion count closes each phase before the next stage
+reads its results. The operations that the protocol performs on its own words carry the writes of every unit to the
+driver, and those of the driver to the units (Section~\ref{sec:pool-walk}). Three things nevertheless happen at another
+moment than in the serial step, and we have to convince ourselves that this is harmless. The audits are summed after the
+boundaries have advanced, whereas the serial step interleaves them with the apply passes. But the records they read are
+not written again in between, and they are added in the same order. The sum $R_{0,H}$ of a row is set to zero by the
+driver and stored once by the unit, and as we have seen it is still the same chain from $+0$. Finally, a bank's free pass
+runs in R1 or before the elimination in X2, where the serial step runs it before the first string. No free pass of a
+string reads the state of a bank, however, and no free pass of a bank that of a string. The conditions of the proposition
+are thus met.
+
+\begin{howchecked}
+Leg~A of the thread-count test T21 (Section~\ref{sec:prv-lega}) compares the job path with the serial step on the 27 scenes of its library, at every
+sample and at the end, bit for bit. It found no difference.
+
+The comparison runs in three settings. The first uses serial executors, one with $P = 1$ and one with $P = 2$ to 8 whose
+workers never come. With 2 seeds it covers in each precision 54 runs, 84\,736 jobs (42\,464 of them audited) and 215\,424
+samples, with 7\,631 staged efforts, and the maps of the rows were drawn anew 2\,242 times. The second setting uses the
+threads of the test pool at $P = 1$ to 8 under five wait policies, with workers that were made to come late, to sit a job
+out or to linger in a finished one (Section~\ref{sec:pool-testpool}). Here workers ran 720\,762 units in double precision
+and 598\,368 in single precision. The third setting is ThreadSanitizer, at $P = 1$ to 4 in continuous integration and at 1
+to 8 on the reference machine, which gave no report. Six configurations of the job path do not occur in the scenes of the
+library, and smaller tests cover them until they are added to it.
+
+Deliberate defects, or \emph{mutants} \cite{demillo1978}, show that the comparison would notice a mistake. The following were each caught at the first
+sample and quantity that diverged. M1 sums $R_{0,H}$ in one partial sum per participant; Leg~A catches it at $P = 2$ and 4, while $P = 1$ passes. M2
+adds the audited boundary terms in order of arrival. M3 leaves the workers without the caller's floating-point control, which shows on the scene with
+subnormal numbers when the caller flushes them to zero. M4 omits a join and causes 654 reports of ThreadSanitizer. M15 divides the chain of a row at a
+place fixed by the plan, and Leg~A finds it at $P = 1$, 2 and 4 as one ulp in \code{R0H[2]} at sample~0. M16 sums the audits in reverse string order.
+
+Two further mutants, M18 and M19, change code that both paths call. Leg~A passes them by design. They are caught by Leg~B
+(Section~\ref{sec:prv-legb}), which compares each commit with its parent through the public interface, and in which 106 and 36 of 108 scene runs
+differed. Three adversarial rounds of review found no defect in the job path.
+\end{howchecked}
+
+\subsection{Ranges of modes and ports}
+\label{sec:exa-ranges}
+
+What if the work of a single row, or of a single string, is still too large for one participant? It must then be divided
+further, into ranges of modes or of ports, and the rule of Section~\ref{sec:exa-rule} has to hold for the ranges as well.
+It holds as long as the sum of each port stays whole in one unit and is formed in the lane order of the kernel. The fused
+string kernels exist in such a \emph{range form} (Section~\ref{sec:mod-ranges}), although no cluster uses it yet. Its
+mode-range units do the work for each mode of a range of whole chunks and sum nothing. Its port-range units follow them,
+each forming the sums of some of the string's ports. For each port such a unit keeps the $L$ lanes of the kernel and adds
+the slots to them in the kernel's order, over every slot of the padded segment, inert ones included, as
+Section~\ref{sec:exa-zeros} requires, before it combines the lanes by the kernel's fixed pairwise tree. Every partition
+therefore gives the kernel's bits.
+
+The units also have to agree about what they are computing. The kernel comes in several variants, and the choice depends on
+whether an effort differs from zero, on whether sums of the ports have been formed in advance, and on some cases in which
+the whole segment must be treated at once, namely an audited apply pass and a non-finite effort. Each unit makes these
+decisions for itself, but from values that no unit of the pass writes, so that all of them decide alike. In the cases that
+concern the whole segment the first mode-range unit does all the work, and the others do nothing.
+
+A string that is divided in this way takes more processor time than a string that is not, because every port-range unit
+reads all the slots again. On one core the additional time was 6 to 101\% with all the ports in one unit and 45 to 150\%
+with a unit for each port. The division of the soundboard into the units of its form L0 is to follow the same rule over
+the ports of its bank \designed.
+
+\begin{howchecked}
+The range form is compared with the whole kernels on every partition of short strings, those of up to 8 chunks (128 partitions of the modes, each combined with
+every partition of the ports), and on random partitions of strings of 37 chunks. The comparison covers IEEE arithmetic and flush-to-zero in both precisions. It
+includes the signs of zeros and takes any two NaNs as equal. No difference was found. The mutants of this code are caught as well, among them M23, a port-range unit
+that skips the padding.
+\end{howchecked}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Vector instructions}
+\label{sec:exa-simd}
+
+Threads are one way to do several things at once. The other is to apply one instruction to several numbers, 2 or 4 in double
+precision on the processors considered here, as the kernels of Section~\ref{sec:mod-layer} do. We ask in this section only how
+vector instructions meet the standard of exactness, and how they change the balance between the work that can be divided and the
+work that cannot.
+
+A vectorized sum is formed in several lanes, so its order is not that of a plain loop. The engine resolves the conflict by writing
+the lanes in the source (Section~\ref{sec:mod-order}). A scalar version that keeps the 8 or 4 lanes in separate variables then
+computes the same bits as a NEON or an AVX2 version, as long as all of them fuse their multiply-adds by the same rule. A new
+arrangement of lanes is accordingly a change of Level~0 if it keeps the order of every sum, and of Level~1 otherwise. The
+instruction set is chosen once for each build, when the engine is compiled. If it were chosen at run time, a render would depend
+on the machine on which it was made.
+
+What a kernel gains depends on what limits its speed, and here the two precisions differ. Consider the kernel for strings with
+three ports, which handles 95 to 97\% of the modes of a piano. In single precision it is limited by the bandwidth of the L2 cache
+and not by arithmetic. It streamed 765~KiB per sample, 40 bytes for each mode, and the same algorithm written with explicit NEON
+instructions gained only 2.5\% by itself and 0 to 2\% in place. Only a better layout of the data could make it faster. In double
+precision it needs 40 vector instructions of floating-point arithmetic for every 4 modes instead of 20, and streams 1\,523~KiB per
+sample. Here explicit vectors made a difference. When the string kernels had been rewritten for double precision, with the layout
+of the data unchanged, the typical scene took 0.744 of its former time.
+
+Changes of the layout in two further steps multiplied the time by 0.985 and 0.980. Every chunk of a kernel is now stored as one
+block, which had reduced the time of the full piano kernel by 17\% in single precision with the same bits. The shorter padding and
+the reversed coefficients of Section~\ref{sec:exa-zeros} belong to these steps as well, and so does the arrangement of the board's
+dot products in blocks of eight ports, which reduced their time by 18\%, again with the same bits. A later session compared the
+typical scene in double precision with the code from before all this work and found a factor of 0.711.
+
+Some possible improvements would change the order of a sum, and they have to wait for the accuracy gate \designed. The most
+attractive one computes several strings side by side, one in each lane, which changes the order of the sums in every string once. If
+the groups are formed inside the rows, as the division of the work by rows requires, the kernel took 12 to 13.5\% less time than
+with the block layout that the engine now has, and 26\% less than with the layout before it. With groups formed across all the
+strings the reductions were 18 to 19\% and 31\%. All these figures are for the single-precision kernel alone, and the arrangement
+has not been measured in double precision. A second change forms the radiation of the board in eight partial sums and brought the
+time of this step from 434--468~ns down to 61--63~ns per sample. A third would raise the minimum instruction set on x86-64 and
+change the rule for fusing there, which would change the results on that architecture once.
+
+Vectors and threads also affect each other. Vector instructions shorten the work that is divided, so that the serial work on the
+board, the host and the contacts, and the synchronization, weigh more. By Amdahl's law the serial path should therefore be reduced
+first, and vector instructions should then be applied to the board and to the scalar terms of the strings. The caches set a limit
+as well. In double precision each of 4 participants has a share of about 382~KiB of the data that the strings stream in every
+sample, and even with all 8 performance cores no share would fit in the 128~KiB of a core's L1 cache.
+
+\begin{inthecode}
+The layer, with its vector types and about 15 operations on them, is \file{core/include/pm/simd/simd.hpp}. The trial version of the
+string step that gave the factors 1.69 to 1.70 of Section~\ref{sec:exa-budget} came before it and used the NEON type
+\code{float64x2} directly. The radiation of the board is formed by \code{TwoAxisBridge::radiate}.
+\end{inthecode}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Measured and expected cost}
+\label{sec:exa-costs}
+
+How fast is the parallel step? For the built job path on several threads there is no measurement of record yet. The path
+was merged with figures taken at the normal load of the machine, and a session devoted to the measurement is to follow
+when its remaining parts are complete. Until then we have measurements of the job path on one thread and the estimates of
+the study for several.
+
+\subsection{The job path on one thread}
+
+On a single thread the job path does the same arithmetic as the serial step and, in addition, the work of the protocol. The
+aim was that the two should agree within the noise of the measurement, because the serial step is later to be replaced by a
+job with $P = 1$. They do not agree yet, as the following factors show. They compare minima over interleaved rounds of a
+release build in double precision, on a machine that was not quiet. Where a cell holds two figures, the first is for the
+serial executor, which has nobody to wait for, and the second for a single participant under the policy that spins
+(Table~\ref{tab:pool-policies}). The last column is a repetition at a later stage of the review.
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Scene & job path at $P = 1$ against \code{step()} & a later reading \\
+\midrule
+typical, strings by row & $\times1.025$ / $\times1.041$ & $\times1.024$ / $\times1.040$ \\
+wired piano-scale cluster, by row & $\times1.030$ / $\times1.056$ & $\times1.030$ / $\times1.057$ \\
+both scenes in source order (both policies) & $\times1.34$--$1.44$ & $\times1.354$--$1.439$ \\
+\code{StringKey} & $\times1.090$ / $\times1.171$ & $\times1.073$ / $\times1.161$ \\
+\code{BridgeKey} & $\times1.067$ / $\times1.105$ & $\times1.073$ / $\times1.107$ \\
+the chord & $\times1.021$ / $\times1.029$ & $\times1.025$ / $\times1.028$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Most of the excess is a fixed cost that S1 has in every sample, however few strings there are. The driver has four stages and
+there are three phases. Each of them is entered by an indirect call, every unit needs one more, and every piece adds a pass
+through a loop. For the \code{StringKey} this cost explains 38 to 42 of the 40 to 44~ns by which a sample became longer, and
+for the \code{BridgeKey} 104 to 110 of 151 to 170~ns. The spinning policy adds 40 to 100~ns per sample for the claims and
+counts of the protocol. The order of the strings matters most. In the source order of the two large scenes the strings of a
+row are scattered through the run, so that each phase calls the kernel once for every string, about 460 times, and not once
+for every run. Until the piano's builder orders the strings by row, a scene should therefore add its strings row by row.
+Whether to reduce the number of indirect calls, or to give the job with one participant a fused path of its own, will be
+decided once the job has replaced the serial step.
+
+The new code also takes memory. The input log reserves 354~KB by default for a cluster of the size of a piano, and the program
+for the Cortex-M7 grew by 251~KB, because the job path is compiled there twice, with audits and without. Two small slowdowns of
+the serial step that came with the new code have not been explained. One, of about 2\% on the wired scene, is seen in some
+sessions and not in others, and the other adds 13 to 17~ns to the commit of a damper on a sub-stepped key.
+
+\begin{inthecode}
+The comparisons of the job path with the serial step are in \file{bench/bench_job.cpp}. The two policies are \code{SerialSync}
+and \code{SpinWait}, and the step with audits and the one without are the two values of the template parameter \code{Audit}. The
+slowdown on the wired scene is that of the benchmark \code{BM_PianoScaleTwoAxisWired/230/48/1}. It took 2.1 to 2.5\% longer in four
+sessions after the memory of the job had been added to the cluster. Later sessions disagree. Two of them saw the effect again,
+with factors of 1.028 and 1.018 between the minima, and two did not, with 1.003 and 1.000 to 1.004. The commit of the damper,
+\code{BM_DampedSubsteppedKey/84/4/3}, has taken longer since the assemblies were adapted to the job path, by about 17~ns when this was
+first noticed and by 13~ns in a later session.
+\end{inthecode}
+
+\subsection{Estimates for several cores}
+\label{sec:exa-expect}
+
+For several threads we have to rely on the study that preceded the design. Table~\ref{tab:exa-expect} collects its main results
+for today's soundboard on 32 rows. It gives two times for S1, one for a static gang, in which every participant has a fixed
+share of the work, and one for dynamic claiming, in which it takes the next free unit (Section~\ref{sec:pool-problem} compares
+the two). Each estimate is to be replaced by a measurement when the part that it concerns has been built. The figures are
+in single precision, and in double precision they grow by the factors of Section~\ref{sec:exa-budget}. The typical scene with 4
+participants, for instance, would take 68 to 81\% of the period instead of 44\%.
+
+\begin{table}[t]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}p{2.5cm}p{2.4cm}p{2.5cm}X@{}}
+\toprule
+Scene & Today, 1 thread (measured) & With the serial path reduced, 1 thread & At 4 participants \\
+\midrule
+typical & 22.1--22.5~$\mu$s (106--108\%) & unchanged & S1 measured: 9.0--9.2~$\mu$s as a static gang
+(43--44\%), 11.0~$\mu$s with dynamic claiming (53\%); S2 estimated 6.8--10.6~$\mu$s \\
+piano proxy, idle & 33.9~$\mu$s (163\%) & about 26.5~$\mu$s (127\%) & S2 8.6--12.7~$\mu$s (41--61\%) \\
+8-key ff chord, contact samples & 168.4~$\mu$s (808\%) & about 35.8~$\mu$s (172\%) & S2
+17.9--22.0~$\mu$s (86--105\%); during a pedal release 89--109\% \\
+top-octave ff chord, sub-stepped & worst block 74, 114, 144\% for 5, 8, 10 keys & -- & not estimated, to be
+measured \\
+\bottomrule
+\end{tabularx}
+\caption{The cost to be expected, in $\mu$s per sample and as a share of the period of 20.83~$\mu$s, in single precision. Measured
+values are marked. The others are estimates from Amdahl's model with both sets of parameters.}
+\label{tab:exa-expect}
+\end{table}
+
+Typical playing, then, should fit into the period with 4 participants on today's board. Loud chords remain bound by the serial
+contact solve, at 86 to 105\% of the period with 4 participants and at 105 to 134\% in double precision, so that the work on the
+first complete piano includes making this solve faster. The means at hand are fewer scans, a division of the law evaluations if
+measurements justify it, a faster power function in the contact law, warm starts, and the bordered form of the linear step. Chords in
+the top octave add their passes to everything else. The runs of the keys can be divided among the participants, but the solutions of
+the host between them cannot. In all cases the total processor time rises with the number of threads, although only in the blocks that
+use them.
+
+The complete modal soundboard will make every scene heavier \designed. It is to compute every mode of the board up to $0.45\,\fs$,
+which amounts to 3\,433 modes at 48~kHz if the modes of the stand-in's plate are counted by Kirchhoff's theory. On 32 rows, with 4
+participants and the exact form L0, the estimates are 64 to 82\% of the period for the typical scene, 82 to 102\% for typical
+playing with idle hammers and the output path, and 126 to 146\% for the contact samples of the 8-key chord. The forms of Level~1
+that the design of the board admits, one at a time and through the accuracy gate, would take less.
+
+The design goes further. It gives each string its own ports on the bridge, which makes 468 rows, and it counts the modes by Mindlin's
+theory of plates \cite{mindlin1951}, which finds more of them below the same limit. With these two decisions no scene of the piano
+fits into the period by the present estimates. Over all the configurations that the design considers, from the typical scene to the
+contact samples of the chord, a sample would take between 5.9 and 23.6 periods with L0 and between 2.9 and 15.3 with the forms of
+Level~1. Such scenes will be rendered offline, with the same bits, while the work on their speed continues. Chapter~\ref{chap:board}
+describes the board.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Alternatives}
+\label{sec:exa-rejected}
+
+Many other ways of using several cores were considered before this design was chosen, and some of them are standard practice in
+parallel computing. They were rejected for one of two reasons. The first is given by the definitions of Section~\ref{sec:exa-exact}.
+A method that changes the physics, or whose results depend on timing, is not admissible whatever its speed. The second is the
+shortness of a sample. A synchronization takes a noticeable part of 20.8~$\mu$s, so that a finer division of the work can easily cost
+more than it saves. The following table gives the reason in each case. The entries on waiting, waking and claiming anticipate
+Chapter~\ref{chap:pools}, where the measurements behind them are discussed.
+
+{\small
+\begin{longtable*}{@{}p{5.2cm}p{9.9cm}@{}}
+\toprule
+Alternative & Why not \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+a one-sample or one-block lag between threads; sub-clusters & a unit delay inside a cluster changes
+the physics; the bridge's rocking makes $Y_H$ dense, so sub-clusters would need one \\
+waveform relaxation, Jacobi or Gauss-Seidel across strings, Parareal, asynchronous relaxation &
+iterative: equal to the direct solve only in the limit, with extra passes and several
+synchronizations per sample \\
+a per-key Newton with lagged cross-key terms & it would lag terms inside the cluster; one joint Newton iteration is used instead \\
+freezing an idle contact's compression & state left stale: 7.3--10.2\% of the board's output after
+a restrike of a ringing, detuned key \\
+a parallel Newton linear algebra & 1--3~$\mu$s of work against 0.13~$\mu$s per fork-join plus its
+serial dependencies \\
+reductions in arrival order, float atomics, work stealing inside a reduction & results would depend
+on timing \\
+fast-math, a float32 host or contact solve, reduced-order strings & approximations \\
+blocking synchronization per sample & 2.8--31~$\mu$s per fork-join against a 20.8~$\mu$s sample \\
+spinning between blocks, never parking & macOS demotes the workers after about 1~s; 58--100\% of
+blocks then missed \\
+self-timed workers by default & 15--73\% of blocks missed with 25\% callback jitter \\
+task parallelism only, the cluster single-threaded & at most about 0.9~$\mu$s gained, about 4\% \\
+5--8 threads across both core clusters by default & slower than 4 (cross-cluster synchronization
+about 3 times as costly) \\
+a static gang without the elastic rule & collapses when a participant is descheduled; deadlocks
+under a plugin host's pool that serializes \\
+partition by key with two-level row sums & Level 1, and rows balance to 1.03 up to 12 participants \\
+a third-party SIMD library & unfused multiply-add on some targets, or unavailable on Apple's libc++
+\\
+runtime instruction-set dispatch & renders would depend on the machine \\
+explicit SIMD of today's layout for speed alone & at most 5\% on arm64, for the single-precision kernels \\
+multi-sample closed forms & more work than the synchronizations they save; superposition breaks the
+no-drift invariant at rounding level \\
+\end{longtable*}
+}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Requirements of later physics}
+\label{sec:exa-ahead}
+
+The parallel step is being built for a model that is not complete. A roadmap ranks what a real piano does and the engine does not
+model yet, namely the radiation and the air, the body of the instrument, the losses of the strings, the modulation of their
+tension, their longitudinal modes, and the hammer with its action, and it places each of them in a later milestone, M4 to M10.
+Before the executor was written, this physics was examined for what it will demand of the parallel design, and the result was a
+list of 13 requirements. The rule for meeting them is that milestone M3, which builds the first complete piano, builds what that
+piano needs, and that the executor, its kinds of job and its layouts leave room for the rest. What is \emph{kept possible} in this
+sense can be added later without a change to the protocol, to the tests, or to the digests of what exists.
+
+{\small
+\begin{longtable*}{@{}p{0.4cm}p{4.3cm}p{10.3cm}@{}}
+\toprule
+\# & Requirement & Built in M3, and what is kept possible \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+1 & one bank divided among participants, at Level~0 and at Level~1 & the division L0, written for any bank, the
+full board first; the forms of Level~1 as the design of the board allows them \\
+2 & host rows as a plan quantity & $H$ from the plan, and under S2 each row's owner computes its own
+rows' $\delta_0$; at 468 rows a split by rows measured bit-identical at 2, 3, 4 and 8 participants
+(9.1~$\mu$s at 4 against 26.6 serial) \\
+3 & items that span rows & items declare the rows they read and write; a key's contact first \\
+4 & per-string items and mode ranges & claim units of several kinds, LPT per tick; nonlinear strings'
+ranges later \\
+5 & a variable number of passes per sample & the passes of the sub-stepped keys as a general loop that stops on a
+fixed-order reduction \\
+6 & job kinds beyond the step & trailing output units and a kind in the job's descriptor
+(Section~\ref{sec:pool-slots}); multi-tick and multi-block units under a protocol where the audio thread never waits for a worker, designed and
+reserved \\
+7 & the working set per participant & the arena sized at plan compile; shares reported per scene \\
+8 & kernels in the SIMD layer's plan & the layer and the board's kernels; FFTs and correlations later \\
+9 & audits & folds on one thread in plan order, with places for the terms to come \\
+10 & sleep & the sleep of the strings, row by row \\
+11 & per-string internal rates & the sub-stepped keys; the rates of other strings in milestone M8 \\
+12 & scaling beyond one cluster of 4 cores & nothing that assumes one cluster of cores or 4 participants; more
+than one cluster of cores by default later \planned \\
+13 & offline rendering & a pool for \code{pmrender} without a real-time cap, and the same bits \\
+\end{longtable*}
+}
+
+One more requirement came from other instruments. A piano is a single solver cluster, but a drum kit consists of 7 to 12 of them,
+and a pool of wind voices or an organ also contains several, all of which one block has to advance together. The protocol was
+therefore built for any number of clusters from the start (Section~\ref{sec:pool-job}), and it has been tested on synthetic jobs
+with three. A job plan over real clusters is still to be written \designed. The couplings between clusters, with their own rules
+of exactness, will be decided when the drums and the wind instruments are designed.
+
+% ---------------------------------------------------------------------------------------------------
+\section{The plan of the parallel engine}
+\label{sec:exa-plan}
+\label{sec:exa-p3}
+
+The parallel engine is being built in steps, as a part of milestone M3 and beside the physics of the first complete piano. In
+Table~\ref{tab:exa-steps} the letter P marks the steps of the parallel engine and A those of the piano, while G3 stands for the acceptance of the
+design itself. Figure~\ref{fig:exa-status} shows how far the parts of the steps P1 to P6 had advanced at the time of writing.
+
+\begin{table}[t]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lXp{4.1cm}@{}}
+\toprule
+Step & What it builds & State at 328b571 \\
+\midrule
+G3 & ADR-0003 accepted & done, 2026-12-07 \\
+A6 & top-octave sub-stepping, with physical dampers on its sub-stepped keys & merged, 5e552aa (PR~\#2) \\
+P1 & the exactness and measurement harness: \code{ReferenceCluster}, T21's sweep and mutants, S2's
+order emulated serially, the interleaving executor, per-thread system-call checks, TSan,
+benchmarks and measurement in double on a quiet machine, the accuracy gate and its double-double
+reference & P1.1a merged (07938b4, PR~\#3); P1.1b on a branch, parked; P1.2--P1.6 designed \\
+P2 & the serial path made smaller, exactly (live set, resting hammers, reused start flows) & designed \\
+P3 & executor, job protocol, serial executor, wait policies, hooks, rows and LPT, units of several
+kinds, several clusters per job, S1, the test pool, T21 at 1--8 participants & P3.1, P3.2, P3.3 and
+P3.5's range kernels merged; P3.4 in progress; P3.5 and P3.6 designed \\
+P4 & S2 with the per-key placement, the board overlapped, the output trailing, A6's passes placed,
+the quiet-machine choices (S1 or S2, claiming, ownership, S3) & designed \\
+P5 & the SIMD layer, double precision first, and the changes of the kernels' data layout & P5a, P5b, P5b's follow-up merged \\
+P6 & the pools: the plugin's real-time pool, pmrender's and pmcore's, threads on demand & P6.0, P6.1
+merged; P6.2 in progress; P6.3--P6.8 designed \\
+A4, A5, A7--A9 & sleep, the piano builder, bindings and pmrender, budgets and golden digests, the
+plugin in Live & designed \\
+\bottomrule
+\end{tabularx}
+\caption{The steps of the parallel engine in milestone M3, together with those of the piano on which they depend, and their state at commit 328b571.
+The critical path of the original plan is A6, P1, P3, A4, A5, A7, then A8 and A9, with the full board in place before A8, while P2, P4, P5 and P6
+run alongside. Since 11 December 2026 P5 and P3 run before most of P1.}
+\label{tab:exa-steps}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+  bt/.style={draw=builtc, fill=builtc!14, thick, text width=1.32cm, minimum height=0.82cm, align=center, font=\tiny, inner sep=1.5pt},
+  ip/.style={draw=planc, dashed, thick, text width=1.32cm, minimum height=0.82cm, align=center, font=\tiny, inner sep=1.5pt},
+  dg/.style={draw=designc, fill=designc!5, text width=1.32cm, minimum height=0.82cm, align=center, font=\tiny, inner sep=1.5pt}]
+  \foreach \y/\t in {0/P1, -1/P2, -2/P3, -3/P4, -4/P5, -5/P6}
+    \node[anchor=east, font=\small\bfseries] at (-0.15,\y) {\t};
+  \node[bt] at (0.75,0) {1.1a checks\\07938b4};
+  \node[dg] at (2.4,0) {1.1b dd type\\(on a branch)};
+  \node[dg] at (4.05,0) {1.2 Reference-\\Cluster};
+  \node[dg] at (5.7,0) {1.3 S2 order,\\emulated};
+  \node[dg] at (7.35,0) {1.4 interleaving\\executor};
+  \node[dg] at (9.0,0) {1.5 measures\\in double};
+  \node[dg] at (10.65,0) {1.6a dd build};
+  \node[dg] at (12.3,0) {1.6b accuracy\\gate};
+  \node[dg] at (0.75,-1) {live set,\\exact skips};
+  \node[bt] at (0.75,-2) {3.1 harness\\aaa1f50};
+  \node[bt] at (2.4,-2) {3.2 protocol\\90fec46};
+  \node[bt] at (4.05,-2) {3.3 S1 on rows\\224bb9d};
+  \node[bt] at (5.7,-2) {3.5 range\\kernels 86f4814};
+  \node[ip] at (7.35,-2) {3.4 board L0,\\A6 groups, trailing};
+  \node[dg] at (9.0,-2) {3.5 clusters,\\kinds, ranges};
+  \node[dg] at (10.65,-2) {3.6 exit:\\threaded contacts};
+  \node[dg] at (0.75,-3) {S2, placement,\\choices};
+  \node[bt] at (0.75,-4) {5a layer\\190be64};
+  \node[bt] at (2.4,-4) {5b layout\\b3aa86e};
+  \node[bt] at (4.05,-4) {5b follow-up\\38ca162};
+  \node[bt] at (0.75,-5) {6.0 macOS 11\\5a48ae3};
+  \node[bt] at (2.4,-5) {6.1 block pool\\a14b247};
+  \node[ip] at (4.05,-5) {6.2 real-time\\pool};
+  \node[dg] at (5.7,-5) {6.3--6.8};
+  \node[bt, text width=1.0cm, minimum height=0.45cm] at (2.0,-6.1) {built};
+  \node[ip, text width=1.0cm, minimum height=0.45cm] at (4.0,-6.1) {in progress};
+  \node[dg, text width=1.0cm, minimum height=0.45cm] at (6.0,-6.1) {designed};
+\end{tikzpicture}
+\caption{The parts of the steps P1 to P6 at commit 328b571, on 21 December 2026. Each part that has been built is shown with its merge commit. The
+parts in progress are being built on branches of their own.}
+\label{fig:exa-status}
+\end{figure}
+
+The order of the steps has changed once. In the original plan the harness for tests and measurements (P1) came first, so that
+everything else could be checked with it. Work on the engine itself was then brought forward. The SIMD layer (P5) followed directly
+after the sub-stepped keys, and the job path (P3) came next, with a check of its own to replace the harness for the time being. Every
+scene of the test library is run with 1 to 8 participants under ThreadSanitizer and compared, bit for bit, with the serial step of
+the same build. The rest of P1 was moved to the places where it is needed. The frozen reference, the serial emulation of the order of
+S2 and a deterministic interleaving executor (P1.2 to P1.4) come before the piano runs on the parallel step, the measurements in
+double precision (P1.5) before the cost of P3 is measured, and the accuracy gate (P1.6) before the first change of Level~1. The new
+order has one drawback. Until the interleaving executor exists, an error of ordering that shows itself only rarely might stay hidden.
+
+While P3 is under way, the serial step stays beside the job path as its reference. Once a copy of it has been frozen for the tests,
+the serial step of the engine will itself become the job with $P = 1$, so that there will again be one path to maintain.
+
+Most of this chapter is about step P3, and three of its six parts are finished. P3.1 provided the tools of the check, among them the
+library of 27 scenes for test T21, the digests of complete scenes, and a driver that runs two implementations in lockstep. P3.2 built
+the executor interface and the job protocol of Chapter~\ref{chap:pools}, with a pool for the tests and the first mutants, and tried
+them on synthetic jobs. P3.3 put the cluster on this protocol, as Section~\ref{sec:exa-s1} describes.
+
+The other three parts are unfinished. P3.4, which is in progress, is to divide the board into the units of its exact form, ranges
+of modes and then ranges of ports, by means of new entry points of the class \code{ModalBank}. An audited apply pass will stay whole,
+since its dissipation is summed in the order of the modes. The beginning, the runs and the commit of a sub-stepped group are to become
+units of the group, because the beginning and the commit reach into the rows of both polarizations. Trailing units, finally, are to
+compute the FDN and the microphones from a ring buffer that the driver fills at the end of every sample.
+
+P3.5, of which only the range kernels of Section~\ref{sec:exa-ranges} exist, is to bring several clusters into one job, where
+participant~0 drives the main cluster and the drivers of the others can be claimed as units of a sub-block. It will also make single
+strings into units, with \emph{fold units} that chain the reductions of a row in string order, divide the modes of one string by means
+of the range kernels, and allow two kinds of job in one block, the second of which (\code{JobKind::tick}) is reserved. P3.6 is the exit
+of the step. It is to add the random scenes of test T4 under threads, a fuzz test of the configurations of sub-stepped keys with
+threaded steps, the table of the mutants M1 to M24, and a threaded runner whose timings are only reported. The step will be complete
+when threaded scenes with contacts and dampers show no difference at $P = 1$ to 8.
+
+On the complete piano the threads will have to meet more often in a sample than the three times that we have counted for S1. Without
+the division of the board there will be 5 joins, for R1, R3, R5 and for the beginning and the commit of the sub-stepped groups. With
+it there will be 8, and a contact sample adds one for every pass.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Summary}
+\label{sec:exa-summary}
+
+We set out to divide the step of a solver cluster among several threads without changing its result. The solution rests on a property of floating-point
+arithmetic. A single operation gives the same result wherever it is computed, whereas a sum depends on the order of its terms. If a sample is divided into items,
+which any thread may compute, and reductions, each formed as one chain in the order of the serial code, and if the phases are separated by synchronizations, then
+the parallel result equals the serial one bit for bit, down to the signs of zeros. The equations of the cluster allow such a division. Their linear part is an
+arrowhead system, in which the strings touch the rest of the instrument only through the rows of the host. The work is therefore cut by rows, everything that
+crosses the rows stays serial on the audio thread, and completion counts separate the phases.
+
+The first schedule built in this way meets three times in every sample. It has reproduced the serial step without a difference in every scene of the test library,
+at 1 to 8 participants, and because the two must agree in every bit, a defect shows itself at the first sample and quantity that it affects. What limits its speed is
+the work that remains serial. For typical playing 4 participants should suffice on today's board. In loud chords the contact solve is the limit, and it has to be
+shortened before more threads can help. How the threads are woken, how they claim their work and how they wait for one another is the subject of the next chapter.
+
+% ---------------------------------------------------------------------------------------------------
+\begin{notes}
+The chapter follows ADR-0003, ``Parallel engine: multi-core and SIMD from the math up'', accepted on 7 December 2026, through its sections 1 to 4, 6, 9, 10, 12 and 15.
+The rule that a cluster contains no unit delay is DESIGN.md's and is worked out in ADR-0001. The code described is that of \code{main} at commit 328b571, of 21 December
+2026 \cite{pmengine}, and the work belongs to milestone M3, ``Piano v0''.
+
+\emph{The need for several cores} (Section~\ref{sec:exa-budget}). The targets of 25\% and 70\% are in the budget table of DESIGN.md, which asks for their revision after the
+benchmarks of M3. The period, the machine and the measured costs are in the header and in sections 1.1 and 3 of ADR-0003; PROGRESS.md also describes the machine. The
+sub-stepping of the top octave is step A6 of the piano's plan. The audio path was moved to double precision by a decision of 7 December 2026 (ADR-0003, section 2.1;
+PROGRESS.md, open question 23), and the factors by which the times grow are in section 3. The 32.48~$\mu$s were measured in the session of 18 to 19 December 2026, after steps
+P5a and P5b (open question 29). DESIGN.md had placed threads and SIMD backends in milestone M11. They were moved into M3, before the piano's builder (step A5), on 6 December
+2026, together with the rules about offline and live computation and about parts that do not fit in real time (ADR-0003, section 1.1; open question 22). The processor time and
+the two numbers of the budget are in section 8 of the ADR and were settled on 7 December 2026 as its question Q4; the values are to come from step A8.
+
+\emph{The meaning of exactness} (Section~\ref{sec:exa-exact}). Both levels, the accuracy gate, the excluded methods and the measurements of Table~\ref{tab:exa-level1}, whose rows are
+the options of questions Q7, Q8(a) and Q10, are in ADR-0003, section 2.1. Section 2.3 says what the number of threads changes, and section 2.6 defines the platform, which DESIGN.md
+also names where it promises deterministic renders. The rule for NaNs dates from 12 December 2026 (question 2(c) of step P5a) and the policy for Level~1 from 7 December 2026. The gate
+is step P1.6, divided into the double-double build with the measurement of its error (P1.6a) and the harness (P1.6b). The double-double type (P1.1b) waits for it on a branch, not yet
+verified (open question 26). The partial sums per participant are the mutant M1, in the entry on P3.3 in PROGRESS.md. The frozen copy of the serial step is step P1.2, and stored digests
+replace it from step A8. The comparison of offline renders is on the checklist of step A9, in section 9.2. That single-precision outputs can hide a difference is item 9 of section 2.4,
+and section 7.3 explains why the golden renders, test T20, cannot establish Level~0.
+
+\emph{The order of a sum} (Section~\ref{sec:exa-rule}). The rule and the table of reductions are in ADR-0003, section 2.2, the
+invariants in section 2.4, and the consequence for the strings in section 4.2; the form of a proposition is this guide's. The
+reductions of the code that are not in Table~\ref{tab:exa-reductions} are the sums of the sub-stepped keys, the energy that is
+discarded when a bank falls asleep, the impedance $Z_H$ of the rows, the distribution of the solver's efforts $e_S$ over the rows, the
+board's blocks of efforts, its elements and its audited dissipation, the chains of the output path, and the catch of a hammer by its
+backcheck. The ADR's table leaves them out as well, and it lists the terms of the cluster's energy with the strings before the banks
+and without the sub-stepped groups. Ours gives the order of the code (\code{Cluster::energy()}), which is the order that Level~0
+preserves. A note that brings the ADR to the code's orders was approved on 18 December 2026 as question 4(c) of the plan for P3 and is
+to be added with step P3.4. That each operation of the kernels rounds once is stated in \file{core/include/pm/simd/simd.hpp} under
+``Bits''.
+
+\emph{The sign of a zero} (Section~\ref{sec:exa-zeros}). The port-range unit that skips the padding is the mutant M23 of the plan for P3. The four-slot padding and the negated coefficients
+belong to step P5b and are described in ADR-0003, section 6.3, as amended on 13 December 2026, when they were also approved as changes of Level~1. The two zeros of \code{std::fmin} appeared
+under GCC~14 in the first run of continuous integration for P3.3 (pull request 19, at 3ef3453, on 21 December 2026). The entry on P3.3 in PROGRESS.md describes the case under ``CI's first
+run'', including the minimal copy tried on Compiler Explorer, and lists the \code{std::fmax} sites among the things to watch.
+
+\emph{The cost of one sample} (Section~\ref{sec:exa-start}). The measurements are in ADR-0003, section 3: the phases in 3.2, the independent and the serial work in 3.3, the contact solve in 3.4,
+Amdahl's model in 3.5, the prototypes in 3.6 and the synchronization in 3.7. The factor 1.13 is from the table in 3.5, while 3.4 rounds it to 1.1. The rows with the reduced path assume step P2.
+Step P1.5 is to repeat the measurements in double precision on a quiet machine.
+
+\emph{The parallel formulation} (Section~\ref{sec:exa-formulation}). The elimination is derived in ADR-0001, section 3.4, and read as a parallel structure in ADR-0003, section 4.1; the matrices
+$W$ and $Z$ are this guide's. The service that keeps $\mathcal M$ up to date is in ADR-0002, section 3.7, and the structure of the contacts in ADR-0003, section 4.5. The division by rows, the order
+of the strings and the balance of the parts are in section 4.2, where a participant owns a row for the whole sample; the claim for a single phase under S1 is item 1(f) of the note on the job
+protocol of 19 December 2026 in section 5.2. The number of rows as a quantity of the plan is requirement 2 of section 15, and the ports for each string come from ADR-0004. The three schedules are in
+section 4.3, and their four steps go back to ADR-0001. S2 is step P4, in which the choice between S1 and S2 will be made. The row identity of S3 was adopted on 7 December 2026 as question Q7, on the
+conditions given in the text. The passes of the sub-stepped keys are in sections 4.3 and 4.6, and the exact division of the board is in ADR-0004.
+
+Of the serial work (Section~\ref{sec:exa-serial}), the live set is in section 4.4 and is step P2; that the compression is not reset was settled as question Q11. The joint Newton iteration goes back to
+question Q11 of ADR-0002. The division of the law evaluations, to be measured in step P4, and the bordered form, approved as question Q10 for step A5 to decide, are in section 4.5. The sleep of the
+strings is step A4. Ticks and inputs are treated in section 4.8, the output path in 4.9 and the forms over several samples in 4.10. The rule against drift that these would break is in ADR-0001,
+section 3.4.
+
+\emph{The first schedule as built} (Section~\ref{sec:exa-s1}). The job path is step P3.3, merged as 224bb9d (pull request 19), in the vocabulary of ADR-0003, section 5.2. The two refinements that it
+leaves out are question 4(f) of the plan for P3, approved on 18 December 2026; the first belongs to step P4 and the second needs step P2. The trailing output units come with step P3.4. That workers take
+over the caller's floating-point control is rule R9 of the protocol, and that the arithmetic does not depend on the wait policy is item 7 of ADR-0003, section 2.4. The results of Leg~A, the mutants and
+the reviews are in the entry on P3.3 in PROGRESS.md, and \file{core/include/pm/junctions/cluster_job.hpp} gives the reasons why the bits agree under ``Why the bits are step()'s''. The ranges of
+Section~\ref{sec:exa-ranges} answer requirements 1 and 4 of section 15. The range kernels belong to step P3.5 and were merged as 86f4814 (pull request 18), with an entry of their own in PROGRESS.md; the
+units of the board are step P3.4.
+
+\emph{Vector instructions} (Section~\ref{sec:exa-simd}). The standard is in ADR-0003, section 2.5, and the rest in section 6: the limits of the kernels in 6.1, the changes of layout in 6.3, strings side
+by side in 6.4 and the combination with threads in 6.7. The changes that wait for the gate were approved on that condition as
+questions Q8(a), Q8(b) and Q9. The layer and the kernels for double precision were built in step P5a (190be64) and the changes of the
+layout in step P5b (b3aa86e), first those of Level~0 and then the two that change signs of zeros. The entries on these steps in
+PROGRESS.md give the factors 0.744, 0.985 and 0.980, and open question 29 the factor 0.711. A follow-up to P5b (38ca162) wrote the
+passes of the sub-stepped keys that are not being struck with the layer as well.
+
+\emph{Measured and expected cost} (Section~\ref{sec:exa-costs}). The session of record is to follow step P3.6 and to precede P4. Its
+conditions were settled on 20 December 2026 and are in the amendments to ADR-0003, section 7.5. It will run unattended on mains power,
+with all applications closed and no other job running but with the system's background indexing (Spotlight) left on, and every figure
+will be reported with the one-minute load and with its spread over interleaved rounds. The figures for one thread are in the entry on
+P3.3 in PROGRESS.md, and the later readings are those of the third round of review. The serial step becomes the job at $P = 1$ with
+step P1.2. The estimates are in section 10 of the ADR, and steps P1.5 and P4 are to replace them. ADR-0004, accepted on 7 December 2026
+with all ten of its questions answered as recommended, decided the ports for each string and Mindlin's count, which DESIGN.md has taken
+over in its lines on the bridge and the soundboard. Its question Q3 admits the forms of Level~1 one at a time. That scenes too heavy for
+real time are rendered offline follows from open question 22.
+
+\emph{Alternatives, later physics and the plan} (Sections~\ref{sec:exa-rejected} to~\ref{sec:exa-plan}). The table of alternatives is ADR-0003, section 12. The 13 requirements are in section 15; they were
+accepted on 7 December 2026 as question Q12, and the ADR with them. That P3 handles several clusters was decided on 14 December 2026 (the amendment to section 5.2; open question 28). It was tested in step
+P3.2, and the plan over real clusters is step P3.5. The steps are listed in section 9.1, whose amendment of 11 December 2026 changed their order (open question 26); the steps A4 to A9 come from ADR-0002. P3
+is divided in \file{artifacts/m3/p3/P3-plan.md}, a file that is not under version control, whose questions were decided on 18 December 2026 (open question 29). Question 3 keeps the serial step beside the job
+path until step P1.2, in departure from the single code path of ADR-0003, section 4.3. Question 4(a) allows the units of sub-stepped groups, which section 4.6 had given to the owners of the rows, and
+question 4(b), with the count corrected in the second review (follow-up B), gives the number of joins on the complete piano. Since 19
+December 2026 each part has been developed on a short-lived branch and merged when its checks had passed. The finished parts of P3 were
+merged as aaa1f50 (P3.1, pull request 9), 90fec46 (P3.2, pull request 10), 224bb9d (P3.3) and 86f4814 (the range kernels). The first runs of
+P3.3 in continuous integration called for five corrections, which concerned the function effects of Apple's clang~17, the sign of a zero under
+GCC, the coverage of T21 on machines with few cores, the memory needed to compile the tests with AddressSanitizer, and a bound in a test of the
+block pool that had counted blocks where it should have allowed time.
+\end{notes}
