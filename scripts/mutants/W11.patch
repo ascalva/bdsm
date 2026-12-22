@@ -1,0 +1,14 @@
+--- a/pools/workgroups/include/pm/pools/work_interval.hpp
++++ b/pools/workgroups/include/pm/pools/work_interval.hpp
+@@ -316,10 +316,9 @@
+     if (handle_ == Handle{}) return ENOENT;
+     Member& me = members_[index(w)];
+     const int error = traits_.join(handle_, me.token);
+-    if (error != 0) {
++    if (error != 0) {  // W11: a failed join counted, and taken for one that worked
+       bump(me.join_failures);
+       last_error_.store(error, std::memory_order_relaxed);
+-      return error;
+     }
+     bump(me.joins);
+     me.in.store(true, std::memory_order_release);
