@@ -24,7 +24,10 @@
 // policy; the P6 plan's P6.2), hooked where the mutant needs the hooks, under the mutant's tag with a "t"
 // ([M5t], [M6t], [M7t], [M8t], [M9t], [M14t], [M22at], [M22bt]): every mutant caught under SpinWait must be
 // caught there as well, so participant 0's timing (its counter reads and its records) orders nothing and
-// hides nothing. M22a's serial half and M6b (JobSlots alone) run no such policy.
+// hides nothing. The cases in which participant 0 waits on workers (M5t, M7t, M8t, M9t at P >= 3; M22bt) run
+// until such a wait was timed, or they fail: were every wait met within the lazy checks, they would run
+// SpinWait's loop alone and show nothing. In the others it runs every job alone, and waits past the lazy
+// checks only where a mutant hangs it. M22a's serial half and M6b (JobSlots alone) run no such policy.
 // PM_P3_JOBS sets the jobs per configuration, PM_P3_WATCHDOG_S the watchdog (the runner lowers it).
 #include <algorithm>
 #include <array>
@@ -32,6 +35,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -157,6 +161,10 @@ bool run_pool(const char* what, const Run& run, const Controls& controls, Covere
 
 constexpr auto kNothing = [](const auto& /*pool*/, const SynthJob& /*job*/) {};
 
+/// The waits TimedWith's records have timed in this process, of every participant 0 and job so far. Relaxed:
+/// a count, added to as each job's policy ends, which orders nothing.
+std::atomic<std::uint64_t> g_timed_waits{0};
+
 /// TimedSpin as the real-time pool's jobs run it, for TestPool, whose wait_ctx points at its own
 /// per-participant state and not at a WaitClock: the record is a member, one per participant and job,
 /// timed as the real-time pool times participant 0's (TimedSpin itself times that participant alone), with
@@ -169,6 +177,10 @@ class TimedWith {
   static constexpr bool kRealtime = true;  ///< TimedSpin's: it never blocks
   /// The hooks from wait_ctx, the timed spin on the member record.
   explicit TimedWith(void* wait_ctx) noexcept : hooks_(wait_ctx), spin_(armed(clock_)) {}
+  /// The job's timed waits, added to the process's count.
+  ~TimedWith() {
+    g_timed_waits.fetch_add(clock_.waits.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  }
   TimedWith(const TimedWith&) = delete;
   TimedWith& operator=(const TimedWith&) = delete;
   /// The hooks' advice.
@@ -207,6 +219,11 @@ using PoolTimedSpin = TimedWith<pm::pools::NoWaitHooks>;
 using HookedTimedSpin = TimedWith<TestHooks>;
 static_assert(pm::rt::WaitPolicy<PoolTimedSpin> && pm::rt::WaitPolicy<HookedTimedSpin>);
 
+/// Wait times participant 0's waits (TimedSpin's counterparts).
+template <class Wait>
+inline constexpr bool kTimesWaits =
+    std::is_same_v<Wait, PoolTimedSpin> || std::is_same_v<Wait, HookedTimedSpin>;
+
 // The configurations, each under a spin policy: SpinWait (or HookedSpinWait) and TimedSpin's counterpart.
 
 /// M5, M7, M8 and M9's: P = 2 to min(4, the cores), workers driving clusters and running trailing units.
@@ -220,12 +237,16 @@ void workers_drive_and_trail(const char* what) {
     run.jobs = env_int("PM_P3_JOBS", kTsan ? 60 : 150);
     run.seed = 500U + static_cast<unsigned>(p);
     // Workers drove a claimed cluster beside participant 0's (two drivers' counts at once: M7) and ran
-    // trailing or plain units (the sub-block path: M8, M9).
-    auto covered = [](const auto& /*pool*/, SynthJob& job) {
+    // trailing or plain units (the sub-block path: M8, M9); under TimedSpin a wait was timed too, but at P =
+    // 2, where participant 0 seldom waits past the lazy checks (once in 150 jobs here).
+    const std::uint64_t timed_before = g_timed_waits.load(std::memory_order_relaxed);
+    auto covered = [p, timed_before](const auto& /*pool*/, SynthJob& job) {
       const std::int64_t drove = job.cluster(1).driven_by_workers() + job.cluster(2).driven_by_workers();
       const std::int64_t trailed = job.trailer(0).by_workers + job.trailer(1).by_workers +
                                    job.trailer(2).by_workers + job.voice().by_workers;
-      return drove > 0 && trailed > 0;
+      const bool timed =
+          !kTimesWaits<Wait> || p == 2 || g_timed_waits.load(std::memory_order_relaxed) > timed_before;
+      return drove > 0 && trailed > 0 && timed;
     };
     run_pool<Wait>(what, run, Controls{}, covered, kNothing);
   }
@@ -314,10 +335,12 @@ void drivers_on_workers(const char* what) {
   run.jobs = env_int("PM_P3_JOBS", 100);
   run.seed = 2310;
   run.random_caps = false;
+  const std::uint64_t timed_before = g_timed_waits.load(std::memory_order_relaxed);
   run_pool<Wait>(
       what, run, c,
-      [](const auto&, SynthJob& job) {
-        return job.cluster(1).driven_by_workers() > 0 && job.cluster(2).driven_by_workers() > 0;
+      [timed_before](const auto&, SynthJob& job) {
+        const bool timed = !kTimesWaits<Wait> || g_timed_waits.load(std::memory_order_relaxed) > timed_before;
+        return job.cluster(1).driven_by_workers() > 0 && job.cluster(2).driven_by_workers() > 0 && timed;
       },
       kNothing);
 }

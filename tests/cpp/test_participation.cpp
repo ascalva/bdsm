@@ -20,14 +20,17 @@
 // real-time pool's tests do that); they cannot place a wait exactly at a threshold, or run 16,384 blocks
 // of holds in a test's time. Here each block's statistics are a plain value the test writes, so a rule's
 // every edge is reached in microseconds: the threshold's two sides (by one microsecond), the hold's last
-// block, the doubling at the 64th block after a restore and past it, the ceiling of the doubling, the
-// reset after 4,096 clean blocks, the way back from a cap of 1, where no block gives evidence, and the
-// blocks that must not count. The values are participation.hpp's
-// defaults, the P6 plan's provisional ones (its question 11(b)).
+// block, the doubling at the 64th test block after a restore or a step up and its absence at the 65th, the
+// ceiling of the doubling, the reset after 4,096 clean blocks, the way back from a cap of 1, where no block
+// gives evidence, a load that alternates light and heavy blocks, and the blocks that must not count. The
+// values are participation.hpp's defaults, the P6 plan's provisional ones (its question 11(b)).
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -68,6 +71,16 @@ BlockStats clean_block() {
   s.p0.job_excess_s = 0.0;
   s.p0.total_s = 200e-6;
   s.p0.waits = 12;
+  return s;
+}
+
+/// A clean block at P = p >= 2, its p - 1 workers admitted and joined at the start.
+BlockStats clean_block_at(int p) {
+  BlockStats s = clean_block();
+  s.participants = p;
+  s.wanted = s.admitted = s.joined = p - 1;
+  s.join_s.fill(-1.0);
+  for (int w = 1; w < p; ++w) s.join_s[static_cast<std::size_t>(w)] = 10e-6;
   return s;
 }
 
@@ -126,10 +139,11 @@ TEST_CASE("stall detector: the threshold's two sides, by site; never on the tota
 }
 
 // Claim: a firing holds the cap at 1 for 64 blocks of any kind, then restores it; a firing within 64
-// blocks of a restore doubles the hold, up to 16,384; one later than that keeps the hold as it is; 4,096
-// clean evidence blocks at the restored cap reset it to 64; the cap is the ceiling given whenever it is
-// not held. Method: one detector, fed firing and clean blocks in the order of each claim, its hold and cap
-// read after each.
+// blocks of a restore doubles the hold, up to 16,384 (at the 64th it still does, at the 65th no more); one
+// later than that keeps the hold as it is; 4,096 clean evidence blocks at the restored cap reset it to 64;
+// the cap is the ceiling given whenever it is not held. Method: one detector, fed firing and clean blocks
+// (all at P = 4, so every evidence block is a test block) in the order of each claim, its hold and cap read
+// after each; a fresh detector for each side of the 64th block.
 TEST_CASE("stall detector: the hold and its probe, the doubling to its ceiling, the reset after clean blocks",
           "[participation][stall]") {
   StallDetector d;
@@ -175,6 +189,66 @@ TEST_CASE("stall detector: the hold and its probe, the doubling to its ceiling, 
   REQUIRE_FALSE(d.after_block(ok, kPeriodS));
   CHECK(d.hold() == 64);
   CHECK(d.firings() == 14);
+  // 5. The edge: the 64th block after the restore fires, a repeat; the 65th, none.
+  for (const auto& [clean, hold] : {std::pair{63, 128U}, std::pair{64, 64U}}) {
+    INFO(clean << " clean blocks between the restore and the firing");
+    StallDetector e;
+    REQUIRE(e.after_block(bad, kPeriodS));
+    while (e.held()) e.after_block(one, kPeriodS);
+    for (int b = 0; b < clean; ++b) REQUIRE_FALSE(e.after_block(ok, kPeriodS));
+    REQUIRE(e.after_block(bad, kPeriodS));
+    CHECK(e.hold() == hold);
+  }
+}
+
+// Claim: only test blocks (at least the participants of the block that fired last) count toward a repeat
+// and toward the reset, so the backoff works under threads on demand, whose light blocks run below the cap:
+// however many light blocks follow a restore, the next firing of a heavy one doubles the hold; clean light
+// blocks never reset it; a firing with fewer participants than the last one's is another stall and keeps
+// the hold. Were every block counted, as the P6 plan words it, the hold would seldom double. Method: by
+// hand at P = 4 and 2; then a front end's loop, 100 light blocks (P = 1, 2 or 3) for every 20 heavy ones (P
+// = the cap, 4), each heavy block a stall: 200,000 blocks fire at most 40 times (8 doublings, then once per
+// 16,384 blocks; with every block counted, 336 times, the hold at 512 at most).
+TEST_CASE("stall detector: light blocks neither use up the backoff nor reset it", "[participation][stall]") {
+  BlockStats bad = clean_block();
+  bad.p0.sample_longest_s = 1.0;
+  const BlockStats light = clean_block_at(2);
+  BlockStats light_bad = light;
+  light_bad.p0.sample_longest_s = 1.0;
+  auto until_restored = [](StallDetector& d) {
+    while (d.held()) d.after_block(single_block(), kPeriodS);
+  };
+  StallDetector d;
+  REQUIRE(d.after_block(bad, kPeriodS));
+  until_restored(d);
+  for (int b = 0; b < 1000; ++b) REQUIRE_FALSE(d.after_block(light, kPeriodS));
+  REQUIRE(d.after_block(bad, kPeriodS));
+  CHECK(d.hold() == 128);  // a repeat: the first block since the restore at P = 4
+  until_restored(d);
+  for (int b = 0; b < 5000; ++b) REQUIRE_FALSE(d.after_block(light, kPeriodS));
+  CHECK(d.hold() == 128);  // no reset: P = 4 has not been tested
+  // Another stall, at P = 2: the hold kept. From then on blocks at P = 2 test.
+  REQUIRE(d.after_block(light_bad, kPeriodS));
+  CHECK(d.hold() == 128);
+  until_restored(d);
+  REQUIRE(d.after_block(light_bad, kPeriodS));
+  CHECK(d.hold() == 256);
+  until_restored(d);
+  for (int b = 0; b < 4096; ++b) REQUIRE_FALSE(d.after_block(light, kPeriodS));
+  CHECK(d.hold() == 64);
+  // The front end's loop.
+  for (const int light_p : {1, 2, 3}) {
+    INFO("light blocks at P = " << light_p);
+    StallDetector loop;
+    for (int b = 0; b < 200000; ++b) {
+      const int p = std::min(b % 120 >= 100 ? 4 : light_p, loop.cap(4));
+      BlockStats s = p == 1 ? single_block() : clean_block_at(p);
+      if (p == 4) s.p0.sample_longest_s = 1.0;
+      loop.after_block(s, kPeriodS);
+    }
+    CHECK(loop.hold() == 16384);
+    CHECK(loop.firings() <= 40);
+  }
 }
 
 // ===========================================================================================================
@@ -246,11 +320,11 @@ TEST_CASE(
 
 // Claim: 8 bad blocks in the last 64 evidence blocks lower the cap by one (7 do not), and clear the
 // window; 256 evidence blocks later one step up is tried; a fall within 64 evidence blocks of that step
-// doubles the wait, up to 16,384 (waits longer than the reset's 4,096 run out first); 4,096 evidence
-// blocks at the raised cap without a fall reset it to 256; the cap never
-// falls below 1 and is never above the ceiling; blocks that are no evidence change nothing. Method: one
-// cap, fed bad and clean evidence blocks (and non-evidence among them), its steps and wait read after
-// each phase.
+// doubles the wait, up to 16,384 (at the 64th it still does, at the 65th no more); 4,096 evidence blocks at
+// the ceiling without a fall reset it to 256, and none do while a step is still down; the cap never falls
+// below 1 and is never above the ceiling; blocks that are no evidence change nothing. Method: one cap, fed
+// bad and clean evidence blocks (all at P = 4, so each is a test block, and non-evidence among them), its
+// steps and wait read after each phase; a fresh cap for each side of the 64th block.
 TEST_CASE("adaptive cap: the window, the step down and up, the doubling to its ceiling, the reset",
           "[participation][adaptive]") {
   AdaptiveCap a;
@@ -287,10 +361,36 @@ TEST_CASE("adaptive cap: the window, the step down and up, the doubling to its c
     REQUIRE(a.after_block(ok, kPeriodS) == 1);
   }
   CHECK(a.retry() == 16384);
-  // 4. 4,096 evidence blocks at the raised cap without a fall reset the wait.
-  for (int b = 0; b < 4096; ++b) REQUIRE(a.after_block(ok, kPeriodS) == 0);
+  // 4. Two steps down at the longest wait: each step up comes after a full wait, though more than 4,096
+  //    clean blocks pass at the cap between; then 4,096 at the ceiling reset the wait.
+  for (int fall = 0; fall < 2; ++fall) {
+    for (int b = 0; b < 7; ++b) REQUIRE(a.after_block(bad, kPeriodS) == 0);
+    REQUIRE(a.after_block(bad, kPeriodS) == -1);
+  }
+  CHECK(a.down() == 2);
+  for (const std::uint32_t left : {1U, 0U}) {
+    for (int b = 1; b < 16384; ++b) REQUIRE(a.after_block(ok, kPeriodS) == 0);
+    REQUIRE(a.after_block(ok, kPeriodS) == 1);
+    CHECK(a.down() == left);
+    CHECK(a.retry() == 16384);
+  }
+  for (int b = 0; b < 4095; ++b) REQUIRE(a.after_block(ok, kPeriodS) == 0);
+  CHECK(a.retry() == 16384);
+  REQUIRE(a.after_block(ok, kPeriodS) == 0);
   CHECK(a.retry() == 256);
-  // 5. Down to 1 and no further; never above the ceiling.
+  // 5. The edge: the 8th bad block is the 64th after the step up, a repeat; the 65th, none.
+  for (const auto& [clean, retry] : {std::pair{56, 512U}, std::pair{57, 256U}}) {
+    INFO(clean << " clean blocks between the step up and the 8 bad ones");
+    AdaptiveCap e;
+    for (int b = 0; b < 8; ++b) e.after_block(bad, kPeriodS);
+    for (int b = 0; b < 256; ++b) e.after_block(ok, kPeriodS);
+    REQUIRE(e.down() == 0);
+    for (int b = 0; b < clean; ++b) REQUIRE(e.after_block(ok, kPeriodS) == 0);
+    for (int b = 0; b < 7; ++b) REQUIRE(e.after_block(bad, kPeriodS) == 0);
+    REQUIRE(e.after_block(bad, kPeriodS) == -1);
+    CHECK(e.retry() == retry);
+  }
+  // 6. Down to 1 and no further; never above the ceiling.
   AdaptiveCap low;
   for (int fall = 0; fall < 6; ++fall) {
     for (int b = 0; b < 8; ++b) low.after_block(bad, kPeriodS);
@@ -361,6 +461,31 @@ TEST_CASE("adaptive cap: at a cap of one the wait still ends, and the step up is
   none.admitted = none.joined = 0;
   for (int b = 0; b < 1000; ++b) REQUIRE(a.after_block(none, kPeriodS) == 0);
   CHECK(a.down() == 1);
+}
+
+// Claim: only test blocks (at least the participants of the block that lowered the cap last) count toward a
+// repeat, so the wait backs off under threads on demand too: a worker that is always absent at P = 4, in a
+// load of 100 light blocks for every 20 heavy ones, makes the cap fall ever more rarely, whatever P the
+// light blocks have. Were every evidence block counted, as the P6 plan words it, the wait would stay at 256
+// (light blocks at P = 2 or 3). Method: a front end's loop, a ceiling of 4, light blocks at P = 1, 2 or 3,
+// heavy ones at the cap, bad whenever they run at 4: in 200,000 blocks the cap falls at most 40 times (556
+// with every evidence block counted), and the wait reaches 16,384.
+TEST_CASE("adaptive cap: light blocks do not use up the backoff", "[participation][adaptive]") {
+  for (const int light_p : {1, 2, 3}) {
+    INFO("light blocks at P = " << light_p);
+    AdaptiveCap a;
+    for (int b = 0; b < 200000; ++b) {
+      const int p = std::min(b % 120 >= 100 ? 4 : light_p, a.cap(4));
+      BlockStats s = p == 1 ? single_block() : clean_block_at(p);
+      if (p == 4) {
+        s.joined = 2;
+        s.absent = 1;
+      }
+      a.after_block(s, kPeriodS);
+    }
+    CHECK(a.retry() == 16384);
+    CHECK(a.lowered() <= 40);
+  }
 }
 
 // Claim: a narrower window counts only its own blocks (the rules' window clamped into 1 .. 64). Method: a

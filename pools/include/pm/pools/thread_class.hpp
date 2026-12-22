@@ -23,13 +23,14 @@
 //            on every platform: the bounds at 0-8,192 samples and 44.1-96 kHz, its four regimes),
 //            "thread classes: time constraints for 0 to 8,192 samples at 44.1, 48 and 96 kHz, declared and
 //            read back" (macOS), "thread classes: a thread's time constraint copied to the workers through
-//            their ports" (macOS), "thread classes: SCHED_FIFO refused without privilege: class_unmatched"
-//            and its smoke with the limit raised (Linux), and the mutants W10 and W10b (scripts/mutants:
-//            the clamp without its 50 ms cap, and without its 50 us floor); static: none of the functions
-//            that make system calls is declared nonblocking, so -Wfunction-effects rejects a call from a
-//            nonblocking function; convention: off the audio thread, and ScopedInteractiveQos only on a
-//            thread lent for a render (pmcore's caller), never on a plugin host's thread (nothing checks
-//            either).
+//            their ports" (macOS), "thread classes, Linux: the reset-on-fork flag beside a policy does not
+//            hide the class", "realtime pool, Linux: SCHED_FIFO refused without privilege
+//            (class_unmatched), matched with it" (both with SCHED_FIFO in CI's step that raises the limit),
+//            and the mutants W10 and W10b (scripts/mutants: the clamp without its 50 ms cap, and without its
+//            50 us floor); static: none of the functions that make system calls is declared nonblocking, so
+//            -Wfunction-effects rejects a call from a nonblocking function; convention: off the audio
+//            thread, and ScopedInteractiveQos only on a thread lent for a render (pmcore's caller), never on
+//            a plugin host's thread (nothing checks either).
 // SEE:       ADR-0003 5.6 (the scheduling-class rule; time constraints on macOS, SCHED_FIFO on Linux), 5.7
 //            (pmrender's workers at user-interactive QoS), 5.8 (stacks touched before the first block) and
 //            5.2's P6 note of 2026-12-20, items (c) (the caller's values, clamped) and (f) (class
@@ -304,9 +305,22 @@ struct OwnClass {
   bool realtime = false;  ///< a real-time policy: macOS time constraint set; Linux SCHED_FIFO or SCHED_RR
   int qos = 0;            ///< macOS: the QoS class (qos_class_t: 0x21 user-interactive, 0 unspecified)
   int qos_relative = 0;   ///< macOS: the QoS's relative priority (0 or below)
-  int policy = 0;         ///< pthread_getschedparam's policy (SCHED_OTHER, SCHED_FIFO, ...)
+  int policy = 0;         ///< pthread_getschedparam's policy (SCHED_OTHER, SCHED_FIFO, ...: plain_policy)
   int priority = 0;       ///< pthread_getschedparam's priority
 };
+
+/// `policy` as pthread_getschedparam gives it, without Linux's SCHED_RESET_ON_FORK. The kernel returns that
+/// flag in the policy's own value, for a thread whose children are not to inherit its real-time class, so a
+/// SCHED_FIFO thread that carries it would compare unequal to SCHED_FIFO and read as an ordinary one. Hosts'
+/// audio threads do carry it: rtkit, which hands real time to desktop programs, asks for the flag first.
+/// Elsewhere there is no such flag.
+[[nodiscard]] constexpr int plain_policy(int policy) noexcept {
+#if defined(__linux__)
+  return policy & ~SCHED_RESET_ON_FORK;
+#else
+  return policy;
+#endif
+}
 
 #if defined(__APPLE__)
 /// macOS: whether the calling thread has a time-constraint policy (real time). thread_policy_get
@@ -330,7 +344,7 @@ struct OwnClass {
   int policy = 0;
   sched_param param{};
   if (pthread_getschedparam(pthread_self(), &policy, &param) == 0) {
-    c.policy = policy;
+    c.policy = plain_policy(policy);
     c.priority = param.sched_priority;
   }
 #if defined(__APPLE__)
@@ -577,13 +591,14 @@ namespace thread_class_detail {
 struct CallerClass {
   ThreadClass cls = ThreadClass::interactive;  ///< realtime: a time constraint (macOS), FIFO or RR (Linux)
   TimeConstraint constraint{};                 ///< macOS: the caller's own values, unclamped, Mach ticks
-  int policy = 0;                              ///< Linux: its policy (SCHED_FIFO or SCHED_RR if real time)
-  int priority = 0;                            ///< Linux: its priority (a hint: PL8 in the P6 plan)
+  int policy = 0;    ///< Linux: its policy, plain_policy's (SCHED_FIFO or SCHED_RR if real time)
+  int priority = 0;  ///< Linux: its priority (a hint: PL8 in the P6 plan)
 };
 
 /// The class of thread `t`, read through its port or handle: macOS, real time if it has a time
-/// constraint, with its values; Linux, real time under SCHED_FIFO or SCHED_RR, with its policy and
-/// priority; interactive otherwise (whatever its QoS or nice value). Off the audio thread.
+/// constraint, with its values; Linux, real time under SCHED_FIFO or SCHED_RR, with its policy (plain_policy:
+/// what set_fifo takes) and priority; interactive otherwise (whatever its QoS or nice value). Off the audio
+/// thread.
 [[nodiscard]] inline CallerClass read_thread_class([[maybe_unused]] ThreadHandle t) noexcept {
   CallerClass c;
 #if defined(__APPLE__)
@@ -592,9 +607,9 @@ struct CallerClass {
   int policy = 0;
   sched_param param{};
   if (pthread_getschedparam(t, &policy, &param) == 0) {
-    c.policy = policy;
+    c.policy = plain_policy(policy);
     c.priority = param.sched_priority;
-    if (policy == SCHED_FIFO || policy == SCHED_RR) c.cls = ThreadClass::realtime;
+    if (c.policy == SCHED_FIFO || c.policy == SCHED_RR) c.cls = ThreadClass::realtime;
   }
 #endif
   return c;

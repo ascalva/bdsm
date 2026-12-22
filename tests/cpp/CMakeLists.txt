@@ -244,8 +244,8 @@ if(PM_PYTHON3)
   endforeach()
   # W8, begin_block's wake outside RealtimeOff: RealtimeSanitizer reports its futex call on Linux, where it
   # intercepts syscall (on macOS it does not intercept __ulock_wake). So in a Linux rtsan build W8 is built
-  # with the real build and its case runs as an expected failure (WILL_FAIL, the sanitizer told not to
-  # abort, its report the pass condition), as M6a's runs in the tsan label.
+  # with the real build, and ctest runs its case, which passes only if the sanitizer reports (the report is
+  # the pass condition; the sanitizer is told not to abort, so that the case runs to its end).
   if("realtime" IN_LIST PM_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     pm_add_mutant(W8 test_realtime_pool.cpp ALL)
     add_test(NAME mutant_W8_wake COMMAND mutant_W8 "[W8]")

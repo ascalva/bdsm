@@ -8,11 +8,11 @@
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
 #   twin's bits; the watchdog) and under ThreadSanitizer. P3.2's run once more under TimedSpin, the
 #   real-time pool's policy (the P6 plan's P6.2; the tags with a "t"): caught there as under SpinWait, they
-#   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row marked "pass" is a control the mutant must
-#   pass: P3.3's M1 and M2 at P = 1, M3 with an IEEE caller, and M18 and M19, which change code both the
-#   serial step and the job path call, so Leg A passes them and only Leg B (scripts/level0/run.sh with the
-#   patch applied to a copy of the tree) sees them. A T21 run that fails names its first difference (its
-#   "[t21-mut]" report line), which the table keeps;
+#   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row
+#   marked "pass" is a control the mutant must pass: P3.3's M1 and M2 at P = 1, M3 with an IEEE caller, and
+#   M18 and M19, which change code both the serial step and the job path call, so Leg A passes them and only
+#   Leg B (scripts/level0/run.sh with the patch applied to a copy of the tree) sees them. A T21 run that
+#   fails names its first difference (its "[t21-mut]" report line), which the table keeps;
 # - the block pool's, W, change pools/include/pm/pools/block_pool.hpp and are built from
 #   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6]), which
 #   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
@@ -115,8 +115,7 @@ ROWS=(
   "W5|dev|[W5]|every cap, up to min(8, cores) (spin) and 8 (offline)|BlockPool<SpinWait> and OfflinePool|a cap one smaller published than run() was given (G1)||30"
   "W6a|dev|[W6]|min(4, cores) (spin) and 4 (offline), three forks each|BlockPool<SpinWait> and OfflinePool|a dead pool's quiesce() waits for its workers||90"
   "W6b|dev|[W6]|min(4, cores) (spin) and 4 (offline), three forks each|BlockPool<SpinWait> and OfflinePool|a dead pool's stop() runs a live one's: the word moved, a wake, the joins||90"
-  "W8|dev|[W8]|min(3, cores), every worker parked before each block|RealtimePool<TimedSpin>|begin_block's wake outside RealtimeOff: seen only by RealtimeSanitizer on Linux (ctest's mutant_W8_wake, CI's rtsan job), so this plain build must pass it|pass"
-  "W9|dev|[W9]|4 (worker 2's class calls made to fail)|RealtimePool<TimedSpin, TestHolds>|a worker whose class call failed still admitted (every running worker, once not pending)"
+  "W9|dev|[W9]|min(4, cores), 3 at least (one worker's class calls made to fail)|RealtimePool<TimedSpin, TestHolds>|a worker whose class call failed still admitted (every running worker, once not pending)"
   "W10|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 ms ceiling on the computation"
   "W10b|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 us floor (the constraint's and the computation's)"
 )
