@@ -1,14 +1,15 @@
 """The mutants' patches (scripts/mutants): the protocol's and the cluster's job path's (the P3 plan,
-P3.2 and P3.3) and the block pools' (the P6 plan, P6.1 and P6.2).
+P3.2 and P3.3) and the block pools' (the P6 plan, P6.1 to P6.3).
 
 Each mutant is a patch the build applies to a copy of the header it changes
 (scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's pm_add_mutant): every hunk
 exactly at the lines it names, no offset and no fuzz. The protocol's mutants (M) change the core:
 P3.2's the job protocol's headers (core/include/pm/rt/), P3.3's the cluster's job path and the code
 both paths call (core/include/pm/junctions/) and the protocol's join and floating-point copy. The
-block pools' (W, the P6 plan's P6.1 and P6.2) change pools/include/pm/pools/block_pool.hpp and, from
-P6.2 on, thread_class.hpp. Only M6a's binary is in the default build (its expected failure is in the
-tsan label), and W8's in a Linux rtsan build (ctest runs it there: only that build sees it);
+block pools' (W, the P6 plan's P6.1 to P6.3) change pools/include/pm/pools/block_pool.hpp, from P6.2
+on thread_class.hpp, and from P6.3 on the workgroups' headers (pools/workgroups, macOS only). Only
+M6a's binary is in the default build (its expected failure is in the tsan label), W8's in a Linux
+rtsan build and W15's in a macOS one (ctest runs them there, where the sanitizer sees them);
 scripts/mutants/run.sh builds and runs the others, its table. So these checks keep every patch
 fitted to the tree: a change to a line a patch touches fails here, before any mutant is built
 against other code, until the patch is regenerated.
@@ -33,16 +34,26 @@ NAMES = (
     *("M1", "M2", "M3", "M4", "M11", "M12a", "M12b", "M13", "M15", "M16", "M18", "M19"),  # P3.3's
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
     *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
+    *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
 )
 # Not in the table: the builds it uses (dev, tsan) have no target for these; ctest runs them, under
 # this test's name, in the one build that can see the mutation.
 CTEST_ONLY = {"W8": "mutant_W8_wake"}
+# In the table and in ctest: the table's run sees the audio thread release a workgroup, ctest's (a
+# macOS rtsan build) the free that follows.
+CTEST_TOO = {"W15": "mutant_W15_free"}
 # The headers each family may change: the protocol's mutants (M) the core's rt/ headers and, from
 # P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call); the pools'
-# (W) the block pool's header and, from P6.2 on, the workers' class header (the clamp).
+# (W) the block pool's header, from P6.2 on the workers' class header (the clamp), and from P6.3 on
+# the private interval's and the workgroup ring's.
 ALLOWED = {
     "M": ("core/include/pm/rt/", "core/include/pm/junctions/"),
-    "W": ("pools/include/pm/pools/block_pool.hpp", "pools/include/pm/pools/thread_class.hpp"),
+    "W": (
+        "pools/include/pm/pools/block_pool.hpp",
+        "pools/include/pm/pools/thread_class.hpp",
+        "pools/workgroups/include/pm/pools/work_interval.hpp",
+        "pools/workgroups/include/pm/pools/workgroup_ring.hpp",
+    ),
 }
 
 
@@ -59,7 +70,7 @@ def test_every_mutant_named_by_the_table_has_its_patch() -> None:
     for name in NAMES:
         assert (f'"{name}|' in table) == (name not in CTEST_ONLY), name
         assert name in build, name
-    for test in CTEST_ONLY.values():
+    for test in (*CTEST_ONLY.values(), *CTEST_TOO.values()):
         assert f"add_test(NAME {test} " in build, test
 
 

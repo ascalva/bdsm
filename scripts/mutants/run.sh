@@ -18,10 +18,14 @@
 #   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
 #   W2, the fence pairing that ThreadSanitizer does not model, under ThreadSanitizer too. The real-time
 #   pool's (P6.2): W9 of block_pool.hpp and W10, W10b of pools/include/pm/pools/thread_class.hpp, built from
-#   tests/cpp/test_realtime_pool.cpp, each failing its tagged case ([W9], [W10]) in a plain build. Not in
-#   this table: W7, a compile that must fail (ctest's mutant_W7_compile, in every build), and W8, the wake
-#   outside RealtimeOff, which only RealtimeSanitizer on Linux sees (ctest's mutant_W8_wake in a Linux
-#   rtsan build, CI's rtsan job: an expected failure, as M6a's).
+#   tests/cpp/test_realtime_pool.cpp, each failing its tagged case ([W9], [W10]) in a plain build. The
+#   workgroups' (P6.3, macOS only): W11 and W16 of pools/workgroups/include/pm/pools/work_interval.hpp and
+#   W12 and W15 of workgroup_ring.hpp beside it, built from tests/cpp/test_workgroups.cpp, each failing its
+#   tagged cases on the pretend libdispatch. Not in this table: W7, a compile that must fail (ctest's
+#   mutant_W7_compile, in every build); W8, the wake outside RealtimeOff, which only RealtimeSanitizer on
+#   Linux sees (ctest's mutant_W8_wake in a Linux rtsan build, CI's rtsan job: an expected failure, as
+#   M6a's); and W15's second half, the free itself on real workgroups (ctest's mutant_W15_free in a macOS
+#   rtsan build, CI's macos-pools job).
 # Neither the core nor the pools carry a mutant switch. The real headers' checks must pass in both builds
 # (the controls).
 #
@@ -119,6 +123,14 @@ ROWS=(
   "W10|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 ms ceiling on the computation"
   "W10b|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 us floor (the constraint's and the computation's)"
 )
+if [ "$(uname -s)" = Darwin ]; then # the workgroups are macOS's
+  ROWS+=(
+    "W11|dev|[W11]|min(4, cores) (every set of failing joins)|RealtimePool<TimedSpin>, its workgroups on fakes|a failed join taken for one that worked: the driver chosen without checking its join"
+    "W12|dev|[W12]|1 worker stepped, then min(4, cores)|the ring stepped; RealtimePool<TimedSpin>, on fakes|a slot reclaimed while a worker is in it"
+    "W15|dev|[W15]|none (the ring stepped on one thread)|the ring stepped, on fakes|the workgroup a delivery replaces released in push(), on the audio thread"
+    "W16|dev|[W16]|2|RealtimePool<TimedSpin>, its workgroups on fakes, their clock 10 s behind the counter|the interval's start stamped with counter_now()"
+  )
+fi
 
 build_target() { # build target -> status
   cmake --build "build/$1" --target "$2" > "$LOGS/build-$2-$1.log" 2>&1
@@ -161,8 +173,10 @@ declare -a TABLE=()
 status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
+CONTROLS=(test_mutants test_executor test_t21_mutants test_block_pool test_realtime_pool)
+[ "$(uname -s)" = Darwin ] && CONTROLS+=(test_workgroups)
 for b in dev tsan; do # the controls: the real headers' checks pass
-  for t in test_mutants test_executor test_t21_mutants test_block_pool test_realtime_pool; do
+  for t in "${CONTROLS[@]}"; do
     if ! build_target "$b" "$t"; then
       echo "control $t ($b): build failed ($LOGS/build-$t-$b.log)"; status=1; continue
     fi
@@ -170,6 +184,7 @@ for b in dev tsan; do # the controls: the real headers' checks pass
     [ "$t" = test_executor ] && spec="[slots]"
     [ "$t" = test_block_pool ] && spec="[W1],[W2],[W3],[W4],[W5],[W6]" # the cases the W mutants must fail
     [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10]"
+    [ "$t" = test_workgroups ] && spec="[W11],[W12],[W15],[W16]"
     log="$LOGS/control-$t-$b.log"
     TSAN_OPTIONS="abort_on_error=0" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
     rc=$?

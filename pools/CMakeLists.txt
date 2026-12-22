@@ -5,7 +5,7 @@
 # pools are built from: the machine's topology, the workers' thread classes and the fork guard; and the
 # pools (P6.1, P6.2): block_pool.hpp, with timed_spin.hpp and participation.hpp. The tests use them now;
 # pmcore, pmrender and the plugin later (P6.5, P6.6). Not on the Cortex-M7 (the top-level file adds it
-# only outside PM_EMBEDDED).
+# only outside PM_EMBEDDED). On macOS a second target, pm::pools_workgroups, below.
 add_library(pm_pools INTERFACE)
 add_library(pm::pools ALIAS pm_pools)
 target_include_directories(pm_pools INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
@@ -23,4 +23,10 @@ add_library(pm_pools_header_check OBJECT header_check.cpp)
 target_link_libraries(pm_pools_header_check PRIVATE pm_pools pm_warnings pm_core_rules)
 if(PM_HAS_WFUNCTION_EFFECTS)
   target_compile_options(pm_pools_header_check PRIVATE -Werror=function-effects)
+endif()
+
+# The real-time pool's macOS workgroups: a target of its own, pm::pools_workgroups, since it links a
+# framework (workgroups/CMakeLists.txt says why). Elsewhere the pools have no workgroups.
+if(APPLE)
+  add_subdirectory(workgroups)
 endif()
