@@ -1791,17 +1791,20 @@ struct FuzzExecutors {
   }
 };
 
-/// The binding fuzz (the test's comment): `steps` random operations on PlanScene twins, a serial
-/// and a job-path one (its board split 4 x 3 at first, two of its strings split and one a unit: kFuzzForms),
-/// with executors ex (and the pool, when not null);
-/// every refusal as documented and leaving the job-path twin as it was, every job the serial twin's
-/// bits, the hooks checked per job. tick() feeds the watchdog.
+/// The forms the fuzz asks of its job-path twin's strings at first: two split, one a unit of its own.
 const std::vector<StringForm> kFuzzForms = {{1, false, 2, 2}, {8, false, 2, 1}, {9, true, 1, 1}};
+/// Its board's first split, and the range room its capacity has beside the strings'. At namespace scope: a
+/// constexpr pair local to the function template, read from a lambda, is an internal error of GCC 14's.
+constexpr std::pair<int, int> kFuzzSplit{4, 3};
+
+/// The binding fuzz (the test's comment): `steps` random operations on PlanScene twins, a serial and a
+/// job-path one (its board split as kFuzzSplit at first, its strings as kFuzzForms), with FuzzExecutors' (the
+/// pool among them, when not null); every refusal as documented and leaving the job-path twin as it was,
+/// every job the serial twin's bits, the hooks checked per job. tick() feeds the watchdog.
 template <class T, class Pool, class Tick>
 FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   constexpr int kBound = 8;
   constexpr int kExtra = 3;
-  constexpr std::pair<int, int> kSplit{4, 3};  // the ranges b's capacity has room for, and its first split
   std::mt19937 rng(seed);
   const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
   // The splits' numbers come from a generator of their own: the other operations are the ones the fuzz
@@ -1810,8 +1813,8 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   const auto split_draw = [&split_rng](int n) {
     return static_cast<int>(split_rng() % static_cast<unsigned>(n));
   };
-  std::pair<int, int> asked = kSplit;  // the split asked of b's board last
-  std::pair<int, int> built = kSplit;  // the split b's plan was built with
+  std::pair<int, int> asked = kFuzzSplit;  // the split asked of b's board last
+  std::pair<int, int> built = kFuzzSplit;  // the split b's plan was built with
   // The same for b's strings, the extra ones' places included; their capacity's room beside the board's.
   const std::pair<int, int> string_room = pmtest::plan::range_room(kFuzzForms);
   const auto first_forms = [] {
@@ -1826,7 +1829,8 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   const auto fits = [&](std::pair<int, int> board, const std::vector<StringForm>& f) {
     std::pair<int, int> sum = pmtest::plan::range_room(f);
     if (board != std::pair{1, 1}) sum = {sum.first + board.first, sum.second + board.second};
-    return sum.first <= kSplit.first + string_room.first && sum.second <= kSplit.second + string_room.second;
+    return sum.first <= kFuzzSplit.first + string_room.first &&
+           sum.second <= kFuzzSplit.second + string_room.second;
   };
   FuzzExecutors<Pool> ex;
   ex.pool = pool;
@@ -1834,7 +1838,7 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   auto a = std::make_unique<PlanScene<T>>();
   auto b = std::make_unique<PlanScene<T>>();
   a->build(kBound, true, kExtra);
-  b->set_split(kSplit.first, kSplit.second);
+  b->set_split(kFuzzSplit.first, kFuzzSplit.second);
   b->set_forms(kFuzzForms);
   b->build(kBound, true, kExtra);
   HookLog log;
@@ -1848,10 +1852,10 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
     a = std::make_unique<PlanScene<T>>();
     b = std::make_unique<PlanScene<T>>();
     a->build(kBound, true, kExtra);
-    b->set_split(kSplit.first, kSplit.second);
+    b->set_split(kFuzzSplit.first, kFuzzSplit.second);
     b->set_forms(kFuzzForms);
     b->build(kBound, true, kExtra);
-    asked = built = kSplit;
+    asked = built = kFuzzSplit;
     asked_forms = built_forms = first_forms();
     bound_to = -1;
   };
@@ -2032,7 +2036,7 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       a->rebuild_cluster();
       b->rebuild_cluster();  // forgets the asks made since, then asks for the scene's own again
       REQUIRE_FALSE(b->cl().executor_bound());
-      asked = built = kSplit;
+      asked = built = kFuzzSplit;
       asked_forms = built_forms = first_forms();
       bound_to = -1;
       ++n.inits;
