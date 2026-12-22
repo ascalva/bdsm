@@ -1,0 +1,1824 @@
+% Chapter 6: the bridge, the soundboard and radiation. Sources: DESIGN.md ("Piano assembly",
+% "Conditioning and safety"); ADR-0001 3.4, 5.2, 9 (questions 5, 6, 13); ADR-0002 sections 4, 5,
+% 8.3, 9.2, 9.3, 10, 11; ADR-0004 (all); ADR-0005 (its notes on the board); PROGRESS.md (I5, I6, I7,
+% I8, A1, the wiring 1b1c45e and its review rounds, the double switch 80610cb, P3.3); the code at
+% 328b571 (core/include/pm/assemblies, resonators, output; core/src; bindings/python; tools/pmtools/fem).
+\chapter{The bridge, the soundboard and radiation}
+\label{chap:board}
+
+A vibrating string is thin, and it moves very little air. What we hear of a piano is mostly its
+soundboard. Each string pushes on the bridge, the bridge drives the board, and the board has enough area
+to set the air in motion. The engine takes this picture literally. Its strings do not radiate at all,
+and everything a listener hears of them has passed through the board.
+
+The path also runs the other way. The board moves the end of every string, and by doing so it takes
+energy from each partial, shifts its pitch a little, and couples every string to every other. The double
+decay of a piano note, the beating of a unison and sympathetic resonance all depend on it
+\cite{weinreich1977,fletcher1998,bank2003}. A model of the soundboard is therefore also a part of the
+model of the strings, and in this chapter we ask what both the strings and the listener need from it.
+
+We begin with the effect of a board on a single string. We then let the bridge move in two directions,
+because one does not account for the double decay, and compute the modes of a simple board in closed
+form. The bank that holds these modes ends at $f_N = 1.5$~kHz, far below the highest partials of the
+strings, and much of the chapter is about what should take the place of the modes above it. They can be
+replaced statistically, by a resistance at the bridge and a reverberator at the microphones, or they can
+all be computed.
+
+At the time of writing the first of these is built and the second is designed. The soundboard that the
+engine plays today is a simple plate, whose 227 modes up to $f_N$ are known in closed form, and we call
+it the \emph{board stand-in}. The strings drive it through a bridge of 16 segments, each of which moves
+along two axes. At each of the 32 ports that this makes, a damped element takes the place of the modes
+above $f_N$, and a network of delay lines supplies the sound that those modes would have radiated. All
+of this is tested, and Figure~\ref{fig:brd-path} shows how the parts are connected. The \emph{full modal
+board} is to replace the elements and the network. It will keep every mode of the plate up to
+$0.45\,\fs$ and give each string a pair of ports of its own on an explicit bridge.
+Section~\ref{sec:brd-full} describes its design, which has not yet been built.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  blk/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=10mm,
+    text width=27mm},
+  fut/.style={blk, dashed, text=black!70},
+  lab/.style={font=\footnotesize},
+  arr/.style={-{Stealth[length=2mm]}, semithick},
+  twa/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, semithick},
+  darr/.style={arr, dashed}]
+\node[blk] (str) at (0,0) {Strings\\(Chapter~\ref{chap:strings}),\\two polarizations};
+\node[blk] (brg) at (4.3,0) {Two-axis bridge\\16 segments $\times$ ($v$, $h$)\\32 host ports};
+\node[blk] (bank) at (8.6,0) {Board bank\\227 plate modes\\up to $f_N$ = 1.5~kHz};
+\node[blk] (rad) at (12.9,0) {Far-field\\radiation at two\\virtual mics};
+\node[blk] (el) at (4.3,-2.7) {32 Kelvin-Voigt\\elements, one per\\port (the high band)};
+\node[blk] (hp) at (8.6,-2.7) {Drive $\sqrt{R}\,\bar v$\\high-passed at $f_N$};
+\node[blk] (fdn) at (12.9,-2.7) {FDN tail\\32 delay lines};
+\node[draw, circle, inner sep=1pt] (sum) at (12.9,-4.9) {$+$};
+\node[blk] (out) at (8.6,-4.9) {Two channels\\$\times$ 0.36 FS/Pa\\(placeholder gain)};
+\node[fut] (lim) at (4.3,-4.9) {Engine facade:\\safety limiter};
+\node[fut] (case) at (12.9,-6.9) {Case bank and\\action impactors};
+\draw[twa] (str) -- node[lab, above] {force} node[lab, below] {velocity} (brg);
+\draw[twa] (brg) -- node[lab, above] {efforts} node[lab, below] {flows} (bank);
+\draw[twa] (brg) -- node[lab, right] {the same ports} (el);
+\draw[arr] (el) -- (hp);
+\draw[arr] (hp) -- (fdn);
+\draw[arr] (bank) -- node[lab, above] {$v_n$, $a_n$} (rad);
+\draw[arr] (rad.east) -- ++(0.45,0) |- (sum.east);
+\draw[arr] (fdn) -- node[lab, left] {taps $\times g_j$} (sum);
+\draw[arr] (sum) -- (out);
+\draw[darr] (out) -- node[lab, above] {A9} (lim);
+\draw[darr] (case) -- node[lab, left] {A5} (sum);
+\end{tikzpicture}
+\caption{The path from string to listener, as it is built for a single key (solid). The case and the
+limiter of the engine's facade (dashed) are built but do not yet lie on this path. The labels A5 and A9
+name the steps of the project's plan that will connect them, the assembly of the whole piano and the
+plugin on the physical engine. The design of Section~\ref{sec:brd-full} replaces the elements, the
+high-pass and the FDN, the feedback delay network of Section~\ref{sec:brd-highband-fdn}, by the board's
+own modes up to $0.45\,\fs$.}
+\label{fig:brd-path}
+\end{figure}
+
+% ===================================================================================================
+\section{The effect of the board on a string}
+\label{sec:brd-physics}
+
+Recall that a resonator meets the rest of the instrument at its ports, where it receives an effort and
+answers with a flow (Chapter~\ref{chap:modes}). On the board both are mechanical, a force [N] and a
+velocity [m/s], and a port is a point or a weighted region of its surface. Mode $n$ takes part in port
+$p$ through its weight $w_{pn}$, the value of the mode shape there. What a string feels at its end is
+the velocity with which the board answers its force. For a steady vibration at the angular frequency
+$\omega$ this answer is given by the \emph{mobility}, or admittance, $Y_{pq}(\omega)$ [s/kg], which is
+the flow at port $p$ per unit of effort at port $q$. The same effort drives all the modes, and their
+velocities add, so that
+\begin{equation}
+Y_{pq}(\omega) = \sum_n \frac{w_{pn}\,w_{qn}}{m_n}\,
+  \frac{\ii\omega}{\omega_n^2 - \omega^2 + 2\ii\sigma_n\omega} .
+\label{eq:brd-mobility}
+\end{equation}
+Here $m_n$ is the modal mass [kg], $\omega_n$ the angular frequency [rad/s] and $\sigma_n$ the decay
+rate [1/s] of mode $n$, whose $T_{60}$, the time in which it decays by 60~dB, is $3\ln 10/\sigma_n$. For
+the board a single number, the \emph{loss factor} $\eta$, sets the decay of every mode through $\sigma_n
+= \eta\,\omega_n/2$. The inverse of a mobility is an \emph{impedance} [kg/s].
+
+The two parts of the mobility at a string's own port affect the string in different ways. The real part,
+$\mathrm{Re}\,Y_{pp}$, is called the \emph{conductance}. It describes the velocity in phase with the
+force, and hence the power that the board absorbs: a force of amplitude $F$ at the frequency $\omega$
+feeds the board the mean power $\tfrac12|F|^2\,\mathrm{Re}\,Y_{pp}(\omega)$. What the board absorbs is
+lost to the string. If the coupling is weak, we may add this loss to the string's own, and the decay
+rate of its partial $n$ becomes
+\begin{equation}
+\sigma_n = b_1 + b_2\,\omega_n^2 + \frac{T_s}{L}\,(1 + Bn^2)\,\mathrm{Re}\,Y(f_n),
+\label{eq:brd-weak}
+\end{equation}
+where $b_1$ and $b_2$ are the string's loss coefficients, $T_s$ is its tension [N], $L$ its length [m]
+and $B$ its inharmonicity (Chapter~\ref{chap:strings}). The imaginary part absorbs no power. Through it
+the end of the string yields like a spring or resists like a mass, and the partial changes its
+frequency, to first order by $\delta\omega_n = -(T_s/L)(1 + Bn^2)\,\mathrm{Im}\,Y(\omega_n)$. A springy
+support, for which $\mathrm{Im}\,Y$ is positive, lowers the pitch, and a massive one raises it. Through
+the elements $Y_{pq}$ with $p \ne q$, finally, the force of one string moves the end of another.
+
+This allows us to compare the boards and bridges of this chapter before any sound is computed. We shall
+do so by one number for each partial, the conductance that the string sees at the partial's frequency
+where it lands on the bridge.
+
+\begin{keyidea}
+To a string, the board is a mobility at the point where the string lands. The real part of this mobility
+adds to the decay rate of each partial (Equation~\ref{eq:brd-weak}), the imaginary part shifts the
+partial's pitch, and the off-diagonal terms couple the strings to one another. Every choice discussed
+below, from the second axis of the bridge to the treatment of the modes above $f_N$, changes this
+mobility.
+\end{keyidea}
+
+% ===================================================================================================
+\section{The two-axis bridge}
+\label{sec:brd-bridge}
+
+\subsection{The need for a second axis}
+\label{sec:brd-bridge-why}
+
+A string vibrates in two polarizations, the \emph{vertical} one normal to the board and the
+\emph{horizontal} one parallel to it. As we saw in Section~\ref{sec:str-unison}, the hammer excites
+mainly the vertical polarization, which is coupled strongly to the bridge and decays fast. The
+horizontal one receives a small share of the blow, reaches the bridge through a different motion, and
+decays slowly. This is one reason why a note begins with a loud \emph{prompt sound} that dies away
+quickly and continues with a weaker \emph{aftersound} that lasts, and a model of the bridge has to allow
+for it.
+
+The simplest arrangement does not. Suppose that both polarizations are attached to the same degree of
+freedom of the bridge, as they were in the engine's first key, the vertical one with weight 1 and the
+horizontal one with the weight $\sqrt{0.1}$, so that it sees a bridge ten times less mobile. If their
+frequencies are equal, they can move in such a proportion that their forces on the bridge cancel. In
+this \emph{dark mode} the string vibrates while the board remains at rest, and the second stage of the
+decay vanishes from the output. A slight detuning destroys the cancellation, by the mechanism that
+Weinreich described \cite{weinreich1977}. With a difference of 0.3~cent the first key decayed in two
+stages, with a $T_{60}$ of 2.300~s at the beginning and of 13.164~s later, in the windows in which it
+was measured. The detuning, however, only conceals a defect of the model. In a real piano the two
+polarizations do not push on the same degree of freedom, since the bridge can move sideways as well as
+up and down. The bridge of the engine therefore has a separate degree of freedom for its horizontal
+motion.
+
+\subsection{Degrees of freedom and the board frame}
+\label{sec:brd-bridge-frame}
+
+The bridge of the stand-in is divided into 16 \emph{segments}, each of which moves as one piece. The
+strings rest on the \emph{cap} of the bridge, the strip at its top, and the cap of segment $k$ has two
+velocities, both of which are ports of the board bank. The first, $v_k$, is its velocity normal to the
+board. The second, $h_k$, is its velocity in the plane of the board along $\hat h_k = \hat z \times \hat
+s_k$, the direction perpendicular to the mean direction $\hat s_k$ of the segment's strings. The board
+thus offers the strings $H = 32$ ports to attach to. Since it is the host of the strings in the sense of
+Chapter~\ref{chap:strings}, we call these ports its \emph{host rows}, and we number them $[v_0 \dots
+v_{15} \mid h_0 \dots h_{15}]$. The third direction, along the strings in the plane of the board, would
+carry their longitudinal motion and the effect of the \emph{down-bearing}, the small downward angle at
+which they cross the bridge. It is left to a later milestone and is not modeled here.
+
+Several signs must be chosen when a string pushes on a cap that sits above a plate, and an error in one
+of them is easily overlooked, because it changes little except the loudness of the aftersound. The code
+fixes all of them in one frame, which Figure~\ref{fig:brd-frame} shows. The axis $x$ runs along the
+strings from the agraffe toward the bridge, $y$ runs across them from A0 toward C8, and $z = x \times y$
+is the normal of the board. This normal points away from the strings, which in a grand piano means down,
+so the strings, the bridge caps and the lid are all on the $-z$ side. The deflection $w$ of the board and
+every vertical port velocity are counted along $+z$. If $\zeta$ is the coordinate along the normal,
+measured from the middle of the board, the cap sits at $\zeta = -\ell_k$, where the \emph{lever arm}
+$\ell_k$ is the height of the cap plus $h/2$, half the thickness $h$ of the board.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small, >={Stealth[length=2mm]}]
+  % the board; the picture's y points along -z (up, toward the strings)
+  \fill[black!8] (-4.2,-0.25) rectangle (4.2,0.25);
+  \draw (-4.2,-0.25) rectangle (4.2,0.25);
+  \draw[dashed] (-4.4,0) -- (4.4,0) node[right] {mid-surface, $\zeta = 0$};
+  \node[anchor=north west] at (-4.2,-0.3) {board, thickness $h$};
+  % the bridge and the string on its cap
+  \fill[black!20] (-0.65,0.25) rectangle (0.65,2.0);
+  \draw (-0.65,0.25) rectangle (0.65,2.0);
+  \node at (0,1.1) {bridge};
+  \fill (0,2.15) circle (0.13);
+  \node[anchor=east] at (-0.3,2.2) {string, end-on};
+  % the lever arm
+  \draw[<->] (1.1,0) -- (1.1,2.15);
+  \node[anchor=west, align=left] at (1.25,1.1) {$\ell_k$ = cap height $+\,h/2$\\the cap at $\zeta = -\ell_k$};
+  % rocking
+  \draw[->, very thick] (-0.45,2.75) -- (0.75,2.75);
+  \node[anchor=west] at (0.85,2.75) {the cap moves by $+\ell_k\nabla w$ when the board bends (rocking)};
+  % the axes
+  \draw[->, thick] (-3.9,2.7) -- (-3.9,1.6) node[below] {$+\hat z$};
+  \draw[->, thick] (-3.9,2.7) -- (-2.8,2.7) node[right] {$\hat h_k$};
+  \node[anchor=north west, align=left, font=\footnotesize] at (-3.6,1.95)
+    {$\hat h_k = \hat z\times\hat s_k$,\\$\hat s_k$ into the page};
+  % the hammer's push, at the strike point
+  \fill (2.9,3.45) circle (0.09);
+  \draw[->, very thick] (2.9,3.45) -- ++(75:1.0);
+  \node[anchor=east, align=right] at (2.75,3.85) {the hammer's push at the strike point:\\
+    $d = \cos\theta\,(-\hat z) + \sin\theta\,\hat h_k$};
+\end{tikzpicture}
+\caption{The board frame of \texttt{board\_frame.hpp}, in a cross-section across the strings (the
+tilt $\theta$ is drawn larger than the default $3.01^\circ$). The normal $\hat z$ points away from
+the strings, down in the picture; the cap sits a lever arm $\ell_k$ above the board's mid-surface.}
+\label{fig:brd-frame}
+\end{figure}
+
+\subsection{The rocking weights}
+\label{sec:brd-bridge-rocking}
+
+Four mechanisms contribute to the $2\times 2$ admittance of a segment. The board bends and carries the
+segment up and down, which is the vertical motion. As it bends it also tilts, and the bridge, which
+stands on it, tilts with it and moves its cap sideways. This \emph{rocking} gives a horizontal motion.
+The board can also move in its own plane, as a membrane, and the pins and the cap can yield. We model
+the first two and leave out the others. The in-plane motion is small, for an infinite plate at most
+1.0\%, 2.6\% and 10\% of the mean vertical conductance at 100~Hz, 262~Hz and 1~kHz. The pins and the cap
+yield like springs, which return the energy they take up, so they would not change the decay of any
+partial.
+
+With these two motions each mode has two weights at segment $k$, both averaged along the line $\Gamma_k$
+that the segment follows on the board:
+\begin{equation}
+w_{v_k n} = \frac{1}{|\Gamma_k|}\int_{\Gamma_k}\phi_n\,\dd s, \qquad
+w_{h_k n} = +\frac{s_r\,\ell_k}{|\Gamma_k|}\int_{\Gamma_k}\hat h_k\cdot\nabla\phi_n\,\dd s .
+\label{eq:brd-weights}
+\end{equation}
+The first is the average of the mode shape itself. The second follows from the kinematics of a thin
+plate, in which a point at the normal coordinate $\zeta$ moves in the plane by $-\zeta\,\nabla w$ when
+the board bends. For the cap, at $\zeta = -\ell_k$, this is $+\ell_k\nabla w$, and the horizontal port
+sees the component of the motion along $\hat h_k$. By reciprocity, a horizontal force on the cap drives
+the same modes of the board as a vertical one, but through their slopes. The factor $s_r$ is a global
+scale of the rocking and is set to 1. The lever arms are 29.5~mm for the treble bridge and 54.5~mm for
+the bass bridge. They follow from bridge heights of about 25 and 50~mm, which come from the writings of
+piano technicians, a secondary source, and serve as placeholders.
+
+The same modes carry both weights, so the two axes are coupled, and the coupling needs no parameter of
+its own. Let $y_{0,n}$ be the instantaneous admittance of mode $n$, the change of its end-of-step
+velocity per unit of effort (Chapter~\ref{chap:modes}). The cross term of a segment is then $Y_H(v_k,
+h_k) = \sum_n w_{v_kn} w_{h_kn} y_{0,n}$, and the admittance of the whole bridge is
+\begin{equation}
+Y_H = W\,\diag(y_{0,n})\,W^\mathsf{T} + \diag(y_{0,E}),
+\label{eq:brd-YH}
+\end{equation}
+where $W$ holds the weights, with a row for each port and a column for each mode, and the second term
+belongs to the one-port elements of the high band (Section~\ref{sec:brd-highband}). The first term is a
+Gram matrix with positive factors, as at the ports of every bank (Section~\ref{sec:mod-ports}), and a
+matrix of this form cannot make the bridge active.
+
+\begin{proposition}[Rocking is passive for any weights]
+For any real weights $W$ and $y_{0,n} > 0$, $y_{0,E} \ge 0$, the matrix $Y_H$ of
+Equation~\ref{eq:brd-YH} is symmetric positive semidefinite.
+\end{proposition}
+\begin{proof}
+For any vector $x$ over the ports, $x^\mathsf{T} Y_H x = \sum_n y_{0,n}\big(\sum_p w_{pn}x_p \big)^2 +
+\sum_E y_{0,E}\,x_E^2 \ge 0$, because the first sum is a sum of squares with positive coefficients and
+the second a diagonal form with non-negative ones.
+\end{proof}
+
+An error in the lever arms or in the plate can thus make the rocking too strong or too weak, but it can
+never make the instrument unstable. The strength itself can be compared with theory. For an infinite
+plate, the force and moment mobilities given by Cremer, Heckl and Petersson \cite{cremer2005} lead to a
+ratio $\kappa_h = \mathrm{Re}\,Y_{hh}/\mathrm{Re}\,Y_{vv}$ of about $\ell^2k^2/2$, where $k$ is the
+bending wavenumber. At the fundamental of C4 this is 0.073. Since $k^2$ is proportional to the
+frequency, the ratio should double with every octave. The following table gives the medians over the 16
+segments of the stand-in, for the modal part of the admittance alone.
+
+\begin{center}
+\begin{tabular}{lccccc}
+\toprule
+Band [Hz] & 50--100 & 100--200 & 200--400 & 400--800 & 800--1400 \\
+\midrule
+$\kappa_h$ & 0.019 & 0.052 & 0.111 & 0.224 & 0.388 \\
+median $|\rho|$ & 0.20 & 0.13 & 0.071 & 0.050 & 0.058 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The ratio $\kappa_h$ rises with the frequency about as predicted. The second row gives the
+correlation of the two axes, $\rho =
+\mathrm{Re}\,Y_{vh}/\sqrt{\mathrm{Re}\,Y_{vv}\,\mathrm{Re}\,Y_{hh}}$. The magnitude of the cross term,
+$|Y_{vh}|/|Y_{vv}|$, is 0.159 at C4.
+
+\subsection{The strings on the bridge}
+\label{sec:brd-bridge-landing}
+
+All the strings of a key land on one segment (Section~\ref{sec:brd-standin-bridges}). Each polarization
+of each string is a Craig-Bampton string of its own \cite{craig1968}, as described in
+Chapter~\ref{chap:strings}, and is attached with weight 1 to one host row, the vertical polarization to
+$v_k$ and the horizontal one to $h_k$. The velocity of a string's boundary equals the flow of its host
+row at all times, so all the strings of a segment share one velocity on each axis, and the energy that
+the board gains from a string is what the string loses (Section~\ref{sec:str-hosts}).
+
+The board sees each string as an impedance $Z_s$ at its end, and the strings see the board as the
+$32\times 32$ admittance $Y_H$. The change $\Delta$ of the host velocities over a step follows from the
+linear system that Chapter~\ref{chap:junctions} derives and solves,
+\begin{equation}
+(I + Y_H Z_H)\,\Delta = (f_\mathrm{free} - f)_H + Y_H\big(e_{J,H} - R_{0,H} - \hat G e_S\big),
+\qquad Z_H = \diag_h\Big(\sum_{s\in h} w_s^2 Z_s\Big),
+\label{eq:brd-host}
+\end{equation}
+whose other terms are defined there. What concerns us here is its structure. Rocking makes $Y_H$ dense,
+so the system does not separate into a vertical and a horizontal half, and a matrix that couples all the
+rows has to be factored. Some rows, however, may carry no strings. If we place them last, their columns
+in $Y_HZ_H$ are zero, the matrix $I + Y_HZ_H$ is block lower triangular, and only its first block, that
+of the rows with strings, needs a factor. We make this block symmetric by multiplying it by $Z_s^{1/2}$
+on the left and by $Z_s^{-1/2}$ on the right, where $Z_s$ now denotes the diagonal matrix of the
+impedances of these rows:
+\[
+S = I + Z_s^{1/2} Y_{ss} Z_s^{1/2} = LL^\mathsf{T} .
+\]
+The Cholesky factorization on the right doubles as a test of the board. For a passive host $Y_{ss}$ is
+positive semidefinite, and then every pivot of the factorization is at least 1. A host with a smaller
+pivot is refused when the instrument is prepared.
+
+The impedance of a string can change while it sounds, today when a damper comes to rest on it, and in a
+later milestone when its tension is changed. Such a change alters the system by a matrix of rank one, and
+the stored solution is then updated, as Section~\ref{sec:jun-host} explains, instead of being computed
+again.
+
+\subsection{The tilt of the hammer}
+\label{sec:brd-bridge-tilt}
+
+The blow of a hammer is never perfectly vertical. The model assumes that 95\% of its force acts
+vertically and 5\% horizontally, and it reads the two shares as a direction, $\tan\theta = 0.05/0.95$
+(Section~\ref{sec:jun-geometry}). The horizontal fraction $h_f$ lies in $[-1, 1]$, its sign tells to
+which side the hammer leans, and an odd function maps it to the angle:
+\begin{lstlisting}
+[[nodiscard]] inline double hammer_tilt_rad(double horizontal_fraction) noexcept {
+  const double a = std::fabs(horizontal_fraction);
+  return std::copysign(std::atan2(a, 1.0 - a), horizontal_fraction);
+}
+\end{lstlisting}
+The default $h_f = +0.05$ gives $\theta = 3.01^\circ$. The hammer pushes the string along $d =
+\cos\theta\,(-\hat z) + \sin\theta\,\hat h_k$, away from the board and toward $+\hat h_k$. In the row
+that describes its contact with the string, the hammer's own velocity has the coefficient 1, that of the
+string's vertical port $+\cos\theta$, and that of the horizontal port $-\sin\theta$.
+
+The sign of the tilt would be of no consequence if the polarizations moved independently. At each
+partial, however, they have nearly the same frequency and are coupled through the $2\times2$ admittance
+of the segment. They form a pair of modes, and both polarizations take part in each of the two. Let $x$
+and $y$ be the amplitudes of such a mode along $v$ and $h$. The push excites it with the amplitude
+$-x\cos\theta + y\sin\theta$, whose square is
+\[
+|x|^2\cos^2\theta + |y|^2\sin^2\theta - 2\,\mathrm{Re}(x\bar y)\sin\theta\cos\theta .
+\]
+The last term changes its sign with $\theta$, so the mode is louder for a tilt with the sign of
+$-\mathrm{Re}(x\bar y)$, and it is louder at every output alike. The slower mode of the pair is the
+aftersound, and usually it is the one in which the string moves mainly horizontally, the
+\emph{horizontal-like} mode. As long as the resistive part of the coupling dominates, the tilt that
+favors the aftersound has the sign of $\rho$, but this is only a first-order rule. On the default
+stand-in at 48~kHz it fails on 11 of the 88 keys, the MIDI notes 35, 40, 43, 64, 75, 78, 81, 83, 84, 104
+and 105, by amounts from 0.002~dB (note 105) to 4.95~dB (note 43). On note 63, whose modes are strongly
+mixed, the \emph{vertical-like} mode is the slower one.
+
+\subsection{The double decay}
+\label{sec:brd-bridge-result}
+
+On two axes the polarizations no longer share a degree of freedom, and the horizontal one reaches the
+board through the rocking without any detuning, whose default is now 0.0 (Section~\ref{sec:str-unison}).
+To see the difference, suppose that a C4 string is started in the dark mode of the first key. We measure
+the response by the \emph{volume velocity} of the board, its velocity integrated over its area, and
+compare its peak with the one that the vertical polarization alone would cause with the same energy.
+Relative to this reference the peak lies at $-296.2$~dB if both polarizations share a row, and at
+$-11.1$~dB on two axes.
+
+On the stand-in this arrangement produces a double decay. A C4 with one string, struck at velocity 90
+with $h_f = +0.05$, has a $T_{60}$ of 2.70~s in its prompt stage and of 11.15~s in its aftersound, which
+starts 33.1~dB below the prompt sound in the volume velocity of the board and 27.1~dB below it at mic 0,
+the first of the two microphones.
+
+How the two decays compare over the whole keyboard can be estimated without running the engine. For each
+key we treat the two polarizations of one string as a weakly coupled pair and solve a $2\times2$ problem
+of first order for their modes. In this \emph{pair analysis} on the stand-in the $T_{60}$ of the
+horizontal-like mode is between 0.54 and 23.34 times that of the vertical-like mode over the 88 keys.
+The median of the ratio is 2.22, and on 14 keys it is below 1.5. Where it is below 1, the
+horizontal-like mode is the faster of the two. The extremes are less reliable than the median, because
+the analysis is of first order. On the smaller plate of an earlier draft
+(Section~\ref{sec:brd-standin-plate}) its largest ratio is 25.43, where a full eigenvalue analysis gives
+10.23.
+
+There is another way to give the bridge a second axis. Each segment could carry a horizontal element of
+its own, a dashpot of resistance $R/0.1$ with half the mass of the segment's bridge and a soft spring.
+It would not be coupled to the modes of the board, and its axis would be tilted out of the plane of the
+board by an angle $\beta$. The coupled system would then need only 16 rows, but the aftersound would
+nearly disappear. At $\beta = 0$ the dark mode returns, and at $\beta$ = 5$^\circ$, 11$^\circ$ and
+20$^\circ$ the aftersound of C4 lies at $-71.2$, $-64.7$ and $-60.1$~dB against the prompt sound in the
+volume velocity, where rocking gives $-39.8$~dB on the same draft geometry. Rocking was preferred
+because it removes the dark mode on every key without a detuning and is passive whatever its parameters
+are.
+
+One limitation of the segments remains. All the strings on a segment share its velocity, although on the
+plate itself two landing points 12--14~cm apart respond quite differently
+(Section~\ref{sec:str-unison}). The full modal board is to remove this error by giving each string ports
+of its own (Section~\ref{sec:brd-full-bridge}).
+
+\begin{inthecode}
+The constants of the frame, \code{kCapZeta}, \code{kRockingSign} and \code{kHammerVertical}, are in
+\file{core/include/pm/assemblies/board_frame.hpp}, together with \code{hammer_tilt_rad()},
+\code{hammer_push()} and \code{high_band_resistance_kg_s()}. The bridge itself is in
+\file{core/include/pm/assemblies/bridge.hpp}. Its \code{BoardDescription} lists what a board must
+supply, namely its modes, the segment weights for both axes, the inputs of the high band and the weights
+of the microphones. \code{TwoAxisBridge} is the board bank with the ports $[v \mid h]$ and the functions
+\code{attach()}, \code{hammer_row()}, \code{radiate()} and \code{drive_fdn()}; the first of them
+attaches a string with two calls of \code{Cluster::add_string()}, one for each polarization.
+
+Two assemblies use the bridge. \code{BridgeKey}, in \file{core/include/pm/assemblies/bridge_key.hpp}, is
+one key on its own board with a delay network and two microphones, and most of the results of this
+chapter were obtained with it. \code{KeyChord}, in \file{key_chord.hpp}, puts up to 16 keys on one
+shared board. Its output is the volume velocity, and it has no delay network. The builder that is to
+place all 88 keys on one board does not exist yet.
+
+The host block, its factor and its update service are in \file{core/include/pm/junctions/cluster.hpp},
+where \code{Cluster::prepare()} refuses a host with a pivot below 1. The kernels for the rank-one and
+Woodbury updates, and the cost model that chooses between them, are in
+\file{core/include/pm/junctions/host_update.hpp} (Chapter~\ref{chap:junctions}).
+\end{inthecode}
+
+\begin{howchecked}
+In \file{test_bridge.cpp}, ``the signed hammer tilt is odd to the bit and is M2's map for h >= 0''
+compares the tilt with that of the first key, which belongs to milestone M2 and whose map was not odd
+(it gave $-2.73^\circ$ for $h_f = -0.05$). ``the host block factor matches LU, with the rows of Z = 0
+last in bank-port order'' finds differences of $1.6\cdot10^{-16}$ and
+$2.2\cdot10^{-16}$, and ``rank-one host updates agree with a full rebuild after 1000 random updates''
+one of $2.5\cdot10^{-15}$, where $10^{-12}$ is allowed. ``the synthetic board's segment admittance is a
+Gram matrix, dense with rocking'' verifies the form of $Y_H$. Two more tests concern the second axis
+itself: ``rocking leaves no exact dark mode: the horizontal polarization reaches the board'' and ``with
+zero rocking weights the vertical output is bit-identical to a vertical-only bridge''.
+
+The tests of \file{test_wire.cpp} use the stand-in. ``the stand-in through the bridge: its ports move as
+the cap does by Kirchhoff kinematics'' checks the weights and their sign, with a worst error of
+$7.8\cdot10^{-16}$ in $8.2\cdot10^{-6}$. ``a positive horizontal fraction pushes the string away from
+the board and toward +h'' and ``the aftersound's louder tilt is the slower mode's at its own frequency;
+rho's sign misses 11 keys'' concern the tilt. ``the stand-in key: Y\_H symmetric, pivots >= 1, T3 across
+a rank-one update'' finds a smallest pivot of 1.006 and applies T3, the acceptance test for the energy
+balance of every sample.
+
+In \file{tests/python/test_m3_bridge.py}, \code{test_two_stage_decay_without_detune_c4_one_string}
+measures the two stages on the draft geometry. The engine gave 3.48~s and 10.27~s with the aftersound at
+$-33.2$~dB, against 3.53~s, 10.27~s and $-33.5$~dB from the eigenvalues of the design study.
+\code{test_two_stage_decay_on_the_standin_through_the_mics} repeats the measurement on the stand-in.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The soundboard stand-in}
+\label{sec:brd-standin}
+
+\subsection{An orthotropic plate in closed form}
+\label{sec:brd-standin-plate}
+
+The modes of a real soundboard, with its ribs, its crown and its bridges, are to come one day from a
+finite-element model. Until the tables of that model exist, the strings need a board that resembles a
+real one in the properties on which their own behavior depends, which are the mobility at the bridge,
+the density of the modes and the position of the lowest ones. We therefore begin with a plate that is
+simple enough to be solved by hand. Its edges are \emph{simply supported}, which means that they are
+held in place but free to turn, and it is \emph{orthotropic}, that is, its stiffnesses along and across
+the grain differ, as they do in wood. Its ribs are \emph{smeared}, represented by a larger bending
+stiffness across the grain and a larger mass per unit area. A shallow crown, as in a shell, lifts the
+lowest modes above the fundamental of A0, and the loss factor is 0.02.
+
+Let the plate measure $a \times b$, with the grain along $x$ and the ribs running across it. With $I =
+h^3/12$ and $d = 1 - \nu_{xy}\nu_{yx}$, where $\nu_{yx} = \nu_{xy}E_y/E_x$, its stiffnesses and its mass
+$M$ are
+\begin{equation}
+D_x = \frac{E_x I}{d},\quad D_y = \text{rib}\cdot\frac{E_y I}{d},\quad
+H = \frac{\nu_{xy}E_y I}{d} + 2G_{xy}I,\quad \rho h \leftarrow \rho h\cdot\text{rib\_mass},
+\quad M = \rho h\,ab .
+\end{equation}
+Here $E_x$ and $E_y$ are the moduli of the wood along and across the grain, which we shall also call
+$E_L$ and $E_R$. The bending stiffnesses in the same two directions are $D_x$ and $D_y$, and $H$ (in this
+section not the number of host rows) is the rigidity against twisting, which also couples the two
+directions [N\,m]. The ribs enter through two factors, one on $D_y$ and one on the mass per area $\rho
+h$. With simply supported edges a product of sines satisfies the equation of the plate and its boundary
+conditions together. This is Navier's solution, and it gives us every mode exactly:
+\begin{equation}
+\phi_{ij} = \sin(k_x x)\sin(k_y y),\quad k_x = \frac{i\pi}{a},\ k_y = \frac{j\pi}{b},\qquad
+\omega_{ij}^2 = \frac{D_x k_x^4 + 2H k_x^2k_y^2 + D_y k_y^4}{\rho h} + \omega_c^2 .
+\label{eq:brd-plate}
+\end{equation}
+The modal mass, the integral of $\rho h\,\phi_{ij}^2$ over the plate, is $M/4$ for every mode, and the
+decay rate is $\sigma = \eta\,\omega/2$. The first term of $\omega_{ij}^2$ is due to bending. The
+second, $\omega_c^2 = E_c h/(\rho h\,R_c^2)$, is due to the crown. It comes from the membrane stiffness
+of a shallow spherical cap with the radius $R_c$ and the modulus $E_c$, which we set to $E_L$. Since it
+is the same for every mode, it raises the lowest ones considerably and the others hardly at all. For an
+isotropic cap, whose modes remain products of sines, this term is exact. Here it is an estimate.
+
+With closed forms no mesh and no eigenvalue solver are needed. The average of a mode along any straight
+line and its radiation to a distant point can be written down as well, and the whole board can be
+generated again at control rate without allocating memory. The closed forms require a uniform plate,
+however, which is why the ribs are smeared. The modes are also those of Kirchhoff's theory of thin
+plates, which neglects the shear deformation of the wood. The full modal board is to use Mindlin's
+theory of thick plates instead \cite{mindlin1951}, as Section~\ref{sec:brd-full-modes} explains.
+
+Table~\ref{tab:brd-standin} lists the default values, with the elastic constants of spruce, and what
+follows from them. The size of the plate was found by an argument about its mass. An earlier draft of
+$1.9\times1.3$~m had only 182 modes below 1.5~kHz, where 200--300 were wanted at that time. The mean
+resistance that a string meets, $R = 4M/n$ (Section~\ref{sec:brd-highband-problem}), does not depend on
+the area, because the mass $M$ and the modal density $n$ both grow in proportion to it. If we allow for
+the number of modes below 1.5~kHz being some 6\% smaller than $nf_N$, it follows from $M = nR/4$ that
+200--300 modes at $R \approx 380$~kg/s require a board of 13.6--20~kg. The plate was therefore enlarged
+to $2.1\times1.45$~m. Softer ribs would also have given more modes, but they would have changed $R$.
+Every value in the table is a placeholder until the finite-element tables arrive.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabular}{@{}ll@{\qquad}ll@{}}
+\toprule
+\multicolumn{2}{@{}l}{Chosen} & \multicolumn{2}{l@{}}{Resulting} \\
+\midrule
+size $a\times b$, thickness $h$ & $2.1\times1.45$~m, 9~mm & modes up to 1.5~kHz & 227 \\
+$E_L$ along, $E_R$ across the grain & 11, 0.8~GPa & lowest mode (A0 is 27.5~Hz) & 36.4~Hz \\
+density of the wood & 430~kg/m$^3$ & the same without the crown & 9.1~Hz \\
+shear modulus, Poisson ratio & 0.7~GPa, 0.37 & share of the crown, in quadrature & 35.3~Hz \\
+ribs, on $D_y$ and on $\rho h$ & $\times 10$, $\times 1.3$ & mass $M$ & 15.3~kg \\
+radius of the crown & 20~m & modal density $n$ & 0.1617 per Hz \\
+loss factor $\eta$ & 0.02 & $R = 4M/n$ & 378.9~kg/s \\
+modal cap $f_N$ & 1500~Hz & modes from 1.5 to 3~kHz & 235 \\
+ & & predicted, $n f_N$ & 242.6 ($-3.1$\%) \\
+\bottomrule
+\end{tabular}
+\caption{The default stand-in. The values on the left are chosen, those on the right follow from them.}
+\label{tab:brd-standin}
+\end{table}
+
+\subsection{The modal density}
+\label{sec:brd-standin-density}
+
+The resistance $R$ depends on the number of modes per Hz, and so, later, will the length of the delay
+network. Far above the first mode this density tends to a constant, which we find by counting lattice
+points. Each mode is the point $(k_x, k_y) = (i\pi/a, j\pi/b)$ in the quarter plane of positive
+wavenumbers, and there is one such point per area $\pi^2/(ab)$. Let $D(\theta)$ be the bending stiffness
+in the direction $\theta$. Without the crown, the modes below the frequency $\omega$ fill the region
+where $D(\theta)k^4 \le \rho h\,\omega^2$, whose area is $\int_0^{\pi/2}\tfrac12 k(\theta)^2 \dd\theta =
+\tfrac12\omega\sqrt{\rho h}\int D^{-1/2}\dd\theta$. The number of modes is this area times $ab/\pi^2$,
+and differentiating it with respect to $f = \omega/2\pi$ gives the density
+\begin{equation}
+n = \frac{ab}{\pi}\sqrt{\rho h}\int_0^{\pi/2} D(\theta)^{-1/2}\,\dd\theta,\qquad
+D(\theta) = D_x\cos^4\theta + 2H\cos^2\theta\sin^2\theta + D_y\sin^4\theta .
+\label{eq:brd-density}
+\end{equation}
+For an isotropic plate it reduces to the well-known value $(ab/2)\sqrt{\rho h/D}$. There is also a
+closed form for the resistance, $R = 8\sqrt{\rho h}\,(D_xD_y)^{1/4}$, but it holds only when $H =
+\sqrt{D_xD_y}$, a condition that our plate does not satisfy, so we evaluate the integral numerically.
+Since $D(\theta)^{-1/2}$ is smooth and periodic, the trapezoid rule converges very quickly on it. With
+64 points the result is already correct to rounding, and the code uses 256.
+
+\subsection{Bridges, segments and weights on the plate}
+\label{sec:brd-standin-bridges}
+
+We now place the bridges on the plate. The landing point of each key is taken from the scale of the
+piano, the table of its string lengths, by a linear map that leaves a margin $m = 0.15$~m inside the
+rim:
+\[
+x_k = m + \frac{L_k - L_\mathrm{min}}{L_\mathrm{max} - L_\mathrm{min}}\,(a - 2m),\qquad
+y_k = m + \frac{k}{87}\,(b - 2m).
+\]
+Here $L_k$ is the speaking length of key $k$, and $k = 0$ for A0. The longest string lands at $x = a -
+m$ and the shortest at $x = m$. The bass bridge carries A0--F\#2 and the treble bridge G2--C8. Each of
+them is the polyline through the landing points of its keys, divided into segments of equal arc length,
+and a key belongs to the segment that contains its landing point. With the default values the bass
+bridge has 6 segments of 0.129~m, which carry 36 strings, and the treble bridge 10 segments of 0.144~m,
+which carry 198. The number of strings on one segment varies from 3 to 33. Figure~\ref{fig:brd-plate}
+shows the resulting layout, which is a placeholder like the plate itself.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=5cm, y=5cm, font=\small, >={Stealth[length=2mm]}]
+  \draw[fill=black!4] (0,0) rectangle (2.1,1.45);
+  \draw[densely dotted, black!50] (0.15,0.15) rectangle (1.95,1.30);
+  % the landing curve through recomputed points of the default stand-in
+  \draw[very thick, black!60] plot[smooth] coordinates {(1.95,0.15) (1.6925,0.2425) (1.4418,0.3483)
+    (1.2257,0.4276)};
+  \draw[very thick] plot[smooth] coordinates {(1.1932,0.4408) (1.0445,0.5069) (0.6748,0.6655)
+    (0.3976,0.8241) (0.2544,0.9828) (0.1805,1.1414) (0.15,1.30)};
+  % equal-arc segment bounds
+  \foreach \p in {(1.828,0.192),(1.706,0.237),(1.586,0.285),(1.468,0.336),(1.347,0.382)}
+    \fill[black!60] \p circle (0.011);
+  \foreach \p in {(1.062,0.499),(0.927,0.549),(0.795,0.605),(0.666,0.669),(0.537,0.732),
+    (0.416,0.81),(0.311,0.907),(0.229,1.026),(0.176,1.159)}
+    \fill \p circle (0.011);
+  \node[anchor=west] at (1.96,0.15) {A0};
+  \node[anchor=south west] at (1.20,0.45) {G2};
+  \node[anchor=south] at (0.15,1.31) {C8};
+  \node[anchor=south west] at (0.68,0.67) {C4};
+  \node at (1.40,0.07) {bass bridge: 6 segments (A0--F\#2)};
+  \node[anchor=west] at (0.55,0.98) {treble bridge: 10 segments (G2--C8)};
+  % the default mics' footprints, 2.5 m under the board
+  \draw (1.40,0.325) circle (0.022);
+  \node[anchor=north, font=\footnotesize] at (1.40,0.30) {mic 0};
+  \draw (1.10,1.175) circle (0.022);
+  \node[anchor=west, font=\footnotesize] at (1.13,1.175) {mic 1};
+  % axes
+  \draw[->] (-0.12,-0.12) -- (0.3,-0.12) node[right] {$x$};
+  \draw[->] (-0.12,-0.12) -- (-0.12,0.3) node[above] {$y$};
+  \node[anchor=north east] at (2.1,-0.03) {$2.1\times1.45$~m};
+\end{tikzpicture}
+\caption{The default stand-in to scale, seen from under the board ($z = x\times y$ points toward
+the reader, away from the strings): the plate, the margin
+0.15~m inside the rim (dotted), the landing curve of the 88 keys and the segment bounds (dots), and
+the points under which the two default mics hang, 2.5~m below the board. $x$ runs along the
+strings from the agraffe toward the bridge, $y$ across them from A0 to C8.}
+\label{fig:brd-plate}
+\end{figure}
+
+A segment moves as one piece, so its weight for a mode is the mode shape averaged along the segment, and
+for the rocking it is the slope averaged in the same way. For products of sines both averages can be
+found exactly. We write $\sin(k_x x)\sin(k_y y) = \tfrac12[\cos(k_x x - k_y y) - \cos(k_x x + k_y y)]$
+and consider a straight piece of the polyline from $(x_0, y_0)$ to $(x_1, y_1)$, with the midpoint
+$(x_m, y_m)$ and the increments $(\Delta x, \Delta y)$. Along the piece the phase of each cosine is
+linear in the arc position, and a cosine whose phase runs over $c \pm D/2$ has the mean
+$\cos(c)\,\mathrm{sinc}(D/2)$, where $\mathrm{sinc}\,u = \sin u/u$. It follows that the average of the
+shape is
+\begin{equation}
+\bar\phi = \tfrac12\Big[\cos(k_xx_m - k_yy_m)\,\mathrm{sinc}\tfrac{k_x\Delta x - k_y\Delta y}{2}
+ - \cos(k_xx_m + k_yy_m)\,\mathrm{sinc}\tfrac{k_x\Delta x + k_y\Delta y}{2}\Big],
+\end{equation}
+and the slopes divide in the same way into sines. The weight of the segment is the mean over its pieces,
+weighted by their lengths.
+
+At 1.5~kHz a segment of 0.149~m, the length in the draft of the design, spans 0.6--1.2 bending
+wavelengths. When a full wavelength fits on the segment, its rises and falls cancel in the average, and
+the mode hardly moves the port. The segments thus act as a low-pass filter in space, and
+Section~\ref{sec:brd-full-physics} shows what this costs above $f_N$.
+
+The plate also supplies the resistances that the high band needs at each segment. The vertical axis
+takes $R_v = 4M/n$ everywhere. For the horizontal axis we divide by the ratio of the two conductances
+that rocking predicts at $f_N$, so that $R_h = R_v/\kappa_{hb}$ with $\kappa_{hb} = s_r^2\ell_k^2
+k_{\hat h}(f_N)^2/2$. In this expression $k_{\hat h}$ is the free bending wavenumber along $\hat h_k$,
+found from $k = (\omega^2\rho h/D(\theta))^{1/4}$ without the crown. On the stand-in $\kappa_{hb}$ is
+1.417 in the bass and 0.415 in the treble, which gives $R_h$ = 267 and 913~kg/s.
+
+\subsection{The radiation weights}
+\label{sec:brd-standin-radiation}
+
+The output of the stand-in is the sound pressure at two virtual microphones. To find it we suppose that
+the plate is set in an infinite rigid baffle. Each element of its area then radiates like a monopole
+into a half space, in which a volume velocity $Q$ produces the pressure $\rho_0\,\dot Q/(2\pi r)$ at the
+distance $r$, and the sum over all the elements is known as the \emph{Rayleigh integral}. Far from the
+plate the elements differ only in the phase with which their sound arrives. For a microphone at the
+offset $(d_x, d_y, z)$ from the center $x_c$ of the plate, at the distance $r$ in the unit direction
+$e$, this phase is $k\,e\cdot(x - x_c)$ with $k = \omega_n/c$, and apart from the delay $r/c$ the
+pressure is
+\begin{equation}
+\begin{gathered}
+p(t) = \sum_n r_{a,n}\,a_n(t) + r_{v,n}\,v_n(t),\qquad r_{a,n} = \mathrm{Re}\,G_n,\qquad
+r_{v,n} = -\omega_n\,\mathrm{Im}\,G_n,\\
+G_n = \frac{\rho_0}{2\pi r}\iint\phi_n\,e^{\ii k\,e\cdot(x - x_c)}\,\dd A .
+\end{gathered}
+\label{eq:brd-radiation}
+\end{equation}
+Here $a_n$ and $v_n$ are the acceleration and the velocity of mode $n$, $\rho_0$ = 1.204~kg/m$^3$ and
+$c$ = 343~m/s. The integral separates into a factor for $x$ and one for $y$, and both have closed forms.
+A factor is real if the index along its axis is odd. If the index is even, the mode is antisymmetric
+about the center, its two halves radiate with opposite signs like a dipole, and the factor is imaginary.
+The product $G_n$ is therefore real when both indices are odd or both even, and imaginary, or in
+\emph{quadrature}, when exactly one of them is even. The real part multiplies the acceleration. The
+quadrature part calls for the acceleration shifted by a quarter of a period, a signal that the bank
+already holds, because $\ii\,a_n = -\omega_n v_n$ for a motion at $\omega_n$. We therefore let it
+multiply the velocity, and this division between the two is exact at each mode's own frequency.
+
+A microphone with $z < 0$, above the board, would hear the same pressure with the opposite sign. The two
+default microphones hang 2.5~m below the board, one under the bass side toward the tail and one under
+the treble side (Figure~\ref{fig:brd-plate}). They are not placed as mirror images of each other through
+the center, since two such points would hear every mode at the same level.
+
+The formula assumes the far field, but at 2.5~m from a board of $2.1\times1.45$~m only the lowest
+frequencies are in it. As far-field weights the numbers agree within 0.58~dB with a numerical Rayleigh
+integral at 60~m, for every mode within 60~dB of the strongest. Against the near-field integral at the
+microphones' actual distance of 2.56~m they are off by a median of 1.0--1.9~dB, and by 19~dB in the
+worst case, a weak mode. Section~\ref{sec:brd-full-mics} describes the remedy.
+
+\subsection{From the plate to the bank}
+\label{sec:brd-standin-bank}
+
+It remains to turn the plate into a resonator of the engine. The bridge accepts any board that is given
+to it as a \code{BoardDescription}, and the stand-in takes this form, as a finite-element board will
+later. The description contains the modes, their weights at the ports and at the microphones,
+$\kappa_{hb}$, and the volume integrals $\iint\phi_n\,\dd A = (2a/i\pi)(2b/j\pi)$, which are different
+from zero only for odd $i$ and $j$. The bank is then built with every mode pole-matched
+(Section~\ref{sec:mod-poles}), every weight as given, and the elements of the high band added to it.
+
+Pole matching gives each mode its exact frequency and decay, but we saw in Section~\ref{sec:mod-anchors}
+that the conductance at resonance is then $\cos^2 x_n$ times that of the continuous mode, where $x_n =
+\pi f_n/\fs$. On the stand-in, whose modes end at $f_N$, this does no harm. At 48~kHz $x_n \le 0.098$
+and $\cos^2 x_n \ge 0.990$, so the weights can be used as they are with an error of at most 1\%. On the
+full modal board, whose modes will go up to $0.45\,\fs$, the factor would fall to 0.25 at 16~kHz and to
+0.024 at the top, and the compensation of Section~\ref{sec:brd-full-warp} will be needed.
+
+\begin{inthecode}
+The plate is in \file{core/include/pm/resonators/orthotropic_plate.hpp} and
+\file{core/src/orthotropic_plate.cpp}. Its default values are those of \code{OrthotropicPlateSpec}, its
+stiffnesses come from \code{plate_rigidities()}, and \code{plate_modes()} enumerates the modes row by
+row and sorts them by frequency, $i$ and $j$. The formulas of this section are
+\code{plate_modal_density()}, \code{plate_bending_wavenumber()}, \code{plate_piece_average()} and
+\code{plate_far_field_1d()}.
+
+The board as a whole is in \file{core/include/pm/assemblies/board_standin.hpp} and
+\file{core/src/board_standin.cpp}, with \code{BoardStandinSpec}, \code{BridgeLayoutSpec} and
+\code{init_board_bank()}. \code{board_standin_generate()} allocates nothing: when the plan is made,
+\code{board_standin_bytes()} gives the size of an arena and \code{board_standin_alloc()} takes the
+board's storage from it. The generator obtains the phases of the line averages by angle addition from
+sines and cosines computed once per index, with $4(i_\mathrm{max} + j_\mathrm{max})$ evaluations per
+piece instead of 6 per mode. This reduced \code{BM_BoardStandinGenerate} from 637~\textmu s to
+176~\textmu s, a quarter of a 32-sample control tick at 48~kHz.
+
+\code{StandinBoard}, in \file{core/include/pm/assemblies/standin_board.hpp}, presents the generated
+board as the default \code{BoardDescription} of a \code{BridgeKey}, and \code{TwoAxisBridge::init()}
+builds the bank from it, calling \code{design_resonant_mode()} for each mode. A second board, the
+\code{SyntheticBoard} of \file{synthetic_board.hpp} and \file{core/src/synthetic_board.cpp}, keeps the
+geometry of the draft ($1.9\times1.3$~m, 182 modes, line averages from 9 points per segment) for the
+tests that compare the engine with the numbers of the design study.
+
+\file{tools/pmtools/fem/board_standin.py} is the Python reference. Most of it is the same arithmetic,
+operation by operation, without fused multiply-adds. The modal density (by adaptive quadrature), the
+fourth root in the wavenumber and the line averages (from phases evaluated directly) use other methods
+and agree to about $10^{-12}$. \file{tools/pmtools/fem/standin_tables.py} computes the tables of the
+design study again on the present board (\texttt{uv run python -m pmtools.fem.standin\_tables}). The
+empty folder \file{tools/pmtools/impedance} is meant for the bores of wind instruments and not for the
+board.
+\end{inthecode}
+
+\begin{howchecked}
+In \file{test_board_standin.cpp}, ``plate modes: closed form, order, cap and crown'' finds the 227
+modes, none missing or repeated, with the lowest above 27.5~Hz. ``modal density: general orthotropic
+integral, isotropic limit, the count above f\_N'' checks Equation~\ref{eq:brd-density}. ``line averages
+of the mode shape and its slopes are exact'' and ``far-field factor against quadrature'' agree within
+$10^{-12}$ and $10^{-13}$. ``rocking weights are the cap's in-plane motion in the header's frame (4.2)''
+fixes the sign of the rocking. ``board description is passive: parameters, port admittance, a driven
+board bank'' finds $\mathrm{Re}\,Y_H$ positive definite at seven frequencies and drives a bank of 32
+ports at random, whose energy balances to $10^{-12}$ in every step.
+
+In \file{tests/python/test_board_standin.py}, \code{test_cpp_matches_the_python_reference} compares the
+two implementations, the frequencies to $10^{-14}$ and the weights and the radiation to $10^{-12}$ of
+their scale. \code{test_mean_point_mobility_is_one_over_r} finds a mean of $R\,\mathrm{Re}\,Y$ of 1.00
+over points in the region of the bridge and 0.94 over the whole plate.
+\code{test_mobility_sanity_against_the_m2_board} finds the ports of the segments at 1.04--1.43 times the
+band mean of the board used with the first key, and
+\code{test_radiation_weights_match_a_numerical_rayleigh_integral} makes the comparison at 60~m. Finally,
+``T5 no allocation in board\_standin\_generate (a control-rate regeneration)'' in
+\file{test_realtime.cpp} belongs to T5, the acceptance test for real-time safety, which allows no
+allocation on the audio path.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The high band}
+\label{sec:brd-highband}
+
+The bank of the stand-in ends at 1.5~kHz, but the partials of the strings go on far beyond it. We now
+ask what a partial above $f_N$ should find at the bridge, and what the listener should hear of the
+energy that it gives up there. The mechanism that we describe is built. It is nevertheless due to be
+replaced by the full modal board of Section~\ref{sec:brd-full}, and will then be kept only as a
+reference for tests, until the new board has passed its own.
+
+\subsection{The missing modes}
+\label{sec:brd-highband-problem}
+
+If nothing were done, a partial above $f_N$ would meet only the tails of the modes below it. On the
+stand-in the truncated bank keeps 0.22 of the conductance of the full modal sum at 1.4--2~kHz, and
+nothing above. By Equation~\ref{eq:brd-weak}, treble strings with their partials in this range would
+lose almost no energy to the board and would ring much too long.
+
+The missing modes need not be known one by one to correct this. Toward high frequencies the modes of a
+board overlap, which means that the bandwidth of each exceeds the spacing to the next. On the stand-in
+the bandwidth $\eta f$ passes the mean spacing $1/n = 6.2$~Hz near 310~Hz, and at $f_N$ it is 30~Hz,
+about five spacings. Where the overlap is so strong, the sum over the modes varies little about its
+mean, which depends only on their density and on the mass of the board. This is the \emph{mean-value
+method} of Skudrzyk \cite{skudrzyk1980}, and we apply it to the modes above $f_N$. They are driven by
+the same force as those of the bank and their velocities add, so their mobility $Y_{>N}$ is an element
+in series with the bank. With $n$ modes per Hz and $\langle w^2/m\rangle = 1/M$ for a board of mass $M$,
+its mean value is
+\begin{equation}
+Y_{>N}(\omega) \approx \frac{n}{2\pi M}\int_{\omega_N}^{\infty}
+  \frac{\ii\omega\,\dd\Omega}{\Omega^2 - \omega^2 + \ii 0^+}
+= \frac{1}{R}\Big[\mathbf{1}(\omega > \omega_N) + \frac{\ii}{\pi}
+  \ln\Big|\frac{\omega_N + \omega}{\omega_N - \omega}\Big|\Big],\qquad R = \frac{4M}{n},
+\label{eq:brd-meanvalue}
+\end{equation}
+in which $\mathbf{1}(\omega > \omega_N)$ is 1 above $\omega_N$ and 0 below it. The relation $\langle
+w^2/m\rangle = 1/M$ holds for our plate because $w^2$ averages $1/4$ for unit $\sin\cdot\sin$ shapes,
+whose modal mass is $M/4$.
+
+The real part of the integral comes from the pole at $\Omega = \omega$. There $1/(\Omega^2 - \omega^2 +
+\ii0^+)$ contributes $-\ii\pi\,\delta(\Omega - \omega)/(2\omega)$, so any frequency above $\omega_N$
+sees the conductance $(n/2\pi M)(\pi/2) = n/4M = 1/R$. The imaginary part is the principal value. Far
+below $\omega_N$ the logarithm is about $2\omega/\omega_N$, and $Y_{>N} \approx
+\ii\omega/k_\mathrm{res}$ is the mobility of a spring with the stiffness $k_\mathrm{res} = \pi^2 f_N R$.
+To the strings, then, the missing modes are a resistance above $f_N$ and a spring below it. For an
+isotropic plate the resistance is $R = 8\sqrt{D\rho h}$, from which a value of about 400~kg/s was first
+estimated. With the density of the orthotropic plate, Equation~\ref{eq:brd-density}, it is 378.9~kg/s on
+the stand-in.
+
+\subsection{A passive element in series}
+\label{sec:brd-highband-kv}
+
+The simplest remedy would be a dashpot of resistance $R$ at each port. It could be connected in parallel
+with the board, so that the two move with one velocity and share the force, or in series with it, so
+that both carry the same force and their velocities add. The following table compares both ways with the
+full modal sum. It gives band means of $\mathrm{Re}\,Y$ at the centers of the segments, relative to that
+sum, so that the ideal value is 1.
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Connection & Inside the modal band & Above it \\
+\midrule
+Truncated bank alone & --- & 0.22 at 1.4--2~kHz, 0 above \\
+Dashpot $R$ in parallel & 0.51--0.54 & 0.01--0.48 \\
+Dashpot $R$ in series & 2.00--2.03 & 1.00--1.19 \\
+The adopted element ($f_c = f_N$, with $m_c$) & 1.11--1.32 & 0.78--1.01 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent In parallel, the dashpot takes away about half of the conductance inside the modal band and
+more than half of it above. It also overdamps every mode of the board, by 5--53 times on the draft
+board. In series it is right above $f_N$, but it doubles the conductance below, where the modes of the
+bank already provide all of it. We need an element that acts as a resistance above $f_N$ and withdraws
+below it, as the missing modes do. The \emph{Kelvin-Voigt element}, a dashpot and a spring side by side,
+has this property, since at low frequencies the spring carries the force and hardly yields. Placed in
+series with the bank, it is the smallest passive network that has the right limits on both sides of
+$f_N$ and leaves the modes of the board untouched.
+
+\subsection{The Kelvin-Voigt element}
+\label{sec:brd-highband-element}
+
+One such element is provided for each segment and each axis. In the bank it is a mode among the others,
+heavily damped and with a single port, at which its weight is 1. It has a mass $m_c$ besides its
+resistance and its spring $k_c$, and its mobility is
+\begin{equation}
+Y_E(\omega) = \frac{1}{R + k_c/(\ii\omega) + \ii\omega m_c} .
+\end{equation}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{llX}
+\toprule
+Parameter & Default & Why \\
+\midrule
+$R_v$ & $4M/n$ = 378.9~kg/s & the mean-value conductance above $f_N$ \\
+$k_c$ & $2\pi f_N R$ & crossover at $f_N$: below it the element is a spring \\
+$m_c$ & $R/\omega_w$, $\omega_w = (2/T)\tan(\pi\cdot16\,\mathrm{kHz}\cdot T)$ & keeps the
+  discrete element resistive up to about 16~kHz \\
+$R_h$ & $R_v/\kappa_{hb}$: 267 (bass), 913~kg/s (treble) & continuity with the rocking at $f_N$
+  (the former factor 0.1 of the design would give 3789~kg/s) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The spring sets the frequency $f_c$ at which the element turns from a spring into a resistance. If $k_c$
+were equal to the stiffness $k_\mathrm{res}$ of the missing modes, this crossover would lie at $\pi
+f_N/2$. We place it lower, at $f_c = f_N$. The weights of a segment are averages along a line, through
+which a landing point loses part of its own conductance inside the modal band, and the lower crossover
+returns some of it. Between 354 and 1414~Hz the medians of the $\mathrm{Re}\,Y$ of the segment model,
+relative to that of each landing point, are 0.87--0.95 with $f_c = f_N$ and 0.55--0.76 without the
+element.
+
+The element represents a mobility and not a resonance, so its level is more important than its poles, and
+it is discretized by the bilinear design of Section~\ref{sec:mod-bilinear}. The values of $R$, $k_c$ and
+$m_c$ are then realized exactly, where pole matching would realize only 0.497, 0.595 and 0.925 of $R$ at
+44.1, 48 and 96~kHz. It is now the frequency axis that is warped: at $\omega$ the discrete mobility
+equals $Y_E$ at the frequency $(2/T)\tan(\omega T/2)$. With the mass sized at the warped 16~kHz the
+element remains resistive, in the sense that $R\,\mathrm{Re}\,Y_E \ge 0.5$, up to 16.2, 16.3 and
+17.0~kHz at the three rates.
+
+The energy that the element absorbs has to be accounted for, because in a real board it would go into
+the missing modes and in part be radiated by them. Over one step the balance of the element is, in exact
+arithmetic,
+\begin{equation}
+H_E^+ - H_E = T\,e_g\,\bar v_E - T R\,\bar v_E^2,\qquad H_E = \tfrac12 m_c v_E^2 + \tfrac12 k_c
+q_E^2 ,
+\end{equation}
+where $e_g$ is the effort at the port. We write the absorbed energy as $D_E = T u_E^2$ with the
+\emph{drive} $u_E = \sqrt{R}\,\bar v_E$ [$\sqrt{\mathrm{W}}$], a signal whose square is the absorbed
+power. The audit of the solver cluster books $Tu_E^2$, and the same values of $u_E$, to the bit, go to
+the delay network that makes this energy audible.
+
+The drives do not enter the network as they are, because the element also absorbs some power below
+$f_N$, where the bank already does the work of the board. Below $f_c$ its conductance is about
+$(f/f_c)^2/R$. On the stand-in it takes a median of 2.6\% (vertical) and 18.5\% (horizontal) of the loss
+of a fundamental at the bridge over the 70 keys with $f_1 < f_N$, and 52.0\% and 45.5\% at C6. If this
+energy entered the network, partials inside the modal band would ring on with the decay of the high
+band. Each drive therefore passes a fourth-order Butterworth high-pass, which is $-3$~dB at $f_N$,
+$-24$~dB at $f_N/2$ and within 0.02~dB of unity from $2f_N$, and the part that the filter removes leaves
+the model as heat. The network receives the energy of the filtered drives, which is 31\% of what the
+elements absorb at C4, 90\% at C7 and 6\% at A1.
+
+The network does not act back on the bridge, because the resistance of the elements already represents
+the reaction of the missing modes there. When bridge and network are audited together, the cluster
+accordingly books the whole $T u_E^2$ of each element as dissipated, and what enters the network counts
+as work done on it from outside:
+\[
+\Delta(E_\mathrm{cluster} + E_\mathrm{FDN}) = W_\mathrm{ext} - D_\mathrm{cluster} - E_\mathrm{caught}
+  + (I_\mathrm{FDN} + C_\mathrm{FDN}) - D_\mathrm{FDN} .
+\]
+Here $I_\mathrm{FDN}$ and $C_\mathrm{FDN}$ are the input and coupling terms of the network, which we
+derive next, and $E_\mathrm{caught}$ is the energy of the hammer at the moment when the backcheck
+catches it.
+
+\subsection{The feedback delay network}
+\label{sec:brd-highband-fdn}
+
+What the elements absorb has to be heard with the density and the decay of the board's modes above
+$f_N$. A \emph{feedback delay network} (FDN) can provide both \cite{jot1991,smithpasp}. It is a set of
+delay lines whose outputs are filtered, mixed, and fed back into their inputs, and it responds like a
+body with a very large number of modes. For the modes above $f_N$ it is a statistical substitute, which
+reproduces how many there are and how fast they decay but has no mode shapes. Its samples are in
+$\sqrt{\mathrm{W}}$, and a stored sample $b$ holds the energy $T b^2$.
+
+The lengths of the lines follow from the density. A lossless network whose lines have the lengths $m_i$,
+in samples, has as many poles as it stores samples, $\sum_i m_i$, and they are spread around the unit
+circle, which amounts to $\sum_i m_i/\fs$ modes per Hz. It has the modal density of the board if
+\begin{equation}
+\sum_i m_i = n\,\fs \quad(\text{to 2 samples}) ,
+\end{equation}
+whatever the number $L$ of lines. On the stand-in at 48~kHz this is a total of 7763 samples.
+
+The decay follows from a rule given by Jot \cite{jot1991}. Suppose that, at a given frequency, a line of
+length $m$ attenuates what passes through it by $e^{-\sigma m/\fs}$. Along a closed loop through the
+network these factors multiply, so the attenuation depends only on the total length of the loop and not
+on the lines that it contains, and every pole near that frequency lies at the radius $e^{-\sigma/\fs}$.
+The modes above $f_N$ decay at the rate $\sigma(f) = \pi\eta f$. The loss filter $H_i$ of each line must
+therefore satisfy, for one pass,
+\begin{equation}
+\ln|H_i(w)| = -c_i\,w,\qquad c_i = \eta\,m_i/2,
+\end{equation}
+with $w$ in radians per sample. The resulting $T_{60}$ is $3\ln 10/(\pi\eta f)$, or $2.2/(\eta f)$,
+which for $\eta = 0.02$ is 73~ms at 1.5~kHz and 28~ms at 4~kHz. Each filter consists of a gain $g_i \le
+1$ and $K$ first-order shelving sections, whose gain passes smoothly from one level at low frequencies
+to another at high ones, and it is fitted between $2f_N/3$ and 16~kHz to a tolerance of 5\%. Toward low
+frequencies the prescribed loss vanishes, and a floor prevents the lines from ringing there: no line may
+pass more, at any frequency down to DC, than the target allows at a floor frequency, by default $f_N/4$.
+
+The lengths are distinct primes, spread over $n\fs/L\,(1 \pm \text{spread})$. Distinct primes have no
+common factor, so the response of the lossless network does not repeat in frequency. The lines are
+connected by the matrix $sH$ with $s = 1/\sqrt{L}$, in which $H$ is the $L\times L$ Hadamard matrix of
+Sylvester's construction. Its entries are $\pm1$ and its rows are orthogonal to one another, so that
+$sH$ is an orthogonal matrix and the mixing is lossless, and a fast Walsh-Hadamard transform applies it
+with $L\log_2 L$ additions. For 32 lines $1/\sqrt{32}$ cannot be represented exactly. The stored value
+is rounded down, which keeps $32 s^2 \le 1$, and the shortfall is booked as dissipation. Each line takes
+one drive, which is added to its input with unit gain. Figure~\ref{fig:brd-fdn} shows one sample of the
+network.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  blk/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=9mm},
+  lab/.style={font=\footnotesize},
+  arr/.style={-{Stealth[length=2mm]}, semithick}]
+\node[blk, text width=30mm] (lines) at (0,0) {$L$ delay lines,\\$m_i$ samples each,\\$\sum m_i = n\fs$};
+\node[blk, text width=28mm] (loss) at (4.1,0) {loss filter $H_i$:\\gain $g_i$, $K$ shelves};
+\node[blk, text width=22mm] (had) at (7.7,0) {feedback\\$y = sH\,x$};
+\node[draw, circle, inner sep=1pt] (sum) at (10.3,0) {$+$};
+\node[blk, text width=32mm] (drv) at (10.3,-2.0) {drive $u_i$: element $i$'s\\$\sqrt{R}\,\bar v$, high-passed};
+\node[blk, text width=32mm] (tap) at (10.3,2.0) {taps $c_j\cdot w$,\\$\times g_j$ to mic $j$};
+\draw[arr] (lines) -- node[lab, above] {$o_i$} (loss);
+\draw[arr] (loss) -- node[lab, above] {$x$} (had);
+\draw[arr] (had) -- node[lab, above] {$y$} (sum);
+\draw[arr] (drv) -- (sum);
+\draw[arr] (sum) -- node[lab, left] {$w = y + u$} (tap);
+\draw[arr] (sum.east) -- (12.6,0) -- (12.6,-3.4) -| node[lab, pos=0.25, below]
+  {$w_i$ written into line $i$} (lines.south);
+\end{tikzpicture}
+\caption{One sample of \texttt{FdnTail}: read each line's oldest sample $o_i$, filter it, mix
+through the scaled Hadamard matrix, add the drive, write back, and tap the line inputs $w$.
+Because the taps read $w = y + u$, each output carries the current drive as well as the field.}
+\label{fig:brd-fdn}
+\end{figure}
+
+The energy of the network is $E = T(\sum b^2 + \sum P z^2)$, where $b$ are the stored samples, $z$ the
+states of the filter sections and $P$ the storage constant of each section. In exact arithmetic it
+changes over a step by
+\begin{equation}
+E^+ - E = T\|u\|^2 + 2T\,y\cdot u - D,\qquad D \ge 0 .
+\end{equation}
+The first term is the energy of the incoming drive. The second is the work of the drive against the
+field that is already in the lines, which is zero on average for a broadband drive but not for a tonal
+one. The last is what the loss filters and the shortfall of the matrix take. The states $z$ are filter
+memories, which the engine otherwise avoids (Section~\ref{sec:mod-state}). They are acceptable here
+because no section is retuned while it rings, and the energy $Pz^2$ that it stores is known exactly.
+
+The bridge drives one network of 32 lines, element $c$ feeding line $c$. A single network serves both
+axes, since above $f_N$ both drive the same modes of the board. Its lengths are spread by $\pm0.5$
+around $n\fs/32$, and at the usual sample rates a set of 32 primes with the required sum always exists
+within this range.
+
+\subsection{The level at the microphones}
+\label{sec:brd-highband-level}
+
+Microphone $j$ hears the radiation of the board's own modes and, added to it, $g_j$ times the \emph{tap}
+$c_j\cdot w$ of the network, a weighted sum of the signals $w$ that enter its lines. The gain $g_j$ is
+chosen so that the two parts join without a step at $f_N$. We require that a joule stored in the network
+sound like a joule stored in the modes just below $f_N$. If the energy $E$ is spread evenly over the
+network, each stored sample holds $E/(n_\mathrm{net}\fs)$ on average, where $n_\mathrm{net}$ is the
+total delay divided by $\fs$, and the mean square of a tap whose weights have unit norm is therefore
+$E/n_\mathrm{net}$. A mode of the board with the energy $E_n$ has a velocity of amplitude
+$\sqrt{2E_n/m_n}$, and by Equation~\ref{eq:brd-radiation} it radiates to microphone $j$ the mean square
+$\varepsilon_{jn}E_n$ with $\varepsilon_{jn} = ((\omega_n r_{a,jn})^2 + r_{v,jn}^2)/m_n$ per joule. The
+two agree at $f_N$ if
+\begin{equation}
+g_j = \sqrt{n_\mathrm{net}\,\langle\varepsilon_j\rangle},
+\end{equation}
+where the mean is taken over the modes of the bank in the top third-octave, $[f_N 2^{-1/3}, f_N]$. On
+the stand-in the two gains are 2.28 and 2.45~Pa/$\sqrt{\mathrm{W}}$. The spectrum of the output then
+continues across $f_N$, because the two stores fill alike and empty alike. The conductance of the
+elements is the mean value $1/R$ that the modes would give, and both decay with the same loss factor
+$\eta$.
+
+With the high band in place the treble decays as it should. On the stand-in the $T_{60}$ of the partials
+above $f_N$ is 1.01--1.10 times the weak-coupling estimate computed from the engine's own segment
+admittance, and 7.2--16.8 times shorter than without the elements. It grows with $R$, as
+Equation~\ref{eq:brd-weak} requires. For the first partial of C7 it is 0.269, 0.509 and 0.920~s when the
+resistance is 0.5, 1 and 2 times $R$. In the renders the network carries 8\% of the energy at mic 0 for
+C6 and 34\% for C7.
+
+At the microphones the agreement depends on how the bridge is driven. Under broadband force noise on
+every vertical port the spectrum steps across $f_N$ by $-0.51$ and $-0.39$~dB at the two microphones,
+and by $-0.53$ and $-0.81$~dB when all 32 ports are driven. A single key drives a single segment,
+however, and with the segment of C4 alone the step is $-3.69$ and $-3.14$~dB. There is a further
+difficulty at higher frequencies. Because the taps read $w = y + u$, they contain the current filtered
+drives, which are proportional to the velocities of the segments, as well as the recirculating field.
+Above 5~kHz this part is a signed copy of the radiation of the bank itself, in phase with it at C4 and
+against it at C7, so that the two reinforce or weaken each other according to the note. Above $f_N$ the
+present output of the microphones therefore cannot serve as the reference in a comparison of boards,
+although the part of it that comes from the bank can.
+
+\begin{inthecode}
+An element is a \code{HighBandElement} of \file{core/include/pm/assemblies/bridge.hpp}. The function
+\code{kelvin_voigt_element()} makes a single one and \code{default_high_band()} the whole set, the
+vertical elements first and then the horizontal ones, so that element $aK + k$ belongs to axis $a$ of
+segment $k$. The bank (\file{core/include/pm/resonators/modal_bank.hpp}) keeps them in a sparse list of
+elements with one port each. \code{ModalBank::set_element()} adds the $y_{0,E}$ of an element to
+$Y_0(g,g)$ and changes nothing else. The coefficients are computed by \code{design_bilinear_mode()}. At
+control rate \code{TwoAxisBridge::set_high_band_element()} replaces an element and returns the change of
+its stored energy, which the caller books as parametric work. What the elements absorb appears in the
+cluster's audit as \code{high_band_dissipated}.
+
+\code{FdnDriveSink} and \code{HighBandDrive}, the filter bank of two prewarped bilinear biquads per
+element, are in \file{core/include/pm/assemblies/fdn_drive.hpp}. The network is \code{FdnTail} in
+\file{core/include/pm/resonators/fdn_tail.hpp} and \file{core/src/fdn_tail.cpp}, with
+\code{FdnTailParams}, \code{FdnAudit} and, in the namespace \code{fdn}, the design functions
+\code{line_lengths}, \code{fit_loss}, \code{choose_sections} and \code{fwht}.
+\file{core/include/pm/assemblies/high_band_tail.hpp} joins the two: \code{HighBandTail} makes the
+network the sink of the bridge's drives, and \code{HighBandCalibration} and \code{high_band_mic_gain()}
+contain the rule for the level. \code{BridgeKey::process<true>()} runs the combined audit. The chord
+assembly \code{KeyChord} has the elements but no network.
+
+\code{bridge_key_fdn_defaults()} holds the spread of the lengths. With 0.5 a set of 32 primes exists for
+every total above 4119 samples, which on the stand-in means from a sample rate of 25.5~kHz up. At lower
+rates the spread is widened in steps of 0.01, to 0.55 at 24~kHz and 0.58 at 22.05~kHz, and at most to
+0.9. Below a total of 2704 samples, or 16.7~kHz on the stand-in, no spread has such a set, because the
+32 primes from 17 up already sum to 2706, and a key at such a rate is refused.
+\end{inthecode}
+
+\begin{howchecked}
+In \file{test_high_band.cpp}, ``the bilinear Kelvin-Voigt element realizes R, k\_c and m\_c and the
+warped mobility'' finds the three constants realized to $4.4\cdot10^{-16}$ and $R\,\mathrm{Re}\,Y_E \ge
+0.525$ over 1.5--16~kHz. ``a two-axis key with high-band elements keeps the balance;
+high\_band\_dissipated is T sum u\textasciicircum 2 to the bit'' and ``with eta = 0 and R = 0 the
+two-axis system conserves energy over 10 s'' check the energy, and ``the FDN drive is the elements'
+drive high-passed at f\_N'' the filter. ``treble partials above f\_N decay as the weak-coupling
+estimate, 3x faster than without the elements'' allows a factor of 2 from the estimate and requires a
+decay at least 3 times faster.
+
+\file{test_fdn_tail.cpp} covers the network. ``FdnTail conserves energy with orthogonal feedback and
+lossless filters'' and ``FdnTail energy balance per step: input, coupling, dissipation'' check its
+energy, the second to 64 rounding units per step, and ``FdnTail input energy equals the high-passed
+drive's energy, bit-exact'' compares the input with the \code{last_energy()} of the filter bank.
+``FdnTail per-band decay matches T60 = 3 ln 10 / (pi eta f) within 10\%'' measured 0.990--1.028 of the
+target at 1.5--8~kHz. ``FdnTail loss filters: no line passes more than the floor's target at any
+frequency'' checks the floor, and ``FdnTail 32 lines: the stored scale's shortfall is booked; the
+lossless audit closes over 100k steps'' the rounded matrix.
+
+\file{test_wire.cpp} tests the assembled bridge. ``the combined audit closes per step: the cluster, its
+32 elements and the 32-line FDN'' reaches $1.6\cdot10^{-15}$ at C4 with a unison of 3 strings and
+$2.1\cdot10^{-15}$ at C7, in double precision. ``below f\_N / 2 the FDN's drive is at least 20 dB below
+the elements' dissipation (engine level)'' finds 25.3--30.1~dB. ``the FDN's level continues the board's
+radiation across f\_N'' measures the steps quoted above, and ``a joule in the network sounds at each mic
+like a joule in the board's top third-octave'' finds $+0.006$ and $-0.028$~dB.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The full modal board}
+\label{sec:brd-full}
+
+The high band that we have described is passive, inexpensive, and right on the average, but it cannot be
+more than an average. It replaces some three thousand modes by one resistance at the bridge and one gain
+at each microphone, and so it cannot say how two keys differ, how far a vibration travels along the
+bridge, or in which direction the board radiates. This section describes the design of a board that
+computes those modes, up to $0.45\,\fs$, on an explicit bridge with a pair of ports for every string
+\designed. Only two pieces of it exist. A \code{BoardDescription} can already hold modes up to
+$0.45\,\fs$, and the compensation of Section~\ref{sec:brd-full-warp} is in use at the ports of the
+dampers (\code{warp_compensate_port()}, Chapter~\ref{chap:modes}). The numbers in this section come from
+studies made for the design, some of them with trial versions of the engine.
+
+The design follows two principles, to which Section~\ref{sec:bey-principles} will return. The first is
+that accuracy comes before speed. The physically accurate model is chosen whatever it costs, and the
+effort then goes into making it fast. The second is that whatever does not change while the instrument
+is played, such as the tables of the board, is prepared offline, whereas everything that reacts to the
+player, the coupling at the bridge included, runs live. A part that does not yet fit in real time is
+rendered offline while the work on its speed goes on.
+
+\subsection{Every mode to $0.45\,f_{\mathrm{s}}$}
+\label{sec:brd-full-modes}
+
+The first question is how many modes there are below the cap, the frequency $0.45\,\fs$ above which no
+bank keeps a mode. The following table counts them on the plate of the stand-in with its smeared ribs.
+The first count uses Kirchhoff's theory of thin plates, as the stand-in does today, and the second
+Mindlin's theory of thick plates \cite{mindlin1951}, which includes the shear deformation.
+
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+Sample rate & 44.1~kHz & 48~kHz & 96~kHz \\
+\midrule
+Cap $0.45\,\fs$ & 19.845~kHz & 21.6~kHz & 43.2~kHz \\
+Kirchhoff modes (the stand-in today) & 3150 & 3433 & 6898 \\
+Mindlin modes, ribs smeared & 8021 & 9265 & 34\,763 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The two counts differ so much because wood is soft in shear, above all in the plane across the
+grain. For Sitka spruce the ratios of the shear moduli to $E_L$ are $G_{LT}/E_L$ = 0.061 and
+$G_{RT}/E_L$ = 0.003 \cite{woodhandbook2021}, where L is the direction of the grain, R the direction
+across it in the plane of the board, and T that of the thickness. With these values Mindlin's modes lie
+5\% lower than Kirchhoff's from about 1~kHz and 33--38\% lower at 12--20~kHz, and above 1.5~kHz they are
+1.2--3.9 times as dense. On this board the thin-plate theory thus holds only to about 1~kHz. The design
+calls for Mindlin's modes, and it keeps every one of them up to $0.45\,\fs$ at every sample rate, 96~kHz
+included.
+
+One idealization remains. The strings keep their own modes only up to $\min(16\ \mathrm{kHz},
+0.45\,\fs)$, with at most 96 in each polarization, so at a sample rate of 48~kHz no partial of a string
+will reach the 897 of the 3433 Kirchhoff modes that lie above 16~kHz. Those modes will still act,
+because below their own frequencies they yield like springs, and they take part in the transient of the
+strike and in the radiation. Whether the strings should also be computed up to $0.45\,\fs$ is a question
+about the model of the string, which this design leaves open.
+
+\subsection{Truncation and the residual compliance}
+\label{sec:brd-full-residual}
+
+Wherever we stop, some modes are left out, and they still act on the band that is kept. A mode that is
+driven far below its own frequency yields like a spring. As $\omega \to 0$, the modes above the cap thus
+add up to a compliance at the $H$ ports,
+\begin{equation}
+C_\mathrm{res} = \sum_{f_n > \mathrm{cap}} \frac{w_n w_n^\mathsf{T}}{m_n\omega_n^2},
+\end{equation}
+which is a symmetric and positive semidefinite matrix. At a landing point on the bare board the omitted
+modes lower the treble partials by up to 0.36~cent at 44.1~kHz and 0.15~cent at 96~kHz. If we add the
+static compliance to the ports, at most 0.024~cent of this error remains. In structural dynamics the
+correction is known as the residual flexibility of a truncated set of modes \cite{craigkurdila2006}.
+
+In the engine the compliance will be a spring at the ports, discretized by the trapezoidal rule. Its
+instantaneous part $(2/T)C_\mathrm{res}$ is to be added to $Y_H$ when the plan is made, and each sample
+will then need one or two products with an $H\times H$ matrix, which take 0.4--0.5~\textmu s at 32 rows.
+The spring is lossless and passive, and its energy $\tfrac12 e^\mathsf{T}C_\mathrm{res}e$ will be
+counted with that of the board. The modes that are kept have errors of their own in the static limit
+(Section~\ref{sec:mod-static-part}), and the same spring is to make up for these as well. The combined
+matrix need not be positive semidefinite, however. It will therefore be projected onto its positive
+semidefinite part, which keeps the spring passive, and the plan is to report what the projection leaves
+out.
+
+\subsection{Warping at the junction of string and board}
+\label{sec:brd-full-warp}
+
+A second correction concerns the level of the modes that are kept. The factor $\cos^2 x_n$, with $x_n =
+\pi f_n/\fs$, by which pole matching reduces the conductance of a mode at its resonance, can no longer
+be neglected on a board with modes up to $0.45\,\fs$. A similar factor acts on the other side of the
+junction, in the strings. We begin with the board, where the conductances measured in the study at
+48~kHz agree closely with $\cos^2 x_n$:
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+Third-octave around & 8~kHz & 10~kHz & 12.5~kHz & 16~kHz \\
+\midrule
+Conductance over the continuous one, all segments & 0.747 & 0.626 & 0.462 & 0.248 \\
+$\cos^2$, averaged over the band & 0.746 & 0.625 & 0.462 & 0.246 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\noindent Without a correction the decay of the treble would depend on the sample rate. In the trial
+renders the $T_{60}$ of the second partial of C8 was 0.77, 0.73 and 0.60~s at 44.1, 48 and 96~kHz.
+
+The remedy is the resonance anchor of Section~\ref{sec:mod-three-anchors}, applied when the plan is made.
+It multiplies each port weight by $\sqrt{1 + (T\Omega_n/2)^2}$, which is $1/\cos x_n$ in the lossless
+limit, and restores the conductance at resonance. The microphone weights are to be corrected as well,
+those on the acceleration by $x_n/\sin x_n$ and those on the velocity by the factor of the ports. With
+the compensation the same partial of C8 had a $T_{60}$ of 0.61, 0.60 and 0.58~s. Away from the resonance
+an error remains. Far below it a compensated mode is too compliant, by the factor $(x_n/\sin x_n)^2$,
+but a plain mode is too stiff there by $(\tan x_n/x_n)^2$, which is always the larger of the two. For a
+mode at 20~kHz and a sample rate of 48~kHz the factors are 1.84 and 8.
+
+The strings need a compensation of their own, as we saw in Section~\ref{sec:str-unison}. The system of
+strings and board is the bilinear image of a continuous prototype in which partial $n$ loses $(\tan
+x_n/x_n)^2$ times the energy that it should lose to the board, and when we map this prototype back to
+true frequency, its decay rate is multiplied by $\cos^2 x_n$. Together the two factors leave each
+partial with $(\sin x_n/x_n)^2$ of the continuous loss to the board:
+
+\begin{center}
+\begin{tabular}{lcccccc}
+\toprule
+Partial frequency & 2.1~kHz & 4.2~kHz & 6.6~kHz & 8.6~kHz & 13.5~kHz & 16~kHz \\
+\midrule
+$(\sin x/x)^2$ at 44.1~kHz & 0.993 & 0.971 & 0.929 & 0.881 & 0.728 & 0.635 \\
+at 48~kHz & 0.994 & 0.975 & 0.940 & 0.899 & 0.766 & 0.684 \\
+at 96~kHz & 0.998 & 0.994 & 0.985 & 0.974 & 0.937 & 0.912 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent If the coupling weight $M_{qb,n}$ of each string mode is scaled by $x_n/\sin x_n$, the loss is
+restored to first order. For the unmixed modes of C8 at 48~kHz it came to 0.98--1.02 of the continuous
+prediction, and the mass matrix of every string remained positive definite. Both corrections will be
+made once, in the plan, so they add nothing to the work of a sample.
+
+\subsection{Comparison with the present high band}
+\label{sec:brd-full-physics}
+
+What a full set of modes would change was studied by running four boards on the engine. The first was
+the present one, with its 227 modes, its elements and the network. The other three had every mode up to
+$0.45\,\fs$ and differed in the weights of the segments. These were the averages along the segment, the
+same averages compensated for the warping, or compensated values at the center point of the segment.
+
+The comparison confirmed that the averages are a low-pass filter in space
+(Section~\ref{sec:brd-standin-bridges}). Over all 16 segments the conductance with averaged weights
+falls from 0.51 of $1/R$ at 1.6~kHz to 0.14 at 16~kHz, whereas the conductance of the continuous plate
+at the landing points of six keys from C4 to C8 stays between 0.54 and 1.49 of $1/R$. On the present
+board the elements hide this loss, since each of them adds $1/R$ to its segment, but they do not connect
+one segment with another. Averaged over all pairs of segments and measured against the driving point, the
+transfer lies between $-13$ and $-26$~dB with the full set of modes. Above $f_N$ the present board has
+only the tails of the truncated bank to offer, with $-32$ to $-54$~dB.
+
+The far-field weights of the microphones were examined as well, by the level that all the modes of a
+band produce together when each has the same energy. They hold within 0.6~dB up to 2.5~kHz. Above that,
+at the microphones' distance of 2.5~m, they are 1.3--3.0~dB too low at 2.5--5~kHz and 4.4--18.4~dB too
+low at 5--21.6~kHz. The reason lies in the way a plate radiates. Above \emph{coincidence}, the frequency
+at which the bending waves of the board become as fast as sound in the air, about 1.7--2.3~kHz on the
+stand-in, each mode radiates in beams. Seen from 2.5~m the board spans about $\pm30^\circ$, and many of
+these beams reach the microphone, while the far-field factor looks in a single direction.
+
+\subsection{An explicit bridge and ports for every string}
+\label{sec:brd-full-bridge}
+
+None of these four boards has a bridge. The strings are attached to the plate itself, and the segments
+only group them. A real bridge is a stiff beam that spreads the force of a string over a region of the
+board, and what this does to the mobility was studied by calculation. The model adds to the plate of the
+stand-in a beam of sugar maple with a rigid cross-section, joined to it along a smooth curve that passes
+within 2~mm of every landing point. The coupled motion is computed by the method of Rayleigh and Ritz
+from the modes of the bare plate. The beam follows Timoshenko's theory, which includes its shear
+deformation. In the simpler theory of Euler and Bernoulli its bending stiffness would be 1.15--10.8
+times as large between 1 and 21.6~kHz.
+
+One quantity had to be bracketed. How much of the board bends together with the bridge depends on how
+firmly the board, in its own plane, holds the \emph{glue line}, the line along which the two are joined.
+In bound A there is no axial coupling at all, and the bridge bends about its own axis. In bound B the
+membrane of the board holds its middle plane in place, which raises the bending stiffness of the treble
+bridge from $EI$ to $EI + EA\,e^2 = 6.55\,EI$, where $e$ = 17~mm is the distance between its axis and
+that plane. A real board lies between the two.
+
+Both bounds lead to the same two conclusions. The first is that above about 1~kHz the bridge determines
+what a treble string sees. From 1 to 20~kHz the vertical conductance at the landing points, in the median
+over the keys from C5 to C8, is 0.16--0.24 of $1/R$ with bound B and 0.21--0.34 with bound A, which is
+4.8--6.2 times (B) or 3.1--4.7 times (A) below that of the bare board at the same points. The second
+concerns the motion of neighboring strings. We measure it by the \emph{coherence} of two points on the
+bridge, the band mean of the real part of their transfer mobility divided by the geometric mean of their
+conductances, which is 1 when the points move as one. For the strings of a unison, about 4~mm apart, it
+stays at 0.89--1.00 in median up to 16~kHz. For keys ten apart, about the length of one segment, it
+falls to 0.61, 0.46 and 0.19 at 250, 500 and 1000~Hz (bound B). A segment, which gives its 3--33 strings
+one velocity, therefore misrepresents the bridge from about 250--500~Hz upward.
+
+The design accordingly includes the bridge and gives each string its own pair of ports at its own
+landing point. With 234 strings there will be 468 host rows. The horizontal port will be the motion of
+the bridge's cap itself, taken from the table, in place of the rigid lever of
+Equation~\ref{eq:brd-weights}. The
+glue line is to be computed with the membrane of the board, which makes the two bounds unnecessary.
+Until that is done the generator of the tables, which will be one of the Python tools in
+\file{tools/pmtools/fem}, is to write them for both bounds, and every render and test is to report both.
+Before these tables can be used, the core must make the number of ports a quantity of the plan, since a
+bank holds at most 32 today (\code{ModalBank::kMaxPorts}). When the finite-element model of the board
+arrives, with the bridge meshed as a body of its own, it is to take the generator's place.
+
+\subsection{Near-field microphone weights}
+\label{sec:brd-full-mics}
+
+The error of the microphones can be removed by better tables. For each mode and each microphone the
+design calls for the Rayleigh integral in the near field,
+\[
+G_n = \frac{\rho_0}{2\pi}\iint \phi_n\,\frac{e^{-\ii k(R - r_0)}}{R}\,\dd A ,
+\]
+where $R$ now denotes the distance from the element of area to the microphone and the constant $r_0$
+only takes a common delay out of the phase. The integrals are to be evaluated when the plan is made,
+once for each sample rate, and then cached. For the bare stand-in this took 5.6, 6.9 and 36~s at 44.1,
+48 and 96~kHz. The final form of the output path is still open. It could keep separate weights for each
+path that the sound takes by way of the lid and the floor, or it could use impulse responses driven by
+the forces at the bridge rows.
+
+\subsection{The arithmetic of the full board}
+\label{sec:brd-full-l0}
+
+With 3433 modes and 468 rows the board becomes the largest single piece of work in the instrument, and
+it has to be divided among several threads. Chapter~\ref{chap:exact} distinguishes two ways in which a
+divided computation can agree with the serial one. At \emph{Level 0} the results are bit-identical to
+those of the serial step for any number of threads. At \emph{Level 1} the same equations are rounded
+differently, and such a form is adopted only through the \emph{accuracy gate}, that is, after it has
+been shown, against a reference of higher precision, to be at least as accurate as what it replaces. The
+design contains forms of both kinds.
+
+In each sample the board makes one pass over its modes, in which it applies the efforts of sample $k$
+and prepares the free motion of sample $k + 1$. The Level-0 form of the design, called \emph{L0}, is to
+divide this pass into two phases. In the first the modes will be divided into ranges. A participant, as
+we call each of the threads that share the work, distributes the efforts over the modes of its range,
+updates each mode, and computes the increment of its next free motion. A count then tells everyone when
+all the ranges are complete. In the second phase it is the ports that will be divided. For each port one
+participant forms two sums over all the modes, the end flow $\sum_n w_{pn}v_n^+$ and the projection of
+the next free increment $\sum_n w_{pn}\,dv'_n$, in the lane order of the serial kernel. Every sum thus
+keeps its operands and their order, and the result has the bits of the serial pass for every partition
+and every number of participants. The microphones keep their serial sums in the order of the modes. Since
+nothing in the solver cluster depends on them, they can be computed after the cluster has finished its
+sample.
+
+The faster forms are of Level 1 and are to be adopted one at a time. Form A re-associates each sum over
+the modes, for the ports and for the microphones, into \emph{super-blocks} that are added up in double
+precision. The number of super-blocks is fixed by the number of modes when the plan is made, 24 for 3433
+modes, and never by the number of participants, so the result does not depend on how many threads take
+part. Forms B, B$'$ and O also avoid some of the sums by using the identities of the port contract
+(Section~\ref{sec:mod-ports}). B obtains the end flow as $f_\mathrm{free} + Y_0e$, while B$'$ and O take
+it from the solution of the host system. O also obtains the next free flow without a sum over the new
+velocities, as $Wa + Y_be$, where $a$ follows from the state at the start of the sample and the matrix
+$Y_b$ is computed in advance. For the design, L0 was run in a trial version of the engine and was
+bit-identical to the serial step with 1 to 8 participants. Its implementation in the engine has begun
+but is not part of the code that this guide describes. Chapter~\ref{chap:exact} shows where the work of
+the board has its place in the parallel schedules.
+
+The next table gives the cost of a sample at 48~kHz with one and with four participants. The last row is
+for the typical scene, the 468 strings of the piano's 88 keys, each string counted once for each
+polarization, with 308 dashpots engaged; here they stand on a board with a pair of ports for each string.
+All times were measured in the single-precision build on a loaded machine, unless they are marked as
+estimates. The engine now computes in double precision, in which the kernel of form A with ports for
+every string took 2.05--2.13 times as long with 4 participants, and the measurements are to be repeated
+in double precision on a quiet machine.
+
+\begin{center}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.24\textwidth}
+  >{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Per sample, 48~kHz, 1 / 4 participants & L0 (Level 0) & Level-1 forms \\
+\midrule
+Board alone, 32 rows, 3433 modes & 14.6 + 8.3 (\code{radiate}) / 6.0~\textmu s, with
+  \code{radiate} on a trailing participant & A 13.3 / 5.0; B 12.7 / 4.4~\textmu s, mics
+  included \\
+Board alone, per string (468 rows) & up to about 396 / 108~\textmu s (est.) & A 197.8 / 53.8;
+  B$'$ 165.0 / 45.1; O 230.7 / 49.4~\textmu s \\
+Typical scene, per string & about 451 / 123--127~\textmu s (est.) & A, O 245--277 /
+  64.5--72.7~\textmu s (est.) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+A sample at 48~kHz lasts 20.83~\textmu s, so in none of these forms would the piano with ports for every
+string run in real time on the reference machine, an M2 Pro. It has 4 efficiency cores and 8 performance
+cores, the latter in two core clusters of 4 that each share an L2 cache.
+
+The memory sets a limit of its own. In single precision the weights amount to 6.5~MB, and to read them
+in every sample real time would need 311~GB/s, or 620~GB/s with the two passes of L0. The L2 cache of
+one core cluster delivers 262--272~GB/s to 4 participants, and those of both together 511--519~GB/s to
+8. The kernels measured so far do not reach this limit. With 4 participants form A moved 121--129~GB/s,
+about half of what the cache can deliver, so its time is spent in arithmetic and synchronization. In
+double precision this may change, because the weights then amount to 13~MB and the working set of the
+whole scene, 16.0--16.5~MiB, is as large as the L2 cache of one core cluster. With 4 participants the
+scene may therefore cost up to 3.0--3.3 times as much as in single precision, which remains to be
+measured.
+
+For the present, then, a piano with this board could only be rendered offline. In single precision, with
+form A or O on a single thread, a render is estimated to take about 12--13 times as long as the audio
+lasts, and with L0 about 22 times as long.
+
+\subsection{The parts that the full board replaces}
+\label{sec:brd-full-removes}
+
+When the full board is in place, most of Section~\ref{sec:brd-highband} will leave the path of the
+sound: the 32 elements and their rules, the high-pass at $f_N$, the delay network as the board's high
+band, the matching of the levels at $f_N$, the terms of the network in the audit, and the absorption
+inside the modal band. With the explicit bridge the 16 segments will go as well, and with them the rigid
+lever of the rocking weights and the limit on the coherence. What remains is the structure. There will
+still be two axes for each string, coupled by a rocking that will then be the motion of the bridge's cap
+itself.
+The host block, the \code{BoardDescription}, the audits of the board bank and the microphones remain,
+and the bilinear design is kept for other elements that represent a mobility.
+
+The present high band is to be kept as a reference for tests until the new path has passed its own.
+Three of these are acceptance tests of the engine. T3 requires the energy of every sample to balance
+within $10^{-9}$ relative, here on the tables of the bridge, T5 allows no allocation on the audio path,
+and T9 concerns sympathetic resonance. To them is added a gate for the treble, which examines the loss
+to the board directly. Each vertical-like mode must lie within $\pm5$\% of its predicted board-loss term
+and within 0.1~cent of its predicted pitch, where the prediction comes from the coupled string and
+table, solved exactly as the engine discretizes them. After that \code{HighBandDrive},
+\code{HighBandTail} and the board's list of elements will be deleted. The delay network itself,
+\code{FdnTail}, stays in the core, because it has not been decided whether a closed lid calls for a
+statistical late field (Section~\ref{sec:brd-output-lid}).
+
+% ===================================================================================================
+\section{Case and action noise}
+\label{sec:brd-case}
+
+A piano also makes sounds that do not come from its strings. The key lands on its bed, the hammer falls
+back, the pedals knock against their stops, and each of these impacts makes the case sound. The engine
+does not play recordings of them. It computes them in the same way as the notes, as impacts of masses
+through felt on a body that has modes. This part of the engine is built and tested, but it is not yet
+mixed into the output of an instrument. In a real piano the case, made up of the rim, the keybed and the
+frame, is also joined to the soundboard along the rim. This coupling is planned but left out for the
+present, because the rim of a simply supported board does not move, and the stand-in would need
+additional degrees of freedom there.
+
+The \emph{case bank} is a placeholder with 64 modes, which stand for the keybed, the action rail and the
+pedal lyre together. They are drawn from a seed by the random generator splitmix64 \cite{steele2014}, so
+every render is reproducible. Their frequencies are spread evenly on a logarithmic scale from 80~Hz to
+4~kHz, and each is then moved at random within its own step: $f_n =
+f_\mathrm{lo}(f_\mathrm{hi}/f_\mathrm{lo})^{u_n}$ with $u_n = (n + \tfrac12 + 0.5\,\xi_n)/N$ and $\xi_n
+\in [-\tfrac12, \tfrac12)$. After this the lowest mode is at 83~Hz and the highest at 3844~Hz. The loss
+factor rises from 0.02 to 0.05 with $\log f$, and with $\sigma_n = \pi\eta_n f_n$ the $T_{60}$ falls
+from 1.31~s at 83~Hz to 11.5~ms at 3.8~kHz. Every mode has a mass of 60~kg.
+
+The shapes of the modes imitate those of a beam that lies along the keyboard, $\phi_n(y) =
+a_n\sqrt2\cos(\pi j_ny + \theta_n)$, with a spatial order $j_n \approx 6\sqrt{f_n/f_\mathrm{max}}$ that
+grows with the frequency as that of a beam does. The keybed has 6 ports and the rail 3, each of the two
+with its own amplitudes $a_n$ and phases $\theta_n$, and the point where a key strikes is interpolated
+between two ports. The lyre has no position along the keyboard, so its single port takes the value
+$a_n\sqrt2\cos\theta_n$ from a third pair. The case radiates to the two microphones of the stand-in as a
+compact source in a baffle, with the weight $r_{mn} = \rho_0 S_n D_{mn}/(2\pi r_m)$ on the acceleration
+of each mode. The effective area $S_n$ and the directivity $D_{mn}$ toward microphone $m$ are drawn at
+random as well. There is no weight on the velocity, because a source that is small against the
+wavelength has no quadrature part.
+
+Rigid masses strike this bank through felts that follow the law of Hunt and Crossley \cite{hunt1975},
+which we met with the hammers in Chapter~\ref{chap:junctions}. When a key reaches its bed, a mass of
+60~g, which stands for the key, the finger and the \emph{wippen}, the lever between the key and the
+hammer, lands on a felt that resists with 2000~N when it is compressed by 1~mm. Its speed is that of the
+hammer divided by the action ratio of 5. When the hammer returns, its own mass lands on the felt of the
+rail with the speed at which the backcheck caught it. Each of the three pedals lands on the felt of its
+stop.
+
+A step follows the scheme that the solver cluster uses for the hammers. The case first makes its free
+pass. Forces $F_i \ge 0$ are then determined that satisfy the law of each felt at the compression that
+these same forces produce, through the matrix $B_{ij} = \delta_{ij}T/m_i + c_i^\mathsf{T}Y_0c_j$, in
+which $c_i$ holds the weights of contact $i$ at the ports of the case. Finally the efforts are applied,
+and the speeds and compressions of the impactors are advanced with the resulting flows. A single contact
+needs only a scalar Newton iteration. When several occur together, as in a chord, they are solved
+jointly by a Newton iteration with backtracking and, if that stalls, by Gauss-Seidel sweeps, which solve
+a strictly convex problem exactly along one coordinate at a time. Wherever every law is met the energy
+balances exactly. An impactor loses $FT\bar u$ and the case gains $FT\bar s$, where $\bar u$ and $\bar
+s$ are the mean speeds of the two at the contact, and the difference is what the felt stores and
+dissipates.
+
+For most of the time the case is silent, and it should then require no work. It can be put to sleep if
+we can be sure that nothing louder than $-110$~dBFS is cut off at the output. In free decay the energy
+$E_n$ of a mode does not grow, and its mean acceleration over a trapezoidal step obeys $|a_n| \le
+(\Omega_n + 2\Sigma_n)\sqrt{2E_n/m_n}$. If we set $g_{mn} = |r_{mn}|(\Omega_n + 2\Sigma_n)\sqrt{2/m_n}$,
+the Cauchy-Schwarz inequality bounds the pressure at microphone $m$ by $|p_m| \le \sum_n
+g_{mn}\sqrt{E_n} \le \|g_m\|\sqrt{E}$, where $E$ is the energy of the whole case. The output is thus
+certain to stay below the bound, whatever happens in the decay, once $E \le (10^{\mathrm{bound}/20}/(s\,
+\max_m\|g_m\|))^2$, in which $s$ is the largest gain that the output may apply. This is the threshold at
+which the case falls asleep. In practice it leaves a wide margin. After a key has landed at ff, the case
+falls asleep after 2.15~s, and the loudest sample of its last 50~ms is at $-150$~dBFS, about 40~dB below
+the level that is guaranteed.
+
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+Event & Speed [m/s] & Peak force [N] & Contact [ms] & Peak at mics [mPa] \\
+\midrule
+Key C4, velocity 20 & 0.148 & 13.4 & 3.42 & 2.47 \\
+Key C4, velocity 80 & 0.478 & 74.8 & 1.94 & 13.3 \\
+Key C4, velocity 127 & 1.200 & 278.5 & 1.27 & 38.7 \\
+Damper pedal press & 0.25 & 148 & 3.65 & 35.6 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The table gives four impacts as the engine computes them. The faster the key lands, the shorter
+is its contact with the felt, so the thump becomes brighter as well as louder. From velocity 20 to velocity
+120 its energy grows by 22.2~dB, where at least 20~dB were asked for. When the whole piano is assembled,
+the sound of the case will be delayed by the time $r_m/c$ that it needs to reach each microphone and
+added to that of the board, and the energy that the backcheck takes from a hammer will be booked as
+moved into the case. How loud the case should be against the strings is then to be settled by listening.
+Until that time its radiating area of 0.05~m$^2$ and the scale of its output are guesses.
+
+\begin{inthecode}
+The bank is in \file{core/include/pm/assemblies/case_bank.hpp} and \file{core/src/case_bank.cpp}:
+\code{CaseBankSpec} describes it, \code{case_bank_generate()} generates it when the plan is made, and
+\code{init_case_bank()} builds it, with the contact ports first and then one port for each microphone,
+whose flow change over a step, divided by $T$, is the pressure there. \code{case_sleep_energy()} returns
+the threshold for sleep. The impactors are in \file{core/include/pm/assemblies/case_noise.hpp}.
+\code{CaseNoise} has the events \code{key_bottom()}, \code{hammer_return()} and \code{pedal_impact()}
+and the function \code{process()}; each event carries its sample offset, so the output does not depend
+on how the audio is divided into blocks. In Python, \file{bindings/python/case_noise.cpp} provides
+\code{pmcore.case_bank()}, \code{CaseNoiseF} and \code{CaseNoiseD} (\code{pmcore} is the Python module
+of the engine), and \file{tools/pmtools/render/case_demo.py} renders a scene for listening.
+\end{inthecode}
+
+\begin{howchecked}
+In \file{test_case_noise.cpp}, ``CaseNoise T3: energy balance per step with impacts, zero solver
+failures'' runs 32 scenes with a worst error of $5.2\cdot10^{-12}$. ``CaseNoise: louder key thump at ff
+(DESIGN.md L447, B20)'' measures the growth with velocity. ``Case bank: the sleep energy bounds every
+mic at -110 dBFS in free decay (B23)'' and ``CaseNoise: the case sleeps under the -110 dBFS bound and
+wakes exactly (B23)'' check the threshold and its use. ``CaseNoise: block-size invariance'' and
+``CaseNoise: a block of n = 0 applies its events at the next block's start, before its own'' concern the
+timing of the events, and ``CaseNoise: the energy the M2 backcheck discards is what hammer\_return puts
+into the case'' the transfer of energy from the hammer. ``T5 no allocation in the case noise: events,
+impacts, joint solves, sleep, audit'' is in \file{test_realtime.cpp}. In double precision the bank costs
+12.24~\textmu s (minimum) and 12.53~\textmu s (median) per 64 samples while it rings
+(\code{BM_CaseBank}), and 10.5~ns per 64 samples while it is asleep (\code{BM_CaseIdle}).
+\end{howchecked}
+
+% ===================================================================================================
+\section{Radiation and the output stage}
+\label{sec:brd-output}
+
+\subsection{The two microphones}
+\label{sec:brd-output-today}
+
+The two output channels of a \code{BridgeKey} are its two microphones. Each channel is a gain,
+\code{mic_gain_per_pa}, times the sum of the board's own radiation at the microphone and $g_j$ times the
+network's tap. The radiation is that of Equation~\ref{eq:brd-radiation}, evaluated with the mean
+acceleration $(v^+ - v)/T$ and the mean velocity $(v^+ + v)/2$ of the step, so the pressure is centered
+at the middle of the step, as the mean flows of the trapezoidal rule are. When we collect the terms in
+$v^+$ and in $v$, the pressure becomes
+\[
+p = \sum_n \Big(r_{a,n}\fs + \frac{r_{v,n}}{2}\Big)v_n^+ - \sum_n \Big(r_{a,n}\fs -
+  \frac{r_{v,n}}{2}\Big)v_n .
+\]
+The velocities at the end of one step are those at the start of the next, so both sums can be formed in
+one pass over the modes, and the second is carried over, to be subtracted in the next step:
+\begin{lstlisting}
+  void radiate(double* p) noexcept PM_NONBLOCKING {
+    const auto n = static_cast<std::size_t>(board_.modes());
+    for (int j = 0; j < mics_; ++j) {
+      const double* now = mic_now_.data() + static_cast<std::size_t>(j) * n;
+      const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
+      double a = 0.0, b = 0.0;
+      board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < n; ++i) {
+          const double v = board_.velocity(static_cast<int>(i), m);
+          a = fmadd(now[i], v, a);
+          b = fmadd(prev[i], v, b);
+        }
+      });
+      p[j] = a - mic_carry_[j];
+      mic_carry_[j] = b;
+    }
+  }
+\end{lstlisting}
+
+The gain of 0.36 full scale per pascal is a placeholder. With it a C4 struck at velocity 127, with the 3
+strings of its unison, peaks at $-6.04$~dBFS. The level is to be calibrated when the whole piano is
+assembled. The delay $r/c$, which is 7.4--7.5~ms for the two microphones and common to the board and the
+network, is not applied by any code yet. \code{KeyChord} has no microphones and outputs the volume
+velocity of the board in their place, and the plugin PM Piano does not yet play any of this
+(Chapter~\ref{chap:piano}).
+
+\subsection{The safety limiter}
+\label{sec:brd-output-limiter}
+
+The level of a physical model follows from its physics and is not bounded in advance, so the last stage
+of the engine has to make sure that no sample exceeds full scale. The \emph{safety limiter} leaves the
+signal untouched up to $-1$~dBFS and bends what lies above smoothly toward a ceiling of 0~dBFS. It may
+add no latency, which rules out any lookahead. What remains is a memoryless curve, which we apply to
+each sample. With the knee $k$ and the ceiling $c$ as amplitudes and $w = c - k$, the output $y$ for the
+input $x$ is
+\begin{equation}
+y = x \quad(|x| \le k),\qquad y = \operatorname{sign}(x)\big(k + w\,s(u)\big),\quad
+u = \frac{|x| - k}{w},\quad s(u) = \frac{u}{\sqrt{1 + u^2}}\quad(|x| > k).
+\end{equation}
+Since $s(0) = 0$, $s'(0) = 1$ and $s''(0) = 0$, the curve leaves the identity at the knee with the same
+value, slope and curvature. Just above the knee it deviates from it by only $-h^3/(2w^2)$, with $h = |x|
+- k$. The function $s$ rises strictly toward 1, so no input can exceed the ceiling. The code follows the
+formula directly:
+\begin{lstlisting}
+  [[nodiscard]] double curve(double a) const noexcept PM_NONBLOCKING {
+    if (!(a > k_)) return a;
+    const double v = a - k_;
+    // k + w s(v / w) = k + w v / sqrt(v^2 + w^2); v^2 stays far from overflow for any float.
+    return k_ + (w_ * v) / std::sqrt(fmadd(v, v, w2_));
+  }
+\end{lstlisting}
+A sample at or below the knee is not even written, so it passes bit for bit. An input of $\pm\infty$
+gives $\pm c$, and a NaN gives 0.
+
+Each channel is treated by itself. A limiter that linked the channels through a common gain would change
+a quiet channel whenever another one exceeded the knee, whereas a curve holds no gain and changes only
+the samples that are too loud, for any number of outputs. The engine applies it to both outputs once the
+instrument has rendered the block. The plugin and every render made through the engine's facade are thus
+protected, while the plugin itself still contains no signal processing. The following table shows what
+the curve does to a steady sine of 1~kHz at a sample rate of 48~kHz. The total harmonic distortion
+(THD) is taken over the harmonics 2--23 and includes their aliases, and $-157$~dB is the rounding floor
+of the \code{float} samples on which the limiter works in every build.
+
+\begin{center}
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccccc}
+\toprule
+Sine peak in [dBFS] & $\le -1.0$ & $-0.9$ & $-0.5$ & 0 & $+1$ & $+3$ & $+6$ & $+12$ \\
+\midrule
+Peak out [dBFS] & unchanged & $-0.900$ & $-0.549$ & $-0.281$ & $-0.091$ & $-0.020$ & $-0.005$ &
+  $-0.001$ \\
+THD [dB] & $-157$ & $-97$ & $-54.5$ & $-38.4$ & $-26.1$ & $-17.6$ & $-12.8$ & $-9.0$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{howchecked}
+Four tests in \file{test_safety_limiter.cpp} hold the properties of the curve: ``I8 the limiter passes
+every sample at or below -1 dBFS unchanged, bit for bit''; ``I8 the limiter is monotonic and odd, never
+louder than its input, and reaches the ceiling'', on all 68.9 million floats from the knee to 256; ``I8
+every output is finite and within the ceiling: inf gives the ceiling, NaN gives 0''; and ``I8 the curve
+meets the identity at the knee in value, slope and curvature, and is smooth above it''. In
+\file{test_engine.cpp}, ``I8 the facade passes each output through the safety limiter after the
+instrument renders'' checks its place, and ``I8 B24 with the safety limiter engaged the output still
+does not depend on the block split'' renders an ff chord of 24 keys at $+12$~dB, with 13\,772 of 96\,000
+samples over the knee, in blocks of 1, 7, 32, 128 and 1024 samples and in random splits. ``T5 no
+allocation in the safety limiter and the facade's output stage'' is in \file{test_realtime.cpp}. A
+stereo block of 128 samples costs 34~ns with nothing over the knee and 550~ns with every sample over it
+(\code{BM_SafetyLimiter}). The limiter is in \file{core/include/pm/output/safety_limiter.hpp}, and
+\code{Engine::process()} calls it.
+\end{howchecked}
+
+\subsection{The lid, the microphones and the room}
+\label{sec:brd-output-lid}
+
+The lid, the air and the choice of microphones are planned for the milestone that is also to bring the
+finite-element tables \planned. Each mode of the board and of the case is to have a radiation weight for
+each position of a microphone, computed offline from the finite-element shapes by the Rayleigh integral,
+together with a delay for the distance and a filter for the absorption of the air. The positions are to
+be at the player, at the hammers, at the tail, under the board and as a pair in the room, and they will
+be movable on a grid, with interpolation between its points. The lid will have three states, open,
+half-stick and closed, each with its own set of weights and its own delay for the reflection from the
+lid, and the closed lid will add a lowpass and a cavity resonance. The output will be stereo, with a
+separate channel for each microphone as an option. Of all this only the delay for the distance is to
+come earlier, with the assembly of the whole piano.
+
+The closed lid is the most demanding of these, because it makes the enclosed air a part of the
+instrument. The board of the stand-in would radiate into a cavity of about 0.46--0.76~m$^3$, which has
+about 0.4--0.65 million modes with rigid walls up to 20~kHz, and the cavity would load the board in
+return. Sealing it moves the (1,1) mode of the stand-in from 32~Hz to 58~Hz. (In vacuum this mode is at
+36.4~Hz, and the mass of the air that moves with the open board lowers it to 32~Hz.) Four ways of
+modeling the closed lid have been examined, which belong to different classes of physics and differ in
+their cost.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.36\textwidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Option & Physics class and estimated cost \\
+\midrule
+Board and cavity as one modal body, two-way & exact modal physics up to its last mode:
+  2.2--4.5~\textmu s per sample to 1.5~kHz; 1.7--3.5 cores to 5~kHz; beyond the machine to 20~kHz \\
+Image sources and edge diffraction for the early part & geometric, one-way to the mics: about
+  2\% of a core on today's 227 modes, 14--30\% with 3433 \\
+Impulse responses from the bridge-row forces & the exact linear transfer of the modeled body and
+  air; 8--14\% of a core per stereo pair at zero latency from 40 inputs \\
+A reverberator tuned by mean free path and absorption & statistical; small \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\noindent The last of them is a statistical model of a diffuse field, of the same kind as the high band
+that the full modal board is to replace. Sabine's assumption \cite{sabine1922}, on which it rests, also
+fails here, since the field in a cavity 0.15--0.25~m tall is not diffuse below its first depth mode. No
+choice has been made among the four.
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:brd-status}
+
+To a string the soundboard is a mobility at the point where it lands, and to a listener it is a sum of
+radiating modes. The engine at present computes both from a simply supported orthotropic plate whose
+modes up to 1.5~kHz are known in closed form. The bridge on this plate consists of 16 segments that move
+along two axes. Its horizontal motion comes from the rocking of the bridge on the bending board, so both
+polarizations of a string reach the board through the same modes, and a note decays in two stages
+without any detuning. Above 1.5~kHz one Kelvin-Voigt element at each port gives the strings the mean
+conductance of the missing modes, and a feedback delay network turns the energy that these elements
+absorb into sound at the microphones, with the density and the decay that the modes would have had.
+
+This high band is a statistical model, matched to the modes at a single frequency. The full modal board
+is to take its place. It will compute every mode up to $0.45\,\fs$ on a bridge that is a body of its
+own, with a pair of ports for each string, weights compensated for the warping, and the compliance of
+the modes that are left out. At present this takes several times longer than real time allows, so the
+new board will first be used in offline renders. The numbers of both boards are placeholders, and until
+the finite-element tables arrive, what we hear above about 1--2~kHz tests the machinery and says little
+about a real instrument. The structure can be relied on already. The admittance at the ports is a Gram
+matrix and therefore passive for any weights, the energy books close in every step, and every sign is
+written once, in one frame.
+
+The following table gives the status of each mechanism and where it is recorded. The labels in its last
+column are explained in the notes below.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.3cm}l@{}}
+\toprule
+Mechanism & Status & Where \\
+\midrule
+Two-axis bridge, 16 segments, rocking weights, signed tilt & \built & A1 (e06a798), 1b1c45e \\
+Analytic orthotropic stand-in (227 modes to 1.5~kHz) & \built & I5 (684b938) \\
+Far-field radiation to two mics & \built & I5, 1b1c45e \\
+Kelvin-Voigt high-band elements and their drive & \built, to be removed & A1, ADR-0004 Q6 \\
+FDN tail, 32 lines, level rule & \built, to be removed from the board & I6 (ea4be35), 1b1c45e \\
+Case bank and action impactors & \built, not yet mixed & I7 (bba6862); A5 \\
+Safety limiter in the engine facade & \built & I8 (adb5b74) \\
+Every board mode to $0.45\,\fs$ & \designed & ADR-0004 Q5 \\
+Mindlin modes & \designed & ADR-0004 Q2 \\
+Residual compliance with the static correction & \designed & ADR-0004 Q5, ADR-0005 Q2 \\
+Warp compensation of board and string weights & \designed & ADR-0004 Q9, Q10; ADR-0005 \\
+Explicit bridge, per-string ports (468 rows), membrane & \designed & ADR-0004 Q1, Q8 \\
+Near-field mic weights & \designed & ADR-0004 Q4 \\
+The board's L0 split and Level-1 forms & \designed; P3.4 on a branch & ADR-0004 Q3, sections 5, 7 \\
+Rim coupling of board and case & \planned & M10 (ADR-0002 Q7) \\
+Each microphone's distance delay $r/c$, the output level & \planned & A5 (PROGRESS.md) \\
+FEM tables, lid states, mic grid, air absorption & \planned & M10 (DESIGN.md) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{notes}
+The chapter describes the code of \code{main} at commit 328b571 of 21 December 2026~\cite{pmengine}.
+Most of it rests on ADR-0002, sections 4, 5 and 8, and on ADR-0004. The project's records name the parts
+by the steps of ADR-0002, section 8.4. Step I5 is the board stand-in (merged as 684b938), I6 the delay
+network (ea4be35), I7 the case bank with its impactors (bba6862) and I8 the safety limiter (adb5b74).
+Step A1 is the two-axis bridge with its high-band elements (e06a798), and the commit 1b1c45e, which
+PROGRESS.md calls the wiring, connected the stand-in, the network and the microphones to it. A2 is the
+host update service, and the chord assembly \code{KeyChord} came with A6, the sub-stepping of the top
+octave. Three steps are not built: A5, the builder that puts all 88 keys on one board, A7, the piano's
+Python bindings and renders with the acceptance test T9, and A9, the plugin on the physical engine. All
+of them belong to the milestone M3, ``Piano v0''. The finite-element tables belong to M10, ``Materials
+and calibration''.
+
+That the strings radiate only through the board is the answer to question 13 of ADR-0001. The estimate
+of a partial's decay in Section~\ref{sec:brd-physics} is from ADR-0002, section 5.6, and that of its
+shift in frequency from ADR-0004, section 3.3.
+
+For Section~\ref{sec:brd-bridge}, DESIGN.md asks for the two polarizations and for the 95\% and 5\% of
+the hammer's force under ``Piano assembly''. The first key is that of milestone M2, ``Contact and first
+string''. Its arrangement and its dark mode are described in ADR-0001, section 5.2, and its two decays
+are quoted in ADR-0002, section 4.4. The separate horizontal degree of freedom was decided on 1 December
+2026 (ADR-0002, section 1.2, decision 4, which answers question 5 of ADR-0001) and the rocking on 5
+December 2026 (question 5 of ADR-0002). The degrees of freedom are defined in section 4.1 of ADR-0002,
+the four mechanisms and the weights in 4.2, the attachment and the signed tilt in 4.3, the energy paths,
+the eigenvalue analysis and the local element that was not chosen in 4.4, the system of 32 rows in 4.5,
+and the coherence within a segment, which the ADR accepts for M3, in 4.7. The ADR writes the rocking
+weight with $-\ell_k$ because its $w$ points toward the cap; the frame of the code measures $w$ away
+from the strings, which makes the sign $+$. The first version of step I5 used the sign of the ADR in the
+frame of the code, and its review corrected this. The host system and the energy of the attachment are
+from ADR-0001, section 3.4, and the reading of the two percentages as a direction from its section 5.2.
+The refusal of a non-passive host was added in step A1. Changes of tension are to come with milestone
+M4, and the third direction of the bridge, the path of the down-bearing and of the longitudinal motion,
+belongs to M10. The table of $\kappa_h$ and $\rho$ is from PROGRESS.md, entry ``Board stand-in''. The
+two decays of C4, the dark combination and the pair analysis are from its entry on the wiring, whose
+table calls the horizontal-like mode the aftersound on every key. The keys on which the rule for the
+tilt fails were found in the review rounds of the wiring and are recorded in \file{board_frame.hpp}.
+
+The stand-in of Section~\ref{sec:brd-standin} closes four of the gaps between DESIGN.md and a buildable
+piano that ADR-0002, section 8.3, numbers B1 to B37: B16, the geometry of the bridges, B17, the line
+averages, B18, the plate, and B22, the two microphones. The shear modulus and the Poisson ratio, values
+typical of the literature that DESIGN.md does not give, the modal density, and the condition for the
+closed form of $R$ (found by the ADR's verifier, R1) are in its section 5.1. DESIGN.md asked for
+200--300 modes until 6 December 2026 and has asked for every mode up to $0.45\,\fs$ since then. The size
+of the plate, the values of Table~\ref{tab:brd-standin}, the timing of the generator and the comparisons
+with the Rayleigh integral are in PROGRESS.md, entry ``Board stand-in''. The curves of
+Figure~\ref{fig:brd-plate} were computed for this guide from the formulas of \texttt{piano\_tables.cpp}
+and \texttt{board\_standin.cpp}, and the lengths of the segments agree with that entry. The factor
+$\cos^2 x_n$ is derived in ADR-0004, section 4.2, and in ADR-0005. The script \file{standin_tables.py}
+recomputes the tables of ADR-0002, sections 4.2, 5.2, 5.3 and 5.5, and the \code{SyntheticBoard} serves
+the comparison with section 4.4.
+
+The need for a high band (Section~\ref{sec:brd-highband}) was raised as question 6 of ADR-0001 and
+settled on 1 December 2026 with a resistance of about 400~kg/s whose absorbed power drives a delay
+network. ADR-0002 replaced this value by $4M/n$ with the orthotropic density and worked the mechanism
+out in its section 5: the missing modes in 5.1, the comparison of the connections in 5.2, the element in
+5.3, the bilinear design in 5.4 (question 6(c)), the energy and the high-pass in 5.5 (question 6(e)),
+and the network in 5.7. Section 5.7 still speaks of 16 lines per axis, where the code builds one network
+of 32 lines, and awaits an amendment. DESIGN.md gave the factor 0.1 for the horizontal admittance until
+6 December 2026. The values on the stand-in are from PROGRESS.md (``Board stand-in'' and the wiring),
+and the behavior of the taps is from ADR-0004, section 4.4.
+
+The decision to replace the high band by the board's own modes was taken on 6 December 2026 and is
+recorded in ADR-0002, section 11, with the answer to question 6. ADR-0004, which designs the full modal
+board of Section~\ref{sec:brd-full}, was accepted on 7 December 2026 with all ten of its questions
+answered as it proposed. The two principles have been standing rules of the project since 6 December
+2026 (PROGRESS.md, open question 22). The counts and the comparison of the two plate theories are in
+section 3 of ADR-0004 (questions 2 and 5) and the residual compliance in 3.3; ADR-0005, question 2, adds
+the static correction of the kept modes and its projection. The warping is treated in section 4.2, on
+the board's side as question 10 and on the strings' side as question 9, with the resonance anchor of
+ADR-0005; \file{cb_string.hpp} and \file{string_modes.hpp} mark the strings' factor as not built. The
+four boards are compared in section 4, the microphones in 4.4 (question 4), and the explicit bridge in
+4.6 (question 1). The glue line with the board's membrane is question 8, and ADR-0005, section 7.1, step
+5, places it in the order of work. L0 is specified in section 5.1 of ADR-0004 and in ADR-0003, section
+4.4, item 3, and the forms of Level 1 in section 5.3 (question 3). The costs are from sections 1.4 and
+6.10. Step P3.4 of ADR-0003's plan, whose work begins with the board's L0 units, was in progress on a
+branch of its own on 21 December 2026. The engine has computed in double precision since 7 December
+2026, and step P1 of ADR-0003 is to repeat the measurements. What the design removes and keeps, and the
+tests that must pass first, are in section 8 and in question 6. The form of the output path is left to
+an ADR that the physics roadmap proposes and that has not been written.
+
+For the case of Section~\ref{sec:brd-case} DESIGN.md asks, under ``Case and action noise'', for 50--100
+modes coupled to the board at the rim, and for physics instead of samples. Question 7 of ADR-0002 put
+the coupling off to M10. The scheme of a step is that of ADR-0001, sections 5.3 and 5.4. The bound for
+sleep is gap B23 and the growth of the thump with velocity gap B20. The measurements are from
+PROGRESS.md, entry on step I7, and the cost of the ringing bank from its entry on the change to double
+precision (80610cb). The case is to be mixed in step A5, and its level is to be set by listening in A5
+or A7.
+
+The calibration of the output and the delays of the microphones (Section~\ref{sec:brd-output}) also
+belong to step A5. The limiter is asked for in DESIGN.md, ``Conditioning and safety'', and was brought
+forward into M3 by question 9(a) of ADR-0002. Its measurements are from PROGRESS.md, entry on step I8,
+and B24 is the gap on event timing and determinism. The plan for the lid and the microphones is in
+DESIGN.md, ``Lid and mics''. The closed lid and its four options are in ADR-0004, section 9, which
+leaves the choice to an ADR on the air that the physics roadmap proposes. The summary's remark on the
+present sound is risk 1 of ADR-0004.
+\end{notes}

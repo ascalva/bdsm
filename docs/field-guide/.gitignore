@@ -1,0 +1,9 @@
+# LaTeX build files; the PDF is kept.
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.toc
+*.out
+*.lof
+*.lot
