@@ -256,11 +256,11 @@ if(PM_PYTHON3)
     target_include_directories(mutant_${m}_joint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
   # P3.3's mutants of the cluster's job path, the protocol's join and R9, and the code both paths call,
-  # and P3.4's of the board's ranges, the sub-stepped groups' runs and the trailing output unit (the P3
-  # plan, "Mutants"): each built from t21/test_t21_mutants.cpp, whose cases pass on the real headers
-  # (test_t21_mutants below) and must fail for its mutant (M18 and M19 must pass: Leg B, scripts/level0,
-  # catches those). scripts/mutants/run.sh runs them.
-  foreach(m M1 M2 M3 M4 M10 M11 M12a M12b M13 M15 M16 M17 M18 M19 M20 M21)
+  # P3.4's of the board's ranges, the sub-stepped groups' runs and the trailing output unit, and P3.5's of
+  # a split string's units (the P3 plan, "Mutants"): each built from t21/test_t21_mutants.cpp, whose cases
+  # pass on the real headers (test_t21_mutants below) and must fail for its mutant (M18 and M19 must pass:
+  # Leg B, scripts/level0, catches those). scripts/mutants/run.sh runs them.
+  foreach(m M1 M2 M3 M4 M10 M11 M12a M12b M13 M15 M16 M17 M18 M19 M20 M21 M23 M24)
     pm_add_mutant(${m} t21/test_t21_mutants.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
@@ -620,7 +620,7 @@ foreach(prec double float)
                        ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=1" LABELS "fuzz-full" TIMEOUT 7200)
   set_tests_properties(T21_joint_full_pool_${prec} PROPERTIES RUN_SERIAL TRUE)
 endforeach()
-# The checks of P3.3's and P3.4's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's
+# The checks of P3.3's to P3.5's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's
 # lockstep where each mutant must be caught, every case passing here; the threaded ones in the tsan
 # label, RUN_SERIAL.
 pm_pools_test_executable(test_t21_mutants t21/test_t21_mutants.cpp)

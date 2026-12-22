@@ -4,7 +4,7 @@
 # a copy of the header it changes (apply_patch.py: no offset, no fuzz), first on the include path of
 # mutant_NAME:
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
-#   test_executor.cpp; P3.3's and P3.4's: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
+#   test_executor.cpp; P3.3's to P3.5's: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
 #   twin's bits; the watchdog) and under ThreadSanitizer. Five of them run again on real clusters, several in
 #   one job (P3.5; t21/test_t21_joint_mutants.cpp: the rows NAME_joint, the same patches in binaries of
@@ -127,6 +127,10 @@ ROWS=(
   "M20|dev|[M20delays]|2 to min(4, cores)|hooked spin; delays inside units; plain jobs|(the same)"
   "M21|dev|[M21]|1|SerialSync|the trailing output unit reads the live board (its drives and mode velocities), not its sample's capture"
   "M21|tsan|[M21threads]|2 to min(4, cores)|SpinWait|(the same)"
+  "M23|dev|[M23]|1|SerialSync; flush-to-zero; plain jobs|a split string's port-range units skip its segment's padding (seen where every lane is -0)"
+  "M23|dev|[M23threads]|2 to min(4, cores)|SpinWait; flush-to-zero; plain jobs|(the same)"
+  "M24|dev|[M24]|1|SerialSync; plain jobs|a split string's fused apply takes the free increment from dv, stale after a precomputed free pass"
+  "M24|dev|[M24threads]|2 to min(4, cores)|SpinWait; plain jobs|(the same)"
   "W1|dev|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|begin_block's wake without the sleeper check (D6a)"
   "W1|tsan|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|(the same)"
   "W2|dev|[W2]|2 (the worker held before it counts itself; the caller between its read and its store)|BlockPool<SpinWait> and OfflinePool, with hold points|the sleepers read before the word's store, the hold point between the two (D6b)"

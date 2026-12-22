@@ -9,10 +9,12 @@
 //   - scale_physics (bench_core's PianoScale::physics): the synthetic strings' physics.
 // Public API of the tree before P3 only, as every builder of the library (scene.hpp). Each builder
 // also takes the string order: the builder's own (the benchmarks') or sorted by host row (ADR-0003
-// 9.1's "strings ordered by row": the order A5's builder emits; the row-ordered scenes), and the board's
-// split into mode and port ranges for the job path (BoardSplit: Cluster::set_bank_ranges, P3.4 on;
-// asked where the tree has it, so a tree without it builds the same cluster unsplit, whose serial step
-// is the same either way).
+// 9.1's "strings ordered by row": the order A5's builder emits; the row-ordered scenes), the board's
+// split into mode and port ranges for the job path (BoardSplit: Cluster::set_bank_ranges, P3.4 on), and
+// what its strings are beyond the defaults: their storage, more interior ports, runs or none, and their
+// form in the job path, a unit of each or ranges (StringOptions: Cluster::set_string_units and
+// set_string_ranges, P3.5 on). A form is asked where the tree has it, so a tree without it builds the same
+// cluster unsplit, whose serial step is the same either way.
 
 #include <algorithm>
 #include <cmath>
@@ -86,6 +88,56 @@ bool ask_split(C& c, int bank, const BoardSplit& s) noexcept {
   return true;
 }
 
+/// What a builder makes of its strings beyond its defaults, all of them alike. The storage, the ports and the
+/// runs choose the kernels the strings' passes run (string_layout.hpp's segments, modal_bank.hpp's per-bank
+/// loops on blocked or contiguous columns, its generic path from five bank ports on); the form (units,
+/// mode_ranges, port_ranges) is the job path's, and changes no bit.
+struct StringOptions {
+  bool arena = false;    ///< each string in the arena itself (contiguous columns), in no StringLayout
+  int interior = 0;      ///< interior ports of every string (0: the builder's own one or two)
+  int interior_odd = 0;  ///< ... of the strings of odd index (0: as the others)
+  bool runs = true;      ///< string runs (Cluster::set_string_runs); false: every string stepped per bank
+  bool units = false;    ///< every string a unit of its own in the cluster's jobs (Cluster::set_string_units)
+  int mode_ranges = 1;   ///< every string split into this many mode ranges at most (set_string_ranges)
+  int port_ranges = 1;   ///< ... and port ranges
+  /// Whether the strings are split into ranges.
+  [[nodiscard]] bool split() const noexcept { return mode_ranges != 1 || port_ranges != 1; }
+  /// Interior ports of the string of index i, of a builder that gives it `own` by itself.
+  [[nodiscard]] int ports(int i, int own) const noexcept {
+    const int n = i % 2 == 1 && interior_odd > 0 ? interior_odd : interior;
+    return n > 0 ? n : own;
+  }
+};
+
+/// Gives capacity x room for `strings` strings in the form `o` asks (Capacity::string_units, and range room
+/// beside what set_range_room gave the board's) where x has those members (P3.5 on); nothing otherwise.
+template <class X>
+void set_string_room(X& x, int strings, const StringOptions& o) noexcept {
+  if constexpr (requires { x.string_units = 1; }) {
+    if (o.units || o.split()) x.string_units = strings;
+    if (o.split()) {
+      x.mode_ranges += strings * o.mode_ranges;
+      x.port_ranges += strings * o.port_ranges;
+    }
+  }
+}
+
+/// Asks cluster c for the form `o` of its strings 0 .. strings - 1, where the tree has the calls (P3.5 on),
+/// before its prepare(); true when every one was accepted, or there was nothing to ask.
+template <class C>
+bool ask_string_forms(C& c, int strings, const StringOptions& o) noexcept {
+  if constexpr (requires {
+                  c.set_string_units(0, true);
+                  c.set_string_ranges(0, 1, 1);
+                }) {
+    for (int s = 0; s < strings; ++s) {
+      if (o.units && c.set_string_units(s, true) != Status::ok) return false;
+      if (o.split() && c.set_string_ranges(s, o.mode_ranges, o.port_ranges) != Status::ok) return false;
+    }
+  }
+  return true;
+}
+
 /// The order a builder adds its strings in (to its StringLayout and its cluster alike): its own
 /// (the benchmarks': DampedStrings' damped strings first, PianoScaleWired's string by string), or
 /// sorted by host row, stably (so within a row in the builder's own order).
@@ -129,11 +181,16 @@ struct DampedStringSpec {
 /// string's first mode starts at velocity 1e-3 (every string awake). participants: the cluster's
 /// participant bound (set_participant_bound; 1, Capacity's default, leaves it alone: the benchmarks'
 /// clusters carve what they carved before). split: the board's split for the job path (BoardSplit;
-/// not split by default).
+/// not split by default). options: the strings' storage, ports, runs and form (StringOptions): the hammer's
+/// port stays port 0 and a damped string's felt port 1, further interior ports follow (kFurtherPorts).
 template <class T>
 struct DampedStrings {
   static constexpr int kBoardModes = 300;
   static constexpr int kDampers = 128;
+  static constexpr int kMostInterior = 7;  ///< interior ports a string may be given
+  /// Where the interior ports beside the hammer's and the damper's sit (StringOptions::interior), as
+  /// fractions of the length: an undamped string's port 1 at the first.
+  static constexpr double kFurtherPorts[kMostInterior - 1] = {0.21, 0.31, 0.43, 0.57, 0.69, 0.81};
 
   std::unique_ptr<HeapArena> arena;
   ModalBank<T> board;
@@ -146,7 +203,8 @@ struct DampedStrings {
 
   DampedStrings(const std::vector<DampedStringSpec>& specs, int rows, bool two_axis,
                 double engagement_held = 0.0, StringOrder string_order = StringOrder::source,
-                int participants = 1, BoardSplit split = {}, int board_modes = kBoardModes) {
+                int participants = 1, BoardSplit split = {}, int board_modes = kBoardModes,
+                StringOptions options = {}) {
     std::vector<const DampedStringSpec*> order;
     for (const DampedStringSpec& s : specs)
       if (s.dk.has_damper) order.push_back(&s);
@@ -155,10 +213,24 @@ struct DampedStrings {
     if (string_order == StringOrder::by_row)
       std::stable_sort(order.begin(), order.end(),
                        [](const DampedStringSpec* a, const DampedStringSpec* b) { return a->row < b->row; });
+    const auto interior = [&options](std::size_t i, bool damped) {
+      return options.ports(static_cast<int>(i), damped ? 2 : 1);
+    };
     typename StringLayout<T>::Capacity lc{static_cast<int>(specs.size()), 0, 3};
     std::size_t bytes = ModalBank<T>::required_bytes(board_modes, rows);
-    for (const DampedStringSpec* s : order) lc.modes += string_mode_count(s->sp, kSceneFs);
-    bytes += StringLayout<T>::required_bytes(lc);
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      const int m = string_mode_count(order[i]->sp, kSceneFs);
+      const int ports = interior(i, order[i]->dk.has_damper);
+      ok = ok && ports <= kMostInterior;
+      if (options.arena) {
+        bytes += CBString<T>::required_bytes(m, ports);
+      } else {
+        lc.modes += m;
+        lc.ports = std::max(lc.ports, ports + 1);  // and the boundary's
+      }
+    }
+    if (!options.arena) bytes += StringLayout<T>::required_bytes(lc);
+    if (!ok) return;
     typename Cluster<T>::Capacity cap{.banks = 1,
                                       .strings = static_cast<int>(specs.size()),
                                       .ports = 1,
@@ -168,21 +240,29 @@ struct DampedStrings {
                                       .host_ports = rows};
     if (participants != 1) set_participant_bound(cap, participants);
     set_range_room(cap, split);
+    set_string_room(cap, cap.strings, options);
     bytes += Cluster<T>::required_bytes(cap) + DamperDriver<T>::required_bytes(cap.strings, kDampers);
     arena = std::make_unique<HeapArena>(bytes + 65536);
     ok = board.init(*arena, board_modes, rows, kSceneFs) == Status::ok &&
-         layout.init(*arena, lc) == Status::ok && cluster.init(*arena, cap, kSceneFs) == Status::ok &&
+         (options.arena || layout.init(*arena, lc) == Status::ok) &&
+         cluster.init(*arena, cap, kSceneFs) == Status::ok &&
          drv.init(*arena, cluster, cap.strings, kDampers) == Status::ok;
     if (!ok) return;
     make_damper_board(board, board_modes, rows, two_axis);
     (void)cluster.add_bank(&board);
+    if (!options.runs) ok = cluster.set_string_runs(false) == Status::ok;
     for (const DampedStringSpec* s : order) {
       auto str = std::make_unique<CBString<T>>();
       const int m = string_mode_count(s->sp, kSceneFs);
       const bool port = s->dk.has_damper;
-      ok = ok && str->init(layout, m, port ? 2 : 1, kSceneFs) == Status::ok;
-      const double pos[2] = {0.125, s->dk.position};
-      ok = ok && configure_cb_string(*str, s->sp, std::span<const double>(pos, port ? 2 : 1)) == Status::ok;
+      const int ports = interior(strings.size(), port);
+      ok = ok && (options.arena ? str->init(*arena, m, ports, kSceneFs)
+                                : str->init(layout, m, ports, kSceneFs)) == Status::ok;
+      double pos[kMostInterior] = {0.125, port ? s->dk.position : kFurtherPorts[0]};
+      for (int p = 2; p < ports; ++p) pos[p] = kFurtherPorts[p - 1];
+      ok = ok &&
+           configure_cb_string(*str, s->sp, std::span<const double>(pos, static_cast<std::size_t>(ports))) ==
+               Status::ok;
       const int idx = cluster.add_string(str.get(), 0, s->row, s->w);
       if (port) {
         const double e = s->held ? engagement_held : 1.0;
@@ -194,7 +274,9 @@ struct DampedStrings {
       placed.push_back(*s);
     }
     drv.attach();
-    ok = ok && ask_split(cluster, 0, split) && cluster.prepare() == Status::ok;
+    ok = ok && ask_split(cluster, 0, split) &&
+         ask_string_forms(cluster, static_cast<int>(strings.size()), options) &&
+         cluster.prepare() == Status::ok;
     for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
   }
 };

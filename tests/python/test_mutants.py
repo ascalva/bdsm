@@ -36,6 +36,7 @@ NAMES = (
     *("M5", "M6a", "M6b", "M7", "M8", "M9", "M14", "M22a", "M22b"),  # P3.2's: the job protocol
     *("M1", "M2", "M3", "M4", "M11", "M12a", "M12b", "M13", "M15", "M16", "M18", "M19"),  # P3.3's
     *("M10", "M17", "M20", "M21"),  # P3.4's: the groups' runs, the ranges, the trailing unit
+    *("M23", "M24"),  # P3.5's: a split string's units
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
     *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups

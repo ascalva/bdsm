@@ -261,7 +261,7 @@ TEST_CASE("t21 joint: several clusters in one job, the test pool's threads, floa
 // 0 takes both drivers before any trailing unit; with the caller first, the workers let in once its run() has
 // returned, to find the job closed; and with workers at every P of 2 .. PM_T21_MAX_P. No hang (the
 // watchdog), every member's and every trailing output's bits its serial twin's; in the first three no worker
-// ran a driver. Method: run_joint on the claim_order scene, in both precisions. Exact bits.
+// ran a driver. Method: run_joint on the claim_order scene's TSan cut, the precisions in turn. Exact bits.
 TEST_CASE("t21 joint: the claim order, drivers before trailing units, whoever comes", "[t21][joint][tsan]") {
   const JointScene* const s = pm::t21::joint_scene("claim_order");
   REQUIRE(s != nullptr);
@@ -297,10 +297,12 @@ TEST_CASE("t21 joint: the claim order, drivers before trailing units, whoever co
     c.seed = 5100 + i;
     c.echo = Echo::behind;
     JointCoverage cov;
+    RunConfig cfg = config_of(i, 1, i % 2 == 0 ? "double" : "float");
+    cfg.length = Length::tsan;  // the pool's case above runs the scene at the length asked for
     if (i % 2 == 0)
-      run<double>(*s, 1, c, config_of(i, 1, "double"), cov);
+      run<double>(*s, 1, c, cfg, cov);
     else
-      run<float>(*s, 1, c, config_of(i, 1, "float"), cov);
+      run<float>(*s, 1, c, cfg, cov);
     print(row.what, i % 2 == 0 ? "double" : "float", 1, cov);
     CHECK(cov.deferred_lanes == 2 * cov.jobs.jobs);
     CHECK(cov.echoes == cov.jobs.jobs);
