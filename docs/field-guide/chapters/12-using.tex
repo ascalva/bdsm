@@ -1,0 +1,942 @@
+\chapter{Using the engine}
+\label{chap:using}
+
+The preceding chapters looked at the engine from the inside. In this one we use it. We build it and run
+its tests, render a scene to a sound file, drive the core from Python, measure what comes out, and load
+the plugin into a plugin host. The chapter is written as a manual, and its commands can be typed as they
+stand at the root of a copy of the repository~\cite{pmengine}.
+
+How far do the tools take us today? All of them exist and are tested, but the instrument for which they
+are made, the piano, has not been assembled yet. At the time of writing the renderer and the
+Python module play one key at a time, and the plugin contains a stub, a quiet sine tone for each
+key, which shows no more than that its connections work. Where a tool is still to gain something we say
+so, and Section~\ref{sec:use-next} collects these plans. The checks that stand behind the tools are the
+subject of Chapter~\ref{chap:proving}, and Chapter~\ref{chap:beyond} looks at the instruments that lie
+further ahead.
+
+% ===================================================================================================
+\section{The front ends}
+\label{sec:use-today}
+
+The core is a library, and we never meet it directly. It is reached through one of four \emph{front
+ends}. The offline renderer \code{pmrender} turns a scene file into a sound file, the module
+\code{pmcore} opens the core to Python, and PM Piano is a plugin for music software. The fourth is a
+build for the Cortex-M7, a small embedded processor, which at present only shows that the core can be
+compiled for it. Table~\ref{tab:use-today} gives the state of each, together with that of the analysis
+tools.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The front ends on \texttt{main} at 328b571.}
+\label{tab:use-today}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.0cm}@{}}
+\toprule
+Front end & What it does today & Status \\
+\midrule
+\texttt{pmrender} & renders a silence scene or a \texttt{string\_key} scene (one key on the M2 lumped
+board) to WAV, with telemetry and a spectrogram; validates piano scenes and refuses to render them
+& \built; the piano \designed{} (steps A5, A7) \\
+\texttt{pmcore} & Python bindings of single keys (one board segment, or the board stand-in with its
+bridge, FDN and mics), their specs, the board stand-in's generator, the case noise & \built \\
+analysis tools & the feature extractors every audio claim uses; T9's helpers; spectrograms & \built \\
+PM Piano & a VST3, AU and Standalone plugin with stable parameters and state, over
+\texttt{StubPiano}, a quiet sine per key that checks the routing & \built; on the piano \designed{}
+(step A9) \\
+Cortex-M7 build & the core cross-compiled for a Cortex-M7, with a size report and a symbol check
+& \built{} (compile only) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{keyidea}
+All of the physics is in the folder \file{core/}, which has no dependencies and never includes JUCE. The
+plugin layer and the Python module only translate: they hand the core parameters and events, and they
+take the samples that it returns. The renderer drives the Python module, and the only signal processing
+of its own is the decimation in its high-quality mode. The code that the tests check is therefore the
+code that runs in a render or in the plugin.
+\end{keyidea}
+
+% ===================================================================================================
+\section{Platforms, requirements and license}
+\label{sec:use-platforms}
+
+The engine runs on macOS on Apple silicon and on Linux. Windows and Intel Macs are not supported. On
+macOS the project builds for arm64 only, and code for x86-64 is kept only as far as Linux needs it.
+Every macOS target is built for macOS 11.0 or later, the first version for Apple silicon, because the
+parking of the pools' threads needs it and the audio workgroups of the plugin will need it too.
+
+Building the core takes CMake 3.25 or newer and a C++20 compiler. The Python tools need Python 3.12 or
+newer and the package manager \code{uv}. Continuous integration (CI) uses Ninja as the generator of the
+build, and it compiles the project with Apple's clang on macOS~15 and with clang 18, clang 20 and GCC 14
+on Linux; the local scripts use Homebrew's LLVM and GCC 16. Some of the special builds ask for more.
+RealtimeSanitizer~\cite{clangrtsan} needs upstream clang 20 or newer, the scripts build the preset for
+ThreadSanitizer with upstream clang as well (Homebrew's on a Mac, clang 18 in CI), and the Cortex-M7
+build needs \code{arm-none-eabi-gcc}. On Linux the plugins also need a number of development packages for
+JUCE, which the \code{plugins} job in \file{.github/workflows/ci.yml} installs by name.
+
+The third-party code in C++ does not have to be installed. CMake downloads it and compares it with a
+recorded SHA-256. It consists of Catch2 3.16.1 for the tests, Google Benchmark 1.10.0 for the benchmarks
+and, for the plugins only, JUCE 9.0.6. The Python package, whose name is \code{pm-engine}, depends on
+numpy, scipy, pyloudnorm and matplotlib, and its development group adds pytest, ruff, jsonschema and a
+pinned version of clang-format; \code{uv} installs them all.
+
+The project is published under the GNU Affero General Public License, version~3 or later. The plugins
+use JUCE under its AGPLv3 option, and for this reason plugin binaries are distributed under the AGPLv3
+together with their source.
+
+\begin{inthecode}
+The version of macOS is set by \code{CMAKE_OSX_DEPLOYMENT_TARGET} in \file{CMakeLists.txt} and repeated
+in \file{pyproject.toml}, so that the wheel of \code{pmcore} is tagged \texttt{macosx\_11\_0\_arm64}.
+The versions and digests of the third-party code are in \file{cmake/PmDependencies.cmake}, the
+requirements of the Python package in \file{pyproject.toml}, and the license, AGPL-3.0-or-later, in
+\file{LICENSE}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{Building and testing}
+\label{sec:use-build}
+
+Three lines, typed at the root of the repository, build the engine and run its two test suites:
+\begin{lstlisting}[language=bash]
+cmake --preset dev && cmake --build --preset dev
+ctest --preset dev
+uv sync && uv run pytest
+\end{lstlisting}
+The first line configures and builds the tree for development, \file{build/dev}. The second runs the
+suite of the C++ core. The third sets up the Python environment, in the course of which the extension
+module \code{pmcore} is compiled, and runs the suite of the Python tools. Whoever changes the code
+should run both suites before every commit, as the project's own rules require. As a guide to what to
+expect, the C++ suite had 693 tests at the time of writing, of which 692 passed and 1 was skipped by
+design, and it took about 140~s on an M2 Pro. Of the Python tests 659 passed and 2 were skipped.
+
+\subsection{The presets}
+\label{sec:use-presets}
+
+A \emph{preset} is a named set of options for CMake. Each of the presets in Table~\ref{tab:use-presets}
+builds into a tree of its own, \file{build/<preset>}, so that builds of different kinds can exist side
+by side. The build presets and most of the test presets run eight jobs at a time. The test presets leave
+out the tests that carry the label \code{fuzz-full}, which only the test preset of that name runs.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The presets (\texttt{CMakePresets.json}).}
+\label{tab:use-presets}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Preset & Build type & What it is for \\
+\midrule
+dev & RelWithDebInfo & tests and benchmarks; the everyday build \\
+release & Release (-O3) & tests and benchmarks; benchmark numbers; CI's macOS job \\
+float & RelWithDebInfo & the float configuration (\texttt{PM\_FLOAT}): float in the audio path,
+kept compiling and tested; double is the default \\
+asan & Debug & AddressSanitizer and UndefinedBehaviorSanitizer; T4 at 300 scenes \\
+rtsan & RelWithDebInfo & RealtimeSanitizer; upstream clang 20 or newer (set \texttt{CXX}) \\
+tsan & RelWithDebInfo & ThreadSanitizer, the \texttt{tsan} label only; built with upstream
+clang by the scripts \\
+plugins & RelWithDebInfo & PM Piano (VST3, AU, Standalone) and the plugin-layer tests; fetches
+JUCE \\
+plugins-rtsan & RelWithDebInfo & the plugin-layer tests under RealtimeSanitizer, no plugin
+binaries; upstream clang 20 or newer for C and C++ \\
+embedded-m7 & Release & the core and three firmware ELFs for the Cortex-M7; no tests \\
+fuzz-full (tests) & Release tree & the long fuzzers: T4 with 10\,000 scenes per precision, the
+sub-stepping configuration fuzz, T21's Leg A at full length; four tests at once \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Build options and test sizes}
+\label{sec:use-options}
+
+The presets set options that can also be given to CMake one by one with \code{-D}.
+Table~\ref{tab:use-options} lists them. The SIMD level is chosen once for a build and never while the
+program runs, so the same kernels run wherever the program does.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The options of the build (\texttt{CMakeLists.txt}).}
+\label{tab:use-options}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{1.6cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Option & Default & What it does \\
+\midrule
+\texttt{PM\_BUILD\_TESTS}, \texttt{PM\_BUILD\_BENCH} & on & builds the tests and the benchmarks \\
+\texttt{PM\_BUILD\_PYTHON} & off & builds the Python module; the Python build turns it on \\
+\texttt{PM\_BUILD\_PLUGINS} & off & builds the plugins \\
+\texttt{PM\_FLOAT} & off & puts the audio path in single precision; by default it is double \\
+\texttt{PM\_EMBEDDED} & off & builds for the Cortex-M7 \\
+\texttt{PM\_WERROR} & off & treats warnings as errors; most of CI's build jobs turn it on \\
+\texttt{PM\_SANITIZE} & empty & selects sanitizers: \texttt{address;undefined}, \texttt{realtime} or
+\texttt{thread} \\
+\texttt{PM\_SIMD\_LEVEL} & \texttt{native} & \texttt{native} (NEON on arm64, SSE2 on x86-64),
+\texttt{scalar} (the reference backend) or \texttt{avx2} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A machine without access to the network can build from extracted copies of the pinned versions. The
+variables \code{FETCHCONTENT_SOURCE_DIR_CATCH2}, \code{FETCHCONTENT_SOURCE_DIR_BENCHMARK} and
+\code{FETCHCONTENT_SOURCE_DIR_JUCE} tell CMake where they are. It then uses them without downloading
+anything, but also without checking their digests.
+
+The long tests take their sizes from environment variables. \code{PM_FUZZ_SCENES} sets the number of
+random scenes in test T4, which is 1000 by default. The variables \code{PM_T21_SIZE},
+\code{PM_T21_SEEDS} and \code{PM_T21_MAX_P} set the size of T21's comparison within one build
+(Section~\ref{sec:prv-lega}), and \code{PM_T21_SCENE} restricts it to one scene when a failure has to be
+localized; a value that cannot be parsed is reported as an error and never replaced silently.
+\code{PM_P3_MAX_P} limits the number of participants in the tests of the job protocol and of the pools,
+by default to 4 under ThreadSanitizer and to 8 elsewhere, and \code{PM_P3_WATCHDOG_S} sets the time
+after which a hanging threaded test is ended. A group of tests can be selected by its ctest label. The
+labels are \code{tsan} for the threaded tests, \code{fuzz} and \code{fuzz-full} for the random ones, and
+\code{timing-dependent}, \code{level0}, \code{bench} and \code{plugin}.
+
+% ===================================================================================================
+\section{Offline rendering}
+\label{sec:use-render}
+
+The quickest way to hear the engine is to let it render a sound file. The program \code{pmrender} reads
+a scene file, which describes an instrument and what is played on it, and if desired a MIDI file with
+further notes. It writes a WAV file and, on request, a spectrogram and the \emph{telemetry} of the
+render, a record of internal quantities such as the force of a contact (Figure~\ref{fig:use-render}). In
+the repository it is run through \code{uv}, and its general form is
+\begin{lstlisting}[language=bash]
+uv run pmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
+\end{lstlisting}
+The folder \file{artifacts/} is the usual place for the output. Two examples work at the time of writing.
+The first renders a single C4 and stores its telemetry beside the sound:
+\begin{lstlisting}[language=bash]
+uv run pmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry artifacts/c4.npz
+\end{lstlisting}
+The second takes a MIDI file of our own, here called \file{notes.mid}, and plays its C4s on the same key
+in the high-quality mode:
+\begin{lstlisting}[language=bash]
+uv run pmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/c4_midi.wav --hq
+\end{lstlisting}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, inner sep=4pt, text width=2.6cm},
+  io/.style={box, fill=black!4},
+  arr/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[io] (scene) at (0, 0) {scene JSON\\(\texttt{scenes/})};
+\node[io] (midi) at (0, -1.9) {MIDI file\\(\texttt{-{}-midi})};
+\node[box] (load) at (3.5, 0) {\texttt{load\_scene}:\\ strict JSON, the schema};
+\node[box] (read) at (3.5, -1.9) {\texttt{read\_midi}:\\ notes, control changes, tempo map};
+\node[box] (events) at (7.0, -0.95) {\texttt{scene\_events}:\\ one list in time order};
+\node[box] (render) at (10.5, -0.95) {\texttt{engine.render}:\\ a renderer per assembly type};
+\node[box] (core) at (10.5, -3.4) {a \texttt{pmcore} key, then the C++ core};
+\node[box] (checks) at (7.0, -3.4) {audio and telemetry at the internal rate; not finite: exit 1;
+  \texttt{-{}-hq}: decimated};
+\node[io] (out) at (7.0, -5.9) {WAV, telemetry \texttt{.npz}, spectrogram image};
+\node[box] (meas) at (10.5, -5.9) {the analysis tools: features, numbers};
+\draw[arr] (scene) -- (load);
+\draw[arr] (midi) -- (read);
+\draw[arr] (load.east) -- (events.west);
+\draw[arr] (read.east) -- (events.west);
+\draw[arr] (events) -- (render);
+\draw[arr] (render) -- (core);
+\draw[arr] (core) -- (checks);
+\draw[arr] (checks) -- (out);
+\draw[arr] (out) -- (meas);
+\end{tikzpicture}
+\caption{The render path. \texttt{pmrender} validates the scene, merges its events with the MIDI
+file's, hands them to the renderer of the scene's assembly, which drives a \texttt{pmcore} key, and
+writes the outputs only once all of them are ready.}
+\label{fig:use-render}
+\end{figure}
+
+Table~\ref{tab:use-cli} lists the options. The length of a render follows from the scene unless
+\texttt{-{}-duration} fixes it. A scene can state its own duration. When a MIDI file is played, the
+render lasts at least until the last event of the file plus the tail given in the scene,
+\texttt{tail\_s}, which is 3~s by default, and a scene that states no duration lasts until its last
+event plus the tail. An event that falls in the last two samples cannot be heard, since a strike needs
+three samples to reach the strings. Such events are reported on the standard error stream, and so are
+notes that the scene does not play.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The options of \texttt{pmrender}.}
+\label{tab:use-cli}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Option & Meaning \\
+\midrule
+\texttt{-{}-out} & the WAV file to be written; required \\
+\texttt{-{}-midi} & a Standard MIDI File to be played in addition to the scene's own events \\
+\texttt{-{}-fs} & the sample rate, 22\,050 to 384\,000~Hz; by default the scene's \texttt{render.fs}, else
+48\,000 \\
+\texttt{-{}-hq} & renders at twice the rate and decimates the audio \\
+\texttt{-{}-duration} & an exact length in seconds \\
+\texttt{-{}-bits} & the format of the WAV file: 32 (IEEE float, the default, never clipped), or 16 or 24
+(PCM, clipped to $[-1, 1]$) \\
+\texttt{-{}-telemetry} & the file for the telemetry, in numpy's \texttt{.npz} format \\
+\texttt{-{}-spectrogram} & the file for an image of the spectrogram \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A render either succeeds as a whole or leaves the disk as it was. Each output is first written to a new
+temporary file beside its destination, and the files are renamed into place only when all of them are
+complete. If a symbolic link is named as an output it is followed, and \texttt{-{}-out /dev/null} serves
+when only the telemetry or the spectrogram is wanted. On success \code{pmrender} prints one line with
+the length, the number of channels, the sample rate and the peak in dBFS, and its exit status is 0.
+Status 2 stands for an error in its use: a wrong argument, an output that cannot be written, a scene or
+MIDI file that cannot be read or is not valid, or a value in the scene that the engine rejects, in which
+case the message names the field. Status 1 means that the render contained an infinite or undefined
+sample, and the message gives the time of the first.
+
+In the high-quality mode, \texttt{-{}-hq}, the engine runs at twice the sample rate and the audio is
+reduced to the requested rate afterwards. The design intends the mode for offline bounces and for scenes
+with many contacts. The reduction uses a linear-phase FIR filter with 255 taps, designed with a Kaiser
+window of $\beta = 10$, whose cutoff lies at 0.45 of the Nyquist frequency of its input and so at 0.9 of
+that of its output. The filter is applied forward and backward, which gives it zero phase, and every
+other sample is then kept. The telemetry is not reduced. It remains at the internal rate, which is
+stored with it.
+
+What the telemetry contains depends on the assembly. For a single key it holds, sample by sample, the
+force and the compression of the contact, the velocity of the hammer, the number of Newton iterations,
+the velocity of the board, the force on the bridge, the signal of a pickup on the string, and the stored
+energy of the key. For the run as a whole it holds the number of Newton failures and the sample rate.
+
+\subsection{The structure of the renderer}
+\label{sec:use-render-modules}
+
+Within \code{pmrender}, the work of rendering is done by a function that is chosen according to the type
+of the assembly. There are two of them at present, one for silence and one for a single key, and a scene
+with a piano is refused. The choice is made by the function \code{render} in \file{engine.py}, given here
+in full:
+\begin{lstlisting}[language=Python]
+def render(
+    scene: dict, events: Sequence[SceneEvent], fs: int, duration_s: float, channels: int
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    kind = scene["assembly"]["type"]
+    if kind == "piano" and kind not in RENDERERS:
+        raise SceneError(
+            "$.assembly.type: pmrender cannot render a piano yet: the engine's piano and its "
+            "bindings come with ADR-0002 steps A5 and A7"
+        )
+    try:
+        renderer = RENDERERS[kind]
+    except KeyError:
+        raise ValueError(f"no renderer for assembly type '{kind}'") from None
+    if not 0.0 <= duration_s * fs <= MAX_FRAMES:  # also NaN and inf
+        raise SceneError(
+            f"a {duration_s:.6g} s render at {fs} Hz is not 0..{MAX_FRAMES} frames long"
+        )
+    return renderer(scene, events, fs, duration_s, channels)
+\end{lstlisting}
+
+The function for a single key builds the key from the defaults that the piano's table holds for its note
+and applies the overrides that the scene contains. It then steps the key from one event to the next. A
+strike may give the speed of the hammer in m/s; a velocity, as in a note-on, is turned into a speed by
+the velocity map of the hammer. Until the piano is assembled, such a scene plays only its own note.
+Having neither dampers nor pedals, it ignores note-offs and control changes, and it writes its one
+output to every channel.
+
+\begin{inthecode}
+The renderer is the package \file{tools/pmtools/render/}, installed by \file{pyproject.toml} as the
+console script \texttt{pmrender = "pmtools.render.cli:main"}. Its module \file{cli.py} holds the command
+line, the rules for the length, the reports on late and unplayed events and the atomic writing of the
+outputs. \file{scene.py} loads and validates scenes, and its function \code{scene_events} merges the
+events of a scene with those of a MIDI file in the order of their times. Events at the same time keep
+their given order, those of the scene before those of the file, because the engine applies the events of
+a sample in the order in which they were pushed. \file{piano_scene.py} contains the fields, limits and
+defaults of the piano, \file{midi.py} the reader and writer of MIDI files, and \file{wav.py} a small
+reader and writer of WAV files (IEEE float32 and PCM of 16 and 24 bits), written because the \code{wave}
+module of the standard library cannot write floating-point samples and the design document names no
+library for audio files. \file{engine.py} is the bridge to \code{pmcore}. Its table \code{RENDERERS} has
+the two entries \texttt{silence} and \texttt{string\_key}, the defaults of a key come from
+\code{pmcore.default_piano_key}, and \code{decimate_by_two} is the filter of the high-quality mode, made
+with \code{scipy.signal.firwin} and applied with \code{filtfilt}. In the \texttt{.npz} file the arrays
+of the telemetry are called \code{force}, \code{compression}, \code{hammer_velocity}, \code{iterations},
+\code{board_velocity}, \code{bridge_force}, \code{pickup} and \code{energy}, and the values for the
+whole run \code{newton_failures} and \code{fs}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{Scene files}
+\label{sec:use-scenes}
+
+A \emph{scene} is a JSON file that names an instrument assembly and its parameters, the events to be
+played on it, and the settings of the render. In the design, scenes are to be compiled into a flat plan
+off the audio thread (Chapter~\ref{chap:engine}); at present they serve as the input of the offline
+renderer. The scenes of the C++ tests, which we met in Chapter~\ref{chap:proving}, have only the name in
+common with them. The file \file{scenes/string_key_c4.json}, which describes a single C4, is complete in
+a few lines:
+\begin{lstlisting}[language={}]
+{
+  "schema": "pm-scene/1",
+  "name": "string_key_c4",
+  "description": "M2: C4, single string (two polarizations) with hammer on one bridge segment of the lumped board, struck at MIDI velocity 100.",
+  "assembly": { "type": "string_key", "note": 60, "unison": 1 },
+  "events": [{ "time_s": 0.01, "type": "strike", "velocity": 100 }],
+  "render": { "duration_s": 4.0, "channels": 2 }
+}
+\end{lstlisting}
+
+The first entry names the version of the format. Version \texttt{pm-scene/1}, used here, offers silence
+and the single key as assemblies and three kinds of events, namely note-on, note-off and strike. This
+version is frozen, and a scene written in it validates and renders as it always has. Version
+\texttt{pm-scene/2} adds the piano as an assembly, \texttt{control} events for MIDI control changes (the
+pedals, the prefix CC88 for velocities of high resolution~\cite{ca031}, CC120 to CC127, and any other
+controller), and a \texttt{channel} on events. Table~\ref{tab:use-scene} gives the fields of a scene
+with a single key.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The fields of a scene. Those of the piano assembly are described in the text.}
+\label{tab:use-scene}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.7cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Field & Meaning \\
+\midrule
+\texttt{schema}, \texttt{name}, \texttt{assembly} & required: the version of the format, the name of the
+scene, and the assembly with its parameters \\
+\texttt{description}, \texttt{events} & optional: a text, and the list of events \\
+\texttt{render} & optional: \texttt{duration\_s}, \texttt{tail\_s}, \texttt{channels} (1 or 2) and
+\texttt{fs} \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{In a \texttt{string\_key} assembly}} \\
+\texttt{note} & the MIDI note, 21 to 108 \\
+\texttt{unison} & the number of strings, 1 to 3; 1 by default \\
+\texttt{precision} & \texttt{float} or \texttt{double}; by default the type of the audio path in
+\texttt{pmcore} \\
+\texttt{output\_gain} & the gain of the output \\
+\texttt{substeps} & the number of sub-steps per sample for the hammer, the strings and their contacts \\
+\texttt{string}, \texttt{hammer}, \texttt{board} & overrides of single values in the specification of the
+string, the hammer or the board \\
+\texttt{coupling} & the horizontal admittance, the detuning of the two polarizations, the position of the
+pickup, the attachment to the board, and the detuning of the unison \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{In an event}} \\
+\texttt{time\_s}, \texttt{type} & the time in seconds and the kind of event \\
+\texttt{speed\_mps} & in a strike, the speed of the hammer, at most 100~m/s; instead of it a velocity of at
+least 1 may be given \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+An override has to name a field that exists in the corresponding specification of \code{pmcore}, with a
+value of the right type. Otherwise the render stops with exit status 2, and the message gives the path
+of the field.
+
+A scene can already describe a whole piano, and \code{pmrender} validates the description, although it
+cannot yet render it. \designed{} Every block of the description is optional. One block concerns the
+keys. It takes their unisons from the piano's table or sets them to 1 to 3 strings, and it can override
+values of the strings and hammers, for all notes or for single ones. The other blocks concern the touch,
+the dampers, the pedals (a sustain pedal with the bite and the width of its half-pedal region, the
+sostenuto and the una corda), the board, 1 to 4 microphones, the case, the feedback delay network, and
+the sleep of strings. An event for the piano names its note and cannot give a hammer speed, because MIDI
+has no message for one. The limits and defaults of all these fields are kept in one table, whose
+defaults are those of the C++ specifications. From this table follow the validation by hand, the
+fragment that the JSON Schema has to contain, and a function that fills in every default and checks the
+constraints between fields that a JSON Schema cannot express. The scene \file{scenes/piano.json}
+describes a placeholder grand with every default. Until the piano has been built and bound to Python,
+\code{pmrender} validates it and exits with status 2.
+
+Before anything is rendered, a scene is validated. The JSON is parsed strictly, so that \texttt{NaN},
+\texttt{Infinity} and numbers too large for a \code{double} are refused. The scene is then checked
+against a JSON Schema that is part of the package. If the library \code{jsonschema} is not installed, a
+function written by hand takes its place. It applies the same limits, except that it refuses the field
+\texttt{substeps}, which the schema accepts.
+
+The folder \file{scenes/} holds the scenes of the repository. Four of them are \emph{reference scenes},
+namely one second of stereo silence and the keys A0, C4 and C7, each struck at velocity 100 after 10~ms
+and rendered for 6, 4 and 2.5~s. The command
+\begin{lstlisting}[language=bash]
+uv run python -m pmtools.render.reference --out artifacts/reference
+\end{lstlisting}
+renders these four, as the Python job of CI does on every run before it uploads the results. The other
+two are a C4 without a strike of its own, for renders with \texttt{-{}-midi}, and the placeholder grand.
+
+\begin{inthecode}
+Scenes are loaded by \code{load_scene}. The schema, \file{tools/pmtools/render/scene.schema.json}, is
+written in the draft 2020-12 of JSON Schema, and the validation by hand is \code{validate_scene_basic}.
+A copy of the schema for people and editors is kept in \file{scenes/schema/scene.schema.json};
+\file{tests/python/test_scene.py} checks that the two files are identical and runs both validators on
+the same good and bad scenes. The function that completes a piano's description is \code{piano_config()}
+in \file{piano_scene.py}. The reference scenes are \file{silence.json}, \file{string_key_a0.json},
+\file{string_key_c4.json} and \file{string_key_c7.json}, and the other two scenes
+\file{string_key_c4_midi.json} and \file{piano.json}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{MIDI files}
+\label{sec:use-midi}
+
+The renderer reads Standard MIDI Files of formats 0 and 1 with a small reader of its own, which has no
+dependencies. It takes from a file what a render needs, that is, note-on and note-off with their
+velocities, control changes, channel and polyphonic aftertouch, pitch bend and tempo, and it converts
+all times to seconds through the complete tempo map. Two of its rules follow the control layer of the
+core (Chapter~\ref{chap:control}). A note-on with velocity 0 is reported as a note-off with release
+velocity 64, the default of MIDI~1.0. If a CC88 prefix, which refines the velocity of the next note, is
+waiting on the same channel, it is dropped with that note, because the decoder of the core consumes a
+prefix with the next note message on its channel.
+
+For reports and tests the render path also contains a model of the keyboard, which mirrors the decoder
+and the key state of the control layer. All channels play the one keyboard. Notes outside 21 to 108 are
+ignored and reported, and a note-on for a key that is already down strikes it again. CC120 silences the
+instrument, CC121 resets the pedals and clears the prefix of its channel, and CC123 to CC127 release
+every key that is down, with velocity 64. Whether a test will compare this model with the C++ decoder,
+once the decoder can be called from Python, is an open question.
+
+The performance test T19 needs music of a known density, and a script writes two synthetic MIDI files
+for it. The one called \emph{typical} lasts 30~s and has about 8 notes a second between C2 and C6, with
+the sustain pedal going down and up. The one called \emph{dense} lasts 10~s and has about 20 fortissimo
+notes a second across the whole keyboard, with the pedal held down, and five fortissimo chords of 10
+notes. The script works in integer ticks and draws its random numbers from a SplitMix64
+generator~\cite{steele2014}, so that a seed gives the same bytes on every platform. The tests regenerate
+the committed copies byte for byte.
+
+\begin{inthecode}
+The reader is \file{midi.py}, the model of the keyboard \file{keyboard.py} and the generator of the two
+files \file{t19.py}, all in \file{tools/pmtools/render/}. The committed copies are in
+\file{tests/python/data/}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The Python bindings}
+\label{sec:use-pmcore}
+
+The module \code{pmcore} makes parts of the core available to Python. It is compiled when \texttt{uv
+sync} installs the Python package. Table~\ref{tab:use-pmcore} lists what it offers, which is single keys
+and the specifications they are built from, the stand-in for the soundboard, and the noise of the case.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{What \texttt{pmcore} exposes.}
+\label{tab:use-pmcore}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Names & What they are \\
+\midrule
+\texttt{version()}, \texttt{sample\_type()}, \texttt{CONTROL\_PERIOD} & the engine's version, the
+audio path's type, the 32-sample control period \\
+\texttt{StringPhysics}, \texttt{HammerSpec}, \texttt{LumpedBoardSpec}, \texttt{StringKeySpec} & a
+string's physical data (with its $\mu$, $f_0$, inharmonicity, and its modes' frequencies and decays),
+a hammer and felt, the M2 board, a key's spec \\
+\texttt{default\_piano\_key}, \texttt{default\_bridge\_key}, \texttt{midi\_note\_hz},
+\texttt{hammer\_tilt\_rad} & the piano table's placeholder defaults for a note, and helpers \\
+\texttt{StringKeyF}, \texttt{StringKeyD} (\texttt{StringKey}) & one key: unison strings, hammer, one
+bridge segment on the lumped board; \texttt{strike}, \texttt{strike\_velocity}, \texttt{render} with
+telemetry and the audit, its energy and Newton counts \\
+\texttt{BridgeKeyF}, \texttt{BridgeKeyD} (\texttt{BridgeKey}) & one key on a two-axis bridge segment of
+the board stand-in, its high band through the FDN, two mics \\
+\texttt{substep\_count}, \texttt{substep\_error\_db} & the sub-stepping selection table (step A6) \\
+\texttt{design\_resonant\_mode} & one mode's coefficients from its frequency, decay and mass \\
+\texttt{OrthotropicPlateSpec}, \texttt{BridgeLayoutSpec}, \texttt{VirtualMicSpec},
+\texttt{BoardStandinSpec}, \texttt{board\_standin}, \dots & the board stand-in's spec and its
+description as numpy arrays (step I5) \\
+\texttt{CaseNoiseF}, \texttt{CaseNoiseD}, \texttt{case\_bank} & the case bank and the action's
+impacts, heard by the stand-in's two mics (step I7) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Every build of the module contains the keys in both precisions, as \code{StringKeyF} and
+\code{StringKeyD}. The plain name \code{StringKey} stands for the type of the audio path, which is
+double unless the module was built with \code{PM_FLOAT}, and \code{pmcore.sample_type()} tells which it
+is. A key that is built from an invalid specification raises a \code{ValueError} that names the first
+field out of range, and \code{strike} returns \code{False} and changes nothing when the speed lies
+outside $(0, 100]$~m/s. The call \code{render(n)} releases Python's global interpreter lock and takes a
+mutex that belongs to the key. Calls on one key are thus carried out one after another, while separate
+keys can be rendered by parallel threads.
+
+\begin{inthecode}
+The bindings are written with pybind11, in \file{bindings/python/pmcore.cpp} and \file{case_noise.cpp},
+and are built in Release by scikit-build-core, under \file{build/python/}. The Python jobs of CI check
+\code{pmcore.sample_type()}, and \file{tests/python/test_pmcore_bindings.py} checks the behavior
+described here: copies of specifications, the validation of inputs, the results of strikes, and the lock
+of each key.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The analysis tools}
+\label{sec:use-analysis}
+
+Every claim about a sound needs a number (Section~\ref{sec:prv-rule}), and the analysis tools supply it.
+The functions of Table~\ref{tab:use-features} extract features from the audio or from the telemetry of a
+render, for the tests as well as for the review of a milestone.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The feature extractors (\texttt{tools/pmtools/analysis/features.py}).}
+\label{tab:use-features}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Function & What it measures \\
+\midrule
+\texttt{contact\_intervals}, \texttt{contact\_duration} & contacts from contact-force telemetry: where
+the force is above a threshold \\
+\texttt{stiff\_string\_partials} & the stiff string's partials, $n f_0 \sqrt{1 + B n^2}$ \\
+\texttt{measure\_partial} & one partial: its frequency from the slope of its phase after heterodyning, its
+decay and amplitude from a fit to the logarithm of its magnitude \\
+\texttt{partial\_frequencies} & the frequencies alone of several partials \\
+\texttt{cents} & a pitch difference, $1200 \log_2(f/f_\text{ref})$ \\
+\texttt{spectral\_centroid} & the long-term magnitude-weighted mean frequency \\
+\texttt{loudness\_lufs}, \texttt{normalize\_loudness} & EBU~R128 loudness~\cite{ebur128} through
+pyloudnorm, and a signal scaled to a target loudness \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Three other modules of the package serve particular purposes. The first contains the measurement of test
+T9, which sums the energy of a key over its strings and compares levels 200~ms after the onset of C4's
+contact. The second draws spectrograms with a Hann window of 4096 samples, an overlap of 7/8 and a range
+of 100~dB below the peak. The third measures the errors of the table from which the number of sub-steps
+of a key is taken, for every key, sample rate and number of sub-steps, and writes the table as C++
+source. It has to be run again whenever the tables of the hammers, the felts, the strings or the board
+change. The render package adds three scripts of its own. One writes the velocity ladders of
+Section~\ref{sec:use-listen}, one renders the noise of the case together with a file that gives the
+numbers of each event, and one renders the reference scenes.
+
+There are also three packages for the preparation of instruments. The first, \file{fem/}, contains the
+reference implementation of the analytic board stand-in, against which the generator in C++ is tested,
+and a script that recomputes the published tables of the stand-in. The finite-element analysis that
+gives the package its name, a second package that fits the model to recordings, and a third that
+computes the bores of wind instruments with transfer matrices and vector fitting~\cite{gustavsen1999}
+have not been written. \planned{}
+
+\begin{inthecode}
+The functions of Table~\ref{tab:use-features} are in \file{tools/pmtools/analysis/features.py}. Beside
+it are \file{t9.py}, \file{plots.py} with \code{save_spectrogram}, and \file{substep_table.py}, which
+writes \file{core/src/substep_table_data.cpp}. The scripts of the render package, in
+\file{tools/pmtools/render/}, are \file{ladders.py}, \file{case_demo.py}, whose file of numbers is in
+JSON, and \file{reference.py}. In \file{tools/pmtools/fem/}, \file{board_standin.py} is the reference
+checked by \file{test_board_standin.py}, and \file{standin_tables.py} recomputes the tables of ADR-0002.
+The packages \file{calibrate/} (tracking partials and fitting them to recordings) and \file{impedance/}
+(bores) contain no more than the note ``Not implemented yet''; \file{fem/} is to use the library
+scikit-fem.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The plugin}
+\label{sec:use-plugin}
+
+PM Piano is the first of four plugins that the design provides for. It is built with JUCE 9.0.6 as a
+VST3, on macOS as an Audio Unit (AU) as well, and as a standalone application, and it uses JUCE's
+generic editor for its interface. It has a stereo output, a MIDI input and an optional stereo sidechain
+input, which is disabled by default. The engine inside it is at present a stub, \code{StubPiano},
+which checks the connections and is not meant as an instrument.
+
+The following commands build the plugin, run the tests of the plugin layer, and validate the VST3 at
+strictness 8:
+\begin{lstlisting}[language=bash]
+cmake --preset plugins && cmake --build --preset plugins
+ctest --preset plugins          # the plugin-layer tests (tests/plugin)
+scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3"
+\end{lstlisting}
+The finished bundles remain in the build tree \file{build/plugins/}, in the folders \file{VST3/},
+\file{AU/} and \file{Standalone/} of \file{plugin/piano/PmPiano_artefacts/RelWithDebInfo/}. The build
+never copies a plugin into a folder of the system. To try one in a plugin host, we add its folder to the
+search paths of that program. Audio Units are a special case, because pluginval and auval
+find them only through the system's registry of components. On a local machine, therefore, only the VST3
+is validated, while CI installs the Audio Unit on its runner and validates both.
+
+JUCE is downloaded only for the two presets that build the plugins and their tests, at the time when the
+build is configured. A copy of JUCE that happens to be installed on the system is never used in its place.
+
+All four plugins are to share one template, so that each of them keeps a stable list of parameters for
+automation. The other three, PM Kit, PM Winds and PM Resonator FX, are still to come. \planned{} One
+half of the template is written in CMake. It determines the formats and the configuration of JUCE, which
+leaves out WebKit, curl and VST2, applies the project's warnings to the project's own sources only, and
+in a sanitized build compiles the shared code and the tests without the plugin binaries. The other half
+is written in C++. It consists of a processor that drives the core through the interface of
+\code{Engine} (Chapter~\ref{chap:engine}) and of a class template that adds the engine of a particular
+plugin. What remains for PM Piano itself is a CMake file and two small C++ files, in which one line,
+\texttt{using PianoEngine = pm::engine::StubPiano;}, names the engine. When the piano takes the place of
+the stub, this is the line that will change. The names of the plugin, its AU codes and its bundle
+identifier are placeholders and become permanent with the first release.
+
+The parameters that a plugin host sees are the exposed entries of the engine's own table of parameters.
+Each has a string as its identifier, which never changes, and the number of the version of the plugin
+that first exposed it. There are 14 entries at version 1, from the output gain and the touch curve to
+the controls for the dampers, the pedals, the case and the sidechain. Another 6 are reserved at version
+0 and will be exposed by milestone M4. Entries are never renamed, reordered or removed.
+
+The state that a plugin host saves with its session is a JSON object with four members.
+\begin{itemize}
+  \item \texttt{schema} is the version of the format, at present \texttt{pm-piano-state/1}. An older state
+    passes through the plugin's migrations, one step for each version, and is refused if no migration
+    reaches it.
+  \item \texttt{scene} names the built-in scene, \texttt{builtin:grand-placeholder/1}.
+  \item \texttt{params} holds the values of the parameters under their identifiers. A missing one takes
+    its default, and an unknown one is ignored.
+  \item \texttt{meta} holds the metadata of a preset and is kept as it was loaded.
+\end{itemize}
+A state that is saved and loaded gives back its values bit for bit, and loading it a second time changes
+nothing. A state that cannot be parsed changes nothing either. Since loading only sets parameters, a
+plugin host may load and save states from any thread while the audio is running.
+
+\begin{inthecode}
+JUCE is fetched by \code{pm_fetch_juce()} in \file{cmake/PmDependencies.cmake}. The declarations of the
+dependencies never call \code{find_package}, and JUCE's extras and examples are turned off, as is its
+own step that copies plugins after a build. Only the plugins presets set \code{PM_BUILD_PLUGINS}, and
+only \file{plugin/} and \file{tests/plugin/} link to JUCE. The CMake half of the template is
+\code{pm_add_plugin()} in \file{cmake/PmPlugin.cmake}. Its C++ half is in \file{plugin/common/}, with
+\code{EngineProcessor}, a \code{juce::AudioProcessor}, and \code{Processor<EngineT>}. The files of PM
+Piano are in \file{plugin/piano/}, and its placeholders are in \file{plugin/identity.cmake}. The table
+of parameters is \file{core/include/pm/engine/piano_params.hpp}, whose first entries are
+\texttt{output\_gain\_db} and \texttt{touch\_gamma}; the version of an entry becomes the version hint of
+its JUCE parameter.
+\end{inthecode}
+
+\subsection{The audio callback}
+\label{sec:use-callback}
+
+The plugin host calls the function \code{processBlock} on its audio thread, once for every block
+(Figure~\ref{fig:use-callback}). The function carries out five steps.
+\begin{enumerate}
+  \item It sets the processor to flush subnormal numbers to zero for the duration of the block. A decaying
+    mode passes through such numbers on its way to zero, and arithmetic on them can be slow.
+  \item It clears any output channel beyond the stereo pair.
+  \item It hands the engine every parameter that has changed since the last block, at offset 0. The
+    automation of a plugin host is thus applied block by block, and the engine smooths it.
+  \item It pushes every MIDI message, with its offset in samples, into the event queue of the engine.
+  \item It renders the block by calling the engine's \code{process()}.
+\end{enumerate}
+The last three steps read as follows in \file{plugin/common/engine_processor.cpp}:
+\begin{lstlisting}
+  push_changed_params();
+  // MidiBuffer is in time order. When the engine's queue is full (engine.hpp:
+  // kMaxEventsPerBlock), render up to this message first, which empties the queue.
+  int start = 0;
+  for (const juce::MidiMessageMetadata m : midi) {
+    const int pos = std::clamp(m.samplePosition, 0, n);
+    if (engine_.queued_events() >= pm::engine::Engine::kMaxEventsPerBlock) {
+      render(io, start, pos);
+      start = pos;
+    }
+    engine_.push_midi(m.data, m.numBytes, pos - start);  // SysEx and malformed: refused
+  }
+  render(io, start, n);
+\end{lstlisting}
+The queue holds 1024 events. A block with more MIDI messages than that is rendered in pieces, as the
+loop shows, so that nothing is lost.
+
+Inside the core, \code{Engine::process()} applies each event before the sample at its offset, runs the
+control ticks, has the instrument render the sub-blocks between these points, and passes the result
+through the safety limiter, as Section~\ref{sec:ctl-engine} describes. Its rules depend only on absolute
+positions in the stream. The output is therefore the same, bit for bit, however the plugin host divides
+the stream into blocks, provided that the events fall on the same samples. MIDI messages do so, because
+they keep their offsets. A changed parameter, however, takes effect at the start of the block that reads
+it, so that automation can move when the division into blocks changes. The buffers are in single
+precision, which is the format of the plugin hosts. The instrument behind them computes in double
+precision and rounds each output sample once.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, inner sep=4pt, text width=5.4cm},
+  arr/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[box] (host) {the plugin host's audio thread:\\ \texttt{processBlock(buffer, midi)}};
+\node[box, below=0.45cm of host] (ftz) {flush-to-zero for the block; extra channels cleared};
+\node[box, below=0.45cm of ftz] (par) {each changed host parameter: \texttt{set\_param} at offset 0};
+\node[box, below=0.45cm of par] (mid) {each MIDI message: \texttt{push\_midi} at its offset (a full
+  queue: render up to it first)};
+\node[box, right=1.3cm of par] (ev) {events applied before the sample at their offset};
+\node[box, below=0.45cm of ev] (tick) {a control tick every 32 samples};
+\node[box, below=0.45cm of tick] (sub) {sub-blocks of 1--32 samples: the instrument renders
+  (\texttt{StubPiano} today)};
+\node[box, below=0.45cm of sub] (lim) {the safety limiter on each channel};
+\node[box, below=0.45cm of mid] (out) {stereo output buffers (float)};
+\draw[arr] (host) -- (ftz);
+\draw[arr] (ftz) -- (par);
+\draw[arr] (par) -- (mid);
+\draw[arr] (mid.east) -- (ev.west);
+\draw[arr] (ev) -- (tick);
+\draw[arr] (tick) -- (sub);
+\draw[arr] (sub) -- (lim);
+\draw[arr] (lim.west) -- (out.east);
+\begin{scope}[on background layer]
+  \node[draw, dashed, rounded corners=3pt, inner sep=6pt, fit=(ev) (lim),
+    label={[font=\small]above:core: \texttt{Engine::process()}}] {};
+\end{scope}
+\end{tikzpicture}
+\caption{PM Piano's audio callback. The plugin layer only translates: parameters and MIDI become
+events in the engine's queue, and the core's \texttt{Engine::process()} renders and limits the
+block.}
+\label{fig:use-callback}
+\end{figure}
+
+The stub, \code{StubPiano}, plays a quiet sine for every key that sounds. Its keys, 21 to 108, are
+tuned in equal temperament to A4 = 440~Hz and answer to all MIDI channels. A tone rises within 5~ms to a
+level proportional to the velocity, which for velocity 127 is $-26$~dBFS per key, and dies away within
+50~ms after the key is released, or after the sustain pedal if that is released later. The stub
+applies two of the parameters, \texttt{output\_gain\_db} and \texttt{sidechain\_monitor}, of which the
+second adds the sidechain input to the output, and it merely stores the others. This is enough to show
+that MIDI, buses, parameters and state reach the engine.
+
+On the audio thread \code{processBlock} allocates nothing, takes no lock and makes no system call. A
+test checks the allocations with a hook, and the \code{plugins-rtsan} preset runs \code{processBlock}
+inside a nonblocking callback under RealtimeSanitizer, where a canary has to be reported
+(Section~\ref{sec:prv-sanitizers}).
+
+\begin{inthecode}
+Flush-to-zero is set by \code{pm::DenormalGuard}. The facade is declared in
+\file{core/include/pm/engine/engine.hpp} and implemented in \file{core/src/engine.cpp}; the 32 samples
+between two ticks are its constant \code{kControlPeriod}. The stub is
+\file{core/include/pm/engine/stub_piano.hpp}.
+\end{inthecode}
+
+\begin{howchecked}
+The contract of the plugin is fixed by tests in \file{tests/plugin/test_plugin.cpp}, among them ``PM
+Piano: the host parameters are the table's exposed entries, by stable ID'', ``PM Piano: the identity
+placeholders are pinned'', ``PM Piano: stereo output and an optional stereo sidechain, disabled by
+default'', ``PM Piano: MIDI and host parameters reach the engine'', ``PM Piano: a block with more MIDI
+than the engine's queue holds loses nothing'', ``PM Piano: plays at 44.1 to 192 kHz; a failed prepare
+renders silence'', ``PM Piano: a saved state loads back exactly, and loading it again changes nothing'',
+``PM Piano: an instance that loads another's state renders the same samples'' and ``Plugin state:
+migrations bring an older schema to the current one''. The case ``T5 PM Piano's processBlock allocates
+nothing'' is in \file{tests/plugin/test_plugin_realtime.cpp}. CI runs pluginval at strictness 8 on macOS
+and Linux and auval on macOS, which is the acceptance test T18 (Section~\ref{sec:prv-m3tests}).
+\end{howchecked}
+
+% ===================================================================================================
+\section{The Cortex-M7 build}
+\label{sec:use-embedded}
+
+The design also has a much smaller computer in view, a eurorack module with a Cortex-M7 processor that
+plays instruments with a single voice. \planned{} Its target is one string with 40 modes and a hammer,
+or one membrane with 150 modes and a beater, at no more than 50\% of the processor at 48~kHz. What
+exists is a check that the core can be compiled for it. The preset \code{embedded-m7} uses the compiler
+\code{arm-none-eabi-gcc}, without exceptions or run-time type information, with a static arena and with
+the scalar kernels, and it produces three programs. The first plays one key, a string with 40 modes and
+its hammer, through the job path of the cluster on the serial executor. The second contains the MIDI
+control layer, and the third a synthetic job. After each program has been linked, its symbols are
+checked, and a symbol of pthreads, of \code{std::thread}, of an atomic wait or of a 64-bit atomic
+operation makes the build fail. The build also prints the size of each program and whether the target
+fuses a multiplication and an addition in double precision (\code{FP_FAST_FMA}). The programs, whose
+sources are in \file{tests/embedded/}, are never run in CI.
+
+% ===================================================================================================
+\section{Listening and measuring}
+\label{sec:use-listen}
+
+Renders are kept in the folder \file{artifacts/}. Because git ignores this folder, a render exists only
+in the copy of the repository in which it was made. By convention each step of the work writes into a
+subfolder of its own, such as \file{artifacts/m2/}, \file{artifacts/m3-case/} or
+\file{artifacts/m3-wire/}, and the progress log lists the files together with their numbers.
+
+The listening set of milestone M2 shows the pattern. The command
+\begin{lstlisting}[language=bash]
+uv run python -m pmtools.render.ladders --out artifacts/m2
+\end{lstlisting}
+writes \emph{velocity ladders} for the notes A0, C4 and C7, in which one note is heard at the velocities
+10, 30, 50, 70, 90, 110 and 127, each time played by a fresh key and at the level at which it was
+rendered. The ladder of C4 is written a second time with every take normalized to the same loudness, so
+that only the timbre changes from one to the next. Every take is also written as a file of its own. The
+set is completed by a spectrogram of each C4 take and of each ladder, and by a table that gives the
+hammer speed, the contact time, the peak force, the peak level, the loudness and the spectral centroid
+of every take. In the table recorded at M2, for example, C4 at velocity 127 has a contact of 2.98~ms, a
+peak force of 47.9~N and a centroid of 1079~Hz.
+
+\begin{inthecode}
+The ladders are the files \file{ladder_C4.wav} and its counterparts for the other notes, and the
+normalized one is \file{ladder_C4_normalized.wav}. The single takes are in \file{takes/}, the images in
+\file{spectrograms/}, and the table is written both as \file{features.md} and as \file{features.json}.
+The script is \file{tools/pmtools/render/ladders.py}.
+\end{inthecode}
+
+To measure a render we proceed in three steps.
+\begin{enumerate}
+  \item Render the scene with \texttt{-{}-telemetry}. The file then holds the force and the compression of
+    the contact, the energy and the other quantities for every sample, and the sample rate that belongs to
+    them.
+  \item Load the file with numpy and apply the functions of Table~\ref{tab:use-features}.
+    \code{contact_duration} takes the force and gives the length of the contact. \code{measure_partial}
+    finds the pitch and the decay of a partial in the audio, and \code{partial_frequencies} the pitches of a
+    set of partials. \code{spectral_centroid}, applied after \code{normalize_loudness}, gives a number for
+    the timbre.
+  \item Listen to the render last, with the numbers at hand.
+\end{enumerate}
+The tests in \file{tests/python/test_m2_string.py} can serve as worked examples. They render keys
+through \code{pmcore} and check the acceptance tests T6, T7 and T8 with these functions, and T3 with the
+audit of the key itself.
+
+% ===================================================================================================
+\section{Planned changes}
+\label{sec:use-next}
+
+The tools of this chapter will change when the piano arrives, and the order of the steps is laid down.
+\designed{} The piano will first be built in the core, with its 88 keys, the dampers, the pedals, the
+una corda and the case. It will then be bound to \code{pmcore} and \code{pmrender}, and test T9 and a
+set of renders for listening will come with this step. Finally it will replace the stub in the
+plugin, which will then have to pass pluginval, auval and a list of checks in Ableton Live.
+
+The worker threads of Chapter~\ref{chap:pools} are to become available in the front ends as well. The
+keys of \code{pmcore} will take a number of threads, and \code{pmrender} will have an option
+\texttt{-{}-threads}, whose default will be 1 until the piano has been bound. The number must not affect
+the result. A WAV file and its telemetry are required to be the same with 1, 2, 4 and 8 threads, at
+Level~0 in the sense of Chapter~\ref{chap:exact}. The plugin will have a pool of its own, with a number
+of threads that is set by a preference or by the environment variable \code{PM_PIANO_THREADS}. This
+number will be a ceiling, which the stall detector and the adaptive cap may lower.
+
+Several milestones after the piano concern the front ends, too. \planned{} M4 is to bring the tiers of
+control, the compiler that turns a scene into a plan and the exchange of plans while the engine runs,
+the modulation matrix, the reserved parameters and the tuning. M5 adds the plugin PM Resonator FX, M7 PM
+Kit and M9 PM Winds. M11 is to provide a graphical interface of the project's own, made with JUCE's
+WebView, as well as presets, signed and notarized releases, and threads on more than one cluster of
+cores. Support for the plugin format CLAP is planned for later. Chapter~\ref{chap:beyond} describes the
+instruments behind these plugins.
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:use-summary}
+
+The engine is used through its front ends. Two commands build and test the core, a third does the same
+for the Python tools, and the presets give access to the special builds for sanitizers, plugins and the
+embedded processor. A render starts from a scene, a JSON file that names an instrument and the events
+played on it. \code{pmrender} validates the scene, renders it with the core, and writes audio and
+telemetry, from which the analysis tools compute the numbers that describe the sound. The same core can
+be driven from Python through \code{pmcore}, and in a plugin host through PM Piano, whose own code does
+no more than turn parameters and MIDI into events for the engine.
+
+What can be heard today is a single key of the piano, rendered offline, and in the plugin a stub in its
+place. The formats and the interfaces around the instrument, that is, the scenes, the
+bindings, the parameters and the state of the plugin, are already in place, so that the complete piano
+can take its place in them when it has been assembled.
+
+\begin{notes}
+This chapter describes \code{main} at commit 328b571 of 21 December 2026. Windows was dropped on 7
+December 2026 (open question 24, on the Windows builds) and Intel Macs on 13 December 2026 (open
+question 27), and with the latter a preset for universal macOS binaries was removed. The version of
+macOS for which all targets are built was fixed by step P6.0 and is prescribed by ADR-0003, section 5.6.
+That RealtimeSanitizer needs upstream clang 20 or newer is stated in README.md, which also gives the
+commands for building, rendering and validating the plugin. The terms under which the plugins are
+distributed are in DESIGN.md, ``Plugin shell and hosts''. The repository has been public on GitHub since
+5 December 2026.
+
+The commands of Section~\ref{sec:use-build} and the general form of the render command are those of
+CLAUDE.md, which also asks for both test suites before every commit. The numbers of tests are from
+PROGRESS.md, from the fixes that followed the run of CI on \code{main} at 224bb9d, on 21 December 2026.
+
+The piano is milestone M3, ``Piano v0'', of DESIGN.md, and ADR-0002 divides the work on it into steps.
+The Python side of the piano's scenes, with version 2 of the scene format, the model of the keyboard and
+the files of T19, is step I4; its entry in PROGRESS.md records the source of the defaults and the open
+question of a test against the C++ decoder. The board stand-in is step I5 and the noise of the case step
+I7, and the table of sub-steps belongs to step A6. The piano itself will be built in step A5, bound to
+\code{pmcore} and \code{pmrender} in step A7, and put into the plugin in step A9. The high-quality mode
+and the scene graph are described in DESIGN.md.
+
+Of the tool packages in Section~\ref{sec:use-analysis}, the finite-element analysis and the calibration
+are planned for milestone M10 and the impedances of bores for M9. The shell model that the
+finite-element analysis of the board is to use is already designed, in ADR-0004. Among the plugins, PM
+Resonator FX is planned for M5, PM Kit for M7 and PM Winds for M9, and a graphical interface for M11.
+The target for the Cortex-M7 is stated among the goals of DESIGN.md. The table of features quoted in
+Section~\ref{sec:use-listen} is part of the entry of M2 in PROGRESS.md.
+
+The threads in the front ends (Section~\ref{sec:use-next}) belong to step P6 of ADR-0003, whose plan was
+approved on 20 December 2026 (open question 30) and which is divided into P6.0 to P6.8. The pool of the
+plugin is step P6.5, and the threads of \code{pmrender} and \code{pmcore} are step P6.6. The renders of
+the piano will be kept in \file{artifacts/m3}.
+\end{notes}

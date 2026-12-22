@@ -1,0 +1,1160 @@
+\chapter{The engine at a glance}
+\label{chap:engine}
+
+Suppose that a plugin host, the program in which a plugin runs, asks a piano for its next 128 samples. At a
+sample rate of 48~kHz the answer must be ready within 2.67~ms. In that time the notes that have arrived must
+become hammers in flight and dampers leaving their strings, the motion of several hundred strings, of the
+bridge that carries them and of a soundboard must be advanced 128 times, and in each of those 128 steps every
+force that acts between them must be found.
+
+In this chapter we follow the engine through such a block, and through a single sample of it, so that the
+reader has a picture of the whole before the later chapters take it apart. We begin with what the engine
+is for and with the parts from which it is built, and then follow the audio. After that we look more
+closely at four matters that bear on every line of the code: the contract by which the parts are coupled,
+the precision in which they are computed, the rules that real-time audio imposes, and the time that is
+available for it all. A map of the repository and an account of what has been built so far close the
+chapter.
+
+At the time of writing the engine exists in two halves that have not yet been joined. The plugin, and
+the interface through which it drives the core, are built and process blocks of audio, but the instrument
+behind them is a stub that plays a quiet sine wave for each key. The physics is built as well, for single
+keys and for chords of up to sixteen, in test assemblies that run without that interface. The piano of 88
+keys that is to join the two halves has been designed and is under construction
+(Section~\ref{sec:eng-status}).
+
+% ===================================================================================================
+\section{One engine for several instruments}
+\label{sec:eng-purpose}
+
+\subsection{The instruments}
+\label{sec:eng-products}
+
+The engine is meant for three families of instruments. The first is the grand piano. Its strings are to
+be described by their tension and stiffness and its soundboard by its wood, the lid may be open or closed,
+all the pedals work, and objects may be placed on any string, which turns it into a prepared piano.
+The second family is percussion, from the kick drum, the snare drum and the toms through the hi-hat and
+the crash, ride and china cymbals to mallet instruments and drums played by hand. The third is the winds:
+single and double reeds, flutes and flue pipes, brass and the pipe organ, with up to eight voices at
+once. A fourth use is not an instrument in the usual sense. In the \emph{resonator mode} any assembly can
+take an audio signal as its exciter, so that a recorded voice, for example, could be made to sound the
+strings of a piano.
+
+All of these are to be played live, from MIDI or from its extension MPE, in which every note carries its own
+continuous controls, and every parameter is to be open to automation by the plugin host and to
+modulation inside the engine. How an instrument answers to the player's touch is left to the physics. The
+velocity of a note sets one physical quantity, the speed of a hammer or of a stick or the pressure of a
+breath, and the nonlinearities of the model do the rest. A felt that is struck harder is also stiffer, so
+a loud note differs from a soft one in its sound as well as in its level.
+
+The core has no dependencies beyond C++ itself, and this allows it to be compiled for a Cortex-M7 as well,
+a small processor of the kind found in the modules of Eurorack synthesizers. There it is meant to run
+assemblies of a single voice.
+
+Some things have been left out of the first version on purpose. It plays no samples, performs no convolution
+with recorded instruments and uses no models of timbre learned from data. It is not planned for AAX, iOS or
+AUv3, and although it is built and tested under Linux, no plugins are distributed for that system. Beyond an
+optional reverberator of the simplest kind, a network of delay lines with feedback, it does not model the room
+in which an instrument is heard, and until the last milestone the plugins make do with the generic editor that
+JUCE, the framework on which they are built, derives from their list of parameters.
+
+Four plugins are to share the core and one plugin template (Table~\ref{tab:eng-targets}). The list of
+parameters of each is to be stable, so that the automation of a plugin host can rely on it.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}lllX@{}}
+\toprule
+Target & Type & Inputs & Outputs \\
+\midrule
+PM Piano & instrument & MIDI, stereo sidechain & stereo, optional per-mic outs \\
+PM Kit & instrument & MIDI and MPE, sidechain & stereo, optional per-drum and per-mic outs \\
+PM Winds & instrument & MIDI and MPE, sidechain & stereo \\
+PM Resonator FX & audio effect & stereo audio plus MIDI & stereo \\
+\bottomrule
+\end{tabularx}
+\caption{The plugin targets. The sidechain is the audio input from which the resonator mode is to take its
+signal. Only PM Piano exists today, and it plays a stub instrument (Section~\ref{sec:eng-status}).}
+\label{tab:eng-targets}
+\end{table}
+
+\subsection{The settled decisions}
+\label{sec:eng-settled}
+
+The design rests on a small number of decisions, which Table~\ref{tab:eng-settled} gives in short form. The
+first four belong together. Once every resonator is described by its modes, its response to the efforts of
+one step is an affine function that can be written down before those efforts are known, and this makes it
+possible to solve every coupling within the sample. The trapezoidal rule keeps every port passive, so that
+no energy can arise from solving the couplings in this way, and pole matching restores the frequencies and
+decays that the trapezoidal rule alone would shift. The Craig-Bampton method~\cite{craig1968}, finally,
+gives a string an end that can move, which it must have if it is to be coupled to a bridge at all.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.7cm}
+  >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{2.5cm}@{}}
+\toprule
+Area & Decision & Explained in \\
+\midrule
+Synthesis method & Modal: every resonator is a bank of damped second-order modes. No waveguides or
+finite-difference grids in the core & Ch.~\ref{chap:modes} \\
+Interaction & Ports exchange effort and flow (force and velocity, or pressure and volume flow).
+Every coupling is a junction solved each sample, with no unit delay inside a cluster &
+Sec.~\ref{sec:eng-contract}, Ch.~\ref{chap:junctions} \\
+Mode discretization & The trapezoidal (bilinear) rule with per-mode pole matching, so every mode's
+frequency and decay are exact and every port stays passive; each mode's level set at plan time by
+an anchor chosen by its role (ADR-0005) & Ch.~\ref{chap:modes} \\
+Boundary coupling & Craig-Bampton: fixed-interface modes plus static constraint modes &
+Ch.~\ref{chap:strings} \\
+Nonlinear contacts & The Hunt-Crossley law in discrete-gradient form, solved by Newton &
+Ch.~\ref{chap:junctions} \\
+Runtime structure & A JSON scene graph, compiled off the audio thread into a flat execution plan,
+swapped in atomically (the compiler is planned for milestone M4) & Sec.~\ref{sec:eng-parts},
+Ch.~\ref{chap:control} \\
+Languages & Core: C++20 with no dependencies and no JUCE. Tools: Python 3.12 through pybind11 &
+Sec.~\ref{sec:eng-map}, Ch.~\ref{chap:using} \\
+Plugin framework & JUCE 9 through CMake (9.0.6 at M3), under its AGPLv3 option: VST3, AU,
+Standalone; CLAP later & Ch.~\ref{chap:using} \\
+Precision & Double in the audio path and for coefficient math and tests; a float configuration
+kept compiling and tested as a non-default option (decided 2026-12-07) &
+Sec.~\ref{sec:eng-double} \\
+Units & SI everywhere inside the core & Sec.~\ref{sec:eng-rules} \\
+\bottomrule
+\end{tabularx}
+\caption{The settled decisions, in short form, and where this guide explains each.}
+\label{tab:eng-settled}\label{tab:rd-settled}
+\end{table}
+
+% ===================================================================================================
+\section{The parts and how they connect}
+\label{sec:eng-parts}
+
+The work of the engine falls into two parts, which are done at different times. Some of the physics is slow
+to compute but does not change while an instrument is being played. The modes of a soundboard, for example,
+follow from its shape and its wood, and once they have been found they are only numbers in a table. Such
+work is done beforehand, offline or on a background thread. The audio thread, by contrast, has a deadline to
+meet, and it is therefore given nothing to do but to carry out a plan in which every array already has its
+place and every matrix that can be computed in advance has been computed. Figure~\ref{fig:eng-architecture}
+shows the two sides and the one point at which they meet.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, text width=4.8cm,
+              minimum height=0.95cm, fill=white},
+  lbl/.style={font=\scriptsize, align=center},
+  >=Stealth]
+  % Off the audio thread
+  \node[box] (tools) {Python tools\\ \scriptsize FEM, bore impedance, calibration
+                      $\to$ \texttt{.pmt} tables \planned};
+  \node[box, below=0.55cm of tools] (scene) {Scene graph (JSON)\\ \scriptsize assembly and
+                      parameters, parsed in Python \built; objects, tables by hash \planned};
+  \node[box, below=0.55cm of scene] (comp) {Compiler\\ \scriptsize flat arrays, junction matrices,
+                      atomic swap \planned};
+  \draw[->] (tools) -- (scene);
+  \draw[->] (scene) -- (comp);
+  % Audio thread
+  \node[box, right=2.4cm of tools] (ctl) {Control and sidechain\\ \scriptsize MIDI, host
+                      parameters \built; MPE, sidechain as exciter \planned};
+  \node[box, below=0.45cm of ctl] (exc) {Exciters\\ \scriptsize hammer \built; stick, reed, lips,
+                      jet, bow, audio \planned};
+  \node[box, below=0.45cm of exc] (sol) {Junction solver, one per cluster\\ \scriptsize all port
+                      efforts at once; Newton on contacts \built};
+  \node[box, below=0.45cm of sol] (res) {Resonators via ports\\ \scriptsize modal banks: strings,
+                      board, case \built};
+  \node[box, below=0.45cm of res] (mic) {Radiation and mics\\ \scriptsize per-mode weights per mic \built};
+  \node[box, below=0.45cm of mic] (out) {Outputs\\ \scriptsize safety limiter \built};
+  \draw[->] (ctl) -- (exc);
+  \draw[<->] (exc) -- node[lbl, right] {efforts, flows} (sol);
+  \draw[<->] (sol) -- node[lbl, right] {$f_\text{free}$, $Y_0$ / $e$} (res);
+  \draw[->] (res) -- (mic);
+  \draw[->] (mic) -- (out);
+  % Lanes
+  \begin{scope}[on background layer]
+    \node[draw, dashed, rounded corners=4pt, inner sep=7pt, fill=black!3,
+          fit=(tools)(comp), label={[font=\small\bfseries]above:Off the audio thread}] (off) {};
+    \node[draw, dashed, rounded corners=4pt, inner sep=7pt, fill=blue!3,
+          fit=(ctl)(out), label={[font=\small\bfseries]above:Audio thread}] (on) {};
+  \end{scope}
+  \draw[->, very thick, black!60] (comp.east) -- node[lbl, above] {plan swap}
+        (comp.east -| on.west);
+\end{tikzpicture}
+\caption{The architecture of the engine, with the status of each part.}
+\label{fig:eng-architecture}
+\end{figure}
+
+The left side of Figure~\ref{fig:eng-architecture} is less complete than the right. The tools that are to
+compute tables of modes from finite-element models and from the impedance of bores are planned, and so is the compiler that
+will turn a scene into a plan and exchange it for the running one in a single atomic step. For the time being
+the scenes are read in Python, and each assembly, with the cluster that it contains, builds its plan itself
+when it is initialized.
+
+\subsection{The vocabulary}
+\label{sec:eng-vocabulary}
+
+Chapter~\ref{chap:reading} introduced the parts in outline. Since all that follows depends on them, we now
+define them.
+
+\begin{definition}[Resonator]
+A \emph{resonator} is a bank of modes. Strings, membranes, plates, bars, bores, air cavities, the
+soundboard and the case are all resonators. Each mode $n$ is a damped oscillator with a coordinate $q_n$
+and a velocity $v_n = \dot q_n$, and it is driven through the ports.
+\end{definition}
+
+\begin{definition}[Port, effort and flow]
+A \emph{port} is a point or a weighted region of a resonator where it exchanges an effort $e$ and a flow
+$f$. Mechanical ports use force [N] and velocity [m/s], and acoustic ports use pressure [Pa] and volume
+flow [m$^3$/s]. The product $ef$ is the power into the resonator, in watts.
+\end{definition}
+
+\begin{definition}[Exciter]
+An \emph{exciter} is an element with a state of its own that turns port flows, its state and its control
+inputs into efforts. Hammers, mallets, hands, brushes, bows, reeds, lips, jets and injected audio signals
+are exciters.
+\end{definition}
+
+\begin{definition}[Junction]
+A \emph{junction} is a constraint between ports. It may be rigid, a spring with a damper, or a contact
+with a gap. The matrices of linear junctions are computed in advance, and nonlinear junctions are solved in
+every sample.
+\end{definition}
+
+\begin{definition}[Cluster]
+A \emph{cluster}, in full a solver cluster, is a set of ports that are linked by junctions and solved
+together. Within one sample it finds every junction force and every contact force from the flows of that
+same sample, with no unit delay.
+\end{definition}
+
+\begin{definition}[Plan]
+A \emph{plan} is the compiled and immutable form in which a scene is executed. It consists of flat arrays,
+precomputed matrices and the order of the work, and it is built off the audio thread.
+\end{definition}
+
+A few names for larger pieces will recur as well. An \emph{assembly} is an instrument, or a part of one,
+that is built from these elements: a piano key, a chord of keys, later a drum kit or the voice of a wind
+instrument. The \emph{control layer} turns MIDI and parameters into physical inputs such as the throw of a
+hammer or the engagement of a damper. The \emph{output} is the sound that reaches a number of virtual
+microphones, after it has passed a safety limiter. The \emph{engine facade}, finally, is the one interface
+through which the plugin layer drives all of this.
+
+\subsection{The parts as they stand}
+\label{sec:eng-code}
+
+We can now say what has become of each kind of part in the code. Every one of them returns in a later
+chapter, and Table~\ref{tab:eng-state} at the end of this one lists what is built and what is not.
+
+\paragraph{Resonators.} A single type of object serves for every resonator, a bank of $N$ damped modes with
+$P$ ports (Chapter~\ref{chap:modes}). Even a hammer is such a bank, with one mode, that of a rigid body, and
+one port. A string is a bank whose last port carries its coupling to the bridge in the form of Craig and
+Bampton (Chapter~\ref{chap:strings}). The soundboard is for the time being a closed-form approximation, the
+\emph{board stand-in}, which treats the board as an orthotropic plate, one that is stiffer along the grain
+of the wood than across it. On the \emph{two-axis bridge}, which moves in two directions, it is a bank with
+32 ports. A complete modal board, which contains every mode up to 0.45 of the sample rate and gives every
+string its own ports, has been designed and is to take its place (Chapter~\ref{chap:board}). The case of the
+piano is a small bank that is struck by the impacts of the \emph{action}, the mechanism between the keys and
+the hammers. Membranes, plates, bars, bores and cavities are planned.
+
+\paragraph{Exciters.} The exciter that exists today is the hammer. It consists of the bank of its rigid body
+and of a contact that represents its felt and follows the law of Hunt and Crossley~\cite{hunt1975}
+(Chapter~\ref{chap:junctions}). Sticks, mallets, hands, brushes, bows, reeds, lips, jets and injected audio
+are planned.
+
+\paragraph{Junctions and clusters.} Rigid junctions and spring-damper junctions are linear, so the matrix
+that solves them can be factored in advance. The contacts are not linear, and all the contacts of a
+cluster that are closed at a given moment are solved jointly by Newton's method. Both computations take
+place inside the cluster. Contacts with a gap, and contacts that are distributed along a line or over an
+area, will be needed for preparations, for snare wires and for the hi-hat, and are planned.
+
+\paragraph{Control.} The control layer decodes MIDI into hammer throws and into the engagement of dampers.
+When a damper comes down on a string it changes the way in which the string is coupled to the bridge, and
+a service that runs once every 32 samples brings the matrices concerned up to date. The three tiers into
+which parameters are to be sorted by the cost of changing them are planned, and so are the modulation matrix,
+the choice of a tuning and the plan compiler (Chapter~\ref{chap:control}).
+
+\paragraph{Output.} One of the test assemblies has two virtual microphones. They hear the board stand-in
+through a weight for each mode, computed for the far field, that is, for a microphone at a large distance.
+Weights for the near field have been designed together with the modal board, and the lid, movable microphones
+and radiation computed by finite elements are planned. The engine facade passes every output through a safety
+limiter. It leaves the signal unchanged up to a knee at $-1$~dBFS, that is, 1~dB below the full scale of the
+output, and from there follows a smooth curve that approaches full scale, 0~dBFS. It has no lookahead and no
+memory.
+
+\paragraph{Offline tools.} A Python package renders scenes, extracts the features on which the tests rest,
+and contains the independent calculation against which the board stand-in is checked. Scenes are JSON
+documents, and since the core has no JSON parser, it is in Python that a scene of a single key is translated
+into the C++ structures that describe an assembly. A scene of the whole piano can so far only be checked and
+completed with default values, because the assembly that it describes does not exist yet.
+
+\begin{inthecode}
+A resonator is a \code{ModalBank<T>}, a string a \code{CBString<T>} and a cluster a \code{Cluster<T>}. The
+contact law of the felt is in \file{core/include/pm/junctions/contact.hpp}; a directory \file{exciters/},
+which the design foresees, does not exist yet. The control layer is \code{ControlLayer}, and the engine
+facade is \code{pm::engine::Engine}. The plan of an assembly is built by its own \code{init()} and by the
+\code{prepare()} of its cluster. The assembly with two microphones is \code{BridgeKey}.
+
+The Python package is \code{pmtools}, in which the modules \file{impedance/} and \file{calibrate/} are still
+empty stubs, while \file{fem/} holds the reference for the board stand-in. The schemas of the scenes are
+called \code{pm-scene/1}, for a single key, and \code{pm-scene/2}, which adds the piano. The single key is
+mapped onto the C++ structures through the bindings.
+\end{inthecode}
+
+% ===================================================================================================
+\section{A block and a sample}
+\label{sec:eng-journey}
+
+We now follow the audio through the engine, first at the scale of a block, as the plugin host sees it,
+and then at the scale of one sample within the block.
+
+\subsection{One block}
+\label{sec:eng-block}
+
+The plugin host calls the plugin once for every block of samples, and along with the block it hands over
+the MIDI messages that fall within it, each marked with the sample at which it is due. The plugin layer
+only translates. It reads each parameter once per block and passes on those that have changed, it passes
+on the MIDI messages with their positions, and it then asks the engine facade to compute the block. It does
+no signal processing of its own.
+
+Inside the facade, MIDI messages and parameter changes wait in a single queue of fixed capacity. An event
+that is due at sample $k$ takes effect before sample $k$ is computed, and events that are due at the same
+sample apply in the order in which they arrived. Some of the engine's work concerns quantities that change
+slowly, and it need not be done for every sample. It is done at the \emph{control rate}, once in 32
+samples. A \emph{control tick} precedes every sample whose index is a multiple of 32, and it comes after
+the events of that sample. What lies between two events or ticks is a \emph{sub-block} of 1 to 32
+samples, and it is for a sub-block at a time that the facade calls the instrument. At the end each output
+channel passes through the safety limiter. Figure~\ref{fig:eng-block} shows how these divisions are
+nested.
+
+The index of a sample is counted from the beginning of the stream and not from that of the block. It
+follows that the output is the same, bit for bit, however the plugin host divides the stream into blocks,
+provided that the events fall on the same samples.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth]
+  \draw[rounded corners=3pt, fill=black!3] (0,0) rectangle (15.6,5.0);
+  \node[anchor=north west] at (0.15,4.9) {\textbf{One block}, \texttt{process(in, out, n)}:
+    events queued with sample offsets};
+  \draw[rounded corners=3pt, fill=blue!4] (0.4,0.35) rectangle (11.7,4.1);
+  \node[anchor=north west, align=left] at (0.55,4.02) {\textbf{Sub-block} of 1 to 32 samples: the
+    events at its first sample, then\\ a control tick if that sample's index is a multiple of 32};
+  \draw[rounded corners=3pt, fill=white] (0.8,0.65) rectangle (11.3,2.85);
+  \node[anchor=north west] at (0.95,2.78) {\textbf{One sample}: the assembly's work around
+    \texttt{Cluster::step()}};
+  \node[draw, rounded corners=2pt, fill=builtc!10, font=\scriptsize] (fp) at (2.3,1.35) {free pass};
+  \node[draw, rounded corners=2pt, fill=builtc!10, font=\scriptsize, right=0.4cm of fp] (sv) {solve};
+  \node[draw, rounded corners=2pt, fill=builtc!10, font=\scriptsize, right=0.4cm of sv] (ap) {apply};
+  \node[draw, rounded corners=2pt, fill=builtc!10, font=\scriptsize, right=0.4cm of ap] (ot)
+       {outputs, audit};
+  \draw[->] (fp) -- (sv); \draw[->] (sv) -- (ap); \draw[->] (ap) -- (ot);
+  \node[draw, rounded corners=2pt, fill=white, align=center, font=\scriptsize] (lim) at (13.6,2.3)
+       {safety limiter\\ per channel};
+  \draw[->] (11.7,2.3) -- (lim.west);
+  \draw[->] (lim.south) -- ++(0,-1.0) node[below, align=center, font=\scriptsize] {float buffers to\\ the plugin host};
+\end{tikzpicture}
+\caption{The nesting of a block in the engine facade. The facade calls the instrument for every event,
+every tick and every sub-block, and the instrument computes its samples inside. The innermost level
+shows an assembly that steps a cluster, as the piano will. Today the only instrument behind the facade
+is a stub without a cluster, and the assemblies that have one are stepped without the facade, by the
+tests and the offline tools.}
+\label{fig:eng-block}
+\end{figure}
+
+The buffers that leave the engine hold numbers in single precision, the format that plugin hosts use.
+Behind them an instrument computes in double precision and rounds each output sample once, as it writes it
+to the buffer. The limiter then works on the rounded samples in place, although it evaluates its curve in
+double precision. This edge is to be moved outward. The outputs of the keys, of the case and of the
+microphones will stay in double precision, and there will be a single rounding, where the audio leaves the
+engine.
+
+\subsection{One sample}
+\label{sec:eng-sample}
+
+Within a sub-block a cluster computes its samples one after another, and each of them in four stages.
+\begin{enumerate}
+  \item The exciters and the injected signals read their smoothed control inputs.
+  \item Every resonator that is awake computes the \emph{free flow} at each of its ports. This is the
+        flow that the port would have at the end of the step if no new effort acted on it.
+  \item Each cluster solves for all its port efforts at once. The linear junctions are solved through
+        matrices computed in advance. The active contacts are solved by Newton's method on the reduced
+        system that remains, and the linear solution, which is cheap, is repeated inside each iteration.
+  \item The efforts are applied, the states advance, and the outputs are read.
+\end{enumerate}
+The third stage can find every coupling force within the sample because of the port contract, to which we
+come in Section~\ref{sec:eng-contract}.
+
+A piano needs one refinement of this scheme. Its strings are far too many to appear one by one in a system
+of equations that is solved for every sample. They do not have to, because a string acts on the bridge
+through its end only. We call the body on which strings hang their \emph{host}, and those of its ports
+that carry strings or junctions its \emph{host rows}, since each of them contributes one equation, one row,
+to the system. The reaction of every string at its end can be expressed by the motion of the host row on
+which it stands, and once this has been done the strings no longer appear as unknowns.
+We say that they have been \emph{eliminated} onto the host rows. Figure~\ref{fig:eng-sample} shows the
+phases that result, with the numbers that they have in the code. Two of them run at control ticks only.
+One renews the matrices of the host rows after a string's tension or its dampers have changed. The other
+decides which parts have come to rest and may \emph{sleep}, that is, be left out of the computation until
+something disturbs them. The numbers left out of the figure belong to the clock and to the \emph{sub-stepped}
+keys, whose hammers leave the string so soon that the contact has to be computed in several smaller steps
+within each sample (Chapters~\ref{chap:strings} and~\ref{chap:piano}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  ph/.style={draw, rounded corners=2pt, align=left, font=\small, text width=4.4cm, minimum
+             height=0.8cm, fill=white},
+  nt/.style={font=\scriptsize, align=left, text width=7.2cm, anchor=west},
+  >=Stealth]
+  \node[ph, fill=black!4] (p1) {1. Host updates};
+  \node[nt] at ($(p1.east)+(0.3,0)$) {at a control tick with string changes staged (tension,
+    dampers): the host blocks and the junction matrices are refreshed};
+  \node[ph, below=0.35cm of p1] (p4) {4. Free phase};
+  \node[nt] at ($(p4.east)+(0.3,0)$) {every bank's free pass with its known efforts; each string's
+    free reaction at its bridge end};
+  \node[ph, below=0.35cm of p4] (p5) {5. Host elimination};
+  \node[nt] at ($(p5.east)+(0.3,0)$) {the strings eliminated onto their host rows; the free flows at
+    every solver port};
+  \node[ph, below=0.35cm of p5] (p6) {6. Solve};
+  \node[nt] at ($(p6.east)+(0.3,0)$) {linear junctions by a Cholesky factor; contacts by Newton,
+    the linear solve inside each iteration};
+  \node[ph, below=0.35cm of p6] (p8) {8. Apply};
+  \node[nt] at ($(p8.east)+(0.3,0)$) {every part takes its solved efforts and advances; boundaries
+    put on their hosts; the audit books the step};
+  \node[ph, below=0.35cm of p8, fill=black!4] (p10) {10. Control tick};
+  \node[nt] at ($(p10.east)+(0.3,0)$) {after every 32nd step: the sleep decisions};
+  \foreach \a/\b in {p1/p4, p4/p5, p5/p6, p6/p8, p8/p10} \draw[->] (\a) -- (\b);
+\end{tikzpicture}
+\caption{The phases of one sample of a cluster, numbered as in \texttt{Cluster::step()}. The phases
+shown in gray run only at control ticks. Phase 2, which is left out, advances the clock, and phases 3,
+7 and 9 begin, carry out and commit the smaller steps of sub-stepped keys, where there are any.}
+\label{fig:eng-sample}
+\end{figure}
+
+An assembly does some further work around each step of its cluster. If the audit of energy is switched
+on, it records the stored energy beforehand. Afterward it catches a hammer that has rebounded, as the
+backcheck of a piano's action does, reads its outputs, which are the velocity of a board or the pressure
+at the microphones, and completes the energy balance.
+
+\subsection{Sharing a sample among threads}
+\label{sec:eng-threads}
+
+One core is not fast enough for a whole piano, as Section~\ref{sec:eng-budget} will show, and so a cluster
+can have each of its samples computed by several threads. The work is divided by host rows, so that a
+thread takes certain rows together with the strings that stand on them. Every sum that runs across the
+strings is formed whole, by one thread, in the order that the plan prescribes, and the threads wait for
+one another within each sample. The coupling therefore stays within the sample and no delay is introduced.
+Nor does the division leave a trace in the result. The output is the same, bit for bit, for any number of
+threads, one included. We call this standard \emph{Level~0}. It asks that every output, every state and
+every intermediate result in double precision agree in all its bits, down to the sign of a zero.
+
+The division by host rows is built, together with the protocol by which the threads share the work. The
+acceptance test of thread-count invariance, T21, runs the parallel path and the serial one in lockstep and
+compares their records sample by sample, and on every scene of its library, with 1 to 8 participating
+threads, it has found no difference. The threads themselves are less far advanced. A first pool of worker
+threads and its variant for offline rendering are built, but they have been tried on synthetic jobs only.
+The pool of real-time threads is designed, and so is the use of the pools by the plugin and the renderer. On
+the Cortex-M7 the engine runs on a single thread. Chapters~\ref{chap:exact} and~\ref{chap:pools} describe the
+whole design.
+
+\begin{inthecode}
+The plugin layer's part is played by \code{pm::plugin::EngineProcessor}, in
+\file{plugin/common/engine_processor.hpp}, which calls \code{Engine::push_midi} for each message, pushes the
+changed parameters at offset 0 and then calls \code{Engine::process}. The facade is declared in
+\file{core/include/pm/engine/engine.hpp}. Its control tick is the hook \code{on_control_tick} of an
+instrument, and the control period is the constant \code{kControlPeriod}. The hooks of an instrument are
+called for each event, each tick and each sub-block, and never for each sample. The phases of a sample are
+in \code{Cluster::step()}, in \file{core/include/pm/junctions/cluster.hpp}, and the free flow is what a
+resonator returns as \code{flow_free}. The work of an assembly around the step is in
+\file{core/include/pm/assemblies/assembly_process.hpp}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The numerical core contract}
+\label{sec:eng-contract}
+
+An assembly is only data on top of the network of resonators and junctions that is solved in every sample, and
+so it is this network that has to be right before anything else can be. We first state the contract that makes
+a solution within the sample possible, and then the rules that every part has to keep.
+
+\subsection{The port contract}
+\label{sec:eng-port-contract}
+
+As before, $T = 1/\fs$ is the length of a step, a superscript $^+$ marks its end and the absence of one its
+start, and a bar denotes the mean over the step, $\bar x = (x + x^+)/2$.
+
+Within one step every port has a single effort $e_p$, which is the mean of the effort over the step. A
+resonator responds linearly to the efforts that are applied to it, and its flows at the end of the step
+are therefore an affine function of all of them:
+\begin{equation}
+  f^+ = f_\text{free} + Y_0\, e .
+  \label{eq:eng-contract}
+\end{equation}
+The first term is the flow that would be found if no new effort acted. The second is what the efforts add
+to it, and the matrix $Y_0$ says how much each flow changes per unit of each effort. The port contract
+consists of four operations, which every resonator offers at its ports in every step.
+\begin{description}[style=nextline, leftmargin=1.2cm]
+  \item[\code{flow_free(p)}] is the flow at port $p$ at the end of the step if no new effort is applied.
+        Efforts that are known before the step begins, such as those of an injected audio signal, are
+        already contained in it.
+  \item[\code{Y0(p, q)}] $= \partial f^+_p / \partial e_q$ is the instantaneous admittance between ports
+        $p$ and $q$ of the same resonator, and for $p = q$ that of the driving point. As a matrix it is
+        symmetric and positive semidefinite, and it stays constant until something changes at control rate
+        or the topology changes.
+  \item[\code{apply(p, e)}] adds the effort $e$ to every mode through the weights of the port and advances
+        the state.
+  \item[\code{energy()}] is the stored energy $H$, kinetic plus potential, which is exact in a build in
+        double precision. In exact arithmetic every resonator satisfies
+        \begin{equation}
+          H^+ - H = T\sum_p e_p \bar f_p - D, \qquad D \ge 0 ,
+          \label{eq:eng-balance}
+        \end{equation}
+        where $D$ is the energy dissipated during the step.
+\end{description}
+
+Two consequences of the contract will accompany us. The first concerns power. In the energy balance the work
+that $e_p$ does during the step is $T e_p \bar f_p$, so it is the mean flow $\bar f_p$ that belongs with the
+effort there, whereas \eqref{eq:eng-contract} is written for the flow $f^+_p$ at the end. The difference
+causes no difficulty. Since the flow $f_p$ at the start of the step is known, each of the two determines the
+other, and an affine statement about one can be rewritten as an affine statement about the other. A
+resonator therefore also reports its flows at the start of the step, \code{flow_now(p)} $= f_p$, and every
+junction law is formulated in such a way that its own energy balance uses $\bar f$.
+
+The second consequence is the one on which the stability of the whole engine rests. A junction is a
+relation between port efforts and port flows which, together with the affine maps \eqref{eq:eng-contract}
+of the resonators it joins, determines the efforts. Suppose that every resonator is passive, which means
+that its $Y_0$ is positive semidefinite and its $D$ is never negative, and that no junction law has a
+negative dissipation. Then no network built from them can go unstable, however the parts are connected.
+
+\begin{proposition}[The network's energy]
+\label{prop:eng-network}
+Join passive resonators by junctions whose absorbed energy per step is the change of their own
+stored energy plus a non-negative dissipation. Then the total stored energy, the resonators' plus
+the junctions', changes per step by the external work minus a non-negative total dissipation.
+\end{proposition}
+
+\begin{proof}
+We sum \eqref{eq:eng-balance} over the resonators. A junction $j$ acts on a weighted combination of port
+flows, $f_{\text{rel},j} = C_j f$, with a force $\lambda_j$, and it exerts the port efforts
+$e = -C^\mathsf{T}\lambda$. The ports of the junctions therefore receive the work
+$T\sum_p e_p \bar f_p = -T\lambda^\mathsf{T} C \bar f = -T\lambda^\mathsf{T}\bar f_\text{rel}$, which is
+minus the energy that the junctions absorb. Consider first a spring-damper of stiffness $k$ and damping $c$.
+Its force is $\lambda = k\bar x + c\bar f_\text{rel}$, its extension grows by
+$x^+ - x = T\bar f_\text{rel}$, and hence
+$T\lambda\bar f_\text{rel} = \tfrac{k}{2}(x^{+2} - x^2) + Tc\,\bar f_\text{rel}^{\,2}$. This is the change
+in the energy of the spring plus a loss that cannot be negative. For a Hunt-Crossley contact with force $F$,
+compression $d$ and stored energy $V$, the discrete-gradient law gives $F\Delta d = \Delta V + D_c$ with
+$D_c \ge 0$. When the stored energies of the junctions are added to those of the resonators, every internal
+work term cancels, and what remains is the external work minus a sum of dissipations none of which is
+negative.
+\end{proof}
+
+A rigid junction is the one case to which this argument applies only up to rounding. It constrains the
+relative flow at the end of the step, $C_j f^+ = 0$, and its power differs from zero only by the rounding
+residual that the previous step has left. The audit books this residual as constraint work and requires it
+to stay at the level of rounding (Chapter~\ref{chap:junctions}).
+
+\begin{keyidea}
+Before any effort is known, each resonator can state how its flows at the end of the step will respond:
+$f^+ = f_\text{free} + Y_0 e$. Every coupling law can therefore be written in terms of the efforts alone
+and solved within the sample, without a unit delay. Since every part is passive and no coupling law creates
+energy, the coupled instrument is passive too and cannot go unstable.
+\end{keyidea}
+
+Two later extensions have left the form of the contract as it is. The first concerns the keys that are
+computed in $K \ge 2$ equal sub-steps within each step of their host. Such a key still presents a single
+effort at each host port, paired with the mean flow over the host's step (Chapter~\ref{chap:piano}). The
+second concerns the anchors that are to set the level of each mode when a plan is built. They change
+masses and weights, and touch neither the contract nor a junction, a contact law or a kernel
+(Chapter~\ref{chap:modes}).
+
+\subsection{The rules that every part keeps}
+\label{sec:eng-rules}
+
+Besides offering the contract, every part of the core keeps four rules.
+
+\paragraph{Units.} Every quantity inside the core is in SI units, and its name carries the unit
+(Section~\ref{sec:rd-units}). The function that designs a mode from physical data, for example, takes the
+arguments \code{mass_kg}, \code{damping_kg_per_s}, \code{stiffness_n_per_m} and \code{fs}.
+
+\paragraph{State.} Each mode stores its state as the physical pair $(q, \dot q)$ and never as the memories
+of a direct-form filter. The energy is then a function of the state, a hammer is thrown by giving its mode
+a velocity, and when a string is retuned the numbers that are stored keep their meaning.
+Chapter~\ref{chap:modes} derives the update that goes with this choice.
+
+\paragraph{Delays.} There is no unit delay inside a cluster. The argument of
+Proposition~\ref{prop:eng-network} holds only if every law is met at the flows of the step itself, and a law
+that lags by one sample is not. For wind instruments there is a musical reason as well, because any unit
+delay in the loop of reed and bore shifts the pitch and the threshold of oscillation. Between clusters a
+lagged term is allowed, but only where the coupling is weak, as it is through the air that the parts of a
+drum kit share, and only as long as the energy audit passes.
+
+\paragraph{Reporting of energy.} Every resonator, exciter and junction reports its energy or its power, and
+comes with unit tests and a benchmark. These reports turn the contract into something that can be tested.
+Let $H^k$ be the stored energy at the start of step $k$, $W_k$ the external work during the step and $D_k$
+the energy dissipated. The relative error of the balance is
+\begin{equation}
+  \epsilon_k = \frac{\bigl|(H^{k+1} - H^k) - (W_k - D_k)\bigr|}
+                    {\max\bigl(H^k,\ H^{k+1},\ |W_k| + D_k,\ H_\text{floor}\bigr)} ,
+\end{equation}
+where a small constant $H_\text{floor}$ keeps the denominator away from zero. In the code the denominator
+also includes the gross work at the ports in this step and in the one before, because that is the scale on
+which rounding acts.
+
+Three of the acceptance tests rest on these quantities. T2 runs a lossless network without input for 10~s
+in double precision and allows its energy to drift by less than $10^{-7}$ of its value. T3 adds contacts.
+It demands $\epsilon_k < 10^{-9}$ in every step, again in double precision, and that Newton's method never
+fail to converge. T4 is a stability test on 10\,000 random scenes of 1~s each. None of them may produce a
+NaN or an infinity, and the stored energy may exceed the initial energy plus the work put in only by a
+tolerance, $10^{-9}$ relative in double precision, and by an allowance for rounding that is proportional
+to the gross work.
+
+\begin{howchecked}
+At milestone M1 the test T2 found a drift of $1.2\cdot10^{-14}$ over 10~s on a lossless network, made of a
+board as host, two Craig-Bampton strings and rigid and spring junctions, and a balance per step of
+$1.9\cdot10^{-15}$. When the audio path was changed to double precision (80610cb), T4 was run in double
+precision on 1000 scenes. The worst excess was $7.8\cdot10^{-6}$ of the bound and the balance per step
+$8.7\cdot10^{-14}$ on converged steps, and Newton's method did not fail in 17.5~million active contact
+steps. The tests of the cluster itself are in \file{tests/cpp/test_cluster.cpp} (``T2 lossless network
+conserves energy over 10 s'') and \file{tests/cpp/test_contact.cpp} (``T3 energy balance with contacts on
+the M2 key''). Chapter~\ref{chap:proving} lists the rest.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Double precision in the audio path}
+\label{sec:eng-double}
+
+In the first version of the engine the banks of modes were advanced in single precision. This is common in
+audio software, since twice as many numbers then fit into a vector register and into the cache, and the
+update of a mode had been written in a form that survives the loss of digits, the delta form of
+Chapter~\ref{chap:modes}. The junctions and the contacts were solved in double precision even then. Newton's
+method has to meet a relative tolerance of $10^{-9}$ in the contacts, and single precision, with its seven
+decimal digits, cannot do so. Today the whole audio path computes in double precision.
+
+\subsection{The reasons}
+\label{sec:eng-double-why}
+
+Whether the precision makes a difference was examined in a study that computed the same scenes in both. By a
+conservative model of \emph{masking}, the effect by which a loud sound hides a faint one, the differences stay
+at least 20.9~dB below the threshold at which they could be heard. This is the verdict of a model and not of a
+listening test, but it suggests that the change would not be audible. The differences can be measured,
+however, and Table~\ref{tab:eng-float} shows the four places at which they appear. The second of them has a
+practical consequence, since it means that the energy audit can certify only a build in double precision.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Quantity & Difference in single precision \\
+\midrule
+Hammer force on a string that is still ringing & up to $1.1\cdot10^{-4}$ of the peak \\
+Energy balance of a step & $10^{-8}$ to $1.1\cdot10^{-7}$, where T3 allows $10^{-9}$ \\
+Energy booked at the bridge & a static floor, 140 to 169~dB below a strike \\
+Phase in a long decay & a drift of up to 0.6~rad after 60~s \\
+\bottomrule
+\end{tabular}
+\caption{The four places at which a computation in single precision was measurably different from one in
+double precision.}
+\label{tab:eng-float}
+\end{table}
+
+Double precision removes all four. It also removes the noise floor that single precision leaves in the
+contacts of the sub-stepped keys, and none of the mixed schemes that the study tried preserved the accuracy
+of a path in double precision throughout. The project therefore changed the whole path.
+
+\subsection{The cost}
+\label{sec:eng-double-cost}
+
+A vector register holds half as many numbers in double precision, and the arrays take twice the memory.
+The study measured what this means. Recompiled for double precision without further changes, the engine took
+2.06 to 2.10 times as long. With the kernels for the strings rewritten for double precision, which
+compute the same bits, it took 1.69 to 1.70 times as long. A prototype of the parallel step, run on four
+threads, needed 44\% of the sample period in single precision and 68\% in double precision with these kernels.
+
+The last figures are for the \emph{typical scene}, a benchmark that will serve as a yardstick throughout this
+guide. It holds the 234 strings of the piano's 88 keys. Each of them can swing in two directions at right
+angles to each other, its \emph{polarizations}, which the engine treats as two strings, so that the scene is
+said to have 468 strings, with 18\,300 modes between them. They stand on a board of 32 rows and 300 modes.
+The pedal is up and eight keys are held, so that the dampers of the other keys rest on their strings. In the
+model these dampers are 308 \emph{dashpots}, elements that resist a motion with a force proportional to its
+velocity.
+
+When the change was made in the engine itself, one sample of this scene took 2.14 times as long as before. The
+kernels written for double precision, which were added afterward, brought the ratio down to 1.56. The times
+themselves are in Table~\ref{tab:eng-cost}, and Chapter~\ref{chap:modes} describes the kernels.
+
+\subsection{The consequences for the code}
+\label{sec:eng-double-changed}
+
+The classes of the audio path are templates on the type of a sample, so that a build only has to choose
+which of their two instances is the one in use. What had been computed in double precision from the
+beginning, namely the design of the coefficients, the solution of junctions and contacts, and the audits,
+remains so in both. The single-precision build is kept as an option that is
+compiled and tested with every change. For the Cortex-M7 the precision will be chosen when the engine has
+been measured on that processor, with a preference for double precision so that all builds agree, and the
+tables of modes that the offline tools are to write will hold numbers in double precision whatever the
+build. What is still in single precision is the edge of the audio path, the output buffers of
+Section~\ref{sec:eng-block}.
+
+\begin{inthecode}
+The type of the audio path is \code{pm::sample_t} in \file{core/include/pm/config.hpp}. It is \code{double}
+unless the build defines \code{PM_FLOAT=1}, and \code{kDoubleBuild} says which of the two it is. The same
+file names a type \code{real_t} for quantities that are in double precision in every build, but the code
+writes \code{double} for them. The option \code{PM_FLOAT} is in \file{CMakeLists.txt}, the preset
+\code{float} in \file{CMakePresets.json}, and CI tests the configuration in the jobs \code{float} and
+\code{python-float}. Among the templates are \code{ModalBank<T>}, \code{Cluster<T>} and
+\code{StringKey<T>}. In Python, \code{pmcore.sample_type()} reports the type of the build, and
+\code{pmcore} binds both instances of the single key, as \code{StringKeyF} and \code{StringKeyD}.
+\end{inthecode}
+
+\begin{howchecked}
+The test ``version and sample type are reported'' in \file{tests/cpp/test_rt.cpp} checks the type in each
+configuration. The modal accuracy test T1, which allows an error of 0.1~cent, a cent being a hundredth of a
+semitone, runs in both types at 44.1, 48 and 96~kHz. At the time of the change its worst errors were
+$3.3\cdot10^{-9}$, $4.3\cdot10^{-9}$ and $6.7\cdot10^{-9}$~cent in double precision and $5.1\cdot10^{-4}$,
+$3.5\cdot10^{-4}$ and $4.9\cdot10^{-4}$~cent in single precision. On the reference renders the two precisions
+differed by $2.3\cdot10^{-6}$ to $6.2\cdot10^{-6}$ of the peak, and the RMS of the difference was 98 to
+102~dB below that of the signal.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The real-time rules}
+\label{sec:eng-realtime}
+
+The audio thread must finish each block before the plugin host needs it. For a block of 128 samples at
+48~kHz, which the design takes as its reference, this leaves $128/48000 \approx 2.67$~ms. The deadline
+holds for every block, so an average speed that is high enough does not suffice. A single call that waits
+for something beyond the control of the audio thread, such as a lock that another thread holds, the memory
+allocator, the operating system or a file, can take longer than the whole block. The rules of this section
+exclude such calls. They hold on the audio thread and on every worker thread that computes audio.
+
+\paragraph{Memory.} No memory is allocated once the plan has been built. All of it comes from an
+\emph{arena}, a single block whose size is fixed when the plan is built and from which each component
+carves its arrays as it is initialized. The arena hands out consecutive pieces and never takes one back.
+Each piece begins on a cache line of 64 bytes and is given its initial values at once. The memory is thus
+touched for the first time while the plan is being built, and the page faults that this causes cannot fall
+into an audio block. A component can say beforehand how large an arena it needs. Threads, too, are created
+and their stacks touched off the audio thread, and it is there that the threads of the real-time pool,
+which is not built yet, are to be given their priority.
+
+\paragraph{System calls.} Locks, system calls, logging, and input and output are forbidden on the audio
+path. There are a few exceptions, all of them outside the loop over the samples, and they follow from the
+use of worker threads. Within a block the threads wait for one another by spinning, since a sleep would take
+too long, but they cannot go on spinning from one block to the next. macOS demotes a real-time thread that
+has not blocked for about a second. The workers therefore go to sleep, or \emph{park}, between blocks, and
+the audio thread has to wake them. It is allowed one wake per block, made from one reviewed function and
+only if a worker is in fact parked, and each worker is allowed to park at most once per block. On macOS the
+real-time workers are also to form a \emph{workgroup}, by which the system learns of their common deadline,
+and the calls that this requires are permitted as well: the start and the finish of the group's interval,
+once per block each, and joining and leaving the group when a worker starts, when it stops and when the
+group changes. Pools without a deadline, such as that of the offline renderer, may park and wake within a
+block. In the measurements on which the design is based, a wake with three workers took 0.8 to 3.8~$\mu$s
+per block at the median.
+
+\paragraph{The nonblocking attribute.} Rules like these are easily broken by accident, and so they are
+checked by machine. Clang offers an attribute, \code{nonblocking}, by which a function promises that it does
+not allocate, lock, make a system call or block in any other way~\cite{clangeffects}. A compiler that has
+the necessary analysis of function effects checks the promise, and its warnings are errors in the engine's
+tests. When a program runs, RealtimeSanitizer checks it again~\cite{clangrtsan}. In the engine the functions
+through which the audio path is entered carry the attribute, and so do most of those that run once per
+sample and every function that a worker runs as part of a job. A function without it is judged by its body
+when a marked function calls it. A macro supplies the attribute where the compiler has it:
+\begin{lstlisting}
+#if defined(__clang__) && defined(__has_cpp_attribute)
+#if __has_cpp_attribute(clang::nonblocking)
+#define PM_NONBLOCKING [[clang::nonblocking]]
+#endif
+#endif
+#ifndef PM_NONBLOCKING
+#define PM_NONBLOCKING
+#endif
+\end{lstlisting}
+The one wake is marked as an exception, and the mark is drawn so narrowly around it that the sanitizer
+still watches every other system call.
+
+\paragraph{Errors and dispatch.} The core is compiled without exceptions and without run-time type
+information. A call that can fail returns a status, when a plan is being built and on the audio thread
+alike. The loops over the samples contain no virtual calls and no \code{std::function}. Where a computation
+exists in several forms, the form is chosen when the plan is built or once per call, outside the loop. The
+free pass of a bank, for example, looks at the number of ports when it is called and continues in a kernel
+that was compiled for one, two, three or four ports, or in a general one if there are more.
+
+\paragraph{Subnormal numbers.} The motion of a string that dies away reaches in the end the range just
+above zero in which floating-point numbers no longer have their full number of digits. On some processors
+arithmetic with these \emph{subnormal} numbers is many times slower, so that an instrument could need the most
+time when it is almost silent. Every thread that computes audio therefore flushes them to zero, and the workers of a
+job take over the floating-point settings of the thread that called them (Chapter~\ref{chap:modes}).
+
+\begin{inthecode}
+The arena is \code{pm::Arena} in \file{core/include/pm/rt/arena.hpp}, and a component reports the size it
+needs as \code{required_bytes()}. The macro \code{PM_NONBLOCKING} and the type \code{pm::Status}, with the
+values \code{ok}, \code{out_of_memory}, \code{invalid_argument}, \code{unstable} and \code{not_ready}, are in
+\file{core/include/pm/config.hpp}. The compiler's check is the warning \code{-Wfunction-effects}, the
+sanitizer runs in the preset and the CI job \code{rtsan}, and the core is compiled with
+\code{-fno-exceptions} and \code{-fno-rtti}. The function that wakes the workers is \code{begin_block()}. It
+makes one \code{notify_all} on an atomic word of the pool, which is \code{__ulock_wake} on macOS and
+\code{FUTEX_WAKE} on Linux. The free pass of a bank is \code{ModalBank::free_pass}.
+\end{inthecode}
+
+\begin{howchecked}
+The acceptance test T5 demands that no memory be allocated while audio is processed, which a hook in
+\texttt{operator new} detects, that RealtimeSanitizer find nothing, workers included, and that on each
+thread there be no system call within a sample, at most one wake per block on the audio thread and at most
+one park per block on each worker. In \file{tests/cpp/test_realtime.cpp} it consists of ``T5 no allocation
+in bank, string and cluster processing'', ``T5 no allocation in the engine facade: set\_param, push\_midi,
+process, reset'' and ``T5 the allocation hook itself detects allocations''. System calls are counted per
+thread by a probe that is tested in \file{tests/cpp/test_rt_probe.cpp}, for example by ``P1.1a region
+probe: a sched\_yield in a region is a system call in that block''. At milestone M1 there were 0
+allocations in 20\,000 steps of a cluster and in 1~s of the C4 key with every telemetry tap read.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The performance budget}
+\label{sec:eng-budget}
+
+It is the piano that sets the budget. The 18\,300 modes of its strings are joined by about 300 of the
+simplified board and the case, and the strings and the board are coupled in every sample.
+Table~\ref{tab:eng-budget} gives the targets that were set at the outset, for a sample rate of 48~kHz, blocks
+of 128 samples and one core of an Apple M-series processor or of a desktop processor with AVX2. They are to be
+revised when the piano of milestone M3 has been measured.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Scenario & Budget (share of one core) \\
+\midrule
+Piano, typical playing & 25\% \\
+Piano, pedal down, dense ff & 70\% \\
+Kit, full & 40\% \\
+Winds, 8 voices & 15\% \\
+Per-sample working set & reported per scene and rate \\
+\bottomrule
+\end{tabular}
+\caption{The budget of the design document. A share of one core is the time per sample over the sample period,
+20.83~$\mu$s at 48~kHz.}
+\label{tab:eng-budget}
+\end{table}
+
+\subsection{The cost of the piano on one core}
+\label{sec:eng-budget-now}
+
+Table~\ref{tab:eng-cost} lists what has been measured so far. The scenes and the precision differ from row
+to row, so that not every row can be compared with every other, but a history can be read from them. In the
+first measurement the strings on their board overran the period by a wide margin, although the modes alone
+were estimated to take no more than about 6~$\mu$s. The rest was the overhead of 460 small banks, one for
+each polarization of each string, which were called one after another. When the modes of all strings were
+laid out in one contiguous store instead (Chapter~\ref{chap:modes}), the time fell to less than half. The
+scene then grew with the model, the change to double precision doubled its cost, and new kernels took back a
+part of that. Today the typical scene needs a little more than one and a half sample periods on one core.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.29\textwidth}
+  >{\raggedright\arraybackslash}Xrr@{}}
+\toprule
+Measurement & Scene & Time per sample & Share of a core \\
+\midrule
+Milestone M1, single precision & 230 strings $\times$ 2 polarizations, at most 48 modes each, 14\,166
+modes in all, on 16 segments of a 300-mode board, every string awake, no contacts & 35.9~$\mu$s &
+172\% \\
+Contiguous layout (d423ea6), single precision & the same kind of scene & 15.43 / 15.88~$\mu$s & 74.1 /
+76.2\% \\
+Before the change of precision, in single precision & the typical scene & 21.70 / 22.06~$\mu$s & 104 /
+106\% \\
+After the change (80610cb), in double precision & the typical scene & 45.77 / 47.22~$\mu$s & 220 /
+227\% \\
+Kernels written for double precision (190be64) & the typical scene & 33.77 / 33.92~$\mu$s & 162 /
+163\% \\
+Session of 19 December 2026, ten repetitions, double precision & the typical scene & 32.48 /
+32.59~$\mu$s & 156 / 156\% \\
+ & the same with the pedal down & 30.54 / 30.86~$\mu$s & 147 / 148\% \\
+\bottomrule
+\end{tabularx}
+\caption{The cost of the piano on one core of the M2 Pro at 48~kHz, on a single thread. Where two values
+are given they are the minimum and the median. The share is the time divided by the sample period of
+20.83~$\mu$s. The machine was not quiet in the session of 19 December, when its one-minute load was
+about 5 (Section~\ref{sec:num-bench}).}
+\label{tab:eng-cost}
+\end{table}
+
+One might hope that most of the strings could sleep while a few of them sound. The strings of the piano are to
+have this possibility, but even a silent string acts on the bridge for as long as the bridge is moving, and
+the simpler element that will stand in for a sleeping string does not act in quite the same way. The design
+keeps the resulting error below $-110$~dBFS, and under so strict a rule no string can sleep while anything
+sounds. Typical playing will therefore cost at least as much as having every string awake. This was estimated,
+for a two-axis bridge in single precision, at 88 to 99\% of a core, to which the contacts, the sub-stepped
+keys and the delay network that supplies the high-frequency tail of the board have to be added. This is why
+the targets for the piano are to be revised. Until then its part of the performance test T19 reports against
+the present ones and guards only against regressions.
+
+The use of several threads changes the meaning of a budget as well. A share of one core no longer says
+whether a block is finished in time, nor how much of the machine is used, and it is to be replaced by two
+numbers for each scenario, taken on the reference machine at 48~kHz with blocks of 128 samples. The first,
+the \emph{deadline}, is the time of the worst block as a share of the block's period. The second, called
+\emph{CPU}, is the mean processor time of all participating threads, the time they spend spinning included,
+expressed in cores. Sharing the work among threads lowers the first and raises the second. In a prototype in
+single precision, one thread computed the typical scene in 22.1 to 22.5~$\mu$s per sample and four threads in
+9.0 to 9.2~$\mu$s, but the four used about 1.8 cores for what is 1.06 cores of work. The new values will be
+fixed when the assembled piano can be measured, and Table~\ref{tab:eng-budget} stands until then.
+
+\subsection{Accuracy and speed}
+\label{sec:eng-budget-decisions}
+
+When an accurate model turns out to be too slow, one is tempted to simplify it. The project has chosen
+another course, which rests on two principles. The first is to use the most accurate model and to divide
+its work according to when it has to be done. Whatever does not change while the instrument is played, such
+as the tables that describe the body and the surrounding air, is computed offline. Whatever reacts to the
+player is simulated live: the strings, the hammers, the dampers, the contacts, the pedals, and the coupling
+of the body at the bridge. The second principle is that performance remains a goal in itself. The live
+parts are built to run in real time, and the work of making them faster goes on beside the physics and is
+not postponed. The budgets are targets for this work, and never a reason to simplify the model. A scene
+that does not yet fit is to be rendered offline, with the same bits that a live run would give, until it has
+been made to fit.
+
+% ===================================================================================================
+\section{A map of the repository}
+\label{sec:eng-map}
+
+The core never includes JUCE, so that the same code can be built into the plugins, into the Python module
+and into the firmware of a Eurorack module. The project is published under the AGPL, version 3 or later,
+and uses JUCE under the AGPLv3 option of its license. Table~\ref{tab:eng-map} goes through the directories, and
+Appendix~\ref{app:files} lists the files one by one.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.34\textwidth}
+  >{\raggedright\arraybackslash}p{0.62\textwidth}@{}}
+\toprule
+Path & What it holds \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\bottomrule
+\noalign{\vspace{8pt}}
+\caption{The directories of the repository.}\label{tab:eng-map}
+\endlastfoot
+\file{core/include/pm/config.hpp}, \file{fp.hpp} & the sample type, \code{Status}, the marks
+(\code{PM_NONBLOCKING}); the multiply-add rule \code{pm::fmadd} and \code{pm::min_num} \\
+\file{core/include/pm/simd/} & the SIMD layer: scalar reference, NEON, SSE2 and AVX2 backends \\
+\file{core/include/pm/rt/} & the arena, a single-producer single-consumer queue, the denormal guard,
+the executor interface, the job plan and the protocol's words \\
+\file{core/include/pm/resonators/} & \code{ModalBank}, the mode designs and kernels, \code{ModeColumn},
+\code{StringLayout}, \code{CBString}, the stiff string's modes, the orthotropic plate, the FDN tail \\
+\file{core/include/pm/junctions/} & \code{Cluster} and its job path, the contact law and solve, the
+host updates, sub-stepping \\
+\file{core/include/pm/la/} & small dense linear algebra in double (Cholesky, LU), with caller
+storage \\
+\file{core/include/pm/assemblies/} & the test assemblies (\code{StringKey}, \code{BridgeKey},
+\code{KeyChord}), the two-axis bridge, the board stand-in, the case bank and its noise, the dampers,
+the piano tables \\
+\file{core/include/pm/control/} & \code{ControlLayer}: MIDI decoding, curves, the damper map \\
+\file{core/include/pm/engine/} & the facade \code{Engine}, its parameter table, \code{StubPiano} \\
+\file{core/include/pm/output/} & the safety limiter \\
+\file{core/src/} & the out-of-line parts: mode design, string modes, board stand-in, case bank, piano
+tables, sub-step table, the facade \\
+\file{pools/} & header-only worker pools outside the core: \code{ParkWait} (step P3.2); \code{BlockPool}, the
+thread classes, the topology and the fork guard (step P6.1) \\
+\file{plugin/} & the JUCE plugin template (\code{EngineProcessor}, JSON state) and PM Piano \\
+\file{bindings/python/} & the pybind11 module \code{pmcore} \\
+\file{tools/pmtools/} & \code{render} (\code{pmrender}, scenes, MIDI, WAV), \code{analysis} (the
+features every audio claim is measured with), \code{fem} (the stand-in's reference); \code{impedance}
+and \code{calibrate} are stubs for M9 and M10 \\
+\file{scenes/} & the reference JSON scenes and a copy of their schema \\
+\file{tests/cpp/}, \file{tests/python/}, \file{tests/plugin/}, \file{tests/embedded/} & Catch2,
+pytest, the plugin layer's tests, the Cortex-M7 firmware smoke tests \\
+\file{bench/} & Google Benchmark, the committed baseline (\file{bench/baseline.json}) and its
+comparison \\
+\file{scripts/} & \file{ci_local.sh} (CI's jobs run locally), \file{level0/} (bit-identity digests),
+\file{mutants/} (mutation tests), \file{docs_check.py}, \file{pluginval.sh} \\
+\file{cmake/} & compiler options (the floating-point rules, warnings), pinned dependencies, the plugin
+template, the SIMD level, toolchains \\
+\file{docs/} & DESIGN.md, the ADRs, PROGRESS.md, CODE-DOCS.md (the documentation standard), this
+guide \\
+\file{artifacts/} & gitignored: renders for listening, the studies behind the ADRs, the step plans \\
+\end{longtable}
+
+Some directories that the design foresees do not exist yet: \file{exciters/}, \file{graph/}, which will
+hold the scene schema, the compiler, the plan and the state store of milestone M4, and a \file{tables/} at
+the top level for committed tables of modes. They will arrive with the milestones that need them.
+
+The repository can be read in layers. The physics, with the rules that keep it exact and fit for real time,
+is in \file{core/}. The directories \file{pools/}, \file{plugin/} and \file{bindings/} put it on threads,
+into plugin hosts and into Python, and \file{tools/}, \file{tests/}, \file{bench/} and \file{scripts/}
+measure it.
+
+% ===================================================================================================
+\section{The state of the project}
+\label{sec:eng-status}
+
+The engine is built from the bottom up in twelve milestones, with a review after each
+(Figure~\ref{fig:eng-milestones}). The first three are done. They comprise the scaffold of the repository,
+the modal core, and the first contact and the first string, and they were merged after four rounds of
+adversarial review had been answered with corrections. The fourth, the first version of the piano, is in
+progress. Table~\ref{tab:rd-milestones} lists the acceptance tests that it has to pass, and it is complete only
+when the plugin has also been tried in Ableton Live.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  ms/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum width=2.45cm,
+             minimum height=1.15cm, text width=2.3cm},
+  >=Stealth]
+  \node[ms, fill=builtc!18] (m0) at (0,0) {\textbf{M0}\\ Scaffold\\ done};
+  \node[ms, fill=builtc!18, right=0.18cm of m0] (m1) {\textbf{M1}\\ Modal core\\ done};
+  \node[ms, fill=builtc!18, right=0.18cm of m1] (m2) {\textbf{M2}\\ Contact and\\ first string, done};
+  \node[ms, fill=designc!15, right=0.18cm of m2] (m3) {\textbf{M3}\\ Piano v0\\ in progress};
+  \node[ms, fill=planc!15, right=0.18cm of m3] (m4) {\textbf{M4}\\ Control};
+  \node[ms, fill=planc!15, right=0.18cm of m4] (m5) {\textbf{M5}\\ Resonator\\ mode};
+  \node[ms, fill=planc!15, below=0.4cm of m0] (m6) {\textbf{M6}\\ Preparations};
+  \node[ms, fill=planc!15, right=0.18cm of m6] (m7) {\textbf{M7}\\ Percussion v0};
+  \node[ms, fill=planc!15, right=0.18cm of m7] (m8) {\textbf{M8}\\ Cymbal spike};
+  \node[ms, fill=planc!15, right=0.18cm of m8] (m9) {\textbf{M9}\\ Winds};
+  \node[ms, fill=planc!15, right=0.18cm of m9] (m10) {\textbf{M10}\\ Materials and\\ calibration};
+  \node[ms, fill=planc!15, right=0.18cm of m10] (m11) {\textbf{M11}\\ Ship};
+  \foreach \a/\b in {m0/m1, m1/m2, m2/m3, m3/m4, m4/m5, m6/m7, m7/m8, m8/m9, m9/m10, m10/m11}
+    \draw[->, black!50] (\a) -- (\b);
+  \draw[->, black!50] (m5.south) -- ++(0,-0.2) -| (m6.north);
+\end{tikzpicture}
+\caption{The milestones and their state at commit 328b571: done (green), in progress (blue) and planned
+(orange). Table~\ref{tab:rd-milestones} gives the scope of each.}
+\label{fig:eng-milestones}
+\end{figure}
+
+At commit 328b571 most of the parts of this piano had been built, while the piano itself had not. The
+physics runs in three assemblies that were written for testing. The first is a single key on a lumped board,
+the key of milestone M2. The second is a single key on the two-axis bridge, with the high-band tail of the
+board and two virtual microphones. The third is a chord of up to 16 keys on one such bridge. The tests and
+benchmarks in C++ drive all three, the Python module gives access to the two single keys, and the offline
+renderer plays the first of them. The plugin PM Piano exists in the formats VST3 and AU and as a standalone
+program, and the stub behind its facade is enough to show in a plugin host that MIDI, buses, parameters and
+state reach the engine.
+
+What is missing is above all the instrument itself. The builder that puts 88 keys on one board, the sleep of
+its strings, its renders and its budgets, and the connection to the plugin have been designed
+(Chapter~\ref{chap:piano}) and not yet programmed. Two pieces of the parallel engine were in progress on
+separate branches. Drums and winds are planned for later milestones. The research on them has been done and
+reviewed, and the order of the milestones will not change before they have decision records of their own
+(Chapter~\ref{chap:beyond}). Table~\ref{tab:eng-state} gives the details by area.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.1cm}
+  >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Area & Built & Designed or planned \\
+\midrule
+Resonators & the modal bank (M1); the strings (M2) and the contiguous layout of their modes; the board
+stand-in (I5); the case bank with the action's impacts (I7) & string sleep (A4); the full modal board
+(ADR-0004); membranes, plates, bars, bores and cavities (M7, M9) \\
+Exciters & the hammer (M2) & sticks, mallets, hands, brushes, bows, reeds, lips, jets and audio injection
+(M5, M7, M9) \\
+Junctions and contacts & rigid and spring-damper junctions (M1); Hunt-Crossley contacts with a joint
+Newton (M2); the physical dampers (A3); the sub-stepping of the top octaves (A6) & gap and distributed
+contacts (M6, M7) \\
+Bridge & the two-axis bridge with its high-band elements (A1); host updates at control rate (A2); the
+high-band feedback delay network (I6) & the modal board in place of the elements and the network
+(ADR-0004) \\
+Control & MIDI decoding, touch curve, pedals and damper map (I2) & parameter tiers, modulation, tuning,
+plan compiler (M4) \\
+Output & two far-field microphones; the safety limiter (I8) & near-field weights (ADR-0004); a microphone
+matrix for the drum kit (M7); lid, movable microphones, finite-element radiation (M10) \\
+Arithmetic & double precision in the audio path; explicit fused multiply-adds; the SIMD layer and the string
+kernels for double precision (P5a, P5b); the resonance anchor at the dampers' ports & the other mode
+anchors (ADR-0005) \\
+Parallel engine & the executor and its job protocol (P3.2); the cluster's job path on rows, through which
+the test assemblies can run (P3.3); the range kernels (P3.5); the block pool and its offline variant, on
+synthetic jobs (P6.1) & the units of the board, the sub-stepped keys and the output (P3.4, in progress); the
+real-time pool (P6.2, in progress); the use of the pools by the plugin and the renderer (P6) \\
+Instruments & \code{StringKey}, \code{BridgeKey} and \code{KeyChord}, for testing & the 88-key piano (A5),
+its bindings and renders (A7) and its budgets (A8); the drum kit (M7); the winds (M9) \\
+Tools and plugins & rendering and analysis; the Python piano scenes (I4); \code{pmcore}; PM Piano and the
+engine facade, on a stub (I1) & PM Piano on the real engine (A9); bore impedance (M9); finite elements and
+calibration (M10) \\
+\bottomrule
+\end{tabularx}
+\caption{The state of the engine at commit 328b571. The labels in parentheses are the milestones, steps and
+decision records explained in Section~\ref{sec:rd-names}.}
+\label{tab:eng-state}
+\end{table}
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:eng-summary}
+
+An instrument is a network of resonators that meet at ports, where exciters and junctions act on them. In
+every sample each resonator first computes its free flows, then all the efforts of a cluster are found at
+once, and then they are applied. This works because of the port contract, by which a resonator can state in
+advance how it will respond, and it is safe because passive parts, joined by laws that create no energy, can
+only lose it. Around this step the facade divides every block into sub-blocks at the events and the control
+ticks, in such a way that the size of the blocks has no influence on the result, and the same is true of the
+number of threads among which a sample may be shared.
+
+The audio path computes in double precision and obeys rules that keep every block free of calls that might
+wait. On one core the typical scene of the piano takes about one and a half times as long as it may, and the
+project's answer is to share the work among cores and to go on making it faster, while the model stays as
+accurate as it can be made. Most parts of the piano have been built, and the instrument that is to unite
+them is under construction. In the next chapter we begin with the smallest of these parts, a single mode.
+
+\begin{notes}
+The aims of Section~\ref{sec:eng-products} and what the first version leaves out are stated in DESIGN.md
+under ``Product summary'', and the plugin targets under ``Plugin shell and hosts''. The settled decisions
+are listed in DESIGN.md under that name. Two of them were amended on 7 December 2026: ADR-0005 added the
+anchors to the discretization, and ADR-0003, section 2.1, changed the precision.
+
+Figure~\ref{fig:eng-architecture} is based on DESIGN.md, ``Engine architecture'', and the definitions of
+Section~\ref{sec:eng-vocabulary} follow the vocabulary in its ``Numerical core contract''. The question of
+a JSON parser in the core is question 14 of ADR-0001. The renderer refuses a scene of the whole piano until
+steps A5 and A7 are done. Near-field weights for the microphones were settled as question 4 of ADR-0004.
+
+The four stages of Section~\ref{sec:eng-sample} are the ``Per-sample schedule'' of DESIGN.md, and ADR-0001,
+section 6, gives the schedule as it was built. That the outputs are to become part of the double-precision
+path was decided on 7 December 2026 (open question 25, on the edge of the audio path), and it will be done
+in steps A5, A7 and A9. The parallel step of Section~\ref{sec:eng-threads} is specified in ADR-0003,
+accepted on 7 December 2026, which also defines Level~0. The executor and its protocol are step P3.2, the
+division by rows is P3.3, and the comparison of the two paths, Leg A of T21, is reported in the entry on
+P3.3 in PROGRESS.md. The first pool and its offline variant belong to step P6.1 and the real-time pool to
+step P6.2, and their use by the plugin and the renderer is described in the plan of step P6.
+
+The contract is the ``Port contract'' of DESIGN.md. ADR-0001 restates it in section 1 and derives the
+relations used in the proof of Proposition~\ref{prop:eng-network} in sections 4, on linear junctions, and
+5.3, on contacts. Its section 1 was amended for sub-stepped components with step A6, and ADR-0005 defines
+the anchors. The rules of Section~\ref{sec:eng-rules} come from DESIGN.md and from the core rules of
+CLAUDE.md. The function mentioned under the first of them is \code{design_physical_mode}, in
+\file{core/include/pm/resonators/mode_design.hpp}, and the reason given for the third is spelled out in
+\file{core/include/pm/junctions/cluster.hpp}. The audits are defined in ADR-0001, section 7, where the
+denominator of the relative error was amended during M1. The figures in the box are from the entries on M1
+and on the change to double precision in PROGRESS.md.
+
+Until 7 December 2026 the rule was single precision in the audio path. Its replacement is recorded under
+open question 23 in PROGRESS.md, on the precision of the audio path, and rests on a study kept in
+\file{artifacts/precision/precision-report.md}, which is not public. The older division of labor, with the
+solutions already in double precision, is described in ADR-0001, section 5.4, ``Precision''. The change was
+merged as 80610cb, and the kernels for double precision followed as step P5a, merged as 190be64. The
+typical scene is the benchmark \code{BM_DamperTypical/0}. The format of the mode tables was also settled on 7
+December 2026 and is in DESIGN.md, ``Formats''. No code reads or writes such tables yet.
+
+The rules of Section~\ref{sec:eng-realtime} are in DESIGN.md, ``Performance budget and real-time rules'',
+and among the core rules of CLAUDE.md. Their exceptions were granted by ADR-0003, section 5.8, and extended
+by the note of 20 December 2026 on step P6 in its section 5.2. The demotion of threads that never block is
+described in its section 1.2, and the time of a wake and the touching of pages at plan time in 5.8. The
+probe that counts system calls was built in step P1.1a.
+
+The targets of Table~\ref{tab:eng-budget} are in the same section of DESIGN.md. The rows of
+Table~\ref{tab:eng-cost} come from the entry on M1 in PROGRESS.md, which also has the estimate of 6~$\mu$s,
+from ADR-0002, section 2 (the benchmark \code{BM_PianoScaleCluster<float>/230/48}), and from the entries on
+the change to double precision and on P5a. The last two rows are from the third pass of the session of 19
+December 2026, which is reported under open question 29 and repeated a selection of benchmarks ten times.
+The first pass, with five repetitions at a one-minute load of 3.5, gave 32.41 and 33.21~$\mu$s for the
+typical scene and 30.57 and 31.03~$\mu$s with the pedal down, and these are the values stored in
+\file{bench/baseline.json}. The strict rule for sleep, which ADR-0002 derives in its section 3.5, the
+estimate of 88 to 99\% and the revision of the targets after step A8 are its question 2, settled on 5
+December 2026. The two numbers per scenario are in ADR-0003, section 8, approved with its question 4, and
+the times of the prototype in its section 1.2. The table of budgets keeps its text until step A8 (section
+9.4). The two principles of Section~\ref{sec:eng-budget-decisions} were settled on 6 December 2026 as open
+question 22, on accuracy and real time.
+
+The map of Section~\ref{sec:eng-map} follows DESIGN.md, ``Repo layout'', and the license is stated in
+README.md. Milestones M0 to M2 were merged on 1 December 2026 as f66ec78 (PR~\#1). Of the steps named in
+Table~\ref{tab:eng-state}, I1 to I8 and A1 to A9 are defined in ADR-0002, accepted on 5 December 2026, and
+P1 to P6 in ADR-0003, while the plan of P3, in \file{artifacts/m3/p3/}, defines its parts. The contiguous
+layout of the strings is described in ADR-0002, section 2. The explicit multiply-adds were a step of their
+own, merged as 9447829 on 5 December 2026. Steps P5a and P5b are the two halves of ADR-0003's step P5, the
+SIMD layer. The code itself calls its stub, \code{StubPiano}, ``a routing check, not an instrument''. The
+research on drums and winds, and the order of the milestones, are the subject of open question 28.
+\end{notes}

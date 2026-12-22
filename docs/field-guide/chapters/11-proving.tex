@@ -1,0 +1,1493 @@
+\chapter{Evidence and verification}
+\label{chap:proving}
+
+How does one come to trust a program that computes the sound of a piano? The first answer that comes to
+mind is to listen to it, and nothing replaces the judgment that the result sounds like an instrument. As
+evidence, however, listening is incomplete. The ear may tell us that something is wrong, but it seldom
+tells us what. It does not notice a contact that gives back slightly more energy than it received, and
+it has nothing to say about faults that have not yet been heard, such as an allocation on the audio
+thread that will one day make a block late, or a last bit that depends on which of two threads finished
+first.
+
+The claims made for the engine are of three kinds, and each kind needs evidence of its own. Some are
+physical: a mode rings at the frequency and with the decay that its table gives, the contact of a hammer
+lasts as long as the law of its felt makes it, and energy goes only where the equations send it. Others
+are numerical, above all the claim that the parallel step computes the same bits as the serial step
+whatever the number of threads. The rest concern the program as a piece of engineering. The audio thread
+is never to allocate memory, take a lock or call the operating system inside a sample, and the plugin is
+to pass the standard validators. In this chapter we ask what would count as evidence for such claims and
+how it can be obtained, with the engine's own repository~\cite{pmengine} as the worked example. One
+question will accompany us throughout, because it is easily forgotten, namely whether a check that
+passes could also have failed.
+
+We begin with what is admitted as evidence and with the acceptance tests that hold the model to its
+physics. We then turn to the parallel engine, whose claim of exactness can be tested more severely than
+any other, and to the practice of planting defects in the code to see whether the tests notice them. The
+later sections are about the tools that watch a running program, the machines that repeat the checks on
+every change, the measurement of speed, and the division of all this work according to risk.
+
+At the time of writing, the acceptance tests of milestones M1 and M2 pass, as do the checks of those parts
+of the parallel engine that exist, and the planted defects, the sanitizer builds, continuous integration
+and the gate on benchmark regressions are in place. The tests of sympathetic resonance, of the piano's
+performance and of thread-count invariance in its final form wait for the complete piano. The golden
+renders, the test of the mode anchors and the tests of the later milestones have not been written.
+
+% ===================================================================================================
+\section{What counts as evidence}
+\label{sec:prv-rule}
+
+The engine's code is written with an AI assistant, which cannot hear what it builds. The acceptance
+criteria in the design document therefore begin with the requirement that every claim about sound be
+supported by a numeric test, and nothing is accepted because it sounded right to whoever made it. The
+rule would be a good one for human programmers too, since we tend to hear what we expect to hear.
+
+The project's working rules spell out the consequences. No sound may be called right without numbers from
+the analysis tools. Renders and spectrograms that are meant for listening are kept as files and listed
+in the progress log. The two test suites, one for the C++ core and one for the Python tools, run before
+every commit, commits are small and clearly described, and continuous integration is kept passing. A
+change to the signal processing is benchmarked before and after, and both numbers go into the message of
+the commit.
+
+The numbers themselves have three sources. The analysis tools measure what an ear would judge, such as
+the frequency and the decay of a partial, an error of pitch in cents, the spectral centroid, the
+loudness according to EBU~R128~\cite{ebur128}, or the duration of a contact, which is read from the
+telemetry of a render; Chapter~\ref{chap:using} describes them. The energy audits of the core measure
+where the energy went. For the parallel engine, digests and bit-level records show whether two
+computations produced the same bits. Listening keeps its place as a review: when a milestone is
+complete, its renders are listened to with their numbers at hand, and the questions that are still open
+are answered before the work goes on. Table~\ref{tab:prv-evidence} summarizes the kinds of evidence that
+this chapter covers.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The kinds of evidence, the question that each answers, and where it is found.}
+\label{tab:prv-evidence}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.1cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{4.6cm}@{}}
+\toprule
+Evidence & The question it answers & Where \\
+\midrule
+Acceptance tests T1--T22 & Does the model do what the physics says, to a stated tolerance? &
+\file{tests/cpp}, \file{tests/python} \\
+Energy audits (T2, T3, T4) & Does energy go only where the equations send it? & the banks' and
+clusters' audits; \file{tests/cpp/test_fuzz.cpp} \\
+Exactness (T21) & Does the parallel step give the serial step's bits? & \file{tests/cpp/t21}
+(Leg A); \file{scripts/level0} (Leg B) \\
+Mutants & Can the checks fail at all? & \file{scripts/mutants} \\
+Sanitizers, real-time probe & Are there memory errors, undefined behavior, data races, or blocking calls
+on the audio path? & the asan, tsan and rtsan presets; \file{tests/cpp/rt_probe.hpp} \\
+CI & Does all of it hold on every platform, on every push? & \file{.github/workflows/ci.yml},
+\file{scripts/ci_local.sh} \\
+Benchmarks & What does it cost, and did a change make it slower? & \file{bench/} \\
+Documentation check & Did a change to the comments also change the code? & \file{scripts/docs_check.py} \\
+Listening & Does it sound like an instrument? & \file{artifacts/}, PROGRESS.md \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{keyidea}
+A number is evidence only if it could have come out otherwise. The project therefore pairs its central
+checks with cases that they must reject. The tests are run against code in which defects have been
+planted, ThreadSanitizer is shown a data race and RealtimeSanitizer a forbidden allocation, the hook
+that counts allocations must see one, and the comparison of digests must refuse a wrong digest.
+\end{keyidea}
+
+% ===================================================================================================
+\section{The acceptance tests}
+\label{sec:prv-acceptance}
+
+The design document lists 22 \emph{acceptance tests}, T1 to T22, each of which states a property of the
+finished engine together with the condition for passing. They range from the accuracy of a single mode
+to the behavior of a whole instrument, and every milestone (Table~\ref{tab:rd-milestones}) has to pass
+those that its definition names. The modal core, milestone M1, requires T1, T2, T4 and T5. Milestone M2,
+the contact and the first string, requires T3, T6, T7 and, on a single string, T8. The first version of
+the piano, M3, on which work is in progress, requires T9, T18, T21 and the piano part of T19, and each of
+the milestones from M4 to M9 requires one or more of the others.
+
+The conditions are not all of one kind, and a result has to be read accordingly. T1 compares the free
+decay of a mode with a formula. The update of a mode reproduces its frequency and its decay exactly
+(Chapter~\ref{chap:modes}), so what the test measures is rounding, and in double precision the error is
+smaller than the permitted 0.1~cent by a factor of more than ten million. T8 asks that a loud note be
+brighter than a soft one by a given ratio of their spectral centroids, that is, of the mean frequencies
+of their spectra. This is a statement about the character of an instrument, and no formula supplies the
+threshold. The design document regards all its thresholds as starting points, to be tuned by ear.
+Table~\ref{tab:prv-tests} gives the condition of each test, its status at the time of writing, and the
+place where it is checked, with the numbers measured.
+
+{\small
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{1.0cm}>{\raggedright\arraybackslash}p{6.0cm}>{\raggedright\arraybackslash}p{1.45cm}>{\raggedright\arraybackslash}p{6.15cm}@{}}
+\caption{DESIGN.md's acceptance tests: what each requires, its status, and where it is
+checked.}\label{tab:prv-tests}\\
+\toprule
+ID & Test and pass condition (DESIGN.md) & Status & Where, and measured numbers \\
+\midrule
+\endfirsthead
+\toprule
+ID & Test and pass condition (DESIGN.md) & Status & Where, and measured numbers \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+T1 & Modal bank accuracy: free-decay frequency within 0.1 cent and T60 within 1\% for modes up to
+$0.45\,\fs$ & \built & \file{test_modal_bank.cpp}, ``T1 modal bank accuracy, double'' and
+``\dots, float''. Worst in double precision: $4.5\cdot10^{-9}$ cent and $1.4\cdot10^{-9}$\,\% \\
+T2 & Energy conservation: a lossless network with no input drifts below $10^{-7}$ relative over
+10~s (double) & \built & \file{test_cluster.cpp}, ``T2 lossless network conserves energy over
+10 s''. Measured drift: $1.2\cdot10^{-14}$ \\
+T3 & Energy balance with contacts: per-sample balance error below $10^{-9}$ relative (double);
+zero Newton non-convergences & \built & \file{test_contact.cpp}, ``T3 energy balance with contacts
+on the M2 key'' and its other T3 cases; \file{test_m2_string.py} \\
+T4 & Stability fuzz: 10k random scenes, 1~s each: no NaN or Inf, energy bounded by input &
+\built & \file{test_fuzz.cpp}, Section~\ref{sec:prv-t4} \\
+T5 & Real-time safety: no allocation in process; RealtimeSanitizer clean, workers included; per
+thread no system call in a per-sample region, at most one wake per block on the audio thread and
+one park per block on each worker, and on macOS only the workgroup calls that ADR-0003, section 5.8,
+names & \built & \file{test_realtime.cpp} (``T5 no allocation in
+\dots''), \file{test_rt_probe.cpp}, the rtsan jobs; Section~\ref{sec:prv-sanitizers} \\
+T6 & String partials: an uncoupled string's partials within 0.5 cent of $n f_0\sqrt{1+Bn^2}$, $n
+\le 20$ & \built & \file{test_m2_string.py}, \code{test_t6_uncoupled_string_partials}. Worst:
+$6.0\cdot10^{-5}$ cent \\
+T7 & Hammer contact: C4's contact lasts 1.5--5~ms, strictly decreasing with velocity & \built &
+\code{test_t7_c4_contact_time}. Measured: 4.21~ms at velocity 10 down to 2.98~ms at 127 \\
+T8 & Velocity timbre: loudness-normalized velocity 120 against 20, centroid ratio at least 1.3 on
+piano; a measurable difference on every assembly & \built{} (one string) & \code{test_t8_velocity_timbre_single_string}. Measured: A0 2.06,
+C4 1.90, C7 1.33 \\
+T9 & Sympathetic resonance: C3 held silently, C4 struck ff: C3 within 40~dB of C4 at 200~ms;
+with C3 damped, at least 20~dB below the held run, and its partial 2 at least 30~dB below &
+\designed & with the complete piano (step A7). Built so far: its measurement,
+\file{tools/pmtools/analysis/t9.py}, and a preview on two strings (Section~\ref{sec:prv-m3tests}) \\
+T10 & Tension sweep: $\pm1$ octave over 2~s, pitch within 1 cent, no clicks & \planned & M4 \\
+T11 & Resonator mode: white noise in, C, E and G dampers up, those strings 20~dB above the damped
+ones & \planned & M5 \\
+T12 & Preparation: rubber at $x = 1/3$ and a bolt & \planned & M6 \\
+T13--T15 & Membrane, snare, hi-hat & \planned & M7 \\
+T16 & Cymbal: delayed high-frequency peak at ff & \planned & M8 \\
+T17 & Reed: odd harmonics, threshold, pitch drift & \planned & M9 \\
+T18 & Plugin validation: pluginval at strictness 8 in CI (10 before release); auval on macOS &
+\built & CI's plugins job on PM Piano (over its stub engine, Chapter~\ref{chap:using});
+\file{tests/python/test_pluginval_ci.py} \\
+T19 & Performance: benchmarks within the budgets; regressions above 15\% fail the strict
+benchmark job on the reference machine; hosted CI reports them & \built, \designed & built: the gate,
+\file{bench/compare.py} with \file{bench/baseline.json}, Section~\ref{sec:prv-bench}; designed: the piano
+part (step A8) \\
+T20 & Golden renders: feature vectors of reference scenes stay within tolerance across commits &
+\planned & not built \\
+T21 & Thread-count invariance: renders, final states, audits and the per-sample double
+intermediates bit-identical to the serial reference for 1, 2, 3, 4, 6 and 8 threads and random
+row assignments & \built, \designed & built: Leg A on the job path, \file{tests/cpp/t21}, and Leg B,
+\file{scripts/level0}, Section~\ref{sec:prv-t21}; designed: M3's whole form \\
+T22 & Mode anchors (ADR-0005): poles, static compliance and mobility of each mode's anchor, to
+closed-form bounds & \designed & no T22 test yet; of the anchors, only the resonance anchor's
+factor on the dampers' ports is built (\code{warp_compensate_port} in \file{string_modes.hpp}) \\
+\end{longtable}
+}
+
+We look more closely at T4, whose condition shows how much care it can take to say what a test should
+demand, and then at the tests that belong to the piano.
+
+\subsection{The stability fuzz}
+\label{sec:prv-t4}
+
+An instrument assembled from passive parts and passive laws cannot gain energy that it has not been given
+(Proposition~\ref{prop:jun-passive}). The proof is about equations, however, and what runs is a program,
+which rounds every result and may contain mistakes. T4 puts the question to the program itself. A
+\emph{fuzz test} runs the code on a large number of random inputs and checks properties that must hold
+for every one of them. The inputs here are random \emph{scenes}, small instruments assembled from banks
+with 1 to 16 ports (a few with 17 to 32), rigid bodies, damped elements with one port, Craig-Bampton
+strings~\cite{craig1968} on hosts, rigid and spring-damper junctions, Hunt-Crossley
+contacts~\cite{hunt1975} and random impulses. Each scene runs for one second and has to meet two
+requirements. No value may become infinite or undefined (a NaN), and the stored energy must be bounded by
+the energy that has been put in.
+
+The second requirement has to be stated with care, because the test must be able to tell a defect from
+the small errors of floating-point arithmetic. We begin with the balance of a single step. Let $H^k$ be
+the energy stored before step $k$ [J], $W_k$ the external work done in step $k$, $W_{0..k}$ the sum of
+this work up to and including step $k$, and $D_k$ the energy that the step dissipated. The change in
+stored energy should equal the work less the dissipation, and the residual of the per-step audit tells
+us by how much it does not:
+\begin{equation}
+  \epsilon_k = \frac{\bigl|\,(H^{k+1} - H^k) - (W_k - D_k)\,\bigr|}
+  {\max\bigl(H^k,\ H^{k+1},\ |W_k| + D_k,\ H_\text{floor}\bigr)}.
+  \label{eq:prv-balance}
+\end{equation}
+Test T3 requires $\epsilon_k < 10^{-9}$ in double precision. The denominator is the scale against which
+the imbalance is judged, and $H_\text{floor}$ keeps it from vanishing when everything is at rest. As it
+stands, however, this scale can be too small. The rounding in the solution of a junction is proportional
+to the efforts and flows that the solution handles, and these may be large and cancel while the stored
+energy stays minute. One random scene stored $10^{-39}$~J while the canceling contributions to its work
+were of the order of $10^{-24}$~J, fifteen orders of magnitude larger. The maximum therefore has two
+further entries, the \emph{gross port work} of the step and that of the step before it,
+\begin{equation*}
+  G_k = T\sum_p |e_p|\max(|f_p|, |f_{\text{free},p}|, |f^+_p|),
+\end{equation*}
+where the sum runs over every port of every bank, $T$ is the length of the step, $e_p$ is the effort at
+port $p$, and $f_p$, $f_{\text{free},p}$ and $f^+_p$ are the flow at the start of the step, the flow at
+its end if the effort were absent, and the flow at its end.
+
+That every step balances does not yet mean that the system is stable. A damper with a negative
+coefficient, for example, feeds energy into the system in every step and can still be booked without the
+slightest imbalance. T4 therefore bounds the energy itself, and requires at every step $k$ that
+\begin{equation}
+  H^{k+1} - H^0 - W_{0..k} - \sum_{j \le k,\ \text{impulse}} \min\bigl(|r_j|,\ c\,S_j\bigr)
+  \;\le\; \tau\,\bigl(H^0 + \max(W_{0..k}, 0)\bigr) + 100\,\varepsilon\sum_{j \le k} G_j .
+  \label{eq:prv-t4}
+\end{equation}
+In double precision $\tau = 10^{-9}$, $\varepsilon$ is the machine epsilon of \code{double} and $c =
+\tau$; in single precision $\tau = 10^{-2}$, $\varepsilon$ is the machine epsilon of \code{float} and $c
+= 100\,\varepsilon$. The sum on the left runs over the steps that carry an impulse, about ten in a
+scene. For such a step, $r_j = (H^{j+1}-H^j) - (W_j - D_j)$ is the residual of the audit before it is
+divided by its scale, and $S_j$ is that scale, the denominator of \eqref{eq:prv-balance} with the gross
+port work included.
+
+On the left we have the energy after the step in excess of what was stored at the start and has been put
+in since, and on the right the excess that is tolerated. The two terms on the right answer to two kinds
+of error. A defect that acts as a source of energy grows with the stored energy and runs into the first
+term. Rounding grows with the gross work that the solutions handle, so the second term bounds it in units
+of $\varepsilon\sum G$. The sum over the impulses forgives only the rounding of the input work itself, up
+to $c\,S_j$.
+
+This form was found by trying to deceive earlier ones. The first version of the test divided the excess
+by $H^0 + W + \sum G$. Since $\sum G$ grows with the stored energy too, a pair of poles that had been
+made to grow reached $102\,(H^0 + W)$ within one second while the ratio stayed at $8\cdot10^{-4}$,
+within the tolerance of that version. Later, while $c = \tau$ was still in use in single precision, a
+program that booked only 98\% of the external work passed without a violation. With $c =
+100\,\varepsilon$ the same mistake makes 735 of 995 scenes fail. We return in
+Section~\ref{sec:prv-mutants} to this way of testing a test.
+
+T4 checks three further properties along the way. The dissipation booked in a step may never be
+negative, to within $10^{-12}$ of the step's scale. In double precision the balance
+\eqref{eq:prv-balance} must also hold on every step whose contact solution converged, and the energy
+that a contact absorbs, the work $F\,\Delta d$ done on it less the increase $\Delta V$ of what it
+stores, must not be negative on any step, converged or not, to within $10^{-9}$ of the scale. A Newton
+iteration that does not converge is reported but does not fail the test, because the random contacts
+include regimes far stiffer than those of any instrument. In one variant of the test, the random hosts
+carry the hammers, strings and felts of piano keys, which run at up to eight sub-steps per sample. In
+double precision this variant tolerates no failure to converge, and neither does T3.
+
+\begin{inthecode}
+The test is \file{tests/cpp/test_fuzz.cpp}. Its template \code{EnergyBound<T>} holds $\tau$,
+$\varepsilon$ and $c$, and \code{scene_count_for<T>()} chooses the number of scenes. The cases are ``T4
+stability fuzz, double with per-step balance and contact passivity'', ``T4 stability fuzz, float'', and
+``T4 stability fuzz with sub-stepped keys in double'' and ``\dots in float'', which put one to three
+piano keys on the random hosts and run each scene for half a second at 44.1, 48 or 96~kHz.
+
+The environment variable \code{PM_FUZZ_SCENES} sets the number of scenes in the precision of the audio
+path, 1000 by default. The other precision runs a tenth of that number, or all of it from 10\,000 scenes
+up, and the cases with sub-stepped keys run a tenth of each count. The test \code{T4_fuzz_quick} runs 10
+scenes and the asan and tsan presets run 300. The nightly job runs 10\,000 in each precision, which is
+the number that the design document asks for.
+\end{inthecode}
+
+\begin{howchecked}
+In a default run from the time when the audio path was in single precision, 995 of 1000 scenes in that
+precision ran; the other 5 had redundant rigid constraints and were rejected. None produced a non-finite
+value or violated the bound, and the largest excess was $2.2\cdot10^{-3}$ of the bound. In double
+precision 100 scenes reached at most $4.7\cdot10^{-8}$ of the bound, with a per-step balance of
+$6.6\cdot10^{-15}$. A full run on the reference machine at commit 328099d covered 9\,928 scenes in
+double precision. The worst excess was $1.2\cdot10^{-2}$ of the bound and the worst per-step balance
+$6.9\cdot10^{-13}$, and the work absorbed by a contact never fell below $-6.0\cdot10^{-16}$ of the
+step's scale. Growth defects that were planted for a review, namely negative dampers and growing poles,
+exceeded the bound by factors of $10^4$ to $10^8$ in double precision.
+\end{howchecked}
+
+\subsection{The tests of the first piano}
+\label{sec:prv-m3tests}
+
+The milestone in progress will be complete when T9, T18, T21 and the piano part of T19 pass and the
+plugin has been tested in Ableton Live. T21 is the subject of Section~\ref{sec:prv-t21}. The other three
+stand at different points.
+
+\paragraph{Sympathetic resonance (T9).} When C4 is struck while C3 is held down silently, the strings of
+C3 begin to sound, because their second partial has nearly the frequency of C4's fundamental. T9
+measures this. With C4 struck fortissimo and C3 held, the level of C3 must be within 40~dB of that of C4
+after 200~ms. With C3 damped, its level must be at least 20~dB lower than in the held run, and its
+second partial at least 30~dB lower. The test needs the complete piano and waits for it. \designed{}
+What exists is its measurement, which sums the energy of a key over its strings and compares the levels
+200~ms after the onset of C4's contact, and a preview with two strings on the lumped board of milestone
+M2. The preview was made with two dampers, the one in the piano's table and one that brings the note to
+$T_{60} = 0.1$~s.
+\begin{center}\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Level of C3 & Criterion & The piano's damper & $T_{60} = 0.1$~s \\
+\midrule
+held, relative to C4 & above $-40$~dB & \multicolumn{2}{c}{$-9.2$~dB} \\
+damped, relative to held & below $-20$~dB & $-25.0$~dB & $-30.3$~dB \\
+second partial, damped relative to held & below $-30$~dB & $-25.9$~dB & $-33.8$~dB \\
+\bottomrule
+\end{tabular}
+\end{center}
+With the piano's own damper the second partial misses its criterion by 4.1~dB, and with the stronger
+damper it meets it. Either the piano's damper is too weak or the criterion is too strict, and the
+thresholds are to be measured again on the complete piano with its real damper.
+
+\paragraph{Plugin validation (T18).} A plugin has to run inside programs that its authors have never
+seen, and two validators stand in for them. One of them, pluginval, tests a plugin independently of any
+particular plugin host; the other, auval, is Apple's validator for Audio Units. Both are run on PM Piano
+by continuous integration, although the plugin still contains a stub in place of the engine. On macOS
+and Linux pluginval examines the VST3 at strictness 8, and on macOS the Audio Unit is installed on the
+runner and examined by auval and pluginval as well. The design document asks for strictness 10 before a
+release. Since a validator is itself a program downloaded from elsewhere, the script that fetches
+pluginval checks the SHA-256 of the archive before it runs anything, and a test confirms that an archive
+with other contents is refused.
+
+\paragraph{Performance (T19).} One part of this test is a gate against regressions, which is in place and
+is the subject of Section~\ref{sec:prv-bench}. The other is the performance of the piano itself, which can
+only be measured once the piano has been assembled. \designed{} Its scenarios, a typical one and a dense
+one, exist as synthetic MIDI files. Two numbers are to be taken for each, the wall time of the worst block
+as a share of the block period and the mean processor time over all participants. The budgets are in
+Sections~\ref{sec:eng-budget} and~\ref{sec:pno-budget}.
+
+\begin{inthecode}
+The measurement of T9 is \file{tools/pmtools/analysis/t9.py}, which \file{tests/python/test_t9.py} tests
+on synthetic telemetry. The preview is the case ``T9 preview on two strings: C3 held or damped, C4
+struck'' in \file{tests/cpp/test_dampers.cpp}. For T18, \file{scripts/pluginval.sh} downloads pluginval
+v1.0.4 and exits with status 4 when the archive's SHA-256 is wrong, as
+\file{tests/python/test_pluginval_ci.py} checks. The scenarios of the piano part of T19 are
+\file{tests/python/data/t19_typical.mid} and \file{t19_dense.mid}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The comparison of bit patterns}
+\label{sec:prv-level0}
+
+We now come to the claim for which the strongest evidence can be given. Recall from
+Chapter~\ref{chap:exact} that the parallel step is held to Level~0. For a fixed plan, every output sample,
+every state variable and every double-precision intermediate must have the bit pattern that the serial
+step gives it on the same platform, whatever the number of participants, their shares of the work, the
+block size or the timing. That chapter explains why the design can promise this. Here we ask how the
+promise is checked.
+
+The checks follow three rules, which rest on the definitions of Section~\ref{sec:exa-exact}. They
+compare bit patterns and never values. A zero whose sign has changed is still equal to zero as a number,
+and yet it can be the only trace of a sum that was formed in another way. The one exception is made for
+NaNs. Since the standard for floating-point arithmetic~\cite{ieee754} leaves the sign bit of a computed
+NaN open, any two NaNs are taken as equal, whatever their sign bits and payloads, and differences that
+concern the bits of NaNs alone are listed apart, so that they remain visible. The last rule concerns the
+place at which the comparison is made. The outputs of the engine are cast to \code{float} at the end,
+and the cast discards 29 of the 52 stored bits of the significand, so that two double-precision results
+that differ in their last bits will almost always give the same \code{float}. In a negative control, an
+experiment in which differences were known to be present, the cast hid every one of them in all 4\,800
+samples. The tests therefore compare the double-precision intermediates, before any rounding to single
+precision has taken place.
+
+% ===================================================================================================
+\section{Thread-count invariance}
+\label{sec:prv-t21}
+
+Test T21, \emph{thread-count invariance}, asks for Level 0 between the parallel step and the serial one.
+The parallel step is the cluster's job path, on which the samples of a solver cluster are run as
+jobs of 1 to 32 samples and an executor hands the units of work in each job to $P$ participants, the
+caller and $P-1$ workers (Chapter~\ref{chap:pools}). The serial step, the function
+\code{Cluster::step()}, was left as it had been before the job path was built, and it serves as the
+reference.
+
+A change to the code can break Level 0 in two places, and each of them needs a check of its own
+(Figure~\ref{fig:prv-legs}). The first is the code that only the job path runs. If the job path and the
+serial step are run side by side within one build, a mistake in this code shows as a difference between
+them, at every $P$ and even at $P=1$. We call this comparison \emph{Leg~A}. The second is the code that
+both paths call, such as a kernel, or a function that was extracted from the serial step so that both
+could share it. A mistake there moves the reference and the candidate together, and no comparison within
+one build can reveal it. It is revealed by comparing the serial step of the present code with the serial
+step of an earlier version, and this is \emph{Leg~B}.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, inner sep=4pt},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lab/.style={font=\small\bfseries}
+]
+\node[box, text width=2.3cm] (scene) {a T21 scene\\and a seed};
+\node[box, text width=3.6cm, right=1.0cm of scene, yshift=0.95cm] (ref)
+  {\textbf{reference}: the serial step, \texttt{step()}, one sample at a time};
+\node[box, text width=3.6cm, right=1.0cm of scene, yshift=-0.95cm] (cand)
+  {\textbf{candidate}: the job path on an executor, $P$ participants};
+\node[box, text width=2.9cm, right=1.0cm of ref] (buf) {lockstep buffer: one job's records,
+  at most 32 samples};
+\node[box, text width=2.9cm, right=1.0cm of cand] (cmp) {each sample's records compared on bit
+  patterns};
+\draw[arr] (scene.north east) -- (ref.west);
+\draw[arr] (scene.south east) -- (cand.west);
+\draw[arr] (ref) -- (buf);
+\draw[arr] (cand) -- (cmp);
+\draw[arr] (buf) -- (cmp);
+\node[lab, above=0.15cm of ref] {Leg A: within one build};
+%
+\node[box, text width=2.3cm, below=2.0cm of scene] (base) {base commit\\(\texttt{git archive})};
+\node[box, text width=2.3cm, below=0.5cm of base] (work) {working tree};
+\node[box, text width=3.6cm, right=1.0cm of base, yshift=-0.55cm] (dig)
+  {per tree: test digests (kernel hook), scene digests, render digests; double and float};
+\node[box, text width=2.9cm, right=1.0cm of dig] (comp) {\texttt{digests.py compare}; the base
+  run twice; \texttt{localize}};
+\draw[arr] (base.east) -- (dig.west |- base.east);
+\draw[arr] (work.east) -- (dig.west |- work.east);
+\draw[arr] (dig) -- (comp);
+\node[lab, above=0.15cm of dig] {Leg B: across commits};
+\end{tikzpicture}
+\caption{T21's two legs. Leg A steps one scene twice in one build, the serial step and the job
+path, and compares every sample's records. Leg B builds a base commit and the working tree and
+compares digests of the serial step in each.}
+\label{fig:prv-legs}
+\end{figure}
+
+\begin{keyidea}
+Neither leg can take the place of the other. The comparison within one build is blind to a change in the
+code that both paths share, and the comparison across versions takes its scenes through the serial step
+alone. Two planted defects, the mutants M18 and M19 of Section~\ref{sec:prv-mutants}, show the first of
+these limits. Each changes code that both paths call, passes Leg~A at every $P$, and fails Leg~B.
+\end{keyidea}
+
+\subsection{Comparison within one build}
+\label{sec:prv-lega}
+
+Leg~A steps one scene twice, once with the reference and once with a candidate, and compares the two
+after every sample. Both implement the same small interface, which advances the scene by a job of $n$
+samples, applies the scene's events at their samples, and calls an observer around each sample. Here $1
+\le n \le 32$, and no job crosses a control tick of a top-level cluster, which falls every 32 samples. The
+reference uses the serial step, driven through the public interface of the core as any other program would
+drive it.
+
+The candidates take the same scene through the job path under eight different arrangements. Two of them
+use the serial executor, one with the wait policy of the single-core Cortex-M7 and one with the policy
+that spins. In a third there are $P$ participants but the workers never come, so that the caller has to
+claim every unit itself. The other five use real threads, which wait by spinning or by parking, and some
+of them carry hooks through which the test disturbs their timing. In the most hostile arrangement
+workers arrive late, stay away, stop, or are delayed in the middle of a unit, the order in which units
+are claimed is perturbed, and one worker, a straggler, is held inside a job until the next one has been
+published. Within a run the candidate also draws a limit on the number of participants of each
+job, and at random control ticks it changes which participant is preferred for which units. None of this
+may change a bit, because the result of a unit does not depend on who computes it.
+
+What is compared after each sample is far more than the output. The record of a sample contains the step
+vectors of every cluster. In the notation of Chapter~\ref{chap:strings} these include $R_{0,H}$,
+$\Delta$ and $Z_H$ for each host row and, for each solver port, the free flow $\varphi_S$, the effort
+$e_S$ and the flows at the start and at the end of the step. The record also contains the force and the
+state of every contact and every junction, the modes $q$ and $v$ of every bank in the scene's own
+precision, the boundary and dashpot records of every string, and the outputs of the assemblies in double
+precision, before their cast. On audited samples every audit is added, together with the energies before
+and after the sample that T3 uses. Quantities that are computed when they are read, such as energies,
+come after every state, so that the first difference in a sample names the state that differs and not
+something derived from it. At the end of the run every state is hashed once more, quantity by quantity,
+which catches a change made after the last record was taken.
+
+The records of a whole run would not fit in memory. In the largest scenes, which stand in for a piano
+with all 88 hammers, the record of a single sample takes 71\,338 words, or 571~KB. The two computations
+therefore proceed in lockstep, one job at a time. The reference takes the job first and writes its
+records into a buffer with 32 slots, which is allocated once. Then comes the candidate, and each of its
+samples is compared as soon as it is complete, by this loop of the function \code{compare_words} in
+\file{tests/cpp/t21/records.hpp}:
+\begin{lstlisting}
+  for (std::size_t q = 0; q < l.quantities.size(); ++q) {
+    const Quantity& qt = l.quantities[q];
+    for (std::size_t i = 0; i < qt.count; ++i) {
+      const std::uint64_t a = ref[qt.offset + i];
+      const std::uint64_t b = cand[qt.offset + i];
+      if (a == b) continue;
+      const Difference d{sample, part, &l, q, i, qt.word, a, b, audited};
+      if (is_nan(qt.word, a) && is_nan(qt.word, b)) {
+        if (c.nan_words++ == 0) c.first_nan = d;
+        ++nans;
+      } else {
+        if (c.differing_words++ == 0) c.first = d;
+        ++failing;
+      }
+    }
+  }
+\end{lstlisting}
+Words with equal bits pass. Two NaNs with different bits are counted apart, as the rule for NaNs demands;
+\code{is_nan} determines the class of a value from its bits alone, since a comparison of floating-point
+values would itself be affected by flush-to-zero. Any other difference makes the run fail, and the first
+one is kept with its sample, its quantity, its index and both words. The report of a failure gives the
+scene, the seed and all the other conditions that are needed to repeat the run, followed by the place of
+the first difference and both values in hexadecimal.
+
+Each run draws its conditions from the index of its scene and from a seed. The caller runs with
+flush-to-zero or with the gradual underflow of IEEE arithmetic, the executor's blocks have 1, 7, 32, 128
+or 1024 samples or random lengths, the jobs are as long as is allowed or random as well, and audited and
+plain jobs alternate or are mixed at random. The driver counts the events of the scene inside the
+threaded part of the run, kind by kind, and asserts that the candidate accepted or refused each of them
+as the reference did.
+
+There are 27 scenes (Table~\ref{tab:prv-scenes}). They are written with the public interface that the
+core had before the job path was built, so that Leg~B can compile them against an old version of the
+code as well. Each comes in three lengths, a quick one, a cut for ThreadSanitizer and a full one, with a
+schedule of events for each length that is drawn from a seeded generator. In the cut the events are
+compressed, so that every kind of event in the scene still falls inside it.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The 27 scenes of T21's library (\texttt{tests/cpp/t21/scenes.hpp}).}
+\label{tab:prv-scenes}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{5.6cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Scenes & What they hold \\
+\midrule
+\texttt{wired\_key} & one key on the two-axis bridge, struck and struck again \\
+\texttt{top\_chord\_ff\_2}, \texttt{\_5}, \texttt{\_10} & the top 2, 5 or 10 keys struck fortissimo at
+once \\
+\texttt{damped\_key\_43\_k2} to \texttt{damped\_key\_89\_k4} & one damped key each, MIDI notes 43, 60, 84
+and 89, at 2 and at 4 sub-steps per sample: 8 scenes \\
+\texttt{typical}, \texttt{typical\_rows}, \texttt{typical\_pedal}, \texttt{typical\_efforts},
+\texttt{typical\_nonfinite} & the typical scene, the piano's 468 strings on 32 host rows with 308
+dampers' dashpots engaged; the same with its strings ordered by row, with ramps of the pedal, with
+external efforts, and with an effort that is a NaN \\
+\texttt{wired}, \texttt{wired\_rows} & 460 strings with the board's high-band elements, its reverberant tail
+and the microphones; the same ordered by row \\
+\texttt{proxy\_8}, \texttt{proxy\_8\_detuned}, \texttt{proxy\_8\_efforts},
+\texttt{proxy\_88\_chord}, \texttt{proxy\_88\_top} & proxies of the piano, with hammers on 8 held keys
+or on all 88 \\
+\texttt{shared\_keys} & four damped, sub-stepped keys on one host \\
+\texttt{retune} & a host update that books parametric work \\
+\texttt{subnormal} & a small cluster whose states underflow \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{inthecode}
+Everything is in \file{tests/cpp/t21/}, and a caller runs under flush-to-zero by means of
+\code{DenormalGuard}. The file \file{driver.hpp} declares the interface \code{Stepper} with its
+operation \code{step_block(n)}; the reference \code{ReferenceStepper}, which calls every cluster's
+\code{step<Audit>()} and every assembly's \texttt{process<Audit>(..., 1)}, where the template parameter
+selects a step that also computes the audits; and the driver \code{run_lockstep} with its
+\code{LockstepBuffer} and its \code{Sizes}. The layout of a record is a \code{RecordPlan}
+(\file{records.hpp}). One walker over the plan serves three sinks, of which \code{LayoutSink} names the
+quantities and allocates once, while \code{FillSink} and \code{HashSink} allocate nothing. The cluster's
+vectors are read through \code{ClusterTestAccess}, a struct for tests only that \code{Cluster},
+\code{TwoAxisBridge}, \code{KeyChord}, \code{BridgeKey} and \code{StringKey} declare as a friend. The
+eight arrangements are the enumeration \code{Policy} in \file{candidates.hpp}: the serial executor with
+\code{SerialSync} or \code{SpinWait}; \code{lone}; and the test pool's threads under \code{SpinWait},
+the hooked spin policy, the same with every seeded control on, \code{ParkWait} and the hooked
+\code{ParkWait}. The library is in \file{scene.hpp} and \file{scenes.hpp}, its schedules are drawn from
+\code{mt19937_64}, and \file{census.hpp} counts events and phenomena.
+
+The cases are in \file{test_t21.cpp}. ``t21 leg A: the serial executors, part 1 of 4, double'' is one of
+four parts per precision, which ctest runs in parallel; ``t21 leg A: the test pool's threads, every P
+and policy, double'' and ``\dots, float'' carry the label tsan and run alone. Their size is set through
+the environment: \code{PM_T21_SIZE} (quick, tsan or full), \code{PM_T21_SEEDS} (2 in a quick run, 8 in a
+full one, 1 under a sanitizer), \code{PM_T21_MAX_P} (8, or 4 under ThreadSanitizer) and
+\code{PM_T21_SCENE}, which selects one scene when a failure is to be localized. The nightly job runs the
+full length with 8 seeds as the tests \code{T21_leg_a_full_*}.
+\end{inthecode}
+
+\begin{howchecked}
+The frame itself is checked in \file{test_t21_reference.cpp}. ``t21 records: the comparator on bit
+patterns'' tries one unit in the last place, the sign of a zero and the payloads of NaNs in 64-bit,
+32-bit and integer words. ``t21 records: filling, comparing and hashing allocate nothing'' checks the
+property that it names. The four cases ``t21 reference: driven twice, \dots'' compare the reference with
+itself, and ``t21 reference: injected changes caught at their sample, double'' and ``\dots, float''
+plant differences: one unit in the last place put into \code{f_end[0]} after sample 100 is caught at
+sample 100 and named, the sign of a contact force that is zero, flipped at sample 380, is caught at 380,
+and NaNs of other payloads are listed apart while the run passes. In \file{test_t21_scenes.cpp}, ``T21
+library: each TSan cut holds every event kind of its scene'' checks the library.
+
+On the job path no difference has been found, neither in any sample nor at the end. Through the serial
+executors, at the quick length with 2 seeds, there were in each precision 54 runs, 84\,736 jobs (42\,464
+of them audited) and 215\,424 samples. Through the threads of the test pool, at every limit from 1 to 8
+participants, workers ran 720\,762 units in double and 598\,368 in single precision, with 380 and 144
+holds of the straggler. Under ThreadSanitizer, on the cuts at $P = 1$ to 4, they ran 178\,035 units,
+with no race reported.
+\end{howchecked}
+
+A comparison of this kind says nothing about what its scenes do not exercise, and the gaps should be
+stated. The candidates never vary what a call to an assembly is given, because every call receives the
+same buffers and the same observer. Six configurations of the job path, moreover, occur in no scene of
+the library: inputs staged on a sub-stepped key, a solver port on a host bank, a solver port on a row
+that carries strings, several solver ports on one bank port, a host solution that fails while
+sub-stepped groups solve the host again, and a sample that was not prepared. Smaller tests cover these
+cases (\file{test_cluster_job.cpp}, \file{test_cluster_plan.cpp}, \file{test_assembly_process.cpp} and
+the misuse case of \file{test_t21_rt.cpp}). The gaps were found by reviewers who tried to break the job
+path, and wherever a defect they had planted passed every check, there is now a test that fails on it.
+
+\subsection{Comparison across versions}
+\label{sec:prv-legb}
+
+Leg~B asks whether the serial step of the code at hand still computes what it computed at an earlier
+commit, the \emph{base}. Two versions of the same code cannot well be linked into one program, so their
+states cannot be compared word by word as they are produced. Instead each version is built separately
+and records \emph{digests} of what it computes. A digest is a short hash that stands for a long stream
+of values, and two streams with the same digest are, with overwhelming probability, the same stream.
+
+Three kinds of digest are taken. The first covers the whole test suite. A patch adds a hook at every
+place where a string kernel is called and at the passes of the modal banks, so that each pass hashes the
+state and the flows that it has written. Every test is then run in a process of its own, and its exit
+status and the digest of all its passes are recorded, in double and in single precision. The second kind
+covers the scenes of T21. One program, compiled unchanged against each version of the core, steps every
+scene serially in both precisions, with IEEE arithmetic and with flush-to-zero, which makes 108 runs.
+After every sample, the odd ones with their audits, it hashes every value that the public accessors
+show. The outputs of the assemblies in double precision, before their cast to \code{float}, receive a
+digest of their own. The third kind covers what a listener would hear. The Python module, built without
+the hook, renders the scenes of the folder \file{scenes/}, and the SHA-256 of each output and of each
+array of telemetry is recorded.
+
+The comparison then goes through the records pair by pair. The base is run twice, so that a test whose
+digest is not deterministic reveals itself and fails the run. Tests whose work depends on the timing of
+threads are marked as such and are compared by their exit status alone, and a test that is expected to
+fail is compared by whether it failed. Where two records of a scene differ, both programs are run again
+with full traces, and the first value that differs is named by its sample, quantity and index, with both
+its values.
+
+Every stream is in fact hashed in three ways. The first hash treats all NaNs as one value and takes
+every other bit as it is, which is the comparison that Level 0 prescribes. The second takes every bit.
+The third treats every zero as $+0$ and all NaNs as one value. From the three together one can tell a
+difference that concerns only the bits of NaNs, or only the signs of zeros, from a difference in value,
+and a change that has been approved to alter signs of zeros can be let through on that basis.
+
+The hash of each pass is added into the digest of its test modulo $2^{64}$. A sum is used because it does
+not depend on the order of its terms, and the order of the passes changes when the test framework shuffles
+the cases of a program or when the passes run on several threads. The accumulators are atomic, so that a
+threaded test arrives at the same digest as a serial one and the hook introduces no data race of its
+own. Each word enters the hash through this function from \file{scripts/level0/kernel_digest.hpp}:
+\begin{lstlisting}
+/// One word into h: FNV-1a's step, then the high half folded into the low half. FNV-1a alone
+/// carries a difference only toward the high bits, so one in the sign bit alone stayed there and
+/// two in one pass cancelled: two zeros whose signs alone differ, or x and -x with a zero, hashed
+/// alike (found in P3.1). The fold sends it down, and the next word's product spreads it.
+inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING {
+  h = (h ^ x) * 0x100000001b3ull;
+  h ^= h >> 32;
+}
+\end{lstlisting}
+Its comment records a defect of the checker itself. The multiplication in FNV-1a carries a difference
+only toward the high bits. A difference in the sign bit, which is the highest, therefore stayed there,
+and two such differences in one pass canceled. The last line, which folds the high half of the word into
+the low half, removes this weakness, and a test fails five of its checks when the old function is put
+back.
+
+\begin{inthecode}
+Leg~B is the script \texttt{scripts/level0/run.sh BASE WORKDIR [-j N]}, which copies the base commit and
+the working tree into a scratch folder and builds each. The hook is the patch
+\file{kernel_digest.patch}, generated by \file{make_patch.py}. The script first checks it against the
+call sites of the working tree, and it is compiled in with \code{-DPM_KERNEL_DIGEST=1}. The three kinds
+of digest are recorded by \texttt{digests.py ctest}, by \file{scene_digest.cpp} and by
+\texttt{digests.py render}, which renders the MIDI scenes with the files of T19.
+\texttt{digests.py compare} compares the records, and \texttt{digests.py localize} finds the first value
+that differs. The three hashes are called \emph{nan1}, \emph{raw} and \emph{zero}, and
+\code{LEVEL0_ZERO_SIGNS=1} lets differences in the signs of zeros pass. The ctest label
+\code{timing-dependent}, which comes from a Catch2 tag, marks the tests compared by exit status, and
+\code{WILL_FAIL} those expected to fail. The four accumulators are \code{std::atomic<uint64_t>}, updated
+by a relaxed \code{fetch_add}.
+\end{inthecode}
+
+\begin{howchecked}
+\file{tests/python/test_level0.py} tests the comparison in 26 cases, and ctest's
+\code{scene_digest_self_test} checks the hashing of the scenes and the library. Leg~B has also been
+shown a defect. When \code{Cluster::energy()} was made to sum the strings before the banks, all 48 scene
+runs of the time differed, and \code{localize} named sample 2, \code{string_key0.fast.energy[0]},
+\dots5129 against \dots5128. A typical clean run is that of the change which set the oldest supported
+version of macOS, against its base eaa8e8e. It compared 558 tests common to both versions, in double and
+in single precision, and found no digest that differed, over $2\,045\,620\,445$ kernel passes in double
+precision. The 108 scene runs of each version covered $14\,675\,589\,760$ values, and there were 17
+renders, again without a difference.
+\end{howchecked}
+
+Leg~B is a heavy run, since it involves two versions of the code, two precisions and the renders; where
+its duration was recorded it took from 18 to 31 minutes. The plan for the parallel step nevertheless
+requires it before every commit that changes an existing line of the core, and once in each round of
+adversarial review (Section~\ref{sec:prv-tiers}) in which the core has changed.
+
+\subsection{The complete form of the test}
+\label{sec:prv-t21-left}
+
+T21 does not yet have the form in which the milestone requires it, and several extensions are still to
+be built. \designed{} The work on the parallel step will be complete when T21 passes at $P = 1$ to 8
+under ThreadSanitizer, with contacts and dampers on the threads as well. The library of scenes is to
+grow when strings can sleep and again when the whole piano can be assembled. A further difficulty will
+arise when the job path replaces the serial step, since the reference would then disappear. The design
+calls for a frozen copy of today's step, kept in the tests so that the claim remains checkable. When
+that copy is eventually retired as well, digests of its intermediates on the scenes of T21 will be
+committed for each configuration. These \emph{golden digests} are to change only through a change at
+Level 1 that has been approved and has passed the accuracy gate, or through an approved change of the
+discretization, and each such change has to stand alone in its own commit.
+
+% ===================================================================================================
+\section{Mutation testing}
+\label{sec:prv-mutants}
+
+The evidence so far consists of checks that pass. A check may pass because the code is right, or because
+the check is blind to what is wrong, and from the outside the two look the same. To tell them apart we
+make the code wrong on purpose. A \emph{mutant} is a copy of the code in which one small and plausible
+defect has been planted. A memory order has been relaxed, say, or a sum is taken in another order, or a
+step is left out. When the tests are run against the mutant they should fail, and the mutant is then
+said to be \emph{caught}, or \emph{killed}. A mutant that passes every test is a \emph{survivor}. It
+reveals a blind spot, since a defect of the same form could be present in the real code without being
+noticed. A mutant whose change has no effect on any result is called \emph{equivalent}, and no test can
+or should catch it. This technique, \emph{mutation testing}, goes back to DeMillo, Lipton and
+Sayward~\cite{demillo1978}, who used it to judge how well a set of test data had been chosen. Here it
+serves to show that each check of the parallel engine detects the defect for which the check exists.
+
+The code of the core and of the pools contains no switch for this purpose. Each mutant is a patch, and a
+script applies the patch to a copy of the header that it changes. The copy is placed first on the
+include path of a test program, which is built from the test file whose checks the mutant must fail
+(Figure~\ref{fig:prv-mutants}). A patch has to match its file exactly at the lines it names, with no
+offset and no fuzz, so that it can never drift onto other code. The patch of the mutant M5, printed here
+without its last two lines of context, shows how small a defect can be:
+\begin{lstlisting}[language={}]
+--- a/core/include/pm/rt/sync.hpp
++++ b/core/include/pm/rt/sync.hpp
+@@ -247,7 +247,7 @@
+ /// carries a unit's results to its driver: the mutant M5, which stores the count relaxed, gives
+ /// identical bits in a plain build and is caught only by ThreadSanitizer (PROGRESS.md, P3.2).
+ inline void advance(CountWord& w) noexcept {
+-  w.count.store(w.count.load(std::memory_order_relaxed) + 1, std::memory_order_release);
++  w.count.store(w.count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);  // M5: relaxed
+ }
+\end{lstlisting}
+The statement stores the count that announces a completed unit of work. The release order of this store
+is what makes the results of the unit visible to the participant that reads the count. If the store is
+relaxed, the memory model of C++ no longer promises that a reader who sees the new count also sees the
+results. In a plain build M5 nevertheless gives identical bits. Only ThreadSanitizer, which keeps track
+of the memory orders, catches it, with 550 reports in the recorded run.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, inner sep=4pt, text width=3.1cm},
+  arr/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[box] (patch) {a patch, one per mutant, such as \texttt{M5.patch}};
+\node[box, right=0.6cm of patch] (apply) {\texttt{apply\_patch.py}:\\ exact lines, no offset, no
+  fuzz};
+\node[box, right=0.6cm of apply] (copy) {a mutated copy of the header, first on the include
+  path};
+\node[box, right=0.6cm of copy] (bin) {its test binary, \texttt{mutant\_M5}, in the dev or tsan
+  build};
+\node[box, below=1.0cm of bin] (table) {\texttt{run.sh}: caught, and how; or SURVIVED};
+\node[box, below=1.0cm of apply] (pytest) {\texttt{test\_mutants.py}:\\ every patch still applies};
+\node[box, below=1.0cm of copy] (ctrl) {controls: the real headers pass the same checks};
+\draw[arr] (patch) -- (apply);
+\draw[arr] (apply) -- (copy);
+\draw[arr] (copy) -- (bin);
+\draw[arr] (bin) -- (table);
+\draw[arr] (ctrl) -- (table);
+\draw[arr, dashed] (pytest) -- (apply);
+\end{tikzpicture}
+\caption{How a mutant is built and judged. The script that holds the table builds each mutant's test
+program, runs the checks named for it, and classifies how the mutant was caught. The checks on the real
+headers run beside them as controls.}
+\label{fig:prv-mutants}
+\end{figure}
+
+The mutants are run from a table, which has 41 rows for 29 patches. A row names the mutant, the build in
+which it is to be run (the ordinary development build or the one with ThreadSanitizer), the tests, the
+numbers of participants and the wait policy, and it describes the form of the defect and the expected
+outcome. Most rows are expected to fail. The others are controls, runs in which the planted defect
+either has no effect or lies where the check cannot see it, so that the mutant has to pass. A script
+first runs the checks on the real headers in both builds. It then works through the rows under a time
+limit and reads from the log how each mutant was caught: by reports of ThreadSanitizer, by the watchdog
+(a thread that ends a hanging test with a report), by the first difference that Leg~A found, by a unit
+that a straggler had taken, or by torn reads that were accepted. A failure that fits none of these
+descriptions fails the whole table, as a survivor does. The table is run locally before a merge.
+Continuous integration runs one mutant, M6a, as an expected failure, in the ThreadSanitizer job and in
+every job that runs the whole suite.
+
+A patch refers to particular lines, and the code around them moves on. Every run of the Python tests
+therefore checks that each mutant in the table has its patch, that each patch still applies, that it
+changes only the headers of its family and names its mutant in a line that it adds, that the standard
+\texttt{patch} program produces the same files, and that a patch whose lines have moved or changed is
+refused. When an edit touches a line that a mutant alters, these tests fail until the patch has been made
+anew.
+
+\begin{inthecode}
+The patches are in \file{scripts/mutants/}, each named for its mutant, as in \code{M5.patch} and
+\code{W4.patch}. The script \file{scripts/mutants/apply_patch.py} writes the changed copy of the header,
+and \code{pm_add_mutant} in \file{tests/cpp/CMakeLists.txt} builds the program \code{mutant_NAME} with
+that copy first on its include path. The table is in \file{scripts/mutants/run.sh}, which
+\texttt{scripts/ci\_local.sh mutants} runs; its builds are called \code{dev} and \code{tsan}, a control
+is marked ``pass'', and the watchdog ends a program with exit status 3. The expected failure in CI is
+\code{mutant_M6a_straggler}, with the ctest property \code{WILL_FAIL}. The checks on the patches are in
+\file{tests/python/test_mutants.py}, which compares with \texttt{patch -F0}. The M mutants may change
+only the core's \file{rt/} and \file{junctions/} headers, and the W mutants only
+\file{pools/include/pm/pools/block_pool.hpp}.
+\end{inthecode}
+
+\subsection{Three families of mutants}
+\label{sec:prv-mutant-families}
+
+Tables~\ref{tab:prv-m-p32} to~\ref{tab:prv-w} list the mutants, the form of each defect, and what
+catches it. The first family attacks the job protocol on synthetic jobs, the second the job path on
+physical scenes, and the third the block pool. To read the tables we need three terms from
+Chapters~\ref{chap:exact} and~\ref{chap:pools}. The quantity $R_{0,H}$ of a host row is the sum of the
+free terms of its strings, chained in string order. The \emph{driver} of a cluster runs the cluster's
+samples in order, and a \emph{trailing unit} follows it sample by sample and reads what the cluster
+copies out for its one-way outputs. The numbers of the mutants, M1 to M22, are unrelated to those of the
+milestones.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{Mutants of the job protocol, on synthetic jobs (\texttt{tests/cpp/test\_mutants.cpp}).}
+\label{tab:prv-m-p32}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Mutant & The defect & Caught by \\
+\midrule
+M5 & a completion count stored relaxed & ThreadSanitizer only (550 reports); a plain build gives
+identical bits \\
+M6a & a claim without its generation: a worker claims a newer job's unit & the watchdog (dev);
+TSan and the straggler's unit (tsan) \\
+M6b & the sequence lock's re-check removed (\texttt{JobSlots}) & torn reads accepted: all 1000
+held reads \\
+M7 & completion counts shared across clusters & the watchdog \\
+M8 & a sub-block claim without its scope & the watchdog \\
+M9 & \texttt{run()} returning before the sub-block units finish & Leg A; TSan \\
+M14 & a barrier that counts participants & the watchdog, every worker dropped \\
+M22a & a trailing unit claimable before its driver & Leg A at $P = 1$; the watchdog \\
+M22b & a driver claiming another cluster's trailing unit & the watchdog, at $P = 3$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\small
+\caption{Mutants of the job path, on physical scenes
+(\texttt{tests/cpp/t21/test\_t21\_mutants.cpp}), each caught at its first divergent sample and quantity.}
+\label{tab:prv-m-p33}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Mutant & The defect & Caught by \\
+\midrule
+M1 & $R_{0,H}$ summed in per-participant partials & Leg A at $P = 2$ and 4 (typical: sample 1,
+one ulp); $P = 1$ passes, a control \\
+M2 & the audited boundary terms folded in arrival order & Leg A on audited samples at $P \ge 2$;
+$P = 1$ passes \\
+M3 & workers without the caller's floating-point control & Leg A on the subnormal scene under
+flush-to-zero; an IEEE caller passes \\
+M4 & a missing join after the free phase & TSan (654 reports) and Leg A; Leg A with delays \\
+M11 & a scratch array shared by two participants' units & TSan (52 reports) and Leg A \\
+M12a, M12b & the catch, or the hook \texttt{at\_sample\_begin}, in the wrong stage & Leg A at
+$P = 1$, on the scenes where the order matters \\
+M13 & a staged input applied a sample late & Leg A at $P = 1$ \\
+M15 & a plan-fixed split of a row's $R_{0,H}$ chain & Leg A at every $P$ (one ulp) \\
+M16 & the audited boundary fold in reverse string order & Leg A at every $P$ \\
+M18 & \texttt{boundary\_audit}'s fused multiply-add split (both paths call it) & passes Leg A;
+Leg B: 106 of 108 scene runs differ \\
+M19 & \texttt{string\_reaction\_step}'s fused multiply-add split (both paths) & passes Leg A;
+Leg B: 36 of 108 differ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\small
+\caption{Mutants of the block pool (\texttt{tests/cpp/test\_block\_pool.cpp}), each caught by the case
+tagged with its number.}
+\label{tab:prv-w}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Mutant & The defect & Caught by \\
+\midrule
+W1 & \texttt{begin\_block}'s wake without the sleeper check & a wake in a block where nobody slept
+(dev, tsan) \\
+W2 & the sleepers read before the block word's store & the worker parked on the old word and
+slept through the block (dev, tsan) \\
+W3a, W3b & \texttt{quiesce()} raises no floor; \texttt{take()} reads none & the straggler case:
+the floor never reached the later job (W3a); the straggler entered a job \texttt{quiesce()} had
+retired (W3b) \\
+W4 & no rest: a worker always joins the next open block & no park that blocked in 3~s \\
+W5 & a cap one smaller published than \texttt{run()} was given & the cap's last worker never
+arrived \\
+W6a, W6b & a dead pool (in a forked child) waits in \texttt{quiesce()}, or runs a live pool's
+\texttt{stop()} & the child killed at its 30~s limit; the child's exit code 22 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The controls in these tables are as instructive as the catches. With a single participant the whole
+chain of a sum is formed in order, so M1 and M2 must pass at $P = 1$, and M3 must pass when the caller
+uses IEEE arithmetic. Because they do, we know that the check catches these defects for the reason it
+claims. The tables also show that the tool has to suit the defect. M5 is an error in the ordering of
+memory operations that a plain build does not turn into different bits, and it is left to
+ThreadSanitizer. The pairing of fences that W1 and W2 break is one that ThreadSanitizer does not model,
+and there the tests force the unfavorable interleaving themselves, in every build, by means of the hold
+points of Section~\ref{sec:pool-wake}, at which a test can stop a thread.
+
+Reviewers plant further mutants, which are used once and are not kept in the table. In the three rounds
+of review that the job path received, most of these were caught and some turned out to be equivalent,
+but eight survived although they had a real effect. Each of the eight exposed a gap in the checks, which
+was then closed by a check that fails on it.
+
+% ===================================================================================================
+\section{Sanitizers and the real-time checks}
+\label{sec:prv-sanitizers}
+
+Some defects leave no trace in the results. A data race may give the right answer in every test, and a
+system call on the audio thread does no harm until the day the system is slow to answer it. A
+\emph{sanitizer} is a mode of the compiler that instruments a program so that a class of such defects is
+reported while the program runs. Each sanitizer needs a build of its own, and
+Table~\ref{tab:prv-presets} lists the builds, what each of them detects, and what is run under it. Each
+also has its limits, and unless we know them we cannot say what the silence of a sanitizer means.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The sanitizer presets, what each detects, and what runs under it.}
+\label{tab:prv-presets}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Preset & Detects & What runs, and how \\
+\midrule
+asan & invalid memory accesses (AddressSanitizer) and undefined behavior (UBSan) & Debug build,
+\texttt{PM\_SANITIZE} \texttt{address;undefined}; the whole suite, T4 at 300 scenes; UBSan's vptr
+check off, since the core has no RTTI \\
+tsan & data races (ThreadSanitizer) & the ctest label \texttt{tsan} only: the threaded tests, a
+planted race as an expected failure, T4 at 300 scenes; $P \le 4$ in CI, 1--8 locally; upstream
+clang (18 in CI, Homebrew's locally) \\
+rtsan & blocking calls in real-time code (RealtimeSanitizer) & the whole suite; needs upstream
+clang 20 or newer; CI configures it with \texttt{-DPM\_WERROR=ON}, so a \texttt{-Wfunction-effects}
+warning fails the build \\
+plugins-rtsan & the same, in the plugin layer & the plugin-layer tests only, no plugin binaries;
+\texttt{processBlock} inside a nonblocking callback \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{ThreadSanitizer.} This tool watches every memory access of every thread, and it reports a
+race when two threads access the same location, at least one of them writing, with no synchronization to
+order the two accesses. Since it reasons about the ordering and does not wait for a wrong result, it can
+find a race in a run whose bits are all correct, as the mutant M5 has shown. One test shows that the
+tool itself is working: it plants a race, in which two threads write the same integer, and passes only
+when the warning appears. What ThreadSanitizer does not model is the standalone fence of C++, on which the
+sleeping and waking of the block pool relies.
+
+\paragraph{Function effects and RealtimeSanitizer.} The rule that the audio path must not block is
+checked twice (Section~\ref{sec:pool-rt}), by the compiler's analysis of function
+effects~\cite{clangeffects} and by RealtimeSanitizer while the program runs~\cite{clangrtsan}. The core
+marks as nonblocking the functions through which the audio path is entered, namely its process functions,
+the bodies of its jobs and the calls to an executor, and most of the functions that these call for every
+sample. Inside a marked function the compiler rejects an allocation, a lock, a static local variable and
+any call to a function that is not known to be nonblocking; a function without the mark is judged by its
+body, if the compiler can see it. RealtimeSanitizer stops the program as soon as a marked function, or
+anything called from it, allocates, takes a lock or makes a system call that the sanitizer intercepts.
+
+The last condition is the limit of this tool. On macOS it does not intercept the calls by which the
+pools put their threads to sleep and wake them, so on that system they have to be counted by the
+real-time probe, to which we come next; on Linux the sanitizer does see the wake. The one wake that the
+audio thread may make in a block runs in a scope in which the sanitizer is switched off, and the reviews
+make sure that no other such scope appears on the real-time path. Two canaries, tests that commit
+a forbidden allocation on purpose, show that the check is live. One allocates in a job function on a
+worker and the other in the plugin layer, and each passes only if its allocation is reported.
+
+\paragraph{The real-time probe.} Neither of these tools can say how often a permitted call was made, or
+in which part of a block, and the rules of T5 are of this kind. The audio thread may wake the workers at
+most once in a block, and a worker may park at most once. Neither may do so inside a \emph{per-sample
+region}, a stretch of code that a participant runs within the samples of a block, and inside such a
+region there must be no allocation, no system call and no page fault either. A probe in the tests counts
+these events (Table~\ref{tab:prv-probe}).
+
+\begin{table}[ht]
+\centering
+\small
+\caption{What the real-time probe counts, and how (\texttt{tests/cpp/rt\_probe.hpp}).}
+\label{tab:prv-probe}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Event & How it is seen \\
+\midrule
+allocations, frees & every platform, per thread: T5's replaceable \texttt{operator new} and
+\texttt{delete} count on the calling thread while it is inside a region \\
+system calls & Linux: a seccomp filter hands each of the thread's system calls to a recording
+supervisor thread, per thread; macOS: the task's event counters over windows in which no worker
+can park, less the reads' own trap \\
+page faults & Linux: \texttt{getrusage(RUSAGE\_THREAD)} over each region; macOS: the task's fault
+count over the same windows \\
+wakes and parks & a test-only shim the pools call with the block id, per thread and per block id \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{inthecode}
+The presets are in \file{CMakePresets.json}. The mark is \code{PM_NONBLOCKING} in
+\file{core/include/pm/config.hpp}, which is clang's \code{[[clang::nonblocking]]} and expands to nothing
+for other compilers. The compiler's check is \code{-Wfunction-effects}, present in upstream clang from
+version 20 and in Apple's clang (version 17 on the macOS runner of CI); the test targets make it an
+error wherever the compiler has it. The planted race is \file{tests/cpp/tsan_planted_race.cpp}, the
+fence that ThreadSanitizer does not model is \code{std::atomic_thread_fence}, and the canaries are the
+tests \code{rtsan_pool_canary} and \code{rtsan_canary}. The permitted wake runs under
+\code{__rtsan::ScopedDisabler}. On macOS RealtimeSanitizer does not intercept \code{os_sync_*},
+\code{__ulock_*}, \code{semaphore_signal} or \code{mach_wait_until}. The probe is
+\file{tests/cpp/rt_probe.hpp}. ThreadSanitizer needs \code{vm.mmap_rnd_bits} to be at most 28 on Linux,
+which the CI job sets.
+\end{inthecode}
+
+\begin{howchecked}
+The hook that counts allocations has a negative control of its own, the case ``T5 the allocation hook
+itself detects allocations'' in \file{test_realtime.cpp}. On the job path the probe ran the typical
+scene, in its cut for ThreadSanitizer, and the wired key at $P = 2$ and $P = \min(4, \text{cores})$, for
+48 blocks of 3 jobs, on a first instance and on a fresh one. Every participant took part in the regions
+of all 48 blocks. There were no allocations or frees in the regions and at most one wake in a block, and
+in the windows of the fresh instances there were no system calls and no page faults. The faults of the
+first instance in block 0, where the code of the jobs runs for the first time, are reported and not
+judged. RealtimeSanitizer ran both scenes at $P = 1$, 2 and 4, for 120 blocks at each $P$, with workers
+in 305 jobs at $P = 2$ and in 936 at $P = 4$, and reported nothing.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Continuous integration}
+\label{sec:prv-ci}
+
+A check is useful only if it is run, and it should also run on machines other than the one on which the
+code was written. \emph{Continuous integration} (CI) builds and tests every change on clean machines.
+For this repository it runs on every push to the main branch or to a milestone's branch, on every pull
+request, every night, and on demand, and a newer run on a branch cancels an older one. Work is done on
+short-lived branches, each of which is merged once its run has passed. The runners are provided by
+GitHub: Linux machines with 4 virtual processors and 16~GB of memory, and macOS machines on Apple
+silicon, which the logs show to be virtual machines with 3 processors. Every action that comes from a
+third party is pinned by the full hash of its commit, so that a tag moved by its owner cannot change what
+is run. Table~\ref{tab:prv-ci} lists the jobs.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{CI's jobs at 328b571 (\texttt{.github/workflows/ci.yml}).}
+\label{tab:prv-ci}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Job & What it runs \\
+\midrule
+lint & clang-format (the pinned wheel) on every tracked C++ file; ruff on the Python; clang-tidy 18
+on the core \\
+build-test (macos-arm64) & the release preset with \texttt{-Werror} on macOS 15, then ctest \\
+build-test (linux-clang, linux-gcc) & the dev preset with \texttt{-Werror}, clang 18 and GCC 14 \\
+sanitizers (1/2), (2/2) & the asan preset, its tests split across two runners
+(Section~\ref{sec:prv-asan-split}) \\
+rtsan & clang 20 from apt.llvm.org (the key pinned by SHA-256), the rtsan preset, the whole suite \\
+tsan & clang 18, the tsan preset at \texttt{PM\_P3\_MAX\_P=4}; 60-minute limit \\
+float & the float configuration (\texttt{PM\_FLOAT}), the whole suite \\
+embedded-m7 & the Cortex-M7 cross build: firmware ELFs, a size report, the fusing macros
+\texttt{FP\_FAST\_FMA*}, the \texttt{nm} check (no pthread, \texttt{std::thread}, atomic wait or 64-bit
+atomic) \\
+python (Linux, macOS) & \texttt{uv sync}; pmcore must be the double build; \texttt{pytest -m "not
+slow"}; the reference renders, uploaded \\
+python-float & pmcore built with \texttt{PM\_FLOAT}, the fast pytest suite \\
+bench & the release benchmarks against \texttt{bench/baseline.json}, report only \\
+fuzz-full (nightly) & T4 with 10\,000 scenes per precision, the sub-stepping configuration fuzz
+with 20\,000 sequences, T21's Leg A at full length with 8 seeds; 150-minute limit \\
+plugins (macOS, Linux) & PM Piano with JUCE, the plugin-layer tests, pluginval at strictness 8;
+on macOS auval and pluginval on the AU \\
+plugins-rtsan & the plugin-layer tests under RealtimeSanitizer, clang 20 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Four of these jobs, namely build-test on each of its platforms, rtsan, tsan and the first half of
+sanitizers, also print the \emph{pool facts}: the number of cores, the clock and the thread classes of
+the runner. The design of the pools takes them from the logs, and this step never fails a job.
+
+\subsection{The division of the slowest job}
+\label{sec:prv-asan-split}
+
+The slowest of these jobs runs the whole suite under AddressSanitizer in a debug build, and in time it
+outgrew its runner. ctest kept about seven tests running at once on the 4 virtual processors, so the job
+took the whole work of the tests divided by that number. This was 40 minutes on a fast runner and 79 on
+a slow one, and one run, whose compiler cache had been evicted, was canceled at the limit of 90 minutes
+with 555 of 613 tests done. The job was therefore divided into two \emph{shards} on two runners.
+
+When a test suite is divided, we have to be sure that every test is still run. The first shard takes
+every other test of the list beginning with the first, and the second every other test beginning with
+the second. Both runners discover the list in the same order, and no test needs the output of another,
+so every test runs once. A later change to the list or to the division could still drop tests silently.
+To prevent this, the test step counts the tests of its shard against the whole list and fails if the
+numbers do not match. Each shard runs one test per virtual processor, which leaves a processor to the
+longest test, the fuzz of T4 in double precision with its per-step balance. Only four files are compiled
+at a time, because under AddressSanitizer the largest tests of the job path need 2.0 to 3.3~GiB of
+memory each to compile, and eight at once had twice exhausted the 16~GB of the runner. The first shard
+alone saves its compiler cache, since the 10~GB that the repository has for its caches were full.
+
+\begin{inthecode}
+The workflow is \file{.github/workflows/ci.yml}. It runs on pushes to \code{main} and
+\code{milestone/**} and nightly at \texttt{17 3 * * *} in cron's notation, on the runners
+\code{ubuntu-24.04} and \code{macos-15}. The shard $k$ runs \code{ctest -I k,,2}, with
+\code{-j $(nproc)} for one test per processor. The pool facts are printed by
+\file{tests/cpp/pool_facts.cpp}.
+\end{inthecode}
+
+\begin{howchecked}
+In the first run after the division, the first shard took 65.5 minutes, of which 51.5 were spent in
+ctest and 41.9 in its longest test, the double-precision fuzz of T4. The second shard took 55.6 minutes,
+42.4 of them in ctest. Before that, one runner had taken 89.5 minutes for the whole suite. Both shards
+finished more than 24 minutes below the limit. Because the division goes by position in the list, the
+heaviest tests can drift into the same shard as tests are added. At worst a shard would then spend an
+estimated 68 minutes in ctest on the slowest runner seen so far. A division by measured weight is held
+in reserve until a shard passes about 60 minutes.
+\end{howchecked}
+
+\subsection{The same jobs on a local machine}
+\label{sec:prv-ci-local}
+
+Most of the jobs can be run on a Mac before anything is pushed, with the script
+\file{scripts/ci_local.sh}. It gives each job a build tree of its own, uses the presets and flags of the
+hosted workflow, and prints for each job whether it passed, failed or was skipped. Without arguments it
+runs \texttt{lint apple gcc asan rtsan tsan float release python python-float}. The jobs
+\code{embedded}, \code{bench}, \code{fuzz-full}, \code{plugins}, \code{plugins-rtsan} and \code{mutants}
+run when they are named. The sanitizers use Homebrew's LLVM and the GCC job uses \code{g++-16}, and for
+the Cortex-M7 job the script looks for an Arm GNU toolchain in \file{~/opt}.
+
+% ===================================================================================================
+\section{Benchmarks}
+\label{sec:prv-bench}
+
+The engine has to meet a deadline, so its speed is a property to be tested like any other. The
+benchmarks are written with the Google Benchmark library, in the files that Table~\ref{tab:prv-bench}
+lists, and are built into one program, \code{pm_bench}. The name of a benchmark refers to the sample
+type of the audio path only as \code{pm::sample_t}, whatever that type is in the build at hand. The
+program records the type itself with its results, so that a run in single precision is never compared
+with a baseline in double.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{The benchmark files (\texttt{bench/}).}
+\label{tab:prv-bench}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.5cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+File & What it measures \\
+\midrule
+\texttt{bench\_core.cpp} & modal bank throughput (modes per sample per core), the piano-scale bridge
+cluster, linear junctions, the contact solve and the multi-contact fallback \\
+\texttt{bench\_dampers.cpp} & the physical dashpot per sample and per pedal event \\
+\texttt{bench\_host\_updates.cpp} & control-rate host updates: the kernels, the service end to
+end, the pedal lifting every damper, a strike point moved \\
+\texttt{bench\_substep.cpp} & top-octave sub-stepping: one key idle and in its strike window; the
+worst block of the top chord struck ff (\texttt{BM\_TopChordFF}) \\
+\texttt{bench\_job.cpp} & the cluster's job path at one participant against the serial step,
+clusters and assemblies \\
+\texttt{bench\_board.cpp}, \texttt{bench\_case.cpp}, \texttt{bench\_fdn.cpp} & the board stand-in,
+the case bank and impactors, the high-band FDN tail \\
+\texttt{bench\_control.cpp}, \texttt{bench\_engine.cpp}, \texttt{bench\_output.cpp} & the control
+layer, the engine facade over the stub piano, the safety limiter, per 128-sample block \\
+\texttt{bench\_rt.cpp} & the SIMD layer's dot product \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A time in nanoseconds means little until it is related to the time available. Many benchmarks therefore
+report the share of one core that a stream at 48~kHz would need, and those of the modal banks how many
+modes one core could run,
+\begin{equation*}
+  \texttt{core\_share\_48k} = 48\,000 \times t_\text{sample}, \qquad
+  \texttt{modes\_per\_sample\_48k} = \frac{\text{modes}}{48\,000 \times t_\text{sample}},
+\end{equation*}
+where $t_\text{sample}$ is the time per sample in seconds. A test runs the benchmark program and checks
+both counters against the processor time that was measured. It also checks that the benchmark of the
+contact fallback still reaches the fallback on at least half of its steps, since otherwise it would
+measure something else.
+
+\paragraph{The baseline and the gate.} A baseline of 215 benchmarks in double precision, measured on the
+reference machine, an Apple M2 Pro, is kept in the repository, and a script compares a new run with it.
+The time of a benchmark is the median of the wall-clock times of its repetitions, and an increase of
+more than 15\% is flagged as a regression. On the reference machine the comparison can be made strict. It
+then fails on a regression, and also when nothing could be compared, because there is no baseline,
+because no names agree, or because the sample types differ. The hosted runners are too noisy to serve as a
+gate, and there the comparison only reports.
+
+\paragraph{Interleaved comparisons.} A comparison with a baseline that may be weeks old is coarse. When
+the code of the step changes, the versions before and after the change are compared directly, in an A/B
+comparison, with the release build and in double precision. The measurements are made in
+\emph{interleaved rounds}, first one version, then the other, and so on in alternation, so that both are
+exposed to the same drift of the machine. For each benchmark two ratios of the new time to the old are
+reported, that of the minima, which are the times least disturbed by the rest of the machine, and that
+of the medians, which are the typical times. Every timing is accompanied by the one-minute load average,
+which tells us how busy the machine was. The test plan for the parallel step asks for 7 to 10 such
+rounds on the benchmarks of the dampers, the clusters, the keys and the contact fallback, and for a
+comparison of the whole suite with the baseline.
+
+\begin{inthecode}
+The benchmarks are in \file{bench/}. The counters are checked by \file{bench/check_counters.py}, as the
+test \code{bench_counters}, which also looks at \code{BM_ContactFallback}. The sample type is the entry
+\code{pm_sample_type} in the JSON context of a run. The baseline is \file{bench/baseline.json} and the
+comparison \file{bench/compare.py}, tested by \code{bench_compare}. It compares \code{real_time} in
+nanoseconds against a threshold that every caller sets to 0.15. The strict gate is run as
+\texttt{PM\_BENCH\_STRICT=1 scripts/ci\_local.sh bench}; the variable makes the comparison exit with a
+non-zero status on a regression, and without it the same job only reports.
+\end{inthecode}
+
+\begin{howchecked}
+Two examples show what such comparisons say. For the change that set the oldest supported version of
+macOS, which was not meant to alter the speed, five benchmarks of the engine's facade and the dampers
+were run in 10 interleaved rounds. The ratios of the minima lay between 0.991 and 1.006, with a
+geometric mean of 0.996, and those of the medians between 0.997 and 1.005, at a load of 4.72 to 7.34. In
+the whole suite, 215 benchmarks compared with the baseline, none was slower by more than 15\%.
+
+The job path of the parallel step gave a different result. At $P = 1$ it is 2 to 17\% slower than the
+serial step that it is to replace, for example by a factor of 1.025 on the typical scene with
+\code{SerialSync} and of 1.090 on \code{StringKey} (Section~\ref{sec:exa-costs}), although the plan had
+expected a difference within the noise. Most of this was traced to the fixed cost per sample of the
+schedule S1 at one participant, and it remains an open question. In the same work
+\code{BM_DampedSubsteppedKey/84/4/3} went from 327 to 340~ns and was slower in all six rounds of its
+session, for a reason that has not been isolated. Both findings were reported before the merge.
+\end{howchecked}
+
+\paragraph{Sessions of record.} Timings with several threads are the most sensitive to other activity on
+the machine, and the numbers that are to stand as the record of the parallel engine will be taken in
+sessions set aside for them, under the conditions of Section~\ref{sec:exa-costs}. \designed{} The design
+asks for scaling curves from 1 to 8 participants, for the latency of the worst blocks as a share of the
+period (the percentiles 50, 99 and 99.9 and the maximum), for the cost of synchronization and for the
+total processor time. No limit is set on the load. Each number is instead to be reported with its
+one-minute load and with the minimum, the median and the range over the interleaved rounds. Benchmarks
+with threads will join the strict gate only when their spread from run to run is known and is below 5\%.
+
+% ===================================================================================================
+\section{Documentation}
+\label{sec:prv-docs}
+
+Whoever reads the code relies on its comments, and a wrong comment is worse than none, because it is
+believed. For this reason the comments are held to a written standard and are checked as the code is. By
+this standard a file opens with a block of four entries. OBJECT says in physical terms what the file
+holds. INVARIANT states what must always be true, in a form that a test could check, and says how
+closely an identity holds in floating point. ENFORCED names what keeps each invariant true, with the
+strongest means first: the structure of the code, which cannot express a violation; a static check by
+the compiler or another tool; a named test, called a property when it runs over generated inputs; or a
+formal proof. An invariant that none of these keeps is only a convention, and the block says so. SEE
+gives the relevant decisions and the neighboring files by name.
+
+An overview follows, which teaches the model, its equations with their units, the discrete update in the
+names used by the code, and the life cycle of the object. Banners divide the file, every type, field and
+function has a comment of its own, and wherever the reason for a step is not plain, a comment gives it.
+In the tests, the comment on a tolerance states where the tolerance comes from, that is, the rounding
+that it bounds, the number of steps over which the rounding accumulates, and the worst value measured,
+with its date.
+
+Work on the comments carries a risk of its own, since an edit may change the code by accident. A script
+guards against this. It compares each changed file with an earlier version in the form in which the
+compiler or the interpreter reads it. For C and C++ it follows the second and third phases of
+translation, in which lines that end in a backslash are joined and the text is divided into tokens, with
+every comment replaced by a space. If a \code{//} comment ends in a backslash, for example, the next
+line of code becomes part of the comment, and the script reports a change to the code that a glance at
+the text would miss. For Python it compares the syntax trees without their docstrings. Some comments are
+instructions to a tool, such as those that silence a warning, and these count as code, together with
+their places in the file.
+
+\begin{inthecode}
+The standard is \file{docs/CODE-DOCS.md}, and the script is \file{scripts/docs_check.py}, which
+\file{tests/python/test_docs_check.py} tests on each kind of edit, in 29 cases. The comments that count
+as code are NOLINT, noqa and the comment by which GCC recognizes an intended fall-through. The script
+prints one line for each file and then a count. A file passes as OK, as PROSE (Markdown, which is never
+compared) or as EXCLUDED, and fails as DIFF, with the first difference, or as ADDED, DELETED, OTHER or
+ERROR. It fails for a docstring that was removed, a non-ASCII character added to a comment, a code file
+that was added or deleted, a file that is only partly staged, and any changed file that is neither code
+nor Markdown, unless \code{--exclude} names it. The exit status is 0 when every file passes, 1 when one
+does not, and 2 for an error in the usage or in git.
+\end{inthecode}
+
+\begin{howchecked}
+The first pass of documentation brought the 27 code files of the cluster, the strings and the job
+protocol to the standard and changed only comments; \texttt{docs\_check.py -{}-base main} gave OK for
+all 27. Two independent reviewers compared every statement with the code, the tests and the decision
+records. They found 34 errors in the new text, all of which were corrected, and the writers for their
+part corrected 75 stale or false statements in the old comments.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The organization of verification}
+\label{sec:prv-tiers}
+
+Checks take time, and not every change carries the same risk, so the work of verification is divided
+into tiers (Figure~\ref{fig:prv-tiers}). A change to the physics or the numerics on a path that the
+engine uses receives \emph{adversarial} rounds, in which a reviewer independent of its author tries to
+break it with mutants and probes of the reviewer's own. There are at most three such rounds, and only a
+defect in the code leads to another one. Every such defect is fixed together with a test that failed
+before the fix, while errors in the write-up, that is, in comments or in the progress log, are corrected
+together in one batch. At the surface of the programming interface the risks are different, namely
+misuse, a wrong order of calls or a wrong configuration, and less is asked. Validation is written
+together with the code, a fuzz test is added where the surface is large, and one independent check
+follows, whose findings are fixed in one batch.
+
+Other checks depend on the point that a change has reached. Both test suites run before every commit. A
+commit that changes an existing line of the core needs Leg~B, and one that changes the code of the step,
+adds a kernel or moves the step's memory carries the ratios of an interleaved comparison in its message.
+Before a merge the local CI script, Leg~B against the base, the table of mutants and the interleaved
+comparison are all run, followed by the CI of the pull request. The heavy runs, which are Leg~B, the
+interleaved timings and ThreadSanitizer at $P = 1$ to 8, never overlap, because each would disturb the
+results of the others.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, inner sep=4pt, text width=2.6cm},
+  wide/.style={box, text width=3.6cm},
+  arr/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[box] (build) {build in small commits; ctest and pytest before each};
+\node[box, right=0.6cm of build] (own) {the builder's own checks: Leg B, A/B, mutants};
+\node[wide, right=0.6cm of own, yshift=1.05cm] (adv) {physics or numerics on a used path:
+  adversarial rounds, at most 3};
+\node[wide, right=0.6cm of own, yshift=-1.05cm] (api) {an API surface: validation, a fuzz test,
+  one check};
+\node[box, right=4.9cm of own] (fix) {fixes in one batch, each code fix with a failing test
+  first};
+\node[box, below=0.9cm of fix] (pr) {pull request: CI green, then merge};
+\draw[arr] (build) -- (own);
+\draw[arr] (own.east) -- (adv.west);
+\draw[arr] (own.east) -- (api.west);
+\draw[arr] (adv.east) -- (fix.west);
+\draw[arr] (api.east) -- (fix.west);
+\draw[arr] (fix) -- (pr);
+\draw[arr, dashed] (fix.north) |- ([yshift=0.45cm]adv.north)
+  node[pos=0.75, above, font=\footnotesize] {a code defect: another round} -- (adv.north);
+\end{tikzpicture}
+\caption{The life of a change under the tiers. Only a defect in the code sends it back for another
+adversarial round, and the rounds stop after three.}
+\label{fig:prv-tiers}
+\end{figure}
+
+The review of the job path shows the first tier at work. None of its three rounds found a defect in the
+job path itself, but they found two, four and two in the checks. The first round, for example, showed
+that Leg~B was blind to the outputs of the assemblies in double precision, and that its exit status was
+spoiled by tests that depend on timing. The block pool is an example of the second tier. One check found
+six errors in the write-up and two defects in the code. In the first of these, the rule by which a
+worker rests made it miss every other block when blocks shorter than 100~$\mu$s followed one another
+without a pause. In the second, the two slots that hold the facts of a block coincided when the sequence
+number wrapped around. All eight were corrected in one batch.
+
+% ===================================================================================================
+\section{Lessons from the checks}
+\label{sec:prv-lessons}
+
+A check that fails for an unexpected reason usually has something to teach. The following cases are
+taken from the project's progress log, and they are of general interest, because the causes lie in
+compilers, in operating systems and in the checks themselves.
+
+\paragraph{The sign of zero.} In the first CI run of the job path, the build of GCC for x86-64 gave one
+audited quantity, the least contact work, opposite signs in the serial step and in the job path, in 94 of
+4\,800 samples. Section~\ref{sec:exa-zeros} explains how \code{std::fmin} comes to leave the sign of a
+zero to the library and the compiler. The reference machine could not have shown the difference, because
+on arm64 two zeros give the same result in either order, and so the case is a reason to test exactness on
+more than one architecture. The remedy was to decide the sign in the source, with the function
+\code{min_num} of Section~\ref{sec:mod-min-num}, which now forms the least contact work at all five of its
+places.
+
+\paragraph{A compiler that lost an attribute.} The clang of Xcode on macOS 15, version 17, which is
+based on LLVM 19, dropped the nonblocking attribute from the elements of an array of function pointers
+when the array was reached through a reference or a decayed pointer. The check of function effects
+therefore rejected the plan of the jobs, which clang 20 and 21 accept. The plan now passes the unit
+functions in a \code{std::span} and keeps the two drivers as two members instead of an array.
+
+\paragraph{Timing on small machines.} A check that a thread has done something within a certain number
+of blocks fails on runners with 3 or 4 virtual processors, where a worker can lose its processor for a
+whole time slice. Three tests made this mistake. One drew its elastic runs with more participants than
+there were cores, so that no worker ever became a straggler. Another, which tests a pool in a forked
+process, counted blocks where it should have limited the time. A third expected every worker to take a
+rest although the threads of the pool filled the cores, and a worker that keeps losing its core has no
+need of one. The tests now draw at the number of cores, limit the time, or report without failing where
+$P$ fills the cores. Leg~B had to learn the same lesson and now runs the tests marked \code{RUN_SERIAL}
+alone, as ctest does.
+
+\paragraph{Errors in the checkers.} A checker can be wrong too. We have already seen that the hash of
+Leg~B let two differences in sign cancel (Section~\ref{sec:prv-legb}). Leg~B also saw the outputs of an
+assembly only after their cast to \code{float}, and a mutant that changed 3\,729 of 9\,600
+double-precision values of a struck key, but none of the values after the cast, passed the check. This
+is why the doubles now have a digest of their own.
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:prv-summary}
+
+We have followed one idea through several quite different kinds of checking. A claim about the engine is
+accepted when a number supports it, and the number counts as evidence only if the procedure that
+produced it could have failed. For the physics, the acceptance tests compare the program with formulas,
+with the balance of its own energy and with the known behavior of instruments, each to a stated
+tolerance. For the parallel engine the standard is higher, since its result must have the bits of the
+serial step. Two complementary comparisons establish this, one within a build, for the code that only
+the parallel path runs, and one across versions, for the code that both paths share.
+
+The remaining methods guard the checks themselves and the conditions under which they are made. Planted
+defects show that the tests can fail. Sanitizers find defects that leave the results untouched, and
+where their limits lie, a probe and the hold points take over. Continuous integration repeats the checks
+on machines other than the one on which the code was written, interleaved timings separate a change of
+speed from the noise of the machine, and the tiers of review direct the most searching attention to the
+changes that carry the greatest risk. Most of what remains to be done in the present milestone needs the
+complete piano: the test of sympathetic resonance, the performance of the piano, and thread-count
+invariance on all of its scenes.
+
+\begin{notes}
+What this chapter says about the code and the tests refers to \code{main} at commit
+328b571~\cite{pmengine}. The measured numbers are taken from PROGRESS.md, in each case from the entry of
+the milestone or step to which they belong.
+
+The rule of Section~\ref{sec:prv-rule} opens the section ``Testing and acceptance criteria'' of
+DESIGN.md, where the assistant is named as Claude Code, and the working rules are those of CLAUDE.md
+under ``Evidence''. The renders and their spectrograms are kept in \file{artifacts/}, a folder that is
+excluded from version control. Listening to them at the end of a milestone is step 4 of ``How to use
+this brief'' in DESIGN.md. The analysis tools are the functions of
+\file{tools/pmtools/analysis/features.py}.
+
+The tests T1 to T22 (Section~\ref{sec:prv-acceptance}) form a table in the same section of DESIGN.md,
+and the tests that each milestone has to pass are given there under ``Milestones''. T22 was added by
+ADR-0005. The numbers for T1, T2 and, in the first part of its box, T4 are from the entry of M1, those
+for T6, T7 and T8 from the entry of M2, and the second set for T4 from the table of CI's status.
+PROGRESS.md records that T20 is not built. The residual \eqref{eq:prv-balance} with its normalization,
+the bound \eqref{eq:prv-t4}, which is written there with $H^k$ for the energy after step $k$, and the
+further checks are described in ADR-0001, section~7. The denominator was amended during M1, the bound
+after the review of M2, and the value of $c$ in single precision after the second review of M2. That
+section still gives 1000 scenes in single and 100 in double precision as the default, since it was
+written when the audio path was in single precision; the two counts were exchanged when the audio path
+went over to double precision on 7 December 2026. The variant with sub-stepped keys is required by
+ADR-0002, section 9.4.
+
+The project's records divide the work of a milestone into steps with short labels, some of which appear
+in the tables of this chapter. ADR-0002, the design of the piano, divides M3, ``Piano v0'', into the
+steps I1 to I8 and A1 to A9, and ADR-0003, the design of the parallel engine, adds P1 to P6. P3 builds
+the executor, the job protocol and the schedule S1, in the sub-steps P3.1, P3.2, P3.3 and so on, and P6
+builds the pools. In Section~\ref{sec:prv-m3tests}, the thresholds of T9 are the answer to question 4 of
+ADR-0002. Its measurement was written in step I4 and its preview belongs to step A3, the dampers; the
+test itself comes with step A7, the piano's bindings and renders. The piano part of T19 is step A8. The
+form of its two numbers was approved with section~8 of ADR-0003, and the division between a strict gate
+on the reference machine and a mere report on the hosted runners is the answer to open question 18 of
+PROGRESS.md.
+
+Level 0 is defined in ADR-0003, section 2.1, and section 2.2 shows why no assignment of rows to
+participants can change a bit. That any two NaNs compare equal was decided on 12 December 2026 as
+question 2(c) of step P5a, the first part of the SIMD layer. The rule that double-precision
+intermediates are compared, together with its negative control, is item 9 of section 2.4.
+
+That the serial step stays beside the job path as the reference of T21 is the answer to question 3 of
+the plan of P3 (18 December 2026). The frame of Leg~A, its scenes and Leg~B were built in P3.1, merged
+as aaa1f50 (PR~\#9), and the candidates and cases of Leg~A in P3.3, merged as 224bb9d (PR~\#19). The
+size of the largest record, the injected differences, the mutant of \code{Cluster::energy()} and the
+fold in \code{word()} (5fbeaf9) are from P3.1, and the counts of Leg~A on the job path from P3.3. The
+gaps named at the end of Section~\ref{sec:prv-lega} were found in the adversarial rounds of P3.3 and are
+listed in the header of \file{test_t21.cpp}. The digest of the double-precision outputs dates from the
+first of these rounds. The clean run of Leg~B is that of P6.0, the macOS deployment target.
+
+The complete form of T21 (Section~\ref{sec:prv-t21-left}) is the exit of P3, its sub-step P3.6. The
+steps that extend its scenes are A4, the sleep of strings, and A5, the piano builder. The frozen copy of
+the step is the \code{ReferenceCluster} of step P1.2. It is described in ADR-0003, section 7.3, as are
+the golden digests, which are to be committed at step A8.
+
+The mutants of Table~\ref{tab:prv-m-p32} belong to P3.2, merged as 90fec46 (PR~\#10), those of
+Table~\ref{tab:prv-m-p33} to P3.3, and those of Table~\ref{tab:prv-w} to P6.1, merged as a14b247
+(PR~\#20). The chain of a host row is defined in ADR-0003, section 2.2, and the trailing units in its
+section 4.9 and in \file{core/include/pm/rt/job.hpp}. The mutants that the three rounds of P3.3 planted
+for themselves are the series D, E and F of its entry. Those that survived with a real effect were D5 in
+the first round, which led to the digest of the double-precision outputs, then E1, E3, E7 and E7b in the
+second and F1, F18a and F18c in the third. Their patches are kept with the evidence of each round in
+\file{artifacts/} and not in \file{scripts/mutants/}.
+
+The real-time rules of Section~\ref{sec:prv-sanitizers} are those of ADR-0003, sections 5.8 and 7.2, and
+its section 3.7 names the calls that RealtimeSanitizer does not intercept on macOS. The probe was built
+in step P1.1a, merged as 07938b4 (PR~\#3). That ThreadSanitizer does not model the pool's fences is
+recorded in the entry of P6.1.
+
+Work has been done on short-lived branches since 19 December 2026. The division of the sanitizers job
+was decided on 21 December 2026 (open question 30) and merged as PR~\#21, whose first run was at
+997efb6. Of the runs on a single runner, that of 40 minutes was P3.1's and that of 79 minutes was the
+one on P6.1's pull request; the canceled run was that of \code{main} at a14b247, and the run of 89.5
+minutes was on PR~\#19, where the memory of the runner had also been exhausted twice.
+
+The baseline of Section~\ref{sec:prv-bench} was committed on 11 December 2026 (aa0e92b) and measured
+again on 19 December 2026 (2de9fec), although a comment in \file{ci.yml} still says that none is
+committed. The protocol of the timings is in ADR-0003, section 7.5, and the benchmarks for the
+interleaved rounds are named in section 5.1 of P3's test plan, \file{artifacts/m3/p3/read-tests.md}. The
+first of the two examples is P6.0, the second P3.3, whose plan had asked for equal speed within the
+noise. The conditions of the sessions of record were amended on 20 December 2026 (open question 30).
+
+The documentation standard dates from 19 December 2026 (PR~\#11), and the first pass was merged as
+eaa8e8e (PR~\#14). The tiers of Section~\ref{sec:prv-tiers} have been the policy of the project since 8
+December 2026 and are restated in the plan of P3; the reviews described there are those of P3.3 and
+P6.1. Of the lessons in Section~\ref{sec:prv-lessons}, the first two are from the first CI run of P3.3,
+the third from the CI entries of P3.3 and P6.1, and the last from P3.1 and the first round of P3.3.
+\end{notes}

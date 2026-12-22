@@ -1,0 +1,529 @@
+\chapter{The numbers and their sources}
+\label{chap:numbers}
+
+This guide quotes many numbers: errors in cents, residuals of an energy balance, microseconds per sample,
+shares of a core, counts of tests and of differences, estimates of cost. Behind most of them is a run of
+some program, at some commit, on some machine and in some precision. A number that has been separated from
+these circumstances can mislead. An example is the statement that one sample of a piano takes
+35.9~$\mu$s. It was true of the first measurement of its kind, which was made at milestone M1 on a cluster
+with about as many strings as a piano has, in single precision, on the reference machine. It says nothing
+about the engine of today, which stores its modes differently and computes in double precision, and nothing
+about any other computer.
+
+In this chapter we look at how such numbers are obtained. We first sort them into kinds, because a count of
+differing bits and a time in microseconds deserve different degrees of trust. We then turn to the places
+where numbers are recorded, to the benchmarks, to the comparisons of bits, and to the tests and the
+machines on which they run. At the end we collect the commands that produce the numbers again and the
+questions by which a number can be judged. All that we describe exists and is in use, with one exception:
+the comparison of the engine's output with stored results, in Section~\ref{sec:num-tests}, is still to be
+built.
+
+Figure~\ref{fig:num-life} shows the path that a number takes before it appears in this guide. A run leaves
+an output, the output is summarized in a record, and the guide quotes the record. As a rule only the record
+enters the repository. The output itself remains on the machine that produced it, or with the run of
+\emph{continuous integration}, CI for short, to which it belongs.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=black!45, rounded corners=1pt, align=center, font=\scriptsize,
+    minimum height=1.25cm, text width=2.75cm, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, black!55},
+  lab/.style={font=\scriptsize\bfseries}]
+  \node[box] (run) at (0,0) {A run\\[2pt]a commit, a machine and its load, a precision, a seed};
+  \node[box] (out) at (3.95,0) {Its output\\[2pt]a log, a JSON file, a WAV, a digest};
+  \node[box] (rec) at (7.9,0) {Its record\\[2pt]PROGRESS.md, an ADR's appendix, a commit message};
+  \node[box, draw=blue!45, fill=blue!3] (guide) at (11.85,0) {This guide\\[2pt]the number with
+  its source and date or commit};
+  \draw[arr] (run) -- (out);
+  \draw[arr] (out) -- (rec);
+  \draw[arr] (rec) -- (guide);
+  \node[box, text width=6.6cm, minimum height=0.8cm, draw=black!30, fill=black!3] (art) at
+    (3.95,-1.85) {\file{artifacts/}: gitignored, on the machine that ran it (WAVs, spectrograms,
+    evidence files, session logs)};
+  \node[box, text width=3.6cm, minimum height=0.8cm, draw=black!30, fill=black!3] (ci) at
+    (9.9,-1.85) {CI: logs and uploaded artifacts of each GitHub Actions run};
+  \draw[arr, dashed] (out) -- (art);
+  \draw[arr, dashed] (out.south east) -- (ci.north west);
+\end{tikzpicture}
+\caption{The path of a number. The record holds its value, the conditions under which it was measured
+and the path of its evidence. The evidence itself is kept outside the repository, in the folder
+\texttt{artifacts/} of the machine that ran it or with a run of CI (dashed arrows).}
+\label{fig:num-life}
+\end{figure}
+
+% ===================================================================================================
+\section{Kinds of number}
+\label{sec:num-kinds}
+
+The numbers of this guide fall into four groups. Some are exact. When a test reports that no bit differed
+between two computations, none did, on the scenes that it ran. Others measure a property and carry an error,
+such as a frequency that was found to be wrong by some fraction of a cent. A third group depends on the
+machine, because a time per sample belongs to a processor, to its load and to a compiler as much as to the
+program. The last group has not been measured at all. It contains estimates, the outputs of models, targets
+and placeholders, all of which are useful as long as they are not taken for facts about the engine.
+Table~\ref{tab:num-kinds} goes through the kinds in more detail and gives an example of each.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}
+  >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{4.4cm}@{}}
+\toprule
+Kind & Example, with its source & What it is good for \\
+\midrule
+Bit-identity & ``0 differences per sample and at the end'' (PROGRESS.md, P3.3's Leg A on the serial
+executors) & exact, for the scenes, paths and platform it covers \\
+Accuracy against a bound & T1 in float: worst 0.0005 cent and 0.062\% $T_{60}$ over 20~Hz to
+$0.45\,\fs$, against bounds of 0.1 cent and 1\% (PROGRESS.md, M1) & how far inside its bound a
+property held, on the cases run \\
+Energy residuals & T3: every per-sample balance error below $10^{-9}$ of the step's energy scale,
+typically $2\cdot10^{-15}$ (PROGRESS.md, M2) & whether the discrete physics conserves what it
+should \\
+Timings & \code{BM_PianoScaleCluster}: 35.9~µs per sample (PROGRESS.md, M1, float) & comparing
+builds on one machine under one load \\
+Derived shares & 172\% of one core, from $35.9~\text{µs} \times 48\,000$~Hz & reading a timing
+against a budget \\
+Estimates & ADR-0003 section 10, ``What to expect (estimates)'' & planning; replaced by
+measurements as steps land \\
+Model outputs & float's differences from double ``at least 20.9~dB below'' a masking model's
+threshold, ``a model, not a listening test'' (open question 23) & what the model says, no more \\
+Thresholds and budgets & DESIGN.md's pass conditions, ``starting points, to be tuned by ear'';
+the budgets of 25\% and 70\% of a core & targets, not facts about the engine \\
+Placeholders & string scaling, felt and hammer masses, ``literature-scale guesses until M10''
+(open question 13); the board stand-in's values, placeholders until M10's tables & making the
+engine run before calibration \\
+Counts & ctest 649/649; 12 mutants caught (P3.3) & completeness of a check \\
+\bottomrule
+\end{tabularx}
+\caption{The kinds of number this guide quotes.}
+\label{tab:num-kinds}
+\end{table}
+
+Two dates divide the record. On 7 December 2026 the project decided that the default build should compute
+in double precision, and the numbers which that build had produced before the change, nearly all of the
+benchmarks of milestones M1 and M2 among them, are in single precision. This is not true of every early
+number. The energy audits of the tests T2 and T3 were run in double precision from the start, and the
+accuracy test T1 in both. The second date is 11 December 2026, when a baseline of the benchmarks in double
+precision was first committed. It was taken again on 19 December (Section~\ref{sec:num-bench}).
+
+% ===================================================================================================
+\section{The progress log}
+\label{sec:num-progress}
+
+The numbers of record are those of the progress log, \file{docs/PROGRESS.md}, whose form was described in
+Section~\ref{sec:rd-sources}. Its header states the conditions that hold for all of them unless an entry
+says otherwise, namely the reference machine, an Apple M2 Pro, with macOS~27 and Apple clang~21, and a
+sample rate of 48~kHz.
+
+As an example we take the entry on step P3.3, by which the cluster acquired its division of the work by host
+rows. It first lists the commits, grouped by the part of the work to which they belong, with a line on the
+purpose of each. A section on bit identity follows, in which every row of a table describes one check. A row
+tells us, for example, that the commit 8cb1ff7 was compared with f53a70a, and that this took 21 minutes. The
+558 tests common to both gave the same bits, in double and in single precision, and so did 108 runs of
+scenes and 17 renders. Next come the checks of the real-time rules and a table of the defects that were
+planted in order to test the tests. The results of the test suites are given for a named commit. At 9294cfc,
+all 649 tests of the C++ suite passed in 124~s, and of the Python suite 636 passed and 2 were skipped. The
+outcome of every CI job that was run locally is listed as well.
+
+The benchmarks follow. They are marked as a report only, since the machine was not quiet, and they compare
+the engine before and after every commit that changed the code of the cluster's step. For one such commit,
+9256e23, the shortest times changed by factors between 0.989 and 1.023. A single benchmark went beyond the
+noise, becoming 2.1 to 2.5\% slower in every round of four sessions, though later sessions did not all agree
+(Section~\ref{sec:exa-costs}). The entry closes with the rounds of review, the runs of CI and the questions
+that remained open.
+
+A number in the progress log is therefore a number at a commit, under conditions that are stated. The
+messages of the commits contain more of them. By a rule of the project, every change to the signal
+processing is benchmarked before and after, and both numbers are put into the commit message. The entry on
+P3.3 refers to these messages for the rounds and the loads of its measurements.
+
+% ===================================================================================================
+\section{The evidence of the decision records}
+\label{sec:num-adr}
+
+The decision records contain the numbers on which their designs rest, and they say how each was obtained.
+The header of ADR-0002 states the rule for this: every number is measured, and then the text says where
+and how, or it is derived in the text, or it is labeled an estimate. The records from ADR-0002 to ADR-0005
+end with an appendix, ``Evidence by section'', which leads from each section to the files from which its
+numbers came. The appendix of ADR-0003 also describes how its probes and prototypes were compiled, with
+Apple clang~21 and the options \texttt{-O3 -DNDEBUG -ffp-contract=off}, against exported copies of the
+commits that its header names.
+
+Such numbers have to be read with two reservations. The first concerns the conditions under which they were
+measured. ADR-0003 says of the sizes in its section 15.1 that most are estimates composed from parts, and
+that these parts were measured on a loaded machine, with a one-minute load of 7.6 to 50 for the board and
+of 10.6 to 30 for the study of the cost per string. They are to be replaced by measurements on a quiet
+machine, by those of the assembled piano, and by the findings of later records. The second reservation is
+that a record is older than the code which follows from it. Its numbers come from the code of its day and
+from prototypes. Those of the finished code appear in the progress log when the step is merged.
+
+The files to which the appendices point are in the folder \file{artifacts/} of the machine that ran them
+(Section~\ref{sec:num-artifacts}). The repository keeps the number and the path, so that whoever wants to
+check a file has to run its script again. The record names the script.
+
+% ===================================================================================================
+\section{Benchmarks}
+\label{sec:num-bench}
+
+\paragraph{The suite.} The benchmarks form one program, written with the library Google Benchmark, with a
+source file for each area of the engine. Every run notes in its output the version of the engine and the
+type of its audio path. Several benchmarks report quantities that are derived from the time they measured.
+If $t_\text{cpu}$ is the processor time of one iteration, then
+\begin{equation}
+  \text{core\_share\_48k} = \frac{48\,000 \times t_\text{cpu}}{\text{samples per iteration}},
+  \qquad
+  \text{modes\_per\_sample\_48k} = \frac{\text{modes}}{48\,000 \times t_\text{cpu}} .
+\end{equation}
+The first is the share of one core that the computation needs in order to keep up with sound at 48~kHz. A
+sample that takes 35.9~$\mu$s, for instance, needs $35.9~\mu\text{s} \times 48\,000 = 1.72$~s of work for
+every second of sound, which is 172\% of a core and more than real time allows. The second, for benchmarks
+in which an iteration is one sample, is the number of modes that a single core could advance at that rate.
+A test recomputes these quantities from the measured time and requires them to agree to $10^{-6}$.
+
+\paragraph{The baseline.} The numbers of record for the whole suite are kept in a file of the repository,
+\file{bench/baseline.json}. It contains 215 benchmarks in double precision, taken on 19 December 2026 with
+the code of commit 1872d14, in a session that we describe below. The name of the computer and the path of
+the program have been removed from it. It records that the one-minute load was 3.48 at the start. The
+previous baseline dated from the time before the SIMD layer, and compared with it the typical scene takes
+0.711 of the time.
+
+A script compares a new run with the baseline and marks every benchmark whose median time has grown by more
+than 15\% (Section~\ref{sec:prv-bench}). Because a benchmark has the same name in both precisions, it refuses
+to compare a build in single precision with one in double precision. On the M2 Pro, from which the baseline
+comes, the comparison can be made strict, so that it fails on a regression. On the machines of GitHub Actions
+it only reports, and this will remain so until a stable runner is available. Benchmarks that are younger than
+the baseline, those of the parallel jobs among them, are not compared yet.
+
+\paragraph{The protocol.} A time depends on what else the machine is doing, and ADR-0003 therefore lays down
+a protocol for its measurement. Every timing is reported together with the one-minute load, which is roughly
+the number of threads that were running or ready to run, averaged over the last minute. When two versions are
+compared their rounds are interleaved, so that a slow change in the state of the machine affects both alike,
+and the minimum and the median are given. The numbers of record are to be taken on a quiet machine, which
+means that it runs on mains power, that no other heavy job is active, and that the load is below 2 at the
+start.
+
+The last condition proved hard to meet. In the night of 18 December 2026, when the baseline was to be taken
+again, the load stayed between 2.7 and 3.8 during two hours of waiting, because of work that macOS does in
+the background. The session was run nevertheless. Table~\ref{tab:num-spread} shows how much the results
+scattered. The whole suite was run twice with five repetitions, and the shortest times of the two passes
+agreed to a factor of 1.002 at the median and of 0.990 to 1.028 between the 5th and the 95th percentiles.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Spread of the repetitions & Median & 90th percentile & Largest \\
+\midrule
+First pass & 1.89\% & 2.50\% & 3.79\% \\
+Second pass & 1.83\% & 2.27\% & 3.99\% \\
+\bottomrule
+\end{tabular}
+\caption{The session of 18 to 19 December 2026. For each of the 215 benchmarks the spread is the
+coefficient of variation over five repetitions, that is, the standard deviation divided by the mean, and the
+table gives its distribution over the suite.}
+\label{tab:num-spread}
+\end{table}
+
+For the sessions that are still to come, in which the parallel engine will be timed on several threads, the
+condition on the load has been dropped. The machine will run on mains power, with its applications closed and
+no other job at work, but otherwise as it is on an ordinary night, its indexing of files included. There will
+be more interleaved rounds, and each number is to be reported with its load, its minimum, its median and the
+range of its rounds. Such numbers describe a machine at its normal idle, and they are not to be called
+quiet.
+
+\paragraph{Budgets.} The budgets of the engine are in Table~\ref{tab:eng-budget}. Once several threads share
+the work, a budget needs two numbers, the deadline and the CPU of Section~\ref{sec:eng-budget-now}, and one of
+them can fall while the other rises. In the prototype mentioned there, which was in single precision, the
+typical scene took 22.3~$\mu$s per sample on one thread and 9.1~$\mu$s on four. The sound was ready in less
+than half the time, but the four threads together used about 1.8 cores for what is 1.06 cores of work, which
+is 63\% more, the time spent spinning included.
+
+\begin{keyidea}
+A time belongs to the machine on which it was measured, to its load, to the build and to the commit. It
+serves well to compare two builds that were measured in the same way, in interleaved rounds, and it says
+little as an absolute fact. A comparison of bits, by contrast, does not depend on the load at all.
+\end{keyidea}
+
+\begin{inthecode}
+The suite is \code{pm_bench}, with its sources in \file{bench/}, for example \file{bench/bench_core.cpp},
+\file{bench/bench_dampers.cpp}, \file{bench/bench_substep.cpp} and \file{bench/bench_job.cpp}. The version
+and the sample type are written by \file{bench/bench_main.cpp} as \code{pm_version} and
+\code{pm_sample_type}. The derived quantities are checked by \file{bench/check_counters.py}, which ctest
+runs as \code{bench_counters}. The comparison is \file{bench/compare.py}, called with
+\code{--threshold 0.15}, and the variable \code{PM_BENCH_STRICT=1} makes it strict. The benchmarks that no
+baseline contains yet are those named \code{BM_Job*}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{Bit identity}
+\label{sec:num-level0}
+
+Level~0 is the strictest promise that the engine makes (Chapter~\ref{chap:exact}). Every output sample,
+every state variable and every intermediate result in double precision is to be the same, bit for bit and
+with the signs of zeros included, whatever the number of threads, the assignment of the work, the size of
+the blocks and the timing. The numbers that go with this promise are counts of differences, and the only
+good count is zero. One exception has to be made: a NaN counts as equal to any other NaN, because no form
+of the source code determines its sign and its payload. Two checks produce the counts.
+Chapter~\ref{chap:proving} explains how they work, and here we ask only what their numbers mean.
+
+\paragraph{Leg A.} The first check compares the parallel path with the serial step within one build, sample
+by sample, on the 27 scenes in the library of test T21 (Section~\ref{sec:prv-lega}). For step P3.3 the
+calling thread alone carried out the jobs of the parallel path in 54 runs in each precision, two for every
+scene, with 84\,736 jobs and 215\,424 samples, and there were 0 differences. With the threads of a test pool
+there were also 0 differences, for 1 to 8 participants and under every way of waiting. Under
+ThreadSanitizer, with 1 to 4 participants, there were 0 differences and 0 reports.
+
+\paragraph{Leg B.} The second check compares two commits, which are built separately, by \emph{digests},
+short hashes of what each of them computes (Section~\ref{sec:prv-legb}). They are of three kinds, taken from
+the passes that the tests make through the kernels, from the values that the scenes of the library show at
+the public interface, and from the reference renders. The example of Section~\ref{sec:num-progress}, with its 558 tests,
+108 runs of scenes and 17 renders, was such a comparison. The base commit is run twice, so that a digest which
+cannot be reproduced is recognized as such, and tests whose work depends on the timing of threads are compared
+by their exit status alone.
+
+\paragraph{The reach of a zero.} A count of zero is exact for the paths that were run, and it says nothing
+about others. The entry on step P3.3 lists six configurations of the parallel path that no scene of T21
+takes, for example inputs that are staged on the rows of a sub-stepped key, and names for each of them a
+smaller test in which it occurs. Bit identity is also confined to one platform. The design document
+promises identical renders for any number of threads and any block size ``on the same platform'', and it
+counts as a platform the architecture, the version of the system's mathematical library, the compiler and
+its flags.
+
+\paragraph{Planted defects.} A check that has never failed may be unable to fail. The checks are therefore
+tested in their turn, by \emph{mutants}~\cite{demillo1978}, defects that are planted on purpose and that a
+named check has to catch (Section~\ref{sec:prv-mutants}). All twelve mutants of step P3.3 were caught, at the
+first sample and the first quantity in which they made a difference. Two of them, M18 and M19, change code
+that the serial step and the parallel path have in common, and Leg~A cannot see them. Leg~B caught both. Of
+its 108 runs of scenes, 106 differed for the first and 36 for the second.
+
+\begin{inthecode}
+The driver and the scenes of Leg A are in \file{tests/cpp/t21/}. Leg B is \file{scripts/level0/run.sh},
+called with a base commit and a folder to work in; its renders are made through \code{pmcore}. The mutants
+are patches in \file{scripts/mutants/}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{Tests and tolerances}
+\label{sec:num-tests}
+
+\paragraph{The origin of a tolerance.} A test compares an error with a tolerance, which is itself a number
+whose origin should be known. The project's documentation standard asks that a comment above every test case
+say where each tolerance comes from: which rounding it bounds, over how many steps, and what the worst
+measured value was, with its date. Where the margin has not been measured the comment has to say so, and
+no reason may be invented. The pass conditions of the design document are of another kind. They say what
+is wanted, and the document calls them starting points that are to be tuned by ear.
+
+\paragraph{Numbers about sound.} No claim that a sound is right is made in this project without numbers. They
+come from the analysis tools of Section~\ref{sec:use-analysis}, which measure the duration of a contact, the
+frequency, the decay and the amplitude of each partial, the spectral centroid, and the loudness according to
+the recommendation of the European Broadcasting Union~\cite{ebur128}. The frequency of a partial, for
+example, is found by \emph{heterodyning}, that is, by shifting the partial to zero frequency and measuring
+the slope of the phase that remains. The contact times of test T7 and the ratios of centroids of test T8 are
+numbers of this kind, and the renders that they describe are kept for listening.
+
+\paragraph{Counts of failures.} The stability test T4 runs scenes that are generated at random. Its numbers
+count what went wrong: scenes that were rejected, values that were not finite, violations of the bound on
+the energy, and failures of Newton's method. The ordinary test run contains a short version. The full
+version, with 10\,000 scenes in each precision, runs in CI every night and on demand.
+
+\paragraph{Stored results.} Many projects compare each new version with results that were stored earlier. The
+engine does not do this yet, but two forms of it are intended, and they are easily confused. The
+\emph{golden renders} of test T20 are to compare features of reference scenes across commits and to require
+that they stay within a tolerance \planned. \emph{Golden digests}, by contrast, will be exact hashes of the
+intermediate results that a frozen copy of the serial step computes on the scenes of T21. The copy has not
+been made yet, and the digests are to be committed when the piano has been assembled and the copy is retired
+(Section~\ref{sec:prv-t21-left}). Until then Leg~B uses as its base an earlier commit, chosen for the
+occasion.
+
+\begin{inthecode}
+The features are computed in \file{tools/pmtools/analysis/features.py}, and the loudness with the package
+\code{pyloudnorm}, which also serves to normalize it. The full stability test is the ctest preset
+\code{fuzz-full}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{Continuous integration}
+\label{sec:num-ci}
+
+The tests also run on machines other than the one on which the engine is developed. GitHub Actions starts
+them on every pull request, on every push to the main branch and to the branches of a milestone, every
+night, and on demand, and Table~\ref{tab:prv-ci} lists its jobs. They test the engine on macOS and on Linux,
+under the sanitizers and in both precisions, and they run the benchmarks for a report. The full stability
+test is added at night. The reference renders, the results of the benchmarks, the sizes of the embedded
+build and the plugins themselves can be downloaded from each run.
+
+A number from CI is a number of the runner on which the job was placed. The job with AddressSanitizer, for
+example, took 40 minutes on a fast runner and 79 on a slow one, and when it had been divided into two parts,
+these took 65.5 and 55.6 minutes on their first run. What counts is whether a job passes, and its duration
+shows a trend at most. The jobs that a machine with macOS can carry out, which excludes the Linux runners and
+auval, can also be run on the reference machine, by a script that uses the same presets and flags and gives
+each job its own build folder.
+
+\begin{inthecode}
+The jobs are defined in \file{.github/workflows/ci.yml}. A run keeps the renders as \file{renders-<os>}, the
+results of the benchmarks as \file{bench.json}, and the sizes of the embedded build as
+\file{embedded-size.txt}. The local script is \file{scripts/ci_local.sh}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The artifacts folder}
+\label{sec:num-artifacts}
+
+Much of what a run produces is meant for people and not for the repository: sound files and spectrograms
+for listening, telemetry, and the evidence behind the decision records and the plans. All of this goes into
+the folder \file{artifacts/}, which git ignores, so that none of it is in the public repository. The renders
+that are meant to be heard are listed in the progress log, and the notes at the ends of our chapters name the
+folders in which the evidence is kept.
+
+% ===================================================================================================
+\section{Reproducing a number}
+\label{sec:num-regen}
+
+Most numbers can be produced again with the commands of Table~\ref{tab:num-commands}, once the tools of
+Chapter~\ref{chap:using} have been installed. What the reader may expect of them differs from kind to kind.
+A count of differences should again be zero, and an accuracy should again lie within its bound, close to the
+value that is recorded. A time will differ on another machine, and somewhat even on the same one.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{6.1cm}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+Command & What it produces \\
+\midrule
+\texttt{cmake -{}-preset dev}, then \texttt{cmake -{}-build -{}-preset dev} & the default build
+(double) \\
+\texttt{ctest -{}-preset dev}; \texttt{uv run pytest} & the test suites; ctest's and pytest's
+counts \\
+\texttt{scripts/ci\_local.sh asan tsan} & CI jobs locally, each in its own build tree (any job
+names the script lists) \\
+\texttt{scripts/ci\_local.sh bench} & \code{pm_bench} in the release preset, and
+\code{compare.py} against \file{bench/baseline.json}; strict with \code{PM_BENCH_STRICT=1} \\
+\texttt{ctest -{}-preset fuzz-full} & T4 at 10\,000 scenes per precision and T21's Leg A at full
+length, on a release build \\
+\texttt{scripts/level0/run.sh BASE WORKDIR} & Leg B: the test, scene and render digests of the
+working tree against a base commit \\
+\texttt{scripts/mutants/run.sh} & the mutants' table: every mutant must be caught, every control
+must pass \\
+\texttt{uv run pmrender scenes/string\_key\_c4.json -{}-out artifacts/c4.wav -{}-telemetry
+artifacts/c4.npz} & a render and its telemetry \\
+\texttt{uv run python -m pmtools.render.reference -{}-out artifacts/reference} & the reference
+renders CI uploads \\
+\texttt{uv run python -m pmtools.render.ladders -{}-out artifacts/m2} & M2's listening set:
+velocity ladders, spectrograms and a feature table \\
+\file{build/<preset>/tests/cpp/pm_pool_facts} & the platform facts the pools rely on \\
+\bottomrule
+\end{tabularx}
+\caption{Commands and the numbers that they produce.}
+\label{tab:num-commands}
+\end{table}
+
+Written out in full, the benchmark job of the local CI script consists of four commands:
+\begin{lstlisting}[language=bash]
+cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF
+cmake --build build/bench --target pm_bench
+./build/bench/bench/pm_bench --benchmark_min_time=0.2s \
+  --benchmark_out=build/bench.json --benchmark_out_format=json
+uv run --no-project python bench/compare.py bench/baseline.json \
+  build/bench.json --threshold 0.15
+\end{lstlisting}
+
+% ===================================================================================================
+\section{Judging a number}
+\label{sec:num-reading}
+
+What we have learned can be gathered into six questions, which may be put to any number in this guide or
+elsewhere in the project.
+\begin{enumerate}
+  \item At which commit was it obtained? A number describes the code that produced it.
+  \item On which machine was it obtained, and under what load? The numbers of the progress log are those of
+        the M2 Pro unless an entry says otherwise, and those of CI are a runner's.
+  \item In which precision? The default build has computed in double precision since commit 80610cb. Before
+        that its numbers are in single precision, whereas the energy audits were run in double precision
+        from the start.
+  \item Was it measured, derived, estimated or modeled? The decision records label their estimates, and
+        the output of a model is no better than the model.
+  \item Is it exact, or does it have a tolerance? The zero of a comparison of bits is exact. The error that
+        a test finds is a measurement, to be held against a bound.
+  \item What does it cover? A number refers to certain scenes, keys, velocities and paths, and it is silent
+        about all others.
+\end{enumerate}
+
+Let us apply them to the 32.48~$\mu$s that Table~\ref{tab:eng-cost} gives for the typical scene. The code
+was that of commit 1872d14. The machine was the M2 Pro at a one-minute load of about 5, and the build was in
+double precision. The number was measured, as the shortest of ten repetitions, and since the median is
+32.59~$\mu$s the repetitions did not scatter much. It is not exact, and another session would give a
+slightly different value. The scene, finally, contains the strings of the piano, their dampers and a board
+of 300 modes, all of them awake, but no hammers, no sub-stepped keys, no delay network and no microphones.
+The number can therefore be compared with the 33.77~$\mu$s that were measured on the same scene for the
+commit 190be64. It is not the cost of a whole piano, which has these parts as well.
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:num-summary}
+
+Every number in this guide has a record behind it, in the progress log, in the appendix of a decision record
+or in the message of a commit, which states the code, the machine and the conditions to which the number
+belongs. The evidence itself stays on the machine that produced it or with a run of CI. A number is therefore
+checked by producing it again, and the commands for this are part of the repository.
+
+How far a number can be trusted depends on its kind. A comparison of bits is exact for the paths and the
+platform on which it was made. An accuracy or an energy residual is a measurement that is held against a
+bound. A time is good for comparing two builds that were measured in the same way, and for little else, and
+an estimate or a placeholder holds only until a measurement replaces it.
+
+\begin{notes}
+The measurement of 35.9~$\mu$s is in the entry on milestone M1 in PROGRESS.md. The change to double precision
+was decided on 7 December 2026 (open question 23, on the precision of the audio path) and merged as 80610cb.
+The baseline of 11 December 2026 was committed as aa0e92b. In Table~\ref{tab:num-kinds}, the quotation on a
+masking model is from open question 23, and the remark on placeholders, ``literature-scale guesses until
+M10'', from open question 13.
+
+The form of an entry in PROGRESS.md and the rule on benchmarks in commit messages are laid down in
+CLAUDE.md. Step P3.3 was merged as 224bb9d (PR~\#19). The row described in the text is in the entry's
+section on Level~0. The benchmarks of the entry are labeled ``report-only, the machine not quiet'', and the
+one that became slower is \code{BM_PianoScaleTwoAxisWired/230/48/1}.
+
+The rule on the numbers of a decision record is in the header of ADR-0002, where it reads: ``every number is
+measured (where and how is stated), derived in the text, or labelled an estimate''. The caveat on estimates
+is from ADR-0003, section 15.1, which counts on the quiet machine of step P1, on step A8 and on later
+records for the measurements that will replace them. The paths in its appendix are relative to
+\file{artifacts/m3-parallel/}.
+
+The session that produced the present baseline is described in PROGRESS.md under open question 29. The load
+at the start of its first two passes was 3.48 and 4.62. That the strict comparison is made on the M2 Pro,
+with the local script, and that GitHub Actions only reports was decided under open question 18, and
+DESIGN.md says the same of its test T19. The protocol is in ADR-0003, section 7.5. It was amended on 20
+December 2026 for the sessions of steps P6 and P3 (open question 30). The two numbers per scenario are in
+ADR-0003, section 8, approved with its question 4, and the times of the prototype are the ADR's own, from
+builds in single precision. The values for the piano will come from step A8.
+
+Level~0 is defined in ADR-0003, section 2.1, to which the rule on NaNs was added on 12 December 2026. The
+promise about one platform is from DESIGN.md. The results of both legs and of the mutants are in the entry
+on P3.3.
+
+The rule on tolerances is in CODE-DOCS.md, section 6, which adds: ``never invent one''. DESIGN.md calls its
+thresholds ``starting points, to be tuned by ear''. CLAUDE.md has the rule on sound: ``Never claim a sound is
+right without numbers from tools/analysis.'' The features were introduced with milestone M2. Golden digests
+are described in ADR-0003, sections 7.3 and 9.1. They are to be committed with step A8, and the frozen
+reference is to be the class \code{ReferenceCluster} of step P1.2. The golden renders are test T20 of
+DESIGN.md.
+
+The durations of the job with AddressSanitizer are from the entry ``CI: the ASan job on two runners'' in
+PROGRESS.md. It was divided with PR~\#21, and the first run after that was at commit 997efb6. A comment in the
+job \code{bench} of the workflow still says that no baseline has been committed. It is out of date, but the
+behavior that it describes is not, since on a hosted runner the job only reports.
+
+That renders for listening are kept in \file{artifacts/} and listed in PROGRESS.md is a rule of CLAUDE.md. The
+folders to which the sources of this guide refer are \file{artifacts/m3-design/}, with the evidence of
+ADR-0002, \file{artifacts/m3-parallel/}, with that of ADR-0003, \file{artifacts/adr0005/}, with that of
+ADR-0005, \file{artifacts/precision/}, with the study of single and double precision,
+\file{artifacts/physics-roadmap/}, \file{artifacts/research/}, with the research on drums and winds,
+\file{artifacts/m3/p3/} and \file{artifacts/m3/p6/}, with the plans of steps P3 and P6, and
+\file{artifacts/m3/quiet-2026-12-18/}, with the logs of the session of 18 to 19 December 2026.
+
+The commands of Section~\ref{sec:num-regen} are taken from README.md, from CLAUDE.md and from the headers of
+the scripts. The third pass of the session of 19 December, from which the example of
+Section~\ref{sec:num-reading} is taken, repeated a selection of benchmarks ten times; it is reported under
+open question 29.
+\end{notes}

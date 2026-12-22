@@ -1,0 +1,59 @@
+% The PM Engine field guide: a companion to docs/DESIGN.md, the ADRs and the code.
+% Build: latexmk -pdf field-guide.tex (in this folder). The PDF is kept in the repository.
+\documentclass[11pt]{report}
+\input{preamble}
+
+\title{The PM Engine: A Field Guide\\[3mm]
+\large Physics, numerics, the parallel engine and the instruments}
+\author{Alberto Serrano-Calva}
+\date{December 2026}
+\hypersetup{pdftitle={The PM Engine: A Field Guide}, pdfauthor={Alberto Serrano-Calva}}
+
+\begin{document}
+\maketitle
+
+\input{chapters/00-abstract}
+
+% Sections only in the printed contents; the PDF's bookmarks go down to subsections.
+\setcounter{tocdepth}{1}
+\tableofcontents
+\setcounter{tocdepth}{2}
+
+\input{chapters/01-reading}
+
+\part{The physical model}
+\label{part:physics}
+\input{chapters/02-engine}
+\input{chapters/03-modes}
+\input{chapters/04-strings}
+\input{chapters/05-junctions}
+\input{chapters/06-board}
+
+\part{The piano}
+\label{part:piano}
+\input{chapters/07-piano}
+\input{chapters/08-control}
+
+\part{The parallel engine}
+\label{part:parallel}
+\input{chapters/09-exactness}
+\input{chapters/10-pools}
+\input{chapters/11-proving}
+
+\part{Uses and instruments}
+\label{part:uses}
+\input{chapters/12-using}
+\input{chapters/13-beyond}
+\input{chapters/14-numbers}
+
+\appendix
+\input{chapters/a-glossary}
+\input{chapters/b-files}
+
+\renewcommand{\bibname}{References}
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{\bibname}
+\input{chapters/references}
+
+\end{document}
