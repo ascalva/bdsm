@@ -8,8 +8,12 @@ on:
     - cron: "17 3 * * *" # nightly: every job, plus fuzz-full (T4, 10 000 scenes per precision)
   workflow_dispatch:
 
+# One run at a time for each kind of event on each branch or PR: a newer push stops the run of the
+# push before it. The event is part of the group because the nightly run is on main too: while the
+# two shared a group, a merge stopped the night of 2026-12-22 after 90 minutes of fuzz-full. Now a
+# push to main stops only an older push's run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # The jobs only read the repository. Artifact uploads and the ccache cache use the runner's
@@ -472,11 +476,15 @@ jobs:
     # with sub-stepped keys 1000 of each, about 4 minutes more; the sub-stepping configuration fuzz
     # with 20 000 sequences: under a minute. T21's Leg A at full length with 8 seeds (P3.3), one
     # test per case: at one seed its ten took 815 s locally (2026-12-21, with P3.4's four scenes, the
-    # machine shared), the serial executors' eight 385 s of it, so about 110 minutes of work with 8.
-    # The preset runs four tests at once (this runner's 4 vCPUs): the serial executors' cases beside
-    # T4, the pool's two alone (RUN_SERIAL). The job took 40 minutes on main on 2026-12-20, before
-    # those scenes; the budget is 150.
-    timeout-minutes: 150
+    # machine shared), the serial executors' eight 385 s of it, so about 110 minutes of work with 8
+    # on that Mac, not on this runner. The preset runs four tests at once (the runner's 4 vCPUs): the
+    # serial executors' cases beside T4, the pool's two alone (RUN_SERIAL).
+    # No run has finished all of T21's here yet. On 2026-12-22, still without P3.4's scenes, the job
+    # took 13 minutes to build and 55 for all tests but the pool's two; the first of those had run
+    # for 22, at least 2.6 times its time on the Mac, when a merge stopped the job. With P3.4's
+    # scenes the two are about 57 minutes of work on the Mac (430 s at one seed), so about 150 here
+    # or more, an estimate. Hence 350, until P3.6 splits the job (a hosted job may take 360).
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
