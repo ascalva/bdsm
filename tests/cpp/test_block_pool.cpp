@@ -1209,6 +1209,9 @@ constexpr double kShortRetryShare = 0.01;   ///< the rests that did not block (r
 /// the others the caller's own code between two blocks can outlast the poll before a park (4 us), so that
 /// workers sleep between blocks, as the pool means them to.
 constexpr double kShortSwitchShare = 0.10;
+/// The workers' blocks missed (absent) above which the workers lose their cores: 5%. On a quiet machine they
+/// miss well under 1%.
+constexpr double kShortAbsentShare = 0.05;
 
 /// The rest rule in `seconds` of back-to-back blocks of `block_s` each, shorter than 100 us, on a pool of
 /// `p` with the default timing: each block one job that does nothing and the caller's own work until
@@ -1216,11 +1219,12 @@ constexpr double kShortSwitchShare = 0.10;
 /// sat out the rest of such a block slept in the kernel, yet was counted as not blocking and retried, so
 /// each worker sat out every other block and begin_block woke a sleeping worker in nearly every block (the
 /// P6.1 check's finding). Checks: per worker, rests that blocked, at least one where the worker must rest
-/// (not where the pool's threads fill the cores: there one with none is reported; the mutant W4, no rest,
-/// is the back-to-back case's) and at most one per rest_after (a rest that blocked restarts the rule's
-/// clock); on Linux, a sleep behind every rest that blocked; the workers' blocks sat out to rest and the
-/// rests retried, each at most kShortRestedShare and kShortRetryShare of the workers' blocks; the process's
-/// context switches over the run (process_switches: a worker's sleep and wake are one) at most
+/// (not where the pool's threads fill the cores, nor where the workers missed more than kShortAbsentShare of
+/// their blocks, a loaded machine: there one with none is reported; the mutant W4, no rest, is the
+/// back-to-back case's) and at most one per rest_after (a rest that blocked restarts the rule's clock); on
+/// Linux, a sleep behind every rest that blocked; the workers' blocks sat out to rest and the rests retried,
+/// each at most kShortRestedShare and kShortRetryShare of the workers' blocks; the process's context
+/// switches over the run (process_switches: a worker's sleep and wake are one) at most
 /// kShortSwitchShare of them, so most blocks wake no sleeping worker, and at least the rests that blocked,
 /// each a sleep the kernel saw. Reported: the shares joined, absent and rested, the blocks with a rest,
 /// begin_block's median time, and the counts.
@@ -1269,15 +1273,19 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   pool.stop();
   std::uint64_t rests = 0;
   std::uint64_t retries = 0;
-  // Where a worker may never need a rest here: wherever the pool's threads fill the cores, a worker loses
-  // its core often enough that its parks block (main's CI run at 224bb9d, the 3-vCPU macOS runner at
+  const auto share = [admitted](std::uint64_t n) {
+    return admitted == 0 ? 0.0 : static_cast<double>(n) / static_cast<double>(admitted);
+  };
+  // Where a worker may never need a rest here: wherever it loses its core often enough that its parks
+  // block, as where the pool's threads fill the cores (main's CI run at 224bb9d, the 3-vCPU macOS runner at
   // P = 3: OfflinePool's workers absent from 24% of the blocks, worker 2 with 62,067 joins and no rest or
-  // retry). There a worker with none is reported, not failed; the bounds below still hold. The mutant W4
-  // (no rest) is the back-to-back case's, which checks the rule by its own measure. Linux was exempt too
-  // until P6.2, when a park that yielded in libstdc++'s wait for rest_min counted as blocking (PR #20's
-  // first CI run: two workers of three with none); now its parks block only if the futex says they slept
-  // (block_pool.hpp's overview, "Why Linux parks on the futex itself").
-  const bool rest_optional = p >= cores();
+  // retry) or other programs do (P = 4 on 12 busy cores: absent from 22%, no rest). There a worker with
+  // none is reported, not failed; the bounds below still hold. The mutant W4 (no rest) is the back-to-back
+  // case's, which checks the rule by its own measure. Linux was exempt too until P6.2, when a park that
+  // yielded in libstdc++'s wait for rest_min counted as blocking (PR #20's first CI run: two workers of
+  // three with none); now its parks block only if the futex says they slept (block_pool.hpp's overview,
+  // "Why Linux parks on the futex itself").
+  const bool rest_optional = p >= cores() || share(absent) > kShortAbsentShare;
   for (int w = 1; w < p; ++w) {
     const WorkerCounts c = pool.worker_counts(w);
     INFO("worker " << w << ": joins " << c.joins << ", rests " << c.rests << ", retries " << c.rest_retries
@@ -1302,9 +1310,6 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
       break;
     }
   }
-  const auto share = [admitted](std::uint64_t n) {
-    return admitted == 0 ? 0.0 : static_cast<double>(n) / static_cast<double>(admitted);
-  };
   const long switches = switches0 >= 0 && switches1 >= 0 ? switches1 - switches0 : -1;
   INFO(blocks << " blocks, " << admitted << " workers' blocks: joined " << 100.0 * share(joined)
               << "%, rested " << 100.0 * share(rested) << "%, absent " << 100.0 * share(absent) << "%; "
@@ -1325,7 +1330,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
             << 100.0 * share(rested) << "%, absent " << 100.0 * share(absent) << "%; blocks with a rest "
             << (blocks == 0 ? 0.0 : 100.0 * static_cast<double>(with_rest) / static_cast<double>(blocks))
             << "%; rests that blocked " << rests << ", retried " << retries << "; context switches "
-            << switches << "; notify_all in "
+            << switches << "; a wake in "
             << (blocks == 0 ? 0.0 : 100.0 * static_cast<double>(notified) / static_cast<double>(blocks))
             << "% of blocks; begin_block's median " << median_us << " us");
 }
@@ -2080,11 +2085,14 @@ void check_stats_sequence(const char* what) {
 /// the test's for each block (Recorder::expect): its id, participants, workers admitted, the last
 /// generation before it, its seq (one more for each block at P > 1), the front end's stamps (set for two
 /// blocks in three; none otherwise, also right after a block of one that consumed a stamp) and its kind,
-/// always step; the caller's statistics agree. `blocks` blocks at random P, with random jobs and idle.
+/// always step; the caller's statistics agree. `blocks` blocks at random P, with random jobs and idle; more
+/// until every worker has read both a stamped block's facts and an unstamped one's, at most 20 times as many
+/// (a loaded machine gives the workers little time).
 template <class Pool>
 void check_facts(const char* what, int p, int blocks, const PoolTiming& timing) {
   INFO(what << " at P = " << p);
-  std::vector<ExpectedFacts> expected(static_cast<std::size_t>(blocks));
+  const int most = 20 * blocks;
+  std::vector<ExpectedFacts> expected(static_cast<std::size_t>(most));
   auto rec = std::make_unique<Recorder>();
   rec->expect(expected.data(), expected.size());
   Pool pool(p, no_rest(timing));
@@ -2098,7 +2106,13 @@ void check_facts(const char* what, int p, int blocks, const PoolTiming& timing) 
   pmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(9900U + static_cast<unsigned>(p));
   std::uint32_t seq = 0;
-  for (int b = 0; b < blocks; ++b) {
+  auto covered = [&rec, p] {
+    for (int w = 1; w < p; ++w) {
+      if (rec->stamped_regions(w) == 0 || rec->unstamped_regions(w) == 0) return false;
+    }
+    return true;
+  };
+  for (int b = 0; b < blocks || (b < most && !covered()); ++b) {
     INFO("block " << b);
     const auto id = static_cast<std::uint64_t>(b);
     const int block_p = rng() % 4 == 0 ? 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(p)) : p;
@@ -2218,7 +2232,7 @@ TEST_CASE(
 
 // Claim: the block's facts reach every worker as begun, the kind always step (the reserved second
 // protocol class is carried, not built), the front end's stamps only for the block they were set for.
-// Method: check_facts, 300 blocks per pool.
+// Method: check_facts, 300 blocks per pool, more until every worker has read both kinds.
 TEST_CASE(
     "block pool: the block's facts as every worker reads them: id, participants, admitted, base, seq, "
     "the front end's stamps, and the kind, always step",
