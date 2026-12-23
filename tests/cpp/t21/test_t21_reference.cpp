@@ -24,7 +24,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -275,8 +274,8 @@ TEST_CASE("t21 records: a slot compares in record order, its header checked", "[
   // first difference is the begin part's, and the sample counts once.
   {
     std::vector<std::uint64_t> b = a;
-    b[pm::t21::kSlotHeader] ^= 1;
-    b[pm::t21::kSlotHeader + rec.begin_layout().words] ^= 1;
+    b.at(pm::t21::kSlotHeader) ^= 1;  // at(): GCC 14 takes the copy for one that may be empty
+    b.at(pm::t21::kSlotHeader + rec.begin_layout().words) ^= 1;
     Comparison c;
     pm::t21::compare_slot(rec, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), c);
     CHECK(c.first.part == std::string_view("begin"));
@@ -290,10 +289,10 @@ TEST_CASE("t21 records: a slot compares in record order, its header checked", "[
   for (int which = 0; which < 4; ++which) {
     INFO(which);
     std::vector<std::uint64_t> b = a;
-    if (which == 0) b[0] = 1;
-    if (which == 1) b[1] &= ~pm::t21::kSlotAudited;
-    if (which == 2) b[1] |= pm::t21::kSlotBad;
-    if (which == 3) b[1] &= ~pm::t21::kSlotEnded;
+    if (which == 0) b.at(0) = 1;
+    if (which == 1) b.at(1) &= ~pm::t21::kSlotAudited;
+    if (which == 2) b.at(1) |= pm::t21::kSlotBad;
+    if (which == 3) b.at(1) &= ~pm::t21::kSlotEnded;
     Comparison c;
     pm::t21::compare_slot(rec, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), c);
     CHECK(c.structure_errors == 1);
@@ -712,6 +711,16 @@ void string_mode_subnormal(Scene<T>& s, const Injection<T>& inj) {
   *inj.found = true;
 }
 
+/// Rounding toward zero, in the control register that the engine's arithmetic obeys. Not std::fesetround():
+/// on x86-64 that changes the x87 unit's own register too, which nothing here computes in and nobody
+/// restores.
+#if defined(PM_DENORMAL_X86)
+constexpr std::uint64_t kTowardZero = 0x6000;  // MXCSR's bits 13 and 14
+#else
+constexpr std::uint64_t kTowardZero = 0xC00000;  // FPCR's and FPSCR's bits 22 and 23
+#endif
+void round_toward_zero() noexcept { pm::rt::write_fp_control(pm::rt::fp_control_copy() | kTowardZero); }
+
 /// The thread left flushing subnormals, as by a guard that nobody closes; with arg 1, rounding toward zero.
 template <class T>
 void leave_mode(Scene<T>&, const Injection<T>& inj) {
@@ -719,7 +728,7 @@ void leave_mode(Scene<T>&, const Injection<T>& inj) {
   if (inj.arg == 0)
     ::new (static_cast<void*>(never_closed)) pm::DenormalGuard;
   else
-    std::fesetround(FE_TOWARDZERO);
+    round_toward_zero();
   *inj.found = true;
 }
 
@@ -1082,18 +1091,25 @@ TEST_CASE("t21 driver: the lockstep buffer, jobs and ticks", "[t21]") {
 // Claim: a step that leaves the thread in another floating-point mode fails its run, and the report names it,
 // though both sides then step in that mode and their records agree. So does a run that begins in one. After
 // the run the thread has its first mode again. Method: the wired key against itself; one side leaves
-// flush-to-zero on, or rounding toward zero, after sample 100.
+// flush-to-zero on, or rounding toward zero, after sample 100. The mode is read in the control register that
+// the driver holds.
 TEST_CASE("t21 driver: a floating-point mode left behind is found", "[t21]") {
-  const auto first_mode_again = [] {
-    CHECK_FALSE(pm::DenormalGuard::active());
-    CHECK(std::fegetround() == FE_TONEAREST);
-  };
+  {
+    const pm::DenormalGuard probe;
+    if (!pm::DenormalGuard::active()) SKIP("this build knows no floating-point control register");
+  }
+  const std::uint64_t first_mode = pm::rt::fp_control_copy();
+  const auto first_mode_again = [first_mode] { CHECK(pm::rt::fp_control_copy() == first_mode); };
+  // The bits above are the rounding's: 1/10 rounds up to nearest, down toward zero. Volatile, so that each
+  // quotient is computed at its place, in the mode there.
+  volatile double ten = 10.0;
+  volatile double nearest = 1.0 / ten;
+  round_toward_zero();
+  volatile double down = 1.0 / ten;
+  pm::rt::write_fp_control(first_mode);
+  CHECK(down < nearest);
   for (const std::uint64_t mode : {0U, 1U}) {
     INFO((mode == 0 ? "flush-to-zero" : "toward zero"));
-    if (mode == 0) {
-      const pm::DenormalGuard probe;
-      if (!pm::DenormalGuard::active()) continue;  // this build knows no such mode
-    }
     bool found = false;
     const Injection<double> leaves{100, true, &leave_mode<double>, mode, &found};
     const RunReport cand = injected<double>("wired_key", leaves);
@@ -1110,7 +1126,7 @@ TEST_CASE("t21 driver: a floating-point mode left behind is found", "[t21]") {
     CHECK(contains(ref.failure, "the reference left the thread in another floating-point mode"));
     first_mode_again();
   }
-  std::fesetround(FE_TOWARDZERO);
+  round_toward_zero();
   const RunReport late = injected<double>("wired_key", Injection<double>{});
   CHECK_FALSE(late.ok);
   CHECK(late.samples_run == 0);
