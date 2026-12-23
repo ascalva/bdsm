@@ -135,12 +135,18 @@ struct PianoSpec {
   double output_gain = 1.0;                     ///< on top of it: the player's output level, linear
 };
 
-/// The placeholder concert grand at sample rate fs: every key from default_bridge_key (strings, unison
-/// detunes from left to right, hammer and its tilt), its damper from default_piano_damper, its sub-steps from
-/// the selection
-/// table (substep_count: 0 where one contact step per sample is accurate enough); the board stand-in with its
-/// bridges from the keys' string lengths; everything else as the fields above default. Plan time.
+/// The placeholder concert grand at sample rate fs: every key from default_bridge_key (strings, unison,
+/// hammer and its tilt) with set_unison's detunes, its damper from default_piano_damper, its sub-steps from
+/// the selection table (substep_count: 0 where one contact step per sample is accurate enough); the board
+/// stand-in with its bridges from the keys' string lengths; everything else as the fields above default. Plan
+/// time.
 [[nodiscard]] PianoSpec default_piano_spec(double fs) noexcept;
+
+/// Give key `key` `unison` strings (1 to StringKeySpec::kMaxUnison; another count is left to invalid_field)
+/// and the detunes the default piano has for so many: from left to right 0; 0 and +1; +1, 0 and -1 cents.
+/// Setting the count alone would keep some of the detunes of another: the one string left of three would be
+/// the sharp one. Call set_board_keys after it, as after any change of a key's strings. Plan time.
+void set_unison(PianoKeySpec& key, int unison) noexcept;
 
 /// Give the board's bridges the keys' speaking lengths and string counts (BridgeLayoutSpec::key_length_m and
 /// key_strings), which place each key's landing point: call it after changing a key's strings. A key left out
