@@ -27,6 +27,10 @@
 # state before and after each run; it does not judge them. Whoever starts it holds the machine for its whole
 # length. A "dry" beforehand saves the night's build, and is the better first look.
 #
+# PM_MEASURE_UNTIL=HH:MM in the environment ends the session at that time (within the next 24 hours): the run
+# that is going then is stopped, and those after it are left out. The end of the log names them, and what the
+# stopped one had measured is in its file. That is no failure.
+#
 # The order. What needs the coolest and quietest machine comes first (the wake), and the busy threads last.
 set -u
 mode=${1:-}
@@ -48,6 +52,14 @@ case $mode in
   *)     sed -n '/^#   scripts/,/^#   dry/p' "$self" | cut -c3- >&2; exit 1 ;;
 esac
 [ "$(uname)" = Darwin ] || { echo "measure_pools: macOS only (workgroups, time constraints)" >&2; exit 1; }
+until="" # the end, in seconds since 1970
+if [ -n "${PM_MEASURE_UNTIL:-}" ]; then
+  until=$(date -j -f "%H:%M:%S" "$PM_MEASURE_UNTIL:00" +%s 2> /dev/null) || {
+    echo "measure_pools: PM_MEASURE_UNTIL is a time, HH:MM" >&2
+    exit 1
+  }
+  [ "$until" -gt "$(date +%s)" ] || until=$((until + 86400))
+fi
 power() { pmset -g ps | head -1 | sed "s/.*'\(.*\)'.*/\1/"; }
 if [ -z "$dry" ] && [ "$(power)" != "AC Power" ]; then
   echo "measure_pools: on battery; plug the Mac in" >&2
@@ -84,7 +96,7 @@ state() {
   xcrun clang++ --version | head -1
 } > "$out/build.log" 2>&1
 
-log "$mode session, about $hours h${dry:+ (dry: a moment of it)}, into $out"
+log "$mode session, about $hours h${dry:+ (dry: a moment of it)}${until:+, until $PM_MEASURE_UNTIL}, into $out"
 programs="pm_pools_live pm_pool_bench pm_pool_facts"
 [ "$mode" = claims ] && programs=pm_pools_claims
 # shellcheck disable=SC2086  # a list of targets
@@ -99,6 +111,7 @@ if ! "$pools" --smoke > "$out/smoke.log" 2>&1; then
   exit 2
 fi
 failed=""
+short="" # the runs that the end cut short, or left out
 pid=""
 trap '[ -z "$pid" ] || kill "$pid" 2> /dev/null' EXIT
 trap 'exit 130' INT TERM
@@ -109,6 +122,11 @@ trap 'exit 130' INT TERM
 one() {
   local name=$1 limit=$2 begin status stopped=""
   shift 2
+  if [ -n "$until" ] && [ $(($(date +%s) + 60)) -gt "$until" ]; then
+    log "$name: left out, the end is at $PM_MEASURE_UNTIL"
+    short="$short $name"
+    return
+  fi
   [ -n "$dry" ] || sleep 20
   state "before $name"
   begin=$(date +%s)
@@ -121,6 +139,12 @@ one() {
       stopped=", stopped after $limit min"
       break
     fi
+    if [ -n "$until" ] && [ "$(date +%s)" -ge "$until" ]; then
+      kill "$pid" 2> /dev/null
+      stopped=", stopped at $PM_MEASURE_UNTIL"
+      short="$short $name"
+      break
+    fi
     if [ -n "$dry" ]; then sleep 1; else sleep 5; fi
   done
   wait "$pid"
@@ -128,7 +152,7 @@ one() {
   pid=""
   state "after $name"
   log "$name: status $status, $(($(date +%s) - begin)) s$stopped"
-  [ $status = 0 ] || failed="$failed $name"
+  case "$short" in *" $name") ;; *) [ $status = 0 ] || failed="$failed $name" ;; esac
 }
 
 # shellcheck disable=SC2086  # the run lists above are words
@@ -143,8 +167,9 @@ else
   one priority 120 "$pools" priority --workers 3 $priority --csv "$out/priority.csv"
   one stall 300 "$pools" stall $stall --csv "$out/stall.csv"
 fi
+[ -z "$short" ] || log "cut short or left out for the end at $PM_MEASURE_UNTIL:$short"
 if [ -n "$failed" ]; then
   log "done; failed:$failed"
   exit 2
 fi
-log "done, every run ended well"
+log "done, every run ended well${short:+ that had its time}"
