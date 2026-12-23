@@ -23,17 +23,17 @@ xi' = 0. Minimizing over xi for a slow transverse motion (the lengthwise waves h
 
 For a uniform slope the last two terms add to (EA - T0) S^2 / (2L). In general the last one differs from its uniform
 value by T0 (1 - T0/EA) / 2 (integral g^2 - S^2/L), which is the fraction (T0/EA) (L integral g^2 / S^2 - 1) of the whole
-quartic term. T0/EA is 0.3 to 1% here. The second factor says how concentrated the slope is, large while the blow is one
-short pulse on a long string: 5.5, 3.7 and 2.6% of the force on A0 at 1, 5 and 20 ms after a 6 m/s blow, 2.2% on C2 at
-1 ms, 1.4% or less from C3 up. The engine's law keeps the uniform form:
+quartic term. T0/EA is 0.2 to 0.7% here. The second factor says how concentrated the slope is, large while the blow is one
+short pulse on a long string: 5.5, 3.6 and 2.5% of the force on A0 at 1, 5 and 20 ms after a 6 m/s blow, 2.2% on C2 at
+1 ms, 1.4% or less from C3 up (`t10_shape.txt`). The engine's law keeps the uniform form:
 
     V(S) = c S^2 / 2,   c = (EA - T0) / L  [N/m],   tension rise tau = V'(S) = c S.
 
 If the ends give a little along the string (the bridge, the plate, wire sliding over its pins), EA/L becomes
 K_ax = 1 / (L/EA + C_ends) and c = K_ax (1 - T0/EA). K_ax is data, one number per string.
 
-Left out: the lengthwise waves themselves (their first mode is at 400 to 600 Hz in the bass, so there the tension is
-not uniform at higher frequencies: ADR-0009), and the part of the quartic term above.
+Left out: the lengthwise waves themselves (their first mode lies at 400 Hz on A0 and at 1.4 kHz on F#2, so there the
+tension is not uniform at higher frequencies: ADR-0009), and the part of the quartic term above.
 
 ## 2. In modes, with a moving end
 
@@ -103,8 +103,9 @@ R being the linear pull at the end. As a function of q_K the held stretch force 
 solution again.
 
 **The sub-steps of a strike** (one tension per sub-step). The proof does not carry over: from the second sub-step on two
-candidate motions no longer start from the same state. Tested instead: 1.6 million random states with K from 2 to 8 and
-60,000 pairs under a hammer showed no second solution and no falling answer. Within one sub-step, with the bridge's speed given, the proof
+candidate motions no longer start from the same state. Tested instead: 1.6 million random states of a string without its
+hammer, K from 2 to 8, and 60,000 pairs under a hammer, K from 2 to 5, showed no second solution and no falling answer. (A search that was free to make
+the end's own mass far smaller than a real string's found one falling answer, with the cap.) Within one sub-step, with the bridge's speed given, the proof
 does hold; what is open is only the K of them together with the bridge.
 
 Checked: `t1_monotone.py` (J against differences; (4.1) on 200,000 cases; pairs; the cap on 1,000,000 cases).
@@ -130,8 +131,8 @@ w_n / sqrt(kappa_n)). Then h_n = y0_n, S = 1/2 sum q_n^2, and the loop reads no 
 ## 6. The string's own equation, and its bridge
 
 The unknown tension solves one scalar equation, t = tau_bar(S, S+(t; F, delta)). S+ falls slightly as t rises:
-dS+/dt = -(T/2) sum kappa_n q+_n h_n rho_n qbar_n, so a fixed-point step contracts by about 2 t <(T/4) h_n>: 3e-6 to
-1e-4 at ff (`t4_contraction.py`).
+dS+/dt = -(T/2) sum kappa_n q+_n h_n rho_n qbar_n, so a fixed-point step contracts by about 2 t <(T/4) h_n>: 7e-6 to
+2e-4 at ff (`t4_contraction.py`).
 
 A pass over the modes at a predicted tension t^ gives, for each string,
 
@@ -165,7 +166,7 @@ the cap m = c/2. Where the cap cuts between S and S+, with S_m = tau_max / c,
 and past it m = 0. With c/2 used there too, the alternation of contact and tension overshoots when a very loud string meets a stiff felt, and
 on some of the highest keys, at three times the physical force and 85 m/s or at ten times and 50 m/s, it never came to rest. That was the
 one way in which the check of round 2 could break the scheme; with the m above all of its scenes, and 4,000 more of the same kind
-(`m22_corner.txt`), settle within eight passes.
+(`m22_corner.txt`), settle within nine passes.
 
 **The constants C.** C_bb = (T/4) sum M_qb^2 y0 h rho depends on the state through the tension alone, since y0, h and M_qb
 are data: expanded in t it is sum_k M_k (-t)^k with M_k = (T/4)^(k+1) sum M_qb^2 y0 h^(k+1) from plan time, and Q_bb = (T/2)
@@ -177,8 +178,8 @@ ringing string could never settle. For a ringing string's first pass B is taken 
 first order in t - t^ for it, (T/2) |delta/T| 3.42 K_b sqrt(S + S+) |t - t^| with K_b = [sum M_qb^2 h^2 z^2 / kappa]^(1/2).
 
 **Why few passes.** With the slopes A' the error of a pass at t^ is of second order in t - t^, and the end's motion moves S
-only by its small share u_b^2/(2L) and through delta. The loop gain through the bridge is about 1e-5, through a stiff
-contact 1e-3 to 1e-2. So one pass and two bridge solves settle a ringing string to 1e-13 of its energy per step.
+only by its small share u_b^2/(2L) and through delta. So little comes back round the loop through the bridge or
+through a stiff contact, and one pass with one or two bridge solves settles a ringing string to 1e-13 of its energy per step (`m14_acceptance.txt`).
 
 ## 7. When a step is accepted
 
@@ -286,25 +287,25 @@ e = -c (speed under the felt). The pass runs at a predicted effort e^, and with 
 
 the new sums being those above with w_d in place of one w or of both. e follows from F and t by one division, so the hammer's contacts are
 solved as before. The bound gains the felt's speed error times (|e| + c times that error) h. The end feels (psi_d - sum c_n w_d,n) e. At
-6 m/s, from A0 to C6, with the damper at a quarter and at its full weight, this gives the iterated solution to 2e-8 of the loudest partial, the strings' energy after
-the blow to 0.02 dB of a computation at 384 kHz, and asks for no further runs (`m23_damped_blow.txt`). The one-pass form of keys without sub-steps has no such port. They
+6 m/s, from A0 to C6, with the damper at a quarter and at its full weight, this gives the iterated solution to 6e-9 of the loudest partial, the strings' energy after
+the blow to 0.03 dB of a computation at 384 kHz, and asks for no further runs (`m23_damped_blow.txt`). The one-pass form of keys without sub-steps has no such port. They
 take a blow on a damped string in this form, with K = 1.
 
 **The bridge.** The K sub-steps are run at a guess of vh, extrapolated from the last samples. The bridge is then solved with
 today's constants: it is told R + Z_K d_delta, R the strings' own reaction at the guess. The sub-steps are run again at the bridge's
 answer, from the forces and tensions of the run before. The string's end and the bridge use the same vh, so all that is lost is the
 work on the difference between what the bridge was told and what the strings now say, |R_own - R_told| |vh| T. The sample is taken
-when that is under half the tolerance; else the bridge is solved again. At 6 m/s this takes 2.0 runs a sample on G2 and up to 2.7
-on C7 (`m17_blow.txt`, `m19_touch.txt`); a string without the force takes two.
+when that is under half the tolerance; else the bridge is solved again. At 6 m/s this takes 2.0 runs a sample on G2 and up to 2.6
+on C7 (`m14_acceptance.txt`, `m19_touch.txt`); without the force it takes two, on C8 2.4.
 
 **How a push reaches the bridge within the sample.** Through the tension: dt = (c/2) dS, dS = (h/2) B dF, and dt pulls at the
-bridge with the string's slope there. At ff this is under 0.0005 % of the push up to F#2, 0.003 % on C4 and 0.6 % on C8; the
+bridge with the string's slope there. At ff this is under 0.0005 % of the push up to F#2, 0.002 % on C4 and 0.6 % on C8; the
 bridge's speed reaches the strike point by the same shares (`m19_touch.txt`). It is what remains to be iterated if ADR-0016's
 added partial takes the linear share away.
 
 **A chord.** Keys struck together each make their runs at the same guess, the bridge is solved for all, and the runs are repeated until every
-key's own reaction is within its own tolerance. On one point of the bridge, ten notes from C2 to E5 need 2.8 runs a sample, the ten highest
-keys 3.1, and never more than four (`m26_chord_blow.txt`).
+key's own reaction is within its own tolerance. On one point of the bridge, ten notes from C2 to E5 need 2.7 runs a sample, the ten highest
+keys 2.9, and never more than four (`m26_chord_blow.txt`).
 
 **A damper on a ringing string** (`step_ringd1.inc`). The felt is a dashpot, e_j = -c x (speed under the felt) in every sub-step, at
 the point psi_d. On the collapsed map its K efforts are K more unknowns for each direction (ADR-0002 6.6): each moves the free end of
@@ -327,7 +328,8 @@ d omega / dt = cos^2 x kappa' / (2 m W). The string has kappa / (2 m omega). The
 
 With kappa' = kappa the partial's pitch moves by x cos^3 x / sin x of what it should: 0.99 at 1 kHz, 0.91 at 4 kHz, 0.68
 at 8 kHz, 0.15 at 16 kHz, at 48 kHz. With (9.1) S reads a mode of energy E too high by 2x / sin 2x (1.05 at 4 kHz), which
-matters little because S lives in the low partials: the mean tension comes out 0.05% (A0) to 0.24% (C5) high at 48 kHz.
+matters little because S lives in the low partials: the mean tension comes out 0.04% (C3) to 0.24% (C5) high at 48 kHz, and
+1.6% on C7, whose strings here make one step a sample (`m2_free.txt`).
 The step stays energy exact and has one solution for any kappa' >= 0.
 
 This is the answer to a tension that changes slowly. The part of the tension that swings at twice a partial's own frequency,
@@ -343,16 +345,16 @@ first order in t, d(omega T) = sin(2x) t kappa' / (2 m W^2). The string has T t 
 
 which is (9.1) at K = 1.
 
-With losses both are right to second order in sigma T: within 6e-7 of the shift for the proposed ones, on 22 keys
-(`t6_weights.txt`; without losses to rounding). While a control moves the pitch (ADR-0013, proposed) a mode keeps its
+With losses both are right to second order in sigma T: on 22 keys within 2e-7 of the shift at the plan's pitch, and within 2e-6
+after a control has moved it by up to an octave (`t6_weights.txt`; without losses to rounding). While a control moves the pitch (ADR-0013) a mode keeps its
 mass, so the same formulas hold with the x_n of the moment. They are taken at control ticks, and the change of V(S) is
 booked. With the plan's weights kept, a partial at 16 kHz would follow the tension by 22% too much or too little after a
 move of a hundred cents, and hardly at all after an octave up.
 
 **A sub-stepped key has two sets.** While the hammer is on its strings the force acts in every sub-step, and the
 weights are (9.1) with x at T/K. When the strings ring they are (9.2). With (9.2) in both phases C7's partials between
-8 and 16 kHz come out of a 6 m/s blow 2.0 dB rms off, with a set for each phase 0.95, as without the force (0.88;
-`m17_blow.txt`). S is made of the weights, so V(S) jumps when the set changes: at 6 m/s by at most 1.4e-4 of what the
+8 and 16 kHz come out of a 6 m/s blow 1.9 dB rms off, with a set for each phase 0.90, as without the force (0.92;
+`m17_blow.txt`). S is made of the weights, so V(S) jumps when the set changes: at 6 m/s by at most 1.6e-4 of what the
 strings hold, at a first blow or at a second one on the ringing string (`m28_weights_jump.txt`); at blow after blow of
 up to 100 m/s with up to ten times the force by at most 11% (`m9_fuzz.txt`). The jump is booked in the audit, like the
 gate's (section 11), and the predictor's history is shifted with the tension.
@@ -395,43 +397,56 @@ theta = Theta cos(kx), k = n pi / L, exactly. Per partial
 
     (a - w^2)(b - w^2) = (kGA k)^2 / (mu I_r),   a = (T0 + kGA) k^2 / mu,   b = (EI k^2 + kGA) / I_r,
 
-whose lower root is the partial (the upper one starts at 125 kHz on A0 and in the megahertz on plain strings).
+whose lower root is the partial (the upper one starts at 121 kHz on A0 and in the megahertz on plain strings).
 Theta / U = mu (a - w^2) / (kGA k). The modal mass is (L/2)(mu + I_r (Theta/U)^2). M_qb,n is unchanged, because integral cos = 0;
 M_bb = mu L/3 + I_r / L.
 
 ## 13. Losses
 
-sigma_n = R / (2 mu) + (omega_n/2) [ delta_b s_n + delta_t(omega) s_n + 1/Q_d + delta_w (1 - s_n) + 1/Q_e ],
+sigma_n = R / (2 mu) + (omega_n/2) [ delta_b s_n + delta_t(omega) s_n + 1/Q_d + delta_w (1 - s_n) ] + (T0/L) (1 + B n^2) omega_n e,
 s_n = B n^2 / (1 + B n^2) the bending's share of the partial's stiffness, R = 2 pi eta + 2 pi d sqrt(pi eta rho f) the
 air's drag per length and speed on a cylinder of diameter d (Stokes), delta_t Zener's thermoelastic loss of a round rod
 bending, Q_d the dislocations' (frequency independent), delta_w the rubbing of the winding (wound strings only). This is
 Valette's law as Pate, Le Carrou and Fabre (JASA 135, 2014) write it, plus two terms. The winding's form (a loss factor on the
 tension's share, the same at every frequency) is the one Woodhouse fits to measured guitar strings (Acta Acustica 90, 2004).
-Q_e stands for what the string's ends take, at its pins and in the felts beside them, until milestone 10 models that.
 
-Constants proposed: Q_d = 20,000, delta_b = 5e-4, delta_w = 5e-5, Q_e = 20,000.
+**The ends.** Let what holds the string answer a force with a speed Y times the force. Partial n, q sin(n pi x / L), pulls at an end with
+T0 q' - EI q''' = T0 (n pi / L) (1 + B n^2) q, and its mean energy is T0 (n pi / L)^2 (1 + B n^2) L |q|^2 / 4. The end takes the power
+Re Y |force|^2 / 2. Half the ratio of the two is the decay rate,
+
+    sigma_n = (T0 / L) (1 + B n^2) Re Y,
+
+which is also what the bridge takes with the soundboard's Y. A pin in hard wood or a brass stud is a stiff spring k with a loss factor eta,
+so Y = i omega / (k (1 + i eta)) and Re Y = omega eta / k for small eta. Both ends together: e = the sum of eta / k. The shares of
+the first partial's own loss: 10% on A0, 14% on C4, 42% on C6, 77% on C8.
+
+Constants: Q_d = 20,000, delta_b = 3e-4, delta_w = 5e-5, e = 1.0e-8 m/N.
 
 The wire's (`t3_losses.py`, Weinreich's string, and `t7_measured_string.py`). The second takes the 20 decay rates that Ege and
 Chaigne (2007) read off a piano string between massive ends. Their table and figure give no diameter; the partials'
 inharmonicity, B = 3.2e-4, gives 0.58 mm. Every rate is an upper bound for the string's own, because the ends lose too, at 2.4 and
 at 11.7 kHz many times as much. The lowest ones, partials 9, 4 and 1, allow delta_b = 1.3e-3 at most with Q_d = 20,000, 1.0e-3 with
-17,500, and nothing any more below about 15,000. With Q_d = 20,000 and delta_b = 5e-4 the law stays under all 20, by 18, 12 and 16%
+17,500, and nothing any more below about 15,000. With Q_d = 20,000 and delta_b = 3e-4 the law stays under all 20, by 23, 13 and 16%
 at those three.
 
-The ends' and the bending's (`t8_two_pianos.py`). The decay rates of 1,511 partials of one piano over its 88 notes (Cheng, Dixon and
-Mauch, ICASSP 2015), against ours on the full board, each unison tuned unevenly (ADR-0006 section 6). Sorted by s_n, below 0.003 |
-to 0.01 | 0.03 | 0.06 | 0.12 | above, the median of ours over theirs, and how far a single partial is off (median, as a factor), with
-1/Q_d + 1/Q_e = 1/10,000:
+The ends' and the bending's (`t8_two_pianos.py`, `t9_ends.py`). The decay rates of 1,511 partials of one piano over its 88 notes (Cheng,
+Dixon and Mauch, ICASSP 2015) and the ring times of five notes of a Yamaha grand (Lehtonen and others, 2007), against ours on the full
+board, the median over twelve drawn tables of uneven unisons (ADR-0006 section 6). Ours over theirs: the decay below 1.6 kHz, to 3.2, to
+6.4; the ring time; the typical miss of these four; then the decay by region, A0 to B2 | C3 to B4 | C5 to B6 between 1 and 2.5 kHz, and
+C7 to C8 between 2.5 and 5 kHz.
 
-    delta_b = 1.0e-3    0.81  0.93  0.91  1.16  1.55  1.46    1.76
-    delta_b = 5e-4      0.81  0.93  0.89  1.10  1.30  1.17    1.70
-    delta_b = 2e-4      0.81  0.93  0.88  1.04  1.20  1.01    1.69
+    delta_b   Q       e          <1.6   3.2   6.4   ring   miss     A0-B2  C3-B4  C5-B6  C7-C8
+    3e-4      20,000  0          0.88  0.94  0.83   1.11    14%     1.11   0.92   0.70   0.38
+    5e-4      14,000  0          0.96  1.09  1.04   1.05     7%     1.27   1.03   0.78   0.43
+    3e-4      20,000  1.0e-8     0.94  1.03  1.01   1.01     5%     1.19   0.99   0.90   0.83
+    5e-4      20,000  1.0e-8     0.96  1.10  1.15   1.00     9%     1.25   1.04   0.90   0.83
+    3e-4      20,000  0.6e-8     0.91  1.00  0.95   1.05     7%     1.16   0.96   0.83   0.62
+    3e-4      20,000  2.0e-8     0.99  1.11  1.24   0.92    14%     1.25   1.06   1.08   1.40
+    3e-4      14,000  1.0e-8     1.00  1.13  1.16   0.95    10%     1.28   1.06   0.94   0.87
 
-So 1.0e-3 is too much, and nothing tells the two smaller values apart. 5e-4 is the one nearer to the middle of what is published.
-With 1/20,000 for both the first partials of five notes of a Yamaha grand (Lehtonen and others, 2007) ring 1.30 times as long as they
-should, with 1/10,000 1.16 times, with 1/8,000 1.10; the whole notes 1.10, 0.96 and 0.91 times. What bending does not explain, the 0.8
-at small s_n, is there on low partials, where the bridge takes most.
+In the second row the ends take the same share of every cycle on every string. An end that resists without a spring (Re Y constant) leaves
+the top octave at half the measured rate too. What no row mends, C3 to B4 below 1 kHz at 0.65 of the measured rate, is there where the
+bridge takes most.
 
-With the unisons tuned +1, 0 and -1 cent, as the engine had them, the same comparison favours the same constants (0.77 to 1.28 with 5e-4,
-0.77 to 1.52 with 1.0e-3), but it is not to be trusted: all partials then beat with one pattern in f t, whose first gap, at 577 Hz s,
-lies inside the two seconds measured for every partial above 290 Hz.
+With the unisons tuned +1, 0 and -1 cent, as the engine had them, the comparison is not to be trusted: all partials then beat with one
+pattern in f t, whose first gap, at 577 Hz s, lies inside the two seconds measured for every partial above 290 Hz.
