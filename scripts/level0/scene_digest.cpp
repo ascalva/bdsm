@@ -433,6 +433,11 @@ class Hasher {
       d_.add(au.parametric_work);
     }
     d_.label("contacts");
+    // A tree with the live set (ADR-0003 4.4) poses no problem for a contact that cannot close: the two
+    // fields that describe it filled in as a solve over every contact leaves them, so that the trees' digests
+    // are of the same values. No step reads them.
+    if constexpr (requires { const_cast<pm::Cluster<T>&>(c).complete_idle_contacts(); })
+      const_cast<pm::Cluster<T>&>(c).complete_idle_contacts();
     for (int k = 0; k < c.contacts(); ++k) {
       const pm::ContactState& cs = c.contact_state(k);
       d_.add(cs.force);

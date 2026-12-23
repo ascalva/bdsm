@@ -407,6 +407,7 @@ Status Cluster<T>::substep_prepare() noexcept {
     if (Status st = f.prepare(); st != Status::ok) return st;
     f.committed_dash_ = true;
     f.owner_ = this;
+    f.build_live_set();  // none of its own while it is held: the group has its bound (cluster_live.hpp)
     hold_group(g);
     // 2. Each contact's string terms: group string, interior port and coefficient (its bank terms,
     //    the hammer's, stay in the fast cluster's row).
