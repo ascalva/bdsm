@@ -368,6 +368,10 @@ waits for nobody. The new plan is bound to the pool before it lands, without wai
 
 ### 4.6 Prepared versions
 
+*Amended 2026-12-23 by ADR-0008 (5.3; not built yet):* the states of the lid stay prepared versions of the board, as this
+section says, but they take over in a single step and not on the lever. The board is the same under every lid, so the
+place of its parts and their momentum carry over exactly.
+
 A plan may hold several versions of its board: a material in steps; later the lid closed, half open and open, once
 the air under it acts on the board (ADR-0008). Their matrices are ready, because by section 1's rule nothing that
 happens while playing makes them stale, and so are the weights of their mics. The memory for each is the board's:
