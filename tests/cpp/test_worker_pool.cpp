@@ -91,6 +91,7 @@ using pm::engine::StubPiano;
 using pm::plugin::kMostThreads;
 using pm::plugin::parse_test_pool;
 using pm::plugin::parse_threads;
+using pm::plugin::parse_threads_read;
 using pm::plugin::plan_for;
 using pm::plugin::PoolKind;
 using pm::plugin::PoolPlan;
@@ -128,8 +129,8 @@ constexpr double kPatienceS = kSlow == 1.0 ? 30.0 : 50.0;
 // The settings, and the plan
 // ===========================================================================================================
 
-// Claim: a text is a preference or a test mode exactly in the forms thread_settings.hpp names, in any case
-// and with spaces around it, and nothing else is.
+// Claim: a text is a preference, a time to read it or a test mode exactly in the forms thread_settings.hpp
+// names, in any case and with spaces around it, and nothing else is.
 TEST_CASE("thread settings: what each text means", "[worker_pool][settings]") {
   CHECK(parse_threads("off") == ThreadPreference{Mode::off, 0});
   CHECK(parse_threads("1") == ThreadPreference{Mode::off, 0});
@@ -140,6 +141,11 @@ TEST_CASE("thread settings: what each text means", "[worker_pool][settings]") {
   for (const char* text : {"", " ", "0", "9", "02", "2.0", "-2", "on", "auto 2", "two", "10"}) {
     INFO('"' << text << '"');
     CHECK_FALSE(parse_threads(text).has_value());
+  }
+  CHECK((parse_threads_read("start") == false && parse_threads_read(" Live ") == true));
+  for (const char* text : {"", "on", "off", "auto", "true", "1", "live start"}) {
+    INFO('"' << text << '"');
+    CHECK_FALSE(parse_threads_read(text).has_value());
   }
   CHECK(parse_test_pool("offline:2") == TestPool{Test::offline, 2});
   CHECK(parse_test_pool("REALTIME:8 ") == TestPool{Test::realtime, 8});
@@ -154,32 +160,42 @@ TEST_CASE("thread settings: what each text means", "[worker_pool][settings]") {
 
 // Claim: the environment wins over the file; a source that says nothing, or nothing that can be understood,
 // is passed over, and the latter named, with what could have stood there; with no source at all the
-// preference is automatic and no test mode is on.
+// preference is automatic, read at a prepare only, and no test mode is on.
 TEST_CASE("thread settings: which source wins", "[worker_pool][settings]") {
   const ThreadSettings none = resolve({}, {}, "PM_PIANO");
   CHECK(none.threads == ThreadPreference{});
   CHECK(none.threads.mode == Mode::automatic);
   CHECK(none.test == TestPool{});
+  CHECK_FALSE(none.live);
   CHECK((none.report_dir.empty() && none.complaint.empty()));
-  const ThreadSettings both = resolve({"3", "", "/env"}, {"off", "offline:2", "/file"}, "PM_PIANO");
+  const ThreadSettings both =
+      resolve({"3", "", "", "/env"}, {"off", "live", "offline:2", "/file"}, "PM_PIANO");
   CHECK(both.threads == ThreadPreference{Mode::count, 3});
+  CHECK(both.live);
   CHECK(both.test == TestPool{Test::offline, 2});
   CHECK(both.report_dir == "/env");
   CHECK(both.complaint.empty());
-  CHECK(resolve({"", "offline:2", ""}, {"", "realtime:3", ""}, "").test == TestPool{Test::offline, 2});
-  CHECK(resolve({"", "off", ""}, {"", "realtime:3", ""}, "").test == TestPool{});  // "off" says something
-  const ThreadSettings odd = resolve({"many", "offline", ""}, {"2", "realtime:9", "/file"}, "PM_PIANO");
+  CHECK_FALSE(resolve({"", "start", "", ""}, {"", "live", "", ""}, "").live);
+  CHECK(resolve({"", "", "offline:2", ""}, {"", "", "realtime:3", ""}, "").test ==
+        TestPool{Test::offline, 2});
+  CHECK(resolve({"", "", "off", ""}, {"", "", "realtime:3", ""}, "").test ==
+        TestPool{});  // it says something
+  const ThreadSettings odd =
+      resolve({"many", "yes", "offline", ""}, {"2", "live", "realtime:9", "/file"}, "PM_PIANO");
   CHECK(odd.threads == ThreadPreference{Mode::count, 2});  // the environment's was no setting
+  CHECK(odd.live);                                         // nor was this
   CHECK(odd.test == TestPool{});                           // neither was
   CHECK(odd.report_dir == "/file");
   CHECK(odd.complaint ==
         "PM_PIANO_THREADS \"many\" is passed over: it is none of auto, off, 2 to 8; "
+        "PM_PIANO_THREADS_READ \"yes\" is passed over: it is none of start, live; "
         "PM_PIANO_TEST_POOL \"offline\" is passed over: it is none of offline:N, realtime:N, "
         "realtime-normal:N (N from 1 to 8), off; "
         "the settings' test_pool \"realtime:9\" is passed over: it is none of offline:N, realtime:N, "
         "realtime-normal:N (N from 1 to 8), off");
-  CHECK(resolve({}, {"on", "", ""}, "PM_PIANO").complaint ==
-        "the settings' threads \"on\" is passed over: it is none of auto, off, 2 to 8");
+  CHECK(resolve({}, {"on", "always", "", ""}, "PM_PIANO").complaint ==
+        "the settings' threads \"on\" is passed over: it is none of auto, off, 2 to 8; "
+        "the settings' threads_read \"always\" is passed over: it is none of start, live");
 }
 
 // Claim: the plan of thread_settings.hpp's overview, on five machines: "auto" is one cluster's cores with one
@@ -774,6 +790,91 @@ TEST_CASE("worker pool: under auto a light block wakes nobody", "[worker_pool][r
   CHECK(r.ready == r.plan.participants - 1);
   CHECK(r.blocks == 201);
   CHECK(r.wakes == 0);
+  CHECK(x.same_as_serial());
+}
+
+// Claim: a choice that prefer() takes while an instance plays holds from the next block on, on either pool:
+// fewer participants, one for "off", a count in light blocks too, "auto" as a ceiling once more; and never
+// more than the last prepare made workers for. No worker is made, stopped or replaced for it; the report says
+// what is allowed now and what a prepare would give; and the next prepare goes by the settings it reads.
+// Method: the stub, whose light blocks take one participant under a ceiling and every one of a count; the
+// choices one after the other, between two blocks.
+TEST_CASE("worker pool: a choice read while it plays holds from the next block on",
+          "[worker_pool][live][realtime][tsan]") {
+  const int p = up_to(3);
+  if (p < 2) SKIP("too few performance cores for a pool");
+  for (const bool offline : {true, false}) {
+    if (!offline && !realtime_granted()) continue;
+    INFO((offline ? "a render to a file" : "a live host"));
+    Instance<> x;
+    x.offline = offline;
+    x.settings = threads(p);
+    AudioThread host(offline ? ThreadClass::interactive : ThreadClass::realtime);
+    pmtest::Watchdog wd = watch("a choice read live", x);
+    x.prepare();
+    host.run([&] { x.block(); });
+    REQUIRE(x.pool.poll());
+    CHECK(settled(x, host, 5, p) == p);
+    const auto workers = [&] {
+      std::vector<pthread_t> all;
+      const auto of = [&all](auto& pool) {
+        for (int w = 1; w <= pool.workers(); ++w) all.push_back(pool.handle(w));
+      };
+      offline ? of(x.pool.offline()) : of(x.pool.realtime());
+      return all;
+    };
+    const std::vector<pthread_t> before = workers();
+    REQUIRE(before.size() == static_cast<std::size_t>(p - 1));
+    std::uint64_t changes = 0;
+    // `want` participants of a light block, `allowed` and `wanted` in the report.
+    const auto after = [&](const ThreadPreference& choice, int want, int allowed, int wanted) {
+      INFO("choice " << static_cast<int>(choice.mode) << ", " << choice.count);
+      x.pool.prefer(choice);
+      CHECK(settled(x, host, 5, want) == want);
+      const PoolReport r = x.pool.report();
+      CHECK((r.allowed == allowed && r.wanted == wanted && r.changes == ++changes));
+      CHECK((r.plan.participants == p && r.workers == p - 1 && r.ready == p - 1));
+      CHECK(workers() == before);
+    };
+    const int most = most_here();
+    const int automatic = plan_for(ThreadSettings{}, pm::pools::read_topology(), offline).participants;
+    after({Mode::off, 0}, 1, 1, 1);
+    after({Mode::count, 2}, 2, 2, 2);
+    after({Mode::automatic, 0}, 1, std::min(p, automatic), automatic);
+    after({Mode::count, kMostThreads}, p, p, most);
+    x.pool.prefer({Mode::count, kMostThreads});  // as before: no change
+    CHECK(x.pool.report().changes == changes);
+    CHECK(x.same_as_serial());
+    x.settings = threads(2);
+    x.prepare();
+    host.run([&] { x.block(); });
+    REQUIRE(x.pool.poll());
+    CHECK(settled(x, host, 5, 2) == 2);
+    const PoolReport r = x.pool.report();
+    CHECK((r.allowed == 2 && r.wanted == 2 && r.plan.participants == 2 && r.changes == changes));
+    CHECK(x.same_as_serial());
+  }
+}
+
+// Claim: an instance prepared for one thread has nobody to wake for a larger choice until its next prepare,
+// and a test mode keeps its own count whatever is chosen. Method: both, a choice of more in each.
+TEST_CASE("worker pool: a choice that needs a prepare, and one in a test mode", "[worker_pool][live][tsan]") {
+  Instance<> x;
+  pmtest::Watchdog wd = watch("a choice that changes nothing", x);
+  x.settings = threads(1);
+  x.prepare();
+  REQUIRE(x.kind == PoolKind::none);
+  const ThreadPreference two{Mode::count, 2};
+  x.pool.prefer(two);
+  CHECK(x.block() == 0);  // no block of a pool's
+  PoolReport r = x.pool.report();
+  CHECK((r.allowed == 1 && r.wanted == up_to(2) && r.changes == 1 && r.workers == 0));
+  x.settings = test_mode(Test::offline, 3);
+  x.prepare();
+  x.pool.prefer(two);
+  CHECK(x.blocks(5) == 3);
+  r = x.pool.report();
+  CHECK((r.allowed == 3 && r.wanted == 3 && r.changes == 1 && r.full == 5));
   CHECK(x.same_as_serial());
 }
 
@@ -1499,6 +1600,19 @@ TEST_CASE("thread reports: what the log is told", "[worker_pool][report]") {
   b.serial = true;
   b.workers = 0;
   CHECK(news(a, b) == "prepared on a real-time thread: one thread until the next prepare (1 so far)");
+  b = a;  // the settings, read again while it plays
+  b.changes = 1;
+  b.allowed = b.wanted = 2;
+  CHECK(news(a, b) == "threads: 2 from now on, as the settings have changed");
+  PoolReport more = b;
+  more.changes = 2;
+  more.allowed = 4;
+  more.wanted = 6;
+  CHECK(news(b, more) == "threads: 4 from now on, as the settings have changed (6 after the next prepare)");
+  more.prepares = 2;  // and prepared since: the plan says it
+  more.plan.participants = 6;
+  more.workers = 5;
+  CHECK(news(b, more) == "threads: 6");
   b = a;
   b.mismatches = 1;
   b.turned = 5;
@@ -2156,8 +2270,12 @@ TEST_CASE("worker pool: the interval's width caps the count", "[worker_pool][rea
     REQUIRE(x.pool.poll());
     const int want = test ? 3 : 2;
     CHECK(settled(x, host, 5, want) == want);
-    const PoolReport r = x.pool.report();
+    PoolReport r = x.pool.report();
     CHECK((r.blocks >= 6 && r.narrowed == r.blocks && r.groups.width == 2));
+    x.pool.prefer({Mode::count, 2});  // no more than the interval's: nothing to narrow, but in a test mode
+    host.run([&] { x.block(); });
+    const PoolReport now = x.pool.report();
+    CHECK((now.blocks == r.blocks + 1 && now.narrowed == r.narrowed + (test ? 1U : 0U)));
     CHECK(x.same_as_serial());
   }
 }
@@ -2330,9 +2448,10 @@ TEST_CASE("worker pool: a warm interval costs one wake a period, and is off",
 
 // Claim: an instance that is prepared, released, played, watched and told other things in any order never
 // hangs and always renders the serial samples, with the three threads of worker_pool.hpp's overview at it at
-// once. Method: for a few seconds a message thread polls and reports without a pause, while on random draws
-// this thread, or the host's, prepares (the preference, the test mode, live or to a file), releases and
-// delivers workgroups (macOS), and the host's (a real-time one or an ordinary one) plays.
+// once. Method: for a few seconds a message thread polls, reports and now and then changes the user's choice,
+// without a pause, while on random draws this thread, or the host's, prepares (the preference, the test mode,
+// live or to a file), releases and delivers workgroups (macOS), and the host's (a real-time one or an
+// ordinary one) plays.
 TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
   const char* const env = std::getenv("PM_POOL_FUZZ_S");
   const double seconds = env != nullptr ? std::atof(env) : 2.0;
@@ -2355,12 +2474,17 @@ TEST_CASE("worker pool: a random life", "[worker_pool][fuzz][tsan]") {
   std::atomic<bool> running{true};
   std::atomic<int> polls{0};
   std::thread message([&] {
+    std::mt19937 choices(3);
     for (PoolReport told; running.load(); ++polls) {
       (void)x.pool.poll();
       const PoolReport now = x.pool.report();
       (void)pm::plugin::news(told, now);
       (void)x.pool.complaint();
       told = now;
+      if (choices() % 8 == 0) {                         // last, so that a prepare may come right after it
+        const int n = static_cast<int>(choices() % 5);  // off, 2 to 4, or auto
+        x.pool.prefer(n == 0 ? ThreadPreference{} : threads(n).threads);
+      }
       std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
   });

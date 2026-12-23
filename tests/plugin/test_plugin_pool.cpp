@@ -348,6 +348,149 @@ TEST_CASE("PM Piano's threads: the user's file, and the environment before it", 
   CHECK(h.settings.file().loadFileAsString() == before);
 }
 
+// Claim: with threads_read = live the timer looks at the user's file while the instance plays, and a change
+// of `threads` holds from the next block on, with no prepare: fewer threads, one, as many as before; more
+// than the last prepare made wait for the next. Without the entry, or with "start", a change waits for the
+// next prepare. Read live, nothing else in the file counts before then, not even threads_read; a file that is
+// gone means "auto"; one that cannot be read changes nothing, and the log names it once, if it is still there
+// at a second look; a text that is no setting counts as at a prepare. A choice in the environment stays. The
+// samples are the same throughout. Method: a render to a file, whose pool every caller may use and no rule
+// lowers; a look at the file half a second after each change, and once JUCE's own timer.
+TEST_CASE("PM Piano's threads: a setting read while it plays", "[plugin][pool]") {
+  const int most = plan_of("8", true).participants;
+  if (most < 2) SKIP("too few performance cores for two threads");
+  const int high = std::min(3, most);  // two settings, one thread apart, and their texts
+  const int low = high - 1;
+  const char* const high_text = high == 3 ? "3" : "2";
+  const char* const low_text = high == 3 ? "2" : "off";
+  const int automatic = std::min(high, plan_of("auto", true).participants);
+  Log log;
+  Hosted h;
+  h.proc->setNonRealtime(true);
+  pmtest::Watchdog wd = watch("a setting read live", h);
+  // A look, once the last one is long enough ago, and a block; the participants allowed then.
+  const auto look = [&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    wd.tick();
+    (void)h.proc->watch_threads();
+    h.block();
+    return h.report().allowed;
+  };
+  const auto live = [&](const char* threads) { h.settings.write(threads, {}, {}, "live"); };
+  const auto by_hand = [&](const juce::String& text) { REQUIRE(h.settings.file().replaceWithText(text)); };
+  const auto entry = [](const char* name, const char* text) {
+    return juce::String("<VALUE name=\"") + name + "\" val=\"" + text + "\"/>";
+  };
+  const auto file = [&](const juce::String& entries) { by_hand("<PROPERTIES>" + entries + "</PROPERTIES>"); };
+
+  for (const char* when : {"", "start"}) {
+    INFO("threads_read = " << when);
+    h.settings.write(high_text, {}, {}, when);
+    h.prepare();
+    live("off");
+    CHECK(look() == high);
+    CHECK(h.report().changes == 0);
+  }
+  h.prepare();  // "off", read live
+  CHECK(h.report().plan == plan_of("off", true));
+  live(high_text);
+  CHECK(look() == 1);  // there is no pool: more threads need a prepare
+  CHECK((h.report().wanted == high && h.report().workers == 0));
+  h.prepare();
+  CHECK(h.report().plan == plan_of(high_text, true));
+  (void)h.proc->watch_threads();
+  CHECK(log.take().find("nobody reads") == std::string::npos);  // threads_read is an entry like the others
+  h.block();
+  CHECK((h.report().full == 1 && h.report().blocks == 1));
+  live(low_text);
+  CHECK(look() == low);
+  CHECK((h.report().full == 1 && h.report().blocks == 2));  // that block had one thread fewer
+  CHECK(log.take() ==
+        "PM Piano: threads: " + std::to_string(low) + " from now on, as the settings have changed\n");
+  CHECK((h.report().workers == high - 1 && h.report().prepares == 4));
+  live("off");
+  CHECK(look() == 1);
+  file(entry("threads", "8"));  // more than there are; and no threads_read any more: read live all the same
+  CHECK(look() == high);
+  CHECK(h.report().full == 2);
+  CHECK((h.report().wanted == most && h.report().plan.participants == high));
+  CHECK((log.take().find("(" + std::to_string(most) + " after the next prepare)") != std::string::npos) ==
+        (most > high));
+  file(entry("threads", low_text) + entry("test_pool", "offline:2") + entry("nobody", "reads this"));
+  CHECK(look() == low);
+  CHECK(h.report().test == pm::plugin::TestPool::Mode::none);
+
+  // Files that are no settings, whole or half written.
+  (void)log.take();
+  for (const char* odd : {"threads = 3", ""}) {
+    INFO("the file: " << odd);
+    by_hand(odd);
+    CHECK(look() == low);
+    CHECK(log.take().empty());
+    CHECK(look() == low);
+    CHECK(log.take().find("the settings cannot be read: ") != std::string::npos);
+    CHECK(look() == low);
+    CHECK(log.take().empty());  // said once
+  }
+  const char* const half = "<PROPERTIES><VALUE name=\"threads\" va";
+  by_hand(half);
+  CHECK(look() == low);
+  file(entry("threads", high_text));  // and now it is whole
+  CHECK(look() == high);
+  CHECK(log.take().find("cannot be read") == std::string::npos);
+  by_hand(half);  // seen before, but a whole one has come since: this is a new one, half written
+  CHECK(look() == high);
+  CHECK(log.take().empty());
+  file(entry("threads", "off"));
+  CHECK(look() == 1);
+  (void)log.take();
+  file(entry("threads", "many"));  // passed over: "auto"
+  CHECK(look() == automatic);
+  CHECK(log.take().find("the settings' threads \"many\" is passed over") != std::string::npos);
+  CHECK(look() == automatic);
+  CHECK(log.take().empty());
+  file(entry("threads", "off"));
+  CHECK(look() == 1);
+  h.settings.file().deleteFile();
+  CHECK(look() == automatic);
+  live("many");  // what a prepare has named, no look names again
+  h.prepare();
+  (void)h.proc->watch_threads();
+  CHECK(log.take().find("the settings' threads \"many\" is passed over") != std::string::npos);
+  (void)look();
+  CHECK(log.take().empty());
+
+  // The environment wins; and JUCE's timer looks by itself, about twice a second.
+  live(high_text);
+  {
+    const Environment threads("PM_PIANO_THREADS", low_text);
+    h.prepare();
+    const std::uint64_t changes = h.report().changes;
+    live(low == 1 ? high_text : "off");
+    CHECK(look() == low);
+    CHECK((h.report().plan == plan_of(low_text, true) && h.report().changes == changes));
+  }
+  live(high_text);
+  {
+    const Environment read("PM_PIANO_THREADS_READ", "start");
+    h.prepare();
+    live(low_text);
+    CHECK(look() == high);
+  }
+  live(high_text);
+  h.prepare();
+  h.block();
+  live(low_text);
+  CHECK(timers_until(h, [low](const PoolReport& r) { return r.allowed == low; }));
+  const auto looked = std::chrono::steady_clock::now();
+  live(high_text);
+  (void)h.proc->watch_threads();
+  const bool at_once = h.report().allowed == high;
+  if (std::chrono::steady_clock::now() - looked < std::chrono::milliseconds(300)) CHECK_FALSE(at_once);
+  h.block();
+  CHECK(h.same_without_threads());
+}
+
 // Claim: a plug-in that names no prefix for its environment reads none. Method: the variable that an empty
 // prefix would give.
 TEST_CASE("PM Piano's threads: no prefix, no environment", "[plugin][pool]") {
@@ -974,10 +1117,11 @@ TEST_CASE("PM Piano's threads: three instances at once", "[plugin][pool]") {
 }
 
 // Claim: an instance driven in any order a host may choose never hangs and always plays the right samples.
-// Method: for two seconds (PM_POOL_FUZZ_S), on random draws: the preference or a test mode, live or
-// rendering, a real-time or an ordinary caller, a prepare on the message thread or on the caller's, a
-// release; and while the caller plays blocks of 0 to 600 samples (now and then flooded, now and then with a
-// reset between two), the message thread watches, saves the state and loads it again.
+// Method: for two seconds (PM_POOL_FUZZ_S), on random draws: the preference or a test mode, the former read
+// live or not, a live host or one that renders, a real-time or an ordinary caller, a prepare on the message
+// thread or on the caller's, a release; and while the caller plays blocks of 0 to 600 samples (now and then
+// flooded, now and then with a reset between two), the message thread watches, now and then writes the
+// preference anew, saves the state and loads it again. A setting read live is looked for at every watch.
 TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]") {
   const char* const env = std::getenv("PM_POOL_FUZZ_S");
   const TimeBound on(env != nullptr ? std::atof(env) : 2.0);
@@ -988,6 +1132,7 @@ TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]")
   std::unique_ptr<AudioThread> live;
   if (realtime_granted()) live = std::make_unique<AudioThread>(ThreadClass::realtime);
   pmtest::Watchdog wd = watch("a random life in a host", h);
+  h.proc->set_settings_file(h.settings.file(), 0);
 #if defined(__APPLE__)
   std::vector<juce::AudioWorkgroup> groups(1);  // the first is none
   for (int i = 0; i < 2; ++i) {
@@ -997,11 +1142,12 @@ TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]")
     os_release(own);
   }
 #endif
+  const char* const threads[] = {"off", "auto", "2", "3", "4"};
   int rounds = 0;
   std::uint64_t full = 0;
-  // On a machine that leaves this program little, the time may go on a round or two without threads: then
-  // until a block had every one.
-  while (on.left() || (full == 0 && rounds < 200)) {
+  // On a machine that leaves this program little, the time may go on a round or two without threads, or
+  // without a change of them: then until a block had every one, and until there was a change.
+  while (on.left() || ((full == 0 || h.report().changes == 0) && rounds < 200)) {
     ++rounds;
     AudioThread& host = live && draw(2) == 0 ? *live : ordinary;
     if (draw(2) == 0) h.proc->setNonRealtime(draw(3) == 0);
@@ -1009,8 +1155,7 @@ TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]")
       const char* const modes[] = {"offline", "realtime-normal", live ? "realtime" : "offline"};
       h.settings.write("", juce::String(modes[draw(3)]) + ":" + juce::String(1 + draw(3)));
     } else {
-      const char* const threads[] = {"off", "auto", "2", "3", "4"};
-      h.settings.write(threads[draw(5)]);
+      h.settings.write(threads[draw(5)], {}, {}, draw(3) == 0 ? "" : "live");
     }
     if (draw(4) == 0) h.proc->releaseResources();
     const int max_block = 1 << (5 + draw(6));
@@ -1034,6 +1179,7 @@ TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]")
       playing = false;
     });
     while (playing.load()) {
+      if (draw(20) == 0) h.settings.write(threads[draw(5)], {}, {}, "live");
       (void)h.proc->watch_threads();
       const juce::String state = h.proc->state_json();
       REQUIRE(h.proc->load_state_json(state));  // what it holds already: no parameter moves
@@ -1045,8 +1191,10 @@ TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]")
     REQUIRE(h.proc->engine().refused_blocks() == 0);
     wd.tick();
   }
-  WARN(rounds << " rounds, " << full << " blocks with every thread");
+  WARN(rounds << " rounds, " << full << " blocks with every thread, " << h.report().changes
+              << " changes while it played");
   CHECK(full > 0);
+  CHECK(h.report().changes > 0);
 }
 
 // Hidden: run by ctest's plugin_pool_report, which sets the environment variables of a validator's run

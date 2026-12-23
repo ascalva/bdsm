@@ -226,8 +226,16 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
   now.offline = isNonRealtime();
   now.image = reinterpret_cast<const void*>(&in_this_binary);
   now.name = JucePlugin_Name;
+  juce::String text;
+  bool live = false;
   const bool full = pool_.prepare(
-      now, [this] { return read_settings(); },
+      now,
+      [&] {
+        text = settings_path().loadFileAsString();  // before they are read: a change in between is seen later
+        ThreadSettings settings = read_settings();
+        live = settings.live;
+        return settings;
+      },
       [&](auto* pool) {  // the pool to run on, by its own type; null: the calling thread alone
         // On failure the engine renders silence until a prepare succeeds (engine.hpp).
         if (engine_.prepare(sample_rate_hz, now.max_block, pool) != Status::ok) return false;
@@ -235,6 +243,9 @@ void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
       });
   if (!full) return;  // on a real-time thread: starting a timer wakes the timers' own thread
   const std::lock_guard<std::mutex> lock(watch_->mutex);
+  live_ = live;
+  seen_text_ = text;
+  odd_text_.reset();
   watch_->startTimerHz(kSeekingHz);
 }
 
@@ -266,27 +277,31 @@ juce::PropertiesFile::Options EngineProcessor::settings_options() {
   return o;
 }
 
+juce::File EngineProcessor::settings_path() const {
+  return settings_file_.value_or(settings_options().getDefaultFile());
+}
+
+std::string EngineProcessor::environment(const char* what) const {
+  if (info_.environment.empty()) return {};
+  return juce::SystemStats::getEnvironmentVariable(to_juce(info_.environment) + what, {}).toStdString();
+}
+
 ThreadSettings EngineProcessor::read_settings() const {
-  const auto environment = [this](const char* what) {
-    return juce::SystemStats::getEnvironmentVariable(to_juce(info_.environment) + what, {}).toStdString();
-  };
-  SettingTexts from_environment;
-  if (!info_.environment.empty()) {
-    from_environment = {environment("_THREADS"), environment("_TEST_POOL"), environment("_POOL_REPORT")};
-  }
   juce::PropertiesFile::Options options = settings_options();
   options.doNotSave = true;  // the user's file: read, whatever happens here
-  const juce::File path = settings_file_.value_or(options.getDefaultFile());
+  const juce::File path = settings_path();
   juce::PropertiesFile file(path, options);
   const auto entry = [&file](const char* name) { return file.getValue(name).toStdString(); };
   ThreadSettings settings = resolve(
-      from_environment, {entry("threads"), entry("test_pool"), entry("pool_report")}, info_.environment);
+      {environment("_THREADS"), environment("_THREADS_READ"), environment("_TEST_POOL"),
+       environment("_POOL_REPORT")},
+      {entry("threads"), entry("threads_read"), entry("test_pool"), entry("pool_report")}, info_.environment);
   if (!file.isValidFile()) {
     settings.complain("the settings cannot be read: " + path.getFullPathName().toStdString());
   }
   for (const juce::String& name : file.getAllProperties().getAllKeys()) {
-    if (name.equalsIgnoreCase("threads") || name.equalsIgnoreCase("test_pool") ||
-        name.equalsIgnoreCase("pool_report")) {
+    if (name.equalsIgnoreCase("threads") || name.equalsIgnoreCase("threads_read") ||
+        name.equalsIgnoreCase("test_pool") || name.equalsIgnoreCase("pool_report")) {
       continue;
     }
     settings.complain("the settings have an entry nobody reads: \"" + name.toStdString() + "\"");
@@ -294,9 +309,33 @@ ThreadSettings EngineProcessor::read_settings() const {
   return settings;
 }
 
+std::string EngineProcessor::look_at_settings() {
+  const juce::uint32 now = juce::Time::getMillisecondCounter();
+  if (!live_ || now - looked_ms_ < look_ms_) return {};
+  looked_ms_ = now;
+  const juce::File path = settings_path();
+  const juce::String text = path.loadFileAsString();
+  if (text == seen_text_) return {};
+  juce::PropertiesFile::Options options = settings_options();
+  options.doNotSave = true;
+  const juce::PropertiesFile file(path, options);
+  if (!file.isValidFile()) {
+    if (std::exchange(odd_text_, text) != text) return {};  // it may be half written: once more, then
+    seen_text_ = text;
+    return "the settings cannot be read: " + path.getFullPathName().toStdString();
+  }
+  odd_text_.reset();
+  seen_text_ = text;
+  const ThreadSettings settings =
+      resolve({environment("_THREADS"), {}, {}, {}}, {file.getValue("threads").toStdString(), {}, {}, {}},
+              info_.environment);
+  pool_.prefer(settings.threads);
+  return settings.complaint;
+}
+
 void EngineProcessor::Watch::timerCallback() {
   const std::lock_guard<std::mutex> lock(mutex);
-  if (owner != nullptr && isTimerRunning()) owner->watch_threads();
+  if (owner != nullptr && isTimerRunning()) owner->watch();
 }
 
 int EngineProcessor::watch_period_ms() const noexcept {
@@ -304,15 +343,22 @@ int EngineProcessor::watch_period_ms() const noexcept {
 }
 
 bool EngineProcessor::watch_threads() {
+  const std::lock_guard<std::mutex> lock(watch_->mutex);
+  return watch();
+}
+
+bool EngineProcessor::watch() {
   const bool seen = pool_.poll();
   if (seen && watch_->isTimerRunning() && watch_->getTimerInterval() < 1000 / kWatchingHz) {
     watch_->startTimerHz(kWatchingHz);
   }
+  const std::string look = look_at_settings();
   const PoolReport now = pool_.report();
   std::string line = news(told_, now);
   if (now.prepares != told_.prepares) {
     if (const std::string odd = pool_.complaint(); !odd.empty()) line += (line.empty() ? "" : "; ") + odd;
   }
+  if (!look.empty()) line += (line.empty() ? "" : "; ") + look;
   told_ = now;
   if (!line.empty()) juce::Logger::writeToLog(juce::String(JucePlugin_Name) + ": " + juce::String(line));
   return seen;

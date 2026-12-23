@@ -1,26 +1,39 @@
 #pragma once
 // -- Plugin / Thread settings: how many threads an instance may use, and what it runs its blocks with -------
 // OBJECT:    ThreadPreference, the user's choice (off, automatic, or a count); TestPool, the mode that tests
-//            and CI ask for instead; ThreadSettings, both as one prepare reads them, with resolve(), which
-//            settles them from their texts; and PoolPlan, what follows from them on this machine (which
-//            pool, how many participants, in which class, under which rules), with plan_for().
+//            and CI ask for instead; ThreadSettings, both as one prepare reads them, and whether the choice
+//            is read while the instance plays, too, with resolve(), which settles them from their texts; and
+//            PoolPlan, what follows from them on this machine (which pool, how many participants, in which
+//            class, under which rules), with plan_for().
 // INVARIANT: everything here is a pure function of its arguments: no file, no environment, no system call; a
 //            text that is not a setting changes nothing but the complaint; a plan never has fewer than one
 //            participant, nor more than kMostThreads.
 // ENFORCED:  test: test_worker_pool.cpp's "thread settings" cases (every text form, the order of the sources,
 //            and plan_for over preferences, modes and machines).
 // SEE:       ADR-0003 5.5 (how many threads, and where) and 5.6 (the scheduling-class rule);
-//            docs/PROGRESS.md, open question 30, its Q5 (the preference and the test mode, as decided);
+//            docs/PROGRESS.md, open question 30, its Q5 (the preference and the test mode, as decided) and
+//            P6.5's entry (when the preference is read);
 //            engine_processor.hpp (where the file is, and what it looks like); worker_pool.hpp (who runs the
 //            plan); topology.hpp (the machine).
 //
 // The preference. A piano's jobs can run on several threads, and how many is the user's to say, for every
 // project alike: it is not a sound setting, so it is not saved with a project or a preset, and no host
-// automates it. It sits in a file of the user's (engine_processor.hpp says where), read at each prepare:
+// automates it. It sits in a file of the user's (engine_processor.hpp says where):
 //
 //   threads = auto     as many as this machine should give, and no more than each block needs (the default)
 //   threads = off      one: the host's audio thread
 //   threads = 2 .. 8   up to that many (below), in light blocks too
+//
+// When it is read. At every prepare, which hosts make before they play; and whether a change counts while an
+// instance plays as well, the user says too, beside it in the file:
+//
+//   threads_read = start   at a prepare only (the default)
+//   threads_read = live    and twice a second while a host has the instance prepared
+//
+// What is read live holds from the next block on, as far as the workers made at the last prepare go: fewer
+// threads, "off", and back up to as many as there were. More than that wait for the next prepare, since a
+// block has no time to make a thread (ADR-0003 5.5). How it is read, start or live, is itself read at a
+// prepare only.
 //
 // What a preference means here (plan_for). "auto" stops at the cores of one performance cluster, since
 // threads that share a cache hand work over fastest, and leaves one performance core to the host: 4 on an M2
@@ -44,9 +57,11 @@
 // still counted). It is for tests, not for playing: after a prepare the log says so.
 //
 // Sources, the first that says something first: the environment (for PM Piano: PM_PIANO_THREADS,
-// PM_PIANO_TEST_POOL and PM_PIANO_POOL_REPORT), then the file's entries (threads, test_pool, pool_report).
-// The file's last two are for a plug-in that runs in a process of its own, which the environment does not
-// reach. A report's folder must exist: nobody makes it.
+// PM_PIANO_THREADS_READ, PM_PIANO_TEST_POOL and PM_PIANO_POOL_REPORT), then the file's entries (threads,
+// threads_read, test_pool, pool_report). A choice in the environment stays, read live or not: it wins over
+// the file, and a running process's environment does not change. The file's last two are for a plug-in that
+// runs in a process of its own, which the environment does not reach. A report's folder must exist: nobody
+// makes it.
 //
 // Not here: reading the file and the environment (engine_processor.cpp); the pools (worker_pool.hpp).
 
@@ -126,6 +141,14 @@ static_assert(kMostThreads <= 9, "a count is one digit");
   return std::nullopt;
 }
 
+/// "start" (false) or "live" (true), in any case, spaces around it allowed; nullopt for anything else.
+[[nodiscard]] inline std::optional<bool> parse_threads_read(std::string_view text) {
+  const std::string t = trimmed_lower(text);
+  if (t == "start") return false;
+  if (t == "live") return true;
+  return std::nullopt;
+}
+
 /// "offline:N", "realtime:N" or "realtime-normal:N", N from 1 to 8, or "off"; nullopt for anything else.
 [[nodiscard]] inline std::optional<TestPool> parse_test_pool(std::string_view text) {
   using Mode = TestPool::Mode;
@@ -148,14 +171,16 @@ static_assert(kMostThreads <= 9, "a count is one digit");
 
 /// The texts of the settings, as their sources hold them; empty: that source says nothing.
 struct SettingTexts {
-  std::string threads;      ///< the preference
-  std::string test_pool;    ///< the test mode
-  std::string pool_report;  ///< a folder for the pool's reports
+  std::string threads;       ///< the preference
+  std::string threads_read;  ///< when it is read
+  std::string test_pool;     ///< the test mode
+  std::string pool_report;   ///< a folder for the pool's reports
 };
 
-/// What a prepare goes by.
+/// What a prepare goes by; its `threads`, what a live reading does.
 struct ThreadSettings {
   ThreadPreference threads;  ///< the user's choice
+  bool live = false;         ///< which is read while the instance plays, too
   TestPool test;             ///< the test mode, if one is set
   std::string report_dir;    ///< an existing folder for a report of each span between prepares; empty: none
   std::string complaint;     ///< what was not understood, for the log; empty: nothing
@@ -173,29 +198,25 @@ struct ThreadSettings {
 [[nodiscard]] inline ThreadSettings resolve(const SettingTexts& environment, const SettingTexts& file,
                                             std::string_view prefix) {
   ThreadSettings out;
-  const auto odd = [&out](const std::string& name, const std::string& text, std::string_view allowed) {
-    out.complain(name + " \"" + text + "\" is passed over: it is none of " + std::string(allowed));
+  // One setting: `text` names it in the sources, `variable` and `entry` in a complaint.
+  const auto settle = [&](auto& value, std::string SettingTexts::* text, const char* variable,
+                          const char* entry, const auto& parse, const char* allowed) {
+    for (const auto& [source, name] : {std::pair{&environment, std::string(prefix) + variable},
+                                       std::pair{&file, std::string("the settings' ") + entry}}) {
+      const std::string& t = source->*text;
+      if (t.empty()) continue;
+      if (const auto v = parse(t)) {
+        value = *v;
+        return;
+      }
+      out.complain(name + " \"" + t + "\" is passed over: it is none of " + allowed);
+    }
   };
-  constexpr std::string_view kThreads = "auto, off, 2 to 8";
-  for (const auto& [text, name] : {std::pair{&environment.threads, std::string(prefix) + "_THREADS"},
-                                   std::pair{&file.threads, std::string("the settings' threads")}}) {
-    if (text->empty()) continue;
-    if (const auto p = parse_threads(*text)) {
-      out.threads = *p;
-      break;
-    }
-    odd(name, *text, kThreads);
-  }
-  constexpr std::string_view kTestPools = "offline:N, realtime:N, realtime-normal:N (N from 1 to 8), off";
-  for (const auto& [text, name] : {std::pair{&environment.test_pool, std::string(prefix) + "_TEST_POOL"},
-                                   std::pair{&file.test_pool, std::string("the settings' test_pool")}}) {
-    if (text->empty()) continue;
-    if (const auto t = parse_test_pool(*text)) {
-      out.test = *t;
-      break;
-    }
-    odd(name, *text, kTestPools);
-  }
+  settle(out.threads, &SettingTexts::threads, "_THREADS", "threads", parse_threads, "auto, off, 2 to 8");
+  settle(out.live, &SettingTexts::threads_read, "_THREADS_READ", "threads_read", parse_threads_read,
+         "start, live");
+  settle(out.test, &SettingTexts::test_pool, "_TEST_POOL", "test_pool", parse_test_pool,
+         "offline:N, realtime:N, realtime-normal:N (N from 1 to 8), off");
   out.report_dir = environment.pool_report.empty() ? file.pool_report : environment.pool_report;
   return out;
 }

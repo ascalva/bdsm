@@ -43,14 +43,22 @@
 //   Linux   ~/.config/<company>/<plug-in>.settings
 //
 // The file is JUCE's PropertiesFile: <PROPERTIES><VALUE name="threads" val="4"/></PROPERTIES>. The editor
-// that will set it comes later; until then a user makes the folder and the file by hand. Its other two
-// entries, test_pool and pool_report, are for tests. What cannot be understood is passed over, and the log
-// names it: JUCE's logger, which writes to the standard error output unless someone sets another.
+// that will set it comes later; until then a user makes the folder and the file by hand. The entry
+// threads_read says when `threads` is read, the other two, test_pool and pool_report, are for tests. What
+// cannot be understood is passed over, and the log names it: JUCE's logger, which writes to the standard
+// error output unless someone sets another.
 //
 // The timer. After a prepare it runs 50 times a second until a block has shown who calls, so that the workers
 // are matched within a few blocks, and twice a second from then on. A host that never runs its message loop
 // never fires it: its blocks on the real-time pool stay on one thread, with the same samples, and nothing
 // reaches the log. The offline pool's workers need no timer.
+//
+// The setting read live (threads_read = live). The timer then looks at the file as well, about twice a
+// second, and if its text has changed gives the pool the user's new choice, which holds from the next block
+// on. Only `threads` is taken from it; the rest waits for the next prepare. The whole text is compared, not
+// the file's date: JUCE knows that to a second only, in which a file may change twice. A file that cannot be
+// read may be one that is being written: it changes nothing, and the log names it if it is still the same at
+// the next look.
 //
 // JUCE's stopTimer() does not wait for a callback that is running, and a host may release or delete an
 // instance on another thread than the message thread. So the timer is an object of its own (Watch): its
@@ -147,14 +155,21 @@ class EngineProcessor : public juce::AudioProcessor {
 
   // -- The threads ------------------------------------------------------------------------------------------
 
-  /// What the timer does: the watch over the caller's class, the retired workgroups released, and the log
-  /// told of what has changed. On the message thread. True if a block has been called since the prepare, by a
-  /// thread that still lives.
+  /// What the timer does: the watch over the caller's class, the retired workgroups released, the settings
+  /// looked at if they are read live, and the log told of what has changed. On the message thread. True if a
+  /// block has been called since the prepare, by a thread that still lives.
   bool watch_threads();
   /// The instance's threads now. Any thread but the audio thread.
   [[nodiscard]] PoolReport thread_report() const { return pool_.report(); }
-  /// Reads the thread settings from `file` instead of the user's, from the next prepare on (tests).
-  void set_settings_file(const juce::File& file) { settings_file_ = file; }
+  /// The settings read live are looked at no sooner than this after the last time [ms]: at each beat of the
+  /// slow timer, and at one in twenty of the fast one's.
+  static constexpr int kLookMs = 400;
+  /// Reads the thread settings from `file` instead of the user's, from the next prepare on, with `look_ms` in
+  /// kLookMs' place (tests).
+  void set_settings_file(const juce::File& file, int look_ms = kLookMs) {
+    settings_file_ = file;
+    look_ms_ = static_cast<juce::uint32>(look_ms);
+  }
   /// The timer's period now [ms]; 0: it does not run (tests).
   [[nodiscard]] int watch_period_ms() const noexcept;
   /// Where the user's settings are.
@@ -187,7 +202,7 @@ class EngineProcessor : public juce::AudioProcessor {
     float* out_l = nullptr;
     float* out_r = nullptr;
   };
-  /// The timer (the overview): it calls watch_threads() for as long as the instance is there.
+  /// The timer (the overview): it calls watch() for as long as the instance is there.
   struct Watch final : juce::Timer {
     explicit Watch(EngineProcessor& p) noexcept : owner(&p) {}
     void timerCallback() override;
@@ -205,18 +220,31 @@ class EngineProcessor : public juce::AudioProcessor {
   void push_changed_params() noexcept;
   /// One call of the engine, samples [from, to) of the host's block, with the participants the pool gives it.
   void render(const Channels& io, int from, int to) noexcept;
+  /// watch_threads(), the timer's lock held.
+  bool watch();
+  /// The file of the thread settings, and the text of one of the environment's variables ("_THREADS").
+  [[nodiscard]] juce::File settings_path() const;
+  [[nodiscard]] std::string environment(const char* what) const;
   /// The thread settings now, from the environment and the file.
   [[nodiscard]] ThreadSettings read_settings() const;
+  /// The settings read live (the overview): what this look could not make sense of, for the log.
+  std::string look_at_settings();
 
-  pm::engine::Engine& engine_;               ///< Processor<EngineT>'s engine
-  PluginPool& pool_;                         ///< and its pool
-  std::optional<juce::File> settings_file_;  ///< set_settings_file(); none: the user's
-  PoolReport told_;                          ///< the report the log last spoke of (the message thread's)
+  pm::engine::Engine& engine_;                                     ///< Processor<EngineT>'s engine
+  PluginPool& pool_;                                               ///< and its pool
+  std::optional<juce::File> settings_file_;                        ///< set_settings_file(); none: the user's
   std::shared_ptr<Watch> watch_ = std::make_shared<Watch>(*this);  ///< the timer
-  const PluginInfo info_;                                          ///< what the plug-in says of itself
-  std::vector<HostParam> host_params_;  ///< filled by the constructor, never resized after
-  mutable std::mutex meta_mutex_;       ///< state threads only; the audio thread never takes it
-  juce::var meta_;                      ///< the "meta" object of the last loaded state
+  // Under the timer's lock: the message thread's, but for a prepare, which may be another's.
+  PoolReport told_;                       ///< the report the log last spoke of
+  bool live_ = false;                     ///< the last prepare's settings are read live
+  juce::String seen_text_;                ///< the file, as the instance last acted on it
+  std::optional<juce::String> odd_text_;  ///< and as it was at the last look, if it could not be read then
+  juce::uint32 looked_ms_ = 0;            ///< when that was
+  juce::uint32 look_ms_ = kLookMs;        ///< and how long until the next one: set_settings_file()
+  const PluginInfo info_;                 ///< what the plug-in says of itself
+  std::vector<HostParam> host_params_;    ///< filled by the constructor, never resized after
+  mutable std::mutex meta_mutex_;         ///< state threads only; the audio thread never takes it
+  juce::var meta_;                        ///< the "meta" object of the last loaded state
   Vst3Extensions vst3_extensions_;
 };
 

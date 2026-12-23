@@ -47,11 +47,12 @@ class SettingsFile {
 
   /// Its entries, in place of those before; an empty text leaves the entry out.
   void write(const juce::String& threads, const juce::String& test_pool = {},
-             const juce::String& pool_report = {}) {
+             const juce::String& pool_report = {}, const juce::String& threads_read = {}) {
     file_.deleteFile();
     juce::PropertiesFile properties(file_, EngineProcessor::settings_options());
-    for (const auto& [name, text] : {std::pair{"threads", &threads}, std::pair{"test_pool", &test_pool},
-                                     std::pair{"pool_report", &pool_report}}) {
+    for (const auto& [name, text] :
+         {std::pair{"threads", &threads}, std::pair{"threads_read", &threads_read},
+          std::pair{"test_pool", &test_pool}, std::pair{"pool_report", &pool_report}}) {
       if (text->isNotEmpty()) properties.setValue(name, *text);
     }
     REQUIRE(properties.save());
