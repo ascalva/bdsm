@@ -2,16 +2,14 @@
 // path, stepping every scene of T21's library, gives the serial step's bits, every sample and at the
 // end, whatever runs it.
 //
-// The property. Level 0 (ADR-0003 2.1): every output, state, audit and double intermediate of a job
-// is the serial step's, bit for bit, signed zeros included, whatever the participant count P, the
-// cap of each job, the preferred owners (the row maps), the segmentation into blocks and jobs and
-// the order participants arrive in. The serial step itself stays as it was before P3 (the plan's
-// question 3), so the reference here is the step from before P3, and a change to job-only code on the
-// paths the library's scenes take shows here at every P, P = 1 through the serial executor included,
-// but for one thing no candidate varies: every process() call of an assembly scene is handed the same
-// call buffers and the same observer (the scene's begin_call(), the candidate's adapter), so bound
-// hooks that kept a former call's buffers or observer pass here; test_assembly_process.cpp's job
-// lockstep shows that, its calls each writing somewhere new with an observer of their own or none.
+// The property. Level 0 (ADR-0003 2.1): every output, state, audit and double intermediate of a job is the
+// serial step's, bit for bit, signed zeros included, whatever the participant count P, the cap of each job,
+// the preferred owners (the row maps), the segmentation into blocks and jobs and the order participants
+// arrive in. The serial step itself stays as it was before P3 (the plan's question 3), so the reference here
+// is the step from before P3, and a change to job-only code on the paths the library's scenes take shows here
+// at every P, P = 1 through the serial executor included. An assembly scene's process() calls each write into
+// buffers, and report to an observer, that the call before them did not have (the scene's begin_call(), the
+// candidate's adapters), so bound hooks that kept a former call's show too.
 //
 // Paths of the job no scene takes (the sources' coverage, 2026-12-21, and P3.5's scenes since), and the
 // smaller tests that do:
@@ -55,10 +53,11 @@
 //   - the serial executor with SerialSync (the Cortex-M7's policy) and with SpinWait, and an executor
 //     of P participants whose workers never come (participant 0 claims every unit in each cap's
 //     map): no threads, so these cases run in parallel with the suite;
-//   - the test pool's threads at P = 1 .. PM_T21_MAX_P under each policy: SpinWait and the hooked spin
-//     policy up to the cores, the hooked spin policy with every seeded control on (late, absent and
-//     stopped workers, delays inside units, a perturbed claim order, the straggler), ParkWait and the
-//     hooked ParkWait at any P: these run alone (RUN_SERIAL, in the tsan label).
+//   - the test pool's threads at P = 1 .. PM_T21_MAX_P under each policy: SpinWait, the hooked spin
+//     policy and the real-time pool's TimedSpin up to the cores, the last two with every seeded control
+//     on too (late, absent and stopped workers, delays inside units, a perturbed claim order, the
+//     straggler), ParkWait and the hooked ParkWait at any P: these run alone (RUN_SERIAL, in the tsan
+//     label).
 // The wired key's outputs trail its cluster (BridgeKey's trailing output unit, at the scenes' participant
 // bound): its state is compared as each sample steps, its outputs per sample after the job, and the
 // unit's own state at each job's last sample (records.hpp's "Parts"). It has a threaded case of its own,
@@ -76,8 +75,9 @@
 // Sizes (driver.hpp's Sizes): PM_T21_SIZE (quick by default; the TSan cut under a sanitizer; full in
 // fuzz-full), PM_T21_SEEDS (2 quick, 8 full, 1 under a sanitizer), PM_T21_MAX_P (8; 4 under
 // ThreadSanitizer: scripts/ci_local.sh tsan sets 8 through PM_P3_MAX_P and PM_T21_MAX_P),
-// PM_T21_SCENE (one scene, for localizing). Each run prints its report, one line (the test log is the
-// record): scene, length, precision, FP mode, P, policy, seed, segmentation, audits, then the counts.
+// PM_T21_SCENE (one scene, for localizing), PM_T21_PART ("2/4": the second of four shares of the pool's runs
+// or of the exit's matrix). Each run prints its report, one line (the test log is the record): scene, length,
+// precision, FP mode, P, policy, seed, segmentation, audits, then the counts.
 
 #include <algorithm>
 #include <cmath>
@@ -98,6 +98,7 @@
 
 #include "t21/candidates.hpp"
 #include "t21/driver.hpp"
+#include "t21/run_check.hpp"
 #include "t21/scenes.hpp"
 #include "test_pool.hpp"
 
@@ -106,27 +107,17 @@ namespace {
 using pm::t21::Audits;
 using pm::t21::CandidateSpec;
 using pm::t21::JobCoverage;
+using pm::t21::kSanitized;
 using pm::t21::Length;
 using pm::t21::Policy;
+using pm::t21::precision_name;
 using pm::t21::RunConfig;
 using pm::t21::RunReport;
 using pm::t21::SceneEntry;
 using pm::t21::Segmentation;
 
-/// The build's sanitizer: the cut lengths under any, P <= 4 by default under ThreadSanitizer.
+/// ThreadSanitizer: P <= 4 by default (kSanitized: the cut lengths under any sanitizer).
 constexpr bool kTsan = pmtest::pool::kTsan;
-constexpr bool kSanitized =
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
-    true;
-#else
-    false;
-#endif
-#else
-    false;
-#endif
 
 /// The check's sizes (driver.hpp's Sizes) from the environment, read once: lengths, seeds, P, scene.
 const pm::t21::Sizes& sizes() {
@@ -134,14 +125,8 @@ const pm::t21::Sizes& sizes() {
   return z;
 }
 
-/// "float" or "double": a report's precision.
-template <class T>
-const char* precision_name() {
-  return std::is_same_v<T, float> ? "float" : "double";
-}
-
-/// A run's report, one line (the test log is the record).
-void print(const RunReport& r) { std::printf("[t21-job] %s\n", r.summary().c_str()); }
+/// check_run with this file's tag.
+void check_run(const RunReport& r) { pm::t21::check_run("t21-job", r); }
 
 /// A run's FP mode, segmentation and audits, drawn from its scene's index i and its seed so that a
 /// scene meets both FP modes and several segmentations over its seeds, and the library all of them.
@@ -158,20 +143,6 @@ RunConfig config_of(const char* scene, std::size_t i, std::uint64_t seed, Length
   cfg.segmentation = Segmentation{kBlocks[(r / 2) % 6], r % 3 != 0};
   cfg.audits = r % 4 == 1 ? Audits::alternate : Audits::drawn;
   return cfg;
-}
-
-/// What every passing run must show (run_lockstep's report).
-void check_run(const RunReport& r) {
-  print(r);
-  INFO(r.summary());
-  CHECK(r.ok);
-  CHECK(r.samples.samples == r.samples_run);
-  CHECK(r.samples.differing_words == 0);
-  CHECK(r.final_differences == 0);
-  CHECK(r.final_quantities > 0);
-  CHECK(r.longest_job <= pm::t21::kMaxJob);
-  CHECK(r.taken.total() + r.refused.total() == r.scheduled.total());
-  CHECK(r.jobs > 0);
 }
 
 /// The scenes a case runs: PM_T21_SCENE's, or those of the library with index i % parts == part.
@@ -296,34 +267,51 @@ namespace {
 // The test pool's threads
 // ---------------------------------------------------------------------------------------------------
 
+/// PM_T21_PART's part and parts, "2/4" for the second of four (0 and 1 when unset: all): the share of a long
+/// case one process runs, so that the nightly and the exit can split it. A value that does not parse fails
+/// the test.
+std::pair<std::size_t, std::size_t> part_from_env() {
+  const char* const v = std::getenv("PM_T21_PART");
+  if (v == nullptr || *v == '\0') return {0, 1};
+  unsigned part = 0;
+  unsigned parts = 0;
+  char rest = 0;
+  const bool ok = std::sscanf(v, "%u/%u%c", &part, &parts, &rest) == 2 && part >= 1 && part <= parts;
+  INFO("PM_T21_PART=" << v);
+  REQUIRE(ok);
+  return {part - 1, parts};
+}
+
 /// The pool's candidate of run r of a case. Under ThreadSanitizer (every P of a scene in turn: the
-/// caller passes r = P - 1) SpinWait and the hooked spin policy alternately (the plan's TSan cuts under
-/// SpinWait; the hooked policy adds no synchronization, so it counts as SpinWait). Else P = 1 ..
-/// max_p and the policies (SpinWait, the hooked spin policy, it with every control on, ParkWait, the
-/// hooked ParkWait) in turn, P stepping by 3 (by 1 where max_p is a multiple of 3) so that any max_p
-/// consecutive runs meet every P and any 5 every policy; a spinning policy above the cores runs ParkWait
-/// instead, but for its first draw of the case (r = 0, 1 and 2), which runs at the cores when its P is above
-/// them. So every policy runs, and every P up to 8, on two cores or more.
-CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
+/// caller passes r = P - 1, and the scene's index) SpinWait, the hooked spin policy and TimedSpin in turn
+/// (the plan's TSan cuts under SpinWait; the other two add no synchronization, so they count as SpinWait).
+/// Else P = 1 .. max_p and the policies (SpinWait, the hooked spin policy, it with every control on,
+/// ParkWait, the hooked ParkWait, TimedSpin, it with every control on) in turn, P stepping by 3 (by 1 where
+/// max_p is a multiple of 3) so that any max_p consecutive runs meet every P and any 7 every policy; a
+/// spinning policy above the cores runs ParkWait instead, but for its first draw of the case (r < 7), which
+/// runs at the cores when its P is above them. So every policy runs, and every P up to 8, on two cores or
+/// more.
+CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p, std::size_t scene) {
   CandidateSpec c;
   c.seed = seed * 977 + r;
   const auto mp = static_cast<std::uint64_t>(max_p);
   if (kTsan) {
     c.participants = 1 + static_cast<int>(r % mp);
-    c.policy = (r + seed) % 2 == 0 ? Policy::spin : Policy::hooked_spin;
+    constexpr Policy kSpins[] = {Policy::spin, Policy::hooked_spin, Policy::timed_spin};
+    c.policy = kSpins[(r + seed + scene) % 3];
     return c;
   }
   c.participants = 1 + static_cast<int>(((mp % 3 == 0 ? 1 : 3) * r) % mp);
-  constexpr Policy kPool[] = {Policy::spin, Policy::hooked_spin, Policy::elastic, Policy::park,
-                              Policy::hooked_park};
-  c.policy = kPool[r % 5];
-  // The elastic draws come at r = 2, 7, 12 and 17 of a quick case (20 runs), with P = 7, 6, 5 and 4 at
-  // max_p = 8: most of them, on macOS all, above the cores of CI's runners (4 vCPUs on Linux, 3 on macOS),
-  // where a draw runs ParkWait; and a case without an elastic run sees no straggler and no late entry, which
-  // only the elastic controls make (PR #19's first CI run). At max_p = 5 the hooked spin policy's all come
-  // with P = 4, above 3 cores. So the first draw of each spinning policy runs at the cores instead. The
-  // others keep their P under ParkWait: at max_p = 8, P = 7 comes again from r = 10 and 18.
-  if (r <= 2 && pm::t21::spins(c.policy)) c.participants = std::min(c.participants, pmtest::pool::cores());
+  constexpr Policy kPool[] = {Policy::spin,        Policy::hooked_spin, Policy::elastic,      Policy::park,
+                              Policy::hooked_park, Policy::timed_spin,  Policy::elastic_timed};
+  c.policy = kPool[r % 7];
+  // The elastic draws come at r = 2, 9 and 16 of a quick case (21 runs or so), with P = 7, 4 and 1 at max_p =
+  // 8, and TimedSpin's at r = 5, 12 and 19, with P = 8, 5 and 2: most of them above the cores of CI's runners
+  // (4 vCPUs on Linux, 3 on macOS), where a draw runs ParkWait; and a case without an elastic run sees no
+  // straggler and no late entry, which only the elastic controls make (PR #19's first CI run). So the first
+  // draw of each spinning policy runs at the cores instead. The others keep their P under ParkWait: every P
+  // comes at least twice in 16 runs.
+  if (r < 7 && pm::t21::spins(c.policy)) c.participants = std::min(c.participants, pmtest::pool::cores());
   if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
   // Under a sanitizer the runs are the TSan cut, so the one elastic run at the cores has a scene's
   // 20-odd jobs: in float about 26 first claims by its three workers at P = 4, where all_controls' 3%
@@ -331,7 +319,7 @@ CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
   // PR #21's first run; here, ASan with the cores capped at 4, 1, 1 and 0 holds in three runs, 6-7 at
   // 25%). The case requires one, so there each worker straggles at half its jobs instead (about 13
   // holds, none only if all 26 draws miss: 2^-26) and runs the other half under the other controls.
-  if (kSanitized && c.policy == Policy::elastic) c.straggle = 0.5;
+  if (kSanitized && pm::t21::elastic(c.policy)) c.straggle = 0.5;
   return c;
 }
 
@@ -359,14 +347,15 @@ bool pool_runs_scene(std::size_t i, std::uint64_t seed) {
   return seed == 1 + i % 2 && is_double == ((i / 2) % 2 == 0);
 }
 
-/// Leg A through the test pool: every scene (pool_runs_scene's share of seeds and precisions); under
-/// ThreadSanitizer every P of 1 .. pool_max_p() for each (the TSan cuts), else one run per scene and
-/// seed with P and the policy in turn.
+/// Leg A through the test pool: every scene (pool_runs_scene's share of seeds and precisions), or with
+/// PM_T21_PART one scene in `parts`, all its seeds; under ThreadSanitizer every P of 1 .. pool_max_p() for
+/// each (the TSan cuts), else one run per scene and seed with P and the policy in turn.
 template <class T>
 void pool_runs() {
   const pm::t21::Sizes& z = sizes();
   INFO(z.error);
   REQUIRE(z.error.empty());
+  const auto [part, parts] = part_from_env();
   const int max_p = pool_max_p();
   const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
   JobCoverage cov;
@@ -375,12 +364,13 @@ void pool_runs() {
   std::vector<int> per_p(static_cast<std::size_t>(max_p) + 1, 0);
   bool policies[pm::t21::kPolicies] = {};
   for (const std::size_t i : scenes_of<T>(0, 1)) {
+    if (i % parts != part) continue;
     const SceneEntry<T>& e = lib[i];
     for (std::uint64_t seed = 1; seed <= static_cast<std::uint64_t>(z.seeds); ++seed) {
       if (z.scene.empty() && !pool_runs_scene<T>(i, seed)) continue;
       const int per_scene = kTsan ? max_p : 1;
       for (int j = 0; j < per_scene; ++j, ++r) {
-        const CandidateSpec c = pool_candidate(kTsan ? static_cast<std::uint64_t>(j) : r, seed, max_p);
+        const CandidateSpec c = pool_candidate(kTsan ? static_cast<std::uint64_t>(j) : r, seed, max_p, i);
         RunConfig cfg =
             config_of(e.name, i + static_cast<std::size_t>(j), seed, z.length, precision_name<T>());
         // The FP mode in its own turn (config_of's follows the seed, which the quick share ties to the
@@ -411,8 +401,8 @@ void pool_runs() {
   CHECK(runs > 0);
   CHECK(cov.straggler_units == 0);  // a straggler claims nothing of a job it was held in
   if (z.scene.empty()) {            // the whole library: every P, every policy, workers at work (coverage)
-    // Every P and every cap drawn, where the case has the runs for it: a quick case's 20 meet them all up to
-    // 8, the default's most.
+    // Every P and every cap drawn, where the case has the runs for it: a quick case's 20-odd meet them all up
+    // to 8, the default's most.
     if (max_p <= 8 || runs >= 2 * max_p) {
       for (int p = 1; p <= max_p; ++p) {
         INFO("P = " << p);
@@ -434,6 +424,7 @@ void pool_runs() {
     CHECK(cov.audited_jobs > 0);
     if (!kTsan) {
       CHECK(policies[static_cast<int>(Policy::elastic)]);
+      CHECK(policies[static_cast<int>(Policy::elastic_timed)]);
       CHECK(policies[static_cast<int>(Policy::park)]);
       CHECK(policies[static_cast<int>(Policy::hooked_park)]);
       if (std::min(max_p, pmtest::pool::cores()) > 1) {  // the elastic policy spins: on one core, at P = 1
@@ -443,17 +434,18 @@ void pool_runs() {
     }
     CHECK(policies[static_cast<int>(Policy::spin)]);
     CHECK(policies[static_cast<int>(Policy::hooked_spin)]);
+    CHECK(policies[static_cast<int>(Policy::timed_spin)]);
   }
 }
 
 }  // namespace
 
 // Claim: with the test pool's threads, P = 1 .. PM_T21_MAX_P (8; 4 under ThreadSanitizer, where every
-// scene's TSan cut runs at every P of 1-4 under SpinWait and the hooked spin policy), under every policy
-// (SpinWait and the hooked spin policy up to the cores, the hooked spin policy with every seeded control
-// on, ParkWait and the hooked ParkWait), each job's cap drawn and the preferred owners redrawn at random
-// ticks, the job path gives the serial step's bits on every scene of the library, every sample and at
-// the end; no race (ThreadSanitizer, in the tsan label); the workers entered jobs in at least half the
+// scene's TSan cut runs at every P of 1-4 under SpinWait, the hooked spin policy and TimedSpin), under every
+// policy (SpinWait, the hooked spin policy and TimedSpin up to the cores, the last two with every seeded
+// control on too, ParkWait and the hooked ParkWait), each job's cap drawn and the preferred owners redrawn
+// at random ticks, the job path gives the serial step's bits on every scene of the library, every sample and
+// at the end; no race (ThreadSanitizer, in the tsan label); the workers entered jobs in at least half the
 // threaded runs and ran units over the case; a straggler started no unit of the job it was held in.
 // Method: run_lockstep against the reference, a run per scene and seed with P and the policy in turn.
 // Exact bits, no tolerance.
@@ -490,9 +482,9 @@ void trailing_runs() {
       c.participants = p;
       c.seed = 4000U + 10U * static_cast<std::uint64_t>(p) + static_cast<std::uint64_t>(j);
       if (kTsan)
-        c.policy = j == 0 ? Policy::spin : Policy::hooked_spin;
+        c.policy = j == 0 ? Policy::spin : p % 2 == 0 ? Policy::timed_spin : Policy::hooked_spin;
       else
-        c.policy = j == 0 ? Policy::spin : p % 2 == 0 ? Policy::elastic : Policy::hooked_park;
+        c.policy = j == 0 ? Policy::timed_spin : p % 2 == 0 ? Policy::elastic : Policy::hooked_park;
       if (pm::t21::spins(c.policy) && p > pmtest::pool::cores()) c.policy = Policy::park;
       const auto seed = static_cast<std::uint64_t>(1 + (p + j) % 2);
       RunConfig cfg =
@@ -516,8 +508,9 @@ constexpr const char* kFormScenes[] = {"typical_units", "typical_split", "typica
                                        "split_arena",   "split_ports4",  "split_long",
                                        "proxy_8_split", "chord_units",   "subnormal_split"};
 
-/// Leg A of those scenes' TSan cuts through the test pool, each at every P of 1 .. pool_max_p(), the policies
-/// in turn, the FP mode by turns (the other one in the other precision's case).
+/// Leg A of those scenes' TSan cuts through the test pool, each at every P of 1 .. pool_max_p(), in this
+/// precision at every other P and in the other one's case at the rest (both at every P: the exit's matrix),
+/// the policies and the FP mode in turn.
 template <class T>
 void form_runs() {
   if (kSanitized) SKIP("the pool's cases run these scenes too, under ThreadSanitizer at every P");
@@ -537,15 +530,17 @@ void form_runs() {
     REQUIRE(e != lib.end());
     for (int p = 1; p <= max_p; ++p) {
       const std::size_t r = i + static_cast<std::size_t>(p);
-      const auto seed = static_cast<std::uint64_t>(1 + r % 2);
+      if ((r % 2 == 0) != std::is_same_v<T, double>) continue;
+      const auto seed = static_cast<std::uint64_t>(1 + r / 2 % 2);
       CandidateSpec c;
       c.participants = p;
       c.seed = 6000U + 100U * i + static_cast<std::uint64_t>(p);
-      constexpr Policy kPool[] = {Policy::spin, Policy::hooked_spin, Policy::elastic, Policy::hooked_park};
-      c.policy = kPool[r % 4];
+      constexpr Policy kPool[] = {Policy::spin, Policy::hooked_spin, Policy::elastic_timed,
+                                  Policy::hooked_park};
+      c.policy = kPool[(r / 2 + i) % 4];
       if (pm::t21::spins(c.policy) && p > pmtest::pool::cores()) c.policy = Policy::park;
       RunConfig cfg = config_of(e->name, r, seed, Length::tsan, precision_name<T>());
-      cfg.ftz = (r % 2 == 0) == std::is_same_v<T, double>;
+      cfg.ftz = (r / 2 + i / 2) % 2 == 0;
       check_run(pm::t21::run_lockstep<T>(pm::t21::reference_of(*e, Length::tsan, seed),
                                          pm::t21::candidate_of(*e, Length::tsan, seed, c, &cov), cfg));
       ++runs;
@@ -557,7 +552,7 @@ void form_runs() {
       precision_name<T>(), runs, static_cast<long long>(cov.jobs), static_cast<long long>(cov.audited_jobs),
       static_cast<long long>(cov.staged), cov.caps, static_cast<long long>(cov.worker_units));
   if (!z.scene.empty()) return;
-  CHECK(runs == max_p * static_cast<int>(std::size(kFormScenes)));
+  CHECK(runs >= max_p * static_cast<int>(std::size(kFormScenes)) / 2);
   CHECK(cov.audited_jobs > 0);
   CHECK(cov.audited_jobs < cov.jobs);
   CHECK(cov.staged > 0);
@@ -565,6 +560,87 @@ void form_runs() {
 }
 
 }  // namespace
+
+namespace {
+
+/// The exit's matrix (ADR-0003 9.1's exit of P3): the TSan cut of every scene of the library at every P of 1
+/// .. pool_max_p(), under flush-to-zero and IEEE, under every policy of the pool (a spinning one up to the
+/// cores), a run each, its jobs audited and plain by turns, blocks and jobs cut by the run's number.
+/// PM_T21_PART takes a share of the runs, one in `parts`.
+template <class T>
+void exit_matrix() {
+  const pm::t21::Sizes& z = sizes();
+  INFO(z.error);
+  REQUIRE(z.error.empty());
+  const auto [part, parts] = part_from_env();
+  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const int max_p = pool_max_p();
+  constexpr Policy kPool[] = {Policy::spin,       Policy::hooked_spin,   Policy::elastic,
+                              Policy::timed_spin, Policy::elastic_timed, Policy::park,
+                              Policy::hooked_park};
+  JobCoverage cov;
+  int runs = 0;
+  int skipped = 0;
+  std::size_t r = 0;
+  for (std::size_t i = 0; i < lib.size(); ++i) {
+    if (!z.scene.empty() && z.scene != lib[i].name) continue;
+    for (int p = 1; p <= max_p; ++p)
+      for (const Policy policy : kPool)
+        for (const bool ftz : {false, true}) {
+          if (pm::t21::spins(policy) && p > pmtest::pool::cores()) {
+            ++skipped;  // it would run ParkWait, which has a run of its own here
+            continue;
+          }
+          if (r++ % parts != part) continue;
+          const auto seed = static_cast<std::uint64_t>(1 + r % 2);
+          CandidateSpec c;
+          c.policy = policy;
+          c.participants = p;
+          c.seed = 9000U + r;
+          if (kSanitized && pm::t21::elastic(policy)) c.straggle = 0.5;  // pool_candidate
+          RunConfig cfg = config_of(lib[i].name, r, seed, Length::tsan, precision_name<T>());
+          cfg.ftz = ftz;
+          cfg.audits = Audits::alternate;
+          check_run(pm::t21::run_lockstep<T>(pm::t21::reference_of(lib[i], Length::tsan, seed),
+                                             pm::t21::candidate_of(lib[i], Length::tsan, seed, c, &cov),
+                                             cfg));
+          ++runs;
+        }
+  }
+  std::printf(
+      "[t21-exit] part %zu of %zu, %s: %d runs (%d of a spinning policy above the cores left out), %lld jobs "
+      "(%lld audited), %lld samples, %lld efforts staged, maps redrawn %lld times, caps 0x%x; threaded runs "
+      "%d "
+      "(%d with a worker in a job), worker jobs %lld, worker units %lld, straggler holds %lld (units after "
+      "one "
+      "%lld)\n",
+      part + 1, parts, precision_name<T>(), runs, skipped, static_cast<long long>(cov.jobs),
+      static_cast<long long>(cov.audited_jobs), static_cast<long long>(cov.samples),
+      static_cast<long long>(cov.staged), static_cast<long long>(cov.maps_redrawn), cov.caps,
+      cov.threaded_runs, cov.threaded_runs_with_workers, static_cast<long long>(cov.worker_jobs),
+      static_cast<long long>(cov.worker_units), static_cast<long long>(cov.straggles),
+      static_cast<long long>(cov.straggler_units));
+  CHECK(runs > 0);
+  CHECK(cov.audited_jobs > 0);
+  CHECK(cov.audited_jobs < cov.jobs);
+  CHECK(cov.straggler_units == 0);
+  if (max_p > 1) CHECK(2 * cov.threaded_runs_with_workers >= cov.threaded_runs);
+}
+
+}  // namespace
+
+// Claim: P3's exit (ADR-0003 9.1; the P3 plan, P3.6): every scene of the library, at every P of 1 ..
+// PM_T21_MAX_P, in this precision, under flush-to-zero and under IEEE, in audited and in plain jobs, under
+// every policy of the test pool, the real-time pool's among them, gives the serial step's bits: no
+// combination is left to a draw. Method: run_lockstep on each scene's TSan cut, a run per combination (4,704
+// a precision at P = 1-8 on 8 cores or more). Exact bits, no tolerance. Hidden: ctest runs it in parts
+// (PM_T21_PART) under the label exit-matrix, which no other preset runs.
+TEST_CASE("t21 exit: every scene, P, policy and FP mode, double", "[.exit][t21][leg-a]") {
+  exit_matrix<double>();
+}
+TEST_CASE("t21 exit: every scene, P, policy and FP mode, float", "[.exit][t21][leg-a]") {
+  exit_matrix<float>();
+}
 
 namespace {
 
@@ -696,10 +772,10 @@ TEST_CASE("t21 leg A: the wired key's outputs trail its cluster, every P, float"
 // Claim: strings as units of the jobs, and strings split into mode and port ranges on the paths that step
 // them (runs with their fused kernels, two and three bank ports, and with four; per bank on blocked columns
 // and on an arena string's own; the generic path; the port counts these leave are test_cluster_job.cpp's),
-// give the serial step's bits at every P of 1 .. PM_T21_MAX_P, each scene but the chord's with efforts on its
-// strings and rows, in audited and plain jobs, under both FP modes over the two cases; a NaN effort passes
-// through. Method: run_lockstep on the TSan cut of each of kFormScenes, a policy per P. Exact bits, no
-// tolerance (a NaN as a NaN).
+// give the serial step's bits at every P of 1 .. PM_T21_MAX_P (this precision at every other one), each scene
+// but the chord's with efforts on its strings and rows, in audited and plain jobs, under both FP modes; a NaN
+// effort passes through. Method: run_lockstep on the TSan cut of each of kFormScenes, a policy per P. Exact
+// bits, no tolerance (a NaN as a NaN).
 TEST_CASE("t21 leg A: strings as units and split, every P, double", "[t21][leg-a][forms][tsan]") {
   form_runs<double>();
 }
