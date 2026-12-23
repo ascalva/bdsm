@@ -15,8 +15,10 @@
 #     2026-12-20), and nothing waits for a low load: before each part the log says what the load is and which
 #     programs use the processors then, and every run of the threaded runner records the load it began at.
 #   - It gives way to the Mac's user: a part begins when nobody has touched the keyboard, the mouse or the
-#     trackpad for five minutes. All the waits of a night together last WAIT_S at most; after that the session
-#     ends with what it has. A part in which somebody did is run to its end, and named in the log.
+#     trackpad for five minutes. How long it waits for that, a clock time says if there is one
+#     (PM_NIGHT_PARTS_UNTIL, PM_NIGHT_LAST_UNTIL below): what has not begun by then is left out and named, so
+#     somebody at the Mac costs the night's end and not all of it. Without a clock time all the waits of a night
+#     together last WAIT_S at most. A part in which somebody did is run to its end, and named in the log.
 #   - The session is two halves with the same parts in them, so that a drift over the night (heat, a backup, an
 #     index) shows as a difference between the halves instead of between two parts.
 #   - Within a part the configurations run in interleaved rounds, the threaded runner's in an order drawn anew
@@ -24,7 +26,8 @@
 #     the job path against the serial step, stands in the same rounds. (The suite is pm_bench as the baseline
 #     takes it: each entry's repetitions stand together.)
 #   - A run or a program that fails is counted and named, and what is left goes on; none runs for more than
-#     LIMIT_S. The session ends with status 1 if anything failed.
+#     LIMIT_S, a program of the pairs and the live sets, which are many and short, for more than PAIR_LIMIT_S.
+#     The session ends with status 1 if anything failed.
 #   - The threaded runner makes a new pool and a new audio thread for every run, and records the cores they ran
 #     on (bench/pm_threads/main.cpp).
 #
@@ -54,12 +57,15 @@
 # the lock that this script is run under.
 #
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 and _BENCHMARK (sources already here, for builds without a
-# network); PM_NIGHT_LAST (above); PM_NIGHT_ONLY, the names of the parts to run (all if it is empty): to try a
-# change of this script dry.
+# network); PM_NIGHT_JOBS, how many compilers a build may run at a time (8); PM_NIGHT_LAST (above); PM_NIGHT_ONLY,
+# the names of the parts to run (all if it is empty): to try a change of this script dry; PM_NIGHT_PARTS_UNTIL and
+# PM_NIGHT_LAST_UNTIL, HH:MM within the next 24 hours: no part of the halves begins later than the first, nor the
+# last command later than the second. A dry session does not look at the clock.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LIMIT_S=5400 # a program's: three times what the longest part takes
-WAIT_S=2700  # for the Mac's user, all night
+LIMIT_S=5400     # a program's: three times what the longest part takes
+PAIR_LIMIT_S=600 # that of one run of a pair's or a live set's program, which takes a minute at most
+WAIT_S=2700      # for the Mac's user, all night, if no clock time is given
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 if [ $# -lt 2 ]; then
@@ -106,7 +112,7 @@ build() {
     git -C "$ROOT" worktree add -q --detach "$DIR/tree/$name" "$at" || return 1
     # An empty array is an unbound variable to macOS's bash 3.2, hence the +.
     (cd "$DIR/tree/$name" && cmake --preset release -B build/night -DPM_BUILD_TESTS=OFF ${cfg[@]+"${cfg[@]}"} &&
-      cmake --build build/night --target "${targets[@]}" -j 8) > "$DIR/build-$name.log" 2>&1 ||
+      cmake --build build/night --target "${targets[@]}" -j "${PM_NIGHT_JOBS:-8}") > "$DIR/build-$name.log" 2>&1 ||
       { echo "$name does not build: $DIR/build-$name.log"; return 1; }
     cp "$DIR/tree/$name/build/night/bench/pm_bench" "$DIR/bin/pm_bench.$name" || return 1
     if [ "$at" = HEAD ]; then
@@ -131,14 +137,26 @@ untouched_s() {
   ioreg -r -c IOHIDSystem -d 1 |
     awk '/"HIDIdleTime"/ { print int($NF / 1e9); found = 1; exit } END { if (!found) print 86400 }'
 }
-# unused: wait until that is five minutes ago; false once the night's waits have lasted WAIT_S. A dry session does
-# not wait.
+# clock_s HH:MM: the next time that the clock shows this, in seconds since 1970; 0 for an empty one.
+clock_s() {
+  local at
+  [ -n "$1" ] || { echo 0; return; }
+  at=$(date -j -f "%H:%M:%S" "$1:00" +%s) || return 1
+  [ "$at" -gt "$(date +%s)" ] || at=$((at + 86400))
+  echo "$at"
+}
+# in_time: whether a part may still begin, by the clock (LATEST, in seconds since 1970; 0: any time).
+LATEST=0
+in_time() { ((LATEST == 0)) || (($(date +%s) <= LATEST)); }
+# unused: wait until nobody has touched the Mac for five minutes; false if LATEST passes meanwhile or, without one,
+# once the night's waits have lasted WAIT_S. A dry session does not wait.
 WAITED=0
 unused() {
   [ "$DRY" = 1 ] && return 0
   local said=""
   while (($(untouched_s) < 300)); do
-    ((WAITED >= WAIT_S)) && return 1
+    in_time || return 1
+    ((LATEST == 0 && WAITED >= WAIT_S)) && return 1
     [ -n "$said" ] || say "somebody uses the Mac: waiting"
     said=1
     sleep 30
@@ -155,6 +173,7 @@ part() {
   local name="$1" s e
   shift
   LAST_S=0
+  in_time || { say "$name: left out: too late"; FAILED+=("$name (too late)"); return; }
   unused || { say "$name: left out: the Mac is in use"; FAILED+=("$name (the Mac in use)"); return; }
   state "before $name"
   s=$(date +%s)
@@ -175,7 +194,7 @@ suite() {
 }
 # pair_run COMMIT FILTER FILE: that commit's entries, once.
 pair_run() {
-  limited "$DIR/bin/pm_bench.$1" --benchmark_filter="$2" --benchmark_min_time=0.3s --benchmark_out="$3" \
+  LIMIT_S=$PAIR_LIMIT_S limited "$DIR/bin/pm_bench.$1" --benchmark_filter="$2" --benchmark_min_time=0.3s --benchmark_out="$3" \
     --benchmark_out_format=json
 }
 # pairs ROUNDS STEM: every pair in every round, a commit and its parent one after the other, first one, then the
@@ -205,7 +224,7 @@ live_set() {
   # shellcheck disable=SC2086 # the pair is a list
   for ((r = 1; r <= rounds; ++r)); do
     for at in $(turned "$r" $PAIR_3); do
-      limited "$DIR/bin/pm_threads.$at" --arms own --midi "$DIR/bin" --rounds 1 --worst-rounds 1 \
+      LIMIT_S=$PAIR_LIMIT_S limited "$DIR/bin/pm_threads.$at" --arms own --midi "$DIR/bin" --rounds 1 --worst-rounds 1 \
         --seed "$((100 * ${k:-1} + r))" "$@" \
         --json "$stem-$at-$r.jsonl" || { echo "round $r of $at failed"; bad=1; }
     done
@@ -283,6 +302,12 @@ session() {
   caffeinate -dims -w $$ &
   echo "leave the lid open and the power connected"
   FAILED=()
+  local parts_until=0 last_until=0
+  if [ $DRY = 0 ]; then
+    parts_until=$(clock_s "${PM_NIGHT_PARTS_UNTIL:-}") && last_until=$(clock_s "${PM_NIGHT_LAST_UNTIL:-}") ||
+      { echo "PM_NIGHT_PARTS_UNTIL and PM_NIGHT_LAST_UNTIL are times, HH:MM"; return 2; }
+  fi
+  LATEST=$parts_until
   say "session of $(cat "$DIR/bin/head.txt") on $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion)$([ $DRY = 1 ] && echo ', dry')"
   local start total
   start=$(date +%s)
@@ -293,6 +318,7 @@ session() {
     mkdir -p "$OUT/last"
     [ $DRY = 1 ] && export PM_NIGHT_DRY=1
     cd "$ROOT" || return 1
+    LATEST=$last_until
     # shellcheck disable=SC2086 # a command with its arguments
     part last ${PM_NIGHT_LAST} "$OUT/last"
   fi
