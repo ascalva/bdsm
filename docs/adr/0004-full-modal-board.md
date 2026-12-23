@@ -35,6 +35,8 @@
   ADR-0002 question 6 as you decided it on 2026-12-06.
 - Date: 2026-12-07; accepted 2026-12-07; question 6 amended 2026-12-22 (the simplified board
   stays for live playing)
+- Amended on 2026-12-23 by ADR-0014 and ADR-0016: dated notes in 6.8 (a wood morph) and 6.10
+  (dampers and the host's matrix). What they describe is not built yet.
 - Scope: the board's modes up to 0.45 fs (plate theory, counts, truncation, wet modes); the
   bridge and the ports through which the strings load the board; the bilinear rule's warping
   at the board's and the strings' sides of that junction; the mics' weights; the board's
@@ -2297,6 +2299,10 @@ tick is 32 samples: 0.726 ms at 44.1 kHz, 0.667 at 48 kHz, 0.333 at 96 kHz):
   tick so that nothing depends on timing (ADR-0003 2.1). The near-field tables and the bridge's
   table cannot be recomputed at control rate: they belong to the precomputed tables, per
   material and rate, as DESIGN.md L234 already plans for the FEM's weights.
+  *Amended 2026-12-23 by ADR-0014 (4.6; not built yet):* no step of a morph is made while
+  the sound runs. The morph runs through versions that are prepared in the background, each
+  with its bank, its host matrix and its mic weights ready; one takes over from the next
+  within a fifth of a second.
 - **Mindlin generation** (a 3×3 eigenproblem per candidate $(i, j)$, more modes) is not timed.
   Estimate from the counts: about 2.5-5 times the Kirchhoff generation, roughly 7-9 ms at 48 kHz
   and 25-30 ms at 96 kHz, and as much again for the bank rebuild.
@@ -2318,6 +2324,11 @@ single-threaded and 9-18 µs (p50) or 11-22 µs (mean) at 4 participants (`finis
 $\delta_0$. Folding it into the host's own product (exact algebra) is untried.
 
 ### 6.10 Landing-point ports (the cost study)
+
+**Amended 2026-12-23 by ADR-0016 and ADR-0013 (not built yet).** Dampers act on the modes of
+their strings alone, and retunes keep the host's matrix. So a pedal ramp costs nothing at
+the host, at any number of rows, and the figures below for a pedal ramp's tick and for the
+downdate fall away. What keeps this board from being played live is then its modes.
 
 `bridge/cost/` measured the board kernel at 16, 88 and 234 ports per axis (32, 176 and 468 rows)
 in the Level-1 forms of section 5 (A, B' and O; the cost study's "B" is B', end flows from the
