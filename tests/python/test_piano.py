@@ -214,8 +214,8 @@ def test_the_split_of_a_render_changes_no_sample() -> None:
 
 def test_the_books_of_an_audited_render_close() -> None:
     """Every step's energy balance, and the whole render's: what the hammers brought in is what the
-    piano still holds plus every loss. The chord's worst step was 3e-15 and its books 1e-15 J apart
-    of 0.2 J (2026-12-23); the bounds leave both a hundredfold and more."""
+    piano still holds plus every loss. The chord's worst step was off by 2.2e-15, its books by
+    7.5e-16 J with 0.097 J thrown (2026-12-23); the bounds leave both a hundredfold and more."""
     piano = pmcore.PianoD(small_spec(36, C4, 100))
     events = [(0, cc(64, 127)), (10, on(36)), (10, on(C4)), (10, on(100)), (2400, cc(64, 0))]
     r = piano.render(4800, events, audit=True)
@@ -336,7 +336,7 @@ _BY_HAND: dict[str, Any] = {
     "keys.hammer": {"mass_kg": 0.009},
     "keys.hammer_gap_m": [0.0, 1e-4, 2e-4],
     "keys.overrides.60.unison": 1,
-    "keys.overrides.60.detune_cents": [0.0, 2.0, -2.0],  # the table's C4 has 0, 1, -1
+    "keys.overrides.60.detune_cents": [2.0, 0.0, -2.0],  # the default C4 has 1, 0, -1
     "keys.overrides.60.string": {"tension_n": 700.0},
     "keys.overrides.60.hammer": {"mass_kg": 0.009},
     "keys.overrides.60.hammer_gap_m": [0.0, 1e-4, 2e-4],
@@ -420,6 +420,29 @@ def test_key_overrides_reach_their_key_only() -> None:
     assert c4.key.hammer.width_m == default.keys[39].key.hammer.width_m  # the rest as it was
 
 
+def test_a_count_of_strings_brings_its_detunes() -> None:
+    """A scene's unison, for every key or for one, detunes the strings as the default piano's keys
+    of so many strings are: a single one, once the left of three, is not left a cent sharp. A key's
+    detune_cents replaces that."""
+    overrides = {
+        "60": {"unison": 2},
+        "61": {"unison": 3},
+        "62": {"unison": 2, "detune_cents": [-1.0, 1.0, 0.0]},
+    }
+    assembly = {"type": "piano", "keys": {"unison": 1, "overrides": overrides}}
+    keys = R.build_piano_spec(assembly, FS).keys
+    got = {
+        note: (keys[note - 21].key.unison, keys[note - 21].key.detune_cents)
+        for note in range(59, 63)
+    }
+    assert got == {
+        59: (1, [0.0, 0.0, 0.0]),
+        60: (2, [0.0, 1.0, 0.0]),
+        61: (3, [1.0, 0.0, -1.0]),
+        62: (2, [-1.0, 1.0, 0.0]),
+    }
+
+
 @pytest.mark.parametrize(
     "path,value,message",
     [
@@ -433,8 +456,14 @@ def test_key_overrides_reach_their_key_only() -> None:
         ("keys.hammer", {"v_max_mps": 2.0}, r"\$\.assembly\.keys\.hammer\.v_max_mps: .*touch"),
         ("keys.hammer_gap_m", [0.0, 0.0, 0.006], r"\$\.assembly\.keys\.hammer_gap_m: "),
         ("case.modes", 257, r"\$\.assembly\.case\.modes: "),
-        # Within the scene's limits, refused by the engine: it names the field and the key.
+        ("case.loss_factor_min", 0.0, r"\$\.assembly\.case\.loss_factor_min: "),
+        # Within the scene's limits, refused by the engine: it names the field and the key, or the
+        # part, with the scene's fields it is made of.
         ("keys.overrides.60.string", {"tension_n": -1.0}, r"\$\.assembly: .*note 60"),
+        ("board.plate.max_freq_hz", 1.0, r"PianoSpec: board is .*board\.plate has no mode"),
+        ("board.plate.thickness_m", 0.03, r"PianoSpec: fdn is .*more modes per hertz"),
+        ("case.max_freq_hz", 22000.0, r"PianoSpec: case is .*below 0\.45 of the sample rate"),
+        ("board.sound_speed_m_s", 1e-9, r"PianoSpec: case_delay is .*more than a second late"),
     ],
 )
 def test_a_scene_the_engine_refuses_names_the_field(path: str, value: Any, message: str) -> None:
@@ -545,6 +574,94 @@ def test_a_piano_the_engine_cannot_build_is_a_usage_error(tmp_path: Path, capsys
         cli.main([str(path), "--out", str(out)])
     assert e.value.code == 2 and "note 60" in capsys.readouterr().err
     assert not out.exists()
+
+
+# --------------------------------------------------------------------------- random input
+
+
+def test_random_midi_is_played_or_ignored() -> None:
+    """Fuzz of the MIDI input: 4,000 messages, half of them any bytes at all, half notes, pedals and
+    channel modes for the piano's three keys, in blocks of random length. Every sample is a number,
+    no contact solve fails, every step keeps its energy."""
+    rng = np.random.default_rng(11)
+    piano = pmcore.PianoD(small_spec(36, C4, 100))
+
+    def message() -> bytes:
+        kind = rng.integers(6)
+        if kind < 3:
+            return rng.bytes(int(rng.integers(1, 4)))
+        if kind < 5:
+            status = 0x80 if kind == 3 else 0x90
+            return bytes([status, rng.choice([36, C4, 100]), rng.integers(128)])
+        return cc(rng.choice([64, 66, 67, 120, 121, 123]), rng.integers(128))
+
+    for _ in range(40):
+        n = int(rng.integers(0, 1200))
+        offsets = np.sort(rng.integers(0, max(n, 1), 100))
+        r = piano.render(n, [(int(at), message()) for at in offsets], audit=True)
+        assert np.all(np.isfinite(r["out"])) and np.all(np.isfinite(r["energy"]))
+    books = piano.books
+    assert books["thrown"] > 0 and books["cleared"] > 0  # it played, and all sound off was sent
+    assert books["max_step_error"] < 1e-9
+    assert piano.solver_failures == 0 and piano.limiter["nonfinite"] == 0
+
+
+def _draw(field: P.Field, rng: np.random.Generator) -> Any:
+    """A random value that field's own check accepts: from its whole range where that has two ends,
+    within a factor of 4 of its default otherwise; of a block, every block in it and three in ten of
+    its other fields."""
+    if isinstance(field, P.Block):
+        return {
+            name: _draw(f, rng)
+            for name, f in field.fields.items()
+            if isinstance(f, P.Block) or rng.random() < 0.3
+        }
+    if isinstance(field, P.BlockArray):
+        count = rng.integers(field.min_items, field.max_items + 1)
+        return [_draw(field.item, rng) for _ in range(count)]
+    if isinstance(field, P.KeyMap):
+        return {str(note): _draw(field.item, rng) for note in rng.integers(21, 109, 3)}
+    if isinstance(field, P.Overrides):
+        return {}
+    if isinstance(field, P.Boolean):
+        return bool(rng.integers(2))
+    if isinstance(field, P.Choice):
+        return field.values[rng.integers(len(field.values))]
+    if isinstance(field, P.Unison):
+        return int(rng.integers(1, 4))
+    if isinstance(field, P.Integer):
+        return int(rng.integers(field.minimum, field.maximum + 1))
+    if isinstance(field, P.NumberArray):
+        low = field.minimum if field.minimum is not None else -5.0
+        high = field.maximum if field.maximum is not None else 5.0
+        return [float(x) for x in rng.uniform(low, high, field.length)]
+    assert isinstance(field, P.Number)
+    low = field.exclusive_minimum if field.exclusive_minimum is not None else field.minimum
+    if low is not None and field.maximum is not None:
+        return float(field.maximum - (field.maximum - low) * rng.random())  # never low itself
+    return float((field.default or 1.0) * 4.0 ** rng.uniform(-1.0, 1.0))
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_a_random_scene_plays_or_says_why_not(seed: int) -> None:
+    """Fuzz of the scene: a piano with some of every block's fields at random, each within its
+    limits, either renders numbers and keeps its energy, or is refused with a SceneError. (300 such
+    scenes, and each number alone at the far ends of its range, on 2026-12-23: no other outcome.)"""
+    rng = np.random.default_rng([7, seed])
+    for _ in range(1000):
+        assembly = {"type": "piano", **_draw(P.PIANO, rng), "precision": "double"}
+        try:
+            P.piano_config(assembly)
+        except SceneError:
+            continue  # a rule across fields: another draw
+        break
+    try:
+        audio, tel = R.render_piano({"assembly": assembly}, EVENTS, FS, 0.1, 2, 1, audit_s=0.1)
+    except SceneError as e:
+        assert str(e).startswith("$.assembly: the piano cannot be built")
+        return
+    assert np.all(np.isfinite(audio)) and np.max(np.abs(audio)) <= 1.0
+    assert tel["solver_failures"] == 0 and tel["max_step_error"] < 1e-9
 
 
 # --------------------------------------------------------------------------- the listening takes

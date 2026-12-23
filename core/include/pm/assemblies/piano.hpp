@@ -5,11 +5,12 @@
 //            by keys, hammers and pedals; the control layer that turns MIDI into throws, damper movements and
 //            pedals; two output channels; and the books of where the energy went.
 // INVARIANT: with the same data and the same ports a key alone on the piano's board steps as a BridgeKey
-//            does, bit for bit; the output does not depend on how the stream is split into blocks, bit for
-//            bit (every event acts at its sample, control ticks fall on the absolute sample count); with
-//            Audit every step's balance (the cluster and the FDN, the FDN's input booked as outside work)
-//            closes to the cluster's own bound, and every joule a throw brings leaves through a named book;
-//            what the audio thread calls allocates nothing.
+//            does, bit for bit until its second stroke and to rounding from then on (between strokes the
+//            hammer is held here, and its distances carry another rounding); the output does not depend on
+//            how the stream is split into blocks, bit for bit (every event acts at its sample, control ticks
+//            fall on the absolute sample count); with Audit every step's balance (the cluster and the FDN,
+//            the FDN's input booked as outside work) closes to the cluster's own bound, and every joule a
+//            throw brings leaves through a named book; what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_piano.cpp's "one key of the piano is a BridgeKey, bit for bit", "the piano's bits do
 //            not depend on how the stream is split into blocks", "a performance closes its energy books step
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_realtime.cpp's
@@ -57,16 +58,19 @@
 // sample, so the hammer never strikes a damped string.
 //
 // Una corda (B3). The pedal's state is taken at the throw, per key. The shifted hammer misses its leftmost
-// string: that contact is moved kMissM out of reach, and back by the same amount at the next normal throw, so
-// the string's motion in between is not lost from d_i. The other strings meet a softer part of the felt, a
+// string: that contact is moved kAwayM out of reach, and back by the same amount at the next throw, so the
+// string's motion in between is not lost from d_i. The other strings meet a softer part of the felt, a
 // contact law with another stiffness. The law changes only while every contact of the key is open, because a
 // compressed felt's energy V(d) is a function of its stiffness: throw_hammer() opens them first.
 //
 // Catching it (the backcheck). Once every contact of a key is open by the catch distance (1 cm) and the
 // hammer falls away, it is caught: its velocity goes to zero and its kinetic energy leaves the cluster. A
 // host-rate key's caught hammer lands on the case at the next sample with that energy
-// (CaseNoise::hammer_return); a sub-stepped key's energy is discarded (piano_spec.hpp, hammer_return). Only
-// hammers in flight are looked at (in_flight_), so 88 keys at rest cost nothing here.
+// (CaseNoise::hammer_return); a sub-stepped key's energy is discarded (piano_spec.hpp, hammer_return). From
+// then until its next throw the mechanism holds it, so its contacts are out of reach as a missed string's
+// are: left within reach, a bass string struck again and again in step with its own swing, which grows past
+// the centimetre, threw caught hammers off, 14 times in two seconds of C1 at velocity 127. Only hammers in
+// flight are looked at (in_flight_), so 88 keys at rest cost nothing here.
 //
 // Why the strings stand in the order of their bridge rows. Cluster string s is not key order: all strings of
 // row v_0 come first, then v_1, ..., v_15, h_0, ..., h_15; inside a row the damped host-rate strings, the
@@ -142,11 +146,12 @@ struct PianoTelemetry {
   double* balance_error = nullptr;             ///< the step's relative balance error (process<true>)
   double* board[2] = {nullptr, nullptr};       ///< per channel: the board's radiation [Pa]
   double* fdn[2] = {nullptr, nullptr};         ///< the FDN's part [Pa]
-  double* case_noise[2] = {nullptr, nullptr};  ///< the case's, delayed, before case_gain [Pa]
+  double* case_noise[2] = {nullptr, nullptr};  ///< the case's, delayed, before case_gain [Pa] (0: no case)
   /// The MIDI note whose key the buffers below watch; they stay untouched for one the piano does not have.
   int note = -1;
   double* force = nullptr;        ///< its hammer's force on its strings [N] (sub-stepped: the step's mean)
-  double* compression = nullptr;  ///< its felt's largest compression [m] (negative: a gap)
+  double* compression = nullptr;  ///< its felt's largest compression on the strings it is to meet [m]
+                                  ///< (negative: the distance to the nearest)
   double* hammer_velocity = nullptr;  ///< its hammer's velocity [m/s], positive toward the strings
   double* key_energy = nullptr;       ///< the energy in its strings [J], sum over them of H_s (O(modes))
   double* pickup = nullptr;           ///< string 0's vertical velocity at its pickup [m/s] (0 without one)
@@ -158,7 +163,7 @@ struct PianoTelemetry {
 struct PianoBooks {
   double thrown = 0.0;      ///< hammers' kinetic energy at their throws, less what each throw took away [J]
   double caught = 0.0;      ///< hammers' kinetic energy at their catches (part of it into the case) [J]
-  double cleared = 0.0;     ///< what clears discarded (all sound off) [J]
+  double cleared = 0.0;     ///< what clears discarded (all sound off), the case's own energy apart [J]
   double dissipated = 0.0;  ///< the cluster's losses: strings, board, felts, dampers, high band [J]
   double high_band = 0.0;   ///< of it, the board's high-band elements [J]
   double dampers = 0.0;     ///< of it, the dampers [J]
@@ -167,15 +172,18 @@ struct PianoBooks {
   double parametric = 0.0;  ///< work of constants changed at control rate (0 for dampers) [J]
   double fdn_input = 0.0;   ///< energy the network took from its drives and their coupling [J]
   double fdn_dissipated = 0.0;  ///< and lost [J]
-  double max_step_error = 0.0;  ///< the largest relative balance error of any audited step
+  double max_step_error = 0.0;  ///< the largest relative balance error of any audited step (infinity for a
+                                ///< step whose energy is not a number)
 
   /// What must be stored now if E was 0 at the start, from the books [J].
   [[nodiscard]] double expected_energy() const noexcept {
     return thrown + external + parametric + fdn_input - caught - cleared - dissipated - fdn_dissipated;
   }
-  /// The energy that has gone through the instrument so far [J]: the scale a closing error is judged by.
+  /// The sizes of all that came in and all that went, added up [J], so a joule counts when it comes and again
+  /// when it goes: the scale a closing error is judged by.
   [[nodiscard]] double turnover() const noexcept {
-    return std::fabs(thrown) + std::fabs(external) + std::fabs(parametric) + fdn_input + dissipated;
+    return std::fabs(thrown) + std::fabs(external) + std::fabs(parametric) + std::fabs(fdn_input) + caught +
+           cleared + dissipated + fdn_dissipated;
   }
 };
 
@@ -196,9 +204,13 @@ class Piano {
   static constexpr int kMaxUnison = StringKeySpec::kMaxUnison;  ///< strings per key at most
   static constexpr int kMaxStrings = 2 * kMaxUnison * kKeys;    ///< polarizations counted singly
   static constexpr int kChannels = 2;                           ///< output channels, one per mic
-  /// How far out of reach an una corda throw moves the string it misses [m]: more than any felt compresses
-  /// and any string moves, a power of two so that adding it back costs no more than its own last bit.
-  static constexpr double kMissM = 1.0;
+  /// How far out of reach a contact is moved [m] that must not close: the string an una corda throw misses,
+  /// and every string of a caught hammer. More than any felt compresses and any string moves, a power of two
+  /// so that adding it back costs no more than its own last bit.
+  static constexpr double kAwayM = 1.0;
+  /// How late the case's sound may be at a mic, after the board's [s]: 343 m of extra way. More is a slip in
+  /// a mic's place or in the speed of sound, and would make the delay lines as long as it says.
+  static constexpr double kMaxCaseDelayS = 1.0;
 
   // =========================================================================================================
   // Construction and plan time
@@ -234,7 +246,8 @@ class Piano {
     return nullptr;
   }
   /// The same on the spec's own board stand-in, which it generates for the check ("board" for one that cannot
-  /// be).
+  /// be); and "case_delay" for a mic that hears the case more than kMaxCaseDelayS after the board, which only
+  /// the stand-in's distances tell.
   static const char* invalid_field(const PianoSpec& spec, int* key = nullptr) noexcept {
     if (key != nullptr) *key = -1;
     const std::size_t bytes = StandinBoard::required_bytes(spec.board);
@@ -242,7 +255,10 @@ class Piano {
     HeapArena arena(bytes);
     StandinBoard board;
     if (board.init(arena, spec.board) != Status::ok) return "board";
-    return invalid_field(spec, board.description(), key);
+    if (const char* f = invalid_field(spec, board.description(), key)) return f;
+    if (spec.case_noise && delay_capacity(spec, case_spec_of(spec), board.standin()) == 0)
+      return "case_delay";
+    return nullptr;
   }
 
   /// Arena bytes init(arena, spec, strings) needs at most, or 0 for a spec invalid_field refuses or a table
@@ -268,8 +284,9 @@ class Piano {
     b += DamperDriver<T>::required_bytes(z.strings, spec.control.num_dampers);
     if (spec.case_noise) {
       const CaseNoiseSpec cs = case_spec_of(spec);
-      b += CaseNoise<T>::required_bytes(cs) +
-           kChannels * Arena::bytes_for<double>(delay_capacity(spec, cs, standin.standin()));
+      const std::size_t delay = delay_capacity(spec, cs, standin.standin());
+      if (delay == 0) return 0;
+      b += CaseNoise<T>::required_bytes(cs) + kChannels * Arena::bytes_for<double>(delay);
     }
     return b + 16 * Arena::kAlign;
   }
@@ -333,8 +350,9 @@ class Piano {
   /// Hold key `note` down without a throw, or let it go: a key pressed so slowly that its hammer never
   /// reaches the strings. Its damper is off its strings from this sample until it is let go, and then falls
   /// with the next control tick (at once, not in a release's ramp). For the sympathetic-resonance test and
-  /// for silent chords; MIDI has no message for it. False for a note the piano does not have or without a
-  /// damper.
+  /// for silent chords; MIDI has no message for it, and the control layer does not know of it: the sostenuto
+  /// pedal does not catch such a key's damper, and controllers 120, 121 and 123 do not let it go (reset()
+  /// does). False for a note the piano does not have or without a damper.
   bool hold_silently(int note, bool down) noexcept PM_NONBLOCKING {
     const int k = key_of(note);
     const int d = ready_ && k >= 0 ? control_.damper_of(note) : -1;
@@ -345,18 +363,25 @@ class Piano {
   }
 
   /// Everything still, at once: strings, board, network and case at rest, hammers back at the catch distance.
-  /// The energy it takes away is booked as cleared. Keys, pedals and dampers stay as they are, and time goes
-  /// on. What MIDI's all sound off (controller 120) does.
+  /// The energy it takes away is booked as cleared, but for the case's: the case begins again, with impacts
+  /// under way or to come dropped and its own books (CaseNoise::books()) at zero. Keys, pedals and dampers
+  /// stay as they are, and time goes on. What MIDI's all sound off (controller 120) does.
+  ///
+  /// It costs 0.4 ms on 88 keys (still_fast_strings), so one that finds the piano as the last one left it
+  /// does nothing: a panic sends the message on all 16 channels at once.
   void clear() noexcept PM_NONBLOCKING {
-    if (!ready_) return;
+    if (!ready_ || still_) return;
     books_.cleared += energy();
     clear_motion();
   }
 
   /// clear(), then sample 0 again: keys and pedals up, no event pending, the books at zero. The same events
-  /// then give a new piano's sound to rounding (some 1e-14 of its peak), not to the bit: every damper that
-  /// moved has updated the bridge's block in place, and its rounding stays in it (Cluster's host updates); a
-  /// sub-stepped string is stilled by a sum that cancels (still_fast_strings). init() again is exact.
+  /// then give a new piano's sound to rounding, not to the bit: every damper that moved has updated the
+  /// bridge's block in place, and its rounding stays in it (Cluster's host updates); a sub-stepped string is
+  /// stilled by a sum that cancels (still_fast_strings). Every stroke on a string that still moves amplifies
+  /// the difference: 5e-14 of the peak where each key is struck once, up to 1.2e-10 over a second of fast
+  /// repeated notes and chords (2026-12-23). init() again is exact. It is also the only cure for a state that
+  /// has become not finite, which a sub-stepped string keeps through a clear.
   void reset() noexcept PM_NONBLOCKING {
     if (!ready_) return;
     clear_motion();
@@ -365,7 +390,6 @@ class Piano {
     for (bool& h : held_) h = false;
     for (double& p : pedal_) p = 0.0;
     books_ = PianoBooks{};
-    prev_gross_ = 0.0;
   }
 
   // =========================================================================================================
@@ -477,10 +501,11 @@ class Piano {
     int segment = 0;                              ///< the bridge segment of its strings
     int string[kMaxUnison][kPolarizations] = {};  ///< its strings' cluster indices
     int contact[kMaxUnison] = {-1, -1, -1};       ///< its contacts, in contact_cluster()
-    bool missed[kMaxUnison] = {};                 ///< moved out of reach (kMissM) by the last throw
-    bool soft = false;                            ///< its contacts have the una corda law
-    ContactLaw law;                               ///< the felt's law
-    ContactLaw soft_law;                          ///< and with the una corda pedal down
+    /// Moved out of reach (kAwayM): all while the hammer is held, the missed one while it flies una corda.
+    bool away[kMaxUnison] = {};
+    bool soft = false;    ///< its contacts have the una corda law
+    ContactLaw law;       ///< the felt's law
+    ContactLaw soft_law;  ///< and with the una corda pedal down
   };
 
   /// What a spec and its strings' table add up to (sizes_of).
@@ -542,22 +567,24 @@ class Piano {
 
   /// Samples the case's sound reaches mic m after the board's: the difference of their distances over the
   /// speed of sound, to the nearest sample; 0 for a mic nearer to the case (its sound is then late by that
-  /// difference, since the board's is not delayed).
+  /// difference, since the board's is not delayed); -1 past kMaxCaseDelayS.
   static int case_delay_of(const PianoSpec& spec, const CaseNoiseSpec& cs, const BoardStandin& board,
                            int m) noexcept {
     const VirtualMicSpec& mic = cs.bank.mics[m];
     const double r_case = std::hypot(mic.dx_m - cs.bank.centre_dx_m, mic.dy_m - cs.bank.centre_dy_m,
                                      mic.z_m - cs.bank.centre_z_m);
     const double late_s = (r_case - board.mic_distance_m[m]) / cs.bank.sound_speed_m_s;
+    if (!(late_s <= kMaxCaseDelayS)) return -1;
     const double samples = std::floor(late_s * spec.fs + 0.5);
     return samples > 0.0 ? static_cast<int>(samples) : 0;
   }
-  /// The case delay lines' length: a power of two above the longest delay.
+  /// The case delay lines' length: a power of two above the longest delay; 0 with one past kMaxCaseDelayS.
   static std::size_t delay_capacity(const PianoSpec& spec, const CaseNoiseSpec& cs,
                                     const BoardStandin& board) noexcept {
     int longest = 0;
     for (int m = 0; m < cs.bank.mic_count; ++m) {
       const int d = case_delay_of(spec, cs, board, m);
+      if (d < 0) return 0;
       longest = d > longest ? d : longest;
     }
     return std::bit_ceil(static_cast<std::size_t>(longest) + 1);
@@ -655,6 +682,7 @@ class Piano {
     spec_ = spec;
     books_ = PianoBooks{};
     prev_gross_ = 0.0;
+    still_ = false;
     in_flight_[0] = in_flight_[1] = 0;
     for (bool& h : held_) h = false;
     for (double& p : pedal_) p = 0.0;
@@ -840,6 +868,7 @@ class Piano {
 
   /// The case, where the spec has one, and the delay from it to each channel's mic.
   Status build_case(Arena& arena, const PianoSpec& spec) noexcept {
+    case_.drop();  // the case of an earlier init(), whose arena may be gone
     has_case_ = spec.case_noise;
     delay_mask_ = delay_at_ = 0;
     for (int j = 0; j < kChannels; ++j) {
@@ -848,8 +877,9 @@ class Piano {
     }
     if (!has_case_) return Status::ok;
     const CaseNoiseSpec cs = case_spec_of(spec);
-    if (Status s = case_.init(arena, cs); s != Status::ok) return s;
     const std::size_t length = delay_capacity(spec, cs, standin_.standin());
+    if (length == 0) return Status::invalid_argument;
+    if (Status s = case_.init(arena, cs); s != Status::ok) return s;
     for (int j = 0; j < kChannels; ++j) {
       delay_[j] = arena.alloc<double>(length);
       case_delay_[j] = case_delay_of(spec, cs, standin_.standin(), mic_of(j, cs.bank.mic_count));
@@ -874,21 +904,26 @@ class Piano {
       in_flight_[k / 64] &= ~bit;
   }
 
-  /// Contact i of key k with its string's distance as it really is: an una corda miss added back [m].
+  /// How far contact i of key k is really closed [m]: negative, its string's distance from the felt. A
+  /// contact moved out of reach has kAwayM added back.
   [[nodiscard]] double compression(int k, int i) const noexcept PM_NONBLOCKING {
     const double d = contact_cluster(k).contact_state(keys_[k].contact[i]).compression;
-    return keys_[k].missed[i] ? d + kMissM : d;
+    return keys_[k].away[i] ? d + kAwayM : d;
+  }
+  /// Contact i of key k at compression d [m], within reach or moved out of it.
+  void set_compression(int k, int i, double d, bool away) noexcept PM_NONBLOCKING {
+    keys_[k].away[i] = away;
+    contacts_of(k).set_contact_compression(keys_[k].contact[i], away ? d - kAwayM : d);
   }
 
-  /// Key k's hammer at rest below its strings: every string at its gap past the catch distance, the normal
-  /// felt, no motion.
+  /// Key k's hammer held below its strings: every string at its gap past the catch distance and out of reach,
+  /// the normal felt, no motion.
   void rest_hammer(int k) noexcept PM_NONBLOCKING {
     Key& key = keys_[k];
     Cluster<T>& cc = contacts_of(k);
     const double rest = spec_.keys[k].key.hammer.catch_distance_m;
     for (int i = 0; i < unison(k); ++i) {
-      key.missed[i] = false;
-      cc.set_contact_compression(key.contact[i], -rest - spec_.keys[k].hammer_gap_m[i]);
+      set_compression(k, i, -rest - spec_.keys[k].hammer_gap_m[i], true);
       if (key.soft) (void)cc.set_contact_law(key.contact[i], key.law);
     }
     key.soft = false;
@@ -901,6 +936,7 @@ class Piano {
   void note_on(const HammerThrow& t) noexcept PM_NONBLOCKING {
     const int k = key_of(t.key);
     if (k < 0) return;
+    still_ = false;
     if (t.damper >= 0) (void)dampers_.lift_now(t.damper);
     throw_hammer(k, t.speed_mps, t.una_corda);
     if (has_case_ && spec_.key_bottoming)
@@ -915,11 +951,9 @@ class Piano {
     Cluster<T>& cc = contacts_of(k);
     ModalBank<T>& hammer = hammers_[k];
     const int u = unison(k);
-    const double mass = spec_.keys[k].key.hammer.mass_kg;
     // 1. What this throw takes away: the hammer's motion, and the potential of felts still compressed under
     //    the law they were compressed with.
-    const double v0 = hammer.velocity(0);
-    double before = 0.5 * mass * v0 * v0;
+    double before = kinetic_energy(hammer);
     for (int i = 0; i < u; ++i) {
       const int c = key.contact[i];
       before += cc.contact_law(c).potential(cc.contact_state(c).compression);
@@ -929,13 +963,9 @@ class Piano {
     double nearest = -std::numeric_limits<double>::infinity();
     for (int i = first; i < u; ++i) nearest = std::fmax(nearest, compression(k, i));
     // 3. The hammer moves as one body, so every compression shifts alike, the nearest string to two samples
-    //    of travel away. A missed string goes kMissM farther. Every contact is open after this.
+    //    of travel away. A missed string goes out of reach. Every contact is open after this.
     const double gap = 2.0 * speed / spec_.fs;
-    for (int i = 0; i < u; ++i) {
-      const double d = compression(k, i) - nearest - gap;
-      key.missed[i] = i < first;
-      cc.set_contact_compression(key.contact[i], key.missed[i] ? d - kMissM : d);
-    }
+    for (int i = 0; i < u; ++i) set_compression(k, i, compression(k, i) - nearest - gap, i < first);
     // 4. The felt it meets them with, now that no felt stores energy.
     if (una_corda != key.soft) {
       for (int i = 0; i < u; ++i)
@@ -944,7 +974,13 @@ class Piano {
     }
     hammer.set_state(0, 0.0, speed);
     set_in_flight(k, true);
-    books_.thrown += 0.5 * mass * speed * speed - before;
+    books_.thrown += kinetic_energy(hammer) - before;
+  }
+  /// A hammer's kinetic energy [J], from what its bank holds: a float bank rounds the speed and the mass, and
+  /// the books must take what the cluster has.
+  [[nodiscard]] static double kinetic_energy(const ModalBank<T>& hammer) noexcept PM_NONBLOCKING {
+    const double v = hammer.velocity(0);
+    return 0.5 * hammer.mass(0) * v * v;
   }
 
   /// A control tick (ControlLayer's on_tick), before the sample it falls on: every damper's engagement for
@@ -970,6 +1006,7 @@ class Piano {
       const bool down = before < 1.0 - kPedalStop && now >= 1.0 - kPedalStop;
       const bool up = before > kPedalStop && now <= kPedalStop;
       if (!down && !up) continue;
+      still_ = false;
       const double rate = std::fabs(now - before) * spec_.fs / kControlPeriod;
       (void)case_.pedal_impact(case_pedal(spec_.control.pedals[i].role), down,
                                std::fmin(rate * spec_.pedal_travel_m, spec_.pedal_max_speed_mps));
@@ -988,7 +1025,9 @@ class Piano {
     return 2;
   }
 
-  /// Everything at rest (clear(), reset()); nothing booked.
+  /// Everything at rest (clear(), reset()); nothing booked. The next step's balance is judged against the
+  /// size of the terms that cancel in a stilled sub-stepped string (prev_gross_), whose rounding is all the
+  /// energy there is.
   void clear_motion() noexcept PM_NONBLOCKING {
     board_.board().clear();
     board_.drive().reset();
@@ -1001,19 +1040,24 @@ class Piano {
         for (int pol = 0; pol < kPolarizations; ++pol) strings_[keys_[k].string[i][pol]].bank().clear();
     }
     cluster_.sync_boundaries();  // every bridge end onto the board, which is still
+    prev_gross_ = 0.0;
     for (int k = 0; k < kKeys; ++k)
-      if (keys_[k].present && substepped(k)) still_fast_strings(k);
+      if (keys_[k].present && substepped(k)) prev_gross_ += still_fast_strings(k);
     if (has_case_) {
       case_.reset();
       for (const std::span<double>& line : delay_)
         for (double& x : line) x = 0.0;
     }
+    still_ = true;
   }
   /// A sub-stepped key's strings at rest. Its modes are held relative to the flow vhat of their bridge end
   /// over the last step (substep.hpp, "The held flow"): mode n moves at v_n + c_n vhat, c_n = M_qb,n / m_n,
   /// and vhat outlasts a clear of the bank. So each v_n takes -c_n vhat, which leaves the string without
-  /// motion to rounding. O(modes^2) per string: for a clear, not for playing.
-  void still_fast_strings(int k) noexcept PM_NONBLOCKING {
+  /// motion to rounding. Returns the size of the energy's terms that cancel [J]: sum_n m_n c_n^2 vhat^2 / 2
+  /// of the modes and of the held flow each, and twice that between them. O(modes^2) per string: for a clear,
+  /// not for playing.
+  double still_fast_strings(int k) noexcept PM_NONBLOCKING {
+    double gross = 0.0;
     for (int i = 0; i < unison(k); ++i)
       for (int pol = 0; pol < kPolarizations; ++pol) {
         CBString<T>& str = strings_[keys_[k].string[i][pol]];
@@ -1021,9 +1065,13 @@ class Piano {
         if (vhat == 0.0) continue;
         ModalBank<T>& bank = str.bank();
         const int beta = str.beta_port();
-        for (int n = 0; n < bank.modes(); ++n)
-          bank.set_state(n, 0.0, -bank.weight(beta, n) / bank.mass(n) * vhat);
+        for (int n = 0; n < bank.modes(); ++n) {
+          const double c = bank.weight(beta, n) / bank.mass(n);
+          bank.set_state(n, 0.0, -c * vhat);
+          gross += 2.0 * bank.mass(n) * c * c * vhat * vhat;
+        }
       }
+    return gross;
   }
 
   // =========================================================================================================
@@ -1052,6 +1100,7 @@ class Piano {
   /// channels.
   template <bool Audit>
   void render(float* const* out, const PianoTelemetry* tel, int offset, int count) noexcept PM_NONBLOCKING {
+    still_ = false;
     double mix[kChannels][kControlPeriod];
     for (int s = 0; s < count; ++s) {
       [[maybe_unused]] double e0 = 0.0;
@@ -1076,7 +1125,12 @@ class Piano {
       if constexpr (Audit) error = balance(e0, caught);
       if (tel != nullptr) record(*tel, offset + s, error);
     }
-    if (has_case_) mix_case<Audit>(mix, tel, offset, count);
+    if (has_case_) {
+      mix_case<Audit>(mix, tel, offset, count);
+    } else if (tel != nullptr) {
+      for (double* const silent : tel->case_noise)
+        for (int s = 0; silent != nullptr && s < count; ++s) silent[offset + s] = 0.0;
+    }
     const double gain = spec_.mic_gain_per_pa * spec_.output_gain;
     for (int j = 0; j < kChannels; ++j)
       if (out[j] != nullptr)
@@ -1092,14 +1146,14 @@ class Piano {
         const int k = static_cast<int>(64 * w) + std::countr_zero(bits);
         const double v = hammers_[k].velocity(0);
         if (v >= 0.0 || !clear_of_strings(k)) continue;
-        const double mass = spec_.keys[k].key.hammer.mass_kg;
-        caught += 0.5 * mass * v * v;
+        caught += kinetic_energy(hammers_[k]);
         hammers_[k].set_state(0, 0.0, 0.0);
         set_in_flight(k, false);
+        for (int i = 0; i < unison(k); ++i) set_compression(k, i, compression(k, i), true);  // held
         // It lands on the case one sample later: the case's steps for this stretch are still to come, and the
         // next sample's is the first the caught hammer is no longer in the cluster for.
         if (has_case_ && spec_.hammer_return && !substepped(k))
-          (void)case_.hammer_return(kLowestNote + k, mass, -v, s + 1);
+          (void)case_.hammer_return(kLowestNote + k, hammers_[k].mass(0), -v, s + 1);
       }
     books_.caught += caught;
     return caught;
@@ -1149,7 +1203,8 @@ class Piano {
                                          caught + std::fabs(outside) + fa.dissipated),
         std::fmax(std::fmax(gross, prev_gross_), 1e-30));
     prev_gross_ = gross;
-    const double rel = std::fabs(err) / scale;
+    // A step that is not a number is the worst there is; the maxima here and below would pass over it.
+    const double rel = std::isfinite(err) ? std::fabs(err) / scale : std::numeric_limits<double>::infinity();
     books_.dissipated += au.dissipated;
     books_.high_band += au.high_band_dissipated;
     books_.dampers += au.damper_dissipated;
@@ -1174,7 +1229,8 @@ class Piano {
       for (int i = 0; i < unison(k); ++i) {
         const ContactState& cs = contact_cluster(k).contact_state(keys_[k].contact[i]);
         force += substepped(k) ? groups_[k].mean_force(keys_[k].contact[i]) : cs.force;
-        d = std::fmax(d, cs.compression);
+        d = std::fmax(d,
+                      in_flight(k) ? cs.compression : compression(k, i));  // a missed string stays out of it
       }
       if (t.force != nullptr) t.force[at] = force;
       if (t.compression != nullptr) t.compression[at] = d;
@@ -1226,8 +1282,10 @@ class Piano {
   std::size_t delay_at_ = 0;                    ///< where the next sample goes
   int case_delay_[kChannels] = {};              ///< case_delay()
   PianoBooks books_;                            ///< books()
-  double prev_gross_ = 0.0;                     ///< the last audited step's gross work [J] (balance())
-  bool ready_ = false;                          ///< ready()
+  double prev_gross_ = 0.0;  ///< the last audited step's gross work, or what the last clear
+                             ///< cancelled if it came after that step [J] (balance())
+  bool still_ = false;       ///< nothing has happened since the last clear (clear())
+  bool ready_ = false;       ///< ready()
 };
 
 }  // namespace pm
