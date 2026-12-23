@@ -18,6 +18,7 @@
 #include <cmath>
 
 #include "pm/assemblies/substep_table.hpp"
+#include "pm/rt/job.hpp"
 
 namespace pm {
 
@@ -125,6 +126,11 @@ const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
   if (!gain_ok(spec.case_gain)) return "case_gain";
   if (!gain_ok(spec.mic_gain_per_pa)) return "mic_gain_per_pa";
   if (!gain_ok(spec.output_gain)) return "output_gain";
+
+  // 4. The threads.
+  if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
+    return "max_participants";
+  if (!spec.board_ranges.valid()) return "board_ranges";
   return nullptr;
 }
 

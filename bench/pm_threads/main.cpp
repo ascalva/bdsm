@@ -54,7 +54,9 @@
 //
 // Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
-// "key_beside_key" for the job of two clusters.
+// "key_beside_key" for the job of two clusters; and the piano itself, "piano:rest", ":ring", ":chord",
+// ":pedal" and ":all" (loads.hpp's kPianoPlays), or "piano_whole:..." with its board in one piece. No list
+// has the piano in it: it is asked for by name.
 
 #include <algorithm>
 #include <array>
@@ -739,7 +741,8 @@ void usage() {
       "                  [--rounds N] [--blocks N] [--worst-rounds N] [--worst-blocks N]\n"
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
-      "top_chord_ff_8 or key_beside_key.\n");
+      "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal or :all\n"
+      "(piano_whole: for its board in one piece).\n");
 }
 
 /// The comma-separated parts of `list`.
@@ -767,10 +770,10 @@ bool parse(int argc, char** argv, Settings& s) {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--smoke") {
-      // One tiny run of each part: a cluster scene, an assembly and the job of two clusters, at one and two
-      // participants (one where there is no second core).
+      // One tiny run of each part: a cluster scene, an assembly, the job of two clusters and the piano, at
+      // one and two participants (one where there is no second core).
       s.parts = {"scaling", "worst", "joins", "costs", "phases"};
-      s.loads = {"proxy_8_pedal", "wired_key", "key_beside_key"};
+      s.loads = {"proxy_8_pedal", "wired_key", "key_beside_key", "piano:pedal"};
       s.cost_scenes = {"proxy_8_pedal"};
       s.participants = {0, 1, 2};
       s.worst_participants = {2};

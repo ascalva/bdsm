@@ -2,16 +2,19 @@
 // -- Bench / pm_threads: what the participants run ----------------------------------------------------------
 // OBJECT:    the runner's loads: a scene of T21's library (tests/cpp/t21/scenes.hpp) stepped in jobs of one
 //            control period, as an engine's block steps it, with the notes and the pedal of its schedule and
-//            the work after each sample in the job's hooks; and a job of two clusters, a wired key beside a
-//            string key that one participant steps whole. make_load() builds one by name.
+//            the work after each sample in the job's hooks; a job of two clusters, a wired key beside a
+//            string key that one participant steps whole; and the piano itself, all 88 keys, played by MIDI.
+//            make_load() builds one by name.
 // INVARIANT: a load runs its scene's own code: the same cluster, assembly and hooks' work as T21's candidates
-//            step, so its bits are the serial step's (T21 shows that; nothing is compared here); every job
-//            is 32 samples from a control tick; the schedule repeats for as long as the run lasts, its events
-//            at the ticks they fall in; a refused job ends the run (job() returns false).
+//            step, so its bits are the serial step's (T21 shows that, and test_piano_jobs.cpp for the piano;
+//            nothing is compared here); every job is 32 samples from a control tick; the schedule repeats
+//            for as long as the run lasts, its events at the ticks they fall in; a refused job ends the run
+//            (job() returns false).
 // ENFORCED:  test: ctest's pm_threads_smoke steps a load of each kind; review.
 // SEE:       main.cpp (which loads each measurement runs); t21/scene.hpp (a scene's seams for the job path);
 //            t21/candidates.hpp (JobStepper, which holds the same jobs against the serial step);
-//            pm/junctions/{cluster_job.hpp, multi_cluster_job.hpp}; ADR-0003 3.1 (the scenes).
+//            pm/assemblies/piano.hpp (the piano's job path); pm/junctions/{cluster_job.hpp,
+//            multi_cluster_job.hpp}; ADR-0003 3.1 (the scenes).
 //
 // The strings' order. A host row is one unit of the job, and its strings are cheap to run together only where
 // they stand together in the layout. A5's builder is to put them so ("strings ordered by row", ADR-0003 9.1),
@@ -30,8 +33,15 @@
 //
 // What a job held (JobKind) is read around it: a job of the chord's contacts costs several times one between
 // two strikes, and an average over both says little about either.
+//
+// The piano. The scenes stand for parts of it, made before it was: their keys all step at the host rate, or
+// they are a few keys alone. PianoLoad steps the real one, through the process() that a plug-in will call,
+// its MIDI in the call; kPianoPlays says what is played. Every run begins with the piano at rest and the same
+// notes, and the crew's warm-up blocks (Crew::kWarmBlocks, 53 ms) take the first ones, so that a run of a
+// ringing piano times no strike. Its strings, felts and hammers are those of the default piano at 48 kHz.
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -41,7 +51,11 @@
 #include <utility>
 #include <vector>
 
+#include "pm/assemblies/assembly_process.hpp"
+#include "pm/assemblies/piano.hpp"
+#include "pm/assemblies/piano_spec.hpp"
 #include "pm/config.hpp"
+#include "pm/control/midi.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/junctions/multi_cluster_job.hpp"
 #include "pm/junctions/substep.hpp"
@@ -340,6 +354,132 @@ class PairLoad final : public Load {
   bool bound_ = false;
 };
 
+// -- The whole piano ----------------------------------------------------------------------------------------
+
+/// What a PianoLoad plays, by name. Every run starts at rest, sample 0; the pedal goes down there but for
+/// `rest`, so every string is free to ring with the others.
+struct PianoPlay {
+  std::string_view name;  ///< behind "piano:" and "piano_whole:"
+  bool pedal = true;      ///< the sustain pedal is down
+  bool flutter = false;   ///< it moves up and down about its bite, so that at every tick all 69 dampers move
+  std::span<const int> notes;  ///< struck together, 32 samples in
+  int velocity = 0;            ///< their velocity
+  int every = 0;               ///< struck again after so many samples; 0: once
+};
+/// Ten notes that two hands reach, over the compass: six at the host rate, four in sub-steps.
+inline constexpr std::array<int, 10> kTenNotes{28, 35, 40, 47, 52, 59, 64, 71, 76, 83};
+/// Every key.
+inline constexpr std::array<int, pm::PianoSpec::kKeys> kEveryNote = [] {
+  std::array<int, pm::PianoSpec::kKeys> all{};
+  for (std::size_t k = 0; k < all.size(); ++k) all[k] = pm::PianoSpec::kLowestNote + static_cast<int>(k);
+  return all;
+}();
+/// A tenth of a second.
+inline constexpr int kStrikeAgain = 4800;
+/// The plays: nothing; ten keys ringing, struck once, in the warm-up; the loud chord, on strings that still
+/// ring from the last one; those ten keys under a pedal that never rests; and every key at once, which no
+/// pianist does, for the most a step can hold.
+inline constexpr PianoPlay kPianoPlays[] = {
+    {"rest", false, false, {}, 0, 0},
+    {"ring", true, false, kTenNotes, 100, 0},
+    {"chord", true, false, kTenNotes, 127, kStrikeAgain},
+    {"pedal", true, true, kTenNotes, 100, 0},
+    {"all", true, false, kEveryNote, 127, kStrikeAgain},
+};
+
+/// The default piano of 88 keys at 48 kHz (piano.hpp), a play of kPianoPlays on it, its two channels written
+/// and nothing recorded. Its board is one unit of a job, or as many as `ranges` says. The one member a run
+/// calls on the audio thread that is not the piano's is events(), which fills the messages of the next 32
+/// samples.
+template <class T>
+class PianoLoad final : public Load {
+ public:
+  PianoLoad(const PianoPlay& play, const pm::BoardRanges& ranges) : play_(play) {
+    const auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
+    spec->max_participants = pm::t21::kSceneParticipants;
+    spec->board_ranges = ranges;
+    const std::size_t bytes = pm::Piano<T>::required_bytes(*spec);
+    if (bytes == 0) return;
+    arena_ = std::make_unique<pm::HeapArena>(bytes);
+    ready_ = piano_->init(*arena_, *spec) == pm::Status::ok;
+  }
+  ~PianoLoad() override { (void)bind(nullptr, Watch::plain); }
+  /// The piano built.
+  [[nodiscard]] bool ready() const noexcept { return ready_; }
+
+  /// Also the start of a run: the piano at rest again, and the play from its first sample.
+  [[nodiscard]] bool bind(pm::rt::Executor* ex, Watch watch) override {
+    piano_->unbind_executor();
+    piano_->reset();
+    at_ = 0;
+    if (ex == nullptr) return true;
+    return (watch == Watch::probed
+                ? piano_->template bind_executor<PhaseProbe>(*ex)
+                : piano_->template bind_executor<pm::pools::TimedSpin>(*ex)) == pm::Status::ok;
+  }
+  bool events() override {
+    n_events_ = 0;
+    if (play_.pedal && at_ == 0) add(0xB0, 64, 127);
+    if (play_.flutter && at_ > 0 && at_ % kFlutter == 0) add(0xB0, 64, at_ / kFlutter % 2 == 0 ? 81 : 46);
+    const std::int64_t since = at_ - pm::kControlPeriod;  // the notes, a job after the pedal
+    const bool strike =
+        !play_.notes.empty() && (since == 0 || (play_.every > 0 && since > 0 && since % play_.every == 0));
+    if (strike)
+      for (const int note : play_.notes) add(0x90, note, play_.velocity);
+    at_ += pm::kControlPeriod;
+    return strike;
+  }
+  [[nodiscard]] bool job(int /*participants*/) override {  // as many as the executor has
+    piano_->process(events_.data(), n_events_, out_[0].data(), out_[1].data(), pm::kControlPeriod);
+    return !piano_->executor_bound() || piano_->last_job_status() == pm::Status::ok;
+  }
+  [[nodiscard]] int live() const override { return load_detail::live_contacts(piano_->cluster()); }
+
+ private:
+  static constexpr double kFs = 48000.0;  ///< its sample rate
+  /// How long the fluttering pedal goes one way [samples]: the 10 ms its position lags a message by
+  /// (PedalSpec::smoothing_s). Between the values 46 and 81 it then swings from 0.43 to 0.57 of its travel,
+  /// the middle of the dampers' rise (LiftCurve), and reaches neither end of it.
+  static constexpr int kFlutter = 480;
+  static_assert(kFlutter % pm::kControlPeriod == 0 && kStrikeAgain % pm::kControlPeriod == 0);
+
+  void add(int status, int data1, int data2) {
+    pm::TimedMidi& m = events_[static_cast<std::size_t>(n_events_++)];
+    m = pm::TimedMidi{};
+    m.size = 3;
+    m.bytes[0] = static_cast<std::uint8_t>(status);
+    m.bytes[1] = static_cast<std::uint8_t>(data1);
+    m.bytes[2] = static_cast<std::uint8_t>(data2);
+  }
+
+  PianoPlay play_;                        ///< what is played
+  std::unique_ptr<pm::HeapArena> arena_;  ///< the piano's memory
+  std::unique_ptr<pm::Piano<T>> piano_ = std::make_unique<pm::Piano<T>>();
+  std::array<pm::TimedMidi, pm::PianoSpec::kKeys + 2> events_{};  ///< the next job's messages
+  int n_events_ = 0;                                              ///< how many
+  std::int64_t at_ = 0;                                           ///< the samples of the run begun
+  std::array<std::array<float, pm::kControlPeriod>, 2> out_{};    ///< the job's channels
+  bool ready_ = false;                                            ///< ready()
+};
+/// The piano playing `play`: its board split in fours ("piano:chord"), or whole ("piano_whole:chord"). Null
+/// for no play's name.
+template <class T>
+[[nodiscard]] std::unique_ptr<Load> make_piano(std::string_view name) {
+  const std::size_t colon = name.find(':');
+  if (colon == std::string_view::npos) return nullptr;
+  const std::string_view board = name.substr(0, colon);
+  if (board != "piano" && board != "piano_whole") return nullptr;
+  for (const PianoPlay& play : kPianoPlays) {
+    if (play.name != name.substr(colon + 1)) continue;
+    auto load =
+        std::make_unique<PianoLoad<T>>(play, board == "piano" ? pm::BoardRanges{4, 4} : pm::BoardRanges{});
+    return load->ready() ? std::move(load) : nullptr;
+  }
+  return nullptr;
+}
+
+// -- By name ------------------------------------------------------------------------------------------------
+
 /// Scene `name` at its full length: one of the library's, or one of four that only this runner needs, made by
 /// the library's builders: the piano with 8 and with 88 hammers and the wired strings with their board split,
 /// each with its strings in host-row order, and the chord of eight keys between the library's two. Null for
@@ -361,8 +501,8 @@ template <class T>
   return nullptr;
 }
 
-/// The load `name`: "key_beside_key" (PairLoad), or a scene, "<scene>:idle" without its events. Null for no
-/// load's name, or one that did not build.
+/// The load `name`: "key_beside_key" (PairLoad), the piano's (make_piano), or a scene, "<scene>:idle" without
+/// its events. Null for no load's name, or one that did not build.
 template <class T>
 [[nodiscard]] std::unique_ptr<Load> make_load(std::string_view name) {
   if (name == "key_beside_key") {
@@ -372,6 +512,7 @@ template <class T>
     auto pair = std::make_unique<PairLoad<T>>(std::move(wired), std::move(string));
     return pair->ready() ? std::move(pair) : nullptr;
   }
+  if (auto piano = make_piano<T>(name)) return piano;
   constexpr std::string_view kIdle = ":idle";
   const bool idle = name.ends_with(kIdle);
   if (idle) name.remove_suffix(kIdle.size());

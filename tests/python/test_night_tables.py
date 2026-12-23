@@ -132,6 +132,21 @@ def test_what_is_missing_is_named_and_stands_as_a_dash(tables, tmp_path: Path, c
     assert alone[6:8] == ["-", "-"] and two[6:8] == ["1.2", "1.2"]
 
 
+def test_the_pianos_parts_are_tables_of_their_own(tables, tmp_path: Path, capsys) -> None:
+    out = tmp_path / "out"
+    for half in (1, 2):
+        write(out, half, "scaling", [run("scaling", p, 10.0) for p in (1, 4)])
+        ringing = [run("scaling", p, 90.0 / p, load="piano:ring") for p in (1, 4)]
+        write(out, half, "piano", ringing)
+        write(out, half, "piano-worst", [run("worst", 4, 20.0, load="piano:chord")])
+    assert tables.main([str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "- 1-piano-phases.jsonl: not there" in text
+    assert row_of(text, "piano:ring, steady", "### piano: 4 runs")[0] == "90.00 (90.00-90.00)"
+    assert row_of(text, "piano:chord", "### piano-worst: 2 runs")[0] == "4"
+    assert row_of(text, "strings, steady", "### scaling: 4 runs")[0] == "10.00 (10.00-10.00)"
+
+
 def test_the_tables_need_a_folder(tables, tmp_path: Path, capsys) -> None:
     assert tables.main([]) == 2
     assert tables.main([str(tmp_path / "nowhere")]) == 2

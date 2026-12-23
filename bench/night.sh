@@ -35,6 +35,10 @@
 #   phases     pm_threads: the units' work and the driver's waits by phase
 #   costs      pm_threads: the plan's estimates against the units' times
 #   float      pm_threads: scaling in float, for ADR-0003 3.6's table
+#   piano, piano-worst, piano-phases
+#              pm_threads: scaling, worst and phases on the piano itself, all 88 keys (loads.hpp's kPianoPlays: at
+#              rest, ringing, struck, its pedal moving, every key at once), its board split in fours; ringing, also
+#              with its board in one piece
 # and, once, last, what PM_NIGHT_LAST names: a command, run from the repository's root (P3's night:
 # PM_NIGHT_LAST="scripts/measure_pools.sh claims", P6.7's), given a directory for its files as its last argument,
 # and PM_NIGHT_DRY=1 in its environment in a dry session, whose length it then says itself. It must not wait for
@@ -163,13 +167,19 @@ half() {
   }
   run suite 5 suite 0.2s @R@ "$OUT/$k-suite.json"
   run pairs 10 pairs @R@ "$OUT/$k-pair"
-  run scaling 10 threads "$k-scaling" --parts scaling --arms own,host,none --rounds @R@ --seed "$k"
-  run worst 6 threads "$k-worst" --parts worst --worst-participants 1,4,8 --arms own,host,none --worst-rounds @R@ \
+  run scaling 6 threads "$k-scaling" --parts scaling --arms own,host,none --rounds @R@ --seed "$k"
+  run worst 4 threads "$k-worst" --parts worst --worst-participants 1,4,8 --arms own,host,none --worst-rounds @R@ \
     --seed "$k"
   run joins 20 threads "$k-joins" --parts joins --arms own,host,none --rounds @R@ --seed "$k"
   run phases 10 threads "$k-phases" --parts phases --arms own,none --rounds @R@ --seed "$k"
   run costs 1 threads "$k-costs" --parts costs --cost-jobs 3000 --seed "$k"
   run float 10 threads "$k-float" --parts scaling --float --arms own --loads typical_rows,wired_rows,proxy_8_rows:idle \
+    --rounds @R@ --seed "$k"
+  run piano 10 threads "$k-piano" --parts scaling --arms own,host \
+    --loads piano:rest,piano:ring,piano_whole:ring,piano:chord,piano:pedal,piano:all --rounds @R@ --seed "$k"
+  run piano-worst 6 threads "$k-piano-worst" --parts worst --worst-participants 1,4,8 --arms own,host \
+    --loads piano:chord,piano:pedal,piano:all --worst-rounds @R@ --seed "$k"
+  run piano-phases 10 threads "$k-piano-phases" --parts phases --arms own --loads piano:rest,piano:ring \
     --rounds @R@ --seed "$k"
 }
 
