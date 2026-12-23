@@ -162,7 +162,10 @@ in the engine, and a new kind of component brings three things: the names of its
 3. *The bridge.* The pull $c$ of 2.2, averaged as in 2.3, is taken out: the lone string's first partial goes to
    $F\cdot2^{(S-c)/1200}$.
 4. *Offsets.* Each string of a unison has an offset in cents. Their mean is taken out, so widening a unison does not
-   move the key's pitch. The table's 0, +1 and −1 cent stay the default.
+   move the key's pitch. The default is a table of uneven offsets, 1.5 cents between the highest and lowest string of
+   a triple on average, as a tuner leaves them; decided by ear on 2026-12-23. (Until then every triple had +1, 0 and
+   −1 cent. All partials of all notes then fade together, at the same product of frequency and time, and a loud chord
+   sounds as through a flanger. The measurements of this ADR were made with those offsets.)
 5. *Tension*, by the law.
 
 **Tuning by a chosen partial** has two forms.
