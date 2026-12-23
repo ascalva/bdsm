@@ -1,9 +1,10 @@
 # ADR-0012: A better soundboard for live playing
 
-- Status: proposed, 2026-12-23. This is a design; nothing in it is built.
+- Status: accepted (2026-12-23). You approved all six questions as recommended (section 14). This is a design; nothing
+  in it is built yet.
 - Decides: a third soundboard for PM Piano, for live playing, between today's simplified board and the full board of
   ADR-0004: what it computes, what it leaves out and how much that changes, what it costs, how you choose it, and when
-  it is good enough. It also asks for better placeholder data for all three (question 6).
+  it is good enough. It also gives all three better placeholder data (question 6).
 - Rests on: ADR-0004 (the full board; its question 6, as amended on 2026-12-22, leaves room for "another board you
   approve"), ADR-0003 (the parallel engine), ADR-0001 3.4 (how a string hangs on the board), and the study of
   2026-12-22 (`artifacts/m3/hybrid-board/`), whose claims were checked again here.
@@ -30,7 +31,7 @@ modes of its own that stand for their sum. All this takes 9% of the full board's
 they fade too fast: a C4 falls by 40 dB in 1.8 seconds instead of 3.2. In numbers, each board against the full one
 ("typically" means the median):
 
-| | Simplified board (today) | **Live board (proposed)** | Full board (offline) |
+| | Simplified board (today) | **Live board (new)** | Full board (offline) |
 | --- | --- | --- | --- |
 | Modes | 227 up to 1.5 kHz, a statistical stand-in above | all 2,735 up to 10 kHz, and 32 for each key by itself | 9,298, up to 21.6 kHz |
 | What a string feels | one motion shared by 3 to 33 neighbors | the bridge at its own place, from a smooth curve | the bridge at its own place |
@@ -48,10 +49,10 @@ You can hear it: `artifacts/adr0012/renders/listen/` has C2, C4, C6, C7, C8 and 
 the three boards.
 
 **The rule it breaks.** You asked for the accurate model, so ADR-0003 2.1 allows no model with fewer modes or a
-coarser bridge than the full one. The live board is such a model. It therefore needs your explicit yes, and a fence:
-it is made for live playing, and an offline render uses it only if you ask for it by name. The full board stays the
-reference that every accuracy test compares with, and the default for offline renders. The simplified board stays too,
-for a laptop or a session that can't spare the cores.
+coarser bridge than the full one. The live board is such a model. It therefore needed your explicit yes, which it has,
+and a fence: it is made for live playing, and an offline render uses it only if you ask for it by name. The full board
+stays the reference that every accuracy test compares with, and the default for offline renders. The simplified board
+stays too, for a laptop or a session that can't spare the cores.
 
 **What it costs.** Most of this Mac. The strings need four of its eight performance cores, as with the simplified
 board. The board itself needs three more with question 6's stiffer plate, and four with today's plate or with the four
@@ -78,17 +79,17 @@ and the rest when the strings are fast enough (7.2, section 11).
 looked for and not found (ADR-0004 6.10). Section 7.3 says what a larger machine could do.
 
 **Two kinds of plate.** The modes can be computed for a *thin* plate, whose wood only bends, or for a *thick* one,
-whose wood also shears, as real wood does. You chose the thick one for the full board. Question 2 asks about the live
-one.
+whose wood also shears, as real wood does. You chose the thick one for the full board, and now for the live one as
+well (question 2).
 
 **On all three boards the notes still die too fast.** That is not the boards' form but their data, which are
 placeholders. Around middle C a note falls by 20 dB in 0.3 seconds on the simplified board and in 0.6 on the full one.
-On a small upright five such notes took 2.3 seconds on average. Two numbers make this better until ADR-0010 computes
-real data: question 6, with Appendix D.
+On a small upright five such notes took 2.3 seconds on average. Two new numbers make this better until ADR-0010
+computes real data: question 6, with Appendix D.
 
-**Questions for you** (section 14 has them in full):
+**Your answers of 2026-12-23**, all as recommended (section 14 has the questions in full):
 
-| | Question | I recommend |
+| | Question | Answer |
 | --- | --- | --- |
 | 1 | Add the live board as described, as an approximation for live playing? | Yes |
 | 2 | Make it from the thick plate, like the full board, or from the thin one, which has 45% fewer numbers and could leave a core free even with ADR-0007's four microphones? | The thick one. What you play is then what you render |
@@ -380,7 +381,7 @@ the two are different instruments: their decay times differ by 20 to 30% in the 
 thin plate you would play one piano and render another. Question 6's plate, which is a thick one, brings part of the
 same relief.
 
-**Recommendation: the thick plate**, from the same table as the full board.
+**The choice (question 2): the thick plate**, from the same table as the full board.
 
 ## 6. The calculation, sample by sample
 
@@ -531,8 +532,8 @@ high-band elements and no delay network.
 took about 15% more than the median one, here and in the engine's own runs. So the median may be 17.2 µs, and the last
 row is 2 to 3 µs too long. These can bring them:
 
-- *ADR-0016*, if you accept it, lets the dampers act inside their own strings. The solve then does not change while
-  the pedal moves, which saves 1.3 µs.
+- *ADR-0016*, which you approved on the same day, lets the dampers act inside their own strings. The solve then does
+  not change while the pedal moves, which saves 1.3 µs.
 - *Question 6's plate* has 1,884 modes instead of 2,735. The board's group then needs 13.4 µs with three threads,
   where today's plate took 18.0 in the same minutes. With today's plate three threads can't pass the test at all. The
   new plate gives them room but does not make a sample shorter: in the second run 25 of 2,500 buffers still came late
@@ -629,15 +630,15 @@ them.
 ## 10. What changes in the approved texts
 
 Appendix B has every sentence that changes, with its new text. In short: ADR-0003 2.1 names the live board as the one
-exception to "no reduced-order models"; ADR-0001 3.4 lets a string hang on several points; DESIGN.md and CLAUDE.md
-allow a second wake of workers per buffer, for the board's group; DESIGN.md gets the live board beside the simplified
-one, one test row and a mention in M3. "No unit delays inside a cluster" holds as it is. With today's plate, or with
-ADR-0007's four microphones, the live board also breaks ADR-0003's rule that one performance core stays free for the
-host (5.5).
+exception to "no reduced-order models"; ADR-0001 3.4 lets a string hang on several points; DESIGN.md allows a second
+wake of workers per buffer, for the board's group, and CLAUDE.md will when that group is built; DESIGN.md gets the
+live board beside the simplified one, one test row and a mention in M3. "No unit delays inside a cluster" holds as it
+is. With today's plate, or with ADR-0007's four microphones, the live board also breaks ADR-0003's rule that one
+performance core stays free for the host (5.5).
 
-Two corrections concern the full board and are needed whatever you decide about the live one. ADR-0004 3.3 and
-ADR-0005 5.4 write the residual spring's part in the solve with half its value. And the spring must be carried by
-modes with a little loss, because by the trapezoidal rule it rings at 24 kHz almost for ever (3.6).
+Two corrections concern the full board and are needed with or without the live one. ADR-0004 3.3 and ADR-0005 5.4
+write the residual spring's part in the solve with half its value. And the spring must be carried by modes with a
+little loss, because by the trapezoidal rule it rings at 24 kHz almost for ever (3.6).
 
 ## 11. Order of work
 
@@ -651,8 +652,9 @@ step ends with its tests:
    through it; the sample-by-sample form, tests 5 and 6. From here the live board renders offline, slowly.
 
 *Then a measurement decides.* The full board needs steps 1 and 2 as well, and if it is started before P4 they can come
-with it. The rest serves live playing only. It waits until the whole piano at rest, on the simplified board, four
-threads and a quiet Mac, takes at most 14.4 µs a sample (15.8 with ADR-0016; 7.2).
+with it. (It was, on 2026-12-23: step 1 comes with the full board's own table generator.) The rest serves live playing
+only. It waits until the whole piano at rest, on the simplified board, four threads and a quiet Mac, takes at most
+14.4 µs a sample (15.8 with ADR-0016; 7.2).
 
 3. **The block form**, on one thread: the pass and the direct sums; test 7.
 4. **Two groups**: the second pool, the schedule, late workers; test 8, benchmarks.
@@ -693,6 +695,22 @@ threads and a quiet Mac, takes at most 14.4 µs a sample (15.8 with ADR-0016; 7.
 | The graphics processor | Its round trip is longer than a sample, and the coupling is needed in every sample |
 
 ## 14. Questions for you
+
+Questions 1 to 6 were answered on 2026-12-23. The answers come first; each question below keeps its text as asked.
+
+**Your answer (2026-12-23).** On all six, together with three other designs: "and i approve the remaining questions
+you had". Before that, on question 6, after listening to the Prelude with both sets of data: "on the prelude, today
+then new, the second newer version sounds significantly better to my ears". So everything is approved as recommended,
+and with it the ADR and all that it does not ask:
+
+| Q | Answer (2026-12-23) |
+| --- | --- |
+| 1 | Approved: the live board as an approximation for live playing, inside its fence, with the tests of section 9 as the measure of "good enough" and the text changes of Appendix B. CLAUDE.md's sentence on waking workers changes only when the second group of threads is built, and you will be asked for its exact wording then |
+| 2 | Approved: the thick plate, from the full board's own table |
+| 3 | Approved: a string may hang on up to four shared points and on its key's local modes. This changes the port contract of ADR-0001 3.4 |
+| 4 | Approved: a new project starts with the simplified board. Once the live board has passed section 9, you decide with the measurements whether it becomes the default |
+| 5 | Approved: in M3 after P4, steps 3 to 5 only when the strings are fast enough, and M3 complete without them. The table tool (step 1) comes with the full board, whose work has begun |
+| 6 | Approved: both numbers, the plate seven times as stiff in bending at the same weight and a quarter of the strings' own loss. New work uses them from now on; the engine's defaults and references follow in one change of their own |
 
 1. **Add the live board, as an approximation for live playing?** It departs from "accurate model only" (ADR-0003 2.1),
    inside a fence: the full board stays the reference and the offline default, and the simplified board stays as the
@@ -868,22 +886,30 @@ multiply-adds instead of 19,600. When the dampers have come to rest, a new inver
 Line numbers are those of `main` at 38d15c4. In the ADRs the old sentences stay, and the new text is added beside them
 as a dated note, as earlier amendments were.
 
+All of this was put into the documents on 2026-12-23, except two things:
+
+- *CLAUDE.md's sentence on waking workers, and its copy in DESIGN.md (line 731), stay as they are.* They only have to
+  change when the second group of threads is built. You will be asked for the exact wording then.
+- *The corrections of the full board's spring* (DESIGN.md line 71, ADR-0004 3.3, ADR-0005 5.4 and risk 12) come with
+  the full board's own work, on its branch.
+
 ### B.1 DESIGN.md and CLAUDE.md
 
 | Line | Today | New text |
 | --- | --- | --- |
 | 228 | "Per sample the host system has two rows per string (468 for 234 strings, plus rim rows at M10)." | "Per sample the host system of the full board has two rows per string (468 for 234 strings, plus rim rows at M10); that of the live board (ADR-0012) has one per shared point, about 140, and each string reads its port's motion from at most four of them and from its key's local modes." |
+| 229, after "loss factor 0.01-0.03." | (none) | add, with question 6: "Until those tables come, the stand-in's plate takes seven times these stiffnesses at the same weight, because a plain rectangle with smeared ribs has too many modes and gives way too easily at the bridge (ADR-0012, question 6)." |
 | 230, last sentence | "Until the full board runs in real time, the plugin keeps the simplified board (16 bridge segments, high-band elements and feedback delay network) for live playing; offline renders use the full board by default (ADR-0004, amended 2026-12-22)." | "The full board is the reference, and offline renders use it by default. For live playing the plugin has two lighter boards, and the player chooses (ADR-0012): the live board, which keeps the full board's modes up to 10 kHz and carries the bridge's motion by about 140 shared points, with a few broad modes per key above, an approximation made for live playing, used offline only when asked for by name; and the simplified board (16 bridge segments, high-band elements and feedback delay network), for machines with fewer than eight performance cores and for projects that need their cores for other tracks. New projects start with the simplified board." |
 | 547 | "... one wake of parked workers per block on the audio thread, from one reviewed function ..." | "... one wake of parked workers per block on the audio thread for each group of workers (a second group only with the live board, ADR-0012), from one reviewed function ..." |
 | 570, T5 | "... at most one wake per block on the audio thread ..." | "... at most one wake per block and group of workers on the audio thread ..." |
-| 731, and the same line in CLAUDE.md | "... except the one per-block worker wake on the audio thread ..." | "... except one worker wake per block on the audio thread for each group of workers ..." |
+| 731, and the same line in CLAUDE.md: later, see above | "... except the one per-block worker wake on the audio thread ..." | "... except one worker wake per block on the audio thread for each group of workers ..." |
 | 552, at the end of the first sentence's paragraph | "... and the output is bit-identical for any thread count, one included (ADR-0003)." | add: "On the live board the sums over strings run in eight groups fixed by the plan, added in one order, and a second group of threads advances the board's modes in blocks of four samples, one block ahead; the forces of the samples in between reach the shared points directly, so no coupling is delayed (ADR-0012)." |
-| after 587 | (none) | a test row, numbered at acceptance: "Live board \| against the full board on the same table: the decay, pitch, two-stage decay, level, halo and attack limits of ADR-0012 section 9; its blocks over one second within 1e-11 of a double-double reference (contact forces 1e-9); T3 and T21 on its scenes" |
+| after 587 | (none) | "T23 \| Live board \| against the full board on the same table: the decay, pitch, two-stage decay, level, halo and attack limits of ADR-0012 section 9; its blocks over one second within 1e-11 of a double-double reference (contact forces 1e-9); T3 and T21 on its scenes" |
 | 598, M3 | "... the parallel cluster step, the SIMD layer (scalar and NEON), ..." | "... the parallel cluster step, the live board (ADR-0012), the SIMD layer (scalar and NEON), ..."; its definition of done stays as it is (question 5) |
-| 71, whatever you decide about the live board | "Synthetic, non-modal elements (the port springs; ADR-0002's high-band elements while they remain) ... use the bilinear design without pole matching instead" | "... (ADR-0002's high-band elements while they remain) ..."; and after that sentence: "The port springs are carried by modes just below 0.45 of the sample rate that fall by 60 dB in 10 ms, because a bilinear spring would ring at half the sample rate (ADR-0012)." |
+| 71, with the full board's work | "Synthetic, non-modal elements (the port springs; ADR-0002's high-band elements while they remain) ... use the bilinear design without pole matching instead" | "... (ADR-0002's high-band elements while they remain) ..."; and after that sentence: "The port springs are carried by modes just below 0.45 of the sample rate that fall by 60 dB in 10 ms, because a bilinear spring would ring at half the sample rate (ADR-0012)." |
 
-Four more lines have been out of date since ADR-0004 and could be corrected in the same edit: 163 ("the 16-segment
-bridge (Piano) is the design case": "the simplified board's 16 segments are the design case"), 191 ("coupled to one
+Four more lines had been out of date since ADR-0004 and were corrected in the same edit: 163 ("the 16-segment bridge
+(Piano) is the design case": "the simplified board's 16 segments are the design case"), 191 ("coupled to one
 soundboard through 16 bridge segments": "coupled to one soundboard through its bridge"), 203 ("its own bridge degree
 of freedom on each segment": "its own port at the string's landing point") and 660 ("16-segment reduction": "the
 parallel engine (ADR-0003); the live board's shared points (ADR-0012)").
@@ -920,9 +946,9 @@ cluster's 16 MB cache); audits booked late (9). The sentences:
 | --- | --- | --- |
 | 1.1, 200; 2, 422-425 | "Nothing is simplified upfront."; "The accurate model is not simplified to fit" | "ADR-0012 adds an approximation beside it, made for live playing." |
 | 1.2, 269-276 | "... it stays in the plugin for live playing"; "With per-string ports the piano does not run in real time ..." | "ADR-0012 adds the live board, which is meant to; its test 9 decides." |
-| 3.3, 704 | "its instantaneous part, $(2/T)C_\text{res}$, joins $Y_H$ at plan time" | "Correction, for as long as the spring is stepped by the trapezoidal rule: $(4/T)C_\text{res}$. By that rule a force $f$ in one step gives a spring the mean velocity $(2/T)C(f-s)$, with $s$ its force before the step. Twice the mean velocity is the sum of the velocities at the step's start and end, so the end velocity takes $(4/T)C$ of the force. $Y_H$ gives the flows at the step's end (ADR-0001 3.4), so this value belongs there. With the other one the lossless spring would act as a damper." |
-| 3.3, 706-708 | "It is lossless and passive ..., its energy ... joins the board's." | "And it hardly comes to rest: the string's end and the board are two masses with this spring between them, and by the trapezoidal rule they swing on it just below half the sample rate for seconds to hours (ADR-0012 3.6). About 300 modes just below 0.45 fs are to carry it instead, one for each of its directions, with the spring's give and a decay time of 10 ms: passive like every mode, and below 10 kHz within 0.004 cent and 1% in decay time of the ideal spring for every partial." |
-| 4.6, 1669-1675 | "This ADR therefore proposes no lighter port model for real time." | "ADR-0012 proposes one, on your question of 2026-12-22: the same modes and landing points, with the bridge's motion carried by shared points." |
+| 3.3, 704, with the full board's work | "its instantaneous part, $(2/T)C_\text{res}$, joins $Y_H$ at plan time" | "Correction, for as long as the spring is stepped by the trapezoidal rule: $(4/T)C_\text{res}$. By that rule a force $f$ in one step gives a spring the mean velocity $(2/T)C(f-s)$, with $s$ its force before the step. Twice the mean velocity is the sum of the velocities at the step's start and end, so the end velocity takes $(4/T)C$ of the force. $Y_H$ gives the flows at the step's end (ADR-0001 3.4), so this value belongs there. With the other one the lossless spring would act as a damper." |
+| 3.3, 706-708, with the full board's work | "It is lossless and passive ..., its energy ... joins the board's." | "And it hardly comes to rest: the string's end and the board are two masses with this spring between them, and by the trapezoidal rule they swing on it just below half the sample rate for seconds to hours (ADR-0012 3.6). About 300 modes just below 0.45 fs are to carry it instead, one for each of its directions, with the spring's give and a decay time of 10 ms: passive like every mode, and below 10 kHz within 0.004 cent and 1% in decay time of the ideal spring for every partial." |
+| 4.6, 1669-1675 | "This ADR therefore proposes no lighter port model for real time." | "ADR-0012 has one, on your question of 2026-12-22: the same modes and landing points, with the bridge's motion carried by shared points." |
 | 5.3, 1885-1888 | "... then the Level-1 forms one at a time ..." | "The live board's block form is ADR-0012's, with its own bound." |
 | 6.10, 2453-2458 | "No exact gain" | "An inexact one: ADR-0012." |
 | 10, risk 5, 2708 | "Per-string ports do not run in real time on the M2 Pro at 48 kHz yet" | "Nor will they on this machine, by arithmetic alone (ADR-0012 7.3). The live board is meant to; ADR-0012's test 9 decides." |
@@ -937,8 +963,8 @@ cluster's 16 MB cache); audits booked late (9). The sentences:
 | ADR-0001 3.4, 463-466 | "String $s$ hangs on host port $h(s)$ with weight $w_s$: $v_{b,s} = w_s f_{h(s)}$ at all times" | "On the live board a string hangs on up to four ports and on its key's local modes: $v_{b,s} = \sum_j W_{sj} f_j + (L\ell)_s$, and port $j$ receives $-\sum_s W_{sj}\bar R_s$ (ADR-0012 A.1). The invariant and the solve keep their form with $W$ in place of $w$." |
 | ADR-0001 3.4, 507-509 | "they cancel exactly, so the attachment is lossless by construction" | "With several ports they cancel to rounding." |
 | ADR-0005 4.3 | the spring of every board table | "On the live board its share above 10 kHz is carried by the give modes (ADR-0012 3.3)." |
-| ADR-0005 5.4, 1281 | "its instantaneous part $(2/T)C$ joins $Y_H$ at plan time" | "Corrected in ADR-0004 3.3: $(4/T)C$, and modes with a little loss in place of the spring." |
-| ADR-0005 9, risk 12, 1978 | "**The trapezoidal spring's pole at $z = -1$.** Nyquist content in the solved efforts can drive it resonantly; this belongs to ADR-0004 6.9's implementation" | "It does ring (ADR-0012 3.6). Modes with a little loss take the spring's place, and the risk is gone." |
+| ADR-0005 5.4, 1281, with the full board's work | "its instantaneous part $(2/T)C$ joins $Y_H$ at plan time" | "Corrected in ADR-0004 3.3: $(4/T)C$, and modes with a little loss in place of the spring." |
+| ADR-0005 9, risk 12, 1978, with the full board's work | "**The trapezoidal spring's pole at $z = -1$.** Nyquist content in the solved efforts can drive it resonantly; this belongs to ADR-0004 6.9's implementation" | "It does ring (ADR-0012 3.6). Modes with a little loss take the spring's place, and the risk is gone." |
 
 ## Appendix C: evidence, and the study's claims
 
@@ -1070,19 +1096,22 @@ ADR-0010's computation a board with real ribs has more modes above 2 kHz than th
 moves between them. Both are ADR-0010's matter. The partials above 400 Hz that ring too long on the live and the full
 board are ADR-0006's.
 
-**What a yes changes.** A dated note at ADR-0002's row B18 and at the strings' table; the defaults in `board_standin`
-and `piano_tables.cpp`; every reference render and check value with a board or a string in it, made anew once.
-ADR-0004's counts change: the full board has 7,835 modes instead of 9,298. Its decay times and levels are made anew
-with its table; what it decided does not hang on them. The live board gets 1,884 modes below 10 kHz instead of 2,735,
-on 130 points instead of 140, and passes the tests of section 9 (4.4). In DESIGN.md's test T9 the held C3, which must
-ring no more than 40 dB below the struck C4, would ring 7 dB below it on the simplified board instead of 3
-(`data/t9.py`). Notes get up to 9 dB louder in their first tenth of a second, which the output gain can take back.
-ADR-0010 replaces the plate, and ADR-0006 the strings' number.
+**What the answer changes.** A dated note at ADR-0002's row B18 and at the strings' table; the defaults, which stand
+in four places (the plate's in the core, in its Python reference and in the scene files' schema, the strings' in
+`piano_tables.cpp`); every reference render and check value with a board or a string in it, made anew once. The delay
+network that stands for the simplified board above 1.5 kHz gets a least length: with a third of the modes its 32 lines
+would be too short to differ from each other at 44.1 kHz. The through-thickness shear of the thick plate's table is a
+number of its own and does not change. ADR-0004's counts change: the full board has 7,835 modes instead of 9,298. Its
+decay times and levels are made anew with its table; what it decided does not hang on them. The live board gets 1,884
+modes below 10 kHz instead of 2,735, on 130 points instead of 140, and passes the tests of section 9 (4.4). In
+DESIGN.md's test T9 the held C3, which must ring no more than 40 dB below the struck C4, would ring 7 dB below it on
+the simplified board instead of 3 (`data/t9.py`). Notes get up to 9 dB louder in their first tenth of a second, which
+the output gain can take back. ADR-0010 replaces the plate, and ADR-0006 the strings' number.
 
 **To listen:**
 
 - `artifacts/m3/piano/adr0012/passage_today.wav` and `passage_proposed.wav`: the first eleven bars of Bach's Prelude
   in C (BWV 846), with pedal, on the whole piano as it is assembled today, with its simplified board. Both are brought
   to the same loudness; by themselves the corrected data are 6 dB louder.
-- `artifacts/adr0012/renders/listen/data/`: C3, C4, E♭4, A4, C6 and a chord on the simplified and the live board, each
-  first with today's data and then with the corrected ones.
+- `artifacts/adr0012/renders/listen/data/`: C3, C4, E♭4, A4 and C6 on the simplified and the live board, and a chord
+  on the simplified one, each first with today's data and then with the corrected ones.
