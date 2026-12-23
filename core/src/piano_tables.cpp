@@ -1,90 +1,220 @@
+// -- Assemblies / Piano tables (implementation): one row of numbers for every key --------------------------
+// OBJECT:    the table of the 88 keys, what each one's strings and hammer are made of, and default_piano_key,
+//            which turns a row into a key's specification.
+// INVARIANT: every string of the default piano is tuned: its first partial, the ends held, is the
+//            equal-tempered pitch of its key, whatever its length, wire and winding. A row holds what a maker
+//            measures or chooses; what follows from it (the tension of a plain string, the mass of a winding)
+//            is worked out here and stands nowhere else.
+// ENFORCED:  test: test_string_key.cpp (the default keys' pitch, tension and partials); test_piano.cpp's "the
+//            default piano is a valid spec with the tables' keys".
+// SEE:       piano_tables.hpp (what the numbers are and how a key is tuned); string_modes.hpp (the string's
+//            formulas); unison_table.hpp and dampers.hpp (how the strings of a key differ, and their felts).
+
 #include "pm/assemblies/piano_tables.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "pm/fp.hpp"
-
 namespace pm {
 namespace {
 
-struct Anchor {
-  int note;
-  double length_m;
-  double core_diameter_m;
-  double hammer_mass_kg;
-  double felt_alpha;
-  double felt_force_1mm_n;
-  double hammer_width_m;  // contact width along the string (ADR-0001 9.17, ADR-0002 B7)
+/// One key as a piano maker's table lists it: its strings, all alike, and its hammer.
+struct KeyRow {
+  int strings;              ///< how many: 1 to 3
+  double length_m;          ///< their speaking length
+  double core_diameter_m;   ///< the steel wire's diameter, of a wound string its core's
+  double tension_n;         ///< a wound string's tension, which its winding is made for; 0: a plain string
+  double strike_position;   ///< where the hammer strikes, as a fraction of the string
+  double hammer_mass_kg;    ///< the hammer's mass
+  double felt_alpha;        ///< the exponent of its felt
+  double felt_force_1mm_n;  ///< the felt's force at 1 mm compression
+  double felt_width_m;      ///< the felt's contact width along the string
 };
 
-// Literature-scale placeholders for a concert grand (calibrated at M10). The hammer widths
-// (ADR-0002 Q8: in M3, a per-key column with placeholder widths) span ADR-0001 9.17's 1-2 cm,
-// narrowing toward the treble; from C#7 up the strike point narrows them further (below).
+// The 88 keys, A0 to C8.
+//
+// Strings and hammers are placeholders of the size of a concert grand's (to be calibrated at M10): lengths,
+// wires, masses and felts at the eight Cs and A0 with an even course between them, which is why the digits
+// run on. Wound are the strings of A0 to F#2, single up to E1 and in pairs from F1; their tension falls from
+// 1800 N at A0 to 1000 N at F#2. G2, the first plain string, tunes to about 500 N with its length and wire,
+// so tension and wave impedance sqrt(T mu) about halve across that break (PROGRESS.md open question 4). The
+// hammers' widths span ADR-0001 9.17's 1 to 2 cm, narrowing toward the treble.
+//
+// The strike points. A hammer at a fraction x of the string gives partial n the weight sin(n pi x), so it
+// cannot excite a partial with a node there. At exactly 1/8 on every key, as it was until 2026-12-23,
+// partials 8, 16 and 24 of every note are missing, at the same number on every key, which happens on no
+// piano. Up to C5 these are read from the partials that are missing in recorded single notes of a grand (a
+// Steinway B, University of Iowa Musical Instrument Samples), key by key, to 0.05 in the denominator
+// (partials 8.55, 17, 25.6 and 34 on nearly every key from B0 to E2), and at C6 less surely; above it they
+// follow Conklin's published curves for grands (Five lectures on the acoustics of the piano, KTH, 1990, Fig.
+// 11), which end near 1/16 at C8. (Approved by the owner, 2026-12-23.) They run evenly between 16 keys.
+//
+// The felt lies on the string up to 0.75 of the way to its near end, at most: the shorter the string and the
+// nearer the strike point, the narrower the felt that fits. From C#7 up that decides its width, 1.5 times the
+// strike point's distance from the end (4.8 mm at C8).
 //
 // No loss stands here: what a string loses by itself follows from what it is made of (loss_law, below).
-constexpr Anchor kAnchors[] = {
-    {21, 2.000, 1.55e-3, 11.0e-3, 2.2, 40.0, 20.0e-3},  // A0
-    {36, 1.450, 1.35e-3, 10.0e-3, 2.3, 60.0, 18.0e-3},  // C2
-    {48, 1.020, 1.15e-3, 9.0e-3, 2.45, 90.0, 16.0e-3},  // C3
-    {60, 0.620, 1.05e-3, 8.0e-3, 2.6, 130.0, 14.0e-3},  // C4
-    {72, 0.320, 0.95e-3, 7.0e-3, 2.8, 180.0, 12.0e-3},  // C5
-    {84, 0.165, 0.90e-3, 6.0e-3, 3.0, 240.0, 11.0e-3},  // C6
-    {96, 0.085, 0.84e-3, 5.2e-3, 3.2, 300.0, 10.0e-3},  // C7
-    {108, 0.052, 0.79e-3, 4.5e-3, 3.5, 380.0, 9.0e-3},  // C8
+constexpr KeyRow kRows[] = {
+    {1, 2.0, 0.00155, 1800.0, 0.1155, 0.011, 2.2, 40.0, 0.02},  // A0
+    {1, 1.957578543135035, 0.0015366666666666666, 1763.6363636363637, 0.1159, 0.010933333333333333,
+     2.206666666666667, 41.333333333333336, 0.019866666666666668},  // A#0
+    {1, 1.9160568762713432, 0.0015233333333333334, 1727.2727272727273, 0.1163, 0.010866666666666667,
+     2.2133333333333334, 42.666666666666664, 0.019733333333333332},  // B0
+    {1, 1.8754159142075613, 0.00151, 1690.909090909091, 0.1167, 0.010799999999999999, 2.22, 44.0,
+     0.0196},  // C1
+    {1, 1.835636976553349, 0.0014966666666666665, 1654.5454545454545, 0.1171, 0.010733333333333333,
+     2.2266666666666666, 45.333333333333336, 0.019466666666666667},  // C#1
+    {1, 1.7967017791430526, 0.0014833333333333332, 1618.1818181818182, 0.1175, 0.010666666666666666,
+     2.2333333333333334, 46.666666666666664, 0.019333333333333334},  // D1
+    {1, 1.7585924256314913, 0.00147, 1581.8181818181818, 0.11739999999999999, 0.0106, 2.24, 48.0,
+     0.0192},  // D#1
+    {1, 1.7212913992680012, 0.0014566666666666667, 1545.4545454545455, 0.1173, 0.010533333333333334,
+     2.2466666666666666, 49.333333333333336, 0.019066666666666666},  // E1
+    {2, 1.68478155484496, 0.0014433333333333334, 1509.090909090909, 0.1172, 0.010466666666666666,
+     2.2533333333333334, 50.666666666666664, 0.018933333333333333},                           // F1
+    {2, 1.649046110817088, 0.00143, 1472.7272727272727, 0.1171, 0.0104, 2.26, 52.0, 0.0188},  // F#1
+    {2, 1.6140686415879055, 0.0014166666666666668, 1436.3636363636365, 0.11699999999999999,
+     0.010333333333333333, 2.2666666666666666, 53.333333333333336, 0.018666666666666665},  // G1
+    {2, 1.5798330699597987, 0.0014033333333333335, 1400.0, 0.1169, 0.010266666666666667, 2.2733333333333334,
+     54.666666666666664, 0.018533333333333332},                                                // G#1
+    {2, 1.5463236597442263, 0.00139, 1363.6363636363637, 0.1168, 0.0102, 2.28, 56.0, 0.0184},  // A1
+    {2, 1.5135250085286691, 0.0013766666666666667, 1327.2727272727273, 0.1167, 0.010133333333333333,
+     2.2866666666666666, 57.333333333333336, 0.018266666666666667},  // A#1
+    {2, 1.481422040596997, 0.0013633333333333334, 1290.909090909091, 0.11660000000000001,
+     0.010066666666666666, 2.293333333333333, 58.666666666666664, 0.01813333333333333},  // B1
+    {2, 1.45, 0.00135, 1254.5454545454545, 0.1165, 0.01, 2.3, 60.0, 0.018},              // C2
+    {2, 1.408112486705971, 0.0013333333333333335, 1218.1818181818182, 0.11695, 0.009916666666666667, 2.3125,
+     62.5, 0.017833333333333333},  // C#2
+    {2, 1.3674350173912229, 0.0013166666666666667, 1181.8181818181818, 0.1174, 0.009833333333333333,
+     2.3249999999999997, 65.0, 0.017666666666666667},  // D2
+    {2, 1.3279326363776398, 0.0013, 1145.4545454545455, 0.11785000000000001, 0.00975, 2.3375, 67.5,
+     0.017499999999999998},  // D#2
+    {2, 1.2895713977846444, 0.0012833333333333334, 1109.090909090909, 0.1183, 0.009666666666666667, 2.35,
+     70.0, 0.017333333333333333},  // E2
+    {2, 1.2523183363582278, 0.0012666666666666666, 1072.7272727272727, 0.11858, 0.009583333333333333, 2.3625,
+     72.5, 0.017166666666666667},  // F2
+    {2, 1.2161414391426681, 0.00125, 1036.3636363636363, 0.11886000000000001, 0.0095, 2.375, 75.0,
+     0.017},  // F#2
+    {3, 1.1810096179705936, 0.0012333333333333332, 0.0, 0.11914, 0.009416666666666667, 2.3875, 77.5,
+     0.016833333333333332},  // G2
+    {3, 1.1468926827477526, 0.0012166666666666667, 0.0, 0.11942, 0.009333333333333332, 2.4, 80.0,
+     0.016666666666666666},                                                                      // G#2
+    {3, 1.1137613155095312, 0.0012000000000000001, 0.0, 0.1197, 0.00925, 2.4125, 82.5, 0.0165},  // A2
+    {3, 1.0815870452269238, 0.0011833333333333333, 0.0, 0.12026666666666666, 0.009166666666666667,
+     2.4250000000000003, 85.0, 0.01633333333333333},  // A#2
+    {3, 1.0503422233403084, 0.0011666666666666668, 0.0, 0.12083333333333333, 0.009083333333333332, 2.4375,
+     87.5, 0.016166666666666666},                               // B2
+    {3, 1.02, 0.00115, 0.0, 0.1214, 0.009, 2.45, 90.0, 0.016},  // C3
+    {3, 0.9785494974567155, 0.0011416666666666667, 0.0, 0.12132222222222222, 0.008916666666666666,
+     2.4625000000000004, 93.33333333333333, 0.015833333333333335},  // C#3
+    {3, 0.938783449973324, 0.0011333333333333334, 0.0, 0.12124444444444445, 0.008833333333333334, 2.475,
+     96.66666666666667, 0.015666666666666666},  // D3
+    {3, 0.9006334050902723, 0.001125, 0.0, 0.12116666666666666, 0.008749999999999999, 2.4875000000000003,
+     100.0, 0.0155},  // D#3
+    {3, 0.8640336921017808, 0.0011166666666666666, 0.0, 0.12108888888888888, 0.008666666666666666, 2.5,
+     103.33333333333333, 0.015333333333333334},  // E3
+    {3, 0.8289213090116354, 0.0011083333333333333, 0.0, 0.12101111111111111, 0.008583333333333333, 2.5125,
+     106.66666666666667, 0.015166666666666667},  // F3
+    {3, 0.7952358140828417, 0.0010999999999999998, 0.0, 0.12093333333333334, 0.0085, 2.5250000000000004,
+     110.0, 0.015},  // F#3
+    {3, 0.7629192217944576, 0.0010916666666666666, 0.0, 0.12085555555555555, 0.008416666666666666, 2.5375,
+     113.33333333333333, 0.014833333333333334},  // G3
+    {3, 0.7319159030265049, 0.0010833333333333333, 0.0, 0.12077777777777778, 0.008333333333333333,
+     2.5500000000000003, 116.66666666666667, 0.014666666666666666},                  // G#3
+    {3, 0.7021724893011416, 0.001075, 0.0, 0.1207, 0.00825, 2.5625, 120.0, 0.0145},  // A3
+    {3, 0.6736377809152579, 0.0010666666666666665, 0.0, 0.11913333333333334, 0.008166666666666666, 2.575,
+     123.33333333333333, 0.014333333333333333},  // A#3
+    {3, 0.6462626588063556, 0.0010583333333333332, 0.0, 0.11756666666666667, 0.008083333333333333, 2.5875,
+     126.66666666666667, 0.014166666666666668},                // B3
+    {3, 0.62, 0.00105, 0.0, 0.116, 0.008, 2.6, 130.0, 0.014},  // C4
+    {3, 0.5867524075111217, 0.0010416666666666667, 0.0, 0.1145, 0.007916666666666667, 2.6166666666666667,
+     134.16666666666666, 0.013833333333333333},  // C#4
+    {3, 0.5552877221291894, 0.0010333333333333334, 0.0, 0.113, 0.007833333333333333, 2.6333333333333333,
+     138.33333333333334, 0.013666666666666667},                                                 // D4
+    {3, 0.5255103351946269, 0.0010249999999999999, 0.0, 0.1115, 0.00775, 2.65, 142.5, 0.0135},  // D#4
+    {3, 0.49732976507649007, 0.0010166666666666666, 0.0, 0.11, 0.007666666666666667, 2.6666666666666665,
+     146.66666666666666, 0.013333333333333334},  // E4
+    {3, 0.4706603822347922, 0.0010083333333333333, 0.0, 0.10956666666666667, 0.007583333333333333,
+     2.683333333333333, 150.83333333333334, 0.013166666666666667},  // F4
+    {3, 0.4454211490264018, 0.001, 0.0, 0.10913333333333333, 0.0075, 2.7, 155.0,
+     0.013000000000000001},  // F#4
+    {3, 0.42153537346388925, 0.0009916666666666667, 0.0, 0.1087, 0.007416666666666667, 2.716666666666667,
+     159.16666666666666, 0.012833333333333334},  // G4
+    {3, 0.3989304761790917, 0.0009833333333333332, 0.0, 0.10790000000000001, 0.007333333333333333,
+     2.7333333333333334, 163.33333333333334, 0.012666666666666666},                // G#4
+    {3, 0.3775377698832907, 0.000975, 0.0, 0.1071, 0.00725, 2.75, 167.5, 0.0125},  // A4
+    {3, 0.35729225065387205, 0.0009666666666666667, 0.0, 0.1063, 0.007166666666666667, 2.7666666666666666,
+     171.66666666666666, 0.012333333333333333},  // A#4
+    {3, 0.3381324004132687, 0.0009583333333333333, 0.0, 0.1055, 0.007083333333333334, 2.783333333333333,
+     175.83333333333334, 0.012166666666666668},                 // B4
+    {3, 0.32, 0.00095, 0.0, 0.1047, 0.007, 2.8, 180.0, 0.012},  // C5
+    {3, 0.302815296047547, 0.0009458333333333334, 0.0, 0.1039, 0.0069166666666666664, 2.8166666666666664,
+     185.0, 0.011916666666666667},  // C#5
+    {3, 0.28655344850113595, 0.0009416666666666667, 0.0, 0.1031, 0.006833333333333334, 2.833333333333333,
+     190.0, 0.011833333333333333},                                                                 // D5
+    {3, 0.2711648979416155, 0.0009375, 0.0, 0.1023, 0.00675, 2.8499999999999996, 195.0, 0.01175},  // D#5
+    {3, 0.2566027463996661, 0.0009333333333333333, 0.0, 0.1015, 0.006666666666666667, 2.8666666666666667,
+     200.0, 0.011666666666666667},  // E5
+    {3, 0.2428226144300891, 0.0009291666666666667, 0.0, 0.10060000000000001, 0.006583333333333333,
+     2.8833333333333333, 205.0, 0.011583333333333333},  // F5
+    {3, 0.22978250586152113, 0.000925, 0.0, 0.09970000000000001, 0.006500000000000001, 2.9, 210.0,
+     0.0115},  // F#5
+    {3, 0.2174426798093866, 0.0009208333333333333, 0.0, 0.0988, 0.006416666666666667, 2.9166666666666665,
+     215.0, 0.011416666666666667},  // G5
+    {3, 0.20576552956203553, 0.0009166666666666666, 0.0, 0.0979, 0.006333333333333333, 2.933333333333333,
+     220.0, 0.011333333333333332},                                                  // G#5
+    {3, 0.1947154679709627, 0.0009125, 0.0, 0.097, 0.00625, 2.95, 225.0, 0.01125},  // A5
+    {3, 0.18425881899582408, 0.0009083333333333333, 0.0, 0.09609999999999999, 0.006166666666666667,
+     2.966666666666667, 230.0, 0.011166666666666667},  // A#5
+    {3, 0.1743637150737245, 0.0009041666666666666, 0.0, 0.09519999999999999, 0.006083333333333334,
+     2.9833333333333334, 235.0, 0.011083333333333332},                        // B5
+    {3, 0.16500000000000004, 0.0009, 0.0, 0.0943, 0.006, 3.0, 240.0, 0.011},  // C6
+    {3, 0.15612718378831128, 0.000895, 0.0, 0.09309999999999999, 0.005933333333333334, 3.0166666666666666,
+     245.0, 0.010916666666666667},  // C#6
+    {3, 0.14773150010708558, 0.00089, 0.0, 0.0919, 0.005866666666666667, 3.033333333333333, 250.0,
+     0.010833333333333334},                                                                     // D6
+    {3, 0.1397872913244962, 0.0008849999999999999, 0.0, 0.0907, 0.0058, 3.05, 255.0, 0.01075},  // D#6
+    {3, 0.13227027953872625, 0.00088, 0.0, 0.0895, 0.005733333333333333, 3.066666666666667, 260.0,
+     0.010666666666666666},  // E6
+    {3, 0.12515749238347887, 0.000875, 0.0, 0.08829999999999999, 0.005666666666666666, 3.0833333333333335,
+     265.0, 0.010583333333333333},                                                             // F6
+    {3, 0.11842719282327013, 0.00087, 0.0, 0.0871, 0.0056, 3.1, 270.0, 0.010499999999999999},  // F#6
+    {3, 0.11205881272395436, 0.000865, 0.0, 0.0859, 0.005533333333333333, 3.1166666666666667, 275.0,
+     0.010416666666666666},  // G6
+    {3, 0.10603288999547136, 0.00086, 0.0, 0.0847, 0.0054666666666666665, 3.1333333333333333, 280.0,
+     0.010333333333333333},  // G#6
+    {3, 0.10033100911471966, 0.0008550000000000001, 0.0, 0.08348749999999999, 0.0054, 3.1500000000000004,
+     285.0, 0.01025},  // A6
+    {3, 0.09493574484679132, 0.0008500000000000001, 0.0, 0.082275, 0.005333333333333333, 3.166666666666667,
+     290.0, 0.010166666666666666},  // A#6
+    {3, 0.08983060899257704, 0.000845, 0.0, 0.0810625, 0.005266666666666667, 3.1833333333333336, 295.0,
+     0.010083333333333333},                                       // B6
+    {3, 0.085, 0.00084, 0.0, 0.07985, 0.0052, 3.2, 300.0, 0.01},  // C7
+    {3, 0.08158950417014524, 0.0008358333333333334, 0.0, 0.0786375, 0.005141666666666667, 3.225,
+     306.6666666666667, 0.009623991951269693},  // C#7
+    {3, 0.07831584930270762, 0.0008316666666666668, 0.0, 0.077425, 0.005083333333333333, 3.25,
+     313.3333333333333, 0.009095406948393205},  // D7
+    {3, 0.07517354486202034, 0.0008275, 0.0, 0.0762125, 0.005025, 3.2750000000000004, 320.0,
+     0.008593745681695087},  // D#7
+    {3, 0.07215732061181657, 0.0008233333333333334, 0.0, 0.075, 0.004966666666666666, 3.3000000000000003,
+     326.6666666666667, 0.008117698568829363},  // E7
+    {3, 0.06926211777605075, 0.0008191666666666667, 0.0, 0.073375, 0.004908333333333333, 3.325,
+     333.3333333333333, 0.007623161837726585},                                                     // F7
+    {3, 0.06648308055437865, 0.000815, 0.0, 0.07175, 0.00485, 3.35, 340.0, 0.007155241544665003},  // F#7
+    {3, 0.06381554797806564, 0.0008108333333333333, 0.0, 0.07012499999999999, 0.004791666666666666, 3.375,
+     346.6666666666667, 0.006712597952942779},  // G7
+    {3, 0.061255046092664585, 0.0008066666666666667, 0.0, 0.0685, 0.004733333333333333, 3.4,
+     353.3333333333333, 0.006293955986021287},  // G#7
+    {3, 0.058797280454351716, 0.0008025, 0.0, 0.066875, 0.0046749999999999995, 3.425, 360.0,
+     0.005898102195577157},  // A7
+    {3, 0.05643812892733563, 0.0007983333333333333, 0.0, 0.06525, 0.0046166666666666665, 3.45,
+     366.6666666666667, 0.005523881868762975},  // A#7
+    {3, 0.05417363477025935, 0.0007941666666666667, 0.0, 0.063625, 0.004558333333333333, 3.475,
+     373.3333333333333, 0.005170196268386627},                      // B7
+    {3, 0.052, 0.00079, 0.0, 0.062, 0.0045, 3.5, 380.0, 0.004836},  // C8
 };
-
-/// Where a key's hammer strikes, as a fraction of the string.
-struct Strike {
-  int note;
-  double position;
-};
-
-// The strike points, linear in the note between these. A hammer at a fraction x of the string gives partial n
-// the weight sin(n pi x), so it cannot excite a partial with a node there. At exactly 1/8 on every key, as it
-// was until 2026-12-23, partials 8, 16 and 24 of every note are missing, at the same number on every key,
-// which happens on no piano. Up to C5 these are read from the partials that are missing in recorded single
-// notes of a grand (a Steinway B, University of Iowa Musical Instrument Samples), key by key, to 0.05 in the
-// denominator (partials 8.55, 17, 25.6 and 34 on nearly every key from B0 to E2), and at C6 less surely;
-// above it they follow Conklin's published curves for grands (Five lectures on the acoustics of the piano,
-// KTH, 1990, Fig. 11), which end near 1/16 at C8. (Approved by the owner, 2026-12-23.)
-constexpr Strike kStrikes[] = {
-    {21, 0.1155},   // A0, 1/8.7
-    {26, 0.1175},   // D1
-    {36, 0.1165},   // C2, 1/8.6
-    {40, 0.1183},   // E2
-    {45, 0.1197},   // A2
-    {48, 0.1214},   // C3, 1/8.2
-    {57, 0.1207},   // A3
-    {60, 0.1160},   // C4, 1/8.6
-    {64, 0.1100},   // E4
-    {67, 0.1087},   // G4
-    {72, 0.1047},   // C5, 1/9.6
-    {76, 0.1015},   // E5
-    {84, 0.0943},   // C6, 1/10.6
-    {92, 0.0847},   // G#6
-    {100, 0.0750},  // E7, 1/13.3
-    {108, 0.0620},  // C8, 1/16.1
-};
-
-// The hammer's felt lies on the string up to 0.75 of the way to its near end, at most: the shorter the string
-// and the nearer the strike point, the narrower the felt that fits (4.8 mm at C8).
-constexpr double kFeltReach = 1.5;
-
-// The bass break: G2 (43) is the first plain trichord; notes below it (F#2 and down) are
-// wound, single up to E1 and pairs from F1.
-constexpr int kBassBreak = 43;
-
-double lerp(double a, double b, double t) { return fmadd(b - a, t, a); }
-
-/// The strike point of a note, 21 to 108.
-double strike_position(int note) noexcept {
-  int k = 0;
-  while (kStrikes[k + 1].note < note) ++k;
-  const Strike &a = kStrikes[k], &b = kStrikes[k + 1];
-  return lerp(a.position, b.position,
-              static_cast<double>(note - a.note) / static_cast<double>(b.note - a.note));
-}
+constexpr int kLowestNote = 21;  ///< A0, the first row
+static_assert(sizeof(kRows) / sizeof(kRows[0]) == 88);
 
 }  // namespace
 
@@ -93,21 +223,18 @@ double midi_note_hz(int midi_note, double a4_hz) noexcept {
 }
 
 StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
-  const int note = std::clamp(midi_note, 21, 108);
-  int k = 0;
-  while (k + 2 < static_cast<int>(sizeof(kAnchors) / sizeof(kAnchors[0])) && kAnchors[k + 1].note < note) ++k;
-  const Anchor& a = kAnchors[k];
-  const Anchor& b = kAnchors[k + 1];
-  const double t = static_cast<double>(note - a.note) / static_cast<double>(b.note - a.note);
+  const int note = std::clamp(midi_note, kLowestNote, kLowestNote + 87);
+  const KeyRow& row = kRows[note - kLowestNote];
 
   StringKeySpec spec;
   spec.midi_note = note;
   spec.fs = fs;
-  spec.unison = note < 29 ? 1 : (note < kBassBreak ? 2 : 3);
+  spec.unison = row.strings;
 
+  // 1. One string, in tune.
   StringPhysics sp;
-  sp.length_m = std::exp(lerp(std::log(a.length_m), std::log(b.length_m), t));
-  sp.core_diameter_m = lerp(a.core_diameter_m, b.core_diameter_m, t);
+  sp.length_m = row.length_m;
+  sp.core_diameter_m = row.core_diameter_m;
   // The law of ADR-0006 3.1, chosen by ear on 2026-12-23; its constants by the decays of two measured pianos.
   // Until then two fitted numbers stood here, b1 0.30 per second (A0) to 1.50 (C8) and b2 1e-9 s. They look
   // fitted to whole piano tones, whose decay holds the board's share already, and here the board takes its
@@ -116,32 +243,30 @@ StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
   // The isolated (rigid-end) string's first partial f1 = f0 sqrt(1 + B), not the flexible
   // f0, is equal-tempered. On the board, bridge coupling moves it (piano_tables.hpp).
   const double f1 = midi_note_hz(note);
-  if (note < kBassBreak) {
-    // Wound: copper winding sized so that f1 is in tune at a target tension falling from
-    // 1800 N at A0 to 1000 N at F#2. Placeholder physics (PROGRESS.md open question 4,
-    // calibrated at M10): G2, the first plain string, tunes to about 500 N with its
-    // geometry, so tension and wave impedance sqrt(T mu) about halve across the break.
-    const double target =
-        lerp(1800.0, 1000.0, static_cast<double>(note - 21) / static_cast<double>(kBassBreak - 21));
-    sp.tension_n = target;
+  if (row.tension_n > 0.0) {
+    // Wound: as much copper as puts f1 in tune at the row's tension.
+    sp.tension_n = row.tension_n;
     sp.winding_mass_kg_m = 0.0;
     const double mu_core = string_mu(sp);
     sp.winding_mass_kg_m = std::max(0.0, string_mu_for_f1(sp, f1) - mu_core);
   } else {
     sp.tension_n = string_tension_for_f1(sp, f1);
   }
+
+  // 2. The unison: every string of the key the same, detuned by +-1 cent around the centre string.
   for (int i = 0; i < StringKeySpec::kMaxUnison; ++i) spec.strings[i] = sp;
-  // Unisons detuned by +-1 cent around the centre string by default.
   spec.detune_cents[0] = 0.0;
   spec.detune_cents[1] = spec.unison >= 2 ? 1.0 : 0.0;
   spec.detune_cents[2] = spec.unison >= 3 ? -1.0 : 0.0;
 
-  spec.hammer.mass_kg = lerp(a.hammer_mass_kg, b.hammer_mass_kg, t);
-  spec.hammer.felt_alpha = lerp(a.felt_alpha, b.felt_alpha, t);
-  spec.hammer.felt_force_1mm_n = lerp(a.felt_force_1mm_n, b.felt_force_1mm_n, t);
-  spec.hammer.strike_position = strike_position(note);
-  spec.hammer.width_m = std::min(lerp(a.hammer_width_m, b.hammer_width_m, t),
-                                 kFeltReach * spec.hammer.strike_position * sp.length_m);
+  // 3. The hammer.
+  spec.hammer.mass_kg = row.hammer_mass_kg;
+  spec.hammer.felt_alpha = row.felt_alpha;
+  spec.hammer.felt_force_1mm_n = row.felt_force_1mm_n;
+  spec.hammer.strike_position = row.strike_position;
+  spec.hammer.width_m = row.felt_width_m;
+
+  // 4. The key's own output, where a key is played alone.
   // Board velocity [m/s] to digital full scale: A0 at velocity 127 peaks near -4 dBFS,
   // the loudest key of the M2 single-string renders. One gain for every key, so relative
   // levels stay physical.
