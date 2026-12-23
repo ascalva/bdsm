@@ -138,12 +138,17 @@ def test_the_pianos_parts_are_tables_of_their_own(tables, tmp_path: Path, capsys
         write(out, half, "scaling", [run("scaling", p, 10.0) for p in (1, 4)])
         ringing = [run("scaling", p, 90.0 / p, load="piano:ring") for p in (1, 4)]
         write(out, half, "piano", ringing)
-        write(out, half, "piano-worst", [run("worst", 4, 20.0, load="piano:chord")])
+        # Four of its ten blocks are an attack's, and dearer.
+        struck = [run("worst", 4, 20.0, load="piano:chord", attack_us=[128 * 30.0] * 5 + [4])]
+        write(out, half, "piano-worst", struck)
     assert tables.main([str(out)]) == 0
     text = capsys.readouterr().out
     assert "- 1-piano-phases.jsonl: not there" in text
     assert row_of(text, "piano:ring, steady", "### piano: 4 runs")[0] == "90.00 (90.00-90.00)"
-    assert row_of(text, "piano:chord", "### piano-worst: 2 runs")[0] == "4"
+    blocks = row_of(text, "piano:chord", "### piano-worst: 2 runs")
+    assert blocks[:4] == ["4", "own", "20", "96.0 (96.0-96.0)"]
+    attacks = row_of(text, "piano:chord, attacks", "### piano-worst: 2 runs")
+    assert attacks[:4] == ["4", "own", "8", "144.0 (144.0-144.0)"]
     assert row_of(text, "strings, steady", "### scaling: 4 runs")[0] == "10.00 (10.00-10.00)"
 
 
