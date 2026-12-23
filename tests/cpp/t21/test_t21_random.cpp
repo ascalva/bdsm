@@ -16,16 +16,17 @@
 // from the scene's number. The keys' known efforts on their fast clusters are staged through the host's input
 // log, each for its sample; their strikes and dampers fall between jobs.
 //
-// What the scenes met is asserted over a case (RandomCoverage): closed contacts, junctions, strings on no
-// bank, split banks and two of them in one plan, strings in both forms, running and damped keys, efforts on
-// fast clusters. A seed whose topology prepare() refuses (T4's random rigid rows can be redundant) gives way
-// to the next.
+// What the scenes met is asserted over a case that has a few of them (RandomCoverage): closed contacts,
+// junctions, strings on no bank, split banks and, from 15 scenes up, two of them in one plan, strings in both
+// forms; running and damped keys, two keys' runs in one sample as units of its job, efforts on fast clusters.
+// A seed whose topology prepare() refuses (T4's random rigid rows can be redundant) gives way to the next.
 //
 // Sizes. PM_T21_RANDOM_SCENES: scenes over the four cases (100; 30 under a sanitizer; 1,000 in fuzz-full);
 // half of them plain in double, a quarter plain in float, the rest with keys, in double and float at 3 to 2.
 // A scene runs 2,400 host steps (12,000 from 1,000 scenes up), a plain one 1,200 under a sanitizer.
-// PM_T21_MAX_P as in test_t21.cpp (8; 4 under ThreadSanitizer). A failure's report names the seed:
-// PM_T21_RANDOM_SEED runs that one alone, at its case's P and policy.
+// PM_T21_MAX_P as in test_t21.cpp (8; 4 under ThreadSanitizer). A failure's report gives the settings that
+// run its scene alone, at its case's P and policy: PM_T21_RANDOM_SEED with PM_T21_RANDOM_SCENES, which sets
+// a scene's length, and PM_T21_MAX_P, which the P in turn come from.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -76,8 +77,9 @@ double rate_of(std::uint64_t seed, bool keys) {
   return keys ? kRates[seed % 4] : 48000.0;
 }
 
-/// Scene i's candidate: P in turn over 2 .. max_p, the policies in turn (under ThreadSanitizer the three that
-/// add no synchronization of their own); a spinning one above the cores runs ParkWait.
+/// Scene i's candidate: P in turn over 2 .. max_p, the policies in turn (under ThreadSanitizer the spinning
+/// ones, which add no synchronization of their own, their controls neither; the elastic one among them, whose
+/// straggler is what meets the calls between two jobs); a spinning one above the cores runs ParkWait.
 CandidateSpec random_candidate(std::uint64_t i, std::uint64_t seed, int max_p) {
   CandidateSpec c;
   c.seed = seed;
@@ -85,9 +87,9 @@ CandidateSpec random_candidate(std::uint64_t i, std::uint64_t seed, int max_p) {
   constexpr Policy kPool[] = {Policy::spin,       Policy::elastic,     Policy::hooked_park,
                               Policy::timed_spin, Policy::hooked_spin, Policy::elastic_timed,
                               Policy::park};
-  constexpr Policy kSpins[] = {Policy::spin, Policy::hooked_spin, Policy::timed_spin};
-  // The policies' turn slips by one every seven scenes, so that it does not lock to the participants'.
-  c.policy = kTsan ? kSpins[(i + i / 3) % 3] : kPool[(i + i / 7) % 7];
+  constexpr Policy kSpins[] = {Policy::spin, Policy::elastic, Policy::hooked_spin, Policy::timed_spin};
+  // The policies' turn slips by one after each round of them, so that it does not lock to the participants'.
+  c.policy = kTsan ? kSpins[(i + i / 4) % 4] : kPool[(i + i / 7) % 7];
   if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
   if (kSanitized && pm::t21::elastic(c.policy)) c.straggle = 0.5;  // test_t21.cpp's pool_candidate
   return c;
@@ -97,7 +99,7 @@ CandidateSpec random_candidate(std::uint64_t i, std::uint64_t seed, int max_p) {
 RunConfig random_config(std::uint64_t i, std::uint64_t seed, bool keys, const char* precision) {
   RunConfig cfg;
   cfg.scene = keys ? "t4_keys" : "t4";
-  cfg.length = kSanitized ? Length::tsan : Length::quick;  // the report's word: samples() is the scene's
+  cfg.length = kSanitized ? Length::tsan : Length::quick;  // the report's word: its samples are the scene's
   cfg.precision = precision;
   cfg.seed = seed;
   cfg.ftz = i % 3 != 1;
@@ -145,7 +147,8 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
         },
         pm::t21::candidate_of<T>([&spec, &scenes] { return RandomScene<T>::build(spec, &scenes); }, c, &jobs),
         random_config(i, i, keys, pm::t21::precision_name<T>()));
-    INFO("PM_T21_RANDOM_SEED=" << i);
+    INFO("alone: PM_T21_RANDOM_SEED=" << i << " PM_T21_RANDOM_SCENES=" << all_scenes()
+                                      << " PM_T21_MAX_P=" << max_p << " (" << spec.samples << " samples)");
     pm::t21::check_run("t21-random", r);
     fast_efforts += r.taken.of(EventKind::fast_bank_effort) + r.taken.of(EventKind::fast_string_effort);
     strikes += r.taken.of(EventKind::strike);
@@ -158,8 +161,8 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
       "job), "
       "worker units %lld, straggler holds %lld (units after one %lld); %d junctions, %d contacts closed for "
       "%lld samples, %d pieces on no row, %d elements, %d split banks (%d plans with two), %d strings as "
-      "units, %d split, %d keys (%d damped) running for %lld samples, %lld samples with a missed solve, at "
-      "most %d host solves (%lld samples over P_max)\n",
+      "units, %d split, %d keys (%d damped) running for %lld samples, in %lld of them two or more as units, "
+      "%lld samples with a missed solve, at most %d host solves (%lld samples over P_max)\n",
       keys ? "T4 with keys" : "T4", pm::t21::precision_name<T>(), runs, scenes.refused,
       static_cast<long long>(jobs.jobs), static_cast<long long>(jobs.audited_jobs),
       static_cast<long long>(jobs.samples), static_cast<long long>(jobs.staged),
@@ -169,8 +172,8 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
       scenes.contacts, static_cast<long long>(scenes.contact_steps), scenes.off_row_pieces, scenes.elements,
       scenes.split_banks, scenes.plans_with_two_split_banks, scenes.unit_strings, scenes.split_strings,
       scenes.keys, scenes.damped_keys, static_cast<long long>(scenes.group_runs),
-      static_cast<long long>(scenes.failed_steps), scenes.max_solves,
-      static_cast<long long>(scenes.many_solve_steps));
+      static_cast<long long>(scenes.unit_run_steps), static_cast<long long>(scenes.failed_steps),
+      scenes.max_solves, static_cast<long long>(scenes.many_solve_steps));
   CHECK(runs == count);
   CHECK(jobs.straggler_units == 0);  // a straggler claims nothing of a job it was held in
   CHECK(jobs.staged > 0);
@@ -178,13 +181,14 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
     CHECK(2 * jobs.threaded_runs_with_workers >= jobs.threaded_runs);
     CHECK(jobs.worker_units > 0);
   }
-  if (keys && runs >= 8) {
+  if (keys && runs >= 3) {
     CHECK(strikes > 0);
     CHECK(scenes.group_runs > 0);
     CHECK(scenes.damped_keys > 0);
     CHECK(fast_efforts > 0);
+    if (runs >= 10) CHECK(scenes.unit_run_steps > 0);
   }
-  if (!keys && runs >= 20) {  // what T21's library has none or little of
+  if (!keys && runs >= 7) {  // what T21's library has none or little of
     CHECK(scenes.junctions > 0);
     CHECK(scenes.contact_steps > 0);
     CHECK(scenes.off_row_pieces > 0);
@@ -192,6 +196,7 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
     CHECK(scenes.split_banks > 0);
     CHECK(scenes.unit_strings > 0);
     CHECK(scenes.split_strings > 0);
+    if (runs >= 15) CHECK(scenes.plans_with_two_split_banks > 0);
   }
 }
 

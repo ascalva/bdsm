@@ -477,14 +477,19 @@ class TestPool final : public pm::rt::Executor {
   }
 
   // ---- For the tests ----
-  /// Every job published so far is retired and no worker is inside one: what quiesce() leaves, until the
-  /// next job. A test's check that a call which rebuilds what the jobs read quiesced the pool first.
-  /// Between jobs, on the caller's thread.
+  /// quiesce() has run since the last job: every job published so far is retired. A test's check that a call
+  /// which rebuilds what the jobs read quiesced the pool. The floor alone says it: quiesce() alone raises it,
+  /// and returns once no worker is inside. Whether one is inside now says less: a late worker may announce a
+  /// retired job at any time, and then reads the floor and withdraws. Between jobs, on the caller's thread.
   [[nodiscard]] bool quiesced() const noexcept {
-    if (shared_.floor.load(std::memory_order_seq_cst) < slots_.generation()) return false;
+    return shared_.floor.load(std::memory_order_seq_cst) >= slots_.generation();
+  }
+  /// A worker has not come out of its last job yet, or is announcing one it is late for: what a call between
+  /// two jobs may meet (a test counts how often one did). Any time, any thread.
+  [[nodiscard]] bool worker_inside() const noexcept {
     for (int w = 1; w <= workers_; ++w)
-      if (state_[static_cast<std::size_t>(w)].inside.load(std::memory_order_seq_cst) != 0) return false;
-    return true;
+      if (state_[static_cast<std::size_t>(w)].inside.load(std::memory_order_seq_cst) != 0) return true;
+    return false;
   }
   [[nodiscard]] int workers() const noexcept { return workers_; }
   /// Participant p's counts and record (0: the caller).
