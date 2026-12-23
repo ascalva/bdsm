@@ -146,7 +146,7 @@ struct PianoTelemetry {
   double* balance_error = nullptr;             ///< the step's relative balance error (process<true>)
   double* board[2] = {nullptr, nullptr};       ///< per channel: the board's radiation [Pa]
   double* fdn[2] = {nullptr, nullptr};         ///< the FDN's part [Pa]
-  double* case_noise[2] = {nullptr, nullptr};  ///< the case's, delayed, before case_gain [Pa]
+  double* case_noise[2] = {nullptr, nullptr};  ///< the case's, delayed, before case_gain [Pa] (0: no case)
   /// The MIDI note whose key the buffers below watch; they stay untouched for one the piano does not have.
   int note = -1;
   double* force = nullptr;        ///< its hammer's force on its strings [N] (sub-stepped: the step's mean)
@@ -172,16 +172,18 @@ struct PianoBooks {
   double parametric = 0.0;  ///< work of constants changed at control rate (0 for dampers) [J]
   double fdn_input = 0.0;   ///< energy the network took from its drives and their coupling [J]
   double fdn_dissipated = 0.0;  ///< and lost [J]
-  double max_step_error = 0.0;  ///< the largest relative balance error of any audited step
+  double max_step_error = 0.0;  ///< the largest relative balance error of any audited step (infinity for a
+                                ///< step whose energy is not a number)
 
   /// What must be stored now if E was 0 at the start, from the books [J].
   [[nodiscard]] double expected_energy() const noexcept {
     return thrown + external + parametric + fdn_input - caught - cleared - dissipated - fdn_dissipated;
   }
-  /// The sizes of all that went in and all that was lost, added up [J], so a joule counts when it comes and
-  /// again when it goes: the scale a closing error is judged by.
+  /// The sizes of all that came in and all that went, added up [J], so a joule counts when it comes and again
+  /// when it goes: the scale a closing error is judged by.
   [[nodiscard]] double turnover() const noexcept {
-    return std::fabs(thrown) + std::fabs(external) + std::fabs(parametric) + fdn_input + dissipated;
+    return std::fabs(thrown) + std::fabs(external) + std::fabs(parametric) + std::fabs(fdn_input) + caught +
+           cleared + dissipated + fdn_dissipated;
   }
 };
 
@@ -206,6 +208,9 @@ class Piano {
   /// and every string of a caught hammer. More than any felt compresses and any string moves, a power of two
   /// so that adding it back costs no more than its own last bit.
   static constexpr double kAwayM = 1.0;
+  /// How late the case's sound may be at a mic, after the board's [s]: 343 m of extra way. More is a slip in
+  /// a mic's place or in the speed of sound, and would make the delay lines as long as it says.
+  static constexpr double kMaxCaseDelayS = 1.0;
 
   // =========================================================================================================
   // Construction and plan time
@@ -241,7 +246,8 @@ class Piano {
     return nullptr;
   }
   /// The same on the spec's own board stand-in, which it generates for the check ("board" for one that cannot
-  /// be).
+  /// be); and "case_delay" for a mic that hears the case more than kMaxCaseDelayS after the board, which only
+  /// the stand-in's distances tell.
   static const char* invalid_field(const PianoSpec& spec, int* key = nullptr) noexcept {
     if (key != nullptr) *key = -1;
     const std::size_t bytes = StandinBoard::required_bytes(spec.board);
@@ -249,7 +255,10 @@ class Piano {
     HeapArena arena(bytes);
     StandinBoard board;
     if (board.init(arena, spec.board) != Status::ok) return "board";
-    return invalid_field(spec, board.description(), key);
+    if (const char* f = invalid_field(spec, board.description(), key)) return f;
+    if (spec.case_noise && delay_capacity(spec, case_spec_of(spec), board.standin()) == 0)
+      return "case_delay";
+    return nullptr;
   }
 
   /// Arena bytes init(arena, spec, strings) needs at most, or 0 for a spec invalid_field refuses or a table
@@ -275,8 +284,9 @@ class Piano {
     b += DamperDriver<T>::required_bytes(z.strings, spec.control.num_dampers);
     if (spec.case_noise) {
       const CaseNoiseSpec cs = case_spec_of(spec);
-      b += CaseNoise<T>::required_bytes(cs) +
-           kChannels * Arena::bytes_for<double>(delay_capacity(spec, cs, standin.standin()));
+      const std::size_t delay = delay_capacity(spec, cs, standin.standin());
+      if (delay == 0) return 0;
+      b += CaseNoise<T>::required_bytes(cs) + kChannels * Arena::bytes_for<double>(delay);
     }
     return b + 16 * Arena::kAlign;
   }
@@ -366,10 +376,12 @@ class Piano {
   }
 
   /// clear(), then sample 0 again: keys and pedals up, no event pending, the books at zero. The same events
-  /// then give a new piano's sound to rounding (at most 5e-13 of its peak after a second of repeated notes),
-  /// not to the bit: every damper that moved has updated the bridge's block in place, and its rounding stays
-  /// in it (Cluster's host updates); a sub-stepped string is stilled by a sum that cancels
-  /// (still_fast_strings). init() again is exact.
+  /// then give a new piano's sound to rounding, not to the bit: every damper that moved has updated the
+  /// bridge's block in place, and its rounding stays in it (Cluster's host updates); a sub-stepped string is
+  /// stilled by a sum that cancels (still_fast_strings). Every stroke on a string that still moves amplifies
+  /// the difference: 5e-14 of the peak where each key is struck once, up to 1.2e-10 over a second of fast
+  /// repeated notes and chords (2026-12-23). init() again is exact. It is also the only cure for a state that
+  /// has become not finite, which a sub-stepped string keeps through a clear.
   void reset() noexcept PM_NONBLOCKING {
     if (!ready_) return;
     clear_motion();
@@ -555,22 +567,24 @@ class Piano {
 
   /// Samples the case's sound reaches mic m after the board's: the difference of their distances over the
   /// speed of sound, to the nearest sample; 0 for a mic nearer to the case (its sound is then late by that
-  /// difference, since the board's is not delayed).
+  /// difference, since the board's is not delayed); -1 past kMaxCaseDelayS.
   static int case_delay_of(const PianoSpec& spec, const CaseNoiseSpec& cs, const BoardStandin& board,
                            int m) noexcept {
     const VirtualMicSpec& mic = cs.bank.mics[m];
     const double r_case = std::hypot(mic.dx_m - cs.bank.centre_dx_m, mic.dy_m - cs.bank.centre_dy_m,
                                      mic.z_m - cs.bank.centre_z_m);
     const double late_s = (r_case - board.mic_distance_m[m]) / cs.bank.sound_speed_m_s;
+    if (!(late_s <= kMaxCaseDelayS)) return -1;
     const double samples = std::floor(late_s * spec.fs + 0.5);
     return samples > 0.0 ? static_cast<int>(samples) : 0;
   }
-  /// The case delay lines' length: a power of two above the longest delay.
+  /// The case delay lines' length: a power of two above the longest delay; 0 with one past kMaxCaseDelayS.
   static std::size_t delay_capacity(const PianoSpec& spec, const CaseNoiseSpec& cs,
                                     const BoardStandin& board) noexcept {
     int longest = 0;
     for (int m = 0; m < cs.bank.mic_count; ++m) {
       const int d = case_delay_of(spec, cs, board, m);
+      if (d < 0) return 0;
       longest = d > longest ? d : longest;
     }
     return std::bit_ceil(static_cast<std::size_t>(longest) + 1);
@@ -854,6 +868,7 @@ class Piano {
 
   /// The case, where the spec has one, and the delay from it to each channel's mic.
   Status build_case(Arena& arena, const PianoSpec& spec) noexcept {
+    case_.drop();  // the case of an earlier init(), whose arena may be gone
     has_case_ = spec.case_noise;
     delay_mask_ = delay_at_ = 0;
     for (int j = 0; j < kChannels; ++j) {
@@ -862,8 +877,9 @@ class Piano {
     }
     if (!has_case_) return Status::ok;
     const CaseNoiseSpec cs = case_spec_of(spec);
-    if (Status s = case_.init(arena, cs); s != Status::ok) return s;
     const std::size_t length = delay_capacity(spec, cs, standin_.standin());
+    if (length == 0) return Status::invalid_argument;
+    if (Status s = case_.init(arena, cs); s != Status::ok) return s;
     for (int j = 0; j < kChannels; ++j) {
       delay_[j] = arena.alloc<double>(length);
       case_delay_[j] = case_delay_of(spec, cs, standin_.standin(), mic_of(j, cs.bank.mic_count));
@@ -1109,7 +1125,12 @@ class Piano {
       if constexpr (Audit) error = balance(e0, caught);
       if (tel != nullptr) record(*tel, offset + s, error);
     }
-    if (has_case_) mix_case<Audit>(mix, tel, offset, count);
+    if (has_case_) {
+      mix_case<Audit>(mix, tel, offset, count);
+    } else if (tel != nullptr) {
+      for (double* const silent : tel->case_noise)
+        for (int s = 0; silent != nullptr && s < count; ++s) silent[offset + s] = 0.0;
+    }
     const double gain = spec_.mic_gain_per_pa * spec_.output_gain;
     for (int j = 0; j < kChannels; ++j)
       if (out[j] != nullptr)
@@ -1182,7 +1203,8 @@ class Piano {
                                          caught + std::fabs(outside) + fa.dissipated),
         std::fmax(std::fmax(gross, prev_gross_), 1e-30));
     prev_gross_ = gross;
-    const double rel = std::fabs(err) / scale;
+    // A step that is not a number is the worst there is; the maxima here and below would pass over it.
+    const double rel = std::isfinite(err) ? std::fabs(err) / scale : std::numeric_limits<double>::infinity();
     books_.dissipated += au.dissipated;
     books_.high_band += au.high_band_dissipated;
     books_.dampers += au.damper_dissipated;
@@ -1260,9 +1282,10 @@ class Piano {
   std::size_t delay_at_ = 0;                    ///< where the next sample goes
   int case_delay_[kChannels] = {};              ///< case_delay()
   PianoBooks books_;                            ///< books()
-  double prev_gross_ = 0.0;                     ///< the last audited step's gross work [J] (balance())
-  bool still_ = false;                          ///< nothing has happened since the last clear (clear())
-  bool ready_ = false;                          ///< ready()
+  double prev_gross_ = 0.0;  ///< the last audited step's gross work, or what the last clear
+                             ///< cancelled if it came after that step [J] (balance())
+  bool still_ = false;       ///< nothing has happened since the last clear (clear())
+  bool ready_ = false;       ///< ready()
 };
 
 }  // namespace pm
