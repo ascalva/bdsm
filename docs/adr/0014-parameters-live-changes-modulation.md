@@ -25,8 +25,9 @@
   knob, by the host's automation, by MIDI, by an LFO, an envelope, a loud sidechain, by how hard you hit a key. For
   the whole piano, for a register, for one key or one string. Nothing clicks.
 - **Change the instrument while it sounds.** Another board, another wood, other strings, one more drum: the new
-  version is built in the background, and takes over while the strings ring on. A microphone and the lid fade over to
-  their new state (ADR-0007, proposed).
+  version is built in the background and takes over while the strings that stay ring on. A string that is exchanged
+  falls silent, and the new one waits for its next blow. A microphone and the lid fade over to their new state
+  (ADR-0007, proposed).
 - **Get the same sound again.** The same notes and controllers give the same samples to the last bit, whatever buffer
   size the host uses and however many threads run. (The host's own automation curves reach a plug-in once per buffer,
   so for those the buffer size does matter; section 7.)
@@ -48,8 +49,8 @@ matrix at all.
 | --- | --- | --- |
 | The bridge's share of a pedal movement, full board | 14.7 ms per tick (ADR-0004 6.10) | nothing |
 | New pitch for all 88 keys, full board | a new matrix, 141 ms | a good half of one core while it moves |
-| All of it at once: every string, every loss of the board, 64 modulation routes, 256 smoothers, every damper | — | about two thirds of one core, shared by the threads; three quarters with the full board's 9300 modes |
-| Taking over a new plan | — | 11 µs, once; if the board is another one, two boards for a fifth of a second (4.3) |
+| All of it at once: every string, every loss of the board, 64 modulation routes, 256 smoothers, every damper | — | about 60% of one core, shared by the threads; 85% with the full board's 9300 modes |
+| Taking over a new plan | — | 12 µs, once; if the board is another one, two boards for a fifth of a second (4.3) |
 
 **What I ask you** (section 11):
 
@@ -86,7 +87,7 @@ A preparation stays live everywhere, its place and its mass. It sits inside its 
 is solved together with the bridge, as one more unknown, and the matrix stands still there too (ADR-0016, section 6).
 
 On ADR-0012's live board the losses of the board are part of its tables too, because it computes a few samples ahead.
-There they come with prepared versions, like the material.
+There they come with prepared versions, like the material (4.6).
 
 The board's pitch is in the first line for a second reason. What a mic hears of a mode depends on the mode's pitch:
 for a mode of the board moved by 100 cents, with the old weights, the level at the mic is wrong by 0.4 dB below 250
@@ -102,8 +103,11 @@ end some mass in reserve, enough for an octave more of tension. More stiffness a
 reserve: an octave up is too much for 64 of the 88 keys if the stiffness has doubled as well, and for 27 if the
 losses are ten times as large (`../review2/d2_losses_mass.txt`). So the limit is not a number of cents. It is the
 mass that is left, and every tick looks at it, for all knobs together. When a string has used half of its reserve,
-the engine asks for a new plan. Should one run out before that plan lands, all of them stop where they are, in tune
-with each other, and go on when it has landed.
+the engine asks for a new plan. Should one run out before that plan lands, the movement that asks too much stops, for
+all strings that it moves: one key's bend stops that key, a knob for the whole piano stops all keys, in tune with
+each other. What gives mass back still goes through. When the plan has landed, the strings set off anew from where
+they stand, with the knob's own smoothing (3.2). To jump the rest of the way in one tick would click
+(`../review3/m4_goon.txt`).
 
 *The modes of a head, of any body that others push on* keep the number that says how far a force moves them, and
 their mass gives way. The matrix is made of these numbers, so it stands still too. It is also the right physics: with
@@ -132,8 +136,9 @@ sample; a tick sees everything up to and including it. At a tick the engine
 2. adds up the routes, in the order of their index;
 3. gives each parameter its value: base plus modulation, held within its range, smoothed;
 4. gives each string, head and board its targets: pitch, decay, damper;
-5. computes the numbers of the modes that move, for the tick to come. The strings' owners do this, each for its own
-   strings; on the audio thread alone if only a few move.
+5. computes the numbers of the modes that move, for the tick to come, and what mass they leave at each string's end
+   (2.1). The strings' owners do this, each for its own strings; on the audio thread alone if only a few move. The
+   lines start when all strings that share a movement have passed.
 
 Between ticks, levels and the modes' numbers run in straight lines to the values of step 3 and 5. So a change begins
 to act at the tick after it, at most 0.67 ms later, and is complete one tick on.
@@ -148,26 +153,27 @@ $\tau$, 0 for switches and for what is read at the strike.
 
 ### 3.3 What a tick costs
 
-One core, all 88 keys (`tick_cost.txt`, `adr0013/out/t6_cost.txt`):
+One core, all 88 keys (`tick_cost.txt`, `adr0013/out/t6_cost.txt`, `../review3/live_cost.txt`):
 
 | Work | Time | Share of a tick |
 | --- | --- | --- |
 | New pitch and decay of all 18,300 string modes, the matrices of those that sub-step, what hammers and dampers see | 99 µs | 15% |
 | New decay of all 9300 modes of the full board | 18 µs | 3% |
 | Every damper: about 20 µs with today's code for the strings' own part; the numbers alone take 0.5 | 20 µs | 3% |
+| What mass is left at every string's end (2.1) | 3.3 µs | 0.5% |
 | One key's hammer strikes elsewhere (C4) | 1.1 µs | 0.2% |
 | 64 routes from 32 sources, each to a number per key | 1.5 µs | 0.2% |
 | 256 smoothers | 0.8 µs | 0.1% |
 | The straight lines between ticks, all strings | 7.8 µs per sample | 37% |
-| the same for the full board's modes | 2.5 µs per sample | 12% |
+| the same for the full board's modes | 4.1 µs per sample | 20% |
 
 (The strings' rows are measured with the 48 keys that sub-step today. ADR-0013 6.2 makes them some 60; then the first
-row is 16%, the lines 42%, and everything at once 76% with the full board and 62% with the simplified one, whose
-modes are few: estimates.) Nothing here grows with the number of bridge rows. A bend on one key costs a hundredth of
-this. A bend of the whole piano costs all of the strings' part, even under a single held note: the bridge ties the
-strings together, so as long as anything sounds they are all awake (ADR-0002 3.5). On top of the 70% that DESIGN.md
-allows for the densest playing this needs a second thread. DESIGN.md's rule that a change dearer than 10% of a block
-moves to tier C goes: it would have moved the tension of the strings there.
+row is 16%, the lines 42%, and everything at once 85% with the full board and 62% with the simplified or the live
+one, whose board brings next to nothing here: estimates.) Nothing here grows with the number of bridge rows. A bend
+on one key costs a hundredth of this. A bend of the whole piano costs all of the strings' part, even under a single
+held note: the bridge ties the strings together, so as long as anything sounds they are all awake (ADR-0002 3.5). On
+top of the 70% that DESIGN.md allows for the densest playing this needs a second thread. DESIGN.md's rule that a
+change dearer than 10% of a block moves to tier C goes: it would have moved the tension of the strings there.
 
 ## 4. A new plan
 
@@ -192,20 +198,23 @@ partials for the new pitch.
       │                                                ├─ what leaves ┼─ what comes ─┤
       │                                                │  slides off, │  slides on,  │
       │                                                │  20 ms       │  20 ms       │
-      │                                                               ├─ another board takes ─┤─ the old one ─┤
-      │                                                               │  the strings, 0.2 s   │  rings out    │
+      │                                                               ├─ another board takes ─┤
+      │                                                               │  the strings, 0.2 s   │
 ```
 
 1. *Ask.* A structural change is written down as a request: the scene, the tuning, the rate.
 2. *Build,* off the audio thread, in memory of its own. If it fails, the old plan stays and the plug-in says why.
 3. *Say goodbye.* In the last 20 ms before the landing, every string that the new plan does not have slides off the
    bridge (4.3). Less and less of its force arrives there, and at the end none. It is not damped, and no matrix
-   moves. A key that is struck in these 20 ms strikes the new string, at the landing. What hangs on no bridge, a drum
-   that is taken away for instance, fades out at the microphones in the same 20 ms, and so does its share in the
-   kit's air.
-4. *Land,* at a tick, on the audio thread, between two jobs: copy the state name by name (11 µs for every mode of the
+   moves. A key that is struck in these 20 ms strikes the new string, at the landing, so its note comes up to 20 ms
+   late. What hangs on no bridge, a drum that is taken away for instance, fades out at the microphones in the same 20
+   ms, and so does its share in the kit's air.
+4. *Land,* at a tick, on the audio thread, between two jobs: copy the state name by name (12 µs for every mode of the
    piano), give the new plan the current value of every parameter, and go on. Strings that are new start straight and
    still, and slide on to the bridge in the next 20 ms. If the board is another one, it now takes the strings over.
+   The new strings of a key that is struck before they have arrived hang on the bridge at once, straight, their ends
+   where the bridge is and moving with it. Sliding on would take 7 to 48 dB from the first 10 ms of the blow
+   (`swap.txt` C), and one key's quiet strings bring no click.
 5. *Clean up.* The audio thread hands the old plan back; the background thread frees it once no worker can still be
    inside it (4.5).
 
@@ -218,7 +227,7 @@ dB below the note (`swap.txt`):
 | --- | --- | --- | --- | --- | --- |
 | no change | −99 | −83 | −92 | −86 | −82 |
 | the new wire with the old one's motion | −82 | −66 | −83 | −64 | −78 |
-| **the old one slides off, the new one on** | −99 | −83 | −91 | −85 | −78 |
+| **the old one slides off, the new one on, or hangs there at once** | −99 | −83 | −91 | −85 | −78 |
 
 That the last row is a little higher for C5 is not a click. A string has left, so the note is softer, and its own
 highs weigh more in it. In themselves they are nowhere louder than without the change, on fifteen keys from A0 to F7.
@@ -232,56 +241,67 @@ What a string takes along when it leaves is booked, and so is every other differ
 
 A string that leaves, a string that comes, another board under strings that go on: each time the end of a string must
 pass from one hold to another, and neither its place nor its force may jump. **So it passes on a lever.** For a
-moment the end rests on a beam between the two holds, and the point where it rests wanders from the old one to the
-new:
+moment the end hangs on both holds, on two arms of lengths $a$ and $b$:
 
-$$x = (1 - g)\,x_\text{old} + g\,x_\text{new}, \qquad F_\text{old} = (1 - g)\,F, \quad F_\text{new} = g\,F ,$$
+$$x = a\,x_\text{old} + b\,x_\text{new}, \qquad F_\text{old} = a\,F, \quad F_\text{new} = b\,F ,$$
 
-with $g$ rising smoothly from 0 to 1. What leaves goes from the bridge to a wall, which does not move. What comes
-goes from the wall to the bridge. Each of these takes 20 ms. If the board is another one, every string goes from the
-old board to the new one, in a fifth of a second. A lever takes no energy: what the string gives, the two holds get.
-Only the hand that moves the point does work, at most 0.4% of what passes (`../review2/h1_hand.txt`), and it is
-booked.
+with $a$ falling smoothly from 1 to 0 and $b$ rising from 0 to 1. What leaves goes from the bridge to a wall, which
+does not move. What comes goes from the wall to the bridge. Each of these takes 20 ms. If the board is another one,
+every string goes from the old board to the new one, in a fifth of a second. A lever takes no energy, whatever its
+arms are: what the string gives, the two holds get. Only the hand that moves it does work, less than a thousandth of
+what passes from board to board and up to 2.5% by way of a wall (`board_swap.txt`), and it is booked.
 
-*Another board* stands still at first, and swings up with its share of the force. Each board is heard as it moves, by
-its own microphones' weights (or, with ADR-0007, by filters that get the board's share of the force). At the end the
-old one is left to itself and rings out; what is left of it after half a second is faded out. Eight notes and chords,
-two other boards, the engine's own mic: by how much a band is louder than the same note on either board, at the most
-(`board_swap.txt`):
+*From board to board the arms make a quarter turn:* $a$ and $b$ are the cosine and the sine of an angle that grows
+from 0 to 90 degrees, so that $a^2 + b^2 = 1$. It would be simpler to let them add up to 1, like a beam between two
+supports. But then each board has half the force in the middle and moves half as far, and the string's end feels half
+of that from either. To the string the bridge is twice as stiff for a moment, and it gives less away. A chord that
+passed so from its board to an equal one, eight times in a row, came out up to 14 dB too loud in one band. With the
+quarter turn the string feels the same bridge all the way. Each board is also heard with its arm, and so the
+microphones hear the same sound: above 300 Hz no band strays by more than 0.6 dB, on the whole piano as on 88 single
+strings, in one change as in eight (`board_swap.txt`, `whole_piano.txt`). Lower down the modes need as long to swing
+up as the change takes: from 120 to 300 Hz it is up to 1 dB in one change and 2 in eight, below that 2 and 5.
+
+*Another board* stands still at first and swings up with its share of the force. Each board is heard by its own
+microphones' weights (or, with ADR-0007, by filters that get the board's share of the force). When the lever has
+arrived, the old board is neither pushed nor heard, and is dropped; what it still holds is booked. Eight notes and
+chords, two other boards, the engine's own mic: by how much a band is louder than the same note on either board, at
+the most (`board_swap.txt`):
 
 | [dB] after the start | 30-120 Hz | 120-300 | 300-1000 | 1-5 kHz | 5-8 kHz |
 | --- | --- | --- | --- | --- | --- |
-| 0 to 60 ms | 0.3 | 0.4 | 0.0 | 0.0 | 0.0 |
-| 60 to 200 ms | 4.0 | 5.2 | 2.4 | 2.2 | 2.2 |
-| 200 to 400 ms | 4.9 | 3.8 | 4.8 | 5.0 | 2.7 |
+| 0 to 60 ms | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| 60 to 200 ms | 2.1 | 5.1 | 2.0 | 1.4 | 1.1 |
+| 200 to 400 ms | 5.2 | 2.6 | 4.0 | 3.9 | 1.6 |
 
 The few decibels in the later rows are no fault of the change. A string brings to the new board what the old one has
-left it: C4's fundamental 6 dB more than if it had been on the new one from the start. And for a moment two boards
-sound. Between the two tables that ADR-0004 has for the full board, it is 0.8 dB at most
-(`../review2/f4_lever_heard.txt`).
+left it: C4's fundamental 4 dB more than if it had been on the new one from the start. Between the two tables that
+ADR-0004 has for the full board, it is 0.7 dB at most (`whole_piano.txt`).
 
 *The matrix.* While the lever moves, the strings feel a mixture of both holds, another one in every sample. No plan's
 matrix is touched for that. The lever moves between two samples and stands still during one, and so the mixture is
 symmetric, and positive whatever the shares are. For such a matrix there is a method that always arrives, *conjugate
 gradients*: it finds the forces in rounds of two multiplications each. The matrix of the plan that is nearer helps it
 along, just as it is, even if it was made for other strings. The unknowns are the ends of the strings, not the rows
-of the bridge, because on another board a key may stand on another segment. The whole piano takes 6 to 8 rounds on
-the mean and 13 at most until no force changes by more than $10^{-13}$, and the books of strings, boards and hand
-close to $10^{-14}$ of the peak energy in every sample, also while a second chord is struck
-(`../review2/f1_full.txt`, `f3_live.txt`). The worst case that was tried, a board a hundred times as light, took 25
-(`r2_pcg.txt` there).
+of the bridge, because on another board a key may stand on another segment. The whole piano takes 5 to 6 rounds on
+the mean and 9 at most until no force changes by more than $10^{-13}$, also when the new board is a hundred times as
+light. The books of strings, boards and hand close to $10^{-14}$ of the peak energy in every sample, also while a
+second chord is struck. All this is in `whole_piano.txt`. With matrices that were made for other strings, their
+impedance off by up to 40%, it takes 18 at most.
 
-*What it costs.* On the simplified board 2 µs per sample, a tenth of the time there is. On the full one 0.35 to 0.7
-ms, so a render takes up to seven seconds longer for another board and about one for other strings; the full board is
-nothing for the stage in any case (`../review2/r3_cost.txt`). And as long as two boards sound, the modes of both.
+*What it costs.* On the simplified board 1 µs per sample, 3 at the most, of the 21 that there are. On the full one
+0.3 ms, so a render takes some three seconds longer for another board and about one for other strings
+(`../review2/r3_cost.txt`). And as long as the lever moves, the modes of both boards.
 
-*On ADR-0012's live board* there is no time for that: it takes all eight fast cores by itself. Two cases need no
-rounds. The strings of a few keys are a small correction to the plan's own matrix; so other strings come and go as
-everywhere. And if all ends have the same share, there is a closed form that costs one multiplication more per
-sample. So there, and in a render of that board as well, the strings pass to another board by way of the wall, off
-the old one in 20 ms and on to the new one in the next 20, and only one board holds strings at a time. Nothing
-clicks, but one hears it pass: for some hundredths of a second the note dips by 5 to 9 dB between 300 Hz and 5 kHz,
-by 14 at most, and it comes back up to 8 dB louder than on either board (`board_swap.txt`, `wall 20`).
+*On ADR-0012's live board* there is no time for that: it takes all eight fast cores by itself. There the strings go
+by way of the wall. A string of that board hangs on the bridge's 140 shared points and on the local modes of its key.
+First all strings leave the shared points, with the same share, in 20 ms. For that case one decomposition of the
+matrix, made with the plan, serves every share, with one multiplication more per sample (`board_swap.txt`,
+`../review3/live_split.txt`). Then each key changes from its old local modes to its new ones, a small system by
+itself, in 5 ms. Then the strings slide on to the new points, in another 20. Only one board holds strings at a time,
+and the old one rings out by itself. The same way is taken in a render of that board. Nothing clicks, but one hears
+it pass. The note dips by 5 to 9 dB between 300 Hz and 5 kHz for some hundredths of a second, by 14 at most, and
+comes back up to 8 dB louder than on either board (`board_swap.txt`, `wall 20`). Other strings for a few keys are a
+small correction to the plan's own matrix there, so they come and go as everywhere.
 
 ### 4.4 When it lands
 
@@ -291,13 +311,16 @@ changes at the moment at which it changed when it was played. Offline the render
 it has to. Live nobody can wait: the farewell begins when a late plan is ready, and it lands after it. The plug-in
 counts that. Only then does a live performance differ from its render, and only in the moment of the change.
 
-- *A second request* replaces the first one, and gets a landing of its own, as long as the farewell has not begun.
-  After that the first one lands, and the second one's farewell waits until the lever has arrived. So there is never
-  more than one change at a time.
-- *Does the plan still fit?* A plan is made for the pitch that each string has or is going to, whichever is higher.
-  By the time it lands, a wide bend may have taken the strings elsewhere. So the landing looks once more at the mass
-  at every string's end (2.1). If one has none left, the plan is not taken, and a new one is asked for on the spot.
-  That depends on the strings alone, so it comes out the same on every run.
+- *A second request* waits. The one that is under way keeps its landing, and what is asked for meanwhile is gathered
+  into the next one. It sets out when the first has landed and the lever has arrived. So there is never more than one
+  change at a time, and a knob that keeps moving cannot hold a landing up for ever (`../review3/m3_requests.txt`).
+- *Does the plan still fit?* A plan is made for the pitch, the stiffness and the losses that each string has or is
+  going to, whichever asks for more. By the time it lands, a wide bend may have taken the strings elsewhere. So
+  before the farewell begins, the engine looks once more at the mass at every string's end (2.1). If one has none
+  left, the plan is not taken and a new one is made. From then to the landing every knob keeps within the reserves of
+  both plans. All this depends on the strings alone, so it comes out the same on every run.
+- *If a plan cannot be built,* a wire that is too thin for instance, the old one stays, the plug-in says why, and the
+  strings play on where they are.
 - *A mic's new table* follows the same rule: its fade begins at a tick that the request fixes.
 - *When nothing sounds yet,* before the first block and after a change of the sample rate, there is nothing to carry
   over. The plan is built while the host waits, and starts at once.
@@ -321,11 +344,11 @@ while the sound runs would leave the audio thread alone. The interface gets one 
 > `retire(last job)`: off the audio thread; returns when no worker is inside that job or an earlier one, and none can
 > enter one again. Later jobs go on undisturbed.
 
-The last job that touches the old plan is not the last one before the landing: as long as the old board carries
-strings or rings out, the new plan's jobs work on it. The audio thread hands the old plan back after that, together
-with the number of the last such job. The pools already have what the call needs: each worker announces the job it is
-about to enter, and reads a floor before it does (`block_pool.hpp`). After `retire()` the plan forgets its pool, so
-its destructor waits for nobody. The new plan is bound to the pool before it lands, without waiting either.
+The last job that touches the old plan is not the last one before the landing: as long as the lever moves, the new
+plan's jobs work on the old board too. The audio thread hands the old plan back after that, together with the number
+of the last such job. The pools already have what the call needs: each worker announces the job it is about to enter,
+and reads a floor before it does (`block_pool.hpp`). After `retire()` the plan forgets its pool, so its destructor
+waits for nobody. The new plan is bound to the pool before it lands, without waiting either.
 
 ### 4.6 Prepared versions
 
@@ -336,11 +359,19 @@ about 0.1 MB on the simplified board, 37 MB on the full one.
 
 **They take over as in 4.3, on the lever.** Nothing is built, so the change begins at the next tick and takes a fifth
 of a second. A knob that turns is followed step by step: when the lever has arrived, it sets off for the version that
-is then nearest to the knob. A slow morph is a chain of up to five such changes a second, in which the last two or
-three boards still ring out. In the test, spruce turned into maple, and into aluminium, in eight versions, under one
-note in the bass, a chord in the middle and one note in the treble. No band became louder than the loudest of the
-nine steady notes by more than 6 dB, and above 5 kHz the chain's loudest millisecond lay nowhere more than 0.5 dB
-over theirs (`board_swap.txt`).
+is then nearest to the knob. A plan that waits to land goes first. So a slow morph is a chain of up to five such
+changes a second, with never more than two boards at work. A board that the lever has left is put to rest, which
+nobody hears, and can be used again at once.
+
+In the test, spruce turned into maple, and into aluminium, in eight versions, under one note in the bass, a chord in
+the middle and one note in the treble. No band became louder than the loudest of the nine steady notes by more than 3
+dB, and above 5 kHz the chain's loudest millisecond lay nowhere above theirs. With a knob that goes to and fro
+without a rest, a band came out up to 8 dB louder than on either wood for single twentieths of a second, and 3 dB at
+the most on the mean over 0.8 s (`board_swap.txt`).
+
+*On the live board* every version would come by way of the wall, with a dent each time, and a knob would make the
+note stutter (`../review3/c3_livechain.txt`). So there the knobs for the wood and for the board's losses act once,
+when they have come to rest, and cannot be modulated.
 
 **Place and momentum.** What does a mode keep if it gets heavier while it rings? ADR-0007 (5.1) proposes: its place
 and its *momentum*, the product of mass and speed. It then goes on a little more slowly, and in a slow change its
@@ -362,9 +393,9 @@ is.
 - **A route** takes a source, bends it by a curve if you like, multiplies it by an amount *in the target's own unit*
   (cents, decibels, millimetres, percent) and adds it to the target. At most 64.
 - **A target** is any parameter of the first four kinds, and a morph through prepared versions, which follows as fast
-  as the lever can (4.6). Nothing else that needs a plan or a mic's new table can be a target: nobody wants a new
-  board at every beat of an LFO. A target that is read at the strike takes what its sources say at the note's own
-  sample, not at the last tick: the velocity is that note's.
+  as the lever can (4.6; not on the live board). Nothing else that needs a plan or a mic's new table can be a target:
+  nobody wants a new board at every beat of an LFO. A target that is read at the strike takes what its sources say at
+  the note's own sample, not at the last tick: the velocity is that note's.
 - **A scope** says where: everywhere, in a register, on one key, on one string, drum or head. A source that belongs
   to a note (its velocity, its envelope, its pressure) reaches the key that plays it. On a target that belongs to no
   key, the output level say, the last note played counts.
@@ -491,21 +522,23 @@ takes new numbers without waking.
 | --- | --- |
 | P1 Same bits | the library of T21's scenes with parameter moves, routes and swaps: 1 to 8 threads, blocks of 1 to 2048 samples, serial against parallel |
 | P2 T10 | as it stands, by automation, by a route and by MPE bend |
-| P3 No click | each parameter of the first four kinds from end to end in 10 ms under a held chord: the loudest millisecond above 5 kHz rises by at most 1 dB over the note's own change. Strings that are exchanged, one key's and all at once, with wound strings and the springs of the bridge: that millisecond lies at least 75 dB below the note, or at most 1 dB above the one of the note without the change. Another board or another version: no band from 30 Hz up louder than the same note on either board by more than 1 dB in the first 60 ms, nor by more than 8 until the old board is silent; by way of the wall, 10 throughout |
+| P3 No click | each parameter of the first four kinds from end to end in 10 ms under a held chord: the loudest millisecond above 5 kHz rises by at most 1 dB over the note's own change. Strings that are exchanged, one key's and all at once, with wound strings and the springs of the bridge: that millisecond lies at least 75 dB below the note, or at most 1 dB above the one of the note without the change. A key that is struck at the landing has its attack within 1 dB. Another board or another version: no band from 30 Hz up louder than the same note on either board by more than 1 dB in the first 60 ms, nor by more than 8 in the next 0.3 s, and the whole sound more than 6 dB below the softer of the two for no longer than 50 ms; to and fro, at most 4 dB louder on the mean over 0.8 s. To an equal board, eight times in a row: no band above 300 Hz strays by more than 1 dB. By way of the wall: 10 dB louder, and from 300 Hz to 5 kHz 16 below |
 | P4 The matrix stands still | a debug build hashes the matrix at every tick: it never changes while a plan runs. On the lever the rounds agree with a direct solution of the mixture to $10^{-12}$, also for a board a hundred times as light and for strings that the plan was not made for |
 | P5 A swap to the same plan | not a bit changes; a swap to a plan that differs in its tuning alone changes the sound by less than −60 dB of the note |
-| P6 Workers | swaps under load, 10,000 times, with ThreadSanitizer and a straggler held inside the old plan, before the landing and while the old board rings out |
+| P6 Workers | swaps under load, 10,000 times, with ThreadSanitizer and a straggler held inside the old plan, before the landing and while the lever moves |
 | P7 Energy | the balance with the three booked works closes to $10^{-9}$ relative (T3's bound), with wound strings and the springs of the bridge, while strings slide and boards change. The mass at every string's end is above zero at every tick, with all knobs moving at once |
-| P8 Cost | everything at once: at most 23% of one core for the ticks and 57% for the straight lines with the full board, 20% and 45% with the simplified one. The lever: at most 3 µs per sample more on 32 rows, the second board's modes apart |
+| P8 Cost | everything at once: at most 25% of one core for the ticks and 70% for the straight lines with the full board, 22% and 48% with the simplified and the live one. The lever: at most 3 µs per sample more on 32 rows, the second board's modes apart |
 | P9 State | version 1 loads; version 2 comes back bit for bit; an unknown version changes nothing |
-| P10 Landings | the rules of 4.4 as a scene: requests that replace, follow, come late, come before the first block; a plan that a wide bend has made useless; a reset on the audio thread. Each lands at its tick, on every run |
+| P10 Landings | the rules of 4.4 as a scene: requests that gather, follow, come late, come before the first block; a knob that never stops moving; a plan that a wide bend has made useless, one that cannot be built; a reset on the audio thread. Each lands at its tick, on every run |
 
 ## 10. Text for DESIGN.md
 
 ADR-0015 will add to it what the small systems of wind instruments need, and ADR-0007 the rule of place and momentum.
 
 In "Control", the opening sentence says "tension and wood morph included": it becomes "tension included; a wood morph
-runs through prepared versions". The table of tiers and the two points under it become:
+runs through prepared versions". In "Piano", the wood type's "morph control that interpolates neighboring tables"
+becomes "morph control that runs through versions prepared between neighboring tables". The table of tiers and the
+two points under it become:
 
 > | Tier | Update rate | Examples | Mechanism |
 > | --- | --- | --- | --- |
@@ -514,7 +547,6 @@ runs through prepared versions". The table of tiers and the two points under it 
 > | C: plan | background compile, swap at a control tick | objects, mode counts, geometry and board tables, material, sample rate; mics and lid by tables of their own that fade in (ADR-0007) | a new plan lands at a tick fixed by the request; state is kept by stable ID; what leaves and what comes slides off and on within 20 ms; another board takes the strings over within 0.2 s. All of it on a lever that shares a string's force between its old hold and its new one |
 >
 > - A plan may hold several prepared versions of its board (steps of a material). They take over on the same lever.
-
 > - The state store is keyed by stable component IDs and lives outside the plan.
 
 "Modulation matrix" and "MIDI and MPE":
@@ -532,7 +564,7 @@ Three lines in "Core contract" and "Bridge and soundboard" say when a matrix is 
 | --- | --- |
 | `Y0(p, q)` ... "constant until a control-rate or topology change" | "constant while a plan runs wherever bodies are coupled; at a string's own ports, hammer and damper, it follows the string's pitch at control ticks" |
 | "Recompute K off the audio thread on topology changes. Recompute it inline at control rate when only a few ports change and the system is small" | "K belongs to the plan: it is computed off the audio thread, and no control tick changes it (ADR-0014)" |
-| the host's inverse "is kept current when tensions or dampers change, at control rate ..., so tension automation never needs a recompile" | "Its inverse belongs to the plan. Tensions and dampers leave it alone (ADR-0013, ADR-0016). Tension automation needs no recompile from two octaves below the plan's tensions to an octave above; beyond that, and once the strings have come to rest 200 cents away, a new plan lands unheard" |
+| the host's inverse "is kept current when tensions or dampers change, at control rate ..., so tension automation never needs a recompile" | "Its inverse belongs to the plan. Tensions and dampers leave it alone (ADR-0013, ADR-0016). Tension automation needs no recompile as long as every string's end keeps some mass: as a rule from two octaves below the plan's tensions to an octave above. Beyond that, and once the strings have come to rest 200 cents away, a new plan lands unheard" |
 
 ## 11. Questions
 
@@ -555,12 +587,13 @@ the first release that shows them), and that pressure and slide do nothing on th
 | --- | --- |
 | Update the bridge matrix at ticks, split over threads (ADR-0003, requirement 2) | 7.8 ms per tick at 4 threads on the full board, 12 times too long |
 | The same update spread over many ticks | it lands late, and by then the pedal has moved again |
-| Crossfade the whole old and new plan | both run for 20 ms, twice the cost at the worst moment |
+| Crossfade the whole old and new plan | the strings are then computed twice, and they are the dearest part; on the lever they are computed once |
 | Give the strings that ring to the old plan until they have died away, and only new notes to the new one | two pianos in one, for seconds |
 | Let the new board listen first, driven by the strings' forces and unheard, and then let the ends jump to it | no thump, but a click: up to 34 dB above the note's own sound from 1 to 5 kHz (`board_swap.txt`) |
 | Bend the new board at the landing into the place and speed of the strings' ends | it swings back at its own lowest modes, a thump: up to 46 dB above the note's own sound below 120 Hz |
 | The same with a wedge that takes up the jump and is drawn out slowly | the thump again, 37 dB: the wedge must take over the speed of the ends, and overshoots |
 | Damp a string that leaves within its last 20 ms, and then take it away | it still hangs on the bridge with its weight and its pull, and to lose these from one sample to the next is a click, at −71 dB on A0 instead of −99 (`swap.txt`). And so strong a damping takes more mass from the ends of 36 keys than there is (2.1): on the full board the sound runs away (`../review2/f2_restring.txt`) |
+| On the lever, arms that add up to 1 | the bridge feels twice as stiff in the middle (4.3); under a knob that never rests C6 held 5 dB more energy after 2.4 s than on either wood (`swing_energy.txt`) |
 | On the lever, plain rounds with the nearer plan's inverse | they stop converging when one board is much lighter than the other, 3 mm of spruce beside 9 (`../review2/r2_pcg.txt`) |
 | Let every mode of the board go on in the next version, from one tick to the next | right only where both versions have modes of the same shape, on a plate without a bridge. With one, a sixteenth of the way to maple leaves 57% of a mode's motion between 2 and 4 kHz, and adds 19 to 31 dB above 5 kHz (`../review2/m3_shapes.txt`, `m4_step_heard.txt`) |
 | Interpolate the inverses of two plans | an interpolated inverse is not the inverse, and passivity is lost; the lever mixes the boards, not the inverses |
