@@ -149,8 +149,9 @@
 // the same values bit for bit, up to the sign of a zero sum (with IEEE subnormals or under
 // flush-to-zero: string_layout.hpp, "Zero signs").
 //
-// Sleep. The bank never sleeps inside a Cluster: Cluster::prepare() locks it (ADR-0001 8). Sleep for
-// Craig-Bampton strings is the piano milestone's work (M3: ADR-0002 3, its plan's step A4), not built.
+// Sleep. The bank never sleeps inside a Cluster: Cluster::prepare() locks it (ADR-0001 8). A piano sleeps
+// as a whole (assemblies/piano.hpp); sleep for each Craig-Bampton string by itself (ADR-0002 3.3 to 3.9)
+// is a design that is not built.
 //
 // The dashpot (ADR-0002 Q3, the dampers; with its gaps B8-B10, the damper's law, tier, position and
 // strength, and B15, the damper as a generic loss element on any resonator port). One interior port d
@@ -199,8 +200,8 @@
 // Not here: how the host solves for delta and loads its ports (cluster.hpp; ADR-0001 3.4); the constants
 // from a string's physics (string_modes.hpp: configure_cb_string, set_span_port); many strings in one
 // store, stepped in one pass per phase (string_layout.hpp); a damper's c from its table and when it
-// changes (dampers.hpp; the commit hook of Cluster::stage_string_update); string sleep (not built); the
-// resonance anchor on the beta weights (ADR-0004 Q9, x_n / sin x_n on M_qb,n: not built, so
+// changes (dampers.hpp; the commit hook of Cluster::stage_string_update); sleep string by string (not built);
+// the resonance anchor on the beta weights (ADR-0004 Q9, x_n / sin x_n on M_qb,n: not built, so
 // configure_cb_string's weights are plain; ADR-0005 4.2).
 
 #include <cmath>

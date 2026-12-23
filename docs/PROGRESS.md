@@ -126,6 +126,7 @@ P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry 
 #42): 88 hammers cost what the struck ones cost. The quiet keys (a sub-stepped key that nothing touches takes a
 shorter step, bit for bit; their entry below) are built on `m3/substep-idle` (PR #53): the whole piano takes half the
 time it took, and four threads compute it faster than it is heard, but for the strike of a loud chord.
+A4 (a piano that is not played goes to sleep, as a whole; its entry below) is built on `m3/a4` (PR #57).
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
 half, the piano from Python and `pmrender` with its first renders (its entry below), is built on
@@ -434,6 +435,78 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### A4: a piano that is not played goes to sleep, as a whole (ADR-0002 3.1, the note of 2026-12-23) — on `m3/a4` (PR #57)
+
+A piano that nobody plays was stepped all the same, at the full cost of its 468 strings, for as long as the program ran.
+Now it stops: once nothing it still holds can be heard any more, strings, board, network and hammers go to rest at once, and a
+sample costs nothing until the next note, which wakes the piano at its own sample. ADR-0002 section 3 had planned this string
+by string. Measured on the whole piano that saves nothing while anything is played (the entry for the plan is in 3.1's note),
+so the piano sleeps as a whole or not at all. The files to read: `core/include/pm/assemblies/piano_sleep.hpp` (when), and
+"Sleep" in `piano.hpp` (what happens then).
+
+**When.** Listening does not tell: two partials that beat can be silent together and come back. The energy does. An unplayed
+piano never gains any, so if no arrangement of what is left could be heard, nothing it does later will be. `piano_sleep.hpp`
+bounds the loudest arrangement in three short steps, without a word about the strings, so it holds for whatever will hang on
+the board. Every 50 ms with no hammer in flight the piano looks; two looks in a row, and it sleeps.
+
+**What it saves** (the M2 Pro in use; 48 kHz, double, the data on `main` today, one thread):
+
+| | Before | Now |
+| --- | --- | --- |
+| A sample at rest [µs] (`BM_Piano/0` and `/5`) | 39.0 | 0.015 once asleep |
+| A sample while anything is played | as before | as before |
+
+| What was played | Last sample above -110 dBFS | Asleep | The output by then |
+| --- | --- | --- | --- |
+| a mezzo-forte chord of four notes, held for a second | 5.7 s after the release | 25.1 s | -209 dBFS |
+| a fortissimo chord of eight notes with the pedal | 8.6 s after the pedal | 27.2 s | -208 dBFS |
+
+So it saves everything in the one case it is for, a piano that is loaded and not played, and nothing in playing: no rest in a
+piece is 25 s long. It waits some twenty seconds longer than an ear would: the bound allows for energy in its loudest form, and
+what is left at the end sits in the partials that radiate least. A tighter bound with the strings' own numbers in it (tried in
+a study) would come 22 dB, some four seconds, sooner. The block of 32 samples in which it falls asleep takes 0.3 to 0.4 ms
+where one at rest takes 1.2.
+
+**What it changes.** Asleep, a piano gives the bits of one at rest that goes on stepping (tested through pedals, a key held
+silently and the notes after). What is lost is what it still held, at most -110 dBFS by the bound and -206 dBFS as measured;
+over 8 s of fast repeated notes after a sleep the output differs from a piano's that did not sleep by -150 dBFS at a peak of
+-6. The energy given up has a book of its own (`PianoBooks::slept`), and the books close as before. The case and its pedal
+noises are not part of it: the case sleeps by its own rule (B23), and a pedal wakes no string.
+
+**A reset is now exact.** The rest that a sleep begins with is new in the cluster (`Cluster::rest()`): every state a cluster
+has, a sub-stepped string's held flows included, as in one that never moved. `Piano::reset()` uses it and builds the bridge's
+blocks again, so the same events then give a new piano's output bit for bit; they gave it to 1.2e-10 of the peak. A clear (all
+sound off) now also cures a state that is not a number.
+
+**Settled with it.** Your A6 review left one question for this step (decision 8): a state set directly on a sub-stepped string is
+read relative to its held flow, not in the frame of a host-rate string. Sleep string by string would have set such states all
+the time. Sleep as a whole never does (`rest()` sets the held flows too), so nothing here asks for the other frame, and the call
+stays as it is and as it is documented.
+
+**Checks.**
+
+| Check | Result |
+| --- | --- |
+| From `rest()` on, a cluster steps as one that was never moved, bit for bit (`test_cluster_rest.cpp`) | 48 random scenes, double and float, with and without sub-stepped keys: no difference. Of ten parts left out of `rest()` on purpose seven make the test fail; the other three are formed again before anything reads them |
+| The bound: the board's loudest state, the drive that fills the network best, and pianos that may sleep and are kept awake | none louder than its bound |
+| Asleep against at rest, through pedals, keys held silently and the notes after | the same bits |
+| The filter before the network, at three sample rates | gives back at most what it was given; 10 ms after its input ends nothing is left in it |
+| What is not a number | never silent; a clear cures it (the books, which have added it up, only a reset) |
+| The books, audited, over a sleep and the notes after | closed as before |
+
+**An independent review** (one round, with programs of its own: random playing beside a piano that never sleeps, random
+resets, random blocks, and every way to bring sound back but a note) found no sound lost that could have been heard. What it
+did find is mended. A damper still moving at the very tick at which the piano fell asleep was set after the sleep instead of
+at that tick, and the notes that followed differed from those at rest in their last bits (1.9e-13 of the peak); there is a
+case for it now. The proof had left out what the high-pass before the network still holds at the second look, at most 1.4 dB;
+the second look now counts the energy the first one found, and a hold under 10 ms is refused. And one limit stays: in the
+float build, which is not the default, a piano that has been played does not fall asleep at -110 dBFS, because rounding
+leaves the ends of its strings standing a little off the board, and that energy does not die away. It is stepped as before.
+
+Tests, on `main` with the quiet keys and this step on top: ctest 1013 of 1013, pytest 920 passed and 5 skipped.
+
+`pmrender`'s `sleep.enabled` now does what it says, and `Piano.asleep` and `books["slept"]` tell Python.
 
 ### Quiet keys: a sub-stepped key that nothing touches takes a shorter step, bit for bit (ADR-0003 4.4) — on `m3/substep-idle` (PR #53)
 

@@ -24,8 +24,9 @@
 // they then use (the subnormal starting states flush to zeros of either sign). Without
 // flush-to-zero the scaled scenes, subnormals and all, agree bit for bit.
 //
-// Last, free_run's asleep branch with a dashpot, which no Cluster reaches before string sleep
-// (ADR-0002 step A4): an asleep segment's dashpot terms against a sleeping string's hybrid_free.
+// Last, free_run's asleep branch with a dashpot, which no Cluster reaches (sleep string by string,
+// ADR-0002 3.3 to 3.9, is not built): an asleep segment's dashpot terms against a sleeping string's
+// hybrid_free.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -447,8 +448,8 @@ TEST_CASE("a layout string's dashpot record lives in the layout and an init rese
 
 TEST_CASE("an asleep segment adds its dashpot's free terms as a sleeping string's hybrid_free does",
           "[dampers][layout][sleep]") {
-  // Ready for string sleep (ADR-0002 step A4), which no Cluster runs yet (it passes no asleep mask
-  // to free_run). A sleeping string still has its hybrid terms, and with a moving boundary its
+  // Ready for sleep string by string (ADR-0002 3.3 to 3.9), which no Cluster runs (it passes no asleep
+  // mask to free_run). A sleeping string still has its hybrid terms, and with a moving boundary its
   // dashpot's terms are not zero: f0 = psi_d v_b, s = f0 + ftilde_d. free_run's asleep branch must
   // add them as its awake branch does (review round 4: a mutant without them passed the suite,
   // the branch being unreachable). Four damped strings (hammer and damper ports, dashpots 0 and 2

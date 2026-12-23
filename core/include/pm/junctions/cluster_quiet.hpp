@@ -146,7 +146,7 @@
 // through it.
 //
 // Not here: the idle path, the predicate and the runs (cluster_substep.hpp); the sum of the rows' motion and
-// its constants (cluster_live.hpp); string sleep (ADR-0002 3, step A4: not built).
+// its constants (cluster_live.hpp); a piano that sleeps, all of it at once (assemblies/piano.hpp).
 
 #include <bit>
 #include <cmath>

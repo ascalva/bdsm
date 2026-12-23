@@ -92,6 +92,11 @@ struct PianoSpec {
   static constexpr int kLowestNote = kBoardLowestNote;  ///< key 0's MIDI note
   /// The largest damper_strength: past it a damper is no longer a felt (the host parameter stops at 4).
   static constexpr double kMaxDamperStrength = 1.0e3;
+  /// The shortest sleep_hold_s [s]: what the filter before the network held at one look has died away by the
+  /// next (piano_sleep.hpp, "The filter between them": 300 dB in 10 ms).
+  static constexpr double kMinSleepHoldS = 0.01;
+  /// The longest [s]: a minute, more than anyone waits for silence.
+  static constexpr double kMaxSleepHoldS = 60.0;
 
   double fs = 48000.0;       ///< the sample rate [Hz], every key's too
   PianoKeySpec keys[kKeys];  ///< key i is MIDI note kLowestNote + i
@@ -133,6 +138,15 @@ struct PianoSpec {
   // -- The output -------------------------------------------------------------------------------------------
   double mic_gain_per_pa = kPianoMicGainPerPa;  ///< full scale per pascal at the mics [1/Pa]
   double output_gain = 1.0;                     ///< on top of it: the player's output level, linear
+
+  // -- Sleep ------------------------------------------------------------------------------------------------
+  /// The piano goes to rest, and stops stepping, once nothing it still holds can be heard any more, however
+  /// that may move (piano_sleep.hpp; piano.hpp, "Sleep"). Off: it steps for ever, to compare the two.
+  bool sleep = true;
+  /// What cannot be heard: a channel that stays at or below this level from now on [dB re full scale].
+  double sleep_bound_dbfs = -110.0;
+  /// And for how long that must have been so [s], in whole control ticks (kMinSleepHoldS to kMaxSleepHoldS).
+  double sleep_hold_s = 0.05;
 };
 
 /// The placeholder concert grand at sample rate fs: every key from default_bridge_key (strings, unison,
@@ -161,11 +175,12 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 
 /// The first field of spec that has no meaning whatever the board, as a short name ("fs", "keys",
 /// "midi_note", "hammer_gap_m", "damper_strength", "una_corda_felt_scale", "control", "dampers",
-/// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain"), or null;
-/// `key` (nullable) takes the key's index where the field is one of a key's, else -1. "dampers": a key whose
-/// damper no entry of control.damper_key names, or an entry naming a key present without a damper. What
-/// depends on the board or the sample type (a key's strings and hammer, its segment, the high band, the case)
-/// is Piano::invalid_field's to refuse, which asks this first. Plan time.
+/// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain",
+/// "sleep_bound_dbfs", "sleep_hold_s"), or null; `key` (nullable) takes the key's index where the field is
+/// one of a key's, else -1. "dampers": a key whose damper no entry of control.damper_key names, or an entry
+/// naming a key present without a damper. What depends on the board or the sample type (a key's strings and
+/// hammer, its segment, the high band, the case) is Piano::invalid_field's to refuse, which asks this first.
+/// Plan time.
 [[nodiscard]] const char* invalid_field(const PianoSpec& spec, int* key = nullptr) noexcept;
 
 }  // namespace pm

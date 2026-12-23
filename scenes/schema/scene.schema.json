@@ -645,13 +645,13 @@
               },
               "sleep": {
                 "type": "object",
-                "description": "String sleep (ADR-0002 section 3).",
+                "description": "Sleep: the piano stops being computed once nothing it still holds can be heard (ADR-0002 3.1, the note of 2026-12-23).",
                 "additionalProperties": false,
                 "properties": {
                   "enabled": {
                     "type": "boolean",
                     "default": true,
-                    "description": "false: every string stays awake (T-S6 compares the two). Until string sleep is built every string stays awake either way: the same sound, only slower."
+                    "description": "true: some tens of seconds after the last key is let go the whole piano goes to rest at once, and the output is silent until the next event; what is left out stays below -110 dBFS. false: it is computed to the end, slower; the two differ by less than that."
                   }
                 }
               }
