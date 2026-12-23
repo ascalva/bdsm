@@ -86,7 +86,7 @@ CandidateSpec random_candidate(std::uint64_t i, std::uint64_t seed, int max_p) {
                               Policy::timed_spin, Policy::hooked_spin, Policy::elastic_timed,
                               Policy::park};
   constexpr Policy kSpins[] = {Policy::spin, Policy::hooked_spin, Policy::timed_spin};
-  // i / 2 beside P's i: the policies' and the participants' turns do not lock into fixed pairs.
+  // The policies' turn slips by one every seven scenes, so that it does not lock to the participants'.
   c.policy = kTsan ? kSpins[(i + i / 3) % 3] : kPool[(i + i / 7) % 7];
   if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
   if (kSanitized && pm::t21::elastic(c.policy)) c.straggle = 0.5;  // test_t21.cpp's pool_candidate
@@ -198,10 +198,10 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
 }  // namespace
 
 // Claim: T4's random clusters give the serial step's bits, every sample and at the end, through jobs of 1-32
-// samples on the test pool at a random P of 2 .. PM_T21_MAX_P (8; 4 under ThreadSanitizer), whatever is split
-// in their plans, whatever policy the pool runs, each job at a cap of its own; no race (ThreadSanitizer, in
-// the tsan label), no hang (the candidate's watchdog). Method: run_lockstep against the scene stepped as T4
-// steps it. Exact bits, no tolerance.
+// samples on the test pool at each P of 2 .. PM_T21_MAX_P (8; 4 under ThreadSanitizer) by turns, whatever is
+// split in their plans, whatever policy the pool runs, each job at a cap of its own; no race
+// (ThreadSanitizer, in the tsan label), no hang (the candidate's watchdog). Method: run_lockstep against the
+// scene stepped as T4 steps it. Exact bits, no tolerance.
 TEST_CASE("t21 random: T4's scenes through jobs on threads, double", "[t21][random][tsan]") {
   random_runs<double>(std::max(1, all_scenes() / 2), 0x6a0b0000ULL, false);
 }
