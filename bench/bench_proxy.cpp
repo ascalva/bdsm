@@ -7,8 +7,8 @@
 // iteration = one sample: the cluster's serial step, then the backcheck's catch.
 //
 //   BM_ProxyIdle/h     h = 8 or 88 keys with a hammer, every one at rest: what open contacts cost a sample
-//                      (today every one of them stands in the contact solver's ports: ADR-0003 6's live set
-//                      is P2's).
+//                      (a resting hammer is out of the step's loops with them, but for the short tail that
+//                      keeps their compressions: the live set, ADR-0003 4.4, cluster_live.hpp).
 //   BM_ProxyChord/h/p  the contact samples of the ff chord: the 8 held keys struck together at velocity 127,
 //                      and 128 samples timed from the first control tick that finds a contact closed, in four
 //                      batches of 32. The throw, the flight, the contact's first samples up to that tick (the
@@ -16,7 +16,7 @@
 //                      solver, up to 23 of them closed. p = 1: during a pedal release, the pedal down at the
 //                      strike and up over the 16 control ticks from that one on, a host update of 30 rows at
 //                      each (four in the timed samples), against p = 0's row, whose dampers stay down, for
-//                      what the release adds.
+//                      what the release adds. h = 88 against h = 8: what the other 80 hammers cost a chord.
 //
 // contact_share, BM_ProxyChord's counter: the timed batches of 32 samples that ended with a contact closed,
 // per batch. The longest contacts, the bass keys', last about as long as the timed samples, so it reads 0.96

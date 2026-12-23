@@ -8,6 +8,8 @@
   during/after the M2 review", "amended after the third review" and "amended after its
   verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records
   the decisions on its open questions.
+- Amended on 2026-12-23 by ADR-0013, ADR-0014, ADR-0015 and ADR-0016: dated notes in sections 1,
+  3.3, 3.4, 5.4 and 6. What they describe is not built yet.
 - Date: 2026-11-29; 3.4 amended 2026-12-23 by ADR-0012 (a string on several ports)
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
@@ -111,6 +113,15 @@ Decision 5 amends in place the sentence above that bounds the passes, which read
 $P_\text{max} = 4$ passes" (ADR-0002 6.10 quotes it as amended): a contact first found able
 to close at the last solve still runs, and the host is solved once more for all keys so
 found; a key first found closable at that extra solve adds one more.
+
+**Amended 2026-12-23 by ADR-0016 (not built yet).** At a port of a sub-stepped component the
+constraint mode's lever may differ from small step to small step; its mean over the host
+step stays $\psi_i$. A soft contact that lies far enough from the boundary its component
+hangs on is solved once, before the host, with its own component and the junctions that sit
+on it. The passes above stay for contacts near a boundary. And by ADR-0014 and ADR-0015
+$Y_0$ is constant while a plan runs wherever bodies are coupled; at a string's own ports it
+follows the pitch at control ticks, and in small systems that are solved anew in every
+sample it may change with each of them.
 
 ---
 
@@ -444,6 +455,12 @@ is why a string end has no lumped mass. $Z_s$ is of the order of the characteris
 impedance $\sqrt{T_s\mu}$, as a discrete string end must be. All of $Z_s$, $G_i$, $Y_{ij}$
 are control-rate constants (they move with tension).
 
+**Amended 2026-12-23 by ADR-0013 (not built yet).** While a string is retuned live, $Z_s$
+stands still: the modes keep their masses and their weights at the bridge, and $M_{bb}$
+gives way by as much as the new pitch asks. The bound $S > 10^{-6}M_{bb}$ then holds at
+every tick, and it ends the range of a plan. $Y_{ij}$ and $G_i$ at the string's own ports
+follow the pitch at ticks.
+
 $G_i$ is the part of an interior force that reaches the boundary within the same step. For
 the string it is the truncation residual of the sine series of $x/L$,
 
@@ -508,6 +525,9 @@ $H\times H$ system remains (H = 1 in M2, 16 for the piano). $\mathcal M$ is reco
 control rate when tensions change ($H^3 = 4096$ multiply-adds for 16 segments), so tension
 automation never recompiles. $\mathcal M Y_H$ is symmetric (push-through identity), so all
 derived admittances stay symmetric.
+
+**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (not built yet).** $\mathcal M$
+belongs to the plan. Neither tensions nor dampers change it while the plan runs.
 
 **Energy across the attachment.** The host gains $-T w_s \bar R_s \bar f_h$ and the
 string gains $T\bar R_s \bar v_b = T \bar R_s w_s \bar f_h$: they cancel exactly, so the
@@ -639,6 +659,13 @@ $h = \Delta d/2$ (truncation $O((h/\bar d)^4) < 10^{-16}$); otherwise the quotie
 4 digits lost, $10^{-12}$ relative). The Newton derivative uses the matching expressions.
 
 ### 5.4 Reduced contact system and Newton, nested with the linear solve
+
+**Amended 2026-12-23 by ADR-0016 and ADR-0015 (not built yet).** A soft contact that lies
+far enough from its component's boundary no longer enters this system: it is solved first,
+with its own component alone, by the same Newton and to the same tolerance (ADR-0016). More
+than some thirty contacts on one body, snare wires or the hi-hat's rims, are solved group by
+group until the same joint residual is met (ADR-0015, section 6). What is left for the joint
+solve below are contacts near a boundary, and a few on one body.
 
 Solver-port efforts are $e_S = -C_L^\mathsf{T}\lambda - C_C^\mathsf{T}F$ (linear junctions and
 contacts). Eliminating the linear junctions from section 4:
@@ -1185,6 +1212,10 @@ $10^{-9}$ tolerance cannot be met in float32 (see 9.2).
    taps and telemetry are written.
 
 No unit delay appears anywhere inside a cluster.
+
+**Amended 2026-12-23 by ADR-0016 (not built yet).** Between steps 2 and 3 every component
+solves its own contacts and dampers that lie far from its boundary. Step 3 is then linear,
+with a matrix that belongs to the plan.
 
 ---
 
