@@ -51,6 +51,8 @@
   for consistency; L523 reads "float64 arrays"; the other precision rows stay as applied; and
   CLAUDE.md's text for Q3 is in CLAUDE.md and in L723, its copy in DESIGN.md (9.4). Only the
   budget table's text still comes back to you, with A8's values. Nothing here is built.
+  Amended on 2026-12-23 by ADR-0006, the strings of M4: 4.3, 4.4 and 15.3's requirement 10,
+  marked there.
 - Amended on 2026-12-23 by ADR-0014, ADR-0015 and ADR-0016: dated notes in 2.1 (the accuracy
   gate), 4.5, 4.6, 4.8, 5.2 (`retire`), 9.1 (P4), questions 2 (e) and 10, and 15.2 (requirement 2).
 - Amended on 2026-12-23 by ADR-0017, which computes the strings in blocks of 16 samples and takes the
@@ -1457,6 +1459,15 @@ Names are settled in code review; R1, R1b, R3, B4a, B4b, R5, G0 and G6 name the 
   solver participant, not the idle ones as per-contact items of the next fork (S1's step 1): telling
   idle from live needs P2's live set, and P4 makes the idle tails units.
 
+**Amended by ADR-0006 (2026-12-23).** On a sample with a loud string (M4) only the solver
+participant knows the host's motion, because that string's answer is not proportional to it:
+every participant waits for the solver's release, as it does today when a hammer touches. The
+solver chains the two directions' sums, then the strings' in string order, so the result still
+does not depend on the number of participants. S3's row identity gains one term per loud string,
+the pull of its stretch. The audit counts the stretch's energy inside each string's (15.3,
+requirement 9), and what changes hands when a string takes up or leaves the force is parametric
+work, in the fold's step 1 (ADR-0006 2.7 to 2.9).
+
 **Amended 2026-12-23: the live board** (ADR-0012 6.2 and A.4). Three joins under S1, one barrier and
 three events under S2, and a second group of participants that runs the board one block ahead.
 
@@ -1538,6 +1549,11 @@ speedup of 3.5 depends on it.
 
 The A5 builder must not put idle contacts into today's loops: as measured, an 8-key ff chord
 would take 8.5 times its block deadline.
+
+**Amended by ADR-0006 (2026-12-23).** Item 1's can-close bound rests on each mode's energy not
+growing by itself. With the force of stretching that holds only for the whole string, so the $E$
+of a loud string's bound is its energy in both directions and in the stretch together (ADR-0006
+2.9).
 
 **Amended 2026-12-23 by ADR-0017 (not built yet).** In blocks a struck key is solved against the
 short sums of its strings. The live set stays, and so does the placing of the keys' work.
@@ -4301,7 +4317,9 @@ How to read the requirements:
 
 - *What:* the output stage sleeps by its own rule, since its convolution's delay lines ring
   2-3 s after the body sleeps; nonlinear terms join an active set whose gate ($V_\text{nl}$
-  below $10^{-9}$ of the string's energy) keeps the audit exact.
+  below $10^{-9}$ of the string's energy) keeps the audit exact. (Amended by ADR-0006,
+  2026-12-23: for the force of stretching the gate is the string's energy, $10^{-4}\,T_0^2/c$,
+  and the little energy that changes hands is booked; its 2.8.)
 - *M3 builds:* A4's sleep per row on the row owner (4.7); 5.5's per-block prediction counts
   active items, so later active sets plug into it.
 - *Kept possible:* the output stage's sleep (M10), the nonlinear active sets (M4-M8).

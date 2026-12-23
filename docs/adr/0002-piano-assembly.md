@@ -2,7 +2,8 @@
 
 - Status: accepted on 2026-12-05 (question 4 answered the same day). Section 11 records the
   answers; where an answer differs from a proposal, section 11 wins. Amended on 2026-12-08 by
-  your A6 review (decisions 2, 3 and 5): 6.4, 6.5, 6.6, 6.8 and 6.10, marked there.
+  your A6 review (decisions 2, 3 and 5): 6.4, 6.5, 6.6, 6.8 and 6.10, marked there; and on
+  2026-12-23 by ADR-0006: 6.5, 6.6 and 6.7, marked there.
 - Amended on 2026-12-23 by ADR-0013, ADR-0014, ADR-0016 and ADR-0017: dated notes in 3.4, 3.6, 3.7,
   6.2, 6.5 to 6.8, 6.10, 8.3 (B5, B6) and section 11 (3 and 11). What they describe is not built yet.
 - Date: 2026-12-01 (accepted 2026-12-05)
@@ -1098,6 +1099,11 @@ negative, at most 3 passes, per-step balance $\le 1.9\cdot10^{-11}$. In variant 
 two passes met the joint tolerance on all 547 contact steps (worst $3.6\cdot10^{-10}$,
 `multirate-B/pss2`).
 
+**Amended by ADR-0006 (2026-12-23).** From M4 on, the sub-steps of a loud string carry the force
+of its stretching, and then no superposition gives the state at the solved $\hat v^*$: the key's
+sub-steps are run again at it, two runs being the least, and the last run is the step (ADR-0006
+2.7). A string too soft for that force (ADR-0006 2.8) steps as written here.
+
 ### 6.6 Idle path
 
 **Amended 2026-12-23 by ADR-0016 (not built yet).** An engaged dashpot then changes the map
@@ -1133,6 +1139,11 @@ estimate), so idle sub-stepped keys cost no more than host-rate ones.
   the host-row update, and the active path's coupled tables ($O(NK)$) at its first run after
   it. The "can close" predicate adds $\sum_t|\text{coeff}_t|W_t\sqrt{Tc/2}\,|\psi_d\hat v|$:
   an engaged dashpot feeds the modes at most $Tc(\psi_d\hat v)^2/4$ per host step.
+
+**Amended by ADR-0006 (2026-12-23).** With the force of stretching, energy passes between a
+string's modes and between its two directions, so the "can close" predicate takes the energy of
+the whole string, both directions and the stretch together. The ringing string of a sub-stepped
+key holds the force over the host step, with weights of its own (ADR-0006 2.7 and 2.9).
 
 **Amended 2026-12-23 by ADR-0017 (not built yet).** Blocks of 16 samples take the place of
 this path. For a string that nothing touches, its small steps are one map per sample, whatever
@@ -1171,6 +1182,11 @@ Measured (`verify-multirate/v6, v6b`, table unison, ff):
 
 Proposal (Q8): $e_\text{tol}$ = 1 dB, $K_\text{max}$ = 8. At 1 dB, C4 at 48 kHz (0.78 dB at
 $K = 1$) counts as resolved, as PROGRESS calls it.
+
+**Amended by ADR-0006 (2026-12-23).** The rule stands; its table is made anew with M4's strings
+and with the corrected weights at the hammer's port. At 48 kHz and 1 dB, read in the force on
+the bridge, it then sub-steps 32 keys, $\sum K$ = 71; read in the same way, M3's strings ask for
+37 keys and 92 (ADR-0006 7).
 
 ### 6.8 Interactions
 
