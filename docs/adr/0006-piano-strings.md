@@ -1,6 +1,7 @@
 # ADR-0006: The piano's strings (milestone 4)
 
-- Status: accepted (2026-12-23), all seven questions as recommended (14). Nothing here is built.
+- Status: accepted (2026-12-23), all seven questions as recommended (14). Nothing here is built. Amended the same day by ADR-0009: no cap on
+  the tension (2.4), what is booked for a soft string (2.8), $c$ is always the wire's own (6), shapes for drumheads (8).
 - Decides: the force a string gains by stretching, its own losses, the pitch and number of its partials, the data a string is made of, how the
   hammer's blow reaches the partials, and one form for strings and drumheads.
 - It changes the mode discretization (2.5, 7), the port contract (2.9: a loud string no longer answers a push in exact proportion),
@@ -363,8 +364,8 @@ is a closed formula. Both effects lower the pitch, more so the higher the partia
 | C4 | −0.2 | −0.9 | −5.2 | | −2 | −7 |
 | C7 | | | | | −1 | −4 |
 
-In cents, both strings tuned to the same first partial. This is real physics at no cost while playing, so I recommend it, even though few ears
-will catch it. Test T6 allows half a cent, and at the 20th partial of A0 the old formula is 1.3 off, so T6 and T10 should take the rod.
+In cents, both strings tuned to the same first partial. This is real physics at no cost while playing, though few ears will catch it. Test T6
+allows half a cent, and at the 20th partial of A0 the old formula is 1.3 off, so T6 and T10 take the rod.
 
 What this leaves out is larger in the bass: the two to four centimetres of bare wire at each end of a wound string raise the 60th partial by
 16 to 51 cents (roadmap 5.4). Such strings are computed offline, with the body at milestone 10a, and enter by section 6's table.
@@ -482,9 +483,9 @@ unit test of the step compares it with a single partial, whose motion has a clos
 
 ## 11. The text for DESIGN.md
 
-Approved on 2026-12-23; DESIGN.md has it since this ADR was merged. **DESIGN.md, "Settled decisions", mode discretization:** the list "(the
-dampers', the strings' coupling to the bridge, the board's ports)" becomes "(the dampers', the hammers', the strings' coupling to the bridge,
-the board's ports)", and after "the modes keeping their modal mass" comes "; the stretch force has weights of its own (ADR-0006)".
+Approved on 2026-12-23, and now in DESIGN.md. **DESIGN.md, "Settled decisions", mode discretization:** the list "(the dampers', the strings'
+coupling to the bridge, the board's ports)" becomes "(the dampers', the hammers', the strings' coupling to the bridge, the board's ports)",
+and after "the modes keeping their modal mass" comes "; the stretch force has weights of its own (ADR-0006)".
 
 **"Discretization (fixed)",** in the resonance anchor's item, instead of "The hammer's contact port stays plain until … (ADR-0005 Q5)":
 
@@ -515,16 +516,17 @@ the thin wire's, and instead of the items on loss and on modes:
 >
 > - Loss per mode: the sum of air drag, bending, thermoelastic, dislocation and winding losses and what the string's ends take, which grows
 >   with T0 / L (ADR-0006 section 3), from the string's geometry, its tension and four constants, calibrated at M10.
-> - Modes: every partial below min(16 kHz, 0.45 fs). About 23.0k string modes in total (234 strings, two polarizations each). A plan may set a
->   lower number for live playing (off by default).
+> - Modes: every partial below min(16 kHz, 0.45 fs), and one more per polarization that dies within 2 ms and keeps a touch in its string
+>   (ADR-0016). About 23.5k string modes in total (234 strings, two polarizations each). A plan may set a lower number for live playing (off
+>   by default).
 
-In the item on controls "pitch follows the formula" becomes "pitch follows the rod's law". **"Per-sample schedule",** step 3 ends "…, and a
-loud string's answer asked again (ADR-0006)". **Elsewhere:** 18.3k becomes 23.0k in "Parameter tiers" and "Performance budget". The membranes'
-item says "The stretch force gives the downward pitch glide …, with a c chosen for the lowest modes (ADR-0006)". M4's row says "the strings of
-ADR-0006" for "piano-string tension modulation", and its definition of done adds "ADR-0006's tests pass". The risk "Bass modal truncation"
-goes. The list of papers gains those named at the end of this ADR. **Tests:** T2, T3, T4, T6, T10 and T21 as section 10 words them, its four
-new rows with the next free numbers, and in T22 "the stretch force's weights: a small constant tension moves each partial's pitch as it moves
-the string's, within 1e-9 of the shift (1e-5 with losses), after a control has moved it too".
+In the item on controls "pitch follows the formula" becomes "pitch follows the rod's law". **"Per-sample schedule",** step 3 ends "A loud
+string is asked for its answer again until the step is good (ADR-0006)." **Elsewhere:** 18.8k becomes 23.5k in "Performance budget". The
+membranes' item says "The stretch force gives the downward pitch glide …, with a c chosen for the lowest modes (ADR-0006)". M4's row says "the
+strings of ADR-0006" for "piano-string tension modulation", and its definition of done adds "ADR-0006's tests pass". The risk "Bass modal
+truncation" goes. The list of papers gains those named at the end of this ADR. **Tests:** T2, T3, T4, T6, T10 and T21 as section 10 words
+them, its four new rows as T24 to T27, and in T22 "the stretch force's weights: a small constant tension moves each partial's pitch as it
+moves the string's, within 1e-9 of the shift (1e-5 with losses), after a control has moved it too".
 
 **Notes in older ADRs,** a sentence each that points here: ADR-0001 section 1 (a loud string's flows are not affine) · ADR-0002 6.5 to 6.7 (a
 loud key's small steps are run again at the bridge's answer instead of superposed; the bound on closing contacts uses the string's whole
@@ -542,10 +544,10 @@ rule for soft strings; T2, T3, T4. (4) The keys with small steps, and dampers. (
 
 ## 13. What remains uncertain, and what is left out
 
-- **How large the glide is on a real piano.** I have found no measurement. The bridge gives a little along the string, which takes 2 to 5% off
-  the tension's rise (`artifacts/adr0009/out/n18_give.txt`). A wire that slides over its pins shares the rise with its silent ends: 13% less
-  at C2, 50% at C7, if it slides freely (roadmap 5.5). So the glide may be a tenth smaller than in 2.2, at the top up to half. If a recording
-  says so, `stretch_stiffness_n_m` goes down and nothing else changes.
+- **How large the glide is on a real piano.** A recorded Steinway B glides too (University of Iowa; one piano, one room). On seven keys from
+  C2 to C5 its loud notes start 0.15 to 1.1 cents sharper than its medium ones and lose that within half a second, as ours do. On strings like
+  its own, hammers of 1.4 to 3.4 m/s give the same, and the notes' colour agrees if our felts are made half as stiff (ADR-0011). The bridge's
+  give may take 2 to 5% off, and a wire that slides over its pins 13% at C2 and 50% at C7 (roadmap 5.5).
 - **The loss constants** (3.2): one string was measured by itself, none with a winding, and what the ends take is fitted to two pianos. Above
   1.6 kHz our partials die away 1.2 to 1.7 times as fast as those of a recorded Steinway B and of Cheng's piano. The string alone comes close
   to what they lose in all; it is our board that takes two to three times too much there. So the constants stay until the board is right
@@ -557,13 +559,11 @@ rule for soft strings; T2, T3, T4. (4) The keys with small steps, and dampers. (
 In `artifacts/adr0006/audio/`. Each file has the note as it is today, half a second of silence, and the note after the change, at the same
 gain: one key alone, on the whole soundboard, without room or case noise.
 
-- Everything in this ADR: `A0_ff_all.wav`, and the same for C2, C3, C4, C5 and C7 (6 m/s); `A0_mf_all.wav`, `C4_mf_all.wav` (2 m/s). The
-  others have one change each, which their names say.
+- All changes: `A0_ff_all.wav`, also C2, C3, C4, C5 and C7 (6 m/s); `A0_mf_all.wav`, `C4_mf_all.wav` (2 m/s). The others: one change each.
 
 ## 14. The questions and your answers
 
-You answered all seven with (a) on 2026-12-23, Q2 after hearing the Prelude with three sets of losses. Its constants are those nearest to the
-measured pianos.
+You answered all with (a) on 2026-12-23, Q2 after hearing the Prelude with three sets of losses. Its constants fit the measured pianos best.
 
 **Q1. Shall the engine compute the stretching force at every sample, in the exact form of section 2, for strings and later for drumheads?**
 (a) Yes, *recommended*: the only form here that keeps the energy exactly and gets both the glide and the exchange right. It brings a factor in

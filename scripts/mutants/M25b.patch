@@ -1,0 +1,20 @@
+--- a/core/include/pm/junctions/cluster_live.hpp
++++ b/core/include/pm/junctions/cluster_live.hpp
+@@ -757,7 +757,7 @@
+                                (efforts && live_effort_waits(key));
+     const std::size_t side = k >= live_cursor_ ? 0 : 1;
+     if (key.idle) {
+-      if (parts_changed || live_steps_ > key.step_end || !(soon <= key.motion_end)) {
++      if (parts_changed || live_steps_ > key.step_end) {  // M25b: the rows' motion not compared
+         live_return(key);
+         changed = true;
+         continue;
+@@ -837,7 +837,7 @@
+   // 2. The keys that this motion alone would carry past their certificates.
+   const bool within = std::isfinite(sum) && speed + change <= kLiveRowSpeed;
+   const double motion = live_motion_ + live_step_motion(change, speed);
+-  if (!within || !(motion <= live_least_)) live_join(motion, !within);
++  if (!within) live_join(motion, true);  // M25b: nor after the host elimination
+   if (n_idle_keys_ == 0) return;
+   // 3. What is left for the forces: a push of 1 N on one row moves no row by more than the largest entry of
+   //    M Y_H, and a row's change x adds x (1 + kLiveFlowShare / 2) to the motion.
