@@ -467,7 +467,7 @@ TEST_CASE("T21 library: subnormal_split's constructed strings show the padding's
 
 TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered by host row", "[t21][rows]") {
   // typical's source order puts the damped strings first (two layout runs), wired's goes string by
-  // string; the _rows variants sort them by host row at build time, the order A5's builder emits.
+  // string; the _rows variants sort them by host row at build time, the order A5's builder is to emit.
   struct Pair {
     const char* source;
     const char* rows;
@@ -506,6 +506,19 @@ TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered 
     CHECK(ka == kb);
     CHECK(ca.string_runs() == pr.source_runs);
     CHECK(cb.string_runs() == pr.rows_runs);
+  }
+  // The other two scenes in that order, built so from the start: no string lies on an earlier row than the
+  // one before it.
+  for (const char* name : {"typical_rows_ranges", "proxy_8_pedal"}) {
+    const auto s = make<double>(name, Length::tsan);
+    REQUIRE(s != nullptr);
+    const pm::Cluster<double>& c = *s->parts().clusters.front();
+    const int strings = static_cast<int>(s->parts().strings.size());
+    int back = 0;
+    for (int i = 1; i < strings; ++i) back += c.string_host_row(i) < c.string_host_row(i - 1) ? 1 : 0;
+    INFO(name << ", " << strings << " strings");
+    CHECK(strings > 400);
+    CHECK(back == 0);
   }
 }
 

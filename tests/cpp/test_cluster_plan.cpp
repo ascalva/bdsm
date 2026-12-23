@@ -717,8 +717,9 @@ TEMPLATE_TEST_CASE(
 // rebinding, unbind_executor and the cluster's destruction call the bound executor's quiesce();
 // init() also forgets the binding (bind again after it); a first binding and an unbound cluster's
 // prepare() have nothing to quiesce. A prepare() quiesces before it changes anything, and so does one that
-// then refuses. Method: a LoneExecutor counting its quiesce() calls, and reading at each whether the cluster
-// still stands as the last prepare() left it.
+// then refuses. Method: a LoneExecutor counting its quiesce() calls, and reading at the first of a prepare()
+// that the cluster still stands as the last one left it, and that a bank whose coefficients were set since
+// still waits for its constants, the first thing a prepare() makes.
 TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a bound cluster", "[cluster][bind]",
                    float, double) {
   LoneExecutor ex(4);  // outlives the scene, whose cluster quiesces it as it goes
@@ -736,26 +737,41 @@ TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a boun
     CHECK(ex.quiesces() == q);  // unbound: nothing to quiesce
     REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
     CHECK(ex.quiesces() == q);  // nothing bound before
-    // prepare() quiesces first: the cluster is still prepared at the first of its quiesces.
+    // prepare() quiesces first: at the first of its quiesces the cluster is still prepared, and the plate,
+    // its one mode set anew, is not yet.
+    pm::ModalBank<TestType>& plate = sc.banks[2]->bank;
     struct Seen {
       const pm::Cluster<TestType>* cluster;
+      const pm::ModalBank<TestType>* bank;
       int quiesces;
-      bool prepared_at_first;
-    } seen{&c, 0, false};
+      bool cluster_at_first;
+      bool bank_at_first;
+    } seen{&c, &plate, 0, false, true};
     ex.at_quiesce(
         [](void* p) noexcept {
           Seen& s = *static_cast<Seen*>(p);
-          if (s.quiesces++ == 0) s.prepared_at_first = s.cluster->prepared();
+          if (s.quiesces++ > 0) return;
+          s.cluster_at_first = s.cluster->prepared();
+          s.bank_at_first = s.bank->prepared();
         },
         &seen);
+    pm::ModeCoeffs mode;
+    REQUIRE(pm::design_resonant_mode(320.0, 4.0, 0.02, sc.fs, mode) == pm::Status::ok);
+    plate.set_mode(0, mode);
+    REQUIRE_FALSE(plate.prepared());
     REQUIRE(c.prepare() == pm::Status::ok);
     CHECK(ex.quiesces() > q);
-    CHECK(seen.prepared_at_first);
-    // One that refuses (the board added twice: a bound cluster steps no part twice) has quiesced too.
+    CHECK(seen.cluster_at_first);
+    CHECK_FALSE(seen.bank_at_first);
+    CHECK(plate.prepared());
+    // One that refuses (the board added twice: a bound cluster steps no part twice) has quiesced too, and
+    // changed nothing.
     REQUIRE(c.add_bank(&sc.banks[0]->bank) >= 0);
+    plate.set_mode(0, mode);
     seen.quiesces = 0;
     CHECK(c.prepare() == pm::Status::invalid_argument);
     CHECK(seen.quiesces > 0);
+    CHECK_FALSE(plate.prepared());
     ex.at_quiesce(nullptr, nullptr);
     c.unbind_executor();
     REQUIRE(c.prepare() == pm::Status::ok);  // unbound, the serial step takes the part twice

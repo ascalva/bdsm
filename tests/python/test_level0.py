@@ -245,6 +245,23 @@ def test_ctest_records_an_expected_failure_and_the_timing_dependent_label(tmp_pa
     assert "3 tests, 0 failed" in r.stdout
 
 
+def test_ctest_leaves_out_the_tests_no_preset_of_a_commit_runs(tmp_path: Path) -> None:
+    # The nightly's (fuzz-full) and P3's exit (exit-matrix), hours of them, are no part of Leg B.
+    d = "1 00000000000000aa 00000000000000aa 00000000000000aa"
+    build, env = fake_ctest(
+        tmp_path,
+        {"tests/cpp/test_x": {"plain": (0, d), "nightly": (0, d), "exit": (0, d)}},
+        {
+            "plain": [{"name": "LABELS", "value": ["tsan"]}],
+            "nightly": [{"name": "LABELS", "value": ["fuzz-full"]}],
+            "exit": [{"name": "LABELS", "value": ["exit-matrix"]}],
+        },
+    )
+    r, out = run_ctest(tmp_path, build, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(json.loads(out.read_text())) == ["plain"]
+
+
 def fake_ctest(
     tmp_path: Path,
     binaries: dict[str, dict[str, tuple[int, str]]],

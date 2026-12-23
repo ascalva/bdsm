@@ -9,7 +9,8 @@ digests of every test and every render scene, before and after it, in double and
         writes the digest of every string-kernel pass the test made (the state and flows each
         pass wrote, kernel_digest.hpp: "<passes> <sum> <raw sum> <zero sum>", the sum with every
         NaN as one value, the raw sum with every bit, the zero sum with every NaN as one value and
-        every zero as +0). Tests labelled fuzz-full are left out, as the presets do. Records each
+        every zero as +0). Tests labelled fuzz-full (the nightly's) or exit-matrix (P3's exit)
+        are left out, as the presets do. Records each
         test's exit status and digest under its name; a name that more than one binary registers
         (test_simd and test_simd_avx2 on x86: the same sources at two levels) is recorded as
         "<name> [<binary>]" for each, so no record replaces another, and two tests that would
@@ -142,7 +143,9 @@ def ctest_digests(build: Path, out: Path, jobs: int, include_label: str | None) 
     for t in listing.get("tests", []):
         props = _properties(t)
         labels = props.get("LABELS", [])
-        if "fuzz-full" in labels or (include_label and include_label not in labels):
+        if {"fuzz-full", "exit-matrix"} & set(labels):
+            continue
+        if include_label and include_label not in labels:
             continue
         if not t.get("command"):
             continue

@@ -181,6 +181,9 @@ struct CandidateSpec {
   /// Hooked policies: sub-block units (bit j: unit j in plan order) a worker holding nothing passes over.
   std::uint64_t pass_over_subblocks = 0;
   Echo echo = Echo::none;  ///< joint candidates: a further trailing unit per cluster stepped per sample
+  /// The run's first audited and its first plain job at a cap of every participant, not a drawn one
+  /// (JobStepper): for a case that is to have both at each P.
+  bool whole_first_jobs = false;
 };
 
 /// What a candidate did, summed over the runs that share it (the test asserts coverage from it).
@@ -191,6 +194,7 @@ struct JobCoverage {
   std::int64_t staged = 0;             ///< external efforts staged in a job's input log
   std::int64_t maps_redrawn = 0;       ///< ticks at which the preferred owners were redrawn
   std::uint32_t caps = 0;              ///< bit c - 1: a job ran with cap c
+  int whole_runs = 0;                  ///< runs with an audited and a plain job at a cap of all participants
   std::int64_t worker_jobs = 0;        ///< jobs the pool's workers entered (participants 1 ..)
   std::int64_t worker_units = 0;       ///< units the workers started (hooked policies)
   std::int64_t straggles = 0;          ///< straggler holds (elastic)
@@ -210,6 +214,7 @@ struct JobCoverage {
     staged += o.staged;
     maps_redrawn += o.maps_redrawn;
     caps |= o.caps;
+    whole_runs += o.whole_runs;
     worker_jobs += o.worker_jobs;
     worker_units += o.worker_units;
     straggles += o.straggles;
@@ -496,6 +501,7 @@ class JobStepper final : public Stepper<T> {
     // Unbound first: quiesced, so the pool's counts are settled; then the coverage.
     if (cluster_ != nullptr) cluster_->unbind_executor();
     if (ex_ != nullptr) add_pool_counts(*ex_, p_, cov_);
+    cov_.whole_runs = whole_[false] && whole_[true] ? 1 : 0;
     if (cov_.threaded_runs > 0 && cov_.worker_jobs > 0) cov_.threaded_runs_with_workers = 1;
     if (coverage_ != nullptr) coverage_->add(cov_);
   }
@@ -548,7 +554,9 @@ class JobStepper final : public Stepper<T> {
       if (!redraw_maps()) return false;
     }
     // 3. The job's cap, and the job itself.
-    const int cap = 1 + static_cast<int>(rng_() % static_cast<std::uint64_t>(p_));
+    int cap = 1 + static_cast<int>(rng_() % static_cast<std::uint64_t>(p_));
+    if (spec_.whole_first_jobs && !whole_[audit]) cap = p_;
+    if (cap == p_) whole_[audit] = true;
     const std::uint64_t before = jobs_run(*ex_);
     const bool ran = audit ? run<true>(n, cap, obs) : run<false>(n, cap, obs);
     if (!ran) return false;
@@ -650,6 +658,7 @@ class JobStepper final : public Stepper<T> {
   JobCoverage* coverage_;          ///< the case's coverage, which the destructor adds to (nullable)
   JobCoverage cov_;                ///< this run's coverage
   std::mt19937_64 rng_;            ///< the candidate's own draws: each job's cap, the maps
+  bool whole_[2] = {};             ///< a plain [0], an audited [1] job has run at a cap of p_
   int p_ = 1;                      ///< P: the executor's participants
   std::uint64_t block_ = 0;        ///< the executor's last block id
   Cluster<T>* cluster_ = nullptr;  ///< the bound cluster: the scene's, or its assembly's
