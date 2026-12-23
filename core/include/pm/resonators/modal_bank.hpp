@@ -302,17 +302,20 @@
 // range that is not empty starts at a multiple of kernels::lanes_for<P>() and ends on one or at
 // modes(), and an empty one (m0 = m1) may lie anywhere in [0, modes()]; 0 <= a0 <= a1 <= P.
 //
-// The generic range form: a board's step in units (ADR-0003 4.3's L0; the P3 plan, P3.4). A bank on
-// the generic path (more than four ports: a board, 32 ports on the two-axis bridge, its one-port
-// elements included) splits the same way for its host cluster's job (cluster_job.hpp), into mode-range
-// units over [m0, m1) and port-range units over the ports [a0, a1), a completion count between them,
-// beside free_pass and apply:
+// The generic range form: a step on the generic path in units (ADR-0003 4.3's L0 and its note of 2026-12-21,
+// item (e); the P3 plan, P3.4 and P3.5). A bank on that path (more than four ports: a board, 32 ports on the
+// two-axis bridge, its one-port elements included; a string with four interior ports or more, which has no
+// elements) splits the same way for its cluster's job (cluster_job.hpp), into mode-range units over [m0, m1)
+// and port-range units over the ports [a0, a1), a completion count between them, beside free_pass and apply:
 //
 //   pass    unit                                 writes
 //   free    free_modes_generic(m0, m1, ext)      dv over [m0, m1); the unit holding mode 0 touch()es
 //           free_ports_generic(a0, a1, ext)      flow_now, ext_ and flow_free of the ports [a0, a1); the
 //                                                elements on them: their dv, their scatter onto flow_free
-//   apply   apply_ranges_begin(e)  (the driver)  every port's solved effort; the quiet test
+//   apply   a board: apply_ranges_begin(e), by   every port's solved effort; the quiet test
+//           the driver
+//           a string: keep_efforts(e), by the    every port's solved effort (its sleep is locked: no quiet
+//           unit that folds its reaction         test)
 //           apply_modes_generic(m0, m1)          q and v over [m0, m1); the unit holding mode 0 touch()es
 //           apply_ports_generic(a0, a1)          flow_end of the ports [a0, a1); the elements on them:
 //                                                their state, drives and scatter onto flow_end
@@ -328,10 +331,10 @@
 // term is decided from the whole row (whether any port's effort is nonzero), alike in every unit, since
 // fmadd with a zero effort would turn an increment of -0 into +0. The audited apply has no range form: its
 // dissipation is one chain over the modes in mode order, so an audited step runs apply<true> whole. What
-// the units require, unchecked (a host cluster's plan splits only its host banks on the generic path,
-// whose sleep prepare() locks): the generic path, contiguous columns (an arena bank; a bank in blocks has
-// at most four ports), and the bank awake for good, its sleep locked or disabled (a sleeping bank's
-// passes skip its modes; the quiet test still runs, in apply_ranges_begin); 0 <= m0 <= m1 <= modes(),
+// the units require, unchecked (a cluster's plan splits only host banks and strings, and prepare() locks the
+// sleep of both): the generic path, contiguous columns (an arena bank; a bank in blocks has at most four
+// ports), and the bank awake for good, its sleep locked or disabled (a sleeping bank's passes skip its
+// modes; the quiet test still runs, in apply_ranges_begin); 0 <= m0 <= m1 <= modes(),
 // 0 <= a0 <= a1 <= ports(), empty ranges allowed.
 //
 // Why with_modes picks the column access once per loop (mode_column.hpp). A choice per access,
@@ -417,8 +420,8 @@ class Cluster;
 /// apply. The bank owns no memory: its columns are views of the arena or of the caller's storage,
 /// which must outlive it. It has no synchronization: one thread at a time calls it (the thread that
 /// builds the plan; then the audio thread, which steps it and may reconfigure it at control rate, or the
-/// participant that runs its unit in a job of its cluster), but for a split bank's range units, which
-/// several participants run at once, each on a range of its own.
+/// participant that runs its unit in a job of its cluster), but for the range units of a split bank, a
+/// board's or a string's, which several participants run at once, each on a range of its own.
 template <class T>
 class ModalBank {
  public:
@@ -1079,9 +1082,10 @@ class ModalBank {
   }
 
   /// The apply's first step alone: keep the solved efforts e (nullable: all zero; one per port) for the
-  /// apply's units, which read them (apply_modes_range, apply_ports_range), as apply(e) keeps them. One
-  /// call per step, before the apply's units (a string's: CBString::keep_efforts, by the unit that folds
-  /// its reaction). Per sample, phase 4; real-time safe.
+  /// apply's units, which read them (apply_modes_range and apply_ports_range; on the generic path
+  /// apply_modes_generic and apply_ports_generic), as apply(e) keeps them. One call per step, before the
+  /// apply's units (a string's: CBString::keep_efforts, by the unit that folds its reaction; a board's
+  /// driver calls apply_ranges_begin instead). Per sample, phase 4; real-time safe.
   void keep_efforts(const double* e) noexcept PM_NONBLOCKING {
     for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) eff_[a] = e != nullptr ? e[a] : 0.0;
   }
@@ -1147,12 +1151,12 @@ class ModalBank {
     }
   }
 
-  // -- The generic range form: a board's step in units (ADR-0003 4.3's L0) ----------------------------------
+  // -- The generic range form: a step on the generic path in units (ADR-0003 4.3's L0) ----------------------
   // The overview's "The generic range form" says what the units are for and why their results are
   // free_pass's and apply<false>'s bits. Each is one unit of one pass of a bank on the generic path (more
-  // than four ports: a board, its one-port elements included); the caller runs a pass's mode-range
-  // units, then, after a completion count, its port-range units. Job-only code: the serial step keeps
-  // free_pass and apply (the P3 plan's question 3), so each unit copies the generic path's statements
+  // than four ports: a board, its one-port elements included, or a string); the caller runs a pass's
+  // mode-range units, then, after a completion count, its port-range units. Job-only code: the serial step
+  // keeps free_pass and apply (the P3 plan's question 3), so each unit copies the generic path's statements
   // over its range, with the same kernels.
 
   /// The free pass's per-mode work over the modes [m0, m1), a mode-range unit: each mode's free increment
@@ -1217,8 +1221,8 @@ class ModalBank {
   /// The apply's work that no unit can share, before its units: keep the solved efforts e (nullable: all
   /// zero; one per port) for them, as apply(e) keeps them, and the quiet test, which apply makes after
   /// its modes from the kept efforts alone (a sleep the units require disabled makes it nothing). One
-  /// call per step, on the driver, before the apply's mode-range units. Per sample, phase 4; real-time
-  /// safe.
+  /// call per step, on the driver, before the mode-range units of a board's apply (a string's take
+  /// keep_efforts). Per sample, phase 4; real-time safe.
   void apply_ranges_begin(const double* e) noexcept PM_NONBLOCKING {
     const auto P = static_cast<std::size_t>(p_);
     for (std::size_t a = 0; a < P; ++a) eff_[a] = e != nullptr ? e[a] : 0.0;
@@ -1231,7 +1235,7 @@ class ModalBank {
   /// state update (update_kernel without the audit). The unit holding mode 0 touch()es, as apply does.
   /// Plain steps only: the audited apply runs whole (apply<true>), since its dissipation is one chain in
   /// mode order. Bounds and requirements as free_modes_generic's. Per sample, phase 4, after
-  /// apply_ranges_begin; real-time safe.
+  /// apply_ranges_begin or keep_efforts; real-time safe.
   void apply_modes_generic(int m0, int m1) noexcept PM_NONBLOCKING {
     if (m0 == 0 && m1 > 0) touch();
     if (m1 <= m0) return;
@@ -1538,7 +1542,7 @@ class ModalBank {
   }
 
   /// Set one mode's state and the cached port flows; wakes a sleeping bank. Real-time
-  /// safe (no allocation, O(N P)): StringKey calls it on the audio thread to throw and to
+  /// safe (no allocation, O(N P)): StringKey calls it between two steps to throw and to
   /// catch the hammer. On a host, a bank that Craig-Bampton strings are attached to
   /// (Cluster::add_string's host_bank), call Cluster::sync_boundaries() afterwards, or the next
   /// step snaps the strings' boundaries to the new host motion with energy no audit reports. The

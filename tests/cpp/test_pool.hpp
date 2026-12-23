@@ -191,7 +191,8 @@ struct alignas(pm::rt::kSharingGranule) Record {
   std::atomic<std::uint64_t> beats{0};  ///< switch points passed
 };
 
-/// The phase kinds whose units are counted apart (Counts::phase_units): a cluster's job has nine.
+/// The phase kinds whose units are counted apart (Counts::phase_units): a cluster's job has eleven
+/// (pm::kJobPhases).
 inline constexpr std::uint32_t kCountedKinds = 16;
 
 /// Per-participant counts (relaxed: the test reads them between jobs or after quiesce).
