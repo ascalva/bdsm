@@ -343,7 +343,7 @@ first order in t, d(omega T) = sin(2x) t kappa' / (2 m W^2). The string has T t 
 
 which is (9.1) at K = 1.
 
-With losses both are right to second order in sigma T: within 2.6e-6 of the shift for the proposed ones, on 22 keys
+With losses both are right to second order in sigma T: within 6e-7 of the shift for the proposed ones, on 22 keys
 (`t6_weights.txt`; without losses to rounding). While a control moves the pitch (ADR-0013, proposed) a mode keeps its
 mass, so the same formulas hold with the x_n of the moment. They are taken at control ticks, and the change of V(S) is
 booked. With the plan's weights kept, a partial at 16 kHz would follow the tension by 22% too much or too little after a
@@ -408,5 +408,9 @@ bending, Q_d the dislocations' (frequency independent), delta_w the rubbing of t
 Valette's law as Pate, Le Carrou and Fabre (JASA 135, 2014) write it, plus the last term, whose form (a loss factor on the
 tension's share, the same at every frequency) is the one Woodhouse fits to measured guitar strings (Acta Acustica 90, 2004).
 
-Constants proposed: Q_d = 20,000, delta_b = 2.3e-3, delta_w = 5e-5. What bounds them: `t3_losses.py`. delta_b is what the one piano
-string measured alone asks for at 10 kHz (Ege and Chaigne 2007), if the loss they found is the string's own.
+Constants proposed: Q_d = 20,000, delta_b = 1.0e-3, delta_w = 5e-5. What bounds them: `t3_losses.py` (Weinreich's string) and
+`t7_measured_string.py`. The second takes the 20 decay rates that Ege and Chaigne (2007) read off a piano string between massive
+ends. Their table and figure give no diameter; the partials' inharmonicity, B = 3.2e-4, gives 0.58 mm. Every rate is an upper bound
+for the string's own, because the ends lose too, at 2.4 and at 11.7 kHz many times as much. The lowest ones, partials 9, 4 and 1,
+allow delta_b = 1.3e-3 at most with Q_d = 20,000, 1.0e-3 with 17,500, and nothing any more below about 15,000. The constants
+proposed keep the law under all 20, by 7, 10 and 15% at those three.
