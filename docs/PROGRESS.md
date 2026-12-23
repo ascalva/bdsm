@@ -482,7 +482,8 @@ file's cases and `test_block_pool.cpp`'s, 56, again with it, and the eight mutan
 
 **Departures from the plan's text**, for review:
 - *When a changed preference applies.* Question 5(a) said at the next prepare, ADR-0003 5.5's last bullet at the next
-  block. You decided for both, by a setting (above). Whether 5.5 gets a line about it is with you.
+  block. You decided for both, by a setting (above), and on 2026-12-22 approved the line about it that ends that bullet
+  now ("i approve it"): `start` stays the default.
 - *Files.* The pool is a template over its workgroups, so it is a header; the report is in it.
 - *The caller's class on Linux* is asked of the kernel, by the thread's number. The plan's `pthread_getschedparam`
   reads memory that is gone once the thread has ended, and may answer with an old class.
