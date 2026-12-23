@@ -25,6 +25,8 @@ the lowest and the highest of them (ADR-0003 7.5), and two marks:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import statistics
 import sys
@@ -39,7 +41,18 @@ GATE = 0.05
 KINDS = ("steady", "strike", "contact", "block", "attack")  # what a job held; whole blocks
 PARTS = ("piano", "piano-worst", "piano-t19", "piano-phases")
 PARTS += ("scaling", "float", "worst", "joins", "phases", "costs")
-PAIRS = (("9256e23", "8cb1ff7"), ("06640ca", "178a588"))
+PAIRS = (("9256e23", "8cb1ff7"), ("06640ca", "178a588"), ("9f85faa", "c70fbf5"))
+WITH, WITHOUT = PAIRS[-1]  # the night's tree and the same without P2, in pm_threads too
+TITLES = {
+    WITH: f"{WITH}, the night's tree, where hammers at rest leave the step (P2),",
+    WITHOUT: f"the same without P2 ({WITHOUT})",
+}
+# Which piano the numbers of a night are of: the tree's own data, as it was then.
+DATA = (
+    "The piano's data are those of 7 to 22 December: the plate before it was made seven times as "
+    "stiff in bending, the strings' loss as b1 and b2, unisons at +1, 0 and -1 cent, the strike "
+    "point at 1/8 on every key. New data came on 2026-12-23 (m3/piano-data), not into this night."
+)
 ARM = {
     "own": "the pool's own workgroup",
     "host": "the caller's workgroup",
@@ -468,7 +481,8 @@ def pairs(of: dict[str, Rounds]) -> None:
                 times[name].append((theirs[key][name], ours[key][name]))
         if not ratios:
             continue
-        print(f"\n### {commit} against its parent {parent}")
+        parents = TITLES.get(parent, f"its parent {parent}")
+        print(f"\n### {TITLES.get(commit, commit)} against {parents}")
         print("\n| entry | rounds | parent, us | commit | median change | the rounds' range |")
         print("| --- |" + " --- |" * 5)
         for name, r in sorted(ratios.items()):
@@ -477,6 +491,86 @@ def pairs(of: dict[str, Rounds]) -> None:
                 f"| {name} | {len(r)} | {before:.2f} | {after:.2f} | {statistics.median(r):+.1%} | "
                 f"{min(r):+.1%} to {max(r):+.1%} |"
             )
+
+
+# --------------------------------------------------------------------------- with P2 and without
+
+Runs = dict[tuple[int, str], list[dict]]  # by half and round, one program's lines
+
+
+def live_set_runs(out: Path, stem: str, faults: list[str]) -> dict[str, Runs]:
+    """pm_threads' lines of the two trees, by commit; what is missing or cut short is a fault."""
+    of: dict[str, Runs] = {WITH: {}, WITHOUT: {}}
+    for path in sorted(out.glob(f"*-{stem}-*.jsonl")):
+        half, _, commit, r = path.stem.split("-")
+        rows = []
+        for number, line in enumerate(path.read_text().splitlines(), start=1):
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                faults.append(f"{path.name}: line {number} cannot be read, and is left out")
+        of[commit][int(half), r] = [row for row in rows if row["what"] != "machine"]
+    if of[WITH].keys() != of[WITHOUT].keys() or not of[WITH]:
+        faults.append(f"{stem}: {len(of[WITH])} rounds with P2, {len(of[WITHOUT])} without")
+    return of
+
+
+def change(pairs: list[tuple[float, float]], digits: int) -> str | None:
+    """Without, with, and the change: the medians of the rounds, and the median and the range of the
+    rounds' own ratios."""
+    if not pairs:
+        return None
+    before, after = (statistics.median(p[i] for p in pairs) for i in (0, 1))
+    r = [p[1] / p[0] - 1 for p in pairs if p[0] > 0]
+    if not r:
+        return f"{before:.{digits}f}, {after:.{digits}f}"
+    return (
+        f"{before:.{digits}f}, {after:.{digits}f}: {statistics.median(r):+.1%} "
+        f"({min(r):+.1%} to {max(r):+.1%})"
+    )
+
+
+def live_set(out: Path, faults: list[str]) -> None:
+    """The piano in pm_threads without P2 and with it, round against round."""
+    of = live_set_runs(out, "liveset", faults)
+    us: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
+    for key in of[WITH].keys() & of[WITHOUT].keys():
+        a, b = ({(r["load"], r["p"]): r for r in of[c][key]} for c in (WITHOUT, WITH))
+        for load, p in a.keys() & b.keys():
+            for kind in KINDS:
+                q = [
+                    r.get(kind) if kind not in ("block", "attack") else per_sample(r, kind)
+                    for r in (a[load, p], b[load, p])
+                ]
+                if q[0] is not None and q[1] is not None:
+                    us[f"{load}, {kind}", p].append((q[0][0], q[1][0]))
+    if us:
+        table(
+            "### the piano without P2 and with it, microseconds a sample\n\n"
+            "In a cell: without, with (medians of the rounds): the change (the rounds' range).",
+            "load, what the job held",
+            {p: heading(p) for p in sorted({p for _, p in us})},
+            sorted({name for name, _ in us}),
+            lambda name, p: change(us.get((name, p), []), 2),
+        )
+    of = live_set_runs(out, "livet19", faults)
+    share: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
+    for key in of[WITH].keys() & of[WITHOUT].keys():
+        a, b = ({(r["load"], r["p"]): r for r in of[c][key]} for c in (WITHOUT, WITH))
+        for load, p in a.keys() & b.keys():
+            pair = a[load, p]["block_us"], b[load, p]["block_us"]
+            for i, name in enumerate(("p50", "p99", "p99.9", "longest")):
+                x, y = (100 * q[i] / PERIOD_US for q in pair)
+                share[f"{load}, {name}", p].append((x, y))
+    if share:
+        table(
+            "### ten seconds of T19's typical performance without P2 and with it\n\n"
+            "A block of 128 samples as a share of its 2.67 ms, %, in a cell as above.",
+            "load, of its blocks",
+            {p: heading(p) for p in sorted({p for _, p in share})},
+            sorted({name for name, _ in share}),
+            lambda name, p: change(share.get((name, p), []), 1),
+        )
 
 
 # --------------------------------------------------------------------------- the whole
@@ -494,10 +588,14 @@ def main(argv: list[str] | None = None) -> int:
     parts = {part: lines(out, part, faults) for part in PARTS}
     for part, rows in parts.items():
         faults += odd_runs(part, rows)
+    with contextlib.redirect_stdout(io.StringIO()) as before_after:
+        live_set(out, faults)
+    print(f"{DATA}\n")
     print("### what this night did not give, or gave otherwise than planned\n")
     print("\n".join(f"- {f}" for f in faults) if faults else "Nothing.")
     suites(*halves)
     pairs(commits)
+    print(before_after.getvalue(), end="")
     # A line names the measurement it is of; the piano's parts are three of these on other loads.
     of_kind = {"scaling": scaling, "worst": worst, "joins": joins, "phases": phases, "costs": costs}
     for part, rows in parts.items():

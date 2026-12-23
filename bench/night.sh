@@ -14,6 +14,9 @@
 #   - Nothing else runs: no build, no test, no agent; apps closed. Spotlight stays on (the user's decision,
 #     2026-12-20), and nothing waits for a low load: before each part the log says what the load is and which
 #     programs use the processors then, and every run of the threaded runner records the load it began at.
+#   - It gives way to the Mac's user: a part begins when nobody has touched the keyboard, the mouse or the
+#     trackpad for five minutes. All the waits of a night together last WAIT_S at most; after that the session
+#     ends with what it has. A part in which somebody did is run to its end, and named in the log.
 #   - The session is two halves with the same parts in them, so that a drift over the night (heat, a backup, an
 #     index) shows as a difference between the halves instead of between two parts.
 #   - Within a part the configurations run in interleaved rounds, the threaded runner's in an order drawn anew
@@ -27,7 +30,11 @@
 #
 # The parts of a half:
 #   suite      every entry of pm_bench, 5 repetitions: bench/baseline.json's numbers
-#   pairs      two commits against their parents, builds taking turns: what P3.3 left to measure
+#   pairs      two commits against their parents, builds taking turns: what P3.3 left to measure; and the
+#              night's tree without P2 (hammers at rest leave the step) against the same with it
+#   live-set, live-set-t19   the same two trees in pm_threads, programs taking turns: the piano at rest, ringing,
+#              struck, its pedal moving, a sample's time at P = 1, 4 and 8 beside the serial step; and the blocks
+#              of T19's typical performance on the serial step and at P = 4
 #   scaling    pm_threads: a sample at P = 1-8 beside the serial step; the workers in the pool's workgroup, in the
 #              caller's and in none
 #   worst      pm_threads: blocks of 128 samples, 1,500 a run, at P = 1, 4 and 8
@@ -47,10 +54,12 @@
 # the lock that this script is run under.
 #
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 and _BENCHMARK (sources already here, for builds without a
-# network); PM_NIGHT_LAST (above).
+# network); PM_NIGHT_LAST (above); PM_NIGHT_ONLY, the names of the parts to run (all if it is empty): to try a
+# change of this script dry.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIMIT_S=5400 # a program's: three times what the longest part takes
+WAIT_S=2700  # for the Mac's user, all night
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 if [ $# -lt 2 ]; then
@@ -71,6 +80,10 @@ PAIR_2_FILTER='^(BM_DamperTypical/[02]|BM_PianoScaleTwoAxisWired<.*>/230/48/1|BM
 PAIR_2_FILTER+='|BM_JunctionCluster<.*>/.*|BM_JunctionCluster32Proxy<.*>/.*|BM_BridgeKey<.*>/0|BM_StringKey/3/0'
 PAIR_2_FILTER+='|BM_TopChordFF/(5|8|10)/1/.*|BM_DampedSubsteppedKey/(60/2/0|60/2/2|84/4/3)|BM_DamperRelease/0'
 PAIR_2_FILTER+='|BM_PedalLift<.*>/1|BM_ContactFallback<.*>)$'
+# P2 (f7f6788 on main): the night's tree with it, and without it. pm_bench's entries of a whole piano, and
+# pm_threads' piano from both.
+PAIR_3="9f85faa c70fbf5"
+PAIR_3_FILTER='^BM_(ProxyIdle/.*|ProxyChord/.*|Piano<.*>/.*)$'
 
 # ------------------------------------------------------------------------------------------------- the programs
 
@@ -82,10 +95,12 @@ build() {
   local head
   head="$(git -C "$ROOT" rev-parse --short HEAD)"
   # shellcheck disable=SC2086 # the pairs are lists
-  for at in HEAD $PAIR_1 $PAIR_2; do
+  for at in HEAD $PAIR_1 $PAIR_2 $PAIR_3; do
     local name="$at" targets=(pm_bench)
-    [ "$at" = HEAD ] && name="head" && targets=(pm_bench pm_threads)
-    [ -x "$DIR/bin/pm_bench.$name" ] && [ "$at" != HEAD ] && continue
+    [ "$at" = HEAD ] && name="head"
+    [[ " HEAD $PAIR_3 " == *" $at "* ]] && targets=(pm_bench pm_threads)
+    [ "$at" != HEAD ] && [ -x "$DIR/bin/pm_bench.$name" ] &&
+      { [ ${#targets[@]} = 1 ] || [ -x "$DIR/bin/pm_threads.$name" ]; } && continue
     echo "building $name"
     git -C "$ROOT" worktree remove --force "$DIR/tree/$name" 2> /dev/null # a build that was stopped left it
     git -C "$ROOT" worktree add -q --detach "$DIR/tree/$name" "$at" || return 1
@@ -97,6 +112,8 @@ build() {
     if [ "$at" = HEAD ]; then
       cp "$DIR/tree/$name/build/night/bench/pm_threads" "$DIR/tree/$name"/tests/python/data/t19_*.mid "$DIR/bin/" ||
         return 1
+    elif [ ${#targets[@]} = 2 ]; then
+      cp "$DIR/tree/$name/build/night/bench/pm_threads" "$DIR/bin/pm_threads.$name" || return 1
     fi
     git -C "$ROOT" worktree remove --force "$DIR/tree/$name"
   done
@@ -108,6 +125,26 @@ build() {
 
 say() { printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$OUT/session.log"; }
 on_mains() { [[ "$(pmset -g batt)" == *"'AC Power'"* ]]; }
+# How long ago somebody last touched the keyboard, the mouse or the trackpad, in seconds; a day where the system
+# does not say.
+untouched_s() {
+  ioreg -r -c IOHIDSystem -d 1 |
+    awk '/"HIDIdleTime"/ { print int($NF / 1e9); found = 1; exit } END { if (!found) print 86400 }'
+}
+# unused: wait until that is five minutes ago; false once the night's waits have lasted WAIT_S. A dry session does
+# not wait.
+WAITED=0
+unused() {
+  [ "$DRY" = 1 ] && return 0
+  local said=""
+  while (($(untouched_s) < 300)); do
+    ((WAITED >= WAIT_S)) && return 1
+    [ -n "$said" ] || say "somebody uses the Mac: waiting"
+    said=1
+    sleep 30
+    WAITED=$((WAITED + 30))
+  done
+}
 # The load, the power and the programs that use the most CPU now, into the log.
 state() {
   say "state ($1): load $(sysctl -n vm.loadavg); $(pmset -g batt | head -1);$(pmset -g | grep -i lowpowermode)"
@@ -117,12 +154,15 @@ state() {
 part() {
   local name="$1" s e
   shift
+  LAST_S=0
+  unused || { say "$name: left out: the Mac is in use"; FAILED+=("$name (the Mac in use)"); return; }
   state "before $name"
   s=$(date +%s)
   "$@" > "$OUT/$name.txt" 2>&1
   e=$?
   LAST_S=$(($(date +%s) - s))
   say "$name: exit $e, $LAST_S s"
+  (($(untouched_s) >= LAST_S)) || say "$name: somebody used the Mac while it ran"
   [ "$e" -eq 0 ] || FAILED+=("$name")
   on_mains || { say "$name: ended on battery"; FAILED+=("$name (on battery)"); }
 }
@@ -138,7 +178,7 @@ pair_run() {
   limited "$DIR/bin/pm_bench.$1" --benchmark_filter="$2" --benchmark_min_time=0.3s --benchmark_out="$3" \
     --benchmark_out_format=json
 }
-# pairs ROUNDS STEM: both pairs in every round, a commit and its parent one after the other, first one, then the
+# pairs ROUNDS STEM: every pair in every round, a commit and its parent one after the other, first one, then the
 # other first. A run that fails is named, and the rest go on.
 pairs() {
   local r at bad=0
@@ -149,6 +189,25 @@ pairs() {
     done
     for at in $(turned "$r" $PAIR_2); do
       pair_run "$at" "$PAIR_2_FILTER" "$2-$at-$r.json" || { echo "round $r of $at failed"; bad=1; }
+    done
+    for at in $(turned "$r" $PAIR_3); do
+      pair_run "$at" "$PAIR_3_FILTER" "$2-$at-$r.json" || { echo "round $r of $at failed"; bad=1; }
+    done
+  done
+  return $bad
+}
+# live_set ROUNDS STEM OPTION...: pm_threads' piano with P2 and without it, one round of each program at a time,
+# first one, then the other first; both of a round in the same order, drawn from the half (k) and the round. A run
+# that fails is named, and the rest go on.
+live_set() {
+  local rounds="$1" stem="$2" r at bad=0
+  shift 2
+  # shellcheck disable=SC2086 # the pair is a list
+  for ((r = 1; r <= rounds; ++r)); do
+    for at in $(turned "$r" $PAIR_3); do
+      limited "$DIR/bin/pm_threads.$at" --arms own --midi "$DIR/bin" --rounds 1 --worst-rounds 1 \
+        --seed "$((100 * ${k:-1} + r))" "$@" \
+        --json "$stem-$at-$r.jsonl" || { echo "round $r of $at failed"; bad=1; }
     done
   done
   return $bad
@@ -166,14 +225,19 @@ half() {
   run() {
     local name="$1" rounds="$2" now="$2"
     shift 2
+    [[ -z "${PM_NIGHT_ONLY:-}" || " $PM_NIGHT_ONLY " == *" $name "* ]] || return 0
     [ "$DRY" = 1 ] && now=1
     part "$k-$name" "${@//@R@/$now}"
     ESTIMATE=$((ESTIMATE + LAST_S * rounds / now))
   }
   run suite 5 suite 0.2s @R@ "$OUT/$k-suite.json"
   run pairs 10 pairs @R@ "$OUT/$k-pair"
-  run scaling 6 threads "$k-scaling" --parts scaling --arms own,host,none --rounds @R@ --seed "$k"
-  run worst 4 threads "$k-worst" --parts worst --worst-participants 1,4,8 --arms own,host,none --worst-rounds @R@ \
+  run live-set 8 live_set @R@ "$OUT/$k-liveset" --parts scaling --participants 0,1,4,8 \
+    --loads piano:rest,piano:ring,piano:chord,piano:pedal
+  run live-set-t19 2 live_set @R@ "$OUT/$k-livet19" --parts worst --worst-participants 0,4 --worst-blocks 3750 \
+    --loads piano:typical
+  run scaling 4 threads "$k-scaling" --parts scaling --arms own,host,none --rounds @R@ --seed "$k"
+  run worst 2 threads "$k-worst" --parts worst --worst-participants 1,4,8 --arms own,host,none --worst-rounds @R@ \
     --seed "$k"
   run joins 20 threads "$k-joins" --parts joins --arms own,host,none --rounds @R@ --seed "$k"
   run phases 10 threads "$k-phases" --parts phases --arms own,none --rounds @R@ --seed "$k"
@@ -208,7 +272,8 @@ session() {
   fi
   local f
   # shellcheck disable=SC2086 # the pairs are lists
-  for f in pm_threads t19_typical.mid $(printf 'pm_bench.%s ' head $PAIR_1 $PAIR_2); do
+  for f in pm_threads t19_typical.mid $(printf 'pm_bench.%s ' head $PAIR_1 $PAIR_2 $PAIR_3) \
+    $(printf 'pm_threads.%s ' $PAIR_3); do
     [ -s "$DIR/bin/$f" ] || { echo "no $DIR/bin/$f: run '$0 build $DIR' first"; return 1; }
   done
   on_mains || { echo "on battery: the session needs mains power"; return 3; }
