@@ -126,7 +126,8 @@ jobs:
       # the pool's FIFO threads). With PM_P6_EXPECT_FIFO a refusal fails the step. The two tags take the
       # cases that make real-time workers: a worker's class call failing, the class and the budget changed
       # from another thread while blocks run, a caller whose policy carries SCHED_RESET_ON_FORK, and the
-      # lifecycle fuzz with random class failures.
+      # lifecycle fuzz with random class failures. Then a plug-in instance's threads the same way (P6.5): a
+      # FIFO caller's class read from outside, given to the workers, and blocks at P = 3 with them.
       - name: SCHED_FIFO smoke (Linux, the real-time limit raised)
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -136,6 +137,7 @@ jobs:
           sudo prlimit --pid $$ --rtprio=10:10
           echo "ulimit -r: $(ulimit -r)"
           build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[fifo],[class]"
+          build/${{ matrix.preset }}/tests/cpp/test_worker_pool "[fifo]"
 
   sanitizers:
     name: sanitizers (${{ matrix.shard }}/3)
@@ -237,6 +239,8 @@ jobs:
       # mutant_W8_wake, which passes only if RealtimeSanitizer reports begin_block's wake outside its
       # escape, in a test that idles until every worker has parked. The engine facade with an instrument's
       # jobs (P6.4, test_engine_jobs): process() the block function on both pools, at every count up to 4.
+      # A plug-in instance's threads (P6.5, test_worker_pool): the choice of each block's participants and
+      # the blocks, on both pools, without JUCE.
       - name: Test (nproc printed)
         run: |
           echo "nproc: $(nproc)"
@@ -249,8 +253,9 @@ jobs:
   # (test_participation), the platform parts' (test_pool_platform), P6.3's workgroups
   # (test_workgroups: the private interval, the ring across device changes on real workgroups, each worker's
   # place), with mutant_W15_free, which passes only if RealtimeSanitizer reports the free of a workgroup
-  # released on the audio thread, the ring's reference the last, and P6.4's engine facade with an
-  # instrument's jobs on both pools (test_engine_jobs). The compiler is the runner's Xcode
+  # released on the audio thread, the ring's reference the last, P6.4's engine facade with an
+  # instrument's jobs on both pools (test_engine_jobs), and P6.5's threads of a plug-in instance, which
+  # need no JUCE (test_worker_pool). The compiler is the runner's Xcode
   # clang if it has both -Wfunction-effects and RealtimeSanitizer's runtime (the probe below), else
   # Homebrew's current LLVM (the preinstalled llvm@18 has neither), linked with its own libc++, whose
   # headers are newer than macOS 15's library. RealtimeSanitizer does not intercept macOS's __ulock_wake,
@@ -293,7 +298,7 @@ jobs:
           cmake --preset rtsan -DPM_WERROR=ON
           grep "PM_HAS_WFUNCTION_EFFECTS:INTERNAL=1" build/rtsan/CMakeCache.txt
       - name: Build
-        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs mutant_W15 pm_workgroup_bench pm_pool_facts
+        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs test_worker_pool mutant_W15 pm_workgroup_bench pm_pool_facts
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
         run: build/rtsan/tests/cpp/pm_pool_facts
@@ -305,6 +310,7 @@ jobs:
           build/rtsan/tests/cpp/test_realtime_pool
           build/rtsan/tests/cpp/test_workgroups
           build/rtsan/tests/cpp/test_engine_jobs
+          build/rtsan/tests/cpp/test_worker_pool
           ctest --preset rtsan -R '^mutant_W15_free$'
       - name: The workgroup calls' cost on this runner (report-only)
         continue-on-error: true
@@ -330,10 +336,11 @@ jobs:
   # (test_pool). The pools' (the P6 plan, P6.1), each with a
   # TIMEOUT: the platform parts' threaded cases, the block pool's cases on both pools (RUN_SERIAL;
   # BlockPool<SpinWait> at P <= 4, OfflinePool in the identity case at P = 2 and 4), the real-time pool's
-  # (P6.2: RealtimePool<TimedSpin> at P <= 4, its rules and the budget), P3.2's protocol mutants' checks
-  # under TimedSpin as under SpinWait (test_mutants "[timed_spin]"), and the facts and bench tools' smoke
-  # runs. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a
-  # runner's kernel may exceed.
+  # (P6.2: RealtimePool<TimedSpin> at P <= 4, its rules and the budget), the engine facade's with an
+  # instrument's jobs (P6.4, test_engine_jobs), a plug-in instance's threads (P6.5, test_worker_pool), P3.2's
+  # protocol mutants' checks under TimedSpin as under SpinWait (test_mutants "[timed_spin]"), and the facts
+  # and bench tools' smoke runs. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a runner's
+  # kernel may exceed.
   tsan:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -559,6 +566,14 @@ jobs:
       - name: Plugin-layer tests
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a ctest --preset plugins; else ctest --preset plugins; fi
+      # ctest shows nothing of a test that passes: here what the real-time probe counted in the first
+      # instance's blocks (page faults above all, which the test prints and does not judge), and how much
+      # of the threads the random life saw.
+      - name: The threads' numbers (facts, not checks)
+        continue-on-error: true
+        run: |
+          set -- ctest --preset plugins --verbose -R "T5 every thread|a random life in a host"
+          if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi
       # Any status but 0 fails the step: a failed test, and also a pluginval that did not run
       # (a download that failed or did not match its pinned SHA-256). Headless on Linux, under
       # Xvfb, for the editor tests.

@@ -2091,7 +2091,10 @@ that has not claimed work**, implemented by the protocol of 5.2.
 - **When a preference change applies:** workers are created at `prepare()`; the user's
   preference then acts as the real-time-safe cap, so lowering it applies at the next block
   and raising it up to the created count likewise; more threads than were created wait for
-  the host's next re-prepare. On Windows, "Off" creates no threads.
+  the host's next re-prepare. On Windows, "Off" creates no threads. Since P6.5 the plug-in
+  reads the preference when the host prepares it or, if its settings file says so, also while
+  it runs: it then looks at the file twice a second, and a change applies as above. Reading at
+  prepare only is the default (your decision of 2026-12-22).
 
 ### 5.6 Platforms
 

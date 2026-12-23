@@ -1,104 +1,71 @@
-// T5 for the plugin layer (spec map B34): PM Piano's processBlock() allocates nothing,
-// checked with a global operator new hook: a copy of tests/cpp/rt_probe.cpp's T5 watch
-// (g_watch, counting on the watching thread only), without the probe's per-thread regions;
-// P6 links the probe once the plugin has workers. In the plugins-rtsan build processBlock()
-// runs inside a [[clang::nonblocking]] function, where RealtimeSanitizer aborts on any
-// allocation, lock or system call, in our code or in JUCE's.
+// -- Tests / Plug-in, real time: what a block of PM Piano's may do, on the host's thread and on its own -----
+// OBJECT:    the real-time checks of processBlock(), JUCE's part of it included: no allocation, whatever the
+//            events and the thread settings; and, with workers on the block, per thread and per block: no
+//            allocation, no system call but the wakes on the host's thread, no page fault, and one park
+//            outside its region on each worker. In the plugins-rtsan build the calls are made from a
+//            nonblocking function, where RealtimeSanitizer stops at the first lock, allocation or system
+//            call.
+// INVARIANT: what allocates in a test happens before the watch or on a thread that is not watched; the probe
+//            and the settings file both outlive the instance that uses them. (The watch counts operator new
+//            and delete; a malloc of JUCE's own, as in its HeapBlock, only RealtimeSanitizer would see.)
+// ENFORCED:  test (these cases); the canary shows that RealtimeSanitizer is live in its build (ctest's
+//            rtsan_canary expects its report), and the hook's own case that allocations are counted.
+// SEE:       rt_probe.hpp (the counts, and how each system gives them); test_engine_jobs.cpp (the same checks
+//            over the engine's blocks alone, on macOS with windows around the shared part); ADR-0003 5.8 (the
+//            calls the audio path may make); worker_pool.hpp.
+//
+// Where the system calls are counted. On Linux the probe sees each thread's own, so the whole of
+// processBlock() is one region of the host's thread: the wake of the workers is the only call in it, and it
+// is counted as a wake too. macOS counts the whole process's calls, and a worker that parks makes one at a
+// time of its own; so there the calls are counted with an instance that has a pool but no worker, and with
+// workers only the allocations, the wakes and the parks (RealtimeSanitizer covers the rest,
+// scripts/ci_local.sh plugins-rtsan).
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
-#include <cstdlib>
+#include <cstdint>
+#include <memory>
 #include <new>
+#include <string>
+#include <thread>
 #include <vector>
-#if defined(_WIN32)
-#include <malloc.h>  // _aligned_malloc, _aligned_free
-#endif
 
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "pm/config.hpp"
+#include "pm/engine/engine.hpp"
 
+#include "block_pool_fixture.hpp"
+#include "piano_plugin.hpp"
 #include "plugin_test_util.hpp"
-
-namespace {
-thread_local bool g_watch = false;
-std::atomic<long> g_allocs{0};
-
-void count_allocation() noexcept {
-  if (g_watch) g_allocs.fetch_add(1, std::memory_order_relaxed);
-}
-
-void* counted_alloc(std::size_t n) {
-  count_allocation();
-  if (void* p = std::malloc(n == 0 ? 1 : n)) return p;
-  throw std::bad_alloc();
-}
-
-void* aligned_acquire(std::size_t n, std::align_val_t al) noexcept {
-  count_allocation();
-  const std::size_t a = std::max(static_cast<std::size_t>(al), sizeof(void*));
-  const std::size_t bytes = n == 0 ? a : n;
-#if defined(_WIN32)
-  return _aligned_malloc(bytes, a);
-#else
-  void* p = nullptr;
-  return posix_memalign(&p, a, bytes) == 0 ? p : nullptr;
-#endif
-}
-
-void aligned_release(void* p) noexcept {
-#if defined(_WIN32)
-  _aligned_free(p);
-#else
-  std::free(p);
-#endif
-}
-
-void* aligned_alloc_or_throw(std::size_t n, std::align_val_t al) {
-  if (void* p = aligned_acquire(n, al)) return p;
-  throw std::bad_alloc();
-}
-}  // namespace
-
-void* operator new(std::size_t n) { return counted_alloc(n); }
-void* operator new[](std::size_t n) { return counted_alloc(n); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
-  count_allocation();
-  return std::malloc(n == 0 ? 1 : n);
-}
-void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
-  count_allocation();
-  return std::malloc(n == 0 ? 1 : n);
-}
-void* operator new(std::size_t n, std::align_val_t al) { return aligned_alloc_or_throw(n, al); }
-void* operator new[](std::size_t n, std::align_val_t al) { return aligned_alloc_or_throw(n, al); }
-void* operator new(std::size_t n, std::align_val_t al, const std::nothrow_t&) noexcept {
-  return aligned_acquire(n, al);
-}
-void* operator new[](std::size_t n, std::align_val_t al, const std::nothrow_t&) noexcept {
-  return aligned_acquire(n, al);
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { aligned_release(p); }
-void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { aligned_release(p); }
+#include "realtime_pool_fixture.hpp"
+#include "rt_probe.hpp"
+#include "worker_pool.hpp"
 
 namespace {
 
-// The host's audio callback, as RealtimeSanitizer sees it: everything processBlock() calls,
-// JUCE included, runs in a real-time context. The calls themselves are not nonblocking-typed
-// (JUCE's virtual API), so the compile-time check (-Wfunction-effects) is off here only; the
-// run-time check covers them.
+using pm::plugin::EngineProcessor;
+using pm::plugin::PoolReport;
+using pm::plugin::piano::PianoProcessor;
+using pm::plugin::test::make_piano;
+using pm::plugin::test::param;
+using pm::plugin::test::set_plain;
+using pm::plugin::test::SettingsFile;
+using pmtest::block_pool::kSlow;
+using pmtest::block_pool::realtime_granted;
+using pmtest::block_pool::TimeBound;
+using pmtest::rt::g_allocs;
+using pmtest::rt::g_watch;
+using pmtest::rt::Probe;
+using pmtest::rt::ThreadCounts;
+
+// The host's audio callback, as RealtimeSanitizer sees it: everything processBlock() calls, JUCE included,
+// runs in a real-time context. The calls themselves are not nonblocking-typed (JUCE's virtual API), so the
+// compile-time check (-Wfunction-effects) is off here only; the run-time check covers them.
 #if defined(__clang__) && defined(__has_warning)
 #if __has_warning("-Wfunction-effects")
 #pragma clang diagnostic push
@@ -106,6 +73,7 @@ namespace {
 #define PM_TEST_EFFECTS_OFF 1
 #endif
 #endif
+/// One block of the host's, as its audio thread calls it.
 void host_callback(juce::AudioProcessor& p, juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi,
                    bool bypassed) noexcept PM_NONBLOCKING {
   if (bypassed) {
@@ -115,15 +83,84 @@ void host_callback(juce::AudioProcessor& p, juce::AudioBuffer<float>& buffer, ju
   }
 }
 
-void* volatile g_sink = nullptr;  // a direct operator new call cannot be elided
+void* volatile g_sink = nullptr;  ///< where a direct operator new call goes, so that it cannot be elided
+/// The canary's crime.
 void allocate_once() {
   g_sink = ::operator new(16);
   ::operator delete(g_sink);
 }
+/// `f`, called from a real-time context.
 void realtime_call(void (*f)()) noexcept PM_NONBLOCKING { f(); }
 #if defined(PM_TEST_EFFECTS_OFF)
 #pragma clang diagnostic pop
 #endif
+
+/// A host's blocks, made beforehand: notes, a flood of events (more than the engine's queue holds, so that
+/// the block is played in parts), releases, a system message, a block longer than prepared for, a bypassed
+/// one, an empty one.
+class Scenes {
+ public:
+  static constexpr int kMax = 512;  ///< the prepared length
+
+  Scenes() : buffer_(2, 2 * kMax) {
+    juce::MidiBuffer notes;
+    for (int i = 0; i < 24; ++i) {
+      notes.addEvent(
+          juce::MidiMessage::noteOn(1 + (i % 16), 21 + 3 * i, static_cast<juce::uint8>(20 + 4 * i)), i * 9);
+      notes.addEvent(juce::MidiMessage::controllerEvent(1, 64, (i * 37) % 128), i * 9 + 3);
+    }
+    const std::array<juce::uint8, 4> sysex{0xF0, 0x7E, 0x01, 0xF7};
+    notes.addEvent(sysex.data(), static_cast<int>(sysex.size()), 100);
+    juce::MidiBuffer offs;
+    for (int i = 0; i < 24; ++i) offs.addEvent(juce::MidiMessage::noteOff(1 + (i % 16), 21 + 3 * i), i);
+    offs.addEvent(juce::MidiMessage::allNotesOff(1), 300);
+    juce::MidiBuffer flood;
+    for (int i = 0; i < 2 * pm::engine::Engine::kMaxEventsPerBlock + 5; ++i) {
+      flood.addEvent(juce::MidiMessage::controllerEvent(1, 64, i % 128), (i * kMax) / 2053);
+    }
+    const juce::MidiBuffer none;
+    blocks_ = {{{notes, kMax, false},
+                {none, kMax, false},
+                {flood, kMax, false},
+                {offs, kMax / 2, false},
+                {notes, 2 * kMax, false},
+                {offs, 1, true},
+                {none, 0, false}}};
+    for (int ch = 0; ch < 2; ++ch) {
+      for (int i = 0; i < buffer_.getNumSamples(); ++i)
+        buffer_.setSample(ch, i, 0.01F * static_cast<float>(i % 7));
+    }
+    views_.reserve(blocks_.size());
+    for (const Block& b : blocks_) views_.emplace_back(buffer_.getArrayOfWritePointers(), 2, b.n);
+  }
+
+  /// How many there are.
+  [[nodiscard]] std::size_t size() const noexcept { return blocks_.size(); }
+  /// The host's callback with block i.
+  void play(EngineProcessor& p, std::size_t i) noexcept {
+    host_callback(p, views_[i], blocks_[i].midi, blocks_[i].bypassed);
+  }
+
+ private:
+  /// One of them.
+  struct Block {
+    juce::MidiBuffer midi;
+    int n = 0;
+    bool bypassed = false;
+  };
+  juce::AudioBuffer<float> buffer_;              ///< the samples, in place: the sidechain's and the output's
+  std::array<Block, 7> blocks_;                  ///< the blocks
+  std::vector<juce::AudioBuffer<float>> views_;  ///< each one's part of buffer_
+};
+
+/// An instance with its sidechain open and monitored (the in-place path), under the settings in `file`.
+std::unique_ptr<EngineProcessor> instance(const SettingsFile& file) {
+  auto proc = make_piano();
+  proc->set_settings_file(file.file());
+  REQUIRE(proc->getBus(true, 0)->enable(true));
+  set_plain(param(*proc, "sidechain_monitor"), 1.0F);
+  return proc;
+}
 
 }  // namespace
 
@@ -144,67 +181,160 @@ TEST_CASE("T5 the allocation hook sees allocations in this binary", "[plugin][rt
   CHECK(g_allocs.load() == 1);
 }
 
-TEST_CASE("T5 PM Piano's processBlock allocates nothing", "[plugin][rt][T5]") {
-  using pm::plugin::test::param;
-  using pm::plugin::test::set_plain;
-  const auto proc = pm::plugin::test::make_piano();
-  REQUIRE(proc->getBus(true, 0)->enable(true));  // with the sidechain: the in-place path
-  constexpr int kMax = 512;
-  proc->prepareToPlay(48000.0, kMax);
-
-  // Everything that allocates happens before the watch: buffers, MIDI, parameter changes.
-  juce::AudioBuffer<float> buffer(2, 2 * kMax);
-  juce::MidiBuffer notes;
-  for (int i = 0; i < 24; ++i) {
-    notes.addEvent(juce::MidiMessage::noteOn(1 + (i % 16), 21 + 3 * i, static_cast<juce::uint8>(20 + 4 * i)),
-                   i * 9);
-    notes.addEvent(juce::MidiMessage::controllerEvent(1, 64, (i * 37) % 128), i * 9 + 3);
-  }
-  const std::array<juce::uint8, 4> sysex{0xF0, 0x7E, 0x01, 0xF7};
-  notes.addEvent(sysex.data(), static_cast<int>(sysex.size()), 100);
-  juce::MidiBuffer offs;
-  for (int i = 0; i < 24; ++i) offs.addEvent(juce::MidiMessage::noteOff(1 + (i % 16), 21 + 3 * i), i);
-  offs.addEvent(juce::MidiMessage::allNotesOff(1), 300);
-  juce::MidiBuffer flood;  // more events than the engine's queue: the flush path
-  for (int i = 0; i < 2 * pm::engine::Engine::kMaxEventsPerBlock + 5; ++i) {
-    flood.addEvent(juce::MidiMessage::controllerEvent(1, 64, i % 128), (i * kMax) / 2053);
-  }
-  const juce::MidiBuffer none;
-  set_plain(param(*proc, "sidechain_monitor"), 1.0F);
-  for (int ch = 0; ch < 2; ++ch) {
-    for (int i = 0; i < buffer.getNumSamples(); ++i)
-      buffer.setSample(ch, i, 0.01F * static_cast<float>(i % 7));
-  }
-
-  struct Block {
-    juce::MidiBuffer midi;
-    int n;
-    bool bypassed;
+// Claim: processBlock() allocates nothing on the thread that calls it, for every kind of block, without
+// threads, at the automatic setting, and with one, two or four participants. Method: the allocation hook
+// around each call; parameters moved in between, so that every block has some to push.
+TEST_CASE("T5 PM Piano's processBlock allocates nothing", "[plugin][pool][rt][T5]") {
+  Scenes scenes;
+  SettingsFile file;
+  struct Setting {
+    const char* threads;
+    const char* test_pool;
   };
-  std::array<Block, 7> blocks{{
-      {notes, kMax, false},
-      {none, kMax, false},
-      {flood, kMax, false},
-      {offs, kMax / 2, false},
-      {notes, 2 * kMax, false},  // longer than prepareToPlay's estimate
-      {offs, 1, true},
-      {none, 0, false},
-  }};
-  std::vector<juce::AudioBuffer<float>> views;
-  views.reserve(blocks.size());
-  for (const Block& b : blocks) views.emplace_back(buffer.getArrayOfWritePointers(), 2, b.n);
-  juce::RangedAudioParameter& gain = param(*proc, "output_gain_db");
+  for (const Setting& s : {Setting{"off", ""}, Setting{"auto", ""}, Setting{"", "realtime-normal:1"},
+                           Setting{"", "realtime-normal:2"}, Setting{"", "offline:4"}}) {
+    INFO("threads \"" << s.threads << "\", test pool \"" << s.test_pool << '"');
+    file.write(s.threads, s.test_pool);
+    const auto proc = instance(file);
+    proc->prepareToPlay(48000.0, Scenes::kMax);
+    juce::RangedAudioParameter& gain = param(*proc, "output_gain_db");
+    g_allocs = 0;
+    for (int round = 0; round < 3; ++round) {
+      for (std::size_t i = 0; i < scenes.size(); ++i) {
+        g_watch = true;
+        scenes.play(*proc, i);
+        g_watch = false;
+        set_plain(gain, -0.5F * static_cast<float>(i + 3 * static_cast<std::size_t>(round)));
+      }
+    }
+    CHECK(g_allocs.load() == 0);
+    CHECK(proc->engine().dropped_events() == 0);
+  }
+}
 
-  g_allocs = 0;
-  for (int round = 0; round < 3; ++round) {
-    for (std::size_t i = 0; i < blocks.size(); ++i) {
-      g_watch = true;
-      host_callback(*proc, views[i], blocks[i].midi, blocks[i].bypassed);
-      g_watch = false;
-      set_plain(gain, -0.5F * static_cast<float>(
-                                  i + 3 * static_cast<std::size_t>(round)));  // the next block pushes it
+namespace {
+
+using pmtest::rt_pool::RtRun;
+
+/// A fresh instance in the test mode `mode`, its blocks called by the probe's thread from the first one on,
+/// each within a region of its own: what each thread did, and in `report` what the pool counted. `windows`:
+/// macOS's task-wide counts too, which want an instance without workers (the overview).
+RtRun count_threads(const std::string& mode, int participants, bool windows, PoolReport& report) {
+  RtRun out;
+  Scenes scenes;
+  SettingsFile file;
+  file.write("", juce::String(mode));
+  Probe probe;
+#if defined(__linux__)
+  if (Probe::exact_syscalls()) REQUIRE(probe.supervisor_running());
+#endif
+  {
+    pmtest::rt_pool::ProbeObserver obs(probe);
+    const auto proc = instance(file);  // after the probe: its workers are gone before it is
+    auto* const piano = dynamic_cast<PianoProcessor*>(proc.get());
+    REQUIRE(piano != nullptr);
+    piano->pool().realtime().set_observer(&obs);
+    // From this thread, which never attached to the probe: on Linux the workers would inherit its filter.
+    proc->prepareToPlay(48000.0, Scenes::kMax);
+    for (int w = 1; w < participants; ++w) REQUIRE(obs.attached(w));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the workers park, their first calls made
+    std::atomic<int> blocks{0};
+    REQUIRE(probe.spawn(0, [&] {
+      const auto all_worked = [&] {
+        const PoolReport r = proc->thread_report();
+        for (int w = 1; w < participants; ++w) {
+          if (r.worker[static_cast<std::size_t>(w)].jobs == 0) return false;
+        }
+        return true;
+      };
+      const TimeBound on(5.0 * kSlow);
+      for (int round = 0; round < 6 || (!all_worked() && on.left()); ++round) {
+        for (std::size_t i = 0; i < scenes.size(); ++i) {
+          const long b = blocks.load();
+          if (windows) probe.begin_window();
+          {
+            const Probe::Region region(b);
+            scenes.play(*proc, i);
+          }
+          if (windows) probe.end_window(b);
+          blocks.store(static_cast<int>(b) + 1);
+        }
+      }
+    }));
+    probe.join_all();
+    out.blocks = blocks.load();
+    out.refused = static_cast<int>(proc->engine().refused_blocks());
+    report = proc->thread_report();
+    proc->releaseResources();
+    piano->pool().realtime().set_observer(nullptr);
+  }
+  for (int p = 0; p < participants; ++p) {
+    out.threads.push_back(probe.counts(p));
+    out.text.push_back(probe.describe(p));
+  }
+  out.window = probe.window();
+  return out;
+}
+
+}  // namespace
+
+// Claim: in every block of a fresh instance with one, two or min(4, cores) participants: no thread allocates
+// or frees; the host's thread makes no system call but at most one wake of the workers per block of the
+// engine, and takes no page fault; each worker joins, and in its region makes no call and takes no fault, and
+// parks at most once per block, outside it. Method: the probe around each call of processBlock() and, through
+// the pool's observer, around each worker's block. On macOS the calls and faults are the process's, counted
+// where there is no worker; one that recurs in its block in every fresh instance is the block's own
+// (realtime_pool_fixture.hpp's run_rt_instances), any other is another thread's, such as JUCE's timers'. The
+// first instance of all, whose code has run nowhere in this process yet, has its faults printed: its prepare
+// has read the binary's pages, so there should be none.
+TEST_CASE("T5 every thread of PM Piano's blocks", "[plugin][pool][rt][T5]") {
+  std::vector<std::string> modes{"realtime-normal"};
+  if (realtime_granted()) modes.push_back("realtime");
+  const int top = pmtest::rt_pool::rt_participants(4);
+  for (const std::string& mode : modes) {
+    for (int p = 1; p <= top; p = p == 2 && top > 2 ? top : p + 1) {
+      const std::string text = mode + ":" + std::to_string(p);
+      INFO(text);
+      PoolReport report;
+      const pmtest::rt_pool::RtRuns all = pmtest::rt_pool::run_rt_instances([&] {
+        const RtRun run = count_threads(text, p, p == 1, report);
+        INFO(pm::plugin::json_line(report));
+        CHECK(run.refused == 0);
+        CHECK(report.full == report.blocks);
+        CHECK(report.blocks > static_cast<std::uint64_t>(run.blocks));  // the flooded blocks have parts
+        CHECK(report.pages > 0);  // of this binary, read before the first block
+        for (int q = 0; q < p; ++q) {
+          const ThreadCounts& t = run.threads[static_cast<std::size_t>(q)];
+          INFO(run.text[static_cast<std::size_t>(q)]);
+          CHECK(t.attached);
+          if (Probe::counts_allocations()) CHECK((t.allocations == 0 && t.frees == 0));
+          CHECK(t.extra_wakes + t.extra_parks + t.parks_in_region == 0);
+          if (q == 0) {
+            CHECK(t.regions == run.blocks);
+            CHECK(t.wakes == static_cast<long>(report.wakes));
+            CHECK((t.wakes > 0) == (p > 1));
+          } else {
+            CHECK((t.regions > 0 && t.wakes == 0));
+          }
+          // A wake is one system call on Linux; the workers' parks are outside their regions.
+          if (Probe::exact_syscalls() && t.syscalls >= 0) CHECK(t.syscalls <= t.wakes_in_region);
+        }
+        return run;
+      });
+      for (const ThreadCounts& t : all.fresh().threads) {
+        if (Probe::exact_faults() && t.faults >= 0) CHECK(t.faults == 0);
+      }
+      if (Probe::task_wide_counts() && all.fresh().window.measured) {
+        if (Probe::exact_syscalls() && all.calls_recur) CHECK(all.fresh().window.syscalls == 0);
+        if (Probe::exact_faults() && all.faults_recur) CHECK(all.fresh().window.faults == 0);
+      }
+      const RtRun& first = all.runs.front();
+      const bool in_windows = Probe::task_wide_counts();
+      if (Probe::exact_faults() && (!in_windows || first.window.windows > 0)) {
+        long faults = in_windows ? first.window.faults : 0;
+        for (const ThreadCounts& t : first.threads) faults += std::max(t.faults, 0L);
+        WARN(text << ": " << faults << " page faults in the first instance's " << first.blocks << " blocks");
+      }
     }
   }
-  CHECK(g_allocs.load() == 0);
-  CHECK(proc->engine().dropped_events() == 0);
 }

@@ -1423,11 +1423,14 @@ TEST_CASE("realtime pool: a stop inside a block keeps the block's records", "[rt
 // Claim: the stall detector fires on a unit held on a worker at a sample-scope site and at the job-scope
 // site, and not on a slow but progressing unit (100 us in each of 32 samples: each wait short, their
 // total up to 3.2 ms) nor on a balanced block (participant 0 as busy as the worker's unit). A thread that
-// loses its core in such a block is a stall, and fires: on a loaded machine some do, so fewer than half of
-// them may (a detector that judged the total would fire on every slow one), and where the pool's threads
-// fill the cores the counts are reported, not judged. Method: HoldJob at P = min(4, cores) with each
-// configuration, jobs until a worker took the held unit, the detector fed that block (period 32 samples at
-// 48 kHz).
+// loses its core in such a block makes one wait long, and then the detector is right to fire, as it does in
+// many blocks on a loaded machine (15 of 20 beside other builds, 2026-12-22). So its answer is held against
+// each block's own longest wait, and the blocks go on until three of each kind had none past the threshold:
+// the slow ones with twice the threshold in all, on which a detector that judged the total would fire.
+// Such blocks may not come where the pool's threads fill the cores, nor where other programs leave the worker
+// so little of them that it held the unit in fewer than half of the blocks: reported, not judged. Method:
+// HoldJob at P = min(4, cores) with each configuration, jobs until a worker took the held unit, the detector
+// fed that block (period 32 samples at 48 kHz).
 TEST_CASE("realtime pool: the stall detector fires on a held unit at either site, not on slow progress",
           "[rt_pool][stall][tsan]") {
   if (pm::pools::counter_info().source == pm::pools::CounterSource::none) SKIP("no usable counter here");
@@ -1461,38 +1464,59 @@ TEST_CASE("realtime pool: the stall detector fires on a held unit at either site
     CHECK(d.cap(p) == 1);
     wd.tick();
   }
-  // Does not fire: 100 us in each of 32 samples; and a balanced block.
-  int fired_slow = 0, fired_balanced = 0, slow_blocks = 0;
-  for (int k = 0; k < 20; ++k) {
-    HoldJob::Config slow;
-    slow.sample_hold_s = 100e-6;
-    slow.hold_samples = kHoldSamples;
-    job.set(slow);
+  // Does not fire: 100 us in each of 32 samples; and a balanced block. `quiet`: blocks with no wait past the
+  // threshold.
+  const double limit = pm::pools::StallDetector{}.threshold_s(kHoldPeriodS);
+  struct Kind {
+    int blocks = 0, fired = 0, quiet = 0;
+  };
+  Kind slow, balanced;
+  const auto judge = [&](Kind& kind, double least_total_s) {
+    const BlockStats& s = pool.last_block();
+    const bool long_wait = s.p0.sample_longest_s > limit || s.p0.job_excess_s > limit;
+    INFO("longest waits " << 1e6 * s.p0.sample_longest_s << " us (samples), " << 1e6 * s.p0.job_excess_s
+                          << " us (job); in all " << 1e6 * s.p0.total_s << " us");
+    pm::pools::StallDetector d;
+    const bool fired = d.after_block(s, kHoldPeriodS);
+    CHECK(fired == long_wait);
+    ++kind.blocks;
+    if (fired) ++kind.fired;
+    if (!long_wait && s.p0.total_s >= least_total_s) ++kind.quiet;
+  };
+  constexpr int kQuiet = 3;
+  const TimeBound on(kBoundS * kSlow);
+  for (int k = 0; k < 20 || ((slow.quiet < kQuiet || balanced.quiet < kQuiet) && on.left()); ++k) {
+    HoldJob::Config c;
+    c.sample_hold_s = 100e-6;
+    c.hold_samples = kHoldSamples;
+    job.set(c);
     const int r0 = job.row_holds();
     REQUIRE(hold_block(pool, job, id++, p, kHoldSamples) == Status::ok);
-    if (job.row_holds() - r0 >= 8) {  // the worker held in at least a quarter of the samples
-      ++slow_blocks;
-      pm::pools::StallDetector d;
-      if (d.after_block(pool.last_block(), kHoldPeriodS)) ++fired_slow;
-    }
-    HoldJob::Config balanced;
-    balanced.main_busy_s = 40e-6;   // 32 samples: 1.28 ms of participant 0's own work
-    balanced.sub_busy_s = 1.28e-3;  // the plain unit as long, wherever it runs
-    job.set(balanced);
+    // Only a block in which the worker held in at least a quarter of the samples is a slow one.
+    if (job.row_holds() - r0 >= 8) judge(slow, 2.0 * limit);
+    c = HoldJob::Config{};
+    c.main_busy_s = 40e-6;   // 32 samples: 1.28 ms of participant 0's own work
+    c.sub_busy_s = 1.28e-3;  // the plain unit as long, wherever it runs
+    job.set(c);
     REQUIRE(hold_block(pool, job, id++, p, kHoldSamples) == Status::ok);
-    pm::pools::StallDetector d;
-    if (d.after_block(pool.last_block(), kHoldPeriodS)) ++fired_balanced;
+    judge(balanced, 0.0);
     wd.tick();
   }
   job.set(HoldJob::Config{});
-  WARN("stall detector at P = " << p << ": slow but progressing blocks " << slow_blocks << ", fired "
-                                << fired_slow << "; balanced blocks 20, fired " << fired_balanced
-                                << (full ? " (the pool fills the cores: reported)" : ""));
-  if (!full) {
-    CHECK(2 * fired_slow < slow_blocks);
-    CHECK(2 * fired_balanced < 20);
+  // Six of these programs at once at background priority: the worker held the unit in 1 block of 156.
+  const bool rare = 2 * slow.blocks < balanced.blocks;
+  WARN("stall detector at P = " << p << ": slow but progressing blocks " << slow.blocks << ", fired "
+                                << slow.fired << ", " << slow.quiet
+                                << " without a long wait; balanced blocks " << balanced.blocks << ", fired "
+                                << balanced.fired << ", " << balanced.quiet << " without"
+                                << (full   ? " (the pool fills the cores: reported)"
+                                    : rare ? " (the worker seldom ran: reported)"
+                                           : ""));
+  if (!full && !rare) {
+    CHECK(slow.quiet >= kQuiet);
+    CHECK(balanced.quiet >= kQuiet);
   }
-  CHECK(slow_blocks > 0);  // coverage
+  CHECK(slow.blocks > 0);  // coverage
 }
 
 // Claim: the adaptive cap falls by one for an admitted worker that is absent (held through the block, on
