@@ -569,7 +569,7 @@ Lines elsewhere that speak of retuning, and what becomes of them:
 
 **3. MTS-ESP.**
 - (a) *Recommended:* take in the client's two files, in the plug-in only. I would then ask to download them from
-  ODDSound's repository on GitHub, about 45 KB.
+  ODDSound's repository on GitHub, 49 KB.
 - (b) No dependency: `.scl` and `.kbm` files only.
 
 **4. DESIGN.md.** May section 11's text replace the section "Tuning"? *Recommended:* yes. It includes the point of
