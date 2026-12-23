@@ -1,18 +1,46 @@
 #pragma once
-// Parameter tables: the engine-side description of every parameter an engine accepts by ID.
+// -- Engine / ParamSpec: an instrument's parameters as a table ----------------------------------------------
+// OBJECT:    ParamSpec, one parameter an engine accepts by name: its stable ID, what a person reads, its
+//            range, default and slider. A table is an array of them, one per instrument (piano_params.hpp),
+//            the same for the engine, the plugin and the renders.
+// INVARIANT: a table that valid_table() passes gives every parameter one meaning: IDs unique and in
+//            snake_case, ranges finite and ordered with the default inside, at most 128 exposed to a host.
+//            sanitize() returns a value in the entry's range for any float, NaN included.
+// ENFORCED:  static: valid_table(), in a static_assert beside each table; test: test_engine.cpp's
+//            "valid_table catches tables that would break host automation", "sanitize clamps, rounds
+//            toggles and choices, takes NaN to the default and does not snap" and "B26 the PM Piano
+//            parameter table is pinned" (the stability rules below, for that table).
+// SEE:       piano_params.hpp (PM Piano's table); engine.hpp (Engine::set_param, when a value takes
+//            effect); plugin/common/engine_processor.cpp (a table's entries as a host's parameters);
+//            DESIGN.md, "Host automation"; ADR-0002 8.3, row B26 (the first list).
 //
-// A table is data: each entry has a stable string ID (the key for host automation, plugin state
-// and renders), a display name and unit, a range and a default. The plugin layer turns the
-// exposed entries into host parameters (JUCE ParameterID{id, version}) and never adds its own.
+// A plugin's parameters live in three places at once. A host (the program that loads the plugin, such as
+// Ableton Live) draws a slider for each and records its moves as automation; a saved project or preset holds
+// a value for each; and the engine turns the value into physics. One table describes them for all three, as
+// data, and the plugin adds none of its own.
 //
-// Stability rules (spec map B26):
+// What a host stores is not the value but a normalized number n in [0, 1], the slider's place. The entry
+// says what n means:
+//
+//   v = min + (max - min) n                    without a skew
+//   v = min + (max - min) n^(1/s)              with one, s chosen so that n = 1/2 gives skew_centre
+//
+// (the plugin layer does this, with the NormalisableRange of its framework, JUCE). So an automation lane
+// drawn today sounds the same next year only if the entry's range, step and skew are still what they are
+// today. Hence the rules:
+//
 //   - an ID is never renamed, reused or removed once a build that exposes it is released;
 //   - entries are never reordered; new ones are appended;
-//   - an exposed entry keeps its kind, range, step and skew: host automation and saved
-//     projects store normalized values, which these define;
-//   - `version` is the host-parameter version hint: the plugin version that first exposed the
-//     entry. 0 marks a reserved ID: the engine accepts it, but no host parameter exists yet.
-//     A reserved entry exposed later gets the next version (AU hosts need the higher hint).
+//   - an exposed entry keeps its kind, range, step and skew;
+//   - `version` is the version of the plugin that first exposed the entry. JUCE takes it as the parameter's
+//     version hint, and an Audio Unit's host needs the higher hint on what came later. 0 marks a reserved
+//     ID: the engine takes it, but no host parameter exists yet; exposed later, it gets the next version.
+//
+// Why float here, in an engine that computes in double. The values are the hosts' own, and JUCE's parameters
+// are float; an instrument widens a value where it uses it.
+//
+// Not here: smoothing and timing (the engine applies a change at its sample; each instrument smooths what it
+// must); the tables themselves; the modulation matrix of DESIGN.md.
 
 #include <cmath>
 #include <cstddef>
@@ -25,17 +53,24 @@
 
 namespace pm::engine {
 
-/// Entries one table may hold, exposed and reserved.
+// ===========================================================================================================
+// One entry
+// ===========================================================================================================
+
+/// Entries one table may hold, exposed and reserved: the size of an Engine's array of values.
 inline constexpr int kMaxParams = 256;
 /// Exposed entries one table may hold (DESIGN.md, "Host automation": at most 128 host parameters).
 inline constexpr int kMaxHostParams = 128;
 
+/// What kind of number a parameter is.
 enum class ParamKind : std::uint8_t {
-  continuous,  ///< a float in [min, max]
-  toggle,      ///< 0 or 1
-  choice,      ///< an index into `choices`
+  continuous,  ///< any float in [min, max]
+  toggle,      ///< 0 (off) or 1 (on)
+  choice,      ///< an index into `choices`: 0, 1, 2, ...
 };
 
+/// One parameter. A plain, constant value: the tables are constexpr arrays, and their strings are literals
+/// that live as long as the program.
 struct ParamSpec {
   std::string_view id;    ///< stable string ID: lowercase snake_case, with a unit suffix if it has one
   std::string_view name;  ///< display name
@@ -43,22 +78,29 @@ struct ParamSpec {
   // designated initializers (clang's -Wmissing-designated-field-initializers); id and name
   // have none, so every entry must give them.
   // NOLINTNEXTLINE(readability-redundant-member-init): makes the field optional (above)
-  std::string_view unit = {};  ///< display unit ("dB", "m/s", "s"), or empty
-  ParamKind kind = ParamKind::continuous;
-  float min = 0.0F;
-  float max = 1.0F;
-  float def = 0.0F;
+  std::string_view unit = {};              ///< display unit ("dB", "m/s", "s"), or empty
+  ParamKind kind = ParamKind::continuous;  ///< what kind of number it is
+  float min = 0.0F;                        ///< its smallest value, in `unit` (0 for a toggle or a choice)
+  float max = 1.0F;                        ///< its largest (1 for a toggle, the last index for a choice)
+  float def = 0.0F;                        ///< its value until something sets it, in [min, max]
   float step = 0.0F;         ///< continuous: the host slider's interval (0: none); the engine takes any value
-  float skew_centre = 0.0F;  ///< continuous: > 0 puts this value at the middle of a host slider
-  int version = 1;           ///< host-parameter version hint; 0 = reserved (not exposed)
+  float skew_centre = 0.0F;  ///< continuous: the value at the middle of a host slider (0: not skewed)
+  int version = 1;           ///< the plugin version that first exposed it; 0: reserved, not exposed
   // NOLINTNEXTLINE(readability-redundant-member-init): makes the field optional (above)
   std::span<const std::string_view> choices = {};  ///< choice: labels, value = index
 };
 
+// ===========================================================================================================
+// Reading a table
+// ===========================================================================================================
+
+/// Whether an entry is a host parameter (and not only a reserved ID).
 [[nodiscard]] constexpr bool exposed(const ParamSpec& p) noexcept { return p.version > 0; }
 
-/// The value p takes for v: clamped to [min, max], toggles to 0 or 1 at 0.5, choices rounded to
-/// an index. NaN gives the default. Continuous values are not snapped to `step`.
+/// The value p takes for any float v: clamped to [min, max]; a toggle then 0 or 1, from 0.5 up 1; a choice
+/// rounded to the nearest index, halves up. NaN gives the default. A continuous value is not snapped to
+/// `step`: that is the grid of a host's slider, and a render may use the values between.
+/// Real-time safe; Engine::set_param calls it on the audio thread, and the plugin on every value it loads.
 [[nodiscard]] inline float sanitize(const ParamSpec& p, float v) noexcept PM_NONBLOCKING {
   if (std::isnan(v)) return p.def;
   if (v < p.min) v = p.min;
@@ -74,7 +116,8 @@ struct ParamSpec {
   return v;
 }
 
-/// Index of the entry with this ID, or -1.
+/// The index of the entry with this ID, or -1. A linear search: a front end looks an ID up once and then
+/// uses the index.
 [[nodiscard]] constexpr int find_param(std::span<const ParamSpec> table, std::string_view id) noexcept {
   for (std::size_t i = 0; i < table.size(); ++i) {
     if (table[i].id == id) return static_cast<int>(i);
@@ -82,10 +125,17 @@ struct ParamSpec {
   return -1;
 }
 
+// ===========================================================================================================
+// Checking a table, at compile time
+// ===========================================================================================================
+
 namespace detail {
+/// Whether x is finite: no NaN, no infinity (std::isfinite is not constexpr in C++20).
 [[nodiscard]] constexpr bool finite(float x) noexcept {
   return x >= -std::numeric_limits<float>::max() && x <= std::numeric_limits<float>::max();
 }
+/// Whether an ID is lowercase snake_case: letters, digits and underscores, a letter first and no underscore
+/// last. So it can also name an enumerator (piano_params.hpp) and a key in the plugin's saved state.
 [[nodiscard]] constexpr bool snake_case(std::string_view id) noexcept {
   if (id.empty() || id.front() < 'a' || id.front() > 'z' || id.back() == '_') return false;
   for (const char c : id) {
@@ -95,12 +145,12 @@ namespace detail {
 }
 }  // namespace detail
 
-/// True if the table fits (kMaxParams entries, kMaxHostParams exposed), every ID is unique and
-/// lowercase snake_case starting with a letter, every name is set, every range is finite and
-/// ordered and holds its default, steps and skew centres are usable (a centre strictly inside
-/// the range), and toggles and choices have their fixed ranges, whole defaults and labels for
-/// every choice.
-/// Checked at compile time for each built-in table.
+/// Whether a table is sound: it fits (kMaxParams entries, kMaxHostParams exposed); every ID is unique and
+/// lowercase snake_case starting with a letter, every name is set and no version is below 0; every range is
+/// finite and ordered and holds its default; steps and skew centres are usable (a centre strictly inside the
+/// range), and only a continuous entry has them; toggles and choices have their fixed ranges, whole defaults
+/// and a label for every choice. Each built-in table is checked by a static_assert, so a bad one does not
+/// compile.
 [[nodiscard]] constexpr bool valid_table(std::span<const ParamSpec> table) noexcept {
   if (table.size() > static_cast<std::size_t>(kMaxParams)) return false;
   int exposed_count = 0;
@@ -111,8 +161,10 @@ namespace detail {
     if (!detail::finite(p.min) || !detail::finite(p.max) || !detail::finite(p.def)) return false;
     if (!(p.min < p.max) || p.def < p.min || p.def > p.max) return false;
     if (!detail::finite(p.step) || p.step < 0.0F || !detail::finite(p.skew_centre)) return false;
+    // A skew maps the slider's middle to the centre: at an end of the range no exponent does that.
     if (p.skew_centre != 0.0F && !(p.skew_centre > p.min && p.skew_centre < p.max)) return false;
     if (p.kind != ParamKind::continuous && (p.step != 0.0F || p.skew_centre != 0.0F)) return false;
+    // A toggle's or a choice's default must be one of its values: a whole number.
     if (p.kind != ParamKind::continuous && p.def != static_cast<float>(static_cast<int>(p.def))) return false;
     if (p.kind == ParamKind::toggle && (p.min != 0.0F || p.max != 1.0F)) return false;
     if (p.kind == ParamKind::choice &&
