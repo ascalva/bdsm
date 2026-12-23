@@ -1,6 +1,6 @@
 # ADR-0009: One nonlinear core: strings along their length, cymbals, drumheads
 
-- Status: proposed (2026-12-23). Nothing here is built.
+- Status: proposed (2026-12-23); questions 1, 2, 3 and 8 wait for you. The others are settled since the same day (14). Nothing here is built.
 - Decides: how a string's tension may differ from place to place along it, how that is computed without losing energy, how its pull along the
   string reaches the soundboard, and that cymbals and drumheads use the same method.
 - Needs your approval because it adds a third row per segment to the bridge of ADR-0002 (6), a line to the mode discretization (4.3) and a
@@ -37,9 +37,9 @@ its own length. No energy appears or vanishes in the computation, as in ADR-0006
 
 **What is certain and what is not.** Against an exact model of the wire, computed offline, the formula is right within 0.09 cent and 0.2 dB on
 eight keys (3), and the way the engine would compute it within 0.14 cent and about 1 dB (4.3). What the soundboard does with a pull along the
-string is less certain. It depends on how the bridge rocks, and our simplified board has that from a guess about the bridge's height (6). And
-on a real piano part of the phantom partials comes from the wood. Measurements even suggest it is the larger part. No model here has that
-(13).
+string is less certain. It depends on how the bridge rocks, and our simplified board has that from a guess about the bridge's height (6). A
+recorded Steinway has the same tones between its overtones, on its low C as strong as ours from 1 to 2 kHz, but weaker than ours above that
+and stronger on the lowest key (2, 13). Part of them comes from the wood, and no model here has that.
 
 **Three questions for you,** each explained in section 14:
 
@@ -49,9 +49,9 @@ on a real piano part of the phantom partials comes from the wood. Measurements e
 | Q2 | Build that right after ADR-0006's force, at the end of milestone 4, instead of milestone 8 or 10? | Yes |
 | Q3 | Give the bridge a third row, along the strings, now, with the placeholder height of ADR-0002 until milestone 10? It changes every note a little | Yes |
 
-**Smaller ones,** also in section 14: the short formula instead of the exact one (Q4), cymbals at milestone 8 with this method (Q5), no
-measurement of the wood's share first (Q6), settings for live playing (Q7), no smaller time steps for the motion along (Q8), the text for
-DESIGN.md and the older ADRs (Q9). I recommend yes to each.
+**Smaller ones,** also in section 14: the short formula instead of the exact one (Q4), cymbals at milestone 8 with this method (Q5), settings
+for live playing (Q7), no smaller time steps for the motion along (Q8), the text for DESIGN.md and the older ADRs (Q9). I recommend yes to
+each.
 
 ## 2. What happens in a string
 
@@ -87,6 +87,12 @@ hard edge at the start of a bass note.
 
 Do people hear it? Bank and Lehtonen (2010) asked listeners about fortissimo piano tones. The motion along the strings was audible up to C5,
 and subtle above A3.
+
+**On a recorded piano** they are there too. In single notes of a Steinway B, recorded at the University of Iowa, the strongest tones between
+the overtones of a loud C2 lie within 0.4 Hz of the sum of two overtones: 1,249 Hz is 9 + 10, 1,449 is 11 + 11, 1,718 is 13 + 13. By chance
+the nearest sum would be 20 Hz away. All of them together, from 1 to 2 kHz, are 9 dB under the strongest overtone of that range. The
+prototype's are 10 dB under it, those of ADR-0006's strings alone 57. Elsewhere the prototype is farther off. Its lowest note has 12 dB too
+little of these tones, and above 2 kHz C2 and C3 have 14 to 17 dB too much (13).
 
 ## 3. The formula, and how good it is
 
@@ -267,7 +273,9 @@ shapes' part of $V$.
 The string pulls on the top of the bridge, some centimetres above the board's middle. A pull along the string therefore tips the bridge, and
 the board bends with it. ADR-0002 (4.2) has this for the sideways direction. The same holds along the string: the top moves by its height over
 the board's middle times the slope of the board in that direction. So every mode of the board gets a third weight per segment, and the
-bridge's equations grow from 32 to 48 rows.
+bridge's equations grow from 32 to 48 rows. What the simplified board has above its modes, from 1.5 kHz up, is an element per segment and a
+network (ADR-0002 5). The third direction gets such an element by the same rules, with an endless plate's ratio between the two directions
+(appendix, section 6).
 
 The roadmap had counted only the small angle at which a string presses on the bridge (one degree), which passes on a sixtieth of the pull. On
 our board the tipping passes on far more. A pull along the string at A0's place is heard 4 to 16 dB more softly than the same pull up and
@@ -474,7 +482,12 @@ place; no small steps for the motion along) · ADR-0006 2.4 (no cap), 6 ($c$ is 
   measured the sum of the two tones, in proportion to the product of their powers. They think the wood's share may be as large as the
   strings', or larger. They went no higher than 150 Hz, so this says nothing about the region above 400 Hz, where the strings' own are
   strongest. A later abstract of the same group puts the strings' share well below the rest. No law for the wood is known, so none is
-  proposed. A recording of our own could tell how much is missing (Q6).
+  proposed. The recorded Steinway leaves room for it on the lowest key, where 12 dB are missing, and hardly any on C2 from 1 to 2 kHz.
+- **Too much metal above 2 kHz,** by 14 to 17 dB on C2 and C3 against that recording. I have not found the reason. The bridge's own weight,
+  which the simplified board leaves out, moves these tones by 2 dB at most. Greater losses along the strings take the lower tones down as
+  well. A bridge that passes on an eighth of the pull above 2 kHz takes 3 to 10 dB off, which is not enough either (`n27_bridge.py`,
+  `n28_losses.py`, `n29_highs.py`). A slower hammer makes them weaker too, on C3 by 12 dB at 2 m/s, and how fast the recorded hammers were
+  nobody knows. So what the table in 6.2 adds above 2 kHz is probably too much, and milestone 10 has to fit it.
 - **The bridge's answer along the strings** (6): the right size, not more, until milestone 10 computes the body. The prototype adds to that:
   it takes the losses of the board and the strings that hold it one by one. Between 1 and 8 kHz that makes the top's give along the strings up
   to 0.6 dB too small, and what is heard of a pull along up to 1.8 dB too loud. So the gains in the table of 6.2 are that much too large at
@@ -504,6 +517,8 @@ everything proposed here. One key on the whole soundboard, two microphones at 2.
 
 ## 14. The questions
 
+Q1, Q2, Q3 and Q8 wait for you. Q4, Q5, Q7 and Q9 change nothing one could hear and were settled on 2026-12-23, each with (a).
+
 **Q1. Shall strings move along themselves, with the full coupling and exact books?** (a) Yes, *recommended*: A0 to D6 get 840 partials along
 their length; the uneven tension acts back on the partials; every step's energy closes to $10^{-10}$. It adds a line to the mode
 discretization (4.3). (b) One way only: a tenth of the cost, but C3 comes out up to 12 dB too loud above 4 kHz, and no energy balance. (c) Not
@@ -525,9 +540,8 @@ have to be summed over points along the string, at several times the cost.
 **Q5. Shall milestone 8 try cymbals with this method?** (a) Yes, *recommended*. The plan for the spike stays: it is compared by ear with the
 simple cymbal, and T16 decides. (b) Leave milestone 8 to choose its method.
 
-**Q6. Go ahead without first measuring how much of the phantom partials the wood makes?** (a) Yes, *recommended*: what the strings make
-follows from their data and is right whatever the wood adds. The measurement (all strings damped, a shaker on the bridge) can come with the
-recordings of milestone 10. (b) Measure first (an option of the roadmap): it needs a grand, a shaker and a quiet room.
+**Q6** asked whether to measure first how much of these tones the wood makes. It fell away on 2026-12-23: a recorded grand has them about as
+strong as our strings make them where it matters most (2).
 
 **Q7. Shall the plan carry section 4.6's settings for live playing?** (a) Yes, off by default, *recommended*. (b) No: live and offline always
 compute the same.
