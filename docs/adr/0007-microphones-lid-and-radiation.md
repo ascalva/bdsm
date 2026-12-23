@@ -706,9 +706,9 @@ DESIGN.md has carried this text since 2026-12-23. The line numbers are those of 
 | 502 | "stereo, and four optional stereo outputs for the microphone pairs" | Q5 |
 | 521, 623, 627 | the board tool writes the modes' shapes over the board's face; the core gets `output/mic_stage` and an FFT; a new tool `air` holds the solver and the builder | Q1 |
 | after 540 | a row "Microphone stage, piano: 2, 4, 8 microphones" with "41, 58, 103 % of a core" | Q1 |
-| after 587 | a row T26, microphone stage: section 9's tests | Q1 |
-| 599, M4 | scope adds: "the microphone stage (ADR-0007): eight microphones, eight kinds, listed places, four lid states, the strings' own sound, four pair outputs"; done: "T26 passes" | Q1-Q5 |
-| after 599 | a step M4b, "Free placement": the solver in the builder, any place, any lid angle; done when T26's test 8 passes for a new place and a new angle | Q2 |
+| after 587 | a row T31, microphone stage: section 9's tests (T24 to T30 are the strings', ADR-0006 and ADR-0009) | Q1 |
+| 599, M4 | scope adds: "the microphone stage (ADR-0007): eight microphones, eight kinds, listed places, four lid states, the strings' own sound, four pair outputs"; done: "T31 passes" | Q1-Q5 |
+| after 599 | a step M4b, "Free placement": the solver in the builder, any place, any lid angle; done when T31's test 8 passes for a new place and a new angle | Q2 |
 | 605, M10 | "lid and mic radiation" becomes "the mics' filters for the FEM body and case" | Q2 |
 
 ADR-0003 (4.9 and requirements 6, 8, 9 and 10) and ADR-0004 (questions 4 and 10) speak of weights per mode for the

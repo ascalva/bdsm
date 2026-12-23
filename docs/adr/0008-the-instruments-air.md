@@ -512,7 +512,7 @@ DESIGN.md has carried this text since 2026-12-23. The line numbers are those of 
 | 316, with ADR-0015's addition | "Air loading lowers the low modes ..." becomes "The weight of the air outside is folded into the head's modes by the Python tools, less the part that the ball of outer air at the head brings; from that ball come the head's loss into the air and the push on its neighbours (ADR-0015). Bending stiffness raises the high modes, a correction per mode from the same tools." | Q2 |
 | 324, two-head drums | "each head's volume port (only m = 0 modes move net volume) connects to the cavity compliance" becomes "each head joins the enclosed air by one port per shape of the air at the head" | Q2 |
 | 371, kit air | as in ADR-0015 | — |
-| after 587 | a row T27, the instrument's air: section 9's tests | Q1, Q2 |
+| after 587 | a row T32, the instrument's air: section 9's tests | Q1, Q2 |
 | 599, M4 | scope adds: "a board table for each of the four lid states (ADR-0008)" | Q1 |
 | 602, M7 | "cavities" becomes "air banks and the air joint (ADR-0008)" | Q2 |
 
