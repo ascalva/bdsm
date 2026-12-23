@@ -608,6 +608,17 @@ jobs:
           done
           auval -v "$type" "$subtype" "$manufacturer"
           scripts/pluginval.sh "$dest/PM Piano.component" --output-dir build/pluginval-logs
+      # The same validators with the plugin's threads on (ADR-0003 9.1's P6 row): in its test mode every
+      # block is played by exactly N threads, and after each run its own report must show them at work. The
+      # rules that protect the audio thread let it play alone with the same samples, so a validator would
+      # pass a plugin whose threads never started (scripts/validate_threads.sh).
+      - name: The validators with threads on
+        run: |
+          set -- vst3 "$ARTEFACTS/VST3/PM Piano.vst3"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            set -- "$@" au "$HOME/Library/Audio/Plug-Ins/Components/PM Piano.component"
+          fi
+          scripts/validate_threads.sh build/thread-reports "$@"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -618,6 +629,7 @@ jobs:
             ${{ env.ARTEFACTS }}/AU/
             ${{ env.ARTEFACTS }}/Standalone/
             build/pluginval-logs/
+            build/thread-reports/
 
   # The plugin-layer tests (tests/plugin, T5 for processBlock) under RealtimeSanitizer with
   # clang 20, as in the rtsan job: processBlock runs inside a [[clang::nonblocking]] host
