@@ -71,6 +71,7 @@
 #include "t21/candidates.hpp"
 #include "t21/driver.hpp"
 #include "t21/records.hpp"
+#include "t21/run_check.hpp"
 #include "t21/scene.hpp"
 #include "t21/scenes.hpp"
 
@@ -80,16 +81,13 @@ using pm::ClusterTestAccess;
 using pm::Status;
 using pm::t21::Event;
 using pm::t21::EventKind;
+using pm::t21::kSanitized;
 using pm::t21::Length;
+using pm::t21::precision_name;
 using pm::t21::ReferenceStepper;
 using pm::t21::RunConfig;
 using pm::t21::RunReport;
 using pm::t21::SceneEntry;
-
-template <class T>
-const char* precision_name() {
-  return std::is_same_v<T, float> ? "float" : "double";
-}
 
 // ===========================================================================================================
 // T21's scenes, on against off
@@ -170,9 +168,11 @@ RunReport against_off(const SceneEntry<T>& e, Length length, std::uint64_t seed,
   return pm::t21::run_lockstep<T>(make(Mode::off, nullptr), make(mode, &stats), cfg);
 }
 
+/// Every scene of T21's library, on against off, plain and audited: at the quick length, or under a sanitizer
+/// (CI's asan job is a debug build, more than 25 times slower) at the TSan cut, as T21's own checks.
 template <class T>
 void library_on_off() {
-  const pm::t21::Sizes z = pm::t21::sizes_from_env(false, false);
+  const pm::t21::Sizes z = pm::t21::sizes_from_env(kSanitized, false);
   REQUIRE(z.error.empty());
   int with_keys = 0;
   for (const SceneEntry<T>& e : pm::t21::library<T>()) {
@@ -1796,7 +1796,8 @@ TEST_CASE("live set: the scenes its mutants must fail", "[live][random][M25a][M2
 /// A certificate is good for 2^15 steps at most (its margin allows for that much rounding), and is renewed at
 /// half its age: at rest for longer, a key stays out.
 TEST_CASE("live set: a rest longer than a certificate lasts", "[live][random][rest]") {
-  const Coverage cov = random_hammers<double>(4, 80000, pm::Cluster<double>::LiveSet::on, nullptr, Run::rest);
+  const Coverage cov =
+      random_hammers<double>(kSanitized ? 1 : 4, 80000, pm::Cluster<double>::LiveSet::on, nullptr, Run::rest);
   CHECK(cov.renewed > 0);
 }
 
