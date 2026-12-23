@@ -186,3 +186,4 @@ inline constexpr std::size_t kSharingGranule = 128;
 #define PM_ALWAYS_INLINE [[gnu::always_inline]] inline
 #define PM_NOINLINE [[gnu::noinline]]
 #endif
+// a trial of ci.yml, never merged
