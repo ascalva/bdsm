@@ -1,14 +1,40 @@
 #pragma once
-// Plugin state (spec map B27): JSON written and read in the plugin layer, schema-versioned,
-// with migrations. One object:
+// -- Plugin / state: what a saved project holds, and how an old one is brought up to date -------------------
+// OBJECT:    the form of a plugin's saved state, a JSON object with a schema name, and the step that every
+//            loaded state goes through first: migrate_state(), which rewrites a state of an older schema
+//            into the current one, one StateMigration at a time.
+// INVARIANT: a state that migrate_state() accepts names the current schema, after at most as many steps as
+//            there are migrations; a schema that no chain of migrations leads from is refused, and so is a
+//            chain that loops, one step later: it always ends.
+// ENFORCED:  test: test_plugin.cpp's "Plugin state: migrations bring an older schema to the current one"
+//            (a step, a refusing step, an unknown schema, a loop), "PM Piano: the state is JSON schema 1 and
+//            restores every host parameter" and "PM Piano: a state it cannot read changes nothing" (the
+//            callers' side: a refused state is thrown away).
+// SEE:       engine_processor.hpp (EngineProcessor::state_json and load_state_json, which write and read
+//            it); piano_plugin.hpp (PM Piano's schema); pm/engine/params.hpp (the IDs and their values);
+//            DESIGN.md, "Plugin shell and hosts"; ADR-0002 8.3, row B27.
 //
-//   {"schema": "pm-piano-state/1",            the plugin's current schema (PluginInfo)
-//    "scene":  "builtin:grand-placeholder/1", the built-in scene (M3 has one; M4 loads scenes)
-//    "params": {"output_gain_db": -6.0, ...}, plain values of the host parameters, by stable ID
-//    "meta":   {}}                            preset metadata, kept as it was loaded
+// A host keeps a plugin's state inside the project, as bytes it does not look into, and hands them back when
+// the project is opened, perhaps years later and to a newer version of the plugin. So the state says what it
+// is, and in words: one JSON object.
 //
-// A state with an older schema goes through the plugin's migrations, one step per schema,
-// before anything reads it; a schema no migration chain reaches is rejected.
+//   {"schema": "pm-piano-state/1",            what the rest means: the plugin's name for this form
+//    "scene":  "builtin:grand-placeholder/1", the instrument it was saved with (one so far: not read back)
+//    "params": {"output_gain_db": -6.0, ...}, the host parameters' values, in their own units, by stable ID
+//    "meta":   {}}                            a preset's own notes, kept as they were loaded
+//
+// Why plain values and not a host's normalized ones. They can be read by a person, and by anything else that
+// knows the parameter table; and they keep their meaning if a slider's range should ever have to change.
+//
+// Changing the form later. A new form gets a new schema name, and a migration from the last one: a function
+// that rewrites the object in place. Loading then goes through the chain, so that only the newest form is
+// ever read:
+//
+//   schema 1  --migration-->  schema 2  --migration-->  schema 3 = the current one
+//
+// Not here: reading and writing the parameters, and "changes nothing" for a refused state: the caller
+// (load_state_json) works on a copy it has just parsed and applies it only when all of it is good. The
+// engine never sees a state: the core knows no JSON.
 
 #include <span>
 #include <string_view>
@@ -17,22 +43,23 @@
 
 namespace pm::plugin {
 
-/// One migration step: rewrites a state object of schema `from` in place so that it reads as
-/// schema `to` (migrate_state() then sets "schema" to `to`). Returning false rejects the state.
+/// One migration step, from one schema to the next. Static data: a plugin lists its steps in its PluginInfo.
 struct StateMigration {
-  std::string_view from;
-  std::string_view to;
+  std::string_view from;  ///< the schema it takes, e.g. "pm-piano-state/1"
+  std::string_view to;    ///< the schema it makes of it (migrate_state() writes the name)
+  /// Rewrites a state of schema `from` in place so that it reads as schema `to`. False refuses the state.
   bool (*apply)(juce::DynamicObject& state) = nullptr;
 };
 
-/// Brings `state` to schema `current` through `migrations`, in as many steps as needed. True
-/// when its "schema" is `current` at the end. False for a missing or non-string schema, a
-/// schema no migration starts from, a migration that rejects the state, or a chain longer
-/// than `migrations` (a cycle); the state may then be partly migrated, so callers discard it.
+/// Brings `state` to the schema `current` through `migrations`, in as many steps as it takes, in any order
+/// they are listed. True when its "schema" is `current` at the end. False for a missing schema or one that is
+/// not a string, a schema no migration starts from, a migration that refuses the state, or more steps than
+/// there are migrations (a loop). The state may then be partly migrated: the caller throws it away. For the
+/// thread a host loads a state on, never the audio thread: it allocates.
 [[nodiscard]] bool migrate_state(juce::DynamicObject& state, std::string_view current,
                                  std::span<const StateMigration> migrations);
 
-/// A UTF-8 string_view as a juce::String.
+/// A string_view in UTF-8 as a juce::String (for the tables' names and IDs). Allocates.
 [[nodiscard]] juce::String to_juce(std::string_view s);
 
 }  // namespace pm::plugin
