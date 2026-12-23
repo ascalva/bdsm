@@ -184,6 +184,8 @@ partial of a string or a chosen mode of a head. What is tuned is the key as it s
 median key and 2.6 at worst, with this plan 0.2 and 1.3.
 
 - Default: A4 = 440, equal temperament, octaves stretched by the strings' own inharmonicity (A0 -12.7 cents, C8 +44.8).
+- The strings of a unison are uneven, 1.5 cents between the highest and lowest string of a triple on average, as a tuner leaves them. You
+  decided it by ear the same day: +1, 0 and -1 cent on every key sounded like a flanger on loud chords.
 - While notes ring, a retune keeps the modes' masses and the bridge's matrix, and the mass at the string's end gives way. A good half of one
   core while every string moves, on any board; one plan serves from two octaves down to an octave up.
 - Scales far from the strings (more than 300 cents) get strings that follow the pitch. MTS-ESP by its client's two source files, in the
