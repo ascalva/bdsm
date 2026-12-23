@@ -308,8 +308,9 @@ halo, and above 1.5 kHz its 16 segments know nothing of each other.
 ### 4.4 How large is that?
 
 *For the ear.* In listening tests with synthesized plucked strings, changes of the decay time by 25 to 40% went
-unnoticed (Järveläinen and Tolonen, [JAES 2001](https://www.aes.org/e-lib/browse.cfm?elib=10173); only its abstract
-could be read here). Below 10 kHz the live board stays at least five times below that for 95 of 100 partials.
+unnoticed (Järveläinen and Tolonen, [JAES 2001](https://www.aes.org/e-lib/browse.cfm?elib=10173), whose limits
+Lehtonen and others quote as 75 and 140% of the true time; Appendix D has their paper). Below 10 kHz the live board
+stays at least five times below that for 95 of 100 partials.
 
 *Against what we don't know.* The full board's own data are placeholders until a body is computed (ADR-0010) and
 measured. Two of the choices behind them show how much is open: the glue between bridge and board, for which ADR-0004
@@ -719,12 +720,14 @@ threads and a quiet Mac, takes at most 14.4 µs a sample (15.8 with ADR-0016; 7.
    strings' law?** Today's placeholders let the notes die too fast, on every board (Appendix D). Two numbers, taken
    from published measurements, make that better. A quarter of the strings' own loss brings a single string near what
    was measured, on every board. A plate seven times as stiff in bending, at the same weight, gives all three boards
-   the right number of modes below 1 kHz. It lengthens the simplified board's notes three to five times. On the live
-   and the full board it nearly doubles them below C4 and changes little above. It also takes a quarter of the work
-   off the live board's threads. Not every note gains: on the live board A4 and C6 fall faster than today. You
-   approved today's data (ADR-0002 B18), and every reference render and check value with a board or a string in it
-   would be made anew once. This question does not depend on the others. *Choices:* both numbers; only the strings';
-   today's data until the computed ones. *I recommend both.*
+   about as many modes below 1 kHz as real ones have. It lengthens the simplified board's notes three to five times.
+   On the live and the full board it nearly doubles them below C4 and changes little above. It also takes a quarter of
+   the work off the live board's threads. Beside a real concert grand today's notes ring 0.6 to 0.7 times as long over
+   their first six seconds, with both numbers 1.1 to 1.4 times. Not everything gains: on the live board A4 and C6 fall
+   faster than today, and on the live and the full board partials above 400 Hz ring too long until ADR-0006's law
+   comes. You approved today's data (ADR-0002 B18), and every reference render and check value with a board or a
+   string in it would be made anew once. This question does not depend on the others. *Choices:* both numbers; only
+   the strings'; today's data until the computed ones. *I recommend both.*
 
 ## Appendix A: derivations
 
@@ -950,30 +953,42 @@ take 14.3 µs, not 25.4. And the accurate form, which the study did not time, is
 
 This is question 6. It concerns all three boards, not only the live one.
 
-**What was measured on real pianos.** Four kinds of numbers can be read. Most are from uprights; what I found for
-grands are mainly curves in papers.
+**What was measured on real pianos.** Five kinds of numbers can be read.
 
 - *One string alone.* The fundamental of a single string of E♭4 fell at first by about 8 dB a second, then by less
   than a quarter of that ([Weinreich, KTH lecture](https://www.speech.kth.se/music/5_lectures/weinreic/motion.html)).
-  The first part is the up-down motion, the second the sideways one.
+  The first part is the up-down motion, the second the sideways one. A string of 28 cm between two fixed ends, without
+  a piano, lost 3.7 dB a second in its first partial at 810 Hz, its supports' share included
+  ([Ege and Chaigne 2007](https://arxiv.org/abs/1101.4511)).
 - *Whole notes.* On a small upright the sound fell by 20 dB in 3.8 s (C3), 3.4 (D3), 1.7 (C4), 3.3 (D4), 3.5 (F♯4),
   0.7 (G4) and 2.3 (A4): 2.7 s on average, with large differences between neighbors
   ([Wogram, KTH lecture](https://www.speech.kth.se/music/5_lectures/wogram/decay.html)).
+- *Two pianos, note by note.* Cheng, Dixon and Mauch
+  ([2015](https://webspace.eecs.qmul.ac.uk/s.e.dixon/pub/2015/ChengDixonMauch-ICASSP2015-Decay.pdf)) measured how fast
+  1,511 partials of all 88 notes of a recorded piano fall between 0.2 and 2.2 s after the strike. Lehtonen and others
+  ([2007](https://aaltodoc.aalto.fi/server/api/core/bitstreams/45796fb4-439f-4994-9353-c554f63d304c/content)) laid a
+  straight line through the first six seconds of five notes of a Yamaha concert grand. The second table below puts our
+  boards through both procedures.
 - *The bridge's impedance*, the inverse of its mobility: about 1,000 kg/s on average between 100 Hz and 1 kHz
   (Wogram); 1,000 to 2,000 at the bridge near a rib (Giordano, who found 600 to 700 on the panel between the ribs,
   away from the bridge); 800 computed for another upright (Ege and Boutillon). All as reviewed in
   [Ege and Boutillon 2012](https://ar5iv.arxiv.org/html/1210.5688) and
-  [their second paper](https://ar5iv.arxiv.org/html/1210.5109).
-- *How many modes a board has.* That upright's board has 0.05 to 0.06 per hertz below 1 kHz. On a concert grand's bare
-  board modes 1, 2, 3 and 8 lie at 49, 67, 89 and 184 Hz
-  ([Conklin, KTH lecture](https://www.speech.kth.se/music/5_lectures/conklin/howdoes.html)).
+  [their second paper](https://ar5iv.arxiv.org/html/1210.5109). All of these are uprights. A concert grand's bridge is
+  harder to move: Conklin's curves at E2 and C6, drawn again in the first of the two papers, lie on average at 2,500
+  to 3,600 kg/s between 200 Hz and 1 kHz (read off the figures).
+- *How many modes a board has.* That upright's board has 0.05 to 0.06 per hertz below 1 kHz. Concert grands have more:
+  0.07 to 0.08 computed for a Steinway D ([Boutillon and others 2012](https://arxiv.org/abs/1210.3948)), 0.1 counted
+  up to 350 Hz on a Fazioli F278, its board glued into the rim but without strings
+  ([Corradi and others 2017](https://miccoli.faculty.polimi.it/preprints/soundboard-20160727.pdf)). The Fazioli's
+  modes 1, 2, 3 and 8 lie at 43, 46, 61 and 104 Hz, those of another concert grand's bare board at 49, 67, 89 and 184
+  Hz ([Conklin, KTH lecture](https://www.speech.kth.se/music/5_lectures/conklin/howdoes.html)).
 
 **What our boards do** (`data/stiffer.py`, `data/full_stiff.py`; the full board today with its two bounds for the
 glue, with the new plate with the first; notes struck at velocity 75, computed partial by partial):
 
 | | Impedance at the bridge, G2 to B4, 100 Hz to 1 kHz | Modes per hertz below 1 kHz; the eighth mode | One string, C3 to B4, median: up-down, sideways | Whole notes, time to fall by 20 dB, median of the octaves from C2, C3, C4 and C5 |
 | --- | --- | --- | --- | --- |
-| **Measured** | about 1,000 kg/s | 0.05 to 0.06; 184 Hz | 8 dB/s, under 2 (E♭4 only) | C3 and D3 3.8 and 3.4 s; C4 to A4 0.7 to 3.5 s, on average 2.3 |
+| **Measured** | about 1,000 kg/s on uprights, 2,500 to 3,600 on a concert grand | 0.05 to 0.06 on an upright, 0.07 to 0.1 on concert grands; 104 and 184 Hz | 8 dB/s, under 2 (E♭4 only) | C3 and D3 3.8 and 3.4 s; C4 to A4 0.7 to 3.5 s, on average 2.3 |
 | Simplified board, today | 410 | 0.16; 76 Hz | 16, 6.7 | 0.6, 0.6, 0.3, 0.1 s |
 | ... with the strings' number only | the same | the same | 13, 3.1 | 0.8, 0.6, 0.4, 0.1 s |
 | ... with both numbers | 1,010 | 0.061; 183 Hz | 5.1, 1.4 | 4.1, 1.6, 1.0, 0.5 s |
@@ -987,11 +1002,29 @@ seven measured ones by a factor of 5. The quick calculation of the notes agrees 
 dB over the first second from C2 to C6. Where a curve is flat its times can come out too long, by up to 78%
 (`data/validate.py`).
 
+Beside the two pianos that were measured note by note (`data/decays88.py`, `data/lehtonen.py`; 1 means like the real
+piano):
+
+| | First two seconds: how fast the partials below 1.6 kHz fall | First six seconds: how long whole notes ring; how long their first partials |
+| --- | --- | --- |
+| Simplified board, today | 1.5 | 0.58; 0.74 |
+| ... with both numbers | 0.91 | 1.06; 1.37 |
+| Full board, today | 0.94 | 0.59; 0.68 |
+| ... with both numbers | 0.60 | 1.15; 1.27 |
+| ... with the new plate and the strings' law of ADR-0006 | 0.86 | 1.11; 1.28 |
+
+Today a note is gone after 0.6 to 0.7 of the time it should take, on both boards. With the two numbers it takes 1.1 to
+1.4 times as long as it should, which is nearer. On the simplified board the first two seconds come right as well. On
+the full board, and so on the live one, the partials then fall too slowly in these two seconds, above all from 400 Hz
+on. A real string loses clearly more the higher the partial, which today's formula hardly knows and ADR-0006's law
+does. The ratios are good to about 20%: the engine's own sound files fall 1.1 to 1.2 times as fast as this quick
+calculation says (`data/decays88_wav.py`).
+
 So the two numbers do different things. The strings' number brings one string near what was measured, on every board.
-The plate brings the impedance and the number of modes there, and with them the length of the simplified board's
-notes. On the live and the full board it lengthens the notes below C4 and changes little above. Not every note gains.
-In the engine's renders with both numbers A4 falls by 20 dB in 0.30 s on the live board, where it takes 0.62 today,
-and C6 in 0.16 instead of 0.27; C3, C4 and E♭4 take two to four times as long as today.
+The plate brings the impedance and the number of modes near those of real boards, and with them the length of the
+simplified board's notes. On the live and the full board it lengthens the notes below C4 and changes little above. Not
+every note gains. In the engine's renders with both numbers A4 falls by 20 dB in 0.30 s on the live board, where it
+takes 0.62 today, and C6 in 0.16 instead of 0.27; C3, C4 and E♭4 take two to four times as long as today.
 
 The board also pulls the loud part of a note off pitch. On the simplified board 90 of 100 keys lie within 28 cents
 today and within 13 with both numbers, on the full board within 14 and 8 (`data/pitch.py`).
@@ -1000,9 +1033,9 @@ today and within 13 with both numbers, on the full board within 14 and 8 (`data/
 
 1. *The plate has too many modes.* Our placeholder is a rectangle of 2.1 by 1.45 m with weak ribs. A grand's board
    fills about two thirds of that, and its ribs make it some 90 times as stiff across the grain as the bare panel,
-   where our data say 10. So ours has almost three times as many modes per hertz as a real board, and every partial
-   finds one that takes its energy. On a real board many partials of the lower notes fall between two modes, where the
-   bridge hardly moves, and those notes sing.
+   where our data say 10. So ours has one and a half to three times as many modes per hertz as real boards, and every
+   partial finds one that takes its energy. On a real board many partials of the lower notes fall between two modes,
+   where the bridge hardly moves, and those notes sing.
 2. *The simplified board has no bridge.* It lets the strings press on the bare plate. The bar of maple makes the full
    board two to three times harder to move at the same place (ADR-0004 4.6).
 3. *The strings lose too much by themselves.* The table gives a string of E♭4 an own loss of 4.8 dB a second (its
@@ -1015,21 +1048,27 @@ today and within 13 with both numbers, on the full board within 14 and 8 (`data/
 **The correction**, two numbers until better data come:
 
 - **The plate seven times as stiff in bending**, at the same weight (its three moduli; the panel's give in shear
-  stays). This one number makes up for the weak ribs and the large rectangle together. It brings the impedance, the
-  number of modes and the first modes to what was measured: on the simplified board modes 1, 2, 3 and 8 then lie at
-  43, 62, 88 and 183 Hz. The simplified board keeps its form, with 81 modes up to 1.5 kHz instead of 227; that is what
-  fits the measured density, where ADR-0002's B18 asked for 200 to 300. The table of the full and the live board is
-  made anew with it.
+  stays). This one number makes up for the weak ribs and the large rectangle together. It brings the impedance and the
+  number of modes to what was measured on uprights, and the first modes near Conklin's: on the simplified board modes
+  1, 2, 3 and 8 then lie at 43, 62, 88 and 183 Hz. A concert grand has more modes and yet a bridge that is harder to
+  move; no single factor gives both, and ADR-0010's computed board comes closer. The simplified board keeps its form,
+  with 81 modes up to 1.5 kHz instead of 227. That fits an upright's density, a concert grand would have 110 to 150,
+  and ADR-0002's B18 asked for 200 to 300. The table of the full and the live board is made anew with it.
 - **The strings' $b_1$ a quarter**: 1.2 dB a second for E♭4, between the air's share and Weinreich's limit, and 54 s
-  for C4's fundamental. ADR-0006, being written, proposes a law from the wire itself for M4, which gives 60 s. For the
-  wound strings of the bass nothing measured was found, so there the quarter is a guess; ADR-0006's law would let them
-  ring longer still. Only that law will also mend the bass's highest partials, which ring too long today.
+  for C4's fundamental. The measurements leave room between a quarter and a half: Weinreich's string and the first 20
+  dB of a note ask for a quarter or less, the string without a piano and the Yamaha's tails for something between the
+  two (`data/strings_number.py`). With a half, notes would be 5 to 35% shorter. I take the quarter because ADR-0006's
+  law, which comes from the wire itself and is proposed for M4, gives C4's fundamental almost the same, 60 s. For the
+  wound strings of the bass I found no measurement without the piano, so there the quarter is a guess. On the full
+  board C2 then rings 1.2 to 1.6 times as long as the Yamaha's, and with ADR-0006's law 1.3 to 1.8 times. Only that
+  law will also mend the bass's highest partials, which ring too long today.
 
 *What stays wrong.* In the octave from C4 whole notes still fall two to three times as fast as on Wogram's upright.
 The measurements do not fit each other there either: three strings that start together fall three times as fast as
 one, so Weinreich's 8 dB a second would make 24 for the note, and Wogram's five notes fell by about 9. And by
 ADR-0010's computation a board with real ribs has more modes above 2 kHz than the corrected plate, because its panel
-moves between them. Both are ADR-0010's matter.
+moves between them. Both are ADR-0010's matter. The partials above 400 Hz that ring too long on the live and the full
+board are ADR-0006's.
 
 **What a yes changes.** A dated note at ADR-0002's row B18 and at the strings' table; the defaults in `board_standin`
 and `piano_tables.cpp`; every reference render and check value with a board or a string in it, made anew once.
