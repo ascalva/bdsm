@@ -49,12 +49,12 @@ forces of our passage and with the board moving in the same way both times (`for
 
 | The passage, with the correction against without | 250 Hz | 500 Hz | 1 kHz | 2 kHz | 4 kHz | the whole sound |
 | --- | --- | --- | --- | --- | --- | --- |
-| 20 cm over the strings, long stick | 0 dB | −2.8 | −5.7 | −3.1 | −0.1 | −2.7 |
-| 25 cm outside the rim, long stick | 0 dB | −3.2 | −6.7 | −3.5 | −0.1 | −3.0 |
-| 2 m from the rim, long stick | 0 dB | −3.4 | −6.1 | −2.9 | −0.1 | −3.6 |
-| the same place, short stick | 0 dB | −3.5 | −6.5 | −3.1 | −0.1 | −3.7 |
-| the same place, lid off | 0 dB | −2.3 | −6.2 | −3.3 | −0.1 | −4.3 |
-| the same place, lid shut | 0 dB | −2.3 | −5.6 | −3.0 | −0.1 | −2.2 |
+| 20 cm over the strings, long stick | 0 dB | −2.8 | −5.7 | −3.0 | −0.1 | −2.7 |
+| 25 cm outside the rim, long stick | 0 dB | −3.3 | −6.7 | −3.4 | −0.2 | −3.1 |
+| 2 m from the rim, long stick | 0 dB | −3.4 | −6.2 | −2.8 | −0.1 | −3.6 |
+| the same place, short stick | 0 dB | −3.6 | −6.6 | −3.1 | −0.1 | −3.8 |
+| the same place, lid off | 0 dB | −2.5 | −6.3 | −3.2 | −0.1 | −4.4 |
+| the same place, lid shut | 0 dB | −2.4 | −5.7 | −2.9 | −0.1 | −2.2 |
 
 The engine counts vertical forces and motions downwards, away from the strings, so $\phi_n$ enters $G_n$ with the
 opposite sign when it comes from the engine's table. $h_r$ of the ADR's section 4.3 is the inverse transform of $T_r$.

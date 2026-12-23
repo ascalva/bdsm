@@ -92,11 +92,11 @@ Audio thread (compiled plan, solved every sample)
     -> Exciters (hammer, stick, hand, brush, reed, lips, jet, bow, audio)
     <-> Junction solver (all port efforts within the sample; Newton on active contacts)
     <-> Resonators via ports (modal banks: strings, heads, plates, bars, bores, board)
-    -> Radiation and mics (per-mode weights per mic; lid, delays, air absorption)
+    -> Radiation and mics (bridge forces filtered by each mic's transfers; lid, rim, floor, travel time, air absorption)
     -> Outputs (stereo and multi-outs; safety limiter)
 ```
 
-Each sample, resonators predict their free flows, the junction solver sets every port effort within the same sample, and the efforts are applied. Exciters feed efforts into the solver; resonators radiate to the mics.
+Each sample, resonators predict their free flows, the junction solver sets every port effort within the same sample, and the efforts are applied. Exciters feed efforts into the solver; the output stage takes the ports' forces, or the modes' motion, to the mics.
 
 ## Numerical core contract
 
@@ -229,8 +229,8 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 
 - Each string's bridge end is a boundary port at its own landing point on the bridge, with two axes: vertical, and horizontal along the string's $\hat h$. The bridge is part of the board's modal body (an explicit beam on the stand-in; a meshed body in the FEM board at M10), so each port's weights are the body's motion at the string's cap point (ADR-0004). Each string's coupling to its port is compensated for the bilinear rule's frequency warping, as the dampers' ports are, so every partial keeps its physical loss to the bridge and its physical pull from it.
 - Per sample the host system has two rows per string (468 for 234 strings, plus rim rows at M10). Its inverse belongs to the plan. Tensions and dampers leave it alone (ADR-0013, ADR-0016). Tension automation needs no recompile as long as every string's end keeps some mass: as a rule from two octaves below the plan's tensions to an octave above. Beyond that, and once the strings have come to rest 200 cents away, a new plan lands unheard.
-- Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep every mode up to the top of the audio band (0.45 fs; a few thousand at 48 kHz, as many as the board's modal density gives), each coupled to the strings at their landing points and radiating to the mics (decided 2026-12-06). Board modes are Mindlin (thick-plate) modes until the FEM tables (M10) replace them. The omitted modes' residual compliance, plus the kept modes' static correction projected to stay passive (ADR-0005), is added at every rate; the mics' weights come from the near-field Rayleigh integral at the mic positions (ADR-0004). Port and mic weights are compensated for the bilinear rule's frequency warping.
-- Above about 1.5 kHz the modes overlap (each mode's bandwidth exceeds the spacing to the next), but every one is still carried as a mode: the board's own modes, not a statistical stand-in, load the bridge and radiate, so the high band keeps the board's real spatial coupling. Decided 2026-12-06, replacing ADR-0002 question 6's high-band elements and feedback delay network; the design and its cost are in ADR-0004. Until the full board runs in real time, the plugin keeps the simplified board (16 bridge segments, high-band elements and feedback delay network) for live playing; offline renders use the full board by default (ADR-0004, amended 2026-12-22).
+- Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep every mode up to the top of the audio band (0.45 fs; a few thousand at 48 kHz, as many as the board's modal density gives), each coupled to the strings at their landing points and radiating to the mics (decided 2026-12-06). Board modes are Mindlin (thick-plate) modes until the FEM tables (M10) replace them. The omitted modes' residual compliance, plus the kept modes' static correction projected to stay passive (ADR-0005), is added at every rate; the mics' weights come from the near-field Rayleigh integral at the mic positions (ADR-0004) until M4; from M4 on the mics hear the board through the filters of ADR-0007. Port and mic weights are compensated for the bilinear rule's frequency warping.
+- Above about 1.5 kHz the modes overlap (each mode's bandwidth exceeds the spacing to the next), but every one is still carried as a mode: the board's own modes, not a statistical stand-in, load the bridge and radiate, so the high band keeps the board's real spatial coupling. Decided 2026-12-06, replacing ADR-0002 question 6's high-band elements and feedback delay network; the design and its cost are in ADR-0004. Until the full board runs in real time, the plugin keeps the simplified board (16 bridge segments, high-band elements and feedback delay network) for live playing; offline renders use the full board by default (ADR-0004, amended 2026-12-22). From M4 the mics hear the full board through ADR-0007's filters whichever board carries the strings, and the simplified board's delay network is no longer mixed into the output.
 - Wood type: precomputed tables per material (Sitka spruce, European spruce, maple, mahogany, aluminum, glass, carbon fiber) and a morph control that runs through versions prepared between neighboring tables (ADR-0014).
 
 **Case and action noise**
@@ -240,10 +240,13 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 
 **Lid and mics**
 
-- Each board and case mode has radiation weights per mic position, precomputed offline from the FEM mode shapes (Rayleigh integral), plus a distance delay and air-absorption filter.
-- Mic positions: player, hammers, tail, under, room pair; user-movable on a grid with interpolation.
-- Lid states: open, half-stick, closed. Each has its own weight set and lid-reflection delay; closed adds a lowpass and a cavity resonance.
-- Outputs: stereo plus optional per-mic outs.
+From M4 on (ADR-0007; until then two mics with a pair of weights per mode, ADR-0004):
+
+- A mic reads the air's pressure and velocity at its place; its pattern and direction are mixtures of these four signals, its kind two curves over frequency. Eight mono mics, linked as four pairs, of eight kinds.
+- The mics hear the board through transfers from every string's landing place on the bridge, computed off the audio thread with the lid, the rim, the floor, the air's push on the board and its absorption (boundary elements by reciprocity below 2 kHz, geometry above, until the elements reach further), and applied by a one-way partitioned convolution whose delay lies within the travel time. The same filters carry the strings' own sound. The case's sound enters as further inputs.
+- Mic positions at M4: hammers, tail, open side, audience, player, under, each with a left, a middle and a right point; the lid and the floor for boundary mics, the board for contact mics; any place with M4b. No room: the mics hear the piano on a hard floor in the open.
+- Lid states: shut, short stick, long stick, off; any angle with M4b. A change of mic or lid fades in; no string or mode is touched (ADR-0008 adds what the lid does to the strings, and mics inside the shut case).
+- Outputs: stereo, plus four optional stereo outputs, one per mic pair.
 
 **Preparations**
 
@@ -289,7 +292,7 @@ Any assembly can use sidechain audio as its exciter with zero added latency. Wha
 - Input: 40 Hz high-pass, gain, soft limiter before injection.
 - Energy monitor: when total energy passes a ceiling, raise global damping briefly instead of clipping.
 - Output: safety limiter, transparent below -1 dBFS; above that each channel saturates smoothly toward a 0 dBFS ceiling, with no lookahead or latency. Built in M3, on every engine output (ADR-0002, question 9).
-- No FFT or lookahead anywhere in the audio path.
+- No lookahead anywhere in the audio path, and no FFT except in the one-way microphone stage, whose delay lies within the sound's travel time (ADR-0007).
 - Bus setup per plugin target: see Plugin shell and hosts.
 
 ## Percussion assembly
@@ -505,7 +508,7 @@ Four plugin targets share one core and one plugin template, so each keeps a stab
 
 | Target | Type | Inputs | Outputs |
 | --- | --- | --- | --- |
-| PM Piano | instrument | MIDI, stereo sidechain | stereo, optional per-mic outs |
+| PM Piano | instrument | MIDI, stereo sidechain | stereo, and four optional stereo outputs for the microphone pairs |
 | PM Kit | instrument | MIDI and MPE, sidechain | stereo, optional per-drum and per-mic outs |
 | PM Winds | instrument | MIDI and MPE, sidechain | stereo |
 | PM Resonator FX | audio effect | stereo audio plus MIDI | stereo |
@@ -525,6 +528,7 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 
 - Environment: uv, Python 3.12, scikit-build-core with pybind11 for the `pmcore` module.
 - `tools/fem`: scikit-fem modal analysis of plates, membranes, bars and shells (the piano board: Reissner-Mindlin shells with orthotropic transverse shear and rotary inertia that keep their membrane degrees of freedom, ribs and the bridge as bodies; ADR-0004). Writes frequencies, damping, mode shapes sampled on port grids (for the piano board, at each string's cap point), and radiation weights.
+- `tools/air`: the air round the piano by boundary elements (lid, rim, floor) and straight lines above, and the builder of the microphones' filters, which also needs the board's mode shapes over its face (ADR-0007).
 - `tools/impedance`: transfer-matrix bores with tone holes and radiation; vector fitting (scikit-rf or in-house) with passivity enforcement.
 - `tools/calibrate`: partial tracking on reference recordings, fitting f0, B, per-partial decay and two-stage decay per note. Use permissively licensed sources (for example the Salamander Grand Piano, CC-BY) or your own recordings.
 - `tools/render`: `pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]`, plus spectrogram and partial plots.
@@ -544,6 +548,7 @@ The piano sets the budget: about 18.8k string modes plus 300 board and case mode
 | --- | --- |
 | Piano, typical playing | 25% |
 | Piano, pedal down, dense ff | 70% |
+| Microphone stage, piano: 2, 4, 8 microphones | 41, 58, 103% (ADR-0007) |
 | Kit, full | 40% |
 | Winds, 8 voices | 15% |
 | Per-sample working set | reported per scene and rate (ADR-0003); it sets how many participants and clusters a scene needs; it is not a limit on the model |
@@ -591,6 +596,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T20 | Golden renders | feature vectors of reference scenes stay within tolerance across commits |
 | T21 | Thread-count invariance | renders, final states, audits and the per-sample double intermediates bit-identical to the serial reference for 1, 2, 3, 4, 6 and 8 threads and random row assignments, on a scene list each piano step extends |
 | T22 | Mode anchors | per table and rate: static-anchored modes' poles bit-identical to pole matching and their static compliance within 1e-12 of the physical one; resonance-anchored modes, their weights scaled by sqrt(1 + (T Omega_n / 2)^2) with Omega_n the pole design's mapped frequency, with a peak conductance sigma T / tanh(sigma T) times the continuous mode's peak within 1e-9, every mode to 0.45 fs; synthetic elements' and overdamped physical elements' resistance, stiffness and mass within 1e-12 (T1's T60 holds on such an element's real poles with abs(s) T / 2 up to 0.17; it has no resonance for T1's frequency); the static compliance within 1e-12 at every port pair of each bank whose modes are all static-anchored or whose port spring carries the static correction (to the projection's reported residual where it binds), while banks whose ports are resonance-anchored or plain with no such spring are tested by their per-mode closed forms; against the same modal model, every entry (i, j) of a static-anchored bank's mobility matrix, driving points and transfers, within its closed-form bound at every drive frequency up to 0.45 fs (u = omega T / 2 for a drive at angular frequency omega), sum over modes of (1 - u/tan u + sigma_n T u (1/sin^2 x_n - 1/x_n^2)) times abs(w_in w_jn) times the modulus of the mode's continuous mobility per unit weight, plus (tan u/u - 1) omega abs(C_ij) for its spring's compliance C (verified on grids for loss factors 0-1.5, not proven), and every other bank's mobility per third-octave band within its measured threshold, its own discrete prediction above about 8 kHz at 48 kHz; longitudinal components' transfers within 1.01 times their inertia limit 1 - (x_k/tan x_k)^2 (x_k = omega_k T / 2 with T one step at the rate the component is designed at: 1/fs, or 1/(K fs) when sub-stepped at K), and on the nonlinear string (M8), per key and band below 4 kHz, their force at the bridge without the Kirchhoff-Carrier term within 1 dB above its predicted complex error against a static-anchored reference at 4 times the components' design rate (2 times at a 96 kHz host), read at the host's sample instants, each component's inertia ratio (x_k/tan x_k)^2 at its design rate over the reference's carried through the reference's own per-component forces; time-stepped responses equal to the closed-form discrete mobility to 1e-9; every port spring positive semidefinite at plan time; Craig-Bampton components S > 1e-6 M_bb; T3 holds (ADR-0005); tables fitted together: the poles bit-identical, no level negative, the static part within 1e-6, the levels within 1.5 dB rms of the table up to its last resonance (ADR-0015) |
+| T26 | Microphone stage | ADR-0007 section 9: the stage against the direct sum of exact responses, the FFT, patterns, proximity and kinds, the strings' own sound, the first sound to the sample, changes of pattern, place and lid under a held chord without a click, the pair outputs, threads, the solver of the air and its energy balance, cost |
 
 ## Milestones
 
@@ -602,13 +608,14 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M1 Modal core | ModalBank (pole-matched bilinear), Port (flow\_free, Y0, apply, energy), rigid and spring-damper junctions, Craig-Bampton boundary port, energy audit harness, sleep and wake | T1, T2, T4, T5 pass; modes per sample per core published in PROGRESS.md |
 | M2 Contact and first string | Hunt-Crossley contact (discrete gradient plus Newton), hammer exciter, stiff string with two polarizations, one bridge segment on a lumped board, telemetry taps, analysis tools | T3, T6, T7 pass, and T8 on a single string; velocity-ladder renders and spectrograms in artifacts/ |
 | M3 Piano v0 | 88 keys with unisons, dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in, the strings coupled at their landing points, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
-| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, piano-string tension modulation | T10 passes; tension automation in Live without clicks |
+| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, piano-string tension modulation; the microphone stage (ADR-0007): eight microphones, eight kinds, listed places, four lid states, the strings' own sound, four pair outputs | T10 and T26 pass; tension automation in Live without clicks |
+| M4b Free placement | the solver of the air in the builder: a mic anywhere, any lid angle, wide diaphragms (ADR-0007) | T26 passes for a new place and a new lid angle |
 | M5 Resonator mode | piano injection modes, PM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
 | M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |
 | M7 Percussion v0 | membranes, cavities, tension modulation, sticks, beaters and hands, snare wires, hi-hat, linear cymbal fallback, kit air, mic matrix, PM Kit target, GM map, MPE | T13, T14, T15 pass |
 | M8 Cymbal spike | nonlinear modal core and high-frequency wash, compared blind against the fallback | T16 passes, or an ADR keeps the fallback |
 | M9 Winds | transfer-matrix bores and vector fitting, reed, lip and jet exciters, breath control, legato, voice pool, organ, brass spike, PM Winds target | T17 passes |
-| M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; lid and mic radiation; calibration pipeline; phantom partials | calibrated piano meets the targets its ADR sets |
+| M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; the mics' filters for the FEM body and case; calibration pipeline; phantom partials | calibrated piano meets the targets its ADR sets |
 | M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit and winds, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
 
 ## Repo layout, conventions and CI
@@ -626,11 +633,11 @@ pm-engine/
       junctions/           linear, contact, gap, distributed, cluster_solver
       graph/               scene schema, compiler, plan, state store
       control/             params, smoothing, mod matrix, midi and mpe, tuning
-      output/              radiation and mic matrix, safety limiter, energy monitor
+      output/              microphone stage and its FFT, radiation and mic matrix, safety limiter, energy monitor
       assemblies/          piano, kit, winds, organ scene builders
     src/
   bindings/python/         pybind11 module pmcore
-  tools/                   fem, impedance, calibrate, render, analysis (Python)
+  tools/                   fem, air, impedance, calibrate, render, analysis (Python)
   plugin/                  JUCE targets: piano, kit, winds, resonator_fx
   tables/                  small committed .pmt tables and metadata
   scenes/                  reference JSON scenes for tests and renders
