@@ -220,6 +220,109 @@ does not have, for M7's and M9's ADRs to build on. None of the piano's notes cha
 - Numbers: a reed on three tubes within 0.2 cent of 768 kHz (one sample late: 1 to 11 cents); of 6000 pairs of drums, at rest and loud, none
   gains energy (with losses from tables 40% of the loud ones do); 1200 contacts in 7 rounds, 13 at most.
 
+### ADR-0012 (accepted 2026-12-23): a better soundboard for live playing
+
+[docs/adr/0012-live-board.md](adr/0012-live-board.md): a third soundboard, between the simplified one that
+plays live today and the full one of ADR-0004, which is too slow to play. You approved it on 2026-12-23,
+all six questions as recommended: "and i approve the remaining questions you had". It is a design; nothing
+in it is built. Branch `adr/0012`, from `main`. The evidence is in that worktree's `artifacts/adr0012/`
+(gitignored); its `INDEX.md` names the script behind every number.
+
+- **What it is.** Below 10 kHz it keeps every mode of the full board, with its exact frequency and decay. The
+  bridge's motion is carried by 140 shared points, and each string reads the smooth curve between them at its
+  own place. Above 10 kHz each key gets 32 modes of its own that stand for the sum of the many. Together that
+  is 9% of the full board's arithmetic.
+- **How close it is** to the full board made from the same table: below 10 kHz a partial's decay time is typically
+  right to 1% (95 of 100 to 5%), a third octave's level to 0.4 dB, and the pedal's halo to 0.2 dB. The simplified
+  board misses by 47 to 63%, by 1.7 to 6 dB and by up to 39 dB.
+- **What it costs.** A prototype outside the engine takes 17.3 and 18.5 µs a sample (of 20.8) on seven cores of
+  a busy M2 Pro, and 16.2 and 15.9 on four cores with the simplified board. The strings of the whole piano are
+  still too slow for either; with the fastest ones tried so far the live board would miss its limit by 2 to 3 µs
+  (an estimate). The full board can never run live on this Mac: its modes need 418 billion multiply-adds a
+  second, and all eight performance cores make at most 170.
+- **The answers.** (1) The live board is an approximation made for live playing. The full board stays the
+  reference and the offline default, the simplified board the lighter choice. (2) The thick plate, from the full
+  board's table. (3) A string may hang on up to four shared points and on its key's own modes, which changes the
+  port contract of ADR-0001 3.4. (4) New projects start with the simplified board; once the live one has passed
+  its tests, you decide with the measurements whether it becomes the default. (5) It is built in M3 after P4, in
+  two halves. The table tool comes with the full board, whose work has begun; the half that serves only live
+  playing waits until the strings are fast enough. M3 is complete without it. (6) New data, next point.
+- **New data for every board and string (question 6),** until ADR-0010 computes a real board: the plate seven
+  times as stiff in bending at the same weight, and a quarter of the strings' own loss `b1`. You: "on the prelude,
+  today then new, the second newer version sounds significantly better to my ears". They reach `main` in one change
+  of their own (`m3/piano-data`), together with every reference. Until then figures say which data they use; the
+  ones above are the old data's.
+- **DESIGN.md amended** in the acceptance commit with the ADR's Appendix B: L228 and L230 (the three boards), L229
+  (the stand-in's plate is seven times as stiff as spruce; a minor change, approved under your permission of that day), L547
+  and T5 (a second group of workers has a wake of its own), L552 (how the live board's sums and its second group of
+  threads stay exact), T23 (Live board) after T22, the M3 row, and four lines that had been out of date since
+  ADR-0004: L163, L191, L203 and L661.
+- **Older ADRs amended** by dated notes: ADR-0001 3.4; ADR-0003 1.1, 2.1, 2.2, 4.1 to 4.3, 4.10, 5.3, 5.5, 5.7, 8,
+  9.1, 12 and 15.3; ADR-0004 1.1, 1.2, 2, 4.6, 5.3, 6.10, 10, 11 and 12 (Q6); ADR-0005 4.3.
+- **Not changed yet.** CLAUDE.md's sentence on waking workers, and its copy in DESIGN.md (L732), change only when
+  the second group of threads is built; you will be asked for the exact wording then. The two corrections of the
+  full board's spring that this ADR found (DESIGN.md L71, ADR-0004 3.3, ADR-0005 5.4 and risk 12) come with the
+  full board's own work.
+- **Checked** in three rounds by eight reviewers (physics, numerics, numbers against their logs, a reader), whose
+  findings and what became of them are in `artifacts/adr0012/review/`. Then the papers behind question 6 were read,
+  and the boards compared note by note with two real pianos.
+- **Renders to listen to:** `artifacts/adr0012/renders/listen/` (C2, C4, C6, C7, C8 and a chord with the pedal, each
+  on the simplified, the live and the full board, with spectrograms; `README.md` has the numbers) and its folder
+  `data/` (five notes and a chord with the old and the new data). In the worktree of `m3/piano-data`,
+  `artifacts/m3/piano/adr0012/passage_today.wav` and `passage_proposed.wav`: the first eleven bars of Bach's Prelude
+  in C with both sets of data.
+- Tests, on this branch with `main` f335858 in it: `ctest --preset dev` 973/973 (one of them skipped),
+  `uv run pytest` 904 passed and 5 skipped. Docs only, so no benchmark.
+
+**ADR-0006 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): the strings
+of M4. Its loss law comes first and by itself, in M3's table of strings.
+
+### ADR-0006 (accepted 2026-12-23): the piano's strings (milestone 4)
+
+[docs/adr/0006-piano-strings.md](adr/0006-piano-strings.md), with its proofs and derivations in
+[docs/adr/0006-derivations.md](adr/0006-derivations.md): what a string of the piano becomes at M4. You answered all seven
+questions as recommended on 2026-12-23, the losses (Q2) after you had heard the Prelude with three sets of them; the constants
+are those that come nearest to two measured pianos ("go with accuracy then"). Documents only: no code; ctest and pytest have
+nothing to say about them. Three rounds of checks by readers who had not written it, and a comparison of its numbers with the
+outputs after the data had changed, are recorded beside the evidence, in `artifacts/adr0006/` (gitignored; its `INDEX.md` says
+which script makes which number).
+
+- **What it decided:**
+  - *The string stretches* (Q1). At every sample its tension follows its own motion, in a form that keeps the energy exactly
+    and has one solution. At fortissimo a note starts up to 16 cents sharp and settles; in a long tail the balance between
+    the string's two directions shifts, in the first partial by up to 6 dB. The force has weights of its own in the mode
+    discretization, and a loud string is an exception in the port contract: its flows are not affine.
+  - *The losses* (Q2): air, bending, heat flow, crystal defects, the winding and the ends, from the string's geometry, its
+    tension and four constants (20,000; 3e-4; 5e-5; 1e-8 m/N), instead of `b1 + b2 omega^2`. The largest change to the ear:
+    notes ring longer, and grow darker as they ring.
+  - *The partials* have a thin rod's frequencies (Q3) and go up to 16 kHz on every key, 22,998 in all instead of 18,300 (Q4;
+    ADR-0016 adds one more for each string and direction);
+    a limit stays as a plan-time setting for live playing, off by default.
+  - *The hammer's blow* takes ADR-0005's resonance anchor (Q5), which closes that ADR's question 5. Over the 88 keys the
+    partials' levels are then off by 0.59 dB rms instead of 0.93, and the small steps of a blow go from 82 to 71.
+  - *A soft string drops the force* below 1e-4 T0^2 / c of energy (Q6), at most 0.2 cent.
+- **Its numbers, from a prototype in C++** (one key, its hammer and the board, 48 kHz against 192 kHz, 6 m/s): the glide within
+  0.14 cent on ten keys from A0 to C8, no step off by more than 5e-11 of the note's energy, a lossless key's energy within
+  2.9e-9 over ten seconds (T2 allows 1e-7), and no failed step in 1,000 random scenes and 2,000 of the worst kind. Against an
+  exact model of the wire, eight keys: the first partial's glide within 0.1 cent.
+- **What it costs** (M2 Pro, µs per sample of 20.8, one thread and four): all partials 6.8 and 1.9; ten loud notes ringing 4.7
+  and 1.9; the same ten while their hammers touch 30.0 and 9.1. Estimates of the finished engine from the prototype's kernels.
+- **What lands when** (its section 12): the loss law first, in M3's table of strings; then, at M4, five branches: the table's new
+  fields with the rod's frequencies and all partials, the blow's anchor, the force on the serial step, the keys with small
+  steps and the dampers, the threads.
+- **DESIGN.md amended** with its section 11: the mode discretization, the port contract, the global nonlinearities, the piano's
+  strings, the schedule, the partials' number, M4's row, one risk, the reading list, tests T2, T3, T4, T6, T10, T21 and T22,
+  and four new tests, T24 to T27. ADR-0001, ADR-0002, ADR-0003 and ADR-0005 carry dated notes.
+- **To listen to** (`artifacts/adr0006/audio/`; each file has the note as today, a pause, then the note after the change):
+  `A0_ff_all.wav`, `C2_ff_all.wav`, `C3_ff_all.wav`, `C4_ff_all.wav`, `C5_ff_all.wav`, `C7_ff_all.wav`, `A0_mf_all.wav` and
+  `C4_mf_all.wav` with everything; `C3_ff_1_stretch.wav` with the force alone, `C4_ff_2_loss.wav` with the losses alone.
+- **Beside a recorded Steinway B** (University of Iowa, 23 single notes, not in the repository): its loud notes glide too, by 0.15 to
+  1.1 cents more than its medium ones on seven keys from C2 to C5, as hammers of 1.4 to 3.4 m/s make ours glide. Its shimmer asks for
+  the uneven wires of section 6.
+- **Open:** the loss constants, which rest on one wire measured by itself and on two pianos, and which are fitted again once the
+  soundboard is right above 1.6 kHz (ADR-0010); how much of the glide a string loses that slides over its pins; what a chord's blow
+  costs now that ADR-0016's extra partial comes with it.
+
 ### ADR-0005 (accepted 2026-12-07): modes driven away from their poles
 
 [docs/adr/0005-modes-away-from-poles.md](adr/0005-modes-away-from-poles.md): what a pole-matched
