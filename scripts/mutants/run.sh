@@ -5,7 +5,7 @@
 # mutant_NAME, or of the core's source it changes, compiled into mutant_NAME in place of the core's own:
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
 #   test_executor.cpp; P3.3's to P3.5's: t21/test_t21_mutants.cpp; P2's, M25a to M26, of the live set:
-#   test_live_set.cpp, whose runs are of one thread). Each must fail the checks named for it,
+#   test_live_set.cpp; the quiet keys', M27a to M28: test_quiet_keys.cpp; both of one thread). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
 #   twin's bits; the watchdog) and under ThreadSanitizer. Five of them run again on real clusters, several in
 #   one job (P3.5; t21/test_t21_joint_mutants.cpp: the rows NAME_joint, the same patches in binaries of
@@ -147,6 +147,9 @@ ROWS=(
   "M25b|dev|[M25b]|1|the serial step, its live set on against off|an idle contact stays out though the rows have moved past its certificate, before the step or in it"
   "M25c|dev|[M25c]|1|the serial step, its live set on against off|an idle contact stays out of a solve whose forces move the rows past its certificate"
   "M26|dev|[M26]|1|the serial step, its live set on against off|an idle contact's compression frozen (the tail's d += dd left out)"
+  "M27a|dev|[M27a]|1|the serial step, the predicate beside the certificate|a quiet key's certificate that forgets how its strings may grow"
+  "M27b|dev|[M27b]|1|the serial step, one key beside its double|a quiet key's contact above its floor goes unseen"
+  "M28|dev|[M28]|1|the serial step, one key beside its double|a quiet key's relation formed ahead stands over its damper's commit"
   "W1|dev|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|begin_block's wake without the sleeper check (D6a)"
   "W1|tsan|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|(the same)"
   "W2|dev|[W2]|2 (the worker held before it counts itself; the caller between its read and its store)|BlockPool<SpinWait> and OfflinePool, with hold points|the sleepers read before the word's store, the hold point between the two (D6b)"
