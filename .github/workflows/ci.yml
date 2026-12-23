@@ -43,6 +43,37 @@ defaults:
     shell: bash
 
 jobs:
+  # Whether a run needs the Mac jobs. GitHub has few Macs, and their jobs wait longest: on 2026-12-23 many waited
+  # 40 minutes and then got none. So a pull request that changes documents alone leaves them out: files under
+  # docs/, and Markdown files at the top. One other file, or any doubt (no merge commit of this very head, an
+  # empty list, an error in this job), and they run, as they do on every push to main and every night. The Linux
+  # jobs run always: they check the documents too.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      macs: ${{ steps.decide.outputs.macs }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2 # a pull request's merge commit and its two parents
+      - name: Do the Mac jobs run?
+        id: decide
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          macs=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$(git rev-parse HEAD^2)" = "$HEAD_SHA" ]; then
+            list="$RUNNER_TEMP/changed"
+            git diff --no-renames --name-only HEAD^1 HEAD > "$list"
+            files=$(grep -c . "$list" || true)
+            documents=$(grep -cE '^(docs/.+|[^/]+\.md)$' "$list" || true)
+            echo "This pull request changes $files files, $documents of them documents:"
+            cat "$list"
+            if [ "$files" -gt 0 ] && [ "$documents" = "$files" ]; then macs=false; fi
+          fi
+          echo "The Mac jobs run: $macs"
+          echo "macs=$macs" >> "$GITHUB_OUTPUT"
+
   lint:
     runs-on: ubuntu-24.04
     steps:
@@ -69,15 +100,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Apple silicon only: no Intel Mac runs this work (PROGRESS.md open question 27).
-          - { name: macos-arm64, os: macos-15, preset: release }
           - { name: linux-clang, os: ubuntu-24.04, preset: dev, cxx: clang++-18 }
           - { name: linux-gcc, os: ubuntu-24.04, preset: dev, cxx: g++-14 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
-    steps:
+    steps: &build_test_steps # the Mac's too, in the next job
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
@@ -138,6 +167,22 @@ jobs:
           echo "ulimit -r: $(ulimit -r)"
           build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[fifo],[class]"
           build/${{ matrix.preset }}/tests/cpp/test_worker_pool "[fifo]"
+
+  # The same on a Mac, if the run needs one (changes above). Apple silicon only: no Intel Mac runs this work
+  # (PROGRESS.md open question 27).
+  build-test-mac:
+    name: build-test (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.macs != 'false' }}
+    strategy:
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-15, preset: release, cxx: "" } # "": the runner's own compiler
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps: *build_test_steps
 
   sanitizers:
     name: sanitizers (${{ matrix.shard }}/3)
@@ -261,6 +306,8 @@ jobs:
   # headers are newer than macOS 15's library. RealtimeSanitizer does not intercept macOS's __ulock_wake,
   # so mutant W8 is the Linux job's. No JUCE here.
   macos-pools:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.macs != 'false' }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -419,12 +466,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     # A few minutes normally; the limit ends a deadlocked thread test instead of the
     # 6-hour default.
     timeout-minutes: 20
-    steps:
+    steps: &python_steps # the Mac's too, in the next job
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja (Linux)
@@ -442,6 +489,18 @@ jobs:
         with:
           name: renders-${{ matrix.os }}
           path: artifacts/
+
+  # The same on a Mac, if the run needs one (changes above).
+  python-mac:
+    name: python (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.macs != 'false' }}
+    strategy:
+      matrix:
+        os: [macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps: *python_steps
 
   # pmcore built as the float configuration (PM_FLOAT), in its own environment and build tree,
   # and the fast pytest suite against it. Linux only; the python job covers the default (double)
@@ -530,15 +589,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos, os: macos-15 }
           - { name: linux, os: ubuntu-24.04, cc: gcc-14, cxx: g++-14 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
+    env: &plugins_env
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       ARTEFACTS: build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo
-    steps:
+    steps: &plugins_steps # the Mac's too, in the next job
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
@@ -618,6 +676,20 @@ jobs:
             ${{ env.ARTEFACTS }}/AU/
             ${{ env.ARTEFACTS }}/Standalone/
             build/pluginval-logs/
+
+  # The same on a Mac, if the run needs one (changes above).
+  plugins-mac:
+    name: plugins (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.macs != 'false' }}
+    strategy:
+      matrix:
+        include:
+          - { name: macos, os: macos-15, cc: "", cxx: "" } # "": the runner's own compilers
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env: *plugins_env
+    steps: *plugins_steps
 
   # The plugin-layer tests (tests/plugin, T5 for processBlock) under RealtimeSanitizer with
   # clang 20, as in the rtsan job: processBlock runs inside a [[clang::nonblocking]] host

@@ -121,6 +121,51 @@ struct ClusterTestAccess {
   static int job_run_phases(const Cluster<T>& c) noexcept {
     return c.job_run_phases_;
   }
+  /// What c's last step did not compute for the contacts outside its live set, filled in as the loops over
+  /// every contact leave it (Cluster::complete_idle_contacts), so that a record holds the same quantities
+  /// whichever contacts a step left out. No step reads them, so the cluster is not changed for the run.
+  template <class T>
+  static void complete(const Cluster<T>& c) noexcept {
+    const_cast<Cluster<T>&>(c).complete_idle_contacts();
+  }
+  // ---- the live set's bound (cluster_live.hpp), read by test_live_set.cpp
+  /// The sum of the rows' motion that the certificates are measured by, live_motion_ [m/s].
+  template <class T>
+  static double live_motion(const Cluster<T>& c) noexcept {
+    return c.live_motion_;
+  }
+  /// What the step's first look goes by: at most the least end of an idle key's certificate (live_least_).
+  template <class T>
+  static double live_least(const Cluster<T>& c) noexcept {
+    return c.live_least_;
+  }
+  /// The constants of the bound for term `term` of contact k (LiveReach); k is a contact of a key.
+  template <class T>
+  static const auto& live_reach(const Cluster<T>& c, int k, int term) noexcept {
+    return c.live_reach_[at(live_contact(c, k).first + term)];
+  }
+  /// The compression contact k, outside the live set, stays below: past it its key comes back (floor).
+  template <class T>
+  static double live_floor(const Cluster<T>& c, int k) noexcept {
+    return live_contact(c, k).floor;
+  }
+  /// The key that contact k is of (LiveKey: its certificate's ends).
+  template <class T>
+  static const auto& live_key(const Cluster<T>& c, int k) noexcept {
+    return c.live_keys_[at(c.key_of_contact_[at(k)])];
+  }
+  /// The live set's record of contact k, a contact of a key.
+  template <class T>
+  static const auto& live_contact(const Cluster<T>& c, int k) noexcept {
+    int i = live_key(c, k).first;
+    while (c.live_contacts_[at(i)].contact != k) ++i;
+    return c.live_contacts_[at(i)];
+  }
+  /// A cluster of a scene, whose parts are held const, to set its testing aids.
+  template <class T>
+  static Cluster<T>& mutable_cluster(const Cluster<T>& c) noexcept {
+    return const_cast<Cluster<T>&>(c);
+  }
   /// Bank b of c, to set its sleep in a test (KeyChord keeps its hammers to itself).
   template <class T>
   static ModalBank<T>* mutable_bank(Cluster<T>& c, int b) noexcept {
@@ -1037,6 +1082,7 @@ class RecordPlan {
     const int C = c.contacts();
     const int J = A::junctions(c);
     const int S_ = A::strings(c);
+    A::complete(c);  // phi and the contacts' telemetry, of the contacts outside the live set too
     s.i64("sample_time", c.sample_time());
     s.i64("tick", A::tick(c));
     s.i64("prepared", c.prepared() ? 1 : 0);

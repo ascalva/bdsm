@@ -1,6 +1,6 @@
 --- a/core/include/pm/resonators/string_layout.hpp
 +++ b/core/include/pm/resonators/string_layout.hpp
-@@ -837,9 +837,9 @@
+@@ -856,9 +856,9 @@
        const T* const b = block(g);
        const T* wp[P];
        for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
@@ -13,7 +13,7 @@
      }
      // 3. The unit's rows, in free_run's expressions.
      double* const fn = flow_now_.data() + g * pw;
-@@ -975,18 +975,18 @@
+@@ -994,18 +994,18 @@
      const T* const b = block(g);
      const T* wp[P];
      for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
@@ -27,13 +27,13 @@
 +      kernels::step_port_range<T, P, true>(n, a0, a1, b + column_at(P, kQ), b + column_at(P, kV),
 +                                           b + column_at(P, kNdk), b + column_at(P, kNcq), wp, h_[g], fe,
 +                                           next_free_.data() + g * pw, Blocks<P>{});
-       // 3. The fresh byte's one writer in the apply, the unit holding port 0 (an empty range [0, 0)
+       // 3. The marks' one writer in the apply, the unit holding port 0 (an empty range [0, 0)
        //    is not it): next_free holds once every unit is done.
-       if (a0 == 0 && a1 > 0) fresh_[g] = 1;
+       if (a0 == 0 && a1 > 0) fresh_[g] = kNextFree | kUntouched;
      } else {
        double out[P] = {};
 -      kernels::apply_port_range<T, P, false>(n, a0, a1, b + column_at(P, kV), wp, out, Blocks<P>{});
 +      kernels::apply_port_range<T, P, true>(n, a0, a1, b + column_at(P, kV), wp, out, Blocks<P>{});
        for (int a = a0; a < a1; ++a) fe[a] = out[a];
-       if (a0 == 0 && a1 > 0) fresh_[g] = 0;
+       if (a0 == 0 && a1 > 0) fresh_[g] = kUntouched;
      }

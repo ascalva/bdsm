@@ -98,9 +98,9 @@
 //
 // Serial, for now. process() steps the cluster on the calling thread. The parallel step's jobs (ADR-0003)
 // need the same per-sample work as hooks around a job's sample, which is how BridgeKey runs; the samples
-// between two ticks and events are already the job's length. Two things will slot in behind the calls made
-// here: the live set of contacts (ADR-0003 4.4: today every contact of a host-rate key is in the solver's
-// loops, which makes a chord slow, not wrong), and string sleep (ADR-0002 section 3).
+// between two ticks and events are already the job's length. A host-rate key whose hammer rests leaves the
+// cluster's loops with its contacts by itself (the live set, ADR-0003 4.4: cluster_live.hpp), so a chord
+// costs what its own keys cost. String sleep (ADR-0002 section 3) will slot in behind the calls made here.
 //
 // Not here: what a string, a felt, a damper or the board is (the files above); the parameters a host moves
 // while playing, smoothed (the engine facade's instrument, step A9); tuning (milestone 4).
