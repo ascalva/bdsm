@@ -5,7 +5,7 @@
 #            which names the commit and every file's SHA-256.
 # INVARIANT: `freeze` copies committed text only, never what stands in the working tree, and copies
 #            everything the roots include and the sources named after it, or nothing: an include it
-#            cannot find stops it. It empties the comparison's two lists of what was not frozen.
+#            cannot find stops it. It empties the comparison's three lists of what is not compared.
 #            `check` passes only if the folder's core/ and tests/ hold the manifest's files, each
 #            with its sum, and no other; where the commit is at hand, they are its files. It changes
 #            nothing.
@@ -36,13 +36,13 @@ missed, and the test program then does not link. T21's scene library is copied w
 that the reference builds its scenes with the code of its own time.
 
 When to freeze again. When T21 has a scene that the frozen code does not know, or one that has
-changed, or its records a new quantity: test_t21_frozen.cpp then names it in one of its two lists,
-which `freeze` empties. Freeze in a pull request of its own, from a merge into main. Each of those
-has passed the comparison with the old copy, so the old reference and the new one agree on all that
-was compared, and there the new freeze hides nothing. What stood in the lists was held against
-nothing meanwhile: hold it now, by two builds, of the commit that listed it and of the one you
-freeze (scripts/level0). In the pull request that changes the step a freeze would hide just what
-that one must show.
+changed, or its records a quantity that is new or has another meaning: test_t21_frozen.cpp then
+names it in one of its three lists, which `freeze` empties. Freeze in a pull request of its own,
+from a merge into main. Each of those has passed the comparison with the old copy, so the old
+reference and the new one agree on all that was compared, and there the new freeze hides
+nothing. What stood in the lists was held against nothing meanwhile: hold it now, by two builds,
+of the commit that listed it and of the one you freeze (scripts/level0). In the pull request
+that changes the step a freeze would hide just what that one must show.
 
 A change that is meant to alter the bits is the one exception: an approved Level-1 change, one of
 the discretization, or new default data (the copy has its own tables, and a scene built from the
@@ -77,10 +77,11 @@ ROOTS = ("tests/cpp/t21/driver.hpp", "tests/cpp/t21/scenes.hpp")
 INCLUDE_PATHS = ("core/include", "tests/cpp")
 SOURCES = "core/src"
 
-# The comparison, and its lists of scenes and quantities that have no frozen twin yet.
+# The comparison, and its lists of the scenes and quantities that have no frozen twin.
 COMPARISON = "tests/cpp/t21/test_t21_frozen.cpp"
+LISTS = ("kNotFrozenYet", "kNotRecordedYet", "kRecordedOtherwise")
 LIST = re.compile(
-    r"^(const std::vector<std::string_view> kNot(?:Frozen|Recorded)Yet =)\s*\{[^}]*\};",
+    rf"^(const std::vector<std::string_view> (?:{'|'.join(LISTS)}) =)\s*\{{[^}}]*\}};",
     re.MULTILINE,
 )
 
@@ -175,16 +176,14 @@ def manifest(commit: str, files: dict[str, bytes]) -> str:
 
 
 def without_lists(repo: Path) -> str:
-    """The comparison's text as it stands in the working tree, its two lists empty."""
+    """The comparison's text as it stands in the working tree, its three lists empty."""
     try:
         text = (repo / COMPARISON).read_text()
     except OSError as error:
         raise Refused(f"no comparison: {error}") from error
     text, lists = LIST.subn(r"\1 {};", text)
-    if lists != 2:
-        raise Refused(
-            f"{COMPARISON} has {lists} of its two lists, kNotFrozenYet and kNotRecordedYet"
-        )
+    if lists != len(LISTS):
+        raise Refused(f"{COMPARISON} has {lists} of its three lists: {', '.join(LISTS)}")
     return text
 
 

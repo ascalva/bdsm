@@ -4,7 +4,7 @@
 # INVARIANT: the folder of this tree is what its manifest says; a changed, missing or added file
 #            fails the check and is named; freezing the same commit twice writes the same bytes;
 #            what stands uncommitted in the working tree is never frozen; after a freeze the
-#            comparison's two lists of what is not frozen are empty.
+#            comparison's three lists of what is not compared are empty.
 # ENFORCED:  test (these), in `uv run pytest`.
 # SEE:       scripts/freeze_reference.py (its overview); tests/cpp/t21/test_t21_frozen.cpp (what the
 #            copies are for).
@@ -41,12 +41,15 @@ FILES = {
     "core/src/table_data.cpp": '#include "pm/table.hpp"\n',
     "core/src/tables.cpp": "",
     "core/src/other.cpp": '#include "pm/other.hpp"\n',
-    # The comparison, whose lists have an entry each, on one line and on several.
+    # The comparison, whose lists have an entry each, on one line, on several, and with a reason.
     fr.COMPARISON: """// ...
 const std::vector<std::string_view> kNotFrozenYet = {"a_new_scene"};
 const std::vector<std::string_view> kNotRecordedYet = {
     ".gained",
     ".gained_too"};
+const std::vector<std::string_view> kRecordedOtherwise = {
+    ".rate",  // no longer formed at rest
+};
 const std::vector<int> kNotOurs = {1};
 """,
 }
@@ -113,15 +116,16 @@ def test_a_freeze_empties_the_comparisons_lists(repo: Path) -> None:
         == """// ...
 const std::vector<std::string_view> kNotFrozenYet = {};
 const std::vector<std::string_view> kNotRecordedYet = {};
+const std::vector<std::string_view> kRecordedOtherwise = {};
 const std::vector<int> kNotOurs = {1};
 """
     )
-    # And this tree's comparison has the two, as the script looks for them.
+    # And this tree's comparison has the three, as the script looks for them.
     assert "kNotFrozenYet = {};" in fr.without_lists(REPO)
     # Without them nothing is copied either.
     before = copies(repo)
     commit(repo, {fr.COMPARISON: "", "core/include/pm/step.hpp": "// changed\n"})
-    with pytest.raises(fr.Refused, match="0 of its two lists"):
+    with pytest.raises(fr.Refused, match="0 of its three lists"):
         fr.freeze(repo, "HEAD")
     assert copies(repo) == before
 

@@ -395,8 +395,8 @@ platforms and compilers.
   IEEE (at the short length), audited and plain jobs mixed. Every recorded word of every sample is compared, and the final
   states. The two sides meet by name: whatever the frozen step records must still be there today, or the run does not
   start and says what is missing.
-- *Nothing is left out in silence.* A scene or a recorded quantity that is new since the freeze fails the test until it
-  is named in one of two lists; the next freeze empties them.
+- *Nothing is left out in silence.* A scene or a recorded quantity that is new since the freeze, or a quantity whose
+  meaning changed, fails the test until it is named in one of three lists; the next freeze empties them.
 - *The floating-point mode is held* (`driver.hpp`, so for Leg A too): both sides of a run step on one thread, so a step
   that leaves flush-to-zero on would change the other side's arithmetic with its own, and their bits would agree. The
   driver now looks at the control register after every job and fails the run of whoever changed it.
