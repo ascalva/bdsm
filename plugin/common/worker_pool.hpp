@@ -2,9 +2,9 @@
 // -- Plugin / Worker pool: the threads of one plug-in instance, from prepare to release --------------------
 // OBJECT:    WorkerPool<Groups>, what an instance runs its engine's jobs on: a real-time pool and an offline
 //            one (pools/), of which at most one is in use; the choice between them at each prepare; the
-//            participants each block may have; the watch over the calling thread's scheduling class; and a
-//            report of all of it. PoolReport, that report; NoGroups, the workgroups of a system that has
-//            none.
+//            participants each block may have; the user's choice of them, which may change while blocks run;
+//            the watch over the calling thread's scheduling class; and a report of all of it. PoolReport,
+//            that report; NoGroups, the workgroups of a system that has none.
 // INVARIANT: a choice made here never changes a sample, only who computes it and when; the real-time workers
 //            share a block only with a caller of their class, and the offline ones with an ordinary caller,
 //            as poll() last saw it (a test mode breaks this on purpose); a prepare on a real-time thread
@@ -28,7 +28,8 @@
 //
 //   the preparing thread    prepare(), release(): usually the message thread, never while a block runs
 //   the audio thread        begin_block(), next(), done(), push(): the host's, a different one at any block
-//   the message thread      poll(), report(): a timer's, 50 times a second until it has seen a caller, then 2
+//   the message thread      poll(), prefer(), report(): a timer's, 50 times a second until it has seen a
+//                           caller, then 2
 //
 // The first and the third share a lock, since a host may prepare on a thread of its own while the timer runs.
 // The audio thread takes none: what it reads of theirs is atomic, or was written before its first block.
@@ -51,7 +52,8 @@
 //
 // How many participants a block gets. next() takes the smallest of:
 //
-//   the plan's             the preference, or this machine's automatic number
+//   the user's             the preference, or this machine's automatic number: the plan's, or what prefer()
+//                          has made of it since
 //   the interval's width   what macOS recommends for the workers' workgroup
 //   the stall detector's   1 for a while after the audio thread waited too long for a worker
 //   the adaptive cap's     fewer, while workers come late or not at all (both: participation.hpp)
@@ -60,6 +62,11 @@
 // and 1 if the pool in use is not the one for this caller, or if the host has turned to a render to a file,
 // or back, without a prepare. Under "auto" the engine then takes fewer for a light block (engine.hpp: threads
 // on demand); a count the user set is taken as it is.
+//
+// The user's choice, read live (thread_settings.hpp: threads_read). prefer() takes a new one while blocks
+// run: it is one word that the audio thread reads at each block, so it holds from the next block on. It makes
+// and stops no worker. A choice below the workers made leaves some of them asleep; one above them gets all
+// there are, and the rest at the next prepare, which plans anew.
 //
 // The caller's class (ADR-0003 5.6). Participants wait for one another by spinning, so a worker of a lower
 // class than its caller would hold it up, and one of a higher class could starve it. The real-time pool's
@@ -180,8 +187,11 @@ struct WorkgroupReport {
 
 /// An instance's threads, as they are and since the last prepare (the overview's report). A plain value.
 struct PoolReport {
-  std::string format;                          ///< the plug-in format, as the front end names it
-  PoolPlan plan{};                             ///< the plan in force
+  std::string format;  ///< the plug-in format, as the front end names it
+  PoolPlan plan{};     ///< the plan in force, the last prepare's
+  int allowed = 1;     ///< participants a block may have by the user's choice: the plan's, or prefer()'s
+  int wanted = 1;      ///< and those that a prepare would plan for by the same choice
+  std::uint64_t changes = 0;                   ///< choices that prefer() took, ever
   TestPool::Mode test = TestPool::Mode::none;  ///< the test mode, if one is set
   bool rendering = false;                      ///< the host prepared for a render to a file
   bool refused = false;          ///< the engine refused the prepare or the pool: no pool, whatever the plan
@@ -210,7 +220,7 @@ struct PoolReport {
   std::uint64_t rested = 0;        ///< workers that sat a block out to rest, added up
   std::uint64_t wakes = 0;         ///< wakes by the audio thread
   std::uint64_t turned = 0;        ///< host blocks after it turned to a render, or back, without a prepare
-  std::uint64_t narrowed = 0;      ///< blocks for which macOS recommends fewer threads than the plan has
+  std::uint64_t narrowed = 0;      ///< blocks for which macOS recommends fewer threads than are allowed
   std::uint64_t short_grants = 0;  ///< blocks for which the process's budget had too few workers
   std::uint64_t stalls = 0;        ///< the stall detector's firings
   std::uint64_t lowered = 0;       ///< the adaptive cap's steps down
@@ -271,6 +281,9 @@ struct PoolReport {
   word("format", r.format.c_str());
   word("mode", name_of(r.test));
   number("asked", r.plan.asked);
+  number("allowed", r.allowed);
+  number("wanted", r.wanted);
+  number("changes", r.changes);
   word("pool", name_of(r.plan.pool));
   number("participants", r.plan.participants);
   flag("exactly", r.plan.exactly);
@@ -378,6 +391,10 @@ struct PoolReport {
     if (!now.serial && !now.unmatched && now.workers < now.plan.participants - 1) {
       say("the system gave fewer threads");
     }
+  }
+  if (now.changes != last.changes && now.prepares == last.prepares) {  // else the plan above has said it
+    say("threads: " + std::to_string(now.allowed) + " from now on, as the settings have changed" +
+        (now.wanted > now.allowed ? " (" + std::to_string(now.wanted) + " after the next prepare)" : ""));
   }
   if (now.unmatched && !last.unmatched) say("the system gives the workers no real-time class: one thread");
   if (now.class_failed > last.class_failed) say("a worker was refused the caller's class");
@@ -489,8 +506,10 @@ class WorkerPool {
     end_span();
     // 2. The settings and the plan. A caller that turned out ordinary counts as a render to a file.
     settings_ = read_settings();
+    machine_ = pools::read_topology();
     offline_host_ = info.offline;
-    plan_ = plan_for(settings_, pools::read_topology(), info.offline || ordinary_caller_);
+    plan_ = plan_for(settings_, machine_, info.offline || ordinary_caller_);
+    wanted_ = plan_.participants;
     active_.store(PoolKind::none, std::memory_order_relaxed);
     // 3. The pool in use, its workers new.
     if (plan_.pool == PoolKind::realtime) start_realtime(info);
@@ -552,8 +571,9 @@ class WorkerPool {
     const PoolKind active = active_.load(std::memory_order_acquire);
     if (active == PoolKind::none) return Choice{};
     const bool live = active == PoolKind::realtime;
-    int cap = std::min(plan_.participants, reachable(live ? realtime_.ready_mask() : offline_.ready_mask()));
-    const bool narrow = live && width_ > 0 && width_ < plan_.participants;
+    const Allowed allowed = allowed_.load(std::memory_order_relaxed);
+    int cap = std::min<int>(allowed.count, reachable(live ? realtime_.ready_mask() : offline_.ready_mask()));
+    const bool narrow = live && width_ > 0 && width_ < allowed.count;
     if (narrow) add(span_.narrowed);
     if (plan_.rules) {
       if (narrow) cap = std::min(cap, width_);
@@ -563,7 +583,7 @@ class WorkerPool {
     if (live && groups_.wants_stamps()) stamp(first_ ? entry_abs_ : abs_now());
     first_ = false;
     cap_ = cap;
-    return Choice{cap, plan_.exactly ? engine::Engine::Count::exactly : engine::Engine::Count::at_most};
+    return Choice{cap, allowed.exactly ? engine::Engine::Count::exactly : engine::Engine::Count::at_most};
   }
 
   /// That block of the engine is over: what it left goes to the rules and the report. `opened`: the engine's
@@ -608,6 +628,19 @@ class WorkerPool {
       given_ = caller;
     }
     return true;
+  }
+
+  /// The user's choice, read again while the instance plays (the overview). It is the settings' own again at
+  /// the next prepare. Nothing in a test mode, which has its own count.
+  void prefer(const ThreadPreference& choice) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (choice == settings_.threads || !plan_.rules) return;
+    settings_.threads = choice;
+    const PoolPlan plan = plan_for(settings_, machine_, false);  // the pool stays: only the count is asked
+    wanted_ = plan.participants;
+    allowed_.store(allowed_by(std::min(plan.participants, plan_.participants), plan.exactly),
+                   std::memory_order_relaxed);
+    ++changes_;
   }
 
   /// Everything the overview's report holds, now. Any thread but the audio thread.
@@ -656,6 +689,17 @@ class WorkerPool {
     Count raised{0};                          ///< -
     std::array<Count, kMostThreads> units{};  ///< Worker::units, by participant
   };
+
+  /// The user's choice as next() takes it: one word, so that a block has either the old one or the new.
+  struct Allowed {
+    std::int8_t count = 1;  ///< participants
+    bool exactly = false;   ///< in light blocks too
+  };
+  static_assert(std::atomic<Allowed>::is_always_lock_free);
+  /// The two of them, from the plan's types.
+  [[nodiscard]] static constexpr Allowed allowed_by(int count, bool exactly) noexcept {
+    return Allowed{static_cast<std::int8_t>(count), exactly && count > 1};
+  }
 
   /// One writer, so a load and a store do for a count.
   static void add(Count& c, std::uint64_t by = 1) noexcept PM_NONBLOCKING {
@@ -794,6 +838,7 @@ class WorkerPool {
     last_shared_ = 0;
     last_joined_ = 0;
     cap_ = 1;
+    allowed_.store(allowed_by(plan_.participants, plan_.exactly), std::memory_order_relaxed);
     turned_.store(false, std::memory_order_relaxed);
     for (Count* c : {&span_.host_blocks, &span_.blocks, &span_.full, &span_.together, &span_.absent,
                      &span_.late, &span_.rested, &span_.wakes, &span_.turned, &span_.narrowed,
@@ -818,6 +863,9 @@ class WorkerPool {
     const auto of = [](const Count& c) { return c.load(std::memory_order_relaxed); };
     r.format = format_;
     r.plan = plan_;
+    r.allowed = allowed_.load(std::memory_order_relaxed).count;
+    r.wanted = wanted_;
+    r.changes = changes_;
     r.test = settings_.test.mode;
     r.rendering = offline_host_;
     r.refused = refused_;
@@ -903,8 +951,11 @@ class WorkerPool {
   // offline_host_, which change only while it does not run.
   mutable std::mutex mutex_;                 ///< between prepare(), release(), poll() and report()
   std::string format_;                       ///< set_format()
-  ThreadSettings settings_;                  ///< the last prepare's settings
+  ThreadSettings settings_;                  ///< the last prepare's settings, with prefer()'s choice since
+  pools::Topology machine_;                  ///< the machine, as that prepare read it
   PoolPlan plan_;                            ///< and its plan
+  int wanted_ = 1;                           ///< PoolReport::wanted
+  std::uint64_t changes_ = 0;                ///< PoolReport::changes
   bool offline_host_ = false;                ///< the host prepared for a render to a file
   bool span_open_ = false;                   ///< between a prepare and the next, or the release
   bool ordinary_caller_ = false;             ///< the last caller seen of a live host was no real-time thread
@@ -922,6 +973,7 @@ class WorkerPool {
 
   // Between the message thread and the audio thread.
   std::atomic<PoolKind> active_{PoolKind::none};  ///< the pool the engine is bound to
+  std::atomic<Allowed> allowed_{Allowed{}};       ///< the participants by the user's choice
   std::atomic<bool> mismatch_{false};             ///< it is not the one for this caller
   std::atomic<bool> turned_{false};  ///< the host renders to a file now but prepared to play, or the reverse
   pools::CallerSlot caller_;         ///< who calls

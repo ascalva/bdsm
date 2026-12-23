@@ -56,9 +56,13 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
   <PROPERTIES><VALUE name="threads" val="off"/></PROPERTIES>
   ```
 
-  The plugin reads it whenever a host prepares it to play, and never writes it. The
-  environment variable `PM_PIANO_THREADS` comes before it. The count changes how long a
-  block takes, never a sample of the sound.
+  The plugin reads it whenever a host prepares it to play, and never writes it. If you want
+  a change to count at once, add `<VALUE name="threads_read" val="live"/>` beside it: the
+  plugin then also looks at the file twice a second while it plays. Fewer threads, or back
+  up to as many as it had, apply from the next block on; more than that wait until the host
+  prepares it again. The environment variables `PM_PIANO_THREADS` and
+  `PM_PIANO_THREADS_READ` come before the file. The count changes how long a block takes,
+  never a sample of the sound.
 - RealtimeSanitizer: `plugins-rtsan` (upstream clang 20 or newer as both C and C++
   compiler, for example `CC=/opt/homebrew/opt/llvm/bin/clang
   CXX=/opt/homebrew/opt/llvm/bin/clang++`) builds the tests but no plugin binaries, and
