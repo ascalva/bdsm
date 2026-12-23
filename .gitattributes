@@ -1,0 +1,3 @@
+# Copies of other files of this repository, checked by their sums (scripts/freeze_reference.py).
+tests/reference/core/** linguist-generated=true
+tests/reference/tests/** linguist-generated=true

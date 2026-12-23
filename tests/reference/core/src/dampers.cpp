@@ -1,0 +1,32 @@
+#include "pm/assemblies/dampers.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "pm/resonators/mode_design.hpp"
+
+namespace pm {
+
+DamperKeySpec default_piano_damper(int midi_note) noexcept {
+  const int note = std::clamp(midi_note, 21, 108);
+  DamperKeySpec d;
+  d.has_damper = note < 90;  // F#6 (90) to C8 (108) have none (B14)
+  const double t = static_cast<double>(std::min(note, 89) - 21) / 68.0;
+  d.position = fmadd(0.02, t, 0.12);
+  d.width_m = 0.015;
+  d.t60_s = 0.5 * std::pow(0.2, t);
+  return d;
+}
+
+double damper_c_for_t60(const StringPhysics& s, double position, double width_m, double t60_s) noexcept {
+  if (!(t60_s > 0.0) || !std::isfinite(t60_s) || !(width_m >= 0.0) || !std::isfinite(width_m)) return 0.0;
+  const double h = 0.5 * width_m / s.length_m;
+  if (!(position - h > 0.0) || !(position + h < 1.0)) return 0.0;
+  const double m = 0.5 * string_mu(s) * s.length_m;
+  const double w1 = span_averaged_weight(1, position, h);
+  const double extra = decay_from_t60(t60_s) - string_mode_decay(s, 1);
+  if (!(extra > 0.0) || !(w1 != 0.0)) return 0.0;
+  return extra * 2.0 * m / (w1 * w1);
+}
+
+}  // namespace pm

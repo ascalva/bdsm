@@ -18,18 +18,21 @@
 //     too, and so does a subnormal a float mode holds under flush-to-zero; NaNs of other payloads
 //     are listed apart and pass; a change after the last step fails there and in the final hashes;
 //   - the driver's rules: the lockstep buffer of 32 samples, jobs that never cross a tick, a
-//     stepper that skips a sample or miscounts its events, scenes that differ, and the sizes from
-//     the environment.
+//     stepper that skips a sample or miscounts its events, scenes that differ, a step that leaves
+//     the thread in another floating-point mode, and the sizes from the environment.
 // Each run prints its report, one line (the test log is the record).
 
 #include <algorithm>
 #include <bit>
+#include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,6 +40,8 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include "pm/rt/denormal.hpp"
 
 #include "rt_probe.hpp"
 #include "t21/driver.hpp"
@@ -707,6 +712,17 @@ void string_mode_subnormal(Scene<T>& s, const Injection<T>& inj) {
   *inj.found = true;
 }
 
+/// The thread left flushing subnormals, as by a guard that nobody closes; with arg 1, rounding toward zero.
+template <class T>
+void leave_mode(Scene<T>&, const Injection<T>& inj) {
+  alignas(pm::DenormalGuard) static std::byte never_closed[sizeof(pm::DenormalGuard)];
+  if (inj.arg == 0)
+    ::new (static_cast<void*>(never_closed)) pm::DenormalGuard;
+  else
+    std::fesetround(FE_TOWARDZERO);
+  *inj.found = true;
+}
+
 RunConfig injection_config(const char* scene, const char* precision) {
   RunConfig cfg;
   cfg.scene = scene;
@@ -1061,6 +1077,45 @@ TEST_CASE("t21 driver: the lockstep buffer, jobs and ticks", "[t21]") {
   // not straddle: [384, 400) and [400, 416).
   CHECK(r.jobs == 17);
   CHECK(r.shortest_job == 16);
+}
+
+// Claim: a step that leaves the thread in another floating-point mode fails its run, and the report names it,
+// though both sides then step in that mode and their records agree. So does a run that begins in one. After
+// the run the thread has its first mode again. Method: the wired key against itself; one side leaves
+// flush-to-zero on, or rounding toward zero, after sample 100.
+TEST_CASE("t21 driver: a floating-point mode left behind is found", "[t21]") {
+  const auto first_mode_again = [] {
+    CHECK_FALSE(pm::DenormalGuard::active());
+    CHECK(std::fegetround() == FE_TONEAREST);
+  };
+  for (const std::uint64_t mode : {0U, 1U}) {
+    INFO((mode == 0 ? "flush-to-zero" : "toward zero"));
+    if (mode == 0) {
+      const pm::DenormalGuard probe;
+      if (!pm::DenormalGuard::active()) continue;  // this build knows no such mode
+    }
+    bool found = false;
+    const Injection<double> leaves{100, true, &leave_mode<double>, mode, &found};
+    const RunReport cand = injected<double>("wired_key", leaves);
+    CHECK(found);
+    CHECK_FALSE(cand.ok);
+    CHECK((cand.samples.passed() || mode != 0));  // rounding shows in the job's last samples, flushing not
+    CHECK(contains(cand.failure, "the candidate left the thread in another floating-point mode"));
+    first_mode_again();
+    found = false;
+    const RunReport ref = injected<double>("wired_key", Injection<double>{}, leaves);
+    CHECK(found);
+    CHECK_FALSE(ref.ok);
+    CHECK(ref.samples.passed());
+    CHECK(contains(ref.failure, "the reference left the thread in another floating-point mode"));
+    first_mode_again();
+  }
+  std::fesetround(FE_TOWARDZERO);
+  const RunReport late = injected<double>("wired_key", Injection<double>{});
+  CHECK_FALSE(late.ok);
+  CHECK(late.samples_run == 0);
+  CHECK(contains(late.failure, "the run began in another floating-point mode"));
+  first_mode_again();
 }
 
 TEST_CASE("t21 driver: refusals and event counts", "[t21]") {

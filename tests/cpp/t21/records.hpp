@@ -31,6 +31,9 @@
 // On audited samples also every audit (the clusters', the banks', the FDN's), the scene's audit
 // outputs, and T3's energies before the sample: every top-level cluster's and assembly's energy()
 // at the observer's begin_sample (after the sample's events).
+// Two states are in no record, since no accessor shows them: the FDN's delay lines and section stores, which
+// show in its outputs and its energy; and the memory of the bridge's high-pass (HighBandDrive), which shows
+// in the energy it passes on. A bit there that the next sum rounds away is not seen.
 // At the end every state again, hashed per quantity: a plain sample's walk. The last sample's record
 // holds the same states, so the hashes add what a stepper changes after its last sample's records
 // (in its end_block, say).
@@ -450,6 +453,17 @@ enum class Part : std::uint8_t {
   shown,     ///< the outputs of the sample a scene shows (Scene::show): once they are written
   trailing,  ///< state the trailing unit or the fold after the job carries: at a job's ends only
 };
+[[nodiscard]] constexpr const char* part_name(Part p) noexcept {
+  switch (p) {
+    case Part::state:
+      return "state";
+    case Part::shown:
+      return "shown";
+    case Part::trailing:
+      return "trailing";
+  }
+  return "?";
+}
 /// A set of parts, a bit each.
 using PartMask = unsigned;
 [[nodiscard]] constexpr PartMask part_bit(Part p) noexcept { return 1U << static_cast<unsigned>(p); }
@@ -465,6 +479,8 @@ struct Quantity {
   std::size_t count = 0;
   Part part = Part::state;
   std::uint32_t run = 0;
+  bool compared = true;  ///< false: not held against the reference, which has it not or is not asked
+                         ///< (frozen.hpp)
 };
 
 /// A record's quantities in their fixed order, and its size in words.
@@ -701,31 +717,41 @@ class FillSink final : public CheckedSink<FillSink> {
   return z ^ (z >> 31);
 }
 
-/// Hashes each quantity of a walk into two words, out[2 q] (nan1: every NaN as one value, every
-/// other bit as it is, signed zeros included: Level 0's comparison) and out[2 q + 1] (raw: every
-/// bit), so that a difference in NaN bits alone shows apart. Never allocates.
+/// A quantity's two hashes: nan1 takes every NaN as one value and every other bit as it is, signed zeros
+/// included (Level 0's comparison); raw takes every bit, so that a difference in NaN bits alone shows apart.
+struct QuantityHash {
+  std::uint64_t nan1;
+  std::uint64_t raw;
+
+  /// Of a quantity of `count` words, none of them seen yet.
+  explicit QuantityHash(std::size_t count = 0) noexcept
+      : nan1(mix64(0x7432315265636f72ULL, count)), raw(nan1) {}
+  void add(Word w, std::uint64_t bits) noexcept {
+    raw = mix64(raw, bits);
+    nan1 = mix64(nan1, is_nan(w, bits) ? 0x7ff8000000000000ULL : bits);
+  }
+};
+
+/// Hashes each quantity of a walk into two words, out[2 q] = nan1 and out[2 q + 1] = raw (QuantityHash).
+/// Never allocates.
 class HashSink final : public CheckedSink<HashSink> {
  public:
   HashSink(const Layout& l, std::span<std::uint64_t> out) noexcept : CheckedSink(l), out_(out) {}
 
   bool begin(const Quantity& q) noexcept {
     if (2 * q_ + 1 >= out_.size()) return false;
-    nan1_ = raw_ = mix64(0x7432315265636f72ULL, q.count);
+    hash_ = QuantityHash(q.count);
     return true;
   }
-  void word(Word w, std::uint64_t bits) noexcept {
-    raw_ = mix64(raw_, bits);
-    nan1_ = mix64(nan1_, is_nan(w, bits) ? 0x7ff8000000000000ULL : bits);
-  }
+  void word(Word w, std::uint64_t bits) noexcept { hash_.add(w, bits); }
   void end(std::size_t q) noexcept {
-    out_[2 * q] = nan1_;
-    out_[2 * q + 1] = raw_;
+    out_[2 * q] = hash_.nan1;
+    out_[2 * q + 1] = hash_.raw;
   }
 
  private:
   std::span<std::uint64_t> out_;
-  std::uint64_t nan1_ = 0;
-  std::uint64_t raw_ = 0;
+  QuantityHash hash_;
 };
 
 // ---- the plan and its walks ----------------------------------------------------------------------
@@ -1500,11 +1526,35 @@ inline constexpr std::uint64_t kSlotBegun = 2;    ///< begin_sample filled it
 inline constexpr std::uint64_t kSlotEnded = 4;    ///< end_sample filled it
 inline constexpr std::uint64_t kSlotBad = 8;      ///< a fill met a quantity the layout did not have
 
+/// The layouts of one scene's records and what follows from them alone: a slot's size, the final hashes'.
+class RecordLayouts {
+ public:
+  /// T3's energies before an audited sample's step.
+  [[nodiscard]] const Layout& begin_layout() const noexcept { return begin_; }
+  /// The states after a sample's step, a plain one's or an audited one's.
+  [[nodiscard]] const Layout& end_layout(bool audited) const noexcept { return audited ? audited_ : plain_; }
+  /// The final states' layout: a plain sample's.
+  [[nodiscard]] const Layout& final_layout() const noexcept { return plain_; }
+  /// Words of a record slot (the header, the begin part, the larger end part).
+  [[nodiscard]] std::size_t slot_words() const noexcept {
+    return kSlotHeader + begin_.words + std::max(plain_.words, audited_.words);
+  }
+  /// Words of the final hashes (two per quantity of the final layout).
+  [[nodiscard]] std::size_t final_words() const noexcept { return 2 * plain_.quantities.size(); }
+  /// Whether other layouts are these (the same scene built twice).
+  [[nodiscard]] bool same_layouts(const RecordLayouts& o) const noexcept {
+    return begin_.same_as(o.begin_) && plain_.same_as(o.plain_) && audited_.same_as(o.audited_);
+  }
+
+ protected:
+  Layout begin_, plain_, audited_;
+};
+
 /// One scene's records: its plan and layouts (built once, allocating) and the fills of a record
 /// slot and of the final hashes (never allocating). Every sample's record holds every bank's modes
 /// and the groups' snapshots; the final hashes are a plain sample's walk.
 template <class T>
-class Recorder {
+class Recorder : public RecordLayouts {
  public:
   explicit Recorder(const Parts<T>& p) : plan_(p) {
     {
@@ -1524,20 +1574,6 @@ class Recorder {
   Recorder& operator=(const Recorder&) = delete;
 
   [[nodiscard]] const RecordPlan<T>& plan() const noexcept { return plan_; }
-  [[nodiscard]] const Layout& begin_layout() const noexcept { return begin_; }
-  [[nodiscard]] const Layout& end_layout(bool audited) const noexcept { return audited ? audited_ : plain_; }
-  /// The final states' layout: a plain sample's.
-  [[nodiscard]] const Layout& final_layout() const noexcept { return plain_; }
-  /// Words of a record slot (the header, the begin part, the larger end part).
-  [[nodiscard]] std::size_t slot_words() const noexcept {
-    return kSlotHeader + begin_.words + std::max(plain_.words, audited_.words);
-  }
-  /// Words of the final hashes (two per quantity of the final layout).
-  [[nodiscard]] std::size_t final_words() const noexcept { return 2 * plain_.quantities.size(); }
-  /// Whether another recorder's layouts are this one's (the same scene built twice).
-  [[nodiscard]] bool same_layouts(const Recorder& o) const noexcept {
-    return begin_.same_as(o.begin_) && plain_.same_as(o.plain_) && audited_.same_as(o.audited_);
-  }
 
   /// Opens slot for sample k: its header, and on an audited sample T3's energies before the step, those
   /// of `mask`'s parts (none: the header alone).
@@ -1575,7 +1611,6 @@ class Recorder {
 
  private:
   RecordPlan<T> plan_;
-  Layout begin_, plain_, audited_;
 };
 
 // ---- the comparison ------------------------------------------------------------------------------
@@ -1623,7 +1658,7 @@ inline std::pair<std::int64_t, std::int64_t> compare_words(const Layout& l, cons
   std::int64_t nans = 0;
   for (std::size_t q = 0; q < l.quantities.size(); ++q) {
     const Quantity& qt = l.quantities[q];
-    if ((mask & part_bit(qt.part)) == 0) continue;
+    if ((mask & part_bit(qt.part)) == 0 || !qt.compared) continue;
     for (std::size_t i = 0; i < qt.count; ++i) {
       const std::uint64_t a = ref[qt.offset + i];
       const std::uint64_t b = cand[qt.offset + i];
@@ -1646,11 +1681,11 @@ inline std::pair<std::int64_t, std::int64_t> compare_words(const Layout& l, cons
 /// quantities, 0: none), then the end part (end_mask's), so that the first difference is the sample's
 /// first in record order. Returns the failing and the NaN-only words this call found (the samples are
 /// the caller's to count: a deferred sample's parts come in two calls).
-template <class T>
-std::pair<std::int64_t, std::int64_t> compare_parts(const Recorder<T>& rec,
-                                                    std::span<const std::uint64_t> ref,
-                                                    std::span<const std::uint64_t> cand, PartMask begin_mask,
-                                                    PartMask end_mask, Comparison& c) noexcept {
+inline std::pair<std::int64_t, std::int64_t> compare_parts(const RecordLayouts& rec,
+                                                           std::span<const std::uint64_t> ref,
+                                                           std::span<const std::uint64_t> cand,
+                                                           PartMask begin_mask, PartMask end_mask,
+                                                           Comparison& c) noexcept {
   const auto structure = [&](const char* what) -> std::pair<std::int64_t, std::int64_t> {
     if (c.structure_errors++ == 0) {
       c.structure = what;
@@ -1691,9 +1726,8 @@ inline void count_sample(std::int64_t failing, std::int64_t nans, Comparison& c)
 }
 
 /// compare_parts of every part, and the sample counted: a sample whose records were all filled at its end.
-template <class T>
-void compare_slot(const Recorder<T>& rec, std::span<const std::uint64_t> ref,
-                  std::span<const std::uint64_t> cand, Comparison& c) noexcept {
+inline void compare_slot(const RecordLayouts& rec, std::span<const std::uint64_t> ref,
+                         std::span<const std::uint64_t> cand, Comparison& c) noexcept {
   const auto [failing, nans] = compare_parts(rec, ref, cand, kAllParts, kAllParts, c);
   count_sample(failing, nans, c);
 }

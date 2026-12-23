@@ -50,6 +50,9 @@ NAMES = (
 # P3.2's that the table and the build name a second time, NAME_joint: the same patch, checked on
 # several real clusters in one job (P3.5; tests/cpp/t21/test_t21_joint_mutants.cpp).
 JOINT = ("M7", "M8", "M9", "M22a", "M22b")
+# Named a second time as NAME_frozen: against the frozen reference, whose side has no mutant (P1.2;
+# tests/cpp/t21/test_t21_frozen.cpp).
+FROZEN = ("M18", "M19")
 # Not in the table: the builds it uses (dev, tsan) have no target for these; ctest runs them, under
 # this test's name, in the one build that can see the mutation.
 CTEST_ONLY = {"W8": "mutant_W8_wake"}
@@ -97,6 +100,9 @@ def test_every_mutant_named_by_the_table_has_its_patch() -> None:
     for name in JOINT:
         assert f'"{name}_joint|' in table, name
     assert f"foreach(m {' '.join(JOINT)})" in build and "SUFFIX _joint" in build
+    for name in FROZEN:
+        assert f'"{name}_frozen|' in table, name
+    assert f"foreach(m {' '.join(FROZEN)})" in build and "SUFFIX _frozen" in build
     for test in (*CTEST_ONLY.values(), *CTEST_TOO.values()):
         assert f"add_test(NAME {test} " in build, test
 
