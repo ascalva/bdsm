@@ -416,7 +416,7 @@ at every tick), `:all` (88 keys at once), and with `--midi FOLDER` T19's two per
 `piano_whole:` leaves the board in one piece. An attack, the block with a strike and the two behind it, has its own
 rows, as a time a sample and as a share of the period. `bench/night.sh` measures them in four parts of its own.
 
-**Measured:** @@night
+**Measured:** not yet. The measurement night is the one from 23 to 24 December (P1.5); its numbers come with P1.5's entry.
 
 ### A7, first half: the piano from Python and `pmrender`, and its first renders (ADR-0002 8.4) — on `m3/a7-render` (PR #40)
 
