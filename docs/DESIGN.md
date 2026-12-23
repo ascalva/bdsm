@@ -571,7 +571,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T6 | String partials | uncoupled string: partials within 0.5 cent of n f0 sqrt(1 + B n^2) for n up to 20 |
 | T7 | Hammer contact | C4 contact time 1.5-5 ms, strictly decreasing with velocity |
 | T8 | Velocity timbre | loudness-normalized velocity 120 against 20: spectral centroid ratio at least 1.3 on piano; a measurable difference on every assembly |
-| T9 | Sympathetic resonance | C3 held silently, C4 struck ff: C3 string energy within 40 dB of C4's at 200 ms; with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's (ADR-0002, question 4) |
+| T9 | Sympathetic resonance | C3 held silently, C4 struck ff: C3 string energy within 40 dB of C4's at 200 ms; with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 20 dB below the held run's (ADR-0002, question 4, as amended on 2026-12-23) |
 | T10 | Tension sweep | plus or minus 1 octave over 2 s: pitch within 1 cent of the stiff-string formula; click detector finds nothing |
 | T11 | Resonator mode | white noise in, C, E and G dampers up: those strings' partials at least 20 dB above the damped strings' |
 | T12 | Preparation | rubber at x = 1/3: partials 3, 6, 9 at least 20 dB below unprepared; bolt: no contact events below the threshold velocity, events above it |

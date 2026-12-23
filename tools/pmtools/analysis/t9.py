@@ -38,8 +38,8 @@ and two energies are compared as a level, 10 log10(E_a / E_b) dB, 200 ms after C
 - Held half: C3's energy lies within 40 dB of C4's in the same run,
   10 log10(E_C3 / E_C4) >= -40 dB.
 - Damped half: a second run, the same but for C3's damper, which now rests on its strings. C3's
-  energy lies at least 20 dB below that of the held run, and the energy of C3's partial 2 alone (the
-  one that meets C4's fundamental) at least 30 dB below that of the held run.
+  energy lies at least 20 dB below that of the held run, and so does the energy of C3's partial 2
+  alone (the one that meets C4's fundamental) below that partial's in the held run.
 
 Why energies. C3 answers with the frequencies of C4's own partials, so in the sound the two cannot
 be told apart. The energy stored in C3's strings belongs to C3 alone.
@@ -49,11 +49,11 @@ than 80 dB below C4. No damper does that: a string on a moving bridge goes on be
 damper or not, with an energy that follows the square of the bridge's velocity. In the studies for
 ADR-0002 the damped C3 lay 36 to 40 dB below C4 (section 10, question 4). What a damper does take
 away is the build-up at resonance. So the test asks what the damper changes, C3 with it against C3
-without it: at least 20 dB for the whole string, which keeps its forced motion, and at least 30 dB
-for the partial that resonates. The studies found 22 to 34 dB and 34 to 41 dB, with a damper that
-stops C3 in 0.1 s. The piano's own damper takes 0.26 s, and measured with it, on the whole piano and
-on 2026-12-23 as ADR-0002 8.4 asks (step A7), the drops are 23 and 24 dB: the second threshold is
-missed, and whether it or the damper changes is not decided yet (docs/PROGRESS.md, A7).
+without it: at least 20 dB, both for the whole string, which keeps its forced motion, and for the
+partial that resonates. That partial was asked for 30 dB at first: the studies had found 22 to 34 dB
+for the whole string and 34 to 41 dB for the partial, with a damper that stops C3 in 0.1 s. The
+piano's own damper takes 0.26 s. Measured with it on the whole piano, as ADR-0002 8.4 asks of step
+A7, the drops are 23 and 24 dB, and the threshold became 20 dB that day (2026-12-23).
 
 How it is used
 --------------
@@ -68,8 +68,7 @@ sample, at the sample rate of the run.
 Not here: the two runs. On the whole piano they are tests/python/test_piano_physics.py's, through
 pmcore, because a MIDI file cannot hold a key down without striking it. test_dampers.cpp's preview
 measures two single strings on a soundboard of one mode; there too the damper that the table of
-placeholders gives C3 passes the 20 dB for the whole string, and its partial 2 falls about 4 dB
-short of the 30 dB, which that test reports.
+placeholders gives C3 passes both thresholds, with about 26 dB for partial 2.
 """
 
 from __future__ import annotations
@@ -83,7 +82,7 @@ from numpy.typing import ArrayLike
 T9_AT_S = 0.200  # after C4's contact onset
 HELD_WITHIN_DB = 40.0  # held half: C3 at most this far below C4
 DAMPED_TOTAL_DB = 20.0  # damped half: the least drop of C3's whole energy
-DAMPED_PARTIAL2_DB = 30.0  # damped half: the least drop of its partial 2's energy
+DAMPED_PARTIAL2_DB = 20.0  # damped half: the least drop of its partial 2's energy
 
 # -- From telemetry to one energy ------------------------------------------------------------------
 

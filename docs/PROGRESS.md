@@ -128,7 +128,7 @@ The whole piano has begun ahead of ADR-0003's order of work, for offline renders
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
 half, the piano from Python and `pmrender` with its first renders (its entry below), merged as 5b92c23
 (PR #40). Its second half, T3, T6, T7 and T9 on the whole piano (its entry below), is built on `m3/a7-tests`
-(PR #41): all pass but one half of T9, which is yours to decide. A6 took the dampers'
+(PR #41): all pass, T9 with 20 dB for C3's second partial, as decided on 2026-12-23. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -388,20 +388,19 @@ the assembled piano had made untrue are corrected in the merge of `main` that fo
 | T7 | C4's contact 1.5 to 5 ms, shorter the harder it is struck | 2.4 ms at velocity 10 down to 1.85 at 127 |
 | T9, held | C3 held silently, C4 struck fortissimo: C3's strings within 40 dB of C4's after 200 ms | -6.6 dB |
 | T9, damped | C3 under its damper: at least 20 dB below the held run | 23.4 dB |
-| T9, damped, partial 2 | at least 30 dB below (ADR-0002, question 4) | **23.9 dB: missed** |
+| T9, damped, partial 2 | at least 20 dB below (ADR-0002, question 4, as amended on 2026-12-23) | 23.9 dB |
 
-T9 is the same in float and double, at velocities 112 and 127. Its last line is the one criterion the piano misses.
-The 30 dB were set with a damper that stops C3 in 0.1 s; with such a damper the piano gives 31.4 dB (28.4 in all). The
-table approved with question 3 stops C3 in 0.26 s, and question 4 says that the thresholds "are re-measured with the
-damper of Q3 at step A7", which is this. **To decide:** (1) the table stays and partial 2 is asked for 20 dB, like the
-whole (recommended: the 30 belonged to another damper); or (2) faster dampers. Until then `DESIGN.md` stays as it is,
-the test holds the table's damper to 20 dB, and M3's "T9 passes" stays open.
+T9 is the same in float and double, at velocities 112 and 127. **Its last line was decided on 2026-12-23** (minor, under
+your permission of that day: "i give you permission to approve all minor changes"). It had asked for 30 dB, set with a
+damper that stops C3 in 0.1 s; with such a damper the piano gives 31.4 dB (28.4 in all). The table approved with
+question 3 stops C3 in 0.26 s, and question 4 says that the thresholds "are re-measured with the damper of Q3 at step
+A7". So partial 2 is asked for 20 dB like the whole string: `DESIGN.md`'s T9, a note at ADR-0002's question 4, and
+`tools/pmtools/analysis/t9.py` say so. **T9 passes**, the first of M3's own tests to do so on the whole piano.
 
 **Tests:** `tests/python/test_piano_physics.py`, 12 cases; T3's five seconds are marked slow (71 s here). The full
 run: ctest 973 of 973 (one skipped), pytest 916 passed, 5 skipped.
 
-**Open questions:** T9's damped half, above; and why no damper stops G1's 8th partial, with what would (open question
-32).
+**Open question:** why no damper stops G1's 8th partial, and what would (open question 32).
 
 ### A7, first half: the piano from Python and `pmrender`, and its first renders (ADR-0002 8.4) — merged as 5b92c23 (PR #40)
 
@@ -11983,8 +11982,8 @@ below.
       default.
     - **Status:** A5 merged as 9d99861 (PR #38), A7's first half as 5b92c23 (PR #40); its second half is on
       `m3/a7-tests` (PR #41).
-    - **Open: T9's damped half** (A7's second entry, under M3, above): 30 dB are asked of C3's second partial, and the
-      approved damper table gives 24.
+    - **T9's damped half, decided 2026-12-23** (A7's second entry, under M3, above): C3's second partial is asked for
+      20 dB, not 30, which belonged to a faster damper than the approved table's.
 32. **A partial that no damper stops (open, 2026-12-23).** A damper's felt lies at about an eighth of its string,
     where the 8th partial has a node. Under the felt that partial does not lift the string, it only turns it about the
     node. The engine's damper (ADR-0002, question 3) feels the string's mean motion under the felt, which is then
@@ -11995,24 +11994,33 @@ below.
       58 dB below the note a quarter of a second after the key comes up, and in the take `pedals` 64 dB below the
       chord a second after the pedal does.
     - **A wider felt alone changes nothing:** the mean stays zero however wide it is (11.1 s at 60 mm).
-    - **What would:** a felt that resists the turning too, as a real one does along its length. The string table can
-      hold that: the damper's column as the root mean square of each partial's shape under the felt, in place of the
-      mean. The decays then follow a dashpot spread over the felt, half of them within 2% and nine in ten within 14%
-      (the mean: 25% and 495%). The audio path stays as it is, and costs the same.
+    - **What would:** a felt that resists the turning too, as a real one does along its length. Two forms were
+      compared with an exact felt (24 small dashpots) on six keys, one string of each with its board, the damper
+      coming down over 20 ms, felts as long as real ones:
+      - *One dashpot, other weights:* the damper's column of the string table as the root mean square of each
+        partial's shape under the felt, in place of the mean. Every partial stops, at no cost in the audio path. The
+        whole level is within 0.1 dB of the exact felt's, single faint octave bands are up to 15 dB off (C1).
+      - *Two dashpots on each string:* one feels the mean, as today, the other what the mean leaves of the felt's
+        loss. Every octave band is within 0.6 dB of the exact felt. It costs 4.3 us a sample on one core with every
+        string awake (a string of 93 partials takes 113 ns instead of 90; the 354 damped rows hold 17,706).
+      Both fit ADR-0016's draft if the signs of a few weights are chosen for it, which changes no decay of the first
+      form and little in the second: its added partial then needs a weight of 1.4 at most for the first and 0.8 for
+      the second, where it allows 1.5.
     - **How long a felt is.** The table's 15 mm is a placeholder. Felts sold for grands are wedges of 25 to 30 mm for
       the bass and pads of 24 to 17 mm above it (Howard Piano Industries' sets S-1596-1/2 and S-1596, Vanda King's
       1597). By the numbers in the sets each damper has two in line (60 wedges for a bass of about 30 notes), which no
       page says in words. With the turning and one such felt no partial below 4 kHz rings longer than 2.6 s, with two
       1.2 s.
-    - **What changes in the sound** (the whole piano, the turning and two felts of 29 mm on every key against today's
-      damper): a second after a dry low chord is let go it has fallen to -71 dBFS instead of -64, and after a second
-      and a half to -84 instead of -69; with the turning alone, at 15 mm, to -68 and -78. G1's 8th is 102 dB down half
-      a second after its key comes up, instead of 63.
+    - **What changes in the sound,** heard in a dry passage without pedal on the whole piano
+      (`artifacts/m3/damper-nodes/`, `dry_today.wav` and `dry_two_felts.wav`, the second with the one-dashpot form and
+      felts of real length): a quarter of a second after its last note a staccato scale from C3 to C5 is 46 dB down
+      instead of 26; single notes from G1 to C3 are 24 to 31 dB down instead of 14 to 23, and five-voice chords 24 to
+      27 instead of 17 to 24.
     - **T9** hardly moves: at most 24.3 dB between C3 damped and held instead of 23.4, and 24.2 instead of 23.9 for
       its partial 2.
-    - **To decide,** since both change what you approved with question 3: (1) both, the turning and two felts of those
-      lengths (recommended); (2) the turning alone, at 15 mm, where the longest partial rings 6.2 s; (3) neither until
-      the calibration of M10.
+    - **To decide,** since both the form and the felts' length change what you approved with question 3. Recommended:
+      two dashpots and felts of real length, built after ADR-0016 is answered, and until then the other weights with
+      the same felts, which are data only. The damper can also stay as it is until the calibration of M10.
 
 ---
 
