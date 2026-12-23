@@ -239,7 +239,7 @@ bool run_load(Load& l, const Config& c, int blocks, BlockLog& log, JobTimes& job
   int before = l.live();
   ok = ok && crew.run(
                  blocks,
-                 [&](int /*block*/) {
+                 [&](int block) {
                    for (int j = 0; j < kJobsPerBlock; ++j) {
                      const bool struck = l.events();
                      const std::uint64_t t0 = watch.now();
@@ -251,6 +251,7 @@ bool run_load(Load& l, const Config& c, int blocks, BlockLog& log, JobTimes& job
                                           : before == 0 && after == 0 ? JobKind::steady
                                                                       : JobKind::edge;
                      before = after;
+                     if (block < 0) continue;  // the warm-up: in no number, and there is no room for it
                      jobs.us[static_cast<std::size_t>(kind)].push_back(watch.us(t0, t1) / pm::kControlPeriod);
                    }
                    return true;
@@ -453,7 +454,7 @@ bool joins(const Settings& s) {
                          static_cast<std::size_t>(JoinLoad<T>::kJobs * pm::kControlPeriod));
       Crew crew(c.participants, kPeriodS, c.arm);
       bool ok = crew.ready() && l.bind(&crew.pool());
-      ok = ok && crew.run(s.blocks, [&](int /*block*/) { return l.block(c.participants); }, log);
+      ok = ok && crew.run(s.blocks, [&](int block) { return l.block(c.participants, block >= 0); }, log);
       ok = l.bind(nullptr) && ok;
       if (!ok) {
         std::fprintf(stderr, "pm_threads: joins at %d participants (%s): refused\n", c.participants,
