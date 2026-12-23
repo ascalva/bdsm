@@ -716,12 +716,16 @@ TEMPLATE_TEST_CASE(
 // Claim: who quiesces (cluster_job.hpp's overview): a bound cluster's prepare() and init(), a
 // rebinding, unbind_executor and the cluster's destruction call the bound executor's quiesce();
 // init() also forgets the binding (bind again after it); a first binding and an unbound cluster's
-// prepare() have nothing to quiesce. Method: a LoneExecutor counting its quiesce() calls.
+// prepare() have nothing to quiesce. A prepare() quiesces before it changes anything, and so does one that
+// then refuses. Method: a LoneExecutor counting its quiesce() calls, and reading at each whether the cluster
+// still stands as the last prepare() left it.
 TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a bound cluster", "[cluster][bind]",
                    float, double) {
   LoneExecutor ex(4);  // outlives the scene, whose cluster quiesces it as it goes
   const auto cap = PlanScene<TestType>::capacity(4);
-  pm::HeapArena second(pm::Cluster<TestType>::required_bytes(cap));  // as the scene, for its second init()
+  // As the scene, for its second and third init().
+  pm::HeapArena second(pm::Cluster<TestType>::required_bytes(cap));
+  pm::HeapArena third(pm::Cluster<TestType>::required_bytes(cap));
   int q = 0;
   {
     PlanScene<TestType> sc;
@@ -732,14 +736,37 @@ TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a boun
     CHECK(ex.quiesces() == q);  // unbound: nothing to quiesce
     REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
     CHECK(ex.quiesces() == q);  // nothing bound before
+    // prepare() quiesces first: the cluster is still prepared at the first of its quiesces.
+    struct Seen {
+      const pm::Cluster<TestType>* cluster;
+      int quiesces;
+      bool prepared_at_first;
+    } seen{&c, 0, false};
+    ex.at_quiesce(
+        [](void* p) noexcept {
+          Seen& s = *static_cast<Seen*>(p);
+          if (s.quiesces++ == 0) s.prepared_at_first = s.cluster->prepared();
+        },
+        &seen);
     REQUIRE(c.prepare() == pm::Status::ok);
     CHECK(ex.quiesces() > q);
+    CHECK(seen.prepared_at_first);
+    // One that refuses (the board added twice: a bound cluster steps no part twice) has quiesced too.
+    REQUIRE(c.add_bank(&sc.banks[0]->bank) >= 0);
+    seen.quiesces = 0;
+    CHECK(c.prepare() == pm::Status::invalid_argument);
+    CHECK(seen.quiesces > 0);
+    ex.at_quiesce(nullptr, nullptr);
+    c.unbind_executor();
+    REQUIRE(c.prepare() == pm::Status::ok);  // unbound, the serial step takes the part twice
+    REQUIRE(c.init(second, cap, sc.fs) == pm::Status::ok);
+    REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
     q = ex.quiesces();
     REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);  // again: the same executor
     CHECK(ex.quiesces() > q);
     q = ex.quiesces();
     // init() again, on another arena: quiesced, and unbound.
-    REQUIRE(c.init(second, cap, sc.fs) == pm::Status::ok);
+    REQUIRE(c.init(third, cap, sc.fs) == pm::Status::ok);
     CHECK(ex.quiesces() > q);
     CHECK_FALSE(c.executor_bound());
     REQUIRE(ex.begin_block(1, 1) == pm::Status::ok);

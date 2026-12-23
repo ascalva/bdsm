@@ -953,6 +953,7 @@ struct Fuzz {
     const std::vector<double> before = config_of(*real);
     const bool bound = real->host[h].executor_bound();
     Status r = real->host[h].prepare();
+    if (bound) expect(pool->quiesced(), "prepare() of a bound host while a worker may be in its last job");
     if (bound && r == Status::invalid_argument) {  // perhaps only as bound: a part used twice
       real->host[h].unbind_executor();
       r = real->host[h].prepare();
@@ -2104,10 +2105,11 @@ TEST_CASE("Sub-stepping configuration fuzz: the regression seeds", "[substep][fu
 
 // Claim: the hosts stepped in jobs on a test pool's threads keep every property above: the mirror's and the
 // fresh twins' bits at every step, T3's balance, the documented statuses of every configuration call made on
-// a bound cluster, whose prepare() quiesces the pool (a third of the workers' claims held until then or until
-// the next job) and builds the plan again; no race (ThreadSanitizer, in the tsan label), no hang (the
-// watchdog), and no unit run by a worker held at a claim of an earlier job. Method: the sequences of the
-// first case from seeds of their own, a pool of 2 to max_spin_p participants in turn. Exact bits.
+// a bound cluster, whose prepare(), taken or refused, returns with the pool quiesced (a third of the workers'
+// claims held until then or until the next job) and builds the plan again; no race (ThreadSanitizer, in the
+// tsan label), no hang (the watchdog), and no unit run by a worker held at a claim of an earlier job. Method:
+// the sequences of the first case from seeds of their own, a pool of 2 to max_spin_p participants in turn.
+// Exact bits.
 TEST_CASE("Sub-stepping configuration fuzz: the hosts stepped in jobs on threads",
           "[substep][fuzz][config][job][tsan]") {
   const int max_p = pmtest::pool::max_spin_p();
