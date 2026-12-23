@@ -1008,5 +1008,10 @@ ring no more than 40 dB below the struck C4, would ring 7 dB below it on the sim
 (`data/t9.py`). Notes get up to 9 dB louder in their first tenth of a second, which the output gain can take back.
 ADR-0010 replaces the plate, and ADR-0006 the strings' number.
 
-**To listen:** `artifacts/adr0012/renders/listen/data/` has C3, C4, E♭4, A4, C6 and the chord on the simplified and
-the live board, each with today's data and with the corrected ones.
+**To listen:**
+
+- `artifacts/m3/piano/adr0012/passage_today.wav` and `passage_proposed.wav`: the first eleven bars of Bach's Prelude
+  in C (BWV 846), with pedal, on the whole piano as it is assembled today, with its simplified board. Both are brought
+  to the same loudness; by themselves the corrected data are 6 dB louder.
+- `artifacts/adr0012/renders/listen/data/`: C3, C4, E♭4, A4, C6 and a chord on the simplified and the live board, each
+  first with today's data and then with the corrected ones.
