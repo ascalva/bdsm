@@ -247,6 +247,14 @@ merged in at ab035f8; merged into `milestone/m3` as 4951334.
   Mindlin shells with their membrane), L537 (the working set reported, not a limit) and the M3
   row (L591: the explicit bridge, with ADR-0003's scope and T21 kept). L224 already named
   ADR-0004.
+- **Question 6 amended on 2026-12-22 (your decision): the simplified board stays for live
+  playing.** You: "yes we can keep the simplified version", and on the wording, the same day:
+  "yes to all except 1" (item 1 was P6.5's thread setting). The board with ADR-0002's 16 bridge
+  segments, its high-band elements and the FDN is not removed when the modal path passes its
+  tests: it stays in the plugin for live playing until the full board, or another board you
+  approve, runs live. The full board stays the reference, and offline renders use it by default.
+  The approved text is the last point of the ADR's question 6; its header, 1.2, 1.3, 4.6,
+  sections 8 and 11 and section 12's table point there. DESIGN.md's approved sentence ends L230.
 - **Waiting for you:** ADR-0005, the core ADR on modes driven away from their poles, drafted on
   `adr/0005`. The glue line's in-plane modes wait for its static anchor, which changes the
   protected mode discretization. **Amended by ADR-0005 Q2:** in ADR-0004's design the in-plane
@@ -10933,6 +10941,8 @@ below.
       exact algebraic reductions) goes on alongside the physics; it is never deferred. The
       accurate model is not simplified to fit. A part that doesn't fit yet renders offline
       (pmrender) while that work continues.
+    - **Since 2026-12-22** the plugin keeps the simplified board for live playing until the full
+      board, or another board you approve, runs live (ADR-0004 question 6, amended).
     - In practice: the body's and the air's tables (finite elements, boundary elements, the
       radiation transfers to each mic) are computed offline. The strings, hammers, dampers,
       contacts and pedals run live, and so does the body's coupling at the bridge, because the
