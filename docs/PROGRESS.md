@@ -165,6 +165,52 @@ and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later 
 below): ADR-0016's step comes in M3, before P4; ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
 and M9.
 
+**ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
+for microphones and lid are a new step M4b right after it.
+
+**ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
+full board and, at M4, the lid; a new junction for the air in drums comes at M7.
+
+### ADR-0008 (accepted 2026-12-23): the instrument's air: what acts back on the board, the drumhead and the bore
+
+Proposed and answered on the same day, "yes to all your recommendations for the current open decisions": questions 1 and 2 as recommended. The
+minor one was settled the same way. [The text](adr/0008-the-instruments-air.md) is in DESIGN.md (port and junction, the air cavity, the soundboard,
+the lid, drums, T32, M4 and M7), and ADR-0014 and ADR-0015 carry dated notes where it changes them. Documents only: no code, no benchmark; ctest and
+pytest have nothing to say about them. Independent readers checked it twice; the second time they found no fault of the design. Evidence: `artifacts/adr0008/` (gitignored), with an `INDEX.md`.
+
+- **The piano** (question 1): the modes of the board and of the air on it are computed together and stored in the board's table, up to 1 kHz. The engine does not
+  change. With the lid open the lowest tone of the board falls from 40.2 to 34.6 Hz, and below 120 Hz nearly half of the partials ring more than three times as long or less
+  than a third as long as today. The bass of every render on the full board changes with it.
+- **The lid** acts on the strings too: a table for each of its four states, which takes over the board's motion in one step. Under the shut lid the board has
+  about 110 modes more, 3 % more work for the live board.
+- **Drums, guitars and winds** (question 2): a fourth kind of junction, the *air joint*, between something that moves and a bank of air. No energy appears or
+  vanishes in it. The air in a drum takes 2 to 6 % of a core. A measured kettledrum comes out within 1 % on its five tones.
+- **When:** with the next table of the full board, lid open; all four states of the lid at M4; the air joint with the drums at M7.
+- **Open:** a lid that swings and leaks (M10), the loss of the air inside the piano (assumed), and how much the wood itself loses: ADR-0010 settles that.
+
+### ADR-0007 (accepted 2026-12-23): from the soundboard to the listener: microphones, the lid and radiation
+
+Proposed and answered on the same day, "yes to all your recommendations for the current open decisions": questions 1 and 2 as
+recommended. The three minor ones were settled the same way. [The text](adr/0007-microphones-lid-and-radiation.md) is in DESIGN.md (section
+"Lid and mics", the budget of the microphone stage, T31, milestone M4b), and ADR-0003, ADR-0004 and ADR-0014 carry dated notes where it
+changes them. Documents only: no code, no benchmark; ctest and pytest have nothing to say about them. Independent readers checked it in three rounds. What came
+after them, the comparison with recordings (3.6) and the numbers with a grand's strike points, rests on its scripts alone. Evidence: `artifacts/adr0007/` (gitignored), with an `INDEX.md`.
+
+- **The microphones** (question 1): the force of every string on the bridge, filtered by the way through board and air, in place of one
+  loudness and one delay per mode. That follows the full calculation within 0.1 dB, where the old plan has a typical partial 3 to 4 dB off. Up to
+  eight microphones in four pairs, eight kinds, eighteen places, four states of the lid, four stereo outputs beside the main one.
+- **Cost:** 41, 58 and 103 % of a performance core for 2, 4 and 8 microphones; first sound after 1.5 ms. This brings a one-way FFT into the
+  output stage. ADR-0009's pull along the strings will add up to half.
+- **When:** the stage at M4. Any place and any angle of the lid (question 2) in M4b, a step of its own right after it.
+- **Beside a recorded Steinway B** (3.6), at the places of its microphones and with its hammers' speed and felt: our notes begin as bright as the
+  recorded ones, within 2 dB from 1.5 to 4.2 kHz, and they come up as quickly, within 3 dB of their full level after 3.5 ms where the Steinway's take 4.0. (By M3's microphones it
+  is 0.8 ms, which makes a stroke sound sharper than it is.) Then our high partials die too fast, 8 dB between 40 and 110 ms where the Steinway's lose 3 (3 to 4.2 kHz): the
+  bridge probably gives way too easily there.
+- **To listen to** (dry, all equally loud): `artifacts/adr0007/listen/matched/`, 28 files, described in `listen/files.txt`. `0c_both_pairs.wav` is what the
+  plug-in would open with; `5_2m_exact.wav` beside `5_2m_modal.wav` is question 1; `3a` to `3d` are the four states of the lid.
+- **Open:** waves that bend round edges above 2 kHz, the real outline and the iron frame (M10), and a second instrument with microphones at measured
+  places (section 11).
+
 ### ADR-0013 to ADR-0016 (accepted 2026-12-23): tuning, live changes, what drums and winds share, and a touch that stays in its string
 
 Four ADRs, proposed and answered on the same day, "i approve the remaining questions you had": every question as recommended.
