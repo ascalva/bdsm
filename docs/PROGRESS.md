@@ -165,6 +165,26 @@ and M9.
 **ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
 for microphones and lid are a new step M4b right after it.
 
+**ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
+full board and, at M4, the lid; a new junction for the air in drums comes at M7.
+
+### ADR-0008 (accepted 2026-12-23): the instrument's air: what acts back on the board, the drumhead and the bore
+
+Proposed and answered on the same day, "yes to all your recommendations for the current open decisions": questions 1 and 2 as recommended. The
+minor one was settled the same way. [The text](adr/0008-the-instruments-air.md) is in DESIGN.md (port and junction, the air cavity, the soundboard,
+the lid, drums, T27, M4 and M7), and ADR-0014 and ADR-0015 carry dated notes where it changes them. Documents only: no code, no benchmark; ctest and
+pytest have nothing to say about them. Independent readers checked it twice; the second time they found no fault of the design. Evidence: `artifacts/adr0008/` (gitignored), with an `INDEX.md`.
+
+- **The piano** (question 1): the modes of the board and of the air on it are computed together and stored in the board's table, up to 1 kHz. The engine does not
+  change. With the lid open the lowest tone of the board falls from 40.2 to 34.6 Hz, and below 120 Hz nearly half of the partials ring more than three times as long or less
+  than a third as long as today. The bass of every render on the full board changes with it.
+- **The lid** acts on the strings too: a table for each of its four states, which takes over the board's motion in one step. Under the shut lid the board has
+  about 110 modes more, 3 % more work for the live board.
+- **Drums, guitars and winds** (question 2): a fourth kind of junction, the *air joint*, between something that moves and a bank of air. No energy appears or
+  vanishes in it. The air in a drum takes 2 to 6 % of a core. A measured kettledrum comes out within 1 % on its five tones.
+- **When:** with the next table of the full board, lid open; all four states of the lid at M4; the air joint with the drums at M7.
+- **Open:** a lid that swings and leaks (M10), the loss of the air inside the piano (assumed), and how much the wood itself loses: ADR-0010 settles that.
+
 ### ADR-0007 (accepted 2026-12-23): from the soundboard to the listener: microphones, the lid and radiation
 
 Proposed and answered on the same day, "yes to all your recommendations for the current open decisions": questions 1 and 2 as

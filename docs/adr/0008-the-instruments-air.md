@@ -1,6 +1,7 @@
 # ADR-0008: The instrument's air: what acts back on the board, the drumhead and the bore
 
-- Status: proposed on 2026-12-23. Nothing here is built.
+- Status: accepted on 2026-12-23, the day it was proposed. The owner approved all three questions as recommended
+  (section 12). Nothing here is built.
 - Scope: how the air acts back on whatever moves it, a soundboard, a drumhead, a guitar's top; the air shut in under a
   lid, between two heads or behind a sound hole; and the one form in which the engine holds all this, for the piano,
   the drums, guitars and winds. Of the milestones named here, M4 is the next one, M7 brings the drums, M9 the winds,
@@ -33,17 +34,17 @@ losses and shapes from a *table* that is made beforehand. The *full board* has a
 *live board* of ADR-0012, a lighter copy for playing, is not built yet. Both get the air. The simplified board, on
 which you play today, stays as it is. So what you play live changes only when the live board arrives.
 
-### 1.1 What we ask you
+### 1.1 What was decided
 
-Two questions are yours. The first changes what you hear, and the second a rule of the engine that changes only with
-your word. Section 12 has them in full.
+Two questions needed your word. The first changes what you hear, and the second is a rule of the engine. You answered
+both on 2026-12-23 as we recommended. Section 12 has them in full.
 
-| Question | We recommend | The price |
+| Question | Decided | The price |
 | --- | --- | --- |
 | Q1 When do the strings of the piano begin to feel the air? | with the next table of the full board, and from M4 on in every state of the lid | the bass of all renders on the full board changes, and M4 needs a table of the board for each state of the lid |
 | Q2 May the engine get a new kind of joint, between something that moves and the air? | yes, to be built with the drums (M7) | a fourth kind of junction beside the three that the engine has |
 
-A minor question stands there too, namely how far up a shut lid acts back on the strings (Q3, we recommend 1 kHz).
+A minor question was settled the same way: a shut lid acts back on the strings up to 1 kHz (Q3).
 
 ### 1.2 What it costs
 
@@ -142,7 +143,7 @@ are about 70 Hz apart. We do not know whether this is a slip in the printed tabl
 ## 4. How the air gets into the engine
 
 The engine knows only one kind of thing that can sound: a bank of modes, each of them a mass on a spring with some
-loss. The air can enter it in two ways. We propose to use both, each where it belongs.
+loss. The air can enter it in two ways. We use both, each where it belongs.
 
 ### 4.1 Folded into the modes
 
@@ -259,9 +260,9 @@ partials in ten, and the pitch moves by nearly a cent. So the air decides in the
 are short. It does not make the bass more beautiful by itself, because the tones of our box-shaped board do not lie
 where those of a real piano do. The air draws one of them down from 139 to 132 Hz, right onto the fundamental of C3. A
 microphone close to the strings hears this partial 7 dB louder for it, and the fundamental of E3 12 dB softer
-(`forms/bass_tones.py` of ADR-0007). Beside a recorded Steinway this partial is 17 dB too strong in our piano, while
-the fundamental of E3 is about right (ADR-0007, 3.6). The air is one of the two halves that a real bass needs, and M10
-brings the other.
+(`forms/bass_tones.py` of ADR-0007). Beside a recorded Steinway this partial is 14 dB too strong in our piano, and the
+fundamental of E3 only 5 dB (ADR-0007, 3.6). The air is one of the two halves that a real bass needs, and M10 brings
+the other.
 
 At the microphones the lowest octaves change (`coupled/at_mics.py`).
 
@@ -277,8 +278,8 @@ twice the energy that the strings put into the board, which cannot be. With the 
 most, and a half on average from 200 Hz up (`coupled/energy.py`). The air hangs on the board as a mass, and draws its
 tones down. Where it takes much of the energy of a tone, that tone also dies faster.
 
-The filters of ADR-0007 contain this push from the start, so a note begins with the right bass whatever you answer
-here. What this ADR adds for the piano is that the strings feel it too. Only then the right partials go on ringing.
+The filters of ADR-0007 contain this push from the start, so a note begins with the right bass in any case. What this
+ADR adds for the piano is that the strings feel it too. Only then the right partials go on ringing.
 
 The loss of the board stays at 2 % of its energy per radian, which is about a sixth of a swing. This number was
 measured on the board of an upright piano in playing condition [2], and so contains what the air takes, as ADR-0004
@@ -323,8 +324,8 @@ count only partials that exist (`coupled/band.py`).
 
 At 500 Hz a shut lid still makes partials ring up to a third shorter or half as long again. From 1 kHz up it is 6 %
 for eight partials in ten, and their pitch moves by a few hundredths of a cent. Nobody hears that. What one does hear
-up there is the sound under the lid, and the microphones of ADR-0007 have it at all frequencies. We propose to let the
-lid act back up to 1 kHz (Q3).
+up there is the sound under the lid, and the microphones of ADR-0007 have it at all frequencies. So the lid acts back
+up to 1 kHz (Q3).
 
 ### 5.3 The lid moves while notes ring
 
@@ -332,7 +333,7 @@ Each state of the lid has a table, and a change puts a new table under the ringi
 of another wood, ADR-0014 hands the strings over in a fifth of a second, while both boards are at work. It planned the
 same for the lid (its 4.6). But the lid is an easier case. The board itself is the same under every lid, only its air
 is another, and above 1 kHz not even that counts. The new table can therefore take over the motion of the old one in a
-single step, and we propose this in place of ADR-0014's plan.
+single step. This takes the place of ADR-0014's plan.
 
 Two things have to stay as they are at that moment: the place of every part of the board, and its momentum together
 with that of the air that hangs on it (ADR-0014, 4.6). Both can be read off the old table and written into the new
@@ -499,7 +500,7 @@ for them again.
 
 ## 10. Text for DESIGN.md
 
-We make these changes after your answers, and only those that you accept. Line numbers are those of `main` at 38d15c4.
+DESIGN.md has carried this text since 2026-12-23. The line numbers are those of `main` at 38d15c4, before the change.
 
 | Line | New text | Question |
 | --- | --- | --- |
@@ -511,11 +512,11 @@ We make these changes after your answers, and only those that you accept. Line n
 | 316, with ADR-0015's addition | "Air loading lowers the low modes ..." becomes "The weight of the air outside is folded into the head's modes by the Python tools, less the part that the ball of outer air at the head brings; from that ball come the head's loss into the air and the push on its neighbours (ADR-0015). Bending stiffness raises the high modes, a correction per mode from the same tools." | Q2 |
 | 324, two-head drums | "each head's volume port (only m = 0 modes move net volume) connects to the cavity compliance" becomes "each head joins the enclosed air by one port per shape of the air at the head" | Q2 |
 | 371, kit air | as in ADR-0015 | — |
-| after 587 | a row T25, the instrument's air: section 9's tests | Q1, Q2 |
+| after 587 | a row T27, the instrument's air: section 9's tests | Q1, Q2 |
 | 599, M4 | scope adds: "a board table for each of the four lid states (ADR-0008)" | Q1 |
 | 602, M7 | "cavities" becomes "air banks and the air joint (ADR-0008)" | Q2 |
 
-Two accepted ADRs get a line that points here. In ADR-0014 (section 1 and 4.6) the states of the lid stay prepared
+Two accepted ADRs have a line that points here. In ADR-0014 (section 1 and 4.6) the states of the lid stay prepared
 versions of the board, but they take over in one step and not on the lever. In ADR-0015 (section 4) the hole in a head
 shares the head's ball of air.
 
@@ -548,7 +549,11 @@ What stays open:
 4. We know of no measurement of a piano's bridge or of the decay of its notes with the lid open and shut. One evening
    with a real grand, a small hammer and a contact microphone could settle it.
 
-## 12. Questions
+## 12. Questions and answers
+
+Answered on 2026-12-23. You wrote "yes to all your recommendations for the current open decisions", and questions 1
+and 2 were two of them: 1 (a), 2 (a). The minor one was decided the same day, also as recommended, under your
+permission to settle minor changes without asking: 3 (a). The questions stand here as they were asked.
 
 ### 12.1 For you
 
