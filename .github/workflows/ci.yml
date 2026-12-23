@@ -318,10 +318,12 @@ jobs:
   # with a TIMEOUT, at P <= 4 (PM_P3_MAX_P: this runner's 4 vCPUs; scripts/ci_local.sh tsan runs 1-8);
   # and mutant M6a (a claim without its generation, the straggler at every job) as an expected failure
   # (WILL_FAIL). P3.3's, the cluster's job path on physics: T21's Leg A on the TSan cuts in the test
-  # pool at every P up to PM_P3_MAX_P under SpinWait and the hooked spin policy (each scene in one
-  # precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
+  # pool at every P up to PM_P3_MAX_P under SpinWait, the hooked spin policy and TimedSpin (each scene in
+  # one precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
   # the elastic controls and the straggler, the misuse list, and the threaded checks P3.3's to P3.5's
-  # mutants must fail (test_t21, test_t21_rt, test_t21_mutants). P3.5's, a job of several clusters:
+  # mutants must fail (test_t21, test_t21_rt, test_t21_mutants). P3.6's: T4's random scenes in jobs on the
+  # pool (test_t21_random) and the sub-stepping configuration fuzz with its hosts in jobs
+  # (test_substep_fuzz). P3.5's, a job of several clusters:
   # T21's joint scenes at the same P, the claim order, the protocol's mutants' checks on them
   # (test_t21_joint, test_t21_joint_mutants) and the misuse fuzz with threads (test_multi_cluster); the
   # scenes whose strings are units or split, each at every P (test_t21); jobs of two kinds in one block

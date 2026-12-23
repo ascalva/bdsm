@@ -19,11 +19,11 @@
 // where its threads ran. The system tells a thread its CPU's index (pthread_cpu_number_np, a register read).
 // The indices follow powermetrics' order: the efficiency cores first, then the performance groups.
 //
-// Why the clock matters. A core runs faster while fewer of the cores around it are busy: this Mac's
-// performance cores at about 3.4 to 3.5 GHz for one thread and 3.2 to 3.3 for four. So the same code takes 4
-// to 7% longer at four participants than at one through no fault of its own, and a speed-up read off two
-// times holds that loss. A run's report gives the clock beside its times, so that they can be compared in
-// cycles as well.
+// Why the clock matters. A core runs faster while fewer of the cores around it are busy: an M2 Pro's
+// performance cores were read at 3.39 GHz with little else running, and at 3.24 with four or more of them
+// busy. So the same code can take 5% longer at four participants than at one through no fault of its own, and
+// a speed-up read off two times holds that loss. A run's report gives the clock beside its times, so that
+// they can be compared in cycles as well.
 
 #include <algorithm>
 #include <chrono>
