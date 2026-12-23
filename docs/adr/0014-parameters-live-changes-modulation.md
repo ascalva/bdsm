@@ -56,7 +56,8 @@ matrix at all.
 
 1. Is the rule right, with what it moves out of live control: the pitch and the shapes of the board's modes, the
    lengths and gauges of strings change by a new plan or a prepared version, a moment later?
-2. Is the text for DESIGN.md (section 10) right?
+2. When something gets heavier while it rings, may it keep its place and its momentum (4.6)?
+3. Is the text for DESIGN.md (section 10) right?
 
 ## 2. Six kinds of change
 
@@ -373,14 +374,14 @@ the most on the mean over 0.8 s (`board_swap.txt`).
 note stutter (`../review3/c3_livechain.txt`). So there the knobs for the wood and for the board's losses act once,
 when they have come to rest, and cannot be modulated.
 
-**Place and momentum.** What does a mode keep if it gets heavier while it rings? ADR-0007 (5.1) proposes: its place
-and its *momentum*, the product of mass and speed. It then goes on a little more slowly, and in a slow change its
-energy follows its pitch, which is what DESIGN.md asks of a string whose tension moves. If it kept its speed instead,
-the sign would turn around: with a fifth more mass a ringing mode would gain 0.4 dB of energy instead of losing 0.4
-(`morph_steps.txt`). This ADR takes the same rule for everything that changes its mass in place, and with it answers
-the physics roadmap's question 16 (b); your answer to ADR-0007's question 4 settles both. On the piano nothing needs
-it before the preparations of M6. A board passes on the lever, and a retune leaves the mass of every partial as it
-is.
+**Place and momentum.** What does a mode keep if it gets heavier while it rings, as a drum head does when you stick
+tape on it? Its place, and its *momentum*, the product of mass and speed: what comes to it at rest has to be carried
+along. So it goes on a little more slowly, and in a slow change its energy follows its pitch, which is what DESIGN.md
+asks of a string whose tension moves. If it kept its speed instead, the sign would turn around: with a fifth more
+mass a ringing mode would gain 0.4 dB of energy instead of losing 0.4 (`morph_steps.txt`). The rule is for everything
+that changes its mass in place, and it answers the physics roadmap's question 16 (b). ADR-0007, ADR-0008 and ADR-0015
+lean on it. On the piano nothing needs it before the preparations of M6: a board passes on the lever, and a retune
+leaves the mass of every partial as it is.
 
 ## 5. Modulation
 
@@ -533,7 +534,8 @@ takes new numbers without waking.
 
 ## 10. Text for DESIGN.md
 
-ADR-0015 will add to it what the small systems of wind instruments need, and ADR-0007 the rule of place and momentum.
+ADR-0015 will add to it what the small systems of wind instruments need. In "Mode model", the point on the state
+gains: "A mode whose mass changes while it rings keeps its place q and its momentum m dq/dt."
 
 In "Control", the opening sentence says "tension and wood morph included": it becomes "tension included; a wood morph
 runs through prepared versions". In "Piano", the wood type's "morph control that interpolates neighboring tables"
@@ -575,7 +577,11 @@ Three lines in "Core contract" and "Bridge and soundboard" say when a matrix is 
 - (b) Let small matrices (the simplified board's) change at ticks as well, 39 µs each. More is live there, but the
   two boards then behave differently under your hands.
 
-**2. DESIGN.md:** may section 10's text go in? *Recommended:* yes.
+**2. Place and momentum.** May a mode that gets heavier or lighter while it rings keep these two (4.6)?
+- (a) *Recommended:* yes.
+- (b) Place and speed. Then its energy jumps the wrong way, up where it should go down.
+
+**3. DESIGN.md:** may section 10's text go in? *Recommended:* yes.
 
 Decided here, and cheap to change later: 32 sources, 64 routes, 20 ms for a string to slide off or on, 0.2 s for a
 board to take over, half a second until a plan lands, the list of new parameters (their names become permanent with
