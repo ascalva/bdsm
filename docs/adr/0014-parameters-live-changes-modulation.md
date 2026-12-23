@@ -1,21 +1,21 @@
 # ADR-0014: Parameters, live changes and modulation
 
-- Status: proposed (2026-12-23)
+- Status: accepted on 2026-12-23, the day it was proposed, with all three questions as recommended (section 11).
+  Built in M4.
 - Decides: what a parameter is and how an instrument declares its own; what may change while notes ring, how, and
   what it costs; how a bigger change is prepared in the background and swapped in; the modulation matrix; host
   parameters, presets and MPE; and what keeps the output the same to the last bit through all of it. The piano gets
   it in M4; drums and winds build on the same rules.
 - Builds on: DESIGN.md ("Engine architecture", "Control", T10), ADR-0002 (3.7, B24 to B28, decision 9(b)), ADR-0003
-  (4.8, 5.2, section 15), ADR-0004 (6.8, 6.10), ADR-0013 (6) and ADR-0016, both proposed. Where it leans on your
-  answers to them, it says so (2.2).
+  (4.8, 5.2, section 15), ADR-0004 (6.8, 6.10), ADR-0013 (6) and ADR-0016, both accepted on the same day (2.2).
 - Evidence: `artifacts/adr0014/` (gitignored), listed in its `INDEX.md`; `adr0013/` where it says so. Files named
   below lie in its `out/`. Every number comes from a script or program there, from the ADR named beside it, or is
   marked as an estimate.
 - Machine: M2 Pro at 48 kHz. "The simplified board" is today's 16 bridge segments (32 rows). "The full board" has
   every string on its own point of the bridge (468 rows) and some 9300 modes (ADR-0004); what section 4 tried on it
-  ran with that ADR's tables for the thin plate, 3500 modes. ADR-0012 proposes a board between the two for live
-  playing, "the live board" (140 rows, and all eight fast cores). What is said here of plans holds for it as well;
-  4.3 says how it takes the strings over.
+  ran with that ADR's tables for the thin plate, 3500 modes. ADR-0012 adds a board between the two for live playing,
+  "the live board" (140 rows, and all eight fast cores). What is said here of plans holds for it as well; 4.3 says
+  how it takes the strings over.
 
 ## 1. In one page
 
@@ -52,7 +52,7 @@ matrix at all.
 | All of it at once: every string, every loss of the board, 64 modulation routes, 256 smoothers, every damper | — | about 60% of one core, shared by the threads; 85% with the full board's 9300 modes |
 | Taking over a new plan | — | 12 µs, once; if the board is another one, two boards for a fifth of a second (4.3) |
 
-**What I ask you** (section 11):
+**What I ask you** (section 11; answered on 2026-12-23, each as recommended):
 
 1. Is the rule right, with what it moves out of live control: the pitch and the shapes of the board's modes, the
    lengths and gauges of strings change by a new plan or a prepared version, a moment later?
@@ -118,13 +118,13 @@ in level: for 100 cents by 0.01 dB at 4 kHz, 0.05 at 8 and 0.4 at 16 (`body_mode
 of the sample rate is held there, as a string's are. Where only losses move, as on the board, next to nothing has to
 give way.
 
-### 2.2 If an answer elsewhere is no
+### 2.2 What the rule rests on
 
-Without ADR-0016 a damper still acts on the bridge's matrix a little, by some millionths. The mass at the string's
-end can take that up as it takes up a retune's change (ADR-0013 6.2, ADR-0016 question 1 (b)), and the rule holds as
-it stands here. Only on the lever of section 4.3 it gets dearer: a hammer is then solved together with the bridge,
-and each one that touches a string needs rounds of its own there. Without ADR-0013's rule for strings, every retune
-would be a new plan.
+It rests on two ADRs that were accepted together with this one. By ADR-0013 a retune keeps the bridge's matrix;
+without that, every retune would be a new plan. By ADR-0016 dampers and hammers act inside their string. Without that
+a damper would still act on the matrix a little, by some millionths, which the mass at the string's end could take up
+as it takes up a retune's change. But on the lever of section 4.3 every hammer that touches a string would have to be
+solved together with the bridge, in rounds of its own.
 
 ## 3. The control tick
 
@@ -549,8 +549,8 @@ takes new numbers without waking.
 
 ## 10. Text for DESIGN.md
 
-ADR-0015 will add to it what the small systems of wind instruments need. In "Mode model", the point on the state
-gains: "A mode whose mass changes while it rings keeps its place q and its momentum m dq/dt."
+ADR-0015 adds to it what the small systems of wind instruments need. In "Mode model", the point on the state gains:
+"A mode whose mass changes while it rings keeps its place q and its momentum m dq/dt."
 
 In "Control", the opening sentence says "tension and wood morph included": it becomes "tension included; a wood morph
 runs through prepared versions". In "Piano", the wood type's "morph control that interpolates neighboring tables"
@@ -583,7 +583,10 @@ Three lines in "Core contract" and "Bridge and soundboard" say when a matrix is 
 | "Recompute K off the audio thread on topology changes. Recompute it inline at control rate when only a few ports change and the system is small" | "K belongs to the plan: it is computed off the audio thread, and no control tick changes it (ADR-0014)" |
 | the host's inverse "is kept current when tensions or dampers change, at control rate ..., so tension automation never needs a recompile" | "Its inverse belongs to the plan. Tensions and dampers leave it alone (ADR-0013, ADR-0016). Tension automation needs no recompile as long as every string's end keeps some mass: as a rule from two octaves below the plan's tensions to an octave above. Beyond that, and once the strings have come to rest 200 cents away, a new plan lands unheard" |
 
-## 11. Questions
+## 11. Questions and answers
+
+Answered on 2026-12-23. You wrote "i approve the remaining questions you had", and this ADR was one of them, with its
+recommended answers: 1 (a), 2 (a), 3 yes. The questions stand here as they were asked.
 
 **1. The rule** that matrices change only with a new plan.
 - (a) *Recommended:* yes. The tuning, tension, stiffness and all losses stay live, and so do the dampers. The board's

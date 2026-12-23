@@ -1,12 +1,14 @@
 # ADR-0015: What drums and winds share with the piano's engine
 
-- Status: proposed (2026-12-23)
+- Status: accepted on 2026-12-23, the day it was proposed, with all five questions as recommended (section 12). Built
+  with M7 and M9.
 - Decides: seven rules for parts that the piano does not need and both other families do: new kinds of contact,
   numbers that change at every sample, sound that takes time to arrive, the levels of broad resonances, hundreds of
   contacts at once, small steps for what is stiff, and how accuracy is judged where the motion is chaotic. The drums'
   own ADR (M7) and the winds' (M9) build on it. No code follows from it before M6.
 - Builds on: ADR-0001 (4, 5), ADR-0002 (6), ADR-0003 (2.1, 5.2, 15), ADR-0005, ADR-0013, ADR-0014 and ADR-0016, the
-  last three proposed. The stretching of strings, heads and plates at loud notes is ADR-0006's and ADR-0009's.
+  last three accepted on the same day. The stretching of strings, heads and plates at loud notes is ADR-0006's and
+  ADR-0009's.
 - Evidence: `artifacts/adr0015/` (gitignored), listed in its `INDEX.md`; files named below lie in its `out/`. The
   surveys of drums and winds (`artifacts/research/`, December 2026) are cited as such. Every number comes from a
   script there, from a survey, or is marked as an estimate.
@@ -32,8 +34,8 @@ the engine takes such things in, once for both families.
 **What it costs.** Nothing for the piano: none of its notes changes. The costs per instrument are in the sections;
 what does not fit a live kit is rendered offline, as you decided for the board.
 
-**What I ask you** (section 12). Three questions are yours, because they touch what the parts of the engine promise
-each other, the way modes are set, and your own condition on accuracy:
+**What I ask you** (section 12; answered on 2026-12-23, each as recommended). Three questions are yours, because they
+touch what the parts of the engine promise each other, the way modes are set, and your own condition on accuracy:
 
 1. May drums and winds bring new kinds of contact, ports whose numbers change at every sample, and sound that arrives
    after its real travel time? The piano keeps its contacts and ports as they are.
@@ -511,7 +513,11 @@ matrix changes while a plan runs" gets the two exceptions of section 3. In ADR-0
 the rows "Measure" and "Pass" take section 7's rule, and the scenes gain one that rings calmly for ten seconds; the
 reference, the other scenes, the quantities and the count of failed iterations stay.
 
-## 12. Questions
+## 12. Questions and answers
+
+Answered on 2026-12-23. You wrote "i approve the remaining questions you had", and this ADR was one of them, with its
+recommended answers: 1 (a) with all three of its parts, 2 (a), 3 (a), 4 yes, 5 (a). The questions stand here as they
+were asked.
 
 ### Three for you
 

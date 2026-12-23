@@ -152,8 +152,66 @@ jobs in those runs never started ("not acquired by Runner", GitHub's macOS capac
 Windows job since open question 24.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
-active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
-parameter, so a tighter one later is a data change.
+active contacts (ADR-0001 5.4 unchanged), for accuracy; ADR-0016 (accepted on 2026-12-23) then takes
+away at its source what ties the keys together within a sample, so that each key is solved by itself
+and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later is a data change.
+
+**ADR-0013 to ADR-0016 accepted on 2026-12-23, and DESIGN.md amended with their text** (the entry
+below): ADR-0016's step comes in M3, before P4; ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
+and M9.
+
+### ADR-0013 to ADR-0016 (accepted 2026-12-23): tuning, live changes, what drums and winds share, and a touch that stays in its string
+
+Four ADRs, proposed and answered on the same day, "i approve the remaining questions you had": every question as recommended.
+Their text is in DESIGN.md, and ADR-0001 to ADR-0005 carry dated notes where these four change them. Documents only: no code, no
+benchmark; ctest and pytest have nothing to say about them. Each was checked by independent readers in three rounds, ADR-0014 and
+ADR-0015 in a fourth look at their last repairs; what that look changed rests on its scripts alone. Evidence: `artifacts/adr0013/` to `artifacts/adr0016/` (gitignored), each with an `INDEX.md`.
+
+**[ADR-0016](adr/0016-a-touch-stays-in-its-string.md): a touch stays in its string until the wave reaches the bridge.** The share of a
+hammer's or damper's push that reaches the bridge too early (0.1% as a rule, 7% at C8) is cancelled by one more partial per string,
+which dies within 2 ms.
+
+- What goes: the joint Newton over all keys (ADR-0002 question 11), the repeated passes of the keys that sub-step, every update of the
+  bridge's matrix by a damper.
+- Numbers: no octave band moves by more than 0.1 dB up to B6; from C7 up the median note's worst band is 0.65 dB from a 384 kHz reference
+  instead of 1.0. Ten top keys ff take one core 2.28 ms for the first 2.67 ms instead of 3.86; a pedal movement on the full board 0.5 us a
+  tick instead of 14.7 ms.
+- When: a step of its own in M3, after P2 and the measurement night, before P4. The dampers' second dashpot comes with it. From M4 on
+  ADR-0006's stretch force makes a struck key run its small steps about twice again.
+
+**[ADR-0013](adr/0013-tuning.md): tuning** (open question 1). Every source of tuning ends in one record, a target frequency for a chosen
+partial of a string or a chosen mode of a head. What is tuned is the key as it sounds on the loaded board: today 0.7 cent off on the
+median key and 2.6 at worst, with this plan 0.2 and 1.3.
+
+- Default: A4 = 440, equal temperament, octaves stretched by the strings' own inharmonicity (A0 -12.7 cents, C8 +44.8).
+- While notes ring, a retune keeps the modes' masses and the bridge's matrix, and the mass at the string's end gives way. A good half of one
+  core while every string moves, on any board; one plan serves from two octaves down to an octave up.
+- Scales far from the strings (more than 300 cents) get strings that follow the pitch. MTS-ESP by its client's two source files, in the
+  plug-in only, fetched when M4 needs them. Built in M4, drums in M7.
+
+**[ADR-0014](adr/0014-parameters-live-changes-modulation.md): parameters, live changes and modulation.** The plan owns the matrices, and while a
+plan runs none changes. Levels move at every sample, pitches and losses of modes on straight lines between ticks, dampers inside their
+strings; everything else is a new plan, built in the background, landing at a tick that the request fixes.
+
+- What leaves, what comes and another board pass on a lever that shares a string's force between its old hold and its new one. All 234
+  strings exchanged under a chord: the loudest millisecond above 5 kHz at -85 dB, where the chord alone has -82. Another board within 0.2 s:
+  no band louder than on either board in the first 60 ms, and a dip of 5 dB in the middle. The books close to 1e-14.
+- Everything moving at once costs about 60% of one core, 85% with the full board; taking over a plan 12 us. No bit differs over 200 renders with
+  random blocks, parameter moves, routes and swaps.
+- Order in M4: the registry's new columns; the live numbers of modes; the matrix and MPE; the background compiler and the swap with
+  `Executor::retire`; the state file's version 2.
+
+**[ADR-0015](adr/0015-what-drums-and-winds-share.md): what drums and winds share with the piano's engine.** Seven rules for parts that the piano
+does not have, for M7's and M9's ADRs to build on. None of the piano's notes changes.
+
+- New contacts beside the felt (valve, narrow opening, friction, moving wall), each solved within the sample; numbers that change at every
+  sample in small systems, and contacts that wander; travel times exactly as long as the sound's way, with loss and push from one ball of
+  air per head; levels of broad modes fitted together; more than some thirty contacts solved group by group to the joint solve's
+  tolerance; small steps for what is stiff.
+- The accuracy gate (ADR-0003 2.1) judges the average of at least forty runs from now on. Today's single run passes equally good changes in 5
+  to 64 of 100 cases; the new rule passes all of them, and coefficients three bits coarser never.
+- Numbers: a reed on three tubes within 0.2 cent of 768 kHz (one sample late: 1 to 11 cents); of 6000 pairs of drums, at rest and loud, none
+  gains energy (with losses from tables 40% of the loud ones do); 1200 contacts in 7 rounds, 13 at most.
 
 ### ADR-0005 (accepted 2026-12-07): modes driven away from their poles
 
@@ -11358,11 +11416,13 @@ ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 revi
 
 **Answered on 2026-12-01** (ADR-0001 section 10): accepting ADR-0001 as written settles 3-7,
 9, 15 and 16 as implemented; 2, 10, 11, 12 and 18 are answered below; 14 was answered
-before. Still open: 1 (M4), 8 and 13 (M10), 17 (hardware) and 19; 20 (new) is answered
-below.
+before. Still open: 8 and 13 (M10), 17 (hardware) and 19; 20 (new) is answered
+below. Question 1 was answered on 2026-12-23 (ADR-0013).
 
-1. **Tuning (your requirement: flexible and configurable).** Tuning comes in M4 (DESIGN.md
-   "Tuning"), and you asked that it be flexible and configurable:
+1. **Tuning (your requirement: flexible and configurable).** *Answered on 2026-12-23: ADR-0013, every
+   question as recommended. The default is the tuner's: A4 = 440, equal temperament, octaves
+   stretched by the strings' own inharmonicity, each key right as it sounds on the board.* Tuning
+   comes in M4 (DESIGN.md "Tuning"), and you asked that it be flexible and configurable:
    - Piano: an A4 reference; equal and non-equal temperaments in a chosen key; Scala
      .scl/.kbm for microtonal scales and keyboard maps; an MTS-ESP client; optional
      tune-by-partial for stretch.
@@ -11951,8 +12011,9 @@ below.
 
 ## What M4 needs (recorded now)
 
-- The tuning system from open question 1:
+- The tuning system from open question 1, as ADR-0013 has it since 2026-12-23:
   - temperaments with a chosen tonic, Scala .scl/.kbm, and MTS-ESP
   - per-instrument tuning for piano keys, unison strings and drum heads
   - tune-by-partial stretch, and compensation for the bridge's effect on pitch
-  - all of it through the existing tension-for-target-partial solve at control rate
+  - all of it through the existing tension-for-target-partial solve
+- Parameters, live changes, the modulation matrix and the plan's swap as in ADR-0014.
