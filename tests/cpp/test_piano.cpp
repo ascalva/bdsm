@@ -42,6 +42,7 @@
 #include "pm/assemblies/piano_spec.hpp"
 #include "pm/assemblies/piano_strings.hpp"
 #include "pm/assemblies/substep_table.hpp"
+#include "pm/assemblies/unison_table.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 
@@ -130,6 +131,10 @@ float peak(const std::vector<float> (&out)[2]) {
 
 int index_of(int note) { return note - pm::PianoSpec::kLowestNote; }
 
+/// Make key `note` of spec a sub-stepped one, two steps a sample, whatever the selection table says for it:
+/// which keys take sub-steps moves with the board and the strings.
+void sub_step(pm::PianoSpec& spec, int note) { spec.keys[index_of(note)].key.substeps = 2; }
+
 /// Collects a BridgeKey's per-sample doubles (BridgeKey::ObservedValue), from sample `first` of the store on.
 struct KeyDoubles {
   std::vector<double>* store;
@@ -163,15 +168,22 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
     const pm::StringKeySpec table = pm::default_piano_key(note, fs);
     CHECK(ks.midi_note == note);
     CHECK(ks.unison == table.unison);
-    CHECK(ks.strings[0].length_m == table.strings[0].length_m);
-    CHECK(ks.strings[2].tension_n == table.strings[2].tension_n);
+    const pm::UnisonRow& row = pm::unison_row(note);
+    for (int i = 0; i < 3; ++i) {
+      const pm::StringPhysics& wire = ks.strings[i];
+      const pm::StringPhysics& plain = table.strings[i];
+      CHECK(wire.length_m == plain.length_m);
+      CHECK(wire.core_diameter_m == plain.core_diameter_m);
+      CHECK(wire.winding_mass_kg_m == plain.winding_mass_kg_m);
+      // Its own stiffness, and tuned: the first partial is the table's all the same.
+      CHECK(wire.youngs_pa == plain.youngs_pa * (1.0 + row.stiffness[i]));
+      CHECK(std::fabs(pm::string_mode_freq(wire, 1) / pm::string_mode_freq(plain, 1) - 1.0) < 1e-12);
+      CHECK(ks.detune_cents[i] == (ks.unison == 3            ? row.triple_cents[i]
+                                   : ks.unison == 2 && i < 2 ? (i == 0 ? row.pair_cents : -row.pair_cents)
+                                                             : 0.0));
+    }
     CHECK(ks.hammer.mass_kg == table.hammer.mass_kg);
     CHECK(ks.polarization_detune_cents == 0.0);  // ADR-0002 4.3's default, not the M2 table's 0.3
-    // The table's detunes, a triple's centre string moved to the middle (string 0 is the leftmost).
-    const int centre = ks.unison == 3 ? 1 : 0;
-    CHECK(ks.detune_cents[centre] == table.detune_cents[0]);
-    CHECK(ks.detune_cents[1 - centre] == table.detune_cents[1]);
-    CHECK(ks.detune_cents[2] == table.detune_cents[2]);
     CHECK(ks.damper.has_damper == (note < 90));
     const int substeps = pm::substep_count(note, fs);
     CHECK(ks.substeps == (substeps >= 2 ? substeps : 0));
@@ -179,7 +191,10 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
     CHECK(spec->board.bridges.key_length_m[k] == ks.strings[0].length_m);
     CHECK(spec->board.bridges.key_strings[k] == ks.unison);
   }
-  if (fs == 48000.0) CHECK(substepped == 48);  // ADR-0002 6.7's count
+  if (fs == 48000.0) CHECK(substepped == 39);  // it was 48 on ADR-0002 6.7's board and strings
+  // Above the board's modes the piano and a key by itself have the same elements (ADR-0002 5.3).
+  CHECK(spec->high_band_rules.resistance_scale == pm::kStandinHighBandScale);
+  CHECK(pm::default_bridge_key(60, fs).high_band_rules.resistance_scale == pm::kStandinHighBandScale);
 }
 
 // Claim: whatever data the placeholders hold, the whole default piano can be built at the sample rates in
@@ -208,7 +223,8 @@ TEST_CASE("the default piano builds and plays at every usual sample rate", "[pia
 
 // Claim: set_highest_damped_note gives the keys up to a note a damper each and no other key, in the keys and
 // in the control layer's map alike, whatever was set before; back at the default's 89 the dampers are the
-// default's. Method: four notes one after another on one spec, every key and map entry read; exact.
+// default's. A felt fits the shortest string of its key. Method: four notes one after another on one spec,
+// every key and map entry read, exact; then F6 with its second string cut from 125 mm to 115.
 TEST_CASE("the highest damped note moves the dampers of the keys and of the control layer", "[piano][A5]") {
   const auto fresh = piano_of({});
   const auto spec = piano_of({});
@@ -227,21 +243,65 @@ TEST_CASE("the highest damped note moves the dampers of the keys and of the cont
     CHECK(std::tie(a.position, a.width_m, a.t60_s, a.compensate_warping) ==
           std::tie(b.position, b.width_m, b.t60_s, b.compensate_warping));
   }
+  pm::PianoKeySpec& f6 = spec->keys[index_of(89)];
+  f6.key.strings[1].length_m = 0.115;
+  CHECK(pm::Piano<double>::invalid_field(*spec) != nullptr);  // the table's felt is too long for it
+  pm::set_highest_damped_note(*spec, 89);
+  CHECK(f6.key.damper.width_m < 2.0 * f6.key.damper.position * 0.115);
+  CHECK(pm::Piano<double>::invalid_field(*spec) == nullptr);
 }
 
-// Claim: set_unison gives a key so many strings and the detunes that the default piano's keys of that many
-// have, whatever the key had before. Method: C4, a triple, made a single, a pair and a triple again, against
-// keys of the default piano; exact.
+// Claim: set_unison gives a key so many strings and the detunes that its note has for that many, whatever
+// the key had before, and scales them to the width it is asked for. Method: a single, a pair and a triple of
+// the default piano, each made the two others and itself again, against the note's row; then twice as wide
+// (3 cents) and closed (0); exact.
 TEST_CASE("a key given another count of strings takes that count's detunes", "[piano][A5]") {
   const auto spec = piano_of({});
-  pm::PianoKeySpec& c4 = spec->keys[index_of(60)];
-  for (const int note : {21, 36, 72}) {
-    const pm::StringKeySpec& model = spec->keys[index_of(note)].key;
-    INFO("as note " << note << ", " << model.unison << " strings");
-    pm::set_unison(c4, model.unison);
-    CHECK(c4.key.unison == model.unison);
-    for (int i = 0; i < 3; ++i) CHECK(c4.key.detune_cents[i] == model.detune_cents[i]);
+  for (const int note : {21, 36, 60}) {
+    pm::PianoKeySpec& key = spec->keys[index_of(note)];
+    const pm::UnisonRow& row = pm::unison_row(note);
+    for (const int unison : {1, 3, 2, 3, 1}) {
+      INFO("note " << note << " with " << unison << " strings");
+      pm::set_unison(key, unison);
+      CHECK(key.key.unison == unison);
+      const double* cents = key.key.detune_cents;
+      if (unison == 1) CHECK((cents[0] == 0.0 && cents[1] == 0.0 && cents[2] == 0.0));
+      if (unison == 2) CHECK((cents[0] == row.pair_cents && cents[1] == -row.pair_cents && cents[2] == 0.0));
+      if (unison == 3) CHECK(std::equal(cents, cents + 3, row.triple_cents));
+      const double table[3] = {cents[0], cents[1], cents[2]};
+      pm::set_unison(key, unison, 2.0 * pm::kUnisonDetuningCents);
+      for (int i = 0; i < 3; ++i) CHECK(cents[i] == 2.0 * table[i]);
+      pm::set_unison(key, unison, 0.0);
+      for (int i = 0; i < 3; ++i) CHECK(cents[i] == 0.0);
+    }
   }
+}
+
+// Claim: every unison is a little different, and none moves its key's pitch (unison_table.hpp). Method: the
+// 88 rows read one by one: a triple's offsets add up to 0, rounded; its outermost lie 0.5 to 2.7 cents apart,
+// 1.5 on average, a pair's 0.5 to 2.7; the steel differs by 1.5% rms and nowhere by more than 5%; no two keys
+// have the same offsets.
+TEST_CASE("the strings of a unison are all a little different", "[piano][A5]") {
+  double apart = 0.0, square = 0.0;
+  for (int note = 21; note <= 108; ++note) {
+    const pm::UnisonRow& r = pm::unison_row(note);
+    INFO("note " << note);
+    CHECK(std::fabs(r.triple_cents[0] + r.triple_cents[1] + r.triple_cents[2]) < 0.0101);
+    const auto [low, high] = std::minmax_element(r.triple_cents, r.triple_cents + 3);
+    CHECK(*high - *low > 0.5);
+    CHECK(*high - *low < 2.7);
+    CHECK(std::fabs(r.pair_cents) > 0.25);
+    CHECK(std::fabs(r.pair_cents) < 1.35);
+    apart += (*high - *low) / 88.0;
+    for (const double s : r.stiffness) {
+      CHECK(std::fabs(s) < 0.05);
+      square += s * s / (3.0 * 88.0);
+    }
+    for (int other = 21; other < note; ++other)
+      CHECK_FALSE(std::equal(r.triple_cents, r.triple_cents + 3, pm::unison_row(other).triple_cents));
+  }
+  CHECK(std::fabs(apart - 1.5) < 0.05);
+  CHECK(std::fabs(std::sqrt(square) - 0.015) < 0.002);
 }
 
 // Claim: the table changes where the numbers come from, not the numbers. Every string of the default piano
@@ -549,7 +609,7 @@ TEST_CASE("the strings stand in the order of their bridge rows", "[piano][A5]") 
 // sub-steps.
 TEMPLATE_TEST_CASE("one key of the piano is a BridgeKey, bit for bit", "[piano][A5]", float, double) {
   using T = TestType;
-  const int note = GENERATE(21, 30, 43, 48, 60, 72, 89, 100, 108);
+  const int note = GENERATE(21, 30, 43, 48, 60, 72, 89, 100, 105);
   const auto spec = piano_of({note});
   spec->pickups = true;
   spec->case_noise = false;
@@ -654,6 +714,7 @@ TEST_CASE("a damped key with its damper lifted sounds as the BridgeKey without o
 // 3e-12, and as a random walk 2e-14; measured on 2026-12-23: 1.1e-14 m.
 TEST_CASE("every felt of a key measures the same hammer, struck, missed or caught", "[piano][A5]") {
   const auto spec = piano_of({36, 48, 60, 100});  // a pair and a triple at the host rate, two sub-stepped
+  sub_step(*spec, 60);
   const double gap = 0.2e-3;
   for (const int note : {36, 48, 60, 100}) spec->keys[index_of(note)].hammer_gap_m[1] = gap;
   Rig<double> rig(*spec);
@@ -743,6 +804,7 @@ TEST_CASE("a caught hammer is held, whatever its strings do", "[piano][A5]") {
 TEST_CASE("una corda misses the leftmost string and softens the felt, latched at the throw",
           "[piano][A5][B3]") {
   const auto spec = piano_of({24, 36, 48, 72});  // one, two, three strings; three, sub-stepped
+  sub_step(*spec, 72);
   Rig<double> rig(*spec);
   const pm::Piano<double>& p = *rig.piano;
   const auto impulses = [&](const std::vector<At>& script, int n) {
@@ -801,6 +863,7 @@ TEST_CASE("una corda misses the leftmost string and softens the felt, latched at
 TEST_CASE("a string that hangs farther from the hammer is struck that much later", "[piano][A5]") {
   const int velocity = GENERATE(71, 127);
   const auto spec = piano_of({60});
+  sub_step(*spec, 60);
   const int k = index_of(60);
   spec->keys[k].hammer_gap_m[1] = 0.1e-3;
   spec->keys[k].hammer_gap_m[2] = 0.2e-3;
@@ -889,6 +952,7 @@ TEST_CASE("a silently held key resonates with a struck one", "[piano][A5]") {
 TEST_CASE("the channels are the first two mics, and one mic is heard on both", "[piano][A5]") {
   const auto render = [](int mics) {
     const auto spec = piano_of({48, 72});
+    sub_step(*spec, 72);
     spec->board.mics[2] = {.dx_m = -0.5, .dy_m = 0.2, .z_m = 1.5};
     spec->board.mic_count = mics;
     Rig<double> rig(*spec);
@@ -998,6 +1062,7 @@ TEST_CASE("a state that is not a number shows in the books", "[piano][A5][T3]") 
 // leaves that return out). The sums are of the same products in the same order.
 TEST_CASE("a caught hammer lands on the case with the energy it had", "[piano][A5][B20]") {
   const auto spec = piano_of({24, 36, 48, 60});
+  sub_step(*spec, 60);
   spec->key_bottoming = false;
   spec->pedal_lyre = false;
   Rig<double> rig(*spec);

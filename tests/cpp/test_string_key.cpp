@@ -701,16 +701,21 @@ TEST_CASE("stiff-string tuning helpers put the first partial exactly where asked
   CHECK(pm::string_detuned(s, 0.0).tension_n == s.tension_n);
 }
 
-TEST_CASE("a wire's own loss: ADR-0006's law, mechanism by mechanism, and off by default",
+TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the two fitted numbers",
           "[string_key][modes]") {
-  // sigma_n = R / (2 mu) + (omega_n / 2) [ (delta_b + delta_t) s_n + 1 / Q_d + delta_w (1 - s_n) ]. Each
-  // term is taken out by itself: as the difference that its constant makes, and the air's as what is left on
-  // a string without stiffness. The whole law is held against the text's formula in Python
-  // (test_m2_string.py), and here against ADR-0006's table of decay times.
-  const pm::StringPhysics plain = pm::default_piano_key(60, 48000.0).strings[0];  // C4
-  const pm::StringPhysics wound = pm::default_piano_key(21, 48000.0).strings[0];  // A0
+  // sigma_n = R / (2 mu) + (omega_n / 2) [ (delta_b + delta_t) s_n + 1 / Q_d + delta_w (1 - s_n) ]
+  //           + omega_n e (T / L) (1 + B n^2). Each term is taken out by itself: as the difference that its
+  // constant makes, and the air's as what is left on a string without stiffness. The whole law is held
+  // against the text's formula in Python (test_m2_string.py), and here against decay times from ADR-0006. The
+  // piano's strings follow the law, one that is described by hand does not unless it says so.
+  CHECK_FALSE(pm::StringPhysics{}.loss_law);
+  pm::StringPhysics plain = pm::default_piano_key(60, 48000.0).strings[0];  // C4
+  pm::StringPhysics wound = pm::default_piano_key(21, 48000.0).strings[0];  // A0
+  for (pm::StringPhysics* s : {&plain, &wound}) {
+    CHECK(s->loss_law);
+    s->loss_law = false;
+  }
   for (const pm::StringPhysics& s : {plain, wound}) {
-    CHECK_FALSE(s.loss_law);
     for (const int n : {1, 7, 30}) {
       INFO("core " << s.core_diameter_m << " m, partial " << n);
       const double w = 2.0 * pmtest::kPi * pm::string_mode_freq(s, n);
@@ -718,7 +723,7 @@ TEST_CASE("a wire's own loss: ADR-0006's law, mechanism by mechanism, and off by
       CHECK(std::fabs(fitted / (s.b1 + s.b2 * w * w) - 1.0) < 1e-14);
       pm::StringPhysics x = s;
       x.loss_q = 1.0;  // the law is off: its constants change nothing
-      x.loss_bending = x.loss_winding = 1.0;
+      x.loss_bending = x.loss_winding = x.loss_ends_m_n = 1.0;
       CHECK(pm::string_mode_decay(x, n) == fitted);
 
       x = s;
@@ -739,10 +744,14 @@ TEST_CASE("a wire's own loss: ADR-0006's law, mechanism by mechanism, and off by
       y.loss_winding = 0.0;
       const double rub = s.winding_mass_kg_m > 0.0 ? 0.5 * w * (1.0 - share) * x.loss_winding : 0.0;
       CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - rub) < 1e-12 * all);
+      y = x;
+      y.loss_ends_m_n = 0.0;
+      const double ends = w * x.loss_ends_m_n * (s.tension_n / s.length_m) * (1.0 + bn);
+      CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - ends) < 1e-12 * all);
       // The heat: what the bending's share takes when the constants are out of the way, beside the same
       // string made limp by a modulus of zero, at the frequency that the stiff one has.
       y = x;
-      y.loss_bending = y.loss_winding = 0.0;
+      y.loss_bending = y.loss_winding = y.loss_ends_m_n = 0.0;
       y.loss_q = 1e300;
       pm::StringPhysics limp = y;
       limp.youngs_pa = 0.0;
@@ -759,35 +768,87 @@ TEST_CASE("a wire's own loss: ADR-0006's law, mechanism by mechanism, and off by
   // The air grows as the root of the frequency where its shaken layer is thin (0.13 mm at C4's fundamental).
   pm::StringPhysics limp = plain;
   limp.loss_law = true;
-  limp.youngs_pa = limp.loss_bending = limp.loss_winding = 0.0;
+  limp.youngs_pa = limp.loss_bending = limp.loss_winding = limp.loss_ends_m_n = 0.0;
   limp.loss_q = 1e300;
   CHECK(std::fabs(pm::string_mode_decay(limp, 40) / pm::string_mode_decay(limp, 10) - 2.0) < 0.05);
 
-  // ADR-0006 3.3: the time to fall by 60 dB with the bridge held still, with the law's default constants. The
-  // ADR's numbers are rounded, and its partials are a thick rod's, a little lower at the top of A0's.
+  // The time to fall by 60 dB with the bridge held still. With rigid ends, for a wire by itself and for the
+  // lossy end of what is published, these are ADR-0006's own numbers (3.3); with the default constants they
+  // are the law's worked out in Python (test_m2_string.py), rounded alike.
   struct Row {
     int note, partial;
-    double t60_s;
+    double t60_s[3];
   };
-  for (const Row& r : {Row{21, 1, 502.0}, Row{21, 30, 15.0}, Row{21, 96, 1.3}, Row{60, 1, 60.0},
-                       Row{60, 10, 7.0}, Row{84, 1, 20.0}}) {
-    pm::StringPhysics s = pm::default_piano_key(r.note, 48000.0).strings[0];
-    s.loss_law = true;
-    const double t60 = pm::t60_from_decay(pm::string_mode_decay(s, r.partial));
-    INFO("MIDI " << r.note << " partial " << r.partial << ": " << t60 << " s, the ADR's " << r.t60_s);
-    CHECK(std::fabs(t60 / r.t60_s - 1.0) < 0.05);
+  struct Constants {
+    double q, bending, winding, ends_m_n;
+  };
+  constexpr Constants kDefaults{2.0e4, 3.0e-4, 5.0e-5, 1.0e-8};
+  constexpr Constants kConstants[3] = {kDefaults, {2.0e4, 5.0e-4, 5.0e-5, 0.0}, {5.5e3, 2.0e-3, 7.0e-5, 0.0}};
+  const pm::StringPhysics by_default;
+  CHECK(by_default.loss_q == kDefaults.q);
+  CHECK(by_default.loss_bending == kDefaults.bending);
+  CHECK(by_default.loss_winding == kDefaults.winding);
+  CHECK(by_default.loss_ends_m_n == kDefaults.ends_m_n);
+  for (const Row& r :
+       {Row{21, 30, {17.5, 18.0, 6.6}}, Row{21, 96, {2.6, 2.2, 0.6}}, Row{60, 1, {52.0, 60.0, 31.0}},
+        Row{60, 10, {7.3, 8.5, 2.8}}, Row{84, 1, {12.0, 21.0, 8.8}}}) {
+    for (int c = 0; c < 3; ++c) {
+      pm::StringPhysics s = pm::default_piano_key(r.note, 48000.0).strings[0];
+      s.loss_q = kConstants[c].q;
+      s.loss_bending = kConstants[c].bending;
+      s.loss_winding = kConstants[c].winding;
+      s.loss_ends_m_n = kConstants[c].ends_m_n;
+      const double t60 = pm::t60_from_decay(pm::string_mode_decay(s, r.partial));
+      INFO("MIDI " << r.note << " partial " << r.partial << ": " << t60 << " s, not " << r.t60_s[c]);
+      CHECK(std::fabs(t60 / r.t60_s[c] - 1.0) < 0.05);
+    }
+  }
+  // Short and tight strings lose more at their ends: the wire and the ends together, as one quality factor
+  // for a low partial (ADR-0006 3.2's figures).
+  for (const auto& [note, q] : {std::pair{21, 14700.0}, {60, 13700.0}, {84, 8200.0}, {108, 3100.0}}) {
+    const pm::StringPhysics s = pm::default_piano_key(note, 48000.0).strings[0];
+    CHECK(std::fabs(q * (1.0 / s.loss_q + 2.0 * s.loss_ends_m_n * s.tension_n / s.length_m) - 1.0) < 0.01);
   }
 
   // Constants out of range make the string invalid, but only when the law would read them.
   for (const auto& spoil :
        {+[](pm::StringPhysics& s) { s.loss_q = 0.0; }, +[](pm::StringPhysics& s) { s.loss_q = std::nan(""); },
         +[](pm::StringPhysics& s) { s.loss_bending = -1e-3; },
-        +[](pm::StringPhysics& s) { s.loss_winding = std::nan(""); }}) {
+        +[](pm::StringPhysics& s) { s.loss_winding = std::nan(""); },
+        +[](pm::StringPhysics& s) { s.loss_ends_m_n = -1e-9; }}) {
     pm::StringPhysics s = wound;
     spoil(s);
     CHECK(pm::string_physics_valid(s));
     s.loss_law = true;
     CHECK_FALSE(pm::string_physics_valid(s));
+  }
+}
+
+// The strike points of the default keys. A hammer at the fraction x of a string gives partial n the weight
+// sin(n pi x): at 1/8 on every key, as it was until 2026-12-23, partials 8, 16 and 24 are missing on all 88.
+// Here no key is without its 8th, and no partial up to the 24th is missing on more than a few neighbors, but
+// for the 17th: the low bass is struck at about 2/17 of its strings, 1/8.5, as on the grand that was
+// recorded.
+TEST_CASE("the hammers strike each key at its own place, and no low partial is missing on many keys",
+          "[string_key][tables]") {
+  double last = 1.0;
+  int missing[25] = {};
+  for (int note = 21; note <= 108; ++note) {
+    const pm::StringKeySpec s = pm::default_piano_key(note, 48000.0);
+    const double x = s.hammer.strike_position;
+    INFO("MIDI " << note << ": 1/" << 1.0 / x);
+    if (note > 48) CHECK(x < last);  // from C3 up nearer the end, key by key
+    last = x;
+    CHECK(x > 1.0 / 16.5);
+    CHECK(x < 1.0 / 8.2);
+    CHECK(std::fabs(std::sin(8.0 * pmtest::kPi * x)) > 0.08);
+    for (int n = 1; n <= 24; ++n) missing[n] += std::fabs(std::sin(n * pmtest::kPi * x)) < 0.05 ? 1 : 0;
+    // The felt ends a quarter of the way or more before the string does.
+    CHECK(0.5 * s.hammer.width_m <= 0.75 * x * s.strings[0].length_m * (1.0 + 1e-12));
+  }
+  for (int n = 1; n <= 24; ++n) {
+    INFO("partial " << n << " missing on " << missing[n] << " keys");
+    CHECK(missing[n] <= (n == 17 ? 15 : 4));
   }
 }
 

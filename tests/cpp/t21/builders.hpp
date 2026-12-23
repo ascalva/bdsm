@@ -331,7 +331,7 @@ inline std::vector<DampedStringSpec> piano_strings(bool two_axis) {
 }
 
 /// The wired two-axis bridge at piano scale (ADR-0002 steps I5 + A1 + I6): the board stand-in
-/// (standin_board.hpp: 227 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band elements and
+/// (standin_board.hpp: 81 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band elements and
 /// their drive's high-pass, n_strings strings x 2 polarizations (string i on the segment of note
 /// 21 + 88 i / n_strings: vertical on v_k, horizontal on h_k, weight 1) in one StringLayout, every
 /// string's first mode at velocity 1e-3. With fdn, BridgeKey's output path as well: the 32-line

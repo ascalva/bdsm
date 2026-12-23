@@ -204,7 +204,7 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 
 - Loss per mode: sigma\_n = b1 + b2 omega\_n^2, fitted per note in calibration.
 - Two polarizations per string. Vertical couples to the bridge strongly and decays fast; horizontal couples through its own bridge degree of freedom on each segment (the bridge cap's motion in the board's plane, across the strings), which the bridge's rocking on the board ties to the board's modes, and decays slowly (ADR-0002, section 4). Hammer force goes 95% vertical, 5% horizontal (user control). Result: the double decay.
-- Unison detuning 0-3 cents (user control). With bridge coupling this gives beating and the two-stage decay.
+- Unison detuning 0-3 cents (user control). With bridge coupling this gives beating and the two-stage decay. Every key's strings have offsets of their own, some 1.5 cents apart, and each string its own stiffness, about 1.5% rms from its neighbors' (decided 2026-12-23): the same unison on every key would make all partials beat together, which sounds like a flanger.
 - Modes: everything below min(16 kHz, 0.45 fs), capped at 96 per polarization in the bass, and one more per polarization that dies within 2 ms and keeps a touch in its string (ADR-0016). Expect about 18.8k string modes in total (234 strings, two polarizations each).
 - Controls: **Tension** (pitch follows the formula; B falls as 1/T), **Stiffness** (B only, pitch held), length, material (steel, copper-wound, gut, nylon, fantasy), per-register scaling.
 - Later (M10): longitudinal modes for phantom partials in the bass.
@@ -212,7 +212,7 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 **Hammer**
 
 - Mass from a per-key hammer-weight table (about 11 g in the bass to 4-5 g in the treble; refined in calibration) plus Hunt-Crossley felt: exponent 2.2-3.5, stiffness rising toward the treble.
-- Strike position per key, about 1/8 of L by default, with a user offset.
+- Strike position per key, with a user offset. By default about 1/8.5 of L in the bass, 1/8.6 at C4, and nearer the end in the treble, to 1/16 at C8 (decided 2026-12-23: at exactly 1/8 on every key, partials 8, 16 and 24 of every note are missing).
 - Velocity to hammer speed: v = v\_min (v\_max / v\_min)^(vel / 127), default 0.5-6 m/s, user touch curve, CC88 high-resolution velocity.
 - The hammer stays in contact until it rebounds by itself; there is no fixed pulse shape.
 - Una corda (CC67): the hammer misses one string of each pair or triple and strikes a softer felt region (lower k).

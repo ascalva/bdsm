@@ -3,8 +3,8 @@
 // holds every event kind of its scene's other lengths, and, run serially, every phenomenon its quick
 // run has (contacts, sub-stepped runs, several groups in one host step, re-solves, catches, host
 // updates, parametric work, restrikes, non-finite values), every event taken and no hammer thrown
-// again before its catch; and the scenes' own facts: the proxy's (1,702 contact samples and up to 23
-// live contacts over the review's 24,000 samples: artifacts/m3/p3/p3-1, the re-check), the pedal's
+// again before its catch; and the scenes' own facts: the proxy's (1,941 contact samples and up to 23
+// live contacts over the review's 24,000 samples; 1,702 with the data of the review), the pedal's
 // host updates, the retune's parametric work, the NaN run, the subnormals, the row-ordered strings,
 // the shared host's runs.
 //
@@ -340,10 +340,10 @@ TEST_CASE("T21 library: the split scenes' boards are split, large_bank's partiti
     int board;  ///< the board's modes
   };
   for (const Want& w : {Want{"typical_ranges", 1, 4, 4, 300}, Want{"typical_ranges", 2, 4, 4, 300},
-                        Want{"typical_rows_ranges", 1, 4, 4, 300}, Want{"wired_ranges", 1, 5, 7, 227},
+                        Want{"typical_rows_ranges", 1, 4, 4, 300}, Want{"wired_ranges", 1, 5, 7, 81},
                         Want{"large_bank", 1, 8, 8, 3433}, Want{"large_bank", 2, 3, 5, 3433},
                         Want{"large_bank", 3, 32, 1, 3433}, Want{"large_bank", 4, 1, 32, 3433},
-                        Want{"large_bank", 5, 8, 8, 3433}, Want{"shared_keys_ranges", 1, 3, 5, 227},
+                        Want{"large_bank", 5, 8, 8, 3433}, Want{"shared_keys_ranges", 1, 3, 5, 81},
                         Want{"typical", 1, 0, 0, 300}}) {
     INFO(w.scene << ", seed " << w.seed);
     const pm::t21::SceneEntry<double>* e = entry<double>(w.scene);
@@ -529,17 +529,19 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   // driver's own draws (artifacts/m3/p3/p3-1/b2/facts: every count and Newton iteration count the
   // same). The library's proxy scenes strike the same and change impedances on their own schedule,
   // which moves no contact sample (the review found the same counts at every seed); the 88-hammer
-  // chord's quick run strikes at 0 and 1,200 (335). Since the dampers feel their felts' whole length
-  // (2026-12-23) the full runs have 1,706 and 1,656.
+  // chord's quick run strikes at 0 and 1,200 (335). Those are the data of that time. On the stiffer board
+  // and with strings that lose less (2026-12-23) a hammer that comes back meets more of the last blow's
+  // motion and touches longer; struck at each key's own place, nearer the string's end, it leaves sooner:
+  // 1,894 and 1,726, and 311 and 310 in the quick runs.
   struct Fact {
     const char* scene;
     Length length;
     std::int64_t contact_samples;
   };
-  const Fact facts[] = {{"proxy_8", Length::quick, 318},         {"proxy_8_detuned", Length::quick, 319},
-                        {"proxy_8_efforts", Length::quick, 319}, {"proxy_88_chord", Length::quick, 335},
-                        {"proxy_8", Length::full, 1656},         {"proxy_8_detuned", Length::full, 1706},
-                        {"proxy_88_chord", Length::full, 1706}};
+  const Fact facts[] = {{"proxy_8", Length::quick, 310},         {"proxy_8_detuned", Length::quick, 311},
+                        {"proxy_8_efforts", Length::quick, 311}, {"proxy_88_chord", Length::quick, 309},
+                        {"proxy_8", Length::full, 1726},         {"proxy_8_detuned", Length::full, 1894},
+                        {"proxy_88_chord", Length::full, 1894}};
   const char* size = std::getenv("PM_T21_SIZE");
   const bool all = size != nullptr && std::string_view(size) == "full";
   for (const Fact& f : facts) {

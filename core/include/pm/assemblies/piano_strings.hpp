@@ -17,7 +17,8 @@
 //            builder, which reads the table).
 //
 // A string reaches the piano as numbers, not as formulas. Today those numbers come from the stiff string with
-// hinged ends (string_modes.hpp): f_n = n f0 sqrt(1 + B n^2), decays b1 + b2 omega_n^2, sines at the hammer.
+// hinged ends (string_modes.hpp): f_n = n f0 sqrt(1 + B n^2), decays by what the wire and the air take, sines
+// at the hammer.
 // Better strings will come from elsewhere: a scaled bass string whose winding stops short of its ends, a loss
 // law fitted to recordings, mode shapes from a finite-element run. They change the table, not the builder. So
 // the table holds what a Craig-Bampton string needs to be stepped (ADR-0001 3), and the formulas are one way

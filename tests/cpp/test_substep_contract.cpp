@@ -1970,7 +1970,7 @@ TEST_CASE("Sub-stepping contract: the predicate's dashpot term with mixed engage
     }
   }
   INFO(scenes << " scenes where the change exceeds the bound without the term");
-  CHECK(scenes >= 2);  // C4 with the felt at 0.3 and 0.6 L, C6 at 0.3 L; the others stay below
+  CHECK(scenes >= 3);  // C4 with the felt at 0.3 and 0.6 L, C6 at 0.3 L; the others stay below
 }
 
 // ------------------------------------------------------------------ the damper's fields

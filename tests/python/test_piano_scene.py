@@ -218,7 +218,7 @@ def test_the_resolved_piano_is_a_valid_assembly() -> None:
         ("board.bridges", {"bass_segments": 7, "treble_segments": 10}, "bridges"),
         ("board.bridges", {"margin_m": 0.75}, "bridges.margin_m"),
         ("board.bridges", {"string_dir": [1.0, 1.0]}, "bridges.string_dir"),
-        ("board.plate", {"youngs_y_pa": 11.0e9, "poisson_xy": 1.0}, "plate.poisson_xy"),
+        ("board.plate", {"youngs_y_pa": 77.0e9, "poisson_xy": 1.0}, "plate.poisson_xy"),
         ("case", {"min_freq_hz": 4000.0}, "case.min_freq_hz"),
         ("case", {"loss_factor_min": 0.06}, "case.loss_factor_min"),
     ],

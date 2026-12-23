@@ -221,8 +221,8 @@ TEST_CASE("Damped sub-stepping: K = 1 is the host-rate damped key", "[substep][d
 // ------------------------------------------------------------------ T3
 
 // The per-step power balance with the dampers engaged, ramping, lifted in contact, lifted again off
-// the tick grid, held at half-pedal, and through restrikes: C2, G2 (the first sub-stepped damped key),
-// C4, C6 and F6 (the last damped key), unison 1 and 3, K = 2, 4 and 8, double. The audit books the
+// the tick grid, held at half-pedal, and through restrikes: C2, G2, C4, C6 and F6 (the last damped key),
+// sub-stepped whatever the table says, unison 1 and 3, K = 2, 4 and 8, double. The audit books the
 // dashpot's dissipation on both paths (the idle map's from its K efforts, a run's as the fast
 // cluster steps it, and the superposition's cross and response terms). Measured: at most 1.1e-14
 // with a damper engaged or ramping (C4, unison 3, K = 2, the soft strike); 7.3e-14 at the restrike in
@@ -854,10 +854,10 @@ Decay substep_decay(int note, int K, bool warp_at_host) {
 // rule at tau = T / K, so with the warping compensation at tau (configure_damper on the fast bank:
 // warp_compensate_port reads the bank's step) its errors fall as 1 / K^2 below the host rate's own
 // gates there (partials 1-12 within 0.25% in T60, every partial within 3%, every pitch within a
-// cent): measured, K = 2: 0.039%, 0.54%, 0.048 cent; K = 8: 0.0024%, 0.034%, 0.0030 cent. The map's
+// cent): measured, K = 2: 0.04%, 0.53%, 0.050 cent; K = 8: 0.0025%, 0.033%, 0.0031 cent. The map's
 // poles are K explicit sub-steps' within 7.4e-12 (gate 1e-9; the trapezoidal rule's on the mapped
 // modes plus the dashpot). The compensation taken at the host step T instead is wrong by tens of
-// percent in the treble (C6 and F6 at K = 2: 39% and 38%; uncompensated, 27%).
+// percent in the treble (C6 and F6 at K = 2: 40%; uncompensated, 27%).
 TEST_CASE("Damped sub-stepping: the K-step map's damped decay against the exact damped string",
           "[substep][dampers][decay]") {
   for (int note : {43, 60, 72, 84, 89}) {
@@ -1116,7 +1116,7 @@ TEST_CASE("Damped sub-stepping: a scene needs the can-close bound's dashpot term
     }
   }
   INFO(scenes << " scenes where the change exceeds the bound without the term");
-  CHECK(scenes >= 2);  // C4 with the felt at 0.3 and 0.6 L, C6 at 0.3 L; the others stay below
+  CHECK(scenes >= 3);  // C4 with the felt at 0.3 and 0.6 L, C6 at 0.3 L; the others stay below
 }
 
 // The audit's damper subtotal (ClusterAudit::damper_dissipated) on a sub-stepped key against the

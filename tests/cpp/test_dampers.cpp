@@ -21,6 +21,7 @@
 
 #include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/substep_table.hpp"
 #include "pm/control/control_layer.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -532,8 +533,7 @@ TEST_CASE(
     "push that reaches the bridge",
     "[dampers][weights]") {
   // 1. The weight against its definition, by a midpoint rule over the felt: the root of the mean of the
-  // shape's
-  //    square, with the sign of its mean; the shape itself where the felt is a point.
+  //    shape's square, with the sign of its mean; the shape itself where the felt is a point.
   for (const int n : {1, 2, 7, 8, 9, 40, 96}) {
     for (const double x : {0.12, 0.125, 0.137}) {
       for (const double h : {0.004, 0.015, 0.1}) {
@@ -557,14 +557,17 @@ TEST_CASE(
   CHECK(std::fabs(pm::span_rms_weight(8, 0.125, 0.02)) > 0.25);
 
   // 3. The signs, on every damped key: turned where the felt turns the partial more than it lifts it and
-  //    nowhere else, a few at most, so that the push's share G at the bridge within a sample is small at
-  //    every rate. Without them it is up to a seventh.
+  //    nowhere else, a few at most, so that the push's share G at the bridge within a step is small at every
+  //    rate. Without them it is up to 16%. G is taken as the piano has it: a sub-stepped key's step is
+  //    its sub-step, and every partial pulls the bridge at its level (bridge_end_level, by the bridge's
+  //    rate).
   for (const double fs : {44100.0, 48000.0, 88200.0, 96000.0}) {
     std::vector<double> plain, chosen;
     int most = 0;
     for (int note = 21; note < 90; ++note) {
       const pm::StringPhysics sp = pm::default_piano_key(note, fs).strings[0];
       const pm::DamperKeySpec dk = pm::default_piano_damper(note);
+      const double step_fs = fs * pm::substep_count(note, fs);
       const double h = 0.5 * dk.width_m / sp.length_m;
       const pm::SpanSigns signs = pm::span_rms_signs(sp, dk.position, h);
       most = std::max(most, signs.count);
@@ -573,8 +576,9 @@ TEST_CASE(
         const double w = pm::span_rms_weight(n, dk.position, h),
                      mean = pm::span_averaged_weight(n, dk.position, h);
         if (signs.of(n) < 0.0) CHECK(std::fabs(mean) < 0.5 * std::fabs(w));
+        const double f = pm::string_mode_freq(sp, n);
         const double u = 2.0 / (n * pmtest::kPi) * (n % 2 == 1 ? 1.0 : -1.0) *
-                         std::cos(pmtest::kPi * pm::string_mode_freq(sp, n) / fs);
+                         std::cos(pmtest::kPi * f / step_fs) * pm::bridge_end_level(f, fs);
         g0 += w * u;
         g1 += signs.of(n) * w * u;
       }
@@ -584,12 +588,12 @@ TEST_CASE(
     std::sort(plain.begin(), plain.end());
     std::sort(chosen.begin(), chosen.end());
     std::printf(
-        "[dampers] a felt's push at the bridge within a sample, %.1f kHz: median %.2f%%, largest %.2f%% with "
+        "[dampers] a felt's push at the bridge within a step, %.1f kHz: median %.2f%%, largest %.2f%% with "
         "the signs chosen (at most %d turned), %.2f%% and %.2f%% without\n",
         fs / 1000.0, 100.0 * chosen[34], 100.0 * chosen.back(), most, 100.0 * plain[34],
         100.0 * plain.back());
     CHECK(chosen[34] < 0.004);
-    CHECK(chosen.back() < 0.055);
+    CHECK(chosen.back() < 0.065);
     CHECK(plain.back() > 0.1);
     CHECK(most <= 3);
   }

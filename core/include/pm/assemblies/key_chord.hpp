@@ -60,9 +60,9 @@ struct KeyChordSpec {
   StringKeySpec key[kMaxKeys];
   /// The segment each key's strings land on; -1: the board's own segment for its note.
   int segment[kMaxKeys] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-  bool high_band = true;  ///< the board's high-band elements (default_high_band)
-  HighBandRules high_band_rules;
-  double output_gain = 4.0;  ///< volume velocity [m^3/s] (or segment 0's velocity) to the output
+  bool high_band = true;          ///< the board's high-band elements (default_high_band)
+  HighBandRules high_band_rules;  ///< their sizes: 4 M / n here, where the piano takes three times that
+  double output_gain = 4.0;       ///< volume velocity [m^3/s] (or segment 0's velocity) to the output
   double fs = 48000.0;
   /// The participant bound of the chord's cluster (Cluster::Capacity::max_participants), 0 ..
   /// rt::JobPlan::kMaxParticipants; 0: no job path. Fixed at init(), whose prepare() builds the
