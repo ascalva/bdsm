@@ -20,7 +20,8 @@
 
 You asked whether you can play this piano live. **Yes: the whole piano of milestone 3, with nothing left out, on four
 of your Mac's eight fast cores.** It takes one change in how the strings are computed, and you will not hear that
-change. With everything that milestone 4 adds the piano needs all eight cores, and loud playing then reaches the
+change. The times on one core are measured. Those on four are computed from them and will be measured before anything
+is built. With everything that milestone 4 adds the piano needs all eight cores, and loud playing then reaches the
 limit of this Mac.
 
 **Where we stand.** At 48 kHz a new sample is due every 20.8 µs. For a buffer that must never come late a sample may
@@ -39,32 +40,41 @@ Nothing comes late: a key speaks in the very sample in which it is struck, and a
 
 | µs per sample; 17.2 is safe | Today, one core | In blocks, one core | In blocks, four cores |
 | --- | --- | --- | --- |
-| At rest, every damper on its string | 81, soon 40 | 35, or 14 if you say yes to question 2 | 11, or 5 |
-| Ten loud notes ringing under the pedal | 78, soon 40 | 13 | 5 |
+| At rest, every damper on its string | 81, soon 40 | 35, or 14 if you say yes to question 2 | 12, or 5 |
+| Everything ringing under the pedal | 78, soon 40 | 13 | 5 |
 | The pedal moving | | 38 | 12 |
-| Ten hard blows at once, the first 1 to 3 ms | 109, soon 58 (eight keys) | 27 | 10 |
+| Ten hard blows at once, for up to 3.5 ms | 109, soon 58 (eight keys, the first 8 ms) | 27 | 10 |
 | The same without the pedal | | 46, or 28 | 15, or 10 |
+| The same while the pedal moves | | 49 | 16 |
 
-**What that buys.** The live board of ADR-0012 fits beside these strings on the other four cores. And milestone 4
+**What that buys.** The live board of ADR-0012 fits beside these strings on the other four cores. (Only ten hard
+blows without the pedal come out just above the limit, 17.6, unless you say yes to question 2.) And milestone 4
 becomes possible. Its strings behave differently when they are loud: they tighten as they swing (the *stretching
 force*, ADR-0006), and they also swing along their own length, which gives loud bass notes a metallic ring (the
 *motion along*, ADR-0009). Such strings cannot run ahead in blocks. With the simplified board on eight cores the
-piano still plays all of it, except for a very hard chord on top of other loud notes. The live board needs four of
-the eight cores for itself. Beside it ordinary playing fits, but loud playing with the pedal does not, unless
-something gives way.
+piano still plays loud music with the pedal, 12 to 16 µs. Ten keys at full force at once just reach the limit (17);
+on top of other loud notes, or while the pedal moves, they pass it (21). The live board needs four of the eight cores
+for itself. Beside it soft and middling playing fits, and loud playing without much pedal nearly does (19). A pedal
+that moves under loud notes does not (25 to 27). There something must give way.
 
 **What I ask you** (section 11 has the choices):
 
-1. *Strings in blocks.* May the strings, and the simplified board, be computed 16 samples at a time? It comes right
-   after ADR-0016's step and takes the place of step P4, a better way to share each single sample among the threads,
-   which is then not built. **Yes**, I recommend.
+1. *Strings in blocks.* May the strings, and the simplified board, be computed 16 samples at a time? The results then
+   agree with today's to rounding, no longer bit for bit. It comes right after ADR-0016's step and takes the place of
+   step P4, a better way to share each single sample among the threads, which is then not built. With it go three of
+   your answers of 7 December (section 11). **Yes**, I recommend.
 2. *Damped strings by their own partials.* A string with a damper on it has partials too, only others, which die
    quickly. May the program keep such a string by those, instead of by the free string's? The piano at rest then
-   costs less than half. Without it milestone 4 has no room for loud chords that are held without the pedal. The
-   sound stays the same. **Yes**, as the last step.
-3. *What gives way first, when milestone 4 is there and you play live?* I recommend: **the motion along the
+   costs less than half, and the sound stays the same. I ask because CLAUDE.md wants the place and speed of each mode
+   stored, and these are the places and speeds of string and damper together. The price is 80 MB, and 3 seconds of
+   one core in the background after each change of tuning. Without it, loud chords that are held without the pedal do
+   not fit in milestone 4 on four cores, nor beside the live board. **Yes**, as the last step.
+3. *What do you give up first, when milestone 4 is there and you play live?* It is a setting that you choose before
+   you play; nothing changes by itself, and offline everything is computed. I recommend: **the motion along the
    strings**. The live board, all partials, the stretching force and four microphones stay, with a buffer of 256
-   samples. Offline everything is computed, always. You can answer this one later, by ear.
+   samples. Two loud hands then fit (14 µs). Loud notes under a moving pedal stay above the safe limit even so (20 to
+   22). For music that is loud and pedalled throughout there is a second setting, the simplified board with
+   everything on. You can answer this one later, by ear.
 
 **What stays as it is:** the model and all its numbers, the contact laws, how a mode is stepped, the plug-in's
 targets, and the accurate form as the default of every offline render.
@@ -107,7 +117,7 @@ threads meet ^                    ^                   ^                  twice i
 - **Spine.** Sample by sample the bridge is solved with the board, as today. A string enters with two things: its sum
   from the head, and what the bridge's own moves since the start of the block have caused in it, at most 15 products.
   On the simplified board the strings of one bridge segment share its motion, so one sum serves them all. On the live
-  board every string has its own, which costs half a microsecond more on one core.
+  board every string has its own, 3,500 products a sample in all, about half a microsecond on one core.
 - **Tail.** Every partial takes in the 16 moves of its end at once. The tail of one block and the head of the next
   are done together, so a string's numbers are fetched once in 16 samples. The formulas are in A.1.
 
@@ -134,7 +144,7 @@ always from the same moment of its piano.
 | A hard C4 and four hard ten-note chords, 20 ms | $3\cdot10^{-15}$ to $4\cdot10^{-14}$; the ten lowest keys $3\cdot10^{-12}$ at first |
 
 (The ten lowest keys: there the engine's own solver for the hammers stops as soon as it is within that distance.) The
-place and speed of every single partial agree to $6\cdot10^{-12}$ of the largest after a second.
+place and speed of every single partial agree to $7\cdot10^{-12}$ of the largest after a second.
 
 Who is right where they differ? I ran the same step with 32 digits instead of 16 and measured both against it, from
 40 starts. The blocks are nearer to the exact result than today's engine:
@@ -145,15 +155,15 @@ Who is right where they differ? I ran the same step with 32 digits instead of 16
 | Ten keys held | 0.15 | 0.02 |
 | At rest | 0.35 | 0.19 |
 
-The moving pedal gives 0.04 to 0.21. Struck keys give 0.6 to 0.9 in the middle of 16 chords, single chords up to 2.
-That holds with the engine's own contact law as it is. A quicker way to compute it was five to ten times worse than
-the engine, so nothing can be saved there.
+The moving pedal gives 0.04 to 0.21 (three starts). Struck keys give 0.6 to 0.9 in the middle of 16 chords, single
+chords up to 2. That holds with the engine's own contact law as it is. A quicker way to compute it was five to ten
+times worse than the engine, so the law stays as it is.
 
 You made it a condition for every Level 1 change that the new form be no further from the exact result than the old.
-This test is ADR-0003's *accuracy gate*. What could run so far, judged by the bridge's motion, passes: ringing
-strings, the moving pedal, and chords (16 of the 40 that the gate asks for). The outputs, the contact forces, the
-energy and a run of ten seconds follow before blocks become the default (LV1). What makes the blocks accurate is in
-A.3.
+This test is ADR-0003's *accuracy gate*. Ringing, held and resting strings pass it, judged by the bridge's motion.
+For the moving pedal and for chords there are fewer starts than the 40 that the gate asks for, and they look right.
+The full number, the outputs, the contact forces, the energy and a run of ten seconds follow before blocks become the
+default (LV1). What makes the blocks accurate is in A.3.
 
 **What takes the place of "bit for bit".** So far every change of the parallel step had to leave every bit as in the
 serial step. That test ends here, for this one step. In its place stand the gate, against the step as ADR-0016 leaves
@@ -168,10 +178,10 @@ six scenes.)
 | **A key is struck, at any sample** | Only the key's own one to three strings leave their block. They take their steps to that very sample one by one and go on from there. No other string notices | once per blow 1 to 5 µs (estimate) | chords at a block's start; other places in a small model |
 | **Its hammer is on the strings** | The key moves into the spine. ADR-0016 keeps a hammer's push in its string for the length of a sample. So each key is solved by itself, small step by small step, against the short sums of its strings. Struck keys are shared among the threads, which meet twice a sample meanwhile | 0.4 to 1.4 for each key | yes |
 | **The hammer flies back** | It may touch once more: 17 of the 88 keys do that at full force, up to 3 ms later. So the key stays in the spine until the hammer is caught, 3 to 50 ms after the last touch | 0.4 for each key | yes |
-| **A damper rests on a string** | Its two dashpots (ADR-0016, section 7) are unknowns in each small step. They depend on the string's own past alone, so they are solved within the string, by short sums (A.2) | 21 for all 69 dampers, against 9.5 for all strings (3.4) | yes, with one dashpot; the second by itself |
+| **A damper rests on a string** | Its two dashpots (ADR-0016, section 7) are unknowns in each small step. They depend on the string's own past alone, so they are solved within the string, by short sums (A.2) | 22 for all 69 dampers, against 9.5 for all strings (3.4) | yes, with one dashpot; the second by itself |
 | **The pedal moves, or half a pedal** | The partials do not change, only the short sums. They are made anew at each control tick, every 32 samples, from the dampers' new strength. The block before the tick is finished with the old strength | 3 more, for all dampers | yes |
 | **A damper falls on a string whose hammer is still near** (every short note) | The string is solved in the spine with both (A.2) | as a struck key, and a little more | in a small model |
-| **A knob turns** (tuning, losses; ADR-0014) | The partials' own numbers move in every sample. Such strings go in blocks of four. The six short sums that a block of four needs are formed anew each time (with a damper on the string 24 to 66). When the knob rests, new tables are made in the background | the whole piano: 25 instead of 9.5; at rest, with the dampers, about 55 instead of 31 (estimate) | one free string, exact to $3\cdot10^{-15}$ |
+| **A knob turns** (tuning, losses; ADR-0014) | The partials' own numbers move in every sample. Such strings go in blocks of four. The six short sums that a block of four needs are formed anew each time (with a damper on the string 24 to 66). When the knob rests, new tables are made in the background | the whole piano: 25 instead of 9.5; at rest, with the dampers, about 57 instead of 31 (estimate) | one free string, exact to $3\cdot10^{-15}$ |
 | **A string is loud enough to stretch** (ADR-0006, ADR-0009) | Its partials feel each other, so it cannot run ahead. It goes sample by sample, and the threads share such strings. Once it is soft it is in blocks again | section 5 | no |
 | **A string swings as far as its resting hammer; something rattles on it** (milestone 6) | At each block's edge a bound tells whether the two can meet in the next 16 samples. If they can, the key goes into the spine, as if struck. (A rattle close to the bridge is solved with the bridge: ADR-0016, section 6) | as a struck key | no |
 | **Microphones, the air** | A microphone listens to the board, so its sum runs ahead with the board's modes, and the strings' forces are added when a block is done. The bridge never waits for it. The air in the instrument is a few more modes on the board (ADR-0008) | as those ADRs say | no |
@@ -186,7 +196,7 @@ the bridge's own sums grow with the length.
 
 ### 3.4 Strings under a damper
 
-In normal playing most strings have a damper on them. In blocks these are the dearest part: 21 of the 35 µs at rest.
+In normal playing most strings have a damper on them. In blocks these are the dearest part: 22 of the 35 µs at rest.
 A damper pulls on all partials of its string together, and on the keys with small steps it does so twice a sample.
 
 But a string with a felt resting on it is still a simple thing. It has partials of its own, only others than the free
@@ -195,7 +205,7 @@ partials, there is no damper left to compute. The string is then as cheap as a f
 however many dashpots its felt has. This is no approximation. The felt still pulls on all partials together, exactly
 as before; only the coordinates change.
 
-*Is it as accurate?* Yes: the errors are those of 3.2 to the second digit. The new partials are found once per
+*Is it as accurate?* Yes: the errors are those of 3.2, or a little smaller. The new partials are found once per
 string, from an equation with one unknown (A.2), with 32 digits. The largest number by which any rounding could then
 grow, on the way from one set of partials to the other, is 8.
 
@@ -240,9 +250,9 @@ that pays depends on the number of motions, because the tables grow with its squ
 | Milestone 3 on the live board, eight cores, µs per sample (the later of the two groups) | Dampers computed | With question 2 |
 | --- | --- | --- |
 | Ten loud notes ringing | 11.3 | 11.3 |
-| At rest | 14.0 | 11.3 |
-| The pedal moving | 14.9 | 14.9 |
-| Ten hard blows without the pedal | 17.4 | 12.2 |
+| At rest | 14.2 | 11.3 |
+| The pedal moving | 15.2 | 15.2 |
+| Ten hard blows without the pedal | 17.6 | 12.3 |
 
   ADR-0012 ties the second half of its work to a measurement: at most 14.4 µs at rest. By 5.1's rule that is met.
   Whether three threads could do for one of the groups, and leave cores to the host, has to be measured too. ADR-0012
@@ -261,63 +271,67 @@ $$\text{time} = \text{bridge} + \frac{\text{everything else}}{\tfrac{3.5}{4}P} +
 Four threads do the work of three and a half, as ADR-0006 and ADR-0009 take it. A meeting costs 0.45 µs for more than
 four threads, because these sit on two core clusters. The threads meet twice per block; twice more per sample while
 hammers or loud strings are in play; and three times per sample on the live board. The bridge alone takes 2.0 µs of
-the 2.9 below. `py/budget.py` holds every part with its source and prints the tables here and on the first page. A
-buffer that must never be late may take 17.2 µs a sample in the median, because the slowest buffers take about 15%
-more (ADR-0012, test 9).
+the 2.9 below. With the live board that is 0.4 µs, and the microphones go to the board's group, which has time for
+them. Every further round of the motion along (one a sample) is one more meeting and 0.2 µs on one thread.
+`py/budget.py` holds every part with its source and prints the tables here and on the first page. A buffer that must
+never be late may take 17.2 µs a sample in the median, because the slowest buffers take about 15% more (ADR-0012,
+test 9).
 
 ### 5.2 The parts
 
 µs per sample on one core. In brackets: with question 2. "Their ADR" means what that ADR's prototype measured, so
-here it is an estimate. With the live board leave out the row "Bridge and simplified board" and add 14 µs to the
+here it is an estimate. With the live board leave out the row "Bridge and simplified board" and add 14.5 µs to the
 strings' group; the board's own group takes 11.3 µs a sample.
 
 | Part | At rest | Ten loud notes ringing | ... while the pedal moves | Ten hard blows, pedal down | From |
 | --- | --- | --- | --- | --- | --- |
 | Strings | 9.5 | 9.5 | 9.5 | 9.5 | measured |
-| Their dampers | 21.4 (0.1) | – | 24.7 | – (without the pedal 18.3, or 0.1) | measured |
+| Their dampers | 21.7 (0.1) | – | 25.0 | – (without the pedal 18.6, or 0.1) | measured |
 | Bridge and simplified board | 2.9 | 2.9 | 2.9 | 2.9 | measured |
 | Ten hammers and their strings (the dearest of four chords) | – | – | – | 14.0 | measured |
 | Two simple microphones, delay network, case (milestone 3 only) | 1.0 | 1.0 | 1.0 | 1.0 | ADR-0003 |
 | *Milestone 4:* partials above the 96th | 7.0 (2.2) | 2.1 | 7.7 | 2.1 | by their number |
 | The stretching force (ADR-0006) | – | 6.3 | 6.3 | 36 | their ADR |
-| Motion along the strings (ADR-0009) | 2.2 | 18.7 | 18.7 | 25 | their draft |
+| Motion along the strings (ADR-0009) | 2.2 | 17.8 | 17.8 | 24 | their draft |
 | Four microphones (ADR-0007) | 9.4 | 9.4 | 9.4 | 9.4 | their draft |
 | The air (ADR-0008) | 1.0 | 1.0 | 1.0 | 1.0 | their draft |
 
-A knob for the whole piano makes 25 µs of the strings' 9.5 under the pedal, and some 55 of the 31 for strings and
-dampers at rest.
+A knob for the whole piano makes 25 µs of the strings' 9.5 under the pedal, and some 57 of the 31 for strings and
+dampers at rest. In milestone 4 it moves the partials above the 96th as well, a fifth more.
 
 ### 5.3 Milestone 3
 
-The first page has the sums. All of them stay below 17.2 µs on four cores. The largest is a chord of ten hard blows
-struck while the pedal moves, 15.6 µs. Only a knob for the whole piano at rest asks for a little more, 18, though
-nothing sounds then.
+The first page has the sums. All of them stay below 17.2 µs on four cores. Only a knob for the whole piano without
+the pedal asks for more: 19 µs at rest, 22 during a chord of ten hard blows.
 
 ### 5.4 Milestone 4
 
-With everything on and with question 2:
+With question 2 and with everything on, but for the last column. The simplified board on four cores takes the same as
+the live board on eight.
 
-| µs per sample; 17.2 is safe, 20.8 is all there is | Simplified board, four cores | ... eight cores | Live board, eight cores |
+| µs per sample; 17.2 is safe, 20.8 is all there is | Simplified board, eight cores | Live board, eight cores | ... without the motion along |
 | --- | --- | --- | --- |
-| At rest | 9 | 6 | 14 |
-| Ten loud notes ringing | 16 | 11 | 16 |
-| Loud playing with two hands: three of eight notes are just being struck | 19 | 12 | 19 |
-| Ten loud notes, the pedal moving | 25 | 15 | 25 |
-| Ten hard blows at once, for up to 3.5 ms | 31 | 17 | 30 |
-| ... its mean over a buffer of 256, 512 samples | 26, 21 | 15, 13 | 26, 21 |
-| A knob for the whole piano under ten loud notes | 22 | 13 | 22 |
+| At rest | 6 | 14 | 14 |
+| Ten loud notes ringing | 10 | 16 | 14 |
+| Two loud hands: three of eight notes are just being struck | 12 | 19 | 14 |
+| ... while the pedal moves | 16 | 27 | 22 |
+| Ten loud notes, the pedal moving | 15 | 25 | 20 |
+| Ten hard blows at once | 17 | 30 | 23 |
+| ... while the pedal moves | 21 | 38 | 31 |
+| ... on top of ten other loud notes | 21 | 37 | 25 |
+| A knob for the whole piano under ten loud notes | 13 | 21 | 16 |
+
+The hammers stay on their strings for up to 3.5 ms. A buffer is computed as a whole, so what counts is the mean over
+it. Over 256 samples ten hard blows ask for 15, 25 and 20 µs in the three columns, over 512 for 13, 21 and 17.
 
 *Why loud strings are dear.* A string that stretches cannot run ahead, so it goes sample by sample, and in each
-sample it is asked two or three times until its force fits. Each loud note that rings costs 2.3 µs on one core, 0.65
-on four. A hard blow under the pedal stays loud for two to six seconds. So on four cores some eleven loud notes may
-ring at once before a buffer is no longer safe, and on eight cores with the simplified board thirty.
+sample it is asked two or three times until its force fits. Each loud note between C2 and E5 that rings costs 2.2 µs
+on one core, 0.6 on four; a loud A0 three times as much. A hard blow under the pedal stays loud for two to six
+seconds. So on four cores some eleven loud notes may ring at once before a buffer is no longer safe, and on eight
+cores with the simplified board thirty.
 
-*What to do about it.* The first savings to try in milestone 4 are the three ideas at the end of section 6. Together
-they would bring the hard chord on the live board from 30 to about 24 µs and the moving pedal from 25 to 23. The rest
-is question 3, or a faster Mac.
-
-A chord of ten hammers within the same millisecond is what a sequencer plays. Two hands spread it, and then three or
-four hammers touch at a time.
+*What to do about it.* The first savings to try in milestone 4 are the three ideas at the end of section 6. They
+bring the hard chord on the live board from 30 to about 24 µs. The rest is question 3, or a faster Mac.
 
 ## 6. What saves time and changes nothing in the sound
 
@@ -328,8 +342,8 @@ In the order of what they bring:
 | 1 | Strings in blocks | 78 → 13 under the pedal, 81 → 35 at rest, on one core | question 1 |
 | 2 | A touch stays in its string (ADR-0016) | makes 1 possible for struck keys | approved, the next step |
 | 3 | Damped strings by their own partials | 35 → 14 at rest, on one core | question 2 |
-| 4 | Eight cores for milestone 4's strings with the simplified board | 31 → 17 in a hard chord | milestone 4; it asks to lift ADR-0003's limit of one core cluster, as the live board does |
-| 5 | A step of the motion along is taken when it is off by $10^{-9}$ instead of $10^{-10}$ (ADR-0009, 4.6) | 2.7 on four cores with ten loud notes | with ADR-0009 |
+| 4 | Eight cores for milestone 4's strings with the simplified board | 30 → 17 in a hard chord | milestone 4; it asks to lift ADR-0003's limit of one core cluster, as the live board does |
+| 5 | A step of the motion along is taken when it is off by $10^{-9}$ instead of $10^{-10}$ (ADR-0009, 4.6) | 2.6 on four cores with ten loud notes | with ADR-0009 |
 | 6 | Microphones in whichever group of threads has time | up to 2.7 off the strings' group | with ADR-0007 |
 | 7 | The quiet keys (P2 and the step after it) | 81 → 40 at rest, on one core | being built; 1 takes its place |
 | 8 | The whole piano sleeps when nothing sounds (A4) | all of it, in silence | being built |
@@ -340,8 +354,8 @@ And three ideas for milestone 4 that nobody has designed yet:
 - *One run of the small steps under a loud hammer.* ADR-0006 runs them two to three times, because the bridge's
   answer is known only afterwards. That answer changes the string's stretch by so little that a correction to first
   order should do. It would save 5.5 µs of the hard chord on four cores.
-- *Tighter sums for moving dampers*, several strings side by side and in blocks of eight while the pedal moves: about
-  1.5 µs on four cores.
+- *Tighter sums for moving dampers*, several strings side by side and in blocks of eight while the pedal moves: up to
+  1 µs on four cores.
 - *Fewer small steps* with ADR-0006's corrected blow: a tenth of them.
 
 ## 7. What may give way when you play live
@@ -356,27 +370,25 @@ threads.
 
 | Setting | Saves in a hard chord / while ten loud notes ring, µs | What you would hear |
 | --- | --- | --- |
-| Buffer of 256 samples instead of 128 | 4.9 / 0 | Every note 2.7 ms later, as if you sat one metre further away |
-| Motion along the strings up to 8 kHz only, from partials up to 4 kHz | 1.8 / 1.1 | 7 to 9 dB less from 8 to 16 kHz in the first half second of a very loud note between C2 and C3; that band lies 40 to 70 dB below the note there |
-| ... up to 4 kHz only, from partials up to 2 kHz | 2.9 / 2.4 | Also part of the metallic ring from 4 to 8 kHz: 3 to 5 dB less on very loud notes from E1 to C3, 16 dB on A0 |
-| No motion along | 7.2 / 5.7 | None of that ring. On very loud notes 5 dB less from 2 to 4 kHz on A0 and 4 on G2, besides the row above. From C4 up nothing to speak of, and in softer playing 3 dB at most |
+| Buffer of 256 samples instead of 128 | 4.8 / 0 | Every note 2.7 ms later, as if you sat one metre further away |
+| Motion along the strings up to 8 kHz only, from partials up to 4 kHz | 1.8 / 1.1 | 3 to 7 dB less from 8 to 16 kHz in the first half second of a very loud note between C2 and C3; that band lies 40 to 70 dB below the note there |
+| ... up to 4 kHz only, from partials up to 2 kHz | 2.8 / 2.3 | Also part of the metallic ring from 4 to 8 kHz: 2 dB less on very loud notes from E1 to C3, 13 dB on A0 |
+| No motion along | 6.9 / 5.4 | None of that ring. On very loud notes 4 dB less from 2 to 4 kHz on A0 and 2 on G2, besides the row above. From C4 up nothing to speak of, and in softer playing 2 dB at most |
 | Two microphones instead of four | 0.7 / 0.7 | Fewer places to mix |
 | Microphones computed at half the points | 0.8 / 0.8 | At 2 m an error 10 dB below the sound at 16 kHz, 33 at 8 kHz |
 | 96 partials at most | 0.6 / 0.6 | A little less sheen in the lowest octave, 50 dB below the note |
-| No stretching force, and so no motion along | 17.6 / 7.8 | Loud notes start in tune instead of up to 15 cents sharp; the balance of the dying note shifts by up to 2 dB |
+| No stretching force, and so no motion along | 17.3 / 7.6 | Loud notes start in tune instead of up to 15 cents sharp; the balance of the dying note shifts by up to 2 dB |
 | The simplified board instead of the live one | four of the eight cores | How long partials ring, typically 15 to 130% off; the halo under the pedal 16 to 23 dB too weak above 2 kHz (ADR-0012) |
 
 Microphones and high partials save so little that nothing should be taken from them. The board is heard in every
 note, the stretching force in every loud note, the motion along the strings in very loud bass notes.
 
 **The preset I recommend for milestone 4, "Live":** the live board on eight cores, a buffer of 256 samples, all
-partials, the stretching force and four microphones, without the motion along the strings. Loud playing with two
-hands then asks for 14 µs a sample, ten loud notes under a moving pedal for 19, and the hardest chord for 20 in the
-mean over its buffer. The last two are inside the 20.8 but above the safe 17.2. They need a Mac that does little
-else, or the ideas of section 6; for the chord a buffer of 512 does as well.
-
-The other way round is the simplified board on eight cores with everything on, the motion along included: 12, 15 and
-15 µs for the same three.
+partials, the stretching force and four microphones, without the motion along the strings. That is the last column of
+5.4. Two loud hands fit. A pedal that moves under loud notes asks for 20 to 22 µs, more than is safe; the ideas of
+section 6 take 1 to 3 off. For music that is loud and pedalled throughout there is therefore a second preset,
+**"Live, loud"**: the simplified board on eight cores with everything on, the motion along included. It stays between
+10 and 16 µs, and at 17 to 21 in the hardest chords.
 
 ## 8. Order of work
 
@@ -394,9 +406,9 @@ off, so `main` stays playable at every step.
    gate and renews the digests once more.
 
 The live board's first half (ADR-0012, steps 1 and 2) does not depend on this and goes on beside it. Its second half
-follows step 6. The piano's budgets (A8) are measured after step 6, because before it they would be out of date at
-once. The plug-in with the whole piano (A9) does not wait: with today's step it plays with a large buffer, and
-becomes playable at 128 samples when step 6 lands.
+follows step 6. Steps 1 to 6 take P4's place in milestone 3, which ends after them. The piano's budgets (A8) are
+measured after step 6, because before it they would be out of date at once. The plug-in with the whole piano (A9)
+does not wait: with today's step it plays with a large buffer, and becomes playable at 128 samples when step 6 lands.
 
 In milestone 4: moving numbers in blocks of four, with ADR-0013's and ADR-0014's step; loud strings sample by sample,
 with ADR-0006's; the presets of section 7. The full board takes its products of matrices whenever its session is
@@ -407,7 +419,7 @@ ready.
 | Test | Passes when |
 | --- | --- |
 | LV1 The gate | ADR-0003's gate as ADR-0015 section 7 amends it: at least 40 starts, the ratio of errors at most 1.1 in the mean over 1 ms, 20 ms and the whole run; the bridge, the contact forces, the outputs and the final state; ringing, held and resting strings, chords in the bass, the middle and the treble, the moving pedal; one calm run of ten seconds; at 44.1, 48 and 96 kHz |
-| LV2 No drift | a minute of repeated notes, releases and pedal moves, with question 2's form too: the strings' sum of the bridge's moves within $10^{-13}$ of the bridge's own speed (the prototype: $1.3\cdot10^{-14}$ after ten seconds), and the error over the present loudness no larger in the last ten seconds than in the first |
+| LV2 No drift | a minute of repeated notes, releases and pedal moves, with question 2's form too: the strings' sum of the bridge's moves within $10^{-13}$ of the bridge's own speed (the prototype: $1.3\cdot10^{-14}$ under the pedal and $4\cdot10^{-14}$ at rest after ten seconds), and the error over the present loudness no larger in the last ten seconds than in the first |
 | LV3 Energy | T3's balance, summed over each block, below $10^{-9}$; and per sample, as today, in one block of 100, whose last state must be the tail's |
 | LV4 Same bits | 1, 2, 3 and 4 threads, and 6 and 8 where the plan has them; buffers of 1 to 1,024 samples, also changing ones; late and absent workers |
 | LV5 Any sample | a strike, a release and a pedal move at each of the 32 places of a tick; two of them in one block; the same key struck three times within 40 ms; a damper that falls while the hammer is near: as LV1 |
@@ -418,8 +430,8 @@ ready.
 
 ## 10. Risks
 
-- **Times on several threads are computed.** If four threads do only the work of two, milestone 3 still fits with
-  question 2, except while the pedal moves. The measurement comes before anything is built.
+- **Times on several threads are computed.** If four threads do only the work of two, milestone 3 still fits on the
+  simplified board with question 2, except while the pedal moves. The measurement comes before anything is built.
 - **More forms of the same thing.** Free, damped, struck, moving, loud: five kinds of string, each with kernels and
   tests. The frozen step checks them all against one.
 - **Milestone 4's figures** are estimates until its strings are built on this form.
@@ -441,8 +453,8 @@ on four cores, or beside the live board.
 
 **Q3. What gives way first in milestone 4's live playing?** (a) *The motion along the strings: recommended.* You keep
 the right board in every note and lose the metallic ring of very loud bass notes. (b) *The live board.* You keep the
-ring, on the simplified board, with the most reserve of all. (c) Decide when both can be heard. Nothing before
-milestone 4 depends on it.
+ring, on the simplified board, and loud playing with the pedal is safe. (c) Decide when both can be heard. Nothing
+before milestone 4 depends on it.
 
 *Decided unless you object (minor):* the length of a block, 16 or 8, by step 2's measurement; blocks on the control
 tick's grid; new short sums at ticks; new tables in the background; a struck key in the spine until its hammer is
@@ -521,10 +533,11 @@ with all three, and with the board in blocks as well, 0.33.
 ### A.4 The bridge
 
 Each row's speed is carried through the block from the forces, with the rounding of the sum kept beside it, and taken
-anew from the board's modes at each block's start, by a sum in 32 digits. So the string's idea of the bridge's motion
-never drifts from the board's: the condition of ADR-0001 3.4. The board's 32 heavily damped high-band elements touch
-one row each and die within a few samples. They stay sample by sample; in tables they would be differences of large
-numbers.
+anew from the board's modes at each block's start, by a sum in 32 digits. The strings get the difference of these
+speeds. So their idea of the bridge's motion never drifts from the board's: the condition of ADR-0001 3.4. (The
+prototype still gives them the solver's own move; after ten seconds the two differ by $4\cdot10^{-14}$.) The board's
+32 heavily damped high-band elements touch one row each and die within a few samples. They stay sample by sample; in
+tables they would be differences of large numbers.
 
 ### A.5 Moving numbers
 
@@ -542,16 +555,16 @@ damper's pulls are solved within the string in the same four samples.
 | DESIGN.md, energy audits, T3; ADR-0001 7 | the balance per sample | summed over each block in every run, and per sample in audited blocks |
 | DESIGN.md, T21, T19 and the budget rows | bit-identical to the serial reference; the piano's shares of a core | bit-identical to the serial step in blocks; the frozen step is judged by the gate. The piano's shares follow A8, as ADR-0002 Q2 has it |
 | DESIGN.md and CLAUDE.md, state (question 2) | place and speed of each mode, never a filter's memories | the same; a string under a resting damper is kept by the partials that string and damper have together. Place and speed of each free partial follow by a table and the speed of the bridge |
-| ADR-0001 5.4, ADR-0003 Q11 | an idle contact's gap is integrated in every sample | it is read from the string's place when a key goes into the spine |
+| ADR-0001 5.4, ADR-0003 2.4 item 6, 4.4, Q11 | an idle contact's gap is integrated in every sample | it is read from the string's place when a key goes into the spine |
 | ADR-0002 3.4, 6.6 | sleep and the bridge's gate per tick and step; the resting keys' map per sample | at a block's edges; blocks replace the map |
 | ADR-0003 2.1 | the parallel step is Level 0; multi-sample forms are "worse" | blocks are a Level 1 step, through the gate, and question 2 a second one. What follows is Level 0 again against the new step |
 | ADR-0003 4.3, Q7: schedules S1, S2, S3 | S1 built, S2 the target, S3 approved if it gains | S1 stays, for bodies that cannot go in blocks and as the frozen step. S2 and S3 are not built. In their place: one parallel part per block (tails, heads, the board's parts), and the spine on the audio thread |
-| ADR-0003 4.4 to 4.6 | the live set; keys solved by themselves (ADR-0016) | stay. In blocks a struck key is solved against its short sums |
+| ADR-0003 4.4 to 4.6, the rest | the live set; keys solved by themselves (ADR-0016) | stay. In blocks a struck key is solved against its short sums |
 | ADR-0003 4.8, 4.9 | ticks between sub-blocks of up to 32 samples; outputs on a trailing thread | the same; the short sums of moved dampers belong to the thread that owns the string; outputs once per block |
 | ADR-0003 4.10 | multi-sample forms "not now" | adopted, with 3.1's answers to its four objections |
-| ADR-0003 5.2 to 5.5 | the job protocol, waiting, late workers, at most one core cluster | stay. A job has one parallel part per block instead of three per sample. The limit is lifted for milestone 4 only if you choose question 3 (b) |
+| ADR-0003 5.2 to 5.5 | the job protocol, waiting, late workers, at most one core cluster | stay. A job has one parallel part per block instead of three per sample. The limit, and the one fast core left to the host, are given up only by presets that take eight threads: the live board, as ADR-0012 has it, and "Live, loud" in milestone 4 |
 | ADR-0003 6.3, 6.4, Q8 (a) | the strings' kernels; strings across lanes | replaced by the block kernels |
-| ADR-0003 9.1 | P1.2 the frozen step, P1.3 S2's order in series, P1.4 the interleaving executor, P1.6 the reference with 32 digits, P4 schedule S2 | P1.2 and P1.6 come first. P1.3 falls away. P1.4 stays, with units of one part per block. P4 becomes section 8's steps |
+| ADR-0003 7.3, 9.1 | P1.2 the frozen step, P1.3 S2's order in series, P1.4 the interleaving executor, P1.6 the reference with 32 digits, P4 schedule S2 | P1.2 and P1.6 come first. P1.3 falls away. P1.4 stays, with units of one part per block. P4 becomes section 8's steps |
 | ADR-0004 5.3, Q3 | kernels for the full board, sample by sample, then faster ones one at a time | products of matrices in blocks of 16, offline |
-| ADR-0012 6.1, 6.2, 7.2, 11, A.4, answer 5 | the strings' group goes sample by sample with S2's meetings; the second half waits for P4 | it goes in blocks; the second half waits for section 8's step 6 |
-| ADR-0013 TU8, ADR-0014 P8 | the straight lines of every string: at most 45 and 48% of a core more than strings at rest | 75% more, because strings at rest have become so cheap; 25 µs in all, less than before |
+| ADR-0012 6.1, 6.2, 7.2, 11, A.4, test 9, answer 5 | the strings' group goes sample by sample with S2's meetings; the second half waits for P4 | it goes in blocks; the second half waits for section 8's step 6 |
+| ADR-0013 6.4 and TU8, ADR-0014 3.3 and P8 | the straight lines of every string cost at most 45 and 48% of a core more than strings whose numbers rest | under the pedal 75% more, because resting numbers have become so cheap; 25 µs in all, less than before. Without the pedal 57 in all (estimate) |
