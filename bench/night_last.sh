@@ -22,12 +22,18 @@ cd "$(dirname "$0")/.." || exit 1
 session=short
 [ "${PM_NIGHT_DRY:-0}" != 0 ] && session=dry
 status=0
+# ahead HH:MM: whether that time of the night's morning is still to come. On the evening before it is.
+ahead() {
+  local now
+  now=$(date +%H%M)
+  [ "$now" -ge 1200 ] || [ "$now" -lt "${1/:/}" ]
+}
 
 echo "$(date +%T) claims"
 scripts/measure_pools.sh claims "$out/claims" || status=1
 pools_until=${PM_NIGHT_POOLS_UNTIL:-}
 [ $session = short ] || pools_until=
-if [ -n "$pools_until" ] && [ "$(date +%H%M)" -ge "${pools_until/:/}" ]; then
+if [ -n "$pools_until" ] && ! ahead "$pools_until"; then
   echo "$(date +%T) no room for the pools' session: its end is at $pools_until"
 else
   echo "$(date +%T) the pools' session, $session${pools_until:+, until $pools_until}"
@@ -35,7 +41,7 @@ else
 fi
 if [ -n "${PM_NIGHT_THEN:-}" ] && [ $session = short ]; then
   before=${PM_NIGHT_THEN_BEFORE:-06:00}
-  if [ "$(date +%H%M)" -lt "${before/:/}" ]; then
+  if ahead "$before"; then
     echo "$(date +%T) $PM_NIGHT_THEN"
     read -r -a more <<< "$PM_NIGHT_THEN"
     "${more[0]}" "$out/then.txt" "${more[@]:1}" || status=1
