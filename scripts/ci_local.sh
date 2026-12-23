@@ -57,7 +57,8 @@
 #              hosts in jobs on threads, 5000; T21's scenes at full length against the frozen reference with
 #              2 seeds (T21_frozen_full_*); T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
 #              its threaded cases in halves) and its joint scenes with one (T21_joint_full_*); the threaded
-#              ones (*_full_pool*) alone, N of the others at once (the workflow's preset: 4)
+#              ones (*_full_pool*) alone, the pools' random lives at length among them (lives_full_pool_*,
+#              about 10 minutes together), N of the others at once (the workflow's preset: 4)
 #   exit-matrix
 #              P3's exit (ADR-0003 9.1; the P3 plan, P3.6), in the dev build: every T21 scene's cut at every
 #              P = 1-8, under every wait policy, under flush-to-zero and IEEE, in double and in float, each
@@ -65,8 +66,9 @@
 #   plugins    plugins (macOS entry): plugins preset with -Werror (fetches JUCE unless
 #              FETCHCONTENT_SOURCE_DIR_JUCE is set), the plugin-layer tests, then pluginval
 #              at strictness 8 on the VST3 (scripts/pluginval.sh: the pinned release, SHA-256
-#              checked; its editor tests open windows). No auval and no AU validation: both
-#              need the AU installed in ~/Library, which this script never does (CI does)
+#              checked; its editor tests open windows), and again with the plug-in's threads on
+#              (scripts/validate_threads.sh). No auval and no AU validation: both need the AU
+#              installed in ~/Library, which this script never does (CI does)
 #   plugins-rtsan
 #              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
 #              as C and C++ compiler, -Werror
@@ -196,7 +198,7 @@ for job in "${JOBS[@]}"; do
     exit-matrix)
       run exit-matrix "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR --target test_t21 && ctest --preset exit-matrix" ;;
     plugins)
-      run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs" ;;
+      run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs && scripts/validate_threads.sh build/thread-reports vst3 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3'" ;;
     plugins-rtsan)
       run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DPM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan -j $PAR && ctest --preset plugins-rtsan -j $PAR" ;;
     mutants)

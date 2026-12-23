@@ -102,9 +102,11 @@ real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). 
 workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
 facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 4edf157 (PR #31). P6.5,
 the plug-in's worker pool: PM Piano plays the stub's keys on several threads (its entry below), merged as
-98f7e7d (PR #33). P6.6, pmcore's keys on threads and `pmrender --threads` (its entry below), is built on
-`m3/p6-6` (PR #36). P6.7, the program for the pools' measurement night (its entry below), on `m3/p6-7`
-(PR #35). P3.3, the cluster's
+98f7e7d (PR #33). P6.6, pmcore's keys on threads and `pmrender --threads` (its entry below), merged as
+8b2bc17 (PR #36). P6.7, the program for the pools' measurement night (its entry below), merged as
+886a4ca (PR #35); its second program, who takes which unit of a job (its entry below), on
+`m3/p6-7-claims` (PR #37). P6.8, the exit: the validators with the plug-in's threads on, the pools' random
+lives in the nightly, and P6 item by item (its entry below), on `m3/p6-8` (PR #44). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -120,9 +122,9 @@ in mode and port ranges, the sub-stepped groups as units of the job and the outp
 (its entry below), merged as c859f4d (PR #27) after three adversarial rounds, none of which found a defect in
 the job path. P3.5, strings as units of the job, split strings and several clusters in one job (its entry
 below), merged as cd0c1df (PR #29) after two rounds. P3.6, the exit (every scene at every P under every
-policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), is
-built on `m3/p3-6` (PR #34): no difference anywhere.
-P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), is built on `m3/p2`
+policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), merged as
+38d15c4 (PR #34): no difference anywhere.
+P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), merged as f7f6788
 (PR #42): 88 hammers cost what the struck ones cost.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
@@ -720,7 +722,151 @@ out.
   below a chord.
 - Renders: with A7's entry.
 
-### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — on `m3/p6-7` (PR #35)
+### P6.8: the exit of P6: the validators with threads on (ADR-0003 9.1; P6's plan) — on `m3/p6-8` (PR #44)
+
+P6's last sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.8), from 98f7e7d (`main` at f335858 and P6.7's
+second program merged since): CI runs that show the plug-in's threads at work, the pools' random lives at length in
+the nightly, and the list of what P6 was asked for with where each item stands. No change to the engine, the pools or
+the plug-in but in comments: four said that nobody uses the pools yet, and `piano_plugin.cpp`'s header had been run
+together. What is open when it lands, the numbers of CI's first runs and of the measurement night, goes into P6's
+closing entry.
+
+**The validators with threads on** (`scripts/validate_threads.sh`, a step of CI's `plugins` jobs). pluginval and auval
+run on PM Piano in its test mode, where every block is opened for exactly N threads, and after each run
+`scripts/check_pool_report.py` reads the plug-in's own report: every block at N, every worker ready and in its class,
+joining blocks and running units, and no line from an instance that did not see the mode. The rules that protect the
+audio thread let it play alone with the same samples, so without the report a plug-in whose threads never started
+would pass.
+
+pluginval runs on the VST3, on Linux and macOS, and on the AU, with 2 and 3 threads of the offline pool, the pool that
+a validator's ordinary thread would get, and on macOS once more with 2 of the real-time one; auval runs on the AU with
+2 and 3. The first run in CI is this step's own. The share of blocks that every worker joined is printed, and has no
+floor yet (the plan's `--together`): three runs are to show first how much it varies on a shared machine.
+
+**`plugins-rtsan` with the real-time pool.** The plug-in's tests run it on Linux in the mode `realtime-normal` at 1, 2
+and 4 participants (`TimedSpin` inside jobs, parking only between blocks), with the workers' joins asserted, since
+P6.5. It stays as it is.
+
+**The nightly** plays the pools' random lives at length: 2,000 lives each of the block pool, of the real-time pool and
+of the workgroups, 1,000 sequences of misuse, five minutes of a plug-in instance's life without JUCE and five of the
+plug-in's own in a host, against 24 lives and a few seconds in each run of the tests. On Linux they run in
+`fuzz-full`'s job `pool-rest`, which takes them by their names, and in `plugins`; on macOS, where the workers are real
+time without asking, the workgroups', the real-time pool's and the plug-in's run in `macos-pools` and `plugins`. The
+lives are the same every night. What a night adds is other timing of the threads, not other orders of calls.
+
+**The night script has an end now.** `PM_MEASURE_UNTIL=06:25 scripts/measure_pools.sh short` stops at that time, since
+the pools' session runs last in the measurement night. The run that is going then is stopped, and keeps what it had
+measured; the log names it and those left out. Shown on stand-ins for the programs.
+
+**The check** (one reviewer, 2026-12-22; `artifacts/m3/p6/p6-8/check/review.md`) found nothing wrong in the runs and
+most of its fifteen points in the words: the first list of P6's items claimed more than its tests show in five places,
+and is corrected below. In the scripts, a report was accepted if one instance out of ten had seen the mode, or if
+lines of it could not be written; both fail now.
+
+**P6, item by item** (ADR-0003 9.1's row, and what the plan added to it):
+
+| Asked for | Built in | What shows it |
+| --- | --- | --- |
+| The plug-in's worker pool, real time on macOS | P6.2, P6.5 | The serial engine's samples: at every count from 1 to 8 in blocks of every size up to 4,096 (`test_engine_jobs`), and in the plug-in in each of its modes (21 cases of `test_worker_pool`, 13 of the plug-in's). A block allocates nothing, takes no page fault and makes no system call but one wake: counted by thread on Linux, and on macOS over the whole process |
+| The host's workgroup (AU's ring) and the private interval with its driver (VST3) | P6.3, P6.5 | A device change with the last reference to a workgroup (mutant W15), clocks that disagree, 24 random lives on a libdispatch that checks every call. The Standalone's own device changes are for you to make by hand, Live is A9's |
+| MMCSS on Windows | | Dropped with Windows (2026-12-07) |
+| Linux | P6.2, P6.5 | CI plays the real-time pool under `SCHED_FIFO`, with the limit raised. Where the system refuses that class, the audio thread plays the block alone. CI's other jobs run the pool with ordinary workers, which only the test mode allows |
+| pmrender and pmcore, with no real-time cap and the same bits | P6.6 | `threads=` on pmcore's keys and `pmrender --threads`: every array and every file the same bytes at 2, 4 and 8 threads as at one, and 45,345 arrays of random keys at 2 to 16 |
+| The scheduling-class rule: workers in their caller's class, or none | P6.2, P6.5 | The real-time pool's workers join nothing until the caller's class is known and theirs; a render's thread is never taken for a live one (mutant W17). A render's own pool has ordinary workers from its first block |
+| `prepare(…, Executor*)` | P6.4 | The stub's keys as jobs have the serial render's bits at 1 to 8 participants, by a test that sees what the rounding drops |
+| The wake exception and its checks | P6.1 to P6.5 | A probe counts what the block's threads ask of the system: at most one wake a block on the caller, one park on each worker, the workgroups' calls outside the regions |
+| Threads on demand | P6.4, P6.5 | A block with nothing to share wakes nobody, and `auto` lets the instrument say how many a block needs. The cost model for the piano is A8's |
+| A budget of threads for the whole process (the plan) | P6.1, P6.5 | Three threads asking at once never hold more than its total, and two instances of the plug-in share it |
+| The stall detector and the adaptive cap | P6.2, P6.5 | They fire on a held worker and not on slow work. **Open:** how often they fire with nothing wrong, from the pools' night (P6.7) |
+| `pthread_atfork` | P6.1, P6.6 | Forks from a quiet pool, inside a job and inside a block: the child plays alone and never waits. `pmcore` installs the handler: a child forked while threads render refuses the keys in use and renders the others, with the same bits |
+| Affinity-first claims measured on a quiet machine | P6.7 | **Open:** P3's night, whose script runs P6.7's second program last |
+| Exit: the validators with threads on in a virtual machine with 3 processors | here | Above |
+| Exit: `plugins-rtsan` with the real-time pool | P6.5 | Above |
+
+**Tests:** ctest 974 of 974, pytest 912 passed and 5 skipped (M2 Pro, dev, under the lock); the plug-in's 49 with
+JUCE, before the last merge of `main`, which touched none of its files.
+
+**What P6 leaves to others:**
+- to A7 and A8: the piano itself on these pools, and the cost model that tells `auto` how many threads a block needs;
+- to P4: the second half of the claiming measurement, under schedule S2;
+- to A9, in Live: `off` against `auto`, the offline bounce, the AU's workgroup, two to four instances; where Live puts
+  the VST3's private interval among the cores, and whether that interval is kept warm through a silence (both yours to
+  decide there); and the values of the rules that lower the count, which are provisional until then.
+
+- Renders: none.
+
+### P6.7's second program: who takes which unit of a job (ADR-0003 5.4; P6's plan) — on `m3/p6-7-claims` (PR #37)
+
+The other half of P6's measurements (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7), from 886a4ca: the program for
+a number that ADR-0003 5.4 lacks, and its place in P3's measurement night. Report-only: no change to the engine or the
+pools.
+
+**The question.** A sample's work is cut into units: a row of strings, the board or a range of it. The plan picks some
+for every participant. Each takes its own first and then helps with any that are left, so a late worker holds nobody
+up. For that freedom a unit is claimed before it runs, and the claims cost time. ADR-0003 wants that cost measured on
+a quiet machine, and names a static gang, in which nobody helps and nobody claims, as a possible fast path if it is
+too high.
+
+**What** (`bench/pm_pools/pm_pools_claims.cpp`; `scripts/measure_pools.sh claims`): the typical piano scene (468
+strings, 308 with their dampers on; the board whole and split 4 by 4) on P6.7's live host, at 2 to 8 participants, and
+at one for the scale, with the units given out in three ways:
+- *affinity*, as the engine has it;
+- *gang*: everyone runs its own units and no other, without a claim, and waits for everyone. The engine cannot do that
+  and is not to learn it for a measurement, so the program is built with a copy of the job code that has 15 lines more
+  (`gang_phase.inc`);
+- *dynamic*: nobody has units of its own; whose share a participant takes first is drawn anew for every phase of a
+  sample. It says what keeping the units in place is worth.
+
+All three must leave the board in the state that one participant leaves it in, bit for bit, or the run is named and
+leaves no number.
+
+**The check** (one reviewer, 2026-12-22; `artifacts/m3/p6/p6-7/check/claims.md`) found that two of the three ways were
+not what they said, which the first numbers did not show:
+- *The gang still claimed its units* and looked at everyone else's. So the price of the claims stood in both columns,
+  and the engine's rule seemed to cost nothing. The reviewer built a gang without claims: at 2 participants it was 0.3
+  us a sample faster than the engine's rule, of about 21, where mine had been 0.2 to 0.3 us slower.
+- *"Dynamic" mostly measured a slow order.* It gave out every second row of strings that are stored row by row. That
+  alone cost 1.5 to 2.0 us of the 2.0 to 2.3 it lost. Now a participant takes a whole share of the plan's: 0.6 to 0.9
+  us.
+- *Also mended:* a missing worker is counted, and a gang begins the block again instead of hanging (shown with a pool
+  that admits no worker, and with one that loses it in one block of 97); twelve rounds of 6 seconds in place of three
+  of 30, since a run's level is set as it starts; the ways follow each other in changing order; the percentiles say
+  that they are of blocks.
+
+**Found on the way, for P4.** With the board whole, the engine's rule does not keep a string on one core. The plan
+balances each phase by itself, and the whole board is one long unit of the first. So the free pass and the modal pass
+prefer different participants for 46% of the strings' work at 2 participants and 65% at 4 (from the plan). With the
+board split, which is what the piano will have, for none.
+
+**The dry run** (2026-12-22 23:19, one round of a fifth of a second for each, on a machine in use, load 4.3-4.9): it
+shows that the program works, and is not the number ADR-0003 asks for. Microseconds a sample, the median of the
+blocks:
+
+| Participants | board whole: affinity | gang | dynamic | board split: affinity | gang | dynamic |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 34.6 | | | 36.3 | | |
+| 2 | 21.1 | 20.8 | 21.6 | 21.2 | 20.3 | 21.2 |
+| 3 | 17.3 | 17.2 | 17.3 | 17.9 | 17.5 | 17.9 |
+| 4 | 14.7 | 14.6 | 15.2 | 13.8 | 13.5 | 14.4 |
+| 8 | 19.4 | 18.4 | 24.5 | 18.7 | 18.2 | 24.3 |
+
+From 5 participants on, some of them run in the other cluster of cores, and no way is faster there than at 4.
+
+**In P3's night** its script runs this last (`PM_NIGHT_LAST="scripts/measure_pools.sh claims"`): twelve rounds of the
+44 configurations, about 65 minutes. It takes no lock and changes no setting.
+
+**A test of P6.5's mended.** "caller class: an ended thread's port in other hands" failed once in PR 35's CI: the port
+name that it waits for did not come in 30 seconds. The system hands out the name freed last first, and the test took
+64 at a time, over and over, without waiting for the ended thread's name to be free. If that happened while it held
+the 64, the name lay under them for good. So it went in 5 of 600 runs here, each in a process of its own, and with the
+wait in none of 2,000. The code it tests is as it was.
+
+**Tests:** ctest 937 of 937 (`pm_pools_claims_smoke` is new), pytest 719 passed and 2 skipped (M2 Pro, dev, under the
+lock).
+
+- Renders: none.
+
+### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — merged as 886a4ca (PR #35)
 
 P6's measurement sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7 and "Measurements on a quiet machine"),
 from 98f7e7d. Report-only: a program and a script, no change to the engine or the pools. The numbers of record come
@@ -11991,7 +12137,7 @@ below.
       P = 1-8; Leg B's scenes and the reference renders, 0 differences against c859f4d; M23, M24 and the
       protocol's mutants on real clusters caught. Two rounds found no wrong bit of a job and no race in it.
       Merged into `main` as cd0c1df (PR #29) once CI passed.
-    - **P3.6 built on 2026-12-22** on `m3/p3-6`, PR #34 (its entry under M3, above), P3's exit: every scene of
+    - **P3.6 built on 2026-12-22**, merged as 38d15c4 (PR #34; its entry under M3, above), P3's exit: every scene of
       T21's library at every P of 1-8 under all seven policies, T4's random clusters and the configuration fuzz
       on threads, ThreadSanitizer at P = 1-8, Leg B against `main` before P3: 0 differences; every mutant of P3's
       list caught where the plan expects it. The threaded runner's first numbers are report only; P3's
@@ -12097,14 +12243,21 @@ below.
       serial engine's bits. Its one check, four reviewers, found defects in the code this time (threads that never
       came back after a render or a device change, two ways to end a host's process), all fixed. The setting
       is read at a prepare or while it plays, as a second setting says (your decision). PR #33.
-    - **P6.6 built on 2026-12-22** on `m3/p6-6` (its entry under M3, above): `threads=` on pmcore's keys and
+    - **P6.6 built on 2026-12-22**, merged as 8b2bc17 (its entry under M3, above): `threads=` on pmcore's keys and
       `pmrender --threads`, 1 by default until A7, the same bytes at every count. Its one check found two defects,
       both fixed: a child of `fork()` that could get a key half rendered (`main` had it too), and a render of more than
       2,147,482,624 samples that never ended. PR #36.
-    - **P6.7's program built on 2026-12-22** on `m3/p6-7` (its entry under M3, above): the pools under a live host,
+    - **P6.7's program built on 2026-12-22**, merged as 886a4ca (its entry under M3, above): the pools under a live host,
       hours long if need be, and the script that runs the night. It changes no engine code. Its one check, one
       reviewer, found two measurements that did not measure what they said, both mended. The numbers wait for the
       night that you pick. PR #35.
+    - **P6.7's second program built on 2026-12-22** on `m3/p6-7-claims` (its entry under M3, above): what the claims of
+      ADR-0003 5.4 cost, against a static gang that has none, and what keeping the units in place is worth. P3's night
+      runs it. Its one check, one reviewer, found that two of its three ways were not what they said; both are
+      rewritten. PR #37.
+    - **P6.8 built on 2026-12-23** on `m3/p6-8` (its entry under M3, above): pluginval and auval run with the plug-in's
+      threads on, and fail unless its own report shows them at work; the nightly plays the pools' random lives at
+      length; and the entry says of every item of P6 what shows it, and what is still open. PR #44.
 
 ---
 
