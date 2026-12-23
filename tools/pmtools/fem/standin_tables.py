@@ -1,18 +1,80 @@
-"""Recompute ADR-0002's stand-in tables on the corrected board (step I5).
+# -- FEM / Stand-in tables: ADR-0002's numbers about the board, computed on the board as built -----
+# OBJECT:    a script that prints the tables on which ADR-0002 rests the piano's bridge and its high
+#            band (its sections 4.2, 5.2, 5.3 and 5.5), and two checks beside them, for the board
+#            stand-in as it was built. The ADR's own numbers came from an earlier draft of it.
+# INVARIANT: it only prints: it writes no file and runs nothing of the engine. It computes with
+#            board_standin.py's formulas, on the default board (build_board) and on the same plate's
+#            modes up to 24 kHz.
+# ENFORCED:  test: tests/python/test_board_standin.py's test_tables_script_runs (summary,
+#            kappa_table and inband_shares run and print); structural: it opens no file and does not
+#            import pmcore. By convention alone: that the other tables run, and that
+#            docs/PROGRESS.md, "Board stand-in", holds the numbers they give.
+# SEE:       ADR-0002 4.2, 5.2, 5.3 and 5.5 (the tables, with the draft's numbers) and the end of
+#            its section 10 (why they were computed again); docs/PROGRESS.md, "Board stand-in" (the
+#            old and the new numbers side by side); board_standin.py (the board, and what a mobility
+#            is).
+"""ADR-0002's tables about the board stand-in, computed again on the board as it is built.
 
-ADR-0002 section 10 lists four results computed with the draft's geometry (1.9 x 1.3 m,
-182 modes, segment 0 off the plate) and R = 428 kg/s: the kappa_h table (4.2), the
-connection comparison (5.2), the crossover medians (5.3) and the in-band shares (5.5).
-This script recomputes them on `board_standin.build_board()`, with the same methods as the
-draft's scripts (artifacts/m3-design/bridge-hb/tensor_and_highband.py, segment_vs_point.py
-and verify-energy/r2/b2_kv_band_fdn.py), except where noted:
+    uv run python -m pmtools.fem.standin_tables
 
-- R = 4 M / n with the general density (5.1), R_h per bridge from kappa_hb (5.3);
-- the element is the adopted one: k_c = 2 pi f_N R and m_c = R / omega_w, warped at 48 kHz
-  (5.3); the draft's rule k_c = pi^2 f_N R without a mass is also shown in 5.2;
-- the "truth" is the same plate's modal sum to 24 kHz (crown included).
+What it is for
+--------------
+The engine's board has modes up to 1.5 kHz, and a resistance at the bridge stands for those above.
+ADR-0002 designed both, the bridge and the resistance, with numbers computed on a first draft of the
+board: a plate of 1.9 x 1.3 m with 182 modes, bridge segment 0 off the plate, and 428 kg/s for the
+modes left out. The board that was then built is another one: 2.1 x 1.45 m, 227 modes, every landing
+point on the plate, 379 kg/s. This script prints the same tables for it, so that what the ADR argues
+from them can be checked on the board in use. A run takes about 15 s of processor time.
 
-Run: uv run python -m pmtools.fem.standin_tables
+Each table answers one question, most of them about the conductance Re Y [s/kg] at the bridge, the
+real part of the mobility: how much of a string's vibration the board takes at a frequency
+(board_standin.py, "Mobilities"). The numbers in brackets are the sections of ADR-0002.
+
+    summary            what are the board's own numbers?
+    kappa_table        how much does a segment's cap move sideways, against up and down?   (4.2)
+    connection_table   how must the resistance for the missing modes be connected?         (5.2)
+    crossover_table    at which frequency should it take over from the modes?              (5.3)
+    inband_shares      how much does it take below that, where no mode is missing?         (5.5)
+    transfer_3db       up to which frequency does one port do for a segment's strings?     (4.7)
+    m2_sanity          is it about as mobile as the one-mode board of the first key built?
+
+How the numbers are made
+------------------------
+The "truth" is the same plate with all its modes up to 24 kHz: 3813 of them, the crown included. The
+engine's board stops at f_N = 1.5 kHz, and the tables show how close it comes to this one.
+
+Conductances are compared as means over bands of frequency. A plate's conductance leaps from one
+mode to the next, so its value at a single frequency only says where a mode happens to lie, while
+its mean over a band says how much the board takes there. The frequencies are spaced evenly in
+log f, so every octave of a band counts the same.
+
+What stands for the missing modes is an element with a resistance R [kg/s], a spring k_c [N/m] and a
+mass m_c [kg],
+
+    Y_E = 1 / (R + k_c / (i omega) + i omega m_c),    omega = 2 pi f.
+
+As adopted (5.1, 5.3), R = 4 M / n, from the board's mass M and the modal density n of an
+orthotropic plate; on the horizontal axis it is R / kappa_hb, by bridge; k_c = 2 pi f_N R, so that
+the spring holds the resistance still below f_N and lets it go above; and m_c is what element_mass,
+in board_standin.py, gives for 48 kHz. The element is computed in continuous time here. In the
+engine, which steps it at 48 kHz, its conductance falls off sooner at the very top: at 16 kHz
+R Re Y_E is 0.53 there and 0.79 here.
+
+The methods are those of the scripts that gave the ADR its numbers: tensor_and_highband.py and
+segment_vs_point.py in artifacts/m3-design/bridge-hb/ and b2_kv_band_fdn.py in artifacts/m3-design/
+verify-energy/r2/. (Git ignores artifacts/, so they exist only on the machine that ran them.) Beside
+the plate (the draft's had no crown), the landing points and R, three things differ:
+
+- a segment's weights are exact averages along its line, where the draft took the mean of nine
+  points;
+- its rocking has the sign of the board's own frame, which turns the signs of rho and changes
+  neither kappa_h nor |rho|;
+- the element is the adopted one, and its horizontal resistance is each bridge's own, where the
+  draft took R / 0.42 for both; the draft's rule, k_c = pi^2 f_N R without a mass, is shown beside
+  it in connection_table.
+
+A key's fundamental is that of equal temperament (midi_hz). The draft read it from the string model,
+whose first partial the key table tunes to equal temperament: the numbers are the same.
 """
 
 from __future__ import annotations
@@ -24,19 +86,42 @@ import numpy as np
 
 from pmtools.fem import board_standin as bs
 
+# The top of the board bank's band [Hz]. It repeats PlateSpec.max_freq_hz's default: a board built
+# with another limit needs this changed with it.
 F_N = 1500.0
+# The sample rate [Hz] the element's mass is sized for, and at which summary counts the delay of the
+# feedback delay network, the reverberator that rings in place of the missing modes.
 FS = 48000.0
 
 
 def midi_hz(note: int) -> float:
+    """The fundamental [Hz] of a MIDI note in equal temperament, A4 (note 69) at 440 Hz."""
     return 440.0 * 2.0 ** ((note - 69) / 12.0)
 
 
 def band_means(y: np.ndarray, f: np.ndarray, bands) -> np.ndarray:
+    """The mean of y over the frequencies f [Hz] that lie in each band (lo, hi), lo <= f < hi."""
     return np.array([y[(f >= lo) & (f < hi)].mean() for lo, hi in bands])
 
 
+# ==================================================================================================
+# The board itself
+# ==================================================================================================
+
+
 def summary(b: bs.Board) -> None:
+    """Print the board's own numbers: the plate, its stiffnesses, its modes, R, and the segments.
+
+    Two lines check R = 4 M / n. One counts the plate's modes between f_N and 2 f_N, just above the
+    bank's, beside n f_N, the number the modal density predicts (they are to agree within 5%:
+    ADR-0002 9.3). The other gives 8 sqrt(rho h) (D_x D_y)^(1/4), the formula behind the draft's
+    428 kg/s. It holds only for a plate whose H is sqrt(D_x D_y); here it would give 431 kg/s where
+    R is 379.
+
+    n fs is the total delay, in samples, of the feedback delay network (FDN), the reverberator that
+    rings in place of the missing modes. Delay lines of N samples in all, in a loop, have N / fs
+    modes per Hz, so with n fs samples the network's modes lie as close as the plate's (ADR-0002
+    5.7)."""
     p = b.spec.plate
     m3 = bs.plate_modes(p, 2.0 * F_N)
     above = int(np.sum(m3.freq_hz > F_N))
@@ -77,7 +162,29 @@ def summary(b: bs.Board) -> None:
         )
 
 
+# ==================================================================================================
+# ADR-0002's four tables
+# ==================================================================================================
+
+
 def kappa_table(b: bs.Board) -> None:
+    """Print how readily a segment moves sideways, by rocking, against up and down (ADR-0002 4.2).
+
+    A segment has two ports, the vertical v and the horizontal h. With < > a mean over a band,
+
+        kappa_h = < Re Y_hh > / < Re Y_vv >
+        rho     = < Re Y_vh > / sqrt( < Re Y_vv > < Re Y_hh > ).
+
+    kappa_h says how much more slowly the board damps a string's horizontal vibration than its
+    vertical one: 0.1 means ten times. rho, between -1 and 1, says how closely the two motions go
+    together. Its sign depends on the frame: positive where the cap goes toward the treble as the
+    board goes down (board_standin.py's overview). Only the modes count here, not the element.
+
+    Two more lines are for C4's fundamental (261.63 Hz). The first is l^2 k_y^2 / 2, with l the
+    treble bridge's lever arm [m] and k_y the wavenumber across the strings [rad/m]: about what
+    kappa_h would be on a plate without edges (exactly that if its waves were as long in every
+    direction; on this plate it would be 0.083, not 0.072). It grows with the frequency, as the
+    table's kappa_h does. The second is |Y_vh| / |Y_vv| on C4's segment."""
     print("\n== 4.2: kappa_h and rho per band, medians over the 16 segments (modal part only)")
     bands = [(50, 100), (100, 200), (200, 400), (400, 800), (800, 1400)]
     f = np.geomspace(40, 1450, 1500)
@@ -85,7 +192,7 @@ def kappa_table(b: bs.Board) -> None:
     kap = np.zeros((S, len(bands)))
     rho = np.zeros((S, len(bands)))
     for k in range(S):
-        wv, wh = b.weights[k], b.weights[S + k]
+        wv, wh = b.weights[k], b.weights[S + k]  # the segment's ports: vertical, horizontal
         yvv = band_means(bs.mobility(b.modes, wv, wv, f).real, f, bands)
         yhh = band_means(bs.mobility(b.modes, wh, wh, f).real, f, bands)
         yvh = band_means(bs.mobility(b.modes, wv, wh, f).real, f, bands)
@@ -116,6 +223,27 @@ def kappa_table(b: bs.Board) -> None:
 
 
 def connection_table(b: bs.Board, full: bs.Modes) -> None:
+    """Print how near each way of connecting the resistance R comes to the truth (ADR-0002 5.2).
+
+    At the centre of each segment, taken as a point: the band mean of Re Y for a candidate, over
+    that of all modes to 24 kHz (full). 1.00 is right. Printed are the median, the least and the
+    largest over the 16 segments. With Y the mobility of the modes up to f_N, the candidates are
+
+        truncated bank   Y                 nothing answers above f_N
+        parallel R       1 / (1 / Y + R)   the port drags a dashpot along: the forces add
+        series R         Y + 1 / R         the dashpot gives way beside the modes: velocities add
+        KV adopted       Y + Y_E           the same, but a spring holds the dashpot below f_N (a
+                                           Kelvin-Voigt element); with the mass m_c
+        KV rule          Y + Y_E           the draft's: k_c = pi^2 f_N R and no mass
+
+    On the default board the parallel dashpot halves the conductance inside the band and stops the
+    port above it (0.01 of the truth at the top), and the series one doubles it inside the band,
+    where it is counted on top of the modes. With the spring the medians are 1.11 to 1.32 inside and
+    0.78 to 1.01 above.
+
+    The last line is the reason for the draft's rule. Far below their own frequencies the missing
+    modes give way like a spring, whose stiffness is one over the sum of w_n^2 / (m_n omega_n^2)
+    over them; with the mean modal density that comes to pi^2 f_N R."""
     print("\n== 5.2: Re Y band means at the segment centres / the full modal sum to 24 kHz")
     R = b.resistance_kg_s
     mc = bs.element_mass(R, FS)
@@ -146,6 +274,8 @@ def connection_table(b: bs.Board, full: bs.Modes) -> None:
         wt = bs.point_weights(b.modes, x0, y0)
         ytrue = bs.mobility(full, wf, wf, f).real
         yt = bs.mobility(b.modes, wt, wt, f)
+        # What the missing modes give way together [m/N]: those from f_N to 24 kHz one by one, the
+        # rest by the modal density, n modes per Hz with w^2 / m = 1 / M on average.
         sel = full.freq_hz > F_N
         flex = np.sum(wf[sel] ** 2 / (full.mass_kg[sel] * full.omega[sel] ** 2))
         flex += b.modal_density_per_hz / (4 * math.pi**2 * b.rig.mass_kg * full.freq_hz[-1])
@@ -164,7 +294,7 @@ def connection_table(b: bs.Board, full: bs.Modes) -> None:
     print("   band [Hz]                     " + " ".join(f"{lo:>5d}-{hi:<5d}" for lo, hi in bands))
     for n in names:
         r = np.array(rows[n])
-        med = np.median(r, axis=0)
+        med = np.median(r, axis=0)  # its first two bands lie inside the bank's, below f_N
         print(f"   {n:28s} med " + " ".join(f"{v:11.2f}" for v in med))
         print(f"   {'':28s} min " + " ".join(f"{v:11.2f}" for v in r.min(axis=0)))
         print(f"   {'':28s} max " + " ".join(f"{v:11.2f}" for v in r.max(axis=0)))
@@ -180,6 +310,19 @@ def connection_table(b: bs.Board, full: bs.Modes) -> None:
 
 
 def crossover_table(b: bs.Board, full: bs.Modes) -> None:
+    """Print what a string finds on its segment against its own point of the plate (ADR-0002 5.3).
+
+    For each of the 88 keys: the band mean of Re Y at its segment's vertical port, over that of all
+    modes to 24 kHz (full) at the key's own landing point; once without the element, then with the
+    element taking over at three different frequencies, its corner f_c = k_c / (2 pi R), and always
+    with the mass m_c. Printed are the median over the keys and, in brackets, the 10th and the 90th
+    percentile.
+
+    Why it is a question at all: a segment's port is an average along its line, and an average loses
+    part of what a single point has. On the default board the segment alone gives, in the median,
+    0.55 to 0.76 of the point's conductance from 354 to 1414 Hz. An element that takes over sooner
+    gives more of that back: at pi f_N / 2, the corner of the draft's rule, it comes to 0.76 to
+    0.81; at f_N to 0.87 to 0.95; at f_N / 2 it goes too far, to 1.09 to 1.30."""
     print("\n== 5.3: segment model / each landing point's own Re Y, medians over the 88 keys")
     R = b.resistance_kg_s
     mc = bs.element_mass(R, FS)
@@ -225,6 +368,21 @@ def crossover_table(b: bs.Board, full: bs.Modes) -> None:
 
 
 def inband_shares(b: bs.Board) -> None:
+    """Print which part of each key's loss to the bridge the element takes (ADR-0002 5.5).
+
+    Below f_N no mode is missing, and the element should take nothing. But its spring does not hold
+    the resistance quite still: far below f_N its conductance is still about (f / f_N)^2 / R. For
+    every key whose fundamental f1 lies below f_N, on each axis, this is its share,
+
+        < Re Y_E > / ( < Re Y > + < Re Y_E > ),
+
+    Y the segment's modes and < > a mean from a semitone below f1 to a semitone above. Five keys are
+    printed, then the median and the largest share of all of them.
+
+    Why it matters: what the element takes drives the feedback delay network, which would go on
+    ringing with it at the high band's decay. So the engine high-passes that drive at f_N, and the
+    part below goes into heat. docs/PROGRESS.md, "Stand-in and FDN wired into the two-axis bridge",
+    has these shares from the engine's own coefficients too."""
     print("\n== 5.5: share of each key's fundamental bridge loss taken by the element (f1 < f_N)")
     R = b.resistance_kg_s
     S = b.num_segments
@@ -239,6 +397,8 @@ def inband_shares(b: bs.Board) -> None:
         yh = bs.mobility(b.modes, b.weights[S + k], b.weights[S + k], fg).real.mean()
 
         def el(rk: float, fg=fg) -> float:
+            # An element of resistance rk. Its spring and its mass scale with rk, so the corner is
+            # f_N on both axes.
             return bs.element_mobility(
                 fg, rk, 2 * math.pi * F_N * rk, bs.element_mass(rk, FS)
             ).real.mean()
@@ -260,7 +420,23 @@ def inband_shares(b: bs.Board) -> None:
     )
 
 
+# ==================================================================================================
+# Two checks beside them
+# ==================================================================================================
+
+
 def transfer_3db(b: bs.Board) -> None:
+    """Print up to which frequency one port does for all the strings on a segment (ADR-0002 4.7).
+
+    Strings on one segment share its velocity, so whatever one of them pushes moves the others as
+    much as itself. On the plate a push at one landing point moves another one less and less as the
+    frequency rises. For the first and the last key of each segment, this compares the transfer
+    mobility between their two points of the plate with the segment's own mobility: magnitudes,
+    averaged over third-octave bands with centres from 40 to 1280 Hz. It prints the first centre
+    where they differ by more than 3 dB, and the median of those over the segments.
+
+    ADR-0002 4.7 accepts this limit for a bridge of 16 segments. (B17, in the printed title, is
+    the entry of its table 8.3 that chose weights averaged along a segment.)"""
     print(
         "\n== B17: one segment's port against two landing points on it (per-string point weights)"
     )
@@ -274,7 +450,7 @@ def transfer_3db(b: bs.Board) -> None:
         wc = bs.point_weights(b.modes, *pts[c])
         y12 = np.abs(bs.mobility(b.modes, wa, wc, f))
         yseg = np.abs(bs.mobility(b.modes, b.weights[k], b.weights[k], f))
-        hit = float("nan")
+        hit = float("nan")  # no band differs by that much: the median leaves the segment out
         for fc in centres:
             sel = (f >= fc * 2 ** (-1 / 6)) & (f < fc * 2 ** (1 / 6))
             d = 20 * math.log10(yseg[sel].mean() / y12[sel].mean())
@@ -292,6 +468,16 @@ def transfer_3db(b: bs.Board) -> None:
 
 
 def m2_sanity(b: bs.Board) -> None:
+    """Print the segments' mean conductance beside that of the first key's board, a check of size.
+
+    The first key the project built (milestone M2) stood on a board of one heavily damped mode:
+    20 g, 500 kg/s and 2e5 N/m, the defaults of LumpedBoardSpec in
+    core/include/pm/assemblies/string_key.hpp, on which a C4 string's vertical vibration falls by
+    60 dB in about 3 s (ADR-0001 9.7). On a plate many times more or less mobile the strings would
+    die far too fast or far too slowly. The means run over 100 to 1400 Hz, at the segments' vertical
+    ports without the element; 1 / R, the mean over the whole plate that the theory gives, is
+    printed beside them. test_board_standin.py's test_mobility_sanity_against_the_m2_board holds
+    every segment to within a factor of two."""
     print("\n== Mobility against the M2 lumped board (m 20 g, R 500 kg/s, k 2e5 N/m)")
     f = np.geomspace(100, 1400, 600)
     om = 2 * np.pi * f
@@ -306,7 +492,13 @@ def m2_sanity(b: bs.Board) -> None:
     )
 
 
+# ==================================================================================================
+# The script
+# ==================================================================================================
+
+
 def main() -> int:
+    """Build the board, and its plate's modes to 24 kHz, and print every table. Returns 0."""
     b = bs.build_board()
     full = bs.plate_modes(b.spec.plate, 24000.0)
     summary(b)
