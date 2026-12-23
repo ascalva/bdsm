@@ -371,8 +371,8 @@ instrument is still the stub, so what runs on the threads is its 88 keys; the pi
 The commits:
 - 415c3e6: the pool of one instance, without JUCE (`plugin/common/worker_pool.hpp`, `thread_settings.hpp`), two small
   headers in `pools/` and their tests; ab88b7b: the processor on it, the plug-in's tests, the report's checker and CI;
-  174eb86: the setting read while an instance plays, if the user says so; a0672db: two tests that asked too much of a
-  busy machine (below), and the threads' numbers printed in CI; and this entry.
+  174eb86: the setting read while an instance plays, if the user says so; a0672db and 3911aef: four tests that asked
+  too much of a busy machine (below), and the threads' numbers printed in CI; and this entry.
 
 **What a user gets.** PM Piano plays on several threads if its work needs them. How many is one setting per user, not
 per project: the `threads` entry of `PM Piano.settings` (README, "Plugins"): `auto` (the default), `off`, or 2 to 8.
@@ -475,8 +475,9 @@ machine (4 threads, 128 samples at 48 kHz, so 2,667 us to a block; five rounds u
 - My first measurement said there was nothing to gain, and was wrong: its warm block was a light one of the engine's,
   over before the worker had come, so it kept nothing warm. P6.7's reviewer found that.
 
-**Two tests that asked too much, mended.** This PR's first CI run failed in two jobs. Both failures were the tests',
-on runners that gave them little time:
+**Four tests that asked too much, mended.** This PR's first CI run failed in two jobs, and local runs under
+ThreadSanitizer and beside other builds in two more cases. Every time the test was wrong, not the code: it asked more
+of a busy or slow machine than the code promises.
 - *The published cap's case* (`test_block_pool`, in the float job): a job that waits for every worker of the offline
   pool saw 5 of 6 in its 10 seconds. The pool did as it says. Its workers park after 2 ms without a job, `run()` wakes
   only those it finds parked, and one that parks at that very moment sleeps through that one job, which the job code
@@ -486,9 +487,20 @@ on runners that gave them little time:
 - *The protocol mutants' case under `TimedSpin`* (`test_mutants`, in the tsan job) runs more jobs until its workers
   have driven clusters and one of the caller's waits was timed, 20 times as many at most. That took 0.4 seconds there,
   and was not enough. It now goes on for 10 seconds at least (2 without ThreadSanitizer).
+- *The rest rule's case for short blocks* (`test_block_pool`) asks every worker for a rest that blocked. In a build
+  under ThreadSanitizer the caller is so slow between two blocks that the workers sleep there anyway, and one may
+  never need a rest: 2 runs of 10 failed for that (the engine session's finding), and none of 15 since. Such a build
+  now reports a worker without a rest, as a loaded machine already did; the case beside it checks the rule itself,
+  with the mutant W4.
+- *The stall detector's case* (`test_realtime_pool`) let it fire on fewer than half of the slow but steady blocks.
+  Beside other builds it fired on 15 of 20, and rightly: a thread that loses its core makes a wait long. The case now
+  holds each answer against that block's own longest wait, and goes on until three blocks of each kind had none past
+  the threshold. A detector that judges the total wait, planted, fails it. Six of these programs at once at background
+  priority leave the worker so little time that such blocks do not come; the case then says so.
 
-**Tests:** ctest 874 of 874, pytest 715 passed and 2 skipped, on the tree of a0672db but for `test_mutants.cpp`; that
-file's cases and `test_block_pool.cpp`'s, 56, again with it, and the eight mutants built from the two, all caught.
+**Tests,** with `main` at bebaa7c (P3.5) merged in: ctest 935 of 935, pytest 719 passed and 2 skipped,
+`test_worker_pool` 10 runs of 10, the plug-in's 49 tests with JUCE itself; the four mended cases under
+ThreadSanitizer, 20 runs of 20. The eight mutants that the mended files of a0672db have to catch, all caught.
 
 **Departures from the plan's text**, for review:
 - *When a changed preference applies.* Question 5(a) said at the next prepare, ADR-0003 5.5's last bullet at the next
