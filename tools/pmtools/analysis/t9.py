@@ -5,9 +5,8 @@
 #            damped half), each as a result that knows whether it passed.
 # INVARIANT: energies are compared at one sample, the one nearest to at_s seconds after C4's contact
 #            onset, each run counting from its own onset; a key's energy is the sum over its
-#            strings; bad telemetry (negative, not finite, too short, None, no reference energy)
-#            raises ValueError instead of giving a verdict, except an array with no strings, shape
-#            (0, samples): its energy is 0, and a damped run of it passes.
+#            strings; bad telemetry (negative, not finite, too short, missing, without strings, no
+#            reference energy) raises ValueError instead of giving a verdict.
 # ENFORCED:  test: tests/python/test_t9.py, on made-up decays of known level: both sides of every
 #            threshold, the exact sample, the sum over unequal strings, silence, bad telemetry;
 #            convention: each run counts from its own onset (every test gives both runs the same).
@@ -103,12 +102,13 @@ def contact_onset(force: ArrayLike) -> int:
 def key_energy(per_string: ArrayLike, what: str = "energy") -> np.ndarray:
     """Sum of H_s over a key's strings [J], one value per sample: per_string is [strings, samples]
     (one row per string, or a single row for one string). what names the telemetry in an error.
-    Raises ValueError for a negative or non-finite energy, and for an array of another shape or
-    without samples."""
+    Raises ValueError for a negative or non-finite energy, and for an array of another shape,
+    without strings or without samples."""
     e = np.asarray(per_string, dtype=float)
     if e.ndim == 1:
         e = e[None, :]
-    if e.ndim != 2 or e.shape[1] == 0:
+    # Without strings the sum would be 0, and a damped run of no strings at all would pass.
+    if e.ndim != 2 or 0 in e.shape:
         raise ValueError(f"{what}: expected [strings, samples], got shape {e.shape}")
     # A stored energy cannot be negative: such a value, or a NaN, means that the run or its
     # telemetry is broken, and no verdict may come of it.
