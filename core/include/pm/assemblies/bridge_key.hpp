@@ -665,7 +665,7 @@ class BridgeKey {
         CBString<T>& str = strings_[2 * i + pol];
         if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs_fast); s != Status::ok)
           return s;
-        if (Status s = configure_cb_string(str, sp, pos); s != Status::ok) return s;
+        if (Status s = configure_cb_string(str, sp, pos, fs); s != Status::ok) return s;
         if (ks.hammer.width_m > 0.0)
           if (Status s = set_span_port(str, sp, 0, ks.hammer.strike_position, ks.hammer.width_m);
               s != Status::ok)

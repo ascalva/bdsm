@@ -200,8 +200,8 @@
 // from a string's physics (string_modes.hpp: configure_cb_string, set_span_port); many strings in one
 // store, stepped in one pass per phase (string_layout.hpp); a damper's c from its table and when it
 // changes (dampers.hpp; the commit hook of Cluster::stage_string_update); string sleep (not built); the
-// resonance anchor on the beta weights (ADR-0004 Q9, x_n / sin x_n on M_qb,n: not built, so
-// configure_cb_string's weights are plain; ADR-0005 4.2).
+// factor x_n / sin x_n that the builders put on M_qb,n so that a string loses to the bridge what it should
+// (bridge_end_level in string_modes.hpp; ADR-0004's question 9, ADR-0005 4.2).
 
 #include <cmath>
 #include <cstddef>

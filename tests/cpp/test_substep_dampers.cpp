@@ -579,7 +579,7 @@ struct Rig {
         REQUIRE(str[k].init(layout, modes, 3, fsf) == pm::Status::ok);
       else
         REQUIRE(str[k].init(*arena, modes, 3, fsf) == pm::Status::ok);
-      REQUIRE(pm::configure_cb_string(str[k], sp, std::span<const double>(pos, 3)) == pm::Status::ok);
+      REQUIRE(pm::configure_cb_string(str[k], sp, std::span<const double>(pos, 3), fs) == pm::Status::ok);
       if (s.hammer.width_m > 0.0)
         REQUIRE(pm::set_span_port(str[k], sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
                 pm::Status::ok);

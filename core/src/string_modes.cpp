@@ -175,7 +175,8 @@ SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noex
   const int modes = string_mode_count(s, kRateHz);
   // What partial n's weight adds to G.
   const auto part = [&](int n) {
-    const double u = 2.0 / (n * kPi) * std::cos(kPi * string_mode_freq(s, n) / kRateHz);
+    const double x = kPi * string_mode_freq(s, n) / kRateHz;
+    const double u = 2.0 / (n * kPi) * x / std::tan(x);
     return span_rms_weight(n, position, h) * (n % 2 == 1 ? u : -u);
   };
   double g = -position;

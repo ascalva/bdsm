@@ -42,8 +42,8 @@
 // Why the row holds no sample rate. The same string must sound the same at 44.1 and at 96 kHz, and at a fast
 // rate for a sub-stepped key. So what depends on the step is made when the string is built: the modes are
 // designed at the string's own rate (mode_design.hpp), the partials at or above 0.45 of the piano's sample
-// rate are left out (piano_string_modes), and the damper's weights are scaled for the trapezoidal rule
-// (warp_compensate_port).
+// rate are left out (piano_string_modes), and the weights at the damper and at the bridge are scaled for the
+// trapezoidal rule (warp_compensate_port; bridge_end_level, by the piano's rate).
 //
 // Order of use, all at plan time: PianoStringTable::required_bytes and init for a spec; make_piano_strings
 // (or a tool) fills it; Piano::init reads it. The piano keeps nothing of it: the table can go once the piano
@@ -176,14 +176,15 @@ struct PianoStringPorts {
 
 /// Make `str` (initialized: its modes at most the row's, its interior ports ports.count, its rate the rate it
 /// will be stepped at) the string of `row`: every mode pole-matched at the string's rate
-/// (design_resonant_mode), the port weights, the boundary constants, and with a damper port the dashpot at
-/// rest on the string, its weights scaled for the trapezoidal rule where `compensate_warping` asks
+/// (design_resonant_mode), the port weights, those at the bridge at their level for the rate bridge_fs [Hz]
+/// of the bridge (bridge_end_level), the boundary constants, and with a damper port the dashpot at rest on
+/// the string, its weights scaled for the trapezoidal rule where `compensate_warping` asks
 /// (warp_compensate_port says why). Then prepare(). Returns the first refusal: invalid_argument for a string
 /// or a row that does not fit or a mode that cannot be designed, unstable where the row's masses are no
 /// string's. A refusal leaves the string partly written: build it again. Plan time.
 template <class T>
 Status configure_piano_string(CBString<T>& str, const PianoString& row, const PianoStringPorts& ports,
-                              bool compensate_warping) noexcept {
+                              double bridge_fs, bool compensate_warping) noexcept {
   ModalBank<T>& bank = str.bank();
   if (!str.initialized() || str.interior_ports() != ports.count || bank.modes() > row.modes())
     return Status::invalid_argument;
@@ -200,7 +201,7 @@ Status configure_piano_string(CBString<T>& str, const PianoString& row, const Pi
     bank.set_weight(0, k, row.hammer[n]);
     if (ports.pickup >= 0) bank.set_weight(ports.pickup, k, row.pickup[n]);
     if (ports.damper >= 0) bank.set_weight(ports.damper, k, row.damper[n]);
-    bank.set_weight(beta, k, row.boundary_kg[n]);
+    bank.set_weight(beta, k, row.boundary_kg[n] * bridge_end_level(row.freq_hz[n], bridge_fs));
   }
   // 2. The bridge end.
   str.set_boundary(row.boundary_mass_kg, row.boundary_stiffness_n_m);
