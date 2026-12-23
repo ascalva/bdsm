@@ -371,6 +371,44 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### The piano through jobs, for the thread benchmark only (ADR-0003 4.3, 9.1) — on `m3/piano-jobs`
+
+What the real piano costs on 1 to 8 threads. Until now only stand-ins could say (P3.6's 14.3 us a sample at four threads
+is a scene without sub-stepped keys). Your order of 2026-12-22 puts P1.2 to P1.4 before the piano runs on the parallel
+step, so the job path is off by default and nobody plays on it: `pmrender` and the plug-in step serially. That the
+benchmark, and only it, may already use it was decided on 2026-12-23 by the review session, as a minor change under
+your permission of that day; ADR-0003 9.1 has the line.
+
+**What.** `PianoSpec::max_participants` (0, the default: no job path, and no memory for one) and
+`PianoSpec::board_ranges`; `Piano::bind_executor<Wait>()`. A stretch of samples between two ticks or events then runs as
+one job of the cluster, in schedule S1. The piano's own work around a step stands in the job's hooks: the catches run on
+the thread that steps, and the network and the microphones in the job's trailing output unit, on what that thread
+copied. Each is the function that the serial loop calls. `pmrender`, `pmcore`, the scene format and the plug-in do not
+know of it.
+
+**Tests** (`tests/cpp/test_piano_jobs.cpp`, 9 cases). Two pianos play one dense performance (loud chord, both pedals,
+strikes on a hammer in flight, all sound off, a silent key) in calls of 1 to 97 samples; one steps serially, the other
+through jobs. After every call their outputs, recordings, states and energy books are the same bits: on one thread
+through three executors, on 2 to 8 threads with every disturbance of the test pool, with waits that park, in float and
+in double, with the board whole and split; all 88 keys on four threads. No call allocates or frees on any thread. The
+refusals of a binding, a piano whose `init()` failed, the spec's bounds and its memory. Five planted defects are caught,
+each in the first three calls: the microphones on the board as it is now instead of on the copies, the energy read
+before the catches, the network driven by the sample before, a call's second job writing where the first one did, the
+output unit run from its last sample to its first.
+
+*The serial piano did not change.* A performance in double and in float, a bare piano and all 88 keys, hashed with their
+recordings and books, against the tree before (9f0bd14): the same digests. With `max_participants` 0 it asks its arena
+for the same bytes and takes the same at 44.1, 48, 88.2 and 96 kHz, in float and in double, with and without the network,
+the case and the pickups (5.41 MB at 48 kHz in double); the object itself is 192 bytes larger, for the binding.
+
+**The runner** (`bench/pm_threads`): `piano:rest`, `:ring` (eight keys struck once, every string free under the pedal),
+`:chord` (those eight at velocity 127, ten times a second), `:pedal` (the 69 dampers moving at every tick), `:all` (88
+keys at once), and with `--midi FOLDER` T19's two performances, `:typical` and `:dense`; `piano_whole:` leaves the board
+in one piece. An attack, the block with a strike and the two behind it (8 ms), has its own rows, as a time a sample and
+as a share of the period. `bench/night.sh` measures them in four parts of its own.
+
+**Measured:** @@night
+
 ### A7, first half: the piano from Python and `pmrender`, and its first renders (ADR-0002 8.4) — on `m3/a7-render` (PR #40)
 
 `uv run pmrender scenes/piano.json --midi piece.mid --out piece.wav` plays a MIDI file on all 88 keys. Built on A5.
