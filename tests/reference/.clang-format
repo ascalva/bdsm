@@ -1,0 +1,3 @@
+# Copies are not formatted anew when the style changes (scripts/freeze_reference.py).
+DisableFormat: true
+SortIncludes: Never

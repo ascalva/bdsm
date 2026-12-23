@@ -9,13 +9,15 @@
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
 #   twin's bits; the watchdog) and under ThreadSanitizer. Five of them run again on real clusters, several in
 #   one job (P3.5; t21/test_t21_joint_mutants.cpp: the rows NAME_joint, the same patches in binaries of
-#   their own, mutant_NAME_joint). P3.2's run once more under TimedSpin, the
+#   their own, mutant_NAME_joint). Two of them, M18 and M19, change code that both of Leg A's sides call:
+#   they run again against the frozen reference (P1.2; t21/test_t21_frozen.cpp: the rows NAME_frozen, their
+#   binaries mutant_NAME_frozen), where the other side has not changed. P3.2's run once more under TimedSpin, the
 #   real-time pool's policy (the P6 plan's P6.2; the tags with a "t"): caught there as under SpinWait, they
 #   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row
 #   marked "pass" is a control the mutant must pass: M1, M2 and M10 at P = 1, M3 with an IEEE caller, and
-#   M18 and M19, which change code both the serial step and the job path call, so Leg A passes them and only
-#   Leg B (scripts/level0/run.sh with the patch applied to a copy of the tree) sees them. A T21 run that
-#   fails names its first difference (its "[t21-mut]" report line), which the table keeps;
+#   M18 and M19 in Leg A, for that reason; Leg B sees them too (scripts/level0/run.sh with the patch applied
+#   to a copy of the tree). A T21 run that fails names its first difference (its "[t21-mut]" or "[t21-frozen]"
+#   report line), which the table keeps;
 # - the block pool's, W, change pools/include/pm/pools/block_pool.hpp and are built from
 #   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6]), which
 #   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
@@ -128,6 +130,8 @@ ROWS=(
   "M16|dev|[M16]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|the audited boundary fold (F5) in reverse string order"
   "M18|dev|[M18]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|boundary_audit's gross fmadd split into a rounded product and an add (code both paths call)|pass"
   "M19|dev|[M19]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|string_reaction_step's fmadd onto the board's row effort split (code both paths call)|pass"
+  "M18_frozen|dev|[scenes]|1|today's serial step beside the frozen one|M18, in today's step alone"
+  "M19_frozen|dev|[scenes]|1|today's serial step beside the frozen one|M19, in today's step alone"
   "M10|dev|[M10]|2 to min(4, cores)|SpinWait; LPT's maps|a pass's runs folded into the host's free reactions in the order their units finished, not in key order"
   "M10|dev|[M10p1]|1|SerialSync; LPT's maps|(the same: one participant runs the groups in key order)|pass"
   "M17|dev|[M17]|1|SerialSync|a port's chain split: the board's port-range units sum two halves of the modes apart, then add them"
@@ -189,17 +193,19 @@ how() { # log -> how the run failed, or "nothing"
   first=$(grep -m1 -A1 'FAILED:' "$log" | tail -1 | sed -E 's/^ +//')
   # A T21 run's report names its first difference (scene, P, policy, then sample, quantity, index); a joint
   # run's first line, what its candidate saw, where it stopped by itself.
-  t21=$(grep -m1 '^\[t21-mut\].*FAILED' "$log")
+  t21=$(grep -m1 -E '^\[t21-(mut|frozen)\].*FAILED' "$log")
   if [ -n "$t21" ]; then
-    first="Leg A: $(echo "$t21" | sed -E \
-      -e 's/^\[t21-mut\] scene=([^ ]+) .* P=([0-9]+) policy=([^ ]+) .*the first at (.*)$/\1, P = \2, \3: first difference at \4/' \
-      -e 's/^\[t21-mut\] scene=([^ ]+) P=([0-9]+) policy=([^ ]+): FAILED; (.*)$/\1, P = \2, \3: \4/' | cut -c1-400)"
+    against="Leg A"
+    case "$t21" in "[t21-frozen]"*) against="the frozen reference" ;; esac
+    first="$against: $(echo "$t21" | sed -E \
+      -e 's/^\[t21-[a-z]+\] scene=([^ ]+) .* P=([0-9]+) policy=([^ ]+) .*the first at (.*)$/\1, P = \2, \3: first difference at \4/' \
+      -e 's/^\[t21-[a-z]+\] scene=([^ ]+) P=([0-9]+) policy=([^ ]+): FAILED; (.*)$/\1, P = \2, \3: \4/' | cut -c1-400)"
   fi
   # The first failed check's expansion, if Catch2 printed one (the block pool's checks: what the values were).
   expanded=$(awk '/FAILED:/ { f = 1; next } f && /with expansion:/ { getline; sub(/^ +/, ""); print; exit }
                   f && /^-+$/ { exit }' "$log")
   case "$first" in
-    "Leg A: "*) what="${what:+$what; }$first" ;;
+    "Leg A: "* | "the frozen reference: "*) what="${what:+$what; }$first" ;;
     *leg_a*) what="${what:+$what; }Leg A (the serial twin's bits: $first)" ;;
     *straggler_units*) what="${what:+$what; }a straggler's unit ($first)" ;;
     *torn_accepted* | *rejected* | *t.torn*) what="${what:+$what; }torn reads accepted ($first)" ;;
@@ -213,11 +219,12 @@ declare -a TABLE=()
 status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
-CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_block_pool test_realtime_pool
-  test_engine_jobs test_worker_pool)
+CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_t21_frozen test_block_pool
+  test_realtime_pool test_engine_jobs test_worker_pool)
 [ "$(uname -s)" = Darwin ] && CONTROLS+=(test_workgroups)
 for b in dev tsan; do # the controls: the real headers' checks pass
   for t in "${CONTROLS[@]}"; do
+    [ "$t" = test_t21_frozen ] && [ "$b" = tsan ] && continue # no threads: not built there
     if ! build_target "$b" "$t"; then
       echo "control $t ($b): build failed ($LOGS/build-$t-$b.log)"; status=1; continue
     fi
