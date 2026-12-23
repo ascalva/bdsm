@@ -2,14 +2,16 @@
 
     pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]
 
-``--threads N`` lets the engine share the render's work among N threads; the files are the same
-to the bit at every N (ADR-0003 9.1). One thread is the default until the engine renders a whole
-piano (ADR-0002 step A7): a single key has too little work per sample for others to gain on.
+A piano scene plays the file on all 88 keys with its pedals, slower than real time: a minute of
+music takes about four on one core (piano.py). ``--threads N`` lets the engine share the render's
+work among N threads; the files are the same to the bit at every N (ADR-0003 9.1). One thread is the
+default: a single key has too little work per sample for others to gain on, and the piano's step
+does not run on several yet.
 
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
-telemetry stays at the internal rate, which the .npz records as ``fs``. Before M3 a
-string_key scene plays one key, its ``assembly.note``: events for other notes, scripted or
-from ``--midi``, are dropped and reported on stderr.
+telemetry stays at the internal rate, which the .npz records as ``fs``. A string_key scene
+plays one key, its ``assembly.note``: events for other notes, scripted or from ``--midi``, are
+dropped and reported on stderr.
 
 Exit status: 0 on success; 2 for a usage error (bad arguments, an output path that cannot
 be written, a scene or MIDI file that cannot be read, is not valid, or has a value the
@@ -137,7 +139,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help=f"threads that share the render's work, 1..{MAX_THREADS} (default: 1); the output is "
         "the same at every count. A single key renders slower on more than 1: it has too little "
-        "work a sample to share. Batch renders in several processes should keep to 1 each",
+        "work a sample to share. A piano renders on 1 whatever N says, for now. Batch renders in "
+        "several processes should keep to 1 each",
     )
     p.add_argument(
         "--telemetry",
@@ -229,7 +232,7 @@ def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) 
 
 def _warn_unplayed_notes(scene: dict, events: Sequence[SceneEvent]) -> None:
     """Report the strikes and note-ons for other keys than the scene's: a string_key scene
-    plays only its assembly.note before M3, and pmrender --midi dropped every other note of
+    plays only its assembly.note, and pmrender --midi dropped every other note of
     a file without a word. A piano ignores the notes outside its keys, 21-108 (B25)."""
     from . import engine
 

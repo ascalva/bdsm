@@ -90,7 +90,7 @@ def test_coupling_fields_match_the_schema_and_the_spec() -> None:
     """The schema, the hand validator and the engine take the same coupling fields, each a
     settable StringKeySpec field of the type the schema names."""
     import pmcore
-    from pmtools.render import engine
+    from pmtools.render import overrides
 
     schema = S.load_schema()
     coupling = schema["properties"]["assembly"]["allOf"][0]["then"]["properties"]["coupling"]
@@ -98,7 +98,7 @@ def test_coupling_fields_match_the_schema_and_the_spec() -> None:
     props = coupling["properties"]
     assert set(props) == set(S.COUPLING_FIELDS)
     spec = pmcore.default_piano_key(60, 48000.0)
-    assert set(S.COUPLING_FIELDS) <= set(engine.spec_fields(spec))
+    assert set(S.COUPLING_FIELDS) <= set(overrides.spec_fields(spec))
     for name, kind in S.COUPLING_FIELDS.items():
         if kind == "array of 3 numbers":
             assert props[name]["type"] == "array" and props[name]["items"] == {"type": "number"}

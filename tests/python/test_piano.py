@@ -1,0 +1,584 @@
+# -- Tests / Piano for Python: pmcore's piano, a scene's piano and its renders ---------------------
+# OBJECT:    bindings/python/piano.cpp (PianoSpec, Piano), pmtools.render.piano (a scene made a spec
+#            and played), the overrides of a scene, and the listening takes of piano_demo.py.
+# INVARIANT: these tests judge the way in and out, never the sound: the physics (one key against
+#            BridgeKey, energy, block sizes, dampers, una corda) is tests/cpp/test_piano.cpp's.
+# ENFORCED:  by themselves; every render here is short: 88 keys cost about 0.1 ms a sample.
+# SEE:       tests/cpp/test_piano.cpp; tests/python/test_piano_scene.py (the scene's fields and
+#            limits); tests/python/test_pmcore_bindings.py (StringKey, bound the same way).
+"""The whole piano from Python and from a scene (ADR-0002 steps A5 and A7).
+
+Three questions, in three parts. Does the binding hand over what the C++ piano takes and gives:
+the spec edited in place, a refusal naming its field, events at their samples, one caller at a
+time? Does every field of a scene reach that spec? And does ``pmrender`` play a MIDI file through
+it?
+
+A spec is compared through :func:`snapshot`, which reads every field of it, nested ones too, into
+plain numbers. So a field that no scene value reaches, or one a scene changes by accident, shows as
+a difference and not as a feeling.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import pmcore
+from pmtools.render import cli
+from pmtools.render import piano as R
+from pmtools.render import piano_scene as P
+from pmtools.render.midi import CONTROL, NOTE_OFF, NOTE_ON, MidiEvent, write_midi
+from pmtools.render.piano_demo import HEAVIER, TAKES, heavy_board
+from pmtools.render.scene import SceneError, SceneEvent
+
+FS = 48000
+C4 = 60
+
+
+def on(note: int, velocity: int = 90) -> bytes:
+    """A note-on message on channel 1."""
+    return bytes([0x90, note, velocity])
+
+
+def off(note: int) -> bytes:
+    """A note-off message on channel 1, release velocity 64."""
+    return bytes([0x80, note, 64])
+
+
+def cc(controller: int, value: int) -> bytes:
+    """A control change on channel 1."""
+    return bytes([0xB0, controller, value])
+
+
+def small_spec(*notes: int) -> Any:
+    """The default piano with only these keys present: the same board, a fraction of the work."""
+    spec = pmcore.default_piano_spec(float(FS))
+    for i, key in enumerate(spec.keys):
+        key.present = 21 + i in notes
+    return spec
+
+
+# --------------------------------------------------------------------------- the spec
+
+
+def snapshot(obj: Any) -> Any:
+    """obj as plain Python: every property of a pmcore object, by name, recursively."""
+    if isinstance(obj, list | tuple):
+        return [snapshot(v) for v in obj]
+    if type(obj).__module__ != "pmcore":
+        return obj
+    if hasattr(type(obj), "__members__"):  # an enumeration's value
+        return str(obj)
+    return {
+        name: snapshot(getattr(obj, name))
+        for name, v in vars(type(obj)).items()
+        if isinstance(v, property) and not name.startswith("_")
+    }
+
+
+def test_a_spec_is_edited_in_place_and_a_copy_is_another_piano() -> None:
+    spec = pmcore.default_piano_spec(float(FS))
+    assert spec.fs == FS
+    assert [k.key.midi_note for k in spec.keys] == list(range(21, 109))
+    before = snapshot(spec)
+    other = pmcore.PianoSpec(spec)
+    assert snapshot(other) == before
+    spec.keys[39].hammer_gap_m = [0.0, 1e-4, 2e-4]
+    spec.keys[39].key.hammer.mass_kg = 0.0123
+    spec.control.params.touch.gamma = 1.5
+    spec.control.pedals[0].curve.bite = 0.4
+    spec.board.plate.loss_factor = 0.03
+    spec.case_spec.bank.modes = 32
+    assert spec.keys[39].hammer_gap_m == [0.0, 1e-4, 2e-4]
+    assert spec.keys[39].key.hammer.mass_kg == 0.0123
+    assert spec.control.params.touch.gamma == 1.5
+    assert spec.control.pedals[0].curve.bite == 0.4
+    assert spec.board.plate.loss_factor == 0.03
+    assert spec.case_spec.bank.modes == 32
+    assert snapshot(other) == before  # the copy did not move
+
+
+def _set(path: str, value: Any):
+    """A change to a spec: `path` as Python writes it after "spec."."""
+
+    def change(spec: Any) -> None:
+        *parents, last = path.split(".")
+        obj = spec
+        for p in parents:
+            name, _, index = p.partition("[")
+            obj = getattr(obj, name)
+            if index:
+                obj = obj[int(index[:-1])]
+        setattr(obj, last, value)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "change,message",
+    [
+        (_set("keys[39].hammer_gap_m", [0.0, 0.0, 0.006]), r"hammer_gap_m \(note 60\)"),
+        (_set("keys[39].hammer_gap_m", [0.0, 0.0, -1e-6]), r"hammer_gap_m \(note 60\)"),
+        (_set("keys[0].key.midi_note", 22), r"midi_note \(note 21\)"),
+        (_set("keys[39].key.unison", 4), r"\(note 60\)"),
+        (_set("keys[39].segment", 16), r"segment \(note 60\)"),
+        (_set("damper_strength", float("nan")), "damper_strength"),
+        (_set("una_corda_felt_scale", 0.0), "una_corda_felt_scale"),
+        (_set("output_gain", float("inf")), "output_gain"),
+        (_set("case_spec.bank.modes", 257), "case"),
+        (_set("keys[39].damper.has_damper", False), r"dampers \(note 60\)"),
+    ],
+)
+def test_a_spec_the_piano_cannot_be_built_from_names_the_field(change, message: str) -> None:
+    """ValueError before anything is built: no arena is sized from a field out of range."""
+    spec = pmcore.default_piano_spec(float(FS))
+    change(spec)
+    for cls in (pmcore.PianoF, pmcore.PianoD):
+        with pytest.raises(ValueError, match=message):
+            cls(spec)
+
+
+def test_a_string_of_the_table_as_data() -> None:
+    """piano_string is the row the builder reads: C4's first partial near 261.6 Hz (the table's
+    inharmonicity and the bridge end move it by less than 5 cents), one value per partial."""
+    spec = pmcore.default_piano_spec(float(FS))
+    row = pmcore.piano_string(spec, C4)
+    n = len(row["freq_hz"])
+    assert abs(1200 * np.log2(row["freq_hz"][0] / 261.6256)) < 5.0
+    assert np.all(np.diff(row["freq_hz"]) > 0)
+    for name in ("decay_per_s", "mass_kg", "boundary_kg", "hammer", "damper"):
+        assert row[name].shape == (n,) and np.all(np.isfinite(row[name]))
+    assert 0 < row["modes_kept"] <= n
+    assert row["freq_hz"][row["modes_kept"] - 1] < 0.45 * FS
+    for note, unison in ((20, 0), (109, 0), (21, 1), (C4, 3), (C4, -1)):
+        with pytest.raises(ValueError, match=r"no key for note|no string"):
+            pmcore.piano_string(spec, note, unison)
+
+
+# --------------------------------------------------------------------------- a render
+
+
+def test_an_event_acts_at_its_sample() -> None:
+    """A note-on at sample 100: silence through sample 100, then the case's thump and the strings.
+    The hammer is thrown there and reaches C4's strings some samples later."""
+    piano = pmcore.PianoD(small_spec(C4))
+    r = piano.render(1000, [(100, on(C4))], watch=C4, parts=True)
+    assert r["out"].shape == (2, 1000) and r["out"].dtype == np.float32
+    assert np.all(r["out"][:, :100] == 0.0)
+    assert np.any(r["out"] != 0.0)
+    first_contact = int(np.flatnonzero(r["force"] > 0)[0])
+    assert 100 <= first_contact < 200
+    assert r["hammer_velocity"][99] == 0.0 and r["hammer_velocity"][100] != 0.0
+    assert piano.sample_time == 1000
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [(10, on(C4)), (9, off(C4))],  # going back
+        [(480, on(C4))],  # at the end
+        [(-1, on(C4))],
+        [(0, b"")],
+        [(0, bytes([0x90, C4, 90, 0]))],  # four bytes
+    ],
+)
+def test_events_that_cannot_be_placed_raise(events) -> None:
+    piano = pmcore.PianoD(small_spec(C4))
+    with pytest.raises(ValueError, match=r"events must|a MIDI message has"):
+        piano.render(480, events)
+    assert piano.sample_time == 0  # nothing was rendered
+
+
+def test_the_split_of_a_render_changes_no_sample() -> None:
+    """The same second in one call and in calls of 1 to 700 samples, events and all: bit for bit
+    (the C++ piano's own claim, B24, through the binding's offsets)."""
+    events = [(0, cc(64, 127)), (37, on(48)), (38, on(C4)), (2500, off(48)), (3000, on(C4, 120))]
+    notes = (48, C4, 96)
+    whole = pmcore.PianoD(small_spec(*notes)).render(4800, events)["out"]
+    rng = np.random.default_rng(5)
+    piano = pmcore.PianoD(small_spec(*notes))
+    parts, at = [], 0
+    while at < 4800:
+        n = min(int(rng.integers(1, 701)), 4800 - at)
+        now = [(t - at, m) for t, m in events if at <= t < at + n]
+        parts.append(piano.render(n, now)["out"])
+        at += n
+    np.testing.assert_array_equal(np.concatenate(parts, axis=1), whole)
+
+
+def test_the_books_of_an_audited_render_close() -> None:
+    """Every step's energy balance, and the whole render's: what the hammers brought in is what the
+    piano still holds plus every loss. The chord's worst step was 3e-15 and its books 1e-15 J apart
+    of 0.2 J (2026-12-23); the bounds leave both a hundredfold and more."""
+    piano = pmcore.PianoD(small_spec(36, C4, 100))
+    events = [(0, cc(64, 127)), (10, on(36)), (10, on(C4)), (10, on(100)), (2400, cc(64, 0))]
+    r = piano.render(4800, events, audit=True)
+    books = piano.books
+    assert np.max(r["balance_error"]) == books["max_step_error"] < 1e-12
+    assert books["thrown"] > 0 and books["caught"] > 0 and books["dissipated"] > 0
+    assert abs(piano.energy - books["expected_energy"]) < 1e-12 * books["turnover"]
+    assert r["energy"][-1] == pytest.approx(piano.energy, rel=1e-12)
+    assert piano.solver_failures == 0
+    case = piano.case_books
+    assert case["injected"] > 0 and case["max_step_error"] < 1e-9
+
+
+def test_the_parts_add_up_to_the_output_before_the_limiter() -> None:
+    """out is the sum of board, network and case, times the gains, rounded to float32; the limiter
+    then bends what lies above -1 dBFS, and counts it."""
+    spec = small_spec(C4)
+    spec.output_gain = 4.0  # loud enough to reach the limiter
+    r = pmcore.PianoD(spec).render(4800, [(0, on(C4, 127))], parts=True, limiter=False)
+    parts = r["board"] + r["fdn"] + r["case"]
+    gain = spec.mic_gain_per_pa * spec.output_gain
+    np.testing.assert_allclose(r["out"], gain * parts, rtol=0, atol=1e-6 * np.max(np.abs(r["out"])))
+    peak = float(np.max(np.abs(r["out"])))
+    assert peak > 1.0
+    piano = pmcore.PianoD(spec)
+    limited = piano.render(4800, [(0, on(C4, 127))])["out"]
+    assert float(np.max(np.abs(limited))) <= 1.0
+    assert piano.limiter["over_knee"] > 0 and piano.limiter["nonfinite"] == 0
+    assert piano.limiter["peak_in"] == peak
+    quiet = np.abs(r["out"]) < 0.8  # below the knee it changes nothing
+    np.testing.assert_array_equal(limited[quiet], r["out"][quiet])
+
+
+def test_a_silently_held_key_rings_with_another() -> None:
+    """C3 held without a strike resonates with C4 (T9's effect): its strings take far more energy
+    than under their damper, 1.9e-3 J against 7e-6 J in the C++ test."""
+    held = pmcore.PianoD(small_spec(48, C4))
+    damped = pmcore.PianoD(small_spec(48, C4))
+    assert held.hold_silently(48)
+    assert not held.hold_silently(100)  # the top keys have no damper
+    for piano in (held, damped):
+        piano.render(9600, [(480, on(C4, 120))])
+    assert held.key_energy(48) > 100 * damped.key_energy(48)
+    assert held.in_flight(48) is False
+
+
+@pytest.mark.parametrize("note", [48, C4])
+def test_clear_and_reset(note: int) -> None:
+    """clear() stills the piano in place; reset() also takes the clock and the books to zero, so the
+    same events then give the same sound, to rounding (Piano::reset says what is not exact: C3 is at
+    the host rate, C4 sub-stepped)."""
+    piano = pmcore.PianoD(small_spec(note))
+    events = [(0, on(note)), (600, off(note)), (1800, on(note, 40))]
+    first = piano.render(2400, events)["out"]
+    assert piano.energy > 0
+    piano.clear()
+    assert abs(piano.energy) <= 1e-18 and piano.sample_time == 2400
+    piano.reset()
+    assert piano.sample_time == 0 and piano.books["thrown"] == 0.0
+    np.testing.assert_allclose(piano.render(2400, events)["out"], first, rtol=0, atol=1e-7)
+
+
+def test_two_threads_render_one_piano_one_at_a_time() -> None:
+    """Two Python threads share a piano: every call renders its samples whole, in some order."""
+    piano = pmcore.PianoD(small_spec(C4))
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            for _ in range(20):
+                assert piano.render(100, [(0, on(C4))])["out"].shape == (2, 100)
+                assert piano.energy >= 0.0
+        except BaseException as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=work) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert piano.sample_time == 4000
+
+
+# --------------------------------------------------------------------------- a scene's spec
+
+
+def test_the_default_scene_is_the_default_piano() -> None:
+    """Writing every default of a scene over default_piano_spec changes nothing: the scene table and
+    the C++ spec have the same defaults, in every field a scene has."""
+    for fs in (44100, 48000, 96000):
+        want = snapshot(pmcore.default_piano_spec(float(fs)))
+        assert snapshot(R.build_piano_spec({"type": "piano"}, fs)) == want
+
+
+def _other(field: P.Field) -> Any:
+    """A valid value of field that is not its default."""
+    if isinstance(field, P.Boolean):
+        return not field.default
+    if isinstance(field, P.Choice):
+        return next(v for v in field.values if v != field.default)
+    if isinstance(field, P.Integer):
+        default = field.default if field.default is not None else field.minimum
+        return default - 1 if default > field.minimum else default + 1
+    if isinstance(field, P.Number):
+        assert field.default is not None
+        if field.default == 0.0:
+            return 0.25
+        return 0.9 * field.default
+    if isinstance(field, P.Unison):
+        return 1
+    raise AssertionError(type(field))
+
+
+# Fields whose changed value needs a hand: an object of overrides, arrays, vectors of length 1.
+_BY_HAND: dict[str, Any] = {
+    "keys.string": {"tension_n": 700.0},
+    "keys.hammer": {"mass_kg": 0.009},
+    "keys.hammer_gap_m": [0.0, 1e-4, 2e-4],
+    "keys.overrides.60.unison": 1,
+    "keys.overrides.60.detune_cents": [0.0, 2.0, -2.0],  # the table's C4 has 0, 1, -1
+    "keys.overrides.60.string": {"tension_n": 700.0},
+    "keys.overrides.60.hammer": {"mass_kg": 0.009},
+    "keys.overrides.60.hammer_gap_m": [0.0, 1e-4, 2e-4],
+    "board.bridges.string_dir": [0.6, 0.8],
+}
+
+
+def _leaves(block: P.Block, path: str = "") -> list[tuple[str, Any]]:
+    """Every field of the scene's piano as (dotted path, a value that is not the default)."""
+    out: list[tuple[str, Any]] = []
+    for name, field in block.fields.items():
+        where = f"{path}{name}"
+        if where in _BY_HAND:
+            out.append((where, _BY_HAND[where]))
+        elif isinstance(field, P.Block):
+            out += _leaves(field, f"{where}.")
+        elif isinstance(field, P.BlockArray):
+            out += _leaves(field.item, f"{where}.0.")
+        elif isinstance(field, P.KeyMap):
+            out += _leaves(field.item, f"{where}.60.")
+        else:
+            out.append((where, _other(field)))
+    return out
+
+
+LEAVES = _leaves(P.PIANO)
+
+
+def _assembly(path: str, value: Any) -> dict[str, Any]:
+    """The piano assembly with one field set; a mic's field on a copy of the default mics."""
+    assembly: dict[str, Any] = {"type": "piano"}
+    *parents, last = path.split(".")
+    if parents[:1] == ["mics"]:
+        assembly["mics"] = copy.deepcopy([dict(m) for m in P.MICS.default])
+        assembly["mics"][0][last] = value
+        return assembly
+    node = assembly
+    for p in parents:
+        node = node.setdefault(p, {})
+    node[last] = value
+    return assembly
+
+
+def test_the_scenes_fields_are_all_listed() -> None:
+    """The walk finds every field: as many leaves as the table has (72 on 2026-12-23), each once."""
+    names = [name for name, _ in LEAVES]
+    assert len(set(names)) == len(names) >= 70
+    assert set(_BY_HAND) <= set(names)
+    assert set(R.NOT_BUILT) <= set(names)
+
+
+@pytest.mark.parametrize("path,value", LEAVES, ids=[name for name, _ in LEAVES])
+def test_every_scene_field_reaches_the_spec(path: str, value: Any) -> None:
+    """One field changed in the scene changes the spec the piano is built from, or is one of those
+    named as not built yet. precision picks the class instead of a field (a test below)."""
+    default = snapshot(R.build_piano_spec({"type": "piano"}, FS))
+    changed = snapshot(R.build_piano_spec(_assembly(path, value), FS))
+    if path in R.NOT_BUILT or path == "precision":
+        assert changed == default
+    else:
+        assert changed != default, path
+
+
+def test_key_overrides_reach_their_key_only() -> None:
+    assembly = {
+        "type": "piano",
+        "keys": {
+            "hammer": {"mass_kg": 0.009},
+            "hammer_gap_m": [0.0, 1e-4, 0.0],
+            "overrides": {
+                "60": {"unison": 2, "hammer": {"mass_kg": 0.01}, "hammer_gap_m": [0.0, 0.0, 3e-4]}
+            },
+        },
+    }
+    spec = R.build_piano_spec(assembly, FS)
+    default = pmcore.default_piano_spec(float(FS))
+    c4, b3 = spec.keys[39], spec.keys[38]
+    assert (c4.key.unison, b3.key.unison) == (2, default.keys[38].key.unison)
+    assert (c4.key.hammer.mass_kg, b3.key.hammer.mass_kg) == (0.01, 0.009)
+    assert (c4.hammer_gap_m, b3.hammer_gap_m) == ([0.0, 0.0, 3e-4], [0.0, 1e-4, 0.0])
+    assert c4.key.hammer.width_m == default.keys[39].key.hammer.width_m  # the rest as it was
+
+
+@pytest.mark.parametrize(
+    "path,value,message",
+    [
+        ("keys.string", {"tension": 700.0}, r"\$\.assembly\.keys\.string\.tension: unknown field"),
+        ("keys.hammer", {"mass_kg": True}, r"\$\.assembly\.keys\.hammer\.mass_kg: must be of type"),
+        (
+            "keys.overrides.60.hammer",
+            {"mass": 1},
+            r"\$\.assembly\.keys\.overrides\.60\.hammer\.mass: unknown field",
+        ),
+        ("keys.hammer", {"v_max_mps": 2.0}, r"\$\.assembly\.keys\.hammer\.v_max_mps: .*touch"),
+        ("keys.hammer_gap_m", [0.0, 0.0, 0.006], r"\$\.assembly\.keys\.hammer_gap_m: "),
+        ("case.modes", 257, r"\$\.assembly\.case\.modes: "),
+        # Within the scene's limits, refused by the engine: it names the field and the key.
+        ("keys.overrides.60.string", {"tension_n": -1.0}, r"\$\.assembly: .*note 60"),
+    ],
+)
+def test_a_scene_the_engine_refuses_names_the_field(path: str, value: Any, message: str) -> None:
+    scene = {"assembly": _assembly(path, value)}
+    with pytest.raises(SceneError, match=message):
+        R.render_piano(scene, [], FS, 0.01, 2, 1)
+
+
+# --------------------------------------------------------------------------- a scene's render
+
+EVENTS = [
+    SceneEvent(0.0, "control", controller=64, value=127),
+    SceneEvent(0.010, "note_on", note=48, velocity=80),
+    SceneEvent(0.010, "note_on", note=C4, velocity=90),
+    SceneEvent(0.060, "note_off", note=C4, velocity=64),
+    SceneEvent(0.080, "note_on", note=C4, velocity=110),
+]
+
+
+@pytest.mark.parametrize("precision,cls", [("double", "PianoD"), ("float", "PianoF")])
+def test_a_render_is_the_piano_played(precision: str, cls: str) -> None:
+    """render_piano gives the bits of Piano.render over the same events at their frames, in one call
+    of another length than its own stretches; precision picks the class."""
+    scene = {"assembly": {"type": "piano", "precision": precision, "output_gain_db": -6.0}}
+    audio, tel = R.render_piano(scene, EVENTS, FS, 0.125, 2, 1)
+    assert audio.shape == (6000, 2) and audio.dtype == np.float64
+    spec = R.build_piano_spec(scene["assembly"], FS)
+    assert spec.output_gain == pytest.approx(10 ** (-6 / 20), rel=1e-15)
+    piano = getattr(pmcore, cls)(spec)
+    messages = [
+        (0, cc(64, 127)),
+        (480, on(48, 80)),
+        (480, on(C4, 90)),
+        (2880, off(C4)),
+        (3840, on(C4, 110)),
+    ]
+    np.testing.assert_array_equal(audio.T, piano.render(6000, messages)["out"].astype(np.float64))
+    assert tel["stretch_end_s"].tolist() == [0.1, 0.125]
+    assert tel["energy"][-1] == piano.energy and tel["peak"].shape == (2,)
+    assert tel["solver_failures"] == 0 and tel["limiter_over_knee"] == 0
+    assert tel["limiter_peak_in"] == piano.limiter["peak_in"]
+
+
+def test_an_audit_changes_no_sample_and_ends_where_it_is_told() -> None:
+    """audit_s checks the first stretches only; the audio is the unaudited render's, bit for bit,
+    and the books are those of the audited part."""
+    scene = {"assembly": {"type": "piano"}}
+    plain, tel = R.render_piano(scene, EVENTS, FS, 0.125, 2, 1)
+    assert "books_thrown" not in tel
+    audio, tel = R.render_piano(scene, EVENTS, FS, 0.125, 2, 1, audit_s=0.05)
+    np.testing.assert_array_equal(audio, plain)
+    assert tel["audited_s"] == 0.1 and tel["max_step_error"] < 1e-12
+    assert tel["books_stored"] == tel["energy"][0]
+    assert abs(tel["books_stored"] - tel["books_expected_energy"]) < 1e-12 * tel["books_turnover"]
+
+
+def test_one_channel_is_the_first_mic() -> None:
+    scene = {"assembly": {"type": "piano"}}
+    stereo, _ = R.render_piano(scene, EVENTS[:3], FS, 0.03, 2, 1)
+    mono, _ = R.render_piano(scene, EVENTS[:3], FS, 0.03, 1, 1)
+    np.testing.assert_array_equal(mono, stereo[:, :1])
+    assert np.any(stereo[:, 0] != stereo[:, 1])  # the two mics differ
+
+
+def _chord_file(tmp_path: Path) -> Path:
+    path = tmp_path / "chord.mid"
+    events = [MidiEvent(0.0, CONTROL, 0, 64, 127)]
+    for note in (48, C4, 100):
+        events += [MidiEvent(0.02, NOTE_ON, 0, note, 90), MidiEvent(0.10, NOTE_OFF, 0, note, 64)]
+    write_midi(path, events)
+    return path
+
+
+def test_pmrender_plays_a_midi_file_on_the_piano(tmp_path: Path, capsys) -> None:
+    """The command line end to end: scenes/piano.json with a MIDI file to a stereo WAV and its
+    telemetry. More than one thread changes nothing but a note on stderr."""
+    from pmtools.render.wav import read_wav
+
+    scene = Path(__file__).resolve().parents[2] / "scenes" / "piano.json"
+    args = [str(scene), "--midi", str(_chord_file(tmp_path)), "--duration", "0.15"]
+    out, tel = tmp_path / "chord.wav", tmp_path / "chord.npz"
+    assert cli.main([*args, "--out", str(out), "--telemetry", str(tel)]) == 0
+    assert "one thread" not in capsys.readouterr().err
+    audio, fs = read_wav(out)
+    assert audio.shape == (7200, 2) and fs == FS
+    # The pedal's landing is all there is before the notes at 20 ms, and far softer.
+    before, after = np.max(np.abs(audio[:960])), np.max(np.abs(audio[960:]))
+    assert after > 0.01 and before < 0.1 * after
+    with np.load(tel) as t:
+        assert t["fs"] == FS and t["solver_failures"] == 0 and t["energy"][-1] > 0
+    again = tmp_path / "again.wav"
+    assert cli.main([*args, "--out", str(again), "--threads", "2"]) == 0
+    assert "one thread" in capsys.readouterr().err
+    assert again.read_bytes() == out.read_bytes()
+
+
+def test_a_piano_the_engine_cannot_build_is_a_usage_error(tmp_path: Path, capsys) -> None:
+    """Exit 2 and nothing written, as for every other bad scene."""
+    scene = {
+        "schema": "pm-scene/2",
+        "name": "bad",
+        "assembly": _assembly("keys.overrides.60.string", {"tension_n": -1.0}),
+        "render": {"duration_s": 0.01},
+    }
+    path, out = tmp_path / "bad.json", tmp_path / "bad.wav"
+    path.write_text(json.dumps(scene))
+    with pytest.raises(SystemExit) as e:
+        cli.main([str(path), "--out", str(out)])
+    assert e.value.code == 2 and "note 60" in capsys.readouterr().err
+    assert not out.exists()
+
+
+# --------------------------------------------------------------------------- the listening takes
+
+
+def test_the_heavy_board_is_the_default_one_times_three() -> None:
+    """HEAVIER times the density and every modulus, so HEAVIER times the mass and the stiffness of
+    every mode; the plate's other fields stay as they are."""
+    default = pmcore.default_piano_spec(float(FS)).board.plate
+    heavy = R.build_piano_spec({"type": "piano", **heavy_board()}, FS).board.plate
+    for name in ("density_kg_m3", "youngs_x_pa", "youngs_y_pa", "shear_xy_pa", "crown_modulus_pa"):
+        assert getattr(heavy, name) == HEAVIER * getattr(default, name)
+    for name in ("length_x_m", "width_y_m", "thickness_m", "poisson_xy", "rib_mass_factor"):
+        assert getattr(heavy, name) == getattr(default, name)
+
+
+@pytest.mark.parametrize("name", sorted(TAKES))
+def test_the_demo_takes_are_playable_midi(name: str) -> None:
+    """Every take plays on a real piano: notes of the keyboard, no key struck while it is down,
+    every key let go, every pedal up at the end."""
+    events = sorted(TAKES[name].events())
+    down: set[int] = set()
+    pedals: dict[int, int] = {}
+    for e in events:
+        assert e.time_s >= 0.0
+        if e.kind == NOTE_ON:
+            assert 21 <= e.data1 <= 108 and 1 <= e.data2 <= 127
+            assert e.data1 not in down, (name, e)
+            down.add(e.data1)
+        elif e.kind == NOTE_OFF:
+            down.remove(e.data1)
+        else:
+            assert e.kind == CONTROL and e.data1 in (64, 67) and 0 <= e.data2 <= 127
+            pedals[e.data1] = e.data2
+    assert not down
+    if not name.startswith("t19_"):  # those two hold the pedal to the end on purpose
+        assert all(v == 0 for v in pedals.values())

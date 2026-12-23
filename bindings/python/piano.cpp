@@ -1,0 +1,567 @@
+// -- pmcore / Piano: the whole piano for Python, its spec field by field and its renders --------------------
+// OBJECT:    the bindings of piano_spec.hpp (PianoSpec with the control layer's, the case's and the high
+//            band's specs) and of piano.hpp (PianoF and PianoD; Piano is the audio path's), with the safety
+//            limiter on the rendered channels, as the engine facade runs it behind an instrument.
+// INVARIANT: nothing here computes sound: a render is Piano::process and SafetyLimiter::process; a spec a
+//            piano cannot be built from raises ValueError with the field and the key's note, before anything
+//            is built; calls on one piano from several threads run one at a time, without the GIL
+//            (fork_lock.hpp).
+// ENFORCED:  test: tests/python/test_piano.py (the spec, the refusals, the events' offsets, the split of a
+//            render, threads); structural: every method goes through locked() or the same ForkHold.
+// SEE:       pmcore.cpp (the keys, bound the same way, and the specs shared with them); case_noise.cpp;
+//            tools/pmtools/render/engine.py (who builds a spec from a scene and calls render).
+//
+// A PianoSpec is edited in place: every getter of a part (spec.keys[39].key, spec.control.params.touch,
+// spec.board.bridges) returns a view into the spec that keeps it alive, so spec.board.plate.loss_factor =
+// 0.03 changes the spec. The StringKeySpec and the board's specs are pmcore.cpp's; what is bound here is what
+// only a piano has.
+//
+// render() takes its MIDI as (offset, bytes) pairs in the order they act, as the plug-in's MIDI buffer
+// delivers them. Its output is what the plug-in plays: float32, after the limiter. The parts, and what one
+// key does, come in float64 where asked.
+
+#include "pm/assemblies/piano.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iterator>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include "pm/assemblies/piano_spec.hpp"
+#include "pm/assemblies/piano_strings.hpp"
+#include "pm/config.hpp"
+#include "pm/output/safety_limiter.hpp"
+#include "pm/rt/arena.hpp"
+#include "pm/rt/denormal.hpp"
+
+#include "fork_lock.hpp"
+
+namespace py = pybind11;
+
+namespace {
+
+/// Throws std::runtime_error naming `what` and the status, unless it is ok.
+void check_status(pm::Status s, const char* what) {
+  if (s != pm::Status::ok) throw std::runtime_error(std::string(what) + ": " + pm::to_string(s));
+}
+
+/// Throws std::invalid_argument (ValueError) naming the field a piano of sample type T refuses `spec` for.
+template <class T>
+void check_spec(const pm::PianoSpec& spec) {
+  int key = -1;
+  const char* field = pm::Piano<T>::invalid_field(spec, &key);
+  if (field == nullptr) return;
+  std::string where;
+  if (key >= 0) where = " (note " + std::to_string(pm::PianoSpec::kLowestNote + key) + ")";
+  throw std::invalid_argument(std::string("PianoSpec: ") + field + where + " is out of range");
+}
+
+/// render()'s events as the control layer takes them. Each is (offset, message): an offset in [0, n) (0 for
+/// n = 0), not below the one before, and a MIDI 1.0 message of 1 to 3 bytes. ValueError otherwise.
+std::vector<pm::TimedMidi> read_events(const std::vector<std::pair<std::int64_t, py::bytes>>& events, int n) {
+  std::vector<pm::TimedMidi> out;
+  out.reserve(events.size());
+  const std::int64_t end = std::max(n, 1);
+  std::int64_t before = 0;
+  for (const auto& [offset, message] : events) {
+    const std::string bytes = message;
+    if (offset < before || offset >= end)
+      throw std::invalid_argument("events must have rising offsets in 0.." + std::to_string(end - 1) +
+                                  ", got " + std::to_string(offset));
+    if (bytes.empty() || bytes.size() > 3)
+      throw std::invalid_argument("a MIDI message has 1 to 3 bytes, got " + std::to_string(bytes.size()));
+    before = offset;
+    pm::TimedMidi m;
+    m.offset = static_cast<decltype(m.offset)>(offset);
+    m.size = static_cast<std::uint8_t>(bytes.size());
+    for (std::size_t i = 0; i < bytes.size(); ++i) m.bytes[i] = static_cast<std::uint8_t>(bytes[i]);
+    out.push_back(m);
+  }
+  return out;
+}
+
+/// One Piano<T> owned by Python, with the arena it stands in and the limiter behind it. The lock and the GIL
+/// as PyStringKey's (pmcore.cpp): the lock is taken after the GIL is released and given back before it is
+/// taken again.
+template <class T>
+class PyPiano {
+ public:
+  explicit PyPiano(const pm::PianoSpec& spec) {
+    check_spec<T>(spec);
+    arena_ = std::make_unique<pm::HeapArena>(pm::Piano<T>::required_bytes(spec));
+    piano_ = std::make_unique<pm::Piano<T>>();
+    check_status(piano_->init(*arena_, spec), "Piano.init");
+  }
+
+  /// Render n samples (the .def below says what the arguments and the dict are).
+  py::dict render(int n, const std::vector<std::pair<std::int64_t, py::bytes>>& events, bool audit,
+                  bool parts, int watch, bool limiter) {
+    if (n < 0) throw std::invalid_argument("n must be >= 0");
+    const std::vector<pm::TimedMidi> midi = read_events(events, n);
+    if (watch >= 0 && piano_->key_of(watch) < 0)
+      throw std::invalid_argument("the piano has no key for note " + std::to_string(watch));
+    const auto columns = static_cast<py::ssize_t>(n);
+    py::array_t<float> out({static_cast<py::ssize_t>(pm::Piano<T>::kChannels), columns});
+    py::dict result;
+    pm::PianoTelemetry tel;
+    // A float64 array of n samples under `name`, and where the piano writes it.
+    const auto record = [&](const char* name) {
+      py::array_t<double> a(columns);
+      result[name] = a;
+      return a.mutable_data();
+    };
+    // One of two rows, a channel each.
+    const auto record_channels = [&](const char* name, double*(&rows)[2]) {
+      py::array_t<double> a({static_cast<py::ssize_t>(2), columns});
+      result[name] = a;
+      for (int j = 0; j < 2; ++j) rows[j] = a.mutable_data() + static_cast<std::ptrdiff_t>(j) * n;
+    };
+    if (audit) {
+      tel.energy = record("energy");
+      tel.balance_error = record("balance_error");
+    }
+    if (parts) {
+      record_channels("board", tel.board);
+      record_channels("fdn", tel.fdn);
+      record_channels("case", tel.case_noise);
+      for (double* row : tel.case_noise) std::fill(row, row + n, 0.0);  // a piano without a case writes none
+    }
+    if (watch >= 0) {
+      tel.note = watch;
+      tel.force = record("force");
+      tel.compression = record("compression");
+      tel.hammer_velocity = record("hammer_velocity");
+      tel.key_energy = record("key_energy");
+      tel.pickup = record("pickup");
+    }
+    float* const l = out.mutable_data();
+    float* const r = l + n;
+    {
+      py::gil_scoped_release release;
+      const pmcore::ForkHold hold(lock_, "piano");
+      pm::DenormalGuard guard;
+      const auto count = static_cast<int>(midi.size());
+      if (audit)
+        piano_->template process<true>(midi.data(), count, l, r, n, &tel);
+      else
+        piano_->template process<false>(midi.data(), count, l, r, n, &tel);
+      for (int s = 0; s < n; ++s) peak_ = std::max({peak_, std::fabs(l[s]), std::fabs(r[s])});
+      if (limiter) {
+        limiter_.process(l, n);
+        limiter_.process(r, n);
+      }
+    }
+    result["out"] = out;
+    return result;
+  }
+
+  bool hold_silently(int note, bool down) {
+    return locked([note, down](pm::Piano<T>& p) { return p.hold_silently(note, down); });
+  }
+  void clear() {
+    locked([](pm::Piano<T>& p) {
+      p.clear();
+      return 0;
+    });
+  }
+  void reset() {
+    locked([this](pm::Piano<T>& p) {
+      p.reset();
+      limiter_.reset_stats();
+      peak_ = 0.0F;
+      return 0;
+    });
+  }
+
+  [[nodiscard]] py::dict books() const {
+    const pm::PianoBooks b = locked([](const pm::Piano<T>& p) { return p.books(); });
+    py::dict d;
+    d["thrown"] = b.thrown;
+    d["caught"] = b.caught;
+    d["cleared"] = b.cleared;
+    d["dissipated"] = b.dissipated;
+    d["high_band"] = b.high_band;
+    d["dampers"] = b.dampers;
+    d["contacts"] = b.contacts;
+    d["external"] = b.external;
+    d["parametric"] = b.parametric;
+    d["fdn_input"] = b.fdn_input;
+    d["fdn_dissipated"] = b.fdn_dissipated;
+    d["max_step_error"] = b.max_step_error;
+    d["expected_energy"] = b.expected_energy();
+    d["turnover"] = b.turnover();
+    return d;
+  }
+  /// The limiter's count of samples above its knee, and the loudest sample that reached it.
+  [[nodiscard]] py::dict limiter() const {
+    const auto [stats, peak] =
+        locked([this](const pm::Piano<T>&) { return std::pair(limiter_.stats(), peak_); });
+    py::dict d;
+    d["over_knee"] = stats.over_knee;
+    d["nonfinite"] = stats.nonfinite;
+    d["peak_in"] = peak;
+    return d;
+  }
+  /// One string's modal state (the .def below).
+  [[nodiscard]] py::dict string_state(int note, int unison, int polarization) const {
+    // The columns are gathered under the lock without the GIL, and become numpy arrays after it.
+    struct State {
+      std::vector<double> q, v, mass, stiffness;
+      double energy = 0.0;
+    };
+    const auto read = [=](const pm::Piano<T>& p) {
+      State s;
+      const int k = p.key_of(note);
+      if (k < 0 || unison < 0 || unison >= p.unison(k) || polarization < 0 || polarization > 1) return s;
+      const pm::ModalBank<T>& bank = p.string(k, unison, polarization).bank();
+      for (int n = 0; n < bank.modes(); ++n) {
+        s.q.push_back(bank.position(n));
+        s.v.push_back(bank.velocity(n));
+        s.mass.push_back(bank.mass(n));
+        s.stiffness.push_back(bank.stiffness(n));
+      }
+      s.energy = p.string_energy(k, unison, polarization);
+      return s;
+    };
+    const State s = locked(read);
+    if (s.q.empty())
+      throw std::invalid_argument("the piano has no string " + std::to_string(unison) + ", polarization " +
+                                  std::to_string(polarization) + ", at note " + std::to_string(note));
+    const auto array = [](const std::vector<double>& x) {
+      return py::array_t<double>(static_cast<py::ssize_t>(x.size()), x.data());
+    };
+    py::dict d;
+    d["q"] = array(s.q);
+    d["v"] = array(s.v);
+    d["mass"] = array(s.mass);
+    d["stiffness"] = array(s.stiffness);
+    d["energy"] = s.energy;
+    return d;
+  }
+  template <class F>
+  auto query(F&& f) const {
+    return locked(std::forward<F>(f));
+  }
+
+ private:
+  /// Run f on the piano under its lock with the GIL released: f returns plain C++ values.
+  template <class F>
+  auto locked(F&& f) {
+    py::gil_scoped_release release;
+    const pmcore::ForkHold hold(lock_, "piano");
+    return std::forward<F>(f)(*piano_);
+  }
+  template <class F>
+  auto locked(F&& f) const {
+    py::gil_scoped_release release;
+    const pmcore::ForkHold hold(lock_, "piano");
+    return std::forward<F>(f)(std::as_const(*piano_));
+  }
+
+  std::unique_ptr<pm::HeapArena> arena_;  ///< the piano's memory; it goes after the piano
+  std::unique_ptr<pm::Piano<T>> piano_;   ///< the piano
+  pm::output::SafetyLimiter limiter_;     ///< the output stage of both channels
+  float peak_ = 0.0F;                     ///< the loudest sample before the limiter
+  mutable pmcore::ForkLock lock_;         ///< one caller at a time
+};
+
+template <class T>
+void bind_piano_class(py::module_& m, const char* name) {
+  using P = PyPiano<T>;
+  using C = pm::Piano<T>;
+  py::class_<P>(
+      m, name,
+      "All 88 keys on one soundboard, played by MIDI and heard by two virtual mics (ADR-0002 step A5).\n"
+      "Renders on the calling thread, slower than real time for now. Calls from several threads, and in a\n"
+      "child of os.fork(), as StringKey's")
+      .def(py::init<const pm::PianoSpec&>(), py::arg("spec"),
+           "Build the piano of a PianoSpec. Raises ValueError naming the field, and the key's note where it "
+           "is a\n"
+           "key's, for a spec it cannot build, RuntimeError if the build fails")
+      .def("render", &P::render, py::arg("n"),
+           py::arg("events") = std::vector<std::pair<std::int64_t, py::bytes>>{}, py::kw_only(),
+           py::arg("audit") = false, py::arg("parts") = false, py::arg("watch") = -1,
+           py::arg("limiter") = true,
+           "Render n samples and play `events` in them: (offset, message) pairs, the offset in samples from\n"
+           "here, rising; the message 1 to 3 MIDI bytes. Consecutive calls continue the sound; how a render "
+           "is\n"
+           "split changes no sample. Returns a dict:\n"
+           "  out              float32 (2, n): the channels, after the safety limiter unless limiter=False\n"
+           "  with audit       energy [J] and balance_error (each step's, relative), float64 (n); the books\n"
+           "  with parts       board, fdn, case: float64 (2, n), each mic's pressure [Pa] before the gains\n"
+           "  with watch=note  that key's force [N], compression [m], hammer_velocity [m/s], key_energy [J]\n"
+           "                   (its strings') and pickup [m/s] (with spec.pickups), float64 (n)")
+      .def("hold_silently", &P::hold_silently, py::arg("note"), py::arg("down") = true,
+           "Hold a key down without its hammer reaching the strings, or let it go: its damper only. False "
+           "for a\n"
+           "note without a damper")
+      .def("clear", &P::clear, "Everything still at once (MIDI's all sound off)")
+      .def("reset", &P::reset, "At rest at sample 0: keys and pedals up, the books empty")
+      .def_property_readonly(
+          "books", &P::books,
+          "Where the energy went [J] since the build or reset: thrown, caught and cleared always;\n"
+          "the losses, the FDN's terms and max_step_error from audited renders only")
+      .def_property_readonly("case_books",
+                             [](const P& p) {
+                               const pm::CaseBooks b =
+                                   p.query([](const C& x) { return x.case_noise().books(); });
+                               py::dict d;
+                               d["injected"] = b.injected;
+                               d["dissipated"] = b.case_dissipated + b.contact_dissipated;
+                               d["caught"] = b.caught;
+                               d["max_step_error"] = b.max_balance_error;
+                               return d;
+                             })
+      .def_property_readonly(
+          "limiter", &P::limiter,
+          "What reached the safety limiter: over_knee (samples above -1 dBFS), nonfinite, peak_in")
+      .def_property_readonly(
+          "energy", [](const P& p) { return p.query([](const C& x) { return x.energy(); }); },
+          "The stored energy [J]: strings, board, hammers, felts and the FDN")
+      .def_property_readonly(
+          "solver_failures",
+          [](const P& p) { return p.query([](const C& x) { return x.solver_failures(); }); },
+          "Steps whose contact solve missed its tolerance (none is expected)")
+      .def_property_readonly("sample_time",
+                             [](const P& p) { return p.query([](const C& x) { return x.sample_time(); }); })
+      .def_property_readonly(
+          "strings", [](const P& p) { return p.query([](const C& x) { return x.strings(); }); },
+          "The strings, each polarization counted")
+      .def_property_readonly(
+          "case_delay",
+          [](const P& p) {
+            const std::pair<int, int> d =
+                p.query([](const C& x) { return std::pair(x.case_delay(0), x.case_delay(1)); });
+            return py::make_tuple(d.first, d.second);
+          },
+          "Samples the case's sound reaches each mic after the board's")
+      .def(
+          "in_flight",
+          [](const P& p, int note) {
+            return p.query([note](const C& x) {
+              const int k = x.key_of(note);
+              return k >= 0 && x.in_flight(k);
+            });
+          },
+          py::arg("note"), "The key's hammer is between its throw and its catch")
+      .def(
+          "key_energy",
+          [](const P& p, int note) {
+            return p.query([note](const C& x) {
+              const int k = x.key_of(note);
+              return k >= 0 ? x.key_energy(k) : 0.0;
+            });
+          },
+          py::arg("note"), "The energy in a key's strings [J]")
+      .def(
+          "string_state", &P::string_state, py::arg("note"), py::arg("unison") = 0,
+          py::arg("polarization") = 0,
+          "One string now (polarization 0 vertical, 1 horizontal), as a dict: q [m], v [m/s], mass [kg] and\n"
+          "stiffness [N/m] per partial, float64, the motion being relative to the string's bridge end; and\n"
+          "energy [J], the whole string's, its bridge end's share included. ValueError for a string the\n"
+          "piano does not have");
+}
+
+/// A view of element i of a fixed array of the spec `self`, for Python to edit in place.
+template <class U>
+py::object view(U& item, const py::object& self) {
+  return py::cast(&item, py::return_value_policy::reference_internal, self);
+}
+
+void bind_specs(py::module_& m) {
+  // -- The control layer's data -----------------------------------------------------------------------------
+  py::class_<pm::TouchCurve>(m, "TouchCurve", "MIDI velocity to hammer speed")
+      .def_readwrite("v_min_mps", &pm::TouchCurve::v_min_mps)
+      .def_readwrite("v_max_mps", &pm::TouchCurve::v_max_mps)
+      .def_readwrite("gamma", &pm::TouchCurve::gamma);
+  py::class_<pm::ReleaseRamp>(m, "ReleaseRamp", "Release velocity to the time a damper takes to fall")
+      .def_readwrite("slow_s", &pm::ReleaseRamp::slow_s)
+      .def_readwrite("fast_s", &pm::ReleaseRamp::fast_s);
+  py::class_<pm::LiftCurve>(m, "LiftCurve", "Sustain pedal position to damper lift")
+      .def_readwrite("bite", &pm::LiftCurve::bite)
+      .def_readwrite("width", &pm::LiftCurve::width);
+  py::enum_<pm::SostenutoMode>(m, "SostenutoMode")
+      .value("mechanical", pm::SostenutoMode::mechanical)
+      .value("keys_down", pm::SostenutoMode::keys_down);
+  py::class_<pm::PedalSpec>(m, "PedalSpec")
+      .def_readwrite("controller", &pm::PedalSpec::controller)
+      .def_readwrite("on_value", &pm::PedalSpec::on_value)
+      .def_readwrite("curve", &pm::PedalSpec::curve)
+      .def_readwrite("smoothing_s", &pm::PedalSpec::smoothing_s);
+  py::class_<pm::ControlParams>(m, "ControlParams")
+      .def_readwrite("touch", &pm::ControlParams::touch)
+      .def_readwrite("release", &pm::ControlParams::release)
+      .def_readwrite("sostenuto_mode", &pm::ControlParams::sostenuto_mode)
+      .def_readwrite("sostenuto_catch_lift", &pm::ControlParams::sostenuto_catch_lift)
+      .def_readwrite("sostenuto_release_velocity14", &pm::ControlParams::sostenuto_release_velocity14);
+  py::class_<pm::ControlSpec>(m, "ControlSpec", "The keyboard and pedals; dampers by set_highest_damped_note")
+      .def_readwrite("params", &pm::ControlSpec::params)
+      .def_readonly("num_dampers", &pm::ControlSpec::num_dampers)
+      .def_property_readonly(
+          "pedals",
+          [](const py::object& self) {
+            auto& s = self.cast<pm::ControlSpec&>();
+            py::list views;
+            for (int i = 0; i < s.num_pedals; ++i) views.append(view(s.pedals[i], self));
+            return py::tuple(views);
+          },
+          "The pedals, views to edit in place: sustain, sostenuto, una corda");
+
+  // -- The high band, its network and the case --------------------------------------------------------------
+  py::class_<pm::HighBandRules>(m, "HighBandRules")
+      .def_readwrite("crossover_hz", &pm::HighBandRules::crossover_hz)
+      .def_readwrite("mass_sizing_hz", &pm::HighBandRules::mass_sizing_hz)
+      .def_readwrite("resistance_scale", &pm::HighBandRules::resistance_scale);
+  py::class_<pm::HighBandCalibration>(m, "HighBandCalibration")
+      .def_readwrite("band_octaves", &pm::HighBandCalibration::band_octaves)
+      .def_readwrite("level_scale", &pm::HighBandCalibration::level_scale);
+  py::class_<pm::FdnTailParams>(m, "FdnTailParams",
+                                "The network's own parameters (its board's are the board's)")
+      .def_readwrite("seed", &pm::FdnTailParams::seed)
+      .def_readwrite("lines", &pm::FdnTailParams::lines)
+      .def_readwrite("length_spread", &pm::FdnTailParams::length_spread)
+      .def_readwrite("max_length_spread", &pm::FdnTailParams::max_length_spread);
+  py::class_<pm::CaseBankSpec>(m, "CaseBankSpec")
+      .def_readwrite("modes", &pm::CaseBankSpec::modes)
+      .def_readwrite("min_freq_hz", &pm::CaseBankSpec::min_freq_hz)
+      .def_readwrite("max_freq_hz", &pm::CaseBankSpec::max_freq_hz)
+      .def_readwrite("loss_low", &pm::CaseBankSpec::loss_low)
+      .def_readwrite("loss_high", &pm::CaseBankSpec::loss_high)
+      .def_readwrite("modal_mass_kg", &pm::CaseBankSpec::modal_mass_kg)
+      .def_readwrite("radiating_area_m2", &pm::CaseBankSpec::radiating_area_m2)
+      .def_readwrite("seed", &pm::CaseBankSpec::seed)
+      .def_property_readonly_static("MAX_MODES",
+                                    [](const py::object&) { return pm::CaseBankSpec::kMaxModes; });
+  py::class_<pm::CaseNoiseSpec>(m, "CaseNoiseSpec")
+      .def_readwrite("bank", &pm::CaseNoiseSpec::bank)
+      .def_readwrite("action_ratio", &pm::CaseNoiseSpec::action_ratio);
+
+  // -- The piano --------------------------------------------------------------------------------------------
+  py::class_<pm::DamperKeySpec>(m, "DamperKeySpec")
+      .def_readwrite("has_damper", &pm::DamperKeySpec::has_damper)
+      .def_readwrite("position", &pm::DamperKeySpec::position)
+      .def_readwrite("width_m", &pm::DamperKeySpec::width_m)
+      .def_readwrite("t60_s", &pm::DamperKeySpec::t60_s)
+      .def_readwrite("compensate_warping", &pm::DamperKeySpec::compensate_warping);
+  py::class_<pm::PianoKeySpec>(m, "PianoKeySpec")
+      .def_readwrite("key", &pm::PianoKeySpec::key,
+                     "Its StringKeySpec: strings, unison, detunes, hammer, sub-steps")
+      .def_property(
+          "damper", [](pm::PianoKeySpec& s) -> pm::DamperKeySpec& { return s.key.damper; },
+          [](pm::PianoKeySpec& s, const pm::DamperKeySpec& d) { s.key.damper = d; },
+          py::return_value_policy::reference_internal)
+      .def_property(
+          "hammer_gap_m",
+          [](const pm::PianoKeySpec& s) {
+            return std::vector<double>(std::begin(s.hammer_gap_m), std::end(s.hammer_gap_m));
+          },
+          [](pm::PianoKeySpec& s, const std::vector<double>& v) {
+            if (v.size() != std::size(s.hammer_gap_m)) throw std::invalid_argument("need 3 gaps");
+            std::copy(v.begin(), v.end(), std::begin(s.hammer_gap_m));
+          },
+          "How much farther each unison string hangs from the hammer [m] (assign a whole list)")
+      .def_readwrite("segment", &pm::PianoKeySpec::segment,
+                     "The bridge segment; -1: the board's for the note")
+      .def_readwrite("present", &pm::PianoKeySpec::present, "False leaves the key out");
+  py::class_<pm::PianoSpec>(
+      m, "PianoSpec",
+      "Everything a Piano is built from (core/include/pm/assemblies/piano_spec.hpp); its\n"
+      "parts are views to edit in place. default_piano_spec makes one")
+      .def(py::init<const pm::PianoSpec&>(), py::arg("other"), "A copy")
+      .def_readonly("fs", &pm::PianoSpec::fs, "Fixed by default_piano_spec: the keys' tables depend on it")
+      .def_property_readonly(
+          "keys",
+          [](const py::object& self) {
+            auto& s = self.cast<pm::PianoSpec&>();
+            py::list views;
+            for (pm::PianoKeySpec& k : s.keys) views.append(view(k, self));
+            return py::tuple(views);
+          },
+          "The 88 keys, key i MIDI note 21 + i: views to edit in place")
+      .def_readwrite("pickups", &pm::PianoSpec::pickups)
+      .def_readwrite("damper_strength", &pm::PianoSpec::damper_strength)
+      .def_readwrite("una_corda_felt_scale", &pm::PianoSpec::una_corda_felt_scale)
+      .def_readwrite("control", &pm::PianoSpec::control)
+      .def_readwrite("board", &pm::PianoSpec::board)
+      .def_readwrite("high_band", &pm::PianoSpec::high_band)
+      .def_readwrite("high_band_rules", &pm::PianoSpec::high_band_rules)
+      .def_readwrite("fdn", &pm::PianoSpec::fdn)
+      .def_readwrite("fdn_params", &pm::PianoSpec::fdn_params)
+      .def_readwrite("fdn_calibration", &pm::PianoSpec::fdn_calibration)
+      .def_readwrite("case_noise", &pm::PianoSpec::case_noise)
+      .def_readwrite("case_spec", &pm::PianoSpec::case_spec)
+      .def_readwrite("key_bottoming", &pm::PianoSpec::key_bottoming)
+      .def_readwrite("hammer_return", &pm::PianoSpec::hammer_return)
+      .def_readwrite("pedal_lyre", &pm::PianoSpec::pedal_lyre)
+      .def_readwrite("pedal_travel_m", &pm::PianoSpec::pedal_travel_m)
+      .def_readwrite("pedal_max_speed_mps", &pm::PianoSpec::pedal_max_speed_mps)
+      .def_readwrite("case_gain", &pm::PianoSpec::case_gain)
+      .def_readwrite("mic_gain_per_pa", &pm::PianoSpec::mic_gain_per_pa)
+      .def_readwrite("output_gain", &pm::PianoSpec::output_gain)
+      .def("set_highest_damped_note", &pm::set_highest_damped_note, py::arg("note"),
+           "Dampers on the keys up to this MIDI note, none above; below 21: none at all")
+      .def("set_board_keys", &pm::set_board_keys,
+           "The bridges' key lengths and string counts from the keys': call it after changing strings");
+  m.def("default_piano_spec", &pm::default_piano_spec, py::arg("fs") = 48000.0,
+        "The placeholder concert grand at sample rate fs");
+}
+
+/// One string's row of the table a piano of `spec` is built from, as numpy arrays.
+py::dict string_row(const pm::PianoSpec& spec, int note, int unison, int polarization) {
+  const int k = note - pm::PianoSpec::kLowestNote;
+  if (k < 0 || k >= pm::PianoSpec::kKeys || !spec.keys[k].present)
+    throw std::invalid_argument("the piano has no key for note " + std::to_string(note));
+  if (unison < 0 || unison >= spec.keys[k].key.unison || unison >= pm::StringKeySpec::kMaxUnison)
+    throw std::invalid_argument("the key has no string " + std::to_string(unison));
+  if (polarization != 0 && polarization != 1)
+    throw std::invalid_argument("polarization must be 0 (vertical) or 1 (horizontal)");
+  check_spec<double>(spec);
+  pm::HeapArena arena(pm::PianoStringTable::required_bytes(spec));
+  const auto table = std::make_unique<pm::PianoStringTable>();
+  check_status(pm::make_piano_strings(spec, arena, *table), "make_piano_strings");
+  const pm::PianoString& row = table->at(k, unison, polarization);
+  const auto array = [](std::span<const double> x) {
+    py::array_t<double> a(static_cast<py::ssize_t>(x.size()));
+    std::copy(x.begin(), x.end(), a.mutable_data());
+    return a;
+  };
+  py::dict d;
+  d["freq_hz"] = array(row.freq_hz);
+  d["decay_per_s"] = array(row.decay_per_s);
+  d["mass_kg"] = array(row.mass_kg);
+  d["boundary_kg"] = array(row.boundary_kg);
+  d["hammer"] = array(row.hammer);
+  d["damper"] = array(row.damper);
+  d["pickup"] = array(row.pickup);
+  d["boundary_mass_kg"] = row.boundary_mass_kg;
+  d["boundary_stiffness_n_m"] = row.boundary_stiffness_n_m;
+  d["damper_full_kg_s"] = row.damper_full_kg_s;
+  d["modes_kept"] = pm::piano_string_modes(row, spec.fs);
+  return d;
+}
+
+}  // namespace
+
+void bind_piano(py::module_& m) {
+  bind_specs(m);
+  m.def("piano_string", &string_row, py::arg("spec"), py::arg("note"), py::arg("unison") = 0,
+        py::arg("polarization") = 0,
+        "One string of a piano as data: the row of its string table (piano_strings.hpp) as a dict of arrays, "
+        "one\n"
+        "value per partial, and modes_kept, the partials the piano keeps at its sample rate");
+  // PianoF and PianoD in every build; Piano is a second name of the audio path's (pm::sample_t).
+  bind_piano_class<float>(m, "PianoF");
+  bind_piano_class<double>(m, "PianoD");
+  m.attr("Piano") = m.attr(std::is_same_v<pm::sample_t, double> ? "PianoD" : "PianoF");
+}

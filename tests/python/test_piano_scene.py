@@ -9,8 +9,6 @@ from __future__ import annotations
 import copy
 import json
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -500,19 +498,3 @@ def test_only_the_notes_own_key_names_it(key: str) -> None:
     jsonschema = pytest.importorskip("jsonschema")
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(scene, S.load_schema())
-
-
-def test_pmrender_refuses_a_piano_scene_until_the_engine_has_one(tmp_path: Path) -> None:
-    """A valid piano scene is a usage error (exit 2, nothing written) until steps A5 and A7
-    build and bind the piano; it was a traceback for any assembly without a renderer."""
-    out = tmp_path / "p.wav"
-    scene = str(REPO / "scenes" / "piano.json")
-    proc = subprocess.run(
-        [sys.executable, "-m", "pmtools.render.cli", scene, "--out", str(out)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 2, proc.stderr
-    assert "cannot render a piano yet" in proc.stderr and "Traceback" not in proc.stderr
-    assert not out.exists()
