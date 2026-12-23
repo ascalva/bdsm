@@ -11,21 +11,22 @@
 // buffers, and report to an observer, that the call before them did not have (the scene's begin_call(), the
 // candidate's adapters), so bound hooks that kept a former call's show too.
 //
-// Paths of the job no scene takes (the sources' coverage, 2026-12-21, and P3.5's scenes since), and the
-// smaller tests that do:
+// Paths of the job no scene of the library takes (the sources' coverage, 2026-12-21, and P3.5's scenes
+// since), and the smaller tests that do. Those marked r, T4's random scenes take too, on the pool's threads
+// at P = 2-8 (test_t21_random.cpp; their coverage beside the library's, 2026-12-22):
 //
 //   path                                                              test
-//   inputs staged on a sub-stepped key's rows or its fast cluster     test_cluster_job.cpp's chord
-//   a junction; a solver port on a host bank, or on a row that        PlanScene (test_cluster_job.cpp and
+//   inputs staged on a sub-stepped key's rows or its fast cluster  r  test_cluster_job.cpp's chord
+//   a junction; a solver port on a host bank, or on a row that     r  PlanScene (test_cluster_job.cpp and
 //   carries strings, whose reactions chain onto the effort the        test_cluster_plan.cpp), three of
 //   solve scatters there; several solver ports on one bank port,      its junctions on the plate's one
 //   whose efforts the scatter adds in port order                      port
-//   strings on no row, but for split ones; a dashpot on a per-bank    PlanScene
-//   string, but for a split one's
+//   strings on no row, but for split ones                          r  PlanScene
+//   a dashpot on a per-bank string, but for a split one's             PlanScene
 //   a string of one bank port; one of four stepped per bank           KernelsTwin (test_cluster_job.cpp)
 //   a row whose strings are whole, units of their own and split       PlanScene in the strings form
 //   side by side
-//   a cluster with no unit: no phase opens                            test_cluster_plan.cpp's plan with
+//   a cluster with no unit: no phase opens                         r  test_cluster_plan.cpp's plan with
 //                                                                     fewer units than participants
 //   a host solve that fails in a sample whose groups solve the host   the chord with solves that miss
 //   again; a group that fails
@@ -33,7 +34,7 @@
 //   a group that starts at the last host solve or after it: the       the late starts (LateTwin)
 //   fourth phase of runs, and a pass past it on the driver
 //   a hammer that falls asleep at a tick beside running groups        the chord
-//   two boards split at once                                          BoardPair
+//   two boards split at once                                       r  BoardPair
 //   a split board beside groups that run in two passes or more of     the chord and the eight keys, their
 //   a sample; known efforts on the ports of its elements              board split
 //   a sub-stepped wired key; one without volume weights and FDN;      test_assembly_process.cpp
