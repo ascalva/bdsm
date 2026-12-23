@@ -155,8 +155,8 @@
 // The dashpot (ADR-0002 Q3, the dampers; with its gaps B8-B10, the damper's law, tier, position and
 // strength, and B15, the damper as a generic loss element on any resonator port). One interior port d
 // may carry a dashpot, a generic loss element e_d = -c fbar_d (fbar_d the step-mean flow at d,
-// constraint mode included; c >= 0 [kg/s]) whose port weights the caller sets (averaged over a damper
-// felt's span for a piano damper: set_span_port in string_modes.hpp, through configure_damper in
+// constraint mode included; c >= 0 [kg/s]) whose port weights the caller sets (root mean squares over a
+// damper's felt for a piano damper: set_loss_span_port in string_modes.hpp, through configure_damper in
 // dampers.hpp). It is eliminated inside the hybrid relation. With f_d the flow at d at the start of the
 // step and ftilde_d its free end flow (without the dashpot), the raw relation gives f_d+ = ftilde_d +
 // sum_j Y_dj e_j - G_d delta, and the dashpot e_d = -(c/2)(f_d + f_d+) solves to

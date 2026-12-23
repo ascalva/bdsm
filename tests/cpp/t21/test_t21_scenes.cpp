@@ -529,7 +529,8 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   // driver's own draws (artifacts/m3/p3/p3-1/b2/facts: every count and Newton iteration count the
   // same). The library's proxy scenes strike the same and change impedances on their own schedule,
   // which moves no contact sample (the review found the same counts at every seed); the 88-hammer
-  // chord's quick run strikes at 0 and 1,200 (335).
+  // chord's quick run strikes at 0 and 1,200 (335). Since the dampers feel their felts' whole length
+  // (2026-12-23) the full runs have 1,706 and 1,656.
   struct Fact {
     const char* scene;
     Length length;
@@ -537,8 +538,8 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   };
   const Fact facts[] = {{"proxy_8", Length::quick, 318},         {"proxy_8_detuned", Length::quick, 319},
                         {"proxy_8_efforts", Length::quick, 319}, {"proxy_88_chord", Length::quick, 335},
-                        {"proxy_8", Length::full, 1648},         {"proxy_8_detuned", Length::full, 1702},
-                        {"proxy_88_chord", Length::full, 1702}};
+                        {"proxy_8", Length::full, 1656},         {"proxy_8_detuned", Length::full, 1706},
+                        {"proxy_88_chord", Length::full, 1706}};
   const char* size = std::getenv("PM_T21_SIZE");
   const bool all = size != nullptr && std::string_view(size) == "full";
   for (const Fact& f : facts) {

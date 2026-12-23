@@ -153,10 +153,9 @@ void set_unison(PianoKeySpec& key, int unison) noexcept;
 /// keeps the length it has. Plan time.
 void set_board_keys(PianoSpec& spec) noexcept;
 
-/// Give the keys up to MIDI note `note` a damper each (default_piano_damper's, which it holds at its last
-/// value above F6, narrowed where a string is too short for its felt: C8) and take the others' away, in the
-/// keys and in the control layer's map alike. A note below the keyboard leaves no damper. Everything else of
-/// spec.control stays. Plan time.
+/// Give the keys up to MIDI note `note` a damper each (default_piano_damper's, narrowed where a key has a
+/// string too short for its felt) and take the others' away, in the keys and in the control layer's map
+/// alike. A note below the keyboard leaves no damper. Everything else of spec.control stays. Plan time.
 void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 
 /// The first field of spec that has no meaning whatever the board, as a short name ("fs", "keys",

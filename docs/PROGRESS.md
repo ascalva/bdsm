@@ -11984,13 +11984,17 @@ below.
       `m3/a7-tests` (PR #41).
     - **T9's damped half, decided 2026-12-23** (A7's second entry, under M3, above): C3's second partial is asked for
       20 dB, not 30, which belonged to a faster damper than the approved table's.
-32. **A partial that no damper stops (open, 2026-12-23).** A damper's felt lies at about an eighth of its string,
+32. **A partial that no damper stopped (decided 2026-12-23).** A damper's felt lies at about an eighth of its string,
     where the 8th partial has a node. Under the felt that partial does not lift the string, it only turns it about the
-    node. The engine's damper (ADR-0002, question 3) feels the string's mean motion under the felt, which is then
-    zero, so the partial rings on.
-    - **How much.** G1's 8th, 393 Hz, has a T60 of 10.5 s under its damper, where the 7th stops in 0.4 s and the 9th
-      in 0.5; 23 of the 69 damped keys have a partial below 4 kHz that rings longer than 10 s (computed for strings
-      with both ends held still). It is quiet, since the hammer strikes near the same node: on the piano G1's 8th is
+    node. The engine's damper (ADR-0002, question 3) felt the string's mean motion under the felt, which is then
+    zero, so the partial rang on.
+    - **Decided** (your words: "i approve the remaining questions you had, felt included"): felts as long as real ones,
+      with one dashpot and the other weights now, and two dashpots on each string with ADR-0016's step. The first half
+      is built (its entry under M3, above): no partial below 4 kHz of a damped string rings longer than 1.2 s. What
+      follows is what the decision rested on, with the damper as it was.
+    - **How much.** G1's 8th, 393 Hz, had a T60 of 10.5 s under its damper, where the 7th stops in 0.4 s and the 9th
+      in 0.5; 23 of the 69 damped keys had a partial below 4 kHz that rang longer than 10 s (computed for strings
+      with both ends held still). It was quiet, since the hammer strikes near the same node: on the piano G1's 8th was
       58 dB below the note a quarter of a second after the key comes up, and in the take `pedals` 64 dB below the
       chord a second after the pedal does.
     - **A wider felt alone changes nothing:** the mean stays zero however wide it is (11.1 s at 60 mm).
@@ -12006,7 +12010,7 @@ below.
       Both fit ADR-0016's draft if the signs of a few weights are chosen for it, which changes no decay of the first
       form and little in the second: its added partial then needs a weight of 1.4 at most for the first and 0.8 for
       the second, where it allows 1.5.
-    - **How long a felt is.** The table's 15 mm is a placeholder. Felts sold for grands are wedges of 25 to 30 mm for
+    - **How long a felt is.** The table's 15 mm was a placeholder. Felts sold for grands are wedges of 25 to 30 mm for
       the bass and pads of 24 to 17 mm above it (Howard Piano Industries' sets S-1596-1/2 and S-1596, Vanda King's
       1597). By the numbers in the sets each damper has two in line (60 wedges for a bass of about 30 notes), which no
       page says in words. With the turning and one such felt no partial below 4 kHz rings longer than 2.6 s, with two
@@ -12018,9 +12022,6 @@ below.
       27 instead of 17 to 24.
     - **T9** hardly moves: at most 24.3 dB between C3 damped and held instead of 23.4, and 24.2 instead of 23.9 for
       its partial 2.
-    - **To decide,** since both the form and the felts' length change what you approved with question 3. Recommended:
-      two dashpots and felts of real length, built after ADR-0016 is answered, and until then the other weights with
-      the same felts, which are data only. The damper can also stay as it is until the calibration of M10.
 
 ---
 

@@ -29,7 +29,8 @@
 //   decay_per_s[n]   sigma_n [1/s]: the partial's amplitude falls as exp(-sigma_n t)
 //   mass_kg[n]       m_n [kg]: the modal mass its shape is normalized to (mu L / 2 for a sine of height 1)
 //   hammer[n]        the shape where the hammer strikes, averaged over the felt's width
-//   damper[n]        the shape under the damper's felt, averaged over it
+//   damper[n]        the shape under the damper's felt, its root mean square over it: what the felt takes
+//                    from the partial, also where the string only turns under it (string_modes.hpp)
 //   pickup[n]        the shape at a pickup point, for tests that listen to the string
 //   boundary_kg[n]   M_qb,n [kg]: how the mode moves the bridge end by its own inertia
 //
@@ -141,9 +142,10 @@ class PianoStringTable {
 
 /// Fill `row` (its spans of the string's length) with the stiff string of unison string `unison` of `key`,
 /// polarization `polarization` (StringKey::polarized's physics: detuned by its tension), by
-/// string_modes.hpp's closed forms: the partials and their decays, sines averaged over the hammer's and the
-/// damper's felt, a point pickup, M_qb,n = mu L (-1)^(n+1) / (n pi), M_bb = mu L / 3, K_bb = T / L; and the
-/// damper's c from its table's T60 (damper_c_for_t60) times `damper_strength`. Plan time.
+/// string_modes.hpp's closed forms: the partials and their decays, sines averaged over the hammer's felt and
+/// their root mean squares over the damper's, a point pickup, M_qb,n = mu L (-1)^(n+1) / (n pi), M_bb =
+/// mu L / 3, K_bb = T / L; and the damper's c from its table's T60 (damper_c_for_t60) times
+/// `damper_strength`. Plan time.
 void make_piano_string(const StringKeySpec& key, int unison, int polarization, double damper_strength,
                        PianoString& row) noexcept;
 
