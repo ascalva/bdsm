@@ -433,7 +433,9 @@ modes only, the wired key never in the plug-in's. The eight planted faults that 
 
 **Tests:** ctest 1002 and pytest 924 passed, 5 skipped, on this Mac, without a warning; one of the 1002 had to be mended
 and was run again by itself: P2's case whose scenes set the floating-point mode themselves, which a run now has to say
-(`RunConfig::holds_mode`).
+(`RunConfig::holds_mode`). CI's first run found two things that this Mac could not show, both in the tests and mended:
+three places where GCC 14 fears a null pointer, and a case that on x86-64 asked the old floating-point unit for its
+rounding mode, where the driver holds the register of the one that computes.
 
 **What it costs.** The eight cases take 10 to 17 s each on one core, about 110 s together; the nightly runs them at full
 length with two seeds. The build compiles the frozen core and the scenes once more, about a minute of one core. Not

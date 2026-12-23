@@ -85,6 +85,7 @@ class FrozenReference final : public Reference<T> {
     const std::size_t begin_words = layouts_.begin_layout().words;
     for (int i = 0; i < n; ++i) {
       const std::span<std::uint64_t> slot = records_->slot(i);
+      if (slot.empty()) return false;  // past the buffer's end: run_ has refused such a job, unknown to GCC
       slot[0] = static_cast<std::uint64_t>(first + i);
       slot[1] = kSlotBegun | kSlotEnded | (audit ? kSlotAudited : 0);
       if (audit) begin_.copy(run_->begin_words(i), slot.subspan(kSlotHeader));

@@ -82,8 +82,11 @@ class SceneRun final : public Run {
     stepped_ = 0;
     observer_.start(stepper_.position(), n);
     if (!stepper_.step_block(n, audit, observer_) || !observer_.complete()) return false;
-    for (int i = 0; i < n; ++i)
-      if ((buffer_.slot(i)[1] & t21::kSlotBad) != 0) return false;
+    for (int i = 0; i < n; ++i) {
+      const std::span<const std::uint64_t> slot = std::as_const(buffer_).slot(i);
+      // Empty past the buffer's end: step_block() has refused such a job, which GCC cannot know.
+      if (slot.empty() || (slot[1] & t21::kSlotBad) != 0) return false;
+    }
     stepped_ = n;
     audited_ = audit;
     return true;
