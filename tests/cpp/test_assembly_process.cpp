@@ -32,8 +32,10 @@
 //   its last memory; a refused init() leaves it as it was; a BridgeKey initialized again with another bound,
 //   board or output path runs by the new spec alone. And across an owner's calls: an audited call's balance
 //   starts from the last one's gross work.
+// - The rows a job leaves for its output unit (JobRows) keep the two threads' cache lines apart.
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -1587,4 +1589,30 @@ TEMPLATE_TEST_CASE("an assembly whose host update fails inside a job, with the t
     unprepared_run<TestType, typename Pool::Wait>(pool, P, 90U + static_cast<std::uint64_t>(P),
                                                   [&wd] { wd.tick(); });
   }
+}
+
+// Claim: no two rows of a JobRows share a sharing granule, wherever in one the arena's block begins, so that
+// the thread that fills a row and the one that reads the last do not take a cache line from each other; and
+// bytes_for() is what init() carves. Method: rows of 1 to 300 values at both places where a block of an arena
+// can begin in a granule; the granule of each row's last value against that of the next row's first.
+TEMPLATE_TEST_CASE("the rows that a job leaves for its output unit share no granule", "[assembly][job]",
+                   float, double) {
+  const auto granule_of = [](const TestType& x) {
+    return reinterpret_cast<std::uintptr_t>(&x) / pm::rt::kSharingGranule;
+  };
+  bool apart = true;
+  for (std::size_t n = 1; n <= 300; ++n)
+    for (const std::size_t before : {std::size_t{0}, pm::Arena::kAlign}) {
+      const std::size_t bytes = pm::JobRows<TestType>::bytes_for(n);
+      pm::HeapArena arena(before + bytes);
+      (void)arena.alloc<std::byte>(before);
+      pm::JobRows<TestType> rows;
+      rows.init(arena, n);
+      REQUIRE_FALSE(arena.failed());
+      REQUIRE(arena.used() == before + bytes);
+      REQUIRE(rows.row(0).size() == n);
+      for (int s = 1; s < pm::kControlPeriod; ++s)
+        apart = apart && granule_of(rows.row(s - 1).back()) < granule_of(rows.row(s).front());
+    }
+  CHECK(apart);
 }

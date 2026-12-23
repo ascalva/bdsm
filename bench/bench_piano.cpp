@@ -5,8 +5,9 @@
 //            than real time and what will make it fast (the live set, string sleep, the parallel step) is
 //            still to come.
 // ENFORCED:  by nothing here; the piano's correctness is test_piano.cpp's.
-// SEE:       piano.hpp ("Serial, for now"); bench_core.cpp (BM_BridgeKey, one key); bench_dampers.cpp
-//            (BM_DamperTypical, the strings and the board alone); docs/PROGRESS.md (the measured numbers).
+// SEE:       piano.hpp; pm_threads/loads.hpp (PianoLoad: the piano on several threads); bench_core.cpp
+//            (BM_BridgeKey, one key); bench_dampers.cpp (BM_DamperTypical, the strings and the board alone);
+//            docs/PROGRESS.md (the measured numbers).
 //
 //   BM_Piano<T>/v, one iteration = one block of 32 samples:
 //     v = 0  at rest: no key played. Nothing sleeps yet, so every string and the board step all the same.

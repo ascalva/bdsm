@@ -43,8 +43,9 @@
 //
 // "worst": 1,500 blocks a run (4 s), the notes struck as the scene's schedule says; every block's time over
 // the period, the rounds' blocks pooled: p50, p99, p99.9 and the longest. A second row for the blocks of an
-// attack, the first 8 ms from a strike on (kAttackBlocks): what a player waits for, and a load's dearest.
-// "scaling" has them too, as the row "attack".
+// attack, the one with the strike in it and the two behind (kAttackBlocks): what a player waits for, and a
+// load's dearest. They reach 5.3 to 8 ms past the strike, by where in its block it falls. "scaling" has them
+// too, as the row "attack".
 //
 // "joins": joins.hpp's cluster: a sample's time, its median and 99.9th percentile; begin_block's time and
 // the last worker's arrival are taken over the same blocks (their workers have parked and are woken).
@@ -92,7 +93,7 @@ constexpr double kFs = 48000.0;                             ///< the loads' samp
 constexpr int kBlock = 128;                                 ///< a block's samples
 constexpr int kJobsPerBlock = kBlock / pm::kControlPeriod;  ///< its jobs
 constexpr double kPeriodS = kBlock / kFs;                   ///< its period: 2.67 ms
-constexpr int kAttackBlocks = 3;  ///< an attack: the block with a strike and the two behind it, 8 ms
+constexpr int kAttackBlocks = 3;  ///< an attack: the block with a strike and the two behind it
 
 // ===========================================================================================================
 // What to run
@@ -620,6 +621,10 @@ bool phases(const Settings& s, Loads& loads) {
   std::vector<int> participants;
   for (const int p : s.participants)
     if (p > 0) participants.push_back(p);
+  if (participants.empty()) {  // the serial step has no phases: --participants 0 alone leaves nothing to time
+    std::fprintf(stderr, "pm_threads: phases needs a number of participants above 0\n");
+    return false;
+  }
   const int most = std::min(participants.back(), cores().topology().usable_cpus);
   if (!probes_keep_the_bits<T>("proxy_8_pedal", most) || !probes_keep_the_bits<T>("wired_key", most))
     return false;
