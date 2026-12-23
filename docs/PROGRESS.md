@@ -102,7 +102,8 @@ real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). 
 workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
 facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 4edf157 (PR #31). P6.5,
 the plug-in's worker pool: PM Piano plays the stub's keys on several threads (its entry below), merged as
-98f7e7d (PR #33). P6.7, the program for the pools' measurement night (its entry below), on `m3/p6-7`
+98f7e7d (PR #33). P6.6, pmcore's keys on threads and `pmrender --threads` (its entry below), is built on
+`m3/p6-6` (PR #36). P6.7, the program for the pools' measurement night (its entry below), on `m3/p6-7`
 (PR #35). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
@@ -120,7 +121,13 @@ in mode and port ranges, the sub-stepped groups as units of the job and the outp
 the job path. P3.5, strings as units of the job, split strings and several clusters in one job (its entry
 below), merged as cd0c1df (PR #29) after two rounds. P3.6, the exit (every scene at every P under every
 policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), is
-built on `m3/p3-6` (PR #34): no difference anywhere. A6 took the dampers'
+built on `m3/p3-6` (PR #34): no difference anywhere.
+P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), is built on `m3/p2`
+(PR #42): 88 hammers cost what the struck ones cost.
+The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
+all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
+half, the piano from Python and `pmrender` with its first renders (its entry below), is built on
+`m3/a7-render` (PR #40). A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -147,8 +154,68 @@ jobs in those runs never started ("not acquired by Runner", GitHub's macOS capac
 Windows job since open question 24.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
-active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
-parameter, so a tighter one later is a data change.
+active contacts (ADR-0001 5.4 unchanged), for accuracy; ADR-0016 (accepted on 2026-12-23) then takes
+away at its source what ties the keys together within a sample, so that each key is solved by itself
+and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later is a data change.
+
+**ADR-0013 to ADR-0016 accepted on 2026-12-23, and DESIGN.md amended with their text** (the entry
+below): ADR-0016's step comes in M3, before P4; ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
+and M9.
+
+### ADR-0013 to ADR-0016 (accepted 2026-12-23): tuning, live changes, what drums and winds share, and a touch that stays in its string
+
+Four ADRs, proposed and answered on the same day, "i approve the remaining questions you had": every question as recommended.
+Their text is in DESIGN.md, and ADR-0001 to ADR-0005 carry dated notes where these four change them. Documents only: no code, no
+benchmark; ctest and pytest have nothing to say about them. Each was checked by independent readers in three rounds, ADR-0014 and
+ADR-0015 in a fourth look at their last repairs; what that look changed rests on its scripts alone. Evidence: `artifacts/adr0013/` to `artifacts/adr0016/` (gitignored), each with an `INDEX.md`.
+
+**[ADR-0016](adr/0016-a-touch-stays-in-its-string.md): a touch stays in its string until the wave reaches the bridge.** The share of a
+hammer's or damper's push that reaches the bridge too early (0.1% as a rule, 7% at C8) is cancelled by one more partial per string,
+which dies within 2 ms.
+
+- What goes: the joint Newton over all keys (ADR-0002 question 11), the repeated passes of the keys that sub-step, every update of the
+  bridge's matrix by a damper.
+- Numbers: no octave band moves by more than 0.1 dB up to B6; from C7 up the median note's worst band is 0.65 dB from a 384 kHz reference
+  instead of 1.0. Ten top keys ff take one core 2.28 ms for the first 2.67 ms instead of 3.86; a pedal movement on the full board 0.5 us a
+  tick instead of 14.7 ms.
+- When: a step of its own in M3, after P2 and the measurement night, before P4. The dampers' second dashpot comes with it. From M4 on
+  ADR-0006's stretch force makes a struck key run its small steps about twice again.
+
+**[ADR-0013](adr/0013-tuning.md): tuning** (open question 1). Every source of tuning ends in one record, a target frequency for a chosen
+partial of a string or a chosen mode of a head. What is tuned is the key as it sounds on the loaded board: today 0.7 cent off on the
+median key and 2.6 at worst, with this plan 0.2 and 1.3.
+
+- Default: A4 = 440, equal temperament, octaves stretched by the strings' own inharmonicity (A0 -12.7 cents, C8 +44.8).
+- The strings of a unison are uneven, 1.5 cents between the highest and lowest string of a triple on average, as a tuner leaves them. You
+  decided it by ear the same day: +1, 0 and -1 cent on every key sounded like a flanger on loud chords.
+- While notes ring, a retune keeps the modes' masses and the bridge's matrix, and the mass at the string's end gives way. A good half of one
+  core while every string moves, on any board; one plan serves from two octaves down to an octave up.
+- Scales far from the strings (more than 300 cents) get strings that follow the pitch. MTS-ESP by its client's two source files, in the
+  plug-in only, fetched when M4 needs them. Built in M4, drums in M7.
+
+**[ADR-0014](adr/0014-parameters-live-changes-modulation.md): parameters, live changes and modulation.** The plan owns the matrices, and while a
+plan runs none changes. Levels move at every sample, pitches and losses of modes on straight lines between ticks, dampers inside their
+strings; everything else is a new plan, built in the background, landing at a tick that the request fixes.
+
+- What leaves, what comes and another board pass on a lever that shares a string's force between its old hold and its new one. All 234
+  strings exchanged under a chord: the loudest millisecond above 5 kHz at -85 dB, where the chord alone has -82. Another board within 0.2 s:
+  no band louder than on either board in the first 60 ms, and a dip of 5 dB in the middle. The books close to 1e-14.
+- Everything moving at once costs about 60% of one core, 85% with the full board; taking over a plan 12 us. No bit differs over 200 renders with
+  random blocks, parameter moves, routes and swaps.
+- Order in M4: the registry's new columns; the live numbers of modes; the matrix and MPE; the background compiler and the swap with
+  `Executor::retire`; the state file's version 2.
+
+**[ADR-0015](adr/0015-what-drums-and-winds-share.md): what drums and winds share with the piano's engine.** Seven rules for parts that the piano
+does not have, for M7's and M9's ADRs to build on. None of the piano's notes changes.
+
+- New contacts beside the felt (valve, narrow opening, friction, moving wall), each solved within the sample; numbers that change at every
+  sample in small systems, and contacts that wander; travel times exactly as long as the sound's way, with loss and push from one ball of
+  air per head; levels of broad modes fitted together; more than some thirty contacts solved group by group to the joint solve's
+  tolerance; small steps for what is stiff.
+- The accuracy gate (ADR-0003 2.1) judges the average of at least forty runs from now on. Today's single run passes equally good changes in 5
+  to 64 of 100 cases; the new rule passes all of them, and coefficients three bits coarser never.
+- Numbers: a reed on three tubes within 0.2 cent of 768 kHz (one sample late: 1 to 11 cents); of 6000 pairs of drums, at rest and loud, none
+  gains energy (with losses from tables 40% of the loud ones do); 1200 contacts in 7 rounds, 13 at most.
 
 ### ADR-0005 (accepted 2026-12-07): modes driven away from their poles
 
@@ -366,6 +433,285 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### P2: the live set: hammers at rest leave the step, bit for bit (ADR-0003 4.4, items 1 and 2, 7.4) — on `m3/p2` (PR #42)
+
+Most of a piano's hammers rest most of the time, and the step looked at every one of them, every sample. It now goes
+through the *live set*: the hammers that move, and those whose felt a string could reach. A hammer at rest leaves with
+its contacts while a bound shows that none of them can close, and comes back by itself, at a step's start or in the
+middle of a solve. Its contacts' compressions go on being integrated (3.4), and no bit of the step changes, in the
+serial step or in the job path. The file to read is `core/include/pm/junctions/cluster_live.hpp`: its overview has
+what is skipped and why the bits stay, the bound with its proof, and what brings a key back. Branch `m3/p2`, on `main`
+at f335858.
+
+**What it does to the time** (the M2 Pro in use, a load of 17 to 22; double, 48 kHz; before is P3.6's head 6ea817d,
+the two builds' runs interleaved; microseconds a sample, medians of 5 rounds; a sample lasts 20.8):
+
+| Load (`bench/pm_threads`) | One thread | Four threads |
+| --- | --- | --- |
+| 468 strings, 88 hammers at rest | 42.6 → 34.7 | 26.1 → 16.1 |
+| the same with 8 hammers | 34.4 → 33.5 | 15.1 → 14.4 |
+| the same strings, no hammer | 32.6 → 34.1 | 14.5 → 14.2 |
+| a fortissimo chord of 8 keys, its contact samples, 88 hammers | 165.5 → 42.8 | 150.1 → 23.9 |
+| the same with those 8 hammers alone | 40.4 → 43.0 | 21.3 → 21.7 |
+
+So 88 hammers cost what the struck ones cost. The worst block of the chord with 88 hammers on four threads goes from
+808% of its period to 149%, against 135% with its own 8; blocks over their period, from every one to 9 in 100. In
+`pm_bench`: `BM_ProxyIdle/88` 43.6 → 34.5 and `/8` 34.3 → 33.2; `BM_ProxyChord/88/0` 177.7 → 46.8, `/8/0` 43.9 → 45.4
+and `/8/1` 44.6 → 46.7 (the 3 to 5% there are the bounds of hammers caught while the bridge still shakes, about one a
+sample); `BM_PedalLift/1` 11.2 → 8.7 and `BM_StrikeMove/1` 3.10 → 0.86, whose contacts' rows are now made when a loop
+asks for them. The rest of the table stays within its spread. (The table is of the code before the last two rounds'
+fixes below, which add one read of a register a sample; measured again after the second round's, `BM_ProxyIdle/88`
+44.0 → 35.2 and `BM_ProxyChord/88/0` 177.8 → 48.0.)
+
+The whole piano of A5 on one thread (`BM_Piano`, before is `main` at 9d99861): 70.7 → 68.4 at rest and 77.2 → 74.0
+with eight keys ringing. It gains less because only 40 of its 88 keys run their hammers at the host's rate (below).
+
+**The bound**, which 4.4 left to this step. In the frame of a string's bridge end let y = sqrt(2 E) of its modes. A
+step raises y by at most J |w Δ_h| + D |w f̄_h|: the first term is the end's change of speed, the second what an
+engaged damper drags along, and D holds for every damper coefficient, so a moving pedal needs no new certificate. The
+cluster keeps one sum of its rows' motion, and every idle key a number the sum may reach before its contacts' rates
+could close half their gap. So the whole set is watched by a few comparisons a sample, and a certificate, one pass
+over the key's strings, is made for at most one key a sample. Inside the solve the rows' free motion, and then every
+set of forces the solver tries, are held against the same numbers before they are used; a key they would carry past
+joins the solve with the zeros the loops would have left for it.
+
+**Which hammers.** A bank of one mode and one port that hosts nothing, whose contacts are each between it and strings
+no other contact touches, strings hung on a host row and stepped in a `StringLayout`'s run; in a cluster without
+junctions. Everything else stays in the loops, as before. A sub-stepped key is not one of them: its group has its own
+bound since A6 (ADR-0002 6.6), and its strings' idle step is what is left of its cost (below).
+
+**Bit for bit** (Level 0, signed zeros included):
+
+| Check | Result |
+| --- | --- |
+| Random pianos, the live set on against off, every recorded quantity of every sample: restrikes of ringing and detuned keys, catches between samples, impedance changes and pedals at ticks, efforts from outside, states and compressions set by hand | on the final code 4,000 scenes in double (12.0 million samples), 2,000 in float (6.0 million) and 1,000 more whose thread takes and drops flush-to-zero on the way: hammers left the step 181,581 times and came back 118,324 times at a step's start and 77,923 times in the middle of a solve, 23,706 of these in samples that pressed. No bit differs |
+| The exact test beside the bound, at every solve (7.4's "Active lists"): every idle contact as the full loops would have solved it, at the forces the solver tried | the same scenes, and 1,000 whose loops go over everything: no idle contact could close; the closest came to 0.80 of the half gap that its certificate keeps, where 0.6 is promised |
+| T21, its reference with the live set off | 310 runs of the 42 scenes as jobs at 1 to 8 participants, 100 random scenes on threads, 255 runs of several clusters in one job: no difference |
+| Leg B's scene digests against 6ea817d | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs, not in a zero's sign either |
+| The bound itself, strings shaken by random and worst-case bridge motion with a damper at every setting | 500 strings: the end's part reaches 1.0000 of its bound, the damper's 0.84, the cluster's one sum 0.92; the closest contact came to 0.91 of the half gap that its certificate keeps |
+| A resting contact closed within one step, by an effort or by a hammer thrown on a neighbor | 27,106 kicks beside an idle key: 1,763 closed the resting contact in that very sample, and every one was foreseen |
+
+**Verification.** Three adversarial rounds, the third on the second's fixes alone. Round 1 (two reviewers) found the
+set too trusting of its parts: a sub-stepped group's fast cluster built one of its own; modes set by hand or next to
+the Nyquist frequency, a bank made for another rate, and a string edited without its `prepare()` got certificates; and
+the sum of the rows' motion lost small motions once it had grown large. Rounds 2 and 3 found eleven more, all at the
+ends of the number range or in odd use, and none that a piano's string can reach: what was seen in one floating-point
+mode was used in another; in float the bound took T where the kernels take a rounded T / 2, and the first fix of that
+let in a mode 1.6 Hz below the Nyquist frequency whose rounding makes its energy grow; underflows and overflows of
+strings with weights of 1e38 or 1e-35; comparisons that read a subnormal as zero; and `CBString::prepared()` said yes
+after a weight had changed and only the string's bank was prepared. Each has its fix, and its test where a run can
+show it. The false statements the rounds found in the documentation went in one batch each.
+
+**The mutants** ADR-0003 7.4 gave to this step, and three more shapes of the first (`scripts/mutants/run.sh`):
+
+| Mutant | What is wrong | Caught by |
+| --- | --- | --- |
+| M25a | a contact that can close stays out: its gap's floor is not looked at | the random scenes made for it |
+| M25b | the same: the rows' free motion is not looked at | a resting contact closed by an effort |
+| M25c | the same: the forces the solver tries are not looked at | a resting contact closed by a neighbor's hammer |
+| M26 | an idle contact's compression is frozen | the random scenes made for it |
+
+The table's other patches are remade where this step moved their lines; its whole run is in PR #42's text.
+
+Tests, on `main` as of f335858 with this step on top: ctest 989 of 989 (one skipped by design), pytest 913 passed and
+5 skipped.
+
+**Worth a look.** The bound's constants (half the gap kept, a margin of 1.25, rows no faster than 4 m/s) and one
+certificate a sample are my choices; an audited step still goes over everything. T21's reference now runs with the
+live set off, so every T21 run is an on/off run as well. For a contact outside the set `ContactState::free_increment`
+and `half_T_b` keep their last values (`Cluster::contact_live` tells; `complete_idle_contacts()` fills them in for a
+test).
+
+**What is left of a piano at rest.** 48 of the 88 keys are sub-stepped, and their strings' idle step, not their
+hammers, is most of the whole piano's time. That step can be made smaller exactly, too, by the same bound: next, on a
+branch of its own.
+
+### A7, first half: the piano from Python and `pmrender`, and its first renders (ADR-0002 8.4) — on `m3/a7-render` (PR #40)
+
+`uv run pmrender scenes/piano.json --midi piece.mid --out piece.wav` plays a MIDI file on all 88 keys. Built on A5.
+Tier: API, validation written with the code, a fuzz test and one check. The commits: 09d9413, the bindings, the
+renderer and the takes; 221489a, refusals in the scene's words and the fuzz tests; 36712b4, what the check found; and
+this entry.
+
+**What** (`bindings/python/piano.cpp`, `tools/pmtools/render/`, `scenes/`):
+- *`pmcore.PianoF`, `PianoD`* (`Piano` is the audio path's) and *`PianoSpec`*, edited in place from
+  `default_piano_spec`. `render(n, events)` takes MIDI messages with their offsets and gives the two channels after
+  the limiter; asked for them, also the energy balance of every step, what board, network and case each give, and one
+  key's force, compression and energy. A spec the piano cannot be built from raises `ValueError` with the field and
+  the note.
+- *A scene's piano* (`piano.py`): every field of the scene's piano becomes a field of the spec, and a render goes in
+  stretches of 0.1 s. On a terminal it says how far it is.
+- *The scene format*: `keys.hammer_gap_m`, for all keys or one (question 9(b)); `case.modes` at most 256, the engine's
+  own limit (it said 1,024); a count of strings brings its default detunes.
+- *The listening takes* (`piano_demo.py`): ten notes at three velocities, a chord under the pedal, fast repeated
+  notes, the pedals, T19's two files, and Bach's Prelude in C, BWV 846, written out from the score's notes; each as
+  MIDI, WAV, spectrogram and numbers, with an index.
+
+**Choices**, for code review: `--threads` is accepted and says that a piano renders on one thread for now; string
+sleep's switch is accepted and does nothing yet (the sound is the same); telemetry is one value per 0.1 s, not per
+sample.
+
+**The check** (one reviewer, on 221489a). Right: with every field of a scene set at once the spec was the one worked
+out by hand, on all 88 keys; the levels act on the sound as they say, to 2e-9; events land on their samples at the
+edges of blocks and stretches, and those of a file with two tracks, tempo changes and running status on the frames
+worked out by hand, at four rates; threads, forks and errors leave no lock held; 1,017 random scenes gave no crash and
+no sound that is not a number; loudness, peaks and decays come out the same with the reviewer's own code. Found, all
+fixed, those in the code with a test each:
+- *A piano that goes unstable rendered silence* and reported success: the limiter makes 0 of what is not a number
+  before anyone looks. It is an error now, and nothing is written.
+- *`--hq` decimated after the limiter*, whose filter overshot full scale again, by 0.2 dB on a loud chord. The limiter
+  runs last now.
+- *Three things were read wrong without a word*: a scripted `note_on` without a velocity was a release; a data byte
+  above 127 in a MIDI file lost its top bit; the second of two blocks with one name in a scene replaced the first. All
+  three are refused.
+- *Memory*: strings allowed 100,000 partials took 2.2 GB for partials no piano keeps; a row of the table ends now
+  where a piano at 384 kHz would. A segment count near the largest integer crashed Python.
+- *Nothing was said* when a third mic was not heard, or that a string's length can be what a board is refused for.
+- *The index* gave a note's peak of both channels' mean, up to 4 dB below the louder one, and could read a pitch off
+  the hammer's knock; and several descriptions in the schema were out of date (the network has 32 lines, not 16).
+
+**Tests:** `tests/python/test_piano.py` (145 cases): the default scene is the default piano at 44.1, 48 and 96 kHz,
+field by field; each of the scene's 72 fields, changed, changes the spec, or is the one named as not built; events act
+at their samples; the split of a render changes no bit; the parts add up to the output; the command line end to end.
+*Fuzz:* 4,000 random MIDI messages, half of them any bytes, and random scenes: each plays with finite sound and a
+closed energy balance, or is refused with its field. A longer run outside the suite: 350 scenes, and each number of
+the scene alone at the far ends of its range (486 values): no crash, nothing that is not a number, no failed contact
+solve. The full run, with A7's second half already on top: ctest 973 of 973 (one skipped), pytest 916 passed, 5
+skipped.
+
+**Renders to listen to** (`artifacts/m3/piano/` of the worktree `piano-88-keys-57670d`, `INDEX.md` has all numbers; no
+sample reached the limiter, no contact solve failed):
+
+| Take | What | s | LUFS | peak dBFS | worst step | books, J of J thrown |
+| --- | --- | --- | --- | --- | --- | --- |
+| `notes_pp` | ten single notes, A0 to C8, velocity 30 | 40 | -43.9 | -26.0 | 1.1e-14 | 4.3e-16 of 0.02 |
+| `notes_mf` | the same, velocity 75 | 40 | -37.1 | -18.0 | 5.1e-15 | 1.0e-15 of 0.11 |
+| `notes_ff` | the same, velocity 120 | 40 | -29.7 | -10.5 | 5.3e-15 | 2.7e-14 of 0.64 |
+| `chord_pedal` | C major over four octaves under the pedal, three times louder each time | 23 | -27.0 | -3.7 | 4.9e-15 | 1.4e-14 of 0.91 |
+| `repeated` | C2, C4 and C6 repeated 5, 9 and 13 times a second | 22 | -30.3 | -16.2 | 5.6e-15 | 3.6e-14 of 3.05 |
+| `pedals` | one cadence dry, with sustain, with sustain and una corda | 23 | -33.0 | -13.9 | 4.2e-15 | 4.6e-16 of 0.76 |
+| `t19_typical` | the seeded file 'typical' | 33 | -28.1 | -13.4 | 5.5e-15 | 3.6e-14 of 2.55 |
+| `t19_dense` | the seeded file 'dense', the loudest load | 13 | -14.8 | -1.3 | 1.1e-14 | 9.9e-14 of 25.47 |
+| `bach_prelude` | Bach's Prelude in C, whole | 122 | -32.4 | -16.5 | 4.5e-15 | 1.2e-15 of 0.70 |
+| `bach_heavy_board` | the same on a board three times as heavy and as stiff, 9.5 dB more gain | 122 | -29.3 | -13.8 | 3.5e-15 | 2.1e-15 of 0.70 |
+
+**What the numbers say about the sound** (velocity 75, the default piano):
+- *Notes die too fast.* One string of E flat 4 loses 14 dB/s of its fundamental where Weinreich measured about 8; C4
+  loses 26, F4 62. The level of a whole C4 falls by 36 dB in its first second. It is the placeholder board's mobility:
+  with a board three times as heavy and stiff E flat 4 loses 8 dB/s (`bach_heavy_board` is the prelude on that board).
+- *The board pulls the loud part of some fundamentals off pitch*: 14 cents flat at A0 and A2, 8 flat at C4, 6 sharp at
+  A3, by a fit that weighs each moment by its loudness. The strings themselves are in equal temperament. Tuning the
+  instrument as a tuner does belongs to M4.
+- *From C7 up the hammer takes its energy back*: its strings keep 0.2% of the hammer's energy (C4's 59%, C6's 20%),
+  since the contact lasts 1.8 periods of the fundamental, so the top is mostly knock. The hammer table is a
+  placeholder too.
+- *Dampers stop a chord gently*: the dry chords of `pedals` fall by 7 to 12 dB in the first tenth of a second after
+  the keys come up and by 13 to 19 in 0.28 s (the reviewer's measurement).
+- *One partial rings on under its damper*: G1's 8th, 393 Hz, 64 dB below the chord a second after the pedal is up.
+
+These are the placeholder tables' and the stand-in board's doing, not the assembly's: one key alone on that board
+(`BridgeKey`) is the piano's key to the bit. They go to the decisions on a better board and on the hammer.
+
+**Open questions:**
+- *What you hear in them.* The takes are for your ears; the numbers only say that the model kept its energy and how
+  loud, how bright and how long each note is.
+- *`--threads` for a piano* comes with the piano's jobs, after P1.2 to P1.4 (ADR-0003 9.1).
+
+### A5: the piano, all 88 keys on one soundboard, on the serial step (ADR-0002 3.7, 4.3, 6.7, 8.3) — merged as 9d99861 (PR #38)
+
+The parts existed one by one; this step joins them. It begins ahead of string sleep (A4) and of the cheaper hammers
+(ADR-0003's P2) with your OK of 2026-12-22, because an offline render needs no speed. It runs on one thread, with
+every string awake. Tier: physics, adversarial rounds. The commits: 3a0eb33, the piano and its tests; 3f37407, what
+the check's first round found; a7cc57b, what the second did; and this entry.
+
+**What** (`core/include/pm/assemblies/piano*.hpp`, `core/src/piano*.cpp`):
+- *`Piano<T>`*: 88 hammers, 234 strings in two polarizations, 69 dampers, the two-axis bridge on the stand-in board,
+  its high band and network, the case and the control layer, as one coupled step a sample. The strings stand in the
+  order of their bridge rows (ADR-0003 4.2). At 48 kHz 40 keys step at the host rate and 48 in sub-steps.
+- *`PianoSpec`*, the instrument as plain values, and `default_piano_spec`, the placeholder grand.
+- *The strings' data as a table* (`piano_strings.hpp`): every partial's frequency, decay, mass and weights in a row
+  that today's formulas fill, bit for bit what they gave before. A better string model later is another table.
+- *A gap per string* between it and the hammer, 0 by default: a string that hangs 0.1 mm farther is met 50 us later at
+  2 m/s. (The table and the gaps wait for your answer to question 9 of the physics roadmap; a no costs little.)
+- *Playing*: a note-on lifts its damper and throws its hammer at its own sample; a restrike meets the strings where
+  they are; una corda misses the leftmost string of two or three and softens the felt, decided at the throw; a caught
+  hammer lands on the case a sample later and is held until its next throw; dampers follow pedals and release ramps
+  every 32 samples; a key can be held down silently (T9).
+- *Books* of where every joule went, over any stretch of playing.
+
+**Choices**, for code review: strings count from the left, so a triple's centre string is string 1; the key lands on
+its bed at the throw's sample; a pedal's landing speed comes from its position's rate and a travel of 2 cm, at most
+0.15 m/s; the case is late at each mic by its extra distance, a whole number of samples; all sound off also empties
+the case. The output level is no longer one key's: 0.18 of full scale per pascal puts the densest test file, ten-note
+fortissimo chords under the pedal, at -1.3 dBFS, just under the limiter, and one fortissimo C4 at -12.4 dBFS.
+
+**The check**, round 1, three reviewers on 3a0eb33:
+- One wrote the piano's equations again from scratch in Python (bridge geometry, mic integrals, string formulas,
+  dampers, hammers) and played a script with una corda, gaps, restrikes and releases on both: the pressures agree to
+  4e-12 of the peak at 44.1, 48 and 96 kHz, each string's energy to 5e-14 J.
+- One derived the energy balance and computed the energy from the public states: 5.9 million steps of a trill without
+  a drift.
+- One wrote the control layer's rules again and compared: every damper to 1e-15, 26,690 throws, and 32,000 random
+  messages without a differing bit over other splits into blocks.
+
+The defects, all fixed, each with a test that fails without the fix:
+- *A caught hammer was only at rest, not held.* A bass string struck in step with its own swing goes farther than the
+  centimetre between them and threw it off: 14 times in two seconds of C1 at velocity 127. (`BridgeKey` and
+  `StringKey` catch in the same way; the piano does not use their catch, and they are left as they are.)
+- *A board with one mic* gave the second channel the network's other output.
+- *Una corda left out the centre string*: the table lists it first, the piano took the first for the leftmost.
+- *The first audited step after all sound off or a reset* was judged against the rounding of what had been stilled: an
+  error of 1, or 10,000.
+- *A damper on C8*, which the default piano has not, was wider than its string allows, and the piano refused it (found
+  by the scene format's tests).
+- In float the books took the speed of a throw in double: 1e-6 J in 2,353 throws. Seven comments were not true.
+
+Round 2, two reviewers on 3f37407 (one on held hammers and una corda, one on clears, books and all 88 keys): no defect
+in the physics. 1,700 random throws were right in every phase, on one to three strings, at both rates and four sample
+rates, with gaps up to 5 mm; strings swinging 11.6 cm past a held hammer; books closing to 5.7e-14 J of 51 J by a
+ledger of the reviewer's own; 0 of 878 state values different over other splits of a performance on all 88 keys. What
+it found was small, and what was in the code is fixed with a test each:
+- *A state that is not a number* did not show in the books: a maximum passes over a NaN. No input is known to make
+  one.
+- *A piano initialized again without a case* still answered questions about the last one, from memory that was gone.
+- *A key given another count of strings* kept the detunes of the old one: one string left of three was a cent sharp.
+  `set_unison` changes both.
+- *The recording of the case* was left as it was in a piano without one, not silent.
+- *What `reset()` promises* was too good: the same events then differ by up to 1.2e-10 of the peak over a second of
+  fast repeated notes, not by 5e-13.
+
+A probe of the scene's extreme values (A7) found one more: a speed of sound near zero asked for delay lines of
+gigabytes. A case heard more than a second after the board is refused now (`case_delay`).
+
+**Tests** (`tests/cpp/test_piano.cpp`, 26 cases; one in `test_realtime.cpp`):
+- One key in the piano is a `BridgeKey` bit for bit: 9 keys from A0 to C8 in float and double, 0.2 s of the board's
+  and the network's pressure at both mics, the hammer's force and the output. With a damper on it, so that other
+  kernels run, it agrees to 7.1e-14 Pa of 0.73 Pa.
+- T3: half a second on all 88 keys, with pedals, restrikes in flight and on the string, una corda and catches: 3.2e-15
+  at the worst step (the bound is 1e-9); the books close to 6.9e-15 J with 1.55 J thrown; no contact solve failed.
+- The same bits for blocks of 1, 7, 32, 128 and 1,024 samples and random splits (B24), in float and double.
+- All felts of a key measure one hammer to 1.1e-14 m after strikes, misses and catches. A silently held C3 takes 260
+  times the energy of a damped one.
+- No allocation while playing (T5). The file as of 3a0eb33 is clean under ASan and UBSan.
+- CI's first run failed one bound on Linux: the energy a clear leaves behind is the rounding of terms that cancel, and
+  1e-28 of the energy there was had held here only by its sign. It is 3e-24 to 4e-24, and bounded by 1e-20 now.
+- ctest 972 of 972 (release, one skipped by design), pytest 899 passed and 5 skipped, both under the lock with A7's
+  branches on top.
+
+**Benchmarks** (`bench/bench_piano.cpp`, new; M2 Pro, one core, a busy machine, medians of 5): 75 us a sample at rest,
+82 with eight keys ringing, 294 with the energy audit. A sample lasts 20.8 us at 48 kHz: the piano is 3.6 to 4 times
+slower than real time. Nothing is optimized yet: every string steps although most are at rest (A4), and every hammer's
+contact is in the solver although few touch (P2). Its host-rate keys have the shape P2 needs to leave a resting hammer
+out.
+
+**Open questions:**
+- *After a reset the same events give the same sound to rounding* (up to 1.2e-10 of the peak), not to the bit: dampers
+  update the bridge's block in place, and a sub-stepped string is stilled by a sum that cancels. The plug-in's null
+  test (A9) wants an exact one, which the cluster would have to offer.
+- *One partial no damper stops:* G1's 8th has its node under its damper, whose felt is 15 mm wide, and rings on, 64 dB
+  below a chord.
+- Renders: with A7's entry.
+
 ### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — on `m3/p6-7` (PR #35)
 
 P6's measurement sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7 and "Measurements on a quiet machine"),
@@ -445,6 +791,81 @@ nothing to measure). S1's affinity-first claiming is a program of its own, for P
   short one watches the stall detector for half an hour quiet and half an hour beside 8 busy threads, where the full
   one takes an hour each at 0, 4, 8 and 12, so it can only put the rate of false firings below 6 an hour, not 3.
 - Renders: none.
+
+### P6.6: pmcore's keys on threads, `pmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 8b2bc17 (PR #36)
+
+P6's step for Python (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.6), cut from P3.6's branch, whose keys it binds.
+Tier: API, validation written with the code and one check. No code of the core or of the pools changes. The commits:
+f8c4d9e, the code and its tests; c5a5fd8, what the check found; and this entry.
+
+**What** (`bindings/python/`, `tools/pmtools/render/`):
+- *`threads=` on `StringKey` and `BridgeKey`*, float and double, 1 by default. A render's work is shared among the
+  thread that calls it and N - 1 of the key's own. Each key has a pool of its own (`OfflinePool`, `key_pool.hpp`),
+  since Python renders separate keys on threads of its own and a pool has one caller at a time. The workers sleep
+  while the key does not render. `key.threads` and `key.pool_stats` say what a key uses and what its threads did.
+- *A render in blocks.* The executor's contract wants a block around the jobs, and a render has none of its own, so
+  `render()` makes blocks of 1,024 samples. The calling thread's quality of service is raised to its workers' for the
+  length of the call.
+- *`pmrender --threads N`*, 1 by default until the piano (A7; decision 6(a)). `pmcore.performance_cluster_cores()`
+  reads the count that default will become.
+- *Forks.* The fork guard is installed as the module is imported. In a child of `fork()`, a key made before it
+  renders on its caller alone, with the same bits, and a key made there has threads of its own. The keys' and the
+  case's lock was a `std::mutex`: one that a rendering thread held at the fork stayed locked in the child for ever,
+  and the child hung on its next call. The lock is one atomic word now, which says both that it is held and in which
+  process (`fork_lock.hpp`), so the child refuses such an object with a `RuntimeError` and uses any other. And no
+  lock changes hands while `fork()` copies the process (below).
+
+**Choices**, for code review: the case (`CaseNoise`) gets the same lock, though the plan names the keys only, since it
+hung in the same way; `pool_stats` was not in the plan, and is what lets a test say that other threads took part; the
+Python fork tests run on Linux alone in CI, as the plan has it, and by hand here.
+
+**Level 0:** every array of every render, compared as bytes, at 2, 4 and 8 threads against one: the four key types at
+the host rate and with 4 sub-steps, audited and not, renders of 0 to 1,500 samples around the block's length with
+strikes between them. The units of work add up to the same number at every count. `pmrender`'s WAV and telemetry are
+the same files at `--threads` 1, 2, 4 and 8. A forked child's renders are the parent's.
+
+**The check** (one reviewer, on f8c4d9e): 45,345 arrays of 897 random keys at 2 to 16 threads equal to one thread's, a
+key at 64; `threads=1` gives the parent commit's digest at its speed; 600 keys destroyed right after a render and 120
+constructors that throw, clean under AddressSanitizer; the lock clean under ThreadSanitizer. Two defects, both fixed:
+- *A child could get half a key* (macOS). `fork()` copies the memory there while the other threads run on, so a render
+  that ended meanwhile could leave the child the lock's "free" with the key's memory from before its last samples: in
+  up to 2% of the forks that landed there the child rendered wrong samples or a key that refuses every render, on one
+  thread too, and `main` did so before. The lock has a gate now (`pthread_atfork`): the forking thread shuts it, waits
+  the few instructions until nobody is in it, and a lock is taken or given back only in the gate. A test in C++ puts
+  the lock and what it guards far apart in the address space (`tests/cpp/test_fork_lock.cpp`): 261 of 450 children found
+  two moments mixed without the gate; none with it, nor in 12,000 forks more.
+- *A render past 2,147,482,624 samples on several threads never ended*: the sum of the blocks overflowed.
+
+It also found three wrong versions that every test passed (no work ever shared, the caller's quality of service not
+raised, a `std::mutex` in `BridgeKey`) and a dozen texts, corrected. Ten wrong versions fail a test each now.
+
+**Tests:** ctest (dev) 944/944 (2 more than P3.6), 0 warnings; pytest 749 passed, 5 skipped (29 more, and the three
+fork tests, which macOS skips and CI's Linux jobs run). Two Python threads on one threaded key get the serial result,
+and on two keys each its own; other Python threads run while a key renders on its three. A child forked while three
+threads render a key on four threads, one on the bridge and the case refuses all three, nine calls of nine, and
+renders an idle one of each.
+
+**Report-only numbers** (`bench/render_threads.py`; M2 Pro, a load of 2.6 to 4.6): microseconds a sample, the median of
+5 rounds of 5 s of audio, and the CPU time of all threads for it.
+
+| Key | 1 thread | 2 | 4 | 8 | CPU at 4 |
+| --- | --- | --- | --- | --- | --- |
+| a string key, C4, one string | 0.20 | 0.46 | 0.70 | 1.57 | 2.8 |
+| the same with three strings | 0.49 | 0.73 | 1.16 | 1.74 | 4.7 |
+| the same with 4 sub-steps | 1.31 | 1.51 | 1.73 | 2.51 | 6.9 |
+| the key on the bridge, C4 | 2.89 | 2.79 | 3.45 | 3.95 | 13.5 |
+| the same with 4 sub-steps | 3.98 | 3.74 | 4.12 | 4.89 | 16.0 |
+
+- One key has too little work a sample for its joins: two threads save 3 to 6% on the bridge, everything else gets
+  slower. The threads are for the piano.
+- *`ParkWait`'s parks* in production: up to 4 threads, a thread gave its core up 0 to 1.3 times in a block of 1,024
+  samples, with 8 threads 0.6 to 7.8 times. Nearly every wait of a render ends while it still spins.
+
+**Open questions and what to watch:**
+- *One atomic word does not lend priority.* A thread that waits for a key held by a thread of a lower class does not
+  raise it, as macOS's mutex would. A threaded render raises itself; a render on one thread does not.
+- *`pmrender`'s default count* is A7's, with the first piano to measure it on.
+- Renders: none (P6.6 adds no sound).
 
 ### P6.5: the plug-in's worker pool (ADR-0003 5.4 to 5.6, 5.8; P6's plan) — merged as 98f7e7d (PR #33)
 
@@ -1269,6 +1690,24 @@ different instruments and uses", in language that "sounds like a human written t
   for the float kernels); DESIGN.md L230 (the board's modes overlap from about 310 Hz with the
   stand-in's values, not 1.5 kHz) and L535 (300 board and case modes; the case bank is not coupled).
 
+### CI: a pull request of documents alone leaves the Macs out (2026-12-23) — on `ci/docs-skip-macs`
+
+GitHub had too few Macs on 23 December ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience
+longer queue times"): Mac jobs waited 33 to 45 minutes, and then many got none. At 11:28 thirteen of them were queued for
+five pull requests, four of these for two that change nothing but ADRs.
+
+- **The change** (`.github/workflows/ci.yml` only). A first job, `changes`, lists the files that a pull request changes, from
+  its merge commit, and prints them. If all of them lie under `docs/` or are Markdown files at the top, the four Mac jobs
+  are skipped: build-test (macos-arm64), macos-pools, python (macos-15) and plugins (macos). Any other file, and any doubt,
+  means that they run: a merge commit that is not of this very head, an empty list, an error in the job itself. A push to
+  `main` and the nightly run everything as before, and the Linux jobs run always, since they check the documents too.
+- **How.** A job's condition cannot look at its matrix, so three of the Mac entries are jobs of their own now, with the
+  steps of the Linux job before them (a YAML alias, not a copy). The names of the checks are the same.
+- **The check.** The decision's script on small made-up repositories: documents alone skip; a code file beside them, a code
+  file moved into `docs/`, a Markdown file in another folder, no change at all, another head, no merge commit, a push and the
+  nightly do not. actionlint passes. On GitHub, two trial pull requests,
+  closed since: two documents (#47), the four Mac jobs skipped; the same and a line in `config.hpp` (#48), all four queued.
+
 ### CI: the ASan job on two runners (2026-12-21; your decision of that day, open question 30) — merged as 299d4e5 (PR #21)
 
 CI's `sanitizers` job (Debug ASan on ubuntu-24.04: 4 vCPUs, 16 GB) ran every test on one runner and
@@ -1928,6 +2367,56 @@ c5b41b1 changes tests only.
   only if it shows the same `Cluster<T>` objects, or if `RecordPlan` becomes generic over the
   cluster type.
 - Renders: none (P3.1 adds no sound).
+
+### Documentation pass 2: the control layer, the parameter tables, the solver, the limiter, the SIMD layer, the plugin's state, and the analysis and FEM tools, to `docs/CODE-DOCS.md` — on `docs/older-files` (PR #39)
+
+The older files that the plan's sessions do not have in hand this week, comments only:
+- `core/include/pm/control/`: `midi.hpp`, `curves.hpp`, `control_spec.hpp`, `control_layer.hpp`;
+- `core/include/pm/engine/`: `params.hpp`, `piano_params.hpp`; `la/dense.hpp`; `output/safety_limiter.hpp`; `simd/simd.hpp`;
+- `plugin/common/state.hpp` and `.cpp`;
+- `tools/pmtools/` without `render/`: `analysis/` (`features.py`, `plots.py`, `t9.py`, `substep_table.py`), `fem/` (`board_standin.py`,
+  `standin_tables.py`) and the packages' `__init__.py`;
+- `tests/cpp/approx_util.hpp`, whose header block clang-format had run together, and two comments in the board stand-in's tests.
+
+Each has the header block, an overview that teaches, banners, and a doc on every type, member and function. The labels of the M3 gap list
+("spec map B12") are gone from them: they name the thing, and cite ADR-0002 8.3's row where the decision is written down. Two writers; four
+independent readers then checked every statement, about 1,400 in all, against the code, the tests and the ADRs, deriving the formulas and
+computing the numbers again. They found about 100 to change, and all are in.
+
+**What the pass corrected** (old comments that were not true to the code):
+- `safety_limiter.hpp`: `peak_over` is the input's peak only where it is above 0 (a block whose one excess is a NaN leaves it 0).
+- `dense.hpp`: `lu_factor` refuses a column of zeros or a NaN, not a matrix "singular to working precision": a nearly singular one passes.
+- `simd.hpp`: widening is exact but for a subnormal float under flush-to-zero, which reads as zero.
+- `control_layer.hpp`: `set_pedal_curve` with a smoothing time of 0 jumps to the pedal's target, and `reset()` leaves a damper partly lifted where
+  the lift curve is above 0 at rest; `control_spec.hpp`: a control tick falls between a note-on and its throw unless the queue of delayed events
+  overflows.
+- `features.py`: `contact_duration` counts nothing after a longer gap, which need not be a later strike (a loud blow on a bass string often touches
+  twice); `substep_table.py`: no key takes its sub-steps from the table yet, and the table's test measures the top octave alone.
+- `approx_util.hpp`: `within()` holds to the rounding of its own sums.
+
+**A defect found by it, fixed in a commit of its own**: `pmtools.analysis.t9` took energies without strings, shape (0, samples), for silence, so
+T9's damped half would have passed on them. They are refused now, and a test holds it.
+
+**The tests' coverage loops** (asked for by the pools' session after PR #33's first CI run). The threaded cases run the jobs they plan, and then
+more until their workers have had their part. Five test files gave up after 20 times the planned jobs, which on a busy runner can pass before a
+worker gets a core at all; `test_mutants.cpp` had been mended with a time. Now all of them use one class, `tests/cpp/coverage_loop.hpp`: it
+gives up only when 20 times the jobs *and* 2 s (10 s under ThreadSanitizer) are spent. No case plans more or fewer jobs, and none waits the
+time out when it passes.
+
+**Evidence**: `scripts/docs_check.py` gives OK for every documented file (no code token changed); clang-format, ruff and the docs' widths are
+clean; ctest 945 of 945, pytest 749 passed, 5 skipped. The five tests also ran at background priority on the efficiency cores, beside a load of 25: they pass.
+
+**For a later cleanup** (code, so not in this pass):
+- `la/dense.hpp` has no unit test of its own: only its users' tests hold it.
+- `plots.py`: the color bar says "dB (re max)", but its numbers are absolute levels.
+- `board_standin.py`: `high_band_resistance()` is called by nothing (`build_board` repeats the formula); a bridge without a key raises an
+  IndexError, and one with a single key on one segment gives NaN, where the C++ `validate()` refuses both; `Modes.freq_hz` is the undamped
+  frequency where the engine takes it for the damped one (0.087 cent).
+- `pmcore.cpp`, `substep.hpp` and `substep_table.hpp` call the sub-step table's bands octaves; the last two are 8 to 12 and 12 to 16 kHz.
+- `plugin/piano/piano_plugin.cpp`: its header block, run together by clang-format as `approx_util.hpp`'s was (told the pools' session).
+
+**Left without the standard's header**: `assemblies/`, `core/src/`'s files of the board stand-in, the case bank, the dampers, the tables and the
+synthetic board, `tools/pmtools/render/` (the piano's session has them in hand), `version.hpp` and `.cpp`.
 
 ### Documentation pass 1: the core files P3.3 builds on, to `docs/CODE-DOCS.md` — merged as eaa8e8e (PR #14)
 
@@ -3867,7 +4356,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
 
 Renders: none (the range form adds no sound).
 
-### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — on `m3/p3-6` (PR #34)
+### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — merged as 38d15c4 (PR #34)
 
 P3's last sub-step (`artifacts/m3/p3/P3-plan.md`, its P3.6), cut from P3.5's branch while its CI ran, `main` at
 bebaa7c and P6.5's branch at 0047d01 (PR #33) merged since. Tier: the exit check, one full run. Nothing in the core
@@ -11042,11 +11531,13 @@ ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 revi
 
 **Answered on 2026-12-01** (ADR-0001 section 10): accepting ADR-0001 as written settles 3-7,
 9, 15 and 16 as implemented; 2, 10, 11, 12 and 18 are answered below; 14 was answered
-before. Still open: 1 (M4), 8 and 13 (M10), 17 (hardware) and 19; 20 (new) is answered
-below.
+before. Still open: 8 and 13 (M10), 17 (hardware) and 19; 20 (new) is answered
+below. Question 1 was answered on 2026-12-23 (ADR-0013).
 
-1. **Tuning (your requirement: flexible and configurable).** Tuning comes in M4 (DESIGN.md
-   "Tuning"), and you asked that it be flexible and configurable:
+1. **Tuning (your requirement: flexible and configurable).** *Answered on 2026-12-23: ADR-0013, every
+   question as recommended. The default is the tuner's: A4 = 440, equal temperament, octaves
+   stretched by the strings' own inharmonicity, each key right as it sounds on the board.* Tuning
+   comes in M4 (DESIGN.md "Tuning"), and you asked that it be flexible and configurable:
    - Piano: an A4 reference; equal and non-equal temperaments in a chosen key; Scala
      .scl/.kbm for microtonal scales and keyboard maps; an MTS-ESP client; optional
      tune-by-partial for stretch.
@@ -11618,6 +12109,10 @@ below.
       serial engine's bits. Its one check, four reviewers, found defects in the code this time (threads that never
       came back after a render or a device change, two ways to end a host's process), all fixed. The setting
       is read at a prepare or while it plays, as a second setting says (your decision). PR #33.
+    - **P6.6 built on 2026-12-22** on `m3/p6-6` (its entry under M3, above): `threads=` on pmcore's keys and
+      `pmrender --threads`, 1 by default until A7, the same bytes at every count. Its one check found two defects,
+      both fixed: a child of `fork()` that could get a key half rendered (`main` had it too), and a render of more than
+      2,147,482,624 samples that never ended. PR #36.
     - **P6.7's program built on 2026-12-22** on `m3/p6-7` (its entry under M3, above): the pools under a live host,
       hours long if need be, and the script that runs the night. It changes no engine code. Its one check, one
       reviewer, found two measurements that did not measure what they said, both mended. The numbers wait for the
@@ -11631,8 +12126,9 @@ below.
 
 ## What M4 needs (recorded now)
 
-- The tuning system from open question 1:
+- The tuning system from open question 1, as ADR-0013 has it since 2026-12-23:
   - temperaments with a chosen tonic, Scala .scl/.kbm, and MTS-ESP
   - per-instrument tuning for piano keys, unison strings and drum heads
   - tune-by-partial stretch, and compensation for the bridge's effect on pitch
-  - all of it through the existing tension-for-target-partial solve at control rate
+  - all of it through the existing tension-for-target-partial solve
+- Parameters, live changes, the modulation matrix and the plan's swap as in ADR-0014.

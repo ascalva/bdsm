@@ -31,10 +31,10 @@
 // results never depend on how many run it, who runs which unit, or when they arrive.
 //
 // The pools that implement this interface are the front ends': pools/'s RealtimePool, for the plugin, and
-// OfflinePool, for pmrender and pmcore (block_pool.hpp; no front end runs them yet: the P6 plan's P6.5 and
-// P6.6), and the tests' own (tests/cpp/test_pool.hpp; tests/cpp/job_fixture.hpp's SpinHarness). The
-// executor's part is small: hand each participant the job, and know when no worker can still be
-// inside it. Its life cycle, per block of audio:
+// OfflinePool, for pmrender and pmcore (block_pool.hpp; bindings/python/key_pool.hpp gives each key one),
+// and the tests' own (tests/cpp/test_pool.hpp; tests/cpp/job_fixture.hpp's SpinHarness). The executor's
+// part is small: hand each participant the job, and know when no worker can still be inside it. Its life
+// cycle, per block of audio:
 //
 //   thread       call                 what it does
 //   audio        begin_block(id, P)   opens the block; may wake parked workers (P > 1 and a worker

@@ -226,7 +226,7 @@ def test_layouts_that_leave_a_segment_without_a_key_are_rejected():
 
 
 def test_mode_count_lowest_mode_and_density(cpp, ref):
-    # DESIGN.md L223: 200-300 modes up to about 1.5 kHz (the draft's stand-in had 182).
+    # ADR-0002 8.3, row B18: 200-300 modes up to about 1.5 kHz (the draft's stand-in had 182).
     n = len(cpp["freq_hz"])
     assert 200 <= n <= 300
     # The crown lifts the lowest mode above A0 (27.5 Hz): measured 36.4 Hz.
