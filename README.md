@@ -46,6 +46,23 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
 - pluginval and auval find an AU only through the system's component registry, so CI's
   `plugins` job installs the AU on its runner and runs `auval -v aumu Pmpn Pmen` and
   pluginval on it. Locally only the VST3 is validated.
+- Threads: the plugin can share its work among several threads. How many is your setting, not
+  the project's: the `threads` entry of `PM Piano.settings`, which is `auto` (the default: as
+  many as this machine should give, and no more than each block needs), `off`, or a number
+  from 2 to 8. The file is in `~/Library/Application Support/PM Engine/` on macOS and in
+  `~/.config/PM Engine/` on Linux. Until the editor sets it, write it by hand:
+
+  ```xml
+  <PROPERTIES><VALUE name="threads" val="off"/></PROPERTIES>
+  ```
+
+  The plugin reads it whenever a host prepares it to play, and never writes it. If you want
+  a change to count at once, add `<VALUE name="threads_read" val="live"/>` beside it: the
+  plugin then also looks at the file twice a second while it plays. Fewer threads, or back
+  up to as many as it had, apply from the next block on; more than that wait until the host
+  prepares it again. The environment variables `PM_PIANO_THREADS` and
+  `PM_PIANO_THREADS_READ` come before the file. The count changes how long a block takes,
+  never a sample of the sound.
 - RealtimeSanitizer: `plugins-rtsan` (upstream clang 20 or newer as both C and C++
   compiler, for example `CC=/opt/homebrew/opt/llvm/bin/clang
   CXX=/opt/homebrew/opt/llvm/bin/clang++`) builds the tests but no plugin binaries, and
