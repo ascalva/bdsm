@@ -3,9 +3,9 @@
 //            process() gives with an executor bound.
 // INVARIANT: a performance through jobs has the serial performance's bits (Level 0, signed zeros included):
 //            both channels, every recording, every state of the piano and its energy books, after every call,
-//            whatever the threads do and however many there are; no process() call allocates or frees on
-//            any of its threads; the binding refuses what it cannot take, and no call of it leaves a piano
-//            that sounds different.
+//            whatever the threads do and however many there are; no process() call allocates on any of its
+//            threads, or frees on a worker's; the binding refuses what it cannot take, and no call of it
+//            leaves a piano that sounds different.
 // ENFORCED:  test: this file, in the default test run; the cases with threads carry the label tsan and run
 //            alone, under a watchdog, and CI runs them under ThreadSanitizer too.
 // SEE:       test_assembly_process.cpp (the same check of the one-key assemblies); test_piano.cpp (whether
@@ -84,7 +84,7 @@ At cc(std::int64_t t, int controller, int value) {
 /// The controllers it uses.
 constexpr int kSustain = 64, kSostenuto = 66, kUnaCorda = 67, kAllSoundOff = 120;
 
-/// The twelve keys of most cases. At 48 kHz those from 61 up run in sub-steps, those from 90 up have no
+/// The twelve keys of most cases. At 48 kHz those from 55 up run in sub-steps, those from 90 up have no
 /// damper; 21 has one string, 36 two, the rest three.
 constexpr std::initializer_list<int> kTwelve = {21, 36, 48, 55, 60, 64, 67, 72, 84, 91, 100, 108};
 /// How long performance() is [samples].
@@ -378,12 +378,21 @@ Covered lockstep(Twin<T>& a, Twin<T>& b, pm::rt::Executor& ex, int max_cap, cons
   return cov;
 }
 
-/// The lockstep of the performance() on `spec` through `ex` waiting as Wait says: the whole performance, then
-/// reset() and its first 400 samples again. `spec` says how many threads the job path has room for.
+/// The piano of `spec` as a plug-in or a render has it today: without a job path.
+std::unique_ptr<pm::PianoSpec> serial_of(const pm::PianoSpec& spec) {
+  auto s = std::make_unique<pm::PianoSpec>(spec);
+  s->max_participants = 0;
+  s->board_ranges = {};
+  return s;
+}
+
+/// The lockstep of the performance() on `spec` through `ex` waiting as Wait says, beside the same piano
+/// without a job path: the whole performance, then reset() and its first 400 samples again. `spec` says how
+/// many threads the job path has room for.
 template <class T, class Wait, class Tick>
 void play(const pm::PianoSpec& spec, pm::rt::Executor& ex, int max_cap, std::uint64_t seed, Tick&& tick) {
   constexpr int kAgain = 400;
-  Twin<T> a(spec, kPerformance + kAgain);
+  Twin<T> a(*serial_of(spec), kPerformance + kAgain);
   Twin<T> b(spec, kPerformance + kAgain);
   REQUIRE(b->template bind_executor<Wait>(ex) == pm::Status::ok);
   const pm::ClusterPlan& plan = b->cluster().job_plan();
@@ -416,8 +425,9 @@ void play(const pm::PianoSpec& spec, pm::rt::Executor& ex, int max_cap, std::uin
 // Claim: a performance through jobs has the serial piano's bits with one thread doing all the work, whatever
 // path it takes: the serial executor under SerialSync (no atomics at all) and under SpinWait, and an executor
 // of eight whose other seven never come (the caller claims every unit itself, the output unit last). With the
-// board whole and split into ranges of its modes and ports; and with a piano that has no network, no case, no
-// pickups and one mic, where the output unit has less to do. Method: play(), float and double. Exact.
+// board whole and split into ranges of its modes and ports; with a piano that has no network, no case, no
+// pickups and one mic, where the output unit has less to do; and with one built for the most threads there
+// can be. Method: play(), float and double. Exact.
 TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, one thread", "[piano][job]",
                    float, double) {
   using pm::rt::SerialSync;
@@ -435,6 +445,9 @@ TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, one 
   bare->pickups = false;
   bare->board.mic_count = 1;
   play<TestType, SpinWait>(*bare, lone, 8, 15, none);
+  constexpr int kMost = pm::rt::JobPlan::kMaxParticipants;
+  pmtest::job::LoneExecutor most(kMost);
+  play<TestType, SpinWait>(*piano_of(kTwelve, kMost), most, kMost, 16, none);
 }
 
 // Claim: the same with threads, at every number of them from 2 to 8 (4 under ThreadSanitizer; never more than
@@ -442,8 +455,8 @@ TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, one 
 // units and between them, claiming in another order. No race (ThreadSanitizer), no hang (the watchdog). At
 // odd counts the caller flushes subnormals to zero, which the workers take from it; at even ones the board is
 // split. The workers took units, and one of them the output unit; none allocated or freed inside a block.
-// When the piano is built again and when it goes, the pool's workers have left the last job. Method: play(),
-// float and double, the workers under a probe. Exact.
+// When the piano goes, the pool's workers have left the last job. Method: play(), float and double, the
+// workers under a probe. Exact.
 TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, several threads",
                    "[piano][job][tsan]", float, double) {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
@@ -499,8 +512,8 @@ TEST_CASE("a performance through jobs has the serial piano's bits, waits that pa
 }
 
 // Claim: the whole piano too: 88 keys, the pedal down, ten of them struck at velocity 127 at one sample,
-// which is the most that the engine is asked to step at once, and the case the measurements time. Method:
-// lockstep() of 1,000 samples at four threads (or the cores there are), the board split in fours. Exact.
+// a chord as large as two hands play. Method: lockstep() of 1,000 samples at four threads (or the cores there
+// are), the board split in fours. Exact.
 TEST_CASE("all 88 keys through jobs have the serial piano's bits", "[piano][job][tsan]") {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
   const int P = std::min(4, pmtest::pool::max_spin_p());
@@ -512,7 +525,7 @@ TEST_CASE("all 88 keys through jobs have the serial piano's bits", "[piano][job]
   Pool pool(o);
   pmtest::Watchdog wd("the whole piano through jobs", [&pool](std::FILE* f) { pool.dump(f); });
   const auto spec = piano_of({}, P, {4, 4});
-  Twin<double> a(*spec, kSamples);
+  Twin<double> a(*serial_of(*spec), kSamples);
   Twin<double> b(*spec, kSamples);
   REQUIRE(b->template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
   std::vector<At> script = {cc(0, kSustain, 127)};
@@ -553,7 +566,7 @@ TEST_CASE("binding a piano: refusals, the cap, a call outside a block, unbinding
   }
   constexpr int kSamples = 400;
   const auto spec = piano_of({60, 84}, 4);
-  Twin<double> a(*spec, kSamples);
+  Twin<double> a(*serial_of(*spec), kSamples);
   Twin<double> b(*spec, kSamples);
   CHECK(b->bind_executor<SpinWait>(big) == pm::Status::invalid_argument);
   CHECK(b->bind_executor<SerialSync>(lone) == pm::Status::invalid_argument);
@@ -565,6 +578,11 @@ TEST_CASE("binding a piano: refusals, the cap, a call outside a block, unbinding
   CHECK(b->set_job_participants(5) == pm::Status::invalid_argument);
   CHECK(b->set_job_participants(3) == pm::Status::ok);
   CHECK(b->job_participants() == 3);
+  REQUIRE(lone.begin_block(1, 4) == pm::Status::ok);
+  b->process(nullptr, 0, nullptr, nullptr, 32);
+  lone.end_block();
+  CHECK(lone.last_participants() == 3);  // the cap is the job's
+  b->reset();
   REQUIRE(b->bind_executor<SerialSync>(serial) == pm::Status::ok);
   CHECK(b->job_participants() == 1);
 
@@ -596,7 +614,7 @@ TEST_CASE("binding a piano: refusals, the cap, a call outside a block, unbinding
   CHECK(step(30, true) == 0);
   REQUIRE(b->bind_executor<SerialSync>(serial) == pm::Status::ok);
   CHECK(step(30, true) > 0);
-  a.build(*spec);
+  a.build(*serial_of(*spec));
   b.build(*spec);  // while bound: init() lets go of the executor first
   CHECK_FALSE(b->executor_bound());
   CHECK(step(50, true) == 0);
@@ -653,9 +671,146 @@ TEST_CASE("a piano whose init() failed holds no executor", "[piano][job]") {
   }
 }
 
+// Claim: the same where init() refuses the spec: nothing is built, and still the piano is not ready and holds
+// no executor, which may then go, and so may the last arena. Method: a bound, sounding piano; a spec refused
+// by itself (its gain), by the case's (a sample rate of its own) or by the strings' table (one row short),
+// through both forms of init(); the executor's quiesce() calls counted, the last arena freed.
+TEST_CASE("a piano whose init() refused its spec holds no executor", "[piano][job]") {
+  using Double = pm::Piano<double>;
+  const auto spec = piano_of({60, 84}, 4);
+  enum class Bad { gain, table };
+  for (const Bad bad : {Bad::gain, Bad::table}) {
+    INFO("refused: " << (bad == Bad::gain ? "the output's gain" : "a table with a row too few"));
+    pmtest::job::LoneExecutor lone(4);
+    auto arena = std::make_unique<pm::HeapArena>(Double::required_bytes(*spec));
+    auto piano = std::make_unique<Double>();
+    REQUIRE(piano->init(*arena, *spec) == pm::Status::ok);
+    REQUIRE(piano->bind_executor<pm::rt::SpinWait>(lone) == pm::Status::ok);
+    CHECK(piano->set_job_participants(2) == pm::Status::ok);
+    REQUIRE(lone.begin_block(1, 4) == pm::Status::ok);
+    piano->process(nullptr, 0, nullptr, nullptr, 64);
+    lone.end_block();
+    const int before = lone.quiesces();
+    auto wrong = std::make_unique<pm::PianoSpec>(*spec);
+    pm::HeapArena room(Double::required_bytes(*spec));
+    if (bad == Bad::gain) {
+      wrong->output_gain = -1.0;
+      CHECK(piano->init(room, *wrong) == pm::Status::invalid_argument);
+    } else {
+      pm::HeapArena table_arena(pm::PianoStringTable::required_bytes(*spec));
+      pm::PianoStringTable table;
+      REQUIRE(pm::make_piano_strings(*piano_of({60}, 4), table_arena, table) == pm::Status::ok);
+      CHECK(piano->init(room, *spec, table) == pm::Status::invalid_argument);
+    }
+    arena.reset();
+    CHECK_FALSE(piano->ready());
+    CHECK_FALSE(piano->executor_bound());
+    CHECK(piano->job_participants() == 1);
+    CHECK(piano->set_job_participants(1) == pm::Status::not_ready);
+    CHECK(lone.quiesces() > before);
+    const int let_go = lone.quiesces();
+    piano.reset();
+    CHECK(lone.quiesces() == let_go);  // the executor might have been gone
+  }
+}
+
+// Claim: with threads, a refused init() waits until no worker is inside the last job, so that the arena it
+// ran in may go. Method: fifty times, a piano of two keys plays a block on the test pool, whose workers are
+// made late on purpose, is refused a spec, and its arena is freed at once. Under ThreadSanitizer or
+// AddressSanitizer a late worker's look at it fails the run.
+TEST_CASE("a refused init() waits for the pool's workers", "[piano][job][tsan]") {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  const int P = std::min(4, pmtest::pool::max_spin_p());
+  if (P < 2) SKIP("one core: no worker to run beside the caller");
+  typename Pool::Options o;
+  o.workers = P - 1;
+  o.controls = pmtest::pool::all_controls(970);
+  Pool pool(o);
+  pmtest::Watchdog wd("a refused init()", [&pool](std::FILE* f) { pool.dump(f); });
+  const auto spec = piano_of({60, 84}, P, {4, 4});
+  auto wrong = std::make_unique<pm::PianoSpec>(*spec);
+  wrong->output_gain = -1.0;
+  auto piano = std::make_unique<pm::Piano<double>>();
+  for (std::uint64_t i = 0; i < 50; ++i) {
+    wd.tick();
+    auto arena = std::make_unique<pm::HeapArena>(pm::Piano<double>::required_bytes(*spec));
+    REQUIRE(piano->init(*arena, *spec) == pm::Status::ok);
+    REQUIRE(piano->template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+    REQUIRE(pool.begin_block(i + 1, P) == pm::Status::ok);
+    piano->process(nullptr, 0, nullptr, nullptr, 40);
+    pool.end_block();
+    REQUIRE(piano->last_job_status() == pm::Status::ok);
+    pm::HeapArena none(64);
+    REQUIRE(piano->init(none, *wrong) == pm::Status::invalid_argument);
+    REQUIRE(pool.quiesced());
+    arena.reset();
+  }
+}
+
+namespace {
+
+/// The lone executor, but it takes only every other job.
+class FickleExecutor final : public pm::rt::Executor {
+ public:
+  int ran = 0, refused = 0;  ///< jobs
+  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override {
+    return lone_.max_participants();
+  }
+  [[nodiscard]] pm::Status begin_block(std::uint64_t id, int p) noexcept PM_NONBLOCKING override {
+    return lone_.begin_block(id, p);
+  }
+  void end_block() noexcept PM_NONBLOCKING override { lone_.end_block(); }
+  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int p) noexcept PM_NONBLOCKING override {
+    if ((ran + refused) % 2 == 1) {
+      ++refused;
+      return pm::Status::not_ready;
+    }
+    ++ran;
+    return lone_.run(job, p);
+  }
+  void quiesce() noexcept override { lone_.quiesce(); }
+
+ private:
+  pmtest::job::LoneExecutor lone_{4};
+};
+
+}  // namespace
+
+// Claim: a call in which any job was refused says so, though its last job ran, and has the serial bits all
+// the same: the refused job's samples ran serially. Method: an executor that refuses every other job; calls
+// of one to three jobs beside a serial twin.
+TEST_CASE("a job refused inside a process() call is not hidden by the next", "[piano][job]") {
+  constexpr int kSamples = 640;
+  const auto spec = piano_of({60, 84}, 4);
+  FickleExecutor ex;
+  Twin<double> a(*serial_of(*spec), kSamples);
+  Twin<double> b(*spec, kSamples);
+  REQUIRE(b->bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+  const std::vector<At> script = {on(0, 60, 100), on(5, 84, 100), on(200, 60, 90), off(350, 84)};
+  Asked all;
+  all.recordings = (1U << kRecordings) - 1U;
+  all.note = 60;
+  int hidden = 0;  // calls with a refusal before a job that ran
+  for (std::size_t at = 0; at < kSamples; at += 40) {
+    const int refused = ex.refused, jobs = ex.ran + ex.refused;
+    REQUIRE(ex.begin_block(at + 1, 4) == pm::Status::ok);
+    a.call<true>(script, at, 40, all);
+    b.call<true>(script, at, 40, all);
+    ex.end_block();
+    INFO("the call at " << at << ": " << ex.ran + ex.refused - jobs << " jobs, " << ex.refused - refused
+                        << " refused");
+    REQUIRE(first_difference(a, b).empty());
+    REQUIRE(own_state(*a.piano) == own_state(*b.piano));
+    CHECK(b->last_job_status() == (ex.refused > refused ? pm::Status::not_ready : pm::Status::ok));
+    hidden += ex.refused > refused && (ex.ran + ex.refused) % 2 == 1 ? 1 : 0;
+  }
+  CHECK(hidden > 0);
+}
+
 // Claim: a spec's job path is refused by name where it cannot be, and costs no memory where it is not asked
-// for. Method: the bounds of max_participants and board_ranges, each just inside and just outside; the bytes
-// of a piano with and without; what init() used against what required_bytes() said.
+// for; required_bytes() counts what it carves, to the byte: what a piano has to spare is the same with a job
+// path and without. Method: the bounds of max_participants and board_ranges, each just inside and just
+// outside; the bytes of a piano with and without; what init() used against what required_bytes() said.
 TEST_CASE("the job path in a piano's spec: its bounds and its memory", "[piano][job]") {
   const auto name_of = [](const pm::PianoSpec& s) {
     const char* f = pm::invalid_field(s);
@@ -675,7 +830,7 @@ TEST_CASE("the job path in a piano's spec: its bounds and its memory", "[piano][
     CHECK(name_of(*spec) == "board_ranges");
   }
   spec->board_ranges = {};
-  std::size_t last = 0;
+  std::size_t last = 0, spare = 0;
   for (const int p : {0, 1, 8}) {
     spec->max_participants = p;
     const std::size_t bytes = pm::Piano<double>::required_bytes(*spec);
@@ -685,6 +840,8 @@ TEST_CASE("the job path in a piano's spec: its bounds and its memory", "[piano][
     pm::HeapArena arena(bytes);
     auto piano = std::make_unique<pm::Piano<double>>();
     REQUIRE(piano->init(arena, *spec) == pm::Status::ok);
-    CHECK(arena.used() <= bytes);
+    REQUIRE(arena.used() <= bytes);
+    if (p == 0) spare = bytes - arena.used();
+    CHECK(bytes - arena.used() == spare);
   }
 }
