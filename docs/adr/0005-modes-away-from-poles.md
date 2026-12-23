@@ -26,6 +26,8 @@
   A second check found one more (minor): two sentences of the physics roadmap's section 6 that the
   acceptance had made wrong, fixed there (12.8). On 2026-12-23 ADR-0006 answered what Q5 had left
   open (section 11).
+- Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0015: 4.1 (the role *together*, for tables
+  whose modes overlap) and 7.5 (retunes and morphs).
 - Date: 2026-12-07; accepted 2026-12-07
 - Scope: what a pole-matched mode gets wrong away from its poles; one exactness anchor per
   physical mode role (resonance, static), the bilinear design for the synthetic role, and the
@@ -779,7 +781,7 @@ carry the resonance.**
 | The M2 lumped board | broadband (heavily damped) | plain pole matching (ADR-0001 2.3), 2.0-2.2% too mobile | — | accepted 2026-12-01 (ADR-0001 section 10); kept by Q6 |
 | Hammers (rigid bodies) | — | none: $\Omega = \Sigma = 0$ is exact relative to a trapezoidal mass (its mobility carries the drive's own warp, $u/\tan u$: 0.907 at 8 kHz at 48 kHz) | — | — |
 | Case modes and their contact ports | struck by the action's impactors | plain until M10's case table names their roles (today's case bank is a placeholder; its ports are not analysed here) | — | M10 |
-| Bores (M9: fitted pole-residue pairs) | at resonance (reed) and quasi-statically | open | — | M9's ADR, with this rule |
+| Bores (M9: fitted pole-residue pairs), and any table whose modes overlap | at resonance (reed) and quasi-statically | *together* (2026-12-23, ADR-0015 section 5): all levels, a resistance and an inertance are fitted once to the table, none negative; the poles stay bit for bit | exact: held in the fit | ADR-0015, your answer to its question 2 |
 
 A mode carries one anchor. ADR-0004 Q10's factors apply to resonance-role modes; a static-role
 mode keeps plain weights. A mode given both would be $1/\cos^2x$ too compliant statically and
@@ -896,6 +898,8 @@ C2-C8, computed from `theory/out/p4_bending_tails.json` A. The loss range at 44.
   static compliance and $C_\text{res}$ 0.01-8.9%; the MA-R spring is indefinite there too (16 of
   32), so MA-R+ applies (`engine/out/static_correction.txt`). The segments leave the board's path
   when ADR-0004 Q1's ports land.
+- **Amended 2026-12-23: the live board.** There the spring's share above 10 kHz is carried by the give
+  modes (ADR-0012 3.3).
 
 ### 4.4 The board's in-plane modes and ADR-0004 Q8
 
@@ -1641,6 +1645,12 @@ and overflow, and $\delta$ and $c_q$ are the pole design's values before that on
 (`engine/migration.txt` 3).
 
 ### 7.5 Control-rate changes
+
+**Amended 2026-12-23 by ADR-0013 and ADR-0014 (not built yet).** A live retune takes the
+anchor at the hammer anew at each strike and leaves the weights at the bridge as the plan
+has them (ADR-0013 6.2). A morph rebuilds nothing while the sound runs: it goes through
+versions prepared in the background (ADR-0014 4.6), each with its spring and its projection
+as described below.
 
 The gains depend on $x_n$. A Tier B change of a mode's frequency (M4's retunes, a wood morph)
 recomputes its anchor, about one design per mode (14.6 ns); a static-role mode's $m'$ moves with it,

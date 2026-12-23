@@ -5,9 +5,11 @@
 // The property. Level 0 (ADR-0003 2.1): every output, state, audit and double intermediate of a job is the
 // serial step's, bit for bit, signed zeros included, whatever the participant count P, the cap of each job,
 // the preferred owners (the row maps), the segmentation into blocks and jobs and the order participants
-// arrive in. The serial step itself stays as it was before P3 (the plan's question 3), so the reference here
-// is the step from before P3, and a change to job-only code on the paths the library's scenes take shows here
-// at every P, P = 1 through the serial executor included. An assembly scene's process() calls each write into
+// arrive in. The reference is the serial step with the live set off (ADR-0003 4.4; driver.hpp's
+// ReferenceStepper): every bank, port and contact in every sample, the step of the time before P3 and P2. The
+// candidates leave the live set on, as it is by default, so a run compares the hammers at rest as well as the
+// jobs, and a change to job-only code on the paths the library's scenes take shows here at every P, P = 1
+// through the serial executor included. An assembly scene's process() calls each write into
 // buffers, and report to an observer, that the call before them did not have (the scene's begin_call(), the
 // candidate's adapters), so bound hooks that kept a former call's show too.
 //
