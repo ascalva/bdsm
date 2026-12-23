@@ -147,7 +147,9 @@
 // sum_n fa_n v_n + fb_n q_n over K free sub-steps), and the K-step response to a unit change of vhat
 // (rq, rv); per interior port: the response's displacement after each sub-step (Y) and its end flow
 // (R), and the predicate's bound W_i = sqrt(sum_n w_in^2 / m_n); per string: sum m c^2, x_r and the
-// slow record's constants; and the audit's weights (rho, qd).
+// slow record's constants; and the audit's weights (rho, qd). A key that may be quiet has the idle path's
+// tables a second time, in blocks laid out as its short pass reads them, and once for two strings that have
+// the same (substep_quiet.hpp, cluster_quiet.hpp).
 //
 // Why A_n^K is formed in double from the sub-step's own map (ADR-0002 6.6). Stored in float32, A^K
 // moves a mode's decay rate by up to 0.04% on C7's partials and 0.28% on a 100 Hz mode with a 30 s
@@ -224,17 +226,18 @@
 // the fast cluster and builds the tables (cluster_substep.hpp: substep_check, substep_prepare). Then
 // per host step the host's step() drives the group (substep_begin, the passes, substep_commit); at a
 // control tick its host update service commits a string's damper or retune into the tables. The
-// group holds data only. Memory: the tables are spans of two blocks init() carves (block_, in double;
-// tblock_, the snapshot, in T); the group object, its fast cluster and their parts are the caller's
+// group holds data only. Memory: the tables are spans of three blocks init() carves (block_, in double;
+// tblock_, the snapshot, in T; qblock_, the quiet path's); the group object, its fast cluster and their parts
+// are the caller's
 // and must outlive the host's use of them. Threads: one at a time, the host's, or in a job of the host the
 // participant that runs the group's unit (cluster_job.hpp).
 //
 // Not here: the per-step algorithm, the "can close within the step" predicate, the passes, the
 // superposition and the energy audit (cluster_substep.hpp); the idle passes over the modes
-// (substep_idle.hpp); the selection rule and its measured table (substep_table.hpp); the contact
-// law and its solve (contact.hpp; cluster.hpp); the Craig-Bampton string and its dashpot's
-// elimination (cb_string.hpp); how a key builds its group (string_key.hpp, bridge_key.hpp,
-// key_chord.hpp).
+// (substep_idle.hpp); the short path of a key that nothing touches (cluster_quiet.hpp, substep_quiet.hpp);
+// the selection rule and its measured table (substep_table.hpp); the contact law and its solve (contact.hpp;
+// cluster.hpp); the Craig-Bampton string and its dashpot's elimination (cb_string.hpp); how a key builds its
+// group (string_key.hpp, bridge_key.hpp, key_chord.hpp).
 
 #include <cmath>
 #include <cstddef>
@@ -244,6 +247,7 @@
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
 #include "pm/junctions/contact.hpp"
+#include "pm/junctions/substep_quiet.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/rt/arena.hpp"
 
@@ -324,39 +328,77 @@ struct SubstepString {
   /// The active path's tables (rq, rv, rho, qd, Y, R) wait for the next run: a commit made them stale
   /// (substep_dash_commit), and the first run after it rebuilds them (substep_response).
   bool stale = false;
-  /// xnext and pj hold the next idle relation's sums, formed by an engaged idle commit's pass; a run,
-  /// a commit or a state set directly clears it.
+  /// xnext and pj hold the next idle relation's sums, formed by an engaged idle commit's pass or by a quiet
+  /// one's; a run, a commit or a state set directly clears it.
   bool cached = false;
+  /// The last idle commit was a running dashpot's: its sums were formed on lanes, not as chains (the order
+  /// e_rel is summed in: Cluster::quiet_settle).
+  bool lanes = false;
+
+  // -- The quiet path (cluster_quiet.hpp) -------------------------------------------------------------------
+  // What a quiet host step reads and writes of the string stands together, from here to pj: its key is one of
+  // some fifty, each visited once a step from the second-level cache.
+  int cport = 0;  ///< the interior port its contacts are on (0 if it has none)
+  int twin = -1;  ///< the group string whose tables are its own, bit for bit (its other plane), or -1
+  /// Its tables in blocks (QuietHead, then substep_quiet.hpp's), or its twin's; nullptr: it has none, and its
+  /// group is never quiet.
+  const double* quiet = nullptr;
+  /// While the group is quiet, where a quiet step finds the string (Cluster::quiet_arm): its fast bank's q
+  /// and v (a block column's base), its own record, and psi at cport.
+  T* fast_q = nullptr;
+  T* fast_v = nullptr;
+  CBBoundary* fast_bd = nullptr;
+  double cpsi = 0.0;
+  double fast_h = 0.0;  ///< half a sub-step, as the fast bank holds it [s]
+  /// What the group last saw of its fast string's bank (cluster_substep.hpp), its counts of edits
+  /// (ModalBank::edits_) at prepare() or the group's last look, and of the coefficients the tables were made
+  /// from (ModalBank::coeffs_): a state set on the bank since then is taken at the next step's start
+  /// (Cluster::substep_look), a retune at the string's next commit (Cluster::substep_retune).
+  std::uint32_t edits = 0;
+  std::uint32_t coeffs = 0;
+  /// The last host step's R0^(K) while slow.R0 is already the coming one's (SubstepGroup::ahead_) [N].
+  double r0_was = 0.0;
 
   // -- The slow record and the step state -------------------------------------------------------------------
   /// The slow record: the boundary at the host rate, on the host's row (the host cluster's
   /// StringSlot points at it). T is the host's step; m_bb and k_bb the fast string's M_bb and K_bb;
   /// schur_mass S; residual_mass set to S as well (nothing reads it on a slow record); Z = Z^(K);
-  /// R0 = R0^(K) of the current host step; u_b, v_b, v_b_now the boundary's state.
+  /// R0 = R0^(K) of the current host step (after a quiet commit already the coming step's: r0_was); u_b, v_b,
+  /// v_b_now the boundary's state.
   CBBoundary slow;
-  double mc2 = 0.0;  ///< sum_n m_n c_n^2 = M_bb - S [kg]
-  /// x_r [kg]: the change of the K sub-steps' beta-flow change per unit change of vhat (the hybrid
-  /// relation's term): the per-mode formula, or with an engaged dashpot the coupled one.
-  double xr = 0.0;
-  /// Audit: the unit response's dissipation, sum_n sum_j tau d_n rbar_n,j^2 (d_n the mode's damping
-  /// 2 Sigma_n m_n [kg/s], rbar_n,j its mean velocity in sub-step j per unit change of vhat), plus an
-  /// engaged dashpot's tau c sum_j rbd_j^2 [kg]: dv^2 qd is the superposition's own dissipation [J].
-  double qd = 0.0;
   /// The held flow of the committed step [m/s]: the flow the modes are held relative to between host
   /// steps (v_n + c_n vhat is their velocity).
   double vhat = 0.0;
   double vhat_prev = 0.0;  ///< the held flow of the step before [m/s]: the extrapolation 2 vhat - vhat_prev
-  double vrun = 0.0;       ///< the held flow of the current run [m/s] (its jump was vrun - vhat)
-  double vjudged = 0.0;    ///< the flow the current run was last judged at: the latest host solve's vhat
-  /// The modal energy at the last node in the held frame, sum_n (m_n v_n^2 + k_n q_n^2) / 2 [J] (v,
-  /// not v + c vhat): the predicate's E.
-  double e_rel = 0.0;
-  double flowb0 = 0.0;  ///< the beta flow X just after the run's jump: X_jumped [kg m/s]
+  /// x_r [kg]: the change of the K sub-steps' beta-flow change per unit change of vhat (the hybrid
+  /// relation's term): the per-mode formula, or with an engaged dashpot the coupled one.
+  double xr = 0.0;
+  double psid = 0.0;  ///< psi_d, the constraint mode's shape at the dashpot port
+  /// The committed dashpot (the overview's "A damper"; none without a dashpot port, dport -1): the string's
+  /// port, c, g and G_d at its last commit or prepare(), and the fast step's terms (f0, s) of the current
+  /// sub-step. The fast cluster's dashpot terms, admittance entries and the string's reaction run on it (its
+  /// DashSlot), never on the string's own record.
+  CBDashpot dash;
   /// The run's sum over its sub-steps of sum_i psi_i e_i, solved and known efforts [N] (eacc / K is
   /// E); after an engaged idle commit, psi_d times the sum of its K dashpot efforts (telemetry).
   double eacc = 0.0;
-  double drun = 0.0;   ///< audit: the run's modal dissipation, its bank's over the K sub-steps [J]
-  double cross = 0.0;  ///< audit: sum_n sum_j rho_n,j vbar_n,j over the run [kg m/s]: 2 dv cross [J]
+  /// fa . v + fb . q of the state the last idle commit stored [kg m/s] (valid while cached).
+  double xnext = 0.0;
+  double pj[kMaxSteps] = {};  ///< p_j = Phi_j . x at the last node [m/s] (valid while cached)
+
+  double mc2 = 0.0;  ///< sum_n m_n c_n^2 = M_bb - S [kg]
+  /// Audit: the unit response's dissipation, sum_n sum_j tau d_n rbar_n,j^2 (d_n the mode's damping
+  /// 2 Sigma_n m_n [kg/s], rbar_n,j its mean velocity in sub-step j per unit change of vhat), plus an
+  /// engaged dashpot's tau c sum_j rbd_j^2 [kg]: dv^2 qd is the superposition's own dissipation [J].
+  double qd = 0.0;
+  double vrun = 0.0;     ///< the held flow of the current run [m/s] (its jump was vrun - vhat)
+  double vjudged = 0.0;  ///< the flow the current run was last judged at: the latest host solve's vhat
+  /// The modal energy at the last node in the held frame, sum_n (m_n v_n^2 + k_n q_n^2) / 2 [J] (v,
+  /// not v + c vhat): the predicate's E. Not kept while the group is quiet (Cluster::quiet_settle).
+  double e_rel = 0.0;
+  double flowb0 = 0.0;  ///< the beta flow X just after the run's jump: X_jumped [kg m/s]
+  double drun = 0.0;    ///< audit: the run's modal dissipation, its bank's over the K sub-steps [J]
+  double cross = 0.0;   ///< audit: sum_n sum_j rho_n,j vbar_n,j over the run [kg m/s]: 2 dv cross [J]
   /// The predicate's bound per interior port, W_i = sqrt(sum_n w_in^2 / m_n) [1/sqrt(kg)]:
   /// |sum_n w_in v_n| <= W_i sqrt(sum_n m_n v_n^2) (Cauchy-Schwarz).
   double W[kMaxPorts] = {};
@@ -383,18 +425,14 @@ struct SubstepString {
   std::span<T> q0, v0;     ///< the fast bank's state at the step's start, in T: a rerun restores it
 
   // -- The dashpot ------------------------------------------------------------------------------------------
-  // A dashpot on the fast string (the overview's "A damper"; its flags with the indices above, which
-  // every pass reads). Without one (dport -1) none of this is read.
-  /// The committed record: the string's port, c, g and G_d at its last commit or prepare(), and the
-  /// fast step's terms (f0, s) of the current sub-step. The fast cluster's dashpot terms, admittance
-  /// entries and the string's reaction run on it (its DashSlot), never on the string's own record.
-  CBDashpot dash;
-  double psid = 0.0;   ///< psi_d, the constraint mode's shape at the dashpot port
+  // A dashpot on the fast string (the overview's "A damper"; its flags, the committed record and psi_d with
+  // the fields above, which every pass reads). Without one (dport -1) none of this is read.
   double ydd = 0.0;    ///< Y0(d, d) of the fast bank, at tau [m/(N s)]
   double xr0 = 0.0;    ///< x_r without the dashpot: the per-mode formula [kg]
   double dterm = 0.0;  ///< the predicate's sqrt(T c / 2) |psi_d| [sqrt(kg)] (0 unless engaged)
-  /// fa . v + fb . q of the state the last engaged idle commit stored [kg m/s] (valid while cached).
-  double xnext = 0.0;
+  /// The quiet key's certificate: how much sqrt(2 E) may grow per host step and unit of the held flow's size
+  /// through the dashpot [sqrt(kg)] (Cluster::quiet_certify); a dterm above it asks for a new one.
+  double drag = 0.0;
   double ddrun = 0.0;          ///< audit: the run's dashpot dissipation, tau c sum_j fbar_run,j^2 [J]
   double dcross = 0.0;         ///< audit: tau c sum_j fbar_run,j rbd_j [kg m/s]: 2 dv dcross [J]
   double ell[kMaxSteps] = {};  ///< ell_m = a . A^m beta, m < K [m/(N s)]
@@ -406,7 +444,6 @@ struct SubstepString {
   double er[kMaxSteps] = {};  ///< e_r,j: the unit response's efforts, at the committed c [kg/s]
   /// The unit response's mean flow at d in sub-step j, s_j (1 - g Y_dd) / 2 (dimensionless).
   double rbd[kMaxSteps] = {};
-  double pj[kMaxSteps] = {};   ///< p_j = Phi_j . x at the last node [m/s] (valid while cached)
   std::span<double> phq, phv;  ///< Phi_j per mode, its q and v parts: K rows of N (row j from j N)
   std::span<double> uq, uv;    ///< U_j per mode, its q and v parts: K rows of N
   /// The committed record's G' row, the fast string's reaction's (the fast cluster's StringSlot::G
@@ -417,13 +454,9 @@ struct SubstepString {
   double G0[kMaxPorts] = {};  ///< the G row without the dashpot (above)
 
   // -- What the group last saw, and whose entry it is -------------------------------------------------------
-  // What the group last saw of its fast string (cluster_substep.hpp), after the fields above: the
-  // bank's edit count at prepare() or the group's last look (a state set on the bank since then is
-  // taken at the next step's start: Cluster::substep_look), and what the tables were built from,
-  // the bank's coefficient count and psi (M_bb and K_bb: the slow record's), which each commit
-  // compares with the string's (a retune rebuilds them: Cluster::substep_retune).
-  std::uint32_t edits = 0;     ///< the bank's edit count (ModalBank::edits_) when the group last looked
-  std::uint32_t coeffs = 0;    ///< the bank's coefficient count (ModalBank::coeffs_) of the tables
+  // What the tables were built from beside the bank's coefficients (coeffs, above): psi (M_bb and K_bb: the
+  // slow record's), which each commit compares with the string's (a retune rebuilds them:
+  // Cluster::substep_retune).
   double psi[kMaxPorts] = {};  ///< the psi row of the tables (0 past the ports)
   /// The known efforts on its interior ports for the current host step [N] (Cluster's
   /// external_string_effort, on the host or the fast cluster), which every sub-step of every run
@@ -480,9 +513,25 @@ struct SubstepContact {
   double w_jump[kMaxTerms] = {};  ///< |coeff| W_i sqrt(sum m c^2) (dimensionless): times the jump
   double c_psi[kMaxTerms] = {};   ///< coeff psi_i (dimensionless): times vhat, the constraint mode's rate
   /// The step's flow-independent part of the rate bound [m/s]: the rigid bodies' terms plus
-  /// sum_t w_abs_t sqrt(2 E) (Cluster::substep_bound_base).
+  /// sum_t w_abs_t sqrt(2 E) (Cluster::substep_bound_base). Not formed while the group is quiet.
   double rate0 = 0.0;
 };
+
+/// The sums over the modes that a quiet string's K dashpot efforts take, ahead of its tables' blocks
+/// (SubstepString::quiet): SubstepString's pij, ku and ell, the first K of each, close together. All zero
+/// without a dashpot port. Here, where each begins in the head, and the head's length.
+struct QuietHead {
+  static constexpr int kSteps = substep_detail::kQuietMaxSteps;  ///< K at most of a quiet key
+  static constexpr int kPij = 0;                                 ///< Phi_j . (0, -c), j < K
+  static constexpr int kKu = kSteps;                             ///< kappa_j, j < K
+  static constexpr int kEll = 2 * kSteps;                        ///< ell_m, m < K - 1
+  /// Doubles from the head to the blocks: whole cache lines, so that the blocks start on one (as each head
+  /// does: Cluster::quiet_tables).
+  static constexpr std::size_t kDoubles = 24;
+};
+static_assert(static_cast<std::size_t>(3 * QuietHead::kSteps) <= QuietHead::kDoubles &&
+                  QuietHead::kDoubles * sizeof(double) % Arena::kAlign == 0,
+              "the blocks follow the head on a cache line");
 
 /// What one group's commit gives its host's step (Cluster::substep_commit_group), for the host to add in
 /// group order (Cluster::substep_book): the audit's terms (audited steps; else zeros), and whether the
@@ -563,9 +612,9 @@ class SubstepGroup {
     const auto k = static_cast<std::size_t>(substeps);
     const auto d = static_cast<std::size_t>(dashpot_modes);
     // Per mode 10 + K doubles (c, A^K's four, fa, fb, rq, rv, vscr; rho's K), 4 K more on a dashpot
-    // string (Phi_j and U_j); the snapshot's q0 and v0 in T.
+    // string (Phi_j and U_j); the snapshot's q0 and v0 in T; the quiet path's blocks.
     return Arena::bytes_for<double>(n * (10 + k) + 4 * k * d) + 2 * Arena::bytes_for<T>(n) +
-           2 * Arena::kAlign;
+           Arena::bytes_for<double>(quiet_capacity(n, substeps, d)) + 2 * Arena::kAlign;
   }
 
   /// Carve the tables for `total_modes` modes (the sum of the fast strings' modes) at
@@ -592,6 +641,8 @@ class SubstepGroup {
     total_modes_ = n_str_ = n_con_ = 0;
     block_ = {};
     tblock_ = {};
+    qblock_ = {};
+    quiet_ = quiet_able_ = quiet_wake_ = behind_ = ahead_ = false;
     for (SubstepString<T>& s : str_) s = SubstepString<T>{};
     for (SubstepContact& c : con_) c = SubstepContact{};
     runs_ = max_runs_ = 0;
@@ -603,16 +654,18 @@ class SubstepGroup {
     if (fast == nullptr || substeps < 1 || substeps > kMaxSubsteps || total_modes < 1 || dashpot_modes < 0 ||
         dashpot_modes > total_modes)
       return Status::invalid_argument;
-    // 4. The two blocks, as required_bytes counts them; an arena too small fails an allocation
+    // 4. The three blocks, as required_bytes counts them; an arena too small fails an allocation
     //    (failed() stays set): forget the partial carving.
     const auto n = static_cast<std::size_t>(total_modes);
     const auto k = static_cast<std::size_t>(substeps);
     const auto d = static_cast<std::size_t>(dashpot_modes);
     block_ = arena.alloc<double>(n * (10 + k) + 4 * k * d);
     tblock_ = arena.alloc<T>(2 * n);
+    qblock_ = arena.alloc<double>(quiet_capacity(n, substeps, d));
     if (arena.failed()) {
       block_ = {};
       tblock_ = {};
+      qblock_ = {};
       return Status::out_of_memory;
     }
     // 5. The fast cluster and the sizes: initialized() from here on.
@@ -639,13 +692,17 @@ class SubstepGroup {
   /// The host cluster that holds the group (from its prepare() until its init(), or a prepare() that
   /// fails because the fast cluster's own refuses: Cluster::add_substep_group), or nullptr.
   [[nodiscard]] const Cluster<T>* holder() const noexcept { return holder_; }
-  /// Group string s (0 <= s < strings()): its slow record, tables and step state, read-only.
+  /// Group string s (0 <= s < strings()): its slow record, tables and step state, read-only. After a quiet
+  /// commit slow.R0 is the coming step's already (relation() has the last one's) and e_rel an earlier step's.
   [[nodiscard]] const SubstepString<T>& string(int s) const noexcept { return str_[s]; }
   /// The host-rate impedance Z^(K) of group string s [kg/s] (ADR-0002 6.4).
   [[nodiscard]] double impedance(int s) const noexcept { return str_[s].slow.Z; }
   /// Gamma = -x_r / T of group string s [kg/s]: the mean base force per unit change of vhat
   /// (ADR-0002 6.4; T the host's step).
   [[nodiscard]] double gamma(int s) const noexcept { return -str_[s].xr / str_[s].slow.T; }
+  /// R0^(K) of group string s at the last host step [N]: its row's free reaction with the contact forces
+  /// zero. (Its slow record may hold the coming step's already: SubstepGroup::ahead_.)
+  [[nodiscard]] double relation(int s) const noexcept { return ahead_ ? str_[s].r0_was : str_[s].slow.R0; }
 
   // =========================================================================================================
   // Telemetry: the last host step and the totals since init()
@@ -678,7 +735,7 @@ class SubstepGroup {
   [[nodiscard]] int contact_substeps(int c) const noexcept { return con_[c].on_substeps; }
   /// Contact c's last run (telemetry and tests): its force per sub-step, its node compressions and
   /// the motion its fast solve predicted, which the acceptance judges superposed onto
-  /// string(s).vjudged.
+  /// string(s).vjudged. (The predicate's part rate0 is of the last step that asked it: none while quiet.)
   [[nodiscard]] const SubstepContact& run_contact(int c) const noexcept { return con_[c]; }
   /// Whether group string s's dashpot runs: the fast cluster's view of it, as of the string's last
   /// commit (Cluster::stage_string_update) or prepare() (the overview's committed record).
@@ -696,7 +753,24 @@ class SubstepGroup {
   /// Whether the explicit reference is on (set_explicit_reference).
   [[nodiscard]] bool explicit_reference() const noexcept { return explicit_; }
 
+  /// Whether the group is quiet: a certificate says that none of its contacts can close, and its host steps
+  /// take the short path (cluster_quiet.hpp). Telemetry.
+  [[nodiscard]] bool quiet() const noexcept { return quiet_; }
+
  private:
+  static constexpr std::size_t kQuietLine = Arena::kAlign / sizeof(double);  ///< doubles of a cache line
+  /// Doubles of the quiet path's blocks for n modes in all, d of them on strings with a dashpot port, at K
+  /// sub-steps: a head per string and its modes rounded up to whole blocks, and to whole cache lines. None in
+  /// float, and none past the quiet pass's K: such a group is never quiet.
+  static constexpr std::size_t quiet_capacity(std::size_t n, int K, std::size_t d) noexcept {
+    if (!std::is_same_v<T, double> || K > substep_detail::kQuietMaxSteps || n == 0) return 0;
+    constexpr std::size_t S = kMaxStrings;
+    constexpr std::size_t round = (static_cast<std::size_t>(substep_detail::kIdleLanes) - 1) * S;
+    const auto fixed = static_cast<std::size_t>(substep_detail::quiet_columns(K, false));
+    const auto dash = static_cast<std::size_t>(substep_detail::quiet_columns(K, true)) - fixed;
+    return S * (QuietHead::kDoubles + kQuietLine) + fixed * (n + round) + (d > 0 ? dash * (d + round) : 0);
+  }
+
   // =========================================================================================================
   // State: the data members (the host Cluster reads and writes them: cluster_substep.hpp)
   // =========================================================================================================
@@ -710,6 +784,44 @@ class SubstepGroup {
   int total_modes_ = 0;         ///< the modes init() carved the tables for
   int n_str_ = 0;               ///< strings in the list (str_[0, n_str_))
   int n_con_ = 0;               ///< contacts: the fast cluster's, as of prepare()
+
+  // -- The quiet path (cluster_quiet.hpp) -------------------------------------------------------------------
+  bool quiet_ = false;       ///< the group is quiet: its certificate holds
+  bool quiet_able_ = false;  ///< every string has its blocks, so that it may be (prepare(), a retune)
+  std::uint64_t quiet_rounding_ = 0;  ///< the rounding mode they were made in (rt::kFpRounding)
+  /// Something ended the certificate or could have: a contact above its floor, a retune, a damper pressed
+  /// harder than it allowed for. The next host step looks.
+  bool quiet_wake_ = false;
+  /// Quiet commits have run since the last quiet_settle: the strings' e_rel, their banks' stored flows and
+  /// the contacts' rates are of an earlier step.
+  bool behind_ = false;
+  /// The last commit was a quiet one, which formed the coming host step's relations as well (the strings'
+  /// slow.R0), and nothing they come from has changed since: no damper's commit, no boundary moved. The
+  /// coming step's begin then has nothing to do.
+  bool ahead_ = false;
+  /// The certificate: it holds while the host's live_motion_ stays at or below motion_end_ [m/s], until step
+  /// step_end_ (its live_steps_), and while each contact's compression is at or below its floor [m]; past
+  /// motion_renew_ it is worth renewing, and none is tried before step retry_.
+  double motion_end_ = 0.0;
+  double motion_renew_ = 0.0;
+  std::uint64_t step_end_ = 0;
+  std::uint64_t retry_ = 0;
+  double floor_[kMaxContacts] = {};
+  std::uint32_t bank_edits_[kMaxBanks] = {};  ///< each rigid body's edit count at the last look
+  T* body_q_[kMaxBanks] = {};                 ///< each rigid body's q, while quiet (Cluster::quiet_arm)
+  const T* body_v_[kMaxBanks] = {};           ///< and its v
+  /// The contacts' rows as a quiet commit takes them (Cluster::quiet_tables): their terms in the row's order,
+  /// each one's coefficient and whose displacement it is, group string `from` or rigid body -1 - from.
+  struct QuietTerm {
+    double coeff = 0.0;
+    int from = 0;
+  };
+  static constexpr int kQuietTerms = SubstepContact::kMaxTerms + kMaxBanks;  ///< at most in a quiet row
+  QuietTerm quiet_terms_[kMaxContacts][kQuietTerms];
+  int quiet_n_terms_[kMaxContacts] = {};
+  std::span<double> qblock_;  ///< the strings' heads and blocks (Cluster::quiet_tables)
+
+  // -- The strings, the contacts and their tables -----------------------------------------------------------
   /// The entries: [0, n_str_) the list; past it, kept entries (the held state of strings the group
   /// had) and unused ones (Cluster::substep_entry).
   SubstepString<T> str_[kMaxStrings];

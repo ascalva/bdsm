@@ -1,0 +1,12 @@
+--- a/core/include/pm/junctions/cluster_substep.hpp
++++ b/core/include/pm/junctions/cluster_substep.hpp
+@@ -732,8 +732,7 @@
+   // 2. The tables built from the old c are void: the active path's wait for the next run. (So is a relation
+   //    that a quiet commit formed ahead.)
+   st.stale = true;
+-  st.cached = false;
+-  quiet_take_back(g);
++  st.cached = false;  // M28: the relation formed ahead stands over a damper's commit
+   // 3. Engaged: the unit response's efforts (a unit change of vhat: the jump through pij, and 2 psi_d
+   //    in each s), their mean flows at d, and x_r with their part; the predicate's term.
+   double xr = st.xr0;

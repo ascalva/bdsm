@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -552,8 +552,8 @@
+@@ -555,8 +555,8 @@
        case JobStep::start:
          // H0, before anything of the sample: an assembly takes its energy before step() (and before
          // a tick's host update, which may book parametric work).

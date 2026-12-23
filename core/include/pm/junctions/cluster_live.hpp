@@ -176,8 +176,8 @@
 //   after the contacts'      live_end           live_motion_, the idle tails, whether each live hammer rests
 //     own tails
 //
-// The step calls them where it has a key at all (live_admit_forces: an idle one); without one its lists stay
-// over everything, as build_live_set leaves them.
+// The step calls them where it has a key or a sub-stepped group (live_admit_forces: an idle key); without
+// either its lists stay over everything, as build_live_set leaves them.
 //
 // The lists (StepLists) hold the indices of the live set's banks, ports and contacts in increasing order, so
 // that every sum over them keeps its order (ADR-0003 2.2); they are rebuilt when a key leaves or returns. An
@@ -189,9 +189,10 @@
 // increment, and its end compression at the forces being judged. The bound is right if none of them could
 // close and every start rate is the last end rate.
 //
-// Not here: the step, the solver and the records (cluster.hpp); the sub-stepped keys' own bound
-// (cluster_substep.hpp); idle tails run by the rows' owners (ADR-0003 4.3's S2, its step P4: live_tails takes
-// a range of keys for it); strings that sleep (ADR-0002 3, its step A4: not built).
+// Not here: the step, the solver and the records (cluster.hpp); the sub-stepped keys, whose own short path
+// goes by the same sum of the rows' motion (cluster_quiet.hpp); idle tails run by the rows' owners (ADR-0003
+// 4.3's S2, its step P4: live_tails takes a range of keys for it); strings that sleep (ADR-0002 3, its step
+// A4: not built).
 
 #include <bit>
 #include <cmath>
@@ -370,11 +371,9 @@ void Cluster<T>::live_lists() noexcept PM_NONBLOCKING {
 // Per sample: a key's certificate
 // ===========================================================================================================
 
-/// The constants of the bound for one string term (LiveReach): W_t of its port, and the growth
-/// max(J, D / kLiveFlowShare) of its string's y per unit of |w| times the rows' motion (the overview's "The
-/// certificate"). Also whether the string's energy can only fall by itself, which the bound rests on.
-/// Whatever a mode's stored c_q and delta are, its step is the trapezoidal rule's for some mode
-/// (mode_design.hpp's table), the one with
+/// Whether a mode's energy can only fall by itself, which every bound of a string's motion rests on. Whatever
+/// a mode's stored c_q and delta are, its step is the trapezoidal rule's for some mode (mode_design.hpp's
+/// table), the one with
 ///
 ///   a = 1 - delta / 2 - c_q T / 4 = m / (T S),     stiffness / mass = c_q / (T a),     S = 1 / y0,
 ///
@@ -385,8 +384,26 @@ void Cluster<T>::live_lists() noexcept PM_NONBLOCKING {
 /// the Nyquist frequency grow. At 48 kHz in float y grew in kLiveSteps steps by 1% at the most 15 Hz below
 /// it, where kLeastA draws the line, by 8% 5 Hz below it, and sixfold 1.6 Hz below it; in double the line is
 /// less than a thousandth of a hertz away.) A mode set by hand to anything else never lets its key leave, nor
-/// may a mode without a stiffness, nor a bank made for another rate than the cluster's, nor numbers so small
-/// that a product of the test or of the bound loses digits, or is flushed.
+/// may a mode without a stiffness, nor numbers so small that a product of the test loses digits, or is
+/// flushed. A NaN fails it. `step_s` is that T; the other arguments as the bank stores them, c_q and delta
+/// with their own signs.
+template <class T>
+bool Cluster<T>::live_mode_passive(double mass, double k, double c_q, double delta, double y0,
+                                   double step_s) noexcept PM_NONBLOCKING {
+  constexpr double kLeastA = 8.0 * static_cast<double>(std::numeric_limits<T>::epsilon());
+  const double a = 1.0 - 0.5 * delta - 0.25 * step_s * c_q;
+  const double a_T = a * step_s;
+  const double pull = c_q * mass;
+  const auto near = [](double x, double ref) noexcept { return std::fabs(x - ref) <= kLiveShape * ref; };
+  return mass > 0.0 && a >= kLeastA && c_q >= 0.0 && delta >= 0.0 && near(y0 * mass, a_T) &&
+         pull >= std::numeric_limits<double>::min() && near(pull, k * a_T);
+}
+
+/// The constants of the bound for one string term (LiveReach): W_t of its port, the growth
+/// max(J, D / kLiveFlowShare) of its string's y per unit of |w| times the rows' motion (the overview's "The
+/// certificate"), and the most that a mode, a port's flow or a dashpot's force may be per unit of y. Also
+/// whether the bound holds for the string: every mode passive (live_mode_passive), its bank made for the
+/// cluster's rate, and no number so small that a product of the bound loses digits, or is flushed.
 ///
 /// The type's smallest numbers. A step whose terms are subnormal, or flushed, misses a mode's update by up to
 /// about the least normal number N in q, whatever the state's size, and by c_q N in v: together about
@@ -410,7 +427,6 @@ void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noex
   //    terms, nor the weights' squares, may be too small to count; the least mass or stiffness, and the sum
   //    of them all; the coefficients.
   constexpr double kNormal = std::numeric_limits<double>::min();
-  constexpr double kLeastA = 8.0 * static_cast<double>(std::numeric_limits<T>::epsilon());
   constexpr double kDust =
       4.0 * static_cast<double>(kLiveSteps) * static_cast<double>(std::numeric_limits<T>::min());
   double sum[3] = {0.0, 0.0, 0.0};
@@ -422,9 +438,6 @@ void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noex
   b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
     for (std::size_t n = 0; n < static_cast<std::size_t>(b.n_); ++n) {
       const auto mass = static_cast<double>(m(b.mass_, n));
-      const auto k = static_cast<double>(m(b.stiff_, n));
-      const double c_q = -static_cast<double>(m(b.ncq_, n));
-      const double delta = -static_cast<double>(m(b.ndk_, n));
       for (int i = 0; i < 3; ++i) {
         const auto w = static_cast<double>(m(b.w_[row[i]], n));
         const double w2 = w * w;
@@ -432,12 +445,10 @@ void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noex
         passive = passive && (w == 0.0 || (w2 >= kNormal && x >= kNormal));
         sum[i] += x;
       }
-      const double a = 1.0 - 0.5 * delta - 0.25 * step * c_q;
-      const double a_T = a * step;
-      const double pull = c_q * mass;
-      const auto near = [](double x, double ref) noexcept { return std::fabs(x - ref) <= kLiveShape * ref; };
-      passive = passive && mass > 0.0 && a >= kLeastA && c_q >= 0.0 && delta >= 0.0 &&
-                near(static_cast<double>(m(b.y0_, n)) * mass, a_T) && pull >= kNormal && near(pull, k * a_T);
+      const auto k = static_cast<double>(m(b.stiff_, n));
+      passive = passive &&
+                live_mode_passive(mass, k, -static_cast<double>(m(b.ncq_, n)),
+                                  -static_cast<double>(m(b.ndk_, n)), static_cast<double>(m(b.y0_, n)), step);
       least = std::fmin(least, std::fmin(mass, k));
       whole += mass + k;
     }
@@ -705,8 +716,9 @@ bool Cluster<T>::live_hosts_edited() noexcept PM_NONBLOCKING {
   return edited;
 }
 
-/// live_motion_ from 0 again, and every idle key's certificate measured from there (each end rounded once: by
-/// 2^-53 of itself, against spans of at least kLiveLeastSpan). Per sample, once in a great many; O(keys).
+/// live_motion_ from 0 again, and every idle key's and quiet group's certificate measured from there (each
+/// end rounded once: by 2^-53 of itself, against spans of at least kLiveLeastSpan). Per sample, once in a
+/// great many; O(keys + groups).
 template <class T>
 void Cluster<T>::live_restart_sum() noexcept PM_NONBLOCKING {
   for (int k = 0; k < n_live_keys_; ++k) {
@@ -715,28 +727,39 @@ void Cluster<T>::live_restart_sum() noexcept PM_NONBLOCKING {
     key.motion_end -= live_motion_;
     key.motion_renew -= live_motion_;
   }
+  for (int gi = 0; gi < n_groups_; ++gi) {
+    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+    if (!g.quiet_) continue;
+    g.motion_end_ -= live_motion_;
+    g.motion_renew_ -= live_motion_;
+  }
   live_least_ -= live_motion_;
   live_motion_ = 0.0;
 }
 
 /// The live set for the step that starts, after the host updates and the known efforts, before anything
-/// reads the parts (the overview's table of events). At most one certificate is made: for the next key, round
-/// robin, that is ready to leave, else for the next whose certificate is half used up. Then the step's lists:
-/// the live set, or everything for an audited step or in `shadow`. Per sample, step() phase 3 and the job
-/// path's X0; O(keys + strings under them), a few cache lines beside the hammers'.
+/// reads the parts (the overview's table of events), and which sub-stepped groups are quiet in it. At most
+/// one certificate is made (and one for a group): for the next key, round robin, that is ready to leave, else
+/// for the next whose certificate is half used up. Then the step's lists: the live set, or everything for an
+/// audited step or in `shadow`. Per sample, step() phase 3 and the job path's X0; O(keys + strings under
+/// them), a few cache lines beside the hammers'.
 template <class T>
 template <bool Audit>
 void Cluster<T>::live_begin() noexcept PM_NONBLOCKING {
   ++live_steps_;
   // 1. What may have happened to the keys' parts since the last step. In another floating-point mode nothing
   //    seen in the last one holds: a hammer that rested may creep, a string's constants may round otherwise.
+  //    The sub-stepped groups look at theirs (cluster_quiet.hpp).
   const std::uint64_t fp_mode = rt::fp_control_copy();
   const bool mode_changed = fp_mode != live_fp_mode_;
   if (mode_changed) {
+    if (n_quiet_ > 0) quiet_new_mode();
     live_fp_mode_ = fp_mode;
     for (LiveReach& reach : live_reach_) reach.known = false;
   }
-  const bool all_back = live_hosts_edited() || live_mode_ == LiveSet::off || mode_changed;
+  const bool changed_all = live_hosts_edited() || mode_changed;
+  const bool all_back = changed_all || live_mode_ == LiveSet::off;
+  if (n_groups_ > 0) quiet_look(changed_all || live_mode_ != LiveSet::on);
   bool touched = false;
   for (int r = 0; r < n_runs_; ++r) {
     const RunSlot& rs = runs_[static_cast<std::size_t>(r)];
@@ -779,10 +802,11 @@ void Cluster<T>::live_begin() noexcept PM_NONBLOCKING {
     }
     if (ready[side] < 0 && !parts_changed && live_steps_ >= key.retry && live_ready(key)) ready[side] = k;
   }
-  // 3. One certificate. The sum starts again when nobody measures by it, or, with every end moved along, when
-  //    it has grown so large that it would lose small motions.
-  if (n_idle_keys_ == 0) live_motion_ = 0.0;
+  // 3. One certificate, and one for a sub-stepped group. The sum starts again when nobody measures by it, or,
+  //    with every end moved along, when it has grown so large that it would lose small motions.
+  if (n_idle_keys_ == 0 && n_quiet_ == 0) live_motion_ = 0.0;
   if (live_motion_ > kLiveSumMost) live_restart_sum();
+  if (n_groups_ > 0) quiet_renew();
   const int first_ready = ready[0] >= 0 ? ready[0] : ready[1];
   const int chosen = first_ready >= 0 ? first_ready : due[0] >= 0 ? due[0] : due[1];
   if (chosen >= 0) {
@@ -999,6 +1023,10 @@ void Cluster<T>::live_end() noexcept PM_NONBLOCKING {
 
 template <class T>
 void Cluster<T>::complete_idle_contacts() noexcept PM_NONBLOCKING {
+  // The quiet groups' part: their energies, flows and rates, in the floating-point mode of the step that left
+  // them (they stay quiet).
+  if (n_quiet_ > 0 && rt::fp_control_copy() != live_fp_mode_) quiet_new_mode();
+  for (int gi = 0; gi < n_groups_; ++gi) quiet_settle(*groups_[static_cast<std::size_t>(gi)]);
   // The step's terms are all still there: ftilde, delta0_ and the hammers' free flows (free_flow), the start
   // flows, the forces. In the order solve_contacts makes them.
   if (n_idle_keys_ == 0) return;

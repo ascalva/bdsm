@@ -122,8 +122,10 @@ the job path. P3.5, strings as units of the job, split strings and several clust
 below), merged as cd0c1df (PR #29) after two rounds. P3.6, the exit (every scene at every P under every
 policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), is
 built on `m3/p3-6` (PR #34): no difference anywhere.
-P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), is built on `m3/p2`
-(PR #42): 88 hammers cost what the struck ones cost.
+P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), merged as f7f6788 (PR
+#42): 88 hammers cost what the struck ones cost. The quiet keys (a sub-stepped key that nothing touches takes a
+shorter step, bit for bit; their entry below) are built on `m3/substep-idle` (PR #53): the whole piano takes half the
+time it took, and four threads compute it faster than it is heard, but for the strike of a loud chord.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
 half, the piano from Python and `pmrender` with its first renders (its entry below), is built on
@@ -433,7 +435,112 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P2: the live set: hammers at rest leave the step, bit for bit (ADR-0003 4.4, items 1 and 2, 7.4) — on `m3/p2` (PR #42)
+### Quiet keys: a sub-stepped key that nothing touches takes a shorter step, bit for bit (ADR-0003 4.4) — on `m3/substep-idle` (PR #53)
+
+48 of the piano's 88 keys are sub-stepped at 48 kHz: their hammers run at two to five times the rate, but only while they
+are at the strings. The rest of the time, which is nearly always, a key's strings move by a closed form, the idle path of
+A6, and with the resting hammers gone (P2) that path was two thirds of the whole piano's time. A key is now *quiet* while
+a certificate shows that none of its contacts can close, and then takes the same path with everything left out that nobody
+reads. No bit changes, in the serial step or in the job path. The file to read is
+`core/include/pm/junctions/cluster_quiet.hpp`; the pass over the modes is `substep_quiet.hpp`.
+
+**What it does to the time** (the M2 Pro in use, a load of 22 to 63; the whole piano of A5, 468 strings, double, 48
+kHz, its data as on `main` today: the stiffer plate, the strings' loss law and the uneven unisons are still to come; the three
+builds' runs in turns, the fastest of five rounds; microseconds a sample, which lasts 20.8):
+
+| | Before P2 | With P2 | With quiet keys |
+| --- | --- | --- | --- |
+| One thread: at rest | 72.5 | 68.4 | 39.0 |
+| eight keys ringing | 78.5 | 73.9 | 37.0 |
+| every key ringing under the pedal | 80.8 | 75.8 | 41.1 |
+| the first 8 ms of a fortissimo chord of eight keys | 101.7 | 87.2 | 56.6 |
+| Four threads: at rest | 29.8 | 25.0 | 16.9 |
+| ten keys ringing under the pedal | 30.7 | 26.6 | 16.8 |
+| ten keys struck fortissimo together, ten times a second: most of the time | 31.1 | 26.9 | 16.9 |
+| the blocks they are struck in (the slowest 5 in 100) | 77.4 | 43.5 | 36.2 |
+
+So on four threads the whole piano is computed faster than it is heard, for the first time. What does not fit yet is the
+strike of a loud chord: those blocks of 2.7 ms take 1.7 times as long as they last. (One thread: `BM_Piano`. Four threads:
+the engine session's piano in `bench/pm_threads`, on its branch `m3/piano-jobs`, merged into each of the three trees in a
+scratch copy; A5's piano on `main` has no job path yet.)
+
+In `pm_bench`, one key of C4 with its six strings, a sample: 1.42 → 0.67 µs with the damper lifted, 0.77 → 0.52 with the
+damper down (`BM_SubstepIdleLayout/0/0` and `/0/1`, the path it had, against `BM_SubstepQuietLayout`). `BM_JobChord` 1118
+→ 688, `BM_SubsteppedKey/2/0` 18.5 → 10.2, `BM_DampedSubsteppedKey/60/4/0` 59.8 → 37.1. Keys that are being struck and
+keys at the host rate stay within the spread of a busy machine (10%), `BM_TopChordFF` and `BM_ProxyChord` among them.
+
+**What is left out, and why the bits stay.**
+
+- *The predicate.* The idle path asks at every host solve whether a contact could close within the step, from the energy of
+  each string's modes. The certificate is the live set's (P2): the same sum of the rows' motion, and a number it may reach
+  before the predicate itself could say yes. That the predicate would say no each time, and not only that no contact closes,
+  is what makes the path exact.
+- *Sums that nobody reads*: the energy, the strings' port flows, the contacts' rates. A reader still finds them: they are
+  formed when asked, from the state as it is, or brought up to date before the key takes any other path.
+- *Half of the tables' reads.* A string's two planes have the same modes, so one pass moves both and reads the tables once,
+  from blocks stored in the order the pass takes them, with three columns formed from their factors instead of loaded.
+- *A second visit.* A commit forms the coming step's relation while all it reads is at hand, so a quiet key is visited once
+  a step, and where all are quiet the job path opens no phase for the groups' begins.
+
+**What ends it**: an effort on the key, a state or a compression set by hand, a retune, a damper pressed harder than the
+certificate allowed for, a host bank changed directly, a hammer that has used up half its gap, bridge motion past the
+certificate, another floating-point mode (and a key is quiet only in the rounding mode its tables were made in). A hammer
+in flight does not: the certificate counts its speed, and a new one takes over when half the gap is used up, until about a
+millimeter is left.
+
+**One thing reads differently.** A contact's rate on a quiet key is formed when `contact_state()` is asked for it, from the
+strings as they then are. After a step it is the same number; after a string has been changed by hand it is the changed
+string's, where the idle path kept the last step's until the next one. No step reads it. So whoever wants the last step's
+rate asks before touching the string.
+
+**Bit for bit** (Level 0, signed zeros included):
+
+| Check | Result |
+| --- | --- |
+| Random pianos with keys of both kinds, on against off, every recorded quantity of every sample (`test_live_set.cpp`) | on the final code 3,500 scenes in double (10.5 million samples), 500 of them with a thread that takes and drops flush-to-zero on the way: the sub-stepped keys were quiet in 26 to 30 of 100 samples, 1.3 million times with a hammer in flight, and left that state 28,396 times. No bit differs, nor in 1,200 scenes in float, which has no quiet path |
+| One key beside its double, read after every step, through strikes, catches, dampers and states set by hand | 128,000 steps, 78,478 of them quiet: no number differs |
+| 24 kinds of calls between two steps in random order, one to three keys, everything a client can read compared after each call (the reviewer's program, `artifacts/m3/substep-idle/review/`) | 35,600 scenes, 53.4 million steps, 4.8 million calls, 5.2 billion numbers: none differs but the rates named above |
+| The new pass against the passes it replaces, from 1 to 25 modes, NaN, infinities, subnormals and signed zeros among the states | 11,200 passes, IEEE and flush-to-zero: the same bits |
+| The certificate beside the predicate it stands for, on a row shaken as hard as it allows | 540,000 steps, 193,324 of them quiet: the predicate would have said no at every one, and its rates came to 0.65 of what the certificates allow |
+| T21, its reference with the path off | the 42 scenes as jobs at 1 to 8 participants, several clusters in one job, and random scenes on threads: no difference |
+| Leg B's scene digests against P2 (932bdfc) | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs (in 12 only the bits of a NaN, which Level 0 leaves open) |
+
+**The mutants** (`scripts/mutants/run.sh`):
+
+| Mutant | What is wrong | Caught by |
+| --- | --- | --- |
+| M27a | a certificate forgets how its strings may grow | its own bound, held against the predicate's rates on a shaken row |
+| M27b | a contact above its floor goes unseen | one key beside its double |
+| M28 | the relation formed ahead stands over a damper's commit | one key beside its double |
+
+**Verification.** Two adversarial rounds. The first found no wrong bit in any run of steps; what it found lay between them:
+another floating-point mode at a retune's tick, a rounding mode that is not the tables', a weight set by hand and not yet
+prepared, the relation read after a damper's commit, and a crash when a rate was asked for on a string that had been taken
+apart. The second found four more of that kind, none in anything a piano does while it plays. It also left the program of
+random calls named above, which then found the last one, in one scene of 6,000: a commit that ends a quiet spell, and
+another floating-point mode before the next step. Each has its fix, and its test. The false statements the rounds found in
+the documentation went in with them.
+
+Tests, on `main` with P2 and this step on top: ctest 776 of 776 without threads of their own here, the 224 with
+threads and all of it again in the PR's CI; pytest 919 passed and 5 skipped.
+
+**Worth a look.** The tests' commit hooks no longer design modes: `retune_util.hpp` does it where the retune is asked for,
+since a design is no work for the audio path (Apple clang 21 checks that now, and is right).
+
+**The tolerance of the sub-stepping rule**, 1 dB today (the same machine, one thread, the fastest of three rounds, µs a
+sample):
+
+| Tolerance | Keys in small steps | At rest | Eight keys ringing |
+| --- | --- | --- | --- |
+| 0.5 dB | 64 | 41.9 | 40.9 |
+| 1 dB | 48 | 41.7 | 37.8 |
+| 2 dB | 22 | 37.9 | 36.1 |
+
+With the quiet keys the tolerance costs next to nothing while no key is struck, so it can be chosen by what one hears.
+What it costs in the strike itself is being measured (`BM_PianoTolerance/*/4`, new). Its final value waits for the full
+board's table, as you decided.
+
+### P2: the live set: hammers at rest leave the step, bit for bit (ADR-0003 4.4, items 1 and 2, 7.4) — merged as f7f6788 (PR #42)
 
 Most of a piano's hammers rest most of the time, and the step looked at every one of them, every sample. It now goes
 through the *live set*: the hammers that move, and those whose felt a string could reach. A hammer at rest leaves with
