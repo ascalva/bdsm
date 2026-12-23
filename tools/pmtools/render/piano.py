@@ -124,8 +124,10 @@ def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
 # several of them.
 _REFUSED = {
     "board": (
-        "board.plate has no mode below its max_freq_hz, or far too many, or a segment of "
-        "board.bridges gets no key"
+        "board.plate must have modes below its max_freq_hz but fewer than a million, that limit "
+        "below 0.45 of the sample rate, its loss_factor at most 1; and every segment of "
+        "board.bridges needs a key: the bridges run where the strings end, so a string length far "
+        "out of line with its neighbors', or one length for all keys, leaves some without"
     ),
     "fdn": (
         "the network behind the soundboard needs a board.plate with a loss_factor above 0 and more "
@@ -245,15 +247,20 @@ def render_piano(
     channels: int,
     threads: int,
     audit_s: float = 0.0,
+    limiter: bool = True,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """Play events on the scene's piano for duration_s at fs [Hz]: (frames x channels) float64
-    audio, after the safety limiter (one channel: the first mic), and telemetry.
+    audio, after the safety limiter (one channel: the first mic), and telemetry. limiter False
+    leaves the limiter to the caller, who changes the audio first (engine.limit_output).
+
+    Should the piano go unstable, the stretch where its sound stopped being finite and all that
+    follows are NaN, and the render ends there: the limiter alone would write silence.
 
     Telemetry, one value per stretch of STRETCH_S unless said otherwise: ``stretch_end_s`` [s];
     ``energy`` [J] stored in strings, board, hammers and FDN at its end; ``peak``, its largest
     sample. For the whole render, 0-d: ``solver_failures`` (contact solves that missed their
     tolerance: none is expected), ``limiter_over_knee`` (samples above -1 dBFS, which the limiter
-    bends) and ``limiter_peak_in`` (the loudest sample before it).
+    bends: 0 without it) and ``limiter_peak_in`` (the loudest sample before it).
 
     audit_s: check the energy balance of every step in the first audit_s seconds, rounded up to a
     stretch, which makes those take three times as long; the audio is the same. The telemetry then
@@ -281,6 +288,12 @@ def render_piano(
             "one); the output is the same",
             file=sys.stderr,
         )
+    mics = len(assembly.get("mics", ()))
+    if mics > 2:
+        print(
+            f"pmrender: note: the first two of the scene's {mics} mics are heard, left and right",
+            file=sys.stderr,
+        )
     frames = round(duration_s * fs)
     stretch = max(1, round(STRETCH_S * fs))
     midi = _events_by_frame(events, fs, frames)
@@ -296,7 +309,7 @@ def render_piano(
             now.append((midi[at][0] - start, midi[at][1]))
             at += 1
         audit = start < audit_s * fs
-        block = piano.render(n, now, audit=audit)["out"]
+        block = piano.render(n, now, audit=audit, limiter=limiter)["out"]
         if audit:  # the books hold only while every step since the start was audited
             audited = _books(piano, (start + n) / fs)
         out[start : start + n] = block.T
@@ -304,15 +317,18 @@ def render_piano(
         energies.append(piano.energy)
         peaks.append(float(np.max(np.abs(block))))
         progress.at((start + n) / fs)
+        if not np.isfinite(block).all() or piano.limiter["nonfinite"] > 0:
+            out[start:] = np.nan
+            break
     progress.end()
-    limiter = piano.limiter
+    limited = piano.limiter
     telemetry = {
         "stretch_end_s": np.array(ends),
         "energy": np.array(energies),
         "peak": np.array(peaks),
         "solver_failures": np.array(piano.solver_failures),
-        "limiter_over_knee": np.array(limiter["over_knee"]),
-        "limiter_peak_in": np.array(limiter["peak_in"]),
+        "limiter_over_knee": np.array(limited["over_knee"]),
+        "limiter_peak_in": np.array(limited["peak_in"]),
         **audited,
     }
     audio = out.astype(np.float64)
