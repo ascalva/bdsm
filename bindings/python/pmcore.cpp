@@ -38,6 +38,7 @@
 namespace py = pybind11;
 
 void bind_case_noise(py::module_& m);  // case_noise.cpp
+void bind_piano(py::module_& m);       // piano.cpp
 
 namespace {
 
@@ -864,4 +865,5 @@ PYBIND11_MODULE(pmcore, m) {
   m.def("plate_modal_density", &pm::plate_modal_density, py::arg("plate"));
 
   bind_case_noise(m);
+  bind_piano(m);  // after the specs it shares with the keys and the board
 }

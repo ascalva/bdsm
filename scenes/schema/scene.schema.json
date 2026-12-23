@@ -79,7 +79,7 @@
         {
           "if": { "properties": { "type": { "const": "piano" } } },
           "then": {
-            "description": "A grand piano (pm-scene/2; ADR-0002): the 88 keys A0-C8 (MIDI 21-108) with unisons, dampers and pedals, the two-axis bridge on the analytic orthotropic board stand-in, case noise, the high-band FDN and virtual mics. Every block and field is optional; pmtools.render.piano_scene.piano_config fills in the defaults stated here, which are those of the C++ specs (ControlSpec, BoardStandinSpec, the host parameter table) and ADR-0002's placeholders. The engine's piano comes with ADR-0002 steps A5 and A7: until then pmrender refuses a piano scene.",
+            "description": "A grand piano (pm-scene/2; ADR-0002): the 88 keys A0-C8 (MIDI 21-108) with unisons, dampers and pedals, the two-axis bridge on the analytic orthotropic board stand-in, case noise, the high-band FDN and virtual mics. Every block and field is optional; pmtools.render.piano_scene.piano_config fills in the defaults stated here, which are those of the C++ specs (ControlSpec, BoardStandinSpec, the host parameter table) and ADR-0002's placeholders. pmtools.render.piano writes them into pmcore's PianoSpec and renders it.",
             "properties": {
               "type": true,
               "precision": {
@@ -113,7 +113,15 @@
                   },
                   "hammer": {
                     "type": "object",
-                    "description": "Overrides of every key's HammerSpec fields, as a string_key scene's hammer."
+                    "description": "Overrides of every key's HammerSpec fields, as a string_key scene's hammer, but for v_min_mps and v_max_mps: a piano's are touch's."
+                  },
+                  "hammer_gap_m": {
+                    "type": "array",
+                    "items": { "type": "number", "minimum": 0, "maximum": 0.005 },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [0.0, 0.0, 0.0],
+                    "description": "How much farther each unison string hangs from the hammer than a string of gap 0 [m], for every key: the hammer meets it gap / speed later (0.1 mm at 2 m/s: 50 us). 0: every string at once."
                   },
                   "overrides": {
                     "type": "object",
@@ -137,7 +145,7 @@
                           "items": { "type": "number" },
                           "minItems": 3,
                           "maxItems": 3,
-                          "description": "First-partial offset of each unison string [cents] (StringKeySpec::detune_cents)."
+                          "description": "First-partial offset of each unison string, left to right [cents] (StringKeySpec::detune_cents)."
                         },
                         "string": {
                           "type": "object",
@@ -146,6 +154,13 @@
                         "hammer": {
                           "type": "object",
                           "description": "Overrides of this key's HammerSpec fields."
+                        },
+                        "hammer_gap_m": {
+                          "type": "array",
+                          "items": { "type": "number", "minimum": 0, "maximum": 0.005 },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "This key's hammer gaps [m], one per unison string (keys.hammer_gap_m)."
                         }
                       }
                     }
@@ -549,7 +564,7 @@
                   "modes": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 1024,
+                    "maximum": 256,
                     "default": 64,
                     "description": "Modes of the case bank."
                   },
@@ -634,7 +649,7 @@
                   "enabled": {
                     "type": "boolean",
                     "default": true,
-                    "description": "false: every string stays awake (T-S6 compares the two)."
+                    "description": "false: every string stays awake (T-S6 compares the two). Until string sleep is built every string stays awake either way: the same sound, only slower."
                   }
                 }
               }
