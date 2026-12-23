@@ -256,16 +256,21 @@ arms are: what the string gives, the two holds get. Only the hand that moves it 
 what passes from board to board and up to 2.5% by way of a wall (`board_swap.txt`), and it is booked.
 
 *From board to board the arms make a quarter turn:* $a$ and $b$ are the cosine and the sine of an angle that grows
-from 0 to 90 degrees, so that $a^2 + b^2 = 1$. It would be simpler to let them add up to 1, like a beam between two
-supports. But then each board has half the force in the middle and moves half as far, and the string's end feels half
-of that from either. To the string the bridge is twice as stiff for a moment, and it gives less away. A chord that
-passed so from its board to an equal one, eight times in a row, came out up to 14 dB too loud in one band. With the
-quarter turn the string feels the same bridge all the way. Each board is also heard with its arm, and so the
-microphones hear the same sound: above 300 Hz no band strays by more than 0.6 dB, on the whole piano as on 88 single
-strings, in one change as in eight (`board_swap.txt`, `whole_piano.txt`). Lower down the modes need as long to swing
-up as the change takes: from 120 to 300 Hz it is up to 1 dB in one change and 2 in eight, below that 2 and 5.
+from 0 to 90 degrees, at a steady speed that is rounded over the first and the last 20 ms, so that $a^2 + b^2 = 1$.
+It would be simpler to let them add up to 1, like a beam between two supports. But then each board has half the force
+in the middle and moves half as far, and the string's end feels half of that from either. To the string the bridge is
+twice as stiff for a moment, and it gives less away. A chord that passed so from its board to an equal one, eight
+times in a row, came out up to 14 dB too loud in one band. With the quarter turn the string feels the same bridge all
+the way. Each board is also heard with its arm, and so the microphones hear the same sound: above 300 Hz no band
+strays by more than 0.6 dB, in one change as in eight, on some thirty notes and chords from A0 to C8, and in one
+change on the whole piano (`board_swap.txt`, `whole_piano.txt`, `artifacts/adr0015/review4/a_equal.txt`). Lower down
+the modes need as long to swing up as the change takes: from 120 to 300 Hz it is up to 1.2 dB in one change and 5.3
+in eight, below that 3.2 and 7.5. All this is for boards that lose as much as wood does. One with a tenth of the
+losses, as of metal or glass, still remembers when the change is over: a single change then strays by up to 9 dB from
+120 to 300 Hz and by up to 4 above. Such a board wants a change of about a second, which leaves 6 and 0.6.
 
-*Another board* stands still at first and swings up with its share of the force. Each board is heard by its own
+*Another board* stands still at first and swings up with its share of the force. Whatever else pushes on the board
+meanwhile, a knock of the case or M5's transducer, is shared by the same arms. Each board is heard by its own
 microphones' weights (or, with ADR-0007, by filters that get the board's share of the force). When the lever has
 arrived, the old board is neither pushed nor heard, and is dropped; what it still holds is booked. Eight notes and
 chords, two other boards, the engine's own mic: by how much a band is louder than the same note on either board, at
@@ -280,6 +285,13 @@ the most (`board_swap.txt`):
 The few decibels in the later rows are no fault of the change. A string brings to the new board what the old one has
 left it: C4's fundamental 4 dB more than if it had been on the new one from the start. Between the two tables that
 ADR-0004 has for the full board, it is 0.7 dB at most (`whole_piano.txt`).
+
+What does belong to the change is a dip in its middle. Where the two boards' sounds have nothing in common, half of
+each makes 3 dB less than either, and a partial that has opposite phases on the two passes through silence. The whole
+sound falls by 5 dB in the median of the changes tried and by 15 at the deepest, by more than 6 for 37 ms at the
+longest (`board_swap.txt`). A key struck in just that moment starts up to 3 dB softer
+(`artifacts/adr0015/review4/a_strike.txt`). Hearing the boards by other weights in between brings back only about 1
+dB.
 
 *The matrix.* While the lever moves, the strings feel a mixture of both holds, another one in every sample. No plan's
 matrix is touched for that. The lever moves between two samples and stands still during one, and so the mixture is
@@ -526,7 +538,7 @@ takes new numbers without waking.
 | --- | --- |
 | P1 Same bits | the library of T21's scenes with parameter moves, routes and swaps: 1 to 8 threads, blocks of 1 to 2048 samples, serial against parallel |
 | P2 T10 | as it stands, by automation, by a route and by MPE bend |
-| P3 No click | each parameter of the first four kinds from end to end in 10 ms under a held chord: the loudest millisecond above 5 kHz rises by at most 1 dB over the note's own change. Strings that are exchanged, one key's and all at once, with wound strings and the springs of the bridge: that millisecond lies at least 75 dB below the note, or at most 1 dB above the one of the note without the change. A key that is struck at the landing has its attack within 1 dB. Another board or another version: no band from 30 Hz up louder than the same note on either board by more than 1 dB in the first 60 ms, nor by more than 8 in the next 0.3 s, and the whole sound more than 6 dB below the softer of the two for no longer than 50 ms; to and fro, at most 4 dB louder on the mean over 0.8 s. To an equal board, eight times in a row: no band above 300 Hz strays by more than 1 dB. By way of the wall: 10 dB louder, and from 300 Hz to 5 kHz 16 below |
+| P3 No click | each parameter of the first four kinds from end to end in 10 ms under a held chord: the loudest millisecond above 5 kHz rises by at most 1 dB over the note's own change. Strings that are exchanged, one key's and all at once, with wound strings and the springs of the bridge: that millisecond lies at least 75 dB below the note, or at most 1 dB above the one of the note without the change. A key that is struck at the landing has its attack within 1 dB, one struck in the middle of a change of boards within 4. Another board or another version: no band from 30 Hz up louder than the same note on either board by more than 1 dB in the first 60 ms, nor by more than 8 in the next 0.3 s, and the whole sound more than 6 dB below the softer of the two for no longer than 50 ms; to and fro, at most 4 dB louder on the mean over 0.8 s. To an equal board, eight times in a row: no band above 300 Hz strays by more than 1 dB. By way of the wall: 10 dB louder, and from 300 Hz to 5 kHz 16 below |
 | P4 The matrix stands still | a debug build hashes the matrix at every tick: it never changes while a plan runs. On the lever the rounds agree with a direct solution of the mixture to $10^{-12}$, also for a board a hundred times as light and for strings that the plan was not made for |
 | P5 A swap to the same plan | not a bit changes; a swap to a plan that differs in its tuning alone changes the sound by less than −60 dB of the note |
 | P6 Workers | swaps under load, 10,000 times, with ThreadSanitizer and a straggler held inside the old plan, before the landing and while the lever moves |
