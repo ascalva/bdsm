@@ -274,6 +274,10 @@ USAGE_ERRORS = {
     "--duration nan": (_c4_text(), ["--duration", "nan"], "argument --duration"),
     "--duration inf": (_c4_text(), ["--duration", "inf"], "argument --duration"),
     "--duration text": (_c4_text(), ["--duration", "long"], "argument --duration"),
+    "--threads 0": (_c4_text(), ["--threads", "0"], "argument --threads: must be an integer in 1"),
+    "--threads -1": (_c4_text(), ["--threads", "-1"], "argument --threads"),
+    "--threads 65": (_c4_text(), ["--threads", "65"], "argument --threads"),
+    "--threads text": (_c4_text(), ["--threads", "all"], "argument --threads"),
     "--midi missing": (_c4_text(), ["--midi", "MISSING"], "--midi: [Errno"),
     "--midi not a MIDI file": (_c4_text(), ["--midi", "NOTSMF"], "not a Standard MIDI File"),
     "--midi truncated": (_c4_text(), ["--midi", "TRUNCATED"], "truncated or malformed"),
@@ -766,8 +770,8 @@ def _render_nan_from(t_s: float):
     """engine.render, with the audio turned to NaN from t_s on, as an unstable key does."""
     real = engine.render
 
-    def render(scene, events, fs, duration_s, channels):
-        audio, telemetry = real(scene, events, fs, duration_s, channels)
+    def render(scene, events, fs, duration_s, channels, threads):
+        audio, telemetry = real(scene, events, fs, duration_s, channels, threads)
         audio[round(t_s * fs) :] = np.nan
         return audio, telemetry
 
@@ -960,6 +964,36 @@ def test_the_scene_precision_picks_the_key() -> None:
     assert np.max(np.abs(renders["double"])) > 0.0  # the strike at 10 ms sounds
     assert not np.array_equal(renders["float"], renders["double"])
     np.testing.assert_array_equal(renders[None], renders[pmcore.sample_type()])
+
+
+def test_the_number_of_threads_changes_no_byte_of_a_render(tmp_path: Path, monkeypatch) -> None:
+    """--threads N reaches the key, which shares its work among N threads, and the WAV and every
+    telemetry array are the same at 1, 2, 4 and 8."""
+    import pmcore
+
+    assert cli.MAX_THREADS == pmcore.MAX_THREADS
+    key_class, asked = engine.key_class, []
+
+    def counting(module, precision):
+        def make(spec, threads):
+            asked.append(threads)
+            return key_class(module, precision)(spec, threads=threads)
+
+        return make
+
+    monkeypatch.setattr(engine, "key_class", counting)
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.1, unison=3, substeps=4))
+    files = {}
+    for n in (None, 1, 2, 4, 8):
+        wav, npz = tmp_path / f"{n}.wav", tmp_path / f"{n}.npz"
+        options = [] if n is None else ["--threads", str(n)]
+        assert cli.main([str(scene), "--out", str(wav), "--telemetry", str(npz), *options]) == 0
+        with np.load(npz) as telemetry:
+            files[n] = (wav.read_bytes(), {k: telemetry[k].tobytes() for k in telemetry.files})
+    assert asked == [1, 1, 2, 4, 8], "the default is one thread"
+    assert set(files[1][1]) >= {"force", "energy", "fs"}
+    assert files[None] == files[1] == files[2] == files[4] == files[8]
 
 
 @pytest.mark.parametrize("time_s", [1e300, 1e306])

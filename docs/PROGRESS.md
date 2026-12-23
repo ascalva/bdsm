@@ -102,7 +102,8 @@ real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). 
 workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
 facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 4edf157 (PR #31). P6.5,
 the plug-in's worker pool: PM Piano plays the stub's keys on several threads (its entry below), merged as
-98f7e7d (PR #33). P6.7, the program for the pools' measurement night (its entry below), on `m3/p6-7`
+98f7e7d (PR #33). P6.6, pmcore's keys on threads and `pmrender --threads` (its entry below), is built on
+`m3/p6-6` (PR #36). P6.7, the program for the pools' measurement night (its entry below), on `m3/p6-7`
 (PR #35). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
@@ -445,6 +446,81 @@ nothing to measure). S1's affinity-first claiming is a program of its own, for P
   short one watches the stall detector for half an hour quiet and half an hour beside 8 busy threads, where the full
   one takes an hour each at 0, 4, 8 and 12, so it can only put the rate of false firings below 6 an hour, not 3.
 - Renders: none.
+
+### P6.6: pmcore's keys on threads, `pmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — on `m3/p6-6` (PR #36)
+
+P6's step for Python (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.6), cut from P3.6's branch, whose keys it binds.
+Tier: API, validation written with the code and one check. No code of the core or of the pools changes. The commits:
+f8c4d9e, the code and its tests; c5a5fd8, what the check found; and this entry.
+
+**What** (`bindings/python/`, `tools/pmtools/render/`):
+- *`threads=` on `StringKey` and `BridgeKey`*, float and double, 1 by default. A render's work is shared among the
+  thread that calls it and N - 1 of the key's own. Each key has a pool of its own (`OfflinePool`, `key_pool.hpp`),
+  since Python renders separate keys on threads of its own and a pool has one caller at a time. The workers sleep
+  while the key does not render. `key.threads` and `key.pool_stats` say what a key uses and what its threads did.
+- *A render in blocks.* The executor's contract wants a block around the jobs, and a render has none of its own, so
+  `render()` makes blocks of 1,024 samples. The calling thread's quality of service is raised to its workers' for the
+  length of the call.
+- *`pmrender --threads N`*, 1 by default until the piano (A7; decision 6(a)). `pmcore.performance_cluster_cores()`
+  reads the count that default will become.
+- *Forks.* The fork guard is installed as the module is imported. In a child of `fork()`, a key made before it
+  renders on its caller alone, with the same bits, and a key made there has threads of its own. The keys' and the
+  case's lock was a `std::mutex`: one that a rendering thread held at the fork stayed locked in the child for ever,
+  and the child hung on its next call. The lock is one atomic word now, which says both that it is held and in which
+  process (`fork_lock.hpp`), so the child refuses such an object with a `RuntimeError` and uses any other. And no
+  lock changes hands while `fork()` copies the process (below).
+
+**Choices**, for code review: the case (`CaseNoise`) gets the same lock, though the plan names the keys only, since it
+hung in the same way; `pool_stats` was not in the plan, and is what lets a test say that other threads took part; the
+Python fork tests run on Linux alone in CI, as the plan has it, and by hand here.
+
+**Level 0:** every array of every render, compared as bytes, at 2, 4 and 8 threads against one: the four key types at
+the host rate and with 4 sub-steps, audited and not, renders of 0 to 1,500 samples around the block's length with
+strikes between them. The units of work add up to the same number at every count. `pmrender`'s WAV and telemetry are
+the same files at `--threads` 1, 2, 4 and 8. A forked child's renders are the parent's.
+
+**The check** (one reviewer, on f8c4d9e): 45,345 arrays of 897 random keys at 2 to 16 threads equal to one thread's, a
+key at 64; `threads=1` gives the parent commit's digest at its speed; 600 keys destroyed right after a render and 120
+constructors that throw, clean under AddressSanitizer; the lock clean under ThreadSanitizer. Two defects, both fixed:
+- *A child could get half a key* (macOS). `fork()` copies the memory there while the other threads run on, so a render
+  that ended meanwhile could leave the child the lock's "free" with the key's memory from before its last samples: in
+  up to 2% of the forks that landed there the child rendered wrong samples or a key that refuses every render, on one
+  thread too, and `main` did so before. The lock has a gate now (`pthread_atfork`): the forking thread shuts it, waits
+  the few instructions until nobody is in it, and a lock is taken or given back only in the gate. A test in C++ puts
+  the lock and what it guards far apart in the address space (`tests/cpp/test_fork_lock.cpp`): 261 of 450 children found
+  two moments mixed without the gate; none with it, nor in 12,000 forks more.
+- *A render past 2,147,482,624 samples on several threads never ended*: the sum of the blocks overflowed.
+
+It also found three wrong versions that every test passed (no work ever shared, the caller's quality of service not
+raised, a `std::mutex` in `BridgeKey`) and a dozen texts, corrected. Ten wrong versions fail a test each now.
+
+**Tests:** ctest (dev) 944/944 (2 more than P3.6), 0 warnings; pytest 749 passed, 5 skipped (29 more, and the three
+fork tests, which macOS skips and CI's Linux jobs run). Two Python threads on one threaded key get the serial result,
+and on two keys each its own; other Python threads run while a key renders on its three. A child forked while three
+threads render a key on four threads, one on the bridge and the case refuses all three, nine calls of nine, and
+renders an idle one of each.
+
+**Report-only numbers** (`bench/render_threads.py`; M2 Pro, a load of 2.6 to 4.6): microseconds a sample, the median of
+5 rounds of 5 s of audio, and the CPU time of all threads for it.
+
+| Key | 1 thread | 2 | 4 | 8 | CPU at 4 |
+| --- | --- | --- | --- | --- | --- |
+| a string key, C4, one string | 0.20 | 0.46 | 0.70 | 1.57 | 2.8 |
+| the same with three strings | 0.49 | 0.73 | 1.16 | 1.74 | 4.7 |
+| the same with 4 sub-steps | 1.31 | 1.51 | 1.73 | 2.51 | 6.9 |
+| the key on the bridge, C4 | 2.89 | 2.79 | 3.45 | 3.95 | 13.5 |
+| the same with 4 sub-steps | 3.98 | 3.74 | 4.12 | 4.89 | 16.0 |
+
+- One key has too little work a sample for its joins: two threads save 3 to 6% on the bridge, everything else gets
+  slower. The threads are for the piano.
+- *`ParkWait`'s parks* in production: up to 4 threads, a thread gave its core up 0 to 1.3 times in a block of 1,024
+  samples, with 8 threads 0.6 to 7.8 times. Nearly every wait of a render ends while it still spins.
+
+**Open questions and what to watch:**
+- *One atomic word does not lend priority.* A thread that waits for a key held by a thread of a lower class does not
+  raise it, as macOS's mutex would. A threaded render raises itself; a render on one thread does not.
+- *`pmrender`'s default count* is A7's, with the first piano to measure it on.
+- Renders: none (P6.6 adds no sound).
 
 ### P6.5: the plug-in's worker pool (ADR-0003 5.4 to 5.6, 5.8; P6's plan) — merged as 98f7e7d (PR #33)
 
@@ -11618,6 +11694,10 @@ below.
       serial engine's bits. Its one check, four reviewers, found defects in the code this time (threads that never
       came back after a render or a device change, two ways to end a host's process), all fixed. The setting
       is read at a prepare or while it plays, as a second setting says (your decision). PR #33.
+    - **P6.6 built on 2026-12-22** on `m3/p6-6` (its entry under M3, above): `threads=` on pmcore's keys and
+      `pmrender --threads`, 1 by default until A7, the same bytes at every count. Its one check found two defects,
+      both fixed: a child of `fork()` that could get a key half rendered (`main` had it too), and a render of more than
+      2,147,482,624 samples that never ended. PR #36.
     - **P6.7's program built on 2026-12-22** on `m3/p6-7` (its entry under M3, above): the pools under a live host,
       hours long if need be, and the script that runs the night. It changes no engine code. Its one check, one
       reviewer, found two measurements that did not measure what they said, both mended. The numbers wait for the
