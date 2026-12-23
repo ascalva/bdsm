@@ -178,8 +178,9 @@ BoardStandinSpec default_board_standin() noexcept {
 Status validate(const BoardStandinSpec& spec) noexcept {
   if (validate(spec.plate) != Status::ok) return Status::invalid_argument;
   const BridgeLayoutSpec& br = spec.bridges;
+  // Not as a sum, which two counts near INT_MAX would overflow past the check.
   if (br.bass_segments < 1 || br.treble_segments < 1 ||
-      br.bass_segments + br.treble_segments > BridgeLayoutSpec::kMaxSegments)
+      br.bass_segments > BridgeLayoutSpec::kMaxSegments - br.treble_segments)
     return Status::invalid_argument;
   if (br.first_treble_note < kBoardLowestNote + 2 || br.first_treble_note > kBoardHighestNote - 1)
     return Status::invalid_argument;

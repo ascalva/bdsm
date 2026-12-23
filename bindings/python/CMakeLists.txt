@@ -15,7 +15,7 @@ if(NOT pybind11_FOUND)
   find_package(pybind11 CONFIG REQUIRED PATHS "${_pm_pybind11_dir}" NO_DEFAULT_PATH)
 endif()
 
-pybind11_add_module(pmcore MODULE pmcore.cpp case_noise.cpp)
+pybind11_add_module(pmcore MODULE pmcore.cpp case_noise.cpp piano.cpp)
 # pm::pools: the keys' own threads and the fork guard (key_pool.hpp, fork_lock.hpp). Never pm::pools_workgroups:
 # it links the audio frameworks, which a Python program must not load (tests/python/test_pmcore_links.py).
 target_link_libraries(pmcore PRIVATE pm::core pm::pools pm_warnings)

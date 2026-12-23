@@ -107,14 +107,18 @@ class PianoStringTable {
   static constexpr int kKeys = PianoSpec::kKeys;                ///< 88
   static constexpr int kMaxUnison = StringKeySpec::kMaxUnison;  ///< 3
   static constexpr int kPolarizations = 2;                      ///< vertical, then horizontal
+  /// The highest sample rate [Hz] a row has every partial for: it holds none at or above 0.45 of it, whatever
+  /// the string's own max_freq_hz and max_modes allow. Without a bound a string that sets itself none (1e5
+  /// partials) took gigabytes for partials no piano keeps.
+  static constexpr double kMaxFsHz = 384000.0;
 
   /// Arena bytes init() uses for `spec`: exact. 0 for a spec none of whose strings has a partial.
   static std::size_t required_bytes(const PianoSpec& spec) noexcept;
 
   /// Room for every string of the keys present in `spec`, each row as long as the formulas give it partials
-  /// (below the string's max_freq_hz, at most its max_modes), all zero. The rows of the other strings are
-  /// empty. out_of_memory for an arena too small, and invalid_argument for a spec without a partial, leave
-  /// the table empty.
+  /// (below the string's max_freq_hz and 0.45 kMaxFsHz, at most its max_modes), all zero. The rows of the
+  /// other strings are empty. out_of_memory for an arena too small, and invalid_argument for a spec without a
+  /// partial, leave the table empty.
   Status init(Arena& arena, const PianoSpec& spec) noexcept;
 
   /// The row of key `key` (0 .. 87), unison string `unison` (0 .. 2), polarization `polarization` (0, 1):
