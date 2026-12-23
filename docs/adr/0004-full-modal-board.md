@@ -34,7 +34,8 @@
   approval of its own before that work starts (Q8). Nothing here is built. It carries out
   ADR-0002 question 6 as you decided it on 2026-12-06.
 - Date: 2026-12-07; accepted 2026-12-07; question 6 amended 2026-12-22 (the simplified board
-  stays for live playing)
+  stays for live playing) and 2026-12-23 (ADR-0012's live board joins it; notes in 1.1, 1.2, 2,
+  4.6, 5.3, 6.10, 10, 11 and 12)
 - Amended on 2026-12-23 by ADR-0014 and ADR-0016: dated notes in 6.8 (a wood morph) and 6.10
   (dampers and the host's matrix). What they describe is not built yet.
 - Scope: the board's modes up to 0.45 fs (plate theory, counts, truncation, wet modes); the
@@ -199,7 +200,8 @@ question n of section 12; ADR-0003's questions are written "ADR-0003 Qn".
   live, the body's coupling at the bridge included. Performance stays a priority: the reactive
   parts are built to run in real time, and the optimization work goes on alongside the physics,
   never deferred. A part that does not fit in real time yet renders offline (pmrender) while
-  that work continues. Nothing is simplified upfront.
+  that work continues. Nothing is simplified upfront. **Amended 2026-12-23:** ADR-0012 adds an
+  approximation beside it, made for live playing.
 - **Level 1** (your answer of 2026-12-07 to ADR-0003 Q1: "as long as we are not sacrificing
   accuracy I'm fine"). Level 0, bit-identical to today's serial step, is the default. A Level-1
   change (the same equations, rounded differently) lands one at a time, made in the serial step
@@ -276,6 +278,8 @@ stand-in, measured in the engine where it could run and by reference computation
 - **Real time.** With per-string ports the piano does not run in real time on the M2 Pro at
   48 kHz yet (1.4). It renders offline in pmrender while the optimization work on it goes on,
   not deferred; the coupling at the bridge reacts to the player and is built to run live.
+  **Amended 2026-12-23:** ADR-0012 adds the live board, which is meant to run in real time; its
+  test 9 decides.
 - **Not here.** The closed lid's design goes to the air ADR and the output path's final form to
   the output-path ADR, both proposed by the physics roadmap (section 9, Q4).
 
@@ -424,7 +428,8 @@ Section 12 gives the DESIGN.md text, which DESIGN.md took at acceptance (13.13).
   reductions) goes on alongside the physics, never deferred. The accurate model is not
   simplified to fit; a part that does not fit in real time yet renders offline (pmrender) while
   that work continues. What to optimize or leave out is decided once the whole system is built,
-  from measurements and listening. 4.6 applies this to the strings' ports.
+  from measurements and listening. 4.6 applies this to the strings' ports. **Amended
+  2026-12-23:** ADR-0012 adds an approximation beside it, made for live playing.
 - **The rules it follows.**
   - Yours: the physically accurate model whatever it costs, then the effort goes into making it
     fast. Where every option is an idealization, this ADR says so, names what each one
@@ -1674,7 +1679,8 @@ in real time with per-string ports offline; that is not carried (amended 2026-12
 simplified board, with its 16 segments, stays for live playing until the full board or another
 you approve runs live; section 12, Q6). Its other real-time leads are optimization work that
 starts now: per key at 8 participants on a quiet machine, and the faster forms and exact pieces
-of sections 5 and 7.
+of sections 5 and 7. **Amended 2026-12-23:** ADR-0012 has a lighter port model, on your question of
+2026-12-22: the same modes and landing points, with the bridge's motion carried by shared points.
 
 **Recommendation (Q1, approved 2026-12-07), and when.**
 
@@ -1888,6 +1894,7 @@ Q3, approved on 2026-12-07: L0 first, then the Level-1 forms one at a time, each
 measured gain over the form in place holds on ADR-0003 P1's quiet machine at the approved port
 count, made in the serial step too, with the golden digests re-baselined once, and each landing
 only if it passes the accuracy gate. A form that fails does not land and comes back to you.
+**Amended 2026-12-23:** the live board's block form is ADR-0012's, with its own bound.
 
 **What the gate measures, form by form.** The gate is ADR-0003 2.1's, unchanged, and this
 section only adds to it. From 2.1: its quantities (the outputs, which are the mics' signals, the
@@ -2466,7 +2473,7 @@ L0's rows replace A's board time by twice it, `adr0004/out/derived_adr0004.txt`,
   at rest or damped (every string's boundary rides on the board, so every row is live while the
   board moves; sleep keeps all host rows). Reduced precision is excluded (ADR-0003 2.1); the
   precision study recommended more precision, a double audio path, which you decided on
-  2026-12-07 (5.3; 1.4 gives its cost).
+  2026-12-07 (5.3; 1.4 gives its cost). **Amended 2026-12-23:** an inexact one: ADR-0012.
 
 
 ---
@@ -2734,7 +2741,8 @@ whether the lid uses it is the air ADR's question.
    Until that work brings M3's scenes under the period, M3's "tested in Live" (DESIGN.md L590)
    checks them as Live's offline bounce against pmrender
    (ADR-0003 9.2's A9), and T19's piano part reports what each scenario misses by (ADR-0003
-   section 8, A8).
+   section 8, A8). **Amended 2026-12-23:** on this machine they never will, by arithmetic alone
+   (ADR-0012 7.3). The live board is meant to; ADR-0012's test 9 decides.
 6. **Rocking.** On the stand-in the bridge settles it within its bounds (it cuts the bare lever
    2.4-10 times with A, 2.7-19 times with B). Open: the cap's construction (pins, notching, side
    bearing, local compliance) and, under bound B, the bridge's axial-shear resonance that carries
@@ -2815,7 +2823,7 @@ whether the lid uses it is the air ADR's question.
 | The board's port and mic weights left uncompensated (the generator's plain weights) | Not a model but a discretization error: each mode's conductance at its resonance is $\cos^2x$ of the physical value (0.18, 0.25 and 0.75 at 16 kHz at 44.1, 48 and 96 kHz), so the treble's loss to the board and its decay depend on the rate, and each mode's level at the mics is up to 7.6 dB low at 16 kHz; compensating it costs nothing at run time | 4.2, Q10 |
 | The strings' coupling left uncompensated (today) | Not a model but a discretization error: each partial's loss to the board is $(\sin x/x)^2$ of the physical value, 6-36% low from 6.6 kHz to the strings' kept top modes at 44.1-48 kHz, rate-dependent; compensating it costs nothing at run time | 4.2, Q9 |
 | The bridge as an Euler-Bernoulli beam | 1.3-10.8 times too stiff from 2 to 21.6 kHz for a 25 mm maple section | 4.6 |
-| A lighter port model in real time, per-string ports offline (the cost study's suggestion) | Your decision of 2026-12-06: the accurate model is not simplified to fit; its reactive parts are built to run live, and it renders offline while the optimization work on it goes on, never deferred, until that work makes it fit. Amended 2026-12-22: until then the plugin plays live on the simplified board (Q6) | §2, 4.6 |
+| A lighter port model in real time, per-string ports offline (the cost study's suggestion) | Your decision of 2026-12-06: the accurate model is not simplified to fit; its reactive parts are built to run live, and it renders offline while the optimization work on it goes on, never deferred, until that work makes it fit. Amended 2026-12-22: until then the plugin plays live on the simplified board (Q6). Amended 2026-12-23: taken up by ADR-0012, with your approval, for live playing; offline only when asked for by name | §2, 4.6 |
 | Truncation at 0.45 fs without the residual | The same approximation at every rate, less accurate than with it: pitch rate-dependent by up to 0.21 cents at a bare-board landing point | 3.3 |
 | A cap below 0.45 fs at 96 kHz (for example near the top of the audio band) | Q5's reasons: it drops modes the engine can carry, and truncation is the same approximation at every rate, so a lower cap leaves more of its error (at a bare-board landing point up to 0.33 cents with modes to 21.6 kHz against 0.15 with modes to 43.2 kHz; 0.019 and 0.002 with the residual). Your decision names the top of the audio band; whether 96 kHz keeps every mode to 0.45 fs was Q5's question, approved: it does | 3.3, Q5 |
 | A higher $f_N$ with a statistical band above | Excluded by your decision | §2 |
@@ -2823,7 +2831,7 @@ whether the lid uses it is the air ADR's question.
 | Far-field mic weights | An idealization (Fraunhofer at 2.5 m): 1.3-18.4 dB low above 2.5 kHz, energy-weighted | 4.4 |
 | The first draft's A (float mic weights and sums) | Reduced precision, excluded by ADR-0003 2.1 | §5 |
 | A super-block count set by the participant count | Results would depend on the thread count (ADR-0003 2.1, 2.3) | §5 |
-| Half-precision weights; skipping quiet high modes or the rows of quiet strings; truncating the weights' rank | Approximations (ADR-0003 2.1, §12); every row is live while the board moves | 6.10 |
+| Half-precision weights; skipping quiet high modes or the rows of quiet strings; truncating the weights' rank | Approximations (ADR-0003 2.1, §12); every row is live while the board moves. Amended 2026-12-23: excluded for the full board; the live board does something close to it (ADR-0012) | 6.10 |
 | Lazy Woodbury tick updates; a lower damper update rate during ramps | Level 1 and measured slower; a change of the control discretization (a model change, your call) | 6.10 |
 | The FDN as the closed lid's reflections | A statistical late field; the lid's design is the air ADR's | §9 |
 
@@ -2852,7 +2860,7 @@ with them the ADR. Recorded as:
 | 3 | Approved: L0 first; then A, B, B' and O one at a time where their measured gain holds on ADR-0003 P1's quiet machine, each made in the serial step too and landing only if it passes the accuracy gate (5.3). With the audio path in double, the gate's reference is the double-double build, or compensated sums for A, whose change only re-associates sums |
 | 4 | Approved: near-field mic weights, computed at plan time per rate and cached per rate and material |
 | 5 | Approved: every mode to 0.45 fs at every rate, 96 kHz included, plus the omitted modes' residual compliance at every rate |
-| 6 | Approved: the old path kept only as a test reference until the modal path passes T3 on the bridge's table, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables. Amended 2026-12-22: the simplified board is not removed then; it stays for live playing (question 6's amendment, below) |
+| 6 | Approved: the old path kept only as a test reference until the modal path passes T3 on the bridge's table, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables. Amended 2026-12-22: the simplified board is not removed then; it stays for live playing (question 6's amendment, below). Amended 2026-12-23: ADR-0012's live board joins it |
 | 7 | Approved: DESIGN.md L537's working set reported per scene and rate, not a limit on the model; L537 took Q7's text at acceptance |
 | 8 | Approved: the glue line computed with the board's membrane in M3; until then both bounds' tables rendered and reported. Its static anchor is the core ADR's, now drafted as ADR-0005 (branch `adr/0005`, proposed); that ADR changes the protected mode discretization, so it needs your approval of its own, and the glue line's work waits for it |
 | 9 | Approved: the strings' coupling weights scaled by $x_n/\sin x_n$ at plan time |
@@ -3155,6 +3163,8 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      approve runs live. The full board stays the reference: M3 builds, measures and optimizes
      against it, and offline renders use it by default. Removing the simplified board later is a
      new question.
+   - **Amended 2026-12-23 (your decision).** ADR-0012's live board is that other board. The
+     simplified board stays as the lighter choice; removing it later is still a new question.
 
 7. **The working-set row (DESIGN.md L537).**
    - Proposal: replace "Per-sample working set: 1 MB or less (fits in L2)" by "Per-sample working
