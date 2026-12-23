@@ -76,11 +76,12 @@ inline constexpr int kBoardKeys = kBoardHighestNote - kBoardLowestNote + 1;
 ///
 /// With the plate's own (1) the board took two to three times too much from the partials above 1.5 kHz, since
 /// a real bridge gives way less up there than an endless smooth plate: its own stiffness and mass and the
-/// ribs hold it. Three times as much lets them last about as long as in recorded single notes of a grand.
-/// Medians in dB/s over the partials of loud notes from C3 to E5 that stand out of the recordings' noise:
-/// 1.6 to 3.2 kHz 9.9 (the recorded grand 10.4, with 1 12.4); to 5 kHz 16.2 (15.5, 20.9); to 9 kHz 24.0
-/// (23.8, 33.0). Measured 2026-12-23, and decided by the owner that day. It stands in for what this board
-/// leaves out, so it goes when the full board comes, whose modes carry the bridge themselves (ADR-0004).
+/// ribs hold it. Three times as much lets them last about as long as in recorded single notes of a grand
+/// (a Steinway B, University of Iowa Musical Instrument Samples). Medians in dB/s over the partials of loud
+/// notes from C3 to E5 that stand out of the recordings' noise: 1.6 to 3.2 kHz 9.9 (the recorded grand 10.4,
+/// with 1 12.4); to 5 kHz 16.2 (15.5, 20.9); to 9 kHz 24.0 (23.8, 33.0). Measured 2026-12-23, and decided by
+/// the owner that day. It stands in for what this board leaves out, so it goes when the full board comes,
+/// whose modes carry the bridge themselves (ADR-0004).
 inline constexpr double kStandinHighBandScale = 3.0;
 
 struct BridgeLayoutSpec {

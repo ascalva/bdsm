@@ -44,10 +44,10 @@ struct Strike {
 // the weight sin(n pi x), so it cannot excite a partial with a node there. At exactly 1/8 on every key, as it
 // was until 2026-12-23, partials 8, 16 and 24 of every note are missing, at the same number on every key,
 // which happens on no piano. Up to C5 these are read from the partials that are missing in recorded single
-// notes of a grand, key by key, to 0.05 in the denominator (partials 8.55, 17, 25.6 and 34 on nearly every
-// key from B0 to E2), and at C6 less surely; above it they follow Conklin's published curves for grands (Five
-// lectures on the acoustics of the piano, KTH, 1990, Fig. 11), which end near 1/16 at C8. (Approved by the
-// owner, 2026-12-23.)
+// notes of a grand (a Steinway B, University of Iowa Musical Instrument Samples), key by key, to 0.05 in the
+// denominator (partials 8.55, 17, 25.6 and 34 on nearly every key from B0 to E2), and at C6 less surely;
+// above it they follow Conklin's published curves for grands (Five lectures on the acoustics of the piano,
+// KTH, 1990, Fig. 11), which end near 1/16 at C8. (Approved by the owner, 2026-12-23.)
 constexpr Strike kStrikes[] = {
     {21, 0.1155},   // A0, 1/8.7
     {26, 0.1175},   // D1

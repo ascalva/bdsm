@@ -551,12 +551,12 @@ loss law as an option of a string, and the least size of the network behind the 
 | What a string loses by itself | two numbers per key, `b1` from 0.30 per second (A0) to 1.50 (C8) | ADR-0006's law: the air, the bending, the heat across the wire, the steel's defects, a winding's rubbing turns, and what holds the ends | by ear; ADR-0006, question 2 |
 | The strings of a unison | +1, 0 and -1 cent on every key, all equally stiff | offsets and stiffness of their own on every key, 1.5 cents apart on average | by ear; ADR-0002 1.1's note |
 | The dampers' felts | 15 mm, resisting the string's mean motion under them | 60 mm up to F#2, 48 to 34 mm above, resisting along their whole length | ADR-0002, question 3 |
-| Where the hammer strikes | 1/8 of the string on every key | about 1/8.5 in the bass, 1/8.2 at C3, 1/8.6 at C4, 1/10.6 at C6, 1/16 at C8; the felt at most 1.5 times as wide as its place is far from the end | from recorded single notes of a grand and Conklin's curves |
+| Where the hammer strikes | 1/8 of the string on every key | about 1/8.5 in the bass, 1/8.2 at C3, 1/8.6 at C4, 1/10.6 at C6, 1/16 at C8; the felt at most 1.5 times as wide as its place is far from the end | from recorded single notes of a Steinway B (University of Iowa Musical Instrument Samples) and Conklin's curves |
 | How hard the bridge is to move above 1.5 kHz | a smooth plate's resistance, 1,003 kg/s on the new plate | three times that | from the same notes; ADR-0002 5.3's note |
 
-**The sweep on loud chords is gone.** You had heard "a phaser/flanger like sound on the higher partials". It came from
-the unisons. With the same three offsets on every key, all partials of all notes have their dips at the same products
-of frequency and time since the strike, and the dips sweep down through the sound together, as a flanger's do. Measured
+**The sweep on loud chords is gone.** The higher partials of loud chords had sounded like a flanger. It came from the
+unisons. With the same three offsets on every key, all partials of all notes have their dips at the same products of
+frequency and time since the strike, and the dips sweep down through the sound together, as a flanger's do. Measured
 on a loud chord of eight notes (`features.partial_swing`, 0.7 to 8 kHz): 5.2 dB rms of common swing with even unisons,
 0.9 with the uneven ones, about what partials have in common by chance, while each still beats by 4.8 dB by itself.
 The uneven offsets alone bring it to 1.9, the strings' own stiffness alone to 1.5; `test_piano_physics.py` holds all
@@ -564,21 +564,22 @@ four. A scene's `keys.unison_detuning_cents` opens or closes the unisons, 1.5 by
 offsets, not the wires: at 0 the strings of a key share their first partial, and the high ones still lie a little
 apart, as on a real piano.
 
-**The strings lose by a physical law.** You chose it by ear from three versions of the Prelude ("I'm happy with
-recording 2") and let the measured pianos decide its constants ("go with accuracy then"). The two old numbers look
-fitted to whole piano tones, whose decay holds the board's share already, and here the board took its share once more.
+**The strings lose by a physical law,** chosen by ear, with the constants that two measured pianos ask for. The two old
+numbers look fitted to whole piano tones, whose decay holds the board's share already, and here the board took its
+share once more.
 With the board held still C4's first partial now takes 52 s to fall by 60 dB, not 14, its 10th 7 s, not 9, and C8's
 first 1.4 s, not 3.2: low partials ring longer, high ones and the top notes shorter. The constants: loss factors of
 1/20,000 for the steel, 3e-4 for its bending and 5e-5 for a winding, and 1e-8 m/N for what holds the ends. That share
-follows the string, since short, tight strings pull harder on their ends: 1/43,000 at C4, 1/3,600 at C8. In what you
-heard it was the same on every string, and from C6 up the notes then died half as fast as on the measured piano. A test
-holds the new term to the exact solution of a stiff string on a lossy support, within 1%. A scene that sets `b1` while
+follows the string, since short, tight strings pull harder on their ends: 1/43,000 at C4, 1/3,600 at C8. In the version
+chosen by ear it was the same on every string, and from C6 up the notes then died half as fast as on the measured
+piano. A test holds the new term to the exact solution of a stiff string on a lossy support, within 1%. A scene that sets `b1` while
 the law is on is refused, since nothing would read it; `loss_law: false` gives the two numbers back.
 
 **No partial is missing on every note any more.** The hammer struck every string at exactly an eighth of its length, so
 partials 8, 16 and 24 of all 88 notes were missing, as on no piano. The strike points are now read, key by key, from the
-partials that are missing in recorded single notes of a grand, and above C6 from Conklin's published curves. Contacts
-get a little shorter (C4 at velocity 100: 1.94 to 1.83 ms) and the treble has more of its high partials.
+partials that are missing in recorded single notes of a grand (a Steinway B, University of Iowa Musical Instrument
+Samples), and above C6 from Conklin's published curves. Contacts get a little shorter (C4 at velocity 100: 1.94 to
+1.83 ms) and the treble has more of its high partials.
 
 **The highs last as long as in the recorded notes.** Beside them our partials above 1.6 kHz died away 1.2 to 1.4 times
 too fast. The strings alone come close to the real rate, so it was the board: above its modes it has the mobility of
@@ -597,8 +598,8 @@ more so the longer the notes ring: single notes 2 LU louder, a chord under the p
 of `pedals` 4.6, the Prelude 6.5. So the output gain falls by 5 dB (`kPianoMicGainPerPa`, from 0.18 to 0.10 of full
 scale per pascal: 1 Pa is now -20 dBFS), and these pieces come out between 3 LU softer and 1.4 louder than before. The
 densest file peaks at 6.9 Pa, -3.2 dBFS, and no sample reaches the limiter. The knocks of the case and of the pedals do
-not come from the board. They are as loud in pascals as before, which is how you heard them when you chose the board,
-and so 5 dB quieter in the output than they were.
+not come from the board. They are as loud in pascals as before, as they were when the board was chosen, and so 5 dB
+quieter in the output than they were.
 
 **The network behind the board has a least size.** A stiffer plate has fewer modes per hertz, 0.061 instead of 0.162,
 and the 32 delay lines that stand for the modes above 1.5 kHz share that number times the sample rate. Below 45.8 kHz
