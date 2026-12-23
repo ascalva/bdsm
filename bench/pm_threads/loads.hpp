@@ -46,10 +46,15 @@
 #include "pm/rt/arena.hpp"
 #include "pm/rt/executor.hpp"
 
+#include "pm_threads/phases.hpp"
 #include "t21/scene.hpp"
 #include "t21/scenes.hpp"
 
 namespace pmbench {
+
+/// The wait policy of a run's jobs: the real-time pool's (TimedSpin), or the same with every unit and wait
+/// timed (PhaseProbe, phases.hpp).
+enum class Watch : std::uint8_t { plain, probed };
 
 /// What a job of 32 samples held.
 enum class JobKind : std::uint8_t {
@@ -72,9 +77,9 @@ class Load {
   Load(const Load&) = delete;
   Load& operator=(const Load&) = delete;
   virtual ~Load() = default;
-  /// Every job from now on on `executor`, under the real-time pool's policy; null: the serial step, no job.
-  /// The executor before is quiesced and let go. False where the binding was refused. Off the audio thread.
-  [[nodiscard]] virtual bool bind(pm::rt::Executor* executor) = 0;
+  /// Every job from now on on `executor`, under `watch`'s policy; null: the serial step, no job. The executor
+  /// before is quiesced and let go. False where the binding was refused. Off the audio thread.
+  [[nodiscard]] virtual bool bind(pm::rt::Executor* executor, Watch watch = Watch::plain) = 0;
   /// The schedule's events that fall in the next 32 samples, applied; whether a key was struck.
   virtual bool events() = 0;
   /// The next 32 samples: one job of `participants`, or serially while nothing is bound. False: refused.
@@ -222,10 +227,26 @@ class SceneLoad final : public Load {
         assembly_(played_.scene().assembly()) {
     hooks_.scene = &played_.scene();
   }
-  ~SceneLoad() override { (void)bind(nullptr); }
+  ~SceneLoad() override { (void)bind(nullptr, Watch::plain); }
 
-  [[nodiscard]] bool bind(pm::rt::Executor* ex) override {
-    using Wait = pm::pools::TimedSpin;
+  [[nodiscard]] bool bind(pm::rt::Executor* ex, Watch watch) override {
+    return watch == Watch::probed ? bind_as<PhaseProbe>(ex) : bind_as<pm::pools::TimedSpin>(ex);
+  }
+  bool events() override { return played_.events(); }
+  [[nodiscard]] bool job(int participants) override {
+    if (cluster_ == nullptr) return load_detail::process(played_.scene(), pm::kControlPeriod);
+    if (bound_) return cluster_->template run_job<false>(pm::kControlPeriod, participants) == pm::Status::ok;
+    for (int i = 0; i < pm::kControlPeriod; ++i) played_.scene().step(false);
+    return true;
+  }
+  [[nodiscard]] int live() const override { return played_.live(); }
+  /// The scene stepped.
+  [[nodiscard]] pm::t21::Scene<T>& scene() noexcept { return played_.scene(); }
+
+ private:
+  /// bind() under policy Wait.
+  template <class Wait>
+  bool bind_as(pm::rt::Executor* ex) {
     if (cluster_ != nullptr)
       return bind_to(ex, *cluster_, [&] { return cluster_->template bind_executor<Wait>(*ex, &hooks_); });
     if (assembly_.bridge_key != nullptr)
@@ -237,16 +258,6 @@ class SceneLoad final : public Load {
     return bind_to(ex, *assembly_.string_key,
                    [&] { return assembly_.string_key->template bind_executor<Wait>(*ex); });
   }
-  bool events() override { return played_.events(); }
-  [[nodiscard]] bool job(int participants) override {
-    if (cluster_ == nullptr) return load_detail::process(played_.scene(), pm::kControlPeriod);
-    if (bound_) return cluster_->template run_job<false>(pm::kControlPeriod, participants) == pm::Status::ok;
-    for (int i = 0; i < pm::kControlPeriod; ++i) played_.scene().step(false);
-    return true;
-  }
-  [[nodiscard]] int live() const override { return played_.live(); }
-
- private:
   /// bind() for `part`, the cluster or the assembly: unbound, then bound by `bind` where there is an
   /// executor.
   template <class Part, class Bind>
@@ -289,11 +300,13 @@ class PairLoad final : public Load {
   /// Both scenes are there and the job took them.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
 
-  [[nodiscard]] bool bind(pm::rt::Executor* ex) override {
+  [[nodiscard]] bool bind(pm::rt::Executor* ex, Watch watch) override {
     job_.unbind_executor();
     bound_ = false;
     if (ex == nullptr) return true;
-    bound_ = job_.template bind_executor<pm::pools::TimedSpin>(*ex) == pm::Status::ok;
+    bound_ =
+        (watch == Watch::probed ? job_.template bind_executor<PhaseProbe>(*ex)
+                                : job_.template bind_executor<pm::pools::TimedSpin>(*ex)) == pm::Status::ok;
     return bound_;
   }
   bool events() override {
