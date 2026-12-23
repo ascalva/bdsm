@@ -121,6 +121,12 @@ struct ClusterTestAccess {
   static int job_run_phases(const Cluster<T>& c) noexcept {
     return c.job_run_phases_;
   }
+  /// The sub-stepped groups whose begin had something to do at c's last step (cluster_quiet.hpp: not a quiet
+  /// key's whose last commit has formed it). A job opens a phase for the begins where there are two or more.
+  template <class T>
+  static int group_begins(const Cluster<T>& c) noexcept {
+    return c.group_begins_;
+  }
   /// What c's last step did not compute for the contacts outside its live set, filled in as the loops over
   /// every contact leave it (Cluster::complete_idle_contacts), so that a record holds the same quantities
   /// whichever contacts a step left out. No step reads them, so the cluster is not changed for the run.
