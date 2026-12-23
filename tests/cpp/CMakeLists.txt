@@ -598,7 +598,8 @@ target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # as the other tests named *_full_pool* are in one of theirs. (The wired key's own threaded cases, and those of
 # the scenes whose strings are units or split, are in the default suite only.) At one seed the serial eight took
 # 385 s here and the pool's 430 s (2026-12-21, 31 scenes, the machine shared); P3.5's nine scenes add 68 s to
-# the eight and, at P = 1, 73 s to the pool's (2026-12-22).
+# the eight and, at P = 1, 73 s to the pool's (2026-12-22). In CI's nightly, with 42 scenes, each of the pool's
+# four takes 35 to 48 minutes, and took 74 on a slow runner, of the 120 its TIMEOUT gives (2026-12-22).
 # The serial parts' TIMEOUT: under RealtimeSanitizer one took 496 s on a slow CI runner (2026-12-22).
 pm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

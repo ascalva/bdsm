@@ -24,6 +24,10 @@
 // would add their own cost to the numbers. "<scene>:idle" keeps nothing: every string sounding, no hammer
 // thrown.
 //
+// And only what a plug-in asks of an assembly: its samples. T21's scenes also hand it telemetry, for which a
+// BridgeKey sums the stored energy of its cluster and its output tail at every sample; for one key that is
+// most of the time it takes.
+//
 // What a job held (JobKind) is read around it: a job of the chord's contacts costs several times one between
 // two strikes, and an average over both says little about either.
 
@@ -60,7 +64,8 @@ enum class Watch : std::uint8_t { plain, probed };
 enum class JobKind : std::uint8_t {
   steady,   ///< no contact at either end, and no key struck: the strings alone
   strike,   ///< a key was struck at its first sample
-  contact,  ///< a hammer pushed a string before its first sample and after its last
+  contact,  ///< a hammer pushed a string before its first sample and after its last: the jobs behind a
+            ///< strike's, each cheaper than the one before as the hammers leave their strings
   edge,     ///< a contact began or ended in it
 };
 inline constexpr int kJobKinds = 4;
@@ -187,27 +192,27 @@ struct WholeKey {
 
   template <bool Audit>
   void run(int samples) noexcept PM_NONBLOCKING {
-    key->template process<Audit>(buffers.out0, samples, buffers.key_telemetry);
+    key->template process<Audit>(buffers.out0, samples);
   }
   template <bool Audit>
   void after_job(int /*samples*/) noexcept PM_NONBLOCKING {}
 };
 
-/// `samples` samples of an assembly scene's process(), its buffers the scene's; false where a job of it was
-/// refused.
+/// `samples` samples of an assembly scene's process(), its buffers the scene's and no telemetry; false where
+/// a job of it was refused.
 template <class T>
 [[nodiscard]] bool process(pm::t21::Scene<T>& scene, int samples) {
   const pm::t21::AssemblyRef<T> a = scene.assembly();
   const pm::t21::CallBuffers b = scene.begin_call();
   if (a.bridge_key != nullptr) {
-    a.bridge_key->process(b.out0, b.out1, samples, b.bridge_telemetry);
+    a.bridge_key->process(b.out0, b.out1, samples);
     return !a.bridge_key->executor_bound() || a.bridge_key->last_job_status() == pm::Status::ok;
   }
   if (a.chord != nullptr) {
     a.chord->process(b.out0, samples);
     return !a.chord->executor_bound() || a.chord->last_job_status() == pm::Status::ok;
   }
-  a.string_key->process(b.out0, samples, b.key_telemetry);
+  a.string_key->process(b.out0, samples);
   return !a.string_key->executor_bound() || a.string_key->last_job_status() == pm::Status::ok;
 }
 
@@ -319,7 +324,7 @@ class PairLoad final : public Load {
       return load_detail::process(wired_.scene(), pm::kControlPeriod) &&
              load_detail::process(string_.scene(), pm::kControlPeriod);
     const pm::t21::CallBuffers b = wired_.scene().begin_call();
-    wired_.scene().assembly().bridge_key->open_job(b.out0, b.out1, b.bridge_telemetry);
+    wired_.scene().assembly().bridge_key->open_job(b.out0, b.out1);
     unit_.buffers = string_.scene().begin_call();
     return job_.template run_job<false>(pm::kControlPeriod, participants) == pm::Status::ok;
   }

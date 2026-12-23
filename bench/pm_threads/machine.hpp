@@ -1,8 +1,9 @@
 #pragma once
 // -- Bench / pm_threads: the machine a number was measured on -----------------------------------------------
 // OBJECT:    what the threaded runner reads of the machine beside its numbers: a counter for durations, the
-//            1-minute load, the process's CPU time, the CPU a thread runs on and the group of cores that CPU
-//            is in; and an audio thread as a host makes one: its class, and a sleep until its next block.
+//            clock a core runs at, the 1-minute load, the process's CPU time, the CPU a thread runs on and
+//            the group of cores that CPU is in; and an audio thread as a host makes one: its class, and a
+//            sleep until its next block.
 // INVARIANT: nothing here judges or adapts: every value is read and reported. A value the system does not
 //            give reads as absent (a CPU of -1, a load of -1), never as a guess.
 // ENFORCED:  test: ctest's pm_threads_smoke builds and runs it on every CI platform; review: its numbers are
@@ -17,6 +18,12 @@
 // efficiency core takes about three times as long over the same work, so a run's time says little without
 // where its threads ran. The system tells a thread its CPU's index (pthread_cpu_number_np, a register read).
 // The indices follow powermetrics' order: the efficiency cores first, then the performance groups.
+//
+// Why the clock matters. A core runs faster while fewer of the cores around it are busy: this Mac's
+// performance cores at about 3.4 to 3.5 GHz for one thread and 3.2 to 3.3 for four. So the same code takes 4
+// to 7% longer at four participants than at one through no fault of its own, and a speed-up read off two
+// times holds that loss. A run's report gives the clock beside its times, so that they can be compared in
+// cycles as well.
 
 #include <algorithm>
 #include <chrono>
@@ -83,6 +90,39 @@ class Stopwatch {
 [[nodiscard]] inline const Stopwatch& stopwatch() noexcept {
   static const Stopwatch w;
   return w;
+}
+
+/// The cycles core_clock_us() lasts: a chain of instructions that each wait for the one before, a cycle each.
+inline constexpr int kClockChain = 8192;
+
+/// How long the calling thread's core takes over kClockChain cycles, in microseconds (2.5 at 3.3 GHz), so
+/// that kClockChain over it is the core's clock in MHz (the overview). 0 where no such instruction is known
+/// here.
+[[nodiscard]] inline double core_clock_us(const Stopwatch& watch) noexcept PM_NONBLOCKING {
+#if defined(__aarch64__) || defined(__x86_64__)
+  std::uint64_t x = 1;
+  const std::uint64_t y = 0x5bd1e995;
+  const std::uint64_t t0 = watch.now();
+  for (int i = 0; i < kClockChain / 8; ++i)
+#if defined(__aarch64__)
+    __asm__ __volatile__(
+        "eor %0, %0, %1\n\teor %0, %0, %1\n\teor %0, %0, %1\n\teor %0, %0, %1\n\t"
+        "eor %0, %0, %1\n\teor %0, %0, %1\n\teor %0, %0, %1\n\teor %0, %0, %1"
+        : "+r"(x)
+        : "r"(y));
+#else
+    __asm__ __volatile__(
+        "xorq %1, %0\n\txorq %1, %0\n\txorq %1, %0\n\txorq %1, %0\n\t"
+        "xorq %1, %0\n\txorq %1, %0\n\txorq %1, %0\n\txorq %1, %0"
+        : "+r"(x)
+        : "r"(y)
+        : "cc");
+#endif
+  return watch.us(t0, watch.now());
+#else
+  (void)watch;
+  return 0.0;
+#endif
 }
 
 /// The 1-minute load average, -1 if the system does not say.

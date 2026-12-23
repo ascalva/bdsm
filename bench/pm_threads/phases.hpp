@@ -5,14 +5,12 @@
 //            by phase of the plan: the work all of them did, the driver's own units, its waits, and the rest
 //            of its time.
 // INVARIANT: the probe changes no bit: a wait policy carries no arithmetic (rt/sync.hpp), so a probed job
-// runs
-//            the plain one's units in its protocol, and probes_keep_the_bits() holds a probed scene to a
-//            plain one; each participant writes its own granules only; a probe costs its two counter reads,
+//            runs the plain one's units in its protocol, and probes_keep_the_bits() holds a probed scene to
+//            a plain one; each participant writes its own granules only; a probe costs its two counter reads,
 //            which are inside the times it gives, so the probed runs stand beside plain ones of the same
 //            rounds.
 // ENFORCED:  static: PhaseProbe is an rt::WaitPolicy; test: ctest's pm_threads_smoke, whose "phases" part
-// runs
-//            probes_keep_the_bits(); review: report only.
+//            runs probes_keep_the_bits(); review: report only.
 // SEE:       main.cpp ("phases"); unit_costs.hpp (one participant, unit by unit); pm/junctions/job_plan.hpp
 //            (JobPhase); pm/junctions/cluster_job.hpp (the sample loop that opens the phases); ADR-0003 3.2
 //            (the serial step by phase), 3.5 (the model these numbers feed), 3.7 (what a join costs).
