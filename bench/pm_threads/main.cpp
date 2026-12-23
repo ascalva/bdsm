@@ -452,6 +452,9 @@ bool worst(const Settings& s, Loads& loads) {
       homes[{c.arm, c.participants}].add(log.where);
       if (s.json != nullptr) {
         json_run(s.json, "worst", c, r, load, realtime, log);
+        std::fprintf(s.json, ",\"over\":%lld",
+                     static_cast<long long>(std::count_if(log.block_us.begin(), log.block_us.end(),
+                                                          [](double x) { return 1e-6 * x > kPeriodS; })));
         json_quantiles(s.json, "block_us", log.block_us);
         json_quantiles(s.json, "begin_us", log.begin_us);
         json_quantiles(s.json, "last_join_us", log.last_join_us);
