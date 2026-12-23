@@ -1,14 +1,13 @@
 #pragma once
 // Per-key piano defaults (M2 placeholders, replaced by calibration at M10).
 //
-// Anchors at A0, C2, C3, C4, C5, C6, C7, C8, interpolated per key: speaking length
-// log-linearly, everything else linearly (the hammer's strike point between keys of its own,
-// from 1/8.7 of the string at A0 to 1/16 at C8). Every string is tuned as an isolated string
-// (rigid, hinged ends): its first partial f1 = f0 sqrt(1 + B) is equal-tempered (A4 =
-// 440 Hz). Plain strings take the tension that does it with their geometry; wound bass
-// strings (F#2 and down) take a target tension and the winding mass that does it. The
-// partials above f1 are stretched by inharmonicity; tuning by another partial is an M4
-// option (DESIGN.md "Tuning"). Unison detunes offset f1.
+// Every key has a row of its own in piano_tables.cpp: how many strings, their speaking length and wire, a
+// wound string's tension, where the hammer strikes (from 1/8.7 of the string at A0 to 1/16 at C8), the
+// hammer's mass and its felt. Every string is tuned as an isolated string (rigid, hinged ends): its first
+// partial f1 = f0 sqrt(1 + B) is equal-tempered (A4 = 440 Hz). Plain strings take the tension that does it
+// with their geometry; wound bass strings (F#2 and down) their row's tension and the winding mass that does
+// it. The partials above f1 are stretched by inharmonicity; tuning by another partial is an M4 option
+// (DESIGN.md "Tuning"). Unison detunes offset f1.
 //
 // The rendered key is not equal-tempered: bridge coupling moves its pitch, and with the
 // M2 placeholder board the bass is up to about 7 cents flat. The board's reactance is a
