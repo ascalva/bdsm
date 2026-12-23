@@ -72,9 +72,12 @@ function(pm_add_plugin target)
     JUCE_STRICT_REFCOUNTEDPOINTER=1)
   # Not juce_recommended_warning_flags: they would also reach the core's headers (-Wfloat-equal
   # on its deliberate exact comparisons). First-party sources get pm_warnings below instead.
+  # The pools (pools/), whose threads run the engine's jobs: public, since the tests include worker_pool.hpp.
+  # They bring the core with them, which is why it is not named here: it would stand on the link line twice.
+  # On macOS their workgroups come with a framework of the system's (AudioToolbox, which JUCE links already).
   target_link_libraries(${target}
-    PRIVATE juce::juce_audio_utils pm::core
-    PUBLIC juce::juce_recommended_config_flags)
+    PRIVATE juce::juce_audio_utils
+    PUBLIC juce::juce_recommended_config_flags pm::pools $<TARGET_NAME_IF_EXISTS:pm::pools_workgroups>)
 
   # A sanitized build (PM_SANITIZE) builds the shared code and the tests, never the plugin
   # binaries: a sanitizer runtime does not belong in a module that hosts load.
