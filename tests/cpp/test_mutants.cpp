@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <random>
@@ -113,11 +114,17 @@ std::vector<pm::rt::SubBlockSpec> trailing_first(const SynthJob& job) {
   return order;
 }
 
+/// How long run_pool goes on for its coverage before it gives up [s]. A time, and not the count of jobs
+/// alone: 1,200 of these jobs last under half a second, in which a loaded machine may give a worker no core,
+/// or participant 0 no wait worth timing (CI's tsan job, PR #33's first run: TimedSpin at P = 3, not covered
+/// after 1,200 jobs). A pass never waits it out.
+constexpr double kCoverageS = kTsan ? 10.0 : 2.0;
+
 /// `run.jobs` jobs of the three-cluster job on a TestPool<Wait> of `run.participants` with `controls`, in
 /// blocks of one to four jobs, each checked against the serial twin as run() returns (Leg A), then
-/// `after(pool, job)`; then more, checked alike, until `covered(pool, job)` holds, at most 20 times as
-/// many (a loaded machine gives the workers little time). A guard spans the run and the teardown.
-/// False, with nothing run, if the plan builder refused the order (run.trailing_first).
+/// `after(pool, job)`; then more, checked alike, until `covered(pool, job)` holds, or 20 times as many have
+/// run and kCoverageS has passed (a loaded machine gives the workers little time). A guard spans the run and
+/// the teardown. False, with nothing run, if the plan builder refused the order (run.trailing_first).
 template <class Wait, class Covered, class After>
 bool run_pool(const char* what, const Run& run, const Controls& controls, Covered&& covered, After&& after) {
   INFO(what << " at P = " << run.participants << ", seed " << run.seed);
@@ -141,7 +148,11 @@ bool run_pool(const char* what, const Run& run, const Controls& controls, Covere
   std::mt19937_64 rng(run.seed);
   auto draw = [&rng](int n) { return 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
   int k = 0;
-  auto more = [&] { return k < run.jobs || (k < 20 * run.jobs && !covered(pool, job)); };
+  const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(kCoverageS);
+  auto more = [&] {
+    return k < run.jobs ||
+           ((k < 20 * run.jobs || std::chrono::steady_clock::now() < until) && !covered(pool, job));
+  };
   for (std::uint64_t block = 0; more(); ++block) {
     REQUIRE(pool.begin_block(block, run.participants) == Status::ok);
     const int in_block = draw(4);

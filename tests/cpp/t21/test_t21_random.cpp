@@ -19,6 +19,8 @@
 // What the scenes met is asserted over a case that has a few of them (RandomCoverage): closed contacts,
 // junctions, strings on no bank, split banks and, from 15 scenes up, two of them in one plan, strings in both
 // forms; running and damped keys, two keys' runs in one sample as units of its job, efforts on fast clusters.
+// Two split banks in one plan are rare, a scene in twenty, and each standard library draws other scenes (its
+// distributions are its own): a case that has met none runs one scene more, the next that has them.
 // A seed whose topology prepare() refuses (T4's random rigid rows can be redundant) gives way to the next.
 //
 // Sizes. PM_T21_RANDOM_SCENES: scenes over the four cases (100; 30 under a sanitizer; 1,000 in fuzz-full);
@@ -109,7 +111,8 @@ RunConfig random_config(std::uint64_t i, std::uint64_t seed, bool keys, const ch
   return cfg;
 }
 
-/// `count` random scenes from seed0 on, with keys or without, in lockstep; then the case's coverage.
+/// `count` random scenes from seed0 on, with keys or without, in lockstep, and one more if they split no two
+/// banks of one plan and should (the file comment); then the case's coverage.
 template <class T>
 void random_runs(int count, std::uint64_t seed0, bool keys) {
   const int one = pmtest::pool::env_int("PM_T21_RANDOM_SEED", -1);
@@ -120,12 +123,15 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
   std::int64_t fast_efforts = 0;
   std::int64_t strikes = 0;
   int runs = 0;
-  for (std::uint64_t i = 0; runs < count; ++i) {
+  const auto lacks_two_split = [&] {
+    return one < 0 && !keys && count >= 15 && scenes.plans_with_two_split_banks == 0;
+  };
+  for (std::uint64_t i = 0; i < 5000 && (runs < count || lacks_two_split()); ++i) {
     if (one >= 0 && i != static_cast<std::uint64_t>(one)) {
       if (i > static_cast<std::uint64_t>(one)) break;
       continue;
     }
-    REQUIRE(scenes.refused <= std::max(4, count / 4));  // T4's own allowance is a fifth
+    if (runs < count) REQUIRE(scenes.refused <= std::max(4, count / 4));  // T4's own allowance is a fifth
     RandomSpec spec;
     spec.seed = seed0 + i;
     spec.fs = rate_of(spec.seed, keys);
@@ -140,6 +146,11 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
     // 2. The candidate: the same scene with a job path and the plan's optional forms drawn.
     spec.asks.participants = pm::t21::kSceneParticipants;
     spec.asks.forms = i % 4 != 3;
+    if (runs >= count) {  // the count is run: on to a scene that splits two banks
+      RandomCoverage found;
+      RandomScene<T>::build(spec, &found).reset();
+      if (found.plans_with_two_split_banks == 0) continue;
+    }
     const CandidateSpec c = random_candidate(i, spec.seed, max_p);
     const RunReport r = pm::t21::run_lockstep<T>(
         [&reference]() -> std::unique_ptr<pm::t21::Stepper<T>> {
@@ -174,7 +185,7 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
       scenes.keys, scenes.damped_keys, static_cast<long long>(scenes.group_runs),
       static_cast<long long>(scenes.unit_run_steps), static_cast<long long>(scenes.failed_steps),
       scenes.max_solves, static_cast<long long>(scenes.many_solve_steps));
-  CHECK(runs == count);
+  CHECK(runs >= count);
   CHECK(jobs.straggler_units == 0);  // a straggler claims nothing of a job it was held in
   CHECK(jobs.staged > 0);
   if (max_p > 1 && runs >= 8) {
@@ -196,7 +207,7 @@ void random_runs(int count, std::uint64_t seed0, bool keys) {
     CHECK(scenes.split_banks > 0);
     CHECK(scenes.unit_strings > 0);
     CHECK(scenes.split_strings > 0);
-    if (runs >= 15) CHECK(scenes.plans_with_two_split_banks > 0);
+    if (count >= 15) CHECK(scenes.plans_with_two_split_banks > 0);
   }
 }
 

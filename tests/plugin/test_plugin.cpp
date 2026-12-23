@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -298,6 +299,61 @@ TEST_CASE("PM Piano: a block with more MIDI than the engine's queue holds loses 
   CHECK(proc->engine().queued_events() == 0);
   CHECK(proc->engine().sample_time() == static_cast<std::uint64_t>(kN));
   CHECK(std::isfinite(peak(buffer)));
+}
+
+// Claim: a block with more events than the queue holds is rendered in parts, and each event still acts at its
+// own sample. Method: 3,000 notes in one block of 512 samples, against the same notes at the same samples in
+// eight blocks of 64.
+TEST_CASE("PM Piano: a flooded block's events act at their samples", "[plugin][B24]") {
+  constexpr int kN = 512;
+  constexpr int kPart = 64;
+  constexpr int kEvents = 3000;
+  const auto whole = make_piano();
+  const auto parts = make_piano();
+  whole->prepareToPlay(kRate, kN);
+  parts->prepareToPlay(kRate, kN);
+  juce::MidiBuffer all;
+  std::array<juce::MidiBuffer, kN / kPart> part;
+  for (int i = 0; i < kEvents; ++i) {
+    const int at = i * kN / kEvents;
+    const int note = 21 + (i * 37) % 88;
+    const auto m = i % 2 == 0 ? juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(40))
+                              : juce::MidiMessage::noteOff(1, note);
+    all.addEvent(m, at);
+    part[static_cast<std::size_t>(at / kPart)].addEvent(m, at % kPart);
+  }
+  juce::AudioBuffer<float> want(2, kN);
+  whole->processBlock(want, all);
+  CHECK(peak(want) > 0.0F);
+  for (int p = 0; p < kN / kPart; ++p) {
+    juce::AudioBuffer<float> buffer(2, kPart);
+    parts->processBlock(buffer, part[static_cast<std::size_t>(p)]);
+    INFO("part " << p);
+    CHECK(std::memcmp(buffer.getReadPointer(0), want.getReadPointer(0) + p * kPart, kPart * sizeof(float)) ==
+          0);
+  }
+}
+
+// Claim: a reset silences what sounds. Method: a note, a reset, a block.
+TEST_CASE("PM Piano: a reset silences what sounds", "[plugin][B24]") {
+  const auto proc = make_piano();
+  proc->prepareToPlay(kRate, kBlock);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::noteOn(1, 69, static_cast<juce::uint8>(100)), 0);
+  proc->processBlock(buffer, midi);
+  CHECK(peak(buffer) > 0.0F);
+  proc->reset();
+  midi.clear();
+  proc->processBlock(buffer, midi);
+  CHECK(peak(buffer) == 0.0F);
+}
+
+// Claim: a host that prepares with a block length below zero gets an instance that plays. Method: -1.
+TEST_CASE("PM Piano: a prepare with no block length", "[plugin][B31]") {
+  const auto proc = make_piano();
+  proc->prepareToPlay(kRate, -1);
+  CHECK(proc->engine().prepared());
 }
 
 TEST_CASE("PM Piano: plays at 44.1 to 192 kHz; a failed prepare renders silence", "[plugin][B31]") {

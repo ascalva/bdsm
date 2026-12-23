@@ -1,3 +1,12 @@
+// -- Plugin / Engine processor: the host's calls turned into the engine's -----------------------------------
+// OBJECT:    engine_processor.hpp's functions: the host parameters made from the engine's table, with ranges
+//            that hold their defaults exactly; prepare, release and the thread settings; processBlock(), a
+//            block's parameters, MIDI and samples; the timer's watch over the threads; and the state.
+// INVARIANT: engine_processor.hpp's. render() is the one place that calls the engine for samples, and it asks
+//            the pool each time how many participants the call may have.
+// ENFORCED:  test: as engine_processor.hpp says.
+// SEE:       engine_processor.hpp (what goes where, whose thread is whose); worker_pool.hpp (the threads).
+
 #include "engine_processor.hpp"
 
 #include <algorithm>
@@ -32,6 +41,29 @@ float state_value(const juce::var& v, const ParamSpec& spec) {
 }
 
 juce::var empty_object() { return {new juce::DynamicObject()}; }
+
+/// The timer's rates: until a caller has been seen, and after (engine_processor.hpp's overview).
+constexpr int kSeekingHz = 50;
+constexpr int kWatchingHz = 2;
+
+/// A function of this binary's, for its address: the pool reads the binary's pages at a prepare.
+void in_this_binary() {}
+
+/// Keeps a host's blocks out of a processor while it lives. It waits for a block that runs, on the lock that
+/// JUCE's wrappers hold around each; until it goes they play silence.
+class Suspended {
+ public:
+  explicit Suspended(juce::AudioProcessor& p) : p_(p), before_(p.isSuspended()) {
+    p_.suspendProcessing(true);
+  }
+  ~Suspended() { p_.suspendProcessing(before_); }
+  Suspended(const Suspended&) = delete;
+  Suspended& operator=(const Suspended&) = delete;
+
+ private:
+  juce::AudioProcessor& p_;  ///< the processor
+  bool before_;              ///< it was suspended already
+};
 
 /// The host range of a continuous entry: JUCE's linear or skewed mapping, made to hold the
 /// default exactly. In float arithmetic JUCE's two conversions are not inverses, so the
@@ -106,11 +138,14 @@ juce::AudioProcessor::BusesProperties EngineProcessor::buses_for(const PluginInf
   return buses;
 }
 
-EngineProcessor::EngineProcessor(pm::engine::Engine& engine_ref, const PluginInfo& plugin_info)
+EngineProcessor::EngineProcessor(pm::engine::Engine& engine_ref, PluginPool& pool_ref,
+                                 const PluginInfo& plugin_info)
     : juce::AudioProcessor(buses_for(plugin_info)),
       engine_(engine_ref),
+      pool_(pool_ref),
       info_(plugin_info),
       meta_(empty_object()) {
+  pool_.set_format(juce::AudioProcessor::getWrapperTypeDescription(wrapperType));
   const std::span<const ParamSpec> table = engine_.params();
   host_params_.reserve(table.size());
   for (std::size_t i = 0; i < table.size(); ++i) {
@@ -156,6 +191,19 @@ EngineProcessor::EngineProcessor(pm::engine::Engine& engine_ref, const PluginInf
   }
 }
 
+EngineProcessor::~EngineProcessor() {
+  {
+    const std::lock_guard<std::mutex> lock(watch_->mutex);  // after a callback that runs
+    watch_->stopTimer();
+    watch_->owner = nullptr;
+  }
+  // One more callback may be about to begin: then the timer must be deleted where it would run. (If JUCE has
+  // no message thread there is none, the call is refused, and the timer goes here.)
+  if (!juce::MessageManager::existsAndIsCurrentThread()) {
+    juce::MessageManager::callAsync([last = std::move(watch_)] {});
+  }
+}
+
 const juce::String EngineProcessor::getName() const { return JucePlugin_Name; }
 
 float EngineProcessor::plain_value(const HostParam& h) noexcept {
@@ -165,14 +213,161 @@ float EngineProcessor::plain_value(const HostParam& h) noexcept {
 }
 
 void EngineProcessor::prepareToPlay(double sample_rate_hz, int max_block) {
+  const Suspended no_blocks(*this);
   // The host's values first, so that prepare() hands them to the instrument and nothing
   // ramps from the defaults in the first block.
   for (HostParam& h : host_params_) {
     h.sent = plain_value(h);
     engine_.set_param(h.index, h.sent, 0);
   }
-  // On failure the engine renders silence until a prepare succeeds (engine.hpp).
-  static_cast<void>(engine_.prepare(sample_rate_hz, std::max(max_block, 0)));
+  PrepareInfo now;
+  now.sample_rate_hz = sample_rate_hz;
+  now.max_block = std::max(max_block, 0);
+  now.offline = isNonRealtime();
+  now.image = reinterpret_cast<const void*>(&in_this_binary);
+  now.name = JucePlugin_Name;
+  juce::String text;
+  bool live = false;
+  const bool full = pool_.prepare(
+      now,
+      [&] {
+        text = settings_path().loadFileAsString();  // before they are read: a change in between is seen later
+        ThreadSettings settings = read_settings();
+        live = settings.live;
+        return settings;
+      },
+      [&](auto* pool) {  // the pool to run on, by its own type; null: the calling thread alone
+        // On failure the engine renders silence until a prepare succeeds (engine.hpp).
+        if (engine_.prepare(sample_rate_hz, now.max_block, pool) != Status::ok) return false;
+        return pool == nullptr || bind_engine(*pool) == Status::ok;
+      });
+  if (!full) return;  // on a real-time thread: starting a timer wakes the timers' own thread
+  const std::lock_guard<std::mutex> lock(watch_->mutex);
+  live_ = live;
+  seen_text_ = text;
+  odd_text_.reset();
+  watch_->startTimerHz(kSeekingHz);
+}
+
+void EngineProcessor::releaseResources() {
+  const Suspended no_blocks(*this);
+  {
+    const std::lock_guard<std::mutex> lock(watch_->mutex);
+    watch_->stopTimer();
+  }
+  pool_.release();
+}
+
+// ===========================================================================================================
+// The threads: settings, watch and workgroups
+// ===========================================================================================================
+
+juce::PropertiesFile::Options EngineProcessor::settings_options() {
+  juce::PropertiesFile::Options o;
+  o.applicationName = JucePlugin_Name;
+  o.filenameSuffix = ".settings";
+  o.osxLibrarySubFolder = "Application Support";
+  o.ignoreCaseOfKeyNames = true;
+  o.storageFormat = juce::PropertiesFile::storeAsXML;
+#if JUCE_LINUX
+  o.folderName = juce::String(".config/") + JucePlugin_Manufacturer;
+#else
+  o.folderName = JucePlugin_Manufacturer;
+#endif
+  return o;
+}
+
+juce::File EngineProcessor::settings_path() const {
+  return settings_file_.value_or(settings_options().getDefaultFile());
+}
+
+std::string EngineProcessor::environment(const char* what) const {
+  if (info_.environment.empty()) return {};
+  return juce::SystemStats::getEnvironmentVariable(to_juce(info_.environment) + what, {}).toStdString();
+}
+
+ThreadSettings EngineProcessor::read_settings() const {
+  juce::PropertiesFile::Options options = settings_options();
+  options.doNotSave = true;  // the user's file: read, whatever happens here
+  const juce::File path = settings_path();
+  juce::PropertiesFile file(path, options);
+  const auto entry = [&file](const char* name) { return file.getValue(name).toStdString(); };
+  ThreadSettings settings = resolve(
+      {environment("_THREADS"), environment("_THREADS_READ"), environment("_TEST_POOL"),
+       environment("_POOL_REPORT")},
+      {entry("threads"), entry("threads_read"), entry("test_pool"), entry("pool_report")}, info_.environment);
+  if (!file.isValidFile()) {
+    settings.complain("the settings cannot be read: " + path.getFullPathName().toStdString());
+  }
+  for (const juce::String& name : file.getAllProperties().getAllKeys()) {
+    if (name.equalsIgnoreCase("threads") || name.equalsIgnoreCase("threads_read") ||
+        name.equalsIgnoreCase("test_pool") || name.equalsIgnoreCase("pool_report")) {
+      continue;
+    }
+    settings.complain("the settings have an entry nobody reads: \"" + name.toStdString() + "\"");
+  }
+  return settings;
+}
+
+std::string EngineProcessor::look_at_settings() {
+  const juce::uint32 now = juce::Time::getMillisecondCounter();
+  if (!live_ || now - looked_ms_ < look_ms_) return {};
+  looked_ms_ = now;
+  const juce::File path = settings_path();
+  const juce::String text = path.loadFileAsString();
+  if (text == seen_text_) return {};
+  juce::PropertiesFile::Options options = settings_options();
+  options.doNotSave = true;
+  const juce::PropertiesFile file(path, options);
+  if (!file.isValidFile()) {
+    if (std::exchange(odd_text_, text) != text) return {};  // it may be half written: once more, then
+    seen_text_ = text;
+    return "the settings cannot be read: " + path.getFullPathName().toStdString();
+  }
+  odd_text_.reset();
+  seen_text_ = text;
+  const ThreadSettings settings =
+      resolve({environment("_THREADS"), {}, {}, {}}, {file.getValue("threads").toStdString(), {}, {}, {}},
+              info_.environment);
+  pool_.prefer(settings.threads);
+  return settings.complaint;
+}
+
+void EngineProcessor::Watch::timerCallback() {
+  const std::lock_guard<std::mutex> lock(mutex);
+  if (owner != nullptr && isTimerRunning()) owner->watch();
+}
+
+int EngineProcessor::watch_period_ms() const noexcept {
+  return watch_->isTimerRunning() ? watch_->getTimerInterval() : 0;
+}
+
+bool EngineProcessor::watch_threads() {
+  const std::lock_guard<std::mutex> lock(watch_->mutex);
+  return watch();
+}
+
+bool EngineProcessor::watch() {
+  const bool seen = pool_.poll();
+  if (seen && watch_->isTimerRunning() && watch_->getTimerInterval() < 1000 / kWatchingHz) {
+    watch_->startTimerHz(kWatchingHz);
+  }
+  const std::string look = look_at_settings();
+  const PoolReport now = pool_.report();
+  std::string line = news(told_, now);
+  if (now.prepares != told_.prepares) {
+    if (const std::string odd = pool_.complaint(); !odd.empty()) line += (line.empty() ? "" : "; ") + odd;
+  }
+  if (!look.empty()) line += (line.empty() ? "" : "; ") + look;
+  told_ = now;
+  if (!line.empty()) juce::Logger::writeToLog(juce::String(JucePlugin_Name) + ": " + juce::String(line));
+  return seen;
+}
+
+void EngineProcessor::audioWorkgroupContextChanged([[maybe_unused]] const juce::AudioWorkgroup& workgroup) {
+#if defined(__APPLE__)
+  pool_.push(workgroup);
+#endif
 }
 
 void EngineProcessor::reset() { engine_.reset(); }
@@ -195,13 +390,17 @@ void EngineProcessor::push_changed_params() noexcept {
 }
 
 void EngineProcessor::render(const Channels& io, int from, int to) noexcept {
+  const PluginPool::Choice choice = pool_.next();
+  engine_.set_participants(choice.count, choice.rule);
   engine_.process(offset(io.in_l, from), offset(io.in_r, from), offset(io.out_l, from),
                   offset(io.out_r, from), to - from);
+  pool_.done(engine_.opened_blocks());
 }
 
 void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
-  const pm::DenormalGuard denormals;
   const int n = buffer.getNumSamples();
+  pool_.begin_block(n, isNonRealtime());  // first: it takes the time the host called
+  const pm::DenormalGuard denormals;
   const int channels = buffer.getNumChannels();
   // Input bus 0 is the sidechain, the only input bus; output bus 0 is the stereo output. The
   // buffer is in place: the sidechain's channels are the output's.
