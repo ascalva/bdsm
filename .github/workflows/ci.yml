@@ -474,9 +474,9 @@ jobs:
       - name: Run benchmarks
         run: ./build/release/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=bench.json --benchmark_out_format=json
       - name: Compare with baseline (report-only on hosted runners; strict with PM_BENCH_STRICT=1)
-        # Hosted runners are noisy, so this step only reports. It warns when it compares
-        # nothing, as now: no bench/baseline.json is committed yet. On a dedicated runner,
-        # PM_BENCH_STRICT=1 fails it on a regression above 15% or on an empty comparison.
+        # Hosted runners are noisy and are not the baseline's machine (an M2 Pro), so this step
+        # only reports. On that machine PM_BENCH_STRICT=1 (scripts/ci_local.sh) fails it on a
+        # regression above 15%, or when nothing could be compared.
         run: uv run --no-project python bench/compare.py bench/baseline.json bench.json --threshold 0.15
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
