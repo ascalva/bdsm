@@ -162,6 +162,31 @@ and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later 
 below): ADR-0016's step comes in M3, before P4; ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
 and M9.
 
+**ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
+for microphones and lid are a new step M4b right after it.
+
+### ADR-0007 (accepted 2026-12-23): from the soundboard to the listener: microphones, the lid and radiation
+
+Proposed and answered on the same day, "yes to all your recommendations for the current open decisions": questions 1 and 2 as
+recommended. The three minor ones were settled the same way. [The text](adr/0007-microphones-lid-and-radiation.md) is in DESIGN.md (section
+"Lid and mics", the budget of the microphone stage, T26, milestone M4b), and ADR-0003, ADR-0004 and ADR-0014 carry dated notes where it
+changes them. Documents only: no code, no benchmark; ctest and pytest have nothing to say about them. Independent readers checked it in three rounds. What came
+after them, the comparison with recordings (3.6) and the numbers with a grand's strike points, rests on its scripts alone. Evidence: `artifacts/adr0007/` (gitignored), with an `INDEX.md`.
+
+- **The microphones** (question 1): the force of every string on the bridge, filtered by the way through board and air, in place of one
+  loudness and one delay per mode. That follows the full calculation within 0.1 dB, where the old plan has a typical partial 3 to 4 dB off. Up to
+  eight microphones in four pairs, eight kinds, eighteen places, four states of the lid, four stereo outputs beside the main one.
+- **Cost:** 41, 58 and 103 % of a performance core for 2, 4 and 8 microphones; first sound after 1.5 ms. This brings a one-way FFT into the
+  output stage. ADR-0009's pull along the strings will add up to half.
+- **When:** the stage at M4. Any place and any angle of the lid (question 2) in M4b, a step of its own right after it.
+- **Beside a recorded Steinway B** (3.6), at the places of its microphones and with its hammers' speed and felt: our notes begin as bright as the
+  recorded ones, within 2 dB from 1.5 to 4.2 kHz. Then our high partials die too fast, 8 dB between 40 and 110 ms where the Steinway's lose 3 (3 to 4.2 kHz): the
+  bridge gives way too easily there. From 110 to 260 Hz most of the few partials are 5 to 17 dB too strong.
+- **To listen to** (dry, all equally loud): `artifacts/adr0007/listen/matched/`, 28 files, described in `listen/files.txt`. `0c_both_pairs.wav` is what the
+  plug-in would open with; `5_2m_exact.wav` beside `5_2m_modal.wav` is question 1; `3a` to `3d` are the four states of the lid.
+- **Open:** waves that bend round edges above 2 kHz, the real outline and the iron frame (M10), and a second instrument with microphones at measured
+  places (section 11).
+
 ### ADR-0013 to ADR-0016 (accepted 2026-12-23): tuning, live changes, what drums and winds share, and a touch that stays in its string
 
 Four ADRs, proposed and answered on the same day, "i approve the remaining questions you had": every question as recommended.
