@@ -343,6 +343,12 @@ first order in t, d(omega T) = sin(2x) t kappa' / (2 m W^2). The string has T t 
 
 which is (9.1) at K = 1.
 
+With losses both are right to second order in sigma T: within 2.6e-6 of the shift for the proposed ones, on 22 keys
+(`t6_weights.txt`; without losses to rounding). While a control moves the pitch (ADR-0013, proposed) a mode keeps its
+mass, so the same formulas hold with the x_n of the moment. They are taken at control ticks, and the change of V(S) is
+booked. With the plan's weights kept, a partial at 16 kHz would follow the tension by 22% too much or too little after a
+move of a hundred cents, and hardly at all after an octave up.
+
 **A sub-stepped key has two sets.** While the hammer is on its strings the force acts in every sub-step, and the
 weights are (9.1) with x at T/K. When the strings ring they are (9.2). With (9.2) in both phases C7's partials between
 8 and 16 kHz come out of a 6 m/s blow 2.0 dB rms off, with a set for each phase 0.95, as without the force (0.88;
