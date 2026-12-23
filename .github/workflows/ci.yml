@@ -572,8 +572,8 @@ jobs:
       - name: The threads' numbers (facts, not checks)
         continue-on-error: true
         run: |
-          show() { ctest --preset plugins --verbose -R "T5 every thread|a random life in a host"; }
-          if [ "${{ runner.os }}" = "Linux" ]; then export -f show; xvfb-run -a bash -c show; else show; fi
+          set -- ctest --preset plugins --verbose -R "T5 every thread|a random life in a host"
+          if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi
       # Any status but 0 fails the step: a failed test, and also a pluginval that did not run
       # (a download that failed or did not match its pinned SHA-256). Headless on Linux, under
       # Xvfb, for the editor tests.
