@@ -4,6 +4,7 @@
 // tests/python/test_board_standin.py checks the same description against the Python reference.
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <random>
 #include <set>
@@ -583,7 +584,9 @@ TEST_CASE("board description: storage, regeneration and validation", "[board]") 
     return pm::validate(s) == pm::Status::invalid_argument && pm::board_standin_bytes(s) == 0;
   };
   CHECK(bad([](auto& s) { s.bridges.bass_segments = 0; }));
-  CHECK(bad([](auto& s) { s.bridges.treble_segments = 11; }));  // 17 segments
+  CHECK(bad([](auto& s) { s.bridges.treble_segments = 11; }));                             // 17 segments
+  CHECK(bad([](auto& s) { s.bridges.bass_segments = std::numeric_limits<int>::max(); }));  // no overflow
+  CHECK(bad([](auto& s) { s.bridges.treble_segments = std::numeric_limits<int>::max(); }));
   CHECK(bad([](auto& s) { s.bridges.first_treble_note = 22; }));
   CHECK(bad([](auto& s) { s.bridges.first_treble_note = 108; }));
   CHECK(bad([](auto& s) { s.bridges.margin_m = 0.8; }));

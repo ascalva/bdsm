@@ -287,6 +287,28 @@ TEMPLATE_TEST_CASE("a string built from its table row is the formulas' string, b
   CHECK(differences == 0);
 }
 
+// Claim: a string that sets itself no limit has every partial a piano can keep, at any rate up to the table's
+// highest, and none beyond, so it does not fill the memory. Method: C4 with 100 000 partials allowed up to
+// 1e12 Hz: its row against the formulas' count at three rates, its last partial, and the table's bytes.
+TEST_CASE("a string without limits of its own has the partials a piano can keep, no more", "[piano][A5]") {
+  const auto spec = piano_of({60});
+  pm::StringKeySpec& key = spec->keys[index_of(60)].key;
+  for (pm::StringPhysics& s : key.strings) {
+    s.max_modes = 100000;
+    s.max_freq_hz = 1.0e12;
+  }
+  const std::size_t bytes = pm::PianoStringTable::required_bytes(*spec);
+  CHECK(bytes < (std::size_t{1} << 20U));
+  pm::HeapArena arena(bytes);
+  pm::PianoStringTable table;
+  REQUIRE(pm::make_piano_strings(*spec, arena, table) == pm::Status::ok);
+  const pm::PianoString& row = table.at(index_of(60), 0, 0);
+  const pm::StringPhysics sp = pm::StringKey<double>::polarized(key, 0, 0);
+  for (const double fs : {48000.0, 96000.0, pm::PianoStringTable::kMaxFsHz})
+    CHECK(pm::piano_string_modes(row, fs) == pm::string_mode_count(sp, fs));
+  CHECK(row.freq_hz.back() < 0.45 * pm::PianoStringTable::kMaxFsHz);
+}
+
 // Claim: a row that is no string is refused, by name, before it reaches a bank. Method: one fault at a time
 // in a good row.
 TEST_CASE("a string row that is not a string is refused", "[piano][A5]") {
