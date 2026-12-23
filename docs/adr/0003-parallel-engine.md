@@ -51,6 +51,8 @@
   for consistency; L523 reads "float64 arrays"; the other precision rows stay as applied; and
   CLAUDE.md's text for Q3 is in CLAUDE.md and in L723, its copy in DESIGN.md (9.4). Only the
   budget table's text still comes back to you, with A8's values. Nothing here is built.
+- Amended on 2026-12-23 by ADR-0014, ADR-0015 and ADR-0016: dated notes in 2.1 (the accuracy
+  gate), 4.5, 4.6, 4.8, 5.2 (`retire`), 9.1 (P4), questions 2 (e) and 10, and 15.2 (requirement 2).
 - Date: 2026-12-06; updated and accepted 2026-12-07
 - Scope: what "exact" means for results across thread counts and SIMD paths; the measured
   starting point and serial fraction; the exact parallel formulation of the per-sample loop
@@ -510,6 +512,16 @@ written after your answer and settled when your answer to Q12 accepted the ADR o
 | Measure | Per scene and quantity, the largest and the RMS difference from the reference over the whole run (the final state at the run's end), for the replaced computation and for the change; for T3's balance, the largest and the RMS per-sample residual of each. On a contact scene the whole run includes every sample after an iteration count or branch first differs from the reference's |
 | Pass | For every scene and quantity, the change's largest and RMS differences over the whole run are no larger than the replaced computation's; and the change has no more counted Newton failures or fallbacks than the replaced computation |
 | Then | The change is made in the serial step too, lands alone, and re-baselines the golden digests once, in a commit that gives the gate's numbers |
+
+**Amended 2026-12-23 by ADR-0015 (its section 7; your answer to its question 3).** One run
+cannot tell two equally good computations apart, because neither of them is always the
+nearer one. So the rows *Scenes*, *Measure* and *Pass* become:
+
+| Part | Rule from 2026-12-23 on |
+| --- | --- |
+| Scenes | as above, and one that rings calmly for ten seconds. Each scene is played at least forty times, each time a little different (another strength, another place), up to 200 times where the uncertainty of the average is above a tenth |
+| Measure | Per run and quantity, the ratio of the change's difference from the reference to the replaced computation's, for the RMS and for the largest difference, in three ways: in windows of 1 ms and of 20 ms, each begun anew from the reference's state, and over the whole run |
+| Pass | No ratio lies above 1.1 on average, within the uncertainty of the average; over all runs none of the change's differences is above five times the largest of the replaced computation's; no more counted Newton failures or fallbacks than the replaced computation. What is still uncertain after 200 runs comes back to you. So that small losses do not add up, every change is also compared with the computation that stood when this rule began |
 
 **Iterations.** The joint Newton stops on its $10^{-9}$ and A6's runs on their acceptance
 ($10^{-12}$ and $10^{-9}$), in the reference as in the builds it judges, so a converged force
@@ -1490,6 +1502,11 @@ would take 8.5 times its block deadline.
 
 ### 4.5 Contacts
 
+**Amended 2026-12-23 by ADR-0016 (not built yet).** Every key solves its own hammer and its
+own dampers with its strings, before the participants meet at the bridge. In 4.3's schedules
+contacts and small steps then belong to the strings' phase; the joint solve on the solver's
+thread stays only for touches close to the bridge.
+
 ADR-0002 Q11 stands: one joint Newton over all active contacts, ADR-0001 5.4's rules
 unchanged (16 joint evaluations, the tolerances, the checked fallback). This ADR changes
 where it runs and what it scans, not what it computes.
@@ -1537,6 +1554,10 @@ where it runs and what it scans, not what it computes.
   accuracy gate (2.1).
 
 ### 4.6 Sub-stepped keys (ADR-0002 §6, built in A6)
+
+**Amended 2026-12-23 by ADR-0016 (not built yet).** A key that is being played is one unit:
+its strings, its hammer, its small steps, run once. The passes described here stay in the
+code for touches close to the bridge, and their loop as the general means of requirement 5.
 
 A6 (on `m3/substep`; it waits for its integration with `milestone/m3`, which adds dampers on
 its sub-stepped keys, below, and then for your review) adds sub-stepped string slots to `Cluster`
@@ -1609,6 +1630,11 @@ fixes).
   updates, about 0.75 µs per sample, all on the critical path (3.5's pedal-release row).
   Later, if ticks dominate a worst block: the per-string parts of a tick (a damper's $Z_s$,
   $G$, $Y$) are items and can go to row owners; the rank-one updates stay serial.
+
+**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (not built yet).** Within a plan no
+tick changes the host's matrix, so the host updates above fall away. New numbers for a
+string's modes are computed by the participant that owns the string, as units of a tick job
+that is due at its own tick.
 
 ### 4.9 The output path
 
@@ -1824,6 +1850,11 @@ plan.
   inside any `fn`. A bound cluster's `init()` (follow-up A) and `prepare()`, its assembly's
   `init()` and the destructors call it. Without it, a straggler still inside `fn` after `run()`
   has returned (item 6) meets re-zeroed claim words or freed memory.
+- **`Executor::retire(last job)`** (added 2026-12-23 by ADR-0014 4.5; built in M4): off the
+  audio thread; it returns when no worker is inside that job or an earlier one, and none can
+  enter one again. Later jobs go on undisturbed. `quiesce()` keeps workers out of every job
+  that is published before it, which would leave the audio thread alone while the sound
+  runs; `retire` lets a plan be taken down under it.
 - **`begin_block(block_id, participants)`** (1(d)), so that a block run at $P = 1$ (5.5's light
   blocks) wakes nobody. With follow-up A it is declared `PM_NONBLOCKING`, so that a nonblocking
   block function can call it, and its wake is 5.8's one annotated escape: the body that notifies
@@ -2738,7 +2769,7 @@ any DSP change (CLAUDE.md).
 | P1 | The exactness and measurement harness, ready before the parallel step exists: `ReferenceCluster` (7.3); T21's sweep, extensible, and its mutants; the serial emulation of S2's order extended to the idle tails on row owners and to A6's passes; the deterministic interleaving executor, over units of several kinds and several completion counts per sample: rows, the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2), and with Q12 also strings and a string's mode ranges as units and jobs of more than one kind; the system-call checks of 7.2; a TSan job; the benchmarks of 7.5; the quiet-machine protocol, in double, re-measuring this ADR's float times (section 3), with the two-harness efficiency question (3.5); `FP_FAST_FMA*` in the embedded log; the accuracy gate's harness and its double-double reference build, with every per-sample function in double-double, the contact law included, and its own error measured on the contact scenes before the first gate runs (2.1, 7.3) | A6 | — |
 | P2 | The serial path (4.4): the live set and its scans, resting hammers, reused start flows, the conservative can-close bound shared with A6; the P2 on/off test; the piano proxy as a benchmark | A6 | 0 |
 | P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; with your decision of 2026-12-14, the job keyed by solver cluster, sub-block units for a cluster that synchronizes with no other, and a synthetic two-cluster scene in P3's check (5.2's amendment of 2026-12-14); with your decisions of 2026-12-18 and 2026-12-19, 64-bit claim tickets, `JobCall`, `quiesce()`, `begin_block` with the participant count, rows claimed per sample and phase under S1, the claim order of drivers and trailing units, and the spin-then-park policy in a header-only target outside `core/` (5.2's protocol note of 2026-12-19); schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
-| P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7) | P3 | 0 |
+| P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7). *Amended 2026-12-23: ADR-0016's step comes first. It takes out the passes and the joint solve; their loop stays* | P3, ADR-0016 | 0 |
 | P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the kernel changes of 6.3 (Level 0, but for the negated columns and four-slot padding: Level 1, signed zeros only, approved on 2026-12-13), each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double from the start (6.2); the full board's L0 kernels with ADR-0004 | G3, alongside P3-P4 | 0; 6.3's two signed-zero changes 1 |
 | P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), pmrender and pmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; pmrender with no real-time cap and the same bits (5.7); exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with the real-time pool (`SpinWait` inside jobs, parking only between blocks: decision 2(a) of 5.2's protocol note) | P3 | 0 |
 | ADR-0004 | The full modal board, in ADR-0004's own steps once it is accepted: its L0 as items of P3's jobs (S1) and P4's events (S2), with P5's kernels; the elements and the FDN leave the board's path when its tests pass; its Level-1 forms only as ADR-0004 decides, each through the gate | P3, P4, P5 | 0 (L0) |
@@ -3211,7 +3242,8 @@ you approved the same day (after the answers below).
      to M3's definition of done; L546 loses its kit sentence ("the kit may split drums across
      threads with the kit air lagged one block"), whose block lag would depend on the block
      size: the kit's threading is decided in M7 under this ADR's standard, and L146's rule for
-     cross-cluster terms stays as it is.
+     cross-cluster terms stays as it is. (Amended 2026-12-23 by ADR-0015: that rule ends. Clusters
+     that only air connects hear each other after the sound's travel time.)
    - Decision: approve, or reorder (for example A4 and A5 first on the serial step, threads
      after; or A6 rebased onto the parallel step after P4).
    - Why it matters: it amends a settled decision ("the piano runs single-threaded") and
@@ -3372,6 +3404,8 @@ you approved the same day (after the answers below).
       iterations to 98 937 (no failure, no fallback); in float the output did not move.
     - **Answer (2026-12-07):** approved now, for A5 to decide by measurement; if A5 chooses
       the bordered step, it passes the accuracy gate before it lands.
+    - *2026-12-23:* with ADR-0016 the question falls away, for no joint solve of all hammers is
+      left.
 
 11. **An idle contact's compression: integrated or resynced (Level 1; amends ADR-0001 5.4).**
     - Proposal: no. Keep integrating every contact's compression every sample (4.4), with the
@@ -3917,7 +3951,7 @@ How to read the requirements:
 | # | Requirement | Size | M3 builds | Kept possible |
 | --- | --- | --- | --- | --- |
 | 1 | One bank split across participants, both exact ways | 3,433-9,265 board modes in M3, about 12,600 with in-plane modes; M10 up to about 22,800; on the path, L0's second completion count (one synchronization, 0.1-0.15 µs, plus its port phase's imbalance) or a Level-1 form's fold (0.55-0.8 µs single-threaded at 32 rows) | L0's split, written for any bank; the full board first | the Level-1 forms as ADR-0004 allows them, through the gate; other banks |
-| 2 | Host rows as a plan quantity | 32 rows; 468 with per-string ports, 702 from M8; elimination 26.6 µs serial and 9.1 µs at 4 at 468 rows | $H$ from the plan everywhere; $\delta_0$ by row owners | the tick updates split by rows (M3 with per-string ports); table rebuilds as multi-tick jobs |
+| 2 | Host rows as a plan quantity | 32 rows; 468 with per-string ports, 702 from M8; elimination 26.6 µs serial and 9.1 µs at 4 at 468 rows | $H$ from the plan everywhere; $\delta_0$ by row owners | the tick updates split by rows (M3 with per-string ports); table rebuilds as multi-tick jobs. *Amended 2026-12-23: with ADR-0013, 0014 and 0016 no tick updates the rows, and tables are rebuilt with a new plan in the background* |
 | 3 | Items that span rows | a key's contact over 2 rows, 2-6 with per-string ports; a string's 2-3 sets | items that declare their rows; folds after them | nonlinear strings' items (M4, M8) |
 | 4 | Per-string items, and mode ranges within one string | a loud bass row 29.7-138.2 µs; one A0 string 11.0-22.1 µs (the full longitudinal model) | claim units of several kinds; LPT per tick | mode-range items of one string (M4-M8) |
 | 5 | A variable number of passes per sample | 0.4-1.6 µs per sample at 32-48 rows; 1-19 µs at 468 | A6's passes as a general loop | tension modulation's and the nonlinear strings' passes |
