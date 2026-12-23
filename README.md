@@ -135,7 +135,7 @@ loudness-normalized C4 ladder, spectrograms and a feature table (see docs/PROGRE
 | `scenes/` | reference JSON scenes; `scenes/schema/` holds a copy of the schema, whose source is `tools/pmtools/render/scene.schema.json` (it ships with the package) |
 | `plugin/` | JUCE plugins: the shared template in `plugin/common` (with `cmake/PmPlugin.cmake`), PM Piano in `plugin/piano` |
 | `tests/cpp`, `tests/python`, `tests/plugin` | Catch2 and pytest suites; the plugin-layer tests |
-| `bench/` | Google Benchmark |
+| `bench/` | Google Benchmark; `bench/pm_pools` measures the worker pools under a live host on a Mac, for hours if need be (`scripts/measure_pools.sh`) |
 | `docs/` | the design document, the ADRs, the progress log and the field guide (LaTeX and PDF) |
 | `artifacts/` | renders for listening (gitignored) |
 

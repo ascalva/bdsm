@@ -28,3 +28,8 @@ if(PM_BUILD_TESTS)
     message(STATUS "No Python 3 interpreter: bench_counters and bench_compare are not registered")
   endif()
 endif()
+
+# The pools' numbers of record, over minutes and hours, on a live host's thread: macOS only (its workgroups).
+if(APPLE)
+  add_subdirectory(pm_pools)
+endif()
