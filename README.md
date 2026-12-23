@@ -46,6 +46,9 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
 - pluginval and auval find an AU only through the system's component registry, so CI's
   `plugins` job installs the AU on its runner and runs `auval -v aumu Pmpn Pmen` and
   pluginval on it. Locally only the VST3 is validated.
+- `scripts/validate_threads.sh build/thread-reports vst3 <the VST3>` runs pluginval again with
+  the plugin's threads on, 2 and then 3 in every block, and afterwards reads the plugin's own
+  report: did the threads do their part of the work? CI does the same, with the AU and auval too.
 - Threads: the plugin can share its work among several threads. How many is your setting, not
   the project's: the `threads` entry of `PM Piano.settings`, which is `auto` (the default: as
   many as this machine should give, and no more than each block needs), `off`, or a number
