@@ -3,14 +3,15 @@
 - Status: accepted on 2026-12-01 (merged to `main` in PR #1) and amended by ADR-0005: 2.2,
   2.3, section 10's decision on heavily damped modes, and sentences of 3.2, 3.3 and
   question 10; and on 2026-12-08 by your A6 review (section 1's sub-stepped components: the
-  sentence that bounds the passes, in place, and the note after them, which marks it). M1 and
+  sentence that bounds the passes, in place, and the note after them, which marks it); and on
+  2026-12-23 by ADR-0006 (section 1: a loud string's flows are not affine). M1 and
   M2 were implemented against it, with the amendments marked "amended during M1", "amended
   during/after the M2 review", "amended after the third review" and "amended after its
   verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records
   the decisions on its open questions.
 - Amended on 2026-12-23 by ADR-0013, ADR-0014, ADR-0015 and ADR-0016: dated notes in sections 1,
   3.3, 3.4, 5.4 and 6. What they describe is not built yet.
-- Date: 2026-11-29
+- Date: 2026-11-29; 3.4 amended 2026-12-23 by ADR-0012 (a string on several ports)
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
 - Source of truth: docs/DESIGN.md, sections "Numerical core contract" and "Piano assembly"
@@ -47,6 +48,12 @@ $$
 - `apply(e)` advances the state with the solved efforts.
 - `energy()` is the stored energy $H$. In exact arithmetic every bank satisfies
   $H^+ - H = T \sum_p e_p \bar f_p - D$ with dissipation $D \ge 0$.
+
+**Amended by ADR-0006 (2026-12-23).** From M4 on, a loud string pulls back harder the further it
+is stretched, so its end-of-step flows are not an affine function of the efforts. $Y_0$ stays
+the constant matrix of the string without that force; what the force adds enters the solve as a
+known term, and the string is asked again until the energy left out is below the step's
+tolerance (ADR-0006 2.6 and 2.9).
 
 Two consequences shape the rest of this ADR:
 
@@ -482,6 +489,11 @@ times, so $\delta_s = w_s \Delta_h$ with $\Delta_h = f_h^+ - f_h$, and the host 
 effort $-w_s\bar R_s$. (Vertical polarization $w = 1$; horizontal $w = \sqrt{\kappa_h}$,
 section 5.2.)
 
+**Amended 2026-12-23 (ADR-0012).** On the live board a string hangs on up to four ports and on its
+key's local modes: $v_{b,s} = \sum_j W_{sj} f_j + (L\ell)_s$, and port $j$ receives
+$-\sum_s W_{sj}\bar R_s$ (ADR-0012 A.1). The invariant and the solve keep their form with $W$ in place
+of $w$.
+
 **Establishing the invariant (amended after the M2 review).** Each step keeps
 $v_{b,s} = w_s f_{h(s)}$: the boundary moves to the host port's actual end-of-step velocity.
 Nothing in a step establishes it. `Cluster::prepare()` and `Cluster::sync_boundaries()` set
@@ -526,7 +538,8 @@ belongs to the plan. Neither tensions nor dampers change it while the plan runs.
 
 **Energy across the attachment.** The host gains $-T w_s \bar R_s \bar f_h$ and the
 string gains $T\bar R_s \bar v_b = T \bar R_s w_s \bar f_h$: they cancel exactly, so the
-attachment is lossless by construction.
+attachment is lossless by construction. **Amended 2026-12-23 (ADR-0012):** with several ports they
+cancel to rounding.
 
 ### 3.5 Effective admittance at solver ports
 
