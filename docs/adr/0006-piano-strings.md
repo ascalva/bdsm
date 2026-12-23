@@ -389,8 +389,8 @@ shape at the hammer and at the damper, and the pull on the bridge, and the end's
 **No two strings alike.** Until now every triple was tuned +1, 0 and −1 cent, and all partials of all notes beat in one pattern that sweeps
 down through the sound. On 2026-12-23 you chose, by ear, strings that each have their own pitch and stiffness. The pitches are a fixed table,
 with 1.5 cents between the highest and the lowest string of a triple on average, as expert tuners leave a grand (*Physics Today*). The
-stiffness $B$ differs by 1.5% rms. That is an estimate, because I found no measurement of a unison's strings one by one: wire made to a
-hundredth of a millimetre differs by up to 1.3 to 2.5% in $B$, and half a millimetre of speaking length adds 0.3% at C4 and 4% at C8.
+stiffness $B$ differs by 1.5% rms, about what the makers' tolerances for wire and length leave. A recorded Steinway B supports it: there the
+partials of a note swell together by 1.4 dB, here by 1.6, and with equal wires it would be 3.
 
 Milestone 4 adds to that record $\kappa_n$ for each partial (`stretch_per_m`, in 1/m) and $1/L$ for the end (`end_stretch_per_m`). And it adds
 one record per string for what the two directions share:
@@ -546,19 +546,19 @@ rule for soft strings; T2, T3, T4. (4) The keys with small steps, and dampers. (
   the tension's rise (`artifacts/adr0009/out/n18_give.txt`). A wire that slides over its pins shares the rise with its silent ends: 13% less
   at C2, 50% at C7, if it slides freely (roadmap 5.5). So the glide may be a tenth smaller than in 2.2, at the top up to half. If a recording
   says so, `stretch_stiffness_n_m` goes down and nothing else changes.
-- **The loss constants** (3.2): one string was measured by itself, none with a winding, and what the ends take is fitted to two pianos.
-- **The price of a blow** on the keys with small steps (section 9). In a trial, on the data of before 23 December, the bridge's solution
-  learned from the last two runs how each felt answers: 2.6 runs instead of 2.8. With ADR-0016 one run looks possible; that is not designed.
+- **The loss constants** (3.2): one string was measured by itself, none with a winding, and what the ends take is fitted to two pianos. Above
+  1.6 kHz our partials die away 1.2 to 1.7 times as fast as those of a recorded Steinway B and of Cheng's piano. The string alone comes close
+  to what they lose in all; it is our board that takes two to three times too much there. So the constants stay until the board is right
+  (ADR-0010), and are then fitted again, the bending loss first.
+- **The price of a blow** on the keys with small steps (9). With ADR-0016 one run a sample looks possible instead of two to three.
 
 ## Recordings
 
 In `artifacts/adr0006/audio/`. Each file has the note as it is today, half a second of silence, and the note after the change, at the same
 gain: one key alone, on the whole soundboard, without room or case noise.
 
-- Everything in this ADR: `A0_ff_all.wav`, and the same for C2, C3, C4, C5 and C7 (6 m/s); `A0_mf_all.wav`, `C4_mf_all.wav` (2 m/s). The force
-  alone: `C3_ff_1_stretch.wav`, and the same for C4 and C5. The losses alone: `A0_ff_2_loss.wav`, `C4_ff_2_loss.wav`. The rod, the partials
-  above the 96th (both halves with the rod) and the blow alone: `A0_ff_3_thick_string.wav`, `A0_ff_4_all_partials.wav`,
-  `C8_ff_6_hammer_port.wav`.
+- Everything in this ADR: `A0_ff_all.wav`, and the same for C2, C3, C4, C5 and C7 (6 m/s); `A0_mf_all.wav`, `C4_mf_all.wav` (2 m/s). The
+  others have one change each, which their names say.
 
 ## 14. The questions and your answers
 
