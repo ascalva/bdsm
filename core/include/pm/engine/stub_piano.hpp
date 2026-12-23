@@ -1,5 +1,5 @@
 #pragma once
-// -- Engine / StubPiano: a quiet sine per key, the engine behind PM Piano until the piano is built ----------
+// -- Engine / StubPiano: a quiet sine per key, what PM Piano plays until it takes the piano (step A9) -------
 // OBJECT:    StubPiano, an instrument without physics: 88 keys, each a sine with a linear envelope, their
 //            sum with an output gain and the sidechain monitor; rendered serially, or as a job whose units
 //            are runs of neighbouring keys (KeyRun), shared among an executor's participants.

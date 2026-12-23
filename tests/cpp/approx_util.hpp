@@ -1,10 +1,9 @@
 #pragma once
-// -- Tests / approx_util: Catch2 tolerances that mean what they say
-// ------------------------------------------- OBJECT:    within(x, m), a Catch2 Approx matcher with exactly
-// one tolerance, the absolute margin m. INVARIANT: within(x, m) accepts a value a only when |a - x| <= m; it
-// adds no relative tolerance.
-//            (For a relative tolerance alone, Catch::Approx(x).epsilon(e) is already exact: its margin
-//            defaults to 0.)
+// -- Tests / approx_util: Catch2 tolerances that mean what they say -----------------------------------------
+// OBJECT:    within(x, m), a Catch2 Approx matcher with exactly one tolerance, the absolute margin m.
+// INVARIANT: within(x, m) accepts a value a only when |a - x| <= m, to the rounding of x + m (Approx tests
+//            x + m >= a and a + m >= x in double); it adds no relative tolerance. (For a relative tolerance
+//            alone, Catch::Approx(x).epsilon(e) is already exact: its margin defaults to 0.)
 // ENFORCED:  by construction (it sets Approx's epsilon to zero); the tests that use it.
 // SEE:       Catch2's catch_approx.cpp, Approx::equalityComparisonImpl.
 //

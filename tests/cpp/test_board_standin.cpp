@@ -56,7 +56,7 @@ TEST_CASE("plate modes: closed form, order, cap and crown", "[board]") {
   pm::PlateRigidities r;
   REQUIRE(pm::plate_rigidities(p, r) == pm::Status::ok);
   const int n = pm::plate_mode_count(p, p.max_freq_hz);
-  // DESIGN.md L223: 200-300 modes up to about 1.5 kHz (ADR-0002 B18). Measured: 227.
+  // 200-300 modes up to about 1.5 kHz (ADR-0002 8.3, row B18). Measured: 227.
   CHECK(n >= 200);
   CHECK(n <= 300);
   std::vector<pm::PlateMode> modes(static_cast<std::size_t>(n));
