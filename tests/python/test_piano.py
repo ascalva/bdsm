@@ -34,7 +34,16 @@ from pmtools.render import cli
 from pmtools.render import piano as R
 from pmtools.render import piano_scene as P
 from pmtools.render.midi import CONTROL, NOTE_OFF, NOTE_ON, MidiEvent, write_midi
-from pmtools.render.piano_demo import HEAVIER, TAKES, heavy_board
+from pmtools.render.piano_demo import (
+    HEAVIER,
+    TAKES,
+    Take,
+    heavy_board,
+    measure_take,
+    note_numbers,
+    render_take,
+    write_index,
+)
 from pmtools.render.scene import SceneError, SceneEvent
 
 FS = 48000
@@ -460,7 +469,8 @@ def test_a_count_of_strings_brings_its_detunes() -> None:
         # Within the scene's limits, refused by the engine: it names the field and the key, or the
         # part, with the scene's fields it is made of.
         ("keys.overrides.60.string", {"tension_n": -1.0}, r"\$\.assembly: .*note 60"),
-        ("board.plate.max_freq_hz", 1.0, r"PianoSpec: board is .*board\.plate has no mode"),
+        ("board.plate.max_freq_hz", 1.0, r"PianoSpec: board is .*must have modes below"),
+        ("keys.string", {"length_m": 0.6}, r"PianoSpec: board is .*one length for all keys"),
         ("board.plate.thickness_m", 0.03, r"PianoSpec: fdn is .*more modes per hertz"),
         ("case.max_freq_hz", 22000.0, r"PianoSpec: case is .*below 0\.45 of the sample rate"),
         ("board.sound_speed_m_s", 1e-9, r"PianoSpec: case_delay is .*more than a second late"),
@@ -558,6 +568,57 @@ def test_pmrender_plays_a_midi_file_on_the_piano(tmp_path: Path, capsys) -> None
     assert cli.main([*args, "--out", str(again), "--threads", "2"]) == 0
     assert "one thread" in capsys.readouterr().err
     assert again.read_bytes() == out.read_bytes()
+
+
+def test_an_unstable_piano_is_an_error_not_silence(tmp_path: Path, capsys) -> None:
+    """A mic a hair above the board hears an infinite pressure. The limiter makes full scale of that
+    and silence of a NaN, so a render has to look before it: exit 1, nothing written."""
+    assembly = {"type": "piano", "mics": [{"z_m": 1e-120}]}
+    audio, tel = R.render_piano({"assembly": assembly}, EVENTS, FS, 0.5, 2, 1)
+    first = int(np.argmax(~np.isfinite(audio[:, 0])))
+    assert first < 0.2 * FS and np.isnan(audio[first:]).all()  # from the stretch it began in on
+    assert len(tel["energy"]) == first // round(R.STRETCH_S * FS) + 1  # and the render ends there
+    path, out = tmp_path / "s.json", tmp_path / "s.wav"
+    scene = {"schema": "pm-scene/2", "name": "close", "assembly": assembly}
+    scene["events"] = [{"time_s": 0.0, "type": "note_on", "note": 60, "velocity": 90}]
+    path.write_text(json.dumps(scene))
+    for hq in ([], ["--hq"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main([str(path), "--out", str(out), "--duration", "0.2", *hq])
+        assert e.value.code == 1 and "the render is not finite" in capsys.readouterr().err
+        assert not out.exists()
+
+
+def test_the_limiter_runs_last_in_an_hq_render(tmp_path: Path) -> None:
+    """Far above full scale, --hq used to decimate what the limiter had bent, and its filter shot
+    0.2 dB over: 2,606 samples above 1.0. safety_limit is the limiter a render ends in."""
+    chord = [(0, on(n, 127)) for n in (36, 48, 55, C4, 64, 72)]
+    spec = pmcore.default_piano_spec(float(FS))
+    spec.output_gain = 8.0
+    raw = pmcore.PianoD(spec).render(4800, chord, limiter=False)["out"]
+    piano = pmcore.PianoD(spec)
+    limited, stats = pmcore.safety_limit(raw)
+    np.testing.assert_array_equal(limited, piano.render(4800, chord)["out"])
+    assert stats == {"over_knee": piano.limiter["over_knee"], "nonfinite": 0}
+    assert stats["over_knee"] > 100 and limited.shape == raw.shape
+
+    events = [
+        {"time_s": 0.0, "type": "note_on", "note": n, "velocity": 127}
+        for n in (36, 48, 55, C4, 64, 72)
+    ]
+    scene = {"assembly": {"type": "piano", "output_gain_db": 12}, "events": events}
+    audio, tel = cli.render_scene(scene, None, FS, hq=True, duration_s=0.15)
+    assert tel["limiter_peak_in"] > 1.0 and tel["limiter_over_knee"] > 0
+    assert np.max(np.abs(audio)) <= 1.0
+
+
+def test_a_third_mic_is_not_heard_and_said_so(capsys) -> None:
+    three = {"type": "piano", "mics": [*(dict(m) for m in P.MICS.default), {"z_m": 1.0}]}
+    a, _ = R.render_piano({"assembly": three}, EVENTS, FS, 0.02, 2, 1)
+    assert "first two of the scene's 3 mics" in capsys.readouterr().err
+    b, _ = R.render_piano({"assembly": {"type": "piano"}}, EVENTS, FS, 0.02, 2, 1)
+    np.testing.assert_array_equal(a, b)
+    assert capsys.readouterr().err == ""
 
 
 def test_a_piano_the_engine_cannot_build_is_a_usage_error(tmp_path: Path, capsys) -> None:
@@ -665,6 +726,41 @@ def test_a_random_scene_plays_or_says_why_not(seed: int) -> None:
 
 
 # --------------------------------------------------------------------------- the listening takes
+
+
+def test_a_take_is_measured_from_its_files(tmp_path: Path, monkeypatch) -> None:
+    """A take writes its MIDI, WAV, spectrogram and numbers, at the gain it is asked for; measuring
+    the files again gives the same numbers, and the index lists them with that gain."""
+    events = [MidiEvent(0.01, NOTE_ON, 0, C4, 90), MidiEvent(0.06, NOTE_OFF, 0, C4, 64)]
+    monkeypatch.setitem(TAKES, "short", Take(lambda: events, "One note", "nothing", 0.44))
+    numbers = render_take("short", tmp_path, level_db=-6.0, audit_s=0.1)
+    assert numbers["output_gain_db"] == -6.0 and numbers["notes"] == 1
+    assert numbers["worst_step_balance"] < 1e-9 and numbers["books_thrown_j"] > 0
+    # No sample reached the limiter, so the file's peak is the piano's, rounded to 24 bits.
+    assert numbers["limited_samples"] == 0
+    assert numbers["peak_dbfs"] == pytest.approx(numbers["peak_before_limiter_dbfs"], abs=1e-3)
+    assert {p.suffix for p in tmp_path.iterdir()} == {".mid", ".wav", ".png", ".json"}
+    assert measure_take("short", tmp_path) == numbers
+    index = write_index(tmp_path, TAKES).read_text()
+    row = next(line for line in index.splitlines() if line.startswith("| [short.wav]"))
+    assert "| -6.0 |" in row
+
+
+def test_a_notes_numbers_are_what_their_columns_say() -> None:
+    """note_numbers on a tone made here: 12 cents above the middle of C4's three strings, falling by
+    20 dB/s, half as loud on the left."""
+    spec = pmcore.default_piano_spec(float(FS))
+    f1 = pmcore.piano_string(spec, C4, 1)["freq_hz"][0]  # the centre string's
+    t = np.arange(4 * FS) / FS
+    tone = 0.5 * 10.0 ** (-t) * np.sin(2 * np.pi * f1 * 2.0 ** (12.0 / 1200.0) * t)
+    n = note_numbers(np.stack([0.5 * tone, tone], axis=1), FS, spec, C4, 0.0)
+    assert n["cents"] == pytest.approx(12.0, abs=0.05)
+    assert n["peak_dbfs"] == pytest.approx(-6.02, abs=0.1)  # the louder channel's
+    assert n["early_db_per_s"] == pytest.approx(20.0, abs=0.1)
+    assert n["late_db_per_s"] == pytest.approx(20.0, abs=0.1)
+    assert n["centroid_hz"] == pytest.approx(f1, rel=0.05)
+    noise = np.random.default_rng(1).normal(size=(4 * FS, 1)) * [[1e-3, 1e-3]]
+    assert note_numbers(noise, FS, spec, 93, 0.0)["cents"] is None  # no partial, no pitch
 
 
 def test_the_heavy_board_is_the_default_one_times_three() -> None:

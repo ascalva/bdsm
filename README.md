@@ -105,8 +105,8 @@ than real time: a minute of music takes about four on one core of an M2 Pro.
 
 With `--midi` the render lasts at least to the last MIDI event plus the scene's `tail_s`
 (`--duration` sets an exact length; events too close to the end to sound are reported on
-stderr). Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz`
-stores that rate as `fs`.
+stderr). A string_key's telemetry is sampled at the internal rate, 2x `--fs` with `--hq`,
+which the `.npz` stores as `fs`; a piano's has one value for each tenth of a second.
 
 `--threads N` shares a render's work among N threads (1 by default); the files are the same to
 the bit at every N. A single key has too little work per sample to gain by it: it is for the

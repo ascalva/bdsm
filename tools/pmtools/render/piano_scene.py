@@ -501,7 +501,7 @@ PEDALS = Block(
         "sostenuto": Block(
             {
                 "controller": _controller(66),
-                "on_value": Integer(64, 0, 127),
+                "on_value": Integer(64, 1, 127),
                 "mode": Choice("mechanical", SOSTENUTO_MODES),
                 "catch_lift": Number(0.5, exclusive_minimum=0, maximum=1.0),
                 "release_velocity": Integer(64, 0, 127),
@@ -510,7 +510,7 @@ PEDALS = Block(
         "una_corda": Block(
             {
                 "controller": _controller(67),
-                "on_value": Integer(64, 0, 127),
+                "on_value": Integer(64, 1, 127),
                 "felt_scale": Number(0.6, exclusive_minimum=0, maximum=1.0),
             }
         ),

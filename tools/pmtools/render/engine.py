@@ -194,9 +194,12 @@ def render(
     duration_s: float,
     channels: int,
     threads: int = 1,
+    limiter: bool = True,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """Render the scene's assembly: (frames x channels) float64 audio at fs, and its telemetry.
-    threads: how many threads the engine may use, 1..64; no sample depends on it."""
+    threads: how many threads the engine may use, 1..64; no sample depends on it. limiter False
+    leaves out a piano's safety limiter, for a caller who still changes the audio: it must run last
+    (limit_output)."""
     kind = scene["assembly"]["type"]
     try:
         renderer = RENDERERS[kind]
@@ -206,7 +209,23 @@ def render(
         raise SceneError(
             f"a {duration_s:.6g} s render at {fs} Hz is not 0..{MAX_FRAMES} frames long"
         )
+    if renderer is render_piano:
+        return render_piano(scene, events, fs, duration_s, channels, threads, limiter=limiter)
     return renderer(scene, events, fs, duration_s, channels, threads)
+
+
+def limit_output(scene: dict, audio: np.ndarray, telemetry: dict[str, np.ndarray]) -> np.ndarray:
+    """The last stage of an output rendered with limiter=False: audio through a piano's safety
+    limiter, what it bent counted in the telemetry as render_piano does. Other assemblies have no
+    limiter: their audio as it is."""
+    if scene["assembly"]["type"] != "piano":
+        return audio
+    import pmcore
+
+    limited, stats = pmcore.safety_limit(audio.astype(np.float32))
+    telemetry["limiter_over_knee"] = np.array(stats["over_knee"])
+    telemetry["limiter_peak_in"] = np.array(np.max(np.abs(audio), initial=0.0))
+    return limited.astype(np.float64)
 
 
 def decimate_by_two(audio: np.ndarray) -> np.ndarray:
