@@ -271,6 +271,55 @@ in it is built. Branch `adr/0012`, from `main`. The evidence is in that worktree
 - Tests, on this branch with `main` f335858 in it: `ctest --preset dev` 973/973 (one of them skipped),
   `uv run pytest` 904 passed and 5 skipped. Docs only, so no benchmark.
 
+**ADR-0006 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): the strings
+of M4. Its loss law comes first and by itself, in M3's table of strings.
+
+### ADR-0006 (accepted 2026-12-23): the piano's strings (milestone 4)
+
+[docs/adr/0006-piano-strings.md](adr/0006-piano-strings.md), with its proofs and derivations in
+[docs/adr/0006-derivations.md](adr/0006-derivations.md): what a string of the piano becomes at M4. You answered all seven
+questions as recommended on 2026-12-23, the losses (Q2) after you had heard the Prelude with three sets of them; the constants
+are those that come nearest to two measured pianos ("go with accuracy then"). Documents only: no code; ctest and pytest have
+nothing to say about them. Three rounds of checks by readers who had not written it, and a comparison of its numbers with the
+outputs after the data had changed, are recorded beside the evidence, in `artifacts/adr0006/` (gitignored; its `INDEX.md` says
+which script makes which number).
+
+- **What it decided:**
+  - *The string stretches* (Q1). At every sample its tension follows its own motion, in a form that keeps the energy exactly
+    and has one solution. At fortissimo a note starts up to 16 cents sharp and settles; in a long tail the balance between
+    the string's two directions shifts, in the first partial by up to 6 dB. The force has weights of its own in the mode
+    discretization, and a loud string is an exception in the port contract: its flows are not affine.
+  - *The losses* (Q2): air, bending, heat flow, crystal defects, the winding and the ends, from the string's geometry, its
+    tension and four constants (20,000; 3e-4; 5e-5; 1e-8 m/N), instead of `b1 + b2 omega^2`. The largest change to the ear:
+    notes ring longer, and grow darker as they ring.
+  - *The partials* have a thin rod's frequencies (Q3) and go up to 16 kHz on every key, 22,998 in all instead of 18,300 (Q4;
+    ADR-0016 adds one more for each string and direction);
+    a limit stays as a plan-time setting for live playing, off by default.
+  - *The hammer's blow* takes ADR-0005's resonance anchor (Q5), which closes that ADR's question 5. Over the 88 keys the
+    partials' levels are then off by 0.59 dB rms instead of 0.93, and the small steps of a blow go from 82 to 71.
+  - *A soft string drops the force* below 1e-4 T0^2 / c of energy (Q6), at most 0.2 cent.
+- **Its numbers, from a prototype in C++** (one key, its hammer and the board, 48 kHz against 192 kHz, 6 m/s): the glide within
+  0.14 cent on ten keys from A0 to C8, no step off by more than 5e-11 of the note's energy, a lossless key's energy within
+  2.9e-9 over ten seconds (T2 allows 1e-7), and no failed step in 1,000 random scenes and 2,000 of the worst kind. Against an
+  exact model of the wire, eight keys: the first partial's glide within 0.1 cent.
+- **What it costs** (M2 Pro, µs per sample of 20.8, one thread and four): all partials 6.8 and 1.9; ten loud notes ringing 4.7
+  and 1.9; the same ten while their hammers touch 30.0 and 9.1. Estimates of the finished engine from the prototype's kernels.
+- **What lands when** (its section 12): the loss law first, in M3's table of strings; then, at M4, five branches: the table's new
+  fields with the rod's frequencies and all partials, the blow's anchor, the force on the serial step, the keys with small
+  steps and the dampers, the threads.
+- **DESIGN.md amended** with its section 11: the mode discretization, the port contract, the global nonlinearities, the piano's
+  strings, the schedule, the partials' number, M4's row, one risk, the reading list, tests T2, T3, T4, T6, T10, T21 and T22,
+  and four new tests, T24 to T27. ADR-0001, ADR-0002, ADR-0003 and ADR-0005 carry dated notes.
+- **To listen to** (`artifacts/adr0006/audio/`; each file has the note as today, a pause, then the note after the change):
+  `A0_ff_all.wav`, `C2_ff_all.wav`, `C3_ff_all.wav`, `C4_ff_all.wav`, `C5_ff_all.wav`, `C7_ff_all.wav`, `A0_mf_all.wav` and
+  `C4_mf_all.wav` with everything; `C3_ff_1_stretch.wav` with the force alone, `C4_ff_2_loss.wav` with the losses alone.
+- **Beside a recorded Steinway B** (University of Iowa, 23 single notes, not in the repository): its loud notes glide too, by 0.15 to
+  1.1 cents more than its medium ones on seven keys from C2 to C5, as hammers of 1.4 to 3.4 m/s make ours glide. Its shimmer asks for
+  the uneven wires of section 6.
+- **Open:** the loss constants, which rest on one wire measured by itself and on two pianos, and which are fitted again once the
+  soundboard is right above 1.6 kHz (ADR-0010); how much of the glide a string loses that slides over its pins; what a chord's blow
+  costs now that ADR-0016's extra partial comes with it.
+
 ### ADR-0005 (accepted 2026-12-07): modes driven away from their poles
 
 [docs/adr/0005-modes-away-from-poles.md](adr/0005-modes-away-from-poles.md): what a pole-matched
