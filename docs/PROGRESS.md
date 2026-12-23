@@ -2103,6 +2103,27 @@ c5b41b1 changes tests only.
   cluster type.
 - Renders: none (P3.1 adds no sound).
 
+### The dense solver's own tests, and three repairs in the analysis tools (left by documentation pass 2) — on `m3/p1-5` (PR #41)
+
+`core/include/pm/la/dense.hpp` solves the small linear systems of the engine: the bridge with its strings, rigid joints, several felt contacts at
+once. Until now only the tests of those parts held it. **`tests/cpp/test_dense.cpp`**, 7 cases:
+- *exact*: Cholesky and LU on systems multiplied out from factors of whole numbers and quarters, up to 12 unknowns: every operation is exact, so
+  the factors, the row exchanges and the solutions must come back to the last bit;
+- *random* systems up to 48 unknowns, some of them badly scaled, the Newton step's I + D B among them: the residual against the bound that
+  rounding obeys (Higham, theorems 9.4 and 10.4). Worst measured: 0.10 of the bound for Cholesky, 0.07 for LU;
+- *refusals*: Cholesky's threshold from both sides and in any unit, redundant, indefinite and zero matrices, singular ones for LU, and a NaN in
+  every place; the first of equal pivots; nothing written outside the matrix.
+
+20 mutants of the solver, made by hand, all fail it (one passed at first: a threshold taken from the first diagonal entry instead of the
+largest; the case for it is in).
+
+**The repairs**, all in tools: the spectrogram's color bar said "dB (re max)" over absolute levels, and says "level [dB]" (`test_plots.py` holds
+a sine to its level); `board_standin.py` refuses a bridge with fewer than two keys, as the C++ `validate()` does, where it raised an IndexError or
+gave NaN; `build_board` takes the high band's resistance from `high_band_resistance()`, which nothing called.
+
+**Evidence**: ctest 979 of 979, pytest 752 passed and 5 skipped (with the piano of A5 merged in). No code of the core changes, so no benchmark. Open: `Modes.freq_hz` of `board_standin.py` is the
+undamped frequency where the engine takes it for the damped one (0.087 cent; it changes the reference's numbers, so it waits for the full board).
+
 ### Documentation pass 2: the control layer, the parameter tables, the solver, the limiter, the SIMD layer, the plugin's state, and the analysis and FEM tools, to `docs/CODE-DOCS.md` — on `docs/older-files` (PR #39)
 
 The older files that the plan's sessions do not have in hand this week, comments only:
