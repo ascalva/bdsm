@@ -8,10 +8,10 @@
 # run stops: regenerate it (make_patch.py) after a change to a hooked call site, rather than let
 # a stale patch hook another line. Then, for the base commit and for the working tree (tracked
 # and untracked files, without build trees), each copied into WORKDIR:
-#   1. its digest patch applied: the first of kernel_digest.patch (the block layout's call sites,
-#      P5b on; two lines of context, so that it applies with and without the negated columns'
-#      renamed arguments) and kernel_digest.contiguous.patch (the contiguous columns' call sites,
-#      e1d1bd1 and before) that applies with no fuzz. Each adds the same digest hook
+#   1. its digest patch applied: the first of kernel_digest.patch (the working tree's call sites),
+#      the patch make_patch.py makes for that tree (the block layout's call sites, P5b on, as an
+#      older tree writes them) and kernel_digest.contiguous.patch (the contiguous columns' call
+#      sites, e1d1bd1 and before) that applies with no fuzz. Each adds the same digest hook
 #      (kernel_digest.hpp) at the string kernels' call sites in StringLayout and ModalBank and at
 #      ModalBank's generic passes (a board's), hashing the same values in the same order (q, v and
 #      dv mode by mode; of a layout segment its modes, and whether its padding is inert, so that
@@ -97,7 +97,9 @@ cp -R "$WORK/work" "$WORK/work-render"
 if [ "${LEVEL0_TESTS:-1}" = 1 ]; then
   for t in base work; do
     applied=""
-    for p in "$SCRIPTS/kernel_digest.patch" "$SCRIPTS/kernel_digest.contiguous.patch"; do
+    python3 "$SCRIPTS/make_patch.py" --tree "$WORK/$t" --out "$WORK/$t.patch" > /dev/null 2>&1 || : > "$WORK/$t.patch"
+    for p in "$SCRIPTS/kernel_digest.patch" "$WORK/$t.patch" "$SCRIPTS/kernel_digest.contiguous.patch"; do
+      [ -s "$p" ] || continue
       if patch -s -p1 -F0 --dry-run -d "$WORK/$t" < "$p" > /dev/null 2>&1; then
         patch -s -p1 -F0 -d "$WORK/$t" < "$p" || exit 1
         applied="$p"

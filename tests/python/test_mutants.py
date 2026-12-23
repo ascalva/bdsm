@@ -1,5 +1,6 @@
 """The mutants' patches (scripts/mutants): the protocol's and the cluster's job path's (the P3 plan,
-P3.2 to P3.5), the block pools' (the P6 plan, P6.1 to P6.3) and the engine facade's (P6.4).
+P3.2 to P3.5), the live set's (P2), the block pools' (the P6 plan, P6.1 to P6.3) and the engine
+facade's (P6.4).
 
 Each mutant is a patch the build applies to a copy of the file it changes
 (scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's pm_add_mutant): every hunk
@@ -7,8 +8,9 @@ exactly at the lines it names, no offset and no fuzz. The protocol's mutants (M)
 P3.2's the job protocol's headers (core/include/pm/rt/), P3.3's the cluster's job path and the code
 both paths call (core/include/pm/junctions/) and the protocol's join and floating-point copy, P3.4's
 also the banks' range form (core/include/pm/resonators/) and an assembly's trailing output unit
-(core/include/pm/assemblies/), P3.5's the strings' range form (core/include/pm/resonators/). Five of
-P3.2's are built a second time, against several real clusters in one job (P3.5). The block pools'
+(core/include/pm/assemblies/), P3.5's the strings' range form (core/include/pm/resonators/), P2's
+the live set (core/include/pm/junctions/cluster_live.hpp). Five of P3.2's are built a second time,
+against several real clusters in one job (P3.5). The block pools'
 (W, the P6 plan's P6.1 to P6.3) change pools/include/pm/pools/block_pool.hpp, from P6.2 on
 thread_class.hpp, and from P6.3 on the workgroups' headers (pools/workgroups, macOS only); the
 facade's and the stub piano's job's (W13 and W14, P6.4) the core's two sources of those names. Only
@@ -38,6 +40,7 @@ NAMES = (
     *("M1", "M2", "M3", "M4", "M11", "M12a", "M12b", "M13", "M15", "M16", "M18", "M19"),  # P3.3's
     *("M10", "M17", "M20", "M21"),  # P3.4's: the groups' runs, the ranges, the trailing unit
     *("M23", "M24"),  # P3.5's: a split string's units
+    *("M25a", "M25b", "M25c", "M26"),  # P2's: the live set
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
     *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
