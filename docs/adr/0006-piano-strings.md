@@ -5,8 +5,7 @@
   hammer's blow reaches the partials, and one form for strings and drumheads.
 - Needs your approval because it changes the mode discretization (2.5, 7), the port contract (2.9: a loud string no longer answers a push in
   exact proportion), DESIGN.md's text with notes in four ADRs (11), and what the tests of the partials' pitch compare with (T6, T10).
-- Builds on ADR-0001 (modes and contacts), ADR-0002 (bridge, dampers, keys with small steps), ADR-0003 (threads) and ADR-0005 (what a mode
-  does away from its own frequency).
+- Builds on ADR-0001 (modes, contacts), ADR-0002 (bridge, dampers, small steps), ADR-0003 (threads), ADR-0005 (modes off their pitch).
 - Evidence: `artifacts/adr0006/`, which is not in the repository; its `INDEX.md` says which script makes which number. The measurements come
   from a prototype of one key in C++: its one to three strings in both directions, its hammer and the soundboard. With the new force off it
   gives the engine's own forces and motions, to the last digit of the 32-bit numbers the engine exports.
@@ -28,7 +27,7 @@ I propose to put all four into the model at milestone 4, each in its physical fo
 | Change | What you will hear | What it adds to a sample, which lasts 20.8 µs |
 | --- | --- | --- |
 | The stretching force | At fortissimo a note starts up to 15 cents sharp and settles over the first second. In the long tail the balance between the two directions shifts by up to 2 dB, and for moments the level too. At piano, nothing you could hear | 4.7 µs on one thread, 1.9 on four for ten loud notes. In the 1 to 3 ms in which their hammers touch, 31 and 9.5 |
-| The loss law | The largest change. From A0 to C4 a note's tail falls about half as fast, while the bass loses its high partials sooner and grows darker as it rings. C4 struck hard is 10 dB louder after four seconds. (Measured for the wire alone; with the ends' share a little less, 3.3) | nothing |
+| The loss law | The largest change. From A0 to C4 a note's tail falls about half as fast, while the bass loses its high partials sooner and grows darker as it rings. C4 struck hard is 10 dB louder after four seconds. (With the constants before last, 3.3) | nothing |
 | The rod | The high partials of the bass lie lower, A0's 96th by 33 cents. Few listeners will notice | nothing |
 | All partials up to 16 kHz | A little more sheen in the attack of the lowest octave, 50 dB below the note | 6.8 µs more on one thread and 1.9 on four |
 | The blow | Little: after a hard blow the partials' levels are right within 0.6 dB on average over the keys instead of 0.95 | nothing |
@@ -94,8 +93,8 @@ The glide is small, because a piano's strings are long and tight. G2 glides most
 N, half the tension of the wound string beside it. At 3 m/s the glides are a quarter to a third of these, and less at the top.
 
 The force also moves energy between the two directions. The sideways motion hardly moves the bridge, so it dies slowly and makes the second,
-singing part of the decay. How much ends up there depends on the loudness. The sideways energy of the first partial against its up-and-down
-energy, one second after the blow at 6 m/s:
+singing part of the decay. How much depends on the loudness. The sideways energy of the first partial against its up-and-down energy, one
+second after the blow at 6 m/s:
 
 | | C2 | C3 | C4 | C5 |
 | --- | --- | --- | --- | --- |
@@ -210,8 +209,7 @@ no more runs than that, and the energy the strings are left with is right within
 The force's effect falls with the square of the loudness. Let $g$ be a small number. The force raises the pitch of a string whose energy is
 below $g\,T_0^2/c$ by at most $870\,g$ cents. With $g = 10^{-4}$ that is 0.09 cent, far below what any ear can tell. I propose that a string
 below this line steps as today, without the force, and takes it up again at twice that energy, which is 0.17 cent, or when its hammer is
-thrown (then for 50 ms at least). The little energy that changes hands is entered in the audit, so the books stay exact. A string stays loud
-in this sense for so many seconds:
+thrown (then for 50 ms at least). The little energy that changes hands is booked. A string stays loud in this sense for so many seconds:
 
 | Hammer's speed | A0 | C2 | C3 | C4 | C5 | C6 | C7 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -259,8 +257,7 @@ multiplied by a constant that makes $\kappa'_n = 1$; a new plan rescales it.)
 
 ### 2.11 What it achieves
 
-The scheme as proposed, with the loss law, the rod's partials and the rule of 2.8, against the same key computed at 192 kHz to rounding (whose
-own error is below 0.003 cent), at 6 m/s:
+As proposed, with the loss law, the rod's partials and the rule of 2.8, against the same key at 192 kHz (good to 0.003 cent), at 6 m/s:
 
 | | A0 | C2 | G2 | C3 | C4 | C5 | C6 | D#6 | C7 | C8 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -292,7 +289,7 @@ when you change a string's tension, length or material. The physical law does. A
 $$\sigma_n = \underbrace{\frac{R(\omega_n)}{2\mu}}_{\text{air}} + \frac{\omega_n}{2}\Big[\underbrace{\delta_b\,s_n + \delta_t(\omega_n)\,s_n}_{\text{bending}} + \underbrace{1/Q_d}_{\text{crystal}} + \underbrace{\delta_w(1-s_n)}_{\text{winding}} + \underbrace{1/Q_e}_{\text{ends}}\Big], \qquad s_n=\frac{Bn^2}{1+Bn^2}.$$
 
 - **Air.** The string drags air along. $R$ is Stokes's drag on a cylinder of the string's outer diameter, and $\mu$ its mass per metre. It
-  needs no constant. It takes between 28% (C8) and 72% (G2) of what a wire by itself loses in its first partial.
+  needs no constant. It takes between 31% (C8) and 72% (G2) of what a wire by itself loses in its first partial.
 - **Bending.** Steel that is bent back and forth warms a little. $s_n$ is the share of a partial's stiffness that comes from bending ($B$ is
   the usual inharmonicity). It is small for low partials and grows with the pitch, up to 0.84 on A0 and 0.15 on C8. $\delta_b$ is the steel's
   loss per cycle. $\delta_t$ is the part due to heat flowing across the wire, which follows from its thickness.
@@ -307,7 +304,7 @@ fifth is mine: it stands for what is lost where a string passes over its pins an
 | Constant | Proposed | What speaks for it |
 | --- | --- | --- |
 | $Q_d$, the wire | 20,000 | Published values run from 5,500 (a guitar string, fitted) to 80,000 (brass). Weinreich's piano string (311 Hz, 1977) rang on at under 2 dB per second, which asks for more than 6,600, and the string of the next paragraph for more than about 15,000 |
-| $\delta_b$ | $1.0\cdot10^{-3}$ | For metal strings the literature gives $10^{-4}$ to $10^{-3}$ (Paté and others, 2014). The string of the next paragraph allows $1.3\cdot10^{-3}$ at most |
+| $\delta_b$ | $5\cdot10^{-4}$ | For metal strings the literature gives $10^{-4}$ to $10^{-3}$ (Paté and others, 2014). The string of the next paragraph allows $1.3\cdot10^{-3}$ at most, and two measured pianos fit best with this |
 | $\delta_w$ | $5\cdot10^{-5}$ | No measurement on a piano. Woodhouse's three wound guitar strings have 2 to $7\cdot10^{-5}$, but their cores are nylon |
 | $Q_e$, the ends | 20,000 | Two measured pianos, at the end of this section |
 
@@ -315,7 +312,7 @@ fifth is mine: it stands for what is lost where a string passes over its pins an
 massive plate and recorded how fast twenty of its partials die, from 810 Hz to 17 kHz. The rates climb to 84 per second at 11.7 kHz and are
 back at 15 at 14.4 kHz. The authors take the climb for the string's own loss. I do not: a loss inside the wire would not fall again at a
 higher pitch, a resonance of its ends does. So each rate is a ceiling for the wire's own loss. With the constants above, and without $Q_e$,
-the law stays under all twenty, by 7, 10 and 15% at the three it comes nearest to (`t7_measured_string.txt`).
+the law stays under all twenty, by 12, 16 and 18% at the three it comes nearest to (`t7_measured_string.txt`).
 
 **The ends.** How much more a string loses in a piano can be read from pianos: from the decay of 1,511 partials over all 88 notes of one
 (Cheng, Dixon and Mauch, 2015), and from five notes of a Yamaha concert grand (Lehtonen and others, 2007). Here are our strings on the full
@@ -323,14 +320,16 @@ board, with the approved plate, put through the same procedures. 1 means as in t
 
 | | Partials below 1.6 kHz fall, first two seconds | 1.6 to 3.2 kHz | 3.2 to 6.4 kHz | A whole note rings, first six seconds |
 | --- | --- | --- | --- | --- |
-| The wire alone | 0.86 times as fast | 0.94 | 1.08 | 1.11 times as long |
-| Wire and ends, *proposed* | 0.98 | 1.06 | 1.30 | 0.98 |
+| The wire alone | 0.82 times as fast | 0.86 | 0.93 | 1.11 times as long |
+| Wire and ends, *proposed* | 0.94 | 1.00 | 1.10 | 0.98 |
+| The same with twice the loss in bending | 0.98 | 1.06 | 1.30 | 0.98 |
 | The lossy end of 3.3 | 1.30 | 1.48 | 1.55 | 0.81 |
 
-So the lossy end is out. The wire alone is not, but it rings a little too long, mostly in the low partials. So the ends' share goes with the
-pitch, like the crystal's, and is about as large. More loss in bending would only spoil the partials above 3 kHz, which die fast enough. A
-model fitted to a recorded Steinway D (Chabassier and others, 2012) says the same: C#5's strings lose 2.4 to 3 times as much as the wire alone
-between 1 and 5 kHz, but only 1.0 to 1.6 times above 6. The table of strings (6) holds one number for both, $1/Q_d+1/Q_e = 1/10{,}000$.
+So the lossy end is out. With the wire alone, partials of every pitch fall too slowly, by much the same factor. So the ends' share goes with
+the pitch, like the crystal's, and is about as large. The constant for bending shows in the partials that bend most: ours lose 1.3 times what
+the real ones do there, and 1.5 times with twice the constant. Between $3\cdot10^{-4}$ and $7\cdot10^{-4}$ the comparison cannot tell. One
+note of a modelled Steinway D, C#5 (Chabassier and others, 2012), asks for 1.7 to 2.5 times ours between 1 and 5 kHz. On the measured piano
+the notes around it fall just as ours do there. The table of strings (6) holds one number for wire and ends, $1/Q_d+1/Q_e = 1/10{,}000$.
 
 ### 3.3 What changes
 
@@ -339,24 +338,25 @@ $\delta_b = 2\cdot10^{-3}$ and $\delta_w = 7\cdot10^{-5}$.
 
 | Partial | Today | Proposed | The wire alone | Lossy end |
 | --- | --- | --- | --- | --- |
-| A0, 30th (853 Hz) | 21 s | 12 s | 15 s | 6.6 s |
-| A0, 96th (3.5 kHz) | 8.9 s | 1.1 s | 1.3 s | 0.6 s |
+| A0, 30th (853 Hz) | 21 s | 13 s | 18 s | 6.6 s |
+| A0, 96th (3.5 kHz) | 8.9 s | 1.8 s | 2.2 s | 0.6 s |
 | C4, 1st (262 Hz) | 14 s | 44 s | 60 s | 31 s |
-| C4, 10th (2.7 kHz) | 8.8 s | 4.9 s | 7.0 s | 2.8 s |
-| C6, 1st (1.05 kHz) | 7.3 s | 14 s | 20 s | 8.8 s |
+| C4, 10th (2.7 kHz) | 8.8 s | 5.6 s | 8.5 s | 2.8 s |
+| C6, 1st (1.05 kHz) | 7.3 s | 14 s | 21 s | 8.8 s |
 
 On the instrument the bridge takes most of a low partial's energy, so no low note rings for a minute. What you hear is in the sideways motion
 and in the bass's upper partials, where the bridge takes little and the string's own loss decides. Struck at 6 m/s on the whole soundboard,
-today and with all of this ADR's changes, the losses being the wire's alone (its ends add 1.4 dB per second for each kilohertz of pitch):
+today and with all of this ADR's changes. (This table and page one are from before the last change of the constants: the wire alone,
+$\delta_b = 10^{-3}$. They are measured again after question 2.)
 
-| Today → this ADR, the wire alone | A0 | C2 | C3 | C4 | C5 | C7 |
+| Today → this ADR | A0 | C2 | C3 | C4 | C5 | C7 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Level after 3 s against the first 0.1 s, dB | −24 → −18 | −30 → −23 | −37 → −31 | −46 → −38 | −44 → −31 | |
 | Fall of the late tail, dB per second | 4.4 → 2.0 | 6.3 → 3.6 | 7.8 → 3.2 | 6.3 → 3.1 | 8.1 → 6.2 | |
 | Centre of the spectrum after 1 s, Hz | 216 → 157 | 298 → 223 | 763 → 461 | 1,332 → 1,153 | 948 → 770 | 2,054 → 2,091 |
 
 Three consequences: the instrument takes longer to come to rest; T8 and T9, on timbre and on sympathetic strings, are measured again; and G1's
-eighth partial, which no damper stops because it has a node there, rings for 31 s instead of 20.
+eighth partial, which no damper stops because it has a node there, rings for 32 s instead of 20.
 
 ## 4. A string is a thin rod
 
