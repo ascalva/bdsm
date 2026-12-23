@@ -38,9 +38,22 @@
 //     samples (the gain needs a second participant: the P3 plan's P4 measures it);
 //   BM_JobChord/m: BM_TopChordFF/10/1's chord (the top ten keys, sub-stepped at the selection table's
 //     K), blocks of 128, all ten struck ff every 24 blocks.
+//
+// The strings' other forms (ADR-0003 15.4 and its note's item (e); the P3 plan, P3.5: report only, placement
+// is P4's). Per sample, in wall time, at P = 1 (the serial executor with SpinWait) and at P = 4 (a block pool
+// of three spinning workers, in one executor block; skipped with fewer cores), in jobs of 32 samples:
+//   BM_JobTypicalForms/f/P: BM_JobTypical/0's scene; f = 0 its rows as units (the piano's plan), 1 a unit
+//     per string (Cluster::set_string_units), 2 every string split into 2 mode and 2 port ranges
+//     (set_string_ranges; the runs' fused kernels in ranges);
+//   BM_JobChordForms/f/P: a chord of ten keys from C2 to E5 at the host rate, three strings a key in two
+//     polarizations, struck once every half second: f = 0 rows, 1 a unit per string;
+//   BM_JobLongStrings/r/P: T21's long-string scene (39 strings of six and eight bank ports, the generic
+//     path), each in r mode ranges and min(r, 3) port ranges; r = 1: rows.
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include <benchmark/benchmark.h>
@@ -52,12 +65,14 @@
 #include "pm/assemblies/substep_table.hpp"
 #include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/pools/block_pool.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 #include "pm/rt/executor.hpp"
 #include "pm/rt/sync.hpp"
 
 #include "t21/builders.hpp"
+#include "t21/scenes.hpp"
 
 namespace {
 
@@ -260,5 +275,146 @@ void BM_JobChord(benchmark::State& state) {
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * kBlock);
 }
 BENCHMARK(BM_JobChord)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
+
+// ---- the strings form and split strings, at one participant and at four ---------------------------------
+
+/// The executor of a run's P participants, the serial one at 1 and a block pool of P - 1 spinning workers
+/// above: made before the scene, whose cluster quiesces it at its end.
+class Team {
+ public:
+  explicit Team(int participants) {
+    if (participants < 2) return;
+    pool_ = std::make_unique<Pool>(participants);
+    ok_ = static_cast<int>(std::thread::hardware_concurrency()) >= participants &&
+          pool_->start(pm::pools::WorkerSetup{}, participants - 1) == pm::Status::ok;
+  }
+  /// The participants are there; if not, the benchmark is skipped.
+  bool ready(benchmark::State& state) const {
+    if (!ok_) state.SkipWithMessage("fewer cores than participants, or the pool did not start");
+    return ok_;
+  }
+  pm::rt::Executor& executor() {
+    if (pool_ != nullptr) return *pool_;
+    return serial_;
+  }
+
+ private:
+  using Pool = pm::pools::BlockPool<pm::rt::SpinWait>;
+  pm::rt::SerialExecutor serial_;
+  std::unique_ptr<Pool> pool_;
+  bool ok_ = true;
+};
+
+/// Runs cluster c's samples as jobs of 32 at `team`'s participants for the benchmark's iterations, one
+/// sample each, inside one executor block (so that no worker rests between two).
+void run_jobs(benchmark::State& state, pm::Cluster<S>& c, Team& team) {
+  pm::rt::Executor& ex = team.executor();
+  const int p = ex.max_participants();
+  if (c.bind_executor<pm::rt::SpinWait>(ex) != pm::Status::ok) {
+    state.SkipWithError("the binding was refused");
+    return;
+  }
+  while (c.sample_time() % pm::kControlPeriod != 0) c.step<false>();  // a job starts at a tick
+  (void)ex.begin_block(1, p);
+  while (state.KeepRunningBatch(pm::kControlPeriod)) {
+    if (c.run_job<false>(pm::kControlPeriod, p) != pm::Status::ok) {
+      state.SkipWithError("a job was refused");
+      break;
+    }
+    benchmark::ClobberMemory();
+  }
+  ex.end_block();
+  c.unbind_executor();
+}
+
+void BM_JobTypicalForms(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  const auto p = static_cast<int>(state.range(1));
+  Team team(p);
+  if (!team.ready(state)) return;
+  pm::t21::StringOptions o;
+  o.units = state.range(0) == 1;
+  if (state.range(0) == 2) o.mode_ranges = o.port_ranges = 2;
+  pm::t21::DampedStrings<S> sc(pm::t21::piano_strings(true), 32, true, 0.0, pm::t21::StringOrder::source, p,
+                               {}, pm::t21::DampedStrings<S>::kBoardModes, o);
+  if (!sc.ok || !sc.cluster.prepared() || (sc.cluster.job_plan().string_units() > 0) != o.units ||
+      (sc.cluster.job_plan().string_port_ranges() > 0) != o.split()) {
+    state.SkipWithError("the scene did not build in its form");
+    return;
+  }
+  run_jobs(state, sc.cluster, team);
+}
+BENCHMARK(BM_JobTypicalForms)->ArgsProduct({{0, 1, 2}, {1, 4}})->Unit(benchmark::kMicrosecond)->UseRealTime();
+
+void BM_JobChordForms(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  const auto p = static_cast<int>(state.range(1));
+  Team team(p);
+  if (!team.ready(state)) return;
+  constexpr int kNotes[] = {36, 43, 48, 52, 55, 60, 64, 67, 72, 76};
+  pm::KeyChordSpec cs;
+  cs.fs = 48000.0;
+  cs.keys = 10;
+  cs.max_participants = p;
+  cs.string_units = state.range(0) == 1;
+  for (int k = 0; k < cs.keys; ++k) {
+    cs.key[k] = pm::default_piano_key(kNotes[k], cs.fs);
+    cs.key[k].substeps = 0;
+    cs.key[k].unison = 3;
+  }
+  pm::HeapArena arena(pm::KeyChord<S>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<S>>();
+  if (chord->init(arena, cs) != pm::Status::ok ||
+      (chord->cluster().job_plan().string_units() > 0) != cs.string_units) {
+    state.SkipWithError("the chord did not build in its form");
+    return;
+  }
+  pm::rt::Executor& ex = team.executor();
+  if (chord->bind_executor<pm::rt::SpinWait>(ex) != pm::Status::ok) {
+    state.SkipWithError("the binding was refused");
+    return;
+  }
+  float out[pm::kControlPeriod];
+  std::int64_t n = 0;
+  (void)ex.begin_block(1, p);
+  while (state.KeepRunningBatch(pm::kControlPeriod)) {
+    if (n % 24000 < pm::kControlPeriod)
+      for (int k = 0; k < cs.keys; ++k) chord->strike_velocity(k, 100.0);
+    chord->process(out, pm::kControlPeriod);
+    if (chord->last_job_status() != pm::Status::ok) {
+      state.SkipWithError("a job was refused");
+      break;
+    }
+    n += pm::kControlPeriod;
+    benchmark::DoNotOptimize(out[pm::kControlPeriod - 1]);
+  }
+  ex.end_block();
+  chord->unbind_executor();
+}
+BENCHMARK(BM_JobChordForms)->ArgsProduct({{0, 1}, {1, 4}})->Unit(benchmark::kMicrosecond)->UseRealTime();
+
+void BM_JobLongStrings(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  const auto p = static_cast<int>(state.range(1));
+  Team team(p);
+  if (!team.ready(state)) return;
+  using pm::t21::TypicalVariant;
+  pm::t21::StringOptions o = pm::t21::typical_options(TypicalVariant::split_long);
+  o.mode_ranges = static_cast<int>(state.range(0));
+  o.port_ranges = std::min(o.mode_ranges, 3);
+  pm::t21::DampedStrings<S> sc(pm::t21::typical_strings(TypicalVariant::split_long), 32, true, 0.0,
+                               pm::t21::StringOrder::source, p, {}, pm::t21::DampedStrings<S>::kBoardModes,
+                               o);
+  if (!sc.ok || !sc.cluster.prepared() || (sc.cluster.job_plan().string_mode_ranges() > 0) != o.split()) {
+    state.SkipWithError("the scene did not build split");
+    return;
+  }
+  run_jobs(state, sc.cluster, team);
+  state.counters["strings"] = static_cast<double>(sc.strings.size());
+}
+BENCHMARK(BM_JobLongStrings)
+    ->ArgsProduct({{1, 2, 4, 8}, {1, 4}})
+    ->Unit(benchmark::kMicrosecond)
+    ->UseRealTime();
 
 }  // namespace

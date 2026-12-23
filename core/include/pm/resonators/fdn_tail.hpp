@@ -100,8 +100,8 @@
 //                 init(arena, capacity, fs)        carves the store; the network is silent
 //                 validate(p, fs)                  configure's refusals, with no store and no fit
 //                 configure(p)                     the design: lengths, loss filters, taps; clears
-//   per sample    step, process, process_audited   one tick per frame (the audio thread, or the
-//                                                  participant that runs a BridgeKey's trailing unit)
+//   per sample    step, process, process_audited   one tick per frame (the thread that steps the key, or
+//                                                  the participant that runs its trailing output unit)
 //   any time      clear, energy, the queries       clear and energy are real-time safe
 //
 // configure() is not for the audio thread: it fits the loss filters (BM_FdnConfigure: about 14 ms at
@@ -540,8 +540,8 @@ PM_ALWAYS_INLINE void fwht16(T* v) noexcept PM_NONBLOCKING {
 /// arena), configure (a design), then per sample step or process; clear() at any time; configure()
 /// again redesigns and clears. The network owns no memory but its fixed member arrays: the delay
 /// store is a view of the arena, which must outlive it. It has no synchronization: one thread at a
-/// time calls it (the plan builder; then the audio thread, or the participant that runs a BridgeKey's
-/// trailing output unit). fdn_tail.cpp instantiates it for float and double.
+/// time calls it (the plan builder; then the thread that steps the BridgeKey, or the participant that runs
+/// its trailing output unit). fdn_tail.cpp instantiates it for float and double.
 template <class T>
 class FdnTail {
  public:

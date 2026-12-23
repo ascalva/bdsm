@@ -5,7 +5,9 @@
 //   - Real time, measured (the probe, rt_probe.hpp): the job path run from its first block, a fresh
 //     instance and a first one, at P = 2 and min(4, the cores), SpinWait in jobs, on the typical
 //     scene's TSan cut, on the wired key (BridgeKey: a contact, the catch, the FDN and the mics in the
-//     trailing output unit), and on a split board (its ranges' phases) and a chord (its groups' phases):
+//     trailing output unit), on a split board (its ranges' phases) and a chord (its groups' phases), on
+//     split strings and a chord's strings as units (their folds' and ranges' phases), and on three
+//     assemblies in one job of several clusters (a claimed driver, a trailing unit, one stepped whole):
 //     inside each participant's per-block region no allocation or free (every platform), no system
 //     call (Linux, per thread; macOS, task-wide over participant 0's windows) and no page fault in the
 //     fresh instance; per block at most one wake on the audio thread and one park per worker, both
@@ -51,6 +53,7 @@
 
 #include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/junctions/multi_cluster_job.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/executor.hpp"
 #include "pm/rt/sync.hpp"
@@ -145,33 +148,41 @@ struct ShowVirtual {
   PM_POOLS_ESCAPE_END
 };
 
+/// n samples of an assembly scene by one process() call, each shown where Parts reads it.
+template <class T, bool Audit>
+void scene_process(Scene<T>& s, int n) noexcept PM_NONBLOCKING {
+  // The scene's seams are virtual (unannotated): the escape, as the candidates' hooks have it. None
+  // allocates or blocks; RealtimeSanitizer still checks what they call.
+  PM_POOLS_ESCAPE_BEGIN
+  const pm::t21::AssemblyRef<T> a = s.assembly();
+  const pm::t21::CallBuffers b = s.begin_call();
+  ShowVirtual<T> obs{&s};
+  if (a.chord != nullptr)
+    a.chord->template process<Audit>(b.out0, n, &obs);
+  else if (a.string_key != nullptr)
+    a.string_key->template process<Audit>(b.out0, n, b.key_telemetry, &obs);
+  else if (a.bridge_key != nullptr)
+    a.bridge_key->template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &obs);
+  PM_POOLS_ESCAPE_END
+}
+
 /// One job of a scene's: n samples through its bound cluster (a cluster scene; its hooks: none, so a
 /// scene with work of its own after its cluster's step does not fit) or its assembly's process() call
 /// (an assembly scene), with at most p participants. Nonblocking: the real-time checks call it inside
 /// regions and from the nonblocking block function.
 template <class T, bool Audit>
 Status scene_job(Scene<T>& s, int n, int p) noexcept PM_NONBLOCKING {
-  // The scene's seams are virtual (unannotated): the escape, as the candidates' hooks have it. None
-  // allocates or blocks; RealtimeSanitizer still checks what they call.
-  PM_POOLS_ESCAPE_BEGIN
-  if (pm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c->template run_job<Audit>(n, p);
+  PM_POOLS_ESCAPE_BEGIN  // the scene's virtual seams (scene_process)
+      if (pm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c->template run_job<Audit>(n, p);
   const pm::t21::AssemblyRef<T> a = s.assembly();
-  const pm::t21::CallBuffers b = s.begin_call();
-  ShowVirtual<T> obs{&s};
-  if (a.chord != nullptr) {
-    if (a.chord->set_job_participants(p) != Status::ok) return Status::invalid_argument;
-    a.chord->template process<Audit>(b.out0, n, &obs);
-    return a.chord->last_job_status();
-  }
-  if (a.string_key != nullptr) {
-    if (a.string_key->set_job_participants(p) != Status::ok) return Status::invalid_argument;
-    a.string_key->template process<Audit>(b.out0, n, b.key_telemetry, &obs);
-    return a.string_key->last_job_status();
-  }
-  if (a.bridge_key == nullptr) return Status::invalid_argument;
-  if (a.bridge_key->set_job_participants(p) != Status::ok) return Status::invalid_argument;
-  a.bridge_key->template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &obs);
-  return a.bridge_key->last_job_status();
+  const auto through = [&s, n, p](auto& key) noexcept {
+    if (key.set_job_participants(p) != Status::ok) return Status::invalid_argument;
+    scene_process<T, Audit>(s, n);
+    return key.last_job_status();
+  };
+  if (a.chord != nullptr) return through(*a.chord);
+  if (a.string_key != nullptr) return through(*a.string_key);
+  return a.bridge_key != nullptr ? through(*a.bridge_key) : Status::invalid_argument;
   PM_POOLS_ESCAPE_END
 }
 
@@ -201,11 +212,117 @@ Status bind_scene(Scene<T>& s, pm::rt::Executor& ex) {
   return a.bridge_key != nullptr ? a.bridge_key->template bind_executor<Wait>(ex) : Status::invalid_argument;
 }
 
-/// The samples to the next control tick of a scene's clock (clock_of). Allocates nothing.
+/// What a real-time check steps: a scene of the library through its own jobs (scene_job), or several, each an
+/// assembly's, as one job of several clusters (pm::MultiClusterJob), all but the last per sample, the last
+/// stepped whole. Built at the TSan cut's length; an unbound one is the serial twin (step()).
 template <class T>
-int to_tick(const pm::Cluster<T>* clock) noexcept {
-  return pm::samples_to_tick(clock->sample_time());
-}
+class Subject {
+ public:
+  /// The scenes `names`, joined by '+' ("wired_key", "chord_units+wired_key+damped_key_84_k4").
+  explicit Subject(std::string_view names) {
+    for (std::size_t at = 0; at < names.size();) {
+      const std::size_t end = std::min(names.find('+', at), names.size());
+      members_.push_back(std::make_unique<Member>());
+      members_.back()->scene = entry<T>(names.substr(at, end - at)).build(Length::tsan, 1);
+      REQUIRE(members_.back()->scene != nullptr);
+      members_.back()->show.scene = members_.back()->scene.get();
+      at = end + 1;
+    }
+  }
+  /// Bound to ex with Wait: the one scene's cluster or assembly, or the job of all of them.
+  template <class Wait>
+  Status bind(pm::rt::Executor& ex) {
+    if (members_.size() == 1) return bind_scene<T, Wait>(scene(0), ex);
+    typename pm::MultiClusterJob<T>::Capacity cap;
+    cap.max_participants = ex.max_participants();
+    cap.whole = 1;
+    for (std::size_t i = 0; i < members_.size(); ++i) {
+      cap.objects += pm::BridgeKey<T>::kJobObjects;  // the most an assembly declares
+      if (!whole(i)) cap.add(clock_of(scene(i))->capacity());
+    }
+    arena_ = std::make_unique<pm::HeapArena>(pm::MultiClusterJob<T>::required_bytes(cap));
+    if (const Status st = job_.init(*arena_, cap); st != Status::ok) return st;
+    for (std::size_t i = 0; i < members_.size(); ++i) {
+      const auto list = [this, i](auto& key) {
+        return whole(i) ? key.join_whole(job_, members_[i].get()) : key.join(job_) >= 0;
+      };
+      const pm::t21::AssemblyRef<T> a = scene(i).assembly();
+      if (!(a.chord != nullptr        ? list(*a.chord)
+            : a.string_key != nullptr ? list(*a.string_key)
+                                      : a.bridge_key != nullptr && list(*a.bridge_key)))
+        return Status::invalid_argument;
+    }
+    if (const Status st = job_.prepare(); st != Status::ok) return st;
+    return job_.template bind_executor<Wait>(ex);
+  }
+  /// Every scene's events at sample 0, applied.
+  void start() {
+    for (const auto& m : members_)
+      for (const pm::t21::Event& ev : m->scene->events())
+        if (ev.sample == 0) REQUIRE(m->scene->apply(ev));
+  }
+  /// The longest next job: to the next control tick of any cluster whose clock bounds one. Allocates nothing.
+  [[nodiscard]] int to_tick() const noexcept {
+    int n = pm::kControlPeriod;
+    for (std::size_t i = 0; i < members_.size(); ++i)
+      if (!whole(i)) n = std::min(n, pm::samples_to_tick(clock_of(scene(i))->sample_time()));
+    return n;
+  }
+  /// One job of n samples with at most p participants.
+  template <bool Audit>
+  Status job(int n, int p) noexcept PM_NONBLOCKING {
+    PM_POOLS_ESCAPE_BEGIN  // the scenes' virtual seams (scene_process)
+        if (members_.size() == 1) return scene_job<T, Audit>(scene(0), n, p);
+    for (std::size_t i = 0; i < members_.size(); ++i) {
+      if (whole(i)) continue;
+      ShowVirtual<T>* const show = &members_[i]->show;
+      const pm::t21::AssemblyRef<T> a = scene(i).assembly();
+      const pm::t21::CallBuffers b = scene(i).begin_call();
+      if (a.chord != nullptr)
+        a.chord->open_job(b.out0, show);
+      else if (a.string_key != nullptr)
+        a.string_key->open_job(b.out0, b.key_telemetry, show);
+      else
+        a.bridge_key->open_job(b.out0, b.out1, b.bridge_telemetry, show);
+    }
+    return job_.template run_job<Audit>(n, p);
+    PM_POOLS_ESCAPE_END
+  }
+  /// A sample of every scene's serial step.
+  void step(bool audit) {
+    for (const auto& m : members_) twin_step(*m->scene, audit);
+  }
+  /// The first difference from `twin` as of sample k, in any scene (compare_now): empty when equal.
+  [[nodiscard]] std::string difference(const Subject& twin, std::int64_t k, bool audited) const {
+    for (std::size_t i = 0; i < members_.size(); ++i)
+      if (std::string d = compare_now(twin.scene(i), scene(i), k, audited); !d.empty()) return d;
+    return {};
+  }
+
+ private:
+  /// A scene, its observer, and, for the last of several, the unit that steps it whole (pm::WholeJobUnit).
+  struct Member {
+    std::unique_ptr<Scene<T>> scene;  ///< the scene
+    ShowVirtual<T> show;              ///< what a joined assembly's hooks call
+    /// The job's samples by the assembly's process().
+    template <bool Audit>
+    void run(int samples) noexcept PM_NONBLOCKING {
+      scene_process<T, Audit>(*scene, samples);
+    }
+    /// Nothing to mix.
+    template <bool Audit>
+    void after_job(int /*samples*/) noexcept PM_NONBLOCKING {}
+  };
+  /// Scene i, and whether the job of several steps it whole: its last.
+  [[nodiscard]] Scene<T>& scene(std::size_t i) const noexcept PM_NONBLOCKING { return *members_[i]->scene; }
+  [[nodiscard]] bool whole(std::size_t i) const noexcept PM_NONBLOCKING {
+    return members_.size() > 1 && i + 1 == members_.size();
+  }
+
+  std::vector<std::unique_ptr<Member>> members_;  ///< the scenes, in list order
+  std::unique_ptr<pm::HeapArena> arena_;          ///< the job's memory
+  pm::MultiClusterJob<T> job_;                    ///< the job of several; empty for one scene
+};
 
 // ===========================================================================================================
 // The probe
@@ -249,7 +366,7 @@ constexpr int kRtJobsPerBlock = 3;  ///< jobs per block, each within its control
 
 /// One instance of the pool, the probe and the scene at P participants, built here (off the
 /// participants' threads, as prepare() builds them) and run from its block one (test_pool.cpp's
-/// run_rt_instance, with the scene's jobs for the synthetic job's). Participant 0, a probe thread,
+/// run_rt_instance, with the Subject's jobs for the synthetic job's). Participant 0, a probe thread,
 /// opens each block, waits until every worker has joined it, then opens a macOS window and its region
 /// around the block's jobs (each of a drawn length within its tick, audited or plain), closes both
 /// and ends the block. The scene's events at sample 0 are applied before block one; the scene runs
@@ -258,7 +375,6 @@ constexpr int kRtJobsPerBlock = 3;  ///< jobs per block, each within its control
 template <class T>
 RtRun run_rt_instance(const char* scene, int p) {
   RtRun out;
-  const SceneEntry<T>& e = entry<T>(scene);
   Probe probe;
 #if defined(__linux__)
   if (Probe::exact_syscalls()) REQUIRE(probe.supervisor_running());
@@ -273,18 +389,13 @@ RtRun run_rt_instance(const char* scene, int p) {
   lengths.clear();
   audits.assign(audits.capacity(), 0);
   audits.clear();
-  std::unique_ptr<Scene<T>> twin = e.build(Length::tsan, 1);
-  REQUIRE(twin != nullptr);
+  Subject<T> twin(scene);
   {
     TestPool<pm::rt::SpinWait> pool({p - 1, Controls{}, &probe});  // after the probe; joined before it ends
     for (int w = 1; w < p; ++w) REQUIRE(pool.attached(w));
-    std::unique_ptr<Scene<T>> s = e.build(Length::tsan, 1);  // after the pool: its cluster quiesces it
-    REQUIRE(s != nullptr);
-    REQUIRE(bind_scene<T, pm::rt::SpinWait>(*s, pool) == Status::ok);
-    const pm::Cluster<T>* clock = clock_of(*s);
-    REQUIRE(clock != nullptr);
-    for (const pm::t21::Event& ev : s->events())
-      if (ev.sample == 0) REQUIRE(s->apply(ev));
+    Subject<T> s(scene);  // after the pool: its clusters quiesce it
+    REQUIRE(s.template bind<pm::rt::SpinWait>(pool) == Status::ok);
+    s.start();
     std::atomic<int> refused{0};
     int blocks = 0;
     int late = 0;
@@ -313,9 +424,9 @@ RtRun run_rt_instance(const char* scene, int p) {
         {
           Probe::Region region(b);
           for (int j = 0; j < kRtJobsPerBlock; ++j) {
-            const int n = 1 + static_cast<int>(rng.below(static_cast<std::uint32_t>(to_tick(clock))));
+            const int n = 1 + static_cast<int>(rng.below(static_cast<std::uint32_t>(s.to_tick())));
             const bool audit = (rng.next() & 1U) != 0;
-            const Status st = audit ? scene_job<T, true>(*s, n, p) : scene_job<T, false>(*s, n, p);
+            const Status st = audit ? s.template job<true>(n, p) : s.template job<false>(n, p);
             if (st != Status::ok) refused.fetch_add(1);
             lengths.push_back(n);  // reserved: no allocation
             audits.push_back(audit ? 1 : 0);
@@ -332,13 +443,12 @@ RtRun run_rt_instance(const char* scene, int p) {
     out.late = late;
     for (int q = 0; q < p; ++q) out.entered.push_back(q == 0 ? 0 : pool.counts(q).jobs.load());
     // The serial twin: the same events, the same samples, each audited as its job was.
-    for (const pm::t21::Event& ev : twin->events())
-      if (ev.sample == 0) REQUIRE(twin->apply(ev));
+    twin.start();
     std::int64_t k = 0;
     for (std::size_t j = 0; j < lengths.size(); ++j)
-      for (int i = 0; i < lengths[j]; ++i, ++k) twin_step(*twin, audits[j] != 0);
-    out.twin = compare_now(*twin, *s, k - 1, !audits.empty() && audits.back() != 0);
-  }  // the scene, then the pool: quiesced, and its workers joined, before the probe ends
+      for (int i = 0; i < lengths[j]; ++i, ++k) twin.step(audits[j] != 0);
+    out.twin = s.difference(twin, k - 1, !audits.empty() && audits.back() != 0);
+  }  // the scenes, then the pool: quiesced, and its workers joined, before the probe ends
   for (int q = 0; q < p; ++q) {
     out.threads.push_back(probe.counts(q));
     out.text.push_back(probe.describe(q));
@@ -347,10 +457,10 @@ RtRun run_rt_instance(const char* scene, int p) {
   return out;
 }
 
-/// The probe's check of one scene (the case's claim): at P = 2 and min(4, the cores), a first instance
+/// The probe's check of one Subject (the case's claim): at P = 2 and min(4, the cores), a first instance
 /// and a fresh one (run_rt_instance), each participant's region counts, the wakes and parks per block,
 /// every worker in every block and in jobs, the serial twin's bits; on macOS the windows' calls and
-/// faults judged by P1.1a's recurrence rule (up to three fresh instances more).
+/// faults judged by P1.1a's recurrence rule (up to two fresh instances more).
 template <class T>
 void probe_check(const char* scene) {
   const int top = std::min(4, pmtest::pool::max_spin_p());
@@ -457,6 +567,20 @@ TEST_CASE("t21 real time: the probe from block one on a split board and a chord,
   probe_check<double>("top_chord_ff_5");
 }
 
+// Claim: the same where P3.5's phases open, and in a job of several clusters: typical_split (the typical
+// cut's strings split: their ranges in R1, R1b, R4s and R5, their rows' folds), chord_units (a KeyChord's
+// strings as units); and that chord, the wired key and a damped key in one job, the chord driven by the
+// caller, the wired key's driver and its trailing output unit claimed, the damped key stepped whole on one
+// participant. Method: the same probe, double.
+TEST_CASE(
+    "t21 real time: the probe from block one on split strings, strings as units and a job of several "
+    "clusters, P = 2 and min(4, the cores)",
+    "[t21][rt][probe][tsan][timing-dependent]") {
+  probe_check<double>("typical_split");
+  probe_check<double>("chord_units");
+  probe_check<double>("chord_units+wired_key+damped_key_84_k4");
+}
+
 namespace {
 
 // ===========================================================================================================
@@ -475,11 +599,11 @@ constexpr bool kRtsan = false;
 #endif
 
 /// The plugin's call shape for a block: one nonblocking function that opens the block, runs its jobs
-/// and ends it, as processBlock will (test_pool.cpp's BlockCall, with the scene's jobs).
+/// and ends it, as processBlock will (test_pool.cpp's BlockCall, with the Subject's jobs).
 template <class T>
 struct SceneBlock {
-  pm::rt::Executor* executor = nullptr;  ///< the pool, bound to the scene
-  Scene<T>* scene = nullptr;             ///< the scene whose jobs the block runs
+  pm::rt::Executor* executor = nullptr;  ///< the pool, bound to the subject
+  Subject<T>* subject = nullptr;         ///< whose jobs the block runs
   const int* lengths = nullptr;          ///< each job's samples (within its tick)
   const char* audits = nullptr;          ///< each job's Audit (1: audited)
   int jobs = 0;                          ///< jobs in the block
@@ -493,13 +617,13 @@ Status scene_block(const SceneBlock<T>& b, std::uint64_t id) noexcept PM_NONBLOC
   if (s != Status::ok) return s;
   Status r = Status::ok;
   for (int j = 0; j < b.jobs && r == Status::ok; ++j)
-    r = b.audits[j] != 0 ? scene_job<T, true>(*b.scene, b.lengths[j], b.participants)
-                         : scene_job<T, false>(*b.scene, b.lengths[j], b.participants);
+    r = b.audits[j] != 0 ? b.subject->template job<true>(b.lengths[j], b.participants)
+                         : b.subject->template job<false>(b.lengths[j], b.participants);
   b.executor->end_block();
   return r;
 }
 
-/// RealtimeSanitizer's check of one scene (the case's claim): at P = 1, 2 and 4 (at most the cores),
+/// RealtimeSanitizer's check of one Subject (the case's claim): at P = 1, 2 and 4 (at most the cores),
 /// PM_P3_JOBS blocks (120 by default; 24 under AddressSanitizer) of 1-4 jobs from scene_block, more
 /// until every worker has entered a job; the serial twin steps the same samples, and the records are
 /// compared at the end.
@@ -509,21 +633,14 @@ void rtsan_check(const char* scene) {
   for (const int p : {1, 2, 4})
     if (p <= pmtest::pool::max_spin_p()) ps.push_back(p);
   const int blocks = pmtest::pool::env_int("PM_P3_JOBS", kAddressSanitizer ? 24 : 120);
-  const SceneEntry<T>& e = entry<T>(scene);
   for (const int p : ps) {
     INFO(scene << ", P = " << p);
     TestPool<pm::rt::SpinWait> pool({p - 1});
-    std::unique_ptr<Scene<T>> s = e.build(Length::tsan, 1);
-    std::unique_ptr<Scene<T>> twin = e.build(Length::tsan, 1);
-    REQUIRE((s != nullptr && twin != nullptr));
-    REQUIRE(bind_scene<T, pm::rt::SpinWait>(*s, pool) == Status::ok);
-    const pm::Cluster<T>* clock = clock_of(*s);
-    REQUIRE(clock != nullptr);
-    for (const pm::t21::Event& ev : s->events())
-      if (ev.sample == 0) {
-        REQUIRE(s->apply(ev));
-        REQUIRE(twin->apply(ev));
-      }
+    Subject<T> s(scene);
+    Subject<T> twin(scene);
+    REQUIRE(s.template bind<pm::rt::SpinWait>(pool) == Status::ok);
+    s.start();
+    twin.start();
     std::mt19937 rng(static_cast<unsigned>(91 + p));
     std::array<int, 4> lengths{};
     std::array<char, 4> audits{};
@@ -539,21 +656,21 @@ void rtsan_check(const char* scene) {
       for (; b < blocks || (b < 20 * blocks && !workers_ran()); ++b) {
         // The block's jobs, planned outside the block function: each within the samples left in its tick.
         const int jobs = 1 + static_cast<int>(rng() % 4U);
-        int left = to_tick(clock);
+        int left = s.to_tick();
         for (int j = 0; j < jobs; ++j) {
           lengths[static_cast<std::size_t>(j)] = 1 + static_cast<int>(rng() % static_cast<unsigned>(left));
           audits[static_cast<std::size_t>(j)] = static_cast<char>(rng() & 1U);
           left -= lengths[static_cast<std::size_t>(j)];
           if (left == 0) left = pm::kControlPeriod;
         }
-        const SceneBlock<T> call{&pool, s.get(), lengths.data(), audits.data(), jobs, p};
+        const SceneBlock<T> call{&pool, &s, lengths.data(), audits.data(), jobs, p};
         REQUIRE(scene_block(call, static_cast<std::uint64_t>(b)) == Status::ok);
         for (int j = 0; j < jobs; ++j)
           for (int i = 0; i < lengths[static_cast<std::size_t>(j)]; ++i, ++k)
-            twin_step(*twin, audits[static_cast<std::size_t>(j)] != 0);
+            twin.step(audits[static_cast<std::size_t>(j)] != 0);
         wd.tick();
       }
-      const std::string diff = compare_now(*twin, *s, k - 1, false);  // the states (a plain sample's walk)
+      const std::string diff = s.difference(twin, k - 1, false);  // the states (a plain sample's walk)
       INFO("the serial twin: " << diff);
       CHECK(diff.empty());
     }
@@ -596,6 +713,18 @@ TEST_CASE(
   rtsan_check<double>("typical_ranges");
   rtsan_check<double>("top_chord_ff_5");
   rtsan_check<double>("damped_key_84_k4");
+}
+
+// Claim: the same where P3.5's phases open, and for a job of several clusters: split strings (typical_split),
+// a KeyChord's strings as units (chord_units), and that chord, the wired key and a damped key in one job, the
+// last stepped whole. Method: the same check.
+TEST_CASE(
+    "t21 real time: RealtimeSanitizer, split strings, strings as units and a job of several clusters from a "
+    "nonblocking block function, P = 1, 2 and 4",
+    "[t21][rt][rtsan][tsan][timing-dependent]") {
+  rtsan_check<double>("typical_split");
+  rtsan_check<double>("chord_units");
+  rtsan_check<double>("chord_units+wired_key+damped_key_84_k4");
 }
 
 namespace {

@@ -115,7 +115,9 @@ defects in one batch too. Round 3 found none in the job path either, and two in 
 (several solver ports on one bank port, and a bound assembly's calls with new buffers, which no
 check took), fixed with its write-up defects in one batch too. P3.4, the board's passes
 in mode and port ranges, the sub-stepped groups as units of the job and the outputs trailing the cluster
-(its entry below), is built on `m3/p3-4` (PR #27). A6 took the dampers'
+(its entry below), merged as c859f4d (PR #27) after three adversarial rounds, none of which found a defect in
+the job path. P3.5, strings as units of the job, split strings and several clusters in one job (its entry
+below), is built on `m3/p3-5` (PR #29). A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -2832,7 +2834,7 @@ straggler hold in the case. Every run's bits matched.
   judged, as in P3.2.
 - Renders: none (P3.3 adds no sound).
 
-### P3.4: the board's L0 units, A6's group units, the trailing output unit (ADR-0003 4.3, 4.6, 4.9; P3's plan) — on `m3/p3-4` (PR #27)
+### P3.4: the board's L0 units, A6's group units, the trailing output unit (ADR-0003 4.3, 4.6, 4.9; P3's plan) — merged as c859f4d (PR #27)
 
 On `m3/p3-4`, cut from `main` at 299d4e5 and with `main` up to 33628ff merged since, P6.2 and P6.3 in it
 (the plan, `artifacts/m3/p3/P3-plan.md`, its P3.4; question 29 decided it, its question 3 how it is
@@ -3111,6 +3113,236 @@ and a sentence on `Capacity`, which came with 07dfe59); in f2ca87c's, "eight fil
 - *T21's library and the paths it does not take* (above): P3.6 (T21 at the exit) is where scenes for them
   would land.
 - Renders: none (P3.4 adds no sound).
+
+### P3.5: strings as units, split strings, several clusters in one job (ADR-0003 4.3's note (e), 5.2, 15.4; P3's plan) — on `m3/p3-5` (PR #29)
+
+On `m3/p3-5`, cut from `main` at c859f4d, `main` at 4edf157 merged since, P6.4 in it (the plan,
+`artifacts/m3/p3/P3-plan.md`, its P3.5; its range kernels came first, as PR #18: the entry below). Tier:
+adversarial for the strings' forms and the scenes, at most three rounds; the API tier for a job of several
+clusters. The commits, each with its details and numbers in its message:
+- 0ac4b1e: strings as units, and a string's mode and port ranges, in a cluster's jobs;
+- cdd6cee: jobs of two kinds in one block;
+- 40e5103: `pm::MultiClusterJob`, and the assemblies' way into it;
+- 2c34709: T21's joint scenes, and the protocol's mutants on them;
+- 9fa6642: T21's scenes whose strings are units or split; M23 and M24;
+- 157caa4: benchmarks of the forms at P = 1 and 4;
+- 36e9bf2: tests for what mutants of my own survived, and a GCC 14 internal error kept out;
+- 4df2aa7: rounds 1 and 2 of the review, below;
+- 4c04dac: the split scenes' non-finite effort at sixteen samples, and an ordered call log in the pools'
+  workgroup tests, both for ThreadSanitizer (below);
+- this entry.
+
+**What:**
+- *Strings as units* (15.4; 4.3's note, item (e)). `Cluster::set_string_units(s, true)` puts the row of
+  string s in the strings form at the next `prepare()`: a unit per host-rate string for its free pass and
+  another for its modal pass, and between them the row's own two, which chain its reductions in string
+  order. Two phases more a sample where any row takes the form (R1c, the free folds; R4s, the modal passes).
+  `Capacity::string_units` gives the room; `KeyChordSpec::string_units` asks it of a chord's strings.
+- *Split strings* (the same item). `Cluster::set_string_ranges(s, m, p)` splits a host-rate string's passes
+  into at most m mode ranges and p port ranges, on the path `prepare()` chose for it: a run's segment and a
+  per-bank string of one to four bank ports through the fused kernels' range form, one of five or more
+  through the generic one a board takes. Its string-wide work, the hybrid terms and the efforts' row, is in
+  its row's folds. The piano's default plan stays the row form, without a phase more.
+- *Several clusters in one job* (5.2 as amended on 2026-12-14). `pm::MultiClusterJob<T>`
+  (`junctions/multi_cluster_job.hpp`) lists clusters that share nothing: stepped per sample, the first by the
+  caller and each other one by whoever claims its driver, or whole, by one participant, through its serial
+  step or a unit of its owner's; with the trailing units of their hooks and further ones. Each cluster keeps
+  the plan of its own jobs. `prepare()` refuses two clusters that hold one object, compared by address; a
+  member takes no executor of its own (R12); its `init()`, its end or an unbinding dissolves the job. The
+  assemblies enter it by `join()` and `join_whole()`, their buffers by `open_job()`.
+- *Jobs of two kinds in one block*: `rt::JobKind::tick` beside `step`, each job function taking its own kind
+  and refusing the other. No core job of that kind exists yet.
+- *T21*: its lockstep drives lanes, one per cluster of a job; six joint scenes (`t21/joint.hpp`), every
+  assembly in them joined per sample and stepped whole; nine library scenes whose strings are units or split,
+  on every path that steps a string (`t21/scenes.hpp`), so the library holds 40; and the mutants below.
+- *The Cortex-M7*: `tests/embedded/firmware_multi.cpp`, three keys in one job, compiled and checked by `nm`
+  there, run on the host.
+- *CI's nightly*: its long tests run in three parts, a build each (`fuzz-full`'s matrix), of up to 240
+  minutes: with the new scenes one job would have passed the 150 it had, and come near the 350 of P6.3's
+  follow-up.
+
+**Choices the plan left open**, for code review: the strings form is asked per string and taken per row,
+its room counted apart (`string_units`), and a `prepare()` whose rows need more is refused
+(`out_of_memory`); an ask to split a string whose bank holds one-port elements leaves it a whole unit
+instead of being refused, as `set_bank_ranges` leaves a bank of four ports or fewer whole; a cluster's own
+trailing unit stands right behind its driver, the main cluster's last, so that a free worker takes a driver
+before it settles behind the main one; a member's `init()`, end or unbinding dissolves the whole job rather
+than leaving a hole in it; an assembly declares the parts beside its cluster (the bridge, the output tail)
+when it joins, whoever lists a cluster alone declares what it holds, and nothing can check a declaration
+that was forgotten; a joined assembly's samples go nowhere until its first `open_job()`.
+
+**Level 0.** Leg A steps every scene through the job path in lockstep with the serial step, every sample's
+records and the end's state compared bit by bit; Leg B compares the serial step's digests with `main`'s. No
+difference anywhere (4df2aa7, unless another commit is named):
+
+| Check | Result |
+| --- | --- |
+| Leg A, the serial executors and one whose workers never come | 40 scenes; per precision 80 runs, 108,341 jobs |
+| Leg A, the test pool's threads, P = 1-8, every policy | per precision 20 runs; 56,100 jobs in all, 3.2 million units on workers, 505 straggler holds |
+| Leg A, the nine scenes of the strings' forms, each at every P of 1-8 | per precision 72 runs, 7,207 jobs (3,711 audited); 13.0 million units on workers |
+| Leg A, several clusters in one job: six joint scenes, each member against its own serial twin | 24 runs and 22,942 jobs on the serial executors; at every P of 1-8 on the pool 48 runs, 45,316 jobs, 34,214 of the claimed drivers' on a worker and 18,757 on the caller |
+| Leg A at full length, one seed | the nine scenes on the serial executors; the joint scenes on the pool at every P, 96 runs and 669,230 jobs (five of the scenes at 2c34709) |
+| Leg B, c859f4d against 4df2aa7: the scenes' digests | 160 scene runs, 0 differ, not in a zero's sign either; the 52 digests of observed doubles equal; the 17 reference renders equal, every output and telemetry array |
+
+**The mutants** (`scripts/mutants/run.sh`, at 4c04dac: 22 minutes, exit 0; the table in
+`artifacts/m3/p3/p3-5/mutants.md`, gitignored). P3.5's two, and the protocol's five on real clusters:
+
+| Mutant | Form | Caught (build) |
+| --- | --- | --- |
+| M23 | a split string's port-range units skip its segment's padding | Leg A on subnormal_split under flush-to-zero, at P = 1 and at P = 2: sample 0, a split string's `flow_end[0]`, +0 against -0 (dev) |
+| M24 | a split string's fused apply takes the free increment from `dv`, which a precomputed free pass leaves stale | Leg A on typical_split, at P = 1 and at P = 2: sample 1, the first string's `flow_end[0]` (dev) |
+| M7 on real clusters | completion counts shared across the job's clusters | the watchdog at P = 2 (dev and tsan) |
+| M8 on real clusters | a cluster stepped whole claimed once a sample | the watchdog at P = 2 (dev); TSan, 5 reports, and the watchdog (tsan) |
+| M9 on real clusters | `run()` returns before the claimed drivers and the whole clusters are done | Leg A at P = 2 on four_clusters, a member's clock short of the job's samples (dev); TSan, 1,543 reports (tsan) |
+| M22a on real clusters | a trailing unit claimable before its driver | the claim order's scene at P = 1, a trailing unit run before its driver's captures; the watchdog with every worker dropped (dev) |
+| M22b on real clusters | a driver claims another cluster's trailing unit while it waits | the watchdog at P = 3 under the hooked spin policy (dev) |
+
+Every mutant of P3.2 to P3.4 and of P6.1 to P6.3 is caught as before, and every control passes.
+
+Mutants of my own, before the round: 46 of the strings' forms, the split strings, the plan and the clusters'
+job, each a changed line or two of job-only code. Seven that could be seen passed every test, and have one
+now (36e9bf2): a row's R0H stored at the plan's row after a tick renumbered the rows; a known effort left on
+a port its string no longer has; units of a job whose Audit, order in the mix or preferred owners were
+wrong. Four change nothing the job can reach.
+
+**The sanitizers and the builds.** The tsan label at P = 1-8 (`scripts/ci_local.sh tsan`, at cf3910f, round
+1's fixes, not on the branch): 166 of 168 tests, among them T21's 320 pool runs and its joint scenes, no
+report in the core or the pools with `memcpy` watched for the first time. The two: a race in a test of the
+pools' (`CallLog` read while nothing ordered it after a parked worker's last entry), fixed here; and the block
+pool's rest rule in short blocks, a case that fails now and then under ThreadSanitizer here (2 of 6 runs with
+the new option, none of 4 without, though the workers rest as often either way): their parks between two such
+blocks block so often that the three of them need 5 to 29 rests in all, and the case asks one of each. That is
+the pools' to relax. At 4c04dac, the final code, the tests that changed since, again at P = 1-8, no report:
+the pools' workgroup tests (22 cases), the threaded fuzz of a job of several clusters, the joint scenes and
+the claim order (61 runs, 6,065 jobs), the real-time cases, and the pool's case on typical_split and
+split_ports4 with their sixteen NaN samples (32 runs, 2,164 jobs, 2.8 million units on workers). GCC 16
+compiles every source this step changed without a warning. ASan with UBSan, RealtimeSanitizer, the float
+configuration, GCC 14 and the Cortex-M7's build with its `nm` check ran in CI (below), ASan and UBSan also on
+the rounds' probes.
+
+**CI** (PR #29). The first whole run, at 9fa6642, stopped at GCC 14, an internal error on a test's `constexpr`
+local (36e9bf2 moves it). The runs at 36e9bf2 and at 4df2aa7 are green (GCC 14 and Clang 18 on Linux, float,
+tsan at P = 1-4, ASan with UBSan in two shards, rtsan, the plugins with GCC 14 and under rtsan, the
+Cortex-M7's build and its `nm` check, the Python tests, lint, bench) but for three macOS jobs in each, which
+GitHub gave no runner in 15 minutes: the macOS build and its tests are green at 4df2aa7, its plugins at
+36e9bf2, its pools and Python tests at 2c34709.
+
+**Tests** at 4c04dac: ctest (dev) 872/872 in 346 s (one skip by design; 61 tests more than `main`, whose 811
+took 209 s the same night), 0 warnings; pytest 688 passed, 2 skipped (4 more than `main`). The suite's new
+time is T21's: the nine scenes at every P 48 s, the joint scenes 66 s, the serial executors' eight cases 17-25
+s each (16-23 s before). One of the branch's full runs, on round 1's part, failed one test: the watchdog ended
+T21's pool case in double after 60 s without a finished job. Its report shows no hang: the caller, between two
+claims with nobody to wait for, was as far as a passing run is at that sample (15.42 million switch points; a
+passing run has 15.22 after the job before; the claims are seeded), and fourteen repeats pass, 12-16 s for the
+run. The machine had all but stopped running that thread; its swap was full (28.6 of 29.7 GB).
+
+**Benchmarks** (report-only, the machine shared: load1 3-10; release, double):
+- the job path and the serial step, unchanged within noise: 0ac4b1e against c859f4d, 12 rows in 6
+  interleaved rounds, minima -2.2% to +3.1%, none beyond the rounds' spread; 40e5103 against cdd6cee, 31 rows
+  in 6 rounds, medians within 2.2%.  Round 1's fixes, `BM_JobBridgeKey*` and
+  `BM_JobBridgeKeyTrailing*` against 36e9bf2, 6 rounds: medians -0.7% to +2.5%. The head's
+  code (4c04dac) against c859f4d, the 29 `BM_Job*` rows both have, 6 rounds: minima -2.1% to +1.7%, medians
+  -3.2% to +5.2% (`BM_JobWiredRanges/2/1`, its minimum +1.3%), geometric means +0.3% and +0.6%.
+- the strings' forms against the rows (157caa4; `BM_JobTypicalForms`, `BM_JobChordForms`,
+  `BM_JobLongStrings`; us a sample, minima of 5 repetitions):
+
+| Scene | rows, P = 1 | P = 4 | a unit per string, P = 1 | P = 4 | split, P = 1 | P = 4 |
+| --- | --- | --- | --- | --- | --- | --- |
+| typical (468 strings of 3 to 96 modes) | 45.3 | 25.4 | 50.8 | 57.0 | 104.5 (2 x 2) | 85.6 |
+| a chord of ten keys | 14.2 | 9.0 | 14.8 | 12.8 | | |
+| T21's long strings (six and eight bank ports) | 12.4 | 6.8 | | | 19.1 (2 x 2) | 13.4 |
+| | | | | | 23.4 (4 x 3) | 17.7 |
+| | | | | | 28.1 (8 x 3) | 25.0 |
+
+  The rows win on each at both: a piano string has too few modes to pay for a claim, a count and two phases
+  more a sample. The forms are for strings much longer than a piano's, and where they pay is P4's to measure
+  (15.4, 7.5).
+
+**Adversarial round 1** (a workflow of six reviewers on the branch at 9fa6642, 2026-12-22: the strings' forms,
+the split strings, the job of several clusters, memory and real time, the checks themselves, the write-up;
+their reviews in `artifacts/m3/p3/p3-5/r1/`, gitignored). *No wrong bit of a job, no race, no real-time
+violation.* What it ran beyond this entry's checks:
+- the strings' forms: 12,000 random scenes in each precision against a serial twin, on rows that mix whole,
+  unit, split and sub-stepped strings (2,022,516 jobs, 0 differences), 1,205 more under ThreadSanitizer (no
+  report) and 2,800 on threads at full speed; 150,000 plans built against an independent oracle;
+- the split strings: 4,800 random clusters of strings of one to ten bank ports stepped beside a serial run in
+  a forked process at the same addresses, every object and arena compared word by word: 122,548 jobs, 11.6e9
+  words, 0 differences;
+- the job of several clusters: 1,157,256 jobs in a fuzz of two jobs that share executors and pass clusters
+  between them, and 34,040 of the assemblies joined at random, plain, on threads and under the sanitizers: no
+  failure; every order of destroying clusters, job, arena and binding, with a straggler inside;
+- memory and real time: 6,000 random plans and 1,500 capacities at their exact room under AddressSanitizer;
+  the serial step's machine code against `main`'s, the same mix of floating-point instructions in all 628
+  functions; the M7's four images (the smoke image's text grew from 843 KB to 991 KB).
+
+Its 65 findings (25 in code, 25 in the write-up, 15 nits; several by two or three reviewers) all held; I
+checked each as I fixed it, and stopped the workflow before its separate verifiers to leave the shared lock to
+the checks. 39 mutants that had passed every check, the reviewers' and mine in the same places, are caught
+now. Fixed in one commit with round 2's, 4df2aa7:
+
+| Finding (code) | Fix | Shown |
+| --- | --- | --- |
+| A cluster listed in a job, then taken by a host as its sub-stepped group's fast cluster, was stepped by both | `prepare()` refuses it | "prepare refuses as documented: bounds, a part twice, the claim order, the room" |
+| A cluster's own trailing hooks, listed again as a further trailing unit, ran as two units at once | `add_trailing` and `add_cluster` refuse them, in either order | "listing refuses as documented, changing nothing, and a member runs in this job alone" |
+| An assembly joined to a job kept the buffers of its last `process()` call, which may be gone, until its first `open_job()` | `join()` forgets them: the samples go nowhere until then | "the assemblies in a job of several clusters: join, join_whole, open_job" |
+| A `BridgeKey`'s mics' carry was readied where the call was planned: a `process()` between `open_job()` and the job, or a job with no `open_job()` of its own, left it stale | readied just before the first sample that needs it, on the thread that steps it | "a BridgeKey's radiation is exact across jobs and calls that skip it" |
+| Known efforts staged on a cluster stepped whole were accepted and never applied | the staging calls refuse | "a job's refusals: each member's own clock, the inputs kept" |
+| ThreadSanitizer on macOS ignores the accesses of `memcpy`, `memmove` and `memset` unless told otherwise, so the local runs, the only ones at P = 5 to 8, saw no race on rows compilers copy or clear that way (since P3.2) | the option in the tsan preset, its tests and the mutants' script | a planted race of two `memcpy`s; the reviewer's mutant that keeps a split string's efforts in every mode unit of its apply: 0 reports without the option, 138 with it |
+| Gaps in the checks: a `KeyChord` joined per sample and a `BridgeKey` stepped whole; strings of one bank port, and per-bank ones of four, as units and split; a dashpot switched outside the hook; a string with one-port elements asked to split; the job's rooms and rebuilding; a trailing unit that never runs; the real-time checks on this step's phases; `typical_split`'s NaN on a string of one mode range, where no second unit could race | cases for each; the NaN on a string of two mode ranges, at sixteen samples | the 39 mutants; the reviewer's that runs the whole free pass in every mode unit, 43 to 74 reports in each of three runs on `typical_split`, none before |
+| GCC 14, CI's, and GCC 16 could not compile a test (an internal error on a `constexpr` local read in a lambda) | at namespace scope (36e9bf2) | CI's two jobs |
+| The nightly's long tests would have passed their 150 minutes | three parts, a build each | a model from the logs, 174 to 259 minutes in one job; the first night will show |
+
+**Adversarial round 2** (two reviewers on round 1's batch, 2026-12-22: the calls; the tests, the texts and CI;
+`artifacts/m3/p3/p3-5/r2/`, gitignored). *No defect in the batch's code but an over-strict refusal.* What it
+ran beyond this entry's checks:
+- every sequence of six of twelve listing calls, one object in several places, against a model of the
+  documents: 2,985,984 sequences, 639,212 jobs, no answer wrong, no object in two units, nothing changed by a
+  refused call;
+- a joined `BridgeKey` through 8,192 sequences of its calls (100 of them wrong before the batch, none after),
+  and 117,280 pressures against a key that always records them; `process()` against `main`'s over 1,209,750
+  samples, the same bits;
+- the two fuzzes of round 1, extended with the orders they had avoided (1.5 million assertions, and 51
+  million), also under AddressSanitizer and UBSan;
+- 45 mutants of its own, 20 of the calls and 25 planted in what the tests cover: 21 caught, 6 change nothing,
+  18 passed every check they were tried on and are caught now.
+
+Its 16 findings: 6 in code, all gaps in the checks, 5 in the write-up, 5 nits. Fixed in the same commit:
+
+| Finding (code) | Fix | Shown |
+| --- | --- | --- |
+| The test of what `join()` forgets looked at one output channel: a `join()` that kept the telemetry, the observer or the second channel passed, and so did one that, refused, forgot the buffers just opened | the assemblies' own jobs bring all of them; a `join()` refused after every `open_job()` | eight mutants |
+| No test of a `BridgeKey` whose own job is refused: the rest of the call, stepped serially, must ready the mics' carry itself | half the calls of the radiation case outside a block | the reviewer's mutant |
+| Listing and staging refusals tried in one order or on the main cluster alone | the other orders, a claimed cluster's, a sub-stepped group's fast rows | six mutants |
+| No string of one bank port on a row in the row form | a fourth set of forms | two mutants |
+
+The nits: `add_trailing` refused a member's hooks without a trail where they are part of the object that
+trails the cluster, a legal pair, but only if the cluster was listed first: taken in either order now. No
+round 3: round 2 found nothing wrong in what a job does.
+
+**Slips in commit messages** stay, since the branch is not rebased: 40e5103's list of the kinds of object
+`prepare()` refuses to share, and its "32" benchmarks (31), both corrected in 2c34709's; in 2c34709's, "80
+pool runs of 517,878 jobs ... 0 differing samples" (sixteen of them, four_clusters', had failed the check that
+a worker drives a cluster, a policy the seeds never drew there; drawn since, the runs pass) and "M9 returns
+early and differs" (it leaves the job unfinished at P = 2 and crashes at P = 4); in 9fa6642's, "25 s less of
+ctest" (21 s, for that one case: the suite went from 298 s to 337 s with the commit's scenes); 4df2aa7's
+comment on T21's times in `tests/cpp/CMakeLists.txt` ends in a mark of my drafts, filled in by the next
+commit.
+
+**Open questions and what to watch:**
+- *Speed is P4's.* The strings form and the splits cost the piano's strings more than they give (above); from
+  which length on they pay, their default ranges and where their units go are P4's, on P3's own session (7.5).
+- *A declaration forgotten.* A job of several clusters compares what the clusters can name themselves and what
+  their owners declare. An owner that shares an object between two members and declares it for neither gets a
+  data race that no refusal catches, only ThreadSanitizer. M7's and M9's couplings between clusters, where
+  sharing is the point, need their own rule (their ADRs).
+- *A walk with nothing to clear.* The driver visits every string mode range each sample to clear the generic
+  path's slots (`clear_split_betas`), 0.25-0.58 us on the piano's strings split, which have none. P4's, with
+  the forms' speed.
+- *The nightly* runs its long tests in three parts for the first time; T21's threaded ones at full length on
+  the new scenes have run nowhere yet but at P = 1. Its first night on `main` will show both.
+- *The strings' forms in a real instrument.* No assembly but `KeyChord` can ask for them yet, and none does by
+  default.
+- Renders: none (P3.5 adds no sound).
 
 ### P3.5's range kernels: the fused kernels' range form, below the cluster (question 4(e); P3's plan, P3.5) — merged as 86f4814 (PR #18)
 
@@ -10950,6 +11182,16 @@ below.
       into mode and port ranges when asked, the sub-stepped groups' begin, runs and commit as units, and
       a wired key's outputs in a unit that trails the cluster; T21's Leg A on 31 scenes, 0 differences at
       P = 1-8; every commit that changes core lines, 0 differences in Leg B; M10, M17, M20 and M21 caught.
+      Merged into `main` as c859f4d (PR #27) once CI passed.
+    - **Carrying on (decided 2026-12-22).** Asked whether both sessions should go on to the end of P3 and P6,
+      coming back only for decisions and to pick a night for measurements, or stop after each step: "have them
+      carry on to the end of P3 and P6".
+    - **P3.5 built on 2026-12-22** on `m3/p3-5`, PR #29 (its entry under M3, above): a unit per string of a
+      row between two folds, a string's mode and port ranges on every path that steps one, and
+      `MultiClusterJob`, several clusters in one job with the assemblies' way into it, all by request: the
+      piano's default plan is unchanged. T21's Leg A on 40 scenes and six joint ones, 0 differences at
+      P = 1-8; Leg B's scenes and the reference renders, 0 differences against c859f4d; M23, M24 and the
+      protocol's mutants on real clusters caught. Two rounds found no wrong bit of a job and no race in it.
     - **Branches and merges (decided 2026-12-19).** You had `milestone/m3` merged into `main` (PR
       #8), then: "i don't like long living feature branches". So each sub-step is a short-lived
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points

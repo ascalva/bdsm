@@ -1,5 +1,5 @@
 """The mutants' patches (scripts/mutants): the protocol's and the cluster's job path's (the P3 plan,
-P3.2 to P3.4), the block pools' (the P6 plan, P6.1 to P6.3) and the engine facade's (P6.4).
+P3.2 to P3.5), the block pools' (the P6 plan, P6.1 to P6.3) and the engine facade's (P6.4).
 
 Each mutant is a patch the build applies to a copy of the file it changes
 (scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's pm_add_mutant): every hunk
@@ -7,14 +7,16 @@ exactly at the lines it names, no offset and no fuzz. The protocol's mutants (M)
 P3.2's the job protocol's headers (core/include/pm/rt/), P3.3's the cluster's job path and the code
 both paths call (core/include/pm/junctions/) and the protocol's join and floating-point copy, P3.4's
 also the banks' range form (core/include/pm/resonators/) and an assembly's trailing output unit
-(core/include/pm/assemblies/). The block pools' (W, the P6 plan's P6.1 to P6.3) change
-pools/include/pm/pools/block_pool.hpp, from P6.2 on thread_class.hpp, and from P6.3 on the
-workgroups' headers (pools/workgroups, macOS only); the facade's and the stub piano's job's (W13 and
-W14, P6.4) the core's two sources of those names. Only M6a's binary is in the default build (its
-expected failure is in the tsan label), W8's in a Linux rtsan build and W15's in a macOS one (ctest
-runs them there, where the sanitizer sees them); scripts/mutants/run.sh builds and runs the others,
-its table. So these checks keep every patch fitted to the tree: a change to a line a patch touches
-fails here, before any mutant is built against other code, until the patch is regenerated.
+(core/include/pm/assemblies/), P3.5's the strings' range form (core/include/pm/resonators/). Five of
+P3.2's are built a second time, against several real clusters in one job (P3.5). The block pools'
+(W, the P6 plan's P6.1 to P6.3) change pools/include/pm/pools/block_pool.hpp, from P6.2 on
+thread_class.hpp, and from P6.3 on the workgroups' headers (pools/workgroups, macOS only); the
+facade's and the stub piano's job's (W13 and W14, P6.4) the core's two sources of those names. Only
+M6a's binary is in the default build (its expected failure is in the tsan label), W8's in a Linux
+rtsan build and W15's in a macOS one (ctest runs them there, where the sanitizer sees them);
+scripts/mutants/run.sh builds and runs the others, its table. So these checks keep every patch
+fitted to the tree: a change to a line a patch touches fails here, before any mutant is built
+against other code, until the patch is regenerated.
 """
 
 from __future__ import annotations
@@ -35,12 +37,16 @@ NAMES = (
     *("M5", "M6a", "M6b", "M7", "M8", "M9", "M14", "M22a", "M22b"),  # P3.2's: the job protocol
     *("M1", "M2", "M3", "M4", "M11", "M12a", "M12b", "M13", "M15", "M16", "M18", "M19"),  # P3.3's
     *("M10", "M17", "M20", "M21"),  # P3.4's: the groups' runs, the ranges, the trailing unit
+    *("M23", "M24"),  # P3.5's: a split string's units
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
     *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
     *("W13", "W14"),  # P6.4's: the stub piano's job and the engine facade
     *("W17",),  # P6.5's: the plug-ins' pool
 )
+# P3.2's that the table and the build name a second time, NAME_joint: the same patch, checked on
+# several real clusters in one job (P3.5; tests/cpp/t21/test_t21_joint_mutants.cpp).
+JOINT = ("M7", "M8", "M9", "M22a", "M22b")
 # Not in the table: the builds it uses (dev, tsan) have no target for these; ctest runs them, under
 # this test's name, in the one build that can see the mutation.
 CTEST_ONLY = {"W8": "mutant_W8_wake"}
@@ -85,6 +91,9 @@ def test_every_mutant_named_by_the_table_has_its_patch() -> None:
     for name in NAMES:
         assert (f'"{name}|' in table) == (name not in CTEST_ONLY), name
         assert name in build, name
+    for name in JOINT:
+        assert f'"{name}_joint|' in table, name
+    assert f"foreach(m {' '.join(JOINT)})" in build and "SUFFIX _joint" in build
     for test in (*CTEST_ONLY.values(), *CTEST_TOO.values()):
         assert f"add_test(NAME {test} " in build, test
 

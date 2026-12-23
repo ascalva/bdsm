@@ -270,7 +270,9 @@ class Cluster;
 /// bank().free_pass, hybrid_free and apply, or a Cluster's step. It owns no memory: its bank and arrays
 /// are views of the arena or of the layout, which must outlive it. No synchronization: one thread at a
 /// time (the plan's builder; then the audio thread, or in a Cluster's job the participant that runs the
-/// string's row or group; set_dashpot also from a Cluster's commit hook).
+/// string's row, unit or group; set_dashpot also from a Cluster's commit hook), but for a split string's
+/// range units, which several participants run at once, each on modes or ports of its own, beside the row's
+/// unit, which moves the string's boundary alone.
 template <class T>
 class CBString {
  public:
@@ -460,10 +462,11 @@ class CBString {
   /// invalid_argument, changing nothing, without a dashpot port or for a bad c; not_ready unless the
   /// bank is prepared.
   ///
-  /// Real-time safe (a commit hook runs on the audio thread). c is no stored-energy constant, so the
-  /// change does no parametric work. Tests: "the dashpot is passive: Z' >= Z, g >= 0, and a run books
-  /// its dissipation" (c = 0 restores Z bit for bit); test_dampers_review_r4.cpp's "Dampers review: a
-  /// dashpot engaged outside the commit hook runs neither term until its commit".
+  /// Real-time safe (a commit hook runs inside a step, on the thread that steps the cluster). c is no
+  /// stored-energy constant, so the change does no parametric work. Tests: "the dashpot is passive:
+  /// Z' >= Z, g >= 0, and a run books its dissipation" (c = 0 restores Z bit for bit);
+  /// test_dampers_review_r4.cpp's "Dampers review: a dashpot engaged outside the commit hook runs neither
+  /// term until its commit".
   Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
     if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;
@@ -639,10 +642,11 @@ class CBString {
   }
 
   /// apply_modes' efforts, kept in the bank's effort row without moving the modes: {e_0 .. e_(pi-1),
-  /// beta's -delta / T}, a nullptr all zero (ModalBank::keep_efforts). For the range form of a string
-  /// bank's step (ModalBank's "The range form"): the unit that folds the string's reaction calls it once,
-  /// then the bank's apply units (ModalBank::apply_modes_range, apply_ports_range) move the modes as
-  /// apply_modes would. Per sample, phase 4; real-time safe.
+  /// beta's -delta / T}, a nullptr all zero (ModalBank::keep_efforts). For a split string's apply, by either
+  /// range form of its bank (ModalBank's "The range form", or with five bank ports or more "The generic
+  /// range form"): the unit that folds the string's reaction calls it once, then the bank's apply units
+  /// (apply_modes_range and apply_ports_range, or apply_modes_generic and apply_ports_generic) move the modes
+  /// as apply_modes would. Per sample, phase 4; real-time safe.
   void keep_efforts(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
     double e[ModalBank<T>::kMaxPorts];
     for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;

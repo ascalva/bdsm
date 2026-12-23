@@ -97,10 +97,17 @@ namespace pm::rt {
 // A job, and what each participant is handed
 // ===========================================================================================================
 
-/// The descriptor's kind (ADR-0003 15.4); each job function checks it (JobPlan's refuses any other).
-/// Only the per-sample step exists: a tick kind comes with the plan's step P3.5 (several clusters
-/// and the general kinds), and multi-tick and multi-block jobs stay reserved.
-enum class JobKind : std::uint8_t { step = 0 };
+/// The descriptor's kind (ADR-0003 15.4): what the job's work is due by. Every executor carries it to every
+/// participant; each job function takes its own kind and refuses any other, claiming nothing and returning.
+/// Jobs of several kinds may share a block: each run() takes the executor's next generation, whatever its
+/// kind, so no claim ticket of one matches another's (a ticket's own kind bits name a phase kind, not the
+/// job's). Test: test_pool.cpp's "jobs of two kinds in one block: each job's results, whatever runs beside
+/// it", which publishes a tick-kind job of its own between a JobPlan's.
+enum class JobKind : std::uint8_t {
+  step = 0,  ///< the per-sample step: a JobPlan's samples, the one kind the core's jobs have
+  tick = 1,  ///< reserved for jobs whose result is due at their own control tick: claimed units, as a step's
+};
+// Multi-tick and multi-block jobs stay reserved too, with a protocol that claims nothing (15.3, item 6).
 
 /// What one participant is given (5.2's protocol note, 1(b)). The job code tags its claims with
 /// the generation, so it keeps no job counter of its own.
