@@ -125,6 +125,8 @@ the job path. P3.5, strings as units of the job, split strings and several clust
 below), merged as cd0c1df (PR #29) after two rounds. P3.6, the exit (every scene at every P under every
 policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), is
 built on `m3/p3-6` (PR #34): no difference anywhere.
+P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), is built on `m3/p2`
+(PR #42): 88 hammers cost what the struck ones cost.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
 half, the piano from Python and `pmrender` with its first renders (its entry below), is built on
@@ -373,6 +375,99 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### P2: the live set: hammers at rest leave the step, bit for bit (ADR-0003 4.4, items 1 and 2, 7.4) — on `m3/p2` (PR #42)
+
+Most of a piano's hammers rest most of the time, and the step looked at every one of them, every sample. It now goes
+through the *live set*: the hammers that move, and those whose felt a string could reach. A hammer at rest leaves with
+its contacts while a bound shows that none of them can close, and comes back by itself, at a step's start or in the
+middle of a solve. Its contacts' compressions go on being integrated (3.4), and no bit of the step changes, in the
+serial step or in the job path. The file to read is `core/include/pm/junctions/cluster_live.hpp`: its overview has
+what is skipped and why the bits stay, the bound with its proof, and what brings a key back. Branch `m3/p2`, on `main`
+at f335858.
+
+**What it does to the time** (the M2 Pro in use, a load of 17 to 22; double, 48 kHz; before is P3.6's head 6ea817d,
+the two builds' runs interleaved; microseconds a sample, medians of 5 rounds; a sample lasts 20.8):
+
+| Load (`bench/pm_threads`) | One thread | Four threads |
+| --- | --- | --- |
+| 468 strings, 88 hammers at rest | 42.6 → 34.7 | 26.1 → 16.1 |
+| the same with 8 hammers | 34.4 → 33.5 | 15.1 → 14.4 |
+| the same strings, no hammer | 32.6 → 34.1 | 14.5 → 14.2 |
+| a fortissimo chord of 8 keys, its contact samples, 88 hammers | 165.5 → 42.8 | 150.1 → 23.9 |
+| the same with those 8 hammers alone | 40.4 → 43.0 | 21.3 → 21.7 |
+
+So 88 hammers cost what the struck ones cost. The worst block of the chord with 88 hammers on four threads goes from
+808% of its period to 149%, against 135% with its own 8; blocks over their period, from every one to 9 in 100. In
+`pm_bench`: `BM_ProxyIdle/88` 43.6 → 34.5 and `/8` 34.3 → 33.2; `BM_ProxyChord/88/0` 177.7 → 46.8, `/8/0` 43.9 → 45.4
+and `/8/1` 44.6 → 46.7 (the 3 to 5% there are the bounds of hammers caught while the bridge still shakes, about one a
+sample); `BM_PedalLift/1` 11.2 → 8.7 and `BM_StrikeMove/1` 3.10 → 0.86, whose contacts' rows are now made when a loop
+asks for them. The rest of the table stays within its spread. (The table is of the code before the last two rounds'
+fixes below, which add one read of a register a sample; measured again after the second round's, `BM_ProxyIdle/88`
+44.0 → 35.2 and `BM_ProxyChord/88/0` 177.8 → 48.0.)
+
+The whole piano of A5 on one thread (`BM_Piano`, before is `main` at 9d99861): 70.7 → 68.4 at rest and 77.2 → 74.0
+with eight keys ringing. It gains less because only 40 of its 88 keys run their hammers at the host's rate (below).
+
+**The bound**, which 4.4 left to this step. In the frame of a string's bridge end let y = sqrt(2 E) of its modes. A
+step raises y by at most J |w Δ_h| + D |w f̄_h|: the first term is the end's change of speed, the second what an
+engaged damper drags along, and D holds for every damper coefficient, so a moving pedal needs no new certificate. The
+cluster keeps one sum of its rows' motion, and every idle key a number the sum may reach before its contacts' rates
+could close half their gap. So the whole set is watched by a few comparisons a sample, and a certificate, one pass
+over the key's strings, is made for at most one key a sample. Inside the solve the rows' free motion, and then every
+set of forces the solver tries, are held against the same numbers before they are used; a key they would carry past
+joins the solve with the zeros the loops would have left for it.
+
+**Which hammers.** A bank of one mode and one port that hosts nothing, whose contacts are each between it and strings
+no other contact touches, strings hung on a host row and stepped in a `StringLayout`'s run; in a cluster without
+junctions. Everything else stays in the loops, as before. A sub-stepped key is not one of them: its group has its own
+bound since A6 (ADR-0002 6.6), and its strings' idle step is what is left of its cost (below).
+
+**Bit for bit** (Level 0, signed zeros included):
+
+| Check | Result |
+| --- | --- |
+| Random pianos, the live set on against off, every recorded quantity of every sample: restrikes of ringing and detuned keys, catches between samples, impedance changes and pedals at ticks, efforts from outside, states and compressions set by hand | on the final code 4,000 scenes in double (12.0 million samples), 2,000 in float (6.0 million) and 1,000 more whose thread takes and drops flush-to-zero on the way: hammers left the step 181,581 times and came back 118,324 times at a step's start and 77,923 times in the middle of a solve, 23,706 of these in samples that pressed. No bit differs |
+| The exact test beside the bound, at every solve (7.4's "Active lists"): every idle contact as the full loops would have solved it, at the forces the solver tried | the same scenes, and 1,000 whose loops go over everything: no idle contact could close; the closest came to 0.80 of the half gap that its certificate keeps, where 0.6 is promised |
+| T21, its reference with the live set off | 310 runs of the 42 scenes as jobs at 1 to 8 participants, 100 random scenes on threads, 255 runs of several clusters in one job: no difference |
+| Leg B's scene digests against 6ea817d | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs, not in a zero's sign either |
+| The bound itself, strings shaken by random and worst-case bridge motion with a damper at every setting | 500 strings: the end's part reaches 1.0000 of its bound, the damper's 0.84, the cluster's one sum 0.92; the closest contact came to 0.91 of the half gap that its certificate keeps |
+| A resting contact closed within one step, by an effort or by a hammer thrown on a neighbor | 27,106 kicks beside an idle key: 1,763 closed the resting contact in that very sample, and every one was foreseen |
+
+**Verification.** Three adversarial rounds, the third on the second's fixes alone. Round 1 (two reviewers) found the
+set too trusting of its parts: a sub-stepped group's fast cluster built one of its own; modes set by hand or next to
+the Nyquist frequency, a bank made for another rate, and a string edited without its `prepare()` got certificates; and
+the sum of the rows' motion lost small motions once it had grown large. Rounds 2 and 3 found eleven more, all at the
+ends of the number range or in odd use, and none that a piano's string can reach: what was seen in one floating-point
+mode was used in another; in float the bound took T where the kernels take a rounded T / 2, and the first fix of that
+let in a mode 1.6 Hz below the Nyquist frequency whose rounding makes its energy grow; underflows and overflows of
+strings with weights of 1e38 or 1e-35; comparisons that read a subnormal as zero; and `CBString::prepared()` said yes
+after a weight had changed and only the string's bank was prepared. Each has its fix, and its test where a run can
+show it. The false statements the rounds found in the documentation went in one batch each.
+
+**The mutants** ADR-0003 7.4 gave to this step, and three more shapes of the first (`scripts/mutants/run.sh`):
+
+| Mutant | What is wrong | Caught by |
+| --- | --- | --- |
+| M25a | a contact that can close stays out: its gap's floor is not looked at | the random scenes made for it |
+| M25b | the same: the rows' free motion is not looked at | a resting contact closed by an effort |
+| M25c | the same: the forces the solver tries are not looked at | a resting contact closed by a neighbor's hammer |
+| M26 | an idle contact's compression is frozen | the random scenes made for it |
+
+The table's other patches are remade where this step moved their lines; its whole run is in PR #42's text.
+
+Tests, on `main` as of f335858 with this step on top: ctest 989 of 989 (one skipped by design), pytest 913 passed and
+5 skipped.
+
+**Worth a look.** The bound's constants (half the gap kept, a margin of 1.25, rows no faster than 4 m/s) and one
+certificate a sample are my choices; an audited step still goes over everything. T21's reference now runs with the
+live set off, so every T21 run is an on/off run as well. For a contact outside the set `ContactState::free_increment`
+and `half_T_b` keep their last values (`Cluster::contact_live` tells; `complete_idle_contacts()` fills them in for a
+test).
+
+**What is left of a piano at rest.** 48 of the 88 keys are sub-stepped, and their strings' idle step, not their
+hammers, is most of the whole piano's time. That step can be made smaller exactly, too, by the same bound: next, on a
+branch of its own.
 
 ### A7, first half: the piano from Python and `pmrender`, and its first renders (ADR-0002 8.4) — on `m3/a7-render` (PR #40)
 
