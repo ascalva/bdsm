@@ -28,9 +28,10 @@ pitch and tone.
 | **The blare of brass** | squeezed air is a stiffer spring than stretched air; the tube's narrow part has such a spring in every slice | a loud trombone's metal edge: from some 10 kPa at the lips on, 20 dB and more above what a plain tube gives |
 | **The player** | breath, tongue, lip, throat, and fingers with their own speed | attacks, vibrato, bends, and notes that speak late or not at all |
 
-**Does it play live?** Yes. A clarinet takes 1.2 to 2.8 µs of a sample's 20.8 (counted; the prototype, which nobody
-has tuned, 2.7 to 8.7). Eight players need two cores. A loud trombone takes about 15 µs, three quarters of a core,
-with its slide in. With the slide far out it needs more than one core; that has to become cheaper.
+**Does it play live?** Yes. A clarinet takes 1.2 to 2.8 µs of a sample's 20.8, if one counts its multiplications; the
+prototype, which nobody has optimized yet, takes 2.7 to 8.7. Eight players need two cores. A loud trombone takes
+about 15 µs, three quarters of a core, with its slide in. With the slide far out it needs more than one core; that
+has to become cheaper.
 
 **What I ask you** (section 13 has the choices):
 
@@ -68,10 +69,12 @@ at one frequency after the other (`bore.txt`):
 
 The table is the formula. The voice program that steps twice a sample does as well: resonances within 2.1 cents and
 1.1 dB, but for one that is 4.7 cents flat (1.76 kHz, nineteen holes open) and one that is 1.8 dB off (`ping.txt`).
+With four small steps, the form for rendering, that last one is 2.5 dB too strong. What the left-out modes lose at
+the walls is still missing in the program; with it 1.9 dB remain (A.1).
 
 The top octave should get better with ADR-0015's fit of all levels together (R4). That fit was made for a body with
 one port. Here each mode belongs to 22 ports at once, and how the fit looks then is a task of step 1; a first plain
-attempt made the octave worse.
+attempt made the octave worse (`review/1/out/fit22_mass_only.txt`).
 
 ### 2.2 The walls remember
 
@@ -98,14 +101,18 @@ its weight. ADR-0005 has the same idea for the piano's board.
 
 A mode that is stepped once a sample keeps its own pitch exactly, but between its pitch and the next one's it answers
 a little wrongly, the more so the higher they lie. And a reed that beats against the mouthpiece wants finer steps
-(R6). Blown softly and hard, with none, eight and all twenty holes open, against sixteen small steps a sample
-(`converge.txt`; up to 8 kHz the partials that lie within 60 dB of the first are counted):
+(R6). Blown softly and hard, with none, eight and all twenty holes open (137 to 628 Hz; a real clarinet goes far
+higher), against sixteen small steps a sample (`converge.txt`; up to 8 kHz the partials that lie within 60 dB of the
+first are counted):
 
 | Small steps a sample | Pitch, largest error | Partials up to 8 kHz: rms, largest | 8-16 kHz, rms |
 | --- | --- | --- | --- |
-| 1 | 4.3 cents | up to 1.6 dB, 3.2 | up to 6.0 dB |
+| 1; with many holes open it runs away (A.1) | 4.3 cents | up to 1.6 dB, 3.2 | up to 6.0 dB |
 | **2, live** | **0.8** | **up to 0.7, 1.5** | up to 4.3 |
 | 4, when you render | 0.5 | up to 1.2, 1.9 | up to 2.0 |
+
+Up to 8 kHz four steps look worse than two. That is a single note, all holes open and blown hard, whose partials
+around −50 dB move by up to 3.5 dB with every choice of steps. Four steps pay above 8 kHz.
 
 ## 3. The openings
 
@@ -114,7 +121,9 @@ a little wrongly, the more so the higher they lie. And a reed that beats against
 A pad hovers over the hole, or a finger. The air that leaves passes a slit under its rim. In a narrow slit the air is
 heavier to move, it rubs more, and at loud notes it tears into eddies. All three follow from the height of the pad by
 simple formulas (A.3, R1). Behind the slit lies the open air: the same ball of air that stands in front of a drumhead
-in ADR-0015, section 4, only smaller, 0.41 of the hole's radius. The bell is one more opening, without a pad.
+in ADR-0015, section 4, only smaller, 0.41 of the hole's radius. The bell is one more opening, without a pad. (The
+hole in a drumhead shares the ball of its head, because the head moves all round it: ADR-0008, 6.3. Round a tone hole
+nothing moves, so each hole has a ball of its own.)
 
 When the pad comes down, the slit closes, the weight and the friction in it grow without end, and the flow stops by
 itself. (The program takes a hole out of the sum when its slit is narrower than two thousandths of a millimetre. What
@@ -135,15 +144,15 @@ nine tenths:
 | From one note to the next | Pads that move | Tables, as long as the fingers | Tables, within 5 ms |
 | --- | --- | --- | --- |
 | one finger, a semitone | 9 ms | 15 ms | 6 ms |
-| four fingers, a fourth | 6 ms; the tone dips by 5.5 dB | 30 ms, no dip | 5 ms, no dip |
+| four fingers, a fourth | 6 ms; the tone dips by 5.6 dB | 30 ms, no dip | 5 ms, no dip |
 | five fingers, to a fork | 5 ms | 30 ms | 5 ms |
 
-Pads need nobody to choose. Nearly all of the change happens while the slit is narrow, in the last milliseconds of
-the pad's way, so the note jumps although the finger is slow. Measurements on flutes show the same (survey). Tables
-can jump as well, if they are told to. What they do not have is the way: the dip, the notes that can flash up between
-two fingers, the slow finger, the half-hole, the fork that is not in the chart. Each would need a table of its own.
-For the ear there are four recordings: `run_pads_at_the_reed.wav`, `run_tables_36_ms_at_the_reed.wav`,
-`run_tables_5_ms_at_the_reed.wav` and `run_pads_from_a_metre.wav`.
+Pads need nobody to choose. Nearly all of the change happens while the slit is narrow, in the first milliseconds when
+a pad lifts and in the last when it shuts. So the note jumps although the finger is slow. Measurements on flutes show
+the same (survey). Tables can jump as well, if they are told to. What they do not have is the way: the dip, the notes
+that can flash up between two fingers, the slow finger, the half-hole, the fork that is not in the chart. Each would
+need a table of its own. For the ear there are four recordings: `run_pads_at_the_reed.wav`,
+`run_tables_36_ms_at_the_reed.wav`, `run_tables_5_ms_at_the_reed.wav` and `run_pads_from_a_metre.wav`.
 
 The energy is counted through all of this. In each step what the breath gives, less what walls, reed, holes and open
 air take, less the work of the pads, is what the tube has more or less than before, to $10^{-11}$ of the most that it
@@ -194,9 +203,10 @@ the step can be made to keep it, as in the strings of ADR-0006.
 
 **Is it right?** For a pure tone in a long tube without losses there is a formula, by Fubini, of 1935. Up to nine
 tenths of the way to a shock harmonics 1 to 6 agree with it to 0.1 dB with fine steps (`fubini.txt`), and to 0.2 in
-the live setting. Then I had pulses of flow, 233 a second, go into 2 m of trombone tube with a simple bell at its
-end. Compared is what leaves through the bell, harmonic by harmonic, with a computation of four times as many modes
-and four times as many steps (`steep.txt`; mean and largest difference in dB):
+the live setting (`review/1/out/once_fubini.txt`). Then I had pulses of flow, 233 a second, go into 2 m of trombone
+tube with a simple bell at its end. Compared is what leaves through the bell, harmonic by harmonic, with a
+computation of four times as many modes and four times as many steps (`steep.txt`; mean and largest difference in
+dB):
 
 | Pressure at the lips | Computation | to 1 kHz | 1-3 | 3-6 | 6-12 | 12-20 kHz |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -209,30 +219,31 @@ and four times as many steps (`steep.txt`; mean and largest difference in dB):
 the higher strength the front rises within a hundredth of a millisecond: a shock, as measured in trombones. A plain
 tube is 25 to 60 dB too dull there. The new one is right within 1.2 dB up to 12 kHz and a little too bright above. A
 second program, which knows no modes and cuts the air into cells instead, agrees with it at the loudest note within
-0.1 dB to 6 kHz and 1.1 to 12 (`review/1/`).
+0.1 dB to 6 kHz and 1.1 to 12 (`review/1/out/bands.txt`).
 
-*When does one hear it?* At −5.5 to +6.1 kPa the bent springs add 11 dB between 1 and 3 kHz and next to nothing
-above. At −8.5 to +9.9 kPa they add 17 to 23 dB in every band from 1 kHz up, and at the loudest note 21 to 56
-(`review/1/out/strengths.txt`).
+*When does one hear it?* At −5.5 to +6.1 kPa the bent springs add 11 dB between 1 and 3 kHz; above, where a tone of
+that strength has little anyway, they change it by 2 dB up to 12 kHz. At −8.5 to +9.9 kPa they add 17 to 23 dB in
+every band from 1 kHz up, and at the loudest note 21 to 56 (`review/1/out/strengths.txt`).
 
 A step looks up the springs once for their push. Then one more number closes the energy; three rounds find it, to
-$10^{-13}$ of the most that the tube held.
+$10^{-13}$ of the most that the tube held (`review/1/out/rounds.txt`).
 
 **What it costs.** For two metres of tube, a trombone with its slide in, eight cosine transforms of 512 points per
 sample and fourteen looks at the springs: 13 µs (`tube_cost.txt`, its parts timed on a busy Mac). The voice under it,
 lips and bell and walls, takes 2.7 more (counted). Together that is three quarters of a core. With the slide far out
 the narrow tube is three metres long, and the same sum gives 29 µs, or some 23 with a transform that fits its length
 (estimate): more than one core has. A transform is only a fast way to add up; nothing waits for later samples.
-DESIGN.md's "no FFT in the audio path" needs an exception for it, as the microphones' one-way stage has one
-(ADR-0007).
+DESIGN.md allows no FFT in the audio path but in the microphones' one-way stage (ADR-0007). This would be the second
+exception.
 
 **What is still open,** and the task of the study that DESIGN.md plans:
 
 - a tube that grows wider, where the slices change their area;
-- the slices' own way. They move with the air: at a loud note the last one swings over 17 mm, and the breath carries
-  all of them along. Lips and bell stand still. Against a tube at rest, cut into cells, that costs up to 1.1 dB at
-  the loudest note, and up to 5 dB in single partials below 6 kHz at ±6 kPa, half of it from the steady drift. A
-  valve or a joint stands at one place while slices pass it, and there it will count;
+- the slices' own way. They move with the air: the last one swings over 17 mm at ±6 kPa and over 51 at the loudest
+  note, and the breath carries all of them along. Lips and bell stand still. Against a tube at rest, cut into cells,
+  that costs up to 1.1 dB at the loudest note, and up to 5 dB in single partials below 6 kHz at ±6 kPa; below 3 kHz
+  half of it comes from the steady drift (`review/1/out/drift.txt`). A valve or a joint stands at one place while
+  slices pass it, and there it will count;
 - how the energy of a shock leaves at the top of the band; here a loss above 14 kHz takes it, which opens with the
   cube of the pressure;
 - a slide, which is a tube whose length changes, and what it costs when it is far out;
@@ -278,9 +289,17 @@ instrument's body and the player's head cast as a shadow comes with milestone 10
 | Loud trombone, slide in | 15.5 | the blare's parts timed | 74% |
 | Loud trombone, slide far out | 23 to 29 | the blare's parts timed | 110 to 140% |
 
-(`cost.txt`, `tube_cost.txt`.) Not counted: the openings' table, which is solved anew in each step while a pad moves
-(0.1 to 0.4 µs), the paths from hole to hole (0.1 to 0.3), the beam as a reed (0.2 to 0.4), throat, noise and
-microphones. A voice is one piece of work for one thread. Eight players take two threads, three loud trombones three.
+(`cost.txt`, `tube_cost.txt`.) *Counted* means: the multiplications of a step, at eight in a nanosecond, as the
+engine's kernels do them (ADR-0017). Left out of the count are the openings' table, which is solved anew in each step
+while a pad moves (0.1 to 0.4 µs), the paths from hole to hole (0.1 to 0.3), the beam as a reed (0.2 to 0.4), throat,
+noise and microphones. A voice is one piece of work for one thread. Eight players take two threads, three loud
+trombones three.
+
+ADR-0015 (section 9) left one question to this milestone: what if the thread that has a voice is held up? For a
+woodwind the audio thread then computes the voice itself. That takes it 40 to 90 of the 667 µs that a block of 32
+samples lasts. A loud trombone takes 500, and nobody can step in for it in time. So a loud brass voice has a thread
+for itself, and if that comes late, the block is late.
+
 An organ is another matter: two hundred pipes that speak at once and share one wind chest are as large as the piano,
 and take their design from it.
 
@@ -309,7 +328,7 @@ against breath is held against measurements instead.
 
 | Test | Passes when |
 | --- | --- |
-| W1 Tube | every fingering of the chart, the program itself: resonances up to 4 kHz within 3 cents and 1.5 dB of the usual computation, single ones within 6 cents and 2 dB; the level between them within 1 dB rms to 10 kHz and 2.5 above, 1.5 with the levels' fit; the tube passive at every frequency |
+| W1 Tube | every fingering of the chart, the program itself against the usual computation, with the same outer air between the holes in both or in neither: resonances up to 4 kHz within 3 cents and 1.5 dB, single ones within 6 cents and 2 dB; the level between them within 1 dB rms to 10 kHz and 2.5 above, 1.5 with the levels' fit; the tube passive at every frequency |
 | W2 Start | the breath at which a note begins, and its pitch there, within 0.5% and 0.2 cent of a computation of the same equations at their edge of stability |
 | W3 Convergence | the live form, soft and hard, against sixteen small steps: pitch within 1 cent; partials to 8 kHz that lie within 60 dB of the first within 1.5 dB rms |
 | W4 Energy | the balance within $10^{-9}$ through a run of slurs, breath, pads, tongue and noise booked |
@@ -351,9 +370,10 @@ small already. A slur can jump with them too, but there is nothing on the way, e
 a table of its own, and what each hole sends into the room has to be made up. (c) Both, and the player chooses.
 
 **Q2. The blare as physics?** (a) *Yes: recommended.* The bent springs of section 5 along the narrow tube, both ways,
-in place of DESIGN.md's two candidates, and with an exception to "no FFT in the audio path". What is open there is
-settled in milestone 9, before the trombone's slide and the trumpet's valves are built. (b) The study as planned,
-with the bent springs as a third candidate, chosen by listening and cost. (c) No blare in milestone 9.
+in place of DESIGN.md's two candidates, for three quarters of a core, and more with the slide far out. It needs an
+exception to the rule that the audio path has no FFT. What is open there is settled in milestone 9, before the
+trombone's slide and the trumpet's valves are built. (b) The study as planned, with the bent springs as a third
+candidate, chosen by listening and cost. (c) No blare in milestone 9.
 
 **Q3. Which instruments, in which order?** (a) *Clarinet, saxophone, trombone and trumpet, flute and recorder in
 milestone 9; oboe, bassoon, organ and the pool after it: recommended.* (b) The same with your favourites first; the
@@ -369,15 +389,16 @@ smoothed over 1 to 2 ms; the two changes to T17; the speed of sound as the tunin
 | Text | Today | Then |
 | --- | --- | --- |
 | DESIGN.md, "Bores as modal impedances" | the tool gives the input impedance for each fingering; "Vector fitting ... turns Z_in into as many pole pairs as the fit needs"; "Every fingering is a table with the same mode count, so legato interpolates pole and residue pairs" | one body of modes with every opening shut, the mass that the left-out modes leave between its ports, walls with memory; each hole an opening with a pad that moves, the bell one without; the computation of each fingering (transfer matrices) is the check. `tools/impedance` makes this body and the check; vector fitting goes |
-| DESIGN.md, exciters | "one-DOF reed ..."; "outward-striking mass-spring valve" | add: the air that reed and lips push; the beam reed; two masses for the lips and their contact |
+| DESIGN.md, exciters | "one-DOF reed ..."; "outward-striking mass-spring valve" | add: the air that reed and lips push; the beam reed; two masses for the lips and their contact; the tongue as a wall that moves; the hiss of the breath in every wind; the throat as a small room |
 | DESIGN.md, "Brass at ff" | two candidates, pick by listening and cost | the bent springs along the narrow tube (question 2) |
 | DESIGN.md, "Breath and control" | "Vibrato is pressure modulation"; "The MIDI note selects the fingering table" | vibrato goes to breath, lip or both; the note chooses a fingering, the fingers move the pads; breath is smoothed over 1 to 2 ms (its own time, as ADR-0014 gives each parameter one) |
-| DESIGN.md, "No FFT or lookahead anywhere in the audio path" | | add: but for the cosine transform within a sample by which a loud brass tube looks up its springs |
+| DESIGN.md, "No lookahead anywhere in the audio path, and no FFT except in the one-way microphone stage" (as ADR-0007 has it) | | add: "and in the cosine transform within a sample by which a loud brass tube looks up its springs (ADR-0019)" |
 | DESIGN.md, "Synthesis method" | "a bank of damped second-order modes. No waveguides or finite-difference grids" | stays: the 504 slices of a brass tube are places at which the modes' own sum is read, not a grid that moves by itself. Added: a mode may carry relaxations |
 | DESIGN.md, boundary ports | names the "bore input" as a node of the fixed modes | the bore's modes are those with every opening shut, so its openings are antinodes and no boundary mode is needed |
 | DESIGN.md, levels fitted "together"; ADR-0005, ADR-0015 5, S5, T22 | one resistance and one inertance beside the levels | for many ports they are small tables between the ports; the fit is part of step 1 |
-| ADR-0015, sections 3, 6, 8, 9 | a wind voice has "three to six ports"; "4 to 8" small steps for a beating reed; 72 to 160 modes for woodwinds, 24 to 48 for brass; "8 to 14 µs" a block | up to some 30 ports; two small steps live; the shut tube's modes, about 100 and 250; 40 to 90 µs for 32 samples |
-| DESIGN.md, tier A and host automation | "evaluated at ticks"; "sample-accurate automation is not required" | stay for knobs; breath, tongue and pad messages act at their own sample |
+| ADR-0015, rule 6, sections 3, 8, 9 | a wind voice has "three to six ports"; "4 to 8" small steps for a beating reed; 72 to 160 modes for woodwinds, 24 to 48 for brass; "8 to 14 µs" a block | up to some 30 ports; two small steps live; the shut tube's modes, about 100 and 250; 40 to 90 µs for 32 samples, a loud trombone 500, for which the audio thread cannot step in (section 8) |
+| ADR-0008, 4.2, 6.3, 6.5, 7 | "Not a line of the program that moves the modes has to change"; a hole's plug shares the ball of its head; the joint is worked out beforehand; resonances "that move from one fingering to the next" | for the winds: a mode carries relaxations; each tone hole has a ball of its own; the openings' table is made anew in every step while a pad moves; no resonance moves, the openings do |
+| DESIGN.md, tier A and host automation; ADR-0014, 3.1 | "evaluated at ticks"; "sample-accurate automation is not required" | stay for knobs; breath, tongue and pad messages act at their own sample |
 | DESIGN.md, voice pool, and percussion's "use the voice pool ... so nothing is recomputed" | "Retune by scaling a dimensionless mode table" | a table for each note; the pool comes after M9 |
 | DESIGN.md, mode discretization | | add: a mode of a tube carries relaxations for the walls' friction and heat; they are passive and take part in the step |
 | DESIGN.md, budgets | 8 voices 15% of a core | 8 clarinets some 100% on two threads, a loud brass voice 80% with its slide in (estimates); set after step 4 |
@@ -401,13 +422,18 @@ pressure at a port is $p_i = \sum_n\phi_n(x_i)P_n + \sum_jL_{ij}\dot Q_j$ with
 $L_{ij} = \sum_{\text{left out}}\phi_n(x_i)\phi_n(x_j)/\omega_n^2$, a positive matrix. In a step of length $2h$ all
 means are linear in the ports' mean flows, $\bar p = p_{\text{free}} + \mathbf G\bar Q$. Mass and friction of the
 openings are eliminated first, in one small matrix that is made anew only while a pad moves. Then the reed's valve is
-solved (R1), the eddies in the slits are corrected, and the valve is solved again: five to six rounds in the
-prototype. (Its search for the valve's root has no bounds yet, which R1 asks for.)
+solved (R1), the eddies in the slits are corrected, and the valve is solved again: five to six rounds. That order is
+the prototype's, and its search for the valve's root has no bounds yet. The engine solves the eddies inside, for each
+value that the valve tries between its bounds, as R1 asks. The valve's one unknown is the drop of pressure across it;
+reed and lay are solved for each value of that. So the lopsided table that ADR-0008 (4.2) expects of a reed never
+arises.
 
 With this step every mode gives way too much far below its pitch, by $h^2/\sin^2(\omega_nh) - 1/\omega_n^2$ times its
 shapes at the two ports. That is taken from $\mathbf L$. With two small steps a sample $\mathbf L$ stays positive;
-with one it does not, and with nineteen holes open the voice then runs away. So two are the least. The left-out modes
-in $\mathbf L$ carry the walls' share at 2 kHz.
+with one it does not, and with nineteen or twenty holes open, or the register hole, the voice then runs away. So two
+are the least. The left-out modes in $\mathbf L$ carry what the walls add to their weight at 2 kHz, but not yet what
+they lose there. For that the engine keeps a second small table beside $\mathbf L$, of resistances
+(`review/2/out/lumploss.txt`).
 
 ### A.2 Walls that remember
 
@@ -422,7 +448,8 @@ $$i\omega\,\varepsilon(\omega)\approx g_0 + \sum_{k=1}^4g_k\frac{i\omega}{i\omeg
 fitted from 30 Hz to 16 kHz with $s_k$ from $2\pi\cdot60$ to $2\pi\cdot12{,}000$ s⁻¹. Each term is a spring behind a
 dashpot (heat) or a weight behind one (friction), so none can give energy. What two modes do to each other through
 the walls is left out. It is least if the walls' share at 300 Hz is put into mass and spring before the shapes are
-computed: the first resonance then lies within 2 cents instead of 4 (`review/1/out/tube.txt`).
+computed: the first resonance then lies within 2 cents. Otherwise it is 2 to 4 cents off, and 7 with the register
+hole open (`review/1/out/tube.txt`).
 
 ### A.3 A slit
 
