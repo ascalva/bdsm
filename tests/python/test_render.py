@@ -453,7 +453,7 @@ def test_unwritable_outputs_are_usage_errors_before_the_render(
         if not _not_searchable(tmp_path / "nox"):
             pytest.skip("this process searches any directory (root)")
 
-    def render(*args):
+    def render(*args, **options):
         raise AssertionError("pmrender rendered before it checked its outputs")
 
     monkeypatch.setattr(engine, "render", render)
@@ -508,7 +508,7 @@ def test_two_outputs_that_are_one_file_are_a_usage_error(
     (tmp_path / "a.wav").write_bytes(b"a")
     os.link(tmp_path / "a.wav", tmp_path / "hard.npz")
 
-    def render(*args):
+    def render(*args, **options):
         raise AssertionError("pmrender rendered before it checked its outputs")
 
     monkeypatch.setattr(engine, "render", render)
@@ -770,8 +770,8 @@ def _render_nan_from(t_s: float):
     """engine.render, with the audio turned to NaN from t_s on, as an unstable key does."""
     real = engine.render
 
-    def render(scene, events, fs, duration_s, channels, threads):
-        audio, telemetry = real(scene, events, fs, duration_s, channels, threads)
+    def render(scene, events, fs, duration_s, channels, threads, limiter=True):
+        audio, telemetry = real(scene, events, fs, duration_s, channels, threads, limiter)
         audio[round(t_s * fs) :] = np.nan
         return audio, telemetry
 
@@ -828,8 +828,8 @@ import sys
 import numpy as np
 from pmtools.render import cli, engine
 real = engine.render
-def render(*args):
-    audio, telemetry = real(*args)
+def render(*args, **options):
+    audio, telemetry = real(*args, **options)
     audio[len(audio) // 2 :] = np.nan
     return audio, telemetry
 engine.render = render

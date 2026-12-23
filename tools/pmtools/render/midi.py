@@ -161,7 +161,12 @@ def _parse_midi(blob: bytes) -> MidiFile:
                 continue
             hi = status & 0xF0
             ch = status & 0x0F
-            if hi in (0xC0, 0xD0):
+            size = 1 if hi in (0xC0, 0xD0) else 2
+            if any(d > 0x7F for d in blob[p : p + size]):  # a status byte where data belongs
+                raise MidiError(
+                    f"malformed MIDI file: a data byte above 127 in the event at byte {start}"
+                )
+            if size == 1:
                 d1 = blob[p]
                 p += 1
                 if hi == 0xD0:

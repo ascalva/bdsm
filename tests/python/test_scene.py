@@ -181,6 +181,7 @@ GOOD = {
     "note_on velocity 0": _with("events", [{"time_s": 1.0, "type": "note_on", "velocity": 0}]),
     "note_off, other note": _with("events", [{"time_s": 1, "type": "note_off", "note": 127}]),
     "integral float note": _with("assembly.note", 60.0),
+    "sub-steps": _with("assembly.substeps", 4),
     "fs floor": _with("render.fs", 22050),
     "fs ceiling": _with("render.fs", 384000),
     "mono, no tail": _with("render", {"channels": 1, "tail_s": 0}),
@@ -217,6 +218,8 @@ BAD = {
     "unison 1.5": _with("assembly.unison", 1.5),
     "precision": _with("assembly.precision", "half"),
     "output_gain 0": _with("assembly.output_gain", 0),
+    "sub-steps 17": _with("assembly.substeps", 17),
+    "sub-steps 1.5": _with("assembly.substeps", 1.5),
     "unknown assembly field": _with("assembly.notes", 60),
     "string group not an object": _with("assembly.string", [1]),
     "events not a list": _with("events", {"time_s": 0}),
@@ -286,6 +289,18 @@ def test_a_strike_too_fast_for_the_key_names_its_field() -> None:
         S.validate_scene(scene)
     with pytest.raises(S.SceneError, match=r"^\$\.events\[0\]\.speed_mps: .*<= 100\.0, got 150"):
         S.validate_scene_basic(scene)
+
+
+def test_a_name_that_stands_twice_in_an_object_is_refused(tmp_path: Path) -> None:
+    """json.loads keeps the last of two members with one name, so a key's second block of overrides
+    replaced its first without a word."""
+    path = tmp_path / "twice.json"
+    keys = '{"overrides": {"60": {"unison": 1}, "60": {"unison": 2}}}'
+    path.write_text(
+        f'{{"schema": "pm-scene/2", "name": "n", "assembly": {{"type": "piano", "keys": {keys}}}}}'
+    )
+    with pytest.raises(S.SceneError, match="'60' stands twice in one object"):
+        S.load_scene(path)
 
 
 def test_validate_scene_falls_back_without_jsonschema(monkeypatch) -> None:
