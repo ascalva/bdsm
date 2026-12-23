@@ -182,6 +182,30 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
   if (fs == 48000.0) CHECK(substepped == 48);  // ADR-0002 6.7's count
 }
 
+// Claim: whatever data the placeholders hold, the whole default piano can be built at the sample rates in
+// use, and its network has the samples it should. A stiffer plate once made that untrue without a word
+// (2026-12-23): it has fewer modes per hertz, and at 44.1 kHz and below its share of samples was too short
+// for the network's 32 lines; kMinNetworkSamples (bridge_key.hpp) has kept it long enough since. Method:
+// every rate from 44.1 to 96 kHz, and in optimized builds also the rarer ones, one block with a note each.
+TEST_CASE("the default piano builds and plays at every usual sample rate", "[piano][A5]") {
+  const std::vector<double> rates =
+      kFull ? std::vector<double>{22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0}
+            : std::vector<double>{44100.0, 48000.0, 88200.0, 96000.0};
+  for (const double fs : rates) {
+    INFO(fs << " Hz");
+    const auto spec = piano_of({}, fs);
+    REQUIRE(pm::Piano<double>::invalid_field(*spec) == nullptr);
+    Rig<double> r(*spec);
+    const pm::FdnTail<double>& net = r->tail().network();
+    const double samples = r->standin().description().modal_density_per_hz * fs;
+    CHECK(net.lines() == 32);
+    CHECK(std::fabs(net.total_delay() - std::fmax(samples, pm::kMinNetworkSamples)) <=
+          pm::fdn::kLengthSlack + 0.5);
+    r.block({on(0, 60, 100)}, 64);
+    CHECK(r->solver_failures() == 0);
+  }
+}
+
 // Claim: set_highest_damped_note gives the keys up to a note a damper each and no other key, in the keys and
 // in the control layer's map alike, whatever was set before; back at the default's 89 the dampers are the
 // default's. Method: four notes one after another on one spec, every key and map entry read; exact.

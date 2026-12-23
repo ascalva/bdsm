@@ -129,9 +129,9 @@ enum class BridgeKeyOutput : std::uint8_t {
 /// primes near n fs / 32 are too few for +-0.3 at some totals (6326, the draft board at
 /// 48 kHz, among them); +-0.5 finds a set for every total above 4119 samples (every total
 /// 2000-20000, seeds 1-3): on the stand-in (n 0.1617 /Hz) from 25.5 kHz. Below, the spread
-/// widens: 0.58 at 22.05 kHz, 0.55 at 24 kHz, at most 0.75, down to a total of 2704 (16.7 kHz);
-/// the 32 primes from 17 to 163 sum to 2706, so fewer samples have no set (16 kHz: 2588), nor
-/// do 2713 and 2719, and the key is refused there ("fdn").
+/// widens: 0.55 at 24 kHz, 0.58 at 22.05 kHz, at most 0.75, down to a total of 2704; the 32 primes
+/// from 17 to 163 sum to 2706, so fewer samples have no set, nor do 2713 and 2719. Below 17.3 kHz
+/// the stand-in has fewer than kMinNetworkSamples, and the network gets that many.
 [[nodiscard]] inline FdnTailParams bridge_key_fdn_defaults() noexcept {
   FdnTailParams p;
   p.lines = fdn::kMaxLines;
@@ -139,6 +139,11 @@ enum class BridgeKeyOutput : std::uint8_t {
   p.max_length_spread = fdn::kMaxLengthSpread;
   return p;
 }
+
+/// The fewest samples a network of 32 lines is built with: 32 distinct primes from 17 up need 2704, and a few
+/// totals just above have no set either (bridge_key_fdn_defaults). A board with few modes per hertz, a stiff
+/// one, has fewer at a low sample rate, and would leave the key without a network that can be built.
+inline constexpr double kMinNetworkSamples = 2800.0;
 
 /// The mics output's gain [1/Pa], full scale per pascal at the mics: a placeholder, set so that
 /// an ff C4 (velocity 127, unison 3, the default stand-in and mics) peaks at about -6 dBFS (its
@@ -232,11 +237,19 @@ class BridgeKey {
     return spec.segment >= 0 ? spec.segment : board_segment_of_note(d, spec.key.midi_note);
   }
 
-  /// The network's parameters on board d: spec.fdn_params with d's n, eta and f_N.
+  /// The modal density [1/Hz] of the network that stands for a board of density n at fs: n, or where
+  /// p.lines = 32 lines cannot share so few samples (n fs below kMinNetworkSamples), the density of that
+  /// many. A denser network changes neither the level (the level rule takes the network's own density,
+  /// high_band_mic_gain) nor the decay (eta alone sets it): it only has more resonances per hertz than
+  /// the board has modes.
+  [[nodiscard]] static double network_density_per_hz(const FdnTailParams& p, double n, double fs) noexcept {
+    return p.lines == fdn::kMaxLines ? std::fmax(n, kMinNetworkSamples / fs) : n;
+  }
+  /// The network's parameters on board d: spec.fdn_params with d's n (network_density_per_hz), eta and f_N.
   [[nodiscard]] static FdnTailParams network_params(const BridgeKeySpec& spec,
                                                     const BoardDescription& d) noexcept {
     FdnTailParams p = spec.fdn_params;
-    p.board.modal_density_per_hz = d.modal_density_per_hz;
+    p.board.modal_density_per_hz = network_density_per_hz(p, d.modal_density_per_hz, spec.key.fs);
     p.board.loss_factor = d.loss_factor;
     p.board.modal_cutoff_hz = d.band_edge_hz;
     return p;
@@ -321,7 +334,9 @@ class BridgeKey {
       b += Cluster<T>::required_bytes(fast_capacity(spec.key.unison)) +
            SubstepGroup<T>::required_bytes(modes, spec.key.substeps);
     }
-    if (spec.fdn && ne > 0) b += HighBandTail<T>::required_bytes(board.modal_density_per_hz, spec.key.fs);
+    if (spec.fdn && ne > 0)
+      b += HighBandTail<T>::required_bytes(network_params(spec, board).board.modal_density_per_hz,
+                                           spec.key.fs);
     if (trails(spec)) b += capture_bytes(board.modes, ne);
     return b + 6 * Arena::kAlign;
   }

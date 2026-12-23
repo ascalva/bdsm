@@ -106,6 +106,64 @@ def test_string_formulas_against_hand_values(
     np.testing.assert_allclose(designed, n * ref[1] * np.sqrt(1.0 + ref[2] * n * n), rtol=1e-12)
 
 
+def loss_law(s, n: np.ndarray) -> np.ndarray:
+    """The decay rates [1/s] of partials n by ADR-0006 3.1, written out from its text: the drag of
+    the air on a cylinder of the outer diameter, the loss of bending (the steel's own and the heat
+    that crosses the wire), of crystal defects, and of a winding's turns, one close layer of copper
+    wire."""
+    mu, f0, b = string_reference(s)
+    f = n * f0 * np.sqrt(1.0 + b * n * n)
+    w = 2.0 * np.pi * f
+    d = s.core_diameter_m
+    wire = max(np.roots([1.0, d, -4.0 * s.winding_mass_kg_m / (8930.0 * np.pi**2)]).real)
+    outer = d + 2.0 * wire
+    viscosity, air = 1.81e-5, 1.204
+    drag = 2.0 * np.pi * (viscosity + outer * np.sqrt(np.pi * viscosity * air * f))
+    share = b * n * n / (1.0 + b * n * n)
+    turn = w * d * d / (13.56 * 1.2e-5)
+    heat = s.youngs_pa * 11.5e-6**2 * 293.0 / (s.density_kg_m3 * 470.0) * turn / (1.0 + turn**2)
+    rub = s.loss_winding * (1.0 - share) if s.winding_mass_kg_m > 0 else 0.0
+    return drag / (2.0 * mu) + 0.5 * w * ((s.loss_bending + heat) * share + 1.0 / s.loss_q + rub)
+
+
+@pytest.mark.parametrize(
+    "constants", [(2.0e4, 1.0e-3, 5.0e-5), (5.5e3, 2.0e-3, 7.0e-5)], ids=["wire", "lossy"]
+)
+def test_the_loss_law_is_adr_0006s(constants: tuple[float, float, float]) -> None:
+    """Every partial of every default string within 1e-12 of the law's text, for the constants of a
+    wire by itself and for those of the ADR's lossy end."""
+    worst = 0.0
+    for note in range(21, 109):
+        s = pmcore.default_piano_key(note, FS).strings[0]
+        assert not s.loss_law  # off by default
+        s.loss_law = True
+        s.loss_q, s.loss_bending, s.loss_winding = constants
+        n = np.arange(1, s.mode_count(FS) + 1)
+        got = np.array([s.mode_decay(int(k)) for k in n])
+        worst = max(worst, float(np.max(np.abs(got / loss_law(s, n) - 1.0))))
+    assert worst < 1e-12
+
+
+def test_the_laws_air_is_stokes_cylinder() -> None:
+    """The drag's two terms against Stokes's exact solution for a cylinder that moves to and fro in
+    still air, on every default string's partials up to 16 kHz: within 3%."""
+    from scipy.special import kve
+
+    rho, nu = 1.204, 1.81e-5 / 1.204
+    for note in (21, 42, 43, 60, 84, 108):
+        s = pmcore.default_piano_key(note, FS).strings[0]
+        s.loss_law, s.loss_q, s.loss_bending, s.loss_winding = True, 1e300, 0.0, 0.0
+        s.youngs_pa = 0.0  # no stiffness, so nothing but the air takes energy
+        d, wound = s.core_diameter_m, s.winding_mass_kg_m
+        wire = max(np.roots([1.0, d, -4.0 * wound / (8930.0 * np.pi**2)]).real)
+        r = 0.5 * d + wire
+        for n in range(1, s.mode_count(FS) + 1):
+            w = 2.0 * np.pi * s.mode_freq(n)
+            z = r * np.sqrt(1j * w / nu)
+            exact = (1j * w * rho * np.pi * r * r * (1.0 + 4.0 * kve(1, z) / (z * kve(0, z)))).real
+            assert s.mode_decay(n) == pytest.approx(exact / (2.0 * s.mu), rel=0.03), (note, n)
+
+
 def excited_partials(spec, n_max: int) -> np.ndarray:
     """Partials n <= n_max that both the hammer and the pickup see.
 

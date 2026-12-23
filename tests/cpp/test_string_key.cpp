@@ -699,6 +699,96 @@ TEST_CASE("stiff-string tuning helpers put the first partial exactly where asked
   CHECK(pm::string_detuned(s, 0.0).tension_n == s.tension_n);
 }
 
+TEST_CASE("a wire's own loss: ADR-0006's law, mechanism by mechanism, and off by default",
+          "[string_key][modes]") {
+  // sigma_n = R / (2 mu) + (omega_n / 2) [ (delta_b + delta_t) s_n + 1 / Q_d + delta_w (1 - s_n) ]. Each
+  // term is taken out by itself: as the difference that its constant makes, and the air's as what is left on
+  // a string without stiffness. The whole law is held against the text's formula in Python
+  // (test_m2_string.py), and here against ADR-0006's table of decay times.
+  const pm::StringPhysics plain = pm::default_piano_key(60, 48000.0).strings[0];  // C4
+  const pm::StringPhysics wound = pm::default_piano_key(21, 48000.0).strings[0];  // A0
+  for (const pm::StringPhysics& s : {plain, wound}) {
+    CHECK_FALSE(s.loss_law);
+    for (const int n : {1, 7, 30}) {
+      INFO("core " << s.core_diameter_m << " m, partial " << n);
+      const double w = 2.0 * pmtest::kPi * pm::string_mode_freq(s, n);
+      const double fitted = pm::string_mode_decay(s, n);
+      CHECK(std::fabs(fitted / (s.b1 + s.b2 * w * w) - 1.0) < 1e-14);
+      pm::StringPhysics x = s;
+      x.loss_q = 1.0;  // the law is off: its constants change nothing
+      x.loss_bending = x.loss_winding = 1.0;
+      CHECK(pm::string_mode_decay(x, n) == fitted);
+
+      x = s;
+      x.loss_law = true;
+      const double all = pm::string_mode_decay(x, n);
+      pm::StringPhysics y = x;
+      y.b1 = 10.0;  // the law is on: the fitted numbers are not read
+      y.b2 = 1.0;
+      CHECK(pm::string_mode_decay(y, n) == all);
+      const double bn = pm::string_inharmonicity(s) * n * n, share = bn / (1.0 + bn);
+      y = x;
+      y.loss_bending = 0.0;
+      CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - 0.5 * w * share * x.loss_bending) < 1e-12 * all);
+      y = x;
+      y.loss_q = 1e300;
+      CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - 0.5 * w / x.loss_q) < 1e-12 * all);
+      y = x;
+      y.loss_winding = 0.0;
+      const double rub = s.winding_mass_kg_m > 0.0 ? 0.5 * w * (1.0 - share) * x.loss_winding : 0.0;
+      CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - rub) < 1e-12 * all);
+      // The heat: what the bending's share takes when the constants are out of the way, beside the same
+      // string made limp by a modulus of zero, at the frequency that the stiff one has.
+      y = x;
+      y.loss_bending = y.loss_winding = 0.0;
+      y.loss_q = 1e300;
+      pm::StringPhysics limp = y;
+      limp.youngs_pa = 0.0;
+      limp.tension_n = s.tension_n * (1.0 + bn);
+      const double tau =
+          s.core_diameter_m * s.core_diameter_m / (13.56 * 1.2e-5);  // Zener, a round steel rod
+      const double relax = s.youngs_pa * 11.5e-6 * 11.5e-6 * 293.0 / (7850.0 * 470.0);
+      const double heat = 0.5 * w * share * relax * w * tau / (1.0 + w * w * tau * tau);
+      const double air = pm::string_mode_decay(limp, n);
+      CHECK(std::fabs((pm::string_mode_decay(y, n) - air) - heat) < 1e-10 * all);
+      CHECK(air > 0.0);
+    }
+  }
+  // The air grows as the root of the frequency where its shaken layer is thin (0.13 mm at C4's fundamental).
+  pm::StringPhysics limp = plain;
+  limp.loss_law = true;
+  limp.youngs_pa = limp.loss_bending = limp.loss_winding = 0.0;
+  limp.loss_q = 1e300;
+  CHECK(std::fabs(pm::string_mode_decay(limp, 40) / pm::string_mode_decay(limp, 10) - 2.0) < 0.05);
+
+  // ADR-0006 3.3: the time to fall by 60 dB with the bridge held still, with the law's default constants. The
+  // ADR's numbers are rounded, and its partials are a thick rod's, a little lower at the top of A0's.
+  struct Row {
+    int note, partial;
+    double t60_s;
+  };
+  for (const Row& r : {Row{21, 1, 502.0}, Row{21, 30, 15.0}, Row{21, 96, 1.3}, Row{60, 1, 60.0},
+                       Row{60, 10, 7.0}, Row{84, 1, 20.0}}) {
+    pm::StringPhysics s = pm::default_piano_key(r.note, 48000.0).strings[0];
+    s.loss_law = true;
+    const double t60 = pm::t60_from_decay(pm::string_mode_decay(s, r.partial));
+    INFO("MIDI " << r.note << " partial " << r.partial << ": " << t60 << " s, the ADR's " << r.t60_s);
+    CHECK(std::fabs(t60 / r.t60_s - 1.0) < 0.05);
+  }
+
+  // Constants out of range make the string invalid, but only when the law would read them.
+  for (const auto& spoil :
+       {+[](pm::StringPhysics& s) { s.loss_q = 0.0; }, +[](pm::StringPhysics& s) { s.loss_q = std::nan(""); },
+        +[](pm::StringPhysics& s) { s.loss_bending = -1e-3; },
+        +[](pm::StringPhysics& s) { s.loss_winding = std::nan(""); }}) {
+    pm::StringPhysics s = wound;
+    spoil(s);
+    CHECK(pm::string_physics_valid(s));
+    s.loss_law = true;
+    CHECK_FALSE(pm::string_physics_valid(s));
+  }
+}
+
 // The default table tunes each string as an isolated string (rigid, hinged ends): its
 // first partial f1 = f0 sqrt(1 + B), not the flexible f0, is equal-tempered with A4 =
 // 440 Hz, and unison and polarization detunes are offsets of f1 in cents. This checks the

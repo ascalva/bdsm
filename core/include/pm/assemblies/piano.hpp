@@ -276,7 +276,10 @@ class Piano {
     const Sizes z = sizes_of(spec, strings);
     if (z.strings == 0) return 0;
     std::size_t b = standin_bytes + TwoAxisBridge<T>::required_bytes(d, ne);
-    if (spec.fdn && ne > 0) b += HighBandTail<T>::required_bytes(d.modal_density_per_hz, spec.fs);
+    if (spec.fdn && ne > 0)
+      b += HighBandTail<T>::required_bytes(
+          BridgeKey<T>::network_params(bridge_view(spec, first_key(spec)), d).board.modal_density_per_hz,
+          spec.fs);
     if (z.host_strings > 0) b += StringLayout<T>::required_bytes(layout_capacity(z));
     b += z.fast_bytes;  // the sub-stepped keys' strings, fast clusters and groups
     b += static_cast<std::size_t>(z.keys) * ModalBank<T>::required_bytes(1, 1);
