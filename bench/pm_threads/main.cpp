@@ -42,7 +42,9 @@
 // one clock (machine.hpp). Every run reads the caller's after each of its blocks, and the tables give it.
 //
 // "worst": 1,500 blocks a run (4 s), the notes struck as the scene's schedule says; every block's time over
-// the period, the rounds' blocks pooled: p50, p99, p99.9 and the longest.
+// the period, the rounds' blocks pooled: p50, p99, p99.9 and the longest. A second row for the blocks of an
+// attack, the first 8 ms from a strike on (kAttackBlocks): what a player waits for, and a load's dearest.
+// "scaling" has them too, as the row "attack".
 //
 // "joins": joins.hpp's cluster: a sample's time, its median and 99.9th percentile; begin_block's time and
 // the last worker's arrival are taken over the same blocks (their workers have parked and are woken).
@@ -55,8 +57,9 @@
 // Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
 // "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
 // "key_beside_key" for the job of two clusters; and the piano itself, "piano:rest", ":ring", ":chord",
-// ":pedal" and ":all" (loads.hpp's kPianoPlays), or "piano_whole:..." with its board in one piece. No list
-// has the piano in it: it is asked for by name.
+// ":pedal", ":all", ":typical" and ":dense" (loads.hpp's kPianoPlays; the last two read T19's MIDI files,
+// from the folder that --midi names), or "piano_whole:..." with its board in one piece. No list has the
+// piano in it: it is asked for by name.
 
 #include <algorithm>
 #include <array>
@@ -89,6 +92,7 @@ constexpr double kFs = 48000.0;                             ///< the loads' samp
 constexpr int kBlock = 128;                                 ///< a block's samples
 constexpr int kJobsPerBlock = kBlock / pm::kControlPeriod;  ///< its jobs
 constexpr double kPeriodS = kBlock / kFs;                   ///< its period: 2.67 ms
+constexpr int kAttackBlocks = 3;  ///< an attack: the block with a strike and the two behind it, 8 ms
 
 // ===========================================================================================================
 // What to run
@@ -101,7 +105,7 @@ struct Settings {
   std::vector<std::string> cost_scenes;  ///< costs'; empty: its own list
   /// scaling's, joins' and phases' (0: the serial step, scaling's alone)
   std::vector<int> participants{0, 1, 2, 3, 4, 5, 6, 7, 8};
-  std::vector<int> worst_participants{4, 8};  ///< worst's
+  std::vector<int> worst_participants{4, 8};  ///< worst's (0: the serial step)
   std::vector<Arm> arms;                      ///< the workers' workgroups, in the order printed
   int rounds = 5;                             ///< rounds of scaling, joins and phases
   int blocks = 150;                           ///< blocks per run of scaling, joins and phases: 0.4 s
@@ -156,9 +160,10 @@ struct Config {
   [[nodiscard]] auto operator<=>(const Config&) const = default;
 };
 
-/// The jobs' times of a run by what they held, in microseconds per sample.
+/// The jobs' times of a run by what they held, in microseconds per sample, and which blocks were an attack's.
 struct JobTimes {
   std::array<std::vector<double>, kJobKinds> us;
+  std::vector<double> attack_us;  ///< the times of the blocks of an attack (kAttackBlocks) [us]
   void reserve(int jobs) {
     for (auto& v : us) v.reserve(static_cast<std::size_t>(jobs));
   }
@@ -263,9 +268,9 @@ bool ended(const char* part, int refused) {
   return refused == 0;
 }
 
-/// Runs `blocks` blocks of load `l` in configuration `c`: `log` its blocks, `jobs` its jobs' times; probed,
-/// its participants' times in PhaseProbe::into. realtime: whether its threads were. False, with a message,
-/// where something was refused.
+/// Runs `blocks` blocks of load `l` in configuration `c`: `log` its blocks, `jobs` its jobs' and its attacks'
+/// times; probed, its participants' times in PhaseProbe::into. realtime: whether its threads were. False,
+/// with a message, where something was refused.
 bool run_load(Load& l, const Config& c, int blocks, BlockLog& log, JobTimes& jobs, bool& realtime,
               Watch watched = Watch::plain) {
   Crew crew(std::max(c.participants, 1), kPeriodS, c.arm);
@@ -273,12 +278,16 @@ bool run_load(Load& l, const Config& c, int blocks, BlockLog& log, JobTimes& job
   jobs.reserve(blocks * kJobsPerBlock);
   const Stopwatch& watch = stopwatch();
   int before = l.live();
+  int since_strike = kAttackBlocks;  // blocks since the last one with a strike in it
+  std::vector<char> attack(static_cast<std::size_t>(blocks), 0);
   ok = ok && crew.run(
                  blocks,
                  [&](int block) {
                    PhaseProbe::keep.store(block >= 0, std::memory_order_relaxed);
+                   ++since_strike;
                    for (int j = 0; j < kJobsPerBlock; ++j) {
                      const bool struck = l.events();
+                     if (struck) since_strike = 0;
                      const std::uint64_t t0 = watch.now();
                      if (!l.job(c.participants)) return false;
                      const std::uint64_t t1 = watch.now();
@@ -291,9 +300,12 @@ bool run_load(Load& l, const Config& c, int blocks, BlockLog& log, JobTimes& job
                      if (block < 0) continue;  // the warm-up: in no number, and there is no room for it
                      jobs.us[static_cast<std::size_t>(kind)].push_back(watch.us(t0, t1) / pm::kControlPeriod);
                    }
+                   if (block >= 0) attack[static_cast<std::size_t>(block)] = since_strike < kAttackBlocks;
                    return true;
                  },
                  log);
+  for (std::size_t b = 0; b < log.block_us.size(); ++b)
+    if (attack[b] != 0) jobs.attack_us.push_back(log.block_us[b]);
   ok = l.bind(nullptr) && ok;  // before the crew goes
   realtime = crew.realtime();
   if (!ok) complain(c, crew);
@@ -383,6 +395,8 @@ bool scaling(const Settings& s, Loads& loads) {
             us[a].add(row_name(c.load, job_kind_name(static_cast<JobKind>(k))), c.participants, median(v));
         }
         us[a].add(row_name(c.load, "block"), c.participants, block);
+        if (!jobs.attack_us.empty())
+          us[a].add(row_name(c.load, "attack"), c.participants, median(jobs.attack_us) / kBlock);
         cpu[a].add(c.load, c.participants, log.cpu_s / samples * kFs);
         mhz[a].add(c.load, c.participants, log.mhz());
       }
@@ -394,6 +408,7 @@ bool scaling(const Settings& s, Loads& loads) {
             json_quantiles(s.json, job_kind_name(static_cast<JobKind>(k)),
                            jobs.us[static_cast<std::size_t>(k)]);
         json_quantiles(s.json, "block_us", log.block_us);
+        json_quantiles(s.json, "attack_us", jobs.attack_us);
         json_quantiles(s.json, "begin_us", log.begin_us);
         json_quantiles(s.json, "last_join_us", log.last_join_us);
         json_quantiles(s.json, "wait_us", log.wait_us);
@@ -421,8 +436,9 @@ bool worst(const Settings& s, Loads& loads) {
       !s.loads.empty() ? s.loads : std::vector<std::string>(kWorstLoads.begin(), kWorstLoads.end());
   std::vector<Config> configs = configurations(names, s.worst_participants, s.arms);
   struct Row {
-    std::vector<double> share;  ///< every block's, of the period
-    std::vector<double> mhz;    ///< every round's clock
+    std::vector<double> share;   ///< every block's, of the period
+    std::vector<double> attack;  ///< the attacks' blocks' among them
+    std::vector<double> mhz;     ///< every round's clock
     double cpu_s = 0.0;
     double samples = 0.0;
   };
@@ -448,6 +464,7 @@ bool worst(const Settings& s, Loads& loads) {
       }
       Row& row = rows[c];
       for (const double x : log.block_us) row.share.push_back(1e-6 * x / kPeriodS);
+      for (const double x : jobs.attack_us) row.attack.push_back(1e-6 * x / kPeriodS);
       row.mhz.push_back(log.mhz());
       row.cpu_s += log.cpu_s;
       row.samples += static_cast<double>(log.blocks) * kBlock;
@@ -458,6 +475,7 @@ bool worst(const Settings& s, Loads& loads) {
                      static_cast<long long>(std::count_if(log.block_us.begin(), log.block_us.end(),
                                                           [](double x) { return 1e-6 * x > kPeriodS; })));
         json_quantiles(s.json, "block_us", log.block_us);
+        json_quantiles(s.json, "attack_us", jobs.attack_us);
         json_quantiles(s.json, "begin_us", log.begin_us);
         json_quantiles(s.json, "last_join_us", log.last_join_us);
         std::fprintf(s.json, "}\n");
@@ -469,13 +487,20 @@ bool worst(const Settings& s, Loads& loads) {
       "\na block's time as a share of its period (%.2f ms)\n"
       "%-22s %3s %-5s %8s %7s %7s %7s %7s %9s %6s %6s\n",
       1e3 * kPeriodS, "", "P", "group", "blocks", "p50", "p99", "p99.9", "max", "over", "cores", "MHz");
+  // A configuration's blocks, and below them those of its attacks, whose CPU and clock are the line above's.
+  const auto line = [](const std::string& name, const Config& c, const std::vector<double>& share) {
+    const auto over = std::count_if(share.begin(), share.end(), [](double x) { return x > 1.0; });
+    std::printf("%-22s %3d %-5s %8zu %6.1f%% %6.1f%% %6.1f%% %6.1f%% %9lld", name.c_str(), c.participants,
+                c.participants < 2 ? "-" : arm_name(c.arm), share.size(), 100.0 * quantile(share, 0.5),
+                100.0 * quantile(share, 0.99), 100.0 * quantile(share, 0.999), 100.0 * quantile(share, 1.0),
+                static_cast<long long>(over));
+  };
   for (const auto& [c, row] : rows) {
-    const auto over = std::count_if(row.share.begin(), row.share.end(), [](double x) { return x > 1.0; });
-    std::printf("%-22s %3d %-5s %8zu %6.1f%% %6.1f%% %6.1f%% %6.1f%% %9lld %6.2f %6.0f\n", c.load.c_str(),
-                c.participants, c.participants < 2 ? "-" : arm_name(c.arm), row.share.size(),
-                100.0 * quantile(row.share, 0.5), 100.0 * quantile(row.share, 0.99),
-                100.0 * quantile(row.share, 0.999), 100.0 * quantile(row.share, 1.0),
-                static_cast<long long>(over), row.cpu_s / row.samples * kFs, median(row.mhz));
+    line(c.load, c, row.share);
+    std::printf(" %6.2f %6.0f\n", row.cpu_s / row.samples * kFs, median(row.mhz));
+    if (row.attack.empty() || row.attack.size() == row.share.size()) continue;
+    line("  its attacks", c, row.attack);
+    std::printf("\n");
   }
   print_homes(homes);
   return ended("worst", refused);
@@ -740,9 +765,10 @@ void usage() {
       "                  [--participants 0,1,...] [--worst-participants 4,8] [--arms own,none,host]\n"
       "                  [--rounds N] [--blocks N] [--worst-rounds N] [--worst-blocks N]\n"
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
+      "                  [--midi FOLDER]\n"
       "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
-      "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal or :all\n"
-      "(piano_whole: for its board in one piece).\n");
+      "top_chord_ff_8, key_beside_key, or the piano: piano:rest, :ring, :chord, :pedal, :all, and with\n"
+      "T19's MIDI files in FOLDER :typical, :dense (piano_whole: for its board in one piece).\n");
 }
 
 /// The comma-separated parts of `list`.
@@ -808,7 +834,7 @@ bool parse(int argc, char** argv, Settings& s) {
     } else if (a == "--participants") {
       if (!numbers(v, 0, s.participants)) return false;
     } else if (a == "--worst-participants") {
-      if (!numbers(v, 1, s.worst_participants)) return false;
+      if (!numbers(v, 0, s.worst_participants)) return false;
     } else if (a == "--arms") {
       s.arms.clear();
       for (const std::string& x : split(v)) {
@@ -818,6 +844,8 @@ bool parse(int argc, char** argv, Settings& s) {
       }
     } else if (a == "--seed") {
       s.seed = std::strtoull(v.c_str(), nullptr, 10);
+    } else if (a == "--midi") {
+      PianoFiles::folder = v;
     } else if (a == "--json") {
       s.json = std::fopen(v.c_str(), "w");
       if (s.json == nullptr) return false;

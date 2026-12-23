@@ -35,10 +35,12 @@
 #   phases     pm_threads: the units' work and the driver's waits by phase
 #   costs      pm_threads: the plan's estimates against the units' times
 #   float      pm_threads: scaling in float, for ADR-0003 3.6's table
-#   piano, piano-worst, piano-phases
-#              pm_threads: scaling, worst and phases on the piano itself, all 88 keys (loads.hpp's kPianoPlays: at
-#              rest, ringing, struck, its pedal moving, every key at once), its board split in fours; ringing, also
-#              with its board in one piece
+#   piano      pm_threads: the piano itself, all 88 keys (loads.hpp's kPianoPlays), a sample's time at P = 1-8 beside
+#              the serial step: at rest, ringing with its board split and in one piece, struck, its pedal moving
+#   piano-worst    its blocks at P = 1, 2, 4, 6 and 8: a loud chord ten times a second and its first 8 ms, the pedal,
+#              every key at once
+#   piano-t19  the first ten seconds of T19's typical performance, at the same P
+#   piano-phases   the units' work and the waits, at rest and ringing
 # and, once, last, what PM_NIGHT_LAST names: a command, run from the repository's root (P3's night:
 # PM_NIGHT_LAST="scripts/measure_pools.sh claims", P6.7's), given a directory for its files as its last argument,
 # and PM_NIGHT_DRY=1 in its environment in a dry session, whose length it then says itself. It must not wait for
@@ -92,7 +94,10 @@ build() {
       cmake --build build/night --target "${targets[@]}" -j 8) > "$DIR/build-$name.log" 2>&1 ||
       { echo "$name does not build: $DIR/build-$name.log"; return 1; }
     cp "$DIR/tree/$name/build/night/bench/pm_bench" "$DIR/bin/pm_bench.$name" || return 1
-    if [ "$at" = HEAD ]; then cp "$DIR/tree/$name/build/night/bench/pm_threads" "$DIR/bin/pm_threads" || return 1; fi
+    if [ "$at" = HEAD ]; then
+      cp "$DIR/tree/$name/build/night/bench/pm_threads" "$DIR/tree/$name"/tests/python/data/t19_*.mid "$DIR/bin/" ||
+        return 1
+    fi
     git -C "$ROOT" worktree remove --force "$DIR/tree/$name"
   done
   echo "$head" > "$DIR/bin/head.txt"
@@ -175,12 +180,17 @@ half() {
   run costs 1 threads "$k-costs" --parts costs --cost-jobs 3000 --seed "$k"
   run float 10 threads "$k-float" --parts scaling --float --arms own --loads typical_rows,wired_rows,proxy_8_rows:idle \
     --rounds @R@ --seed "$k"
-  run piano 10 threads "$k-piano" --parts scaling --arms own,host \
-    --loads piano:rest,piano:ring,piano_whole:ring,piano:chord,piano:pedal,piano:all --rounds @R@ --seed "$k"
-  run piano-worst 6 threads "$k-piano-worst" --parts worst --worst-participants 1,4,8 --arms own,host \
-    --loads piano:chord,piano:pedal,piano:all --worst-rounds @R@ --seed "$k"
-  run piano-phases 10 threads "$k-piano-phases" --parts phases --arms own --loads piano:rest,piano:ring \
-    --rounds @R@ --seed "$k"
+  local piano="--arms own --midi $DIR/bin --seed $k" at="1,2,4,6,8"
+  # shellcheck disable=SC2086 # options and their values
+  {
+    run piano 8 threads "$k-piano" $piano --parts scaling --rounds @R@ \
+      --loads piano:rest,piano:ring,piano_whole:ring,piano:chord,piano:pedal
+    run piano-worst 3 threads "$k-piano-worst" $piano --parts worst --worst-participants $at --worst-rounds @R@ \
+      --loads piano:ring,piano:chord,piano:pedal,piano:all
+    run piano-t19 2 threads "$k-piano-t19" $piano --parts worst --worst-participants $at --worst-rounds @R@ \
+      --worst-blocks 3750 --loads piano:typical
+    run piano-phases 8 threads "$k-piano-phases" $piano --parts phases --rounds @R@ --loads piano:rest,piano:ring
+  }
 }
 
 session() {
@@ -198,8 +208,8 @@ session() {
   fi
   local f
   # shellcheck disable=SC2086 # the pairs are lists
-  for f in pm_threads $(printf 'pm_bench.%s ' head $PAIR_1 $PAIR_2); do
-    [ -x "$DIR/bin/$f" ] || { echo "no $DIR/bin/$f: run '$0 build $DIR' first"; return 1; }
+  for f in pm_threads t19_typical.mid $(printf 'pm_bench.%s ' head $PAIR_1 $PAIR_2); do
+    [ -s "$DIR/bin/$f" ] || { echo "no $DIR/bin/$f: run '$0 build $DIR' first"; return 1; }
   done
   on_mains || { echo "on battery: the session needs mains power"; return 3; }
   [ $DRY = 1 ] && rm -rf "${DIR:?}/dry"

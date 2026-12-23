@@ -36,9 +36,10 @@
 //
 // The piano. The scenes stand for parts of it, made before it was: their keys all step at the host rate, or
 // they are a few keys alone. PianoLoad steps the real one, through the process() that a plug-in will call,
-// its MIDI in the call; kPianoPlays says what is played. Every run begins with the piano at rest and the same
-// notes, and the crew's warm-up blocks (Crew::kWarmBlocks, 53 ms) take the first ones, so that a run of a
-// ringing piano times no strike. Its strings, felts and hammers are those of the default piano at 48 kHz.
+// its MIDI in the call; kPianoPlays says what is played, two of them the performances of the performance test
+// T19. Every run begins with the piano at rest and the same notes, and the crew's warm-up blocks
+// (Crew::kWarmBlocks, 53 ms) take the first ones, so that a run of a ringing piano times no strike. Its
+// strings, felts and hammers are those of the default piano at 48 kHz.
 
 #include <algorithm>
 #include <array>
@@ -64,6 +65,7 @@
 #include "pm/rt/arena.hpp"
 #include "pm/rt/executor.hpp"
 
+#include "pm_threads/midi_file.hpp"
 #include "pm_threads/phases.hpp"
 #include "t21/scene.hpp"
 #include "t21/scenes.hpp"
@@ -356,18 +358,20 @@ class PairLoad final : public Load {
 
 // -- The whole piano ----------------------------------------------------------------------------------------
 
-/// What a PianoLoad plays, by name. Every run starts at rest, sample 0; the pedal goes down there but for
-/// `rest`, so every string is free to ring with the others.
+/// What a PianoLoad plays, by name. Every run starts at rest, sample 0. Either notes struck together, 32
+/// samples in, or a performance from a file.
 struct PianoPlay {
-  std::string_view name;  ///< behind "piano:" and "piano_whole:"
-  bool pedal = true;      ///< the sustain pedal is down
-  bool flutter = false;   ///< it moves up and down about its bite, so that at every tick all 69 dampers move
-  std::span<const int> notes;  ///< struck together, 32 samples in
+  std::string_view name;       ///< behind "piano:" and "piano_whole:"
+  std::span<const int> notes;  ///< struck together
   int velocity = 0;            ///< their velocity
   int every = 0;               ///< struck again after so many samples; 0: once
+  bool pedal = true;           ///< the sustain pedal goes down at sample 0: every string is free to ring
+  bool flutter =
+      false;  ///< then it moves up and down about its bite, so that all 69 dampers move at every tick
+  const char* file = nullptr;  ///< the performance's file name (PianoFiles), or null
 };
-/// Ten notes that two hands reach, over the compass: six at the host rate, four in sub-steps.
-inline constexpr std::array<int, 10> kTenNotes{28, 35, 40, 47, 52, 59, 64, 71, 76, 83};
+/// BM_Piano's chord, two hands over five octaves: C2 G2 E3 G3 C4 at the host rate, G4 C5 E5 in sub-steps.
+inline constexpr std::array<int, 8> kEightNotes{36, 43, 52, 55, 60, 67, 72, 76};
 /// Every key.
 inline constexpr std::array<int, pm::PianoSpec::kKeys> kEveryNote = [] {
   std::array<int, pm::PianoSpec::kKeys> all{};
@@ -376,15 +380,22 @@ inline constexpr std::array<int, pm::PianoSpec::kKeys> kEveryNote = [] {
 }();
 /// A tenth of a second.
 inline constexpr int kStrikeAgain = 4800;
-/// The plays: nothing; ten keys ringing, struck once, in the warm-up; the loud chord, on strings that still
-/// ring from the last one; those ten keys under a pedal that never rests; and every key at once, which no
-/// pianist does, for the most a step can hold.
+/// The plays: nothing; eight keys ringing, struck once, in the warm-up; the loud chord, on strings that still
+/// ring from the last one; those eight keys under a pedal that never rests; every key at once, which no
+/// pianist does, for the most a step can hold; and T19's two performances (ADR-0002 9.6: eight notes a second
+/// with the pedal; twenty a second, loud, and ten-note chords).
 inline constexpr PianoPlay kPianoPlays[] = {
-    {"rest", false, false, {}, 0, 0},
-    {"ring", true, false, kTenNotes, 100, 0},
-    {"chord", true, false, kTenNotes, 127, kStrikeAgain},
-    {"pedal", true, true, kTenNotes, 100, 0},
-    {"all", true, false, kEveryNote, 127, kStrikeAgain},
+    {.name = "rest", .notes = {}, .pedal = false},
+    {.name = "ring", .notes = kEightNotes, .velocity = 100},
+    {.name = "chord", .notes = kEightNotes, .velocity = 127, .every = kStrikeAgain},
+    {.name = "pedal", .notes = kEightNotes, .velocity = 100, .flutter = true},
+    {.name = "all", .notes = kEveryNote, .velocity = 127, .every = kStrikeAgain},
+    {.name = "typical", .notes = {}, .pedal = false, .file = "t19_typical.mid"},
+    {.name = "dense", .notes = {}, .pedal = false, .file = "t19_dense.mid"},
+};
+/// Where the performances' files are (the runner's --midi). Set before the first load is made.
+struct PianoFiles {
+  static inline std::string folder;  ///< "" for none: the plays from a file do not build
 };
 
 /// The default piano of 88 keys at 48 kHz (piano.hpp), a play of kPianoPlays on it, its two channels written
@@ -395,6 +406,10 @@ template <class T>
 class PianoLoad final : public Load {
  public:
   PianoLoad(const PianoPlay& play, const pm::BoardRanges& ranges) : play_(play) {
+    if (play.file != nullptr) {
+      file_ = read_midi_file(PianoFiles::folder + "/" + play.file, kFs);
+      if (file_.empty()) return;
+    }
     const auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
     spec->max_participants = pm::t21::kSceneParticipants;
     spec->board_ranges = ranges;
@@ -404,7 +419,7 @@ class PianoLoad final : public Load {
     ready_ = piano_->init(*arena_, *spec) == pm::Status::ok;
   }
   ~PianoLoad() override { (void)bind(nullptr, Watch::plain); }
-  /// The piano built.
+  /// The piano built, and its performance was read.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
 
   /// Also the start of a run: the piano at rest again, and the play from its first sample.
@@ -412,6 +427,7 @@ class PianoLoad final : public Load {
     piano_->unbind_executor();
     piano_->reset();
     at_ = 0;
+    next_ = 0;
     if (ex == nullptr) return true;
     return (watch == Watch::probed
                 ? piano_->template bind_executor<PhaseProbe>(*ex)
@@ -419,15 +435,9 @@ class PianoLoad final : public Load {
   }
   bool events() override {
     n_events_ = 0;
-    if (play_.pedal && at_ == 0) add(0xB0, 64, 127);
-    if (play_.flutter && at_ > 0 && at_ % kFlutter == 0) add(0xB0, 64, at_ / kFlutter % 2 == 0 ? 81 : 46);
-    const std::int64_t since = at_ - pm::kControlPeriod;  // the notes, a job after the pedal
-    const bool strike =
-        !play_.notes.empty() && (since == 0 || (play_.every > 0 && since > 0 && since % play_.every == 0));
-    if (strike)
-      for (const int note : play_.notes) add(0x90, note, play_.velocity);
+    const bool struck = play_.file != nullptr ? next_of_file() : next_of_notes();
     at_ += pm::kControlPeriod;
-    return strike;
+    return struck;
   }
   [[nodiscard]] bool job(int /*participants*/) override {  // as many as the executor has
     piano_->process(events_.data(), n_events_, out_[0].data(), out_[1].data(), pm::kControlPeriod);
@@ -443,9 +453,33 @@ class PianoLoad final : public Load {
   static constexpr int kFlutter = 480;
   static_assert(kFlutter % pm::kControlPeriod == 0 && kStrikeAgain % pm::kControlPeriod == 0);
 
-  void add(int status, int data1, int data2) {
+  /// The messages of the next 32 samples: of a chord struck again and again, and of its pedal.
+  bool next_of_notes() {
+    if (play_.pedal && at_ == 0) add(0, 0xB0, 64, 127);
+    if (play_.flutter && at_ > 0 && at_ % kFlutter == 0) add(0, 0xB0, 64, at_ / kFlutter % 2 == 0 ? 81 : 46);
+    const std::int64_t since = at_ - pm::kControlPeriod;  // the notes, a job after the pedal
+    const bool strike =
+        !play_.notes.empty() && (since == 0 || (play_.every > 0 && since > 0 && since % play_.every == 0));
+    if (strike)
+      for (const int note : play_.notes) add(0, 0x90, note, play_.velocity);
+    return strike;
+  }
+  /// The same of a performance from a file, which begins again behind its last message.
+  bool next_of_file() {
+    if (next_ == file_.size()) at_ = 0, next_ = 0;
+    bool strike = false;
+    for (; next_ < file_.size() && file_[next_].sample < at_ + pm::kControlPeriod; ++next_) {
+      const TimedMessage& m = file_[next_];
+      add(static_cast<int>(m.sample - at_), m.bytes[0], m.bytes[1], m.bytes[2]);
+      strike = strike || ((m.bytes[0] & 0xF0U) == 0x90U && m.bytes[2] > 0);
+    }
+    return strike;
+  }
+  void add(int offset, int status, int data1, int data2) {
+    if (n_events_ == static_cast<int>(events_.size())) return;  // more than a performance has in 32 samples
     pm::TimedMidi& m = events_[static_cast<std::size_t>(n_events_++)];
     m = pm::TimedMidi{};
+    m.offset = offset;
     m.size = 3;
     m.bytes[0] = static_cast<std::uint8_t>(status);
     m.bytes[1] = static_cast<std::uint8_t>(data1);
@@ -453,14 +487,17 @@ class PianoLoad final : public Load {
   }
 
   PianoPlay play_;                        ///< what is played
+  std::vector<TimedMessage> file_;        ///< a performance's messages, in order
   std::unique_ptr<pm::HeapArena> arena_;  ///< the piano's memory
   std::unique_ptr<pm::Piano<T>> piano_ = std::make_unique<pm::Piano<T>>();
-  std::array<pm::TimedMidi, pm::PianoSpec::kKeys + 2> events_{};  ///< the next job's messages
+  std::array<pm::TimedMidi, 2 * pm::PianoSpec::kKeys> events_{};  ///< the next job's messages
   int n_events_ = 0;                                              ///< how many
-  std::int64_t at_ = 0;                                           ///< the samples of the run begun
+  std::int64_t at_ = 0;                                           ///< the samples of the play begun
+  std::size_t next_ = 0;                                          ///< the file's next message
   std::array<std::array<float, pm::kControlPeriod>, 2> out_{};    ///< the job's channels
   bool ready_ = false;                                            ///< ready()
 };
+
 /// The piano playing `play`: its board split in fours ("piano:chord"), or whole ("piano_whole:chord"). Null
 /// for no play's name.
 template <class T>

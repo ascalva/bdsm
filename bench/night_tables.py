@@ -36,8 +36,8 @@ from compare import _load as medians_of  # real time [ns] per entry, the median 
 
 PERIOD_US = 128 / 48000 * 1e6
 GATE = 0.05
-KINDS = ("steady", "strike", "contact", "block")
-PARTS = ("piano", "piano-worst", "piano-phases")
+KINDS = ("steady", "strike", "contact", "block", "attack")  # what a job held; whole blocks
+PARTS = ("piano", "piano-worst", "piano-t19", "piano-phases")
 PARTS += ("scaling", "float", "worst", "joins", "phases", "costs")
 PAIRS = (("9256e23", "8cb1ff7"), ("06640ca", "178a588"))
 ARM = {
@@ -183,6 +183,13 @@ def cells(
     return lambda row, p: text_of(of.get((arm if p > 1 else "", row, p)), digits, marks)
 
 
+def per_sample(run: dict, blocks: str) -> list[float] | None:
+    """The median of a run's blocks ("block") or of those of its attacks, the first 8 ms from a
+    strike on ("attack"; None for a run without one), over their 128 samples."""
+    q = run.get(f"{blocks}_us")
+    return [q[0] / 128] if q is not None else None
+
+
 def scaling(rows: list[dict], part: str) -> None:
     """A sample's time by load, what the job held and P; every thread's CPU; the clock; where the
     threads ran; what the gate would refuse."""
@@ -191,7 +198,7 @@ def scaling(rows: list[dict], part: str) -> None:
     for r in rows:
         arm = r["arm"] if r["p"] > 1 else ""
         for kind in KINDS:
-            q = r.get(kind) if kind != "block" else [r["block_us"][0] / 128]
+            q = r.get(kind) if kind not in ("block", "attack") else per_sample(r, kind)
             if q is not None:
                 us[arm, f"{r['load']}, {kind}", r["p"]].add(r["half"], q[0])
         at = arm, r["load"], r["p"]
@@ -242,34 +249,45 @@ def gate(cells: dict[tuple[str, int], Cell]) -> None:
 
 
 def worst(rows: list[dict], part: str) -> None:
-    """The blocks' share of their period."""
+    """The blocks' share of their period, and below a load's blocks those of its attacks."""
     runs: dict[tuple, list[dict]] = defaultdict(list)
     for r in rows:
         runs[r["load"], r["p"], r["arm"]].append(r)
     print(
         f"\n### {part}: {len(rows)} runs; a block of 128 samples as a share of its 2.67 ms, %\n\n"
         "p50 and p99: each run's own, the median of the rounds and their range. p99.9: the worst "
-        "run's. longest and over: of every block of every run.\n"
+        "run's. longest and over: of every block of every run. An attack: the block with a strike "
+        "and the two behind it, 8 ms.\n"
     )
     head = ["load", "P", "workgroup", "blocks", "p50", "p99", "p99.9", "longest", "over the period"]
     head += ["cores", "MHz", "in one group, %", "on efficiency cores, %", "1-minute load"]
     print(f"| {' | '.join(head)} |\n|{' --- |' * len(head)}")
-    for (load, p, arm), rs in sorted(runs.items()):
+
+    def shares(rs: list[dict], blocks: str) -> list[str]:
+        """The four columns behind "blocks", of a run's `blocks`."""
         quantiles = [Cell() for _ in range(4)]
+        for r in rs:
+            for cell, q in zip(quantiles, r[blocks][:4], strict=True):
+                cell.add(r["half"], 100 * q / PERIOD_US)
+        return [q.text(1) for q in quantiles[:2]] + [f"{max(q.values):.0f}" for q in quantiles[2:]]
+
+    for (load, p, arm), rs in sorted(runs.items()):
         cores, mhz, together, slow = Cell(), Cell(), Cell(), Cell()
         for r in rs:
-            for cell, q in zip(quantiles, r["block_us"][:4], strict=True):
-                cell.add(r["half"], 100 * q / PERIOD_US)
             cores.add(r["half"], r["cpu_s"] / (r["blocks"] * 128) * 48000)
             mhz.add(r["half"], r["mhz"])
             together.add(r["half"], 100 * r["together"])
             slow.add(r["half"], 100 * r["efficiency"])
-        row = [load, str(p), arm if p > 1 else "-", str(sum(r["blocks"] for r in rs))]
-        row += [q.text(1) for q in quantiles[:2]]
-        row += [f"{max(q.values):.0f}" for q in quantiles[2:]]
+        where = [str(p), arm if p > 1 else "-"]
+        row = [load, *where, str(sum(r["blocks"] for r in rs)), *shares(rs, "block_us")]
         row += [str(sum(r["over"] for r in rs)), cores.text(marks=False), mhz.text(0, marks=False)]
         row += [together.text(0, marks=False), slow.text(1, marks=False)] if p > 1 else ["-", "-"]
         print(f"| {' | '.join([*row, loads_of(rs)])} |")
+        struck = [r for r in rs if "attack_us" in r]
+        attacks = sum(r["attack_us"][5] for r in struck)
+        if 0 < attacks < sum(r["blocks"] for r in struck):  # not where every block is one
+            row = [f"{load}, attacks", *where, str(attacks), *shares(struck, "attack_us")]
+            print(f"| {' | '.join([*row, *['-'] * 6])} |")
 
 
 def joins(rows: list[dict], part: str) -> None:
