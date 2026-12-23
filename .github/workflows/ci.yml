@@ -315,6 +315,17 @@ jobs:
           build/rtsan/tests/cpp/test_engine_jobs
           build/rtsan/tests/cpp/test_worker_pool
           ctest --preset rtsan -R '^mutant_W15_free$'
+      # The pools' random lives at length: on macOS the workers are real time without asking and are in
+      # workgroups, which the nightly's Linux jobs (fuzz-full) cannot have.
+      - name: The pools' lives at length (nightly)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          PM_P6_FUZZ_SEEDS: "2000"
+          PM_POOL_FUZZ_S: "300"
+        run: |
+          build/rtsan/tests/cpp/test_workgroups "[lifecycle][fuzz]"
+          build/rtsan/tests/cpp/test_realtime_pool "[lifecycle][fuzz]"
+          build/rtsan/tests/cpp/test_worker_pool "worker pool: a random life"
       - name: The workgroup calls' cost on this runner (report-only)
         continue-on-error: true
         run: build/rtsan/tests/cpp/pm_workgroup_bench --rounds 1
@@ -573,6 +584,13 @@ jobs:
         continue-on-error: true
         run: |
           set -- ctest --preset plugins --verbose -R "T5 every thread|a random life in a host"
+          if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi
+      - name: The plugin's random life in a host at length (nightly)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          PM_POOL_FUZZ_S: "300"
+        run: |
+          set -- build/plugins/tests/plugin/test_plugin "PM Piano's threads: a random life in a host"
           if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi
       # Any status but 0 fails the step: a failed test, and also a pluginval that did not run
       # (a download that failed or did not match its pinned SHA-256). Headless on Linux, under
