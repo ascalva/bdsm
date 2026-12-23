@@ -1,3 +1,6 @@
 # Copies of other files of this repository, checked by their sums (scripts/freeze_reference.py).
 tests/reference/core/** linguist-generated=true
 tests/reference/tests/** linguist-generated=true
+# Every step adds its entry near the top: two branches' entries stand one after the other, instead of a conflict.
+# Look at the merged file: a line that both sides changed is there twice.
+docs/PROGRESS.md merge=union
