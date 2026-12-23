@@ -266,6 +266,46 @@ TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows a
   }
 }
 
+TEST_CASE("T21 library: proxy_8_pedal's release commits its host updates while the chord's contacts are live",
+          "[t21][typical]") {
+  // The pedal's events on ticks, each a host update of the 308 strings of the keys not held at the step of
+  // its tick; the first release's first ticks between samples in which hammers push their strings.
+  for (const Length l : cut_and_quick()) {
+    const auto s = make<double>("proxy_8_pedal", l);
+    REQUIRE(s != nullptr);
+    const pm::Cluster<double>& c = *s->parts().clusters.front();
+    const auto live = [&c] {
+      int n = 0;
+      for (int k = 0; k < c.contacts(); ++k) n += c.contact_state(k).force > 0.0 ? 1 : 0;
+      return n;
+    };
+    const std::span<const pm::t21::Event> ev = s->events();
+    std::size_t next = 0;
+    int updates = 0, among_contacts = 0;
+    for (std::int64_t k = 0; k < s->samples(); ++k) {
+      bool pedal = false;
+      const int before = live();  // of the sample before
+      for (; next < ev.size() && ev[next].sample == k; ++next) {
+        REQUIRE(s->apply(ev[next]));
+        pedal = pedal || ev[next].kind == EventKind::pedal;
+      }
+      if (pedal) REQUIRE(k % pm::kControlPeriod == 0);
+      s->step(true);
+      if (!pedal) continue;
+      const pm::HostUpdateReport& r = c.last_host_update();
+      INFO(pm::t21::length_name(l) << " sample " << k);
+      CHECK(r.sample == k);
+      CHECK(r.strings == 308);
+      CHECK(r.rows == 30);
+      ++updates;
+      among_contacts += before > 0 && live() > 0 ? 1 : 0;
+    }
+    CHECK(updates == static_cast<int>(pm::t21::count_events(ev).of(EventKind::pedal)));
+    CHECK(updates == (l == Length::tsan ? 14 : 40));  // the last ramp's last tick is the quick run's end
+    CHECK(among_contacts >= 4);
+  }
+}
+
 TEST_CASE("T21 library: typical_nonfinite is NaN from its non-finite effort on, finite before",
           "[t21][typical]") {
   for (const Length l : cut_and_quick()) {
@@ -300,10 +340,11 @@ TEST_CASE("T21 library: the split scenes' boards are split, large_bank's partiti
     int board;  ///< the board's modes
   };
   for (const Want& w : {Want{"typical_ranges", 1, 4, 4, 300}, Want{"typical_ranges", 2, 4, 4, 300},
-                        Want{"wired_ranges", 1, 5, 7, 227}, Want{"large_bank", 1, 8, 8, 3433},
-                        Want{"large_bank", 2, 3, 5, 3433}, Want{"large_bank", 3, 32, 1, 3433},
-                        Want{"large_bank", 4, 1, 32, 3433}, Want{"large_bank", 5, 8, 8, 3433},
-                        Want{"shared_keys_ranges", 1, 3, 5, 227}, Want{"typical", 1, 0, 0, 300}}) {
+                        Want{"typical_rows_ranges", 1, 4, 4, 300}, Want{"wired_ranges", 1, 5, 7, 227},
+                        Want{"large_bank", 1, 8, 8, 3433}, Want{"large_bank", 2, 3, 5, 3433},
+                        Want{"large_bank", 3, 32, 1, 3433}, Want{"large_bank", 4, 1, 32, 3433},
+                        Want{"large_bank", 5, 8, 8, 3433}, Want{"shared_keys_ranges", 1, 3, 5, 227},
+                        Want{"typical", 1, 0, 0, 300}}) {
     INFO(w.scene << ", seed " << w.seed);
     const pm::t21::SceneEntry<double>* e = entry<double>(w.scene);
     REQUIRE(e != nullptr);
@@ -426,7 +467,7 @@ TEST_CASE("T21 library: subnormal_split's constructed strings show the padding's
 
 TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered by host row", "[t21][rows]") {
   // typical's source order puts the damped strings first (two layout runs), wired's goes string by
-  // string; the _rows variants sort them by host row at build time, the order A5's builder emits.
+  // string; the _rows variants sort them by host row at build time, the order A5's builder is to emit.
   struct Pair {
     const char* source;
     const char* rows;
@@ -465,6 +506,19 @@ TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered 
     CHECK(ka == kb);
     CHECK(ca.string_runs() == pr.source_runs);
     CHECK(cb.string_runs() == pr.rows_runs);
+  }
+  // The other two scenes in that order, built so from the start: no string lies on an earlier row than the
+  // one before it.
+  for (const char* name : {"typical_rows_ranges", "proxy_8_pedal"}) {
+    const auto s = make<double>(name, Length::tsan);
+    REQUIRE(s != nullptr);
+    const pm::Cluster<double>& c = *s->parts().clusters.front();
+    const int strings = static_cast<int>(s->parts().strings.size());
+    int back = 0;
+    for (int i = 1; i < strings; ++i) back += c.string_host_row(i) < c.string_host_row(i - 1) ? 1 : 0;
+    INFO(name << ", " << strings << " strings");
+    CHECK(strings > 400);
+    CHECK(back == 0);
   }
 }
 

@@ -77,7 +77,8 @@ inline constexpr int kMaxJob = kControlPeriod;
 
 /// Whether an event goes through a job's input log (the external efforts) rather than between jobs.
 [[nodiscard]] constexpr bool inside_jobs(EventKind k) noexcept {
-  return k == EventKind::bank_effort || k == EventKind::string_effort;
+  return k == EventKind::bank_effort || k == EventKind::string_effort || k == EventKind::fast_bank_effort ||
+         k == EventKind::fast_string_effort;
 }
 
 /// The callbacks a stepper makes around every sample (records.hpp fills from them).
