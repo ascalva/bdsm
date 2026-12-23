@@ -1,6 +1,6 @@
 // -- Assemblies / Piano spec (implementation): the placeholder grand, and what no piano can be --------------
-// OBJECT:    piano_spec.hpp's functions: default_piano_spec, set_board_keys, set_highest_damped_note and
-//            invalid_field.
+// OBJECT:    piano_spec.hpp's functions: default_piano_spec, set_unison, set_board_keys,
+//            set_highest_damped_note and invalid_field.
 // INVARIANT: key i of the default is default_bridge_key's key of note 21 + i with default_piano_damper's
 //            damper and substep_count's sub-steps, value for value, but for the order of a triple's detunes;
 //            invalid_field accepts it; nothing here allocates.
@@ -16,7 +16,6 @@
 #include "pm/assemblies/piano_spec.hpp"
 
 #include <cmath>
-#include <utility>
 
 #include "pm/assemblies/substep_table.hpp"
 
@@ -31,10 +30,7 @@ PianoSpec default_piano_spec(double fs) noexcept {
     // The key a BridgeKey plays alone, so that the two can be compared: no polarization detune, the hammer's
     // tilt +0.05 (ADR-0002 4.3).
     key = default_bridge_key(note, fs).key;
-    // The table lists a triple's centre string first and detunes the others around it; here strings count
-    // from the left (una corda misses string 0), so the centre one is string 1. The three are alike
-    // otherwise.
-    if (key.unison == 3) std::swap(key.detune_cents[0], key.detune_cents[1]);
+    set_unison(s.keys[i], key.unison);
     key.damper = default_piano_damper(note);
     // One contact step per sample where the table finds that accurate enough: such a key stays at the host
     // rate (0), it is not sub-stepped by 1.
@@ -44,6 +40,15 @@ PianoSpec default_piano_spec(double fs) noexcept {
   s.board = default_board_standin();  // its key lengths are the same table's
   s.case_spec.fs = fs;
   return s;
+}
+
+void set_unison(PianoKeySpec& key, int unison) noexcept {
+  key.key.unison = unison;
+  // The strings' table detunes by a cent (piano_tables.cpp) and lists a triple's centre string first; here
+  // strings count from the left (una corda misses string 0), so the centre one is string 1.
+  key.key.detune_cents[0] = unison == 3 ? 1.0 : 0.0;
+  key.key.detune_cents[1] = unison == 2 ? 1.0 : 0.0;
+  key.key.detune_cents[2] = unison == 3 ? -1.0 : 0.0;
 }
 
 void set_board_keys(PianoSpec& spec) noexcept {
