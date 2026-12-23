@@ -411,8 +411,7 @@ measured after step 6, because before it they would be out of date at once. The 
 does not wait: with today's step it plays with a large buffer, and becomes playable at 128 samples when step 6 lands.
 
 In milestone 4: moving numbers in blocks of four, with ADR-0013's and ADR-0014's step; loud strings sample by sample,
-with ADR-0006's; the presets of section 7. The full board takes its products of matrices whenever its session is
-ready.
+with ADR-0006's; the presets of section 7. The full board takes its products of matrices on its own time.
 
 ## 9. Tests
 
