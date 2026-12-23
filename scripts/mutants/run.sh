@@ -25,7 +25,8 @@
 #   W12 and W15 of workgroup_ring.hpp beside it, built from tests/cpp/test_workgroups.cpp, each failing its
 #   tagged cases on the pretend libdispatch. The engine facade's and the stub piano's job's (P6.4), of the
 #   core's sources: W13 of core/src/stub_piano.cpp and W14 of core/src/engine.cpp, built from
-#   tests/cpp/test_engine_jobs.cpp, each failing its tagged cases on both pools or on the real-time one.
+#   tests/cpp/test_engine_jobs.cpp, each failing its tagged cases on both pools or on the real-time one. The
+#   plug-ins' pool's (P6.5): W17 of plugin/common/worker_pool.hpp, built from tests/cpp/test_worker_pool.cpp.
 #   Not in this table: W7, a compile that must fail (ctest's
 #   mutant_W7_compile, in every build); W8, the wake outside RealtimeOff, which only RealtimeSanitizer on
 #   Linux sees (ctest's mutant_W8_wake in a Linux rtsan build, CI's rtsan job: an expected failure, as
@@ -152,6 +153,7 @@ ROWS=(
   "W10b|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 us floor (the constraint's and the computation's)"
   "W13|dev|[W13]|1 to min(8, cores) (spin) and 1 to 8 (offline), a new count before every block|RealtimePool<TimedSpin> and OfflinePool|the stub piano's units mixed in the order they finished, not in key order"
   "W14|dev|[W14]|2, then min(4, cores), every worker parked before each block|RealtimePool<TimedSpin>|the facade leaves the executor's block open (no end_block)"
+  "W17|dev|[W17]|2|both pools, behind a plug-in instance's WorkerPool|a prepare taken for one on the render thread because its thread called the last block, whatever that thread's class"
 )
 if [ "$(uname -s)" = Darwin ]; then # the workgroups are macOS's
   ROWS+=(
@@ -207,7 +209,7 @@ status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
 CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_block_pool test_realtime_pool
-  test_engine_jobs)
+  test_engine_jobs test_worker_pool)
 [ "$(uname -s)" = Darwin ] && CONTROLS+=(test_workgroups)
 for b in dev tsan; do # the controls: the real headers' checks pass
   for t in "${CONTROLS[@]}"; do
@@ -219,6 +221,7 @@ for b in dev tsan; do # the controls: the real headers' checks pass
     [ "$t" = test_block_pool ] && spec="[W1],[W2],[W3],[W4],[W5],[W6]" # the cases the W mutants must fail
     [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10]"
     [ "$t" = test_engine_jobs ] && spec="[W13],[W14]"
+    [ "$t" = test_worker_pool ] && spec="[W17]"
     [ "$t" = test_workgroups ] && spec="[W11],[W12],[W15],[W16]"
     log="$LOGS/control-$t-$b.log"
     TSAN_OPTIONS="$TSAN_OPTS" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec

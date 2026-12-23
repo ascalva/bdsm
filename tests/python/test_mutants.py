@@ -42,6 +42,7 @@ NAMES = (
     *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
     *("W13", "W14"),  # P6.4's: the stub piano's job and the engine facade
+    *("W17",),  # P6.5's: the plug-ins' pool
 )
 # P3.2's that the table and the build name a second time, NAME_joint: the same patch, checked on
 # several real clusters in one job (P3.5; tests/cpp/t21/test_t21_joint_mutants.cpp).
@@ -72,6 +73,7 @@ ALLOWED = {
         "pools/workgroups/include/pm/pools/workgroup_ring.hpp",
         "core/src/engine.cpp",
         "core/src/stub_piano.cpp",
+        "plugin/common/worker_pool.hpp",
     ),
 }
 
