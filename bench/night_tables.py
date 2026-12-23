@@ -1,10 +1,11 @@
 # -- Bench / night_tables: the tables of a measurement night --------------------------------------
 # OBJECT:    the Markdown tables of docs/PROGRESS.md's entry on a night, from the files that
 #            bench/night.sh left: pm_bench's JSON (the suites, the pairs) and pm_threads' lines.
-# INVARIANT: every number is a median over the rounds of both halves of the night (a worst block is
-#            the worst of them), with the spread of those rounds; a number whose halves disagree by
-#            more than the rounds of one half do is marked, never dropped.
-# ENFORCED:  review: report only. bench/night.sh's dry run writes every file this reads.
+# INVARIANT: every number stands with its median, the range of its rounds, the load they ran under
+#            and, for a threaded one, where its threads ran and at what clock; what is missing,
+#            refused or cut short is named at the top and stands as a dash, never as a zero; a
+#            number whose halves disagree or whose range is wide is marked, never dropped.
+# ENFORCED:  test: tests/python/test_night_tables.py, on lines made for it; review: report only.
 # SEE:       bench/night.sh (the session), bench/pm_threads/main.cpp (what a line holds),
 #            bench/compare.py (the baseline's comparison); ADR-0003 7.5.
 """The tables of a measurement night, in Markdown.
@@ -13,9 +14,13 @@
 
 The rounds of a night are its samples: a run's own number is already a median (over its jobs) or a
 quantile (over its blocks), and two runs of one configuration differ by where the system put their
-threads and by what else the machine did. So a table gives the median of the rounds and, where it
-says "spread", the width of the middle 80% of them as a share of it. ADR-0003 7.5 lets a threaded
-number into the baseline only at a spread below 5%.
+threads and by what else the machine did. So a cell gives the median of the rounds and, in brackets,
+the lowest and the highest of them (ADR-0003 7.5), and two marks:
+
+    *   the rounds' range is 5% of the median or more: 7.5 keeps such a threaded number out of the
+        strict comparison with the baseline
+    !   the two halves of the night disagree: their medians lie further apart than either half's own
+        rounds do
 """
 
 from __future__ import annotations
@@ -30,38 +35,69 @@ from pathlib import Path
 from compare import _load as medians_of  # real time [ns] per entry, the median repetition
 
 PERIOD_US = 128 / 48000 * 1e6
+GATE = 0.05
 KINDS = ("steady", "strike", "contact", "block")
+PARTS = ("scaling", "float", "worst", "joins", "phases", "costs")
+PAIRS = (("9256e23", "8cb1ff7"), ("06640ca", "178a588"))
 ARM = {
     "own": "the pool's own workgroup",
     "host": "the caller's workgroup",
     "none": "no workgroup",
 }
 
+# --------------------------------------------------------------------------- what the night left
 
-def lines(out: Path, part: str) -> list[dict]:
-    """The runs of one of pm_threads' parts in both halves, each with its half (1 or 2)."""
+
+def lines(out: Path, part: str, faults: list[str]) -> list[dict]:
+    """The runs of one of pm_threads' parts in both halves, each with its half (1 or 2). What cannot
+    be read, and a half that is not there, goes to faults."""
     rows = []
     for half in (1, 2):
         path = out / f"{half}-{part}.jsonl"
-        if path.exists():
-            rows += [{**json.loads(line), "half": half} for line in path.read_text().splitlines()]
+        if not path.exists():
+            faults.append(f"{path.name}: not there")
+            continue
+        for number, line in enumerate(path.read_text().splitlines(), start=1):
+            try:
+                rows.append({**json.loads(line), "half": half})
+            except json.JSONDecodeError:
+                faults.append(f"{path.name}: line {number} cannot be read, and is left out")
     return [r for r in rows if r["what"] != "machine"]
 
 
-def spread(values: list[float]) -> float:
-    """The width of the middle 80% of the values over their median."""
-    if len(values) < 2:
-        return 0.0
-    v = sorted(values)
-    lo, hi = v[int(0.1 * (len(v) - 1))], v[round(0.9 * (len(v) - 1))]
-    return (hi - lo) / statistics.median(v)
+def odd_runs(part: str, rows: list[dict]) -> list[str]:
+    """What the runs of a part say was not as planned."""
+    out = []
+    ordinary = sum(not r["realtime"] for r in rows if "realtime" in r)
+    if ordinary:
+        out.append(f"{part}: {ordinary} runs on ordinary threads, not real-time ones")
+    absent = [r for r in rows if r.get("missing", 0) > 0]
+    if absent:
+        blocks = sum(r["missing"] for r in absent)
+        out.append(f"{part}: a worker missed {blocks} blocks, in {len(absent)} runs")
+    rounds: dict[tuple, int] = defaultdict(int)
+    for r in rows:
+        if "round" in r:
+            rounds[r["load"], r["p"], r["arm"], r["half"]] += 1
+    if rounds and min(rounds.values()) < max(rounds.values()):
+        most = max(rounds.values())
+        short = [
+            f"{load} at P = {p} ({arm}), half {half}: {n} of {most}"
+            for (load, p, arm, half), n in sorted(rounds.items())
+            if n < most
+        ]
+        out.append(f"{part}: rounds missing: {'; '.join(short)}")
+    return out
+
+
+# --------------------------------------------------------------------------- cells and tables
 
 
 class Cell:
-    """One configuration's rounds: (half, value)."""
+    """One configuration's rounds."""
 
     def __init__(self) -> None:
-        self.rounds: list[tuple[int, float]] = []
+        self.rounds: list[tuple[int, float]] = []  # (half, value)
 
     def add(self, half: int, value: float) -> None:
         self.rounds.append((half, value))
@@ -70,147 +106,200 @@ class Cell:
     def values(self) -> list[float]:
         return [v for _, v in self.rounds]
 
-    def text(self, digits: int = 2) -> str:
-        """The median; "!" where the halves' medians differ by more than either half's spread."""
+    @property
+    def median(self) -> float:
+        return statistics.median(self.values)
+
+    @property
+    def spread(self) -> float | None:
+        """The rounds' range over their median; None of a single round, which has none."""
+        v = self.values
+        return (max(v) - min(v)) / statistics.median(v) if len(v) > 1 and min(v) > 0 else None
+
+    @property
+    def wide(self) -> bool:
+        """The gate keeps it out."""
+        return self.spread is not None and self.spread >= GATE
+
+    @property
+    def halves_disagree(self) -> bool:
         halves = [[v for h, v in self.rounds if h == half] for half in (1, 2)]
-        mark = ""
-        if all(halves):
-            a, b = (statistics.median(h) for h in halves)
-            mid = statistics.median(self.values)
-            if abs(a - b) / mid > max(0.02, *(spread(h) for h in halves)):
-                mark = "!"
-        return f"{statistics.median(self.values):.{digits}f}{mark}"
+        if not all(halves):
+            return False
+        a, b = (statistics.median(h) for h in halves)
+        return abs(a - b) > max(0.02 * self.median, *(max(h) - min(h) for h in halves))
 
-
-def table(
-    title: str,
-    head: str,
-    columns: Iterable[object],
-    names: Iterable[str],
-    cell: Callable[[str, object], str | None],
-) -> None:
-    """A Markdown table of cell(row, column), "" where there is none."""
-    columns = list(columns)
-    print(f"\n{title}\n\n| {head} | {' | '.join(str(c) for c in columns)} |")
-    print(f"| --- |{' --- |' * len(columns)}")
-    for name in names:
-        print(f"| {name} | {' | '.join(cell(name, c) or '' for c in columns)} |")
+    def text(self, digits: int = 2, marks: bool = True) -> str:
+        """The median, its rounds' range, the marks (the module's docstring)."""
+        v = self.values
+        text = f"{self.median:.{digits}f}"
+        if len(v) > 1:
+            text += f" ({min(v):.{digits}f}-{max(v):.{digits}f})"
+        if marks and self.wide:
+            text += " \\*"
+        return text + (" !" if marks and self.halves_disagree else "")
 
 
 def heading(p: object) -> str:
     return "serial" if p == 0 else f"P = {p}"
 
 
-def scaling(out: Path, part: str) -> None:
-    """A sample's time by load, what the job held and P; every thread's CPU; the spreads."""
-    rows = lines(out, part)
-    if not rows:
-        return
-    us: dict[tuple, Cell] = defaultdict(Cell)
-    cpu: dict[tuple, Cell] = defaultdict(Cell)
-    together: dict[tuple, list[float]] = defaultdict(list)
-    names: list[str] = []
+def loads_of(rows: Iterable[dict]) -> str:
+    """The 1-minute loads the runs began at, lowest to highest."""
+    v = [r["load_1m"] for r in rows]
+    return f"{min(v):.1f}-{max(v):.1f}" if v else "-"
+
+
+def text_of(cell: Cell | None, digits: int, marks: bool = False) -> str | None:
+    return cell.text(digits, marks) if cell is not None else None
+
+
+def table(
+    title: str,
+    head: str,
+    columns: dict[int, str],
+    names: Iterable[str],
+    cell: Callable[[str, int], str | None],
+    load: Callable[[str], str] | None = None,
+) -> None:
+    """A Markdown table of cell(row, column), a dash where there is none; the columns by key, with
+    their headings; load(row), the 1-minute load of a row's runs, in a last column where given."""
+    heads = [head, *columns.values(), *(["1-minute load"] if load else [])]
+    print(f"\n{title}\n\n| {' | '.join(heads)} |\n|{' --- |' * len(heads)}")
+    for name in names:
+        cells = [cell(name, c) or "-" for c in columns] + ([load(name)] if load else [])
+        print(f"| {' | '.join([name, *cells])} |")
+
+
+# --------------------------------------------------------------------------- pm_threads' parts
+
+
+def cells(
+    of: dict[tuple, Cell], arm: str, digits: int, marks: bool = False
+) -> Callable[[str, int], str | None]:
+    """The cells of one of scaling's tables by row and participants: `arm`'s, where there is a
+    worker to be in it."""
+    return lambda row, p: text_of(of.get((arm if p > 1 else "", row, p)), digits, marks)
+
+
+def scaling(rows: list[dict], part: str) -> None:
+    """A sample's time by load, what the job held and P; every thread's CPU; the clock; where the
+    threads ran; what the gate would refuse."""
+    us: dict[tuple, Cell] = defaultdict(Cell)  # by arm, row and P; no arm where there is no worker
+    cpu, mhz, together, slow = (defaultdict(Cell) for _ in range(4))
     for r in rows:
+        arm = r["arm"] if r["p"] > 1 else ""
         for kind in KINDS:
             q = r.get(kind) if kind != "block" else [r["block_us"][0] / 128]
-            if q is None:
-                continue
-            name = f"{r['load']}, {kind}"
-            if name not in names:
-                names.append(name)
-            us[r["arm"] if r["p"] > 1 else "", name, r["p"]].add(r["half"], q[0])
-        cpu[r["arm"] if r["p"] > 1 else "", r["load"], r["p"]].add(
-            r["half"], r["cpu_s"] / (r["blocks"] * 128) * 48000
-        )
-        if r["p"] > 1:
-            together[r["arm"], r["p"]].append(r["together"])
-    names.sort()
-    participants = sorted({r["p"] for r in rows})
-    arms = [a for a in ARM if any(r["arm"] == a and r["p"] > 1 for r in rows)]
-    load = [r["load_1m"] for r in rows]
-    print(f"\n### {part}: {len(rows)} runs, 1-minute load {min(load):.1f} to {max(load):.1f}")
-    for arm in arms:
-        # A configuration without workers stands in every arm's table.
-        times = {(n, heading(p)): c for (a, n, p), c in us.items() if a in ("", arm)}
-        cores = {(n, heading(p)): c for (a, n, p), c in cpu.items() if a in ("", arm)}
-        columns = [heading(p) for p in participants]
+            if q is not None:
+                us[arm, f"{r['load']}, {kind}", r["p"]].add(r["half"], q[0])
+        at = arm, r["load"], r["p"]
+        cpu[at].add(r["half"], r["cpu_s"] / (r["blocks"] * 128) * 48000)
+        mhz[at].add(r["half"], r["mhz"])
+        together[at].add(r["half"], 100 * r["together"])
+        slow[at].add(r["half"], 100 * r["efficiency"])
+    columns = {p: heading(p) for p in sorted({r["p"] for r in rows})}
+    workers = {p: text for p, text in columns.items() if p > 1}
+    loads = sorted({r["load"] for r in rows})
+    print(f"\n### {part}: {len(rows)} runs, 1-minute load {loads_of(rows)}")
+
+    def load(name: str) -> str:
+        return loads_of(r for r in rows if r["load"] == name.split(",")[0])
+
+    for arm in (a for a in ARM if any(r["arm"] == a and r["p"] > 1 for r in rows)):
+        where = f"The workers in {ARM[arm]}"
+        names = sorted({n for _, n, _ in us})
+        title = f"{where}: microseconds a sample."
+        table(title, "load, what the job held", columns, names, cells(us, arm, 2, True), load)
+        title = f"{where}: every thread's CPU at 48 kHz, in cores."
+        table(title, "load", columns, loads, cells(cpu, arm, 2))
         table(
-            f"The workers in {ARM[arm]}: microseconds a sample.",
+            f"{where}: the clock of the caller's core, MHz.",
             "load",
             columns,
-            names,
-            lambda name, c, cells=times: cells[name, c].text() if (name, c) in cells else None,
+            loads,
+            cells(mhz, arm, 0),
         )
-        spreads = [spread(c.values) for c in times.values()]
-        print(
-            f"\nSpread of the rounds: median {statistics.median(spreads):.1%}, worst "
-            f"{max(spreads):.1%}; {sum(s < 0.05 for s in spreads)} of {len(spreads)} below 5%."
-        )
-        table(
-            f"The workers in {ARM[arm]}: every thread's CPU, in cores.",
-            "load",
-            columns,
-            sorted({r["load"] for r in rows}),
-            lambda name, c, cells=cores: cells[name, c].text() if (name, c) in cells else None,
-        )
-        shares = [
-            f"P = {p}: {statistics.mean(together[arm, p]):.0%}" for p in participants if p > 1
-        ]
-        print(f"\nBlocks with every thread in one group of cores: {', '.join(shares)}.")
+        title = f"{where}: blocks with every thread in one group of performance cores, %."
+        table(title, "load", workers, loads, cells(together, arm, 0))
+        title = f"{where}: the threads' blocks on efficiency cores, %."
+        table(title, "load", workers, loads, cells(slow, arm, 1))
+        gate({(n, p): c for (a, n, p), c in us.items() if a == (arm if p > 1 else "")})
 
 
-def worst(out: Path) -> None:
+def gate(cells: dict[tuple[str, int], Cell]) -> None:
+    """How many of the numbers 7.5 would let into the strict comparison, and which it would not."""
+    single = sum(c.spread is None for c in cells.values())
+    wide = [(c.spread, f"{n} at {heading(p)}") for (n, p), c in cells.items() if c.wide]
+    print(
+        f"\nThe gate (7.5: a range under {GATE:.0%}): {len(cells) - len(wide) - single} of "
+        f"{len(cells)} pass{f', {single} have one round' if single else ''}."
+    )
+    if wide:
+        named = [f"{name} {s:.0%}" for s, name in sorted(wide, reverse=True)]
+        print(f"\nThey do not: {'; '.join(named)}.")
+
+
+def worst(rows: list[dict]) -> None:
     """The blocks' share of their period."""
-    rows = lines(out, "worst")
-    if not rows:
-        return
     runs: dict[tuple, list[dict]] = defaultdict(list)
     for r in rows:
         runs[r["load"], r["p"], r["arm"]].append(r)
-    blocks = sum(r["blocks"] for r in rows) // len(runs)
-    print(f"\n### worst: {len(rows)} runs; {blocks} blocks of 128 samples a line, share of 2.67 ms")
-    print("\n| load | P | workgroup | p50 | p99 | p99.9 | longest | cores |")
-    print("| --- |" + " --- |" * 7)
+    print(
+        f"\n### worst: {len(rows)} runs; a block of 128 samples as a share of its 2.67 ms, %\n\n"
+        "p50 and p99: each run's own, the median of the rounds and their range. p99.9: the worst "
+        "run's. longest and over: of every block of every run.\n"
+    )
+    head = ["load", "P", "workgroup", "blocks", "p50", "p99", "p99.9", "longest", "over the period"]
+    head += ["cores", "MHz", "in one group, %", "on efficiency cores, %", "1-minute load"]
+    print(f"| {' | '.join(head)} |\n|{' --- |' * len(head)}")
     for (load, p, arm), rs in sorted(runs.items()):
-        q = [[r["block_us"][i] / PERIOD_US for r in rs] for i in range(4)]
-        p50, p99 = (statistics.median(x) for x in q[:2])
-        cores = statistics.median(r["cpu_s"] / (r["blocks"] * 128) * 48000 for r in rs)
-        print(
-            f"| {load} | {p} | {arm} | {p50:.0%} | {p99:.0%} | {max(q[2]):.0%} | {max(q[3]):.0%}"
-            f" | {cores:.2f} |"
-        )
+        quantiles = [Cell() for _ in range(4)]
+        cores, mhz, together, slow = Cell(), Cell(), Cell(), Cell()
+        for r in rs:
+            for cell, q in zip(quantiles, r["block_us"][:4], strict=True):
+                cell.add(r["half"], 100 * q / PERIOD_US)
+            cores.add(r["half"], r["cpu_s"] / (r["blocks"] * 128) * 48000)
+            mhz.add(r["half"], r["mhz"])
+            together.add(r["half"], 100 * r["together"])
+            slow.add(r["half"], 100 * r["efficiency"])
+        row = [load, str(p), arm if p > 1 else "-", str(sum(r["blocks"] for r in rs))]
+        row += [q.text(1) for q in quantiles[:2]]
+        row += [f"{max(q.values):.0f}" for q in quantiles[2:]]
+        row += [str(sum(r["over"] for r in rs)), cores.text(marks=False), mhz.text(0, marks=False)]
+        row += [together.text(0, marks=False), slow.text(1, marks=False)] if p > 1 else ["-", "-"]
+        print(f"| {' | '.join([*row, loads_of(rs)])} |")
 
 
-def joins(out: Path) -> None:
+def joins(rows: list[dict]) -> None:
     """A sample of next to no work, begin_block and the last worker's arrival."""
-    rows = lines(out, "joins")
-    if not rows:
-        return
+    print(
+        f"\n### joins: {len(rows)} runs, microseconds\n\n"
+        "Each run's own quantile, the median of the rounds and their range: a sample with next to "
+        "no work (three joins), begin_block, the last worker's arrival after the block's start.\n"
+    )
+    fields = [("sample_us", 0, 3), ("sample_us", 2, 3), ("begin_us", 0, 2), ("begin_us", 1, 2)]
+    fields += [("last_join_us", 0, 1), ("last_join_us", 1, 1)]
+    head = ["P", "workgroup", "rounds", "sample p50", "p99.9", "begin p50", "p99"]
+    head += ["last worker p50", "p99", "MHz", "in one group, %", "1-minute load"]
+    print(f"| {' | '.join(head)} |\n|{' --- |' * len(head)}")
     runs: dict[tuple, list[dict]] = defaultdict(list)
     for r in rows:
         runs[r["p"], r["arm"]].append(r)
-    print("\n### joins: microseconds, medians over the rounds of each run's quantile")
-    print("\n| P | workgroup | sample p50 | p99.9 | begin p50 | p99 | last worker p50 | p99 |")
-    print("| --- |" + " --- |" * 7)
-    columns = [("sample_us", 0, 3), ("sample_us", 2, 3), ("begin_us", 0, 2), ("begin_us", 1, 2)]
-    columns += [("last_join_us", 0, 1), ("last_join_us", 1, 1)]
     for (p, arm), rs in sorted(runs.items()):
-        cells = [f"{statistics.median(r[f][i] for r in rs):.{d}f}" for f, i, d in columns]
-        print(f"| {p} | {arm if p > 1 else ''} | {' | '.join(cells)} |")
-
-
-def phase_cell(runs: list[dict] | None, alone: float, name: str) -> str | None:
-    """One cell of phases' tables: `name`, a phase or one of the sums, over the rounds' runs; alone,
-    the work of all at one participant."""
-    if not runs:
-        return None
-    if name == "e(P)":
-        return f"{alone / statistics.median(work(r) for r in runs):.2f}"
-    if name in ("rest", "idle", "sample"):
-        return f"{statistics.median(r[name] for r in runs):.2f}"
-    times = [r["phases"].get(name, [0.0, 0.0, 0.0]) for r in runs]
-    done, waited = (statistics.median(t[i] for t in times) for i in (0, 2))
-    return f"{done:.2f}, waits {waited:.2f}"
+        row = [str(p), arm if p > 1 else "-", str(len(rs))]
+        for field, i, digits in fields:
+            cell = Cell()
+            for r in rs:
+                if field in r:
+                    cell.add(r["half"], r[field][i])
+            row.append(cell.text(digits) if cell.rounds else "-")
+        mhz, together = Cell(), Cell()
+        for r in rs:
+            mhz.add(r["half"], r["mhz"])
+            together.add(r["half"], 100 * r["together"])
+        row += [mhz.text(0, marks=False), together.text(0, marks=False) if p > 1 else "-"]
+        print(f"| {' | '.join([*row, loads_of(rs)])} |")
 
 
 def work(run: dict) -> float:
@@ -218,56 +307,140 @@ def work(run: dict) -> float:
     return sum(times[0] for times in run["phases"].values())
 
 
-def phases(out: Path) -> None:
+def phase_cell(runs: list[dict] | None, alone: float | None, name: str) -> str | None:
+    """One cell of phases' tables: `name`, a phase or one of the sums, the medians of the rounds;
+    alone, the work of all at one participant."""
+    if not runs:
+        return None
+    if name == "e(P)":
+        return f"{alone / statistics.median(work(r) for r in runs):.2f}" if alone else None
+    if name == "MHz":
+        return f"{statistics.median(r['mhz'] for r in runs):.0f}"
+    if name in ("rest", "idle", "sample"):
+        cell = Cell()
+        for r in runs:
+            cell.add(r["half"], r[name])
+        return cell.text()
+    times = [r["phases"].get(name, [0.0, 0.0, 0.0]) for r in runs]
+    done, waited = (statistics.median(t[i] for t in times) for i in (0, 2))
+    return f"{done:.2f}, waits {waited:.2f}"
+
+
+def phases(rows: list[dict]) -> None:
     """The work of all participants and the driver's waits by phase, e(P), the driver's rest."""
-    rows = lines(out, "phases")
-    if not rows:
-        return
     runs: dict[tuple, list[dict]] = defaultdict(list)
     for r in rows:
         runs[r["load"], r["arm"] if r["p"] > 1 else "", r["p"]].append(r)
-    participants = sorted({r["p"] for r in rows})
+    columns = {p: heading(p) for p in sorted({r["p"] for r in rows})}
     arms = [a for a in ARM if any(r["arm"] == a and r["p"] > 1 for r in rows)]
-    print("\n### phases: microseconds a sample, probed")
+    print(
+        f"\n### phases: {len(rows)} runs, microseconds a sample, probed; 1-minute load "
+        f"{loads_of(rows)}\n\n"
+        "A phase: the work of all participants, and the driver's wait for the others. e(P): the "
+        "work at one participant over the work at P. rest: what the driver does alone. idle: the "
+        "others without a unit, summed."
+    )
     for load in sorted({r["load"] for r in rows}):
+        serial = runs.get((load, "", 1))
+        alone = statistics.median(work(r) for r in serial) if serial else None
         for arm in arms:
-            at = {heading(p): runs.get((load, arm if p > 1 else "", p)) for p in participants}
+            at = {p: runs.get((load, arm if p > 1 else "", p)) for p in columns}
             seen = dict.fromkeys(k for rs in at.values() if rs for r in rs for k in r["phases"])
-            alone = statistics.median(work(r) for r in at[heading(1)] or rows)
             table(
-                f"{load}, the workers in {ARM[arm]}: the work of all, the driver's wait.",
+                f"{load}, the workers in {ARM[arm]}.",
                 "phase",
-                at,
-                [*seen, "e(P)", "rest", "idle", "sample"],
+                columns,
+                [*seen, "e(P)", "rest", "idle", "sample", "MHz"],
                 lambda name, p, at=at, alone=alone: phase_cell(at[p], alone, name),
             )
 
 
-def suites(out: Path) -> None:
-    """The two halves' suites against each other, and the entries the baseline gains."""
-    paths = [out / f"{half}-suite.json" for half in (1, 2)]
-    if not all(p.exists() for p in paths):
-        return
-    a, b = (medians_of(p) for p in paths)
-    ratios = sorted(b[n] / a[n] - 1 for n in a.keys() & b.keys())
-    print(f"\n### suite: {len(a)} and {len(b)} entries; the second half against the first")
+def costs(rows: list[dict]) -> None:
+    """The plan's cost estimates against the units' measured times, by scene."""
     print(
-        f"\nmedian {statistics.median(ratios):+.1%}, from {ratios[0]:+.1%} to {ratios[-1]:+.1%}; "
-        f"{sum(abs(r) > 0.05 for r in ratios)} entries differ by more than 5%"
+        "\n### costs: the plan's estimates against the units' times, one participant\n\n"
+        "The longest participant's time a sample, every phase added up, if the units were shared "
+        "out by the plan's estimates and by their measured times, microseconds.\n"
     )
+    of: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        of[r["load"]].append(r)
+    caps = sorted({int(p) for r in rows for p in r["shared"]})
+    head = ["load", "a sample", "one unit off by up to"]
+    head += [f"P = {p}: estimates / times" for p in caps]
+    print(f"| {' | '.join(head)} |\n|{' --- |' * len(head)}")
+    for load, rs in of.items():
+        halves = len({r["half"] for r in rs})
+        row = [load, f"{sum(r['us_per_sample'] for r in rs) / halves:.2f}"]
+        worst_of = max(rs, key=lambda r: r["worst"])
+        row.append(f"{worst_of['worst']:.0%} ({worst_of['phase']})")
+        for p in caps:
+            est, meas = (sum(r["shared"][str(p)][i] for r in rs) / halves for i in (0, 1))
+            row.append(f"{est:.2f} / {meas:.2f} ({est / meas - 1:+.1%})")
+        print(f"| {' | '.join(row)} |")
+
+
+# --------------------------------------------------------------------------- pm_bench's parts
+
+
+def errors_in(path: Path) -> list[str]:
+    """The entries of a pm_bench file that errored or were skipped."""
+    rows = json.loads(path.read_text()).get("benchmarks", [])
+    return sorted({b["name"] for b in rows if b.get("error_occurred") or b.get("skipped")})
+
+
+def bench_file(path: Path, faults: list[str]) -> dict[str, float]:
+    """A pm_bench file's medians [ns]; none, and a fault, where it is not there or was cut short."""
+    if not path.exists():
+        faults.append(f"{path.name}: not there")
+        return {}
+    try:
+        bad = errors_in(path)
+        if bad:
+            faults.append(f"{path.name}: errored: {', '.join(bad)}")
+        return medians_of(path)
+    except json.JSONDecodeError:
+        faults.append(f"{path.name}: cannot be read (cut short?)")
+        return {}
+
+
+def suites(a: dict[str, float], b: dict[str, float]) -> None:
+    """The two halves' suites against each other, and the entries the baseline gains."""
+    print(f"\n### suite: {len(a)} entries in the first half, {len(b)} in the second")
+    ratios = {n: b[n] / a[n] - 1 for n in sorted(a.keys() & b.keys())}
+    if ratios:
+        far = [f"{n} {r:+.0%}" for n, r in ratios.items() if abs(r) > GATE]
+        low, middle, high = (f(ratios.values()) for f in (min, statistics.median, max))
+        print(
+            f"\nThe second half against the first: median {middle:+.1%}, from {low:+.1%} to "
+            f"{high:+.1%}. More than {GATE:.0%} apart: {'; '.join(far) if far else 'none'}."
+        )
     print("\n| entry | first half, us | second half |\n| --- | --- | --- |")
-    for name in sorted(n for n in a if n.startswith("BM_Proxy")):
-        print(f"| {name} | {a[name] / 1e3:.2f} | {b.get(name, float('nan')) / 1e3:.2f} |")
+    for name in sorted(n for n in a.keys() | b.keys() if n.startswith("BM_Proxy")):
+        cells = [f"{d[name] / 1e3:.2f}" if name in d else "-" for d in (a, b)]
+        print(f"| {name} | {' | '.join(cells)} |")
 
 
-def pairs(out: Path) -> None:
-    """Each pair's entries: the commit over its parent, per round, both halves."""
-    by_commit: dict[str, dict[tuple, dict[str, float]]] = defaultdict(dict)
+Rounds = dict[tuple[str, str], dict[str, float]]  # by half and round, an entry's time [ns]
+
+
+def pair_rounds(out: Path, faults: list[str]) -> dict[str, Rounds]:
+    """The pairs' files by commit."""
+    of: dict[str, Rounds] = defaultdict(dict)
     for path in sorted(out.glob("*-pair-*.json")):
         half, _, commit, r = path.stem.split("-")
-        by_commit[commit][half, r] = medians_of(path)
-    for commit, parent in (("9256e23", "8cb1ff7"), ("06640ca", "178a588")):
-        ours, theirs = by_commit.get(commit, {}), by_commit.get(parent, {})
+        of[commit][half, r] = bench_file(path, faults)
+    for commit, parent in PAIRS:
+        ours, theirs = (len(of.get(c, {})) for c in (commit, parent))
+        if ours != theirs or not ours:
+            faults.append(f"{commit} has {ours} rounds, its parent {parent} {theirs}")
+    return of
+
+
+def pairs(of: dict[str, Rounds]) -> None:
+    """Each pair's entries: the commit over its parent in every round that has both."""
+    for commit, parent in PAIRS:
+        ours, theirs = of.get(commit, {}), of.get(parent, {})
         ratios: dict[str, list[float]] = defaultdict(list)
         times: dict[str, list[tuple[float, float]]] = defaultdict(list)
         for key in ours.keys() & theirs.keys():
@@ -276,28 +449,43 @@ def pairs(out: Path) -> None:
                 times[name].append((theirs[key][name], ours[key][name]))
         if not ratios:
             continue
-        rounds = len(next(iter(ratios.values())))
-        print(f"\n### {commit} against its parent {parent}: {rounds} rounds")
-        print("\n| entry | parent, us | commit | median change | the rounds' range |")
-        print("| --- |" + " --- |" * 4)
+        print(f"\n### {commit} against its parent {parent}")
+        print("\n| entry | rounds | parent, us | commit | median change | the rounds' range |")
+        print("| --- |" + " --- |" * 5)
         for name, r in sorted(ratios.items()):
             before, after = (statistics.median(t[i] for t in times[name]) / 1e3 for i in (0, 1))
             print(
-                f"| {name} | {before:.2f} | {after:.2f} | {statistics.median(r):+.1%} | "
+                f"| {name} | {len(r)} | {before:.2f} | {after:.2f} | {statistics.median(r):+.1%} | "
                 f"{min(r):+.1%} to {max(r):+.1%} |"
             )
 
 
-def main() -> None:
-    out = Path(sys.argv[1])
-    suites(out)
-    pairs(out)
-    scaling(out, "scaling")
-    scaling(out, "float")
-    worst(out)
-    joins(out)
-    phases(out)
+# --------------------------------------------------------------------------- the whole
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1 or not Path(args[0]).is_dir():
+        print(f"usage: {Path(__file__).name} DIR/out", file=sys.stderr)
+        return 2
+    out = Path(args[0])
+    faults: list[str] = []
+    halves = [bench_file(out / f"{half}-suite.json", faults) for half in (1, 2)]
+    commits = pair_rounds(out, faults)
+    parts = {part: lines(out, part, faults) for part in PARTS}
+    for part, rows in parts.items():
+        faults += odd_runs(part, rows)
+    print("### what this night did not give, or gave otherwise than planned\n")
+    print("\n".join(f"- {f}" for f in faults) if faults else "Nothing.")
+    suites(*halves)
+    pairs(commits)
+    for part, rows in parts.items():
+        if rows and part in ("scaling", "float"):
+            scaling(rows, part)
+        elif rows:
+            {"worst": worst, "joins": joins, "phases": phases, "costs": costs}[part](rows)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
