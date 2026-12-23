@@ -257,8 +257,8 @@ because the tension still feels the bridge. This ADR does not depend on that ans
 
 ### 2.10 Retuning, and what must be remembered
 
-When a control moves the tension at rest, ADR-0013 (proposed) gives every partial its new pitch and keeps its mass. The force sits on top. Its
-weights and $c$ keep the values of plan time: a hundred cents move the factor of 2.5 by about 1% at 4 kHz, and $T_0$ is below 1% of $EA$.
+When a control moves the tension at rest, ADR-0013 (proposed) gives every partial its new pitch and keeps its mass. The force starts from that
+tension. Its weights belong to the pitch and follow at the same ticks, the change in $V$ booked. $c$ can stay: $T_0$ is below 1% of $EA$.
 
 New to remember are each string's last three tensions, whether it is loud and since when, and for each key the energy it is held to. A new
 plan takes them over, computes $S$ from the partials with its own weights and books the difference in $V$. (In the loop a partial is stored
@@ -530,7 +530,7 @@ membranes' item says "The stretch force gives the downward pitch glide …, with
 strings of ADR-0006" for "piano-string tension modulation", and its definition of done adds "ADR-0006's tests pass". The risk "Bass modal
 truncation" goes. The list of papers gains those named at the end of this ADR. **Tests:** T2, T3, T4, T6, T10 and T21 as section 10 words
 them, its four new rows with the next free numbers, and in T22 "the stretch force's weights: a small constant tension moves each partial's
-pitch as it moves the string's, within 1e-9 of the shift".
+pitch as it moves the string's, within 1e-9 of the shift (1e-5 with losses), after a control has moved it too".
 
 **Notes in older ADRs,** a sentence each that points here: ADR-0001 section 1 (a loud string's flows are not affine) · ADR-0002 6.5 to 6.7 (a
 loud key's small steps are run again at the bridge's answer instead of superposed; the bound on closing contacts uses the string's whole
