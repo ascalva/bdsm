@@ -203,21 +203,32 @@ the skin; seen from afar, that is where the air of a moving head breathes. Its o
 then it weighs as much as the outer air does on the head's first mode (`ball_place.txt`). The air close around the
 ball goes to and fro with it like a weight. The rest leaves as sound. For the engine that is a lump of air with a
 dashpot beside it, two numbers per head. It acts back on the head within the sample, as the air inside the drum does.
-Today the head's table holds the weight of the outer air on every mode; it gives up as much of it as the ball brings.
+Today the head's table holds the weight of the outer air on every mode. It gives up as much of it as the ball brings
+at that mode's own pitch, so the head keeps its pitches, within a fifth of a cent as a rule and within 1.6 for a very
+thin skin (`ball_pitch.txt`).
 
 What the ball breathes out is what the neighbours hear: weaker by the distance, later by exactly the time that sound
 needs from ball to ball, and a little duller, because a ball does not follow waves shorter than itself (A.3). The
 delay need not be a whole number of samples.
 
-So no head needs to know its neighbours. The plan checks two things. First, the balls must have room: every way from
-one to the next at least a sample long, no ball in another drum or behind it. Two heads that stand face to face
-closer than that have a gap between them instead of two balls. They breathe into one common ball in its middle, and
-their drums become one system; what the air in so narrow a gap weighs is for M7 to compute. Second, the air alone: a
-small matrix with one row per ball, at every frequency. If this air never gives energy, nothing that hangs on it can
-draw any, whatever the heads are, however they are tuned and however hard they are hit. In 1000 random kits of two to
-six drums with two heads each it held, but for a fifth of a millionth in 19 of them. With nine drums up to a fiftieth
-of a thousandth is missing, with sixteen about a thousandth (`air.txt` D, `../review3/big2.txt`). The plan takes that
-much off the coupling. With every way one sample too long it fails in all of 200 kits.
+So no head needs to know its neighbours. The plan does three things.
+
+- *It finds room for the balls.* Where something stands in front of a head, as a kick's shell stands under a tom, the
+  ball stands half-way to it, if that is nearer than 0.62 radii. Balls with less than one sample of way between them
+  become one ball in the middle. That is so for two heads that stand face to face less than about 1.8 radii apart,
+  and their drums then are one system.
+- *It sees that no table gives up more than it has.* What air weighs between two heads face to face depends on the
+  gap. If both push into it, each finds 13 times a lone head's air at a gap of a twentieth of the radius, and a
+  quarter more than a lone head's at 1.8 (`ball_gap.txt`). The common table of such a pair keeps this true weight
+  less the ball's. From a gap of 0.6 radii on the common ball is made larger, up to 0.44 of the radius, so that it
+  never brings more than there is.
+- *It checks the air alone,* a small matrix with one row per ball, at every frequency. If this air never gives
+  energy, nothing that hangs on it can draw any, whatever the heads are, however they are tuned and however hard they
+  are hit. In 1000 random kits of two to six drums with two heads each it held, but for a fifth of a millionth in 19
+  of them. With nine drums up to two ten-thousandths are missing, with twelve or sixteen up to four thousandths, and
+  in a small room crammed with drums turned any way up to two thousandths (`air.txt` D and F, `../review3/big2.txt`,
+  `../review4/b_rule.txt`). The plan takes that much off the coupling. With every way one sample too long the check
+  fails in all of 200 kits.
 
 | Two equal heads that move against each other: damping left, in % of what a head alone has (`air.txt` A) | Points in free air | By the rule; heads at rest, 100 and 200 cents higher | Each head's loss from a table made for the pair at rest: the same | From a table of the lone head |
 | --- | --- | --- | --- | --- |
@@ -467,7 +478,7 @@ change must have no more failed iterations than the computation it replaces, as 
 | S1 Valve | pitch and level of a reed on three tubes, without a lay and with one, within 1 cent and 0.1 dB of 768 kHz with the plan's $K$; the balance within $10^{-9}$; at most 6 iterations, or the retry of ADR-0001 5.4, and no failure in a million samples of random states |
 | S2 Friction | a bowed string at three forces with the plan's $K$, in windows of 20 ms from the state of a computation with 64 small steps: the error of the bridge's force 20 dB below it up to 5 kHz and 10 dB up to 20 kHz. Strokes that slow down and turn round: no held string is let go while the force would do, and no more than $10^{-12}$ of the peak energy is gained. The same bits on every run |
 | S3 Moving wall, wandering contact | the balance within $10^{-9}$ with the work of wall or hand booked; the depth equal to the distance of the two bodies to rounding |
-| S4 Delay | the air of 1000 random kits, with the coupling that the plan sets, has no negative resistance at any frequency; two equal heads with the stretch of ADR-0009, struck to 4 mm against each other, never hold more energy than at the start; the pitch of every mode of a head stays what its table says without the ball, within a cent; heads face to face, from 1 to 60 cm apart, gain nothing; three drums, and two modes per head: every motion dies away; the coupling refuses values above 1 |
+| S4 Delay | the air of 1000 random kits, with the coupling that the plan sets, has no negative resistance at any frequency; two equal heads with the stretch of ADR-0009, struck to 4 mm against each other, never hold more energy than at the start; the pitch of every mode of a head stays what its table says without the ball, within 2 cents; heads face to face, from 1 to 60 cm apart, and toms close above a kick gain nothing, and what each table keeps is positive; three drums, and two modes per head: every motion dies away; the coupling refuses values above 1 |
 | S5 Broad levels | the levels within 1.5 dB rms of their table up to its last resonance, for the ten bores of `review2b/`, the static part to $10^{-6}$, each mode passive, the sum's resistance positive up to half the sample rate; the poles unchanged bit for bit |
 | S6 Many contacts | the groups and the joint solution agree within $10^{-8}$ of the largest force on 600 contacts of wires and 130 along a rim; no sample needs more rounds than the plan allows; with the rounds cut off on purpose, no contact creates energy; the balance within $10^{-9}$; the same bits at 1 to 8 threads |
 | S7 Accuracy | on section 7's four scenes: the three changes that are as good pass in at least 95 of 100 sets of runs, coefficients three bits coarser in none; the product that is always rounded alike fails on the ring; a change that is ten times as far off in one run of ten passes in at most 5 of 100 sets |
@@ -557,7 +568,8 @@ are in question 1; 8 is question 2, 9 is in question 4, 10 is M9's, 11 is questi
 | Friction that holds on the mean of the step | the force swings from step to step for ever (2.3) |
 | Friction smoothed near zero slip, so that it has no jump | the string never sticks, it creeps; and the slope there must be steep, which needs still smaller steps |
 | Each drum's loss to the air from a table | made for the lone drum, 4% of 6000 pairs gain energy at rest; made for the kit, none at rest, but 40% when both heads sound up to 300 cents higher, as loud ones do (`delays.txt`, `air.txt` B) |
-| Two heads too close for two balls: leave them deaf to each other | with seven other drums around, the air then gives energy, and all coupling would have to come down by half (`air.txt` D) |
+| Two heads too close for two balls: leave them deaf to each other | with other drums around, the air then gives energy, and all coupling would have to come down by half (`air.txt` F) |
+| One ball of the same size for any two heads face to face, whatever the gap | 14-inch heads 1.8 radii apart would sound up to 223 cents sharp or 153 flat (`../review4/b_face.txt`) |
 | Double the sample rate instead of fitting levels | the trumpet's top octave would still be 4 dB off (survey) |
 | All contacts as one system, sparse | as exact; more code, an order of elimination that depends on which contacts are closed |
 | Energy quadratized, so that contacts need no iteration | a fixed cost, but another energy than the one that is audited, and less accurate for stiff contacts (survey) |
@@ -616,9 +628,12 @@ is the way itself, and the plan computes the matrix in just this form. What reac
 pass on. All modes of a head add up their volume velocities to one $U$, so the ball puts the load
 $\rho\,\mathbf S\mathbf S^\mathsf T/4\pi e$ on them, $S_n$ the volume that mode $n$ moves. For $e = 0.275a$ that is
 the outer air's whole load on the first mode of a closed drum, $0.53\,\rho a^3$ with its shape 1 in the middle, and
-half of that on the second. The head's table is made with the skin's mass and the rest of the load. Together they
-stay positive, 0.6 of the skin's mass at the least, for a thin skin of 26 inches (`ball_place.txt`). The check is a
-proof only if no way is negative: sound that arrives before it has left can gain energy though the matrix looks right
+half of the outer air's load on the second mode. At the wave number $k$ the ball weighs only $1/(1 + (ke)^2)$ of
+this, because its resistance takes over. So the head's table is made with the skin's mass and the whole load less
+$\rho S_iS_j/4\pi e$ over $\sqrt{1 + (k_ie)^2}\sqrt{1 + (k_je)^2}$, each mode at its own pitch. What it keeps stays
+positive: of the skin's mass at least 0.85 for a common 14-inch head, 0.5 for one of a third of its thickness, 0.08
+for a skin of 26 inches as thin as that (`ball_pitch.txt` B, forty modes). The check is a proof only if no way is
+negative: sound that arrives before it has left can gain energy though the matrix looks right
 (`../review3/facing.txt`). The ball is one more part at the port that the drum's cavity uses too, so it adds no
 unknown.
 
