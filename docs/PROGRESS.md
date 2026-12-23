@@ -217,6 +217,60 @@ does not have, for M7's and M9's ADRs to build on. None of the piano's notes cha
 - Numbers: a reed on three tubes within 0.2 cent of 768 kHz (one sample late: 1 to 11 cents); of 6000 pairs of drums, at rest and loud, none
   gains energy (with losses from tables 40% of the loud ones do); 1200 contacts in 7 rounds, 13 at most.
 
+### ADR-0012 (accepted 2026-12-23): a better soundboard for live playing
+
+[docs/adr/0012-live-board.md](adr/0012-live-board.md): a third soundboard, between the simplified one that
+plays live today and the full one of ADR-0004, which is too slow to play. You approved it on 2026-12-23,
+all six questions as recommended: "and i approve the remaining questions you had". It is a design; nothing
+in it is built. Branch `adr/0012`, from `main`. The evidence is in that worktree's `artifacts/adr0012/`
+(gitignored); its `INDEX.md` names the script behind every number.
+
+- **What it is.** Below 10 kHz it keeps every mode of the full board, with its exact frequency and decay. The
+  bridge's motion is carried by 140 shared points, and each string reads the smooth curve between them at its
+  own place. Above 10 kHz each key gets 32 modes of its own that stand for the sum of the many. Together that
+  is 9% of the full board's arithmetic.
+- **How close it is** to the full board made from the same table: below 10 kHz a partial's decay time is typically
+  right to 1% (95 of 100 to 5%), a third octave's level to 0.4 dB, and the pedal's halo to 0.2 dB. The simplified
+  board misses by 47 to 63%, by 1.7 to 6 dB and by up to 39 dB.
+- **What it costs.** A prototype outside the engine takes 17.3 and 18.5 µs a sample (of 20.8) on seven cores of
+  a busy M2 Pro, and 16.2 and 15.9 on four cores with the simplified board. The strings of the whole piano are
+  still too slow for either; with the fastest ones tried so far the live board would miss its limit by 2 to 3 µs
+  (an estimate). The full board can never run live on this Mac: its modes need 418 billion multiply-adds a
+  second, and all eight performance cores make at most 170.
+- **The answers.** (1) The live board is an approximation made for live playing. The full board stays the
+  reference and the offline default, the simplified board the lighter choice. (2) The thick plate, from the full
+  board's table. (3) A string may hang on up to four shared points and on its key's own modes, which changes the
+  port contract of ADR-0001 3.4. (4) New projects start with the simplified board; once the live one has passed
+  its tests, you decide with the measurements whether it becomes the default. (5) It is built in M3 after P4, in
+  two halves. The table tool comes with the full board, whose work has begun; the half that serves only live
+  playing waits until the strings are fast enough. M3 is complete without it. (6) New data, next point.
+- **New data for every board and string (question 6),** until ADR-0010 computes a real board: the plate seven
+  times as stiff in bending at the same weight, and a quarter of the strings' own loss `b1`. You: "on the prelude,
+  today then new, the second newer version sounds significantly better to my ears". They reach `main` in one change
+  of their own (`m3/piano-data`), together with every reference. Until then figures say which data they use; the
+  ones above are the old data's.
+- **DESIGN.md amended** in the acceptance commit with the ADR's Appendix B: L228 and L230 (the three boards), L229
+  (the stand-in's plate is seven times as stiff as spruce; a minor change, approved under your permission of that day), L547
+  and T5 (a second group of workers has a wake of its own), L552 (how the live board's sums and its second group of
+  threads stay exact), T23 (Live board) after T22, the M3 row, and four lines that had been out of date since
+  ADR-0004: L163, L191, L203 and L661.
+- **Older ADRs amended** by dated notes: ADR-0001 3.4; ADR-0003 1.1, 2.1, 2.2, 4.1 to 4.3, 4.10, 5.3, 5.5, 5.7, 8,
+  9.1, 12 and 15.3; ADR-0004 1.1, 1.2, 2, 4.6, 5.3, 6.10, 10, 11 and 12 (Q6); ADR-0005 4.3.
+- **Not changed yet.** CLAUDE.md's sentence on waking workers, and its copy in DESIGN.md (L732), change only when
+  the second group of threads is built; you will be asked for the exact wording then. The two corrections of the
+  full board's spring that this ADR found (DESIGN.md L71, ADR-0004 3.3, ADR-0005 5.4 and risk 12) come with the
+  full board's own work.
+- **Checked** in three rounds by eight reviewers (physics, numerics, numbers against their logs, a reader), whose
+  findings and what became of them are in `artifacts/adr0012/review/`. Then the papers behind question 6 were read,
+  and the boards compared note by note with two real pianos.
+- **Renders to listen to:** `artifacts/adr0012/renders/listen/` (C2, C4, C6, C7, C8 and a chord with the pedal, each
+  on the simplified, the live and the full board, with spectrograms; `README.md` has the numbers) and its folder
+  `data/` (five notes and a chord with the old and the new data). In the worktree of `m3/piano-data`,
+  `artifacts/m3/piano/adr0012/passage_today.wav` and `passage_proposed.wav`: the first eleven bars of Bach's Prelude
+  in C with both sets of data.
+- Tests, on this branch with `main` f335858 in it: `ctest --preset dev` 973/973 (one of them skipped),
+  `uv run pytest` 904 passed and 5 skipped. Docs only, so no benchmark.
+
 ### ADR-0005 (accepted 2026-12-07): modes driven away from their poles
 
 [docs/adr/0005-modes-away-from-poles.md](adr/0005-modes-away-from-poles.md): what a pole-matched

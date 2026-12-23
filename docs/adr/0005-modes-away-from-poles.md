@@ -897,6 +897,8 @@ C2-C8, computed from `theory/out/p4_bending_tails.json` A. The loss range at 44.
   static compliance and $C_\text{res}$ 0.01-8.9%; the MA-R spring is indefinite there too (16 of
   32), so MA-R+ applies (`engine/out/static_correction.txt`). The segments leave the board's path
   when ADR-0004 Q1's ports land.
+- **Amended 2026-12-23: the live board.** There the spring's share above 10 kHz is carried by the give
+  modes (ADR-0012 3.3).
 
 ### 4.4 The board's in-plane modes and ADR-0004 Q8
 

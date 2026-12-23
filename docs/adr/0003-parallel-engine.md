@@ -53,7 +53,8 @@
   budget table's text still comes back to you, with A8's values. Nothing here is built.
 - Amended on 2026-12-23 by ADR-0014, ADR-0015 and ADR-0016: dated notes in 2.1 (the accuracy
   gate), 4.5, 4.6, 4.8, 5.2 (`retire`), 9.1 (P4), questions 2 (e) and 10, and 15.2 (requirement 2).
-- Date: 2026-12-06; updated and accepted 2026-12-07
+- Date: 2026-12-06; updated and accepted 2026-12-07; amended 2026-12-23 by ADR-0012, for its live board: notes in
+  1.1, 2.1, 2.2, 4.1 to 4.3, 4.10, 5.3, 5.5, 5.7, 8, 9.1, 12 and 15.3
 - Scope: what "exact" means for results across thread counts and SIMD paths; the measured
   starting point and serial fraction; the exact parallel formulation of the per-sample loop
   (partition, synchronization, fixed-order reductions, the per-key work, the contact Newton,
@@ -229,14 +230,17 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   inside a cluster (DESIGN.md L70, L146), no iteration where today's solve is direct, no
   reduced precision, no state left stale to save time. Parallel results equal serial ones
   bit for bit (section 2). A change of rounding (Level 1) lands only once it is shown at
-  least as accurate as what it replaces (2.1, your condition of 2026-12-07).
+  least as accurate as what it replaces (2.1, your condition of 2026-12-07). **Amended
+  2026-12-23:** one exception, made for live playing: ADR-0012's live board, which you
+  approved as an approximation of the full board.
 - **Offline what does not change, live what reacts, performance always** (your decisions of
   2026-12-06, PROGRESS.md open question 22). Tables that do not change while playing are
   computed offline; everything that reacts to the player runs live, the body's coupling at
   the bridge included. The live parts are built to run in real time and the optimization
   work is never deferred: it is M3 work (section 9), not M11's. A part that does not fit yet
   renders offline in pmrender with the bits a live run would give (5.7) while that work
-  continues. Nothing is simplified upfront.
+  continues. Nothing is simplified upfront. **Amended 2026-12-23:** the live board of ADR-0012
+  is an addition for live playing. The full board stays the reference and is built all the same.
 
 ### 1.2 Summary
 
@@ -419,7 +423,10 @@ active lists of 4.4, the sub-stepping passes of 4.6 and the SIMD changes of 6.3 
 but for the negated columns and four-slot padding, which are bit-identical up to the sign of
 zero (Level 1, approved on 2026-12-13: 6.3); S3 (4.3), the bordered step (4.5) and the resync
 of Q11 are Level 1, and the multi-sample forms of 4.10 are worse. The thread count never
-selects an arithmetic path.
+selects an arithmetic path. **Amended 2026-12-23:** the live board's blocks (ADR-0012 6.1) are a
+multi-sample form of its own. They change rounding only, and are held over one second to $10^{-11}$
+of each quantity's peak (contact forces $10^{-9}$) against double-double instead of the gate's
+comparison, because there is no older computation to compare with.
 
 Today's step stays in the test binaries as a frozen reference (`ReferenceCluster`) until A8,
 so the claim stays checkable after P3 replaces the step (7.3). Skipped work must write the
@@ -564,7 +571,10 @@ their kind. Level-0 work needs no gate: it changes no bit.
   a cluster, iteration to a tolerance where today's solve is direct (waveform relaxation,
   Jacobi or Gauss-Seidel across strings, Parareal, asynchronous relaxation), state left
   stale to skip work (an idle contact's frozen compression, 4.4), reduced precision,
-  fast-math, truncated or reduced-order models.
+  fast-math, truncated or reduced-order models. **Amended 2026-12-23:** except ADR-0012's live
+  board: a reduced-order form of the full board, made for live playing, offline only when asked
+  for by name, and never a test's reference. Its look-ahead is not a lag: every force acts in its
+  own sample.
 
 ### 2.2 The rule that gives Level 0
 
@@ -582,6 +592,10 @@ contact, the board) or a reduction with a source order (`math/`, finding 2):
 | a contact's rate | its row's ports in term order (`row_dot`) |
 | audited sums (audited builds) | the strings' bank audits (dissipation, external and gross work) in string order; then the banks' audits in bank order; then per string, in string order, the dashpot dissipation, the gross-work term and the constraint-mode external work; then the junctions in junction order; then the contacts in contact order |
 | the cluster's energy (T3, before and after each sample) | the strings in string order, then the banks, then the junctions and contacts |
+
+**Amended 2026-12-23 (ADR-0012).** On the live board the first two rows read: eight groups of strings
+fixed by the plan, each group's strings in string order, the groups in group order; the pass's pieces
+in piece order.
 
 A schedule is Level 0 when each of these reductions runs as one chain in its source order,
 in practice whole on one thread. Items may be computed by any thread. Two consecutive phases
@@ -1175,11 +1189,15 @@ $(\hat Ge_S)_h = \sum_{s\in h} w_s\sum_i G_{si}e_{si}$. So:
 The contacts have the same shape one level up (4.5): their Schur complement $B$ is block
 diagonal by key plus a low-rank coupling through the touched host rows.
 
+**Amended 2026-12-23 (ADR-0012).** On the live board a string hangs on up to four rows with weights
+$W_{sj}$ and on its key's local modes; $Z_H$ becomes the matrix $W^{\mathsf T}Z'W$ (ADR-0012 A.1).
+
 ### 4.2 Partition: rows and owners
 
 - **The unit is the row** (segment × axis, 32 rows). Each row is owned whole by one
   participant in a sample; its strings' items and its two chains are computed there. By 2.2
-  this is Level 0 for every assignment.
+  this is Level 0 for every assignment. **Amended 2026-12-23:** on the live board the units are the
+  groups of strings and strips of rows (ADR-0012 A.4).
 - **Strings ordered by row.** The plan orders strings by row, keeping their order within
   each row. Each row's chains keep their order, so the result is unchanged; each row becomes
   one or two contiguous runs of the contiguous-mode layout (damped and undamped strings).
@@ -1427,6 +1445,9 @@ Names are settled in code review; R1, R1b, R3, B4a, B4b, R5, G0 and G6 name the 
   so the two give the same bits, and S2 needs the move (P4). Every contact's tail runs serially on the
   solver participant, not the idle ones as per-contact items of the next fork (S1's step 1): telling
   idle from live needs P2's live set, and P4 makes the idle tails units.
+
+**Amended 2026-12-23: the live board** (ADR-0012 6.2 and A.4). Three joins under S1, one barrier and
+three events under S2, and a second group of participants that runs the board one block ahead.
 
 ### 4.4 The serial path, made smaller exactly
 
@@ -1691,6 +1712,10 @@ modes, 4 rows, a 40-mode board, 1280 samples; `math/outputs/multisample.out`):
 Both are Level 1 at best and cost more work than the synchronizations they save
 (0.1-0.7 µs measured). Revisit look-ahead only if big chords' contact solves dominate after
 4.4 and 4.5.
+
+**Amended 2026-12-23.** That holds for the strings. For the live board a block form pays, for another
+reason: the board's tables are read once in four samples, and its work moves to other cores
+(ADR-0012 6.1).
 
 ---
 
@@ -2058,7 +2083,8 @@ once more per block id (item (j)).
   and later (one `__ulock` call, measured the same as `os_sync`, 3.7), `WaitOnAddress` in
   MSVC's library, a futex in libstdc++. One call per block on every OS, no Mach semaphores.
   **Waking:** the audio thread wakes parked workers at most once per block, in
-  `begin_block()` (5.8).
+  `begin_block()` (5.8). **Amended 2026-12-23:** once per group of workers: with the live board
+  a second time, for the board's group, one or two samples after the first (ADR-0012 6.2, 7.1).
 - **Never** a mutex or condition variable on the audio path (JUCE's `AudioWorkgroupDemo`
   uses both, and RealtimeSanitizer flags `pthread_mutex_lock` and `pthread_cond_signal`).
 
@@ -2114,9 +2140,14 @@ that has not claimed work**, implemented by the protocol of 5.2.
   serial contact solve; the adaptation sees only PM's own blocks, not the delay it causes
   other tracks sharing the deadline. Section 13 (Q5) presents these costs, with "Off" as the
   conservative default; you approved Auto on macOS and Off on Windows on 2026-12-07.
+  **Amended 2026-12-23:** the caps hold per group: the live board (ADR-0012) has two, each on a
+  core cluster of its own. With three threads for the board one core of the chip stays free; with
+  four, which today's plate and ADR-0007's four microphones need, none.
 - **More than one cluster** only where a quiet machine shows that a larger scene, or a
   schedule with fewer synchronizations, gains from it (M-series Max and Ultra chips have more
-  clusters). Not in M3's defaults.
+  clusters). Not in M3's defaults. **Amended 2026-12-23:** the live board is such a scene (ADR-0012
+  7.1): on one cluster it does not fit into a sample, on two it does. It is never chosen without
+  the player's setting.
 - **Never efficiency cores:** real-time policy plus a workgroup kept workers off them in all
   286 measured runs, and in this revision's 8 (3.7).
 - **When a preference change applies:** workers are created at `prepare()`; the user's
@@ -2250,7 +2281,8 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   runs every job kind with no real-time cap, tick work that takes longer
   than its tick included (section 15, requirements 2, 6 and 13). Offline is where such a
   scene runs while the work goes on, not where it stops: the live parts are built for real
-  time.
+  time. **Amended 2026-12-23:** the live board of ADR-0012 is your exception, beside the full model
+  and not instead of it. An offline bounce gives a live run's bits when it is set to "as played".
 - **The plugin's offline bounces** (`isNonRealtime()`) use the spin-then-park policy with
   non-real-time workers (5.6); workers park every block (5.3), and the output is identical to
   a real-time render.
@@ -2751,7 +2783,8 @@ estimated mean time.
 are targets for the optimization work, which is never deferred; they are never a reason to
 simplify the model. A scenario that misses them renders offline (5.7) until that work makes
 it fit, and the live, reactive parts are built to meet them. A8 reports every scenario in the
-form above, the ones that do not fit yet included, with what they miss by.
+form above, the ones that do not fit yet included, with what they miss by. **Amended 2026-12-23:**
+the live board of ADR-0012 is your exception, beside the full model and not instead of it.
 
 ---
 
@@ -2811,7 +2844,8 @@ and Q10's bordered step if A5 chooses it). With the full board they are needed i
 rows at 4 participants the 8-key ff chord's contact samples need 126-146% of the period with
 L0 and 104-127% with A or B (section 10). A scene that does not fit in real time yet renders
 offline in pmrender with the same bits while that work continues (5.7), in M3 and after it,
-until the scene fits. Nothing in the model is simplified to fit.
+until the scene fits. Nothing in the model is simplified to fit. **Amended 2026-12-23:** the live
+board of ADR-0012 is your exception, beside the full model and not instead of it.
 
 ### 9.2 What changes in A4-A9
 
@@ -3148,7 +3182,7 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
 
 | Alternative | Why not | Evidence |
 | --- | --- | --- |
-| A one-sample or one-block lag between threads; splitting the cluster into sub-clusters | A unit delay inside a cluster changes the physics (DESIGN.md L146); the bridge's rocking makes $Y_H$ dense, so sub-clusters would need it | DESIGN.md, ADR-0002 §4 |
+| A one-sample or one-block lag between threads; splitting the cluster into sub-clusters | A unit delay inside a cluster changes the physics (DESIGN.md L146); the bridge's rocking makes $Y_H$ dense, so sub-clusters would need it. Amended 2026-12-23: rejected for the strings' step; ADR-0012's board group runs ahead of the strings, but is not a lag | DESIGN.md, ADR-0002 §4 |
 | Waveform relaxation, Jacobi or Gauss-Seidel across strings, Parareal, asynchronous relaxation | Iterative: equal to the direct solve only in the limit, with extra full passes and several synchronizations per sample | `math/` |
 | A per-key Newton with lagged cross-key terms | You chose one joint Newton (ADR-0002 Q11); it would lag terms inside the cluster | ADR-0002 §11 |
 | Freezing an idle contact's compression (the first draft's active list) | State left stale: 7.3-10.2% of the board's output after a restrike of a ringing, detuned key | `review-correctness/out/p2skip.txt` |
@@ -3160,7 +3194,7 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
 | Self-timed workers as the default | 15-73% of blocks missed with 25% callback jitter; kept as an option for hosts with a regular cadence | `threads/` |
 | Mach semaphores for parking | One `semaphore_signal` per parked worker breaks "one call per block"; the C++ atomic wait costs the same as `os_sync` with one call | `host/data/summary_all.txt` |
 | Task parallelism only, the cluster single-threaded | At most about 0.9 µs gained (the output path), about 4% | `profile/` |
-| 5-8 threads across both clusters by default | Slower than 4 on this scene (cross-cluster synchronization about 3×) | `threads/`, `math/` |
+| 5-8 threads across both clusters by default | Slower than 4 on this scene (cross-cluster synchronization about 3×). Amended 2026-12-23: rejected for the strings' step; ADR-0012's board group meets the strings twice a sample instead of three times | `threads/`, `math/` |
 | A static gang without the elastic rule | Collapses when a participant is descheduled; deadlocks under a host pool that serializes | `host/` |
 | Partition by key with two-level row sums | Level 1, and rows balance to 1.03 up to 12 participants | `profile/` |
 | A third-party SIMD library | Unfused multiply-add on some targets, or not available on Apple libc++ or arm64 | 6.2 |
@@ -3168,7 +3202,7 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
 | Explicit SIMD of today's layout for speed alone | At most 5% on arm64 | 6.1 |
 | Vectorizing the per-string double terms across strings | No gain: control flow and indirection | 6.1 |
 | `juce::Thread::startRealtimeThread` on Windows; JUCE's workgroup demo pattern; the libdispatch TLS key or the AudioToolbox SPI for VST3 | Raises the host's priority class; a mutex and condition variable on the audio path; private and fragile | `host/data/juce_evidence.txt`, `sources.txt` |
-| Multi-sample closed forms (look-ahead, block superposition) | More work than the synchronizations they save; superposition breaks the no-drift invariant at rounding level | 4.10 |
+| Multi-sample closed forms (look-ahead, block superposition) | More work than the synchronizations they save; superposition breaks the no-drift invariant at rounding level. Amended 2026-12-23: rejected for the strings' step; the blocks of ADR-0012's board group save reads of the board's tables | 4.10 |
 
 ---
 
@@ -4253,7 +4287,7 @@ How to read the requirements:
   padded to 128 bytes. P1 and P4 measure 5-8 participants with the full board on a quiet
   machine.
 - *Kept possible:* more than one cluster by default (the plugin in M11; pmrender may use it
-  before, 5.7).
+  before, 5.7). **Amended 2026-12-23:** ADR-0012's live board uses two.
 
 **13. Offline.**
 

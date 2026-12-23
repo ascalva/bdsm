@@ -10,7 +10,7 @@
   the decisions on its open questions.
 - Amended on 2026-12-23 by ADR-0013, ADR-0014, ADR-0015 and ADR-0016: dated notes in sections 1,
   3.3, 3.4, 5.4 and 6. What they describe is not built yet.
-- Date: 2026-11-29
+- Date: 2026-11-29; 3.4 amended 2026-12-23 by ADR-0012 (a string on several ports)
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
 - Source of truth: docs/DESIGN.md, sections "Numerical core contract" and "Piano assembly"
@@ -482,6 +482,11 @@ times, so $\delta_s = w_s \Delta_h$ with $\Delta_h = f_h^+ - f_h$, and the host 
 effort $-w_s\bar R_s$. (Vertical polarization $w = 1$; horizontal $w = \sqrt{\kappa_h}$,
 section 5.2.)
 
+**Amended 2026-12-23 (ADR-0012).** On the live board a string hangs on up to four ports and on its
+key's local modes: $v_{b,s} = \sum_j W_{sj} f_j + (L\ell)_s$, and port $j$ receives
+$-\sum_s W_{sj}\bar R_s$ (ADR-0012 A.1). The invariant and the solve keep their form with $W$ in place
+of $w$.
+
 **Establishing the invariant (amended after the M2 review).** Each step keeps
 $v_{b,s} = w_s f_{h(s)}$: the boundary moves to the host port's actual end-of-step velocity.
 Nothing in a step establishes it. `Cluster::prepare()` and `Cluster::sync_boundaries()` set
@@ -526,7 +531,8 @@ belongs to the plan. Neither tensions nor dampers change it while the plan runs.
 
 **Energy across the attachment.** The host gains $-T w_s \bar R_s \bar f_h$ and the
 string gains $T\bar R_s \bar v_b = T \bar R_s w_s \bar f_h$: they cancel exactly, so the
-attachment is lossless by construction.
+attachment is lossless by construction. **Amended 2026-12-23 (ADR-0012):** with several ports they
+cancel to rounding.
 
 ### 3.5 Effective admittance at solver ports
 
