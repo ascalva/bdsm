@@ -69,7 +69,10 @@ double physical_decay(const StringPhysics& s, int n, double f_hz) noexcept {
                           (s.density_kg_m3 * kSteelHeatJPerKgK);
   const double heat = strength * w * tau / (1.0 + w * tau * (w * tau));
   const double winding = s.winding_mass_kg_m > 0.0 ? s.loss_winding * (1.0 - share) : 0.0;
-  return drag / (2.0 * string_mu(s)) + 0.5 * w * (share * (s.loss_bending + heat) + 1.0 / s.loss_q + winding);
+  // What holds the ends takes power as a bridge does, with the conductance omega e of a lossy spring.
+  const double ends = w * s.loss_ends_m_n * (s.tension_n / s.length_m) * (1.0 + bn);
+  return drag / (2.0 * string_mu(s)) +
+         0.5 * w * (share * (s.loss_bending + heat) + 1.0 / s.loss_q + winding) + ends;
 }
 
 }  // namespace
@@ -214,8 +217,9 @@ bool string_physics_valid(const StringPhysics& s) noexcept {
          finite_positive(s.tension_n) && finite_at_least(s.winding_mass_kg_m, 0.0) &&
          finite_at_least(s.b1, 0.0) && finite_at_least(s.b2, 0.0) && s.max_freq_hz > 0.0 &&
          s.max_modes >= 1 && finite_positive(string_mu(s)) &&
-         (!s.loss_law || (s.density_kg_m3 > 0.0 && finite_positive(s.loss_q) &&
-                          finite_at_least(s.loss_bending, 0.0) && finite_at_least(s.loss_winding, 0.0)));
+         (!s.loss_law ||
+          (s.density_kg_m3 > 0.0 && finite_positive(s.loss_q) && finite_at_least(s.loss_bending, 0.0) &&
+           finite_at_least(s.loss_winding, 0.0) && finite_at_least(s.loss_ends_m_n, 0.0)));
 }
 
 }  // namespace pm

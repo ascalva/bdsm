@@ -33,7 +33,8 @@
 // defaults use) on every segment, n the general orthotropic modal
 // density; R_h = R_v / kappa_hb with kappa_hb = s_r^2 l_k^2 k_h(f_N)^2 / 2, k_h the free
 // bending wavenumber along h_k at the modal cap f_N. The element (k_c, m_c, its design) is
-// the bridge's, not the board's.
+// the bridge's, not the board's. R is the smooth plate's; the piano's bridge takes three times
+// as much (kStandinHighBandScale says why).
 //
 // FDN (5.7, B21): the board's modal density n [1/Hz], loss factor eta and cap f_N set the
 // high-band FDN (total delay n fs, T60(f) = 2.2 / (eta f)).
@@ -51,7 +52,7 @@
 //
 // Generation allocates nothing: board_standin_alloc sizes the description from an arena at
 // plan time, and board_standin_generate fills it, also off the plan thread for a spec with no
-// more modes than the capacity (BM_BoardStandinGenerate: 176 us on the M2 Pro, a quarter of a
+// more modes than the capacity (BM_BoardStandinGenerate: 0.1 ms on the M2 Pro, a sixth of a
 // 32-sample control tick at 48 kHz, so a control-rate morph must spread it over ticks).
 // tools/pmtools/fem/board_standin.py is its Python reference.
 
@@ -69,6 +70,18 @@ namespace pm {
 inline constexpr int kBoardLowestNote = 21;    ///< A0
 inline constexpr int kBoardHighestNote = 108;  ///< C8
 inline constexpr int kBoardKeys = kBoardHighestNote - kBoardLowestNote + 1;
+
+/// How many times the smooth plate's resistance 4 M / n the bridge has above the board's modes, on every
+/// segment and axis: what default_piano_spec and default_bridge_key put in HighBandRules::resistance_scale.
+///
+/// With the plate's own (1) the board took two to three times too much from the partials above 1.5 kHz, since
+/// a real bridge gives way less up there than an endless smooth plate: its own stiffness and mass and the
+/// ribs hold it. Three times as much lets them last about as long as in recorded single notes of a grand.
+/// Medians in dB/s over the partials of loud notes from C3 to E5 that stand out of the recordings' noise:
+/// 1.6 to 3.2 kHz 9.9 (the recorded grand 10.4, with 1 12.4); to 5 kHz 16.2 (15.5, 20.9); to 9 kHz 24.0
+/// (23.8, 33.0). Measured 2026-12-23, and decided by the owner that day. It stands in for what this board
+/// leaves out, so it goes when the full board comes, whose modes carry the bridge themselves (ADR-0004).
+inline constexpr double kStandinHighBandScale = 3.0;
 
 struct BridgeLayoutSpec {
   static constexpr int kMaxSegments = ModalBank<double>::kMaxPorts / 2;  ///< two ports each

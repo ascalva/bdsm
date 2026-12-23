@@ -2,8 +2,9 @@
 // OBJECT:    piano_strings.hpp's functions but configure_piano_string (a template): the rows' storage, the
 //            checks, and the stiff string's numbers written into a row.
 // INVARIANT: PianoStringTable::init carves exactly required_bytes(); make_piano_string writes the expressions
-//            configure_string_modes, configure_cb_string and set_span_port evaluate, operation for operation,
-//            so a string built from the row has their bits; nothing here allocates but init, from the arena.
+//            configure_string_modes, configure_cb_string, set_span_port and (for the damper)
+//            set_loss_span_port evaluate, operation for operation, so a string built from the row has their
+//            bits; nothing here allocates but init, from the arena.
 // ENFORCED:  test: test_piano.cpp's "a string built from its table row is the formulas' string, bit for bit"
 //            and "a string row that is not a string is refused".
 // SEE:       piano_strings.hpp (what each number is); string_modes.hpp (the formulas).

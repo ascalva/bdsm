@@ -65,13 +65,22 @@ the grain make up for that. Here they are smeared: rib, a factor, multiplies D_y
 mass per area, as if they were spread evenly over the plate, because a closed form needs a uniform
 one.
 
+Seven times as stiff. The three moduli, E_x, E_y and G_xy, are seven times those of spruce, while
+the density stays the wood's. With plain spruce this plate has 227 modes below 1.5 kHz, about three
+times as many per hertz as were counted on an upright's board, and it gives way too easily: the
+bridge meets 410 kg/s on average from 100 Hz to 1 kHz where about 1000 was measured. Two things are
+to blame. A grand's board fills only about two thirds of this rectangle, and its ribs make it some
+90 times stiffer across the grain than the bare panel, where rib says 10. One factor on the moduli
+makes up for both; it was chosen by these measurements and by ear (ADR-0012, question 6,
+2026-12-23), and a computed board replaces it one day (ADR-0010).
+
 The crown. A soundboard is slightly domed, and a dome cannot be pressed in without stretching. For a
 shallow spherical cap of radius R_c [m] that adds the same amount to the omega^2 of every mode,
 
     omega_c^2 = E_c h / (rho h R_c^2)    (E_c the modulus of that stretching [Pa]),
 
 exactly for an isotropic cap, whose modes stay products of sines, and as an estimate here. It
-matters for the lowest modes only: with the default 20 m the first one rises from 9.1 to 36.4 Hz.
+matters for the lowest modes only: with the default 20 m the first one rises from 24.0 to 42.7 Hz.
 
 The modes
 ---------
@@ -82,7 +91,7 @@ On simple supports (no deflection and no bending moment along the edges) the mod
 
 with omega = 2 pi f in rad/s. Each has the modal mass rho h int int phi^2 dx dy = M / 4 [kg] and the
 decay rate sigma = eta omega / 2 [1/s], eta the wood's loss factor. All modes up to max_freq_hz, f_N
-in the formulas (1.5 kHz), are kept, sorted by (frequency, i, j): 227 with the default values.
+in the formulas (1.5 kHz), are kept, sorted by (frequency, i, j): 81 with the default values.
 
 The board's motion is w = sum_n phi_n q_n(t), and every mode is an oscillator of its own, which the
 force e_p [N] at a port p drives through the weight w_pn, the mode's deflection there:
@@ -121,8 +130,8 @@ bridge's cap, a lever arm l_k [m] away from the board's mid-plane, halfway throu
 where the board tilts, the bridge tilts with it and carries its cap sideways. s_r scales the rocking
 (1 by default). Both integrals are exact, one straight piece of the line at a time (piece_averages).
 
-Why an average and not the value at one point. At 1.5 kHz the waves in this board are 0.18 to 0.22 m
-long, and a segment is 0.13 to 0.14 m, more than half a wave: the deflection can change its sign
+Why an average and not the value at one point. At 1.5 kHz the waves in this board are 0.30 to 0.36 m
+long, and a segment is 0.13 to 0.14 m, not far from half a wave: the deflection can change its sign
 under one segment. A segment that moves as one piece takes the mean.
 
 The frame, which fixes the signs. x runs along the strings (agraffe to bridge), y across them from
@@ -162,7 +171,9 @@ its horizontal axis, where
 k_h is the wavenumber of a free bending wave along h_k (theta_h is the angle of h_k from x), and
 kappa_hb the ratio of the horizontal to the vertical mobility that rocking has on an endless plate
 with waves of that length. Taken at f_N, it lets the element go on where the rocking of the modes
-ends. The element has a spring and a mass too, which core/include/pm/assemblies/bridge.hpp adds;
+ends. (The piano's elements have three times both resistances, since a grand's bridge gives way less
+up there than this plate: kStandinHighBandScale in core/include/pm/assemblies/board_standin.hpp.)
+The element has a spring and a mass too, which core/include/pm/assemblies/bridge.hpp adds;
 element_mobility and element_mass compute with them for the checks.
 
 Radiation
@@ -238,9 +249,9 @@ class PlateSpec:
     width_y_m: float = 1.45  # across
     thickness_m: float = 0.009  # h
     density_kg_m3: float = 430.0  # of the wood, without the ribs
-    youngs_x_pa: float = 11.0e9  # E_L
-    youngs_y_pa: float = 0.8e9  # E_R
-    shear_xy_pa: float = 0.7e9  # G_LR (literature scale; DESIGN.md gives none)
+    youngs_x_pa: float = 77.0e9  # E_L: 7 x spruce's 11 GPa (overview, "Seven times as stiff")
+    youngs_y_pa: float = 5.6e9  # E_R: 7 x 0.8 GPa
+    shear_xy_pa: float = 4.9e9  # G_LR: 7 x 0.7 GPa (literature scale; DESIGN.md gives none)
     poisson_xy: float = 0.37  # nu_LR (literature scale)
     rib_stiffness_factor: float = 10.0  # D_y multiplier
     rib_mass_factor: float = 1.3  # rho h multiplier
@@ -709,7 +720,7 @@ def radiation_weights(
 class Board:
     """The finished description: the arrays that the C++ generator gives the engine for its board
     bank, its high band and its mics, and what they were made from. S is the number of segments
-    (16), N that of the modes (227 by default)."""
+    (16), N that of the modes (81 by default)."""
 
     spec: BoardSpec
     rig: Rigidities

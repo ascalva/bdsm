@@ -348,7 +348,7 @@ py::dict board_dict(const pm::BoardStandinSpec& spec) {
 
 /// One BridgeKey (ADR-0002 sections 4 and 5) on its own two-axis board, owned by Python: the
 /// key's strings, each polarization on its own row of the note's segment (or `segment`); the
-/// board the stand-in (board="standin", the default: board_standin.hpp, 227 modes) or the ADR
+/// board the stand-in (board="standin", the default: board_standin.hpp, 81 modes) or the ADR
 /// draft's synthetic board (board="synthetic", for the tests that need its geometry), with
 /// rocking scale s_r; the high-band elements of ADR-0002 section 5 (default_high_band) with
 /// every R (and k_c, m_c) scaled by high_band_scale, or none at 0; the FDN tail they drive
@@ -579,16 +579,17 @@ void bind_bridge_key(py::module_& m, const char* name) {
       .def(py::init<const pm::StringKeySpec&, int, double, double, const std::string&, const std::string&,
                     bool, double, int>(),
            py::arg("spec"), py::arg("segment") = -1, py::arg("rocking_scale") = 1.0,
-           py::arg("high_band_scale") = 1.0, py::arg("board") = "standin", py::arg("output") = "mics",
-           py::arg("fdn") = true, py::arg("mic_gain_per_pa") = pm::kBridgeKeyMicGainPerPa,
-           py::arg("threads") = 1,
+           py::arg("high_band_scale") = pm::kStandinHighBandScale, py::arg("board") = "standin",
+           py::arg("output") = "mics", py::arg("fdn") = true,
+           py::arg("mic_gain_per_pa") = pm::kBridgeKeyMicGainPerPa, py::arg("threads") = 1,
            "Build the key and its board. segment -1: the note's segment. high_band_scale scales the\n"
-           "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n), 0 removes them. board: \"standin\"\n"
+           "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n; 3, the default, as the piano has it),\n"
+           "0 removes them. board: \"standin\"\n"
            "or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\" or \"volume\" (the\n"
            "proxy; the synthetic board needs it).\n"
            "fdn: the FDN tail the elements drive, or the key without it. mic_gain_per_pa: the mics\n"
-           "output's gain, full scale per pascal (0.36: an ff C4 peaks near -6 dBFS; a placeholder\n"
-           "until step A5 calibrates the output level); the volume proxy keeps spec.output_gain.\n"
+           "output's gain, full scale per pascal (0.22: an ff C4 peaks near -6 dBFS; the whole piano has\n"
+           "a gain of its own); the volume proxy keeps spec.output_gain.\n"
            "threads: as StringKey's, the same output at every count. Raises ValueError naming an\n"
            "out-of-range field or for threads outside 1..64, RuntimeError if init fails or a thread\n"
            "cannot be made")
@@ -647,6 +648,7 @@ PYBIND11_MODULE(pmcore, m) {
       .def_readwrite("loss_q", &pm::StringPhysics::loss_q)
       .def_readwrite("loss_bending", &pm::StringPhysics::loss_bending)
       .def_readwrite("loss_winding", &pm::StringPhysics::loss_winding)
+      .def_readwrite("loss_ends_m_n", &pm::StringPhysics::loss_ends_m_n)
       .def_readwrite("max_freq_hz", &pm::StringPhysics::max_freq_hz)
       .def_readwrite("max_modes", &pm::StringPhysics::max_modes)
       .def_property_readonly("mu", &pm::string_mu)

@@ -46,8 +46,8 @@
 // Output. Two virtual mics (BridgeKeyOutput::mics, the default): each hears the board's own
 // radiation (the description's far-field weights, TwoAxisBridge::radiate) plus the network's
 // tap calibrated against that radiation (high_band_mic_gain), in pascals, times the mics' own
-// gain mic_gain_per_pa (full scale per pascal: a placeholder that puts an ff C4 near -6 dBFS
-// until step A5 calibrates the output level); it needs a board with mics (a board without any,
+// gain mic_gain_per_pa (full scale per pascal: a placeholder that puts an ff C4 near -6 dBFS;
+// the whole piano has another, piano_spec.hpp); it needs a board with mics (a board without any,
 // such as the synthetic one, is refused: both channels would be silent). The radiation proxy
 // of step A1 stays available (BridgeKeyOutput::volume_velocity): the board's volume velocity,
 // or the segment's vertical velocity on a board without volume weights, times
@@ -128,9 +128,9 @@ enum class BridgeKeyOutput : std::uint8_t {
 /// 0.01 grid that has one (max_length_spread 0.9; FdnTail::length_spread reports it). The
 /// primes near n fs / 32 are too few for +-0.3 at some totals (6326, the draft board at
 /// 48 kHz, among them); +-0.5 finds a set for every total above 4119 samples (every total
-/// 2000-20000, seeds 1-3): on the stand-in (n 0.1617 /Hz) from 25.5 kHz. Below, the spread
-/// widens: 0.55 at 24 kHz, 0.58 at 22.05 kHz, at most 0.75, down to a total of 2704; the 32 primes
-/// from 17 to 163 sum to 2706, so fewer samples have no set, nor do 2713 and 2719. Below 17.3 kHz
+/// 2000-20000, seeds 1-3): on the stand-in (n 0.0611 /Hz) from 67.4 kHz. Below, the spread
+/// widens: 0.56 at 64 kHz, 0.73 at 48 kHz, at most 0.75, down to a total of 2704; the 32 primes
+/// from 17 to 163 sum to 2706, so fewer samples have no set, nor do 2713 and 2719. Below 45.8 kHz
 /// the stand-in has fewer than kMinNetworkSamples, and the network gets that many.
 [[nodiscard]] inline FdnTailParams bridge_key_fdn_defaults() noexcept {
   FdnTailParams p;
@@ -141,16 +141,16 @@ enum class BridgeKeyOutput : std::uint8_t {
 }
 
 /// The fewest samples a network of 32 lines is built with: 32 distinct primes from 17 up need 2704, and a few
-/// totals just above have no set either (bridge_key_fdn_defaults). A board with few modes per hertz, a stiff
-/// one, has fewer at a low sample rate, and would leave the key without a network that can be built.
+/// totals just above have no set either (bridge_key_fdn_defaults). The stand-in board (n 0.0611 /Hz) has 2934
+/// samples at 48 kHz, and 2696 at 44.1 kHz, which this raises by 4%.
 inline constexpr double kMinNetworkSamples = 2800.0;
 
 /// The mics output's gain [1/Pa], full scale per pascal at the mics: a placeholder, set so that
 /// an ff C4 (velocity 127, unison 3, the default stand-in and mics) peaks at about -6 dBFS (its
-/// 1.386 Pa peak times 0.36 is 0.499 full scale). Step A5 calibrates the output level. The
-/// volume-velocity proxy keeps StringKeySpec::output_gain (M2's calibration for a board
-/// velocity in m/s); the mics' pressure through that 4.0 put an ff C4 at +14.9 dBFS.
-inline constexpr double kBridgeKeyMicGainPerPa = 0.36;
+/// 2.18 Pa peak times 0.22 is 0.48 full scale). The whole piano's is lower, to leave room for
+/// chords (kPianoMicGainPerPa). The volume-velocity proxy keeps StringKeySpec::output_gain (M2's
+/// calibration for a board velocity in m/s): the mics' ff C4 would come out of it at +19 dBFS.
+inline constexpr double kBridgeKeyMicGainPerPa = 0.22;
 
 struct BridgeKeySpec {
   /// Strings, unison, detunes, hammer (its signed horizontal_fraction), pickup position,
@@ -162,7 +162,8 @@ struct BridgeKeySpec {
   /// (BoardDescription::note_segment).
   int segment = -1;
   /// The board's high-band elements (ADR-0002 section 5): default_high_band with these rules
-  /// on every segment (the description must then give M, n, f_N and kappa_hb), or none.
+  /// on every segment (the description must then give M, n, f_N and kappa_hb), or none. The rules'
+  /// own resistance_scale is 1; default_bridge_key sets the stand-in's (kStandinHighBandScale).
   bool high_band = true;
   HighBandRules high_band_rules;
   /// The FDN tail the elements drive (ADR-0002 5.7), with the elements on (none without them):
@@ -179,7 +180,7 @@ struct BridgeKeySpec {
   /// mics needs a board with mics (BoardDescription::mics >= 1); on a board without them use
   /// volume_velocity.
   BridgeKeyOutput output = BridgeKeyOutput::mics;
-  /// The mics output's gain [1/Pa] (kBridgeKeyMicGainPerPa, a placeholder until step A5),
+  /// The mics output's gain [1/Pa] (by default kBridgeKeyMicGainPerPa, a placeholder),
   /// |mic_gain_per_pa| <= StringKeySpec::kMaxOutputGain. key.output_gain scales the proxy only.
   double mic_gain_per_pa = kBridgeKeyMicGainPerPa;
   /// The board's passes split into units of the key's jobs (BoardRanges; 1 and 1: whole). Fixed at init().
@@ -211,13 +212,15 @@ struct BridgeKeyTelemetry {
 };
 
 /// default_piano_key with the two-axis defaults of ADR-0002 Q5: polarization_detune_cents 0.0
-/// (the termination-asymmetry control), the signed horizontal_fraction +0.05. segment -1: the
+/// (the termination-asymmetry control), the signed horizontal_fraction +0.05; and the stand-in
+/// board's resistance above its modes (kStandinHighBandScale), as the piano has it. segment -1: the
 /// board's own segment for the note.
 inline BridgeKeySpec default_bridge_key(int midi_note, double fs, int segment = -1) noexcept {
   BridgeKeySpec s;
   s.key = default_piano_key(midi_note, fs);
   s.key.polarization_detune_cents = 0.0;
   s.key.hammer.horizontal_fraction = 0.05;
+  s.high_band_rules.resistance_scale = kStandinHighBandScale;
   s.segment = segment;
   return s;
 }
@@ -239,9 +242,9 @@ class BridgeKey {
 
   /// The modal density [1/Hz] of the network that stands for a board of density n at fs: n, or where
   /// p.lines = 32 lines cannot share so few samples (n fs below kMinNetworkSamples), the density of that
-  /// many. A denser network changes neither the level (the level rule takes the network's own density,
-  /// high_band_mic_gain) nor the decay (eta alone sets it): it only has more resonances per hertz than
-  /// the board has modes.
+  /// many. A denser network decays as the board does (eta alone sets that) and is as loud for the energy it
+  /// holds (high_band_mic_gain); it takes up a little more: on the stand-in under 0.1 dB at 44.1 kHz, up to
+  /// 1.6 at 22.05 and 2.6 at 16.
   [[nodiscard]] static double network_density_per_hz(const FdnTailParams& p, double n, double fs) noexcept {
     return p.lines == fdn::kMaxLines ? std::fmax(n, kMinNetworkSamples / fs) : n;
   }

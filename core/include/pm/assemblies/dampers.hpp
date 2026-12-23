@@ -30,16 +30,16 @@
 
 namespace pm {
 
-/// One key's damper (ADR-0002 Q3's table columns; placeholders, all parameters).
+/// One key's damper (ADR-0002 Q3's table columns; placeholders, all parameters). The defaults are A0's.
 struct DamperKeySpec {
   bool has_damper = true;  ///< has_damper (false from F#6, B14)
   double position = 0.12;  ///< damper_pos: felt centre, fraction of L
-  double width_m = 0.015;  ///< damper_width_m: the felt's length along the string [m]
+  double width_m = 0.060;  ///< damper_width_m: the felt's length along the string [m]
   /// damper_t60_s: damped T60 of partial 1 [s] in the per-mode reading (damper_c_for_t60).
   double t60_s = 0.5;
   /// The felt's weights scaled for the trapezoidal rule (warp_compensate_port): the damped
   /// partials then decay as the continuous damped string's (ADR-0002 step A3's measurement; with
-  /// false, the felt's weights as they are, the upper partials of the treble decay up to 3.2 times
+  /// false, the felt's weights as they are, the upper partials of the treble decay up to 3 times
   /// too slowly).
   bool compensate_warping = true;
 };
@@ -53,7 +53,7 @@ struct DamperKeySpec {
 /// in line of the lengths sold for grands: wedges of 25 to 30 mm for the wound strings, pads of 24 to 17 mm
 /// above. That one damper carries two of them is read off the numbers in a set (60 wedges for some 30 notes,
 /// 84 pads for some 40), and no maker says so. If it were one, the widths here would be half, and one would
-/// hear it in the bass after a dry chord: the longest partial of a damped string would ring for 2.6 s instead
+/// hear it in the bass after a dry chord: the longest partial of a damped string would ring for 2.7 s instead
 /// of 1.2 (ADR-0002, question 3, amended 2026-12-23). With the 15 mm that stood here before, and a damper
 /// that felt the average alone, a partial rang on for more than 10 s on 23 of the 69 damped keys.
 DamperKeySpec default_piano_damper(int midi_note) noexcept;

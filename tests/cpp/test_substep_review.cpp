@@ -273,8 +273,9 @@ TEST_CASE("Sub-stepping review: runs are accepted by ADR-0001 5.4's joint tolera
 // ADR-0002 9.4, T3: balance below 1e-9 and at most P_max runs for "50 and 100 m/s; chords and clusters on
 // one segment", and next to no step that misses the last pass's 1e-9 of the force. The step that failed
 // once took five host solves: two groups still missed after P_max runs, because the cluster's first group to
-// close started one solve late. One of this scene's 400 steps misses since the strings' ends have their level
-// (bridge_end_level, 2026-12-23), with which the passes converge a little more slowly: by 1.8 times.
+// close started one solve late. With the strings' ends at their level (bridge_end_level, 2026-12-23) the
+// passes converge a little more slowly, and one of this scene's 400 steps missed, by 1.8 times, until the
+// strike points of the same day. With those none does.
 TEST_CASE("Sub-stepping review: a fast-thrown cluster on one segment (T3)", "[substep][review]") {
   const ClusterRun r = fast_cluster_run();
   INFO("failures " << r.failures << " in " << r.failing_steps << " steps, by up to " << r.worst_miss
@@ -291,10 +292,11 @@ TEST_CASE("Sub-stepping review: a fast-thrown cluster on one segment (T3)", "[su
 // and unison onsets spread over two host steps, in 8 runs of 4000 steps (48 and 96 kHz), in
 // double: at most P_max host solves per step and P_max runs per group, balance below 1e-9, and at most one
 // step in 10,000 that misses the last pass's 1e-9 of the force, none by ten times. (Over 160,000 steps, 40
-// runs: 5 miss, by up to 5.8 times, all in the top key, since the strings' ends have their level, 2026-12-23;
-// before, none did. A fifth pass would catch them all. Blows of 1 to 7 m/s, what a hand can make, never
-// need it: in 60,000 steps of ten keys and of six on one segment every one is within 1e-12 after four.) At
-// 6358b7c the same runs had 3 failing steps and 111 steps of P_max + 1 solves.
+// runs, none misses on today's data. With the strings' ends at their level, 2026-12-23, and the hammers still
+// at 1/8 of every string 5 did, by up to 5.8 times, all in the top key, so the bounds leave room for the next
+// table. A fifth pass would have caught them all. Blows of 1 to 7 m/s, what a hand can make, never needed it:
+// in 60,000 steps of ten keys and of six on one segment every one was within 1e-12 after four.) At 6358b7c
+// the same runs had 3 failing steps and 111 steps of P_max + 1 solves.
 TEST_CASE("Sub-stepping review: randomized fast-thrown clusters on one segment", "[substep][review]") {
   std::mt19937 rng(11);
   const auto u = [&rng]() { return static_cast<double>(rng() >> 8) * 0x1.0p-24; };  // [0, 1), portable

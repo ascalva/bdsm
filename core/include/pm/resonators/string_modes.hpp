@@ -1,7 +1,7 @@
 #pragma once
 // -- Resonators / String modes: a stiff string's partials, losses and constants from its physics ------------
 // OBJECT:    the stiff string with hinged ends, from its physical inputs (StringPhysics: length, core
-//            diameter and density, Young's modulus, tension, winding mass, two loss coefficients) to
+//            diameter and density, Young's modulus, tension, winding mass, what it loses energy to) to
 //            numbers: its partials f_n, decay rates sigma_n, mode count at a sample rate and tuning
 //            helpers (string_modes.cpp computes them); and the functions that write a string into a
 //            ModalBank or a CBString (modes, point weights, the beta weights, M_bb, K_bb, psi), put a
@@ -51,22 +51,37 @@
 //
 // Two fitted numbers do not know what a string is made of: change its tension, its length or its steel, and
 // they have nothing to say. With loss_law on, sigma_n is the sum of what takes a partial's energy (ADR-0006
-// 3.1; Valette's law as Pate, Le Carrou and Fabre use it for guitar strings, and Woodhouse's winding):
+// 3.1; Valette's law as Pate, Le Carrou and Fabre use it for guitar strings, Woodhouse's winding, and the
+// string's ends):
 //
 //   sigma_n = R(omega_n) / (2 mu) + (omega_n / 2) [ (delta_b + delta_t(omega_n)) s_n + 1 / Q_d
-//                                                   + delta_w (1 - s_n) ],   s_n = B n^2 / (1 + B n^2)
+//                                                   + delta_w (1 - s_n) ]
+//             + omega_n e (T / L) (1 + B n^2),       s_n = B n^2 / (1 + B n^2)
 //
 //   R         the drag of the air that the string carries along, per length and speed [N s/m^2]: Stokes's
 //             drag on a cylinder of the string's outer diameter; no constant to choose
-//   s_n       the share of a partial's stiffness that comes from bending: small for the low partials, up to
-//             0.84 at the top of A0's
+//   s_n       the share of a partial's stiffness that comes from bending: small for the low partials, 0.42
+//             for the highest that a bank keeps of A0 (the 96th) and at most 0.71 (G2's 87th)
 //   delta_b   the loss factor of the steel when it is bent to and fro
 //   delta_t   the same for the heat that flows across the wire from its pressed to its stretched side
 //             (Zener's relaxation, from the steel's thermal data and the wire's thickness)
 //   Q_d       the quality factor of the crystal defects that move with the tension, at every frequency
 //   delta_w   the loss factor of the turns of a winding that rub on each other; wound strings only
+//   e         how much what holds the string's ends (pins, felts) gives and loses [m/N]: the loss factor of
+//             the support over its stiffness, summed over both ends; 1e-8 is, for instance, one end on 5
+//             million N/m with 5%, the other rigid
 //
-// It is a wire's own loss, between two ends that hold still: what the bridge takes, the bridge's model takes.
+// The ends' term is the bridge's own formula with a spring in the board's place. For each newton on it a
+// support of stiffness k and loss factor eta moves with the velocity omega eta / k = omega e in step with the
+// force, so it takes the power (force)^2 omega e / 2. Partial n pulls on its end with its amplitude times
+// (n pi / L) T (1 + B n^2); over twice the partial's energy that power is the term above. So short and tight
+// strings lose more: T / L is 900 N/m on A0, 1,150 on C4 and 13,800 on C8, where the ends take three quarters
+// of all that is lost. Such a support would also flatten the string, by 0.4 cent on C4 and 4.8 on C8, nearly
+// alike for all partials: a tuner takes that out, and it is not in these formulas.
+//
+// It is what a string loses with the board held still: what the board takes, the bridge's model takes. The
+// default constants are ADR-0006's: a wire's by itself, from the literature and held against one piano string
+// measured alone, and the ends' by the decays measured on two pianos.
 //
 // The modes a bank keeps at a sample rate fs are the n >= 1 with f_n < min(max_freq_hz, 0.45 fs), up to
 // max_modes (string_mode_count): DESIGN.md's everything below 16 kHz and below 0.45 fs (the range the
@@ -143,11 +158,12 @@ struct StringPhysics {
   double b1 = 0.5;                   ///< frequency-independent loss [1/s]
   double b2 = 1.0e-9;                ///< frequency-dependent loss [s]
   /// Where sigma_n comes from: false, the two numbers above; true, what the string is made of (the
-  /// overview's law) with the three constants below, and b1 and b2 are not read.
+  /// overview's law) with the four constants below, and b1 and b2 are not read.
   bool loss_law = false;
-  double loss_q = 2.0e4;         ///< the law's Q_d, of the steel's crystal defects
-  double loss_bending = 1.0e-3;  ///< the law's delta_b, of the steel's bending
-  double loss_winding = 5.0e-5;  ///< the law's delta_w, of a winding's rubbing turns (wound strings only)
+  double loss_q = 2.0e4;          ///< the law's Q_d, of the steel's crystal defects
+  double loss_bending = 3.0e-4;   ///< the law's delta_b, of the steel's bending
+  double loss_winding = 5.0e-5;   ///< the law's delta_w, of a winding's rubbing turns (wound strings only)
+  double loss_ends_m_n = 1.0e-8;  ///< the law's e [m/N], of what holds the string's ends; 0: rigid ends
   /// Modes are kept while f_n < min(max_freq_hz, 0.45 fs), up to max_modes. A string whose
   /// fundamental is not below that limit keeps no mode and cannot be built at that fs.
   double max_freq_hz = 16000.0;
@@ -176,9 +192,11 @@ double string_mode_freq(const StringPhysics& s, int n) noexcept;
 /// Decay rate of mode n [1/s].
 ///
 /// sigma_n = b1 + b2 omega_n^2, omega_n = 2 pi f_n; with loss_law on, the overview's sum over the air, the
-/// bending, the crystal defects and the winding.
+/// bending, the crystal defects, the winding and the ends.
 ///
-/// Test: "a wire's own loss: ADR-0006's law, mechanism by mechanism, and off by default".
+/// Tests: "a string's own loss: ADR-0006's law, mechanism by mechanism, and the two fitted numbers";
+/// test_m2_string.py's "test_the_ends_take_what_a_lossy_support_takes" (the ends' term against the exact
+/// stiff string on such a support).
 double string_mode_decay(const StringPhysics& s, int n) noexcept;
 /// Number of modes kept at sample rate fs: the n >= 1 with f_n < min(max_freq_hz, 0.45 fs),
 /// at most max_modes. 0 when not even the fundamental fits, when the physics give no
@@ -205,7 +223,7 @@ double string_mu_for_f1(const StringPhysics& s, double f1_hz) noexcept;
 StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept;
 /// True when every field is finite (max_freq_hz may be +inf) and in its physical range:
 /// L, T, mu and max_freq_hz > 0; d, density, E, winding mass, b1 and b2 >= 0; max_modes >= 1. With loss_law
-/// on also the density and loss_q > 0 and loss_bending and loss_winding >= 0.
+/// on also the density and loss_q > 0 and loss_bending, loss_winding and loss_ends_m_n >= 0.
 ///
 /// The closed forms above do not check it; a key's builder does (string_key.hpp).
 bool string_physics_valid(const StringPhysics& s) noexcept;
@@ -260,10 +278,10 @@ Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
 /// which the bridge is stepped, whatever the string's own. 1 for a bridge_fs of 0: a string whose end is not
 /// a bridge's. Plan time.
 ///
-/// Beyond 0.3628 of the rate, which is 16 kHz at 44.1 kHz, it stays as it is there. No partial of the piano
-/// lies beyond (max_freq_hz), but a key that is built at 8 kHz may have one or two partials close to half the
-/// rate, and with all of the factor they would take more than the mass that the string has at its end
-/// (CBString::prepare() refuses that).
+/// Beyond 0.3628 of the rate, which is 16 kHz at 44.1 kHz, it stays as it is there. At 44.1 kHz and above no
+/// partial of the piano lies beyond (max_freq_hz); at a lower rate the highest do. A key that is built at
+/// 8 kHz may even have one or two partials close to half the rate, and with all of the factor they would take
+/// more than the mass that the string has at its end (CBString::prepare() refuses that).
 inline double bridge_end_level(double freq_hz, double bridge_fs) noexcept {
   if (!(bridge_fs > 0.0)) return 1.0;
   const double x = std::numbers::pi * std::fmin(freq_hz / bridge_fs, 0.3628);
@@ -362,9 +380,10 @@ struct SpanSigns {
 ///
 /// (n over the string's partials; x_n / tan x_n is cos x_n, of the step, times bridge_end_level) within the
 /// same sample. For the shapes at one point the sum is x, to a rest: a string is too slow to carry
-/// a push over that way at once. For a felt's root mean squares it is not: up to a seventh of the push is
-/// there at once. So the free signs are turned one after the other, each time the one that brings G nearest
-/// to zero, until none helps. G is then below 0.3% on half of the piano's damped keys and at most 5%.
+/// a push over that way at once. For a felt's root mean squares it is not: up to 16% of the push is there at
+/// once. So the free signs are turned one after the other, each time the one that brings G nearest to zero,
+/// until none helps. G is then below 0.35% on half of the piano's damped keys and at most 6% on any, at 44.1
+/// to 96 kHz (in a key that takes K sub-steps the cosine is the sub-step's, of pi f_n / (K fs)).
 /// (ADR-0016 will add a partial that takes the rest.)
 ///
 /// The signs are chosen at 48 kHz, whatever rate the string will be stepped at, so that a string's row of
@@ -424,11 +443,11 @@ Status set_loss_span_port(CBString<T>& str, const StringPhysics& s, int port, do
 /// mapped frequency Omega in z as if scaled by 1 / (1 + (T Omega / 2)^2); the factor undoes that
 /// for the diagonal of the loss, as the per-mode loss's Delta Sigma_n (1 + (T Omega_n / 2)^2) does
 /// (ADR-0002 Q3). Damped T60 errors of the placeholder damper table against the exact damped string
-/// fall from up to 220% (partials 1-12 of the top octave) to at most 0.22% (2.5% over every
+/// fall from up to 205% (partials 1-12 of the top octave) to at most 0.24% (2.4% over every
 /// partial; test_dampers.cpp, [decay]). The port's flow then is no physical velocity: use it for a
 /// loss element only. Call prepare() afterwards (the string's prepare() for a CBString).
 ///
-/// The 220% is at C6 (the plain weights' worst, partials 1-12; measured 2026-12-23); the test is "the table
+/// The 205% is at C6 (the plain weights' worst, partials 1-12; measured 2026-12-23); the test is "the table
 /// keys' damped decay against the exact complex eigenvalues", which bounds the compensated errors at 0.25%
 /// and 3%. Omega_n is read from the bank's stored mass and mapped stiffness, so the factor follows whatever
 /// the modes were designed with. It is the resonance anchor's weight factor (ADR-0005 5.2: in the lossless
