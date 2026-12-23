@@ -52,7 +52,7 @@ it cannot decide K. From the stored e(K) the core's substep_count() gives, for a
 
 and a smaller tolerance needs no new measurement, down to the floor below (0.05 dB). No key asks for
 its K by itself: a key takes the steps its spec names (StringKeySpec::substeps), and 0, the default,
-is the host rate. Asking for every key is the part of the piano's builder (ADR-0002 8.4, step A5).
+is the host rate. The piano's default spec asks for every key (core/src/piano_spec.cpp).
 
 Why the reference is the same key at K = 16, at the same sample rate. Another sample rate would also
 change everything else that is computed at it, the soundboard above all. With only K changed, the
