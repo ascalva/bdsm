@@ -8,10 +8,10 @@ ADR-0003 2.1; docs/PROGRESS.md, P5b's question 7).
         kernel_digest.hpp as core/include/pm/rt/kernel_digest.hpp, and write the unified diff, two
         lines of context and no timestamps, to FILE (default: this directory's
         kernel_digest.patch). Each hook goes between the code that must precede it and the code
-        that must follow it (HOOKS below), which must meet exactly once in the file, at the start
-        of a line: a call site that moved, changed or was copied stops the script with the hook's
-        name and writes nothing, rather than hooking another line. The same tree gives the same
-        file, byte for byte.
+        that must follow it (HOOKS below, with the forms older trees have of the first), which must
+        meet exactly once in the file, at the start of a line: a call site that moved, changed or
+        was copied stops the script with the hook's name and writes nothing, rather than hooking
+        another line. The same tree gives the same file, byte for byte.
 
     make_patch.py --check [--tree DIR] [--patch FILE]
         Apply FILE (default: this directory's kernel_digest.patch) to a copy of DIR's two files
@@ -65,6 +65,7 @@ class Hook:
     after: str  # the code that follows the hook, from the start of its line, after any whole
     #             `//` comment lines (COMMENT_LINES); "" for any
     text: str  # the hook: whole lines
+    older: tuple[str, ...] = ()  # `before` as older trees write it, for a patch of a base's own
 
 
 # Whole `//` comment lines that may stand between a hook's two anchors. A documentation pass puts
@@ -147,13 +148,14 @@ HOOKS = (
     Hook(
         "site 2",
         STRING_LAYOUT,
-        "        fresh_[g] = 1;\n      }\n",
+        "        fresh_[g] = kNextFree | kUntouched;\n      }\n",
         "    }\n",
         "      PM_KERNEL_DIGEST_FOLD(2, std::size_t{0}, static_cast<std::size_t>(modes_[g]),\n"
         f"                            {Q},\n"
         f"                            {V},\n"
         "                            dv_.data() + offset_[g], fe, P, next_free_.data() + g * pw, P,"
         " ef, P);\n" + INERT,
+        older=("        fresh_[g] = 1;\n      }\n",),  # one flag, before the live set's second mark
     ),
 )
 FILES = (MODAL_BANK, STRING_LAYOUT)
@@ -221,16 +223,17 @@ def make(tree: Path) -> tuple[dict[str, str], str] | None:
             continue
         inserts: list[tuple[int, list[str]]] = []
         for hook in (h for h in HOOKS if h.file == rel):
+            before = "|".join(re.escape(b) for b in (hook.before, *hook.older))
             found = [
-                m.start()
+                m.end(1)
                 for m in re.finditer(
-                    "^" + re.escape(hook.before) + COMMENT_LINES + re.escape(hook.after), text, re.M
+                    f"^({before})" + COMMENT_LINES + re.escape(hook.after), text, re.M
                 )
             ]
             if len(found) != 1:
                 errors.append(f"{rel}: {hook.name}: found {len(found)} times, not once")
                 continue
-            at = text.count("\n", 0, found[0] + len(hook.before))
+            at = text.count("\n", 0, found[0])
             inserts.append((at, _lines(hook.text)))
         inserts.sort(key=lambda i: i[0])
         old = _lines(text)
