@@ -173,8 +173,11 @@ row is 16%, the lines 42%, and everything at once 85% with the full board and 62
 one, whose board brings next to nothing here: estimates.) Nothing here grows with the number of bridge rows. A bend
 on one key costs a hundredth of this. A bend of the whole piano costs all of the strings' part, even under a single
 held note: the bridge ties the strings together, so as long as anything sounds they are all awake (ADR-0002 3.5). On
-top of the 70% that DESIGN.md allows for the densest playing this needs a second thread. DESIGN.md's rule that a
-change dearer than 10% of a block moves to tier C goes: it would have moved the tension of the strings there.
+top of the 70% that DESIGN.md allows for the densest playing this needs a second thread. Live, on four threads, a
+knob for the whole piano takes about 3 µs of a sample's 20.8 while it moves: 2.2 for the lines, 0.8 for the ticks'
+numbers, spread over their 32 samples (estimated from the figures for one core, with 60 keys that sub-step; the
+strings share out evenly). When it rests it takes nothing. DESIGN.md's rule that a change dearer than 10% of a block
+moves to tier C goes: it would have moved the tension of the strings there.
 
 ## 4. A new plan
 
