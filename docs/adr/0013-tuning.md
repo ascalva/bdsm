@@ -1,6 +1,7 @@
 # ADR-0013: Tuning
 
-- Status: proposed (2026-12-23)
+- Status: accepted on 2026-12-23, the day it was proposed, with all four questions as recommended (section 13). Built
+  in M4, drums in M7.
 - Decides: how any source of tuning becomes the tension of a string or a drumhead; which pitch is tuned; what the
   default is; how pitch moves while notes ring; how far a string may go; whether the plug-in speaks MTS-ESP. Piano:
   M4; drums: M7.
@@ -11,8 +12,9 @@
   Independent readers tried three times to break it; `review1a/` to `review3/` say what was found and what became of
   it.
 - Machine: M2 Pro at 48 kHz. The strings are today's table, the board is the full board as ADR-0004 approved it, a
-  thick plate under an explicit bridge with 3796 modes. Both are placeholders until M10, so the sizes will change;
-  the method will not.
+  thick plate under an explicit bridge with 3796 modes. Both are placeholders until M10. On the day of this ADR a
+  plate seven times as stiff in bending was chosen, and strings that lose less (ADR-0012, question 6). So the sizes
+  will change; the method will not.
 
 ## 1. In one page
 
@@ -33,8 +35,8 @@ the strings, which shifts each key a little, by 0.7 cent on the median key and 2
 - **A drumhead takes a pitch for a mode you choose** (M7), each head of a drum on its own.
 
 **What it costs.** Next to nothing while the tuning stands still (some keys take more small steps at a strike, 6.2).
-While every string of the piano moves: a good half of one core, shared by the threads, the same on the live board and
-on the full one (6.4). Once per board: a tenth of a second to compute how its bridge pulls (4.3).
+While every string of the piano moves: a good half of one core, shared by the threads, the same on the simplified
+board and on the full one (6.4). Once per board: a tenth of a second to compute how its bridge pulls (4.3).
 
 **One point touches a protected rule,** the discretization of the modes. During a live retune every mode's pitch and
 decay follow the new tension exactly, and the matrix that ties the strings to the bridge stays as the plan had it.
@@ -42,7 +44,7 @@ That is what makes the cost independent of the board. What gives way is a mass o
 end, which stands for the partials that the engine leaves out. It may shrink, but it must not run out, and that sets
 how far one plan reaches up (6.2).
 
-**What I ask you** (section 13, each with my recommendation):
+**What I ask you** (section 13; answered on 2026-12-23, each as recommended):
 
 1. Is the tuner's tuning the default, or plain equal temperament?
 2. Does a scale with other steps get new strings, or the old ones at other tensions?
@@ -251,10 +253,10 @@ key, 0.6 on 95% (`t2d_table.txt`). The table is one product of matrices, a tenth
 0.02 with a tuned library). A table with all strings on the board would need a solution of the whole system at every
 frequency and comes out no better: 0.2 and 0.5.
 
-*The table belongs to a board:* the live board, the full board and later M10's each have their own, and a key is
-corrected for the board that it sounds on. *The corrections belong to a tuning* and are read from the table anew for
-each. Meantone at 415 Hz meets other board modes; with the default's corrections it would be off by 0.3, 1.6 and 2.0
-cents (`t2_sounding.txt` 2).
+*The table belongs to a board:* the simplified, the live and the full board and later M10's each have their own, and
+a key is corrected for the board that it sounds on. *The corrections belong to a tuning* and are read from the table
+anew for each. Meantone at 415 Hz meets other board modes; with the default's corrections it would be off by 0.3, 1.6
+and 2.0 cents (`t2_sounding.txt` 2).
 
 ### 4.4 On the engine itself
 
@@ -545,13 +547,17 @@ Lines elsewhere that speak of retuning, and what becomes of them:
 | Correct the first partial only | C4 would go up by 5 cents and A1 down by 11 to repair a partial that hardly carries their pitch, and take the others with it |
 | Tune every key by ear, striking it | exact, but minutes of computing for each change; the table does the same within 0.2 cent on the median key |
 | New modes at every sample | 55 µs of work per sample for the whole piano, and a sample lasts 21 µs |
-| New modes at ticks, and the bridge's matrix with them | 39 µs per tick on the live board, 141 ms on the full one; and a staircase between the ticks |
+| New modes at ticks, and the bridge's matrix with them | 39 µs per tick on the simplified board, 141 ms on the full one; and a staircase between the ticks |
 | Keep how far a force moves a mode, and let its mass give way | no matrix changes either, but what rings gets the wrong level and loss: on C4 and C6 the error is 47 and 51 dB below the note at 4 to 8 kHz, not 59 and 63 (`../review1b/h_option.txt`). For the board's own modes it is the right rule (ADR-0014) |
 | Let the weights at the bridge follow the pitch as well | the most exact, 87 and 95 dB below the note, but one more number per mode moves at every sample, and the ends need more mass for the same room (`t5g_range.txt`) |
 | The change of tension as a force on the old modes | as exact, but it needs a loop of 3 to 6 passes and a weight per mode; worth a look if ADR-0006's force, which has both, runs on every string anyway (`t5_live.txt` B, `t5b_hold.txt`) |
 | No added mass, and a new plan on the way when a move goes far | a few hundredths of a cent better at rest, for a landing in the middle of a sweep |
 
-## 13. Questions
+## 13. Questions and answers
+
+Answered on 2026-12-23. You wrote "i approve the remaining questions you had", and this ADR was one of them, with its
+recommended answers: 1 (a), 2 (a), 3 (a), 4 yes. The two files of question 3 are fetched when M4 needs them, not
+before. The questions stand here as they were asked.
 
 **1. The default tuning.**
 - (a) *Recommended:* the tuner's. A4 = 440, equal temperament, stretch as computed, each key right as it sounds.
@@ -583,9 +589,9 @@ that all strings follow at once.
 ## 14. Sources
 
 - Anantharaman, Krishnamurthy, Feth 1993, *J. Acoust. Soc. Am.* 94, 723-729,
-  [doi:10.1121/1.406889](https://doi.org/10.1121/1.406889) (read: the meeting abstract): a wavering tone is judged by
-  the intensity-weighted mean of its instantaneous frequency.
-- Dai 2000, *J. Acoust. Soc. Am.* 107, 953-959 (read: the
+  [doi:10.1121/1.406889](https://doi.org/10.1121/1.406889) (read: the meeting abstract; the paper is not openly
+  available): a wavering tone is judged by the intensity-weighted mean of its instantaneous frequency.
+- Dai 2000, *J. Acoust. Soc. Am.* 107, 953-959 (not openly available; read: the
   [abstract](https://experts.arizona.edu/en/publications/on-the-relative-influence-of-individual-harmonics-on-pitch-judgme/)):
   the harmonics that decide a pitch lie near 600 Hz.
 - Ritsma 1967, *J. Acoust. Soc. Am.* 42, 191-198 (read: a

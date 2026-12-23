@@ -1,6 +1,7 @@
 # ADR-0016: A touch stays in its string until the wave reaches the bridge
 
-- Status: proposed (2026-12-23)
+- Status: accepted on 2026-12-23, the day it was proposed, with all three questions as recommended (section 9). Not
+  built yet; section 7 says when.
 - Decides: how the push of a hammer or a damper enters the computation of one sample: first its own string, then the
   bridge. The joint solution of all hammers (ADR-0002 Q11), the repeated passes of the keys that sub-step (ADR-0002
   6.5) and every change of the bridge's matrix by a damper fall away.
@@ -10,8 +11,9 @@
   number comes from a script or program there, from the ADR named beside it, or is marked as an estimate. An
   independent reader tried three times to break it; `review1/` to `review3/` say what was found and what became of
   it.
-- Machine: M2 Pro at 48 kHz. "The live board" is today's 16 bridge segments (32 rows), "the full board" every string
-  on its own point of the bridge with 3433 board modes (468 rows, ADR-0004).
+- Machine: M2 Pro at 48 kHz. "The simplified board" is today's 16 bridge segments (32 rows), "the full board" every
+  string on its own point of the bridge (468 rows) with some 9300 board modes (ADR-0004). ADR-0012's live board lies
+  between the two, with 140 rows.
 
 ## 1. In one page
 
@@ -43,7 +45,7 @@ to solve each key by itself.
 bits, and in the top octave by what is said above. Touches close to the bridge, a screw or a finger there, keep
 today's treatment (section 6).
 
-**What I ask you** (section 9):
+**What I ask you** (section 9; answered on 2026-12-23, each as recommended):
 
 1. May hammers and dampers work this way?
 2. When: as a step of its own right after P2 and the night of P3's measurements, before P4?
@@ -82,8 +84,8 @@ bridge, and $a_n$ how much of a sudden motion the partial keeps over one sample 
 - **Dampers.** A damper acts on a point of the string, so through $G$ it changes what the bridge feels of that
   string, by a term with $G^2$: a few millionths. To keep the step exact, the engine brings the inverse of the
   bridge's matrix up to date for it, string by string. While the pedal moves that takes 14.7 ms per tick on the full
-  board, and 4.4 µs on the live one, out of the 23.9 µs that such a tick costs there (ADR-0004 6.10, ADR-0003 4.8). A
-  tick lasts 667 µs.
+  board, and 4.4 µs on the simplified one, out of the 23.9 µs that such a tick costs there (ADR-0004 6.10, ADR-0003
+  4.8). A tick lasts 667 µs.
 - **Hammers.** Every hammer's force changes, through $G$ and the bridge, the string under every other hammer within
   the same sample. So all contacts are solved as one system (ADR-0002 Q11): 9.2 µs per sample for an ff chord of
   eight keys, on one thread, while the others wait (ADR-0003 4.5).
@@ -99,7 +101,7 @@ Each string gets partial number $N+1$ of its own series, the first one that is l
 2 ms, so it does not sound. (In a test scene that has all losses switched off it has none either.) Its coupling to
 the bridge is the physical one. Its weight at the hammer is not sampled from the sine; it is the number that makes
 $G = 0$. The damper has a weight of its own, and so has any other point that will ever be touched, if it lies far
-enough from the bridge (section 6).
+enough from the bridge (section 6). A long felt that is modelled as two dashpots is two such points.
 
 The added partial lies at 16 to 20 kHz; for the bass strings, which keep 96 partials, at 3.5 to 16 kHz. It is kept
 below 0.42 of the sample rate: near half the rate a partial's mean speed over one sample goes to zero, and it could
@@ -195,9 +197,9 @@ left-out partials take a visible part of the push, and the added one stands for 
 having that partial at all: today's step with it, at its physical weight, gets as close (0.66 dB at ff and 0.82 at 3
 m/s). Its new weight does not sound better; it is what lets each key be solved by itself. On the board as ADR-0004
 approved it, with its bridge, the gain is larger: 1.45 to 0.78 dB at ff and 1.00 to 0.61 at 3 m/s, 24 of the 26
-strikes closer (`t7_bridge.txt`). A program written independently for a check, with the real unisons on the live
-board, found the same: 22 of 26 strikes closer to its reference, 1.8 dB off at ff instead of 2.1 (median) and 0.9
-instead of 1.1 at 3 m/s (`../review1/c5.txt`).
+strikes closer (`t7_bridge.txt`). A program written independently for a check, with the real unisons on the
+simplified board, found the same: 22 of 26 strikes closer to its reference, 1.8 dB off at ff instead of 2.1 (median)
+and 0.9 instead of 1.1 at 3 m/s (`../review1/c5.txt`).
 
 A second pass, with the true motion of the bridge put in, changes no contact force by more than $10^{-11}$ of its
 peak.
@@ -237,12 +239,12 @@ dB lower down. Today's step needs 3 to 4 passes there until nothing changes any 
 | 10 keys down from C6 | 4.19 | 2.51 |
 | 10 keys down from E4 | 6.48 | 4.56 |
 
-These are the engine's own keys with their unisons on the live board. While strings only ring, the added partial
-costs 2 to 4%.
+These are the engine's own keys with their unisons on the simplified board, for milestone 3. From milestone 4 on
+ADR-0006's stretch force comes on top (section 6). While strings only ring, the added partial costs 2 to 4%.
 
 | A tick while the pedal moves | Today | Then |
 | --- | --- | --- |
-| the bridge's matrix, live board (32 rows; ADR-0004 6.10) | 4.4 µs | 0 |
+| the bridge's matrix, simplified board (32 rows; ADR-0004 6.10) | 4.4 µs | 0 |
 | the same, full board (468 rows) | 14.7 ms | 0 |
 | each string's own part, on any board | about 20 µs, the rest of the 23.9 µs of ADR-0003 4.8 | the same at first; the numbers themselves take 0.5 µs if they lie in flat tables (`../adr0014/out/tick_cost.txt`) |
 
@@ -289,16 +291,21 @@ are solved as one.
   measured them.
 - **Drums.** A stick changes the volume under the head in the instant it dents it, so head and air stay one system.
   What this ADR uses is a distance, and there is none.
-- **The stretch of a string at loud notes** (ADR-0006) acts along the whole string, its end included. How it meets
-  the bridge within a sample is that ADR's matter; the bridge's matrix should stay constant there too.
+- **The stretch of a string at loud notes** (ADR-0006, from milestone 4 on) acts along the whole string, its end
+  included. A push raises the tension at once, and the tension pulls at the bridge: at 6 m/s by 0.003% of the push on
+  C4 and by 0.6% on C8, less than today's leftover. The bridge's matrix stands still there too. But the partials must
+  know the bridge's motion before the tension is known. So a struck key that sub-steps then runs its small steps 2.0
+  to 2.6 times in each sample of the blow, with this ADR as without it. The 1.1 runs of 4.2 and the times of 5.1 hold
+  until that force comes.
 
 ## 7. Building and testing it
 
-One step, on its own branch: the added partial and its weights in the strings' set-up; the lever per small step in
-`substep.hpp`; the contacts solved per key; the dampers' part of the bridge's matrix and the tables that served it
-taken out. Today's joint solution and its passes stay in the code for what section 6 lists, with their tests; on the
-piano of M3 to M5 they have only the strikes of a far bend to do (3.2). The prototype changes about 150 lines of a
-copy of the core (`cpp/engine_patch.py`).
+One step, on its own branch, after P2 and the measurement night (question 2): the added partial and its weights in
+the strings' set-up; the lever per small step in `substep.hpp`; the contacts solved per key; the dampers' part of the
+bridge's matrix and the tables that served it taken out; the second dashpot for the dampers' long felts. Today's
+joint solution and its passes stay in the code for what section 6 lists, with their tests; on the piano of M3 to M5
+they have only the strikes of a far bend to do (3.2). The prototype changes about 150 lines of a copy of the core
+(`cpp/engine_patch.py`).
 
 | Test | Passes when |
 | --- | --- |
@@ -349,7 +356,10 @@ Three sentences of DESIGN.md say "at once" where this ADR solves in two steps wi
 | the sentence under it | "the junction solver sets every port effort at once" | "the junction solver sets every port effort within the same sample" |
 | the core contract's first sentence | "free response, simultaneous junction solve, apply" | "free response, junction solve within the sample, apply" |
 
-## 9. Questions
+## 9. Questions and answers
+
+Answered on 2026-12-23. You wrote "i approve the remaining questions you had", and this ADR was one of them, with its
+recommended answers: 1 (a), 2 (a), 3 yes. The questions stand here as they were asked.
 
 **1. May hammers and dampers keep their force inside the string for the sample in which it acts?**
 - (a) *Recommended:* yes, both. No audible partial changes, the top octaves come out a little closer to a real
