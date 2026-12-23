@@ -101,8 +101,9 @@ one check and CI's first run, which failed three of the pool's cases on CI's run
 real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P6.3, that pool's
 workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
 facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 4edf157 (PR #31). P6.5,
-the plug-in's worker pool: PM Piano plays the stub's keys on several threads (its entry below), on `m3/p6-5`
-(PR #33). P3.3, the cluster's
+the plug-in's worker pool: PM Piano plays the stub's keys on several threads (its entry below), merged as
+98f7e7d (PR #33). P6.7, the program for the pools' measurement night (its entry below), on `m3/p6-7`
+(PR #35). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -365,7 +366,87 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P6.5: the plug-in's worker pool (ADR-0003 5.4 to 5.6, 5.8; P6's plan) — on `m3/p6-5` (PR #33)
+### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — on `m3/p6-7` (PR #35)
+
+P6's measurement sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7 and "Measurements on a quiet machine"),
+from 98f7e7d. Report-only: a program and a script, no change to the engine or the pools. The numbers of record come
+from the night that you pick; the ones below are dry runs', taken while the machine worked.
+
+**What** (`bench/pm_pools/`, `scripts/measure_pools.sh`):
+- *A live host* (`live_host.hpp`): a real-time thread that sleeps until each period begins, in a workgroup interval of
+  its own, as a DAW's does; the pool's workers in the host's workgroup, in the pool's private interval or in none. A
+  block computes a load shaped like the typical piano scene (1.06 cores, a tenth of it serial, a job every 32
+  samples), or StubPiano's 88 keys.
+- *`pm_pools_live`* has four measurements: `wake` (what a block pays for its workers, at 32 to 1,024 samples, 1, 3 and
+  7 workers, each kind of workgroup: the wake, the first and the last worker in, the processor time of everyone, the
+  cores they ran on, how long they spin after the last job); `stall` (how often the stall detector and the adaptive
+  cap act with nothing wrong, quiet and beside 4, 8 and 12 busy threads); `priority` (the workers' current priority
+  under minutes of spinning, paced and back to back); `cooldown` (the first loud block after a silence, with and
+  without an empty block every 80 ms that keeps the interval warm, and what that costs an idle instance), for the
+  piano's load, for twice as much of it (a block of about 1.9 ms on 4 threads, as long as the piano's may be) and for
+  the stub's keys. ctest runs a moment of each.
+- *The night's script* runs these and the pools' short benches (`pm_pool_bench`: a wait's cost, the rest rule's) one
+  after another, each to a log and a CSV file with the machine's state beside it: `full` takes about 7.1 hours,
+  `short` about 2.3 hours, `dry` 3 and a half minutes. It changes no setting of the Mac, does not start on battery,
+  stops a run that takes far too long, and goes on after one that fails; what a run had measured by then is kept.
+
+**The check** (one reviewer, 2026-12-22; `artifacts/m3/p6/p6-7/check/`): the paced measurements were sound, and two
+arms did not measure what they said. The block meant to keep the interval warm was over before its worker came, so it
+kept nothing warm; the plug-in's pool had the same defect, and with it my first answer on that question was wrong
+(P6.5's entry has the new one). And a host that plays back to back never slept, so that macOS took its real-time class
+after a second. Also mended: rounds that take turns in every measurement, the stall detector judging every block (it
+had looked at nothing for up to 16,384 blocks after each firing), the values saved as they come, and a range that said
+0.0% where the rounds were 0, 0 and 3.
+
+**What a quiet machine showed** (load 1.2-2.7, 2026-12-22), which no run beside other work could:
+- *The load was half of what it should be.* An idle Mac slows its performance cores to about half speed, and the
+  program timed its work there: 426 multiply-adds per us instead of 816-876. It now times it at full speed.
+- *A block's time says little without its core's speed.* The same block took half as long again at one moment as at
+  another. The program now records how fast the caller's core ran in each block, from a part of the work it knows.
+
+**The review of a second program** (S1's claiming, below) found two things that hold for this one too, both mended.
+The quarter of a second in which a measurement settles was played on another audio thread than the blocks measured;
+now it is the same thread. And nothing said when a worker ran in another cluster of cores than the audio thread, where
+whatever the two share takes longer; the report counts it now. In the dry run no worker did so in a workgroup of up to
+3 workers, the host's or the pool's own; without a workgroup up to all of them did.
+
+**Four dry runs** (2026-12-22, under the lock, beside other work; one round, a fifth of a second to two seconds for
+each measurement): every run ended well, each in 3 and a half minutes. Their numbers mostly show that every part
+measures. From the last:
+- with 3 workers in the private interval and blocks of 128 samples, the wake took 1.0 us and the last worker was in
+  after 9.7 us (medians), all three in their place, and the block took 1,059 us of its 2,667;
+- no worker fell below the real-time priority in 1,272 samples, paced or back to back, and the stall detector did not
+  fire.
+
+*One part says more, and is a warning for A9's question on the warm interval.* The first loud block after a silence of
+0.15 to 8 s, five a run and so twenty in all, for the piano's load and for twice as much of it, which is as long as
+the piano's blocks may be. A slow block is one that took at least 250 us longer than a steady one; no other took more
+than 171:
+
+| | left to cool | kept warm |
+| --- | --- | --- |
+| the piano's load, about 1,000 us: slow blocks | 7 of 20, by 308 to 447 us | 4 of 20, by 267 to 317 us |
+| twice as much, about 1,970 us: slow blocks | 8 of 20, by 573 to 737 us | 2 of 20, by 532 and 545 us |
+| of these, longer than their period of 2,667 us | 4 | none |
+
+A block over its period is one a listener may hear as a click. So a cold start costs a longer block more, which P6.5
+left open, and it does so whether the silence lasted 0.15 or 8 s. The slow blocks are again those in which the audio
+thread's own core ran slowly: at 51-71% of its full speed in all ten of the heavier load. The night takes 20 rounds of
+it.
+
+**Tests:** ctest 936 of 936 (`pm_pools_live_smoke` is new and takes 14 s), pytest 719 passed and 2 skipped (M2 Pro,
+dev, under the lock).
+
+**Not in the program:** `wfe` against `isb` (optional in the plan: left out); a `.noindex` build folder (not used, so
+nothing to measure). S1's affinity-first claiming is a program of its own, for P3's night, in the next PR.
+
+**Open questions and what to watch:**
+- *The night:* yours to pick, together with the one for P3. The full set is about 7.1 hours, the short one 2.3; the
+  short one watches the stall detector for half an hour quiet and half an hour beside 8 busy threads, where the full
+  one takes an hour each at 0, 4, 8 and 12, so it can only put the rate of false firings below 6 an hour, not 3.
+- Renders: none.
+
+### P6.5: the plug-in's worker pool (ADR-0003 5.4 to 5.6, 5.8; P6's plan) — merged as 98f7e7d (PR #33)
 
 P6's sixth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.5), from 4edf157. The API tier. PM Piano's
 instrument is still the stub, so what runs on the threads is its 88 keys; the piano comes at A9.
@@ -11537,6 +11618,10 @@ below.
       serial engine's bits. Its one check, four reviewers, found defects in the code this time (threads that never
       came back after a render or a device change, two ways to end a host's process), all fixed. The setting
       is read at a prepare or while it plays, as a second setting says (your decision). PR #33.
+    - **P6.7's program built on 2026-12-22** on `m3/p6-7` (its entry under M3, above): the pools under a live host,
+      hours long if need be, and the script that runs the night. It changes no engine code. Its one check, one
+      reviewer, found two measurements that did not measure what they said, both mended. The numbers wait for the
+      night that you pick. PR #35.
 
 ---
 
