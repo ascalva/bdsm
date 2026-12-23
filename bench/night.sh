@@ -35,9 +35,10 @@
 #   phases     pm_threads: the units' work and the driver's waits by phase
 #   costs      pm_threads: the plan's estimates against the units' times
 #   float      pm_threads: scaling in float, for ADR-0003 3.6's table
-# and, once, last, what PM_NIGHT_LAST names: a command, given a directory for its files as its last argument, and
-# PM_NIGHT_DRY=1 in its environment in a dry session, whose length it then says itself. It must not wait for the
-# lock that this script is run under.
+# and, once, last, what PM_NIGHT_LAST names: a command, run from the repository's root (P3's night:
+# PM_NIGHT_LAST="scripts/measure_pools.sh claims", P6.7's), given a directory for its files as its last argument,
+# and PM_NIGHT_DRY=1 in its environment in a dry session, whose length it then says itself. It must not wait for
+# the lock that this script is run under.
 #
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 and _BENCHMARK (sources already here, for builds without a
 # network); PM_NIGHT_LAST (above).
@@ -206,6 +207,7 @@ session() {
   if [ -n "${PM_NIGHT_LAST:-}" ]; then
     mkdir -p "$OUT/last"
     [ $DRY = 1 ] && export PM_NIGHT_DRY=1
+    cd "$ROOT" || return 1
     # shellcheck disable=SC2086 # a command with its arguments
     part last ${PM_NIGHT_LAST} "$OUT/last"
   fi
