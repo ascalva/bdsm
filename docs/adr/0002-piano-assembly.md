@@ -65,14 +65,14 @@ the work stops for review.
     on average and 0 in the mean, and each string a stiffness of its own (1.5% rms, estimated from
     the tolerance of music wire). With +1, 0 and −1 cent on every key, as it was, all partials of
     all notes had their dips at the same products of frequency and time since the strike, which
-    you heard as a flanger on loud chords.
+    sounds like a flanger on loud chords.
   - Amended 2026-12-23 (your decision, after our notes were put beside recorded single notes of a
-    grand): every key has a strike point of its own. It lies at about 1/8.5 of the string in the
-    bass, 1/8.2 at C3, 1/8.6 at C4, 1/10.6 at C6 and 1/16 at C8, read up to C6 from the partials
-    that are missing in the recorded notes, and above from Conklin's published curves. With 1/8 on
-    every key, as it was, partials 8, 16 and 24 of all 88 notes were missing. The felt is at most
-    1.5 times as wide as its place is far from the string's end, which narrows it from C#7 up
-    (4.8 mm at C8).
+    grand: a Steinway B, University of Iowa Musical Instrument Samples): every key has a strike
+    point of its own. It lies at about 1/8.5 of the string in the bass, 1/8.2 at C3, 1/8.6 at C4,
+    1/10.6 at C6 and 1/16 at C8, read up to C6 from the partials that are missing in the recorded
+    notes, and above from Conklin's published curves. With 1/8 on every key, as it was, partials 8,
+    16 and 24 of all 88 notes were missing. The felt is at most 1.5 times as wide as its place is far
+    from the string's end, which narrows it from C#7 up (4.8 mm at C8).
 - Measured starting point (PROGRESS question 10, `BM_PianoScaleCluster<float>/230/48` on
   `milestone/m3`): 230 synthetic strings × 2 polarizations with a 48-mode cap (13 866 string
   modes, against the table's 18 300), one interior port each and no contacts, all awake:
@@ -833,11 +833,11 @@ later (decision 5's "flexible"); the default list has one.
 | $R_{h,k}$ | $R_{v,k}/\kappa_{hb,k}$, $\kappa_{hb} = s_r^2\ell_k^2k_{\hat h}(f_N)^2/2$ | continuity with the rocking modes at $f_N$: $\kappa_{hb}$ = 0.417 (treble), 904 kg/s; 1.424 (bass), 265 kg/s (`adr0002-final/a1`). DESIGN.md's factor 0.1 would give 3770 kg/s |
 
 **Three times the plate's resistance** (amended 2026-12-23, your decision after our notes were
-put beside recorded single notes of a grand). $4M/n$ is what an endless smooth plate offers. A
-grand's bridge gives way less above $f_N$, held by its own stiffness and mass and by the ribs, which
-the stand-in's plate does not have. With $4M/n$ the board took two to three times too much from our
-strings up there, and their partials died away too fast; with three times as much resistance they
-last about as long as the recorded ones. Medians in dB/s over the partials of loud notes from C3 to
+put beside recorded single notes of a grand: a Steinway B, University of Iowa Musical Instrument
+Samples). $4M/n$ is what an endless smooth plate offers. A grand's bridge gives way less above $f_N$,
+held by its own stiffness and mass and by the ribs, which the stand-in's plate does not have. With
+$4M/n$ the board took two to three times too much from our strings up there, and their partials died
+away too fast; with three times as much resistance they last about as long as the recorded ones. Medians in dB/s over the partials of loud notes from C3 to
 E5 that stand out of the recordings' noise (44, 47 and 8 of them), with the strike points of 1.1:
 
 | | 1.6-3.2 kHz | 3.2-5 kHz | 5-9 kHz |
