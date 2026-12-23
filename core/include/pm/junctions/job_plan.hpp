@@ -1,85 +1,100 @@
 #pragma once
 // -- Junctions / ClusterPlan: a cluster's units of work for its parallel step, and their memory -------------
-// OBJECT:    one solver cluster's job plan (ADR-0003 4.2, 4.3; the P3 plan, P3.3 and P3.4): the cluster's
+// OBJECT:    one solver cluster's job plan (ADR-0003 4.2, 4.3; the P3 plan, P3.3 to P3.5): the cluster's
 //            work per sample cut into units that participants claim, in tables: one unit per host row,
 //            holding that row's strings as pieces in string order (a sub-range of a string run, a
-//            per-bank string, a sub-stepped string), one per piece of the strings that hang on no row,
-//            and in the free phase's table one per host bank (its free pass) or, for a host bank split
-//            into ranges (ADR-0003 4.3's L0), its mode ranges, whose port ranges and apply ranges have
-//            tables of their own; one per sub-stepped group, in a table of theirs, with a place where
-//            a group's run mark and its commit's books cross between the driver and the group's
-//            units; the trailing output unit, if the capacity asks for one, which runs the bound hooks'
-//            output work behind the driver; each table's preferred owners per participant cap (LPT on
-//            the plan's cost estimates); and the memory the cluster's job needs, all carved at the cluster's
-//            init() from its capacity: the plan's records, the block the job protocol's plan
-//            (rt::JobPlan) is built in at every prepare(), each participant's scratch and the input
-//            log, which holds the next job's staged inputs.
-// INVARIANT: every string is in exactly one piece and every piece in exactly one unit; a row unit's
+//            per-bank string, a sub-stepped string), one per piece of the strings that hang on no row;
+//            for a row asked to take the strings form, one per string and pass, and units between the two
+//            passes that fold the row's sums; for a string split into ranges, its mode and port ranges; one
+//            per host bank (its free pass) or, for a host bank split into ranges (ADR-0003 4.3's L0), its
+//            mode ranges, whose port ranges and apply ranges have tables of their own; one per sub-stepped
+//            group, in a table of theirs, with a place where a group's run mark and its commit's books
+//            cross between the driver and the group's units; the trailing output unit, if the capacity asks
+//            for one, which runs the bound hooks' output work behind the driver; each table's preferred
+//            owners per participant cap (LPT on the plan's cost estimates); and the memory the cluster's
+//            job needs, all carved at the cluster's init() from its capacity: the plan's records, the block
+//            the job protocol's plan (rt::JobPlan) is built in at every prepare(), each participant's
+//            scratch and the input log, which holds the next job's staged inputs.
+// INVARIANT: every string is in exactly one piece and every piece in exactly one row unit; a row unit's
 //            pieces are its row's strings in string order, a run piece covers consecutive strings
 //            of one run and nothing else, every other piece one string; units 0 .. rows - 1 are the
-//            host rows in order, the strings on no row follow; every bank has one role, and a split
-//            bank's mode ranges partition its modes and its port ranges its ports, each range not
-//            empty, in order; the free phase's table holds the row units, then a unit per whole host
-//            bank in bank order, then the split banks' mode ranges; the groups' table holds a unit
-//            per sub-stepped group, in group order; the preferred owners are a
-//            permutation of each table's units for every cap; the staged inputs' samples never
+//            host rows in order, the strings on no row follow; a row in the strings form has a piece per
+//            string, and each of its host-rate strings is a unit of its own or split; every bank and
+//            every string has one role; a split bank's mode ranges partition its modes and its port ranges
+//            its ports, a split string's its slots (on whole blocks) and its ports, each range not
+//            empty, in order; each table lists its units once, in a fixed order (lay_tables); the preferred
+//            owners are a permutation of each table's units for every cap; the staged inputs' samples never
 //            decrease; the plan is rebuilt by every successful prepare() and changes nothing a serial
 //            step() reads (no bit of the serial step depends on it); count() and carve() take exactly
 //            the same bytes, in one order.
-// ENFORCED:  structural (build() visits the strings once, in order, and places each in the piece
-//            its row's last piece ends at, or a new one; place_banks() cuts each split bank's modes and
-//            ports at split_at's points, which rise from 0 to the count); test: test_cluster_plan.cpp's
-//            "the plan's rows hold their strings in string order, as run sub-ranges, per-bank and
-//            sub-stepped pieces", "strings on no row get units of their own, after the rows", "the
-//            preferred owners are LPT's, a permutation for every phase and cap", "a split board's
-//            ranges partition its modes and ports, the asked split clamped", "the sub-stepped groups
-//            are units of a table of their own", "Cluster::required_bytes is exact with the job's
-//            memory, for every participant bound" (the trailing unit's spec in it), "Capacity's
-//            job-path fields are checked: the participant bound's sanity limit, the counts" and "a
-//            re-prepare rebuilds the plan after a topology change"; test_cluster_job.cpp's "the trailing
-//            output unit gives the serial loop's outputs, serial executors" and its threaded twin;
-//            property: test_cluster_plan.cpp's "binding fuzz: refusals as documented, otherwise the
-//            serial twin's bits" (strings added, splits asked, prepares and inits in random sequences).
-// SEE:       ADR-0003 4.2 (rows, LPT), 4.3 (S1: the row phases; L0: the board's ranges), 4.9 (the output
-//            path trailing the cluster), 5.2 (the job protocol), 5.4 (elastic participation: preferred
-//            owners, re-assigned at a tick); 4.6 (the sub-stepped groups, with its note of 2026-12-21);
-//            rt/job.hpp (rt::JobPlan, the protocol this plan's spec feeds); cluster.hpp
-//            (Cluster::prepare(), which builds the plan; Cluster::set_bank_ranges; the Capacity fields
-//            that size it); cluster_job.hpp (the job that runs it); modal_bank.hpp (the generic range
-//            form a split bank's units call).
+// ENFORCED:  structural (cut_units places the strings in one loop over them in order, each in the piece
+//            its row's last piece ends at, or a new one; the ranges are cut at split_at's points, which
+//            rise from 0 to the count; every table is laid by one loop per kind of unit); test:
+//            test_cluster_plan.cpp's "the plan's rows hold their strings in string order, as run sub-ranges,
+//            per-bank and sub-stepped pieces", "strings on no row get units of their own, after the rows",
+//            "the preferred owners are LPT's, a permutation for every phase and cap", "a split board's
+//            ranges partition its modes and ports, the asked split clamped", "strings as units: a row in
+//            the strings form, its folds, its strings' units", "a split string's ranges partition its slots
+//            on whole blocks and its ports, the asked split clamped", "the sub-stepped groups are units of a
+//            table of their own", "Cluster::required_bytes is exact with the job's memory, for every
+//            participant bound" (the trailing unit's spec in it), "Capacity's job-path fields are checked:
+//            the participant bound's sanity limit, the counts" and "a re-prepare rebuilds the plan after a
+//            topology change"; test_cluster_job.cpp's "the trailing output unit gives the serial loop's
+//            outputs, serial executors" and its threaded twin; property: test_cluster_plan.cpp's "binding
+//            fuzz: refusals as documented, otherwise the serial twin's bits" (strings added, splits asked,
+//            prepares and inits in random sequences).
+// SEE:       ADR-0003 4.2 (rows, LPT), 4.3 (S1: the row phases; L0: the board's ranges; its note of
+//            2026-12-21, item (e): the strings form and a string's ranges), 4.9 (the output path trailing
+//            the cluster), 5.2 (the job protocol), 5.4 (elastic participation: preferred owners, re-assigned
+//            at a tick), 15.4 (units of any kind the plan defines); 4.6 (the sub-stepped groups, with its
+//            note of 2026-12-21); rt/job.hpp (rt::JobPlan, the protocol this plan's spec feeds); cluster.hpp
+//            (Cluster::prepare(), which builds the plan; set_bank_ranges, set_string_units and
+//            set_string_ranges; the Capacity fields that size it); cluster_job.hpp (the job that runs it),
+//            multi_cluster_job.hpp (a job of several clusters' plans);
+//            modal_bank.hpp and string_layout.hpp (the range forms a split bank's and a split string's units
+//            call).
 //
 // What a plan is. A cluster steps its parts one sample at a time (cluster.hpp's phase table). The
 // parallel step (ADR-0003 4.3's schedule S1) keeps the solver serial on the audio thread and shares
-// three per-string passes, the banks' passes and the sub-stepped groups' work out to the participants of
+// the strings' passes, the banks' passes and the sub-stepped groups' work out to the participants of
 // a job:
 //
-//   phase  JobPhase     table    per unit
-//   G0     group_begin  groups   a sub-stepped group's begin: idle relation or first run
-//   R1     free         free     in string order, each of its strings' free pass and hybrid terms, its
-//                                free reaction chained onto R0H of the row; a whole host bank's free
-//                                pass; a split bank's mode range of its free pass
-//   R1b    free_ports   ports    a split bank's port range of its free pass
-//   runs   group_run    groups   a marked group's run, in each pass that marks several (else nothing)
-//   R3     apply        apply    dashpot effort, reaction chained onto the board's row effort, modal pass
-//   B4a    apply_modes  modes    a split bank's mode range of its apply (plain jobs)
-//   B4b    apply_ports  ports    a split bank's port range of its apply (plain jobs)
-//   R5     advance      advance  boundary advance onto its host port's end flow
-//   G6     group_commit groups   a sub-stepped group's commit, its books into the group's place
+//   phase  JobPhase       table       per unit
+//   G0     group_begin    groups      a sub-stepped group's begin: idle relation or first run
+//   R1     free           free        a row: in string order, each of its strings' free pass and hybrid
+//                                     terms, its free reaction chained onto R0H of the row; a whole host
+//                                     bank's free pass; a split bank's mode range of its free pass; a
+//                                     string's free pass and hybrid terms (the strings form); a split
+//                                     string's mode range of its free pass
+//   R1b    free_ports     free_ports  a port range of a split bank's, or a split string's, free pass
+//   R1c    free_folds     folds       a row in the strings form: its split strings' hybrid terms, and
+//                                     every string's free reaction chained onto R0H of the row
+//   runs   group_run      groups      a marked group's run, in each pass that marks several (else nothing)
+//   R3     apply          apply       a row: in string order, each dashpot effort, its reaction chained
+//                                     onto the board's row effort and, in the row form, its modal pass
+//   R4s    apply_strings  strings     a string's modal pass (the strings form); a split string's mode
+//                                     range of it
+//   B4a    apply_modes    modes       a split bank's mode range of its apply (plain jobs)
+//   B4b    apply_ports    ports       a split bank's port range of its apply (plain jobs)
+//   R5     advance        advance     a row: its strings' boundaries advanced onto their host port's end
+//                                     flow; a split string's port range of its modal pass
+//   G6     group_commit   groups      a sub-stepped group's commit, its books into the group's place
 //
 // (The units' work and the serial steps between the phases are the job path's, cluster_job.hpp.)
 //
-// A unit is the work one participant does in one phase: on one row, one bank, one range of a split bank
-// or one group. For the strings, rows are the natural cut: every reduction of their passes (the row's R0H
+// A unit is the work one participant does in one phase: on one row, one string, one bank, one range or
+// one group. For the strings, rows are the natural cut: every reduction of their passes (the row's R0H
 // chain, the board's effort at the row) runs over one row's strings in string order (ADR-0003 2.2), so a
 // unit that holds a whole row runs each chain whole, in its source order, wherever it runs: the bits do not
 // depend on who runs which unit. Strings that hang on no row touch no chain; each of their pieces is a unit
 // of its own.
 //
 // Tables and phases. A phase kind runs the units of one table (job_table), and the job protocol keeps
-// one claim word per unit of a table and one preference map per table and cap (rt::JobPlan). The
-// three row phases each have a table of the row and rowless units, so that each has preferred owners
-// of its own (their costs differ: R5 is one advance per string). A split bank's port ranges cost the
-// same in its free pass and its apply (a dot over every mode per port), so R1b and B4b share one table.
+// one claim word per unit of a table and one preference map per table and cap (rt::JobPlan). Each phase but
+// the groups' has a table of its own, so that each has preferred owners of its own (their costs differ: R5
+// is one advance per string). A table is a list of tasks (PlanTask): what its unit u works on, a row, a
+// bank, a string, a range or a group, by its index; build() lays every table, kind after kind, in one
+// place (lay_tables).
 //
 // Why a host bank's free pass is an R1 unit. Every bank's free pass must run before the host
 // elimination reads the free flows, and each touches its own bank alone (its state, its known
@@ -87,8 +102,9 @@
 // of modes and every host port) costs as much as several rows, so it gets a unit of its own in R1,
 // beside the rows; the other banks (a hammer's one mode, a plate held by a junction) cost less than
 // a claim and run serially on the driver before the elimination. Their bits are the same either way.
-// A host bank holds at least one string, on a row, so the free phase's table never holds more row
-// and whole-bank units than the capacity's room for a unit per host row and per string.
+// The free phase's table never holds more row, whole-bank and string units than the capacity's room for a
+// unit per host row and per string: a host bank holds at least one string, on a row; if that row is a unit,
+// the string has none of its own, and if the row is in the strings form, the row has none in R1.
 //
 // A split bank: its passes in ranges (ADR-0003 4.3's L0; the P3 plan, P3.4). A board of thousands of
 // modes is one unit too many for one participant per sample, so its passes can be cut into units
@@ -103,6 +119,36 @@
 // mode ranges and B4b's port ranges run; an audited job runs the apply whole on the driver, since its
 // dissipation is one chain over the modes in mode order. The split asked for is clamped to the bank's
 // modes and ports, so every range holds at least one; split_at spreads them evenly.
+//
+// The strings form: a row's strings as units (ADR-0003 15.4; 4.3's note of 2026-12-21, item (e)). A row
+// is a coarse unit where few rows carry many modes (one long string on a row is that row's whole cost).
+// A row asked to take the strings form (Cluster::set_string_units, through any of its strings) has a unit
+// per host-rate string for the two passes over the modes, its free pass with its hybrid terms (R1) and its
+// modal pass (R4s), and two units of its own between them that fold the row's sums, each chain whole in
+// string order with the row form's multiply-adds: R1c's, the free reactions onto R0H of the row, once every
+// string's R0 is known (after R1's count, and R1b's); and R3's, each string's dashpot effort and reaction,
+// chained onto the board's row effort, before any of their modes moves. Why the reactions may all come
+// first: a string's reaction reads its free terms, its interior efforts and its boundary's change delta,
+// which no string's modal pass writes. So the strings form gives the row form's bits, at the price of a
+// unit per string and pass and of two phases more per sample, R1c and R4s. A sub-stepped string on such a
+// row has no unit here (its group moves its modes); the folds read its terms in its place. The default is
+// the row form, and the piano's plan keeps it: the strings form is for the instruments whose rows are long.
+//
+// A split string: its passes in ranges (the note's item (e); the P3 plan's question 4(e)). A string of
+// hundreds of modes is still one unit too many, so any host-rate string can be split as a bank is
+// (Cluster::set_string_ranges; the same room, Capacity::mode_ranges and port_ranges): its mode ranges in R1
+// and R4s, its port ranges in R1b and R5, and its string-wide work, the hybrid terms and the efforts row,
+// in its row's folds, so its row takes the strings form; a split string on no row has folds of its own (one
+// string, no chain). R5 holds the port ranges beside the boundaries' advance because neither touches what
+// the other does, and X6 reads the end flows after R5's count. Which range form a string takes follows the
+// path prepare() chose for it: a string of a run its layout's segment units, over its padded slots
+// (string_layout.hpp); a per-bank string of one to four ports its bank's, over its modes; one of five ports
+// or more the generic range form a board takes. The kernels of the first two require a range to start on a
+// whole block of their chunk (8 slots for one or two ports, 4 for three or four), so the cuts fall between
+// blocks; the split asked for is clamped to the string's blocks (its modes on the generic path) and ports.
+// A string whose bank holds one-port elements is not split, whatever its ports (the fused range forms step
+// none): it stays a unit of its own. In an audited job a split string's free pass is split as in a plain
+// one, and its modal pass runs whole in its first mode range's unit, its dissipation one chain in mode order.
 //
 // The groups' units (ADR-0002 6; ADR-0003 4.6 with its note of 2026-12-21, 4.3(a)). A sub-stepped
 // group (a key: its strings in both polarizations and its hammer, stepped K times per sample) is one
@@ -132,8 +178,9 @@
 // segmented pass) can be advanced on any sub-range of segments with the same bits as the whole run
 // (each segment's arithmetic touches that segment only), so the strings of one run that sit next to
 // each other in string order on one row form one piece; a per-bank string and a sub-stepped string
-// (substep.hpp: its modes live in its group's fast cluster) are a piece each. Each string keeps the
-// path prepare() chose: the run and the per-bank path agree only up to the sign of a zero sum, so a
+// (substep.hpp: its modes live in its group's fast cluster) are a piece each, and so is every string of a
+// row in the strings form, and a string on no row that was asked to be a unit or split. Each string keeps
+// the path prepare() chose: the run and the per-bank path agree only up to the sign of a zero sum, so a
 // string never switches.
 //
 // Preferred owners (ADR-0003 4.2 and 5.4: LPT, longest processing time first). Which participant
@@ -141,26 +188,28 @@
 // the plan sorts the units by their cost estimate, longest first, and gives each to the participant
 // with the least work so far; each participant then tries its own units first (the job protocol's
 // preference maps, rt::JobPlan::set_preference) and helps with the others after. The estimates are
-// rough and relative (a string's modes plus a fixed overhead per string in R1 and R3, one per string
-// in R5; a whole host bank's modes times its ports plus one, its free pass's multiply-adds; a mode
-// range's modes; a port range's ports times its bank's modes; a group's modes times its K, a run's
-// mode steps): they only order the units of one table. Cluster::set_job_preference replaces a map at any
-// tick, when sleep or dampers change the costs.
+// rough and relative (a string's modes plus a fixed overhead in its passes, R1, R3 in the row form and R4s;
+// in the strings form's folds the overhead alone, or in R1c, for a string that is not split, one; a string's
+// advance in R5, one; a whole host bank's modes times its ports plus one, its free pass's multiply-adds; a
+// mode range's modes; a port range's ports times its bank's modes or its string's slots, a sixteenth of it in
+// R5, beside the advances; a group's modes times its K, a run's mode steps): they only order the units of
+// one table. Cluster::set_job_preference replaces a map at any tick, when sleep or dampers change the costs.
 //
 // Its memory. A cluster carves every array at init() from its Capacity and keeps no arena after it
 // (cluster.hpp), so everything its job will need is carved then, for the most the capacity allows:
 // the units (a row each, a string each for the strings on no row), the pieces (a string each), a
-// place per bank (the split asked for, its role), the whole banks' units, the mode and port ranges,
-// a place per sub-stepped group (on 128-byte granules of its own: the groups' units write there side by
-// side), the trailing unit's spec, the cost estimates and the LPT scratch, the spec's arrays, and the block
-// rt::JobPlan carves its records and protocol words from at every prepare() (SubArena over it: the words
-// zeroed, the maps reset), sized by rt::JobPlan::required_bytes of the largest plan the capacity can make.
-// Then each participant's scratch, on 128-byte granules of its own, and the input log.
+// place per bank and per string (the split asked for, its role), the mode and port ranges, a place per
+// sub-stepped group (on 128-byte granules of its own: the groups' units write there side by
+// side), the trailing unit's spec, the tables' tasks with their cost estimates and the LPT scratch, the
+// spec's arrays, and the block rt::JobPlan carves its records and protocol words from at every prepare()
+// (SubArena over it: the words zeroed, the maps reset), sized by rt::JobPlan::required_bytes of the largest
+// plan the capacity can make. Then each participant's scratch, on 128-byte granules of its own, and the
+// input log.
 //
-// Not here: the job itself (cluster_job.hpp: the driver, the units' work, binding); the protocol
-// (rt/job.hpp); the units' arithmetic on a split bank (modal_bank.hpp: the generic range form) and on a
-// group (cluster_substep.hpp); what a trailing unit's hooks do (the assemblies'); a string's mode
-// ranges (P3.5's string range form, whose room Capacity::mode_ranges and port_ranges will share).
+// Not here: the job itself (cluster_job.hpp: the driver, the units' work, binding); a job of several
+// clusters, which puts several of these plans into one (multi_cluster_job.hpp); the protocol (rt/job.hpp);
+// the units' arithmetic on a split bank or string (modal_bank.hpp and string_layout.hpp: their range forms)
+// and on a group (cluster_substep.hpp); what a trailing unit's hooks do (the assemblies').
 
 #include <cstddef>
 #include <cstdint>
@@ -183,19 +232,24 @@ namespace pm {
 /// The phase kinds of a cluster's job (the overview's table, ADR-0003 4.3's S1). The value is the phase's
 /// kind in the job protocol's tickets; each runs the units of one table (job_table).
 enum class JobPhase : std::uint8_t {
-  free = 0,         ///< R1: the free passes and hybrid terms, each row's R0H chain; the whole host banks'
-                    ///< free passes; the split banks' mode ranges of theirs
-  apply = 1,        ///< R3: the dashpot efforts, the reactions onto each row's board effort, the modal passes
-  advance = 2,      ///< R5: the boundary advance
-  free_ports = 3,   ///< R1b: the split banks' port ranges of their free passes
-  apply_modes = 4,  ///< B4a: the split banks' mode ranges of their applies (plain jobs)
-  apply_ports = 5,  ///< B4b: the split banks' port ranges of their applies (plain jobs)
-  group_begin = 6,  ///< G0: the sub-stepped groups' begin (two groups or more)
-  group_run = 7,    ///< the marked groups' runs of one pass (a pass that marks two or more)
-  group_commit = 8,  ///< G6: the sub-stepped groups' commit (two groups or more)
+  free = 0,           ///< R1: the free passes and hybrid terms, each row's R0H chain; the whole host banks'
+                      ///< free passes; the split banks' and strings' mode ranges of theirs
+  apply = 1,          ///< R3: the dashpot efforts, the reactions onto each row's board effort, the modal
+                      ///< passes of the rows in the row form
+  advance = 2,        ///< R5: the boundary advance; the split strings' port ranges of their modal passes
+  free_ports = 3,     ///< R1b: the split banks' and strings' port ranges of their free passes
+  apply_modes = 4,    ///< B4a: the split banks' mode ranges of their applies (plain jobs)
+  apply_ports = 5,    ///< B4b: the split banks' port ranges of their applies (plain jobs)
+  group_begin = 6,    ///< G0: the sub-stepped groups' begin (two groups or more)
+  group_run = 7,      ///< the marked groups' runs of one pass (a pass that marks two or more)
+  group_commit = 8,   ///< G6: the sub-stepped groups' commit (two groups or more)
+  free_folds = 9,     ///< R1c: the split strings' hybrid terms, and the R0H chains of the rows in the strings
+                      ///< form
+  apply_strings = 10  ///< R4s: the modal passes of the strings that are units, and the split strings' mode
+                      ///< ranges of theirs
 };
-/// The phase kinds of a cluster's job (JobPhase's nine).
-inline constexpr int kJobPhases = 9;
+/// The phase kinds of a cluster's job (JobPhase's eleven).
+inline constexpr int kJobPhases = 11;
 /// The group_run phases one sample opens at most: a pass past them runs its marked groups on the
 /// driver. SubstepGroup::kMaxPasses: the reruns fit in the first P_max - 1 passes and the groups found
 /// closable at the P_max-th solve in the P_max-th, so past them run only groups found closable later
@@ -206,17 +260,22 @@ inline constexpr int kJobRunPhases = 4;
 inline constexpr int kJobPhasesPerSample = kJobPhases - 1 + kJobRunPhases;
 
 /// The unit tables of a cluster's job (the overview's "Tables and phases"). The value is the table's
-/// index in the job protocol's plan; each has preferred owners of its own per cap.
+/// index in the job protocol's plan; each has preferred owners of its own per cap. Units of several kinds
+/// stand in the order listed (ClusterPlan::lay_tables).
 enum class JobTable : std::uint8_t {
-  free = 0,     ///< R1's: the row and rowless units, the whole host banks, the split banks' mode ranges
-  apply = 1,    ///< R3's: the row and rowless units
-  advance = 2,  ///< R5's: the row and rowless units
-  ports = 3,    ///< R1b's and B4b's: the split banks' port ranges, bank by bank
-  modes = 4,    ///< B4a's: the split banks' mode ranges, bank by bank
-  groups = 5,   ///< G0's, the runs' and G6's: the sub-stepped groups, in group order
+  free = 0,        ///< R1's: the row units in the row form, the whole host banks, the split banks' mode
+                   ///< ranges, the strings that are units, the split strings' mode ranges
+  apply = 1,       ///< R3's: every row unit
+  advance = 2,     ///< R5's: every row unit, the split strings' port ranges
+  ports = 3,       ///< B4b's: the split banks' port ranges, bank by bank
+  modes = 4,       ///< B4a's: the split banks' mode ranges, bank by bank
+  groups = 5,      ///< G0's, the runs' and G6's: the sub-stepped groups, in group order
+  free_ports = 6,  ///< R1b's: the split banks' port ranges, the split strings'
+  folds = 7,       ///< R1c's: the row units in the strings form
+  strings = 8,     ///< R4s's: the strings that are units, the split strings' mode ranges
 };
-/// The unit tables of a cluster's job (JobTable's six).
-inline constexpr int kJobTables = 6;
+/// The unit tables of a cluster's job (JobTable's nine).
+inline constexpr int kJobTables = 9;
 
 /// The table whose units phase kind k runs.
 [[nodiscard]] constexpr JobTable job_table(JobPhase k) noexcept {
@@ -228,6 +287,7 @@ inline constexpr int kJobTables = 6;
     case JobPhase::advance:
       return JobTable::advance;
     case JobPhase::free_ports:
+      return JobTable::free_ports;
     case JobPhase::apply_ports:
       return JobTable::ports;
     case JobPhase::apply_modes:
@@ -236,9 +296,28 @@ inline constexpr int kJobTables = 6;
     case JobPhase::group_run:
     case JobPhase::group_commit:
       return JobTable::groups;
+    case JobPhase::free_folds:
+      return JobTable::folds;
+    case JobPhase::apply_strings:
+      return JobTable::strings;
   }
   return JobTable::free;  // unreachable: every kind is listed
 }
+
+/// What one unit of a table works on (PlanTask::index says which one).
+enum class TaskKind : std::uint8_t {
+  row,           ///< a row unit (ClusterPlan::unit): a host row's strings, or a piece of those on no row
+  bank,          ///< a whole host bank
+  bank_range,    ///< a split bank's range: mode_range, or in a table of ports port_range
+  string,        ///< a string that is a unit of its own
+  string_range,  ///< a split string's range: string_mode_range, or in a table of ports string_port_range
+  group,         ///< a sub-stepped group
+};
+/// One unit of a table: what it works on.
+struct PlanTask {
+  TaskKind kind = TaskKind::row;  ///< the kind of thing
+  std::int32_t index = 0;         ///< which: the row unit, the bank, the range, the string or the group
+};
 
 /// How a piece's strings are advanced: the path prepare() chose for them (Cluster's StringSlot::run
 /// and ::sub).
@@ -257,12 +336,14 @@ struct PlanPiece {
   PieceKind kind = PieceKind::string;  ///< the path its strings take
 };
 
-/// One unit of the row phases: a host row's strings, or a piece of the strings on no row. Its pieces
-/// are ClusterPlan::pieces(u), in string order.
+/// One row unit: a host row's strings, or a piece of the strings on no row. Its pieces are
+/// ClusterPlan::pieces(u), in string order.
 struct PlanUnit {
-  int row = -1;         ///< the host row it owns (0 .. rows - 1), or -1: strings on no row
-  int first_piece = 0;  ///< its first piece in the plan's piece array
-  int pieces = 0;       ///< its pieces (0: a host row that carries no string, such as a junction's)
+  int row = -1;          ///< the host row it owns (0 .. rows - 1), or -1: strings on no row
+  int first_piece = 0;   ///< its first piece in the plan's piece array
+  int pieces = 0;        ///< its pieces (0: a host row that carries no string, such as a junction's)
+  bool strings = false;  ///< in the strings form: its strings are units or split, and the unit itself is its
+                         ///< folds (R1c's, R3's) and its advance (R5's), with no task in R1
 };
 
 /// What the plan needs to know of one string (the cluster fills it from its slot).
@@ -271,9 +352,33 @@ struct PlanString {
   int run = -1;          ///< its run, -1 on the per-bank path or sub-stepped
   bool substep = false;  ///< a sub-stepped string (its group's fast cluster moves its modes)
   int modes = 0;         ///< its modes (the cost estimate's), 0 for a sub-stepped string here
+  int ports = 0;         ///< its bank's ports, beta's included (its port ranges' extent)
+  int slots = 0;         ///< its mode ranges' extent: a run string's padded slots, else its modes
+  int block = 1;         ///< the slots its mode ranges are cut on multiples of: its kernels' chunk, or 1 on
+                         ///< the generic path
+  bool splits = false;   ///< it may be split: host-rate, and no one-port element on its bank
 };
 
-/// How a cluster's job runs one bank's passes (the overview; place_banks, at every prepare()).
+/// How a cluster's job steps one string (the overview's "The strings form" and "A split string";
+/// ClusterPlan::build, at every prepare()).
+enum class StringRole : std::uint8_t {
+  row,      ///< in its row unit: its free pass in R1, its reaction and modal pass in R3
+  unit,     ///< a unit of its own in R1 and R4s, its row's two folds between them
+  split,    ///< its mode ranges units of R1 and R4s, its port ranges of R1b and R5; its string-wide work in
+            ///< its row unit's folds
+  substep,  ///< sub-stepped: its group moves its modes; its row unit reads its terms
+};
+
+/// One string's place in the plan: what was asked for it (Cluster::set_string_units, set_string_ranges),
+/// kept from one prepare() to the next until the cluster's next init(), and what the last build made of it.
+struct PlanStringPlace {
+  int mode_ranges = 1;                ///< mode ranges asked for, >= 1 (with port_ranges 1: not split)
+  int port_ranges = 1;                ///< port ranges asked for, >= 1
+  bool unit = false;                  ///< asked to be a unit of its own (its row then in the strings form)
+  StringRole role = StringRole::row;  ///< the built plan's role
+};
+
+/// How a cluster's job runs one bank's passes (the overview; ClusterPlan::build, at every prepare()).
 enum class BankRole : std::uint8_t {
   driver,  ///< both on the driver: its free pass in X2, its apply in B4 (a bank that hosts no string)
   whole,   ///< its free pass one unit of R1, its apply on the driver in B4 (a host bank, not split)
@@ -286,7 +391,7 @@ enum class BankRole : std::uint8_t {
 struct PlanBank {
   int mode_ranges = 1;               ///< mode ranges asked for, >= 1 (with port_ranges 1: not split)
   int port_ranges = 1;               ///< port ranges asked for, >= 1
-  BankRole role = BankRole::driver;  ///< the built plan's role (place_banks)
+  BankRole role = BankRole::driver;  ///< the built plan's role
 };
 
 /// What the plan needs to know of one bank to place it (the cluster fills it from its slots).
@@ -297,10 +402,10 @@ struct PlanBankInfo {
   int ports = 0;         ///< its ports
 };
 
-/// One range unit of a split bank: its modes [begin, end) (a mode range) or its ports [begin, end)
-/// (a port range), never empty.
+/// One range unit of a split bank or string: its modes [begin, end) (a mode range; a run string's padded
+/// slots) or its ports [begin, end) (a port range), never empty.
 struct PlanRange {
-  int bank = 0;   ///< the bank (the cluster's bank index)
+  int part = 0;   ///< the bank's or the string's index in the cluster (which of the two: the list it is in)
   int begin = 0;  ///< its first mode or port
   int end = 0;    ///< one past its last
 };
@@ -336,12 +441,14 @@ struct JobInput {
 };
 
 /// The per-sample hooks a cluster's job calls on its driver (cluster_job.hpp), when none are bound:
-/// nothing. A hooks type has these three member templates; the driver calls them on participant 0,
-/// with the job's sample index (0 .. samples - 1) and the job's Audit, statically (Hooks is a template
-/// parameter of the driver): at_sample_begin before anything else of the sample, after_tail and then
-/// at_sample_end after all of it, where the serial process() of an assembly runs its catch, its outputs
-/// and its balance around step(). An assembly binds its own (Cluster::bind_executor). A hooks type may
-/// also have a trailing output unit's two members (TrailingJobHooks).
+/// nothing. A hooks type has these three member templates; the driver calls them on the participant that
+/// runs it (participant 0; in a job of several clusters, for every cluster but the first, whichever claimed
+/// its driver: multi_cluster_job.hpp), with the job's sample index (0 .. samples - 1) and the job's Audit,
+/// statically (Hooks is a template parameter of the driver): at_sample_begin before anything else of the
+/// sample, after_tail and then at_sample_end after all of it, where the serial process() of an assembly
+/// runs its catch, its outputs and its balance around step(). An assembly binds its own
+/// (Cluster::bind_executor). A hooks type may also have a trailing output unit's two members
+/// (TrailingJobHooks).
 struct NoJobHooks {
   /// Before the sample: nothing.
   template <bool Audit>
@@ -414,49 +521,79 @@ struct alignas(rt::kSharingGranule) PlanGranule {
 
 /// A cluster's job plan (the file comment) and the memory the cluster's job needs. Owned by its
 /// cluster (Cluster::plan_); its arrays are views of the cluster's arena, carved at the cluster's
-/// init() (carve) and filled at every successful prepare() (build, place_banks, lpt, spec), off the
-/// audio thread, as the tests read them. A job reads the built records (the units, the pieces, the
-/// ranges) on every participant; the input log is the audio thread's: the cluster's staging calls
-/// append to it between jobs, its driver reads it and the job's end clears it (participant 0 alone, in
-/// that order), and each participant's scratch is its own.
+/// init() (carve) and filled at every successful prepare() (build, lpt, spec), off the audio thread, as
+/// the tests read them. A job reads the built records (the units, the pieces, the ranges, the tables'
+/// tasks) on every participant; the input log is the audio thread's: the cluster's staging calls
+/// append to it between jobs, its driver reads it and the job's end clears it (the driver on the
+/// participant that runs it, the rest participant 0, in that order), and each participant's scratch is its
+/// own.
 class ClusterPlan {
  public:
   /// The counts its memory is carved for, from the cluster's capacity (Cluster::plan_sizes).
   struct Sizes {
     std::size_t participants = 0;  ///< the participant bound (Capacity::max_participants), >= 1
     std::size_t rows = 0;          ///< host rows at most (Capacity::host_ports)
-    std::size_t strings = 0;       ///< strings at most (Capacity::strings): the most pieces
+    std::size_t strings = 0;       ///< strings at most (Capacity::strings): the most pieces, a place each
     std::size_t banks = 0;         ///< banks at most (Capacity::banks): a place each
     std::size_t parts = 0;         ///< banks and strings at most: the one-part-one-use check's scratch
-    /// Units of a row phase's table at most: a unit per host row and per string (the whole host banks'
-    /// units of the free table fit in it too: the overview's "Why a host bank's free pass is an R1 unit").
+    /// Row units at most: a unit per host row and per string (the whole host banks' units of the free
+    /// table and the strings' fit in it too: the overview's "Why a host bank's free pass is an R1 unit").
     std::size_t units = 0;
-    std::size_t mode_ranges = 0;  ///< the split banks' mode ranges at most (Capacity::mode_ranges)
-    std::size_t port_ranges = 0;  ///< the split banks' port ranges at most (Capacity::port_ranges)
-    std::size_t groups = 0;       ///< sub-stepped groups at most (Capacity::substep_groups)
-    std::size_t trailing = 0;     ///< trailing output units (Capacity::trailing_units): 0 or 1
-    std::size_t scratch = 0;      ///< doubles of scratch per participant (Capacity::participant_scratch)
-    std::size_t log = 0;          ///< input log entries (Capacity::input_log, or its default)
+    std::size_t mode_ranges = 0;   ///< mode ranges at most, the split banks' and strings' together
+                                   ///< (Capacity::mode_ranges)
+    std::size_t port_ranges = 0;   ///< port ranges at most, theirs together (Capacity::port_ranges)
+    std::size_t string_units = 0;  ///< strings that are units of their own or split, at most
+                                   ///< (Capacity::string_units)
+    std::size_t groups = 0;        ///< sub-stepped groups at most (Capacity::substep_groups)
+    std::size_t trailing = 0;      ///< trailing output units (Capacity::trailing_units): 0 or 1
+    std::size_t scratch = 0;       ///< doubles of scratch per participant (Capacity::participant_scratch)
+    std::size_t log = 0;           ///< input log entries (Capacity::input_log, or its default)
   };
 
-  /// The units of the largest table z allows: the free phase's (its row and whole-bank units, then the
-  /// mode ranges), the port ranges' or the groups'. The cost estimates' stride, and what rt::JobPlan's
-  /// per-table bound (kMaxEntries) must take (Cluster::storage_bytes checks it).
+  /// The units of table t at most for z: the row units, with the ranges and the strings that join them (a
+  /// split string counts against string_units, so without that room no table holds a string's range).
+  [[nodiscard]] static constexpr std::size_t most_units(const Sizes& z, JobTable t) noexcept {
+    const std::size_t string_modes = z.string_units > 0 ? z.mode_ranges : 0;
+    const std::size_t string_ports = z.string_units > 0 ? z.port_ranges : 0;
+    switch (t) {
+      case JobTable::free:
+        return z.units + z.mode_ranges;
+      case JobTable::apply:
+        return z.units;
+      case JobTable::advance:
+        return z.units + string_ports;
+      case JobTable::ports:
+      case JobTable::free_ports:
+        return z.port_ranges;
+      case JobTable::modes:
+        return z.mode_ranges;
+      case JobTable::groups:
+        return z.groups;
+      case JobTable::folds:
+        return z.string_units;
+      case JobTable::strings:
+        return z.string_units + string_modes;
+    }
+    return 0;  // unreachable: every table is listed
+  }
+  /// The units of the largest table z allows: the tasks' and the cost estimates' stride, and what
+  /// rt::JobPlan's per-table bound (kMaxEntries) must take (Cluster::storage_bytes checks it).
   [[nodiscard]] static constexpr std::size_t max_table_units(const Sizes& z) noexcept {
-    const std::size_t free = z.units + z.mode_ranges;
-    const std::size_t most = free > z.port_ranges ? free : z.port_ranges;
-    return most > z.groups ? most : z.groups;
+    std::size_t most = 0;
+    for (int t = 0; t < kJobTables; ++t) {
+      const std::size_t n = most_units(z, static_cast<JobTable>(t));
+      if (n > most) most = n;
+    }
+    return most;
   }
 
   /// The largest plan the counts allow, as the job protocol counts it: one cluster, its kJobTables
-  /// tables at their most (the three row phases' z.units each, the free one z.mode_ranges more, the
-  /// ports' z.port_ranges, the modes' z.mode_ranges, the groups' z.groups), its kJobPhases phases, its
-  /// trailing units as sub-block units.
+  /// tables at their most (most_units), its kJobPhases phases, its trailing units as sub-block units.
   [[nodiscard]] static constexpr rt::JobPlan::Shape job_shape(const Sizes& z) noexcept {
     rt::JobPlan::Shape s;
     s.clusters = 1;
     s.tables = kJobTables;
-    s.units = 3 * z.units + 2 * z.mode_ranges + z.port_ranges + z.groups;
+    for (int t = 0; t < kJobTables; ++t) s.units += most_units(z, static_cast<JobTable>(t));
     s.phases = kJobPhases;
     s.subblocks = z.trailing;
     s.max_table_units = max_table_units(z);
@@ -482,13 +619,14 @@ class ClusterPlan {
   template <class Sum>
   static constexpr void count(Sum& sum, const Sizes& z) noexcept {
     const std::size_t mt = max_table_units(z);
-    sum.template add<PlanUnit>(z.units);                  // units
+    sum.template add<PlanUnit>(z.units);                  // row units
     sum.template add<PlanPiece>(z.strings);               // pieces
     sum.template add<PlanBank>(z.banks);                  // banks: the split asked for, the role
-    sum.template add<std::int32_t>(z.banks);              // the whole host banks' units: their banks
-    sum.template add<PlanRange>(z.mode_ranges);           // the split banks' mode ranges
-    sum.template add<PlanRange>(z.port_ranges);           // and port ranges
+    sum.template add<PlanStringPlace>(z.strings);         // strings: the same, and whether a unit
+    sum.template add<PlanRange>(z.mode_ranges);           // the split banks' mode ranges, then the strings'
+    sum.template add<PlanRange>(z.port_ranges);           // and their port ranges
     sum.template add<PlanGroup>(z.groups);                // the sub-stepped groups' places
+    sum.template add<PlanTask>(mt, kJobTables);           // the tables: their units' tasks
     sum.template add<double>(mt, kJobTables);             // cost estimates, per table
     sum.template add<std::uint32_t>(mt, 1, 2);            // LPT: the sorted units, a map's order
     sum.template add<std::uint8_t>(mt);                   // LPT: each unit's owner
@@ -508,18 +646,20 @@ class ClusterPlan {
 
   /// Carve everything count() counts, in its order (the cluster's init(), after its own arrays). On a
   /// failed allocation the arena's failed() is set and the cluster forgets the carving
-  /// (Cluster::init). Every bank's place starts not split (PlanBank's defaults, as Arena::alloc
-  /// constructs its objects), and each participant's scratch is value-initialized as doubles, one
-  /// object at a time as Arena::alloc constructs its objects. Plan time.
+  /// (Cluster::init). Every bank's and every string's place starts not split and in its row (PlanBank's
+  /// and PlanStringPlace's defaults, as Arena::alloc constructs its objects), and each participant's scratch
+  /// is value-initialized as doubles, one object at a time as Arena::alloc constructs its objects. Plan
+  /// time.
   void carve(Arena& a, const Sizes& z) noexcept {
     const std::size_t mt = max_table_units(z);
     units_ = a.alloc<PlanUnit>(z.units);
     pieces_ = a.alloc<PlanPiece>(z.strings);
     banks_ = a.alloc<PlanBank>(z.banks);
-    unit_banks_ = a.alloc<std::int32_t>(z.banks);
+    strings_ = a.alloc<PlanStringPlace>(z.strings);
     mode_ranges_ = a.alloc<PlanRange>(z.mode_ranges);
     port_ranges_ = a.alloc<PlanRange>(z.port_ranges);
     groups_ = a.alloc<PlanGroup>(z.groups);
+    tasks_ = a.alloc<PlanTask>(mt * kJobTables);
     cost_ = a.alloc<double>(mt * kJobTables);
     sorted_ = a.alloc<std::uint32_t>(mt);
     order_ = a.alloc<std::uint32_t>(mt);
@@ -538,6 +678,7 @@ class ClusterPlan {
     scratch_block_ = a.alloc<PlanGranule>(z.participants * sg);
     log_ = a.alloc<JobInput>(z.log);
     max_units_ = mt;
+    string_room_ = z.string_units;
     participants_ = scratch_block_.size() == z.participants * sg ? z.participants : 0;
     scratch_doubles_ = z.scratch;
     scratch_stride_ = sg * sizeof(PlanGranule);
@@ -546,14 +687,7 @@ class ClusterPlan {
     for (std::size_t p = 0; p < participants_; ++p)
       for (std::size_t i = 0; i < scratch_doubles_; ++i)
         ::new (static_cast<void*>(scratch_bytes(p) + i * sizeof(double))) double();
-    rows_ = 0;
-    n_units_ = 0;
-    n_pieces_ = 0;
-    bank_units_ = 0;
-    n_mode_ranges_ = 0;
-    n_port_ranges_ = 0;
-    n_groups_ = 0;
-    lpt_units_ = 0;
+    unbuild();
     log_used_ = 0;
   }
 
@@ -561,212 +695,77 @@ class ClusterPlan {
   void forget() noexcept { *this = ClusterPlan{}; }
 
   // =========================================================================================================
-  // Plan time: the split asked for, build, the banks' places, the preferred owners, the spec
+  // Plan time: the splits asked for, the build, the preferred owners, the spec
   // =========================================================================================================
 
   /// Ask for bank `bank`'s passes split into `mode_ranges` mode ranges and `port_ranges` port ranges
-  /// (both >= 1; 1 and 1: not split), for the builds to come (place_banks; Cluster::set_bank_ranges).
+  /// (both >= 1; 1 and 1: not split), for the builds to come (Cluster::set_bank_ranges).
   /// False, changing nothing, for a count below 1 or a negative bank, and when the splits asked of
-  /// every bank would pass the room carved for ranges (each split bank's asked mode ranges summed against
-  /// Sizes::mode_ranges, its port ranges against Sizes::port_ranges), so that a build never runs out of
-  /// room: a build clamps each split to the bank's modes and ports, never above what was asked. A bank
-  /// past the places carve() made (every bank of a cluster with no job path) has no split to keep: not
-  /// split is true, a split false. Plan time, O(banks).
+  /// every bank and string would pass the room carved for ranges (each split part's asked mode ranges
+  /// summed against Sizes::mode_ranges, its port ranges against Sizes::port_ranges), so that a build never
+  /// runs out of range room: a build clamps each split to the part's modes and ports, never above what was
+  /// asked. A bank past the places carve() made (every bank of a cluster with no job path) has no split to
+  /// keep: not split is true, a split false. Plan time, O(banks + strings).
   bool ask_ranges(int bank, int mode_ranges, int port_ranges) noexcept {
     if (bank < 0 || mode_ranges < 1 || port_ranges < 1) return false;
-    if (static_cast<std::size_t>(bank) >= banks_.size()) return mode_ranges == 1 && port_ranges == 1;
-    std::size_t modes = 0;
-    std::size_t ports = 0;
-    for (std::size_t b = 0; b < banks_.size(); ++b) {
-      const bool self = b == static_cast<std::size_t>(bank);
-      const int m = self ? mode_ranges : banks_[b].mode_ranges;
-      const int p = self ? port_ranges : banks_[b].port_ranges;
-      if (m == 1 && p == 1) continue;  // not split: no range unit
-      modes += static_cast<std::size_t>(m);
-      ports += static_cast<std::size_t>(p);
-    }
-    if (modes > mode_ranges_.size() || ports > port_ranges_.size()) return false;
-    banks_[static_cast<std::size_t>(bank)].mode_ranges = mode_ranges;
-    banks_[static_cast<std::size_t>(bank)].port_ranges = port_ranges;
+    const auto b = static_cast<std::size_t>(bank);
+    if (b >= banks_.size()) return mode_ranges == 1 && port_ranges == 1;
+    PlanBank& place = banks_[b];
+    return ask_split(place.mode_ranges, place.port_ranges, mode_ranges, port_ranges);
+  }
+  /// Ask for string `string`'s passes split so (Cluster::set_string_ranges): ask_ranges for a string. A
+  /// split also counts against the room for strings that are units or split (Sizes::string_units), which the
+  /// strings' rows decide, so build() checks it; false here when there is none at all.
+  bool ask_string_ranges(int string, int mode_ranges, int port_ranges) noexcept {
+    if (string < 0 || mode_ranges < 1 || port_ranges < 1) return false;
+    const auto s = static_cast<std::size_t>(string);
+    const bool split = mode_ranges != 1 || port_ranges != 1;
+    if (s >= strings_.size() || (split && string_room_ == 0)) return !split;
+    PlanStringPlace& place = strings_[s];
+    return ask_split(place.mode_ranges, place.port_ranges, mode_ranges, port_ranges);
+  }
+  /// Ask for string `string` to be a unit of its own, or no longer (Cluster::set_string_units): its row
+  /// then takes the strings form, with every host-rate string on it. False, changing nothing, for a
+  /// negative string, and to ask it where there is no room for any (Sizes::string_units 0; build() checks
+  /// how many the rows make). Plan time, O(1).
+  bool ask_string_unit(int string, bool unit) noexcept {
+    if (string < 0) return false;
+    const auto s = static_cast<std::size_t>(string);
+    if (s >= strings_.size() || (unit && string_room_ == 0)) return !unit;
+    strings_[s].unit = unit;
     return true;
   }
 
-  /// Build the units and pieces for `strings` strings on `rows` host rows (prepare(), after the runs
-  /// and the host rows are built). describe(s) gives string s's PlanString. Rows take units 0 .. rows
-  /// - 1; each row's pieces are its strings in string order, a string extending its row's last piece
-  /// when it is the next string of the same run as the one before it in string order (that string is
-  /// then the row's last); the strings on no row follow, a unit per piece, cut by the same rule. Each
-  /// unit's cost estimates are summed from its strings (string_cost). The banks' places are dropped
-  /// (place_banks makes them again; the splits asked for stay), and the groups' (place_groups). False,
-  /// leaving the plan empty, when the strings or rows exceed what carve() was sized for (the cluster
-  /// checks its counts first, so a bound cluster never sees it). Plan time, O(strings + rows).
-  template <class Describe>
-  bool build(int strings, int rows, Describe&& describe) noexcept {
-    rows_ = 0;
-    n_units_ = 0;
-    n_pieces_ = 0;
-    bank_units_ = 0;  // place_banks() and place_groups() place them again
-    n_mode_ranges_ = 0;
-    n_port_ranges_ = 0;
-    n_groups_ = 0;
-    if (strings < 0 || rows < 0 || static_cast<std::size_t>(strings) > pieces_.size() ||
-        static_cast<std::size_t>(rows) + static_cast<std::size_t>(strings) > units_.size())
+  /// Build the plan of `strings` strings on `rows` host rows, `banks` banks and `groups` sub-stepped groups
+  /// (prepare(), after the runs and the host rows are built), from the splits asked for:
+  /// string_info(s) gives string s's PlanString, bank_info(b) bank b's PlanBankInfo, group_cost(g) group g's
+  /// cost estimate. False, leaving the plan empty, when a count exceeds what carve() was sized for (the
+  /// cluster checks its counts first, so a bound cluster never sees that) or when the strings that are to be
+  /// units or split pass Sizes::string_units. Steps: the groups' places cleared; then, each a function
+  /// below, every string's role (place_strings), the row units and their pieces (cut_units), the banks' roles
+  /// and every range (cut_ranges), and every table's tasks and cost estimates (lay_tables). Plan time,
+  /// O(strings + rows + banks + ranges + groups).
+  template <class StringInfo, class BankInfo, class GroupCost>
+  bool build(int strings, int rows, int banks, int groups, StringInfo&& string_info, BankInfo&& bank_info,
+             GroupCost&& group_cost) noexcept {
+    unbuild();
+    if (strings < 0 || rows < 0 || banks < 0 || groups < 0 ||
+        static_cast<std::size_t>(strings) > pieces_.size() ||
+        static_cast<std::size_t>(rows) + static_cast<std::size_t>(strings) > units_.size() ||
+        static_cast<std::size_t>(banks) > banks_.size() || static_cast<std::size_t>(groups) > groups_.size())
       return false;
-    // 1. Count each row's pieces (into its unit's pieces), and the pieces on no row.
-    for (int h = 0; h < rows; ++h) units_[static_cast<std::size_t>(h)] = PlanUnit{h, 0, 0};
-    int rowless = 0;
-    PlanString prev{};
-    for (int s = 0; s < strings; ++s) {
-      const PlanString d = describe(s);
-      const bool extends = s > 0 && extends_piece(prev, d);
-      if (!extends) {
-        if (d.row >= 0)
-          ++units_[static_cast<std::size_t>(d.row)].pieces;
-        else
-          ++rowless;
-      }
-      prev = d;
-    }
-    // 2. Each row's first piece (the rows' pieces in row order, then the rowless pieces); the counts
-    //    restart at zero and count again as the pieces are placed.
-    int first = 0;
-    for (int h = 0; h < rows; ++h) {
-      PlanUnit& u = units_[static_cast<std::size_t>(h)];
-      u.first_piece = first;
-      first += u.pieces;
-      u.pieces = 0;
-    }
-    rows_ = rows;
-    n_units_ = rows + rowless;
-    n_pieces_ = first + rowless;
-    for (int t = 0; t < kRowTables; ++t)
-      for (std::size_t u = 0; u < static_cast<std::size_t>(n_units_); ++u)
-        cost_[static_cast<std::size_t>(t) * max_units_ + u] = 0.0;
-    // 3. Place every string: in its row's last piece or a new one at the row's end; a string on no row
-    //    in the last rowless piece or a new unit. The same rule as step 1, so the counts agree.
-    int next_rowless = first;  // the next rowless piece's index
-    prev = PlanString{};
-    for (int s = 0; s < strings; ++s) {
-      const PlanString d = describe(s);
-      const bool extends = s > 0 && extends_piece(prev, d);
-      int u = 0;
-      if (d.row >= 0) {
-        u = d.row;
-        PlanUnit& unit = units_[static_cast<std::size_t>(u)];
-        if (extends) {
-          ++pieces_[static_cast<std::size_t>(unit.first_piece + unit.pieces - 1)].count;
-        } else {
-          pieces_[static_cast<std::size_t>(unit.first_piece + unit.pieces)] = piece_of(s, d);
-          ++unit.pieces;
-        }
-      } else if (extends) {
-        u = rows + (next_rowless - 1 - first);  // the unit of the last rowless piece placed
-        ++pieces_[static_cast<std::size_t>(next_rowless - 1)].count;
-      } else {
-        u = rows + (next_rowless - first);
-        units_[static_cast<std::size_t>(u)] = PlanUnit{-1, next_rowless, 1};
-        pieces_[static_cast<std::size_t>(next_rowless)] = piece_of(s, d);
-        ++next_rowless;
-      }
-      for (int t = 0; t < kRowTables; ++t)
-        cost_[static_cast<std::size_t>(t) * max_units_ + static_cast<std::size_t>(u)] +=
-            string_cost(d, static_cast<JobTable>(t));
-      prev = d;
-    }
-    return true;
-  }
-
-  /// Place `banks` banks (after build(), at every prepare()): describe(b) gives bank b's PlanBankInfo.
-  /// In bank order, a bank that hosts no string runs on the driver; a host bank that is not split, or
-  /// cannot be (not on the generic path, or no mode), is whole: a unit of the free table after the row
-  /// units (units() + i for the i-th such bank); a host bank on the generic path with a split asked for
-  /// (ask_ranges) is split into min(asked, modes) mode ranges and min(asked, ports) port ranges, cut
-  /// evenly at split_at's points: its mode ranges follow the whole banks' units in the free table and
-  /// fill the modes table, its port ranges the ports table, bank by bank. Each unit's cost estimate
-  /// (relative, as string_cost's, in modes' worth): a whole bank's its free pass's multiply-adds, modes
-  /// times (ports + 1); a mode range's its modes; a port range's its ports times its bank's modes. False,
-  /// with no unit placed (bank_units() and the ranges' counts zero), when a table would pass the units
-  /// carve() was sized for: never for a cluster (ask_ranges keeps the splits within the room; a host
-  /// bank holds a string on a row, which has no unit of its own). Plan time, O(banks + ranges).
-  template <class Describe>
-  bool place_banks(int banks, Describe&& describe) noexcept {
-    bank_units_ = 0;
-    n_mode_ranges_ = 0;
-    n_port_ranges_ = 0;
-    if (banks < 0 || static_cast<std::size_t>(banks) > banks_.size()) return false;
-    // 1. Each bank's role, the whole banks' units and the split banks' ranges, in bank order.
-    std::size_t modes_used = 0;
-    std::size_t ports_used = 0;
-    for (int b = 0; b < banks; ++b) {
-      PlanBank& pb = banks_[static_cast<std::size_t>(b)];
-      const PlanBankInfo d = describe(b);
-      const bool asked = pb.mode_ranges > 1 || pb.port_ranges > 1;
-      if (!d.host) {
-        pb.role = BankRole::driver;
-      } else if (!asked || !d.generic || d.modes < 1 || d.ports < 1) {
-        pb.role = BankRole::whole;
-        unit_banks_[static_cast<std::size_t>(bank_units_++)] = b;
-      } else {
-        // The split asked for, clamped so that every range holds a mode or a port.
-        const int m = pb.mode_ranges < d.modes ? pb.mode_ranges : d.modes;
-        const int p = pb.port_ranges < d.ports ? pb.port_ranges : d.ports;
-        if (modes_used + static_cast<std::size_t>(m) > mode_ranges_.size() ||
-            ports_used + static_cast<std::size_t>(p) > port_ranges_.size()) {
-          bank_units_ = 0;  // never: ask_ranges keeps every split within the room
-          return false;
-        }
-        pb.role = BankRole::split;
-        for (int i = 0; i < m; ++i)
-          mode_ranges_[modes_used++] = PlanRange{b, split_at(d.modes, m, i), split_at(d.modes, m, i + 1)};
-        for (int j = 0; j < p; ++j)
-          port_ranges_[ports_used++] = PlanRange{b, split_at(d.ports, p, j), split_at(d.ports, p, j + 1)};
-      }
-    }
-    // 2. The free table's units must fit: the row units, the whole banks', the mode ranges.
-    if (static_cast<std::size_t>(n_units_) + static_cast<std::size_t>(bank_units_) + modes_used >
-        max_units_) {
-      bank_units_ = 0;  // never: a whole bank holds a string on a row, which has no unit of its own
-      return false;
-    }
-    n_mode_ranges_ = static_cast<int>(modes_used);
-    n_port_ranges_ = static_cast<int>(ports_used);
-    // 3. The cost estimates: the free table's units after the rows, then the ranges' own tables.
-    const std::size_t free = static_cast<std::size_t>(JobTable::free) * max_units_;
-    const std::size_t ports = static_cast<std::size_t>(JobTable::ports) * max_units_;
-    const std::size_t modes = static_cast<std::size_t>(JobTable::modes) * max_units_;
-    const auto row_units = static_cast<std::size_t>(n_units_);
-    const auto whole = static_cast<std::size_t>(bank_units_);
-    for (std::size_t i = 0; i < whole; ++i) {
-      const PlanBankInfo d = describe(unit_banks_[i]);
-      cost_[free + row_units + i] = static_cast<double>(d.modes) * static_cast<double>(d.ports + 1);
-    }
-    for (std::size_t r = 0; r < modes_used; ++r) {
-      const double n = static_cast<double>(mode_ranges_[r].end - mode_ranges_[r].begin);
-      cost_[free + row_units + whole + r] = n;
-      cost_[modes + r] = n;
-    }
-    for (std::size_t r = 0; r < ports_used; ++r) {
-      const PlanRange& x = port_ranges_[r];
-      cost_[ports + r] = static_cast<double>(x.end - x.begin) * static_cast<double>(describe(x.bank).modes);
-    }
-    return true;
-  }
-
-  /// Place `groups` sub-stepped groups (after build(), at every prepare()): the groups table's units, in
-  /// group order, unit g's cost estimate cost(g) (relative). Their places are cleared. False, placing
-  /// none, when they pass the places carve() made: never for a cluster (add_substep_group counts
-  /// against the same capacity). Plan time, O(groups).
-  template <class Cost>
-  bool place_groups(int groups, Cost&& cost) noexcept {
-    n_groups_ = 0;
-    if (groups < 0 || static_cast<std::size_t>(groups) > groups_.size()) return false;
-    const std::size_t row = static_cast<std::size_t>(JobTable::groups) * max_units_;
-    for (int g = 0; g < groups; ++g) {
-      groups_[static_cast<std::size_t>(g)] = PlanGroup{};
-      cost_[row + static_cast<std::size_t>(g)] = cost(g);
-    }
+    for (int g = 0; g < groups; ++g) groups_[static_cast<std::size_t>(g)] = PlanGroup{};
     n_groups_ = groups;
-    return true;
+    bool built = place_strings(strings, rows, string_info);
+    if (built) {
+      cut_units(strings, rows, string_info);
+      // Neither fails here: the asks keep every split within the range room, and most_units counts every
+      // table's most.
+      built = cut_ranges(strings, banks, string_info, bank_info) &&
+              lay_tables(strings, banks, string_info, bank_info, group_cost);
+    }
+    if (!built) unbuild();
+    return built;
   }
 
   /// LPT's preferred owners of table t's units for cap participants (the file comment), into
@@ -809,7 +808,8 @@ class ClusterPlan {
     for (std::size_t u = 0; u < n; ++u) order_[cursor_[owner_[u]]++] = static_cast<std::uint32_t>(u);
   }
 
-  /// The job protocol's spec of the built plan: one cluster (its driver `step` with `ctx`), a table per
+  /// The job protocol's spec of the built plan (of the cluster's own job, and the part of it in a job of
+  /// several clusters: MultiClusterJob::prepare): one cluster (its driver `step` with `ctx`), a table per
   /// JobTable (phase scope: claimed per phase instance, ADR-0003 5.2's protocol note 1(f)) holding its
   /// built units (table_units), and a phase per JobPhase running fns[k] on table job_table(k), at most
   /// kJobPhasesPerSample of them opened per sample. The cluster's rows, for the protocol's record and its
@@ -867,6 +867,9 @@ class ClusterPlan {
   [[nodiscard]] static constexpr int split_at(int n, int ranges, int i) noexcept {
     return static_cast<int>(static_cast<std::int64_t>(i) * n / ranges);
   }
+  /// The whole blocks of `block` slots that n slots take (the last one partly filled, where n is no
+  /// multiple): what a split string's mode ranges are cut between.
+  [[nodiscard]] static constexpr int blocks_of(int n, int block) noexcept { return (n + block - 1) / block; }
 
   // =========================================================================================================
   // Reading the plan (any time; indices not checked)
@@ -874,24 +877,38 @@ class ClusterPlan {
 
   /// Host rows of the built plan (the cluster's H at its last successful prepare()).
   [[nodiscard]] int rows() const noexcept { return rows_; }
-  /// Units of the row phases of the built plan: the rows, then the units on no row (each row phase's
-  /// table holds them, the free one first).
+  /// The row units of the built plan: the rows, then the units on no row.
   [[nodiscard]] int units() const noexcept { return n_units_; }
-  /// The free table's whole-bank units, after units(): one per host bank that is not split, in bank
-  /// order (place_banks).
+  /// Those of them in the row form, which R1 runs whole (units(), where no row takes the strings form):
+  /// the free table's first units.
+  [[nodiscard]] int row_form_units() const noexcept { return row_form_; }
+  /// The free table's whole-bank units, after row_form_units(): one per host bank that is not split, in
+  /// bank order.
   [[nodiscard]] int bank_units() const noexcept { return bank_units_; }
-  /// The bank of the free table's whole-bank unit units() + i.
-  [[nodiscard]] int unit_bank(int i) const noexcept { return unit_banks_[static_cast<std::size_t>(i)]; }
+  /// The bank of the free table's whole-bank unit row_form_units() + i.
+  [[nodiscard]] int unit_bank(int i) const noexcept { return task(JobTable::free, row_form_ + i).index; }
   /// The split banks' mode ranges of the built plan (the modes table's units; the free table's after its
   /// whole-bank units), and their port ranges (the ports table's units), bank by bank.
-  [[nodiscard]] int mode_ranges() const noexcept { return n_mode_ranges_; }
-  [[nodiscard]] int port_ranges() const noexcept { return n_port_ranges_; }
-  /// Mode range r, and port range r.
+  [[nodiscard]] int mode_ranges() const noexcept { return bank_modes_; }
+  [[nodiscard]] int port_ranges() const noexcept { return bank_ports_; }
+  /// The split banks' mode range r, and port range r (part: the bank).
   [[nodiscard]] const PlanRange& mode_range(int r) const noexcept {
     return mode_ranges_[static_cast<std::size_t>(r)];
   }
   [[nodiscard]] const PlanRange& port_range(int r) const noexcept {
     return port_ranges_[static_cast<std::size_t>(r)];
+  }
+  /// The strings of the built plan that are units of their own (StringRole::unit).
+  [[nodiscard]] int string_units() const noexcept { return string_units_; }
+  /// The split strings' mode ranges of the built plan, and their port ranges, string by string.
+  [[nodiscard]] int string_mode_ranges() const noexcept { return n_mode_ranges_ - bank_modes_; }
+  [[nodiscard]] int string_port_ranges() const noexcept { return n_port_ranges_ - bank_ports_; }
+  /// The split strings' mode range r, and port range r (part: the string).
+  [[nodiscard]] const PlanRange& string_mode_range(int r) const noexcept {
+    return mode_range(bank_modes_ + r);
+  }
+  [[nodiscard]] const PlanRange& string_port_range(int r) const noexcept {
+    return port_range(bank_ports_ + r);
   }
   /// The sub-stepped groups of the built plan (the groups table's units), and group g's place.
   [[nodiscard]] int groups() const noexcept { return n_groups_; }
@@ -907,24 +924,15 @@ class ClusterPlan {
   [[nodiscard]] const PlanBank& bank(int b) const noexcept { return banks_[static_cast<std::size_t>(b)]; }
   /// Banks with a place: the capacity's banks (0 for a cluster with no job path).
   [[nodiscard]] int bank_places() const noexcept { return static_cast<int>(banks_.size()); }
-  /// Table t's units: the row and rowless units in each row phase's table, and in the free one also the
-  /// whole banks' units and the mode ranges after them; the ports table's port ranges; the modes table's
-  /// mode ranges; the groups table's groups.
-  [[nodiscard]] int table_units(JobTable t) const noexcept {
-    switch (t) {
-      case JobTable::free:
-        return n_units_ + bank_units_ + n_mode_ranges_;
-      case JobTable::apply:
-      case JobTable::advance:
-        return n_units_;
-      case JobTable::ports:
-        return n_port_ranges_;
-      case JobTable::modes:
-        return n_mode_ranges_;
-      case JobTable::groups:
-        return n_groups_;
-    }
-    return 0;  // unreachable: every table is listed
+  /// String s's place: what was asked for it and the built plan's role. s below the capacity's strings.
+  [[nodiscard]] const PlanStringPlace& string(int s) const noexcept {
+    return strings_[static_cast<std::size_t>(s)];
+  }
+  /// Table t's units (lay_tables).
+  [[nodiscard]] int table_units(JobTable t) const noexcept { return n_tasks_[static_cast<std::size_t>(t)]; }
+  /// What unit u of table t works on (0 <= u < table_units(t)).
+  [[nodiscard]] const PlanTask& task(JobTable t, int u) const noexcept {
+    return tasks_[static_cast<std::size_t>(t) * max_units_ + static_cast<std::size_t>(u)];
   }
   /// Pieces of the built plan, over every unit.
   [[nodiscard]] int pieces() const noexcept { return n_pieces_; }
@@ -977,8 +985,287 @@ class ClusterPlan {
   void clear_inputs() noexcept PM_NONBLOCKING { log_used_ = 0; }
 
  private:
-  /// The row phases' tables (free, apply, advance: JobTable's first three), whose units build() costs.
-  static constexpr int kRowTables = 3;
+  // -- The build's steps (build()) --------------------------------------------------------------------------
+
+  /// The built plan emptied: no unit, range, group or task (the places and what was asked stay).
+  void unbuild() noexcept {
+    rows_ = n_units_ = n_pieces_ = 0;
+    row_form_ = bank_units_ = string_units_ = 0;
+    n_mode_ranges_ = n_port_ranges_ = bank_modes_ = bank_ports_ = 0;
+    n_groups_ = 0;
+    lpt_units_ = 0;
+    for (int& n : n_tasks_) n = 0;
+  }
+
+  /// Puts the split `modes` x `ports` in a part's place (its `mode_ranges` and `port_ranges`), if the
+  /// splits asked of every bank and string then fit the range room; else false, changing nothing.
+  bool ask_split(int& mode_ranges, int& port_ranges, int modes, int ports) noexcept {
+    const int was_modes = mode_ranges;
+    const int was_ports = port_ranges;
+    mode_ranges = modes;
+    port_ranges = ports;
+    std::size_t m = 0;
+    std::size_t q = 0;
+    const auto count = [&m, &q](const auto& place) noexcept {
+      if (!split_asked(place)) return;  // not split: no range unit
+      m += static_cast<std::size_t>(place.mode_ranges);
+      q += static_cast<std::size_t>(place.port_ranges);
+    };
+    for (const PlanBank& b : banks_) count(b);
+    for (const PlanStringPlace& s : strings_) count(s);
+    if (m <= mode_ranges_.size() && q <= port_ranges_.size()) return true;
+    mode_ranges = was_modes;
+    port_ranges = was_ports;
+    return false;
+  }
+  /// Whether a part's place asks for a split.
+  template <class Place>
+  static bool split_asked(const Place& p) noexcept {
+    return p.mode_ranges != 1 || p.port_ranges != 1;
+  }
+  /// Whether string s was asked to be a unit of its own or split.
+  [[nodiscard]] bool asked_apart(std::size_t s) const noexcept {
+    return strings_[s].unit || split_asked(strings_[s]);
+  }
+
+  /// Every string's role, and which host rows take the strings form (their units, made here empty). False
+  /// when the strings that are to be units or split pass the room for them.
+  template <class StringInfo>
+  bool place_strings(int strings, int rows, StringInfo& string_info) noexcept {
+    // 1. A row takes the strings form when any of its host-rate strings was asked to be a unit or split:
+    //    its chains then need folds, so every string on it is a unit.
+    for (int h = 0; h < rows; ++h) units_[static_cast<std::size_t>(h)] = PlanUnit{h, 0, 0, false};
+    for (int s = 0; s < strings; ++s) {
+      const PlanString d = string_info(s);
+      if (d.row >= 0 && !d.substep && asked_apart(static_cast<std::size_t>(s)))
+        units_[static_cast<std::size_t>(d.row)].strings = true;
+    }
+    // 2. Each string's role. A split asked of a string that may not be (PlanString::splits), or of one with
+    //    nothing to cut, leaves it whole: a unit on its row; on no row, its own row unit, as asking it to be
+    //    a unit does.
+    std::size_t apart = 0;
+    for (int s = 0; s < strings; ++s) {
+      const PlanString d = string_info(s);
+      PlanStringPlace& place = strings_[static_cast<std::size_t>(s)];
+      if (d.substep)
+        place.role = StringRole::substep;
+      else if (split_asked(place) && d.splits && d.slots > 0 && d.ports > 0)
+        place.role = StringRole::split;
+      else if (d.row >= 0 && units_[static_cast<std::size_t>(d.row)].strings)
+        place.role = StringRole::unit;
+      else
+        place.role = StringRole::row;
+      if (place.role == StringRole::unit) ++string_units_;
+      if (place.role == StringRole::unit || place.role == StringRole::split) ++apart;
+    }
+    return apart <= string_room_;
+  }
+
+  /// The row units and their pieces, from the roles. Rows take units 0 .. rows - 1; each row's pieces are
+  /// its strings in string order, a string extending its row's last piece when it is the next string of the
+  /// same run as the one before it in string order (that string is then the row's last) and neither stands
+  /// apart (a unit, split, or on no row and asked to be either); the strings on no row follow, a unit per
+  /// piece, cut by the same rule, a split string's in the strings form.
+  template <class StringInfo>
+  void cut_units(int strings, int rows, StringInfo& string_info) noexcept {
+    const auto apart = [this](int s, const PlanString& d) noexcept {
+      const auto i = static_cast<std::size_t>(s);
+      return strings_[i].role == StringRole::unit || strings_[i].role == StringRole::split ||
+             (d.row < 0 && asked_apart(i));
+    };
+    // 1. Count each row's pieces (into its unit's pieces), and the pieces on no row.
+    int rowless = 0;
+    PlanString prev{};
+    bool prev_apart = false;
+    for (int s = 0; s < strings; ++s) {
+      const PlanString d = string_info(s);
+      const bool own = apart(s, d);
+      if (s == 0 || own || prev_apart || !extends_piece(prev, d)) {
+        if (d.row >= 0)
+          ++units_[static_cast<std::size_t>(d.row)].pieces;
+        else
+          ++rowless;
+      }
+      prev = d;
+      prev_apart = own;
+    }
+    // 2. Each row's first piece (the rows' pieces in row order, then the rowless pieces); the counts
+    //    restart at zero and count again as the pieces are placed.
+    int first = 0;
+    for (int h = 0; h < rows; ++h) {
+      PlanUnit& u = units_[static_cast<std::size_t>(h)];
+      u.first_piece = first;
+      first += u.pieces;
+      u.pieces = 0;
+    }
+    rows_ = rows;
+    n_units_ = rows + rowless;
+    n_pieces_ = first + rowless;
+    // 3. Place every string: in its row's last piece or a new one at the row's end; a string on no row
+    //    in the last rowless piece or a new unit. The same rule as step 1, so the counts agree.
+    int next_rowless = first;  // the next rowless piece's index
+    prev = PlanString{};
+    prev_apart = false;
+    for (int s = 0; s < strings; ++s) {
+      const PlanString d = string_info(s);
+      const bool own = apart(s, d);
+      const bool extends = s > 0 && !own && !prev_apart && extends_piece(prev, d);
+      if (d.row >= 0) {
+        PlanUnit& unit = units_[static_cast<std::size_t>(d.row)];
+        if (extends) {
+          ++pieces_[static_cast<std::size_t>(unit.first_piece + unit.pieces - 1)].count;
+        } else {
+          pieces_[static_cast<std::size_t>(unit.first_piece + unit.pieces)] = piece_of(s, d);
+          ++unit.pieces;
+        }
+      } else if (extends) {
+        ++pieces_[static_cast<std::size_t>(next_rowless - 1)].count;
+      } else {
+        const bool split = strings_[static_cast<std::size_t>(s)].role == StringRole::split;
+        units_[static_cast<std::size_t>(rows + (next_rowless - first))] =
+            PlanUnit{-1, next_rowless, 1, split};
+        pieces_[static_cast<std::size_t>(next_rowless)] = piece_of(s, d);
+        ++next_rowless;
+      }
+      prev = d;
+      prev_apart = own;
+    }
+  }
+
+  /// The banks' roles, and every range: in bank order, a bank that hosts no string runs on the driver; a
+  /// host bank that is not split, or cannot be (not on the generic path, or no mode), is whole; a host bank
+  /// on the generic path with a split asked for is split into min(asked, modes) mode ranges and min(asked,
+  /// ports) port ranges, cut evenly at split_at's points; then, in string order, each split string into
+  /// min(asked, blocks) mode ranges of whole blocks (the last ending at its slots) and min(asked, ports)
+  /// port ranges. False when the ranges pass the room carved for them.
+  template <class StringInfo, class BankInfo>
+  bool cut_ranges(int strings, int banks, StringInfo& string_info, BankInfo& bank_info) noexcept {
+    for (int b = 0; b < banks; ++b) {
+      PlanBank& place = banks_[static_cast<std::size_t>(b)];
+      const PlanBankInfo d = bank_info(b);
+      if (!d.host) {
+        place.role = BankRole::driver;
+      } else if (!split_asked(place) || !d.generic || d.modes < 1 || d.ports < 1) {
+        place.role = BankRole::whole;
+      } else {
+        place.role = BankRole::split;
+        if (!cut(b, d.modes, 1, d.ports, place.mode_ranges, place.port_ranges)) return false;
+      }
+    }
+    bank_modes_ = n_mode_ranges_;
+    bank_ports_ = n_port_ranges_;
+    for (int s = 0; s < strings; ++s) {
+      const PlanStringPlace& place = strings_[static_cast<std::size_t>(s)];
+      if (place.role != StringRole::split) continue;
+      const PlanString d = string_info(s);
+      if (!cut(s, d.slots, d.block, d.ports, place.mode_ranges, place.port_ranges)) return false;
+    }
+    return true;
+  }
+  /// Part `part`'s ranges, appended to both lists: `slots` slots in at most `modes` mode ranges whose cuts
+  /// fall on multiples of `block`, `ports` ports in at most `port_ranges` port ranges, each clamped so that
+  /// every range holds a block or a port. False when a list is full.
+  bool cut(int part, int slots, int block, int ports, int modes, int port_ranges) noexcept {
+    const int blocks = blocks_of(slots, block);
+    const int m = modes < blocks ? modes : blocks;
+    const int q = port_ranges < ports ? port_ranges : ports;
+    if (static_cast<std::size_t>(n_mode_ranges_) + static_cast<std::size_t>(m) > mode_ranges_.size() ||
+        static_cast<std::size_t>(n_port_ranges_) + static_cast<std::size_t>(q) > port_ranges_.size())
+      return false;
+    for (int i = 0; i < m; ++i) {
+      const int end = split_at(blocks, m, i + 1) * block;
+      mode_ranges_[static_cast<std::size_t>(n_mode_ranges_++)] =
+          PlanRange{part, split_at(blocks, m, i) * block, end < slots ? end : slots};
+    }
+    for (int j = 0; j < q; ++j)
+      port_ranges_[static_cast<std::size_t>(n_port_ranges_++)] =
+          PlanRange{part, split_at(ports, q, j), split_at(ports, q, j + 1)};
+    return true;
+  }
+
+  /// Every table's units, kind after kind in the order JobTable lists them, each with its cost estimate:
+  /// relative within its table (in modes' worth, but in R5's, whose unit is an advance). False when a table
+  /// would pass its room.
+  template <class StringInfo, class BankInfo, class GroupCost>
+  bool lay_tables(int strings, int banks, StringInfo& string_info, BankInfo& bank_info,
+                  GroupCost& group_cost) noexcept {
+    bool ok = true;
+    const auto add = [this, &ok](JobTable t, TaskKind kind, int index, double cost) noexcept {
+      ok = add_task(t, PlanTask{kind, index}, cost) && ok;
+    };
+    // 1. The row units: whole in R1 and R3 in the row form; in the strings form its two folds, R1c's and
+    //    R3's; in either form its boundaries' advance in R5.
+    for (int u = 0; u < n_units_; ++u) {
+      const PlanUnit& x = unit(u);
+      double pass = 0.0;   // the row form's R1 and R3: its strings' passes
+      double fold = 0.0;   // the strings form's R3: its strings' reactions
+      double terms = 0.0;  // the strings form's R1c: the chain, and its split strings' hybrid terms
+      double count = 0.0;  // R5: an advance per string
+      for (const PlanPiece& pc : pieces(u))
+        for (int s = pc.first; s < pc.first + pc.count; ++s) {
+          const PlanString d = string_info(s);
+          const bool split = strings_[static_cast<std::size_t>(s)].role == StringRole::split;
+          pass += pass_cost(d);
+          fold += d.substep ? kSubstepCost : kStringCost;
+          terms += split ? kStringCost : 1.0;
+          count += kAdvanceCost;
+        }
+      if (x.strings)
+        add(JobTable::folds, TaskKind::row, u, terms);
+      else
+        add(JobTable::free, TaskKind::row, u, pass);
+      add(JobTable::apply, TaskKind::row, u, x.strings ? fold : pass);
+      add(JobTable::advance, TaskKind::row, u, count);
+    }
+    row_form_ = table_units(JobTable::free);
+    // 2. The banks: a whole one's free pass, its multiply-adds; a split one's ranges, in R1, R1b, B4a, B4b.
+    for (int b = 0; b < banks; ++b) {
+      if (banks_[static_cast<std::size_t>(b)].role != BankRole::whole) continue;
+      const PlanBankInfo d = bank_info(b);
+      add(JobTable::free, TaskKind::bank, b, static_cast<double>(d.modes) * static_cast<double>(d.ports + 1));
+      ++bank_units_;
+    }
+    for (int r = 0; r < bank_modes_; ++r) {
+      add(JobTable::free, TaskKind::bank_range, r, length(mode_range(r)));
+      add(JobTable::modes, TaskKind::bank_range, r, length(mode_range(r)));
+    }
+    for (int r = 0; r < bank_ports_; ++r) {
+      const double sums = length(port_range(r)) * static_cast<double>(bank_info(port_range(r).part).modes);
+      add(JobTable::free_ports, TaskKind::bank_range, r, sums);
+      add(JobTable::ports, TaskKind::bank_range, r, sums);
+    }
+    // 3. The strings that are units, in R1 and R4s, and the split ones' ranges, in R1, R1b, R4s and R5.
+    for (int s = 0; s < strings; ++s) {
+      if (strings_[static_cast<std::size_t>(s)].role != StringRole::unit) continue;
+      add(JobTable::free, TaskKind::string, s, pass_cost(string_info(s)));
+      add(JobTable::strings, TaskKind::string, s, pass_cost(string_info(s)));
+    }
+    for (int r = 0; r < string_mode_ranges(); ++r) {
+      add(JobTable::free, TaskKind::string_range, r, length(string_mode_range(r)));
+      add(JobTable::strings, TaskKind::string_range, r, length(string_mode_range(r)));
+    }
+    for (int r = 0; r < string_port_ranges(); ++r) {
+      const PlanRange& x = string_port_range(r);
+      const double sums = length(x) * static_cast<double>(string_info(x.part).slots);
+      add(JobTable::free_ports, TaskKind::string_range, r, sums);
+      add(JobTable::advance, TaskKind::string_range, r, sums * kAdvanceCost / kAdvanceModes);
+    }
+    // 4. The sub-stepped groups, one unit each in their three phases.
+    for (int g = 0; g < n_groups_; ++g) add(JobTable::groups, TaskKind::group, g, group_cost(g));
+    return ok;
+  }
+  /// Appends one unit to table t; false when it has as many as a table may hold.
+  bool add_task(JobTable t, PlanTask task, double cost) noexcept {
+    const auto ti = static_cast<std::size_t>(t);
+    const auto n = static_cast<std::size_t>(n_tasks_[ti]);
+    if (n >= max_units_) return false;
+    tasks_[ti * max_units_ + n] = task;
+    cost_[ti * max_units_ + n] = cost;
+    ++n_tasks_[ti];
+    return true;
+  }
+
+  // -- Its pieces and costs ---------------------------------------------------------------------------------
 
   /// String d extends the piece the string before it (prev, the next lower string index) ended: both
   /// on the same row (or both on none) and in the same run.
@@ -990,15 +1277,20 @@ class ClusterPlan {
     const PieceKind k = d.run >= 0 ? PieceKind::run : d.substep ? PieceKind::substep : PieceKind::string;
     return PlanPiece{s, 1, d.run, k};
   }
-  /// A string's relative cost in row table t: in R1's and R3's its modes plus kStringCost (its hybrid
-  /// terms, its reaction and its chain), a sub-stepped string's kSubstepCost (its record's terms only:
-  /// its group moves its modes); in R5's one per string (an advance). Relative: only the order counts.
-  static double string_cost(const PlanString& d, JobTable t) noexcept {
-    if (t == JobTable::advance) return 1.0;
+  /// A string's relative cost in a pass over its modes (R1's, R3's in the row form, R4s's): its modes plus
+  /// kStringCost (its hybrid terms, its reaction and its chain), a sub-stepped string's kSubstepCost (its
+  /// record's terms only: its group moves its modes). Relative: only the order counts.
+  static double pass_cost(const PlanString& d) noexcept {
     return d.substep ? kSubstepCost : static_cast<double>(d.modes) + kStringCost;
   }
+  /// A range's modes or ports.
+  static double length(const PlanRange& r) noexcept { return static_cast<double>(r.end - r.begin); }
   static constexpr double kStringCost = 16.0;  ///< a string's fixed work per pass, in modes' worth
   static constexpr double kSubstepCost = 4.0;  ///< a sub-stepped string's per pass here, in modes' worth
+  /// R5's table: a boundary's advance is the unit of its costs, as much as a port's sum over
+  /// kAdvanceModes modes.
+  static constexpr double kAdvanceCost = 1.0;
+  static constexpr double kAdvanceModes = 16.0;
 
   /// An in-place heap sort of a[0 .. n) by `before` (a strict weak order; a total order makes it
   /// deterministic), with no allocation.
@@ -1037,11 +1329,12 @@ class ClusterPlan {
   std::span<PlanUnit> units_;           ///< the row units: rows 0 .. rows_ - 1, then the units on no row
   std::span<PlanPiece> pieces_;         ///< every row unit's pieces, unit by unit
   std::span<PlanBank> banks_;           ///< a place per bank: the split asked for, the built role
-  std::span<std::int32_t> unit_banks_;  ///< the free table's whole-bank units: their banks, in bank order
-  std::span<PlanRange> mode_ranges_;    ///< the split banks' mode ranges, bank by bank
-  std::span<PlanRange> port_ranges_;    ///< the split banks' port ranges, bank by bank
+  std::span<PlanStringPlace> strings_;  ///< a place per string: what was asked, the built role
+  std::span<PlanRange> mode_ranges_;    ///< the split banks' mode ranges, bank by bank, then the strings'
+  std::span<PlanRange> port_ranges_;    ///< the split banks' port ranges, bank by bank, then the strings'
   std::span<PlanGroup> groups_;         ///< a place per sub-stepped group, in group order
-  std::span<double> cost_;              ///< per table t, per unit u: [t max_units_ + u]
+  std::span<PlanTask> tasks_;           ///< per table t, per unit u: [t max_units_ + u]
+  std::span<double> cost_;              ///< the same units' cost estimates
   std::span<std::uint32_t> sorted_;     ///< lpt(): the units by cost
   std::span<std::uint32_t> order_;      ///< lpt(): a map's order
   std::span<std::uint8_t> owner_;       ///< lpt(): each unit's participant (< rt::JobPlan::kMaxParticipants)
@@ -1058,17 +1351,23 @@ class ClusterPlan {
   std::span<PlanGranule> scratch_block_;       ///< the participants' scratch, scratch_stride_ bytes each
   std::span<JobInput> log_;                    ///< the input log
   // -- Sizes and the built plan's counts --------------------------------------------------------------------
-  std::size_t max_units_ = 0;        ///< units carved per table (max_table_units): cost_'s stride
+  std::size_t max_units_ = 0;        ///< units carved per table (max_table_units): tasks_' and cost_'s stride
+  std::size_t string_room_ = 0;      ///< strings that may be units or split (Sizes::string_units)
   std::size_t participants_ = 0;     ///< participants with scratch (the bound, once carved)
   std::size_t scratch_doubles_ = 0;  ///< doubles per participant
   std::size_t scratch_stride_ = 0;   ///< bytes per participant's scratch: whole granules
-  int rows_ = 0;                     ///< build(): host rows
-  int n_units_ = 0;                  ///< build(): row units
-  int n_pieces_ = 0;                 ///< build(): pieces
-  int bank_units_ = 0;               ///< place_banks(): the free table's whole-bank units
-  int n_mode_ranges_ = 0;            ///< place_banks(): the split banks' mode ranges
-  int n_port_ranges_ = 0;            ///< place_banks(): the split banks' port ranges
-  int n_groups_ = 0;                 ///< place_groups(): the sub-stepped groups
+  int rows_ = 0;                     ///< host rows
+  int n_units_ = 0;                  ///< row units
+  int n_pieces_ = 0;                 ///< pieces
+  int row_form_ = 0;                 ///< the free table's row units: those in the row form
+  int bank_units_ = 0;               ///< the free table's whole-bank units
+  int string_units_ = 0;             ///< strings that are units of their own
+  int n_mode_ranges_ = 0;            ///< mode ranges, the split banks' and then the split strings'
+  int n_port_ranges_ = 0;            ///< port ranges, likewise
+  int bank_modes_ = 0;               ///< the split banks' mode ranges
+  int bank_ports_ = 0;               ///< the split banks' port ranges
+  int n_groups_ = 0;                 ///< the sub-stepped groups
+  int n_tasks_[kJobTables] = {};     ///< each table's units
   int lpt_units_ = 0;                ///< lpt(): its table's units, order()'s length
   std::size_t log_used_ = 0;         ///< the input log's staged entries (inputs())
 };

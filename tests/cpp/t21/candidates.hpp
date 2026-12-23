@@ -64,6 +64,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -72,6 +73,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -146,6 +148,10 @@ inline constexpr int kPolicies = 8;
   return p == Policy::hooked_spin || p == Policy::elastic || p == Policy::hooked_park;
 }
 
+/// A joint candidate's further trailing units (joint.hpp's EchoTrail), one per cluster stepped per sample:
+/// none, listed behind every cluster, or listed first, which a plan refuses (rule R8c).
+enum class Echo : std::uint8_t { none, behind, first };
+
 /// One candidate: its policy, its participants (P: the executor's maximum, each job's cap drawn in
 /// 1 .. P), whether it redraws the preferred owners at random ticks, the seed of its own draws (the
 /// caps, the maps, the pool's controls), and for the elastic policy how its workers run beside the
@@ -156,7 +162,11 @@ struct CandidateSpec {
   bool redraw_maps = true;
   std::uint64_t seed = 1;
   pmtest::pool::Serialize serialize = pmtest::pool::Serialize::none;  ///< elastic: serialized workers
-  double straggle = -1.0;  ///< elastic: the straggler's chance per worker and job (< 0: all_controls')
+  double straggle = -1.0;     ///< elastic: the straggler's chance per worker and job (< 0: all_controls')
+  bool drop_workers = false;  ///< the pools: every worker sits every job out (absent participants)
+  /// Hooked policies: sub-block units (bit j: unit j in plan order) a worker holding nothing passes over.
+  std::uint64_t pass_over_subblocks = 0;
+  Echo echo = Echo::none;  ///< joint candidates: a further trailing unit per cluster stepped per sample
 };
 
 /// What a candidate did, summed over the runs that share it (the test asserts coverage from it).
@@ -203,11 +213,12 @@ struct JobCoverage {
 // The hooks and the observer a job calls
 // ===========================================================================================================
 
-/// A cluster scene's job hooks (Cluster::bind_executor's Hooks; cluster_job.hpp calls them on
-/// participant 0): the observer's begin before the sample (H0, before its host update and clock, as
-/// the reference calls it before step()), the scene's work after the sample's step (after_step: the
-/// catch, the FDN, the mics) and then the observer's end (H7), as the reference runs them after step().
-/// first is the job's first sample's index in the run (the hooks get the job's sample index).
+/// A cluster scene's job hooks (Cluster::bind_executor's Hooks; cluster_job.hpp calls them on the
+/// participant that drives the cluster: participant 0, or in a joint job whichever claimed it): the
+/// observer's begin before the sample (H0, before its host update and clock, as the reference calls it before
+/// step()), the scene's work after the sample's step (after_step: the catch, the FDN, the mics) and then the
+/// observer's end (H7), as the reference runs them after step(). first is the job's first sample's index in
+/// the run (the hooks get the job's sample index).
 template <class T>
 struct SceneJobHooks {
   Scene<T>* scene = nullptr;   ///< the scene the job steps
@@ -260,6 +271,113 @@ struct AssemblyJobObserver {
 };
 
 // ===========================================================================================================
+// A scene's events and the preferred owners, as every candidate applies and draws them
+// ===========================================================================================================
+
+/// A scene's schedule as a candidate applies it, job by job: the events that fall between jobs taken by the
+/// scene (Scene::apply) before the job that starts at their sample, the external efforts handed to the job
+/// for theirs; each counted taken or refused, as the reference counts it.
+template <class T>
+class JobSchedule {
+ public:
+  /// The schedule of `scene`, its events before sample `first` passed over (applied by whoever stepped the
+  /// scene there: skipped, not counted).
+  void start(Scene<T>* scene, std::int64_t first = 0) noexcept {
+    scene_ = scene;
+    const std::span<const Event> ev = scene->events();
+    while (next_ < ev.size() && ev[next_].sample < first) ++next_;
+  }
+  /// The events of the job of n samples from k: false, with `error` set, where the job cannot run with them.
+  /// `effort(e, offset)` puts external effort e into the job at its sample `offset` and counts it (count()),
+  /// or sets `error`. run_lockstep cuts a job before any other event, so one inside it is an error.
+  template <class Effort>
+  bool open(std::int64_t k, int n, const char*& error, Effort&& effort) noexcept {
+    const std::span<const Event> ev = scene_->events();
+    for (; next_ < ev.size() && ev[next_].sample < k + n; ++next_) {
+      const Event& e = ev[next_];
+      if (inside_jobs(e.kind)) {
+        effort(e, static_cast<int>(e.sample - k));
+        if (error != nullptr) return false;  // a refused staging: the job would run without it
+      } else if (e.sample == k) {
+        count(e, scene_->apply(e));
+      } else {
+        error = "an event between jobs fell inside a job";
+        return false;
+      }
+    }
+    return true;
+  }
+  /// Event e counted, taken or refused.
+  void count(const Event& e, bool took) noexcept { ++(took ? taken_ : refused_).n[static_cast<int>(e.kind)]; }
+  [[nodiscard]] const EventCounts& taken() const noexcept { return taken_; }
+  [[nodiscard]] const EventCounts& refused() const noexcept { return refused_; }
+
+ private:
+  Scene<T>* scene_ = nullptr;
+  std::size_t next_ = 0;  ///< the next event of the scene's schedule
+  EventCounts taken_;     ///< events taken, per kind
+  EventCounts refused_;   ///< events refused, per kind
+};
+
+/// Stages external effort e of `scene` for sample `offset` of cluster c's next job, if the scene would take
+/// it (a cluster scene's targets map onto its cluster's bank and string indices as its apply() maps them; an
+/// assembly scene takes none). Whether it did; a refused staging sets `error`.
+template <class T>
+bool stage_effort(const Scene<T>& scene, Cluster<T>& c, const Event& e, int offset,
+                  const char*& error) noexcept {
+  if (!scene.takes_effort(e)) return false;
+  const Status st = e.kind == EventKind::bank_effort ? c.stage_bank_effort(offset, e.a, e.b, e.value)
+                                                     : c.stage_string_effort(offset, e.a, e.b, e.value);
+  if (st == Status::ok) return true;
+  error = "staging an effort was refused";
+  return false;
+}
+
+/// New preferred owners for a cluster's tables: per table a random permutation of its units, per cap random
+/// shares. Any map gives the same bits (ADR-0003 2.2), so a wrong one shows as a difference. The scratch is
+/// made once, for the largest table and cap; a draw allocates nothing.
+class MapDraws {
+ public:
+  /// Scratch for `plan`'s tables and caps up to p; again for another plan.
+  void room_for(const ClusterPlan& plan, int p) {
+    std::size_t units = order_.size();
+    for (int k = 0; k < kJobTables; ++k)
+      units = std::max(units, static_cast<std::size_t>(plan.table_units(static_cast<JobTable>(k))));
+    order_.assign(units, 0);
+    starts_.assign(static_cast<std::size_t>(p) + 1, 0);
+    cuts_.assign(static_cast<std::size_t>(p) + 1, 0);
+  }
+  /// Draws every table's maps for caps 1 .. `caps` from rng and gives each to `set(table, cap, order,
+  /// starts)` (a Status). Why it stopped, or null.
+  template <class Set>
+  [[nodiscard]] const char* draw(const ClusterPlan& plan, int caps, std::mt19937_64& rng,
+                                 Set&& set) noexcept {
+    for (int k = 0; k < kJobTables; ++k) {
+      const auto table = static_cast<JobTable>(k);
+      const auto n = static_cast<std::uint32_t>(plan.table_units(table));
+      if (n > order_.size()) return "a table grew beyond the maps' scratch";
+      for (std::uint32_t i = 0; i < n; ++i) order_[i] = i;
+      for (std::uint32_t i = n; i > 1; --i) std::swap(order_[i - 1], order_[rng() % i]);  // Fisher-Yates
+      for (int cap = 1; cap <= caps; ++cap) {
+        const auto c = static_cast<std::size_t>(cap);
+        for (std::size_t p = 1; p < c; ++p) cuts_[p] = static_cast<std::uint32_t>(rng() % (n + 1));
+        std::sort(cuts_.begin() + 1, cuts_.begin() + static_cast<std::ptrdiff_t>(c));
+        starts_[0] = 0;
+        for (std::size_t p = 1; p < c; ++p) starts_[p] = cuts_[p];
+        starts_[c] = n;
+        const Status st = set(table, cap, std::span<const std::uint32_t>(order_.data(), n),
+                              std::span<const std::uint32_t>(starts_.data(), c + 1));
+        if (st != Status::ok) return "new preferred owners were refused";
+      }
+    }
+    return nullptr;
+  }
+
+ private:
+  std::vector<std::uint32_t> order_, starts_, cuts_;  ///< a permutation, shares, cuts
+};
+
+// ===========================================================================================================
 // The executors' job counts
 // ===========================================================================================================
 
@@ -271,6 +389,24 @@ struct AssemblyJobObserver {
 template <class W>
 [[nodiscard]] std::uint64_t jobs_run(const pmtest::pool::TestPool<W>& ex) noexcept {
   return ex.completed();
+}
+
+/// The counts of a pool's workers 1 .. p - 1 added into cov, once it is quiesced; nothing for an executor
+/// without them.
+template <class Exec>
+void add_pool_counts(const Exec& ex, int p, JobCoverage& cov) noexcept {
+  if constexpr (requires { ex.counts(0); }) {
+    for (int w = 1; w < p; ++w) {
+      const pmtest::pool::Counts& c = ex.counts(w);
+      cov.worker_jobs += static_cast<std::int64_t>(c.jobs.load(std::memory_order_relaxed));
+      cov.worker_units += static_cast<std::int64_t>(c.units.load(std::memory_order_relaxed));
+      cov.straggles += static_cast<std::int64_t>(c.straggles.load(std::memory_order_relaxed));
+      cov.straggler_units += static_cast<std::int64_t>(c.straggler_units.load(std::memory_order_relaxed));
+      cov.lates += static_cast<std::int64_t>(c.lates.load(std::memory_order_relaxed));
+      cov.skips += static_cast<std::int64_t>(c.skips.load(std::memory_order_relaxed));
+      cov.parks += static_cast<std::int64_t>(c.parks.load(std::memory_order_relaxed));
+    }
+  }
 }
 
 // ===========================================================================================================
@@ -319,15 +455,9 @@ class JobStepper final : public Stepper<T> {
       error_ = "binding the executor was refused";
       return;
     }
-    // 2. The preferred owners' scratch, for the largest table (the free one, or a split board's port
-    //    ranges) and every cap.
-    std::size_t units = 0;
-    for (int t = 0; t < kJobTables; ++t)
-      units = std::max(units,
-                       static_cast<std::size_t>(cluster_->job_plan().table_units(static_cast<JobTable>(t))));
-    order_.assign(units, 0);
-    starts_.assign(static_cast<std::size_t>(p_) + 1, 0);
-    cuts_.assign(static_cast<std::size_t>(p_) + 1, 0);
+    // 2. The schedule, and the preferred owners' scratch.
+    schedule_.start(scene_.get());
+    maps_.room_for(cluster_->job_plan(), p_);
     cov_.threaded_runs = threaded(spec_.policy) && p_ >= 2 ? 1 : 0;
   }
   /// Unbinds (which quiesces the executor), then adds the run's coverage, the pool's per-worker counts
@@ -335,19 +465,8 @@ class JobStepper final : public Stepper<T> {
   ~JobStepper() override {
     // Unbound first: quiesced, so the pool's counts are settled; then the coverage.
     if (cluster_ != nullptr) cluster_->unbind_executor();
-    if constexpr (requires(const Exec& e) { e.counts(0); }) {
-      for (int w = 1; w < p_; ++w) {
-        const pmtest::pool::Counts& c = ex_->counts(w);
-        cov_.worker_jobs += static_cast<std::int64_t>(c.jobs.load(std::memory_order_relaxed));
-        cov_.worker_units += static_cast<std::int64_t>(c.units.load(std::memory_order_relaxed));
-        cov_.straggles += static_cast<std::int64_t>(c.straggles.load(std::memory_order_relaxed));
-        cov_.straggler_units += static_cast<std::int64_t>(c.straggler_units.load(std::memory_order_relaxed));
-        cov_.lates += static_cast<std::int64_t>(c.lates.load(std::memory_order_relaxed));
-        cov_.skips += static_cast<std::int64_t>(c.skips.load(std::memory_order_relaxed));
-        cov_.parks += static_cast<std::int64_t>(c.parks.load(std::memory_order_relaxed));
-      }
-      if (cov_.threaded_runs > 0 && cov_.worker_jobs > 0) cov_.threaded_runs_with_workers = 1;
-    }
+    if (ex_ != nullptr) add_pool_counts(*ex_, p_, cov_);
+    if (cov_.threaded_runs > 0 && cov_.worker_jobs > 0) cov_.threaded_runs_with_workers = 1;
     if (coverage_ != nullptr) coverage_->add(cov_);
   }
   JobStepper(const JobStepper&) = delete;
@@ -387,21 +506,13 @@ class JobStepper final : public Stepper<T> {
     // 1. The job's events: those between jobs at its first sample only (run_lockstep cuts a job
     //    before any other), applied; the efforts staged for their sample (a cluster scene's: an
     //    assembly scene takes none, as its apply() takes none).
-    const std::span<const Event> ev = scene_->events();
-    for (; next_ < ev.size() && ev[next_].sample < k_ + n; ++next_) {
-      const Event& e = ev[next_];
-      bool took = false;
-      if (inside_jobs(e.kind)) {
-        took = stage(e, static_cast<int>(e.sample - k_));
-        if (error_ != nullptr) return false;  // a refused staging: the job would run without it
-      } else if (e.sample == k_) {
-        took = scene_->apply(e);
-      } else {
-        error_ = "an event between jobs fell inside a job";
-        return false;
-      }
-      ++(took ? taken_ : refused_).n[static_cast<int>(e.kind)];
-    }
+    const auto effort = [this](const Event& e, int offset) noexcept {
+      const bool took =
+          scene_->stepped_cluster() != nullptr && stage_effort(*scene_, *cluster_, e, offset, error_);
+      cov_.staged += took ? 1 : 0;
+      schedule_.count(e, took);
+    };
+    if (!schedule_.open(k_, n, error_, effort)) return false;
     // 2. At a tick, now and then, new preferred owners for every table and cap.
     if (spec_.redraw_maps && cluster_->sample_time() % kControlPeriod == 0 && rng_() % 3 == 0) {
       if (!redraw_maps()) return false;
@@ -424,8 +535,8 @@ class JobStepper final : public Stepper<T> {
     k_ += n;
     return true;
   }
-  [[nodiscard]] const EventCounts& taken() const noexcept override { return taken_; }
-  [[nodiscard]] const EventCounts& refused() const noexcept override { return refused_; }
+  [[nodiscard]] const EventCounts& taken() const noexcept override { return schedule_.taken(); }
+  [[nodiscard]] const EventCounts& refused() const noexcept override { return schedule_.refused(); }
 
   /// The executor (a test reads its counts, or dumps it).
   [[nodiscard]] Exec& executor() noexcept { return *ex_; }
@@ -433,21 +544,6 @@ class JobStepper final : public Stepper<T> {
   void watch(std::unique_ptr<pmtest::Watchdog> wd) noexcept { watchdog_ = std::move(wd); }
 
  private:
-  // Effort e staged for the job's sample `offset`, if the scene would take it (a cluster scene's
-  // targets map onto its cluster's bank and string indices as its apply() maps them).
-  bool stage(const Event& e, int offset) noexcept {
-    if (scene_->stepped_cluster() == nullptr || !scene_->takes_effort(e)) return false;
-    Cluster<T>& c = *cluster_;
-    const Status st = e.kind == EventKind::bank_effort ? c.stage_bank_effort(offset, e.a, e.b, e.value)
-                                                       : c.stage_string_effort(offset, e.a, e.b, e.value);
-    if (st != Status::ok) {
-      error_ = "staging an effort was refused";
-      return false;
-    }
-    ++cov_.staged;
-    return true;
-  }
-
   // The job through the cluster (a cluster scene) or the assembly's process().
   template <bool Audit>
   bool run(int n, int cap, Observer<T>& obs) noexcept {
@@ -497,28 +593,15 @@ class JobStepper final : public Stepper<T> {
     return false;
   }
 
-  // New preferred owners: per table a random permutation of its units, per cap random shares.
+  // New preferred owners for every table and cap (MapDraws).
   bool redraw_maps() noexcept {
-    const ClusterPlan& plan = cluster_->job_plan();
-    for (int k = 0; k < kJobTables; ++k) {
-      const auto table = static_cast<JobTable>(k);
-      const auto n = static_cast<std::uint32_t>(plan.table_units(table));
-      if (n > order_.size()) return fail("a table grew beyond the maps' scratch");
-      for (std::uint32_t i = 0; i < n; ++i) order_[i] = i;
-      for (std::uint32_t i = n; i > 1; --i) std::swap(order_[i - 1], order_[rng_() % i]);  // Fisher-Yates
-      for (int cap = 1; cap <= std::min(p_, cluster_->participant_bound()); ++cap) {
-        const auto c = static_cast<std::size_t>(cap);
-        for (std::size_t p = 1; p < c; ++p) cuts_[p] = static_cast<std::uint32_t>(rng_() % (n + 1));
-        std::sort(cuts_.begin() + 1, cuts_.begin() + static_cast<std::ptrdiff_t>(c));
-        starts_[0] = 0;
-        for (std::size_t p = 1; p < c; ++p) starts_[p] = cuts_[p];
-        starts_[c] = n;
-        const Status st =
-            cluster_->set_job_preference(table, cap, std::span<const std::uint32_t>(order_.data(), n),
-                                         std::span<const std::uint32_t>(starts_.data(), c + 1));
-        if (st != Status::ok) return fail("new preferred owners were refused");
-      }
-    }
+    const char* const why =
+        maps_.draw(cluster_->job_plan(), std::min(p_, cluster_->participant_bound()), rng_,
+                   [this](JobTable table, int cap, std::span<const std::uint32_t> order,
+                          std::span<const std::uint32_t> starts) noexcept {
+                     return cluster_->set_job_preference(table, cap, order, starts);
+                   });
+    if (why != nullptr) return fail(why);
     ++cov_.maps_redrawn;
     return true;
   }
@@ -538,12 +621,10 @@ class JobStepper final : public Stepper<T> {
   Cluster<T>* cluster_ = nullptr;  ///< the bound cluster: the scene's, or its assembly's
   AssemblyRef<T> assembly_;        ///< an assembly scene's assembly (none for a cluster scene)
   std::vector<const Cluster<T>*> clusters_;  ///< the scene's top-level clusters, whose ticks bound a job
-  std::vector<std::uint32_t> order_, starts_, cuts_;  ///< the maps' scratch: a permutation, shares, cuts
-  const char* error_ = nullptr;                       ///< why the candidate stopped (null: it has not)
-  std::int64_t k_ = 0;                                ///< the next sample to step
-  std::size_t next_ = 0;                              ///< the next event of the scene's schedule
-  EventCounts taken_;                                 ///< events taken, per kind
-  EventCounts refused_;                               ///< events refused, per kind
+  MapDraws maps_;                            ///< the preferred owners' draws
+  JobSchedule<T> schedule_;                  ///< the scene's events, job by job
+  const char* error_ = nullptr;              ///< why the candidate stopped (null: it has not)
+  std::int64_t k_ = 0;                       ///< the next sample to step
 };
 
 // ===========================================================================================================
@@ -555,74 +636,64 @@ class JobStepper final : public Stepper<T> {
 template <class T>
 using SceneFactory = std::function<std::unique_ptr<Scene<T>>()>;
 
-/// The candidate of a scene the factory builds, its runs' coverage summed into *coverage (nullable). A
-/// threaded candidate's pool runs P - 1 workers, the elastic one with every seeded control on (seeded
-/// from spec.seed, with spec's serialization and straggler); it is guarded by a watchdog that dumps
-/// the pool.
+/// Makes the executor of `spec`'s policy and participants and returns make.template operator()<Exec, Wait>(
+/// executor), Exec its type and Wait its wait policy: the pools with P - 1 workers, the elastic one with
+/// every seeded control on (seeded from spec.seed, with spec's serialization and straggler).
+template <class R, class Make>
+R with_executor(const CandidateSpec& spec, Make&& make) {
+  using pmtest::pool::TestPool;
+  const int p = std::max(spec.participants, 1);
+  const auto pool = [&]<class W>(std::type_identity<W>) -> R {
+    typename TestPool<W>::Options o;
+    o.workers = p - 1;
+    if (spec.policy == Policy::elastic) {
+      o.controls = pmtest::pool::all_controls(spec.seed * 7919 + 3, spec.serialize);
+      if (spec.straggle >= 0.0) o.controls.straggle = spec.straggle;
+    }
+    if (spec.drop_workers) o.controls.skip_job = 1.0;
+    o.controls.pass_over_subblocks = spec.pass_over_subblocks;
+    return make.template operator()<TestPool<W>, W>(std::make_unique<TestPool<W>>(o));
+  };
+  switch (spec.policy) {
+    case Policy::serial_sync:
+      return make.template operator()<rt::SerialExecutor, rt::SerialSync>(
+          std::make_unique<rt::SerialExecutor>());
+    case Policy::serial_spin:
+      return make.template operator()<rt::SerialExecutor, rt::SpinWait>(
+          std::make_unique<rt::SerialExecutor>());
+    case Policy::lone:
+      return make.template operator()<pmtest::job::LoneExecutor, rt::SpinWait>(
+          std::make_unique<pmtest::job::LoneExecutor>(p));
+    case Policy::spin:
+      return pool(std::type_identity<rt::SpinWait>{});
+    case Policy::hooked_spin:
+    case Policy::elastic:
+      return pool(std::type_identity<pmtest::pool::HookedSpinWait>{});
+    case Policy::park:
+      return pool(std::type_identity<pools::ParkWait<>>{});
+    case Policy::hooked_park:
+      return pool(std::type_identity<pmtest::pool::HookedParkWait>{});
+  }
+  return R{};
+}
+
+/// An executor that can dump its participants' last switch points: the test pools (a watchdog's report).
+template <class Exec>
+concept DumpsState = requires(const Exec& e, std::FILE* f) { e.dump(f); };
+
+/// The candidate of a scene the factory builds, its runs' coverage summed into *coverage (nullable), on the
+/// executor of `spec` (with_executor); a threaded one is guarded by a watchdog that dumps the pool.
 template <class T>
 StepperFactory<T> candidate_of(SceneFactory<T> build, CandidateSpec spec, JobCoverage* coverage) {
   return [build = std::move(build), spec, coverage]() -> std::unique_ptr<Stepper<T>> {
-    using pmtest::pool::TestPool;
-    const int p = std::max(spec.participants, 1);
-    auto pool_options = [&](bool controls) {
-      typename TestPool<rt::SpinWait>::Options o;  // the same Options for every policy
-      o.workers = p - 1;
-      if (controls) {
-        o.controls = pmtest::pool::all_controls(spec.seed * 7919 + 3, spec.serialize);
-        if (spec.straggle >= 0.0) o.controls.straggle = spec.straggle;
-      }
-      return o;
-    };
-    auto guarded = [](auto stepper) -> std::unique_ptr<Stepper<T>> {
-      auto* s = stepper.get();
-      s->watch(std::make_unique<pmtest::Watchdog>("T21 Leg A candidate",
-                                                  [s](std::FILE* f) { s->executor().dump(f); }));
-      return stepper;
-    };
-    switch (spec.policy) {
-      case Policy::serial_sync:
-        return std::make_unique<JobStepper<T, rt::SerialExecutor, rt::SerialSync>>(
-            build(), std::make_unique<rt::SerialExecutor>(), spec, coverage);
-      case Policy::serial_spin:
-        return std::make_unique<JobStepper<T, rt::SerialExecutor, rt::SpinWait>>(
-            build(), std::make_unique<rt::SerialExecutor>(), spec, coverage);
-      case Policy::lone:
-        return std::make_unique<JobStepper<T, pmtest::job::LoneExecutor, rt::SpinWait>>(
-            build(), std::make_unique<pmtest::job::LoneExecutor>(p), spec, coverage);
-      case Policy::spin: {
-        using Pool = TestPool<rt::SpinWait>;
-        return guarded(std::make_unique<JobStepper<T, Pool, rt::SpinWait>>(
-            build(), std::make_unique<Pool>(pool_options(false)), spec, coverage));
-      }
-      case Policy::hooked_spin:
-      case Policy::elastic: {
-        using W = pmtest::pool::HookedSpinWait;
-        using Pool = TestPool<W>;
-        typename Pool::Options o;
-        const auto base = pool_options(spec.policy == Policy::elastic);
-        o.workers = base.workers;
-        o.controls = base.controls;
-        return guarded(
-            std::make_unique<JobStepper<T, Pool, W>>(build(), std::make_unique<Pool>(o), spec, coverage));
-      }
-      case Policy::park: {
-        using W = pools::ParkWait<>;
-        using Pool = TestPool<W>;
-        typename Pool::Options o;
-        o.workers = p - 1;
-        return guarded(
-            std::make_unique<JobStepper<T, Pool, W>>(build(), std::make_unique<Pool>(o), spec, coverage));
-      }
-      case Policy::hooked_park: {
-        using W = pmtest::pool::HookedParkWait;
-        using Pool = TestPool<W>;
-        typename Pool::Options o;
-        o.workers = p - 1;
-        return guarded(
-            std::make_unique<JobStepper<T, Pool, W>>(build(), std::make_unique<Pool>(o), spec, coverage));
-      }
-    }
-    return nullptr;
+    return with_executor<std::unique_ptr<Stepper<T>>>(
+        spec, [&]<class Exec, class Wait>(std::unique_ptr<Exec> ex) -> std::unique_ptr<Stepper<T>> {
+          auto s = std::make_unique<JobStepper<T, Exec, Wait>>(build(), std::move(ex), spec, coverage);
+          if constexpr (DumpsState<Exec>)
+            s->watch(std::make_unique<pmtest::Watchdog>(
+                "T21 Leg A candidate", [p = s.get()](std::FILE* f) { p->executor().dump(f); }));
+          return s;
+        });
   };
 }
 

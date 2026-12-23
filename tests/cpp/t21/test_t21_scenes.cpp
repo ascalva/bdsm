@@ -12,6 +12,7 @@
 // the 88-hammer proxy's full run to the facts. Each run prints its census, one line per scene and
 // length (the test log is the record).
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -315,6 +316,112 @@ TEST_CASE("T21 library: the split scenes' boards are split, large_bank's partiti
     if (w.modes > 0) CHECK(p.mode_range(w.modes - 1).end == w.board);
     if (w.ports > 0) CHECK(p.port_range(w.ports - 1).end == 32);
   }
+}
+
+TEST_CASE("T21 library: the strings-form scenes' strings are units or split, on the kernels each names",
+          "[t21][forms]") {
+  // As the split boards': the forms are asked where the tree has them, so on this tree the plan must hold
+  // every one, on the path its scene is for (runs or per bank, the bank's columns, its ports), or Leg A would
+  // show nothing of it.
+  using R = pm::StringRole;
+  struct Want {
+    const char* scene;
+    R role;
+    int strings;
+    int runs;            ///< string runs: 0 none, 1 at least one
+    int least_ports;     ///< every string's bank ports, at least ...
+    int most_ports;      ///< ... and at most
+    bool contiguous;     ///< columns of their own (an arena string), not a layout's blocks
+    int ranges_each[2];  ///< mode and port ranges asked for of each string
+  };
+  for (const Want& w : {Want{"typical_units", R::unit, 468, 1, 2, 3, false, {0, 0}},
+                        Want{"typical_split", R::split, 468, 1, 2, 3, false, {2, 2}},
+                        Want{"typical_split_banks", R::split, 468, 0, 2, 3, false, {3, 2}},
+                        Want{"split_arena", R::split, 78, 0, 2, 3, true, {3, 3}},
+                        Want{"split_ports4", R::split, 78, 1, 4, 4, false, {3, 3}},
+                        Want{"split_long", R::split, 39, 0, 6, 8, true, {4, 3}},
+                        Want{"proxy_8_split", R::split, 468, 1, 2, 3, false, {2, 2}},
+                        Want{"subnormal_split", R::split, 10, 1, 2, 3, false, {2, 2}},
+                        Want{"typical", R::row, 468, 1, 2, 3, false, {0, 0}}}) {
+    INFO(w.scene);
+    const auto s = make<double>(w.scene, Length::tsan);
+    REQUIRE(s != nullptr);
+    const pm::Cluster<double>& c = *s->stepped_cluster();
+    const pm::ClusterPlan& p = c.job_plan();
+    const auto& strings = s->parts().strings;
+    REQUIRE(static_cast<int>(strings.size()) == w.strings);
+    CHECK((w.runs == 0 ? c.string_runs() == 0 : c.string_runs() > 0));
+    int mode_ranges = 0;  // what each string's blocks and ports allow of the ranges asked for
+    int port_ranges = 0;
+    for (std::size_t i = 0; i < strings.size(); ++i) {
+      const pm::ModalBank<double>& b = strings[i]->bank();
+      INFO("string " << i << ", " << b.modes() << " modes");
+      CHECK(p.string(static_cast<int>(i)).role == w.role);
+      CHECK(b.ports() >= w.least_ports);
+      CHECK(b.ports() <= w.most_ports);
+      CHECK((strings[i]->layout() == nullptr) == w.contiguous);
+      if (w.role != R::split) continue;
+      // The cuts fall between the kernels' blocks; on the generic path (five ports and more), anywhere.
+      const int block = b.ports() > 4 ? 1 : static_cast<int>(pm::ModalBank<double>::block_modes(b.ports()));
+      mode_ranges += std::min(w.ranges_each[0], (b.modes() + block - 1) / block);
+      port_ranges += std::min(w.ranges_each[1], b.ports());
+    }
+    CHECK(p.string_units() == (w.role == R::unit ? w.strings : 0));
+    CHECK(p.string_mode_ranges() == mode_ranges);
+    CHECK(p.string_port_ranges() == port_ranges);
+    CHECK((p.table_units(pm::JobTable::folds) > 0) == (w.role != R::row));
+    CHECK((p.mode_ranges() > 0) == (std::string_view(w.scene) == "typical_split_banks"));  // the board's
+  }
+  // The chord: four keys' strings are units, two sub-stepped keys' are their groups', and its rows are of
+  // three kinds: units alone, both (C7 and C#7 on one bridge segment), sub-stepped strings alone, in the row
+  // form.
+  const auto s = make<double>("chord_units", Length::tsan);
+  REQUIRE(s != nullptr);
+  const pm::ClusterPlan& p = s->parts().chords.front()->cluster().job_plan();
+  CHECK(p.groups() == 2);
+  CHECK(p.string_units() == 16);
+  int kinds[3] = {0, 0, 0};  // rows of units alone, of both, of sub-stepped strings alone
+  for (int u = 0; u < p.units(); ++u) {
+    int units = 0;
+    int substepped = 0;
+    for (const pm::PlanPiece& pc : p.pieces(u))
+      for (int i = pc.first; i < pc.first + pc.count; ++i) {
+        units += p.string(i).role == R::unit ? 1 : 0;
+        substepped += p.string(i).role == R::substep ? 1 : 0;
+      }
+    INFO("row unit " << u);
+    CHECK(units + substepped > 0);
+    CHECK(p.unit(u).strings == (units > 0));
+    ++kinds[units == 0 ? 2 : substepped > 0 ? 1 : 0];
+  }
+  CHECK(kinds[0] > 0);
+  CHECK(kinds[1] > 0);
+  CHECK(kinds[2] > 0);
+}
+
+TEST_CASE("T21 library: subnormal_split's constructed strings show the padding's zero under flush-to-zero",
+          "[t21][forms][ftz]") {
+  // The first step under flush-to-zero: every lane of the two constructed strings' end flows is -0; the one
+  // of 24 modes (whole chunks) keeps it, the other's padding slot makes its flows +0. So a port-range unit
+  // that skipped the padding (M23) shows in these scenes' records at sample 0.
+  const auto check = []<class T>(T) {
+    const auto s = make<T>("subnormal_split", Length::tsan);
+    REQUIRE(s != nullptr);
+    const pm::DenormalGuard ftz;
+    s->step(false);
+    const auto& strings = s->parts().strings;
+    for (int i = 0; i < 2; ++i) {
+      const pm::ModalBank<T>& b = strings[strings.size() - 2 + static_cast<std::size_t>(i)]->bank();
+      INFO("string of " << b.modes() << " modes");
+      CHECK(b.modes() == 24 - i);
+      for (int a = 0; a < b.ports(); ++a) {
+        CHECK(b.flow_end(a) == 0.0);
+        CHECK(std::signbit(b.flow_end(a)) == (i == 0));
+      }
+    }
+  };
+  check(0.0);
+  check(0.0f);
 }
 
 TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered by host row", "[t21][rows]") {

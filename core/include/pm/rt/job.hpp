@@ -41,8 +41,8 @@
 // one block. The job lets P participants share that work: participant 0 is the caller, the audio thread, and
 // participants 1 .. P - 1 are an executor's workers (executor.hpp). Whoever runs what, and whenever they
 // arrive, the results are the serial order's, bit for bit (ADR-0003 2.1's "Level 0"). A solver cluster runs
-// its samples so (junctions/job_plan.hpp, cluster_job.hpp: one cluster per plan until the P3 plan's P3.5); so
-// do the tests' synthetic jobs (job_fixture.hpp) and the Cortex-M7's job smoke (firmware_job.cpp).
+// its samples so (junctions/job_plan.hpp, cluster_job.hpp: a plan of that one cluster; multi_cluster_job.hpp:
+// of several); so do the tests' synthetic jobs (job_fixture.hpp) and the M7's job smoke (firmware_job.cpp).
 //
 // The plan, fixed when it is built (init) and immutable until the next init, holds:
 // - per-sample clusters, each with a driver: its sample loop, written as a step function that runs

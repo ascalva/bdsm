@@ -439,8 +439,8 @@ class TwoAxisBridge {
     return Status::ok;
   }
 
-  /// The FDN drive of the last step (audio thread, once per sample after the cluster's step):
-  /// every element's u_i = sqrt(R_i) vbar_i, high-passed at f_N, on channel i of `sink`, then
+  /// The FDN drive of the last step (once per sample after the cluster's step, on whichever thread makes the
+  /// outputs): every element's u_i = sqrt(R_i) vbar_i, high-passed at f_N, on channel i of `sink`, then
   /// sink.end_drive_sample(). Nothing without elements. Call it on every sample once started:
   /// the high-pass keeps state.
   template <FdnDriveSink S>
