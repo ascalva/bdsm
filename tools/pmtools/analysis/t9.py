@@ -11,8 +11,8 @@ and 127 in ADR-0002 9.6). A key's energy is the sum of H_s over its strings, com
   energy of C3's partial 2 (coincident with C4's fundamental) at least 30 dB below the held
   run's partial 2. The thresholds are re-measured with the damper at step A7.
 
-The engine's piano and its telemetry come with ADR-0002 steps A5 and A7; these helpers take
-plain arrays: energies [J] per string (rows) and sample (columns), at the run's rate.
+The runs on the whole piano are tests/python/test_piano_physics.py's; these helpers take plain
+arrays: energies [J] per string (rows) and sample (columns), at the run's rate.
 """
 
 from __future__ import annotations
