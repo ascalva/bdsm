@@ -205,6 +205,21 @@ TEST_CASE("the highest damped note moves the dampers of the keys and of the cont
   }
 }
 
+// Claim: set_unison gives a key so many strings and the detunes that the default piano's keys of that many
+// have, whatever the key had before. Method: C4, a triple, made a single, a pair and a triple again, against
+// keys of the default piano; exact.
+TEST_CASE("a key given another count of strings takes that count's detunes", "[piano][A5]") {
+  const auto spec = piano_of({});
+  pm::PianoKeySpec& c4 = spec->keys[index_of(60)];
+  for (const int note : {21, 36, 72}) {
+    const pm::StringKeySpec& model = spec->keys[index_of(note)].key;
+    INFO("as note " << note << ", " << model.unison << " strings");
+    pm::set_unison(c4, model.unison);
+    CHECK(c4.key.unison == model.unison);
+    for (int i = 0; i < 3; ++i) CHECK(c4.key.detune_cents[i] == model.detune_cents[i]);
+  }
+}
+
 // Claim: the table changes where the numbers come from, not the numbers. Every string of the default piano
 // built from its row has the coefficients the formulas write into a bank directly (configure_cb_string,
 // set_span_port, configure_damper: what StringKey and BridgeKey run), at the rate it is stepped at. Method:
@@ -350,6 +365,7 @@ TEST_CASE("the piano refuses what it cannot build, naming the field and the key"
   refused([](pm::PianoSpec& s) { s.fdn_params.lines = 16; }, "fdn", -1);
   refused([](pm::PianoSpec& s) { s.board.mic_count = 0; }, "board", -1);
   refused([](pm::PianoSpec& s) { s.case_spec.slots = 0; }, "case", -1);
+  refused([](pm::PianoSpec& s) { s.board.sound_speed_m_s = 1e-9; }, "case_delay", -1);  // years late
   refused([=](pm::PianoSpec& s) { s.case_gain = kNan; }, "case_gain", -1);
   refused([=](pm::PianoSpec& s) { s.mic_gain_per_pa = kNan; }, "mic_gain_per_pa", -1);
   refused([](pm::PianoSpec& s) { s.output_gain = -1.0; }, "output_gain", -1);
@@ -384,6 +400,51 @@ TEST_CASE("the piano needs the bytes it asks for and reports an arena that is to
   pm::HeapArena again(bytes);
   CHECK(piano->init(again, *spec) == pm::Status::ok);
   CHECK(piano->ready());
+}
+
+// Claim: init() again makes another piano, whatever the last one was: no part, count or sample of it is left,
+// and nothing reads the arena it stood in. Method: one piano object played with a case and a network, built
+// again without them, and once more with them, each time in a new arena while the last one is freed (so ASan
+// sees a read of it), against new objects playing the same notes; compared with ==. Without a case its
+// recording is silence, not what the buffer held.
+TEST_CASE("a piano initialized again has nothing of the last one", "[piano][A5]") {
+  const auto full = piano_of({48, 72});
+  const auto bare = piano_of({48, 72});
+  bare->case_noise = false;
+  bare->fdn = false;
+  const std::vector<At> script = {on(0, 48, 100), on(50, 72, 100)};
+  Rig<double> rig(*full);
+  rig.block(script, 4800);
+  REQUIRE(rig->case_noise().newton_iterations() > 0);
+  const auto init_again = [&](const pm::PianoSpec& spec) {
+    auto arena = std::make_unique<pm::HeapArena>(pm::Piano<double>::required_bytes(spec));
+    REQUIRE(rig->init(*arena, spec) == pm::Status::ok);
+    rig.arena = std::move(arena);
+    for (std::vector<float>& ch : rig.out) ch.clear();
+  };
+
+  init_again(*bare);
+  CHECK_FALSE(rig->case_noise().ready());
+  CHECK(rig->case_noise().energy() == 0.0);
+  CHECK(rig->case_noise().newton_iterations() == 0);
+  CHECK_FALSE(rig->tail().ready());
+  std::vector<double> silent(4800, 1.0);
+  pm::PianoTelemetry tel;
+  tel.case_noise[1] = silent.data();
+  rig.block(script, 4800, &tel);
+  CHECK(std::all_of(silent.begin(), silent.end(), [](double x) { return x == 0.0; }));
+  Rig<double> new_bare(*bare);
+  new_bare.block(script, 4800);
+  CHECK(rig.out[0] == new_bare.out[0]);
+  CHECK(rig.out[1] == new_bare.out[1]);
+
+  init_again(*full);
+  rig.block(script, 4800);
+  Rig<double> new_full(*full);
+  new_full.block(script, 4800);
+  CHECK(rig.out[0] == new_full.out[0]);
+  CHECK(rig.out[1] == new_full.out[1]);
+  CHECK(rig->case_noise().newton_iterations() == new_full->case_noise().newton_iterations());
 }
 
 // ===========================================================================================================
@@ -869,6 +930,20 @@ TEST_CASE("a performance closes its energy books step by step", "[piano][A5][T3]
   CHECK(books.fdn_input > 0.0);
   CHECK(rig->case_noise().books().max_balance_error <= 1e-9);
   CHECK(peak(rig.out) > 0.1F);
+}
+
+// Claim: a step whose energy is not a number is the worst there is. The books say so, instead of the worst of
+// the steps before it, which a maximum that passes over a NaN would leave standing. Method: a NaN written
+// into one mode of a struck string (nothing a player or a host sends is known to make one).
+TEST_CASE("a state that is not a number shows in the books", "[piano][A5][T3]") {
+  const auto spec = piano_of({48});
+  Rig<double> rig(*spec);
+  rig.block<true>({on(0, 48, 100)}, 480);
+  REQUIRE(rig->books().max_step_error <= 1e-9);
+  const pm::ModalBank<double>& bank = rig->string(index_of(48), 0, 0).bank();
+  const_cast<pm::ModalBank<double>&>(bank).set_state(0, std::numeric_limits<double>::quiet_NaN(), 0.0);
+  rig.block<true>({}, 480);
+  CHECK(std::isinf(rig->books().max_step_error));
 }
 
 // Claim: a caught hammer's kinetic energy goes into the case, to the last bit, and only there. Method:
