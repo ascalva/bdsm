@@ -170,3 +170,5 @@ WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A 
 PURPOSE. See [LICENSE](LICENSE) for the full text.
 
 The plugins link JUCE 9.0.6, which they use under its AGPLv3 option.
+
+<!-- a trial of ci.yml, never merged -->

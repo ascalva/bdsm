@@ -11956,3 +11956,5 @@ below.
   - per-instrument tuning for piano keys, unison strings and drum heads
   - tune-by-partial stretch, and compensation for the bridge's effect on pitch
   - all of it through the existing tension-for-target-partial solve at control rate
+
+<!-- a trial of ci.yml, never merged -->
