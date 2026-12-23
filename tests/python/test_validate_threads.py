@@ -158,4 +158,5 @@ def test_bad_arguments_are_refused(tmp_path: Path) -> None:
     assert linux.run().returncode == 2
     assert linux.run(tmp_path / "reports", "lv2", linux.vst3).returncode == 2
     assert linux.run(tmp_path / "reports", "vst3", tmp_path / "nothing.vst3").returncode == 2
+    assert linux.run(tmp_path / "reports", "vst3", linux.vst3, "au").returncode == 2  # no path
     assert linux.made() == []

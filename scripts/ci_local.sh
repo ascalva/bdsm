@@ -53,6 +53,7 @@
 #   fuzz-full  fuzz-full: T4 with 10 000 scenes, the sub-stepping configuration fuzz with 20 000
 #              sequences, T21's Leg A at full length with 8 seeds (T21_leg_a_full_*, one test per
 #              case; their threaded two alone) and its joint scenes with one (T21_joint_full_*, likewise),
+#              the pools' random lives at length (lives_full_pool_*, each alone, about 10 minutes together),
 #              N tests at once (the workflow's preset: 4)
 #   plugins    plugins (macOS entry): plugins preset with -Werror (fetches JUCE unless
 #              FETCHCONTENT_SOURCE_DIR_JUCE is set), the plugin-layer tests, then pluginval
@@ -146,7 +147,7 @@ mkdir -p build
 for job in "${JOBS[@]}"; do
   case "$job" in
     lint)
-      run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
+      run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench scripts && uv run --only-group dev ruff format --check tools tests/python bench scripts && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
     apple)
       run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)

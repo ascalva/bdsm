@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # -- Scripts / The validators with the plug-in's threads on ------------------------------------------
 # OBJECT:    runs pluginval (and, for an AU, auval) on PM Piano in its test mode, where every block is
-#            played by exactly N threads, and after each run checks that the threads were there.
+#            opened for exactly N threads, and after each run checks that the threads were there.
 # INVARIANT: a run counts only if the validator passed and scripts/check_pool_report.py found the
 #            threads at work; every run is made, and those that failed are named at the end.
 # ENFORCED:  test: tests/python/test_validate_threads.py (on a stand-in for the validators); run by CI's
@@ -27,6 +27,7 @@ cd "$(dirname "$0")/.." || exit 2
 mkdir -p "$1" || exit 2
 reports="$(cd "$1" && pwd)"
 shift
+[ $(($# % 2)) = 0 ] || { echo "validate_threads: a format and its plug-in come in pairs" >&2; exit 2; }
 modes="offline:2 offline:3"
 [ "$(uname -s)" = Darwin ] && modes="$modes realtime:2"
 display=()  # expanded as ${display[@]+...} below: macOS's bash 3.2 calls an empty array unset

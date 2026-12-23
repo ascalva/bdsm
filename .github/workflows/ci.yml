@@ -54,8 +54,8 @@ jobs:
         run: git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror
       - name: ruff
         run: |
-          uv run --only-group dev ruff check tools tests/python bench
-          uv run --only-group dev ruff format --check tools tests/python bench
+          uv run --only-group dev ruff check tools tests/python bench scripts
+          uv run --only-group dev ruff format --check tools tests/python bench scripts
       # From the checkout's root: the mutants W13 and W14 are patched copies of two of these files, under
       # build/dev/tests/cpp/mutants, and this job never makes them.
       - name: clang-tidy (core)
@@ -578,8 +578,8 @@ jobs:
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a ctest --preset plugins; else ctest --preset plugins; fi
       # ctest shows nothing of a test that passes: here what the real-time probe counted in the first
-      # instance's blocks (page faults above all, which the test prints and does not judge), and how much
-      # of the threads the random life saw.
+      # instance's blocks (its page faults, which the test judges on Linux and only prints on macOS), and
+      # how much of the threads the random life saw.
       - name: The threads' numbers (facts, not checks)
         continue-on-error: true
         run: |
@@ -627,7 +627,7 @@ jobs:
           auval -v "$type" "$subtype" "$manufacturer"
           scripts/pluginval.sh "$dest/PM Piano.component" --output-dir build/pluginval-logs
       # The same validators with the plugin's threads on (ADR-0003 9.1's P6 row): in its test mode every
-      # block is played by exactly N threads, and after each run its own report must show them at work. The
+      # block is opened for exactly N threads, and after each run its own report must show them at work. The
       # rules that protect the audio thread let it play alone with the same samples, so a validator would
       # pass a plugin whose threads never started (scripts/validate_threads.sh).
       - name: The validators with threads on
