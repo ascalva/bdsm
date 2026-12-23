@@ -8,8 +8,8 @@
   during/after the M2 review", "amended after the third review" and "amended after its
   verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records
   the decisions on its open questions.
-- Amended on 2026-12-23 by ADR-0013, ADR-0014, ADR-0015 and ADR-0016: dated notes in sections 1,
-  3.3, 3.4, 5.4 and 6. What they describe is not built yet.
+- Amended on 2026-12-23 by ADR-0013 to ADR-0017: dated notes in sections 1, 3.3, 3.4, 5.4, 6
+  and 7. What they describe is not built yet.
 - Date: 2026-11-29; 3.4 amended 2026-12-23 by ADR-0012 (a string on several ports)
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
@@ -122,6 +122,11 @@ on it. The passes above stay for contacts near a boundary. And by ADR-0014 and A
 $Y_0$ is constant while a plan runs wherever bodies are coupled; at a string's own ports it
 follows the pitch at control ticks, and in small systems that are solved anew in every
 sample it may change with each of them.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** A body made of linear modes may also answer
+for a whole block of $B$ samples. It then gives its free flows for each of the next $B$ samples,
+and its *lag tables*: what a unit push at one port does at another $r$ samples later. Both forms
+give the same step, up to the order of its sums.
 
 ---
 
@@ -534,6 +539,14 @@ string gains $T\bar R_s \bar v_b = T \bar R_s w_s \bar f_h$: they cancel exactly
 attachment is lossless by construction. **Amended 2026-12-23 (ADR-0012):** with several ports they
 cancel to rounding.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** On the simplified board the segments are
+still solved in every sample. What a string brings into the solve then has two parts: the sum
+that its modes give if its end moves on evenly from the block's start, worked out 16 samples
+ahead, and a short sum over the changes of the segment's speed since then. The string takes in
+the block's 16 changes at the block's end. Each row's speed is carried through the block from its
+forces, with its rounding kept beside it, and taken anew from the board's modes at the next
+block's start, so no drift builds up (ADR-0017, A.4).
+
 ### 3.5 Effective admittance at solver ports
 
 Junctions and contacts act on *solver ports*: interior ports of strings, host ports, and
@@ -659,6 +672,10 @@ $h = \Delta d/2$ (truncation $O((h/\bar d)^4) < 10^{-16}$); otherwise the quotie
 4 digits lost, $10^{-12}$ relative). The Newton derivative uses the matching expressions.
 
 ### 5.4 Reduced contact system and Newton, nested with the linear solve
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** The compression of a resting hammer's
+contact is no longer integrated in every sample. It is read from the string's place when its
+key is solved sample by sample again.
 
 **Amended 2026-12-23 by ADR-0016 and ADR-0015 (not built yet).** A soft contact that lies
 far enough from its component's boundary no longer enters this system: it is solved first,
@@ -1217,6 +1234,10 @@ No unit delay appears anywhere inside a cluster.
 solves its own contacts and dampers that lie far from its boundary. Step 3 is then linear,
 with a matrix that belongs to the plan.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** A string that nothing touches, and the
+simplified board, do steps 2 and 4 for 16 samples at once: the free flows of the whole block at
+its start, the block's pushes at its end. Step 3 stays in every sample.
+
 ---
 
 ## 7. Energy audits
@@ -1299,6 +1320,10 @@ not, and the per-step balance on the steps whose contact solve converged. The de
 
 Release builds keep a cheap per-bank energy estimate, updated at control rate, for sleep
 and the safety monitor.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** In blocks the balance is summed over each
+block in every run, and taken sample by sample in the blocks for which an audit asks. The limits
+stay.
 
 ---
 

@@ -179,6 +179,11 @@ numbers, spread over their 32 samples (estimated from the figures for one core, 
 strings share out evenly). When it rests it takes nothing. DESIGN.md's rule that a change dearer than 10% of a block
 moves to tier C goes: it would have moved the tension of the strings there.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** In blocks strings at rest are much cheaper, and strings that move
+go in blocks of four: with a knob for the whole piano some 25 µs a sample on one core under the pedal and 57 with
+every damper down (estimate). On four threads such a knob asks for 19 µs a sample at rest, more than is safe
+(ADR-0017, 5.3). P8 measures the lines against these figures.
+
 ## 4. A new plan
 
 ### 4.1 The plan and the state

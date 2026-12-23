@@ -1,11 +1,13 @@
 # ADR-0017: The piano, live
 
-- Status: proposed (2026-12-23). Nothing here is built.
+- Status: accepted on 2026-12-23, the day it was proposed: questions 1 and 2 as recommended; question 3 is answered
+  by ear when both can be heard (section 11). Nothing here is built, and nothing will be before the measurement on
+  four and eight cores of 24 December.
 - Decides: how the strings are computed, so that the whole piano plays in real time on your Mac; what becomes of the
   threads' schedule of ADR-0003; what gives way first in live playing.
-- Needs your approval because it changes how a string and the bridge talk to each other (the port contract), because
-  its results agree with today's to rounding and not bit for bit, because question 2 makes an exception to a rule in
-  CLAUDE.md, and because question 3 is a matter of taste.
+- Changes how a string and the bridge talk to each other (the port contract). Its results agree with today's to
+  rounding and not bit for bit. Question 2 makes an exception to a rule in CLAUDE.md. Appendix B lists every text
+  that changes.
 - Builds on ADR-0001 (modes, contacts), ADR-0002 (bridge, dampers, small steps), ADR-0003 (threads), ADR-0012 (the
   live board), ADR-0013, ADR-0014 and ADR-0016. Milestone 4's strings, microphones and air (ADR-0006 to ADR-0009)
   enter with what their own prototypes measured.
@@ -57,7 +59,7 @@ on top of other loud notes, or while the pedal moves, they pass it (21). The liv
 for itself. Beside it soft and middling playing fits, and loud playing without much pedal nearly does (19). A pedal
 that moves under loud notes does not (25 to 27). There something must give way.
 
-**What I ask you** (section 11 has the choices):
+**What I ask you** (section 11 has the choices and your answers of 2026-12-23: yes to the first two, the third later):
 
 1. *Strings in blocks.* May the strings, and the simplified board, be computed 16 samples at a time? The results then
    agree with today's to rounding, no longer bit for bit. It comes right after ADR-0016's step and takes the place of
@@ -437,7 +439,13 @@ with ADR-0006's; the presets of section 7. The full board takes its products of 
 - **Strings that never rest.** A piece that keeps every knob moving, or every string loud, falls back to blocks of
   four or to single samples. Every string loud adds more than 200 µs a sample on one core. That is for rendering.
 
-## 11. Questions
+## 11. Questions and answers
+
+Answered on 2026-12-23. You wrote "i approve the remaining decisions"; questions 1 and 2 of this ADR were among them,
+each with its recommended answer: **Q1 (a), Q2 (a)**. **Q3** stays open until milestone 4, when both can be heard.
+The small points at the end were decided the same day, as they stand. The questions stand here as they were
+asked.
+
 
 **Q1. Strings in blocks?** (a) *Yes*, right after ADR-0016's step, in place of step P4: *recommended*. It is the
 largest saving there is, and everything later stands on it. It takes back three answers of 7 December, because blocks
