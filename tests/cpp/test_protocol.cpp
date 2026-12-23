@@ -53,6 +53,7 @@
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
 
+#include "coverage_loop.hpp"
 #include "job_check.hpp"
 #include "job_fixture.hpp"
 #include "watchdog.hpp"
@@ -638,9 +639,10 @@ TEST_CASE("the synthetic job gives its serial twin's bits with threads, every ca
   Watchdog wd = watch("the identity with threads", &pool, &job);
   // The planned jobs, then, on a machine so loaded that its workers got little time (Leg B runs the
   // tests in parallel, RUN_SERIAL or not), more of them, checked alike, until the workers have done
-  // each kind of unit: at most 20 times as many.
+  // each kind of unit.
+  const pmtest::CoverageLoop loop(jobs);
   int k = 0;
-  for (; k < jobs || (!covered() && k < 20 * jobs); ++k) {
+  for (; loop.more(k, covered); ++k) {
     const int cap = 1 + static_cast<int>(rng() % 4);
     const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
     REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), cap) == Status::ok);
