@@ -2,15 +2,15 @@
 // OBJECT:    BM_Piano, the default piano of 88 keys (piano.hpp) rendering blocks of 32 samples, one control
 //            period, at 48 kHz: at rest, while eight keys ring, and the same with the energy audit.
 // INVARIANT: report only: no entry of baseline.json gates it, since the serial piano is known to be slower
-//            than real time and what will make it fast (the live set, string sleep, the parallel step) is
-//            still to come.
+//            than real time and what will make it fast (the parallel step, string sleep) is still to come.
 // ENFORCED:  by nothing here; the piano's correctness is test_piano.cpp's.
 // SEE:       piano.hpp; pm_threads/loads.hpp (PianoLoad: the piano on several threads); bench_core.cpp
 //            (BM_BridgeKey, one key); bench_dampers.cpp (BM_DamperTypical, the strings and the board alone);
 //            docs/PROGRESS.md (the measured numbers).
 //
 //   BM_Piano<T>/v, one iteration = one block of 32 samples:
-//     v = 0  at rest: no key played. Nothing sleeps yet, so every string and the board step all the same.
+//     v = 0  at rest: no key played. No string sleeps yet, so every string and the board step all the same;
+//            the host-rate keys' hammers and contacts are out of the step (the live set, cluster_live.hpp).
 //     v = 1  ringing: a chord of eight keys (C2 to E5) at velocity 100 with the sustain pedal down, struck
 //            again every half second, as BM_BridgeKey strikes its key. The strikes, whose contacts cost
 //            most, are a small part of that time: the worst block is not this number.
