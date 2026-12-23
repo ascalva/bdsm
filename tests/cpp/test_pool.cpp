@@ -55,6 +55,7 @@
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
 
+#include "coverage_loop.hpp"
 #include "job_check.hpp"
 #include "job_fixture.hpp"
 #include "rt_probe.hpp"
@@ -105,15 +106,16 @@ struct AnyCoverage {
 
 /// The synthetic job's jobs on `pool`, in blocks, each against the serial twin right after run()
 /// returns (so an early return is a race TSan sees): lengths 1 .. the samples left in the tick. After
-/// the planned jobs, more, checked alike, until covered(pool, job) holds, at most 20 times as many in
-/// all: on a loaded machine the workers may get little time (Leg B runs the tests in parallel,
-/// RUN_SERIAL or not). Returns the jobs run.
+/// the planned jobs, more, checked alike, until covered(pool, job) holds (coverage_loop.hpp): on a
+/// loaded machine the workers may get little time (Leg B runs the tests in parallel, RUN_SERIAL or
+/// not). Returns the jobs run.
 template <class Pool, class Covered>
 int drive(Pool& pool, SynthJob& job, Twin& twin, const Drive& d, Watchdog& wd, Covered&& covered) {
   std::mt19937_64 rng(d.seed);
   auto draw = [&rng](int n) { return 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
   int k = 0;
-  auto more = [&] { return k < d.jobs || (k < 20 * d.jobs && !covered(pool, job)); };
+  const pmtest::CoverageLoop loop(d.jobs);
+  auto more = [&] { return loop.more(k, [&] { return covered(pool, job); }); };
   std::uint64_t block = 0;
   while (more()) {
     INFO("seed " << d.seed << ", P = " << d.participants << ", block " << block << ", job " << k);
@@ -616,13 +618,14 @@ TEST_CASE(
       Watchdog wd = guard("fp_control", pool, &job);
       std::mt19937 jr(43);
       // The planned jobs, then more (a loaded machine) until workers have run units, and with the
-      // copy defeated until a job differs: at most 20 times as many.
+      // copy defeated until a job differs.
       auto enough = [&] {
         std::int64_t units = 0;
         for (int w = 1; w < p; ++w) units += job.units_run(w);
         return units > 0 && (!drop_copy || mismatches > 0);
       };
-      for (int k = 0; k < jobs || (k < 20 * jobs && !enough()); ++k) {
+      const pmtest::CoverageLoop loop(jobs);
+      for (int k = 0; loop.more(k, enough); ++k) {
         REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), p) == Status::ok);
         const int n = 1 + static_cast<int>(jr() % static_cast<unsigned>(job.left_in_tick()));
         REQUIRE(job.run(n, p) == Status::ok);
@@ -946,7 +949,8 @@ TEST_CASE(
     };
     {
       Watchdog wd = guard("RealtimeSanitizer's check", pool, &job);
-      for (; b < blocks || (b < 20 * blocks && !workers_ran()); ++b) {
+      const pmtest::CoverageLoop loop(blocks);
+      for (; loop.more(b, workers_ran); ++b) {
         // The block's jobs, planned outside the block function: each within the samples left in its tick.
         const int jobs = 1 + static_cast<int>(rng() % 4U);
         int left = job.left_in_tick();

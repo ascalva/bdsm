@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -20,6 +19,8 @@
 #include "pm/config.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
+
+#include "fork_lock.hpp"
 
 namespace py = pybind11;
 
@@ -88,7 +89,7 @@ py::dict case_bank_dict(std::uint64_t seed) {
   return out;
 }
 
-/// CaseNoise<T> behind a mutex, with the GIL released while the core runs (as PyStringKey).
+/// CaseNoise<T> behind a lock (fork_lock.hpp), with the GIL released while the core runs (as PyStringKey).
 template <class T>
 class PyCaseNoise {
  public:
@@ -137,7 +138,7 @@ class PyCaseNoise {
     const pm::CaseTelemetry* tp = (telemetry || audit) ? &tel : nullptr;
     {
       py::gil_scoped_release release;
-      const std::lock_guard<std::mutex> lock(mutex_);
+      const pmcore::ForkHold hold(lock_, "case");
       pm::DenormalGuard guard;
       if (audit)
         cn_->template process<true>(ptr, n, tp);
@@ -179,20 +180,20 @@ class PyCaseNoise {
   template <class F>
   auto locked(F&& f) {
     py::gil_scoped_release release;
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const pmcore::ForkHold hold(lock_, "case");
     return std::forward<F>(f)(*cn_);
   }
   template <class F>
   auto locked(F&& f) const {
     py::gil_scoped_release release;
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const pmcore::ForkHold hold(lock_, "case");
     return std::forward<F>(f)(std::as_const(*cn_));
   }
 
   pm::CaseNoiseSpec spec_;
   std::unique_ptr<pm::HeapArena> arena_;
   std::unique_ptr<pm::CaseNoise<T>> cn_;
-  mutable std::mutex mutex_;
+  mutable pmcore::ForkLock lock_;
 };
 
 template <class T>

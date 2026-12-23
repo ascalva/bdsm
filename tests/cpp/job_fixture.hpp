@@ -172,8 +172,9 @@ class SpinHarness final : public pm::rt::Executor {
 /// counts, under SpinWait) on one thread, participant 0 claiming every unit. It refuses as BlockGate
 /// does (and R12, from inside a job) and counts its quiesce() calls, so a test can see who quiesces
 /// and when; watching an arena, it also records the arena's used bytes at each quiesce(), so a test
-/// can see whether a quiesce came before anything was carved from it. One thread: no worker is ever
-/// inside fn, so its quiesce has nothing to wait for.
+/// can see whether a quiesce came before anything was carved from it; and at_quiesce's function, called at
+/// each, lets a test read what a call has changed by then. One thread: no worker is ever inside fn, so its
+/// quiesce has nothing to wait for.
 class LoneExecutor final : public pm::rt::Executor {
  public:
   explicit LoneExecutor(int max) noexcept : max_(max) {}
@@ -197,6 +198,7 @@ class LoneExecutor final : public pm::rt::Executor {
   }
   void quiesce() noexcept override {
     if (watched_ != nullptr && used_n_ < kUsedRecords) used_[used_n_++] = watched_->used();
+    if (at_quiesce_ != nullptr) at_quiesce_(at_quiesce_ctx_);
     ++quiesces_;
   }
   /// quiesce() calls so far.
@@ -208,6 +210,11 @@ class LoneExecutor final : public pm::rt::Executor {
   void watch(const pm::Arena* arena) noexcept {
     watched_ = arena;
     if (arena != nullptr) used_n_ = 0;
+  }
+  /// From here on, each quiesce() calls fn(ctx); nullptr: nothing.
+  void at_quiesce(void (*fn)(void*) noexcept, void* ctx) noexcept {
+    at_quiesce_ = fn;
+    at_quiesce_ctx_ = ctx;
   }
   /// The quiesce() calls recorded since the last watch(arena).
   [[nodiscard]] int watched_quiesces() const noexcept { return used_n_; }
@@ -221,9 +228,11 @@ class LoneExecutor final : public pm::rt::Executor {
   std::uint64_t generation_ = 0;
   int quiesces_ = 0;
   bool running_ = false;
-  const pm::Arena* watched_ = nullptr;   ///< the arena watch() names, or none
-  std::size_t used_[kUsedRecords] = {};  ///< its used bytes at each recorded quiesce()
-  int used_n_ = 0;                       ///< the quiesce() calls recorded
+  const pm::Arena* watched_ = nullptr;            ///< the arena watch() names, or none
+  std::size_t used_[kUsedRecords] = {};           ///< its used bytes at each recorded quiesce()
+  int used_n_ = 0;                                ///< the quiesce() calls recorded
+  void (*at_quiesce_)(void*) noexcept = nullptr;  ///< at_quiesce()'s function, or none
+  void* at_quiesce_ctx_ = nullptr;                ///< its argument
 };
 
 // ---- Jobs of another kind ------------------------------------------------------------------------------
