@@ -86,13 +86,17 @@
 // partial: A0 and C4 regression bands").
 //
 // Why a felt's port is averaged over a span, and a damper's compensated for warping. A felt presses on a
-// span of the string, not a point (a hammer's strike: StringKey, BridgeKey and KeyChord; a damper felt:
-// configure_damper): its weights are the mode shapes averaged over the span (span_averaged_weight,
-// set_span_port). And a loss coupled through a port moves each partial's pole as if its loss were scaled
-// by 1 / (1 + (T Omega_n / 2)^2), Omega_n the mode's mapped frequency (mode_design.hpp), which the
-// pole-matched modes undo for their own loss and nothing undoes for the port's: warp_compensate_port
-// scales the port's weights by the square root of the inverse, so that every partial keeps its physical
-// loss to the damper (ADR-0002 Q3; it is the resonance anchor's weight factor of ADR-0005 5.2).
+// span of the string, not a point. A hammer pushes: what counts is how far the string moves under it on
+// average, so its weights are the mode shapes averaged over the span (span_averaged_weight, set_span_port:
+// StringKey, BridgeKey, KeyChord and the piano). A damper takes energy, and it takes some wherever the string
+// moves under it, also where a partial has a node there and only turns the string about it, one side up and
+// one side down, so that the average is zero: its weights are the root mean square of each shape over the
+// span (span_rms_weight, set_loss_span_port: configure_damper). And a loss coupled through a port moves each
+// partial's pole as if its loss were scaled by 1 / (1 + (T Omega_n / 2)^2), Omega_n the mode's mapped
+// frequency (mode_design.hpp), which the pole-matched modes undo for their own loss and nothing undoes for
+// the port's: warp_compensate_port scales the port's weights by the square root of the inverse, so that every
+// partial keeps its physical loss to the damper (ADR-0002 Q3; it is the resonance anchor's weight factor of
+// ADR-0005 5.2).
 //
 // Not here: the bank's update and each mode's coefficients (modal_bank.hpp, mode_design.hpp); the
 // Craig-Bampton component itself (cb_string.hpp); a damper's coefficient from its T60 and its wiring
@@ -288,8 +292,57 @@ inline double span_averaged_weight(int n, double x, double h) noexcept {
   return std::sin(a * x) * std::sin(a * h) / (a * h);
 }
 
+/// Root mean square of the mode shape sin(n pi x) over the span [x - h, x + h] (fractions of L, h = half the
+/// span), with the sign of its average (span_averaged_weight); sin(n pi x) for h = 0.
+///
+/// The mean of sin^2(n pi u) over the span is (1 - cos(2 n pi x) sin(2 n pi h) / (2 n pi h)) / 2. It is what
+/// one partial loses to a felt that resists the string along its whole length: c times this square times the
+/// partial's speed squared. The average misses the part that turns the string: at an eighth of the string,
+/// where a piano's dampers lie, the 8th partial's average is zero however long the felt is. (Written !(h >
+/// 0), so a NaN h takes the point value.) Test: "the damper's weights: the root mean square over the felt,
+/// its signs, and what they leave of the push that reaches the bridge".
+inline double span_rms_weight(int n, double x, double h) noexcept {
+  const double a = n * std::numbers::pi;
+  if (!(h > 0.0)) return std::sin(a * x);
+  const double square = 0.5 * (1.0 - std::cos(2.0 * a * x) * std::sin(2.0 * a * h) / (2.0 * a * h));
+  return std::copysign(std::sqrt(std::fmax(square, 0.0)), span_averaged_weight(n, x, h));
+}
+
+/// The partials whose weight at a felt changes its sign against span_rms_weight's (span_rms_signs).
+struct SpanSigns {
+  static constexpr int kMax = 8;  ///< no more are ever changed; the piano's felts need 2
+  int partial[kMax] = {};         ///< their numbers, from 1
+  int count = 0;                  ///< how many
+
+  /// The factor of partial n's weight, -1 or 1.
+  [[nodiscard]] double of(int n) const noexcept {
+    for (int i = 0; i < count; ++i)
+      if (partial[i] == n) return -1.0;
+    return 1.0;
+  }
+};
+
+/// Signs for the weights of a felt at `position` with half-length h (fractions of L) on string s, such that a
+/// push of the felt stays in the string for the sample in which it acts.
+///
+/// Why there is a choice. A partial that a felt mostly turns, its average below half of its root mean square,
+/// has no sign of its own there, and no decay depends on one: a dashpot takes c (sum w_n v_n)^2, and turning
+/// w_n and v_n together changes nothing. But a push F at the port also reaches the bridge's end, by the share
+///
+///   G = sum_n w_n u_n - x,   u_n = 2 (-1)^(n+1) / (n pi) cos(pi f_n / fs)   (n over the string's partials),
+///
+/// within the same sample. For the shapes at one point the sum is x, to a rest: a string is too slow to carry
+/// a push over that way at once. For a felt's root mean squares it is not: up to a seventh of the push is
+/// there at once. So the free signs are turned one after the other, each time the one that brings G nearest
+/// to zero, until none helps. G is then below 0.3% on half of the piano's damped keys and at most 5%.
+/// (ADR-0016 will add a partial that takes the rest.)
+///
+/// The signs are chosen at 48 kHz, whatever rate the string will be stepped at, so that a string's row of
+/// numbers does not depend on the rate; at 44.1 to 96 kHz they serve as well. Plan time.
+SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept;
+
 /// Put interior port `port` of a configured string on a contact of width_m [m] centred at `position` (a
-/// fraction of L), such as a hammer's felt or a damper felt (ADR-0002 Q3): its modal weights become the
+/// fraction of L) that pushes the string, a hammer's felt: its modal weights become the
 /// mode shapes averaged over the span (span_averaged_weight) and psi the span's mean of x / L, which is
 /// `position`. Then prepare(). invalid_argument, changing nothing, for a port out of range, or unless
 /// the span lies inside the string (0 < position - h, position + h < 1, h = width_m / (2 L)) with
@@ -297,7 +350,7 @@ inline double span_averaged_weight(int n, double x, double h) noexcept {
 ///
 /// Returns prepare()'s status otherwise. A width of 0 gives the point weights (span_averaged_weight's
 /// h = 0). Plan time (StringKey, BridgeKey and KeyChord call it for the hammer's port of a hammer with a
-/// width, configure_damper for a damper's).
+/// width). A felt that takes energy, a damper's, is set_loss_span_port's.
 template <class T>
 Status set_span_port(CBString<T>& str, const StringPhysics& s, int port, double position,
                      double width_m) noexcept {
@@ -315,23 +368,42 @@ Status set_span_port(CBString<T>& str, const StringPhysics& s, int port, double 
   return str.prepare();
 }
 
+/// set_span_port for a loss that resists the string along the whole span, a damper's felt: the weights are
+/// the mode shapes' root mean squares over it (span_rms_weight) with span_rms_signs' signs. The same refusals
+/// and the same psi.
+///
+/// One dashpot through these weights is not the felt itself, which would be a dashpot at every point of the
+/// span: it takes from each partial alone what the felt takes, and exchanges a little between them that the
+/// felt does not. Against 24 small dashpots on a string with its board (six keys, 2026-12-23) the whole level
+/// after a release is within 0.1 dB. Plan time (configure_damper).
+template <class T>
+Status set_loss_span_port(CBString<T>& str, const StringPhysics& s, int port, double position,
+                          double width_m) noexcept {
+  if (const Status st = set_span_port(str, s, port, position, width_m); st != Status::ok) return st;
+  const double h = 0.5 * width_m / s.length_m;
+  const SpanSigns signs = span_rms_signs(s, position, h);
+  ModalBank<T>& bank = str.bank();
+  for (int k = 0; k < bank.modes(); ++k)
+    bank.set_weight(port, k, signs.of(k + 1) * span_rms_weight(k + 1, position, h));
+  return str.prepare();
+}
+
 /// Scale the weights of a loss element's port (a dashpot: CBString's) for the trapezoidal rule:
 /// w_n *= sqrt(1 + (T Omega_n / 2)^2), Omega_n the mode's mapped frequency sqrt(stiffness / mass).
 /// The pole-matched modes are exact alone, but a loss coupled through a port moves a pole at
 /// mapped frequency Omega in z as if scaled by 1 / (1 + (T Omega / 2)^2); the factor undoes that
 /// for the diagonal of the loss, as the per-mode loss's Delta Sigma_n (1 + (T Omega_n / 2)^2) does
 /// (ADR-0002 Q3). Damped T60 errors of the placeholder damper table against the exact damped string
-/// fall from up to 187% (partials 1-12 of the top octave) to at most 0.21% (1.13% over every
+/// fall from up to 220% (partials 1-12 of the top octave) to at most 0.22% (2.5% over every
 /// partial; test_dampers.cpp, [decay]). The port's flow then is no physical velocity: use it for a
 /// loss element only. Call prepare() afterwards (the string's prepare() for a CBString).
 ///
-/// The 187% is at C6 (the plain span weights' worst, partials 1-12; docs/PROGRESS.md, the dampers'
-/// entry); the test is "the table keys' damped decay against the exact complex eigenvalues", which
-/// bounds the compensated errors at 0.25% and 1.5%. Omega_n is read from the bank's stored mass and
-/// mapped stiffness, so the factor follows whatever the modes were designed with. It is the resonance
-/// anchor's weight factor (ADR-0005 5.2: in the lossless limit T Omega_n / 2 = tan x_n, with
-/// x_n = pi f_n / fs = omega_n T / 2, so the factor is 1 / cos x_n). Each call multiplies the weights
-/// again: call it once per configuration. Plan time.
+/// The 220% is at C6 (the plain weights' worst, partials 1-12; measured 2026-12-23); the test is "the table
+/// keys' damped decay against the exact complex eigenvalues", which bounds the compensated errors at 0.25%
+/// and 3%. Omega_n is read from the bank's stored mass and mapped stiffness, so the factor follows whatever
+/// the modes were designed with. It is the resonance anchor's weight factor (ADR-0005 5.2: in the lossless
+/// limit T Omega_n / 2 = tan x_n, with x_n = pi f_n / fs = omega_n T / 2, so the factor is 1 / cos x_n).
+/// Each call multiplies the weights again: call it once per configuration. Plan time.
 template <class T>
 void warp_compensate_port(ModalBank<T>& bank, int port) noexcept {
   const double half_T = 0.5 * bank.step();

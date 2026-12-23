@@ -68,8 +68,8 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept {
     DamperKeySpec& damper = spec.keys[i].key.damper;
     if (!damper.has_damper) damper = default_piano_damper(PianoSpec::kLowestNote + i);
     damper.has_damper = PianoSpec::kLowestNote + i <= note;
-    // The felt must end before the string does, or it is no port of the string. The table's 15 mm fit down
-    // to B7's 54 mm string; C8's 52 mm leave 14.6 mm around the felt's place.
+    // The felt must end before the string does, or it is no port of the string. The table's fit the default
+    // piano's strings (F6's 34 mm have 35 mm of room around the felt's place); a key may have a shorter one.
     const double room_m = 2.0 * damper.position * spec.keys[i].key.strings[0].length_m;
     if (damper.has_damper && !(damper.width_m < room_m)) damper.width_m = 0.9 * room_m;
   }

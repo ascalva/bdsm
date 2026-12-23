@@ -1661,6 +1661,19 @@ approving this ADR.
      $\Delta\Sigma_n = \Delta\sigma_n(1 + (T\Omega_n/2)^2)$
      (poles within 0.26 cent and 0.018% in $T_{60}$ of the damped oscillator, no parametric
      work; `spec-gaps/s3`).
+   - Amended 2026-12-23 (your decision): the felt is as long as a real one and resists the string
+     along its whole length. `damper_width_m` is 0.060 from A0 to F#2 and 0.048 at G2, falling
+     evenly to 0.034 at F6. A damper is two dashpots with the same $c$: one with the mode shapes
+     averaged over the felt, as before, one with what the average leaves of the felt's loss, the
+     root of the mean square less the square of the mean. Until ADR-0016 is built it is one
+     dashpot with the root of the mean square.
+     Why: a damper lies at about an eighth of its string, where partial 8 has a node, and the
+     average of its shape over the felt is zero however long the felt is. On 23 of the 69 damped
+     keys a partial below 4 kHz rang on for more than 10 s; it is 1.2 s at most now (strings with
+     both ends held still). The lengths are two felts in line of those sold for grands: 25 to
+     30 mm for the wound strings, 24 to 17 mm above. That one damper carries two is read off the
+     numbers in a set (60 for some 30 notes, 84 for some 40), and no maker says so. With one, a
+     partial would ring for up to 2.6 s, in the bass after a dry chord.
 
 4. **T9's damped half (DESIGN.md L568).** *Decided: the new criterion (section 11).*
    - Proposal: replace "with C3 damped, more than 80 dB below" by "with C3 damped, at least
@@ -1851,7 +1864,7 @@ everything not listed there.
 | --- | --- |
 | 1 | As proposed: strings sleep at absolute rest (3.3); ADR-0001 §8 item 1 is amended (1.4) |
 | 2 | As proposed: (a) the strict gate is the default; (b) `sleep_tolerance_db`, off, for experiments once an error measure is designed; (c) the piano budgets are revised after step A8 measures the assembled piano, and until then the piano part of T19 reports against them and gates regressions |
-| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6). Decision (2026-12-06, your answer): physical dampers on every damped key whatever they cost, for accuracy and flexibility, with no idealized assumption; the per-mode loss and the per-register mix are withdrawn, and the work goes into making the dashpot faster. DESIGN.md L213-216, L461 and T9 (question 4) amended |
+| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6). Decision (2026-12-06, your answer): physical dampers on every damped key whatever they cost, for accuracy and flexibility, with no idealized assumption; the per-mode loss and the per-register mix are withdrawn, and the work goes into making the dashpot faster. Amended 2026-12-23 (your decision): felts of real length, which resist the string along their whole length (question 3's note). DESIGN.md L213-216, L461 and T9 (question 4) amended |
 | 4 | As proposed, after an explanation: T9's damped half becomes "with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's" (amends DESIGN.md L568); the thresholds are re-measured with the damper of Q3 at step A7 (done, and partial 2's amended: question 4's note of 2026-12-23) |
 | 5 | As proposed: the rocking model, detune 0.0, signed hammer tilt |
 | 6 | As proposed: (a)-(e), every value a parameter. Decision (2026-12-06, your answer): the board's full modal set up to the top of the audio band replaces the high-band elements and the FDN (built in A1, I6 and their wiring), for accuracy, with no statistical stand-in; the design and its cost go into ADR-0003, and DESIGN.md's soundboard text says so |

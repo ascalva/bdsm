@@ -164,6 +164,42 @@ StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept {
   return out;
 }
 
+// -- A felt's signs -----------------------------------------------------------------------------------------
+
+/// The greedy choice string_modes.hpp describes: G with every sign as span_rms_weight gives it, then one free
+/// sign after the other. A turn has to bring G down by a thousandth of itself, so rounding cannot keep the
+/// loop going, and no partial is turned twice. Each pass costs the string's partials once.
+SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept {
+  constexpr double kRateHz = 48000.0;
+  SpanSigns signs;
+  const int modes = string_mode_count(s, kRateHz);
+  // What partial n's weight adds to G.
+  const auto part = [&](int n) {
+    const double u = 2.0 / (n * kPi) * std::cos(kPi * string_mode_freq(s, n) / kRateHz);
+    return span_rms_weight(n, position, h) * (n % 2 == 1 ? u : -u);
+  };
+  double g = -position;
+  for (int n = 1; n <= modes; ++n) g += part(n);
+  while (signs.count < SpanSigns::kMax) {
+    int best = 0;
+    double best_g = g;
+    for (int n = 1; n <= modes; ++n) {
+      const bool free =
+          std::fabs(span_averaged_weight(n, position, h)) < 0.5 * std::fabs(span_rms_weight(n, position, h));
+      if (!free || signs.of(n) < 0.0) continue;
+      const double turned = g - 2.0 * part(n);
+      if (std::fabs(turned) < std::fabs(best_g)) {
+        best = n;
+        best_g = turned;
+      }
+    }
+    if (best == 0 || !(std::fabs(best_g) < 0.999 * std::fabs(g))) break;
+    signs.partial[signs.count++] = best;
+    g = best_g;
+  }
+  return signs;
+}
+
 // -- Validity -----------------------------------------------------------------------------------------------
 
 /// Every field finite and in its physical range, as the header lists; mu last, from the fields, since

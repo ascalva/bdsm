@@ -181,6 +181,58 @@ def test_t7_c4s_contact_time_on_the_piano() -> None:
     assert np.all(np.diff(d) < 0.0), d
 
 
+# --------------------------------------------------------------------------- the dampers
+
+
+def longest_ring(row: Any, damping: Any, top_hz: float = 4000.0) -> float:
+    """The T60 [s] of what dies away last in a string with both ends held still and a felt on it:
+    the slowest eigenvalue of q'' + (2 Sigma + D) q' + Omega^2 q = 0, over the partials below
+    top_hz. D is the felt's damping matrix over the modal mass."""
+    keep = row["freq_hz"] < top_hz
+    w = 2.0 * np.pi * row["freq_hz"][keep]
+    loss = np.diag(2.0 * row["decay_per_s"][keep]) + damping[np.ix_(keep, keep)]
+    still = np.zeros_like(loss)
+    slowest = np.linalg.eigvals(np.block([[still, np.diag(w)], [-np.diag(w), -loss]])).real.max()
+    return float(np.log(1000.0) / -slowest)
+
+
+def spread_felt(modes: int, position: float, half: float) -> Any:
+    """A felt that resists the string at every point of its length, over the modal shapes: the mean
+    of sin(n pi u) sin(m pi u) for u within `half` of `position` (fractions of the string)."""
+    n = np.arange(1, modes + 1)
+    minus, plus = n[:, None] - n[None, :], n[:, None] + n[None, :]
+    return 0.5 * (
+        np.cos(np.pi * minus * position) * np.sinc(minus * half)
+        - np.cos(np.pi * plus * position) * np.sinc(plus * half)
+    )
+
+
+def test_no_partial_rings_on_under_its_damper() -> None:
+    """Below 4 kHz nothing in a damped string rings longer than 1.2 s (T60), on any of the 69 keys
+    that have a damper, and each key's longest time is a spread-out felt's to a twentieth.
+
+    A damper lies at about an eighth of its string, where the 8th partial has a node: that partial
+    turns the string about the middle of the felt and hardly lifts it. So it matters that the
+    engine's one dashpot takes each partial's root mean square over the felt. With the average
+    instead, which was there until 2026-12-23, a partial rang for more than 10 s on 23 keys."""
+    spec = pmcore.default_piano_spec(float(FS))
+    ring, felt, average = [], [], []
+    for note in range(21, 90):
+        key = spec.keys[note - 21]
+        row = pmcore.piano_string(spec, note)
+        half = 0.5 * key.damper.width_m / key.key.strings[0].length_m
+        per_mass = row["damper_full_kg_s"] / row["mass_kg"][0]
+        n = np.arange(1, len(row["freq_hz"]) + 1)
+        mean = np.sin(np.pi * n * key.damper.position) * np.sinc(n * half)
+        ring.append(longest_ring(row, per_mass * np.outer(row["damper"], row["damper"])))
+        felt.append(longest_ring(row, per_mass * spread_felt(len(n), key.damper.position, half)))
+        average.append(longest_ring(row, per_mass * np.outer(mean, mean)))
+    ratio = np.array(ring) / np.array(felt)
+    assert max(ring) < 1.3, (21 + int(np.argmax(ring)), max(ring))
+    assert ratio.min() > 0.93 and ratio.max() < 1.02, (ratio.min(), ratio.max())
+    assert sum(t > 5.0 for t in average) > 10  # so the first assertion can tell the two apart
+
+
 # --------------------------------------------------------------------------- T9
 
 
