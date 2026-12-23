@@ -416,6 +416,26 @@ def test_the_committed_digest_patch_hooks_this_tree_as_the_generator_does() -> N
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def test_the_generator_hooks_a_tree_from_before_the_second_mark(tmp_path: Path) -> None:
+    # A base from before the live set writes one flag where this tree writes two marks: run.sh has
+    # the generator make that tree's own patch, with the same hooks.
+    tree = tmp_path / "tree"
+    for rel in HOOKED:
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, tree / rel)
+    layout = next(tree / rel for rel in HOOKED if rel.endswith("string_layout.hpp"))
+    text = layout.read_text()
+    now, before = "        fresh_[g] = kNextFree | kUntouched;\n      }\n    }\n", "fresh_[g] = 1;"
+    assert text.count(now) == 1
+    layout.write_text(text.replace(now, now.replace("fresh_[g] = kNextFree | kUntouched;", before)))
+    out = tmp_path / "old.patch"
+    r = generator("--tree", str(tree), "--out", str(out))
+    assert r.returncode == 0, r.stderr
+    committed = (REPO / "scripts" / "level0" / "kernel_digest.patch").read_text()
+    added = [line for line in committed.splitlines() if line.startswith("+")]
+    assert [line for line in out.read_text().splitlines() if line.startswith("+")] == added
+
+
 @needs_patch
 def test_the_generator_places_each_hook_once_or_stops(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
