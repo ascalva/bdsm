@@ -135,7 +135,6 @@ class PyPiano {
       record_channels("board", tel.board);
       record_channels("fdn", tel.fdn);
       record_channels("case", tel.case_noise);
-      for (double* row : tel.case_noise) std::fill(row, row + n, 0.0);  // a piano without a case writes none
     }
     if (watch >= 0) {
       tel.note = watch;
@@ -471,6 +470,9 @@ void bind_specs(py::module_& m) {
             std::copy(v.begin(), v.end(), std::begin(s.hammer_gap_m));
           },
           "How much farther each unison string hangs from the hammer [m] (assign a whole list)")
+      .def("set_unison", &pm::set_unison, py::arg("unison"),
+           "Give the key so many strings, 1 to 3, with the detunes the default piano has for that count;\n"
+           "key.unison alone keeps the detunes of another")
       .def_readwrite("segment", &pm::PianoKeySpec::segment,
                      "The bridge segment; -1: the board's for the note")
       .def_readwrite("present", &pm::PianoKeySpec::present, "False leaves the key out");
