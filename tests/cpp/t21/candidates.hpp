@@ -88,6 +88,7 @@
 #include "t21/driver.hpp"
 #include "t21/scene.hpp"
 #include "test_pool.hpp"
+#include "timed_policies.hpp"
 #include "watchdog.hpp"
 
 namespace pm::t21 {
@@ -98,19 +99,22 @@ namespace pm::t21 {
 
 /// A candidate's executor and wait policy (a report's "policy").
 enum class Policy : std::uint8_t {
-  serial_sync,  ///< rt::SerialExecutor with SerialSync (the Cortex-M7's): P = 1, every unit in the cap-1
-                ///< map's order
-  serial_spin,  ///< rt::SerialExecutor with SpinWait: P = 1, the threaded protocol's claims and counts
-  lone,         ///< an executor of P participants whose workers never come (job_fixture.hpp's
-                ///< LoneExecutor), SpinWait: participant 0 claims every unit, in each cap's map
-  spin,         ///< the test pool, SpinWait (P at most the cores)
-  hooked_spin,  ///< the test pool, the hooked spin policy (switch points recorded, no control on)
-  elastic,      ///< the test pool, the hooked spin policy with every seeded control on: workers late,
-                ///< absent, stopped, delayed inside units, a perturbed claim order, the straggler
-  park,         ///< the test pool, ParkWait (workers park while they wait: any P)
-  hooked_park,  ///< the test pool, ParkWait with the test hooks (parking after 16 checks)
+  serial_sync,    ///< rt::SerialExecutor with SerialSync (the Cortex-M7's): P = 1, every unit in the cap-1
+                  ///< map's order
+  serial_spin,    ///< rt::SerialExecutor with SpinWait: P = 1, the threaded protocol's claims and counts
+  lone,           ///< an executor of P participants whose workers never come (job_fixture.hpp's
+                  ///< LoneExecutor), SpinWait: participant 0 claims every unit, in each cap's map
+  spin,           ///< the test pool, SpinWait (P at most the cores)
+  hooked_spin,    ///< the test pool, the hooked spin policy (switch points recorded, no control on)
+  elastic,        ///< the test pool, the hooked spin policy with every seeded control on: workers late,
+                  ///< absent, stopped, delayed inside units, a perturbed claim order, the straggler
+  park,           ///< the test pool, ParkWait (workers park while they wait: any P)
+  hooked_park,    ///< the test pool, ParkWait with the test hooks (parking after 16 checks)
+  timed_spin,     ///< the test pool, the real-time pool's TimedSpin (timed_policies.hpp: SpinWait with
+                  ///< participant 0's waits timed)
+  elastic_timed,  ///< TimedSpin with the test hooks and elastic's controls
 };
-inline constexpr int kPolicies = 8;
+inline constexpr int kPolicies = 10;
 
 [[nodiscard]] constexpr const char* policy_name(Policy p) noexcept {
   switch (p) {
@@ -130,6 +134,10 @@ inline constexpr int kPolicies = 8;
       return "pool+ParkWait";
     case Policy::hooked_park:
       return "pool+HookedParkWait";
+    case Policy::timed_spin:
+      return "pool+TimedSpin";
+    case Policy::elastic_timed:
+      return "pool+HookedTimedSpin+controls";
   }
   return "?";
 }
@@ -138,14 +146,19 @@ inline constexpr int kPolicies = 8;
 [[nodiscard]] constexpr bool threaded(Policy p) noexcept {
   return p != Policy::serial_sync && p != Policy::serial_spin && p != Policy::lone;
 }
-/// Whether a policy's waits spin without parking (SpinWait and the hooked spin policy): never run
+/// Whether a policy's waits spin without parking (SpinWait, TimedSpin and their hooked forms): never run
 /// above the cores, where a spinning participant can stall the one it waits for.
 [[nodiscard]] constexpr bool spins(Policy p) noexcept {
-  return p == Policy::spin || p == Policy::hooked_spin || p == Policy::elastic;
+  return p == Policy::spin || p == Policy::hooked_spin || p == Policy::elastic || p == Policy::timed_spin ||
+         p == Policy::elastic_timed;
+}
+/// Whether a policy runs the seeded controls (late, absent and stopped workers, the straggler).
+[[nodiscard]] constexpr bool elastic(Policy p) noexcept {
+  return p == Policy::elastic || p == Policy::elastic_timed;
 }
 /// Whether a policy's switch points are hooked (the test pool's TestHooks: units counted per worker).
 [[nodiscard]] constexpr bool hooked(Policy p) noexcept {
-  return p == Policy::hooked_spin || p == Policy::elastic || p == Policy::hooked_park;
+  return p == Policy::hooked_spin || p == Policy::hooked_park || elastic(p);
 }
 
 /// A joint candidate's further trailing units (joint.hpp's EchoTrail), one per cluster stepped per sample:
@@ -154,19 +167,23 @@ enum class Echo : std::uint8_t { none, behind, first };
 
 /// One candidate: its policy, its participants (P: the executor's maximum, each job's cap drawn in
 /// 1 .. P), whether it redraws the preferred owners at random ticks, the seed of its own draws (the
-/// caps, the maps, the pool's controls), and for the elastic policy how its workers run beside the
+/// caps, the maps, the pool's controls), and for the elastic policies how their workers run beside the
 /// caller and how often a worker is held as a straggler.
 struct CandidateSpec {
   Policy policy = Policy::serial_sync;
   int participants = 1;
   bool redraw_maps = true;
   std::uint64_t seed = 1;
-  pmtest::pool::Serialize serialize = pmtest::pool::Serialize::none;  ///< elastic: serialized workers
-  double straggle = -1.0;     ///< elastic: the straggler's chance per worker and job (< 0: all_controls')
+  pmtest::pool::Serialize serialize = pmtest::pool::Serialize::none;  ///< the elastic policies' workers
+  /// The elastic policies: the straggler's chance per worker and job (below 0: all_controls').
+  double straggle = -1.0;
   bool drop_workers = false;  ///< the pools: every worker sits every job out (absent participants)
   /// Hooked policies: sub-block units (bit j: unit j in plan order) a worker holding nothing passes over.
   std::uint64_t pass_over_subblocks = 0;
   Echo echo = Echo::none;  ///< joint candidates: a further trailing unit per cluster stepped per sample
+  /// The run's first audited and its first plain job at a cap of every participant, not a drawn one
+  /// (JobStepper): for a case that is to have both at each P.
+  bool whole_first_jobs = false;
 };
 
 /// What a candidate did, summed over the runs that share it (the test asserts coverage from it).
@@ -177,6 +194,7 @@ struct JobCoverage {
   std::int64_t staged = 0;             ///< external efforts staged in a job's input log
   std::int64_t maps_redrawn = 0;       ///< ticks at which the preferred owners were redrawn
   std::uint32_t caps = 0;              ///< bit c - 1: a job ran with cap c
+  int whole_runs = 0;                  ///< runs with an audited and a plain job at a cap of all participants
   std::int64_t worker_jobs = 0;        ///< jobs the pool's workers entered (participants 1 ..)
   std::int64_t worker_units = 0;       ///< units the workers started (hooked policies)
   std::int64_t straggles = 0;          ///< straggler holds (elastic)
@@ -196,6 +214,7 @@ struct JobCoverage {
     staged += o.staged;
     maps_redrawn += o.maps_redrawn;
     caps |= o.caps;
+    whole_runs += o.whole_runs;
     worker_jobs += o.worker_jobs;
     worker_units += o.worker_units;
     straggles += o.straggles;
@@ -320,14 +339,30 @@ class JobSchedule {
 };
 
 /// Stages external effort e of `scene` for sample `offset` of cluster c's next job, if the scene would take
-/// it (a cluster scene's targets map onto its cluster's bank and string indices as its apply() maps them; an
-/// assembly scene takes none). Whether it did; a refused staging sets `error`.
+/// it (a cluster scene's targets map onto its cluster's bank and string indices, and its sub-stepped groups'
+/// fast clusters', as its apply() maps them; an assembly scene takes none). Whether it did; a refused staging
+/// sets `error`.
 template <class T>
 bool stage_effort(const Scene<T>& scene, Cluster<T>& c, const Event& e, int offset,
                   const char*& error) noexcept {
   if (!scene.takes_effort(e)) return false;
-  const Status st = e.kind == EventKind::bank_effort ? c.stage_bank_effort(offset, e.a, e.b, e.value)
-                                                     : c.stage_string_effort(offset, e.a, e.b, e.value);
+  Status st = Status::invalid_argument;
+  switch (e.kind) {
+    case EventKind::bank_effort:
+      st = c.stage_bank_effort(offset, e.a, e.b, e.value);
+      break;
+    case EventKind::string_effort:
+      st = c.stage_string_effort(offset, e.a, e.b, e.value);
+      break;
+    case EventKind::fast_bank_effort:
+      st = c.stage_fast_bank_effort(fast_group(e.a), offset, fast_index(e.a), e.b, e.value);
+      break;
+    case EventKind::fast_string_effort:
+      st = c.stage_fast_string_effort(fast_group(e.a), offset, fast_index(e.a), e.b, e.value);
+      break;
+    default:
+      break;  // no effort: inside_jobs() sends none here
+  }
   if (st == Status::ok) return true;
   error = "staging an effort was refused";
   return false;
@@ -466,6 +501,7 @@ class JobStepper final : public Stepper<T> {
     // Unbound first: quiesced, so the pool's counts are settled; then the coverage.
     if (cluster_ != nullptr) cluster_->unbind_executor();
     if (ex_ != nullptr) add_pool_counts(*ex_, p_, cov_);
+    cov_.whole_runs = whole_[false] && whole_[true] ? 1 : 0;
     if (cov_.threaded_runs > 0 && cov_.worker_jobs > 0) cov_.threaded_runs_with_workers = 1;
     if (coverage_ != nullptr) coverage_->add(cov_);
   }
@@ -518,7 +554,9 @@ class JobStepper final : public Stepper<T> {
       if (!redraw_maps()) return false;
     }
     // 3. The job's cap, and the job itself.
-    const int cap = 1 + static_cast<int>(rng_() % static_cast<std::uint64_t>(p_));
+    int cap = 1 + static_cast<int>(rng_() % static_cast<std::uint64_t>(p_));
+    if (spec_.whole_first_jobs && !whole_[audit]) cap = p_;
+    if (cap == p_) whole_[audit] = true;
     const std::uint64_t before = jobs_run(*ex_);
     const bool ran = audit ? run<true>(n, cap, obs) : run<false>(n, cap, obs);
     if (!ran) return false;
@@ -560,25 +598,28 @@ class JobStepper final : public Stepper<T> {
       }
       return true;
     }
-    adapter_.scene = scene_.get();
-    adapter_.obs = &obs;
-    adapter_.first = k_;
+    // The call's observer, the other one than the last call's: hooks that kept that one would report this
+    // call's samples at its indices, which the driver refuses.
+    AssemblyJobObserver<T>& adapter = adapters_[at_adapter_ ^= 1];
+    adapter.scene = scene_.get();
+    adapter.obs = &obs;
+    adapter.first = k_;
     const CallBuffers b = scene_->begin_call();
     Status st = Status::ok;
     if (assembly_.bridge_key != nullptr) {
       BridgeKey<T>& key = *assembly_.bridge_key;
       if (key.set_job_participants(cap) != Status::ok) return fail("the job's cap was refused");
-      key.template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &adapter_);
+      key.template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &adapter);
       st = key.last_job_status();
     } else if (assembly_.chord != nullptr) {
       KeyChord<T>& chord = *assembly_.chord;
       if (chord.set_job_participants(cap) != Status::ok) return fail("the job's cap was refused");
-      chord.template process<Audit>(b.out0, n, &adapter_);
+      chord.template process<Audit>(b.out0, n, &adapter);
       st = chord.last_job_status();
     } else {
       StringKey<T>& key = *assembly_.string_key;
       if (key.set_job_participants(cap) != Status::ok) return fail("the job's cap was refused");
-      key.template process<Audit>(b.out0, n, b.key_telemetry, &adapter_);
+      key.template process<Audit>(b.out0, n, b.key_telemetry, &adapter);
       st = key.last_job_status();
     }
     // A refused job makes process() step the rest serially, with the same bits: not the job path. Nor is a
@@ -609,13 +650,15 @@ class JobStepper final : public Stepper<T> {
   // Declared first, destroyed last: the scene's cluster quiesces it as it goes.
   std::unique_ptr<Exec> ex_;
   SceneJobHooks<T> hooks_;                      ///< a cluster scene's hooks, bound with the cluster
-  AssemblyJobObserver<T> adapter_;              ///< an assembly scene's observer of each process() call
+  AssemblyJobObserver<T> adapters_[2];          ///< an assembly scene's observers of its calls, in turn
+  std::size_t at_adapter_ = 0;                  ///< the last call's
   std::unique_ptr<pmtest::Watchdog> watchdog_;  ///< a pool's watchdog (null for the serial executors)
   std::unique_ptr<Scene<T>> scene_;             // its clusters go before the executor and the hooks
   CandidateSpec spec_;             ///< the policy, P, the seed, the maps' redraw, the elastic options
   JobCoverage* coverage_;          ///< the case's coverage, which the destructor adds to (nullable)
   JobCoverage cov_;                ///< this run's coverage
   std::mt19937_64 rng_;            ///< the candidate's own draws: each job's cap, the maps
+  bool whole_[2] = {};             ///< a plain [0], an audited [1] job has run at a cap of p_
   int p_ = 1;                      ///< P: the executor's participants
   std::uint64_t block_ = 0;        ///< the executor's last block id
   Cluster<T>* cluster_ = nullptr;  ///< the bound cluster: the scene's, or its assembly's
@@ -646,7 +689,7 @@ R with_executor(const CandidateSpec& spec, Make&& make) {
   const auto pool = [&]<class W>(std::type_identity<W>) -> R {
     typename TestPool<W>::Options o;
     o.workers = p - 1;
-    if (spec.policy == Policy::elastic) {
+    if (elastic(spec.policy)) {
       o.controls = pmtest::pool::all_controls(spec.seed * 7919 + 3, spec.serialize);
       if (spec.straggle >= 0.0) o.controls.straggle = spec.straggle;
     }
@@ -673,6 +716,10 @@ R with_executor(const CandidateSpec& spec, Make&& make) {
       return pool(std::type_identity<pools::ParkWait<>>{});
     case Policy::hooked_park:
       return pool(std::type_identity<pmtest::pool::HookedParkWait>{});
+    case Policy::timed_spin:
+      return pool(std::type_identity<pmtest::pool::PoolTimedSpin>{});
+    case Policy::elastic_timed:
+      return pool(std::type_identity<pmtest::pool::HookedTimedSpin>{});
   }
   return R{};
 }

@@ -55,8 +55,9 @@
 # LEVEL0_BUILD_TYPE (the tests' CMAKE_BUILD_TYPE, RelWithDebInfo by default: Release for -O3);
 # LEVEL0_CMAKE_ARGS (more configure arguments, split at spaces: CMAKE_CXX_COMPILER for another
 # compiler); LEVEL0_RENDERS=0 (no pmcore or renders: for builds other than the reference's);
-# LEVEL0_TESTS=0 (no test digests: the scene digests and renders alone); LEVEL0_SCENES=0 (no scene
-# digests); LEVEL0_SCENE_LENGTH (the scenes' length: quick, the default, tsan or full);
+# LEVEL0_TESTS=0 (no test digests: the scene digests and renders alone, no patch applied, so that a
+# base older than both patches' call sites compares too); LEVEL0_SCENES=0 (no scene digests);
+# LEVEL0_SCENE_LENGTH (the scenes' length: quick, the default, tsan or full);
 # LEVEL0_ZERO_SIGNS=1 (the comparisons with --zero-signs).
 set -uo pipefail
 
@@ -92,18 +93,21 @@ git -C "$REPO" archive "$BASE" | tar -x -C "$WORK/base" || exit 1
 (cd "$REPO" && git ls-files -co --exclude-standard -z | rsync -a --from0 --files-from=- ./ "$WORK/work/") || exit 1
 cp -R "$WORK/base" "$WORK/base-render"
 cp -R "$WORK/work" "$WORK/work-render"
-for t in base work; do
-  applied=""
-  for p in "$SCRIPTS/kernel_digest.patch" "$SCRIPTS/kernel_digest.contiguous.patch"; do
-    if patch -s -p1 -F0 --dry-run -d "$WORK/$t" < "$p" > /dev/null 2>&1; then
-      patch -s -p1 -F0 -d "$WORK/$t" < "$p" || exit 1
-      applied="$p"
-      break
-    fi
+# The hooks are for the test digests alone: without those, a base that neither patch fits will do too.
+if [ "${LEVEL0_TESTS:-1}" = 1 ]; then
+  for t in base work; do
+    applied=""
+    for p in "$SCRIPTS/kernel_digest.patch" "$SCRIPTS/kernel_digest.contiguous.patch"; do
+      if patch -s -p1 -F0 --dry-run -d "$WORK/$t" < "$p" > /dev/null 2>&1; then
+        patch -s -p1 -F0 -d "$WORK/$t" < "$p" || exit 1
+        applied="$p"
+        break
+      fi
+    done
+    [ -n "$applied" ] || { echo "no digest patch applies to $t (LEVEL0_TESTS=0 needs none)"; exit 1; }
+    echo "=== $t: $(basename "$applied")"
   done
-  [ -n "$applied" ] || { echo "no digest patch applies to $t"; exit 1; }
-  echo "=== $t: $(basename "$applied")"
-done
+fi
 
 status=0
 if [ "${LEVEL0_TESTS:-1}" = 1 ]; then

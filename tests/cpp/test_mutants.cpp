@@ -33,7 +33,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <random>
@@ -44,14 +43,15 @@
 
 #include "pm/config.hpp"
 #include "pm/pools/park_wait.hpp"
-#include "pm/pools/timed_spin.hpp"
 #include "pm/rt/executor.hpp"
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
 
+#include "coverage_loop.hpp"
 #include "job_check.hpp"
 #include "job_fixture.hpp"
 #include "test_pool.hpp"
+#include "timed_policies.hpp"
 
 namespace {
 
@@ -66,11 +66,13 @@ using pmtest::pool::Controls;
 using pmtest::pool::Counts;
 using pmtest::pool::env_int;
 using pmtest::pool::HookedSpinWait;
+using pmtest::pool::HookedTimedSpin;
 using pmtest::pool::kTsan;
 using pmtest::pool::max_spin_p;
+using pmtest::pool::PoolTimedSpin;
 using pmtest::pool::Serialize;
-using pmtest::pool::TestHooks;
 using pmtest::pool::TestPool;
+using pmtest::pool::timed_waits;
 using pmtest::pool::Watchdog;
 
 /// A watchdog that outlives the pool it reports on: declared before the pool, it also ends a hang in
@@ -112,17 +114,11 @@ std::vector<pm::rt::SubBlockSpec> trailing_first(const SynthJob& job) {
   return order;
 }
 
-/// How long run_pool goes on for its coverage before it gives up [s]. A time, and not the count of jobs
-/// alone: 1,200 of these jobs last under half a second, in which a loaded machine may give a worker no core,
-/// or participant 0 no wait worth timing (CI's tsan job, PR #33's first run: TimedSpin at P = 3, not covered
-/// after 1,200 jobs). A pass never waits it out.
-constexpr double kCoverageS = kTsan ? 10.0 : 2.0;
-
 /// `run.jobs` jobs of the three-cluster job on a TestPool<Wait> of `run.participants` with `controls`, in
 /// blocks of one to four jobs, each checked against the serial twin as run() returns (Leg A), then
-/// `after(pool, job)`; then more, checked alike, until `covered(pool, job)` holds, or 20 times as many have
-/// run and kCoverageS has passed (a loaded machine gives the workers little time). A guard spans the run and
-/// the teardown. False, with nothing run, if the plan builder refused the order (run.trailing_first).
+/// `after(pool, job)`; then more, checked alike, until `covered(pool, job)` holds or coverage_loop.hpp gives
+/// up (a loaded machine gives the workers little time). A guard spans the run and the teardown. False, with
+/// nothing run, if the plan builder refused the order (run.trailing_first).
 template <class Wait, class Covered, class After>
 bool run_pool(const char* what, const Run& run, const Controls& controls, Covered&& covered, After&& after) {
   INFO(what << " at P = " << run.participants << ", seed " << run.seed);
@@ -146,11 +142,8 @@ bool run_pool(const char* what, const Run& run, const Controls& controls, Covere
   std::mt19937_64 rng(run.seed);
   auto draw = [&rng](int n) { return 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
   int k = 0;
-  const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(kCoverageS);
-  auto more = [&] {
-    return k < run.jobs ||
-           ((k < 20 * run.jobs || std::chrono::steady_clock::now() < until) && !covered(pool, job));
-  };
+  const pmtest::CoverageLoop loop(run.jobs);
+  auto more = [&] { return loop.more(k, [&] { return covered(pool, job); }); };
   for (std::uint64_t block = 0; more(); ++block) {
     REQUIRE(pool.begin_block(block, run.participants) == Status::ok);
     const int in_block = draw(4);
@@ -173,64 +166,6 @@ bool run_pool(const char* what, const Run& run, const Controls& controls, Covere
 
 constexpr auto kNothing = [](const auto& /*pool*/, const SynthJob& /*job*/) {};
 
-/// The waits TimedWith's records have timed in this process, of every participant 0 and job so far. Relaxed:
-/// a count, added to as each job's policy ends, which orders nothing.
-std::atomic<std::uint64_t> g_timed_waits{0};
-
-/// TimedSpin as the real-time pool's jobs run it, for TestPool, whose wait_ctx points at its own
-/// per-participant state and not at a WaitClock: the record is a member, one per participant and job,
-/// timed as the real-time pool times participant 0's (TimedSpin itself times that participant alone), with
-/// Hooks at the switch points as HookedSpin has them (NoWaitHooks: none). Its waits, counter reads and
-/// records are TimedSpin's own. Never copied: the timed spin points into it.
-template <pm::pools::WaitHooks Hooks>
-class TimedWith {
- public:
-  static constexpr bool kSerial = false;   ///< any number of participants
-  static constexpr bool kRealtime = true;  ///< TimedSpin's: it never blocks
-  /// The hooks from wait_ctx, the timed spin on the member record.
-  explicit TimedWith(void* wait_ctx) noexcept : hooks_(wait_ctx), spin_(armed(clock_)) {}
-  /// The job's timed waits, added to the process's count.
-  ~TimedWith() {
-    g_timed_waits.fetch_add(clock_.waits.load(std::memory_order_relaxed), std::memory_order_relaxed);
-  }
-  TimedWith(const TimedWith&) = delete;
-  TimedWith& operator=(const TimedWith&) = delete;
-  /// The hooks' advice.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept {
-    return hooks_.before_claim(at);
-  }
-  /// The hooks, then the timed spin's unit count.
-  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept {
-    hooks_.unit_boundary(at);
-    spin_.unit_boundary(at);
-  }
-  /// The timed spin's wait, between the hooks' marks.
-  template <class Done>
-  void wait_for(const pm::rt::SwitchPoint& at, Done&& done, pm::rt::Progress& progress) noexcept {
-    hooks_.wait_begin(at);
-    spin_.wait_for(at, done, progress);
-    hooks_.wait_end(at);
-  }
-  /// The timed spin's (nothing).
-  void signal(pm::rt::Progress& progress) noexcept { spin_.signal(progress); }
-  /// The timed spin's (a cpu_relax).
-  void relax() noexcept { spin_.relax(); }
-
- private:
-  /// `clock` with participant 0's waits timed, for TimedSpin's constructor.
-  static void* armed(pm::pools::WaitClock& clock) noexcept {
-    clock.timed = true;
-    return &clock;
-  }
-  Hooks hooks_;                 ///< the switch points' hooks (NoWaitHooks, or the test pool's)
-  pm::pools::WaitClock clock_;  ///< this participant's record in this job
-  pm::pools::TimedSpin spin_;   ///< the real-time pool's policy, on clock_
-};
-/// TimedSpin alone, the counterpart of SpinWait here; and with the test pool's hooks, HookedSpinWait's.
-using PoolTimedSpin = TimedWith<pm::pools::NoWaitHooks>;
-using HookedTimedSpin = TimedWith<TestHooks>;
-static_assert(pm::rt::WaitPolicy<PoolTimedSpin> && pm::rt::WaitPolicy<HookedTimedSpin>);
-
 /// Wait times participant 0's waits (TimedSpin's counterpart).
 template <class Wait>
 inline constexpr bool kTimesWaits = std::is_same_v<Wait, PoolTimedSpin>;
@@ -250,13 +185,13 @@ void workers_drive_and_trail(const char* what) {
     // Workers drove a claimed cluster beside participant 0's (two drivers' counts at once: M7) and ran
     // trailing or plain units (the sub-block path: M8, M9); under TimedSpin a wait was timed too, but at P =
     // 2, where participant 0 seldom waits past the lazy checks (once in 150 jobs here).
-    const std::uint64_t timed_before = g_timed_waits.load(std::memory_order_relaxed);
+    const std::uint64_t timed_before = timed_waits.load(std::memory_order_relaxed);
     auto covered = [p, timed_before](const auto& /*pool*/, SynthJob& job) {
       const std::int64_t drove = job.cluster(1).driven_by_workers() + job.cluster(2).driven_by_workers();
       const std::int64_t trailed = job.trailer(0).by_workers + job.trailer(1).by_workers +
                                    job.trailer(2).by_workers + job.voice().by_workers;
       const bool timed =
-          !kTimesWaits<Wait> || p == 2 || g_timed_waits.load(std::memory_order_relaxed) > timed_before;
+          !kTimesWaits<Wait> || p == 2 || timed_waits.load(std::memory_order_relaxed) > timed_before;
       return drove > 0 && trailed > 0 && timed;
     };
     run_pool<Wait>(what, run, Controls{}, covered, kNothing);

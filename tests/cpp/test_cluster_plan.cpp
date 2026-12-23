@@ -67,6 +67,7 @@
 #include "pm/rt/sync.hpp"
 
 #include "cluster_job_fixture.hpp"
+#include "coverage_loop.hpp"
 #include "job_fixture.hpp"
 #include "t21/records.hpp"
 #include "test_pool.hpp"
@@ -716,12 +717,17 @@ TEMPLATE_TEST_CASE(
 // Claim: who quiesces (cluster_job.hpp's overview): a bound cluster's prepare() and init(), a
 // rebinding, unbind_executor and the cluster's destruction call the bound executor's quiesce();
 // init() also forgets the binding (bind again after it); a first binding and an unbound cluster's
-// prepare() have nothing to quiesce. Method: a LoneExecutor counting its quiesce() calls.
+// prepare() have nothing to quiesce. A prepare() quiesces before it changes anything, and so does one that
+// then refuses. Method: a LoneExecutor counting its quiesce() calls, and reading at the first of a prepare()
+// that the cluster still stands as the last one left it, and that a bank whose coefficients were set since
+// still waits for its constants, the first thing a prepare() makes.
 TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a bound cluster", "[cluster][bind]",
                    float, double) {
   LoneExecutor ex(4);  // outlives the scene, whose cluster quiesces it as it goes
   const auto cap = PlanScene<TestType>::capacity(4);
-  pm::HeapArena second(pm::Cluster<TestType>::required_bytes(cap));  // as the scene, for its second init()
+  // As the scene, for its second and third init().
+  pm::HeapArena second(pm::Cluster<TestType>::required_bytes(cap));
+  pm::HeapArena third(pm::Cluster<TestType>::required_bytes(cap));
   int q = 0;
   {
     PlanScene<TestType> sc;
@@ -732,14 +738,52 @@ TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a boun
     CHECK(ex.quiesces() == q);  // unbound: nothing to quiesce
     REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
     CHECK(ex.quiesces() == q);  // nothing bound before
+    // prepare() quiesces first: at the first of its quiesces the cluster is still prepared, and the plate,
+    // its one mode set anew, is not yet.
+    pm::ModalBank<TestType>& plate = sc.banks[2]->bank;
+    struct Seen {
+      const pm::Cluster<TestType>* cluster;
+      const pm::ModalBank<TestType>* bank;
+      int quiesces;
+      bool cluster_at_first;
+      bool bank_at_first;
+    } seen{&c, &plate, 0, false, true};
+    ex.at_quiesce(
+        [](void* p) noexcept {
+          Seen& s = *static_cast<Seen*>(p);
+          if (s.quiesces++ > 0) return;
+          s.cluster_at_first = s.cluster->prepared();
+          s.bank_at_first = s.bank->prepared();
+        },
+        &seen);
+    pm::ModeCoeffs mode;
+    REQUIRE(pm::design_resonant_mode(320.0, 4.0, 0.02, sc.fs, mode) == pm::Status::ok);
+    plate.set_mode(0, mode);
+    REQUIRE_FALSE(plate.prepared());
     REQUIRE(c.prepare() == pm::Status::ok);
     CHECK(ex.quiesces() > q);
+    CHECK(seen.cluster_at_first);
+    CHECK_FALSE(seen.bank_at_first);
+    CHECK(plate.prepared());
+    // One that refuses (the board added twice: a bound cluster steps no part twice) has quiesced too, and
+    // changed nothing.
+    REQUIRE(c.add_bank(&sc.banks[0]->bank) >= 0);
+    plate.set_mode(0, mode);
+    seen.quiesces = 0;
+    CHECK(c.prepare() == pm::Status::invalid_argument);
+    CHECK(seen.quiesces > 0);
+    CHECK_FALSE(plate.prepared());
+    ex.at_quiesce(nullptr, nullptr);
+    c.unbind_executor();
+    REQUIRE(c.prepare() == pm::Status::ok);  // unbound, the serial step takes the part twice
+    REQUIRE(c.init(second, cap, sc.fs) == pm::Status::ok);
+    REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
     q = ex.quiesces();
     REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);  // again: the same executor
     CHECK(ex.quiesces() > q);
     q = ex.quiesces();
     // init() again, on another arena: quiesced, and unbound.
-    REQUIRE(c.init(second, cap, sc.fs) == pm::Status::ok);
+    REQUIRE(c.init(third, cap, sc.fs) == pm::Status::ok);
     CHECK(ex.quiesces() > q);
     CHECK_FALSE(c.executor_bound());
     REQUIRE(ex.begin_block(1, 1) == pm::Status::ok);
@@ -2161,8 +2205,8 @@ TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial t
 // re-prepares, init() and destruction meet workers still inside a job function: no hang (the
 // watchdog), no race (ThreadSanitizer, in the tsan label), the twin's bits; and the workers claimed
 // units and the straggler was held. Method: the fuzz with a pool of min(3, cores - 1) workers, more
-// operations until the workers ran units and a straggler was held (at most 20 times as many). How
-// many rounds that takes depends on thread timing, and so does the kernel work the test does
+// rounds of it until the workers ran units and a straggler was held (coverage_loop.hpp). How
+// many that takes depends on thread timing, and so does the kernel work the test does
 // ([timing-dependent]: Leg B compares its exit status alone, not its kernel digest; two runs made
 // 146,332 and 248,648 kernel passes in P3.3's round 1).
 TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet stragglers, the twin's bits",
@@ -2189,11 +2233,10 @@ TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet straggl
     };
     FuzzCounts n;
     int rounds = 0;
-    do {
+    const pmtest::CoverageLoop loop(1);
+    for (; loop.more(rounds, covered); ++rounds)
       n = binding_fuzz<TestType, Pool>(900U + static_cast<unsigned>(s) + 17U * static_cast<unsigned>(rounds),
                                        steps, &pool, [&wd] { wd.tick(); });
-      ++rounds;
-    } while (!covered() && rounds < 20);
     pool.quiesce();
     std::uint64_t units = 0;
     std::uint64_t straggles = 0;
