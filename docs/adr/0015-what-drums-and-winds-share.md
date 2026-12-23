@@ -70,8 +70,9 @@ runs backwards.
 To solve the law, the engine first takes the reed as shut. Then no air flows and the pressure follows at once. If the
 reed is not shut at that pressure, the unknown is the signed root of the pressure drop, and *Newton's method* finds
 it: from a guess, follow the slope to a better one, and again. The first guess is exact but for the reed's own motion
-within the step. Two such corrections are enough on average and three at the most; with a reed that beats on its lay,
-five. DESIGN.md allows six.
+within the step. Two such corrections are enough on average and three at the most. A reed that beats on its lay takes
+five, a beating double reed now and then eight. DESIGN.md allows six; then the search between two bounds takes over
+(2.4).
 
 A test reed on three tubes, against the same at 768 kHz [cents]; mouth pressures of 1600 to 2400 Pa:
 
@@ -81,8 +82,7 @@ A test reed on three tubes, against the same at 768 kHz [cents]; mouth pressures
 | 0.25 m, 300 Hz | +0.1 | +3.1 to +5.3 |
 | 0.12 m, 560 Hz | +0.1 | +8.5 to +10.6 |
 
-(The tubes' levels are set as in section 5. The energy closes to $2\cdot10^{-13}$ of the peak per step. The winds'
-survey, whose lag sat elsewhere in the loop, found 4.5 to 18.5 cents flat.)
+(The tubes' levels are set as in section 5. The energy closes to $2\cdot10^{-13}$ of the peak per step.)
 
 A real reed beats on its lay, a contact a hundred times as stiff as the reed itself. On the two longer tubes the
 pitch still lies within 0.8 cent. On the shortest it is up to 5.8 cents sharp, because the blow is over within a
@@ -99,13 +99,17 @@ root is the slip.
 **Holding** means that string and bow move together at the *end* of the step. The force that brings this about must
 not be larger than the rosin can bear, and in the step in which the bow catches the string it must take energy out.
 It is tempting to ask instead that the slip be zero on the mean of the step. But then the slip that is left when the
-bow catches the string turns its sign from step to step and never dies. The force swings with it, by an eighth to a
-fifth of the bow's own, and however small the steps are, it does not get better (`bow.txt` 1, rule `mean`).
+bow catches the string turns its sign from step to step and never dies. The force swings with it, by 6 to 19% of the
+bow's own, and however small the steps are, it does not get better (`bow.txt` 1, rule `mean`).
 
-**Where both are possible,** the contact stays in the state it is in. That is what rosin does (McIntyre and Woodhouse
-1979), and it is the same on every computer. A string that is held is never let go too early, also when the bow slows
-down or turns round (`bow.txt` 2). There is no iteration that could fail, and friction loses energy whichever is
-taken.
+**Where both are possible,** the contact stays in the state it is in. That is the rule of McIntyre, Schumacher and
+Woodhouse, still in use ([arXiv 2609.14990](https://arxiv.org/abs/2609.14990)), and it is the same on every computer.
+A string that is held is never let go too early, also when the bow slows down or turns round (`bow.txt` 2). There is
+no iteration that could fail, and friction loses energy whichever is taken.
+
+**Another law.** Rosin gives way because it gets warm: there are models in which the friction follows the temperature
+of the layer instead of the slip (the same paper reviews them). Such a law fits in the same place. The temperature is
+one more state of the contact, and within a step there is then only one answer.
 
 **How many small steps?** The bow grips and lets go within a small part of a sample. But one cannot simply play the
 string with few steps and with many, and compare. A bowed string has several ways of moving: the bow may catch it
@@ -126,8 +130,9 @@ bridge against 64 small steps, in dB below that force:
 **The rule.** How many small steps a bow gets is measured once per instrument, as for the hammers (ADR-0002 6): the
 smallest number with which this error lies 20 dB below the force up to 5 kHz and 10 dB up to 20 kHz, but at most 8
 live. Here that is 4 up to 0.4 N and 8 above. Other strings and places give the same picture
-(`../review2a/bowwin.txt`). A bow that presses with more than a newton stays farther off at 8 small steps, −1 to −8
-dB in the top octave; a rendering may take 16 and more.
+(`../review2a/bowwin.txt`), except close to the bridge: at a twenty-fifth of the string even 0.3 N take 8. A bow that
+presses with more than a newton stays farther off at 8 small steps, −1 to −8 dB in the top octave; a rendering may
+take 16 and more.
 
 ### 2.4 When a solution fails
 
@@ -186,24 +191,32 @@ other, one pushing while the other pulls, hardly radiate: what one gives to the 
 drum's own loss as little as 4% may be left. Whoever computes the loss in one place and the push in another must get
 that small difference right. If not, loss turns into gain, and the pair sounds on for ever, louder and louder.
 
-**The rule.** Loss and push come from one and the same bit of air. Picture a ball in front of the middle of the head,
-0.3 of its radius in size, that breathes with all the air the head moves, whatever mode moves it. The air close
-around the ball goes to and fro with it like a weight. The rest leaves as sound. For the engine that is a lump of air
-with a dashpot beside it, two numbers per head. It acts back on the head within the sample, as the air inside the
-drum does. And the pressure at the ball is what the neighbours hear: weaker by the distance, later by exactly the
-time that sound needs from ball to ball, and a little duller, because a ball does not follow waves shorter than
-itself (A.3). The delay need not be a whole number of samples.
+**The rule.** Loss and push come from one and the same bit of air. Picture a ball in front of the middle of the head
+that breathes with all the air the head moves, whatever mode moves it. It stands 0.62 of the head's radius away from
+the skin; seen from afar, that is where the air of a moving head breathes. Its own radius is 0.275 of the head's;
+then it weighs as much as the outer air does on the head's first mode (`ball_place.txt`). The air close around the
+ball goes to and fro with it like a weight. The rest leaves as sound. For the engine that is a lump of air with a
+dashpot beside it, two numbers per head. It acts back on the head within the sample, as the air inside the drum does.
+Today the head's table holds the weight of the outer air on every mode; it gives up as much of it as the ball brings.
 
-So no head needs to know its neighbours. And the plan has one thing to check, the air alone: a small matrix with one
-row per head, at every frequency. If this air never gives energy, nothing that hangs on it can draw any, whatever the
-heads are, however they are tuned and however hard they are hit. In 1000 random kits of two to six drums with two
-heads each it held, but for a millionth part in 33 of them; the plan takes that much off the coupling. With every way
-one sample too long it fails in all of 200 kits (`air.txt` D).
+What the ball breathes out is what the neighbours hear: weaker by the distance, later by exactly the time that sound
+needs from ball to ball, and a little duller, because a ball does not follow waves shorter than itself (A.3). The
+delay need not be a whole number of samples.
+
+So no head needs to know its neighbours. The plan checks two things. First, the balls must have room: every way from
+one to the next at least a sample long, no ball in another drum or behind it. Two heads that stand face to face
+closer than that have a gap between them instead of two balls. They breathe into one common ball in its middle, and
+their drums become one system; what the air in so narrow a gap weighs is for M7 to compute. Second, the air alone: a
+small matrix with one row per ball, at every frequency. If this air never gives energy, nothing that hangs on it can
+draw any, whatever the heads are, however they are tuned and however hard they are hit. In 1000 random kits of two to
+six drums with two heads each it held, but for a fifth of a millionth in 19 of them. With nine drums up to a fiftieth
+of a thousandth is missing, with sixteen about a thousandth (`air.txt` D, `../review3/big2.txt`). The plan takes that
+much off the coupling. With every way one sample too long it fails in all of 200 kits.
 
 | Two equal heads that move against each other: damping left, in % of what a head alone has (`air.txt` A) | Points in free air | By the rule; heads at rest, 100 and 200 cents higher | Each head's loss from a table made for the pair at rest: the same | From a table of the lone head |
 | --- | --- | --- | --- | --- |
 | 10 inches, rims 2 cm apart, 150 Hz | 9.2 | 9.6, 10.7, 11.9 | 9.5, **−0.4, −8.9** | 7.5, **−2.2, −10.5** |
-| 14 inches, 2 cm, 80 Hz | 5.0 | 5.3, 6.0, 6.7 | 5.3, **−5.2, −14** | 2.1, **−8.1, −17** |
+| 14 inches, 2 cm, 80 Hz | 5.0 | 5.3, 5.9, 6.6 | 5.3, **−5.2, −14** | 2.1, **−8.1, −17** |
 | 14 inches, 10 cm, 80 Hz | 7.3 | 7.6, 8.5, 9.5 | 7.6, **−2.6, −11** | 5.2, **−4.7, −13** |
 | 22 inches, 5 cm, 45 Hz | 4.1 | 4.5, 5.1, 5.7 | 4.5, **−6.2, −16** | 0.1, **−10, −19** |
 
@@ -213,21 +226,23 @@ read from a table stays behind. Two 14-inch toms, one 4 mm up, the other 4 mm do
 seconds later the rule has left them 7; the table has brought them to 120 joules (`air.txt` C). Two blows like that
 are rare, but one pair of them would end the take. The same ball also makes unlike neighbours right, within 0.4% of
 the true damping, or 3% where next to none is left (`../review2b/s4j.out`); tables take up to a quarter too much from
-the lower one. And the size of the ball matters little: 0.15 to 0.4 of the radius do as well.
+the lower one. For the loss the size of the ball matters little, 0.15 to 0.4 of the radius do as well; for the pitch
+it does, by its weight.
 
-**The two heads of one drum** hear each other through the outer air as well. For that each ball stands 0.42 of the
-head's radius in front of it. A drum without depth is then what it should be, a disc that moves to and fro in free
-air, with that disc's known loss (`air.txt` E).
+**The two heads of one drum** hear each other through the outer air as well. When both move the same way, a 14-inch
+snare keeps 24% of a lone head's loss. That is so by the rule and by a computation of the air around the closed drum;
+for five drums from a piccolo snare to a kick the two agree within 5% (`ball_place.txt`).
 
 **What follows for the kit.** DESIGN.md's shared "air resonator" goes: it would tie all drums into one system with no
 delay at all. Each drum is a system of its own, hears the others late, and books their pressure as work from outside.
 Where the way from ball to ball takes longer than a block of 32 samples, each drum is computed for a whole block
-without waiting for the others. At 48 kHz that is so from 12 inches beside 12 inches on (`air.txt` F). Smaller ones
-that stand close take shorter blocks, 27 samples for two 10-inch toms. How much the drums hear of each other is a
+without waiting for the others. At 48 kHz that is so from 12 inches beside 12 inches on (`air.txt` E). Smaller ones
+that stand close take shorter blocks, 28 samples for two 10-inch toms. How much the drums hear of each other is a
 control from 0 to 1. At 1 it is the air; above that a pair could gain energy.
 
 All this is for the modes that move air as a whole. The others radiate far less. The kit's radiation model (M7)
-brings them in under the same rule and the same check.
+brings them in under the same rule and the same check, and with them the floor and the hole in a kick drum's head,
+which need balls of their own.
 
 ## 5. The levels of broad resonances
 
@@ -259,10 +274,11 @@ flat, on a saxophone's 0.2 (`../review2b/reedbores.out`). The fit is done once, 
 the audio path changes.
 
 **One pitch, one fit.** DESIGN.md tunes the voices of a register by stretching one table. The levels fitted for one
-pitch go along with that for a quarter tone, not much farther. Stretched by 50 cents they are 0.7 dB off up, 2 dB
-down, between 10 and 20 kHz; by 100 cents 1.3 and 3.3; by 400 cents 5 and 10 (`broad_retune.txt`). So every voice
-whose pitch lies more than 25 cents from the fit gets a fit of its own when the plan is made. A bend takes the levels
-along: they stay passive, and the top octave is off by that much while it lasts.
+pitch go along with that for a quarter tone up, but hardly down. Between 10 and 20 kHz they are about 1 dB off at the
+pitch of the fit, 0.5 to 0.7 from there to 50 cents above it, 1.5 at 25 cents below and 2 at 50. Stretched by 100
+cents it is 1.3 dB upward and 3.3 downward, by 400 cents 5 and 10 (`broad_retune.txt`). So one fit serves its own
+pitch and the 50 cents above it. Every other voice gets a fit of its own when the plan is made. A bend takes the
+levels along: they stay passive, and the top octave is off by that much while it lasts.
 
 ## 6. Hundreds of contacts
 
@@ -313,7 +329,8 @@ failure at three times that number, of which T3 allows none.
 *What if it happens all the same?* When a joint solution fails, ADR-0001 5.4 looks for forces that create no energy
 by opening and closing one contact after the other. With hundreds of contacts that can take minutes. Here the rounds
 are the net. The engine goes on with them until every single contact's work passes the check of 5.4, and takes those
-forces. With some loss in the contacts that is so after six tenths of the rounds at most (`../review2b/s6c.out`).
+forces. Should ten times the forecast not be enough, it ends as 5.4 does: with the round whose worst contact is the
+least bad. With some loss in the contacts that is so after six tenths of the rounds at most (`../review2b/s6c.out`).
 
 ### 6.2 The hi-hat's rims
 
@@ -444,7 +461,7 @@ change must have no more failed iterations than the computation it replaces, as 
 | S1 Valve | pitch and level of a reed on three tubes, without a lay and with one, within 1 cent and 0.1 dB of 768 kHz with the plan's $K$; the balance within $10^{-9}$; at most 6 iterations, or the retry of ADR-0001 5.4, and no failure in a million samples of random states |
 | S2 Friction | a bowed string at three forces with the plan's $K$, in windows of 20 ms from the state of a computation with 64 small steps: the error of the bridge's force 20 dB below it up to 5 kHz and 10 dB up to 20 kHz. Strokes that slow down and turn round: no held string is let go while the force would do, and no more than $10^{-12}$ of the peak energy is gained. The same bits on every run |
 | S3 Moving wall, wandering contact | the balance within $10^{-9}$ with the work of wall or hand booked; the depth equal to the distance of the two bodies to rounding |
-| S4 Delay | the air of 1000 random kits, with the coupling that the plan sets, has no negative resistance at any frequency; two equal heads with the stretch of ADR-0009, struck to 4 mm against each other, lose energy throughout; three drums, and two modes per head: every motion dies away; the coupling refuses values above 1 |
+| S4 Delay | the air of 1000 random kits, with the coupling that the plan sets, has no negative resistance at any frequency; two equal heads with the stretch of ADR-0009, struck to 4 mm against each other, never hold more energy than at the start; the pitch of every mode of a head stays what its table says without the ball, within a cent; heads face to face, from 1 to 60 cm apart, gain nothing; three drums, and two modes per head: every motion dies away; the coupling refuses values above 1 |
 | S5 Broad levels | the levels within 1.5 dB rms of their table up to its last resonance, for the ten bores of `review2b/`, the static part to $10^{-6}$, each mode passive, the sum's resistance positive up to half the sample rate; the poles unchanged bit for bit |
 | S6 Many contacts | the groups and the joint solution agree within $10^{-8}$ of the largest force on 600 contacts of wires and 130 along a rim; no sample needs more rounds than the plan allows; with the rounds cut off on purpose, no contact creates energy; the balance within $10^{-9}$; the same bits at 1 to 8 threads |
 | S7 Accuracy | on section 7's four scenes: the three changes that are as good pass in at least 95 of 100 sets of runs, coefficients three bits coarser in none; the product that is always rounded alike fails on the ring; a change that is ten times as far off in one run of ten passes in at most 5 of 100 sets |
@@ -456,15 +473,16 @@ DESIGN.md:
 > - Settled decisions, "Interaction model": ... with no unit delay inside a cluster. A travel time that the physics has, of sound between bodies or along a jet, is not such a delay; it is as long as the way it stands for (ADR-0015).
 > - Settled decisions, "Nonlinear contacts": Hunt-Crossley law in discrete-gradient form, solved by Newton, above some thirty contacts on one body group by group to the same tolerance (ADR-0015); energy quadratisation (SAV) only as a later optimization
 > - "Port contract", the sentence that says how long `Y0(p, q)` stays constant, gains: ..., except in small clusters that are solved anew in every sample, and at a contact that moves, which takes its compression from displacements (ADR-0015).
+> - "Vocabulary", Junction, gains: gap contacts, valves, quadratic resistances, friction and moving walls are nonlinear ones (ADR-0015).
 > - "Control", tier B, and the sentence on $K$ in "Core contract", as ADR-0014 words them, gain: ..., except in small systems that are solved anew in every sample (ADR-0015).
 > - "Per-sample schedule", step 3, gains: ..., above some thirty contacts on one body group by group (ADR-0015). The sentence "No unit delays inside a cluster. A lagged cross-cluster term is allowed only for weak couplings (kit air), and only while the energy audit passes" becomes: No unit delays inside a cluster. Clusters that only air connects hear each other after the sound's travel time, by a fractional delay. What one loses to the air and what the other hears come from one element of air at its port, and the plan checks that this air is passive at every frequency (ADR-0015).
 > - "Mode discretization" and the list of anchors gain: together, for tables whose modes overlap (a wind's bore): all levels, a resistance and an inertance fitted once to the table, none negative, the static part held, the poles bit for bit (ADR-0015). T22 checks them by S5.
 > - "Nonlinear contacts" gains: Further laws: valve, quadratic resistance, friction, a prescribed moving wall (ADR-0015). A law that can have two solutions names the condition for one and the rule for its branch.
-> - "Membranes": every mode to 0.45 fs; offline where that does not fit.
+> - "Membranes": every mode to 0.45 fs; offline where that does not fit. "Air loading ... per-mode corrections from the Python tools" gains: less the part that the element of outer air at the head brings (ADR-0015).
 > - Cymbals, "Linear part": every mode to 0.45 fs; live as many as fit, which M8 decides.
 > - "Snare wires" and "Hi-hat": the wires touch the head at 20 points each and more, the rims at about 130; how many a live kit takes is M7's choice.
-> - "Kit coupling and mics", first point: Kit air: every drum's surface drives the others through the air after the sound's travel time, from one radiation model of the kit, so the snare buzzes when the kick hits. The coupling amount is a user control from 0 to 1.
-> - Winds: "10-30 pole pairs" becomes: as many as the fit needs, 72 to 160 for woodwinds and 24 to 48 for brass. "Retune by scaling a dimensionless mode table" gains: the fitted levels go along for a quarter tone and are fitted anew beyond (ADR-0015).
+> - "Kit coupling and mics", first point: Kit air: every drum's surface drives the others through the air after the sound's travel time, from one radiation model of the kit, so the snare buzzes when the kick hits. The coupling amount is a user control from 0 to 1. In "Resonator mode", "Inject into a drum head, a cymbal or the kit air" becomes: Inject into a drum head, a cymbal, or the air at a place in the kit, as a source that the heads hear.
+> - Winds: "10-30 pole pairs" becomes: as many as the fit needs, 72 to 160 for woodwinds and 24 to 48 for brass. "Retune by scaling a dimensionless mode table" gains: the fitted levels go along for a quarter tone upward and are fitted anew otherwise (ADR-0015).
 > - Risks, "Distributed contacts": active-set skipping; groups of contacts that lie apart (ADR-0015).
 
 ADR-0001 5.4: "Several active contacts" names snare wires and the hi-hat's rims among those that the joint Newton
@@ -504,9 +522,10 @@ you accepted with ADR-0001?
 
 **6. Levels.** May tables of broad modes have their levels fitted together?
 - (a) *Recommended:* yes, once, when the plan is made.
-- (b) Peak by peak with the lump of air set right: simpler; as good up to 10 kHz, above that up to 5 dB off between
-  the peaks. For some bores with a chamber at the reed it is not passive, a small mouthpiece or an oboe's staple for
-  instance; these would need the fit all the same.
+- (b) Peak by peak with the lump of air set right: simpler, and for most bores as good up to 10 kHz. Above that a
+  plain tube is 0.3 to 1.8 dB off on the mean, a saxophone 10 and a trumpet 7, the trumpet 2 from 5 kHz on
+  (`../review2b/hybrid.out`). For some bores with a chamber at the reed it is not passive, a small mouthpiece or an
+  oboe's staple for instance; these would need the fit all the same.
 
 **7. Accuracy.** May the test of ADR-0003 2.1 judge the average over at least forty runs, in windows and over the
 whole run, instead of one run? It is your condition of 2026-12-07 that it carries out.
@@ -516,8 +535,9 @@ whole run, instead of one run? It is your condition of 2026-12-07 that it carrie
 - (c) No: chaotic parts never change their arithmetic.
 
 Decided here, cheap to change later: at most 8 small steps live; thirty contacts as the number from which they are
-solved in groups; forty runs, a ratio of 1.1, five times the largest, windows of 1 and 20 milliseconds; the size of
-the ball of air, 0.3 of the head's radius; 25 cents as the farthest a voice may lie from the pitch of its fit.
+solved in groups; forty runs, a ratio of 1.1, five times the largest, windows of 1 and 20 milliseconds; the size and
+the place of the ball of air, 0.275 and 0.62 of the head's radius; a quarter tone, upward, as the farthest a voice
+may lie from the pitch of its fit.
 
 The memo of December 13 asked eleven questions. Its 1 was answered before P3. Its 2 is question 7 here, 4 and 5 are
 question 5, 6 is question 2, 7 is question 4, 8 is question 6, 9 is in question 1, 10 is M9's, 11 is question 3. Its
@@ -531,6 +551,7 @@ question 5, 6 is question 2, 7 is question 4, 8 is question 6, 9 is in question 
 | Friction that holds on the mean of the step | the force swings from step to step for ever (2.3) |
 | Friction smoothed near zero slip, so that it has no jump | the string never sticks, it creeps; and the slope there must be steep, which needs still smaller steps |
 | Each drum's loss to the air from a table | made for the lone drum, 4% of 6000 pairs gain energy at rest; made for the kit, none at rest, but 40% when both heads sound up to 300 cents higher, as loud ones do (`delays.txt`, `air.txt` B) |
+| Two heads too close for two balls: leave them deaf to each other | with seven other drums around, the air then gives energy, and all coupling would have to come down by half (`air.txt` D) |
 | Double the sample rate instead of fitting levels | the trumpet's top octave would still be 4 dB off (survey) |
 | All contacts as one system, sparse | as exact; more code, an order of elimination that depends on which contacts are closed |
 | Energy quadratized, so that contacts need no iteration | a fixed cost, but another energy than the one that is audited, and less accurate for stiff contacts (survey) |
@@ -585,10 +606,15 @@ and it gives no energy where $Z + Z^{\mathsf H}$ has no negative eigenvalue. For
 $1 \mp \frac{\sin(kr - 2\varphi)}{kr} \ge 0$ with $\varphi = ke - \arctan ke$ and $k = \omega/c$; with points instead
 of balls it is the well-known $1 - \frac{\sin kr}{kr}$. In the engine $s$ becomes $\frac2{T_s}\frac{z-1}{z+1}$, and
 the way becomes a delay between two samples (linear). What is passed on is the mean pressure of a step, so the delay
-is the way itself, and the plan computes the matrix in just this form. With $e = 0.3a$ the lump $\rho S^2/4\pi e$ is
-the load that the outer air puts on a head of radius $a$, within 2%; the head's own table then has the mass of the
-skin alone. All modes of a head add up their volume velocities to one $U$. The ball is one more part at the port that
-the drum's cavity uses too, so it adds no unknown.
+is the way itself, and the plan computes the matrix in just this form. What reaches a ball from others it does not
+pass on. All modes of a head add up their volume velocities to one $U$, so the ball puts the load
+$\rho\,\mathbf S\mathbf S^\mathsf T/4\pi e$ on them, $S_n$ the volume that mode $n$ moves. For $e = 0.275a$ that is
+the outer air's whole load on the first mode of a closed drum, $0.53\,\rho a^3$ with its shape 1 in the middle, and
+half of that on the second. The head's table is made with the skin's mass and the rest of the load. Together they
+stay positive, 0.6 of the skin's mass at the least, for a thin skin of 26 inches (`ball_place.txt`). The check is a
+proof only if no way is negative: sound that arrives before it has left can gain energy though the matrix looks right
+(`../review3/facing.txt`). The ball is one more part at the port that the drum's cavity uses too, so it adds no
+unknown.
 
 **A.4 Levels together.** A pole $p$ appears at $\tilde p = \frac2{T_s}\tanh\frac{pT_s}2$ in the variable
 $s = \frac{2i}{T_s}\tan\frac{\omega T_s}2$ of the step rule. The levels $A_n$, a resistance and an inertance $I$, all
