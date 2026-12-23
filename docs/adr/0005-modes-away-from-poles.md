@@ -24,7 +24,8 @@
   digests and T20 (7.3, Q1). A check of the acceptance then found 6 issues (all minor), all fixed
   (12.7); among them, Q6's body reads "the T2x row" again, as asked, its answer naming the row T22.
   A second check found one more (minor): two sentences of the physics roadmap's section 6 that the
-  acceptance had made wrong, fixed there (12.8).
+  acceptance had made wrong, fixed there (12.8). On 2026-12-23 ADR-0006 answered what Q5 had left
+  open (section 11).
 - Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0015: 4.1 (the role *together*, for tables
   whose modes overlap) and 7.5 (retunes and morphs).
 - Date: 2026-12-07; accepted 2026-12-07
@@ -2043,6 +2044,12 @@ and with them the ADR. Recorded as:
 | 5 | The direction approved: the hammer's port stays plain until it is built, after a check under the nonlinear contact |
 | 6 | Approved: the bilinear design for overdamped physical elements from M6 on; the M2 lumped board keeps ADR-0001 2.3's design |
 | 7 | Approved: tests by mobility and the new DESIGN.md test row, T22 |
+
+**Amended by ADR-0006 (2026-12-23), on Q5.** The check under the nonlinear contact is made, on
+all 88 keys against 768 kHz: with the resonance anchor at the hammer's port the partials' levels
+after a hard blow are off by 0.59 dB rms instead of 0.93, and the contact times by 0.13% instead
+of 0.32%. You approved the anchor there; it comes with M4's strings, at the rate of the
+contact's own steps (ADR-0006 7).
 
 Not a question, so not answered: the hybrid (hyb+), which stays Q2's fallback (the unresolved list
 below).

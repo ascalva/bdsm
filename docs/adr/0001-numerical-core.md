@@ -3,7 +3,8 @@
 - Status: accepted on 2026-12-01 (merged to `main` in PR #1) and amended by ADR-0005: 2.2,
   2.3, section 10's decision on heavily damped modes, and sentences of 3.2, 3.3 and
   question 10; and on 2026-12-08 by your A6 review (section 1's sub-stepped components: the
-  sentence that bounds the passes, in place, and the note after them, which marks it). M1 and
+  sentence that bounds the passes, in place, and the note after them, which marks it); and on
+  2026-12-23 by ADR-0006 (section 1: a loud string's flows are not affine). M1 and
   M2 were implemented against it, with the amendments marked "amended during M1", "amended
   during/after the M2 review", "amended after the third review" and "amended after its
   verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records
@@ -47,6 +48,12 @@ $$
 - `apply(e)` advances the state with the solved efforts.
 - `energy()` is the stored energy $H$. In exact arithmetic every bank satisfies
   $H^+ - H = T \sum_p e_p \bar f_p - D$ with dissipation $D \ge 0$.
+
+**Amended by ADR-0006 (2026-12-23).** From M4 on, a loud string pulls back harder the further it
+is stretched, so its end-of-step flows are not an affine function of the efforts. $Y_0$ stays
+the constant matrix of the string without that force; what the force adds enters the solve as a
+known term, and the string is asked again until the energy left out is below the step's
+tolerance (ADR-0006 2.6 and 2.9).
 
 Two consequences shape the rest of this ADR:
 
