@@ -100,7 +100,9 @@ one check and CI's first run, which failed three of the pool's cases on CI's run
 (the rest rule on Linux, then stated, exact since P6.2; a race on the 3-vCPU macOS runner). P6.2, the
 real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P6.3, that pool's
 workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
-facade on an executor, with StubPiano's keys as its first job (its entry below), on `m3/p6-4` (PR #31). P3.3, the cluster's
+facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 4edf157 (PR #31). P6.5,
+the plug-in's worker pool: PM Piano plays the stub's keys on several threads (its entry below), on `m3/p6-5`
+(PR #33). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -351,7 +353,155 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P6.4: the engine facade on an executor, and StubPiano's keys as a job (ADR-0003 5.2, 5.5; P6's plan) — on `m3/p6-4` (PR #31)
+### P6.5: the plug-in's worker pool (ADR-0003 5.4 to 5.6, 5.8; P6's plan) — on `m3/p6-5` (PR #33)
+
+P6's sixth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.5), from 4edf157. The API tier. PM Piano's
+instrument is still the stub, so what runs on the threads is its 88 keys; the piano comes at A9.
+
+The commits:
+- 415c3e6: the pool of one instance, without JUCE (`plugin/common/worker_pool.hpp`, `thread_settings.hpp`), two small
+  headers in `pools/` and their tests; ab88b7b: the processor on it, the plug-in's tests, the report's checker and CI;
+  174eb86: the setting read while an instance plays, if the user says so; a0672db: two tests that asked too much of a
+  busy machine (below), and the threads' numbers printed in CI; and this entry.
+
+**What a user gets.** PM Piano plays on several threads if its work needs them. How many is one setting per user, not
+per project: the `threads` entry of `PM Piano.settings` (README, "Plugins"): `auto` (the default), `off`, or 2 to 8.
+The plug-in reads the file when the host prepares it and never writes it; the editor that will set it comes with M11.
+Whether a change counts while it plays is a setting too (your decision of 2026-12-22: "do both and that could be a
+macro/config setting, whether thread number should be read live or the start"): `threads_read = start`, the default,
+or `live`. Read live, the file is looked at twice a second; fewer threads, `off`, and back up to as many as there were
+hold from the next block on, and more than that from the next prepare.
+
+**How it works** (`plugin/common/worker_pool.hpp` has the whole of it):
+- *Which pool.* A host that plays live gets the real-time pool, one that renders to a file the offline one, chosen
+  anew at each prepare. The pools live as long as the instance, before the engine and after it.
+- *The caller's class.* Real-time workers start admitted to nothing. The audio thread leaves its name at each block,
+  and a timer on the message thread asks the system about it (50 times a second until the first answer, then twice)
+  and gives the workers the same class. If the caller is not the kind of thread the pool is for, the blocks run on it
+  alone.
+- *How many participants.* The smallest of the plan's, the interval's width, the stall detector's, the adaptive cap's
+  and the workers ready; under `auto` the engine takes fewer for a light block, and the stub's blocks are all light.
+- *A prepare on a real-time thread* (JUCE's AU wrapper may do that from the host's reset) makes no thread, reads no
+  file and waits for no worker: the engine runs on that thread alone until the next prepare elsewhere.
+- *Workgroups:* the private interval at every prepare, the host's own (AU, Standalone) as soon as JUCE delivers it,
+  with the stamps P6.3 asked for in every block.
+- *Code pages* (question 7): a prepare reads one byte of each page of the binary's code and constants, so that the
+  first block finds them in memory.
+- *The report.* All of these rules lower a block's participants in silence, so all of it is counted, said in the log
+  when something acted, and written as one line of JSON per prepare-to-release span if a folder is set.
+  `scripts/check_pool_report.py` reads the lines and fails a run whose threads were not at work.
+- *The test mode* (`PM_PIANO_TEST_POOL=offline:N`, `realtime:N` or `realtime-normal:N`): every block at exactly N, the
+  rules only counting. The shipped binary has it, so CI validates what ships.
+
+**Level 0:** the plug-in's output with workers is the serial engine's, bit for bit, in every mode, at every count the
+machine has, for blocks of 1 to 4,096 samples, across prepares, releases, resets and floods of events. Most cases of
+`test_worker_pool` (46) and of the plug-in's pool tests (25) end in that comparison.
+
+**The real-time evidence:**
+- *The probe* on every thread of the plug-in's blocks, from the first block of a fresh instance, in each mode at 1, 2
+  and 4 threads: no allocation, no page fault, and no system call but one wake a block. The first instance of a
+  process, whose code has run nowhere yet, had none either, with JUCE itself on this Mac (the test prints that number
+  and does not judge it; CI now shows its own).
+- *Sanitizers:* no report from ThreadSanitizer, RealtimeSanitizer or AddressSanitizer with UBSan, on
+  `test_worker_pool` (two runs each) and on the plug-in's thread tests against a small stand-in for JUCE's classes
+  (two runs each; Homebrew clang 23), nor from RealtimeSanitizer on all of the plug-in's tests with JUCE itself.
+- *JUCE itself:* the VST3, the AU and the Standalone build here from the JUCE 9.0.6 you allowed, without a warning,
+  and the plug-in's tests pass on it (49 of 49). pluginval and auval run in CI only.
+- *A machine without time for it:* both programs pass at background priority, five or six at once beside other builds
+  (18 of 18 runs and 10 of 10). They did not at first: a rule that lowers the count acts when a worker does not run in
+  time, whoever's fault that is, and the tests now wait until it has let go.
+
+**The mutant** W17 (the render thread taken for the one that called the last block, whatever its class) fails the case
+of a host that prepares and plays on one thread, as the validators do. The same case on the real sources passes.
+
+**The check** (2026-12-22; `artifacts/m3/p6/p6-5/check/`): four reviewers, one part each. They and my own second
+reading found these defects. All are fixed, each with a case that fails on the old code:
+- *One thread where there should have been several.* After a render to a file the next live prepare took the offline
+  pool, whose blocks a real-time caller runs alone; and so it did when the host ended its audio thread to change the
+  device, since macOS gives the next thread the last one's `pthread_t`. The name now comes with the thread's own
+  number, and only a live block teaches who plays live.
+- *A host's process could end.* Asking macOS about an audio thread that had ended but was not joined yet used a port
+  name that may be another's by then, which the kernel answers by killing the process. JUCE's timer could call an
+  instance that another thread was deleting. A host that prepares while a block runs, which JUCE's VST3 wrapper passes
+  on, crashed at once: a prepare and a release now wait for the block, and silence is played meanwhile.
+- *The workers' interval lost.* A flooded block that ran late stamped its later parts after its own deadline, which
+  macOS refuses; nine of them gave the interval up until the next prepare.
+- *Two builds.* AddressSanitizer stopped the reading of the code pages, and on a Mac the test program would not have
+  linked with the real JUCE.
+- *The report's checker* passed a run in which nine spans of ten had no pool, and one whose workers were of the wrong
+  class.
+- *Four false lines in the log,* and one repeated for every change of a host that alternates its callers.
+
+Holes in the tests: of the 248 wrong versions the reviewers planted, 143 passed. The cases they asked for are in.
+Planted again on the final code, with some of my own, 243 of 247 are caught, six of them only under ThreadSanitizer;
+the others change nothing that a host could notice. Some hundred sentences that were false or unclear, corrected.
+
+**A warm interval: built, measured, off until A9.** P6.3 found that the workers' interval cools down after 100 ms
+without a block that a worker joins. Threads on demand gives light blocks no worker, so a loud chord after a silence
+starts cold. Behind one constant the pool can prevent that, with an empty block for one worker in every 80 ms, held
+open until the worker is in, for ten seconds after the last shared one. Measured with P6.7's program on a quiet
+machine (4 threads, 128 samples at 48 kHz, so 2,667 us to a block; five rounds under the lock, load 1.5-4.0;
+`artifacts/m3/p6/p6-5/logs/warm.log`):
+
+| the first loud block | left to cool | kept warm |
+| --- | --- | --- |
+| a load like the piano's, after 30 and 90 ms (10 blocks) | 997-1,041 us | 1,000-1,058 us |
+| the same, after 0.15 to 8 s (25 blocks) | 15 at 1,000-1,055 us, 10 at 1,368-1,453 | 23 at 999-1,104 us, 2 at 1,276 and 1,315 |
+| its last worker in, median (range) | 37 us (21-65) | 15 us (10-35) |
+| its workers that began on efficiency cores | all three, in every block | none |
+| the stub's 88 keys, after 0.15 to 8 s (25 blocks), median (range) | 86 us (56-141) | 48 us (37-101) |
+
+- So a cold start can cost a chord's first block 0.4 ms. Here that leaves nearly half of the period; whether the loss
+  is a fixed time or grows with the block's work is not known, and matters for the piano's blocks, expected at 1.4 to
+  2.1 ms on 4 threads. P6.7's night measures a heavier load too.
+- *The slow blocks are those in which the audio thread's own core ran slowly.* An idle Mac slows its fast cores to
+  about half speed. Left to cool, all 10 blocks that began with that core at 39-67% of full speed were slow, and none
+  of the 15 at 82-93%; kept warm, 2 of 11 at 40-67% and none of 14 at 86-93%. So the interval matters when the core is
+  slow, and how often it is depends on what else the host has to do. Beside other work, which keeps the cores fast, a
+  cold start cost 40 us at most.
+- Keeping it warm takes 0.6 ms of worker time and 12 wakes a second. ADR-0003 5.5 rules a wake in silence out, and
+  until the piano is in, the constant would change nothing: under `auto` the stub's blocks are all light and share
+  nothing, and with a fixed number of threads every block is shared. Hence off, and a question for A9.
+- My first measurement said there was nothing to gain, and was wrong: its warm block was a light one of the engine's,
+  over before the worker had come, so it kept nothing warm. P6.7's reviewer found that.
+
+**Two tests that asked too much, mended.** This PR's first CI run failed in two jobs. Both failures were the tests',
+on runners that gave them little time:
+- *The published cap's case* (`test_block_pool`, in the float job): a job that waits for every worker of the offline
+  pool saw 5 of 6 in its 10 seconds. The pool did as it says. Its workers park after 2 ms without a job, `run()` wakes
+  only those it finds parked, and one that parks at that very moment sleeps through that one job, which the job code
+  absorbs. For that the caller must come 2 ms late, as on CI's 4 processors with 8 threads; made late on purpose here,
+  a worker missed the job in 16 of 8,000 blocks. The case's workers now spin for as long as its job waits, and none is
+  missed; the mutant W5 still fails it.
+- *The protocol mutants' case under `TimedSpin`* (`test_mutants`, in the tsan job) runs more jobs until its workers
+  have driven clusters and one of the caller's waits was timed, 20 times as many at most. That took 0.4 seconds there,
+  and was not enough. It now goes on for 10 seconds at least (2 without ThreadSanitizer).
+
+**Tests:** ctest 874 of 874, pytest 715 passed and 2 skipped, on the tree of a0672db but for `test_mutants.cpp`; that
+file's cases and `test_block_pool.cpp`'s, 56, again with it, and the eight mutants built from the two, all caught.
+
+**Departures from the plan's text**, for review:
+- *When a changed preference applies.* Question 5(a) said at the next prepare, ADR-0003 5.5's last bullet at the next
+  block. You decided for both, by a setting (above). Whether 5.5 gets a line about it is with you.
+- *Files.* The pool is a template over its workgroups, so it is a header; the report is in it.
+- *The caller's class on Linux* is asked of the kernel, by the thread's number. The plan's `pthread_getschedparam`
+  reads memory that is gone once the thread has ended, and may answer with an old class.
+- *Not counted in the test mode:* threads on demand (P6.4: an exact count does not ask the instrument).
+- *A host block with more events than the engine's queue holds* is several blocks of the engine's, each with its own
+  wake.
+- *No benchmark of `processBlock()`.* P6.4's numbers are the same job's, and P6.7 measures a live host's whole block
+  on the pools.
+
+**Open questions and what to watch:**
+- *The warm interval, for A9* (above): is the first chord's loss worth a wake every 80 ms, in a host that has other
+  work to do and so faster cores, and with the piano's longer blocks? P6.7's night gives the rate on a quiet machine,
+  and the loss for two loads. And when to stop: a quiet passage that the caller plays alone goes cold as a silence
+  does, so "while notes sound, and ten seconds after" may be the better rule.
+- *Only the tests exercise a host's own workgroup* until the Standalone is tried by hand on the measurement night, and
+  Live at A9.
+- Renders: none (the plug-in sounds as before, bit for bit).
+
+### P6.4: the engine facade on an executor, and StubPiano's keys as a job (ADR-0003 5.2, 5.5; P6's plan) — merged as 4edf157 (PR #31)
 
 P6's fifth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.4), from c859f4d, with the ring's fallback
 (93622df, PR #30) merged in. The API tier for the facade, bit for bit for the stub's job. One check: two reviewers,
@@ -571,7 +721,7 @@ statements said too much, and are corrected:
   the sanitizers' shards (370/370). `plugins (macos)` got no runner, and the other shard was still running at the next
   push.
 
-**After the merge** (`m3/p6-3-fallback`): your two decisions on ADR-0003, both approved on 2026-12-22 ("i approve
+**After the merge** (`m3/p6-3-fallback`, PR #30, on `main` with P6.4 as 4edf157): your two decisions on ADR-0003, both approved on 2026-12-22 ("i approve
 both"). They are the last two bullets of 5.2's P6 note.
 - *A ring that gives up sends the workers back to the private interval,* no longer out of any workgroup. Its word
   now says what it says after a null, so the word's third state is gone and `Membership`'s code did not change. The
@@ -10884,7 +11034,7 @@ below.
     - **ADR-0003's two lines after P6.3 (2026-12-22).** Asked whether the workers should go back to the
       pool's private interval when the host's ring gives up, and whether 5.2's P6 note should say that
       any thread may join a workgroup, you: "i approve both". They are the note's last two bullets, and
-      the first is built on `m3/p6-3-fallback` (P6.3's entry, "After the merge").
+      the first is built, on `main` as 4edf157 (P6.3's entry, "After the merge").
     - **On to the end of P3 and P6 (2026-12-22).** Asked whether both sessions should carry on to the end
       of P3 and P6, coming back to you only for decisions and to pick a night for the measurements, or
       stop after each step as before, you: "have them carry on to the end of P3 and P6". So P6.4, P6.5,
@@ -10894,6 +11044,12 @@ below.
       number of participants, and under a ceiling the instrument says how many the block needs. StubPiano's keys
       are the first job of an instrument, with the serial render's bits at every P from 1 to 8. Its one check,
       two reviewers, found no defect in the code and 17 holes in the tests, all closed. PR #31.
+    - **P6.5 built on 2026-12-22** on `m3/p6-5` (its entry under M3, above; 415c3e6 to this entry): every
+      instance of PM Piano has a pool of its own, the real-time one for a live host and the offline one for a render,
+      and plays its blocks on as many threads as the user's one setting, the machine and the rules allow, with the
+      serial engine's bits. Its one check, four reviewers, found defects in the code this time (threads that never
+      came back after a render or a device change, two ways to end a host's process), all fixed. The setting
+      is read at a prepare or while it plays, as a second setting says (your decision). PR #33.
 
 ---
 
