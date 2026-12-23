@@ -136,8 +136,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         metavar="N",
         help=f"threads that share the render's work, 1..{MAX_THREADS} (default: 1); the output is "
-        "the same at every count. More than one performance cluster's cores gain nothing, and "
-        "batch renders that run in several processes should keep to 1 each",
+        "the same at every count. A single key renders slower on more than 1: it has too little "
+        "work a sample to share. Batch renders in several processes should keep to 1 each",
     )
     p.add_argument(
         "--telemetry",

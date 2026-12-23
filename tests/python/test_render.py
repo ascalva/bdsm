@@ -968,7 +968,7 @@ def test_the_scene_precision_picks_the_key() -> None:
 
 def test_the_number_of_threads_changes_no_byte_of_a_render(tmp_path: Path, monkeypatch) -> None:
     """--threads N reaches the key, which shares its work among N threads, and the WAV and every
-    telemetry array are the same at 1, 2 and 4."""
+    telemetry array are the same at 1, 2, 4 and 8."""
     import pmcore
 
     assert cli.MAX_THREADS == pmcore.MAX_THREADS
@@ -985,15 +985,15 @@ def test_the_number_of_threads_changes_no_byte_of_a_render(tmp_path: Path, monke
     scene = tmp_path / "scene.json"
     scene.write_text(_c4_text(duration_s=0.1, unison=3, substeps=4))
     files = {}
-    for n in (None, 1, 2, 4):
+    for n in (None, 1, 2, 4, 8):
         wav, npz = tmp_path / f"{n}.wav", tmp_path / f"{n}.npz"
         options = [] if n is None else ["--threads", str(n)]
         assert cli.main([str(scene), "--out", str(wav), "--telemetry", str(npz), *options]) == 0
         with np.load(npz) as telemetry:
             files[n] = (wav.read_bytes(), {k: telemetry[k].tobytes() for k in telemetry.files})
-    assert asked == [1, 1, 2, 4], "the default is one thread"
+    assert asked == [1, 1, 2, 4, 8], "the default is one thread"
     assert set(files[1][1]) >= {"force", "energy", "fs"}
-    assert files[None] == files[1] == files[2] == files[4]
+    assert files[None] == files[1] == files[2] == files[4] == files[8]
 
 
 @pytest.mark.parametrize("time_s", [1e300, 1e306])

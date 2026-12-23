@@ -224,7 +224,8 @@ void bind_key(py::module_& m, const char* name) {
       "Calls on one key are serialized (render releases the GIL and holds the key's\n"
       "lock); render separate keys in separate threads to run in parallel. In a child of\n"
       "os.fork(), a key that another thread was using at the fork raises RuntimeError on\n"
-      "every call; any other goes on, on one thread, with the same output.")
+      "every call that reads or steps it; any other goes on, on one thread, with the same\n"
+      "output.")
       .def(py::init<const pm::StringKeySpec&, int>(), py::arg("spec"), py::arg("threads") = 1,
            "Build the key. threads, 1..64: the threads a render of it runs on, the calling one among\n"
            "them (the others are the key's own, and sleep between renders); the output is the same to\n"
@@ -628,17 +629,20 @@ void bind_bridge_key(py::module_& m, const char* name) {
 PYBIND11_MODULE(pmcore, m) {
   m.doc() = "Physical-modeling engine core (pm) bindings";
   // Before any key or pool: from here a child of fork() knows that it is one, and refuses the objects that
-  // were in use at the fork instead of waiting for them (fork_lock.hpp).
+  // were in use at the fork instead of waiting for them; and no object's lock changes hands during the copy
+  // (fork_lock.hpp).
   check(pm::pools::install_fork_guard(), "pmcore cannot register its fork handler");
+  if (!pmcore::ForkGate::install()) throw std::runtime_error("pmcore cannot register its fork gate");
   m.def("version", &pm::version, "Engine version string");
   m.def("sample_type", &pm::sample_type_name, "Audio-path sample type of this build");
   m.attr("CONTROL_PERIOD") = pm::kControlPeriod;
   m.attr("MAX_THREADS") = pmcore::KeyPool::Pool::kMaxParticipants;  // the keys' threads=
   m.def(
       "performance_cluster_cores", [] { return pm::pools::read_topology().cluster_cores; },
-      "The cores of one performance cluster of this machine, those that share an L2 cache: the most\n"
-      "threads a render gains from (jobs that span two clusters cost about three times as much to\n"
-      "join). On Linux, the CPUs the calling thread may use");
+      "The cores of one performance cluster of this machine, those that share an L2 cache: a sensible\n"
+      "most for the threads of a render with enough work to share, a whole piano's (threads that span\n"
+      "two clusters take about three times as long to join). On Linux, the CPUs the calling thread may\n"
+      "use");
 
   py::class_<pm::StringPhysics>(m, "StringPhysics")
       .def(py::init<>())
