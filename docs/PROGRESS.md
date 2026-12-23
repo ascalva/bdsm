@@ -104,9 +104,11 @@ real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). 
 workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
 facade on an executor, with StubPiano's keys as its first job (its entry below), merged as 4edf157 (PR #31). P6.5,
 the plug-in's worker pool: PM Piano plays the stub's keys on several threads (its entry below), merged as
-98f7e7d (PR #33). P6.6, pmcore's keys on threads and `pmrender --threads` (its entry below), is built on
-`m3/p6-6` (PR #36). P6.7, the program for the pools' measurement night (its entry below), on `m3/p6-7`
-(PR #35). P3.3, the cluster's
+98f7e7d (PR #33). P6.6, pmcore's keys on threads and `pmrender --threads` (its entry below), merged as
+8b2bc17 (PR #36). P6.7, the program for the pools' measurement night (its entry below), merged as
+886a4ca (PR #35); its second program, who takes which unit of a job (its entry below), on
+`m3/p6-7-claims` (PR #37). P6.8, the exit: the validators with the plug-in's threads on, the pools' random
+lives in the nightly, and P6 item by item (its entry below), on `m3/p6-8` (PR #44). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -126,6 +128,12 @@ policy, random clusters and the configuration fuzz on threads, the threaded runn
 built on `m3/p3-6` (PR #34): no difference anywhere.
 P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), merged as f7f6788
 (PR #42): 88 hammers cost what the struck ones cost.
+policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), merged as
+38d15c4 (PR #34): no difference anywhere.
+P2, ADR-0003's live set (hammers at rest leave the step, bit for bit; its entry below), merged as f7f6788 (PR
+#42): 88 hammers cost what the struck ones cost. The quiet keys (a sub-stepped key that nothing touches takes a
+shorter step, bit for bit; their entry below) are built on `m3/substep-idle` (PR #53): the whole piano takes half the
+time it took, and four threads compute it faster than it is heard, but for the strike of a loud chord.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
 all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
 half, the piano from Python and `pmrender` with its first renders (its entry below), merged as 5b92c23
@@ -723,6 +731,181 @@ A7". So partial 2 is asked for 20 dB like the whole string: `DESIGN.md`'s T9, a 
 run: ctest 973 of 973 (one skipped), pytest 916 passed, 5 skipped.
 
 **Open question:** why no damper stops G1's 8th partial, and what would (open question 32).
+### P1.2: the frozen reference: today's step beside one that does not change (ADR-0003 7.3, 7.4, 9.1; P1's plan) — on `m3/p1-2`
+
+The plan's `ReferenceCluster` (`artifacts/m3/p1/P1-plan.md`, its P1.2), on top of P2 (PR #42). Test code only: no change in
+the core, no `friend` added.
+
+**Why.** Two checks held the exact bits so far, and each has a gap. Leg A compares the job path with the serial step *of
+the same build*: a change that both take, in a kernel, the plan or the contact solve, passes it. Leg B compares two
+builds of two commits and sees such a change, but somebody has to run it by hand, on one machine. ADR-0003 7.3 asks for
+a third: the old step compiled into the test program itself, so that CI holds every commit to it, on each of its
+platforms and compilers.
+
+**What:**
+- *The copy.* `scripts/freeze_reference.py freeze` copies the code of one commit of `main`, T21's scenes and driver and
+  everything of the core that they need, 60 files byte for byte, into `tests/reference/`, with the commit and every
+  file's SHA-256 in a manifest. pytest checks the sums, and CI's lint job fetches the commit and compares with that. The
+  build compiles the copies with the word `pm` replaced by `pm_frozen`, so both versions live in one program. In git they
+  are files that are there already, so the repository does not grow.
+- *The comparison* (`test_t21_frozen`): all 42 scenes of T21's library, stepped by today's serial step and by the
+  frozen one in lockstep, in double and in float, each under flush-to-zero, as the plug-in and pmcore step, and under
+  IEEE (at the short length), audited and plain jobs mixed. Every recorded word of every sample is compared, and the final
+  states. The two sides meet by name: whatever the frozen step records must still be there today, or the run does not
+  start and says what is missing.
+- *Nothing is left out in silence.* A scene or a recorded quantity that is new since the freeze, or a quantity whose
+  meaning changed, fails the test until it is named in one of three lists; the next freeze empties them.
+- *The floating-point mode is held* (`driver.hpp`, so for Leg A too): both sides of a run step on one thread, so a step
+  that leaves flush-to-zero on would change the other side's arithmetic with its own, and their bits would agree. The
+  driver now looks at the control register after every job and fails the run of whoever changed it.
+- *The job path needs no runs of its own here*: Leg A asks the same records of it against the same serial step.
+
+**Result.** The copy is of f335858, from before P2, so this also checks P2 from outside: today's step with its live set
+against the step of before gives no difference on any scene. Nor do strings in another order make one: today's
+`typical_rows` against the frozen `typical`, string by string (eleven lists that follow the plan's own order left out).
+
+**Its teeth.** One bit changed in a solved effort, in a string's last mode or in the sign of a zero force is found at its
+sample, by name and place. The mutants M18 and M19 change a rounding in code that both of Leg A's sides call, so they
+pass there. Here they are found, by one last bit each: at sample 25 in an audit (`top_chord_ff_10`), and at sample 59 in
+an effort (`damped_key_43_k2`).
+
+**What it does not see.** No scene takes linear junctions between ports, a string's sleep, a host rate other than 48 kHz
+or the whole piano, and two states are in no record, the FDN's delay lines and the memory of the bridge's high-pass, which
+show only in what they pass on. The test's header says so.
+
+**What this replaces of the plan.** P3 has built its scene library, records, lockstep driver, injected changes and golden
+runs since, so about half of the step was there. One thing is different from the plan: the reference prepares its scenes
+with frozen code too, where the plan wanted today's prepared cluster cloned into it. So `prepare()`, the plan's build and
+the scenes' own builders are held to their bits as well, and nothing of the cluster has to be opened to a test. The price:
+an approved change of what `prepare()` computes freezes again.
+
+**When to freeze again.** When T21 or its records gain something: in a pull request of its own, from a merge into `main`.
+Each of those has passed the comparison with the old copy, so the old reference and the new agree on everything both have.
+Never to make a comparison pass. A change that is meant to alter bits (Level 1, the discretization, new default data)
+stands in a commit by itself, and the next commit freezes from it.
+
+**Checked by** one adversarial reviewer with faults of its own planted in today's step. No changed bit of a recorded
+quantity got past, but three holes in the check did show, now closed: the floating-point mode above; a run that compared
+nothing passed (a misspelt `PM_T21_SCENE`, a list entry forgotten); and on a pull request a scene ran in one of the two
+modes only, the wired key never in the plug-in's. The eight planted faults that had got past are caught now.
+
+**Tests:** ctest 1002 and pytest 924 passed, 5 skipped, on this Mac, without a warning; one of the 1002 had to be mended
+and was run again by itself: P2's case whose scenes set the floating-point mode themselves, which a run now has to say
+(`RunConfig::holds_mode`). CI's first run found two things that this Mac could not show, both in the tests and mended:
+three places where GCC 14 fears a null pointer, and a case that on x86-64 asked the old floating-point unit for its
+rounding mode, where the driver holds the register of the one that computes.
+
+**What it costs.** The eight cases take 10 to 17 s each on one core, about 110 s together; the nightly runs them at full
+length with two seeds. The build compiles the frozen core and the scenes once more, about a minute of one core. Not
+under ThreadSanitizer or RealtimeSanitizer: the test has no threads. CI's AddressSanitizer job is split in four now,
+not three: with P2's tests its third part had reached the limit of 90 minutes on a slow runner.
+
+- Renders: none.
+
+### Quiet keys: a sub-stepped key that nothing touches takes a shorter step, bit for bit (ADR-0003 4.4) — on `m3/substep-idle` (PR #53)
+
+48 of the piano's 88 keys are sub-stepped at 48 kHz: their hammers run at two to five times the rate, but only while they
+are at the strings. The rest of the time, which is nearly always, a key's strings move by a closed form, the idle path of
+A6, and with the resting hammers gone (P2) that path was two thirds of the whole piano's time. A key is now *quiet* while
+a certificate shows that none of its contacts can close, and then takes the same path with everything left out that nobody
+reads. No bit changes, in the serial step or in the job path. The file to read is
+`core/include/pm/junctions/cluster_quiet.hpp`; the pass over the modes is `substep_quiet.hpp`.
+
+**What it does to the time** (the M2 Pro in use, a load of 22 to 63; the whole piano of A5, 468 strings, double, 48
+kHz, its data as on `main` today: the stiffer plate, the strings' loss law and the uneven unisons are still to come; the three
+builds' runs in turns, the fastest of five rounds; microseconds a sample, which lasts 20.8):
+
+| | Before P2 | With P2 | With quiet keys |
+| --- | --- | --- | --- |
+| One thread: at rest | 72.5 | 68.4 | 39.0 |
+| eight keys ringing | 78.5 | 73.9 | 37.0 |
+| every key ringing under the pedal | 80.8 | 75.8 | 41.1 |
+| the first 8 ms of a fortissimo chord of eight keys | 101.7 | 87.2 | 56.6 |
+| Four threads: at rest | 29.8 | 25.0 | 16.9 |
+| ten keys ringing under the pedal | 30.7 | 26.6 | 16.8 |
+| ten keys struck fortissimo together, ten times a second: most of the time | 31.1 | 26.9 | 16.9 |
+| the blocks they are struck in (the slowest 5 in 100) | 77.4 | 43.5 | 36.2 |
+
+So on four threads the whole piano is computed faster than it is heard, for the first time. What does not fit yet is the
+strike of a loud chord: those blocks of 2.7 ms take 1.7 times as long as they last. (One thread: `BM_Piano`. Four threads:
+the engine session's piano in `bench/pm_threads`, on its branch `m3/piano-jobs`, merged into each of the three trees in a
+scratch copy; A5's piano on `main` has no job path yet.)
+
+In `pm_bench`, one key of C4 with its six strings, a sample: 1.42 → 0.67 µs with the damper lifted, 0.77 → 0.52 with the
+damper down (`BM_SubstepIdleLayout/0/0` and `/0/1`, the path it had, against `BM_SubstepQuietLayout`). `BM_JobChord` 1118
+→ 688, `BM_SubsteppedKey/2/0` 18.5 → 10.2, `BM_DampedSubsteppedKey/60/4/0` 59.8 → 37.1. Keys that are being struck and
+keys at the host rate stay within the spread of a busy machine (10%), `BM_TopChordFF` and `BM_ProxyChord` among them.
+
+**What is left out, and why the bits stay.**
+
+- *The predicate.* The idle path asks at every host solve whether a contact could close within the step, from the energy of
+  each string's modes. The certificate is the live set's (P2): the same sum of the rows' motion, and a number it may reach
+  before the predicate itself could say yes. That the predicate would say no each time, and not only that no contact closes,
+  is what makes the path exact.
+- *Sums that nobody reads*: the energy, the strings' port flows, the contacts' rates. A reader still finds them: they are
+  formed when asked, from the state as it is, or brought up to date before the key takes any other path.
+- *Half of the tables' reads.* A string's two planes have the same modes, so one pass moves both and reads the tables once,
+  from blocks stored in the order the pass takes them, with three columns formed from their factors instead of loaded.
+- *A second visit.* A commit forms the coming step's relation while all it reads is at hand, so a quiet key is visited once
+  a step, and where all are quiet the job path opens no phase for the groups' begins.
+
+**What ends it**: an effort on the key, a state or a compression set by hand, a retune, a damper pressed harder than the
+certificate allowed for, a host bank changed directly, a hammer that has used up half its gap, bridge motion past the
+certificate, another floating-point mode (and a key is quiet only in the rounding mode its tables were made in). A hammer
+in flight does not: the certificate counts its speed, and a new one takes over when half the gap is used up, until about a
+millimeter is left.
+
+**One thing reads differently.** A contact's rate on a quiet key is formed when `contact_state()` is asked for it, from the
+strings as they then are. After a step it is the same number; after a string has been changed by hand it is the changed
+string's, where the idle path kept the last step's until the next one. No step reads it. So whoever wants the last step's
+rate asks before touching the string.
+
+**Bit for bit** (Level 0, signed zeros included):
+
+| Check | Result |
+| --- | --- |
+| Random pianos with keys of both kinds, on against off, every recorded quantity of every sample (`test_live_set.cpp`) | on the final code 3,500 scenes in double (10.5 million samples), 500 of them with a thread that takes and drops flush-to-zero on the way: the sub-stepped keys were quiet in 26 to 30 of 100 samples, 1.3 million times with a hammer in flight, and left that state 28,396 times. No bit differs, nor in 1,200 scenes in float, which has no quiet path |
+| One key beside its double, read after every step, through strikes, catches, dampers and states set by hand | 128,000 steps, 78,478 of them quiet: no number differs |
+| 24 kinds of calls between two steps in random order, one to three keys, everything a client can read compared after each call (the reviewer's program, `artifacts/m3/substep-idle/review/`) | 35,600 scenes, 53.4 million steps, 4.8 million calls, 5.2 billion numbers: none differs but the rates named above |
+| The new pass against the passes it replaces, from 1 to 25 modes, NaN, infinities, subnormals and signed zeros among the states | 11,200 passes, IEEE and flush-to-zero: the same bits |
+| The certificate beside the predicate it stands for, on a row shaken as hard as it allows | 540,000 steps, 193,324 of them quiet: the predicate would have said no at every one, and its rates came to 0.65 of what the certificates allow |
+| T21, its reference with the path off | the 42 scenes as jobs at 1 to 8 participants, several clusters in one job, and random scenes on threads: no difference |
+| Leg B's scene digests against P2 (932bdfc) | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs (in 12 only the bits of a NaN, which Level 0 leaves open) |
+
+**The mutants** (`scripts/mutants/run.sh`):
+
+| Mutant | What is wrong | Caught by |
+| --- | --- | --- |
+| M27a | a certificate forgets how its strings may grow | its own bound, held against the predicate's rates on a shaken row |
+| M27b | a contact above its floor goes unseen | one key beside its double |
+| M28 | the relation formed ahead stands over a damper's commit | one key beside its double |
+
+**Verification.** Two adversarial rounds. The first found no wrong bit in any run of steps; what it found lay between them:
+another floating-point mode at a retune's tick, a rounding mode that is not the tables', a weight set by hand and not yet
+prepared, the relation read after a damper's commit, and a crash when a rate was asked for on a string that had been taken
+apart. The second found four more of that kind, none in anything a piano does while it plays. It also left the program of
+random calls named above, which then found the last one, in one scene of 6,000: a commit that ends a quiet spell, and
+another floating-point mode before the next step. Each has its fix, and its test. The false statements the rounds found in
+the documentation went in with them.
+
+Tests, on `main` with P2 and this step on top: ctest 776 of 776 without threads of their own here, the 224 with
+threads and all of it again in the PR's CI; pytest 919 passed and 5 skipped.
+
+**Worth a look.** The tests' commit hooks no longer design modes: `retune_util.hpp` does it where the retune is asked for,
+since a design is no work for the audio path (Apple clang 21 checks that now, and is right).
+
+**The tolerance of the sub-stepping rule**, 1 dB today (the same machine, one thread, the fastest of three rounds, µs a
+sample):
+
+| Tolerance | Keys in small steps | At rest | Eight keys ringing |
+| --- | --- | --- | --- |
+| 0.5 dB | 64 | 41.9 | 40.9 |
+| 1 dB | 48 | 41.7 | 37.8 |
+| 2 dB | 22 | 37.9 | 36.1 |
+
+With the quiet keys the tolerance costs next to nothing while no key is struck, so it can be chosen by what one hears.
+What it costs in the strike itself is being measured (`BM_PianoTolerance/*/4`, new). Its final value waits for the full
+board's table, as you decided.
 
 ### P2: the live set: hammers at rest leave the step, bit for bit (ADR-0003 4.4, items 1 and 2, 7.4) — merged as f7f6788 (PR #42)
 
@@ -1003,7 +1186,151 @@ out.
   below a chord.
 - Renders: with A7's entry.
 
-### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — on `m3/p6-7` (PR #35)
+### P6.8: the exit of P6: the validators with threads on (ADR-0003 9.1; P6's plan) — on `m3/p6-8` (PR #44)
+
+P6's last sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.8), from 98f7e7d (`main` at f335858 and P6.7's
+second program merged since): CI runs that show the plug-in's threads at work, the pools' random lives at length in
+the nightly, and the list of what P6 was asked for with where each item stands. No change to the engine, the pools or
+the plug-in but in comments: four said that nobody uses the pools yet, and `piano_plugin.cpp`'s header had been run
+together. What is open when it lands, the numbers of CI's first runs and of the measurement night, goes into P6's
+closing entry.
+
+**The validators with threads on** (`scripts/validate_threads.sh`, a step of CI's `plugins` jobs). pluginval and auval
+run on PM Piano in its test mode, where every block is opened for exactly N threads, and after each run
+`scripts/check_pool_report.py` reads the plug-in's own report: every block at N, every worker ready and in its class,
+joining blocks and running units, and no line from an instance that did not see the mode. The rules that protect the
+audio thread let it play alone with the same samples, so without the report a plug-in whose threads never started
+would pass.
+
+pluginval runs on the VST3, on Linux and macOS, and on the AU, with 2 and 3 threads of the offline pool, the pool that
+a validator's ordinary thread would get, and on macOS once more with 2 of the real-time one; auval runs on the AU with
+2 and 3. The first run in CI is this step's own. The share of blocks that every worker joined is printed, and has no
+floor yet (the plan's `--together`): three runs are to show first how much it varies on a shared machine.
+
+**`plugins-rtsan` with the real-time pool.** The plug-in's tests run it on Linux in the mode `realtime-normal` at 1, 2
+and 4 participants (`TimedSpin` inside jobs, parking only between blocks), with the workers' joins asserted, since
+P6.5. It stays as it is.
+
+**The nightly** plays the pools' random lives at length: 2,000 lives each of the block pool, of the real-time pool and
+of the workgroups, 1,000 sequences of misuse, five minutes of a plug-in instance's life without JUCE and five of the
+plug-in's own in a host, against 24 lives and a few seconds in each run of the tests. On Linux they run in
+`fuzz-full`'s job `pool-rest`, which takes them by their names, and in `plugins`; on macOS, where the workers are real
+time without asking, the workgroups', the real-time pool's and the plug-in's run in `macos-pools` and `plugins`. The
+lives are the same every night. What a night adds is other timing of the threads, not other orders of calls.
+
+**The night script has an end now.** `PM_MEASURE_UNTIL=06:25 scripts/measure_pools.sh short` stops at that time, since
+the pools' session runs last in the measurement night. The run that is going then is stopped, and keeps what it had
+measured; the log names it and those left out. Shown on stand-ins for the programs.
+
+**The check** (one reviewer, 2026-12-22; `artifacts/m3/p6/p6-8/check/review.md`) found nothing wrong in the runs and
+most of its fifteen points in the words: the first list of P6's items claimed more than its tests show in five places,
+and is corrected below. In the scripts, a report was accepted if one instance out of ten had seen the mode, or if
+lines of it could not be written; both fail now.
+
+**P6, item by item** (ADR-0003 9.1's row, and what the plan added to it):
+
+| Asked for | Built in | What shows it |
+| --- | --- | --- |
+| The plug-in's worker pool, real time on macOS | P6.2, P6.5 | The serial engine's samples: at every count from 1 to 8 in blocks of every size up to 4,096 (`test_engine_jobs`), and in the plug-in in each of its modes (21 cases of `test_worker_pool`, 13 of the plug-in's). A block allocates nothing, takes no page fault and makes no system call but one wake: counted by thread on Linux, and on macOS over the whole process |
+| The host's workgroup (AU's ring) and the private interval with its driver (VST3) | P6.3, P6.5 | A device change with the last reference to a workgroup (mutant W15), clocks that disagree, 24 random lives on a libdispatch that checks every call. The Standalone's own device changes are for you to make by hand, Live is A9's |
+| MMCSS on Windows | | Dropped with Windows (2026-12-07) |
+| Linux | P6.2, P6.5 | CI plays the real-time pool under `SCHED_FIFO`, with the limit raised. Where the system refuses that class, the audio thread plays the block alone. CI's other jobs run the pool with ordinary workers, which only the test mode allows |
+| pmrender and pmcore, with no real-time cap and the same bits | P6.6 | `threads=` on pmcore's keys and `pmrender --threads`: every array and every file the same bytes at 2, 4 and 8 threads as at one, and 45,345 arrays of random keys at 2 to 16 |
+| The scheduling-class rule: workers in their caller's class, or none | P6.2, P6.5 | The real-time pool's workers join nothing until the caller's class is known and theirs; a render's thread is never taken for a live one (mutant W17). A render's own pool has ordinary workers from its first block |
+| `prepare(…, Executor*)` | P6.4 | The stub's keys as jobs have the serial render's bits at 1 to 8 participants, by a test that sees what the rounding drops |
+| The wake exception and its checks | P6.1 to P6.5 | A probe counts what the block's threads ask of the system: at most one wake a block on the caller, one park on each worker, the workgroups' calls outside the regions |
+| Threads on demand | P6.4, P6.5 | A block with nothing to share wakes nobody, and `auto` lets the instrument say how many a block needs. The cost model for the piano is A8's |
+| A budget of threads for the whole process (the plan) | P6.1, P6.5 | Three threads asking at once never hold more than its total, and two instances of the plug-in share it |
+| The stall detector and the adaptive cap | P6.2, P6.5 | They fire on a held worker and not on slow work. **Open:** how often they fire with nothing wrong, from the pools' night (P6.7) |
+| `pthread_atfork` | P6.1, P6.6 | Forks from a quiet pool, inside a job and inside a block: the child plays alone and never waits. `pmcore` installs the handler: a child forked while threads render refuses the keys in use and renders the others, with the same bits |
+| Affinity-first claims measured on a quiet machine | P6.7 | **Open:** P3's night, whose script runs P6.7's second program last |
+| Exit: the validators with threads on in a virtual machine with 3 processors | here | Above |
+| Exit: `plugins-rtsan` with the real-time pool | P6.5 | Above |
+
+**Tests:** ctest 974 of 974, pytest 912 passed and 5 skipped (M2 Pro, dev, under the lock); the plug-in's 49 with
+JUCE, before the last merge of `main`, which touched none of its files.
+
+**What P6 leaves to others:**
+- to A7 and A8: the piano itself on these pools, and the cost model that tells `auto` how many threads a block needs;
+- to P4: the second half of the claiming measurement, under schedule S2;
+- to A9, in Live: `off` against `auto`, the offline bounce, the AU's workgroup, two to four instances; where Live puts
+  the VST3's private interval among the cores, and whether that interval is kept warm through a silence (both yours to
+  decide there); and the values of the rules that lower the count, which are provisional until then.
+
+- Renders: none.
+
+### P6.7's second program: who takes which unit of a job (ADR-0003 5.4; P6's plan) — on `m3/p6-7-claims` (PR #37)
+
+The other half of P6's measurements (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7), from 886a4ca: the program for
+a number that ADR-0003 5.4 lacks, and its place in P3's measurement night. Report-only: no change to the engine or the
+pools.
+
+**The question.** A sample's work is cut into units: a row of strings, the board or a range of it. The plan picks some
+for every participant. Each takes its own first and then helps with any that are left, so a late worker holds nobody
+up. For that freedom a unit is claimed before it runs, and the claims cost time. ADR-0003 wants that cost measured on
+a quiet machine, and names a static gang, in which nobody helps and nobody claims, as a possible fast path if it is
+too high.
+
+**What** (`bench/pm_pools/pm_pools_claims.cpp`; `scripts/measure_pools.sh claims`): the typical piano scene (468
+strings, 308 with their dampers on; the board whole and split 4 by 4) on P6.7's live host, at 2 to 8 participants, and
+at one for the scale, with the units given out in three ways:
+- *affinity*, as the engine has it;
+- *gang*: everyone runs its own units and no other, without a claim, and waits for everyone. The engine cannot do that
+  and is not to learn it for a measurement, so the program is built with a copy of the job code that has 15 lines more
+  (`gang_phase.inc`);
+- *dynamic*: nobody has units of its own; whose share a participant takes first is drawn anew for every phase of a
+  sample. It says what keeping the units in place is worth.
+
+All three must leave the board in the state that one participant leaves it in, bit for bit, or the run is named and
+leaves no number.
+
+**The check** (one reviewer, 2026-12-22; `artifacts/m3/p6/p6-7/check/claims.md`) found that two of the three ways were
+not what they said, which the first numbers did not show:
+- *The gang still claimed its units* and looked at everyone else's. So the price of the claims stood in both columns,
+  and the engine's rule seemed to cost nothing. The reviewer built a gang without claims: at 2 participants it was 0.3
+  us a sample faster than the engine's rule, of about 21, where mine had been 0.2 to 0.3 us slower.
+- *"Dynamic" mostly measured a slow order.* It gave out every second row of strings that are stored row by row. That
+  alone cost 1.5 to 2.0 us of the 2.0 to 2.3 it lost. Now a participant takes a whole share of the plan's: 0.6 to 0.9
+  us.
+- *Also mended:* a missing worker is counted, and a gang begins the block again instead of hanging (shown with a pool
+  that admits no worker, and with one that loses it in one block of 97); twelve rounds of 6 seconds in place of three
+  of 30, since a run's level is set as it starts; the ways follow each other in changing order; the percentiles say
+  that they are of blocks.
+
+**Found on the way, for P4.** With the board whole, the engine's rule does not keep a string on one core. The plan
+balances each phase by itself, and the whole board is one long unit of the first. So the free pass and the modal pass
+prefer different participants for 46% of the strings' work at 2 participants and 65% at 4 (from the plan). With the
+board split, which is what the piano will have, for none.
+
+**The dry run** (2026-12-22 23:19, one round of a fifth of a second for each, on a machine in use, load 4.3-4.9): it
+shows that the program works, and is not the number ADR-0003 asks for. Microseconds a sample, the median of the
+blocks:
+
+| Participants | board whole: affinity | gang | dynamic | board split: affinity | gang | dynamic |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 34.6 | | | 36.3 | | |
+| 2 | 21.1 | 20.8 | 21.6 | 21.2 | 20.3 | 21.2 |
+| 3 | 17.3 | 17.2 | 17.3 | 17.9 | 17.5 | 17.9 |
+| 4 | 14.7 | 14.6 | 15.2 | 13.8 | 13.5 | 14.4 |
+| 8 | 19.4 | 18.4 | 24.5 | 18.7 | 18.2 | 24.3 |
+
+From 5 participants on, some of them run in the other cluster of cores, and no way is faster there than at 4.
+
+**In P3's night** its script runs this last (`PM_NIGHT_LAST="scripts/measure_pools.sh claims"`): twelve rounds of the
+44 configurations, about 65 minutes. It takes no lock and changes no setting.
+
+**A test of P6.5's mended.** "caller class: an ended thread's port in other hands" failed once in PR 35's CI: the port
+name that it waits for did not come in 30 seconds. The system hands out the name freed last first, and the test took
+64 at a time, over and over, without waiting for the ended thread's name to be free. If that happened while it held
+the 64, the name lay under them for good. So it went in 5 of 600 runs here, each in a process of its own, and with the
+wait in none of 2,000. The code it tests is as it was.
+
+**Tests:** ctest 937 of 937 (`pm_pools_claims_smoke` is new), pytest 719 passed and 2 skipped (M2 Pro, dev, under the
+lock).
+
+- Renders: none.
+
+### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — merged as 886a4ca (PR #35)
 
 P6's measurement sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7 and "Measurements on a quiet machine"),
 from 98f7e7d. Report-only: a program and a script, no change to the engine or the pools. The numbers of record come
@@ -1082,6 +1409,35 @@ nothing to measure). S1's affinity-first claiming is a program of its own, for P
   short one watches the stall detector for half an hour quiet and half an hour beside 8 busy threads, where the full
   one takes an hour each at 0, 4, 8 and 12, so it can only put the rate of false firings below 6 an hour, not 3.
 - Renders: none.
+
+### Pool tests that failed by chance on CI (2026-12-23) — on `m3/pool-tests`
+
+Tests only. Three CI jobs of the last two days failed in the pools' tests. In the two repaired here the test took for granted what
+only the scheduler decides, and the pool was not at fault. (The third, an ended thread's port in other hands, is repaired in PR #44.)
+
+- **The adaptive cap's case hung** in the AddressSanitizer job until ctest's 900 s limit. It holds a worker on its way back to the block
+  word, and ran one block to bring it there. A worker that had counted itself a sleeper just before, and then lost its core until the
+  block was over, rightly sleeps on; the check failed, and the pool's destructor waited for a worker that the test still held. Blocks now
+  run until the worker is held, and every hold is released however a case ends.
+- **The engine's probe** asked each worker for a park in 48 blocks that follow at once. A worker parks only if it finds no block open,
+  and on Linux it polls 4 us first. Every second block now begins after an idle time in which all workers park.
+- The same weakness stood in the stall detector's and the identity case, and in the cap's three claims that rests, the budget and heavy
+  work do not lower it: they took a machine without a free core for the pool's doing. Each claim is now judged by the blocks in which all
+  workers were in time, on any machine, and as before by all blocks unless a thread beside the pool, woken with it, was late too.
+
+At background priority on a busy Mac, three runs at once:
+
+| Case | Before | After |
+| --- | --- | --- |
+| Adaptive cap | 0 of 460 passed | 200 of 200 |
+| the same, the worker stalled 2 ms at that point | 2 of 40, 23 hung | 200 of 200 |
+| Engine probe, with Linux's poll put into the pool | 17 of 60 | 100 of 100 |
+| Stall detector | 38 of 60 | 200 of 200 |
+| Identity with rests and firings | 57 of 60 | 200 of 200 |
+
+Eleven planted defects are caught, nine in the cap's case 10 times of 10. ctest 971 of 973, one skipped, one failed under a load of
+about 100 ("real-time priority 97", which CI only reports; it passed four times when run again); pytest 904 passed, 5 skipped. Open: a
+machine that gives background work no core for seconds can still outlast a bounded wait; Linux and ThreadSanitizer have run in CI only.
 
 ### P6.6: pmcore's keys on threads, `pmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 8b2bc17 (PR #36)
 
@@ -12294,7 +12650,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       P = 1-8; Leg B's scenes and the reference renders, 0 differences against c859f4d; M23, M24 and the
       protocol's mutants on real clusters caught. Two rounds found no wrong bit of a job and no race in it.
       Merged into `main` as cd0c1df (PR #29) once CI passed.
-    - **P3.6 built on 2026-12-22** on `m3/p3-6`, PR #34 (its entry under M3, above), P3's exit: every scene of
+    - **P3.6 built on 2026-12-22**, merged as 38d15c4 (PR #34; its entry under M3, above), P3's exit: every scene of
       T21's library at every P of 1-8 under all seven policies, T4's random clusters and the configuration fuzz
       on threads, ThreadSanitizer at P = 1-8, Leg B against `main` before P3: 0 differences; every mutant of P3's
       list caught where the plan expects it. The threaded runner's first numbers are report only; P3's
@@ -12400,11 +12756,11 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       serial engine's bits. Its one check, four reviewers, found defects in the code this time (threads that never
       came back after a render or a device change, two ways to end a host's process), all fixed. The setting
       is read at a prepare or while it plays, as a second setting says (your decision). PR #33.
-    - **P6.6 built on 2026-12-22** on `m3/p6-6` (its entry under M3, above): `threads=` on pmcore's keys and
+    - **P6.6 built on 2026-12-22**, merged as 8b2bc17 (its entry under M3, above): `threads=` on pmcore's keys and
       `pmrender --threads`, 1 by default until A7, the same bytes at every count. Its one check found two defects,
       both fixed: a child of `fork()` that could get a key half rendered (`main` had it too), and a render of more than
       2,147,482,624 samples that never ended. PR #36.
-    - **P6.7's program built on 2026-12-22** on `m3/p6-7` (its entry under M3, above): the pools under a live host,
+    - **P6.7's program built on 2026-12-22**, merged as 886a4ca (its entry under M3, above): the pools under a live host,
       hours long if need be, and the script that runs the night. It changes no engine code. Its one check, one
       reviewer, found two measurements that did not measure what they said, both mended. The numbers wait for the
       night that you pick. PR #35.
@@ -12457,6 +12813,13 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       27 instead of 17 to 24.
     - **T9** hardly moves: at most 24.3 dB between C3 damped and held instead of 23.4, and 24.2 instead of 23.9 for
       its partial 2.
+    - **P6.7's second program built on 2026-12-22** on `m3/p6-7-claims` (its entry under M3, above): what the claims of
+      ADR-0003 5.4 cost, against a static gang that has none, and what keeping the units in place is worth. P3's night
+      runs it. Its one check, one reviewer, found that two of its three ways were not what they said; both are
+      rewritten. PR #37.
+    - **P6.8 built on 2026-12-23** on `m3/p6-8` (its entry under M3, above): pluginval and auval run with the plug-in's
+      threads on, and fail unless its own report shows them at work; the nightly plays the pools' random lives at
+      length; and the entry says of every item of P6 what shows it, and what is still open. PR #44.
 
 ---
 

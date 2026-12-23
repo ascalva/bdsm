@@ -191,6 +191,25 @@ if(TARGET pm_pools_workgroups)
   set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
 endif()
 
+# The pools' lives at full length, for the nightly (the P6 plan, "CI with P6"): the cases above whose length
+# an environment variable sets, with a thousand seeds and more, or for five minutes. Labelled fuzz-full, each
+# alone, since its workers spin; "full_pool" in a name is what puts a test into the nightly's job for the
+# threaded ones (.github/workflows/ci.yml). The nightly's jobs are on Linux, so the workgroups' life runs in
+# CI's macos-pools job, every night too.
+function(pm_add_life name binary spec environment)
+  add_test(NAME ${name} COMMAND ${binary} ${spec})
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" LABELS "fuzz-full" RUN_SERIAL TRUE
+                                          TIMEOUT 3600)
+endfunction()
+pm_add_life(lives_full_pool_block test_block_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+pm_add_life(lives_full_pool_misuse test_block_pool "block pool: the protocol's misuse fuzz*"
+            "PM_PROTOCOL_FUZZ_SEEDS=1000")
+pm_add_life(lives_full_pool_realtime test_realtime_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+pm_add_life(lives_full_pool_instance test_worker_pool "worker pool: a random life" "PM_POOL_FUZZ_S=300")
+if(TARGET pm_pools_workgroups)
+  pm_add_life(lives_full_pool_workgroups test_workgroups "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+endif()
+
 # The mutant W7 (the P6 plan, P6.2): a real-time pool instantiated with ParkWait, a policy that parks,
 # must not compile (block_pool.hpp's RealtimePool static_asserts a real-time policy). w7_realtime_parkwait
 # is that instantiation, outside `all`; mutant_W7_compile builds it and passes only on the static_assert's
@@ -298,7 +317,7 @@ if(PM_PYTHON3)
   # P3.4's of the board's ranges, the sub-stepped groups' runs and the trailing output unit, and P3.5's of
   # a split string's units (the P3 plan, "Mutants"): each built from t21/test_t21_mutants.cpp, whose cases
   # pass on the real headers (test_t21_mutants below) and must fail for its mutant (M18 and M19 must pass:
-  # Leg B, scripts/level0, catches those). scripts/mutants/run.sh runs them.
+  # the frozen reference below and Leg B, scripts/level0, catch those). scripts/mutants/run.sh runs them.
   foreach(m M1 M2 M3 M4 M10 M11 M12a M12b M13 M15 M16 M17 M18 M19 M20 M21 M23 M24)
     pm_add_mutant(${m} t21/test_t21_mutants.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -310,6 +329,12 @@ if(PM_PYTHON3)
   foreach(m M25a M25b M25c M26)
     pm_add_mutant(${m} test_live_set.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  endforeach()
+  # The quiet keys' (cluster_quiet.hpp): M27a, a certificate that forgets the jumps to come, M27b, a contact's
+  # floor not looked at, and M28, a relation formed ahead that stands over a damper's commit, built from
+  # test_quiet_keys.cpp, whose cases tagged with their names must fail on them (scripts/mutants/run.sh).
+  foreach(m M27a M27b M28)
+    pm_add_mutant(${m} test_quiet_keys.cpp)
   endforeach()
   # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/pm/pools/block_pool.hpp, built
   # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
@@ -564,6 +589,10 @@ pm_add_test(test_substep_review test_substep_review.cpp)
 pm_add_test(test_substep_dampers test_substep_dampers.cpp)
 pm_add_test(test_substep_contract test_substep_contract.cpp)
 pm_add_test(test_substep_idle test_substep_idle.cpp)
+# The short path of a sub-stepped key that nothing touches (junctions/cluster_quiet.hpp, substep_quiet.hpp):
+# its pass against the idle passes, one key beside its double, its certificate beside the predicate. (Whole
+# pianos of random keys, on against off, are test_live_set's.)
+pm_add_test(test_quiet_keys test_quiet_keys.cpp)
 # The configuration-sequence fuzz of sub-stepped groups: the discovered tests run 150 sequences and
 # 100 with the fast clusters numbered anew (PM_SUBSTEP_FUZZ_SEQUENCES), the regression seeds, and 100
 # with the hosts stepped in jobs on the test pool's threads (the P3 plan, P3.6: the tsan label, RUN_SERIAL,
@@ -645,6 +674,34 @@ catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 add_test(NAME live_set_full COMMAND test_live_set "[random]~[tsan]")
 set_tests_properties(live_set_full PROPERTIES ENVIRONMENT "PM_LIVE_SCENES=3000" LABELS "fuzz-full" TIMEOUT 7200)
+# T21 against the frozen reference (t21/test_t21_frozen.cpp, t21/frozen.hpp; tests/reference; the P1 plan,
+# P1.2): today's serial step and the frozen code's on every scene, sample by sample. Not under ThreadSanitizer
+# or RealtimeSanitizer: it has no threads, and the frozen code would be compiled there for nothing. fuzz-full
+# runs it at full length with two seeds.
+if(NOT PM_SANITIZE MATCHES "thread|realtime")
+  add_subdirectory(${PROJECT_SOURCE_DIR}/tests/reference ${PROJECT_BINARY_DIR}/tests/reference)
+  pm_test_executable(test_t21_frozen t21/test_t21_frozen.cpp)
+  target_include_directories(test_t21_frozen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(test_t21_frozen PRIVATE pm_frozen)
+  catch_discover_tests(test_t21_frozen DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1200)
+  # M18 and M19 change code that the serial step and the job path both call, so Leg A passes them. Here today's
+  # side has the mutant and the frozen side has not: the scenes must fail (scripts/mutants/run.sh).
+  if(PM_PYTHON3)
+    foreach(m M18 M19)
+      pm_add_mutant(${m} t21/test_t21_frozen.cpp SUFFIX _frozen)
+      target_include_directories(mutant_${m}_frozen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+      target_link_libraries(mutant_${m}_frozen PRIVATE pm_frozen)
+    endforeach()
+  endif()
+  foreach(prec double float)
+    foreach(part 1 2 3 4)
+      add_test(NAME T21_frozen_full_${prec}_${part} COMMAND test_t21_frozen
+               "t21 frozen: every scene against the frozen step\\, part ${part} of 4\\, ${prec}")
+      set_tests_properties(T21_frozen_full_${prec}_${part} PROPERTIES
+                           ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=2" LABELS "fuzz-full" TIMEOUT 7200)
+    endforeach()
+  endforeach()
+endif()
 # T21, Leg A (t21/test_t21.cpp; the P3 plan, P3.3): the cluster's job path (t21/candidates.hpp) against
 # the serial step on every scene of the library, every sample and at the end. The serial executors'
 # cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..

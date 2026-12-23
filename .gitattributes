@@ -2,3 +2,7 @@
 # touches the other's text. A union merge keeps both. After such a merge, look that no entry stands
 # there twice: a branch that already held the other's entry gives that.
 docs/PROGRESS.md merge=union
+
+# Copies of other files of this repository, checked by their sums (scripts/freeze_reference.py).
+tests/reference/core/** linguist-generated=true
+tests/reference/tests/** linguist-generated=true

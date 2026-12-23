@@ -985,20 +985,22 @@ struct Covered {
   int one_sample_jobs = 0;
   int run_phase_jobs = 0;  ///< jobs whose last sample opened a phase for the sub-stepped groups' runs
   std::int64_t run_phases_seen = 0;  ///< the phases of runs those last samples opened
+  std::int64_t begin_phases = 0;     ///< samples at which two groups or more had a begin to make
   int most_phases = 0;               ///< the most phases one of those last samples opened (phases_opened)
 };
 
 /// The phases the last sample of c's last job opened, by the plan and the driver's own count of the runs'
 /// (cluster_job.hpp's table): R1, R3 and R5; R1b with a split board or string; R1c and R4s with a row in the
-/// strings form; in a plain job B4a and B4b with a split board; G0 and G6 with two groups or more; the runs'.
+/// strings form; in a plain job B4a and B4b with a split board; G6 with two groups or more, and G0 where two
+/// of them had a begin to make; the runs'.
 template <class T>
 int phases_opened(const pm::Cluster<T>& c, bool audited) {
   const pm::ClusterPlan& p = c.job_plan();
   const auto open = [&p](pm::JobTable t) { return p.table_units(t) > 0 ? 1 : 0; };
   const int strings = open(pm::JobTable::folds) + open(pm::JobTable::strings);
   const int board = audited ? 0 : open(pm::JobTable::modes) + open(pm::JobTable::ports);
-  return 3 + open(pm::JobTable::free_ports) + strings + board + (p.groups() > 1 ? 2 : 0) +
-         ClusterTestAccess::job_run_phases(c);
+  return 3 + open(pm::JobTable::free_ports) + strings + board + (p.groups() > 1 ? 1 : 0) +
+         (ClusterTestAccess::group_begins(c) > 1 ? 1 : 0) + ClusterTestAccess::job_run_phases(c);
 }
 
 /// Twins in lockstep (the file comment) for `samples` samples: a stepped serially, b in jobs on ex
@@ -1048,6 +1050,7 @@ Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64
         a.cl().template step<true>();
       else
         a.cl().template step<false>();
+      cov.begin_phases += ClusterTestAccess::group_begins(a.cl()) > 1 ? 1 : 0;
       a.stepped(audit);
     }
     // b: the same efforts staged with their offsets, then one job.
@@ -1090,8 +1093,10 @@ PhaseUnits phase_units(const Pool& pool) {
 /// opened every phase c's plan has: each kind ran every unit of its table once at every sample that opens
 /// it, and none elsewhere. A job that kept a phase's units on its driver, opening none, would give the same
 /// bits, so only these counts tell it from one that shares them out (whoever then runs them:
-/// check_workers_share). The runs' phases open when a pass marks two groups or more, so their count is only
-/// bounded: whole phases, some on a scene with groups, at least those the jobs' last samples showed.
+/// check_workers_share). The groups' begins open theirs where two or more have something to do: not where
+/// every key is quiet (cluster_quiet.hpp); the serial twin counted those samples. The runs' phases open when
+/// a pass marks two groups or more, so their count is only bounded: whole phases, some on a scene with
+/// groups, at least those the jobs' last samples showed.
 template <class T, class Pool>
 void check_phases_opened(const pm::Cluster<T>& c, const Pool& pool, const PhaseUnits& before,
                          const Covered& cov) {
@@ -1119,6 +1124,9 @@ void check_phases_opened(const pm::Cluster<T>& c, const Pool& pool, const PhaseU
         CHECK(ran == plain * units);  // an audited job runs a split board's apply whole, on its driver
         break;
       case pm::JobPhase::group_begin:
+        CHECK((groups == 0 || cov.begin_phases > 0));
+        CHECK(ran == static_cast<std::uint64_t>(cov.begin_phases) * groups);
+        break;
       case pm::JobPhase::group_commit:
         CHECK(ran == all * groups);
         break;
