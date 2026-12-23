@@ -1139,12 +1139,12 @@ double db(double ratio) { return 10.0 * std::log10(ratio); }
 }  // namespace
 
 TEST_CASE("T9 preview on two strings: C3 held or damped, C4 struck", "[dampers][A3][T9]") {
-  // ADR-0002 Q4's amended criterion: with C3 held its energy is within 40 dB of C4's; with C3
-  // damped it is at least 20 dB below the held run's, and its partial 2 (C4's fundamental) at
-  // least 30 dB below. The real T9 (the piano's board, unisons, pmcore) is step A7's.
-  // With the table's C3 damper (T60 0.264 s, c = 1.40 kg/s) partial 2 misses the 30 dB by about
-  // 4 dB here: reported, and guarded at 20 dB against regressions. With a 0.1 s damper (the
-  // review's t9_abs on this board: 41.2 dB on partial 2 with the per-mode loss) it passes.
+  // ADR-0002 Q4's criterion, as amended on 2026-12-23: with C3 held its energy is within 40 dB of
+  // C4's; with C3 damped it is at least 20 dB below the held run's, and so is its partial 2 (C4's
+  // fundamental). The real T9 (the piano's board, unisons, pmcore) is test_piano_physics.py's.
+  // Partial 2 was asked for 30 dB before, which the table's C3 damper (T60 0.264 s, c = 1.40 kg/s)
+  // misses by about 4 dB here, and a 0.1 s damper reaches (the review's t9_abs on this board:
+  // 41.2 dB with the per-mode loss): held at 30 dB for that one, against regressions.
   for (const int vel : {112, 127}) {
     const T9Energies held = t9_run(vel, false);
     for (const double t60 : {0.0, 0.1}) {
@@ -1154,7 +1154,7 @@ TEST_CASE("T9 preview on two strings: C3 held or damped, C4 struck", "[dampers][
       const double p2 = db(damped.c3_p2 / held.c3_p2);
       std::printf(
           "[T9] velocity %d (%s), C3 damper %s: held C3 %+.1f dB re C4; damped C3 %+.1f dB re held "
-          "(criterion <= -20), partial 2 %+.1f dB (criterion <= -30); damped C3 %+.1f dB re C4\n",
+          "(criterion <= -20), partial 2 %+.1f dB (criterion <= -20); damped C3 %+.1f dB re C4\n",
           vel, sizeof(pm::sample_t) == 4 ? "float" : "double", t60 > 0.0 ? "T60 0.1 s" : "of the table",
           held_vs_c4, damped_vs_held, p2, db(damped.c3 / damped.c4));
       CHECK(held_vs_c4 > -40.0);
