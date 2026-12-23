@@ -44,6 +44,7 @@
 
 #include <cstddef>
 
+#include "pm/assemblies/assembly_process.hpp"
 #include "pm/assemblies/board_standin.hpp"
 #include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/bridge_key.hpp"
@@ -133,6 +134,14 @@ struct PianoSpec {
   // -- The output -------------------------------------------------------------------------------------------
   double mic_gain_per_pa = kPianoMicGainPerPa;  ///< full scale per pascal at the mics [1/Pa]
   double output_gain = 1.0;                     ///< on top of it: the player's output level, linear
+
+  // -- The job path -----------------------------------------------------------------------------------------
+  /// The most threads that may share the piano's samples (Piano::bind_executor), 0 to
+  /// rt::JobPlan::kMaxParticipants. 0, the default: none; the piano steps on the thread that calls it and
+  /// keeps no memory for jobs. It changes no bit of the output, only who computes it.
+  int max_participants = 0;
+  /// How many pieces the board's passes are cut into for them (assembly_process.hpp). 1 and 1: whole.
+  BoardRanges board_ranges;
 };
 
 /// The placeholder concert grand at sample rate fs: every key from default_bridge_key (strings, unison,
@@ -161,7 +170,8 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 
 /// The first field of spec that has no meaning whatever the board, as a short name ("fs", "keys",
 /// "midi_note", "hammer_gap_m", "damper_strength", "una_corda_felt_scale", "control", "dampers",
-/// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain"), or null;
+/// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain",
+/// "max_participants", "board_ranges"), or null;
 /// `key` (nullable) takes the key's index where the field is one of a key's, else -1. "dampers": a key whose
 /// damper no entry of control.damper_key names, or an entry naming a key present without a damper. What
 /// depends on the board or the sample type (a key's strings and hammer, its segment, the high band, the case)

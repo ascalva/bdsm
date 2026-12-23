@@ -585,6 +585,15 @@ pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 pm_add_test(test_piano test_piano.cpp)
+# The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
+# compared by T21's records (so the t21 headers), and the binding. The threaded cases run the test pool (pools/,
+# the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
+pm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
+target_include_directories(test_piano_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_piano_jobs PRIVATE pm_rt_probe)
+catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 pm_add_test(test_host_updates test_host_updates.cpp)
 pm_add_test(test_dampers test_dampers.cpp)
 pm_add_test(test_dampers_rt test_dampers_rt.cpp)

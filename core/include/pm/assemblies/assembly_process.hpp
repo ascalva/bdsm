@@ -126,12 +126,14 @@
 // hooks' contract (cluster_job.hpp); a job of several clusters (multi_cluster_job.hpp); who opens the blocks
 // (the front ends, P6; the tests and the firmware smoke open their own).
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <type_traits>
 
 #include "pm/config.hpp"
 #include "pm/junctions/job_plan.hpp"
+#include "pm/rt/arena.hpp"
 #include "pm/rt/executor.hpp"
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
@@ -322,6 +324,38 @@ Status ask_board_ranges(C& c, int bank, const BoardRanges& r) noexcept {
   if (c.participant_bound() < 1 || r.whole()) return Status::ok;
   return c.set_bank_ranges(bank, r.modes, r.ports);
 }
+
+/// One row of `size` values of type U for every sample a job may have: where the thread that steps an
+/// assembly leaves what its trailing output unit reads of a sample behind it (job_plan.hpp, "The trailing
+/// output unit"). The rows are padded so that no two share a sharing granule wherever the arena's block
+/// starts in one: one thread fills a row while another reads the last. Views of the arena it was carved from;
+/// nothing in it before init().
+template <class U>
+struct JobRows {
+  std::span<U> values;     ///< [kControlPeriod][stride]
+  std::size_t stride = 0;  ///< from one row to the next, in values of U
+  std::size_t size = 0;    ///< a row's values
+
+  /// The stride of rows of n values: whole granules past the row's end, wherever the row starts in one.
+  [[nodiscard]] static constexpr std::size_t stride_for(std::size_t n) noexcept {
+    const std::size_t bytes = n * sizeof(U) + Arena::kAlign;
+    return (bytes + rt::kSharingGranule - 1) / rt::kSharingGranule * (rt::kSharingGranule / sizeof(U));
+  }
+  /// The arena bytes init() takes for rows of n values.
+  [[nodiscard]] static constexpr std::size_t bytes_for(std::size_t n) noexcept {
+    return Arena::bytes_for<U>(static_cast<std::size_t>(kControlPeriod) * stride_for(n));
+  }
+  /// Carve the rows. Plan time; Arena::failed() tells an arena too small.
+  void init(Arena& arena, std::size_t n) noexcept {
+    size = n;
+    stride = stride_for(n);
+    values = arena.alloc<U>(static_cast<std::size_t>(kControlPeriod) * stride);
+  }
+  /// Sample s's row, 0 <= s < kControlPeriod.
+  [[nodiscard]] std::span<U> row(int s) const noexcept PM_NONBLOCKING {
+    return {values.data() + static_cast<std::size_t>(s) * stride, size};
+  }
+};
 
 /// What an assembly keeps for its jobs (bind_assembly fills it): each job's participant cap, the most
 /// it may be, and the last process() call's refusal.
