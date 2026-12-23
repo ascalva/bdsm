@@ -92,9 +92,8 @@ Struck at 6 m/s, the hardest blow of the velocity curve, with all strings of the
 The glide is small, because a piano's strings are long and tight. G2 glides most: it is the lowest plain string of our table and hangs at 502
 N, half the tension of the wound string beside it. At 3 m/s the glides are a quarter to a third of these, and less at the top.
 
-The force also moves energy between the two directions. The sideways motion hardly moves the bridge, so it dies slowly and makes the second,
-singing part of the decay. How much depends on the loudness. The sideways energy of the first partial against its up-and-down energy, one
-second after the blow at 6 m/s:
+The force also moves energy between the two directions. The sideways motion hardly moves the bridge. It dies slowly and makes the singing part
+of the decay, more or less of it with the loudness. Sideways against up-and-down energy of the first partial, 1 s after a blow at 6 m/s:
 
 | | C2 | C3 | C4 | C5 |
 | --- | --- | --- | --- | --- |
@@ -308,28 +307,27 @@ fifth is mine: it stands for what is lost where a string passes over its pins an
 | $\delta_w$ | $5\cdot10^{-5}$ | No measurement on a piano. Woodhouse's three wound guitar strings have 2 to $7\cdot10^{-5}$, but their cores are nylon |
 | $Q_e$, the ends | 20,000 | Two measured pianos, at the end of this section |
 
-**The wire.** I know of one piano string that was measured by itself. Ege and Chaigne (2007) held 28 cm of it between ends screwed to a
-massive plate and recorded how fast twenty of its partials die, from 810 Hz to 17 kHz. The rates climb to 84 per second at 11.7 kHz and are
-back at 15 at 14.4 kHz. The authors take the climb for the string's own loss. I do not: a loss inside the wire would not fall again at a
-higher pitch, a resonance of its ends does. So each rate is a ceiling for the wire's own loss. With the constants above, and without $Q_e$,
-the law stays under all twenty, by 12, 16 and 18% at the three it comes nearest to (`t7_measured_string.txt`).
+**The wire.** One piano string has been measured by itself. Ege and Chaigne (2007) held 28 cm of it between massive ends and recorded how
+twenty of its partials die, from 810 Hz to 17 kHz. The rates climb to 84 per second at 11.7 kHz and are back at 15 at 14.4 kHz. The authors
+take the climb for the string's own loss. But that would not fall again higher up; a resonance of the ends does. So each rate is a ceiling for
+the wire's own loss. With these constants, without $Q_e$, the law stays under all twenty, by 12% at least (`t7_measured_string.txt`).
 
-**The ends.** How much more a string loses in a piano can be read from pianos: from the decay of 1,511 partials over all 88 notes of one
-(Cheng, Dixon and Mauch, 2015), and from five notes of a Yamaha concert grand (Lehtonen and others, 2007). Here are our strings on the full
-board, with the approved plate, put through the same procedures. 1 means as in the real piano, good to about 20% (`t8_two_pianos.txt`).
+**The ends.** What more a string loses in a piano can be read from pianos: from the decay of 1,511 partials over all 88 notes of one (Cheng,
+Dixon and Mauch, 2015), and from five notes of a Yamaha concert grand (Lehtonen and others, 2007). Our strings, on the full board with the
+approved plate and uneven unisons (6), went the same way. 1 is as in the real piano, good to about 30% (`t8_two_pianos.txt`).
 
 | | Partials below 1.6 kHz fall, first two seconds | 1.6 to 3.2 kHz | 3.2 to 6.4 kHz | A whole note rings, first six seconds |
 | --- | --- | --- | --- | --- |
-| The wire alone | 0.82 times as fast | 0.86 | 0.93 | 1.11 times as long |
-| Wire and ends, *proposed* | 0.94 | 1.00 | 1.10 | 0.98 |
-| The same with twice the loss in bending | 0.98 | 1.06 | 1.30 | 0.98 |
-| The lossy end of 3.3 | 1.30 | 1.48 | 1.55 | 0.81 |
+| The wire alone | 0.90 times as fast | 1.12 | 0.89 | 1.10 times as long |
+| Wire and ends, *proposed* | 1.03 | 1.29 | 1.12 | 0.96 |
+| The same with twice the loss in bending | 1.06 | 1.48 | 1.30 | 0.96 |
+| The lossy end of 3.3 | 1.34 | 2.23 | 2.08 | 0.80 |
 
-So the lossy end is out. With the wire alone, partials of every pitch fall too slowly, by much the same factor. So the ends' share goes with
-the pitch, like the crystal's, and is about as large. The constant for bending shows in the partials that bend most: ours lose 1.3 times what
-the real ones do there, and 1.5 times with twice the constant. Between $3\cdot10^{-4}$ and $7\cdot10^{-4}$ the comparison cannot tell. One
+So the lossy end is out. The wire alone lets notes ring too long, their first partials by 30%, against 16 with the ends' share. I let that
+share go with the pitch, like the crystal's. About as much of it fits; a little less would, too. Bending shows in the partials that bend most:
+ours lose 1.2 to 1.3 times what the real ones do, and 1.5 times with twice the constant. Below $5\cdot10^{-4}$ the comparison cannot tell. One
 note of a modelled Steinway D, C#5 (Chabassier and others, 2012), asks for 1.7 to 2.5 times ours between 1 and 5 kHz. On the measured piano
-the notes around it fall just as ours do there. The table of strings (6) holds one number for wire and ends, $1/Q_d+1/Q_e = 1/10{,}000$.
+the notes around it fall just as ours do. The table of strings (6) holds the sum $1/Q_d+1/Q_e = 1/10{,}000$.
 
 ### 3.3 What changes
 
@@ -390,10 +388,15 @@ attack a little dull. Going up to 0.45 of the sample rate, as the roadmap has it
 
 ## 6. The string as a table
 
-For a real piano a string will be measured data, not a formula: its scaling, its bare ends, its losses. So the piano's builder must read a
-table, and formulas are one way to fill it. Milestone 3's builder already does. Each record of its `PianoString` describes one direction of
-one string: per partial the frequency, the decay rate, the mass, the shape at the hammer and at the damper, and the pull on the bridge, and
-the end's mass and stiffness. Records may come from anywhere. That is all this ADR asks of milestone 3.
+One day a string will be measured data: its scaling, its bare ends, its losses. So the piano's builder reads a table, and formulas are one way
+to fill it. Each record of its `PianoString` describes one direction of one string: per partial the frequency, the decay rate, the mass, the
+shape at the hammer and at the damper, and the pull on the bridge, and the end's mass and stiffness.
+
+**No two strings alike.** Until now every triple was tuned +1, 0 and −1 cent, and all partials of all notes beat in one pattern that sweeps
+down through the sound. On 2026-12-23 you chose, by ear, strings that each have their own pitch and stiffness. The pitches are a fixed table,
+with 1.5 cents between the highest and the lowest string of a triple on average, as expert tuners leave a grand (*Physics Today*). The
+stiffness $B$ differs by 1.5% rms. That is an estimate, because I found no measurement of a unison's strings one by one: wire made to a
+hundredth of a millimetre differs by up to 1.3 to 2.5% in $B$, and half a millimetre of speaking length adds 0.3% at C4 and 4% at C8.
 
 Milestone 4 adds to that record $\kappa_n$ for each partial (`stretch_per_m`, in 1/m) and $1/L$ for the end (`end_stretch_per_m`). And it adds
 one record per string for what the two directions share:
@@ -542,12 +545,11 @@ energy, the rule for soft strings; T2, T3, T4. (4) The keys with small steps, an
 
 ## 13. What remains uncertain, and what is left out
 
-- **How large the glide is on a real piano.** I have found no measurement. The bridge gives a little along the string. On our board that takes
-  7 to 16% off the tension's rise, and 2 to 5% if the strings' silent ends hold it too (`artifacts/adr0009/out/n18_give.txt`). A wire that
-  slides over its pins shares the rise with its silent ends: 13% less at C2, 50% at C7, if it slides freely (roadmap 5.5). So the glide may be
-  a tenth smaller than in 2.2, at the top up to half. If a recording says so, `stretch_stiffness_n_m` goes down and nothing else changes.
-- **The loss constants** (3.2): one string was measured by itself, none with a winding, and the ends' share is fitted to two pianos. **Waves
-  along the string** (2.11): ADR-0009's subject.
+- **How large the glide is on a real piano.** I have found no measurement. The bridge gives a little along the string, which takes 2 to 5% off
+  the tension's rise (`artifacts/adr0009/out/n18_give.txt`). A wire that slides over its pins shares the rise with its silent ends: 13% less
+  at C2, 50% at C7, if it slides freely (roadmap 5.5). So the glide may be a tenth smaller than in 2.2, at the top up to half. If a recording
+  says so, `stretch_stiffness_n_m` goes down and nothing else changes.
+- **The loss constants** (3.2): one string was measured by itself, none with a winding, and the ends' share is fitted to two pianos.
 - **The price of a blow** on the keys with small steps (section 9). In a trial the bridge's solution learned from the last two runs how each
   felt answers: 2.6 runs instead of 2.8. With ADR-0016 one run looks possible; that is not designed.
 
@@ -559,9 +561,7 @@ gain: one key alone, on the whole soundboard, without room or case noise.
 - Everything proposed here: `A0_ff_all.wav`, and the same for C2, C3, C4, C5 and C7 (6 m/s); `A0_mf_all.wav`, `C4_mf_all.wav` (2 m/s). The
   force alone: `C3_ff_1_stretch.wav`, and the same for C4 and C5. The losses alone: `A0_ff_2_loss.wav`, `C4_ff_2_loss.wav`. The rod, the
   partials above the 96th and the blow alone: `A0_ff_3_thick_string.wav`, `A0_ff_4_all_partials.wav`, `C8_ff_6_hammer_port.wav`.
-- For question 2: the Prelude in C, bars 1 to 11, on the whole piano with the approved plate, today's formula against the law with several
-  constants. It comes with the question. Single notes on the older plate, the wire alone, then the lossy end:
-  `A0_ff_2_loss_proposed_then_lossy.wav`, and the same for C4 and C#5 (`Cs5_…`).
+- For question 2, sent with it: the Prelude in C, bars 1 to 11, on the whole piano, today's formula against several sets of constants.
 
 ## 14. The questions
 

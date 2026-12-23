@@ -418,14 +418,20 @@ at 11.7 kHz many times as much. The lowest ones, partials 9, 4 and 1, allow delt
 17,500, and nothing any more below about 15,000. With Q_d = 20,000 and delta_b = 5e-4 the law stays under all 20, by 18, 12 and 16%
 at those three.
 
-The ends' and the bending's (`t8_two_pianos.py`, `t8_by_bending.py`). The decay rates of 1,511 partials of one piano over its 88
-notes (Cheng, Dixon and Mauch, ICASSP 2015), against ours on the full board. Sorted by s_n, below 0.003 | to 0.01 | 0.03 | 0.06 |
-0.12 | above, the median of ours over theirs is, with 1/Q_d + 1/Q_e = 1/10,000:
+The ends' and the bending's (`t8_two_pianos.py`). The decay rates of 1,511 partials of one piano over its 88 notes (Cheng, Dixon and
+Mauch, ICASSP 2015), against ours on the full board, each unison tuned unevenly (ADR-0006 section 6). Sorted by s_n, below 0.003 |
+to 0.01 | 0.03 | 0.06 | 0.12 | above, the median of ours over theirs, and how far a single partial is off (median, as a factor), with
+1/Q_d + 1/Q_e = 1/10,000:
 
-    delta_b = 1.0e-3    0.77  0.81  0.90  1.14  1.18  1.52
-    delta_b = 5e-4      0.77  0.81  0.85  1.03  1.05  1.28
-    delta_b = 1e-4      0.77  0.80  0.84  0.97  0.92  0.99
+    delta_b = 1.0e-3    0.81  0.93  0.91  1.16  1.55  1.46    1.76
+    delta_b = 5e-4      0.81  0.93  0.89  1.10  1.30  1.17    1.70
+    delta_b = 2e-4      0.81  0.93  0.88  1.04  1.20  1.01    1.69
 
-The typical miss of a single partial is a factor of 1.63, 1.58 and 1.60, so of these 5e-4 is the best. By pitch, 3e-4 to 7e-4 differ
-by less than the comparison is good to. What bending does not explain, the 0.8 at small s_n, is there on low partials, where the
-bridge takes most.
+So 1.0e-3 is too much, and nothing tells the two smaller values apart. 5e-4 is the one nearer to the middle of what is published.
+With 1/20,000 for both the first partials of five notes of a Yamaha grand (Lehtonen and others, 2007) ring 1.30 times as long as they
+should, with 1/10,000 1.16 times, with 1/8,000 1.10; the whole notes 1.10, 0.96 and 0.91 times. What bending does not explain, the 0.8
+at small s_n, is there on low partials, where the bridge takes most.
+
+With the unisons tuned +1, 0 and -1 cent, as the engine had them, the same comparison favours the same constants (0.77 to 1.28 with 5e-4,
+0.77 to 1.52 with 1.0e-3), but it is not to be trusted: all partials then beat with one pattern in f t, whose first gap, at 577 Hz s,
+lies inside the two seconds measured for every partial above 290 Hz.
