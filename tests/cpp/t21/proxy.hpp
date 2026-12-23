@@ -11,8 +11,11 @@
 // and every unison from ks.strings[u]). Every string's first mode starts at velocity 1e-3, every
 // hammer at rest, its contacts at minus its catch distance. A strike throws a key's hammer as
 // StringKey::strike does; the catch (the backcheck) runs after every sample, as the review's
-// between-samples hook did.
+// between-samples hook did. Asked for a pedal, a DamperDriver owns the dashpots, so that a scene can lower
+// the dampers the pedal held up while the chord's contacts are live (ADR-0003 3.5's "during a pedal
+// release").
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -72,6 +75,7 @@ struct ProxyPiano {
   std::vector<std::unique_ptr<CBString<T>>> strings;
   std::vector<std::unique_ptr<ModalBank<T>>> hammers;
   Cluster<T> cluster;
+  DamperDriver<T> drv;    ///< with a pedal: every damped string's dashpot, a damper per key (note - 21)
   std::vector<Key> keys;  // key note - 21
   bool ok = false;
   int n_contacts = 0;
@@ -81,8 +85,13 @@ struct ProxyPiano {
   /// all_hammers: a hammer on every key (else on the held keys only); detuned: the review's
   /// detuned unisons and polarizations (else the profile study's undetuned strings); participants:
   /// the cluster's participant bound (set_participant_bound; 1 leaves Capacity's default); options: the
-  /// strings' form in the job path (builders.hpp's StringOptions: units, mode_ranges, port_ranges alone).
-  ProxyPiano(bool all_hammers, bool detuned, int participants = 1, StringOptions options = {}) {
+  /// strings' form in the job path (builders.hpp's StringOptions: units, mode_ranges, port_ranges alone);
+  /// pedal: drv drives the dashpots (it holds every damper engaged; a held key's dashpot starts lifted all
+  /// the same, so leave the held keys' dampers alone, as DampedStrings' users do); order: the strings key by
+  /// key, the damped first, or sorted by host row (the order A5's builder is to emit, whose rows are one or
+  /// two pieces of a run each).
+  ProxyPiano(bool all_hammers, bool detuned, int participants = 1, StringOptions options = {},
+             bool pedal = false, StringOrder order = StringOrder::source) {
     const BoardStandinSpec spec = default_board_standin();
     std::vector<Rec> recs;
     for (int pass = 0; pass < 2; ++pass)
@@ -133,6 +142,7 @@ struct ProxyPiano {
     const BoardDescription d0 = sizing.description();
     const std::size_t bytes = StandinBoard::required_bytes(spec) + TwoAxisBridge<T>::required_bytes(d0, 32) +
                               Cluster<T>::required_bytes(cap) + StringLayout<T>::required_bytes(lc) +
+                              (pedal ? DamperDriver<T>::required_bytes(cap.strings, kKeys) : 0) +
                               88 * (ModalBank<T>::required_bytes(1, 1) + 256) + 65536;
     arena = std::make_unique<HeapArena>(bytes);
     if (sb.init(*arena, spec) != Status::ok) return;
@@ -142,8 +152,16 @@ struct ProxyPiano {
     if (br.init(*arena, d, kSceneFs, std::span<const HighBandElement>(el, static_cast<std::size_t>(ne))) !=
         Status::ok)
       return;
+    const auto port_of = [this](const Rec& r) {
+      const int seg = sb.segment_of_note(r.note);
+      return r.pol == 0 ? br.vertical_port(seg) : br.horizontal_port(seg);
+    };
+    if (order == StringOrder::by_row)
+      std::stable_sort(recs.begin(), recs.end(),
+                       [&port_of](const Rec& a, const Rec& b) { return port_of(a) < port_of(b); });
     if (layout.init(*arena, lc) != Status::ok) return;
     if (cluster.init(*arena, cap, kSceneFs) != Status::ok) return;
+    if (pedal && drv.init(*arena, cluster, cap.strings, kKeys) != Status::ok) return;
     board_bank = cluster.add_bank(&br.board());
     for (Key& k : keys) {
       if (!k.has_hammer) continue;
@@ -169,12 +187,11 @@ struct ProxyPiano {
       if (str->init(layout, m, port ? 2 : 1, kSceneFs) != Status::ok) return;
       const double pos[2] = {r.strike, r.dk.position};
       if (configure_cb_string(*str, r.sp, std::span<const double>(pos, port ? 2 : 1)) != Status::ok) return;
-      const int seg = sb.segment_of_note(r.note);
-      const int idx = cluster.add_string(str.get(), board_bank,
-                                         r.pol == 0 ? br.vertical_port(seg) : br.horizontal_port(seg), 1.0);
+      const int idx = cluster.add_string(str.get(), board_bank, port_of(r), 1.0);
       if (idx < 0) return;
       if (port) {
         if (configure_damper(*str, r.sp, 1, r.dk, r.c_full) != Status::ok) return;
+        if (pedal && drv.add_string(r.note - kFirstNote, idx, str.get(), r.c_full) != Status::ok) return;
         if (str->set_dashpot((r.held ? 0.0 : 1.0) * r.c_full) != Status::ok) return;
       }
       sidx[static_cast<std::size_t>(((r.note - 21) * 3 + r.u) * 2 + r.pol)] = idx;
@@ -194,6 +211,7 @@ struct ProxyPiano {
         if (k.contacts[u] < 0) return;
       }
     }
+    if (pedal) drv.attach();
     if (!ask_string_forms(cluster, static_cast<int>(strings.size()), options)) return;
     if (cluster.prepare() != Status::ok) return;
     for (Key& k : keys)

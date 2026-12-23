@@ -5,7 +5,7 @@
 #   scripts/ci_local.sh -h | --help      (this text)
 #   -j N, --jobs N: N parallel jobs for every build and ctest run (default 8, the presets')
 #   jobs: lint apple gcc asan rtsan macos-pools tsan float release embedded python python-float
-#         bench fuzz-full plugins plugins-rtsan mutants
+#         bench fuzz-full exit-matrix plugins plugins-rtsan mutants
 #   default: lint apple gcc asan rtsan tsan float release python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
@@ -33,7 +33,8 @@
 #              cases, the real-time pool's, the engine's jobs' and a plug-in instance's threads' at
 #              P = 1-8 (PM_P3_MAX_P=8 unless set: the 8 performance cores; CI's 4-vCPU runner sets
 #              4; OfflinePool's identity at P = 2 and 4), T21's Leg A in the test pool on the TSan
-#              cuts at the same P, its joint scenes (several clusters in one job), its real-time,
+#              cuts at the same P, its joint scenes (several clusters in one job), T4's random scenes
+#              and the sub-stepping configuration fuzz through jobs on threads, T21's real-time,
 #              elastic and misuse checks, the misuse fuzzes with threads, the mutants' checks, and
 #              mutant M6a as an expected failure
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
@@ -50,10 +51,15 @@
 #              python-float: pmcore with PM_FLOAT in build/venv-float (built in
 #              build/python-float), the sample-type check (float), then pytest -m 'not slow'
 #   bench      bench: release benchmarks and the baseline comparison (report only)
-#   fuzz-full  fuzz-full: T4 with 10 000 scenes, the sub-stepping configuration fuzz with 20 000
-#              sequences, T21's Leg A at full length with 8 seeds (T21_leg_a_full_*, one test per
-#              case; their threaded two alone) and its joint scenes with one (T21_joint_full_*, likewise),
-#              N tests at once (the workflow's preset: 4)
+#   fuzz-full  fuzz-full: the nightly's long tests, CI's six jobs in one: T4 with 10 000 scenes and, on the
+#              test pool's threads, 1000; the sub-stepping configuration fuzz with 20 000 sequences and, its
+#              hosts in jobs on threads, 5000; T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
+#              its threaded cases in halves) and its joint scenes with one (T21_joint_full_*); the threaded
+#              ones (*_full_pool*) alone, N of the others at once (the workflow's preset: 4)
+#   exit-matrix
+#              P3's exit (ADR-0003 9.1; the P3 plan, P3.6), in the dev build: every T21 scene's cut at every
+#              P = 1-8, under every wait policy, under flush-to-zero and IEEE, in double and in float, each
+#              test alone. Local only: it wants 8 cores of one speed
 #   plugins    plugins (macOS entry): plugins preset with -Werror (fetches JUCE unless
 #              FETCHCONTENT_SOURCE_DIR_JUCE is set), the plugin-layer tests, then pluginval
 #              at strictness 8 on the VST3 (scripts/pluginval.sh: the pinned release, SHA-256
@@ -87,7 +93,7 @@ usage() { # the header comment above, without its '#' marks
 }
 known_job() {
   case "$1" in
-    lint | apple | gcc | asan | rtsan | macos-pools | tsan | float | release | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan | mutants) return 0 ;;
+    lint | apple | gcc | asan | rtsan | macos-pools | tsan | float | release | embedded | python | python-float | bench | fuzz-full | exit-matrix | plugins | plugins-rtsan | mutants) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -149,7 +155,7 @@ for job in "${JOBS[@]}"; do
     apple)
       run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
-      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && (build/gcc/tests/cpp/pm_pool_facts || true) && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE fuzz-full" ;;
+      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && (build/gcc/tests/cpp/pm_pool_facts || true) && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE 'fuzz-full|exit-matrix'" ;;
     asan)
       run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && (build/asan/tests/cpp/pm_pool_facts || true) && ctest --preset asan -j $PAR" ;;
     rtsan)
@@ -185,6 +191,8 @@ for job in "${JOBS[@]}"; do
       run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j $PAR && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)
       run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j $PAR && ctest --test-dir build/fuzz-full -j $PAR --output-on-failure --no-tests=error -L fuzz-full" ;;
+    exit-matrix)
+      run exit-matrix "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR --target test_t21 && ctest --preset exit-matrix" ;;
     plugins)
       run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs" ;;
     plugins-rtsan)

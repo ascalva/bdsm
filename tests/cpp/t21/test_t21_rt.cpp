@@ -2,20 +2,20 @@
 // P3.3, "Tests"; ADR-0003 5.4, 5.8, 7.2 and 7.4; read-tests.md 3.8-3.10).
 //
 // The properties, and how each is shown:
-//   - Real time, measured (the probe, rt_probe.hpp): the job path run from its first block, a fresh
-//     instance and a first one, at P = 2 and min(4, the cores), SpinWait in jobs, on the typical
-//     scene's TSan cut, on the wired key (BridgeKey: a contact, the catch, the FDN and the mics in the
-//     trailing output unit), on a split board (its ranges' phases) and a chord (its groups' phases), on
-//     split strings and a chord's strings as units (their folds' and ranges' phases), and on three
-//     assemblies in one job of several clusters (a claimed driver, a trailing unit, one stepped whole):
-//     inside each participant's per-block region no allocation or free (every platform), no system
-//     call (Linux, per thread; macOS, task-wide over participant 0's windows) and no page fault in the
-//     fresh instance; per block at most one wake on the audio thread and one park per worker, both
-//     outside the regions; every worker in every block and in jobs. Then the run's bits are its serial
-//     twin's (records compared at the end).
+//   - Real time, measured (the probe, rt_probe.hpp): the job path run from its first block, a fresh instance
+//     and a first one, at P = 2 and min(4, the cores), SpinWait or the real-time pool's TimedSpin
+//     (timed_policies.hpp) in jobs, on the typical scene's TSan cut, on the wired key (BridgeKey: a contact,
+//     the catch, the FDN and the mics in the trailing output unit), on a split board (its ranges' phases) and
+//     a chord (its groups' phases), on split strings and a chord's strings as units (their folds' and ranges'
+//     phases), and on three assemblies in one job of several clusters (a claimed driver, a trailing unit, one
+//     stepped whole): inside each participant's per-block region no allocation or free (every platform), no
+//     system call (Linux, per thread; macOS, task-wide over participant 0's windows) and no page fault in the
+//     fresh instance; per block at most one wake on the audio thread and one park per worker, both outside
+//     the regions; every worker in every block and in jobs. Then the run's bits are its serial twin's
+//     (records compared at the end).
 //   - Real time, by RealtimeSanitizer: the same scenes' jobs from one nonblocking block function
 //     (begin_block, the jobs, end_block), as the plugin's processBlock will call them, at P = 1, 2 and
-//     4 under SpinWait; in the rtsan build any blocking call on any participant aborts the test
+//     4 under SpinWait or TimedSpin; in the rtsan build any blocking call on any participant aborts the test
 //     (rtsan_pool_canary shows the workers' jobs are checked), and in every build the twin's bits.
 //   - The elastic controls and the straggler (7.4's elastic row) on the typical scene's TSan cut under
 //     the hooked spin policy: workers late, absent, stopped, delayed inside units, a perturbed claim
@@ -66,11 +66,13 @@
 #include "t21/scenes.hpp"
 #include "test_pool.hpp"
 #include "test_util.hpp"
+#include "timed_policies.hpp"
 #include "watchdog.hpp"
 
 namespace {
 
 using pm::Status;
+using pm::rt::SpinWait;
 using pm::t21::CandidateSpec;
 using pm::t21::JobCoverage;
 using pm::t21::Length;
@@ -81,6 +83,7 @@ using pm::t21::Scene;
 using pm::t21::SceneEntry;
 using pm::t21::Segmentation;
 using pmtest::pool::Controls;
+using pmtest::pool::PoolTimedSpin;
 using pmtest::pool::TestPool;
 using pmtest::rt::Probe;
 using pmtest::rt::ThreadCounts;
@@ -102,6 +105,13 @@ constexpr bool kAddressSanitizer =
 #else
     false;
 #endif
+
+/// The jobs' wait policy, named: the plan's pure spin, or the real-time pool's (SpinWait with participant 0's
+/// waits timed).
+template <class Wait>
+constexpr const char* wait_name() noexcept {
+  return std::is_same_v<Wait, SpinWait> ? "SpinWait" : "TimedSpin";
+}
 
 /// The library's scene called `name` (the test fails if there is none).
 template <class T>
@@ -371,8 +381,8 @@ constexpr int kRtJobsPerBlock = 3;  ///< jobs per block, each within its control
 /// around the block's jobs (each of a drawn length within its tick, audited or plain), closes both
 /// and ends the block. The scene's events at sample 0 are applied before block one; the scene runs
 /// past its length (no event falls there). Then its serial twin takes the same samples and the
-/// records are compared.
-template <class T>
+/// records are compared. Wait is the jobs' policy.
+template <class T, class Wait>
 RtRun run_rt_instance(const char* scene, int p) {
   RtRun out;
   Probe probe;
@@ -391,10 +401,10 @@ RtRun run_rt_instance(const char* scene, int p) {
   audits.clear();
   Subject<T> twin(scene);
   {
-    TestPool<pm::rt::SpinWait> pool({p - 1, Controls{}, &probe});  // after the probe; joined before it ends
+    TestPool<Wait> pool({p - 1, Controls{}, &probe});  // after the probe; joined before it ends
     for (int w = 1; w < p; ++w) REQUIRE(pool.attached(w));
     Subject<T> s(scene);  // after the pool: its clusters quiesce it
-    REQUIRE(s.template bind<pm::rt::SpinWait>(pool) == Status::ok);
+    REQUIRE(s.template bind<Wait>(pool) == Status::ok);
     s.start();
     std::atomic<int> refused{0};
     int blocks = 0;
@@ -460,8 +470,8 @@ RtRun run_rt_instance(const char* scene, int p) {
 /// The probe's check of one Subject (the case's claim): at P = 2 and min(4, the cores), a first instance
 /// and a fresh one (run_rt_instance), each participant's region counts, the wakes and parks per block,
 /// every worker in every block and in jobs, the serial twin's bits; on macOS the windows' calls and
-/// faults judged by P1.1a's recurrence rule (up to two fresh instances more).
-template <class T>
+/// faults judged by P1.1a's recurrence rule (up to two fresh instances more). Wait is the jobs' policy.
+template <class T, class Wait>
 void probe_check(const char* scene) {
   const int top = std::min(4, pmtest::pool::max_spin_p());
   if (top < 2) SKIP("one core: no worker can run beside the caller");
@@ -469,9 +479,9 @@ void probe_check(const char* scene) {
   std::vector<int> ps{2};
   if (top > 2) ps.push_back(top);
   for (const int p : ps) {
-    INFO(scene << ", P = " << p);
-    const RtRun first = run_rt_instance<T>(scene, p);
-    const RtRun fresh = run_rt_instance<T>(scene, p);
+    INFO(scene << ", P = " << p << ", " << wait_name<Wait>());
+    const RtRun first = run_rt_instance<T, Wait>(scene, p);
+    const RtRun fresh = run_rt_instance<T, Wait>(scene, p);
     // macOS counts task-wide over participant 0's windows: as test_pool.cpp's check, up to two more
     // fresh instances, judging only blocks whose window had a call or a fault in every fresh one.
     bool calls_recur = true;
@@ -480,7 +490,7 @@ void probe_check(const char* scene) {
       std::array<std::uint64_t, 4> calls = fresh.window.call_blocks;
       std::array<std::uint64_t, 4> faults = fresh.window.fault_blocks;
       for (int again = 0; again < 2 && (any_window(calls) || any_window(faults)); ++again) {
-        const RtRun rerun = run_rt_instance<T>(scene, p);
+        const RtRun rerun = run_rt_instance<T, Wait>(scene, p);
         for (std::size_t i = 0; i < calls.size(); ++i) {
           calls[i] &= rerun.window.call_blocks[i];
           faults[i] &= rerun.window.fault_blocks[i];
@@ -501,11 +511,11 @@ void probe_check(const char* scene) {
              std::to_string(c.faults) + "]";
       }
       std::printf(
-          "[t21-rt] probe %s, P = %d, %s instance: %d blocks,%s; windows %ld, %ld system calls, %ld "
+          "[t21-rt] probe %s, %s, P = %d, %s instance: %d blocks,%s; windows %ld, %ld system calls, %ld "
           "faults (first in block %ld; recurring: calls %s, faults %s)\n",
-          scene, p, is_fresh ? "a fresh" : "the first", run->blocks, t.c_str(), run->window.windows,
-          run->window.syscalls, run->window.faults, run->window.first_bad_block, calls_recur ? "yes" : "no",
-          faults_recur ? "yes" : "no");
+          scene, wait_name<Wait>(), p, is_fresh ? "a fresh" : "the first", run->blocks, t.c_str(),
+          run->window.windows, run->window.syscalls, run->window.faults, run->window.first_bad_block,
+          calls_recur ? "yes" : "no", faults_recur ? "yes" : "no");
       INFO((is_fresh ? "a fresh instance" : "the first instance") << ", " << run->blocks << " blocks");
       CHECK(run->refused == 0);
       CHECK(run->late == 0);
@@ -554,8 +564,9 @@ TEST_CASE(
     "t21 real time: the probe from block one on the typical cut and the wired key, P = 2 and min(4, "
     "the cores)",
     "[t21][rt][probe][tsan][timing-dependent]") {
-  probe_check<double>("typical");
-  probe_check<double>("wired_key");
+  probe_check<double, SpinWait>("typical");
+  probe_check<double, PoolTimedSpin>("typical");
+  probe_check<double, PoolTimedSpin>("wired_key");
 }
 
 // Claim: the same where P3.4's phases open: typical_ranges (the typical cut's board split 4 x 4: its mode
@@ -563,8 +574,8 @@ TEST_CASE(
 // sub-stepped keys: the groups' begins, runs and commits as units). Method: the same probe, double.
 TEST_CASE("t21 real time: the probe from block one on a split board and a chord, P = 2 and min(4, the cores)",
           "[t21][rt][probe][tsan][timing-dependent]") {
-  probe_check<double>("typical_ranges");
-  probe_check<double>("top_chord_ff_5");
+  probe_check<double, SpinWait>("typical_ranges");
+  probe_check<double, PoolTimedSpin>("top_chord_ff_5");
 }
 
 // Claim: the same where P3.5's phases open, and in a job of several clusters: typical_split (the typical
@@ -576,9 +587,9 @@ TEST_CASE(
     "t21 real time: the probe from block one on split strings, strings as units and a job of several "
     "clusters, P = 2 and min(4, the cores)",
     "[t21][rt][probe][tsan][timing-dependent]") {
-  probe_check<double>("typical_split");
-  probe_check<double>("chord_units");
-  probe_check<double>("chord_units+wired_key+damped_key_84_k4");
+  probe_check<double, PoolTimedSpin>("typical_split");
+  probe_check<double, SpinWait>("chord_units");
+  probe_check<double, PoolTimedSpin>("chord_units+wired_key+damped_key_84_k4");
 }
 
 namespace {
@@ -626,19 +637,19 @@ Status scene_block(const SceneBlock<T>& b, std::uint64_t id) noexcept PM_NONBLOC
 /// RealtimeSanitizer's check of one Subject (the case's claim): at P = 1, 2 and 4 (at most the cores),
 /// PM_P3_JOBS blocks (120 by default; 24 under AddressSanitizer) of 1-4 jobs from scene_block, more
 /// until every worker has entered a job; the serial twin steps the same samples, and the records are
-/// compared at the end.
-template <class T>
+/// compared at the end. Wait is the jobs' policy.
+template <class T, class Wait>
 void rtsan_check(const char* scene) {
   std::vector<int> ps;
   for (const int p : {1, 2, 4})
     if (p <= pmtest::pool::max_spin_p()) ps.push_back(p);
   const int blocks = pmtest::pool::env_int("PM_P3_JOBS", kAddressSanitizer ? 24 : 120);
   for (const int p : ps) {
-    INFO(scene << ", P = " << p);
-    TestPool<pm::rt::SpinWait> pool({p - 1});
+    INFO(scene << ", P = " << p << ", " << wait_name<Wait>());
+    TestPool<Wait> pool({p - 1});
     Subject<T> s(scene);
     Subject<T> twin(scene);
-    REQUIRE(s.template bind<pm::rt::SpinWait>(pool) == Status::ok);
+    REQUIRE(s.template bind<Wait>(pool) == Status::ok);
     s.start();
     twin.start();
     std::mt19937 rng(static_cast<unsigned>(91 + p));
@@ -679,10 +690,10 @@ void rtsan_check(const char* scene) {
       INFO("worker " << w);
       CHECK(pool.counts(w).jobs.load() > 0);
     }
-    // The workers' jobs entered: SpinWait has no unit hooks, so the pool counts no units here (the
-    // hooked spin policy's runs count them: the Leg A and elastic cases).
-    std::printf("[t21-rt] RealtimeSanitizer %s, %s, P = %d: %d blocks, %lld samples, worker jobs %llu\n",
-                kRtsan ? "on" : "off", scene, p, b, static_cast<long long>(k),
+    // The workers' jobs entered: neither policy has unit hooks, so the pool counts no units here (the
+    // hooked policies' runs count them: the Leg A and elastic cases).
+    std::printf("[t21-rt] RealtimeSanitizer %s, %s, %s, P = %d: %d blocks, %lld samples, worker jobs %llu\n",
+                kRtsan ? "on" : "off", scene, wait_name<Wait>(), p, b, static_cast<long long>(k),
                 static_cast<unsigned long long>(pool.workers_sum(&pmtest::pool::Counts::jobs)));
   }
 }
@@ -691,16 +702,18 @@ void rtsan_check(const char* scene) {
 
 // Claim: from a nonblocking block function (begin_block, the jobs, end_block), the job path makes no
 // blocking call on any participant (RealtimeSanitizer, in the rtsan build: any such call aborts the
-// test; the pool's canary shows the workers' jobs are checked) at P = 1, 2 and 4 under SpinWait, on the
-// typical cut and the wired key, and its bits are the serial twin's. Method: test_pool.cpp's
+// test; the pool's canary shows the workers' jobs are checked) at P = 1, 2 and 4, on the typical cut under
+// SpinWait and under the real-time pool's TimedSpin and on the wired key under the latter, and its bits are
+// the serial twin's. Method: test_pool.cpp's
 // RealtimeSanitizer check with the scenes' jobs (PM_P3_JOBS blocks, 120 by default and 24 under
 // AddressSanitizer, of 1-4 jobs; more until every worker entered a job: [timing-dependent]).
 TEST_CASE(
     "t21 real time: RealtimeSanitizer, the typical cut and the wired key from a nonblocking block "
     "function, P = 1, 2 and 4",
     "[t21][rt][rtsan][tsan][timing-dependent]") {
-  rtsan_check<double>("typical");
-  rtsan_check<double>("wired_key");
+  rtsan_check<double, SpinWait>("typical");
+  rtsan_check<double, PoolTimedSpin>("typical");
+  rtsan_check<double, PoolTimedSpin>("wired_key");
 }
 
 // Claim: the same where P3.4's phases open, and for the other two assemblies: a split board
@@ -710,9 +723,9 @@ TEST_CASE(
     "t21 real time: RealtimeSanitizer, a split board, a chord and a damped key from a nonblocking block "
     "function, P = 1, 2 and 4",
     "[t21][rt][rtsan][tsan][timing-dependent]") {
-  rtsan_check<double>("typical_ranges");
-  rtsan_check<double>("top_chord_ff_5");
-  rtsan_check<double>("damped_key_84_k4");
+  rtsan_check<double, SpinWait>("typical_ranges");
+  rtsan_check<double, PoolTimedSpin>("top_chord_ff_5");
+  rtsan_check<double, PoolTimedSpin>("damped_key_84_k4");
 }
 
 // Claim: the same where P3.5's phases open, and for a job of several clusters: split strings (typical_split),
@@ -722,9 +735,9 @@ TEST_CASE(
     "t21 real time: RealtimeSanitizer, split strings, strings as units and a job of several clusters from a "
     "nonblocking block function, P = 1, 2 and 4",
     "[t21][rt][rtsan][tsan][timing-dependent]") {
-  rtsan_check<double>("typical_split");
-  rtsan_check<double>("chord_units");
-  rtsan_check<double>("chord_units+wired_key+damped_key_84_k4");
+  rtsan_check<double, PoolTimedSpin>("typical_split");
+  rtsan_check<double, SpinWait>("chord_units");
+  rtsan_check<double, PoolTimedSpin>("chord_units+wired_key+damped_key_84_k4");
 }
 
 namespace {
@@ -757,7 +770,7 @@ void elastic_check() {
   for (const Variant& v : variants)
     for (int p = 2; p <= top; p = kAddressSanitizer && p < top ? top : p + 1) {  // ASan: 2 and the top
       CandidateSpec c;
-      c.policy = Policy::elastic;
+      c.policy = runs % 2 == 0 ? Policy::elastic : Policy::elastic_timed;
       c.participants = p;
       c.seed = 4000U + static_cast<std::uint64_t>(p) * 17 + static_cast<std::uint64_t>(runs);
       c.serialize = v.serialize;
@@ -791,13 +804,13 @@ void elastic_check() {
 
 }  // namespace
 
-// Claim: the elastic controls and the straggler (7.4's elastic row) change no bit: on the typical
-// scene's TSan cut, under the hooked spin policy with every seeded control on (late, absent, stopped
-// and delayed workers, a perturbed claim order, stragglers), with the workers serialized beside the
-// caller, with the workers entering only once the caller is done (they find each job closed), and with
-// every worker held as a straggler in every job, at P = 2 .. max_spin_p: Leg A's lockstep gives 0
-// differences, no hang (the watchdog), and no straggler starts a unit of a job it was held in. Method:
-// run_lockstep, jobs and blocks drawn, double.
+// Claim: the elastic controls and the straggler (7.4's elastic row) change no bit: on the typical scene's
+// TSan cut, under the hooked spin policy and TimedSpin with the hooks, in turn, with every seeded control on
+// (late, absent, stopped and delayed workers, a perturbed claim order, stragglers), with the workers
+// serialized beside the caller, with the workers entering only once the caller is done (they find each job
+// closed), and with every worker held as a straggler in every job, at P = 2 .. max_spin_p: Leg A's lockstep
+// gives 0 differences, no hang (the watchdog), and no straggler starts a unit of a job it was held in.
+// Method: run_lockstep, jobs and blocks drawn, double.
 TEST_CASE("t21 elastic: the seeded controls and the straggler on the typical cut, the serial step's bits",
           "[t21][elastic][tsan]") {
   elastic_check<double>();
@@ -932,7 +945,9 @@ TEST_CASE(
 
   // 4. A re-prepare of the bound cluster (it quiesces, rebuilds the plan and the protocol's words): the
   //    twin prepared again too, and the jobs after it give its bits.
+  CHECK_FALSE(pool_b.quiesced());
   REQUIRE(cc.prepare() == Status::ok);
+  CHECK(pool_b.quiesced());
   REQUIRE(rc.prepare() == Status::ok);
   CHECK(cc.executor_bound());
   REQUIRE(job(pool_b, pm::samples_to_tick(cc.sample_time()), 3, true) == Status::ok);

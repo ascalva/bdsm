@@ -114,7 +114,7 @@
       "hidden": true,
       "output": { "outputOnFailure": true },
       "execution": { "jobs": 8, "noTestsAction": "error" },
-      "filter": { "exclude": { "label": "fuzz-full" } }
+      "filter": { "exclude": { "label": "fuzz-full|exit-matrix" } }
     },
     { "name": "dev", "inherits": "base-test", "configurePreset": "dev", "configuration": "RelWithDebInfo" },
     { "name": "release", "inherits": "base-test", "configurePreset": "release", "configuration": "Release" },
@@ -159,6 +159,15 @@
       "output": { "outputOnFailure": true },
       "execution": { "jobs": 4, "noTestsAction": "error" },
       "filter": { "include": { "label": "fuzz-full" } }
+    },
+    {
+      "name": "exit-matrix",
+      "description": "P3's exit (ADR-0003 9.1): T21's Leg A for every scene at every P, policy, precision and floating-point mode, one test at a time",
+      "configurePreset": "dev",
+      "configuration": "RelWithDebInfo",
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 1, "noTestsAction": "error" },
+      "filter": { "include": { "label": "exit-matrix" } }
     }
   ]
 }
