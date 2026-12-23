@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -3356,7 +3356,8 @@
+@@ -3547,7 +3547,8 @@
      if (ss.hidx >= 0) {
        double& eff = bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
                                static_cast<std::size_t>(ss.host_port)];

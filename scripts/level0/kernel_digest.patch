@@ -1,33 +1,33 @@
 --- a/core/include/pm/resonators/modal_bank.hpp
 +++ b/core/include/pm/resonators/modal_bank.hpp
-@@ -285,4 +285,5 @@
+@@ -369,4 +369,5 @@
  #include "pm/resonators/mode_kernels.hpp"
  #include "pm/rt/arena.hpp"
 +#include "pm/rt/kernel_digest.hpp"
  #include "pm/simd/simd.hpp"
  
-@@ -1278,4 +1279,6 @@
+@@ -1654,4 +1655,6 @@
      for (int a = 0; a < P; ++a)
        flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
 +    PM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, static_cast<std::size_t>(n_), q_, v_, dv_, flow_free_.data(), P, out,
 +                          P, nullptr, 0);
    }
  
-@@ -1315,4 +1318,6 @@
+@@ -1691,4 +1694,6 @@
                                                wp, e, half_T_, out, addr);
      for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];
 +    PM_KERNEL_DIGEST_FOLD(4, std::size_t{0}, static_cast<std::size_t>(n_), q_, v_, dv_, flow_end_.data(), P, &diss,
 +                          1, nullptr, 0);
      return diss;
    }
-@@ -1465,4 +1470,6 @@
+@@ -1951,4 +1956,6 @@
      multi_dot(dv_.data(), flow_free_.data());
      for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) flow_free_[a] += flow_now_[a];
 +    PM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
 +                          flow_free_.data(), p_, flow_now_.data(), p_, nullptr, 0);
    }
  
-@@ -1475,4 +1482,6 @@
+@@ -1961,4 +1968,6 @@
                                               diss_.data(), half_T_);
      multi_dot(v_.data(), flow_end_.data());
 +    PM_KERNEL_DIGEST_FOLD(6, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
@@ -36,13 +36,13 @@
    }
 --- a/core/include/pm/resonators/string_layout.hpp
 +++ b/core/include/pm/resonators/string_layout.hpp
-@@ -182,4 +182,5 @@
+@@ -261,4 +261,5 @@
  #include "pm/resonators/mode_kernels.hpp"
  #include "pm/rt/arena.hpp"
 +#include "pm/rt/kernel_digest.hpp"
  
  namespace pm {
-@@ -498,4 +499,12 @@
+@@ -606,4 +607,12 @@
          for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
        }
 +      PM_KERNEL_DIGEST_FOLD(1, std::size_t{0}, static_cast<std::size_t>(modes_[g]),
@@ -55,8 +55,8 @@
 +                             ModeColumn<T>(block(g) + column_at(P, kV), block_stride(P), block_modes(P)));
        // 4. The string's free hybrid terms (R0, ftilde: as hybrid_free computes them), an engaged
        //    dashpot's terms when the caller's step runs them, then the caller's callback.
-@@ -662,4 +671,12 @@
-         fresh_[g] = 1;
+@@ -770,4 +779,12 @@
+         fresh_[g] = kNextFree | kUntouched;
        }
 +      PM_KERNEL_DIGEST_FOLD(2, std::size_t{0}, static_cast<std::size_t>(modes_[g]),
 +                            ModeColumn<T>(block(g) + column_at(P, kQ), block_stride(P), block_modes(P)),
