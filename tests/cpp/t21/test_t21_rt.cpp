@@ -59,6 +59,7 @@
 #include "pm/rt/sync.hpp"
 
 #include "cluster_job_fixture.hpp"
+#include "coverage_loop.hpp"
 #include "rt_probe.hpp"
 #include "t21/candidates.hpp"
 #include "t21/driver.hpp"
@@ -664,7 +665,8 @@ void rtsan_check(const char* scene) {
     };
     {
       pmtest::Watchdog wd("T21's RealtimeSanitizer check", [&pool](std::FILE* f) { pool.dump(f); });
-      for (; b < blocks || (b < 20 * blocks && !workers_ran()); ++b) {
+      const pmtest::CoverageLoop loop(blocks);
+      for (; loop.more(b, workers_ran); ++b) {
         // The block's jobs, planned outside the block function: each within the samples left in its tick.
         const int jobs = 1 + static_cast<int>(rng() % 4U);
         int left = s.to_tick();
