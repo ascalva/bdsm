@@ -191,6 +191,7 @@ class LoneExecutor final : public pm::rt::Executor {
     if (s != pm::Status::ok) return s;
     if (running_) return pm::Status::not_ready;  // R12
     ++generation_;
+    last_participants_ = participants;
     running_ = true;
     job.fn(pm::rt::JobCall{job.ctx, nullptr, generation_, job.fp_control, 0, participants, job.kind});
     running_ = false;
@@ -205,6 +206,8 @@ class LoneExecutor final : public pm::rt::Executor {
   [[nodiscard]] int quiesces() const noexcept { return quiesces_; }
   /// Jobs run so far (the last generation).
   [[nodiscard]] std::uint64_t jobs() const noexcept { return generation_; }
+  /// The cap the last job came with; 0 before the first.
+  [[nodiscard]] int last_participants() const noexcept { return last_participants_; }
   /// From here on, each quiesce() records `arena`'s used bytes (Arena::used()), the first 16 kept;
   /// the records so far are dropped. nullptr: none recorded (the records kept until the next watch).
   void watch(const pm::Arena* arena) noexcept {
@@ -226,6 +229,7 @@ class LoneExecutor final : public pm::rt::Executor {
   const int max_;
   pm::rt::BlockGate gate_;
   std::uint64_t generation_ = 0;
+  int last_participants_ = 0;
   int quiesces_ = 0;
   bool running_ = false;
   const pm::Arena* watched_ = nullptr;            ///< the arena watch() names, or none
