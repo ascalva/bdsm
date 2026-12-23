@@ -477,6 +477,15 @@ class TestPool final : public pm::rt::Executor {
   }
 
   // ---- For the tests ----
+  /// Every job published so far is retired and no worker is inside one: what quiesce() leaves, until the
+  /// next job. A test's check that a call which rebuilds what the jobs read quiesced the pool first.
+  /// Between jobs, on the caller's thread.
+  [[nodiscard]] bool quiesced() const noexcept {
+    if (shared_.floor.load(std::memory_order_seq_cst) < slots_.generation()) return false;
+    for (int w = 1; w <= workers_; ++w)
+      if (state_[static_cast<std::size_t>(w)].inside.load(std::memory_order_seq_cst) != 0) return false;
+    return true;
+  }
   [[nodiscard]] int workers() const noexcept { return workers_; }
   /// Participant p's counts and record (0: the caller).
   [[nodiscard]] const Counts& counts(int p) const noexcept {

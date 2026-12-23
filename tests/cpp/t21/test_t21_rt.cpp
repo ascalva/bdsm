@@ -945,7 +945,9 @@ TEST_CASE(
 
   // 4. A re-prepare of the bound cluster (it quiesces, rebuilds the plan and the protocol's words): the
   //    twin prepared again too, and the jobs after it give its bits.
+  CHECK_FALSE(pool_b.quiesced());
   REQUIRE(cc.prepare() == Status::ok);
+  CHECK(pool_b.quiesced());
   REQUIRE(rc.prepare() == Status::ok);
   CHECK(cc.executor_bound());
   REQUIRE(job(pool_b, pm::samples_to_tick(cc.sample_time()), 3, true) == Status::ok);
