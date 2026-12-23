@@ -621,6 +621,10 @@ bool phases(const Settings& s, Loads& loads) {
   std::vector<int> participants;
   for (const int p : s.participants)
     if (p > 0) participants.push_back(p);
+  if (participants.empty()) {  // the serial step has no phases: --participants 0 alone leaves nothing to time
+    std::fprintf(stderr, "pm_threads: phases needs a number of participants above 0\n");
+    return false;
+  }
   const int most = std::min(participants.back(), cores().topology().usable_cpus);
   if (!probes_keep_the_bits<T>("proxy_8_pedal", most) || !probes_keep_the_bits<T>("wired_key", most))
     return false;
