@@ -32,9 +32,15 @@ the engine takes such things in, once for both families.
 **What it costs.** Nothing for the piano: none of its notes changes. The costs per instrument are in the sections;
 what does not fit a live kit is rendered offline, as you decided for the board.
 
-**What I ask you** (section 12): whether the rules may go in, and, one by one, the six that change something you have
-approved: the contact laws, how many contacts are solved, what a port promises, DESIGN.md's sentence on delays, the
-way levels are set, and the test for accuracy. I recommend yes to all.
+**What I ask you** (section 12). Three questions are yours, because they touch what the parts of the engine promise
+each other, the way modes are set, and your own condition on accuracy:
+
+1. May drums and winds bring new kinds of contact, ports whose numbers change at every sample, and sound that arrives
+   after its real travel time? The piano keeps its contacts and ports as they are.
+2. May the levels of broad resonances be set together, once, when the plan is made?
+3. May accuracy be judged on the average of at least forty runs instead of on one?
+
+I recommend yes to all three. Two minor questions follow in section 12.
 
 ## 2. New kinds of contact
 
@@ -430,7 +436,7 @@ change must have no more failed iterations than the computation it replaces, as 
 
 | Need | Rule here | Decided in |
 | --- | --- | --- |
-| How many modes | every one to 0.45 of the sample rate, for heads and cymbals as for the board; bores as many as their fit needs (72 to 160 for woodwinds, 24 to 48 for brass). What does not fit live is rendered offline | this ADR, question 1 |
+| How many modes | every one to 0.45 of the sample rate, for heads and cymbals as for the board; bores as many as their fit needs (72 to 160 for woodwinds, 24 to 48 for brass). What does not fit live is rendered offline | this ADR, question 4 |
 | Heads, strings and cymbals that stretch at loud notes | one energy-exact force for all; tuning moves the tension, the stretch comes on top | ADR-0006, ADR-0009 |
 | Small steps | by ADR-0002 6's pattern, for any system: the modes are made for the small step from the start, take their $K$ steps at once while nothing touches them, and never change their rate while they sound. Metal on metal needs 5 to 10 (survey), a bow and a beating reed 4 to 8 (2.2, 2.3) | M7, M8, M9 |
 | The brass's steepening waves, the flute's jet | the jet is an exciter with a real delay (section 4); the steepening is M9's spike | M9 |
@@ -496,52 +502,52 @@ reference, the other scenes, the quantities and the count of failed iterations s
 
 ## 12. Questions
 
-**1. May the seven rules go in as the common ground of M7 and M9,** with every mode to the top of the band for heads
-and cymbals, and offline what does not fit? *Recommended:* yes. The six that touch something you have approved
-follow; each can be refused by itself.
+### Three for you
 
-**2. New contacts.** May valve, narrow opening, friction and moving wall stand beside the felt law, with friction
-staying in its state where two are possible?
-- (a) *Recommended:* yes.
-- (b) Only when M7 and M9 come. Then each brings its own form.
+**1. Contacts and ports.** May drums and winds bring three things that the contract of the piano's parts does not
+know? Each can be refused by itself.
 
-**3. Many contacts.** May more than some thirty contacts be solved group by group, in place of the joint Newton that
-you accepted with ADR-0001?
-- (a) *Recommended:* yes, to the same tolerance, with the same check of every force if a sample does not arrive.
-- (b) No, the joint Newton for all. The same sound; a rendered snare takes 4 to 7 times as long on average in this
-  part, and far more at a loud stroke.
+| | Without it |
+| --- | --- |
+| *New contacts* beside the felt: a valve, a narrow opening, friction, a moving wall; friction stays in its state where two are possible (section 2) | each instrument brings its own form when it comes |
+| *Ports that change at every sample,* in small systems and where a contact wanders (section 3) | legato moves in steps of 32 samples; brushes and sliding fingers do not exist |
+| *Real delays,* exactly as long as sound needs between bodies or a disturbance along a jet; the kit's shared air resonator goes (section 4) | the resonator makes all drums one system, and each hears the others at once and all alike; the flute has no jet |
 
-**4. Ports.** May a port's promise be loosened in small systems and for contacts that wander?
-- (a) *Recommended:* yes. The piano's ports keep theirs.
-- (b) No. Then legato moves in steps of 32 samples, and brushes and sliding fingers do not exist.
+- (a) *Recommended:* yes to all three.
+- (b) Yes, but without some of them.
 
-**5. Delays.** May DESIGN.md allow a delay that the physics has, and may the kit's shared air resonator go?
-- (a) *Recommended:* yes.
-- (b) Keep the resonator, as a cheaper kit: all drums become one system, and each hears the others at once and all
-  alike.
-
-**6. Levels.** May tables of broad modes have their levels fitted together?
-- (a) *Recommended:* yes, once, when the plan is made.
+**2. Levels.** May tables of broad modes have their levels fitted together (section 5)?
+- (a) *Recommended:* yes, once, when the plan is made. The poles stay as they are.
 - (b) Peak by peak with the lump of air set right: simpler, and for most bores as good up to 10 kHz. Above that a
   plain tube is 0.3 to 1.8 dB off on the mean, a saxophone 10 and a trumpet 7, the trumpet 2 from 5 kHz on
   (`../review2b/hybrid.out`). For some bores with a chamber at the reed it is not passive, a small mouthpiece or an
   oboe's staple for instance; these would need the fit all the same.
 
-**7. Accuracy.** May the test of ADR-0003 2.1 judge the average over at least forty runs, in windows and over the
-whole run, instead of one run? It is your condition of 2026-12-07 that it carries out.
+**3. Accuracy.** May the test of ADR-0003 2.1 judge the average over at least forty runs, in windows and over the
+whole run, instead of one run (section 7)? It is your condition of 2026-12-07 that it carries out.
 - (a) *Recommended:* yes, for every scene.
 - (b) Only where the motion is chaotic. Elsewhere today's test stays, and most changes that are just as good are
   turned away.
 - (c) No: chaotic parts never change their arithmetic.
+
+### Two minor ones
+
+**4. Common ground.** May the seven rules be what M7 and M9 build on, with every mode to the top of the band for
+heads and cymbals, and offline what does not fit? *Recommended:* yes; it is what you decided for the board.
+
+**5. Many contacts.** May more than some thirty contacts be solved group by group, in place of ADR-0001's joint
+Newton (section 6)?
+- (a) *Recommended:* yes, to the same tolerance, with the same check of every force if a sample does not arrive.
+- (b) No, the joint Newton for all. The same sound; a rendered snare takes 4 to 7 times as long on average in this
+  part, and far more at a loud stroke.
 
 Decided here, cheap to change later: at most 8 small steps live; thirty contacts as the number from which they are
 solved in groups; forty runs, a ratio of 1.1, five times the largest, windows of 1 and 20 milliseconds; the size and
 the place of the ball of air, 0.275 and 0.62 of the head's radius; a quarter tone, upward, as the farthest a voice
 may lie from the pitch of its fit.
 
-The memo of December 13 asked eleven questions. Its 1 was answered before P3. Its 2 is question 7 here, 4 and 5 are
-question 5, 6 is question 2, 7 is question 4, 8 is question 6, 9 is in question 1, 10 is M9's, 11 is question 3. Its
-3 belongs to ADR-0006.
+The memo of December 13 asked eleven questions. Its 1 was answered before P3. Its 2 is question 3 here; 4, 5, 6 and 7
+are in question 1; 8 is question 2, 9 is in question 4, 10 is M9's, 11 is question 5. Its 3 belongs to ADR-0006.
 
 ## 13. Options not taken
 
