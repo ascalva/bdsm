@@ -369,6 +369,9 @@ Totals check_identity(const char* what, int p, const Drive& d, const PoolTiming&
   return totals;
 }
 
+/// How long a job of check_g1 waits for its workers [s].
+constexpr double kG1LimitS = kTsan ? 60.0 : 10.0;
+
 /// G1 on `pool` (max_participants() participants, its workers started): for every cap c, in a block at
 /// the maximum, every participant below c runs the job with call.participants == c, its own record as
 /// wait_ctx, and the generation run() published; no worker at or above c enters it. Then a job at the
@@ -379,7 +382,6 @@ void check_g1(const char* what, Pool& pool) {
   Deadline deadline;
   ArrivalProbe g;
   g.deadline = &deadline;
-  const double limit_s = kTsan ? 60.0 : 10.0;
   pmtest::Watchdog wd = guard(what, pool);
   std::uint64_t block = 0;
   for (int round = 0; round < 3; ++round) {
@@ -388,7 +390,7 @@ void check_g1(const char* what, Pool& pool) {
       g.clear();
       g.wait_for_workers = true;
       REQUIRE(pool.begin_block(block++, top) == Status::ok);
-      g.epoch = deadline.arm(limit_s);
+      g.epoch = deadline.arm(kG1LimitS);
       REQUIRE(pool.run(pm::rt::Job{&pmtest::block_pool::arrival_job, &g}, c) == Status::ok);
       const std::uint64_t gen = pool.published();
       pool.end_block();
@@ -751,16 +753,22 @@ TEST_CASE(
 // arrival missing, the deadline passed) or hand it the smaller cap. The rest rule is held off (rest_after
 // 60 s), so that every admitted worker joins each block, and each job waits up to 10 s (60 s under
 // ThreadSanitizer) for its workers: margins, not measurements (here every worker arrives within the
-// job's spin).
+// job's spin). The workers spin in a block for as long as that, so that none has parked early when its job
+// comes. With the pools' own spin caps, a caller that loses its core between begin_block and run() can come
+// too late: the spin pool's workers have left for good, and one of the offline pool's that parks just as
+// run() looks for parked ones sleeps through this job, as the pool documents (PR #33's float job on 4
+// vCPUs: 5 of 6 came; with a caller 2 ms late on purpose, in 16 of 8,000 blocks on an M2 Pro, 2026-12-22).
 TEST_CASE("block pool: every participant's JobCall carries the cap run() was given, at every cap",
           "[pool][block_pool][g1][W5][tsan]") {
+  PoolTiming timing = no_rest();
+  timing.spin_cap_s = kG1LimitS;
   {
-    SpinPool pool(max_spin_p(), no_rest(spin_timing()));
+    SpinPool pool(max_spin_p(), timing);
     REQUIRE(pool.start(WorkerSetup{}, pool.max_participants() - 1) == Status::ok);
     check_g1("G1, BlockPool<SpinWait>", pool);
   }
   {
-    OfflinePool pool(max_p(), no_rest());
+    OfflinePool pool(max_p(), timing);
     REQUIRE(pool.start(WorkerSetup{}, pool.max_participants() - 1) == Status::ok);
     check_g1("G1, OfflinePool", pool);
   }
@@ -1227,12 +1235,12 @@ constexpr double kShortAbsentShare = 0.05;
 /// sat out the rest of such a block slept in the kernel, yet was counted as not blocking and retried, so
 /// each worker sat out every other block and begin_block woke a sleeping worker in nearly every block (the
 /// P6.1 check's finding). Checks: per worker, rests that blocked, at least one where the worker must rest
-/// (not where the pool's threads fill the cores, nor where the workers missed more than kShortAbsentShare of
-/// their blocks, a loaded machine: there one with none is reported; the mutant W4, no rest, is the
-/// back-to-back case's) and at most one per rest_after (a rest that blocked restarts the rule's clock); on
-/// Linux, a sleep behind every rest that blocked; the workers' blocks sat out to rest and the rests retried,
-/// each at most kShortRestedShare and kShortRetryShare of the workers' blocks; the process's context
-/// switches over the run (process_switches: a worker's sleep and wake are one) at most
+/// (not in a slow build, nor where the pool's threads fill the cores, nor where the workers missed more than
+/// kShortAbsentShare of their blocks, a loaded machine: there one with none is reported; the mutant W4, no
+/// rest, is the back-to-back case's) and at most one per rest_after (a rest that blocked restarts the
+/// rule's clock); on Linux, a sleep behind every rest that blocked; the workers' blocks sat out to rest and
+/// the rests retried, each at most kShortRestedShare and kShortRetryShare of the workers' blocks; the
+/// process's context switches over the run (process_switches: a worker's sleep and wake are one) at most
 /// kShortSwitchShare of them, so most blocks wake no sleeping worker, and at least the rests that blocked,
 /// each a sleep the kernel saw. Reported: the shares joined, absent and rested, the blocks with a rest,
 /// begin_block's median time, and the counts.
@@ -1287,13 +1295,15 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   // Where a worker may never need a rest here: wherever it loses its core often enough that its parks
   // block, as where the pool's threads fill the cores (main's CI run at 224bb9d, the 3-vCPU macOS runner at
   // P = 3: OfflinePool's workers absent from 24% of the blocks, worker 2 with 62,067 joins and no rest or
-  // retry) or other programs do (P = 4 on 12 busy cores: absent from 22%, no rest). There a worker with
-  // none is reported, not failed; the bounds below still hold. The mutant W4 (no rest) is the back-to-back
-  // case's, which checks the rule by its own measure. Linux was exempt too until P6.2, when a park that
-  // yielded in libstdc++'s wait for rest_min counted as blocking (PR #20's first CI run: two workers of
-  // three with none); now its parks block only if the futex says they slept (block_pool.hpp's overview,
-  // "Why Linux parks on the futex itself").
-  const bool rest_optional = p >= cores() || share(absent) > kShortAbsentShare;
+  // retry) or other programs do (P = 4 on 12 busy cores: absent from 22%, no rest), and in a slow build,
+  // whose caller takes longer between two blocks than a park polls (kShortSwitchShare; ThreadSanitizer at
+  // P = 4 on an M2 Pro: 5 to 29 rests of the three workers in 2 s, and in 2 runs of 10 a worker with none,
+  // 2026-12-22). There a worker with none is reported, not failed; the bounds below still hold. The mutant
+  // W4 (no rest) is the back-to-back case's, which checks the rule by its own measure. Linux was exempt too
+  // until P6.2, when a park that yielded in libstdc++'s wait for rest_min counted as blocking (PR #20's
+  // first CI run: two workers of three with none); now its parks block only if the futex says they slept
+  // (block_pool.hpp's overview, "Why Linux parks on the futex itself").
+  const bool rest_optional = kSlow != 1.0 || p >= cores() || share(absent) > kShortAbsentShare;
   for (int w = 1; w < p; ++w) {
     const WorkerCounts c = pool.worker_counts(w);
     INFO("worker " << w << ": joins " << c.joins << ", rests " << c.rests << ", retries " << c.rest_retries

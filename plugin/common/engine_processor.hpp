@@ -1,41 +1,91 @@
 #pragma once
-// EngineProcessor: the processor every PM plugin derives from, the C++ half of the plugin
-// template (cmake/PmPlugin.cmake is the CMake half). It only translates, as DESIGN.md asks
-// ("Plugin shell and hosts"): host parameters and MIDI go into the engine facade's event
-// queue (pm/engine/engine.hpp), the facade renders into the buses, and no plugin code
-// touches a sample.
+// -- Plugin / Engine processor: the processor every PM plug-in is, between a host and an engine ------------
+// OBJECT:    EngineProcessor, a juce::AudioProcessor over an engine (pm/engine/engine.hpp) and the threads
+//            that run its jobs (worker_pool.hpp): the C++ half of the plug-in template (cmake/PmPlugin.cmake
+//            is the CMake half); PluginInfo, what a plug-in tells it about itself; Processor<EngineT>, the
+//            processor with its engine and its pool in it, which a plug-in instantiates.
+// INVARIANT: it only translates: no plug-in code touches a sample; processBlock() allocates nothing, takes no
+//            lock and makes no system call but those of ADR-0003 5.8 (one wake of the workers per block of
+//            the engine; a render's pool may make a second); a loaded state only sets host parameters; the
+//            pool is built before the engine whose jobs run on it and goes after it.
+// ENFORCED:  test: tests/plugin (test_plugin.cpp: parameters, buses, MIDI, state; test_plugin_pool.cpp: the
+//            threads, the settings and the reports; test_plugin_realtime.cpp: every thread's allocations and
+//            system calls in a block); RealtimeSanitizer in CI's plugins-rtsan job.
+// SEE:       DESIGN.md "Plugin shell and hosts" and "Host automation"; ADR-0003 5.4 to 5.6 (the threads);
+//            state.hpp (the state); juce_workgroup_traits.hpp (the host's workgroups).
 //
-//   host parameters  one per exposed entry of the engine's parameter table, under the entry's
-//                    stable ID and version hint (juce::ParameterID); reserved entries get none
-//   MIDI             raw MIDI 1.0 messages with their sample offsets (Engine::push_midi), so
-//                    the control layer can take over the decoding without a plugin change
-//   buses            stereo output; an optional stereo sidechain input, disabled by default
-//                    (spec map B28), passed to the engine as its sidechain; VST3 hosts see
-//                    it as an auxiliary (sidechain) bus, kAux, as there is no main input
-//   state            JSON, schema-versioned, with migrations (state.hpp, spec map B27)
+// What goes where:
 //
-// Threads. The engine is used only by prepareToPlay(), releaseResources() and reset(), which
-// hosts never call while processBlock() runs, and by processBlock() itself. Host parameters
-// are JUCE's atomic parameter objects: processBlock() reads each once per block and pushes
-// the changed ones at offset 0 (host automation applies per block and the engine smooths it;
-// DESIGN.md "Host automation"). Loading a state only sets host parameters (it never changes
-// topology at M3), so hosts may load and save state from any thread while audio runs.
+//   host parameters  one per exposed entry of the engine's parameter table, under the entry's stable ID and
+//                    version hint (juce::ParameterID); reserved entries get none
+//   MIDI             raw MIDI 1.0 messages with their sample offsets (Engine::push_midi), so that the
+//                    control layer can take over the decoding without a plug-in change
+//   buses            stereo output; an optional stereo sidechain input, disabled by default, passed to the
+//                    engine as its sidechain; VST3 hosts see it as an auxiliary bus, as there is no main
+//                    input
+//   state            JSON, schema-versioned, with migrations (state.hpp)
+//   threads          the host's prepares, releases and blocks go to a WorkerPool, which says how many
+//                    participants each block of the engine may have; a timer on the message thread keeps
+//                    its watch over the calling thread's class
 //
-// Real time: processBlock() allocates nothing, takes no lock and makes no system call.
-// tests/plugin checks it with an allocation hook and, in the rtsan build, RealtimeSanitizer.
+// Whose thread is whose. A host does not prepare, release or reset an instance while a block of it runs: that
+// is its part of the bargain. JUCE's wrappers pass a call on that breaks it, so prepareToPlay() and
+// releaseResources() suspend the processing: they wait for a block that runs, and the wrappers play silence
+// until they are done. Host parameters are JUCE's atomic objects: processBlock() reads each once per block
+// and pushes the changed ones at offset 0 (host automation applies per block and the engine smooths it). So a
+// host may load and save state from any thread while audio runs.
+//
+// The thread settings (thread_settings.hpp) are read at each prepare that is not on a real-time thread, from
+// the environment and from a file of the user's, which the plug-in never writes:
+//
+//   macOS   ~/Library/Application Support/<company>/<plug-in>.settings
+//           (in a host that macOS keeps in a sandbox, ~ is the host's own container)
+//   Linux   ~/.config/<company>/<plug-in>.settings
+//
+// The file is JUCE's PropertiesFile: <PROPERTIES><VALUE name="threads" val="4"/></PROPERTIES>. The editor
+// that will set it comes later; until then a user makes the folder and the file by hand. The entry
+// threads_read says when `threads` is read, the other two, test_pool and pool_report, are for tests. What
+// cannot be understood is passed over, and the log names it: JUCE's logger, which writes to the standard
+// error output unless someone sets another.
+//
+// The timer. After a prepare it runs 50 times a second until a block has shown who calls, so that the workers
+// are matched within a few blocks, and twice a second from then on. A host that never runs its message loop
+// never fires it: its blocks on the real-time pool stay on one thread, with the same samples, and nothing
+// reaches the log. The offline pool's workers need no timer.
+//
+// The setting read live (threads_read = live). The timer then looks at the file as well, about twice a
+// second, and if its text has changed gives the pool the user's new choice, which holds from the next block
+// on. Only `threads` is taken from it; the rest waits for the next prepare. The whole text is compared, not
+// the file's date: JUCE knows that to a second only, in which a file may change twice. A file that cannot be
+// read may be one that is being written: it changes nothing, and the log names it if it is still the same at
+// the next look.
+//
+// JUCE's stopTimer() does not wait for a callback that is running, and a host may release or delete an
+// instance on another thread than the message thread. So the timer is an object of its own (Watch): its
+// callback holds a lock, under which the instance starts it, stops it and at the end lets go of it. A
+// callback may even be about to begin when the instance goes, so on another thread the instance leaves the
+// timer to the message thread to delete.
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_data_structures/juce_data_structures.h>
+#include <juce_events/juce_events.h>
 
+#include "pm/config.hpp"
 #include "pm/engine/engine.hpp"
 #include "pm/engine/params.hpp"
 
+#include "juce_workgroup_traits.hpp"
 #include "state.hpp"
+#include "thread_settings.hpp"
+#include "worker_pool.hpp"
 
 namespace pm::plugin {
 
@@ -44,22 +94,30 @@ struct PluginInfo {
   std::string_view state_schema;  ///< the current state schema, e.g. "pm-piano-state/1"
   std::string_view scene;         ///< the built-in scene a state names
   bool sidechain = true;          ///< declare input bus 0, a stereo sidechain, disabled by default
+  /// The prefix of its environment variables: "PM_PIANO" for PM_PIANO_THREADS and the rest. Empty: it reads
+  /// none.
+  std::string_view environment = {};
   std::span<const StateMigration> migrations = {};  ///< older schemas to the current one
 };
 
+/// The threads of an instance: a pool whose workers follow the host's workgroups.
+using PluginPool = WorkerPool<PluginGroups>;
+
+/// The processor (the overview). A plug-in is a Processor<EngineT>, below; hosts hold it by juce's base.
 class EngineProcessor : public juce::AudioProcessor {
  public:
   EngineProcessor(const EngineProcessor&) = delete;
   EngineProcessor& operator=(const EngineProcessor&) = delete;
   EngineProcessor(EngineProcessor&&) = delete;
   EngineProcessor& operator=(EngineProcessor&&) = delete;
-  ~EngineProcessor() override = default;
+  ~EngineProcessor() override;
 
-  // juce::AudioProcessor
+  // -- juce::AudioProcessor ---------------------------------------------------------------------------------
   const juce::String getName() const override;  // NOLINT(readability-const-return-type): JUCE's signature
   void prepareToPlay(double sample_rate_hz, int max_block) override;
-  void releaseResources() override {}
+  void releaseResources() override;
   void reset() override;
+  void audioWorkgroupContextChanged(const juce::AudioWorkgroup& workgroup) override;
   bool isBusesLayoutSupported(const BusesLayout& layout) const override;
   void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
   void processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
@@ -95,11 +153,39 @@ class EngineProcessor : public juce::AudioProcessor {
   [[nodiscard]] const pm::engine::Engine& engine() const noexcept { return engine_; }
   [[nodiscard]] const PluginInfo& info() const noexcept { return info_; }
 
+  // -- The threads ------------------------------------------------------------------------------------------
+
+  /// What the timer does: the watch over the caller's class, the retired workgroups released, the settings
+  /// looked at if they are read live, and the log told of what has changed. On the message thread. True if a
+  /// block has been called since the prepare, by a thread that still lives.
+  bool watch_threads();
+  /// The instance's threads now. Any thread but the audio thread.
+  [[nodiscard]] PoolReport thread_report() const { return pool_.report(); }
+  /// The settings read live are looked at no sooner than this after the last time [ms]: at each beat of the
+  /// slow timer, and at one in twenty of the fast one's.
+  static constexpr int kLookMs = 400;
+  /// Reads the thread settings from `file` instead of the user's, from the next prepare on, with `look_ms` in
+  /// kLookMs' place (tests).
+  void set_settings_file(const juce::File& file, int look_ms = kLookMs) {
+    settings_file_ = file;
+    look_ms_ = static_cast<juce::uint32>(look_ms);
+  }
+  /// The timer's period now [ms]; 0: it does not run (tests).
+  [[nodiscard]] int watch_period_ms() const noexcept;
+  /// Where the user's settings are.
+  [[nodiscard]] static juce::PropertiesFile::Options settings_options();
+
  protected:
-  /// `engine` must outlive the processor (Processor<EngineT> below arranges it).
-  EngineProcessor(pm::engine::Engine& engine_ref, const PluginInfo& plugin_info);
+  /// `engine_ref` and `pool_ref` must outlive the processor (Processor<EngineT> below arranges it).
+  EngineProcessor(pm::engine::Engine& engine_ref, PluginPool& pool_ref, const PluginInfo& plugin_info);
+
+  /// Binds the concrete engine's jobs to the pool it was just prepared for. Only the concrete type can: a job
+  /// is compiled for its pool's way of waiting, which the pool's own type names.
+  virtual Status bind_engine(PluginPool::Realtime& pool) noexcept = 0;
+  virtual Status bind_engine(PluginPool::Offline& pool) noexcept = 0;
 
  private:
+  /// A host parameter, the engine's entry it stands for, and what the engine was last told.
   struct HostParam {
     const pm::engine::ParamSpec* spec = nullptr;
     int index = -1;                               // into engine_.params()
@@ -109,11 +195,19 @@ class EngineProcessor : public juce::AudioProcessor {
     juce::AudioParameterChoice* as_choice = nullptr;
     float sent = 0.0F;  ///< the value last handed to the engine (audio thread and prepare only)
   };
+  /// A block's channels; null: the host gave none.
   struct Channels {
     const float* in_l = nullptr;
     const float* in_r = nullptr;
     float* out_l = nullptr;
     float* out_r = nullptr;
+  };
+  /// The timer (the overview): it calls watch() for as long as the instance is there.
+  struct Watch final : juce::Timer {
+    explicit Watch(EngineProcessor& p) noexcept : owner(&p) {}
+    void timerCallback() override;
+    std::mutex mutex;        ///< held by a callback, and by the instance as it starts, stops or lets go
+    EngineProcessor* owner;  ///< null: the instance has gone
   };
   /// No main audio input: input bus 0, when there is one, is the sidechain, so JUCE's VST3
   /// wrapper declares it kAux (the VST3 SDK's sidechain bus type), not kMain.
@@ -124,30 +218,73 @@ class EngineProcessor : public juce::AudioProcessor {
   [[nodiscard]] static BusesProperties buses_for(const PluginInfo& plugin_info);
   [[nodiscard]] static float plain_value(const HostParam& h) noexcept;
   void push_changed_params() noexcept;
+  /// One call of the engine, samples [from, to) of the host's block, with the participants the pool gives it.
   void render(const Channels& io, int from, int to) noexcept;
+  /// watch_threads(), the timer's lock held.
+  bool watch();
+  /// The file of the thread settings, and the text of one of the environment's variables ("_THREADS").
+  [[nodiscard]] juce::File settings_path() const;
+  [[nodiscard]] std::string environment(const char* what) const;
+  /// The thread settings now, from the environment and the file.
+  [[nodiscard]] ThreadSettings read_settings() const;
+  /// The settings read live (the overview): what this look could not make sense of, for the log.
+  std::string look_at_settings();
 
-  pm::engine::Engine& engine_;
-  const PluginInfo info_;
-  std::vector<HostParam> host_params_;  ///< filled by the constructor, never resized after
-  mutable std::mutex meta_mutex_;       ///< state threads only; the audio thread never takes it
-  juce::var meta_;                      ///< the "meta" object of the last loaded state
+  pm::engine::Engine& engine_;                                     ///< Processor<EngineT>'s engine
+  PluginPool& pool_;                                               ///< and its pool
+  std::optional<juce::File> settings_file_;                        ///< set_settings_file(); none: the user's
+  std::shared_ptr<Watch> watch_ = std::make_shared<Watch>(*this);  ///< the timer
+  // Under the timer's lock: the message thread's, but for a prepare, which may be another's.
+  PoolReport told_;                       ///< the report the log last spoke of
+  bool live_ = false;                     ///< the last prepare's settings are read live
+  juce::String seen_text_;                ///< the file, as the instance last acted on it
+  std::optional<juce::String> odd_text_;  ///< and as it was at the last look, if it could not be read then
+  juce::uint32 looked_ms_ = 0;            ///< when that was
+  juce::uint32 look_ms_ = kLookMs;        ///< and how long until the next one: set_settings_file()
+  const PluginInfo info_;                 ///< what the plug-in says of itself
+  std::vector<HostParam> host_params_;    ///< filled by the constructor, never resized after
+  mutable std::mutex meta_mutex_;         ///< state threads only; the audio thread never takes it
+  juce::var meta_;                        ///< the "meta" object of the last loaded state
   Vst3Extensions vst3_extensions_;
 };
 
-/// Holds the concrete engine as Processor's first base, so it is built before EngineProcessor
-/// (which reads its parameter table) and destroyed after it. Engine's destructor is protected
-/// and non-virtual: an engine is always owned by its concrete type.
-template <class EngineT>
-struct EngineStorage {
-  EngineT stored_engine{};
+/// Holds the pool as Processor's first base: built before the engine, whose jobs are bound to it, and gone
+/// after it (an engine's jobs wait for the pool's workers as they go).
+struct PoolStorage {
+  PluginPool stored_pool{};  ///< the pool
 };
 
-/// The processor a plugin target instantiates: EngineProcessor over an engine of type EngineT.
+/// Holds the concrete engine as Processor's second base, so that it is built before EngineProcessor (which
+/// reads its parameter table) and destroyed after it. Engine's destructor is protected and non-virtual: an
+/// engine is always owned by its concrete type.
 template <class EngineT>
-class Processor final : private EngineStorage<EngineT>, public EngineProcessor {
+struct EngineStorage {
+  EngineT stored_engine{};  ///< the engine
+};
+
+/// The processor a plugin target instantiates: EngineProcessor over an engine of type EngineT, which has a
+/// bind_executor<Wait>(executor) for its jobs (as StubPiano does).
+template <class EngineT>
+class Processor final : private PoolStorage, private EngineStorage<EngineT>, public EngineProcessor {
  public:
   explicit Processor(const PluginInfo& plugin_info)
-      : EngineStorage<EngineT>{}, EngineProcessor(this->stored_engine, plugin_info) {}
+      : PoolStorage{},
+        EngineStorage<EngineT>{},
+        EngineProcessor(this->stored_engine, this->stored_pool, plugin_info) {}
+
+  /// The engine itself, for tests.
+  [[nodiscard]] EngineT& concrete_engine() noexcept { return this->stored_engine; }
+  /// And the pool.
+  [[nodiscard]] PluginPool& pool() noexcept { return this->stored_pool; }
+
+ private:
+  Status bind_engine(PluginPool::Realtime& pool) noexcept override { return bind(pool); }
+  Status bind_engine(PluginPool::Offline& pool) noexcept override { return bind(pool); }
+  /// The jobs, bound to `pool` under its own wait policy.
+  template <class Pool>
+  Status bind(Pool& pool) noexcept {
+    return this->stored_engine.template bind_executor<typename Pool::Wait>(pool);
+  }
 };
 
 }  // namespace pm::plugin
