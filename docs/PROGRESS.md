@@ -2438,6 +2438,44 @@ gave NaN; `build_board` takes the high band's resistance from `high_band_resista
 **Open**: `Modes.freq_hz` of `board_standin.py` is the undamped frequency where the engine takes it for the damped one (0.087 cent). Mending it
 changes the reference's numbers, so it waits for the full board.
 
+### Documentation pass 3: the benches and the job tests' fixtures, to `docs/CODE-DOCS.md` — on `docs/benches`, with the piano through jobs (@@pr)
+
+Comments only, in the files that say what the engine costs and in those that its parallel tests stand on:
+- `bench/`: `bench_core.cpp`, `bench_control.cpp`, `bench_output.cpp`, `bench_rt.cpp`, `bench_main.cpp`, `bench_case.cpp`, `bench_dampers.cpp`,
+  `bench_fdn.cpp`, `bench_host_updates.cpp`, `bench_job.cpp`, `bench_proxy.cpp`, `bench_substep.cpp`;
+- `tests/cpp/`: `job_fixture.hpp`, `cluster_job_fixture.hpp`, `job_check.hpp`, `test_pool.hpp`, `rt_probe.hpp`, `watchdog.hpp`, `test_util.hpp`.
+
+A bench's overview now says what one iteration is, what each argument chooses, what each counter means and what the time leaves out, so that a
+number in `bench/baseline.json` can be read without the code. A fixture's overview has the protocol's terms, the synthetic job's equations, and
+which mistakes show in it and which do not. Three writers; three independent readers then checked every statement, about 2,000 in all, against the
+code, the tests and the ADRs, and counted the scenes again. They found 72 to change, and all are in.
+
+**What the pass corrected** (old comments that were not true to the code):
+- `bench_core.cpp`: the two-axis board there has 182 modes, not 227 (those are the stand-in's); no matrix of effective admittances is rebuilt, since
+  none is stored; an iteration of `BM_StringKey` is a block of 48 samples, not one.
+- `bench_dampers.cpp`, `bench_substep.cpp`, `bench_host_updates.cpp`: a release changes 26 of the 32 rows, not 30; the entry for "strings in hammer contact"
+  times a known push, not a hammer; three strings of C7 are in contact for 34 samples, not 52; a strike-point move steps 37 strings, not 37 notes.
+- `bench_case.cpp`: the case stays awake for 2.7 million iterations, not for any number.
+- `test_pool.hpp`: which slot a block takes over; whose the escape marks are; what a worker that was held back can still read.
+- `cluster_job_fixture.hpp`: which units its scene does not have, and which states its snapshot leaves out.
+
+**For a later cleanup** (code, so not in this pass):
+- `BM_HostRank1` and `BM_HostUpdateCompat`: the stiffness drifts by 1% a visit instead of going up and down, because an even number of strings is
+  visited in odd strides (the second overflows after about 32 million iterations). The work timed is the same.
+- `HostScale` registers the hammer's port again for every contact, so 71 of its 230 contacts are refused, unnoticed, and "with contacts" means 159.
+- `BM_ModalBank/4096/2`: 2,498 of the 4,096 modes lie at 24 kHz or above, are refused, and stay inert. Several entries drop such a status.
+- `BM_HostKernelWoodbury` and `BM_HostKernelRankK` do not update the same number of rows; `BM_SubsteppedKey/0/0` times a key that was never struck;
+  `BM_DampedSubsteppedKey`'s third mode does not change a damper after its first iteration; no entry times the design of the bridge's own network.
+- `bench_job.cpp` compares only the port ranges of a plan; `bench/baseline.json` has no entry of `BM_Job*` or `BM_Proxy*`, so nothing gates them.
+- `TestPool`'s participants draw from one stream, each shifted by its number, not from streams of their own; `TickJob` counts at most 16
+  participants and checks no cap.
+- Outside these files: `sync.hpp`, `job.hpp` and `park_wait.hpp` still call the real-time pool one that is to be built; CI's bench job says that no
+  baseline is committed; field guide chapters 1, 11 and 12 are older than the code they describe.
+
+**Evidence**: `scripts/docs_check.py` gives OK for every file (no code token changed); clang-format and the docs' widths are clean. P2 came
+to `main` meanwhile and took resting hammers out of the step, so `bench_proxy.cpp` and `bench_host_updates.cpp` say that now: a look at each of the
+159 contacts is what they still cost an update.
+
 ### Documentation pass 2: the control layer, the parameter tables, the solver, the limiter, the SIMD layer, the plugin's state, and the analysis and FEM tools, to `docs/CODE-DOCS.md` — on `docs/older-files` (PR #39)
 
 The older files that the plan's sessions do not have in hand this week, comments only:
