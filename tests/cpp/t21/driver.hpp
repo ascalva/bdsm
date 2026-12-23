@@ -13,9 +13,10 @@
 //     end_sample after the job's last sample, in order. begin_block and
 //     end_block bracket an executor block's jobs. ReferenceStepper is the serial step as today's
 //     API drives it (Scene::step: every cluster's step<Audit>(), every assembly's
-//     process<Audit>(..., 1)), over every bank, port and contact (the live set of ADR-0003 4.4 off);
-//     P3.3-P3.5's candidates and P1.2's ReferenceCluster implement the same interface, so they join
-//     this driver instead of a second harness.
+//     process<Audit>(..., 1)), over every bank, port and contact (the live set of ADR-0003 4.4 off, and
+//     with it the sub-stepped keys' short path, cluster_quiet.hpp); P3.3-P3.5's candidates and P1.2's
+//     ReferenceCluster implement the same interface, so they join this driver instead of a second
+//     harness.
 //   - Lockstep: for each job the reference steps the job's samples first and its observer keeps
 //     their records in a LockstepBuffer, preallocated for kMaxJob = 32 samples (the records of a
 //     whole run do not fit in memory: 571 KB a sample on the 88-hammer proxy); the candidate
@@ -152,9 +153,10 @@ std::vector<const Cluster<T>*> top_clusters(const Parts<T>& p) {
 
 /// The reference: the serial step as today's API drives it, one sample at a time (Scene::step),
 /// the events applied through the per-step calls before their sample (Scene::apply), its loops over every
-/// bank, port and contact (Cluster::set_live_set off: a candidate keeps the default, so each run also shows
-/// that what the live set leaves out changes no bit; ADR-0003 7.4's "P2 on/off"). Tests derive from it to
-/// inject changes (before_step, after_step).
+/// bank, port and contact, and every sub-stepped key on its whole path (Cluster::set_live_set off: a
+/// candidate keeps the default, so each run also shows that what the live set and the quiet keys leave out
+/// changes no bit; ADR-0003 7.4's "P2 on/off"). Tests derive from it to inject changes (before_step,
+/// after_step).
 template <class T>
 class ReferenceStepper : public Stepper<T> {
  public:
