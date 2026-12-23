@@ -121,7 +121,10 @@ in mode and port ranges, the sub-stepped groups as units of the job and the outp
 the job path. P3.5, strings as units of the job, split strings and several clusters in one job (its entry
 below), merged as cd0c1df (PR #29) after two rounds. P3.6, the exit (every scene at every P under every
 policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), is
-built on `m3/p3-6` (PR #34): no difference anywhere. A6 took the dampers'
+built on `m3/p3-6` (PR #34): no difference anywhere.
+The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
+all 88 keys on one soundboard on the serial step (its entry below), is built on `m3/a5-piano` (PR #38). A6 took
+the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -366,6 +369,101 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### A5: the piano, all 88 keys on one soundboard, on the serial step (ADR-0002 3.7, 4.3, 6.7, 8.3) — on `m3/a5-piano` (PR #38)
+
+The parts existed one by one; this step joins them. It begins ahead of string sleep (A4) and of the cheaper hammers
+(ADR-0003's P2) with your OK of 2026-12-22, because an offline render needs no speed. It runs on one thread, with
+every string awake. Tier: physics, adversarial rounds. The commits: 3a0eb33, the piano and its tests; 3f37407, what
+the check's first round found; a7cc57b, what the second did; and this entry.
+
+**What** (`core/include/pm/assemblies/piano*.hpp`, `core/src/piano*.cpp`):
+- *`Piano<T>`*: 88 hammers, 234 strings in two polarizations, 69 dampers, the two-axis bridge on the stand-in board,
+  its high band and network, the case and the control layer, as one coupled step a sample. The strings stand in the
+  order of their bridge rows (ADR-0003 4.2). At 48 kHz 40 keys step at the host rate and 48 in sub-steps.
+- *`PianoSpec`*, the instrument as plain values, and `default_piano_spec`, the placeholder grand.
+- *The strings' data as a table* (`piano_strings.hpp`): every partial's frequency, decay, mass and weights in a row
+  that today's formulas fill, bit for bit what they gave before. A better string model later is another table.
+- *A gap per string* between it and the hammer, 0 by default: a string that hangs 0.1 mm farther is met 50 us later at
+  2 m/s. (The table and the gaps wait for your answer to question 9 of the physics roadmap; a no costs little.)
+- *Playing*: a note-on lifts its damper and throws its hammer at its own sample; a restrike meets the strings where
+  they are; una corda misses the leftmost string of two or three and softens the felt, decided at the throw; a caught
+  hammer lands on the case a sample later and is held until its next throw; dampers follow pedals and release ramps
+  every 32 samples; a key can be held down silently (T9).
+- *Books* of where every joule went, over any stretch of playing.
+
+**Choices**, for code review: strings count from the left, so a triple's centre string is string 1; the key lands on
+its bed at the throw's sample; a pedal's landing speed comes from its position's rate and a travel of 2 cm, at most
+0.15 m/s; the case is late at each mic by its extra distance, a whole number of samples; all sound off also empties
+the case. The output level is no longer one key's: 0.18 of full scale per pascal puts the densest test file, ten-note
+fortissimo chords under the pedal, at -1.3 dBFS, just under the limiter, and one fortissimo C4 at -12.4 dBFS.
+
+**The check**, round 1, three reviewers on 3a0eb33:
+- One wrote the piano's equations again from scratch in Python (bridge geometry, mic integrals, string formulas,
+  dampers, hammers) and played a script with una corda, gaps, restrikes and releases on both: the pressures agree to
+  4e-12 of the peak at 44.1, 48 and 96 kHz, each string's energy to 5e-14 J.
+- One derived the energy balance and computed the energy from the public states: 5.9 million steps of a trill without
+  a drift.
+- One wrote the control layer's rules again and compared: every damper to 1e-15, 26,690 throws, and 32,000 random
+  messages without a differing bit over other splits into blocks.
+
+The defects, all fixed, each with a test that fails without the fix:
+- *A caught hammer was only at rest, not held.* A bass string struck in step with its own swing goes farther than the
+  centimetre between them and threw it off: 14 times in two seconds of C1 at velocity 127. (`BridgeKey` and
+  `StringKey` catch in the same way; the piano does not use their catch, and they are left as they are.)
+- *A board with one mic* gave the second channel the network's other output.
+- *Una corda left out the centre string*: the table lists it first, the piano took the first for the leftmost.
+- *The first audited step after all sound off or a reset* was judged against the rounding of what had been stilled: an
+  error of 1, or 10,000.
+- *A damper on C8*, which the default piano has not, was wider than its string allows, and the piano refused it (found
+  by the scene format's tests).
+- In float the books took the speed of a throw in double: 1e-6 J in 2,353 throws. Seven comments were not true.
+
+Round 2, two reviewers on 3f37407 (one on held hammers and una corda, one on clears, books and all 88 keys): no defect
+in the physics. 1,700 random throws were right in every phase, on one to three strings, at both rates and four sample
+rates, with gaps up to 5 mm; strings swinging 11.6 cm past a held hammer; books closing to 5.7e-14 J of 51 J by a
+ledger of the reviewer's own; 0 of 878 state values different over other splits of a performance on all 88 keys. What
+it found was small, and what was in the code is fixed with a test each:
+- *A state that is not a number* did not show in the books: a maximum passes over a NaN. No input is known to make
+  one.
+- *A piano initialized again without a case* still answered questions about the last one, from memory that was gone.
+- *A key given another count of strings* kept the detunes of the old one: one string left of three was a cent sharp.
+  `set_unison` changes both.
+- *The recording of the case* was left as it was in a piano without one, not silent.
+- *What `reset()` promises* was too good: the same events then differ by up to 1.2e-10 of the peak over a second of
+  fast repeated notes, not by 5e-13.
+
+A probe of the scene's extreme values (A7) found one more: a speed of sound near zero asked for delay lines of
+gigabytes. A case heard more than a second after the board is refused now (`case_delay`).
+
+**Tests** (`tests/cpp/test_piano.cpp`, 26 cases; one in `test_realtime.cpp`):
+- One key in the piano is a `BridgeKey` bit for bit: 9 keys from A0 to C8 in float and double, 0.2 s of the board's
+  and the network's pressure at both mics, the hammer's force and the output. With a damper on it, so that other
+  kernels run, it agrees to 7.1e-14 Pa of 0.73 Pa.
+- T3: half a second on all 88 keys, with pedals, restrikes in flight and on the string, una corda and catches: 3.2e-15
+  at the worst step (the bound is 1e-9); the books close to 6.9e-15 J with 1.55 J thrown; no contact solve failed.
+- The same bits for blocks of 1, 7, 32, 128 and 1,024 samples and random splits (B24), in float and double.
+- All felts of a key measure one hammer to 1.1e-14 m after strikes, misses and catches. A silently held C3 takes 260
+  times the energy of a damped one.
+- No allocation while playing (T5). The file as of 3a0eb33 is clean under ASan and UBSan.
+- CI's first run failed one bound on Linux: the energy a clear leaves behind is the rounding of terms that cancel, and
+  1e-28 of the energy there was had held here only by its sign. It is 3e-24 to 4e-24, and bounded by 1e-20 now.
+- ctest 972 of 972 (release, one skipped by design), pytest 899 passed and 5 skipped, both under the lock with A7's
+  branches on top.
+
+**Benchmarks** (`bench/bench_piano.cpp`, new; M2 Pro, one core, a busy machine, medians of 5): 75 us a sample at rest,
+82 with eight keys ringing, 294 with the energy audit. A sample lasts 20.8 us at 48 kHz: the piano is 3.6 to 4 times
+slower than real time. Nothing is optimized yet: every string steps although most are at rest (A4), and every hammer's
+contact is in the solver although few touch (P2). Its host-rate keys have the shape P2 needs to leave a resting hammer
+out.
+
+**Open questions:**
+- *After a reset the same events give the same sound to rounding* (up to 1.2e-10 of the peak), not to the bit: dampers
+  update the bridge's block in place, and a sub-stepped string is stilled by a sum that cancels. The plug-in's null
+  test (A9) wants an exact one, which the cluster would have to offer.
+- *One partial no damper stops:* G1's 8th has its node under its damper, whose felt is 15 mm wide, and rings on, 64 dB
+  below a chord.
+- Renders: with A7's entry.
 
 ### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — on `m3/p6-7` (PR #35)
 
