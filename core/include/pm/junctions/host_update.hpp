@@ -129,8 +129,10 @@ struct HostUpdateReport {
   /// The junctions were refactored (and the contacts' W and K rebuilt): a junction has a port on a
   /// changed block or on a committed string, or every block was built.
   bool junctions_refactored = false;
-  int contact_rows = 0;       ///< contact Schur rows refreshed: the affected contacts that are active
-  int contact_diagonals = 0;  ///< contact Schur diagonals refreshed: every affected contact's
+  int contact_rows = 0;  ///< contact Schur rows refreshed: the affected contacts that are active
+  /// Contacts whose Schur diagonal the update changed: every affected one. (One that is outside the
+  /// cluster's live set has it computed when its key comes back: cluster_live.hpp.)
+  int contact_diagonals = 0;
   /// Smallest Sherman-Morrison denominator (or Woodbury pivot) the update computed, capped at 1 (its
   /// start: 1 if none was smaller), a refused one included, whose block was then refactored ("a host
   /// block refactors after 64 updates and below the smallest denominator" reads it below
