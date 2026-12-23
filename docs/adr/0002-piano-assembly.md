@@ -3,6 +3,8 @@
 - Status: accepted on 2026-12-05 (question 4 answered the same day). Section 11 records the
   answers; where an answer differs from a proposal, section 11 wins. Amended on 2026-12-08 by
   your A6 review (decisions 2, 3 and 5): 6.4, 6.5, 6.6, 6.8 and 6.10, marked there.
+- Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016: dated notes in 3.6, 3.7, 6.2, 6.5
+  to 6.8, 6.10, 8.3 (B5, B6) and section 11 (3 and 11). What they describe is not built yet.
 - Date: 2026-12-01 (accepted 2026-12-05)
 - Scope: the M3 design that ADR-0001 section 10 assigned to this ADR: string sleep, the
   two-axis bridge, high-band loading, top-octave sub-stepping (an amendment to ADR-0001
@@ -457,6 +459,9 @@ $1.8\cdot10^{-3}$ (C4), which T3 sees at $10^{-9}$. Any change that moves a stor
 constant (tension at M4, which also moves $K_h$ of sleeping strings; the high-band element's
 $m_c$, $k_c$) books the stored-energy change at its tick as parametric work in $W_k$.
 
+**Amended 2026-12-23 by ADR-0013 (not built yet).** A sleeping string keeps the spring at
+the bridge that it had when it fell asleep, and takes that of the new tension when it wakes.
+
 ### 3.7 Host-block updates
 
 Under the rest model a transition changes nothing in the host blocks (P1). Damper changes,
@@ -477,6 +482,10 @@ $\mathcal MY_H$ after $10^4$ toggles $\le 1.1\cdot10^{-14}$. The verifier's 1000
 updates, decreases included, agree with a rebuild to $2.3\cdot10^{-15}$, smallest
 denominator 0.495 (`verify-energy/r2/b3`). A full refresh follows topology or table changes,
 or every 64 updates. The active contact blocks of ADR-0001 3.5 are then refreshed once.
+
+**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (not built yet).** While a plan runs
+nothing changes $Z_s$ any more: a damper acts on the modes of its string alone, also at a
+note-on, and a retune leaves $Z_s$ as it is. The updates above go out with ADR-0016's step.
 
 ### 3.8 Interactions
 
@@ -935,6 +944,11 @@ $f_s \ge 35.6$ kHz). Everything else runs at $T$, including each string's bounda
 $(u_b, v_b)$, so ADR-0001 3.4's $v_b = wf_h$ and $u_b = wx_h$ hold at every host node. No new
 state is created, so no parasitic interface mode can appear.
 
+**Amended 2026-12-23 by ADR-0016 (not built yet).** Each string gets one more partial, which
+dies within 2 ms and has a weight of its own at every point that is touched, and the lever
+$\psi$ may differ from sub-step to sub-step, with the same mean. Together they keep a touch
+inside its string for the host step in which it acts.
+
 **Coordinates.** $c_n = M_{qb,n}/m_n$, $S = M_{bb} - \sum_n m_nc_n^2$,
 $\kappa_i = \psi_i - \sum_n c_nw_{in}$, $k_n = m_n\Omega_n^2$ and $d_n = 2\Sigma_nm_n$ at the
 sub-rate, $F_B = \sum_n c_n(k_n\bar q_n + d_n\bar v_n)$ per sub-step, and
@@ -1024,6 +1038,10 @@ $Z^{(4)}$ = 1.0012 kg/s, $\Gamma = -0.8313$ kg/s, $\kappa$ = +0.0270 (`multirate
 
 ### 6.5 Contacts and the pass solve
 
+**Amended 2026-12-23 by ADR-0016 (not built yet).** With the levers of that ADR the contacts
+of hammers and dampers do not depend on $\hat v$: one pass solves them, before the host. The
+scheme below stays for touches close to the bridge.
+
 With a live or closable contact the key is not affine in $\hat v$: the held lever changes
 the contact kinematics. Per host step:
 
@@ -1079,6 +1097,10 @@ two passes met the joint tolerance on all 547 contact steps (worst $3.6\cdot10^{
 
 ### 6.6 Idle path
 
+**Amended 2026-12-23 by ADR-0016 (not built yet).** An engaged dashpot then changes the map
+of its own string only. $Z^{(K)}$, and with it what the bridge feels of the string, stays
+that of the string without its damper.
+
 Without a live or closable contact the $K$ sub-steps of a mode are exactly $A_n^K$ applied to
 $(q_n, v_n)$, and $\langle F_B\rangle$ is an exact linear functional of the state. Per mode
 and host step that is about 7 multiply-adds (2 for $F_B^\circ$, 1 for the jump, 4 for the
@@ -1117,6 +1139,10 @@ strike at $K$ against $K = 16$ at the same host rate, which isolates the contact
 the board's. Then $K = \min\{K \le K_\text{max} : e(K) \le e_\text{tol}\}$, integer, fixed
 per plan (changing $K$ changes the mapped energies), re-selected in `prepareToPlay` when the
 rate changes, and regenerated whenever the hammer, felt, string or board tables change.
+
+**Amended 2026-12-23 by ADR-0013 (not built yet).** The tolerance holds within 300 cents of
+the plan's tension, from a table that is measured over two and a half octaves of tension.
+$K$ stays fixed per plan.
 
 Measured (`verify-multirate/v6, v6b`, table unison, ff):
 
@@ -1260,6 +1286,10 @@ first found closable at that extra solve adds one more. Such a sample is judged 
 tolerance like any other, and `substep_max_solves()` reports the extra solve. Only constructed
 edge cases reach it.)
 
+**Amended 2026-12-23 by ADR-0016 (not built yet):** see the note of that date in ADR-0001,
+section 1. One pass serves hammers and dampers; the quoted text goes on to hold for contacts
+near a boundary.
+
 ### 6.11 Rejected alternatives
 
 - **Held effort** (the component sees one force per host step). Exact, but a string end has
@@ -1385,8 +1415,8 @@ and an M3 build. "Here" means approval of this ADR settles it; "Qn" needs your a
 | B2 | Pickup ports on every M2 string | Piano strings get hammer (and damper) ports only; pickups through a spec flag where a test asks. About −25% string work per sample (estimate) | here |
 | B3 | Una corda (L209) | CC67 ≥ 64, latched per key at the throw; triples strike 2 (leftmost missed), pairs 1, single strings only the softer felt ($F_1 \times 0.6$, placeholder). The felt law changes only while the contact is open, since $V(d)$ depends on $k$ | here |
 | B4 | Touch curve and CC88 | $u = \min(1, (128\,vel + cc_{88})/(127\cdot128))$, $v = v_\min(v_\max/v_\min)^{u^\gamma}$, $\gamma$ a host parameter (default 1); CC88 applies to the next note-on or note-off on its channel, then clears | here |
-| B5 | Damper lift and wake before the contact | Event time: the struck key's damper lift is a rank-one host update at the note-on sample (about 0.5 µs per key: two rows at 0.26-0.27 µs each, 3.7; about 1 µs with `bridge-hb/cost_probe`'s 0.525 µs per update; estimate); sleep wakes are exact at any sample (3.3). No pre-roll and no added latency | here |
-| B6 | Chords: simultaneous contacts across keys | **Decided (Q11): one joint Newton over all active contacts, ADR-0001 5.4 unchanged; the per-key solve proposed here is withdrawn.** Its cost on ff chords is measured at step A5 (`BM_PianoChordFF`, worst block); if it does not fit real time, the options come back to the user | Q11 |
+| B5 | Damper lift and wake before the contact | Event time: the struck key's damper lift is a rank-one host update at the note-on sample (about 0.5 µs per key: two rows at 0.26-0.27 µs each, 3.7; about 1 µs with `bridge-hb/cost_probe`'s 0.525 µs per update; estimate); sleep wakes are exact at any sample (3.3). No pre-roll and no added latency. *Amended 2026-12-23 by ADR-0016: the lift changes its string alone, nothing at the host* | here |
+| B6 | Chords: simultaneous contacts across keys | **Decided (Q11): one joint Newton over all active contacts, ADR-0001 5.4 unchanged; the per-key solve proposed here is withdrawn.** Its cost on ff chords is measured at step A5 (`BM_PianoChordFF`, worst block); if it does not fit real time, the options come back to the user. *Amended 2026-12-23 by ADR-0016: each key's contacts are solved together, and nothing is left within the sample that couples one key's to another's, unless a touch close to the bridge or a preparation over two keys does* | Q11 |
 | B7 | Hammer width (ADR-0001 9.17) | A per-key column; changes the top octave | Q8 |
 | B8-B10 | Damper law, tier, position and strength | Exact dashpot over a span, Tier B per tick, placeholder table columns | Q3 |
 | B11 | Release velocity | Ramp $t = 100\,\text{ms}\cdot0.3^{rv/127}$ (rv 0, 64, 127 give 100, 54.5, 30 ms) with a smoothstep; a note-on with velocity 0 is a release at 64 (today `tools/pmtools/render/midi.py:159` reports 0) | here |
@@ -1864,7 +1894,7 @@ everything not listed there.
 | --- | --- |
 | 1 | As proposed: strings sleep at absolute rest (3.3); ADR-0001 §8 item 1 is amended (1.4) |
 | 2 | As proposed: (a) the strict gate is the default; (b) `sleep_tolerance_db`, off, for experiments once an error measure is designed; (c) the piano budgets are revised after step A8 measures the assembled piano, and until then the piano part of T19 reports against them and gates regressions |
-| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6). Decision (2026-12-06, your answer): physical dampers on every damped key whatever they cost, for accuracy and flexibility, with no idealized assumption; the per-mode loss and the per-register mix are withdrawn, and the work goes into making the dashpot faster. Amended 2026-12-23 (your decision): felts of real length, which resist the string along their whole length (question 3's note). DESIGN.md L213-216, L461 and T9 (question 4) amended |
+| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6). Decision (2026-12-06, your answer): physical dampers on every damped key whatever they cost, for accuracy and flexibility, with no idealized assumption; the per-mode loss and the per-register mix are withdrawn, and the work goes into making the dashpot faster. Amended 2026-12-23 (your decision): felts of real length, which resist the string along their whole length (question 3's note). DESIGN.md L213-216, L461 and T9 (question 4) amended. Amended 2026-12-23 by ADR-0016 (your answer): the dashpot acts on its string's modes only and leaves the bridge's matrix alone |
 | 4 | As proposed, after an explanation: T9's damped half becomes "with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's" (amends DESIGN.md L568); the thresholds are re-measured with the damper of Q3 at step A7 (done, and partial 2's amended: question 4's note of 2026-12-23) |
 | 5 | As proposed: the rocking model, detune 0.0, signed hammer tilt |
 | 6 | As proposed: (a)-(e), every value a parameter. Decision (2026-12-06, your answer): the board's full modal set up to the top of the audio band replaces the high-band elements and the FDN (built in A1, I6 and their wiring), for accuracy, with no statistical stand-in; the design and its cost go into ADR-0003, and DESIGN.md's soundboard text says so |
@@ -1872,7 +1902,7 @@ everything not listed there.
 | 8 | 1 dB with integer $K \le 8$ for now, and kept flexible: $e_\text{tol}$ is a parameter and the selection table is regenerated from the measured $e(K)$, so a smaller tolerance later is a data change. Hammer width in M3; the worst-block risk measured at step A6 |
 | 9 | As proposed: (a) the safety limiter in M3, in `core/output`; (b) piano-string tension modulation in M4 |
 | 10 | Settled earlier: placeholders until the user chooses (1.3) |
-| 11 | **The alternative:** one joint Newton over all active contacts, as accepted in ADR-0001 5.4, chosen for accuracy. The per-key solve of 8.3 B6 is withdrawn; table 1.4's row for ADR-0001 5.4 now covers only the sub-stepped keys' passes (Q12) |
+| 11 | **The alternative:** one joint Newton over all active contacts, as accepted in ADR-0001 5.4, chosen for accuracy. The per-key solve of 8.3 B6 is withdrawn; table 1.4's row for ADR-0001 5.4 now covers only the sub-stepped keys' passes (Q12). Amended 2026-12-23 by ADR-0016 (your answer): once a touch stays in its string for the sample in which it acts, there is nothing left to solve jointly, and each key solves its own contacts, exactly |
 | 12 | As proposed: the sub-stepping scheme of 6.2-6.6 and the amendment text of 6.10 to ADR-0001 §1 |
 | 13 | As proposed: no hammer-return contact for sub-stepped keys in M3 (today's backcheck); the interface comes back for approval before it is built |
 | — | ADR-0001 5.4's note on the freeze LCP now names the builds without FMA (housekeeping, approved) |

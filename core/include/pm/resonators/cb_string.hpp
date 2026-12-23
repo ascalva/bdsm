@@ -205,6 +205,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 #include "pm/config.hpp"
@@ -349,6 +350,13 @@ class CBString {
 
   /// init() has succeeded (and the bank has not been re-initialized since and failed).
   [[nodiscard]] bool initialized() const noexcept { return initialized_ && bank_.initialized(); }
+  /// prepare() has succeeded, and nothing its constants come from has changed since: no mode or weight of the
+  /// bank, no psi, M_bb or K_bb, nor the dashpot's port. (Its c may: set_dashpot keeps the constants.) Until
+  /// then a step of the string runs on constants that disagree, and need not lose energy.
+  /// The bank's own prepare() does not make up for this one's: its Y0 is in Z, G and the dashpot's gain.
+  [[nodiscard]] bool prepared() const noexcept {
+    return settled_ && settled_at_ == bank_.coefficient_edits() && bank_.prepared();
+  }
 
   /// The fixed-interface modes: a ModalBank with interior_ports() + 1 ports, beta last. Its modes and
   /// weights (beta's M_qb,n included) are set through it; call prepare() afterwards.
@@ -375,11 +383,17 @@ class CBString {
   void set_boundary(double m_bb_kg, double k_bb_n_per_m) noexcept {
     bd_->m_bb = m_bb_kg;
     bd_->k_bb = k_bb_n_per_m;
+    settled_ = false;
+    bank_.note_change();
   }
   /// Constraint-mode shape psi at interior port i (x_i / L for a string).
   ///
   /// i in [0, interior_ports()), not checked. Call prepare() afterwards (G depends on it).
-  void set_psi(int i, double psi) noexcept { psi_[static_cast<std::size_t>(i)] = psi; }
+  void set_psi(int i, double psi) noexcept {
+    psi_[static_cast<std::size_t>(i)] = psi;
+    settled_ = false;
+    bank_.note_change();  // the port's flow changes with it, though no mode does
+  }
   /// psi at interior port i, as set.
   [[nodiscard]] double psi(int i) const noexcept { return psi_[static_cast<std::size_t>(i)]; }
 
@@ -397,6 +411,7 @@ class CBString {
   /// hook); O(N P^2) for the bank's Y0.
   Status prepare() noexcept {
     if (!initialized()) return Status::not_ready;
+    settled_ = false;
     // 1. The bank's Y0 (and its cached flows) from its current modes and weights.
     bank_.prepare();
     CBBoundary& bd = *bd_;
@@ -420,6 +435,8 @@ class CBString {
       return Status::unstable;
     if (!(bd.k_bb >= 0.0) || !std::isfinite(bd.k_bb)) return Status::unstable;
     if (!(bd.residual_mass > 0.0) || !(bd.Z > 0.0)) return Status::unstable;
+    settled_ = true;
+    settled_at_ = bank_.coefficient_edits();
     return Status::ok;
   }
 
@@ -437,6 +454,8 @@ class CBString {
     // A fresh record: c = g = G_d = 0 and no step terms, so the terms that still run add nothing.
     *dash_ = CBDashpot{};
     dash_->port = d;
+    settled_ = false;
+    bank_.note_change();
     return Status::ok;
   }
 
@@ -446,8 +465,9 @@ class CBString {
   /// Cluster::stage_string_update, so that the cluster reads the new Z and refreshes the host
   /// row and solver blocks at the same update (ADR-0002 3.7). Made outside the hook, it reaches
   /// the cluster in parts. At once: the string's own step, the dashpot terms' coefficients, and
-  /// the effective admittances a step evaluates (contact entries evaluated on demand, an audited
-  /// step's prediction error). At the next update that recomputes them, whether or not it commits
+  /// the effective admittances a step evaluates (contact entries evaluated on demand, and those of a
+  /// hammer that comes back into the cluster's live set; an audited step's prediction error). At the next
+  /// update that recomputes them, whether or not it commits
   /// the string: its host row (at a commit of any string on that row, refresh_hosts(), a rebuild
   /// of every block), and its entries in the junction factor and the contact matrices (at
   /// refresh_hosts(), and at any update that refactors the junctions, which a junction on a
@@ -723,6 +743,7 @@ class CBString {
     bd_->u_b = displacement_m;
     bd_->v_b = velocity_mps;
     bd_->v_b_now = velocity_mps;
+    bank_.note_change();  // every interior port's flow moves with v_b, though no mode does
   }
   /// Boundary at rest (u_b = v_b = 0). On a string attached to a moving host, follow it
   /// with Cluster::sync_boundaries().
@@ -787,6 +808,7 @@ class CBString {
   /// Back to the string's own (zeroed) record, with nothing carved: the start of every init.
   void reset_storage() noexcept {
     initialized_ = false;
+    settled_ = false;
     own_dash_ = CBDashpot{};
     dash_ = &own_dash_;
     pi_ = 0;
@@ -813,9 +835,11 @@ class CBString {
   // State and storage: the data members
   // =========================================================================================================
 
-  ModalBank<T> bank_;                  ///< the fixed-interface modes, interior ports then beta
-  bool initialized_ = false;           ///< init succeeded (initialized() also asks the bank)
-  int pi_ = 0;                         ///< interior ports; beta's index
+  ModalBank<T> bank_;         ///< the fixed-interface modes, interior ports then beta
+  bool initialized_ = false;  ///< init succeeded (initialized() also asks the bank)
+  bool settled_ = false;      ///< prepare() succeeded, and no psi, M_bb, K_bb or dashpot port changed since
+  int pi_ = 0;                ///< interior ports; beta's index
+  std::uint32_t settled_at_ = 0;       ///< the bank's count of coefficient changes at that prepare()
   CBBoundary own_;                     ///< the record of a string carved from an arena
   CBBoundary* bd_ = &own_;             ///< own_, or the record of a StringLayout segment
   StringLayout<T>* layout_ = nullptr;  ///< the layout of a layout string, else nullptr
