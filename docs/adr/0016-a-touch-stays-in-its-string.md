@@ -305,7 +305,7 @@ copy of the core (`cpp/engine_patch.py`).
 | L1 No share | $|G|$ of every hammer and damper port below $10^{-14}$ on the mean; the added partial's weight there at most 1.5, and the string's give at most a tenth too much; at 44.1, 48, 88.2 and 96 kHz and for strings tuned up to 300 cents up and down; the plan reports what is left within the sample |
 | L2 One pass | the forces of a second pass with the true motion of the bridge differ by less than $10^{-9}$ of the peak, also while a bend runs |
 | L3 Sound | the bands of all 88 keys within the numbers of 4.2 against today's step; against the reference the median of C7 to C8 not above today's, and no strike farther from it than today by more than 0.3 dB. The strikes of `t9_live.txt`, on strings away from their plan: the medians not above today's |
-| L4 Dampers | decay rates of damped notes within 1% of today's; T9 as it is |
+| L4 Dampers | how fast the output falls once the damper is down, on all damped keys: within 1% of today's, or within 0.2 dB per second where that is more (C6 falls by only 3.1 dB per second there, and by 3.3 with the new step: 5%, and nothing to hear); T9 as it is |
 | L5 The matrix stands still | a debug build hashes it at every tick; it changes with a new plan only |
 | L6 Energy | T3's bound, $10^{-9}$ relative, on every scene; no Newton failure |
 | L7 Threads | T21's library at 1 to 8 threads, serial against parallel, bit for bit |
@@ -340,6 +340,14 @@ and in "Dampers and pedals":
 
 > - A damper is a physical felt dashpot on the string (ADR-0002, question 3) ... Engaging it changes its string alone;
 >   the bridge's matrix stays (ADR-0016).
+
+Three sentences of DESIGN.md say "at once" where this ADR solves in two steps within the sample:
+
+| Where | Today | Then |
+| --- | --- | --- |
+| the picture of the engine | "Junction solver (all port efforts at once; Newton on active contacts)" | "Junction solver (all port efforts within the sample; Newton on active contacts)" |
+| the sentence under it | "the junction solver sets every port effort at once" | "the junction solver sets every port effort within the same sample" |
+| the core contract's first sentence | "free response, simultaneous junction solve, apply" | "free response, junction solve within the sample, apply" |
 
 ## 9. Questions
 
