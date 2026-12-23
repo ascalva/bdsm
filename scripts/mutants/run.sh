@@ -4,7 +4,8 @@
 # a copy of the header it changes (apply_patch.py: no offset, no fuzz), first on the include path of
 # mutant_NAME, or of the core's source it changes, compiled into mutant_NAME in place of the core's own:
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
-#   test_executor.cpp; P3.3's to P3.5's: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
+#   test_executor.cpp; P3.3's to P3.5's: t21/test_t21_mutants.cpp; P2's, M25a to M26, of the live set:
+#   test_live_set.cpp, whose runs are of one thread). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
 #   twin's bits; the watchdog) and under ThreadSanitizer. Five of them run again on real clusters, several in
 #   one job (P3.5; t21/test_t21_joint_mutants.cpp: the rows NAME_joint, the same patches in binaries of
@@ -138,6 +139,10 @@ ROWS=(
   "M23|dev|[M23threads]|2 to min(4, cores)|SpinWait; flush-to-zero; plain jobs|(the same)"
   "M24|dev|[M24]|1|SerialSync; plain jobs|a split string's fused apply takes the free increment from dv, stale after a precomputed free pass"
   "M24|dev|[M24threads]|2 to min(4, cores)|SpinWait; plain jobs|(the same)"
+  "M25a|dev|[M25a]|1|the serial step, its live set on against off|an idle contact whose gap has passed its floor stays out of the step"
+  "M25b|dev|[M25b]|1|the serial step, its live set on against off|an idle contact stays out though the rows have moved past its certificate, before the step or in it"
+  "M25c|dev|[M25c]|1|the serial step, its live set on against off|an idle contact stays out of a solve whose forces move the rows past its certificate"
+  "M26|dev|[M26]|1|the serial step, its live set on against off|an idle contact's compression frozen (the tail's d += dd left out)"
   "W1|dev|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|begin_block's wake without the sleeper check (D6a)"
   "W1|tsan|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|(the same)"
   "W2|dev|[W2]|2 (the worker held before it counts itself; the caller between its read and its store)|BlockPool<SpinWait> and OfflinePool, with hold points|the sleepers read before the word's store, the hold point between the two (D6b)"

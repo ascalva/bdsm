@@ -117,7 +117,9 @@
 // stricter checks of the parallel step are in (the order of ADR-0003 9.1: P1.2 to P1.4 come first);
 // bench/pm_threads measures it.
 //
-// Still to come behind the calls made here: string sleep (ADR-0002 section 3).
+// What rests costs little. A host-rate key whose hammer rests leaves the cluster's loops with its contacts by
+// itself (the live set, ADR-0003 4.4: cluster_live.hpp), so a chord costs what its own keys cost. String
+// sleep (ADR-0002 section 3) is still to come, behind the calls made here.
 //
 // Not here: what a string, a felt, a damper or the board is (the files above); the parameters a host moves
 // while playing, smoothed (the engine facade's instrument, step A9); tuning (milestone 4).
