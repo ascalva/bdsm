@@ -2859,6 +2859,10 @@ a non-default option, the benchmark baseline re-measured in double) is not a ste
 table: it is `m3/double`'s work, which does not wait for A6 and lands on `milestone/m3`
 before P1, whose measurements are in double (13).
 
+**Amended 2026-12-22 (your order):** A5's builder starts now, before A4 and P2, for offline
+renders on the serial step. A4, P2 and P1.2-P1.4 still land before the piano runs on the parallel
+step or plays live.
+
 **Under your decisions of 2026-12-06 (PROGRESS.md open question 22).** The optimization work
 is never deferred: P2-P6 are M3 work, and so are the contact solve's speedups (4.5: the live
 set's scans, warm starts, the law's `pow`, split law evaluations if P4 finds them worth it,
