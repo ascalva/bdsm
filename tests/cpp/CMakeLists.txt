@@ -566,13 +566,13 @@ target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # the serial step on every scene of the library, every sample and at the end. The serial executors'
 # cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..
 # PM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
-# candidate under the watchdog. fuzz-full runs the library at full length with 8 seeds, one test per
-# case that steps it (T21_leg_a_full_*): the serial executors' eight beside the other fuzz-full tests (the
-# fuzz-full preset runs four at once), the pool's two alone, in parts of their own in CI's nightly (the tests
-# named *_full_pool_*). (The wired key's own threaded cases, and those of the scenes whose strings are units
-# or split, are in the default suite only.) At one seed the ten took 815 s here (2026-12-21, 31 scenes, the
-# machine shared): the serial executors' eight 385 s, the pool's two 430 s; P3.5's nine scenes add 68 s to
-# the eight and, at P = 1, 73 s to the two (2026-12-22).
+# candidate under the watchdog. fuzz-full runs the library at full length with 8 seeds (T21_leg_a_full_*): the
+# serial executors' eight parts beside the other fuzz-full tests (the fuzz-full preset runs four at once), the
+# pool's four alone (PM_T21_PART: a precision's scenes in two halves), each in a job of its own in CI's nightly,
+# as the other tests named *_full_pool* are in one of theirs. (The wired key's own threaded cases, and those of
+# the scenes whose strings are units or split, are in the default suite only.) At one seed the serial eight took
+# 385 s here and the pool's 430 s (2026-12-21, 31 scenes, the machine shared); P3.5's nine scenes add 68 s to
+# the eight and, at P = 1, 73 s to the pool's (2026-12-22).
 # The serial parts' TIMEOUT: under RealtimeSanitizer one took 496 s on a slow CI runner (2026-12-22).
 pm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -587,10 +587,22 @@ foreach(prec double float)
     set_tests_properties(T21_leg_a_full_serial_${prec}_${part} PROPERTIES
                          ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
   endforeach()
-  add_test(NAME T21_leg_a_full_pool_${prec}
-           COMMAND test_t21 "t21 leg A: the test pool's threads\\, every P and policy\\, ${prec}")
-  set_tests_properties(T21_leg_a_full_pool_${prec} PROPERTIES ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8"
-                       LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+  # The pool's runs, one scene in two a part.
+  foreach(part 1 2)
+    add_test(NAME T21_leg_a_full_pool_${prec}_${part}
+             COMMAND test_t21 "t21 leg A: the test pool's threads\\, every P and policy\\, ${prec}")
+    set_tests_properties(T21_leg_a_full_pool_${prec}_${part} PROPERTIES
+                         ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8;PM_T21_PART=${part}/2"
+                         LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+  endforeach()
+  # P3's exit (P3.6): every scene's TSan cut at every P, policy and FP mode, in four parts a precision; only
+  # `ctest --preset exit-matrix` runs it.
+  foreach(part 1 2 3 4)
+    add_test(NAME T21_exit_${prec}_${part}
+             COMMAND test_t21 "t21 exit: every scene\\, P\\, policy and FP mode\\, ${prec}")
+    set_tests_properties(T21_exit_${prec}_${part} PROPERTIES ENVIRONMENT "PM_T21_PART=${part}/4"
+                         LABELS "exit-matrix" RUN_SERIAL TRUE TIMEOUT 7200)
+  endforeach()
 endforeach()
 # T21 on the job path: the real-time checks (the probe from block one; RealtimeSanitizer from a
 # nonblocking block function), the elastic controls and the straggler, and the misuse list

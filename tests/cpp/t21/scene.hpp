@@ -91,16 +91,25 @@ enum class Length : std::uint8_t { quick, tsan, full };
 /// What an event does. Its arguments (Event::a, b and value) are the kind's; each scene applies
 /// the kinds it schedules (Scene::apply).
 enum class EventKind : std::uint8_t {
-  strike,         ///< key a struck at MIDI velocity `value` (a restrike too)
-  damper,         ///< damper b of key a: engagement `value` in [0, 1] (Cluster host updates)
-  damper_lift,    ///< damper b of key a lifted at once (DamperDriver::lift_now: one host update now)
-  bank_effort,    ///< external effort `value` [N] on port b of bank a of the scene's own cluster
-  string_effort,  ///< external effort `value` [N] on interior port b of string a of its own cluster
-  retune,         ///< string a's tension times `value`, through the cluster's commit hook
-  pedal,          ///< the damper of every key not held: engagement `value` (at the next tick)
-  impedance,      ///< string a's port impedance Z times `value` (set_string_impedance: next tick)
+  strike,              ///< key a struck at MIDI velocity `value` (a restrike too)
+  damper,              ///< damper b of key a: engagement `value` in [0, 1] (Cluster host updates)
+  damper_lift,         ///< damper b of key a lifted at once (DamperDriver::lift_now: one host update now)
+  bank_effort,         ///< external effort `value` [N] on port b of bank a of the scene's own cluster
+  string_effort,       ///< external effort `value` [N] on interior port b of string a of its own cluster
+  retune,              ///< string a's tension times `value`, through the cluster's commit hook
+  pedal,               ///< the damper of every key not held: engagement `value` (at the next tick)
+  impedance,           ///< string a's port impedance Z times `value` (set_string_impedance: next tick)
+  fast_bank_effort,    ///< external effort `value` [N] on port b of a bank of a sub-stepped group's fast
+                       ///< cluster: a = fast_part(group, bank)
+  fast_string_effort,  ///< the same on interior port b of its string: a = fast_part(group, string)
 };
-inline constexpr int kEventKinds = 8;
+inline constexpr int kEventKinds = 10;
+
+/// Event::a of an effort on a sub-stepped group's fast cluster: its group and, in it, the bank or the string.
+[[nodiscard]] constexpr int fast_part(int group, int part) noexcept { return 16 * group + part; }
+/// The group and the part of fast_part's a.
+[[nodiscard]] constexpr int fast_group(int a) noexcept { return a / 16; }
+[[nodiscard]] constexpr int fast_index(int a) noexcept { return a % 16; }
 
 [[nodiscard]] constexpr const char* event_name(EventKind k) noexcept {
   switch (k) {
@@ -120,6 +129,10 @@ inline constexpr int kEventKinds = 8;
       return "pedal";
     case EventKind::impedance:
       return "impedance";
+    case EventKind::fast_bank_effort:
+      return "fast_bank_effort";
+    case EventKind::fast_string_effort:
+      return "fast_string_effort";
   }
   return "?";
 }
@@ -219,8 +232,9 @@ class Scene {
   /// A cluster scene's work after its cluster's step, as step() runs it (the catch, the FDN, the
   /// mics, the outputs); nothing by default.
   virtual void after_step(bool /*audit*/) noexcept {}
-  /// Whether apply(e) would take e, an external effort (bank_effort or string_effort: its target's
-  /// indices checked as apply() checks them), applying nothing; false for any other kind.
+  /// Whether apply(e) would take e, an external effort (bank_effort, string_effort, or one on a sub-stepped
+  /// group's fast cluster: its target's indices checked as apply() checks them), applying nothing; false for
+  /// any other kind.
   [[nodiscard]] virtual bool takes_effort(const Event& /*e*/) const noexcept { return false; }
   /// An assembly scene's assembly, mutable; none for a cluster scene.
   [[nodiscard]] virtual AssemblyRef<T> assembly() noexcept { return {}; }
