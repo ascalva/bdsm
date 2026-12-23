@@ -1,0 +1,171 @@
+#pragma once
+// -- Assemblies / Piano spec: everything the piano builder is told about the instrument ---------------------
+// OBJECT:    the description of one whole piano as plain data: PianoKeySpec, a key (its strings, hammer,
+//            damper, sub-steps, and how much farther each of its strings hangs from the hammer);
+//            PianoSpec, the 88 keys with the board, the high band and its FDN, the case, the pedals and
+//            the output gains; default_piano_spec, the placeholder concert grand; and invalid_field, what
+//            the builder refuses.
+// INVARIANT: a spec is values only (no pointer into anything, so a copy is another piano); what
+//            invalid_field accepts, Piano::init builds, given memory; key i is MIDI note 21 + i.
+// ENFORCED:  test: test_piano.cpp's "the default piano is a valid spec with the tables' keys", "the piano
+//            refuses what it cannot build, naming the field and the key"; the values themselves are
+//            placeholders and no test calls them right.
+// SEE:       piano.hpp (the builder that reads it); piano_strings.hpp (the strings' data made from it);
+//            ADR-0002 4.3, 6.7, 8.3 (B1 to B25) and its question 3 (where these choices were made);
+//            tools/pmtools/render/piano_scene.py (the same description as a scene's JSON).
+//
+// What a piano is made of here. A key is what StringKeySpec already describes (string_key.hpp): one to
+// three unison strings with their detunes, a hammer with its felt, a damper, and the number of sub-steps
+// its hammer contact takes per sample. The piano adds three facts per key. Where on the bridge it lands
+// (segment; by default where the board says the note belongs). Whether it is there at all (present: tests
+// build pianos of a few keys). And how its hammer meets its strings (hammer_gap_m).
+//
+// Why each string has a hammer gap of its own. A hammer's face is never perfectly parallel to its three
+// strings, so it reaches one some tens of microseconds before the next. The gap of string i, h_i >= 0, is how
+// much farther [m] string i hangs from the hammer's face than a string of gap 0: at hammer speed v it is met
+// h_i / v later, 50 us for 0.1 mm at 2 m/s. Two strings struck a time dt apart start a partial of frequency f
+// out of step by 2 pi f dt, so that sin(pi f dt) of it goes into their difference, the motion that does not
+// move the bridge and therefore rings on as the aftersound: at 50 us -28 dB of a partial at 262 Hz, -16 dB at
+// 1 kHz and -7 dB at 3 kHz. The default is 0 everywhere: every string at once.
+//
+// Which strings the una corda pedal leaves out. The pedal shifts the action to the right, so a hammer misses
+// its leftmost string. The unison index counts from the left, so that is string 0: a triple sounds on strings
+// 1 and 2, a pair on string 1, a single string stays. The felt that then meets the strings is softer
+// (una_corda_felt_scale, on the felt's force at 1 mm). A key's detunes and hammer gaps are listed in the same
+// order. The table of piano_tables.hpp puts a triple's centre string first; default_piano_spec puts it in the
+// middle, between the one a cent sharp and the one a cent flat.
+//
+// Units are SI, gains are linear factors, and levels in decibels stay outside (the scene and the host's
+// parameters have them). Every number a listener would call the piano's character is a placeholder until it
+// is calibrated against recordings (DESIGN.md's milestone 10).
+//
+// Not here: the strings' modes and weights (piano_strings.hpp); how a spec is built into an instrument
+// (piano.hpp); the ranges a host may move live (engine/piano_params.hpp).
+
+#include <cstddef>
+
+#include "pm/assemblies/board_standin.hpp"
+#include "pm/assemblies/bridge.hpp"
+#include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/case_noise.hpp"
+#include "pm/assemblies/dampers.hpp"
+#include "pm/assemblies/high_band_tail.hpp"
+#include "pm/assemblies/string_key.hpp"
+#include "pm/config.hpp"
+#include "pm/control/control_spec.hpp"
+#include "pm/resonators/fdn_tail.hpp"
+
+namespace pm {
+
+/// The output's gain from pressure at a mic to digital full scale [1/Pa] (PianoSpec::mic_gain_per_pa's
+/// default). Chosen so that the loudest playing stays just below the safety limiter, which bends samples
+/// above -1 dBFS: the densest test file (t19_dense.mid: 20 notes a second and ten-note chords, all fortissimo
+/// with the pedal down) peaks at 4.78 Pa at the default mics, -1.3 dBFS at this gain; one fortissimo C4 peaks
+/// at 1.33 Pa, -12.4 dBFS (measured 2026-12-23).
+inline constexpr double kPianoMicGainPerPa = 0.18;
+
+/// One key of the piano (the overview). A value type; plan time.
+struct PianoKeySpec {
+  /// The largest hammer_gap_m [m]: more than any regulated action leaves between a hammer and its strings.
+  static constexpr double kMaxHammerGapM = 5.0e-3;
+
+  /// The key's strings (physics, unison, detunes), hammer, sub-steps and damper. Its fs must be the piano's,
+  /// its midi_note the key's own. Without effect here, though each must still be valid (StringKey's checks):
+  /// its lumped board, horizontal_admittance_factor, attach_to_board (true for a sub-stepped key),
+  /// output_gain (the piano has one board and one output), max_participants and its hammer's v_min_mps and
+  /// v_max_mps (the piano's touch curve is control.params.touch). Its pickup_position is read where
+  /// PianoSpec::pickups asks for pickups.
+  StringKeySpec key;
+  /// How much farther [m] unison string i hangs from the hammer's face than a string of gap 0, in
+  /// [0, kMaxHammerGapM]. Only differences between the strings a throw strikes matter: the throw starts from
+  /// where the hammer nearly touches the nearest of them.
+  double hammer_gap_m[StringKeySpec::kMaxUnison] = {};
+  /// The bridge segment its strings land on; -1: the board's own for the note.
+  int segment = -1;
+  /// False leaves the key out: no strings, no hammer; its notes are ignored. For tests and quick listening.
+  bool present = true;
+};
+
+/// A whole piano (the overview): what Piano::init builds. A value type of 47 KB; plan time.
+struct PianoSpec {
+  static constexpr int kKeys = kBoardKeys;              ///< 88: A0 (MIDI 21) to C8 (108)
+  static constexpr int kLowestNote = kBoardLowestNote;  ///< key 0's MIDI note
+  /// The largest damper_strength: past it a damper is no longer a felt (the host parameter stops at 4).
+  static constexpr double kMaxDamperStrength = 1.0e3;
+
+  double fs = 48000.0;       ///< the sample rate [Hz], every key's too
+  PianoKeySpec keys[kKeys];  ///< key i is MIDI note kLowestNote + i
+  /// A pickup port on every string (StringKeySpec::pickup_position): the string's velocity where a test
+  /// asks for it. Off: a string then has its hammer's and its damper's ports only, about a quarter less work.
+  bool pickups = false;
+
+  // -- Dampers and pedals -----------------------------------------------------------------------------------
+  double damper_strength = 1.0;       ///< multiplies every damper's coefficient c at rest on its strings
+  double una_corda_felt_scale = 0.6;  ///< the shifted hammer's felt force at 1 mm over the normal one's
+  /// MIDI to key throws, releases and pedals: the touch curve, the release ramp, which key lifts which
+  /// damper, the pedals' controllers. Damper d of it is the damper of key control.damper_key[d].
+  ControlSpec control = piano_control_spec();
+
+  // -- The board and what lies above its modes --------------------------------------------------------------
+  BoardStandinSpec board;         ///< the soundboard's stand-in, its bridges and the virtual mics
+  bool high_band = true;          ///< the board's loading above its modes (ADR-0002 section 5)
+  HighBandRules high_band_rules;  ///< how those elements are sized
+  bool fdn = true;                ///< the feedback delay network they drive (needs high_band)
+  FdnTailParams fdn_params = bridge_key_fdn_defaults();  ///< its lines, spreads and seed
+  HighBandCalibration fdn_calibration;  ///< its level at the mics; level_scale is the mix level
+
+  // -- The case and the action's noises ---------------------------------------------------------------------
+  bool case_noise = true;  ///< the case bank and the impacts into it
+  /// The case's modes and felts. The builder sets its fs, its mics (the board's) and its
+  /// output_scale_fs_per_pa (from the gains below), so those fields are not read.
+  CaseNoiseSpec case_spec;
+  bool key_bottoming = true;  ///< a key landing on its punching at every throw
+  /// A caught hammer landing on the action's rail. Host-rate keys only: a sub-stepped key's hammer is caught
+  /// with its energy discarded, until its return into the case has been derived (ADR-0002 6.8).
+  bool hammer_return = true;
+  bool pedal_lyre = true;  ///< a pedal landing on its stops
+  /// A pedal's landing speed is its position's rate times pedal_travel_m, at most pedal_max_speed_mps (a
+  /// pedal that jumps from one end to the other between two control messages has no rate of its own).
+  double pedal_travel_m = 0.02;
+  double pedal_max_speed_mps = 0.15;  ///< see pedal_travel_m [m/s]
+  double case_gain = 1.0;             ///< the case's pressure in the mix, a linear factor
+
+  // -- The output -------------------------------------------------------------------------------------------
+  double mic_gain_per_pa = kPianoMicGainPerPa;  ///< full scale per pascal at the mics [1/Pa]
+  double output_gain = 1.0;                     ///< on top of it: the player's output level, linear
+};
+
+/// The placeholder concert grand at sample rate fs: every key from default_bridge_key (strings, unison,
+/// hammer and its tilt) with set_unison's detunes, its damper from default_piano_damper, its sub-steps from
+/// the selection table (substep_count: 0 where one contact step per sample is accurate enough); the board
+/// stand-in with its bridges from the keys' string lengths; everything else as the fields above default. Plan
+/// time.
+[[nodiscard]] PianoSpec default_piano_spec(double fs) noexcept;
+
+/// Give key `key` `unison` strings (1 to StringKeySpec::kMaxUnison; another count is left to invalid_field)
+/// and the detunes the default piano has for so many: from left to right 0; 0 and +1; +1, 0 and -1 cents.
+/// Setting the count alone would keep some of the detunes of another: the one string left of three would be
+/// the sharp one. Call set_board_keys after it, as after any change of a key's strings. Plan time.
+void set_unison(PianoKeySpec& key, int unison) noexcept;
+
+/// Give the board's bridges the keys' speaking lengths and string counts (BridgeLayoutSpec::key_length_m and
+/// key_strings), which place each key's landing point: call it after changing a key's strings. A key left out
+/// keeps the length it has. Plan time.
+void set_board_keys(PianoSpec& spec) noexcept;
+
+/// Give the keys up to MIDI note `note` a damper each (default_piano_damper's, which it holds at its last
+/// value above F6, narrowed where a string is too short for its felt: C8) and take the others' away, in the
+/// keys and in the control layer's map alike. A note below the keyboard leaves no damper. Everything else of
+/// spec.control stays. Plan time.
+void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
+
+/// The first field of spec that has no meaning whatever the board, as a short name ("fs", "keys",
+/// "midi_note", "hammer_gap_m", "damper_strength", "una_corda_felt_scale", "control", "dampers",
+/// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain"), or null;
+/// `key` (nullable) takes the key's index where the field is one of a key's, else -1. "dampers": a key whose
+/// damper no entry of control.damper_key names, or an entry naming a key present without a damper. What
+/// depends on the board or the sample type (a key's strings and hammer, its segment, the high band, the case)
+/// is Piano::invalid_field's to refuse, which asks this first. Plan time.
+[[nodiscard]] const char* invalid_field(const PianoSpec& spec, int* key = nullptr) noexcept;
+
+}  // namespace pm

@@ -26,6 +26,11 @@ add_library(pm_core STATIC
   src/version.cpp
 )
 add_library(pm::core ALIAS pm_core)
+# The whole piano (piano.hpp and the two sources behind it) is not built for the Cortex-M7: its state alone
+# is larger than the chip's memory, and its plan-time helpers use the heap arena, which that build leaves out.
+if(NOT PM_EMBEDDED)
+  target_sources(pm_core PRIVATE src/piano_spec.cpp src/piano_strings.cpp)
+endif()
 
 target_include_directories(pm_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)

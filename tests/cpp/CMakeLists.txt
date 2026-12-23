@@ -583,6 +583,8 @@ pm_add_test(test_bridge test_bridge.cpp)
 pm_add_test(test_high_band test_high_band.cpp)
 pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
+# The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
+pm_add_test(test_piano test_piano.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)
 pm_add_test(test_dampers test_dampers.cpp)
 pm_add_test(test_dampers_rt test_dampers_rt.cpp)
