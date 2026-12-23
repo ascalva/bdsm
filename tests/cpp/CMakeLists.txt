@@ -83,6 +83,12 @@ catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsa
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
+# pmcore's lock (bindings/python/fork_lock.hpp, which needs no Python; P6.6) among threads and under forks, in
+# the tsan label, RUN_SERIAL; a waiter that is never woken hangs a case into its TIMEOUT.
+pm_pools_test_executable(test_fork_lock test_fork_lock.cpp)
+target_include_directories(test_fork_lock PRIVATE ${PROJECT_SOURCE_DIR}/bindings/python)
+catch_discover_tests(test_fork_lock DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+
 # pm_pool_facts (pool_facts.cpp): the platform facts the P6 plan reads from CI's logs, printed by CI's
 # pool jobs and scripts/ci_local.sh. A tool, not a test: pool_facts_smoke only runs it, so that it keeps
 # building and running in every configuration (in the tsan label too: it makes a thread and forks).
