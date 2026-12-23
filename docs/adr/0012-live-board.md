@@ -53,20 +53,25 @@ it is made for live playing, and an offline render uses it only if you ask for i
 reference that every accuracy test compares with, and the default for offline renders. The simplified board stays too,
 for a laptop or a session that can't spare the cores.
 
-**What it costs.** Seven of this Mac's eight performance cores while you play: four for the strings, as with the
-simplified board, and three for the board itself. Both groups work at the same time, so in the test program a sample
-takes only 1.1 to 2.6 µs longer than with the simplified board. The board's work is the same whether you play one note
-or thirty. The eighth core stays free for the host program, such as Live. (Three threads are enough with question 6's
-data. With today's they are just too few, and the board needs the eighth core as well.) Beside another program that
-kept one core half busy, one buffer in six to one in three came late, and on the simplified board one in five. So
-until the strings are faster you would freeze the piano's track, or the others. At 96 kHz the live board does not run.
+**What it costs.** Most of this Mac. The strings need four of its eight performance cores, as with the simplified
+board. The board itself needs three more with question 6's stiffer plate, and four with today's plate or with the four
+microphones of ADR-0007, if you accept that ADR. So at best one core is left for the host program, such as Live, and
+with the microphones none. Both groups of threads work at the same time: in the test program a sample takes only 1.1
+to 2.6 µs longer than with the simplified board. The board's work is the same whether you play one note or thirty. At
+96 kHz the live board does not run.
+
+Other tracks suffer from that. Beside one more real-time thread that kept a core half busy, as another track might,
+471 of 2,500 buffers came late on the simplified board, 419 on the live board with seven cores (758 with question 6's
+plate, in a second run), and 1,314 with eight. Until the strings are faster you would freeze the piano's track on
+either board. After that the simplified board leaves four cores to other tracks, the live board one or none. So on
+this Mac the live board is for playing the piano by itself.
 
 **When you could play it.** Not at once. Today no board plays the whole piano live: the strings of 48 keys are too
 slow even while they rest, and a hard chord takes up to 35 µs a sample. Both are being worked on. With the fastest
-strings tried so far I estimate 19 to 20.5 µs of a sample's 20.8, with all 88 hammers at rest, two microphones and a
-moving pedal. That is still 2 to 3 µs too long, because the slowest buffers take about 15% more than the usual ones.
-So I propose to build the live board in two halves: first what the full board needs as well, and the rest when the
-strings are fast enough (7.2, section 11).
+strings tried so far I estimate 19 to 20.5 µs of a sample's 20.8, with all 88 hammers at rest, two microphones as the
+engine has them today and a moving pedal. That is still 2 to 3 µs too long, because the slowest buffers take about 15%
+more than the usual ones. So I propose to build the live board in two halves: first what the full board needs as well,
+and the rest when the strings are fast enough (7.2, section 11).
 
 **Can the full board itself ever run live?** Not on this Mac, and not by cleverer programming alone. Its modes need
 418 billion multiply-adds a second, and all eight performance cores together make at most 170. Exact shortcuts were
@@ -86,9 +91,9 @@ real data: question 6, with Appendix D.
 | | Question | I recommend |
 | --- | --- | --- |
 | 1 | Add the live board as described, as an approximation for live playing? | Yes |
-| 2 | Make it from the thick plate, like the full board, or from the thin one, which has 45% fewer numbers? | The thick one. What you play is then what you render |
+| 2 | Make it from the thick plate, like the full board, or from the thin one, which has 45% fewer numbers and could leave a core free even with ADR-0007's four microphones? | The thick one. What you play is then what you render |
 | 3 | Today each string hangs on one point of the board. May it hang on up to four shared points and on its key's own modes? You asked to be asked before that rule changes (the port contract of ADR-0001). | Yes. Without it there is no live board |
-| 4 | Which board does a new project start with? | The simplified one, until the live board has passed the tests of section 9; then the live one, on Macs like this one |
+| 4 | Which board does a new project start with? | The simplified one. Once the live board has passed the tests of section 9, you decide with the measurements whether it becomes the default |
 | 5 | When is it built? | In M3, after P4, in two halves; the second waits until the strings are fast enough. M3 is complete without it |
 | 6 | Which data should the boards and the strings have until computed and measured ones come? | The corrected ones: a plate seven times as stiff, and a quarter of the strings' own loss |
 
@@ -368,11 +373,11 @@ so part of that difference stays:
 | Thick plate | 2,735 | 298,000 | 140 | 17.3 µs | 17.6 µs |
 | Thin plate | 1,608 | 163,000 | 138 | 17.1 µs | 11.4 µs |
 
-What speaks for the thin plate is the last column. Its three board threads have a third of their time to spare, enough
-for ADR-0007's microphones. But on the live board each plate is close to *its own* full board, and the two are
-different instruments: their decay times differ by 20 to 30% in the median below 2 kHz (4.4). With the thin plate you
-would play one piano and render another. And question 6's plate, which is a thick one, brings nearly the same relief
-(7.2).
+What speaks for the thin plate is the last column. Its three board threads have a third of their time to spare, nearly
+enough for ADR-0007's four microphones (7.2). But on the live board each plate is close to *its own* full board, and
+the two are different instruments: their decay times differ by 20 to 30% in the median below 2 kHz (4.4). With the
+thin plate you would play one piano and render another. Question 6's plate, which is a thick one, brings part of the
+same relief.
 
 **Recommendation: the thick plate**, from the same table as the full board.
 
@@ -430,10 +435,12 @@ cluster (PROGRESS.md, P3.6). The live board gives each cluster a job of its own:
 As a rule neither group waits for the other. The strings publish each sample's forces when they have them, and the
 board's group publishes each block's free motion well before it is needed.
 
-*Three or four threads for the board?* Three leave the eighth core free for the host, as ADR-0003 (5.5) wants it.
-Beside another busy real-time thread one buffer in six came late with three, but more than half with four. So three is
-the default. With today's plate, though, three have nothing to spare: in two runs 93 of 5,000 buffers came late, with
-four none. With question 6's plate three have a quarter of their time to spare.
+*Three or four threads for the board?* Three leave the eighth core free for the host, as ADR-0003 (5.5) wants it, and
+that matters beside other tracks: next to another busy real-time thread one buffer in six came late with three, but
+more than half with four. But three have little room. With today's plate they have nothing to spare: in two runs 93 of
+5,000 buffers came late, with four none. With question 6's plate they have a quarter of their time to spare, which
+ADR-0007's microphones would use up (7.2). So the engine takes three threads where they are enough and four otherwise,
+and the plug-in shows how many cores the live board takes.
 
 The strings' group always has four threads. If it had three, one of the board's threads would take the core left free
 beside them, and the groups would mix. On a chip whose clusters have five or six cores the same can happen beside
@@ -514,10 +521,10 @@ they save on the scene. With what the prototype shows for the live board (`budge
 | ... and with cheap resting strings on the 48 keys, a prototype (one core: 39) | 16 to 18 | 19 to 20 | 17 to 19 | 17 to 19 |
 | **... and every damper moving** | 17 to 18 | 20 | 19 to 20 | 19 to 20 |
 
-The live columns include two microphones and 0.9 µs for handing out the board's work piece by piece, as the engine's
-threads do (from ADR-0003 5.4). They rest on the first run; the second would put them up to 1.5 µs higher. The
-plug-in's simplified board costs somewhat more than the first column's, which has no high-band elements and no delay
-network.
+The live columns include two microphones as the engine has them today, and 0.9 µs for handing out the board's work
+piece by piece, as the engine's threads do (from ADR-0003 5.4). They rest on the first run; the second would put them
+up to 1.5 µs higher. The plug-in's simplified board costs somewhat more than the first column's, which has no
+high-band elements and no delay network.
 
 **What is missing.** Test 9 allows the slowest buffer 95% of its time. While the dampers moved, the slowest buffer
 took about 15% more than the median one, here and in the engine's own runs. So the median may be 17.2 µs, and the last
@@ -534,12 +541,29 @@ row is 2 to 3 µs too long. These can bring them:
 - *A hard chord* is over the limit on every board until P4 gives the contacts a schedule of their own. What P4 leaves
   of it is not known; ADR-0003 (10) estimates 86 to 105% on the simplified board.
 
-*Microphones.* With ADR-0007 two microphones take a third of one core. Today's plate then needs four board threads
-(12.2 + 0.9 + 1.7 = 14.8 µs; on three it would be 20.8). With question 6's plate three are enough (13.4 + 0.9 + 2.3 =
-16.6).
+*Microphones.* With ADR-0007, if you accept it, the board's group computes the microphones too. Four of them, the
+number the plug-in is to start with, take 12.2 µs a sample if one thread does it all (58% of a core); two take 8.6,
+and four in that ADR's cheapest setting 7.2. The board's threads share this work. With today's plate on four threads,
+for example, the board takes 12.2 µs, the handing out of work 0.9 and the microphones 12.2 / 4, together 16.1. The
+board's group, µs per sample; where there are two numbers, they are from the first and the second run:
+
+| | No microphones | Two | Four, cheapest setting | Four |
+| --- | --- | --- | --- | --- |
+| Today's plate, four threads | **13.1**; **14.6** | **15.2**; 16.7 | **14.9**; 16.4 | **16.1**; 17.6 |
+| Today's plate, three threads | 18.5; 18.9 | 21.4; 21.8 | 20.9; 21.3 | 22.5; 23.0 |
+| Question 6's plate, four threads | **11.3** | **13.4** | **13.1** | **14.3** |
+| Question 6's plate, three threads | **14.3** | 17.2 | 16.7 | 18.4 |
+| Thin plate, three threads | **12.3** | **15.2** | **14.7** | 16.4 |
+
+Test 9 allows 17.2 µs for the whole. The board's group should stay a microsecond below that (bold), because two groups
+that need the same time wait for each other. So with four microphones the live board takes all eight performance cores
+of this Mac. Question 6's plate then has room to spare, and today's is at the limit. On three threads question 6's
+plate reaches the limit with two microphones, or with four in the cheapest setting, whose errors ADR-0007 gives (its
+4.5). Four at full quality do not fit there.
 
 *A computed board.* ADR-0010's first computed grand has 3,589 modes below 10 kHz, almost a third more than today's
-table. That is about 16 µs for four threads (estimate) and too much for three, unless the shared points end at 8 kHz.
+table. For four threads that is about 17 µs with the handing out of work, and 20 with four microphones (estimates):
+too much, unless the shared points end at 8 kHz.
 
 Two things only a quiet Mac can settle: the longest buffer, because other programs caused some of these, and whether
 the two groups keep a cluster each through an hour beside a DAW. The prototype can run for ten minutes on the
@@ -563,13 +587,14 @@ two performance clusters would have about 500, one with four about 1,000, before
 
 **In the plug-in**, two settings, both saved with the project, because the board is part of the sound:
 
-- *Soundboard while playing*: **simplified** or **live**.
+- *Soundboard while playing*: **simplified** (in a new project, question 4) or **live**.
 - *Soundboard for offline bounces*: **full** (the default) or **as played**.
 
 Changing the board is a Tier C change (DESIGN.md, "Parameters"): the new plan is compiled off the audio thread and
 swapped in between two blocks, while the notes ring on. How that goes without a click is ADR-0014's matter (its 4.3).
-The plug-in never changes boards by itself. If the live board misses its deadline, or if the machine has fewer than
-eight performance cores, the plug-in says so beside the setting and leaves the choice to you.
+The plug-in shows how many cores the live board takes, and it never changes boards by itself. If the live board misses
+its deadline, or if the machine has fewer than eight performance cores, the plug-in says so beside the setting and
+leaves the choice to you.
 
 **In a scene file**, one new key beside the plate's own (`assembly.board` in `scene.schema.json`):
 
@@ -597,7 +622,7 @@ them.
 | 6 | Energy | DESIGN.md's energy test (T3) closes within $10^{-9}$ with contacts, pedal and all; no pattern of forces gets energy out of the board beyond $10^{-12}$ of the most it takes in | $9\cdot10^{-15}$ in the live renders, which run sample by sample; none |
 | 7 | Exactness of the blocks | over one second with contacts and a pedal movement, every quantity of ADR-0003's accuracy gate within $10^{-11}$ of its peak, contact forces within $10^{-9}$, against a double-double reference | $5\cdot10^{-13}$ over 62 ms, with a pedal movement, without hammers. Two double-precision runs that round differently were $1.5\cdot10^{-12}$ apart after 0.64 s |
 | 8 | Same bits | the scenes of the engine's thread test (T21) on the live board: 1 to 4 threads in each group, the board's group late or missing, any buffer size | same bits for eleven combinations of threads, also with every thread stopped at random and with the pedal moving (prototype) |
-| 9 | Time, on this Mac with nothing else running, 48 kHz, buffer 128, all 88 keys, with P4 and the cheaper strings in place | ten minutes of playing with the pedal: no buffer above 95% of its time; an hour in Live without a dropout | by 7.2's estimate 2 to 3 µs a sample too long |
+| 9 | Time, on this Mac with nothing else running, 48 kHz, buffer 128, all 88 keys, four microphones (ADR-0007's, if it is accepted), with P4 and the cheaper strings in place | ten minutes of playing with the pedal: no buffer above 95% of its time; an hour in Live without a dropout. For question 4 the late buffers beside other tracks in Live are counted as well, on the simplified board too | by 7.2's estimate 2 to 3 µs a sample too long |
 | 10 | Your ears | you prefer it to the simplified board, and don't miss the full one while playing | 4.5 |
 
 ## 10. What changes in the approved texts
@@ -605,7 +630,9 @@ them.
 Appendix B has every sentence that changes, with its new text. In short: ADR-0003 2.1 names the live board as the one
 exception to "no reduced-order models"; ADR-0001 3.4 lets a string hang on several points; DESIGN.md and CLAUDE.md
 allow a second wake of workers per buffer, for the board's group; DESIGN.md gets the live board beside the simplified
-one, one test row and a mention in M3. "No unit delays inside a cluster" holds as it is.
+one, one test row and a mention in M3. "No unit delays inside a cluster" holds as it is. With today's plate, or with
+ADR-0007's four microphones, the live board also breaks ADR-0003's rule that one performance core stays free for the
+host (5.5).
 
 Two corrections concern the full board and are needed whatever you decide about the live one. ADR-0004 3.3 and
 ADR-0005 5.4 write the residual spring's part in the solve with half its value. And the spring must be carried by
@@ -628,17 +655,19 @@ threads and a quiet Mac, takes at most 14.4 µs a sample (15.8 with ADR-0016; 7.
 
 3. **The block form**, on one thread: the pass and the direct sums; test 7.
 4. **Two groups**: the second pool, the schedule, late workers; test 8, benchmarks.
-5. **The plug-in's setting and the scene key**; the measurement of test 9; then your ears.
+5. **The plug-in's setting and the scene key**; the measurements of test 9; then your ears, and your decision on the
+   default (question 4).
 
 ## 12. Risks
 
 1. **Time.** By today's estimate the live board misses test 9 by 2 to 3 µs (7.2), and every figure comes from a busy
    Mac. If the strings do not get fast enough, live playing on this Mac stays with the simplified board. If only the
-   board's group is too slow, a fourth thread helps, or shared points only up to 8 kHz, which saves a quarter of its
-   work.
-2. **Other music at the same time.** Beside other busy tracks buffers come late on the live board and the simplified
-   one alike (7.1). Until the strings are faster, the answer is to freeze the piano's track, and then with the full
-   board.
+   board's group is too slow, shared points that end at 8 kHz save a quarter of its work; a fourth thread helps only
+   where ADR-0007's microphones have not taken it.
+2. **Other music at the same time.** Beside another busy real-time thread one buffer in six came late with three
+   threads for the board and one in five on the simplified board, but more than half with four board threads, which
+   ADR-0007's microphones need (7.1, 7.2). Until the strings are faster, the answer is to freeze the piano's track,
+   and then with the full board.
 3. **macOS decides where threads run.** The later wake kept the groups apart in 99.9% of the buffers, but beside busy
    neighbors only in 52 to 91%, and nothing guarantees it. Mixed, the live board is a quarter slower.
 4. **Coming tables.** A board with real ribs has more modes at high frequencies (7.2), and it may need more points.
@@ -668,18 +697,21 @@ threads and a quiet Mac, takes at most 14.4 µs a sample (15.8 with ADR-0016; 7.
    inside a fence: the full board stays the reference and the offline default, and the simplified board stays as the
    lighter choice. Included are the tests of section 9 as the measure of "good enough". Test 7 sets a fixed bound,
    because ADR-0003's rule, that a new rounding be at least as exact as the old, has no old one here. Included are
-   also the text changes of Appendix B, among them CLAUDE.md's sentence on waking workers (a second time per buffer)
-   and the two corrections of section 10. *Choices:* yes; yes, with other limits; no, keep only the simplified board
-   (the corrections are needed all the same). *I recommend yes.*
+   also the text changes of Appendix B, among them CLAUDE.md's sentence on waking workers (a second time per buffer),
+   ADR-0003's rule of one free core (with today's plate, or with ADR-0007's four microphones, none is left) and the
+   two corrections of section 10. *Choices:* yes; yes, with other limits; no, keep only the simplified board (the
+   corrections are needed all the same). *I recommend yes.*
 2. **Which plate does the live board use?** *Choices:* the thick one, the full board's own; the thin one, which is
-   another instrument, but whose board threads need 11.4 µs instead of 17.6, so that ADR-0007's microphones fit on
-   three. *I recommend the thick one.* Question 6's plate brings nearly the same relief.
+   another instrument, but whose board threads need 11.4 µs instead of 17.6, so that even with ADR-0007's four
+   microphones one core could just stay free. *I recommend the thick one:* what you play is then what you render.
+   Question 6's plate, which is a thick one, brings part of the same relief.
 3. **May a string read its bridge motion from up to four shared points and from its key's local modes?** Today's rule
    hangs each string on one port (ADR-0001 3.4). The new rule contains the old one, and energy still passes without
    loss (3.5). *I recommend yes. Without it there is no live board.*
-4. **Which board does a new project start with, for playing?** *Choices:* the simplified one, always; the live one,
-   always; the simplified one until section 9 has passed, then the live one on Macs whose performance cores come in
-   two clusters of four, like this one, and on others after a test there. *I recommend the last.*
+4. **Which board does a new project start with, for playing?** *Choices:* the simplified one, and once the live board
+   has passed section 9 you decide with the measurements, among them one beside other tracks in Live, whether it
+   becomes the default; the simplified one for good; the live one from the start. *I recommend the first.* A default
+   that takes seven or all eight performance cores would be wrong for a project with other tracks.
 5. **When is it built?** *Choices:* in M3 after P4, steps 3 to 5 only when the strings are fast enough (section 11),
    and M3 complete without them; all of it right after P4; after M3. *I recommend the first:* the full board needs
    steps 1 and 2 anyway, and the measurement in between costs nothing.
@@ -818,9 +850,9 @@ multiply-adds instead of 19,600. When the dampers have come to rest, a new inver
   direct sums of its own, 140 numbers for each of the last samples. So they come without delay, whatever the buffer.
   Each broad local mode has a weight of its own at each microphone, fitted so that a push at the key's strings is as
   loud in every slice as on the full board, on average over the slice; the give modes are silent. Two microphones cost
-  about 2% more work (estimate, not in the timings). With ADR-0007 the live board has no microphones at all: they hear
-  the full board through filters driven by the strings' forces, whichever board the strings stand on. Then the errors
-  of 4.3 are only what the changed decays leave of them.
+  about 2% more work (estimate, not in the timings). With ADR-0007 the board's modes drive no microphones at all. The
+  board's threads then compute that ADR's filters, which take the strings' forces and hold the full board, whichever
+  board the strings stand on. Then the errors of 4.3 are only what the changed decays leave of them.
 - **Forces from outside the strings.** One that presses on the bridge acts on the points, like a string's. One that
   presses on the board elsewhere, such as the case's knock, goes into the modes in the pass and reaches the points and
   the microphones through direct sums of its own, 140 numbers for each of the last samples. Without them it would be
@@ -838,7 +870,7 @@ as a dated note, as earlier amendments were.
 | Line | Today | New text |
 | --- | --- | --- |
 | 228 | "Per sample the host system has two rows per string (468 for 234 strings, plus rim rows at M10)." | "Per sample the host system of the full board has two rows per string (468 for 234 strings, plus rim rows at M10); that of the live board (ADR-0012) has one per shared point, about 140, and each string reads its port's motion from at most four of them and from its key's local modes." |
-| 230, last sentence | "Until the full board runs in real time, the plugin keeps the simplified board (16 bridge segments, high-band elements and feedback delay network) for live playing; offline renders use the full board by default (ADR-0004, amended 2026-12-22)." | "The full board is the reference, and offline renders use it by default. For live playing the plugin has two lighter boards, and the player chooses (ADR-0012): the live board, which keeps the full board's modes up to 10 kHz and carries the bridge's motion by about 140 shared points, with a few broad modes per key above, an approximation made for live playing, used offline only when asked for by name; and the simplified board (16 bridge segments, high-band elements and feedback delay network), for machines with fewer than eight performance cores and sessions that cannot spare seven." |
+| 230, last sentence | "Until the full board runs in real time, the plugin keeps the simplified board (16 bridge segments, high-band elements and feedback delay network) for live playing; offline renders use the full board by default (ADR-0004, amended 2026-12-22)." | "The full board is the reference, and offline renders use it by default. For live playing the plugin has two lighter boards, and the player chooses (ADR-0012): the live board, which keeps the full board's modes up to 10 kHz and carries the bridge's motion by about 140 shared points, with a few broad modes per key above, an approximation made for live playing, used offline only when asked for by name; and the simplified board (16 bridge segments, high-band elements and feedback delay network), for machines with fewer than eight performance cores and for projects that need their cores for other tracks. New projects start with the simplified board." |
 | 547 | "... one wake of parked workers per block on the audio thread, from one reviewed function ..." | "... one wake of parked workers per block on the audio thread for each group of workers (a second group only with the live board, ADR-0012), from one reviewed function ..." |
 | 570, T5 | "... at most one wake per block on the audio thread ..." | "... at most one wake per block and group of workers on the audio thread ..." |
 | 731, and the same line in CLAUDE.md | "... except the one per-block worker wake on the audio thread ..." | "... except one worker wake per block on the audio thread for each group of workers ..." |
@@ -873,7 +905,7 @@ cluster's 16 MB cache); audits booked late (9). The sentences:
 | 4.3, at its end | (none) | "Live board: ADR-0012 6.2 and A.4. Three joins under S1, one barrier and three events under S2, and a second group of participants that runs the board one block ahead." |
 | 4.10, 1648 and 1665-1667 | "Multi-sample forms (not now)"; "Both are Level 1 at best and cost more work than the synchronizations they save" | "That holds for the strings. For the live board a block form pays, for another reason: the board's tables are read once in four samples, and its work moves to other cores (ADR-0012 6.1)." |
 | 5.3, 2029 | "the audio thread wakes parked workers at most once per block" | "Once per group of workers: with the live board a second time, for the board's group, one or two samples after the first (ADR-0012 6.2, 7.1)." |
-| 5.5, 2078 | "Caps: at most the cores of one performance cluster ... at least one performance core left to the host" | "Per group: the live board has two, each on a core cluster of its own. With three threads for the board one core of the chip stays free; with four, the player's own choice, none." |
+| 5.5, 2078 | "Caps: at most the cores of one performance cluster ... at least one performance core left to the host" | "Per group: the live board has two, each on a core cluster of its own. With three threads for the board one core of the chip stays free; with four, which today's plate and ADR-0007's four microphones need, none." |
 | 5.5, 2092 | "More than one cluster only where a quiet machine shows that a larger scene ... gains from it ... Not in M3's defaults." | "The live board is such a scene (ADR-0012 7.1): on one cluster it does not fit into a sample, on two it does. It is never chosen without the player's setting." |
 | 5.7, 2212-2214; 8, 2719-2723; 9.1, 2783 | "... is not simplified: it renders offline"; "never a reason to simplify the model"; "Nothing in the model is simplified to fit." | "The live board of ADR-0012 is your exception, beside the full model and not instead of it. An offline bounce gives a live run's bits when it is set to 'as played'." |
 | 15.3, requirement 12, 4220 | "Kept possible: more than one cluster by default" | "ADR-0012's live board uses two." |
