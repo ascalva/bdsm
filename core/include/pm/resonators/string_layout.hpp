@@ -120,12 +120,17 @@
 //   6 apply        apply_run<P, Audit>     delta_of(i); the efforts, beta's from delta; the update:
 //                                          fused, two-pass (four ports) or audited
 //
-// The precomputed free pass and the fresh flag. The fused apply stores the next step's free sums
-// (next_free) and sets the segment's fresh byte. free_run takes them, doing no mode work, when the
-// byte is still set, the step has no known effort, and it is not audited (Full: the audited apply
-// reads the dv the free kernel writes). The byte is cleared by every other apply_run, by an asleep
-// step, and by the bank itself on any change through its own functions, its steps included
-// (ModalBank::Storage::fresh), so the sums are taken only while they still hold.
+// The precomputed free pass and the marks. Each segment has a byte of two marks (ModalBank::
+// Storage::fresh), which the bank clears on any change through its own functions, its steps included.
+// kNextFree: the fused apply stores the next step's free sums (next_free) and sets it; free_run takes the
+// sums, doing no mode work, when it is still set, the step has no known effort, and it is not audited
+// (Full: the audited apply reads the dv the free kernel writes); every other apply_run, and an asleep step,
+// leave it clear, so the sums are taken only while they still hold. kUntouched: every apply_run sets it,
+// and a change of the string's motion between two steps clears it, one outside its modes too (its boundary's
+// state or constants, its constraint mode, its dashpot's port: ModalBank::note_change). So a caller learns
+// with one pass over a run's bytes whether every string of it moves on as the last step left it (untouched):
+// what a Cluster's live set asks before each sample (cluster_live.hpp). CBString::advance_boundary clears
+// nothing: it is the last part of the step itself.
 //
 // Bit-identity with the per-bank path. Per mode the arithmetic is the same function: both paths run
 // the kernels of mode_kernels.hpp, and where the fused step recomputes the free increment from q
@@ -190,11 +195,11 @@
 //   apply   segment_apply_efforts(seg, er, d)    the efforts row: the interior ports', beta's -d / T
 //           segment_apply_modes(seg, m0, m1)     q and v over [m0, m1)
 //           segment_apply_ports(seg, a0, a1)     flow_end (fused: and next_free) of the ports [a0, a1);
-//                                                the first unit (holding port 0) the fresh byte
+//                                                the first unit (holding port 0) the marks' byte
 //
 // The decisions. free_run and apply_run choose a kernel per segment; every unit of a pass makes the
 // same choice, from values that no unit of the pass writes, so all agree wherever they run. The free
-// pass reads the caller's row of known efforts and the fresh byte: the precomputed sums when the byte
+// pass reads the caller's row of known efforts and the marks: the precomputed sums when kNextFree
 // is set, the step is not audited (Full) and every known effort is zero (one to three ports); else
 // the free kernel, with its effort term when a double effort is != 0.0, the values then rounded to T
 // (with zero efforts the variant without the term runs, since fmadd(y0, +0, -0) would turn an
@@ -202,19 +207,19 @@
 // and takes the variant from their doubles as apply_run does.
 //
 // The precomputed handshake. A fused apply writes no dv; its port-range units write the next step's
-// free sums (next_free), and its first sets the fresh byte, the byte's one writer in the apply. The
+// free sums (next_free), and its first sets both marks, the byte's one writer in the apply. The
 // next free pass takes the sums as free_run does: its mode-range units do no mode work and write no
 // dv, and its port-range units add the sums to flow_now. dv is then stale, so the fused apply's
 // mode-range units recompute the increment from q and v, as step_modes does
 // (kernels::step_mode_range takes no dv). A change through the bank in between clears the byte
 // (touch), as before. Four ports keep their two passes: the apply's mode ranges read the dv the free
-// pass's stored, and the byte stays 0.
+// pass's stored, and kNextFree stays clear.
 //
 // The whole-segment cases. Where free_run or apply_run runs another kernel than the split one, the
 // segment's first mode-range unit, the one whose range holds slot 0 (m0 = 0 < m1), runs that whole
 // body and the pass's other units do nothing (an empty range [0, 0) holds no slot: it is not the
 // first, so a partition that has one still runs the body once): an audited apply, whose dissipation
-// is one chain in mode order (apply_run's audited body: the end flows, the bank's audit, the byte 0),
+// is one chain in mode order (apply_run's audited body: the end flows, the bank's audit, kNextFree clear),
 // and an effort that is not finite in T, which runs on the segment's own modes ("Non-finite efforts"
 // above) with the rows, next_free and the byte as the run kernels write them. An audited step's free
 // pass is split as any other, in full (Full: the audited apply reads its dv).
@@ -365,7 +370,7 @@ class StringLayout {
     const auto iw = static_cast<std::size_t>(interior_width(c.ports));
     // 2. Carve, in storage_bytes' order, each array value-initialized by the arena (zero for the
     //    plain types, the records their defaults): the blocks, the four contiguous columns at the
-    //    slots, Y0, the seven port rows, the fresh bytes, the interior rows, and the per-segment
+    //    slots, Y0, the seven port rows, the marks, the interior rows, and the per-segment
     //    records.
     hot_ = arena.alloc<T>(static_cast<std::size_t>(hot_capacity(c)));
     std::span<T>* const columns[] = {&dv_, &mass_, &stiff_, &diss_};
@@ -449,8 +454,22 @@ class StringLayout {
     return next_free_[static_cast<std::size_t>(g) * static_cast<std::size_t>(pw_) +
                       static_cast<std::size_t>(a)];
   }
-  /// Whether segment g's precomputed free sums still hold (its fresh byte), for tests.
-  [[nodiscard]] bool segment_fresh(int g) const noexcept { return fresh_[static_cast<std::size_t>(g)] != 0; }
+  /// Whether segment g's precomputed free sums still hold (kNextFree), for tests.
+  [[nodiscard]] bool segment_fresh(int g) const noexcept {
+    return holds_next_free(static_cast<std::size_t>(g));
+  }
+  /// Whether every one of the segments [first, first + count) moves on as its last apply_run left it: of no
+  /// string of them were the modes, the boundary's state or constants, the constraint mode or the dashpot's
+  /// port set since (kUntouched on each; the overview's "The precomputed free pass and the marks"). False for
+  /// a segment that no apply_run has stepped yet. One pass over the marks' bytes: a Cluster asks it for each
+  /// run before each sample (cluster_live.hpp). Per sample, real-time safe. Test: test_live_set.cpp's "live
+  /// set: a layout string's marks tell every change since its last step".
+  [[nodiscard]] bool untouched(int first, int count) const noexcept PM_NONBLOCKING {
+    const std::uint8_t* const marks = fresh_.data() + static_cast<std::size_t>(first);
+    unsigned all = kUntouched;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) all &= marks[i];
+    return all != 0;
+  }
 
   /// Whether string s's storage is still this layout's segment: carved here, and its bank not
   /// re-initialized elsewhere since (str.bank().init(...) rebinds the bank alone). A Cluster
@@ -460,7 +479,7 @@ class StringLayout {
     const int g = s.layout_segment();
     if (s.layout() != this || g < 0 || g >= n_seg_) return false;
     const auto gu = static_cast<std::size_t>(g);
-    // The segment records this bank, and the bank still points at the segment's fresh byte (an init
+    // The segment records this bank, and the bank still points at the segment's marks (an init
     // anywhere else leaves it pointing elsewhere, or nowhere), with the segment's sizes.
     return bank_[gu] == &s.bank() && s.bank().fresh_ == &fresh_[gu] && s.bank().modes() == modes_[gu] &&
            s.bank().ports() == ports_[gu];
@@ -545,7 +564,7 @@ class StringLayout {
           wake(g, asleep);  // the state is at rest: the step runs from it
         } else {
           for (int a = 0; a < P; ++a) ff[a] = 0.0;
-          fresh_[g] = 0;
+          fresh_[g] = static_cast<std::uint8_t>(fresh_[g] & ~unsigned{kNextFree});
           CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
           if constexpr (Dash) {
             const int d = dash_of(i);
@@ -558,7 +577,7 @@ class StringLayout {
       // 3. The free sums: precomputed by the last fused apply_run and still fresh, with no known
       //    effort and no audit, flow_free = flow_now + those sums, as the bank's free_pass adds its
       //    own.
-      if (kFused<P> && !Full && !has_ext && fresh_[g] != 0) {
+      if (kFused<P> && !Full && !has_ext && holds_next_free(g)) {
         const double* const pre = next_free_.data() + g * pw;
         for (int a = 0; a < P; ++a) ff[a] = fn[a] + pre[a];
       } else {
@@ -653,7 +672,7 @@ class StringLayout {
       if (asleep != nullptr && asleep[g] != 0) {
         if (!has_e) {
           if constexpr (Audit) bank_[g]->audit_ = BankStepAudit{};
-          fresh_[g] = 0;
+          fresh_[g] = kUntouched;
           continue;
         }
         wake(g, asleep);
@@ -686,7 +705,7 @@ class StringLayout {
         for (int a = 0; a < P; ++a) fe[a] = out[a];
         bank_[g]->audit_ = ModalBank<T>::step_audit(P, bd.T, ex, ef, flow_now_.data() + g * pw,
                                                     flow_free_.data() + g * pw, fe, diss);
-        fresh_[g] = 0;
+        fresh_[g] = kUntouched;
       } else if constexpr (!kFused<P>) {
         // 4b. Four ports: the bank's apply kernel on the padded segment, reading the dv this step's
         //     free_run stored.
@@ -703,7 +722,7 @@ class StringLayout {
         else
           apply_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
         for (int a = 0; a < P; ++a) fe[a] = out[a];
-        fresh_[g] = 0;
+        fresh_[g] = kUntouched;
       } else {
         // 4c. One to three ports: one fused pass over the padded segment applies this step's known
         //     efforts x (the free increment is recomputed, not loaded) and its efforts e, and stores
@@ -748,7 +767,7 @@ class StringLayout {
           }
         }
         // next_free holds from here until a bank call, another apply_run or an asleep step voids it.
-        fresh_[g] = 1;
+        fresh_[g] = kNextFree | kUntouched;
       }
     }
   }
@@ -764,7 +783,7 @@ class StringLayout {
 
   /// The free pass of segment seg over its slots [m0, m1): a mode-range unit. It decides the pass as
   /// free_run does, alike in every unit (free_path): with the sums the last fused apply precomputed
-  /// (one to three ports, not Full, no known effort, the fresh byte set) it does nothing, and dv keeps
+  /// (one to three ports, not Full, no known effort, kNextFree set) it does nothing, and dv keeps
   /// what it held; else it stores the free kernel's dv over [m0, m1) of the padded segment
   /// (kernels::free_mode_range on the blocks, no tail), with the known efforts' term when one is
   /// nonzero. With a known effort that is not finite in T the first unit, the one whose range holds
@@ -777,7 +796,7 @@ class StringLayout {
   void segment_free_modes(int seg, int m0, int m1, const double* xr) noexcept PM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     const auto g = static_cast<std::size_t>(seg);
-    // 1. The pass's decision, from values no unit of it writes (the caller's row, the fresh byte).
+    // 1. The pass's decision, from values no unit of it writes (the caller's row, the marks).
     double x[P];
     T e[P];
     const FreePath path = free_path<P, Full>(g, xr, x, e);
@@ -897,7 +916,7 @@ class StringLayout {
   /// the solved efforts' term), the variant from the doubles. Audited, or with an effort that is not
   /// finite in T, the first unit, the one whose range holds slot 0 (m0 = 0 < m1), runs apply_run's
   /// whole segment body instead (the update, the end flows, the audit or the precomputed sums, and
-  /// the fresh byte), and the others do nothing. Bounds as in segment_free_modes. Per sample, Cluster
+  /// the marks), and the others do nothing. Bounds as in segment_free_modes. Per sample, Cluster
   /// step 6, after segment_apply_efforts; real-time safe.
   template <int P, bool Audit>
   void segment_apply_modes(int seg, int m0, int m1) noexcept PM_NONBLOCKING {
@@ -955,11 +974,11 @@ class StringLayout {
   /// stored over every slot of the padded segment, written to flow_end, and with one to three ports
   /// also its next free sum (the next step's free increment recomputed from the stored q+ and v+,
   /// kernels::step_port_range) to next_free, as apply_run's fused pass writes both. The first unit,
-  /// the one holding port 0 (a0 = 0 < a1), writes the fresh byte as apply_run does: 1 after the fused
-  /// pass (the next free pass may take the sums), 0 after the two-pass apply. Audited, or with an
-  /// effort that is not finite in T, it does nothing: the first mode-range unit ran the segment whole.
-  /// Writes nothing of another port's; 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing).
-  /// Per sample, Cluster step 6, after the apply's mode-range units; real-time safe.
+  /// the one holding port 0 (a0 = 0 < a1), writes the marks as apply_run does: both after the fused
+  /// pass (the next free pass may take the sums), kUntouched alone after the two-pass apply. Audited, or with
+  /// an effort that is not finite in T, it does nothing: the first mode-range unit ran the segment whole.
+  /// Writes nothing of another port's; 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing). Per
+  /// sample, Cluster step 6, after the apply's mode-range units; real-time safe.
   template <int P, bool Audit>
   void segment_apply_ports(int seg, int a0, int a1) noexcept PM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
@@ -981,14 +1000,14 @@ class StringLayout {
       kernels::step_port_range<T, P, false>(n, a0, a1, b + column_at(P, kQ), b + column_at(P, kV),
                                             b + column_at(P, kNdk), b + column_at(P, kNcq), wp, h_[g], fe,
                                             next_free_.data() + g * pw, Blocks<P>{});
-      // 3. The fresh byte's one writer in the apply, the unit holding port 0 (an empty range [0, 0)
+      // 3. The marks' one writer in the apply, the unit holding port 0 (an empty range [0, 0)
       //    is not it): next_free holds once every unit is done.
-      if (a0 == 0 && a1 > 0) fresh_[g] = 1;
+      if (a0 == 0 && a1 > 0) fresh_[g] = kNextFree | kUntouched;
     } else {
       double out[P] = {};
       kernels::apply_port_range<T, P, false>(n, a0, a1, b + column_at(P, kV), wp, out, Blocks<P>{});
       for (int a = a0; a < a1; ++a) fe[a] = out[a];
-      if (a0 == 0 && a1 > 0) fresh_[g] = 0;
+      if (a0 == 0 && a1 > 0) fresh_[g] = kUntouched;
     }
   }
 
@@ -1032,6 +1051,17 @@ class StringLayout {
   /// The interior rows' stride for `ports` ports: ports - 1 interior ports, at least one (a
   /// one-port string has none but keeps one slot, as CBString's arena init does).
   static constexpr int interior_width(int ports) noexcept { return ports > 1 ? ports - 1 : 1; }
+
+  // -- The marks (ModalBank::Storage::fresh; the overview's "The precomputed free pass and the marks") ------
+
+  /// The next free pass that the last fused apply precomputed still holds.
+  static constexpr std::uint8_t kNextFree = ModalBank<T>::kNextFree;
+  /// The string is as its last apply_run left it.
+  static constexpr std::uint8_t kUntouched = ModalBank<T>::kUntouched;
+  /// Whether segment g's precomputed free sums (next_free) still hold.
+  [[nodiscard]] bool holds_next_free(std::size_t g) const noexcept PM_NONBLOCKING {
+    return (fresh_[g] & unsigned{kNextFree}) != 0;
+  }
 
   // -- The block layout's addressing ------------------------------------------------------------------------
 
@@ -1136,7 +1166,7 @@ class StringLayout {
   /// modes' slots of the other columns (unpadded) and its port rows. Each block column is a span
   /// from its first chunk in the segment's first block to the end of the segment's blocks, which
   /// covers the extent of its modes (ModeColumn::extent); Y0 and the port rows are the segment's, at
-  /// the capacity's strides (the bank uses their first P^2 and P entries); and the fresh byte.
+  /// the capacity's strides (the bank uses their first P^2 and P entries); and the marks.
   typename ModalBank<T>::Storage bank_storage(int seg) noexcept {
     const auto g = static_cast<std::size_t>(seg);
     const auto off = static_cast<std::size_t>(offset_[g]);
@@ -1273,9 +1303,9 @@ class StringLayout {
 
   /// Segment g's free pass as free_run decides it: the known efforts x from the caller's row xr (the
   /// interior ports'; beta's +0; xr nullable), each rounded to T in e; the precomputed sums with one to
-  /// three ports, not Full, no known effort (x != 0.0 on the doubles) and the fresh byte set; else the
+  /// three ports, not Full, no known effort (x != 0.0 on the doubles) and kNextFree set; else the
   /// free kernel, with the efforts' term when one is nonzero, or the own modes when one is not finite
-  /// in T. Reads the fresh byte, which no unit of a free pass writes.
+  /// in T. Reads the marks, which no unit of a free pass writes.
   template <int P, bool Full>
   FreePath free_path(std::size_t g, const double* xr, double (&x)[P],
                      T (&e)[P]) const noexcept PM_NONBLOCKING {
@@ -1285,7 +1315,7 @@ class StringLayout {
       e[a] = static_cast<T>(x[a]);
       has_ext = has_ext || x[a] != 0.0;
     }
-    if (kFused<P> && !Full && !has_ext && fresh_[g] != 0) return FreePath::precomputed;
+    if (kFused<P> && !Full && !has_ext && holds_next_free(g)) return FreePath::precomputed;
     if (!has_ext) return FreePath::kernel;
     return finite_efforts<P>(e) ? FreePath::kernel_effort : FreePath::own_modes;
   }
@@ -1340,10 +1370,10 @@ class StringLayout {
 
   /// apply_run's body for segment g where apply_whole says the first mode-range unit runs it, on the
   /// values apply_whole gave. Audited: the bank's audited kernel on the unpadded modes, reading the dv
-  /// this step's free pass stored, then the end flows, the bank's audit and the fresh byte 0 (the one
+  /// this step's free pass stored, then the end flows, the bank's audit and kNextFree clear (the one
   /// out-of-line kernel the bank's own apply<true> calls too). Else an effort is not finite in T: the
-  /// kernel on the segment's own modes with the scalar tail, then with four ports the end flows and the
-  /// fresh byte 0, fused the end flows, the precomputed sums and the fresh byte 1.
+  /// kernel on the segment's own modes with the scalar tail, then with four ports the end flows and
+  /// kNextFree clear, fused the end flows, the precomputed sums and kNextFree set. kUntouched is set in all.
   template <int P, bool Audit>
   void apply_whole_segment(std::size_t g, [[maybe_unused]] const T (&x)[P], [[maybe_unused]] bool has_x,
                            const T (&e)[P], [[maybe_unused]] bool has_e) noexcept PM_NONBLOCKING {
@@ -1367,15 +1397,15 @@ class StringLayout {
       bank_[g]->audit_ =
           ModalBank<T>::step_audit(P, bd_[g].T, ext_.data() + g * pw, eff_.data() + g * pw,
                                    flow_now_.data() + g * pw, flow_free_.data() + g * pw, fe, diss);
-      fresh_[g] = 0;
+      fresh_[g] = kUntouched;
     } else if constexpr (!kFused<P>) {
       double out[P];
       apply_own_modes<P>(g, wp, e, out);
       for (int a = 0; a < P; ++a) fe[a] = out[a];
-      fresh_[g] = 0;
+      fresh_[g] = kUntouched;
     } else {
       step_own_modes<P>(g, has_x, has_e, wp, x, e, fe, next_free_.data() + g * pw);
-      fresh_[g] = 1;
+      fresh_[g] = kNextFree | kUntouched;
     }
   }
 
@@ -1426,10 +1456,11 @@ class StringLayout {
   /// Per segment, its bank's Y0 (a block of ports()^2) and port rows (row g, stride ports()):
   /// flow_now, flow_free, flow_end, ext, eff, quiet, the bank's own through its Storage.
   std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_, quiet_;
-  /// Per segment: the next step's free sums from the last fused apply (row g, stride ports()), and
-  /// whether they still hold: set by the fused apply, cleared by any change through the bank
-  /// (ModalBank::Storage::fresh), by every other apply_run and by an asleep step.
+  /// Per segment: the next step's free sums from the last fused apply (row g, stride ports()).
   std::span<double> next_free_;
+  /// Per segment, its marks (ModalBank::Storage::fresh), which any change through the bank clears. kNextFree:
+  /// next_free_ still holds; set by the fused apply, cleared by every other apply_run and by an asleep step.
+  /// kUntouched: the string is as its last apply_run left it; set by every apply_run.
   std::span<std::uint8_t> fresh_;
   /// Per segment, its CBString's interior rows (row g, stride iw_): psi, the constraint mode at each
   /// interior port; G, the hybrid relation's G_i; ftilde, this step's free interior flows.
