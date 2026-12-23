@@ -183,6 +183,14 @@ at 26835f5):
   policies, $1.3$-$1.4\cdot10^{-15}$ per step, with wakes inside apply, host sleeps and no
   matrix rebuilt at any transition.
 
+**Amended 2026-12-23** (minor, approved under the owner's permission of that day): the piano
+sleeps as a whole, not string by string. When no hammer is in flight and what the whole
+instrument still holds would stay below -110 dBFS at the output for 50 ms, everything goes to
+rest at once, the rest of its energy is booked as lost, and the output is silent until
+the next event. Measured on the 88-key piano, no string could sleep under 3.5's gate while
+anything was played, so sleep per string (3.3 to 3.9) would save nothing more. It stays here as
+a design that is not built.
+
 ### 3.2 The absolute frame
 
 Write $\psi = \sum_n c_n\phi_n + r(x)$ with $c_n = M_{qb,n}/m_n$ and $\int\mu\,r\,\phi_n = 0$.

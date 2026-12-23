@@ -990,16 +990,13 @@ TEST_CASE("a caught hammer lands on the case with the energy it had", "[piano][A
   CHECK(std::fabs(rig->case_noise().books().injected - caught) <= 1e-14 * caught);
 }
 
-// Claim (B25): all sound off leaves nothing moving and books what it took; the piano plays on afterwards as
-// one that never sounded. Method: a chord, CC120, then two notes: against the same notes, at the same phase
-// of the control period, on a piano that only ever played those. A sub-stepped string is brought to rest to
-// rounding, not exactly (Piano::still_fast_strings): terms of 1.4e-7 of the energy there was cancel, and what
-// is left, of either sign, is their rounding, some 1e-16 of them (measured on 2026-12-23: 3e-24 of the energy
-// there was; bounded by 1e-20). So the board's radiation agrees to 1e-12 of its peak, not in every bit;
-// measured then: 4.3e-14 Pa of 1.15 Pa. reset() besides starts time and the books again. The audit begins
-// after the clear: its first steps hold nothing but the rounding of what was stilled, and must not be judged
-// against that. (No pedal noise: the una corda pedal comes up after the clear, and its landing would be
-// heard.)
+// Claim (B25): all sound off leaves nothing moving, not a bit, and books what it took; the piano plays on
+// afterwards as one that never sounded. Method: a chord, CC120, then two notes: against the same notes, at
+// the same phase of the control period, on a piano that only ever played those. After a clear the board's
+// radiation agrees to 1e-12 of its peak, not in every bit: the dampers that moved have updated the bridge's
+// block, and its rounding stays (measured on 2026-12-23: 4.3e-14 Pa of 1.15 Pa). reset() builds the block
+// again and starts time and the books anew: every bit is a new piano's (test_piano_sleep.cpp plays it a whole
+// piece). (No pedal noise: the una corda pedal comes up after the clear, and its landing would be heard.)
 TEST_CASE("all sound off and reset leave a piano at rest", "[piano][A5][B25]") {
   const auto spec = piano_of({30, 48, 60, 72, 100});
   spec->pedal_lyre = false;
@@ -1037,7 +1034,7 @@ TEST_CASE("all sound off and reset leave a piano at rest", "[piano][A5][B25]") {
     CHECK(rig->books().thrown > thrown);
     CHECK(std::fabs(rig->books().cleared - before - (rig->books().thrown - thrown)) <= 1e-15 * before);
   }
-  CHECK(std::fabs(rig->energy()) <= 1e-20 * before);
+  CHECK(rig->energy() == 0.0);
   for (int k = 0; k < 88; ++k) CHECK_FALSE(rig->in_flight(k));
   // Released keys and the pedal up, so that both pianos stand alike; 0.2 s for the dampers.
   const std::int64_t t = rig->sample_time();
@@ -1063,7 +1060,7 @@ TEST_CASE("all sound off and reset leave a piano at rest", "[piano][A5][B25]") {
   }
   INFO("worst difference " << worst << " Pa of " << loudest);
   CHECK(loudest > 0.1);
-  CHECK(worst <= 1e-12 * loudest);
+  CHECK(worst <= (reset ? 0.0 : 1e-12 * loudest));
 }
 
 // ===========================================================================================================
