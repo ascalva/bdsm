@@ -194,6 +194,16 @@ def test_layouts_that_leave_a_segment_without_a_key_are_rejected():
         br = dataclasses.replace(bs.BridgeSpec(), first_treble_note=ftn)
         with pytest.raises(ValueError, match="no key"):
             bs.build_board(spec=bs.BoardSpec(bridges=br), lengths=lengths, unisons=unisons)
+    # A bridge with one key or none has no line to cut at all.
+    for ftn in (bs.LOWEST_NOTE, bs.LOWEST_NOTE + 1, bs.HIGHEST_NOTE, bs.HIGHEST_NOTE + 1):
+        br = dataclasses.replace(bs.BridgeSpec(), first_treble_note=ftn, bass_segments=1)
+        with pytest.raises(ValueError, match="fewer than two keys"):
+            bs.build_board(spec=bs.BoardSpec(bridges=br), lengths=lengths, unisons=unisons)
+        spec = pmcore.default_board_standin()
+        spec.bridges.first_treble_note = ftn
+        spec.bridges.bass_segments = 1
+        with pytest.raises(RuntimeError):
+            pmcore.board_standin(spec)
     accepted = rejected = 0
     for bass in (1, 4, 6, 10, 15):
         for ftn in range(bs.LOWEST_NOTE + 2, bs.HIGHEST_NOTE):
