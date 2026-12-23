@@ -134,6 +134,14 @@ inline constexpr std::uint64_t kFpStatusFlags = 0;
 /// item 7). JobPlan::run reads it on the caller for every job (Job::fp_control).
 [[nodiscard]] inline std::uint64_t fp_control_copy() noexcept { return read_fp_control() & ~kFpStatusFlags; }
 
+/// The register's rounding mode: bits 13-14 of MXCSR, 22-23 of FPCR and FPSCR. Tables that a step takes only
+/// in the mode they were made in keep it (cluster_quiet.hpp).
+#if defined(PM_DENORMAL_X86)
+inline constexpr std::uint64_t kFpRounding = 0x6000;
+#else
+inline constexpr std::uint64_t kFpRounding = 0xC00000;
+#endif
+
 }  // namespace pm::rt
 
 namespace pm {
