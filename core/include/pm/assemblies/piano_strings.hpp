@@ -1,0 +1,215 @@
+#pragma once
+// -- Assemblies / Piano strings: every string of the piano as rows of a table, and a string built from one --
+// OBJECT:    PianoString, one string polarization as data: its modes' frequencies, decay rates and masses,
+//            what each mode does at the hammer, the damper, a pickup and the bridge, and its two boundary
+//            constants; PianoStringTable, the rows of a whole piano, with the arena storage behind them;
+//            make_piano_strings, which fills a table from a PianoSpec by the stiff-string formulas; and
+//            configure_piano_string, which writes a row into a CBString.
+// INVARIANT: the table is the only way string physics reaches the piano's strings: configure_piano_string
+//            reads a row and the string's own rate, nothing else; from make_piano_strings' rows it leaves the
+//            string configure_cb_string, set_span_port and configure_damper would have left, bit for bit; a
+//            row holds physical data (hertz, kilograms), nothing of a sample rate.
+// ENFORCED:  test: test_piano.cpp's "a string built from its table row is the formulas' string, bit for bit"
+//            (every string of the default piano, damped and sub-stepped ones included) and "a string row that
+//            is not a string is refused"; structural: configure_piano_string's arguments.
+// SEE:       string_modes.hpp (the formulas, and what each constant means); cb_string.hpp (the component a
+//            row describes); dampers.hpp (the damper's coefficient and its compensation); piano.hpp (the
+//            builder, which reads the table).
+//
+// A string reaches the piano as numbers, not as formulas. Today those numbers come from the stiff string with
+// hinged ends (string_modes.hpp): f_n = n f0 sqrt(1 + B n^2), decays b1 + b2 omega_n^2, sines at the hammer.
+// Better strings will come from elsewhere: a scaled bass string whose winding stops short of its ends, a loss
+// law fitted to recordings, mode shapes from a finite-element run. They change the table, not the builder. So
+// the table holds what a Craig-Bampton string needs to be stepped (ADR-0001 3), and the formulas are one way
+// to fill it.
+//
+// One row, for one polarization of one string (n counts the partials, from 1; row index n - 1):
+//
+//   freq_hz[n]       f_n [Hz], rising with n: the partial with the bridge end held still
+//   decay_per_s[n]   sigma_n [1/s]: the partial's amplitude falls as exp(-sigma_n t)
+//   mass_kg[n]       m_n [kg]: the modal mass its shape is normalized to (mu L / 2 for a sine of height 1)
+//   hammer[n]        the shape where the hammer strikes, averaged over the felt's width
+//   damper[n]        the shape under the damper's felt, averaged over it
+//   pickup[n]        the shape at a pickup point, for tests that listen to the string
+//   boundary_kg[n]   M_qb,n [kg]: how the mode moves the bridge end by its own inertia
+//
+//   boundary_mass_kg        M_bb [kg]      the string's inertia as its bridge end moves (mu L / 3)
+//   boundary_stiffness_n_m  K_bb [N/m]     what holds the bridge end back (tension / L)
+//   hammer_psi, damper_psi, pickup_psi     the share of the bridge end's motion each point takes (x / L)
+//   damper_full_kg_s        c [kg/s]       the damper's coefficient with its felt at rest on the string
+//
+// Why the row holds no sample rate. The same string must sound the same at 44.1 and at 96 kHz, and at a fast
+// rate for a sub-stepped key. So what depends on the step is made when the string is built: the modes are
+// designed at the string's own rate (mode_design.hpp), the partials at or above 0.45 of the piano's sample
+// rate are left out (piano_string_modes), and the damper's weights are scaled for the trapezoidal rule
+// (warp_compensate_port).
+//
+// Order of use, all at plan time: PianoStringTable::required_bytes and init for a spec; make_piano_strings
+// (or a tool) fills it; Piano::init reads it. The piano keeps nothing of it: the table can go once the piano
+// is built.
+//
+// Not here: how a retune at control rate will recompute a string's rows (milestone 4); what the numbers
+// should be for a real piano (the calibration of milestone 10).
+
+#include <cstddef>
+#include <span>
+
+#include "pm/assemblies/piano_spec.hpp"
+#include "pm/config.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_modes.hpp"
+#include "pm/rt/arena.hpp"
+
+namespace pm {
+
+// ===========================================================================================================
+// The data
+// ===========================================================================================================
+
+/// One polarization of one string as data (the overview has each field's meaning and unit). Its spans view a
+/// table's storage, all of the same length: the partials it holds. Plan time.
+struct PianoString {
+  double boundary_mass_kg = 0.0;        ///< M_bb [kg]
+  double boundary_stiffness_n_m = 0.0;  ///< K_bb [N/m]
+  double hammer_psi = 0.0;              ///< the constraint mode's shape at the hammer, in (0, 1)
+  double damper_psi = 0.0;              ///< ... at the damper's felt
+  double pickup_psi = 0.0;              ///< ... at the pickup
+  double damper_full_kg_s = 0.0;        ///< the damper's c at rest on the string [kg/s]; 0 without a damper
+  std::span<double> freq_hz;            ///< f_n [Hz], strictly rising
+  std::span<double> decay_per_s;        ///< sigma_n [1/s], >= 0
+  std::span<double> mass_kg;            ///< m_n [kg], > 0
+  std::span<double> boundary_kg;        ///< M_qb,n [kg], signed
+  std::span<double> hammer;             ///< shapes at the hammer
+  std::span<double> damper;             ///< shapes at the damper's felt (zeros without a damper)
+  std::span<double> pickup;             ///< shapes at the pickup
+
+  /// The partials the row holds.
+  [[nodiscard]] int modes() const noexcept { return static_cast<int>(freq_hz.size()); }
+};
+
+/// The first thing that keeps `row` from being a string ("modes", "freq_hz", "decay_per_s", "mass_kg",
+/// "boundary_kg", "hammer", "damper", "pickup", "boundary_mass_kg", "boundary_stiffness_n_m", "psi",
+/// "damper_full_kg_s"), or null: no partial or spans of different lengths; a value that is not finite or out
+/// of the range its field gives. Whether the numbers make a passive string (its mass matrix positive
+/// definite) is CBString::prepare()'s check, when it is built. Plan time.
+[[nodiscard]] const char* invalid_field(const PianoString& row) noexcept;
+
+/// How many of the row's partials a piano at sample rate fs_hz keeps: those below 0.45 fs_hz, counted from
+/// the first (they rise). 0 for a rate that is not finite and positive. Plan time.
+[[nodiscard]] int piano_string_modes(const PianoString& row, double fs_hz) noexcept;
+
+/// The rows of a whole piano, one per key, unison string and polarization (0 vertical, 1 horizontal). It owns
+/// no memory: its rows view the arena init() carved them from, which must outlive the table's use. Plan time,
+/// one thread at a time.
+class PianoStringTable {
+ public:
+  static constexpr int kKeys = PianoSpec::kKeys;                ///< 88
+  static constexpr int kMaxUnison = StringKeySpec::kMaxUnison;  ///< 3
+  static constexpr int kPolarizations = 2;                      ///< vertical, then horizontal
+
+  /// Arena bytes init() uses for `spec`: exact. 0 for a spec none of whose strings has a partial.
+  static std::size_t required_bytes(const PianoSpec& spec) noexcept;
+
+  /// Room for every string of the keys present in `spec`, each row as long as the formulas give it partials
+  /// (below the string's max_freq_hz, at most its max_modes), all zero. The rows of the other strings are
+  /// empty. out_of_memory for an arena too small, and invalid_argument for a spec without a partial, leave
+  /// the table empty.
+  Status init(Arena& arena, const PianoSpec& spec) noexcept;
+
+  /// The row of key `key` (0 .. 87), unison string `unison` (0 .. 2), polarization `polarization` (0, 1):
+  /// indices not checked. Empty for a string the piano does not have.
+  [[nodiscard]] PianoString& at(int key, int unison, int polarization) noexcept {
+    return row_[key][unison][polarization];
+  }
+  /// The same row, read-only.
+  [[nodiscard]] const PianoString& at(int key, int unison, int polarization) const noexcept {
+    return row_[key][unison][polarization];
+  }
+
+ private:
+  PianoString row_[kKeys][kMaxUnison][kPolarizations];  ///< the rows (at())
+};
+
+// ===========================================================================================================
+// Filling the table by the formulas
+// ===========================================================================================================
+
+/// Fill `row` (its spans of the string's length) with the stiff string of unison string `unison` of `key`,
+/// polarization `polarization` (StringKey::polarized's physics: detuned by its tension), by
+/// string_modes.hpp's closed forms: the partials and their decays, sines averaged over the hammer's and the
+/// damper's felt, a point pickup, M_qb,n = mu L (-1)^(n+1) / (n pi), M_bb = mu L / 3, K_bb = T / L; and the
+/// damper's c from its table's T60 (damper_c_for_t60) times `damper_strength`. Plan time.
+void make_piano_string(const StringKeySpec& key, int unison, int polarization, double damper_strength,
+                       PianoString& row) noexcept;
+
+/// PianoStringTable::init for `spec`, then every row by make_piano_string. invalid_argument for a string
+/// whose row invalid_field refuses (physics out of range); else as init(). Plan time.
+Status make_piano_strings(const PianoSpec& spec, Arena& arena, PianoStringTable& table) noexcept;
+
+// ===========================================================================================================
+// Building a string from its row
+// ===========================================================================================================
+
+/// The interior ports a piano string is built with: the hammer's is always port 0, the others follow in this
+/// order where the string has them.
+struct PianoStringPorts {
+  int pickup = -1;  ///< the pickup's port, or -1
+  int damper = -1;  ///< the damper's port, or -1
+  int count = 1;    ///< all of them, the hammer's included
+
+  /// The ports of a string with or without a pickup and a damper: hammer 0, then the pickup, then the damper
+  /// (StringKey's order, so that a piano string with a pickup steps with a StringKey string's port rows).
+  [[nodiscard]] static constexpr PianoStringPorts of(bool pickup, bool damper) noexcept {
+    PianoStringPorts p;
+    if (pickup) p.pickup = p.count++;
+    if (damper) p.damper = p.count++;
+    return p;
+  }
+};
+
+/// Make `str` (initialized: its modes at most the row's, its interior ports ports.count, its rate the rate it
+/// will be stepped at) the string of `row`: every mode pole-matched at the string's rate
+/// (design_resonant_mode), the port weights, the boundary constants, and with a damper port the dashpot at
+/// rest on the string, its weights scaled for the trapezoidal rule where `compensate_warping` asks
+/// (warp_compensate_port says why). Then prepare(). Returns the first refusal: invalid_argument for a string
+/// or a row that does not fit or a mode that cannot be designed, unstable where the row's masses are no
+/// string's. A refusal leaves the string partly written: build it again. Plan time.
+template <class T>
+Status configure_piano_string(CBString<T>& str, const PianoString& row, const PianoStringPorts& ports,
+                              bool compensate_warping) noexcept {
+  ModalBank<T>& bank = str.bank();
+  if (!str.initialized() || str.interior_ports() != ports.count || bank.modes() > row.modes())
+    return Status::invalid_argument;
+  // 1. The modes and what each does at every port. Partial k + 1 is mode k.
+  const int beta = str.beta_port();
+  for (int k = 0; k < bank.modes(); ++k) {
+    const auto n = static_cast<std::size_t>(k);
+    ModeCoeffs c;
+    if (const Status st =
+            design_resonant_mode(row.freq_hz[n], row.decay_per_s[n], row.mass_kg[n], bank.fs(), c);
+        st != Status::ok)
+      return st;
+    bank.set_mode(k, c);
+    bank.set_weight(0, k, row.hammer[n]);
+    if (ports.pickup >= 0) bank.set_weight(ports.pickup, k, row.pickup[n]);
+    if (ports.damper >= 0) bank.set_weight(ports.damper, k, row.damper[n]);
+    bank.set_weight(beta, k, row.boundary_kg[n]);
+  }
+  // 2. The bridge end.
+  str.set_boundary(row.boundary_mass_kg, row.boundary_stiffness_n_m);
+  str.set_psi(0, row.hammer_psi);
+  if (ports.pickup >= 0) str.set_psi(ports.pickup, row.pickup_psi);
+  // 3. The damper: its port made the dashpot's before prepare(), its weights scaled from the modes as
+  // designed
+  //    at this string's step; its coefficient after prepare(), which the elimination needs.
+  if (ports.damper >= 0) {
+    str.set_psi(ports.damper, row.damper_psi);
+    if (const Status st = str.set_dashpot_port(ports.damper); st != Status::ok) return st;
+    if (compensate_warping) warp_compensate_port(bank, ports.damper);
+  }
+  if (const Status st = str.prepare(); st != Status::ok) return st;
+  return ports.damper >= 0 ? str.set_dashpot(row.damper_full_kg_s) : Status::ok;
+}
+
+}  // namespace pm
