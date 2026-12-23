@@ -117,7 +117,9 @@ check took), fixed with its write-up defects in one batch too. P3.4, the board's
 in mode and port ranges, the sub-stepped groups as units of the job and the outputs trailing the cluster
 (its entry below), merged as c859f4d (PR #27) after three adversarial rounds, none of which found a defect in
 the job path. P3.5, strings as units of the job, split strings and several clusters in one job (its entry
-below), is built on `m3/p3-5` (PR #29). A6 took the dampers'
+below), merged as cd0c1df (PR #29) after two rounds. P3.6, the exit (every scene at every P under every
+policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), is
+built on `m3/p3-6` (PR #34): no difference anywhere. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -1142,7 +1144,7 @@ lock, the 1-minute load 3.8-4.9 at the rounds' starts; `artifacts/m3/p6/p6-2/log
   ran across both (ADR-0003 3.7 found the same of four threads without a workgroup). ADR-0003 5.5's cap
   of one cluster bounds how many threads there are, not where they run: P6.3's workgroup is to keep them
   together, and P6.7 should record each number's placement.
-- *`TimedSpin` in T21* (the cluster's scenes on the real-time pool) is P6.6's.
+- *`TimedSpin` in T21* (the cluster's scenes under the real-time pool's wait policy) came with P3.6.
 - Renders: none (P6.2 adds no sound).
 
 ### The field guide: the engine explained as a textbook, `docs/field-guide/` (2026-12-21) — on `docs/field-guide`
@@ -3134,7 +3136,7 @@ and a sentence on `Capacity`, which came with 07dfe59); in f2ca87c's, "eight fil
   would land.
 - Renders: none (P3.4 adds no sound).
 
-### P3.5: strings as units, split strings, several clusters in one job (ADR-0003 4.3's note (e), 5.2, 15.4; P3's plan) — on `m3/p3-5` (PR #29)
+### P3.5: strings as units, split strings, several clusters in one job (ADR-0003 4.3's note (e), 5.2, 15.4; P3's plan) — merged as cd0c1df (PR #29)
 
 On `m3/p3-5`, cut from `main` at c859f4d, `main` at 4edf157 merged since, P6.4 in it (the plan,
 `artifacts/m3/p3/P3-plan.md`, its P3.5; its range kernels came first, as PR #18: the entry below). Tier:
@@ -3783,6 +3785,220 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   release, float, asan and lint jobs, all passed (the tests paragraph).
 
 Renders: none (the range form adds no sound).
+
+### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — on `m3/p3-6` (PR #34)
+
+P3's last sub-step (`artifacts/m3/p3/P3-plan.md`, its P3.6), cut from P3.5's branch while its CI ran, `main` at
+bebaa7c and P6.5's branch at 0047d01 (PR #33) merged since. Tier: the exit check, one full run. Nothing in the core
+changes. The commits, each with its details in its message:
+- 6519936: T21's policies, its calls' buffers, two scenes and the exit's matrix;
+- 380d8a1: T4 under threads;
+- a1fdf3a: the configuration fuzz with its hosts in jobs on threads;
+- 1f3f78e, 48e996b, 1303371: the threaded runner, and the piano proxy in `pm_bench`;
+- a7dc0e7, 8eb1702: the nightly in six jobs, ASan's in three, and the times they take;
+- de00867: a bound cluster's `prepare()` shown to quiesce first;
+- 5b5168f: what a check of these tests found, below;
+- 13701a5: Leg B against a base from before P3;
+- 6f89d1e: two split banks in one plan, on any standard library's draws;
+- 4f1d011: a shadowed name in the pools' workgroup test, which GCC on a Mac refused;
+- this entry.
+
+**What:**
+- *T4 under threads* (7.3). T4's random clusters step through jobs on the test pool, each at a P of 2 to 8 of
+  its own, against their serial step, every sample's records and the final states bit by bit
+  (`t21/test_t21_random.cpp`; the scenes, from the same draws, in `t4_scenes.hpp`). The job path's forms, split
+  boards, strings as units, split strings, are asked at random. 100 scenes in ctest, 30 under a sanitizer, 1,000
+  longer ones in the nightly.
+- *The configuration fuzz on threads.* `test_substep_fuzz.cpp`'s sequences with the hosts bound to a pool of 2 to
+  8 for the whole sequence, its mirror and twins stepped serially. Every configuration call falls between jobs
+  whose workers may still be on their way out, a third of them held at a claim, and every `prepare()` quiesces
+  them and builds the plan again. 100 sequences in ctest, 5,000 in the nightly.
+- *The real-time pool's `TimedSpin` in T21* (decision 2(g) of P6's questions): among the pool's policies, alone
+  and with every seeded control, and in the cluster's real-time cases, the probe's and RealtimeSanitizer's.
+- *What a call hands an assembly* changes from call to call now: two sets of buffers and two observers in turn, so
+  that bound hooks which kept a former call's fail. Two wrong `KeyChord`s that passed before do.
+- *Two scenes*, 42 in the library: `proxy_8_pedal`, the ff chord struck with the pedal down, which comes up over
+  the ticks of its contacts (a host update of 30 rows between contact samples); `typical_rows_ranges`, the
+  strings in host-row order beside a split board under the pedal's ramps.
+- *The exit's matrix*: every scene at every P from 1 to 8, under every policy, under flush-to-zero and under IEEE,
+  in both precisions, each run with a plain and an audited job that all P may take part in. No draw decides which
+  of these meet, and the matrix checks that none is missing (`ctest --preset exit-matrix`, half an hour;
+  `ci_local.sh exit-matrix`).
+- *The threaded runner* (7.5), `bench/pm_threads`, report only, in four parts: a sample's time and every thread's
+  CPU at P = 1-8 beside the serial step in the same rounds; the worst of many blocks at 4 and 8; a nearly empty
+  cluster's joins, with the wake and the last worker's arrival; the plan's cost estimates against its units'
+  measured times. It runs what a plug-in runs: a real-time caller asleep between blocks in an interval of its own,
+  `RealtimePool<TimedSpin>` with its workers in the pool's private workgroup, in the caller's or in none, a new
+  pool for every run. Each run records the load and the group of cores each thread ran each block on.
+- *The piano proxy in `pm_bench`*, P1.5's single-threaded list for the baseline: `BM_ProxyIdle/8` and `/88` (23 and
+  234 contacts at rest), `BM_ProxyChord/8/0`, `/8/1` and `/88/0` (the ff chord's contact samples, `/1` during a
+  pedal release).
+
+**Level 0, the exit** (ADR-0003 9.1). No difference anywhere, signed zeros included (the first three at 5b5168f,
+Leg B at 13701a5, ThreadSanitizer at de00867; the core is the same at all of them):
+
+| Check | Result |
+| --- | --- |
+| The matrix: 42 scenes' cuts x P = 1-8 x 7 policies x flush-to-zero and IEEE x double and float, audited and plain jobs by turns | 9,408 runs, each with both kinds of job at a cap of all P; 1,318,224 jobs (657,180 audited), 148.0 million units on workers, 12,504 straggler holds, 30 minutes |
+| T4's random scenes on threads | 100 scenes, 25 of them with sub-stepped keys: 64,710 jobs (32,642 audited), 1.0 million units on workers |
+| The configuration fuzz on threads | 100 sequences, 9,000 calls, 16,504 jobs, 220 bindings, 205 plans built again on a bound host, 22 of its `prepare()` calls with a worker still in the last job; 20,000 more with one worker: 3.8 million jobs, 39,216 plans built again, 1,504 such calls |
+| ThreadSanitizer at P = 1-8 (`scripts/ci_local.sh tsan`) | 178 tests pass and 4 are not for this build, no report but the planted races' (46 minutes); T21's pool cases 336 runs, 44,040 jobs, 5.7 million units on workers. The two tests that changed since, again at P = 2-8: no report |
+| Leg B against 4def224, `main` before P3.1 | the 42 scenes in double and float, IEEE and flush-to-zero, 168 runs: none differs, not in a zero's sign either; the 17 reference renders equal, every output and telemetry array |
+| The nightly's long tests at full length, in CI on the branch (below) | every one passes |
+
+**The paths** (`tests/cpp/t21/test_t21.cpp`'s header lists them). T4's random scenes take five of the job's paths that
+no scene of T21's library takes: inputs staged on a sub-stepped key's fast cluster, junctions and their solved
+efforts on host rows, whole strings on no row, a cluster with no unit, two split boards in one plan. By clang's
+coverage they run 39 lines of `cluster_job.hpp` and 57 of `cluster_substep.hpp` the library misses. The others stay
+with the smaller tests the header names, for a reason each: a host solve that fails beside running groups, and an
+unprepared sample, need a scene made to fail, which would stop a lockstep; a string of one bank port, or of four
+stepped per bank, is no string of a piano. This settles what P3.3's and P3.4's entries left to P3.6.
+
+**The mutants** (`scripts/mutants/run.sh` at de00867, 24 minutes, exit 0; the whole table, P6's W mutants in it, in
+`artifacts/m3/p3/p3-6/mutants.md`, gitignored). Every one is caught where the plan expects, and every control
+passes. ThreadSanitizer's catches are under `SpinWait` unless another policy is named; "with delays" is the hooked
+spin policy, which stops threads inside units at seeded points and adds no synchronization.
+
+| Mutant | What is wrong | Caught by |
+| --- | --- | --- |
+| M1 | a row's R0H summed in each participant's own partial | Leg A from P = 2 |
+| M2 | the audited boundary terms folded in arrival order | Leg A from P = 2, audited samples |
+| M3 | workers without the caller's floating-point control | Leg A from P = 2, `subnormal` under flush-to-zero alone |
+| M4 | the solve starts before the free phase is complete | TSan; Leg A with delays |
+| M5 | a completion count stored relaxed | TSan, under `TimedSpin` too |
+| M6a | a claim without its job's generation | the watchdog with delays; TSan with delays |
+| M6b | the job's descriptor read without its second look | torn reads, a reader held between its loads |
+| M7 | completion counts shared by a job's clusters | the watchdog; on real clusters too |
+| M8 | a unit of a whole job claimed once a sample | the watchdog; TSan on real clusters |
+| M9 | `run()` returns before the whole job's units end | Leg A and TSan; on real clusters too |
+| M10 | sub-stepped runs folded as they finish, not in key order | Leg A from P = 2 |
+| M11 | a scratch array shared by two participants' units | TSan; Leg A from P = 2 |
+| M12a, M12b | a step's hook on the wrong side of the commit, of the host update | Leg A at P = 1 |
+| M13 | a staged input added a sample late | Leg A at P = 1 |
+| M14 | a barrier that counts participants instead of units | the watchdog, every worker dropped |
+| M15, M16, M17 | a row's, the audit's and a port's chain folded in another fixed order | Leg A at P = 1 |
+| M18, M19 | a fused multiply-add split, in code the serial step and the job share | Leg B's scene digests alone: 164 and 36 of 168 runs differ (at de00867); Leg A passes them, as it must |
+| M20 | a port range starts before the mode ranges are complete | TSan; Leg A with delays |
+| M21 | the trailing outputs read the live board | Leg A at P = 1; TSan |
+| M22a, M22b | the claim order's two rules for trailing units | Leg A at P = 1; the watchdog; on real clusters too |
+| M23, M24 | a split string's padding; its stale free increment | Leg A at P = 1 and 2 |
+
+ADR-0003 7.4 names four more that are not P3's: a skipped contact that closes, and a frozen idle compression
+(P2's live set); the late clear of the external rows, and double buffering (S2's order: P4, with P1.3's emulation
+and P1.4's interleaving).
+
+**A check of these tests**, by a reviewer with wrong versions of its own, before the exit's last run. It found no
+comparison of bits that cannot fail. What it did find, 5b5168f mends: some of the matrix's runs had no plain or no
+audited job at a cap of all P, since the caps were drawn, and the events' seed followed the floating-point mode;
+Leg B's digests ran the matrix as one of a commit's tests; the fuzz failed 2 of 15,000 sequences wrongly, on a late
+worker that announces a job already retired, and a fallback in it, for a topology no sequence builds, could have
+hidden a wrong refusal; and the random scenes did not ask for two split banks in one plan, or two keys running in
+one job, though both come at the default counts. The runner had a check too (48e996b, 1303371): its warm-up blocks
+were in its numbers, and three quarters of a key's time was the telemetry a plug-in never asks for.
+
+What the new tests catch by themselves, of the fourteen mutants of the job code they were tried on: T4's scenes
+eleven (not M17, M23, M24, which need a bank of 128 modes, a segment's padding under flush-to-zero and a stale
+precomputed pass), the threaded configuration fuzz nine (nor M3 and M20). One of my own found a gap: without the
+quiesce at its start, `prepare()` passed every check, since the plan's build quiesces again and a refused
+`prepare()` was asked nothing. The plan's test of who quiesces and the threaded fuzz fail on it now (de00867).
+
+**The runner's first numbers** (report only; the M2 Pro in use, a load of 4.6 to 11.5; double, 48 kHz, blocks of
+128; at 1303371, 17 minutes). Microseconds a sample, the median of 5 rounds, the workers in the pool's own workgroup:
+
+| Load | serial | P = 1 | 2 | 3 | 4 | 5 to 8 | CPU at 4, cores |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| the piano's 468 strings | 33.4 | 34.0 | 21.0 | 17.3 | 14.3 | 19.2-19.8 | 2.8 |
+| the same, the board split 4 x 4 | 33.4 | 34.5 | 21.0 | 17.7 | 13.7 | 18.9-19.7 | 2.6 |
+| wired: elements, FDN, mics | 24.4 | 26.2 | 16.8 | 14.4 | 12.5 | 17.5-18.2 | 2.4 |
+| the same, the board split | 24.8 | 25.7 | 16.3 | 14.5 | 12.0 | 17.5-18.4 | 2.3 |
+| 8 hammers at rest (23 contacts) | 33.8 | 34.9 | 21.8 | 18.0 | 15.1 | 20.7-21.5 | 2.9 |
+| the ff chord's contact, 8 hammers | 41.3 | 42.6 | 27.8 | 23.8 | 21.0 | 26.6-27.4 | 3.1 |
+| 88 hammers at rest (234 contacts) | 42.8 | 44.3 | 31.5 | 28.9 | 26.1 | 31.2-32.0 | 5.0 |
+| the ff chord's contact, 88 hammers | 165.7 | 167.4 | 154.1 | 150.0 | 147.5 | 151.7-154.7 | 7.1 |
+| ten sub-stepped keys struck | 101.7 | 103.8 | 60.5 | 46.6 | 47.4 | 33.8-36.6 | 1.0 |
+| one wired key | 2.61 | 2.81 | 2.31 | 2.29 | 3.10 | 3.07-4.39 | 0.6 |
+| two keys, two clusters | 4.01 | 4.21 | 2.64 | 2.93 | 2.94 | 3.52-3.94 | 0.7 |
+
+A sample lasts 20.8 us: four threads hold the piano's strings in real time, and do not yet hold an ff chord's
+contact samples, which P2's live set and P4's solve are for. The ten keys are struck once in some twenty blocks and
+rest between, hence their CPU.
+
+The longest of 4,500 blocks (three runs of 1,500), as shares of a block's 2,667 us:
+
+| Load | P = 4: median, p99.9, longest | the same without a workgroup | P = 8 |
+| --- | --- | --- | --- |
+| the piano's strings, the board split, the pedal's ramps | 67, 74, 77% | 66, 189, 193% | 92, 102, 103% |
+| the proxy, 8 hammers, ff chords | 74, 128, 130% | 74, 128, 135% | 102, 158, 159% |
+| the same with the pedal | 74, 139, 140% | 74, 143, 167% | 102, 167, 169% |
+| the proxy, 88 hammers, ff chords | 126, 792, 797% | 126, 791, 805% | 151, 813, 819% |
+| ten sub-stepped keys | 21, 83, 84% | 60, 156, 157% | 28, 65, 66% |
+
+The joins, on a nearly empty cluster (us; the last column: from `begin_block` to the last worker's entry):
+
+| P | a sample: median, p99.9 | `begin_block`: median, p99 | the last worker in: median, p99 |
+| --- | --- | --- | --- |
+| 1 | 0.79, 1.12 | 0.04, 0.1 | |
+| 2 | 1.25, 1.67 | 0.75, 3.0 | 8.0, 16.0 |
+| 4 | 1.62, 1.96 | 1.25, 4.9 | 10.3, 17.4 |
+| 5 | 2.79, 7.58 | 2.08, 6.4 | 12.5, 18.8 |
+| 8 | 3.04, 5.00 | 7.00, 13.8 | 20.0, 33.0 |
+
+- *Where the threads run.* With the pool's workgroup the threads of P = 2 to 4 shared one group of four performance
+  cores in every block, and none ran on an efficiency core. Without one they were together in 69 to 73% of the
+  blocks and ran 14 to 24% of their blocks on efficiency cores, and the longest blocks are where that shows. From
+  P = 5 on they span both groups either way.
+- *The clock.* One thread at work runs at 3.31 GHz here, three or more at 3.24 to 3.25: 2% of what a speed-up seems
+  to lose is the clock's. Under a light load the system slows the cores further, 2.4 to 3.2 GHz for one wired key.
+  The ten keys at P = 4 took 47 to 50 us a struck sample at 2.90 to 3.13 GHz in four rounds, and 37 at 3.25 GHz in the
+  fifth. The runner prints each run's clock beside its times.
+- *P = 1 against the serial step* (the parent session's question about 157caa4's 45.3 us). In the same rounds the job
+  path at one participant costs 1.02 and 1.03 times the serial step on the piano's strings (1.01 to 1.08 over the
+  eleven loads). The 45.3 us stood for something else: `BM_JobTypicalForms` listed the strings key by key, and
+  there every string of a row is a piece of its own, since its neighbors in the list land on other rows, so no two
+  of a row's strings share a run's kernel. The serial step does not care; the job path loses a third (45.8 against
+  34.4 us). A5's builder is to list the strings row by row, and the benchmark does now (35.8 us; P3.5's table above
+  has the old order's numbers).
+- *LPT's estimates.* The plan orders each phase's units by a guess of their cost (modes + 16 for a string's pass, and
+  so on), never measured until now. Against the units' measured times the guess is off by up to 82% for one unit
+  (171% for a piece of a split string), and the order it gives makes the phases of the piano's scenes 2 to 3% longer
+  at P = 4 than the order of the measured costs would (8% where every string is a unit). No change is worth making
+  for it now.
+
+**CI.** The nightly's long tests run in six jobs, ASan's in three. On the branch (run 51208480461, dispatched at
+a7dc0e7) every job is green but two of the macOS ones, which got no runner in 15 minutes and were cancelled. It is
+the first run in which T21's threaded tests ended at full length on hosted runners, 8 seeds at P = 1-8:
+
+| Job | Minutes | Tests |
+| --- | --- | --- |
+| fuzz-full: serial | 52 | T4 with 20,000 scenes and 2,000 with sub-stepped keys, 20,000 configuration sequences, Leg A's eight serial parts, the joint scenes |
+| fuzz-full: the pool in double, in halves | 48, 60 | Leg A on threads, 35 and 48 minutes |
+| fuzz-full: the pool in float, in halves | 50, 94 | the same, 37 and 74 minutes: a runner slower throughout, its build 20 minutes instead of 12 |
+| fuzz-full: the rest on threads | 47 | the joint scenes, T4's 1,000 scenes, 5,000 configuration sequences |
+| ASan with UBSan, in three | 30, 57, 35 | 876 tests, by position in the list; four of the five longest stand in the second |
+| ThreadSanitizer, P up to 4 | 47 | 156 tests |
+
+The PR's first run (13701a5) failed one case on every Linux build, not by a bit: T4 draws its scenes from the standard
+library's distributions, which are each library's own, and with libstdc++'s none of the float case's 25 scenes split
+two banks of one plan, as the case had begun to ask. A case that meets none runs one scene more now (6f89d1e).
+
+**Tests** with P6.5 merged in: ctest (dev) 942/942 in 324 s (one skip by design), 0 warnings; pytest 720 passed,
+2 skipped. The branch alone (5867a76): 896/896 in 305 s, 24 tests more than P3.5's head, whose 872 took 346 s; pytest
+693 passed, 2 skipped (5 more). Of `scripts/ci_local.sh`'s default list, at the merge: GCC 16, with GNU's standard
+library, passes its 942 (14 minutes); lint, asan, rtsan, float, release, python and python-float ran beside CI, their
+results in PR #34.
+
+**Open questions and what to watch:**
+- *The quick check's minute* (decision 6(a)). T21 is six tenths of ctest's work, 478 s of 782: less than at P3.5's
+  head, and still many times the minute the decision gave it. What is left in ctest is one run of each scene per path;
+  to go lower, scenes would have to leave it for the nightly.
+- *Five threads and more are slower than three or four* on every scene of the piano's strings here (ten sub-stepped
+  keys alone gain from them). From five on the threads span the two performance clusters, and each join crosses
+  between them. ADR-0003 5.5's cap of one cluster stands on it.
+- *The numbers of record* are the measurement night's (P1.5's script around this runner), before P4.
+- *The test pool keeps its own copy of the block pool's mechanics.* Moving it onto `BlockPool` is the P6 plan's "After
+  P6", a decision of its own.
+- *ThreadSanitizer above P = 4* runs on this Mac alone (`ci_local.sh tsan`); CI's runners have four CPUs.
+- Renders: none (P3.6 adds no sound).
 
 ### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — merged as 38ca162 (PR #7)
 
@@ -11214,6 +11430,12 @@ below.
       piano's default plan is unchanged. T21's Leg A on 40 scenes and six joint ones, 0 differences at
       P = 1-8; Leg B's scenes and the reference renders, 0 differences against c859f4d; M23, M24 and the
       protocol's mutants on real clusters caught. Two rounds found no wrong bit of a job and no race in it.
+      Merged into `main` as cd0c1df (PR #29) once CI passed.
+    - **P3.6 built on 2026-12-22** on `m3/p3-6`, PR #34 (its entry under M3, above), P3's exit: every scene of
+      T21's library at every P of 1-8 under all seven policies, T4's random clusters and the configuration fuzz
+      on threads, ThreadSanitizer at P = 1-8, Leg B against `main` before P3: 0 differences; every mutant of P3's
+      list caught where the plan expects it. The threaded runner's first numbers are report only; P3's
+      measurement night takes the ones of record.
     - **Branches and merges (decided 2026-12-19).** You had `milestone/m3` merged into `main` (PR
       #8), then: "i don't like long living feature branches". So each sub-step is a short-lived
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points
