@@ -13,8 +13,9 @@
 //
 // A PianoSpec is edited in place: every getter of a part (spec.keys[39].key, spec.control.params.touch,
 // spec.board.bridges) returns a view into the spec that keeps it alive, so spec.board.plate.loss_factor =
-// 0.03 changes the spec. The StringKeySpec and the board's specs are pmcore.cpp's; what is bound here is what
-// only a piano has.
+// 0.03 changes the spec. Arrays are the exception: a key's strings, detune_cents and hammer_gap_m are read as
+// lists of copies, and changed by assigning a whole list. The StringKeySpec and the board's specs are
+// pmcore.cpp's; what is bound here is what only a piano has.
 //
 // render() takes its MIDI as (offset, bytes) pairs in the order they act, as the plug-in's MIDI buffer
 // delivers them. Its output is what the plug-in plays: float32, after the limiter. The parts, and what one
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -478,8 +480,9 @@ void bind_specs(py::module_& m) {
       .def_readwrite("present", &pm::PianoKeySpec::present, "False leaves the key out");
   py::class_<pm::PianoSpec>(
       m, "PianoSpec",
-      "Everything a Piano is built from (core/include/pm/assemblies/piano_spec.hpp); its\n"
-      "parts are views to edit in place. default_piano_spec makes one")
+      "Everything a Piano is built from (core/include/pm/assemblies/piano_spec.hpp). Its parts are views\n"
+      "to edit in place, but arrays are copies: a key's strings, detune_cents and hammer_gap_m change\n"
+      "only by assigning a whole list. default_piano_spec makes one")
       .def(py::init<const pm::PianoSpec&>(), py::arg("other"), "A copy")
       .def_readonly("fs", &pm::PianoSpec::fs, "Fixed by default_piano_spec: the keys' tables depend on it")
       .def_property_readonly(
@@ -517,6 +520,21 @@ void bind_specs(py::module_& m) {
            "The bridges' key lengths and string counts from the keys': call it after changing strings");
   m.def("default_piano_spec", &pm::default_piano_spec, py::arg("fs") = 48000.0,
         "The placeholder concert grand at sample rate fs");
+}
+
+/// A copy of x, of any shape, through the safety limiter as an output's last stage, and what that met. The
+/// limiter treats every sample alone, so rows and columns make no difference.
+py::tuple safety_limit(const py::array_t<float, py::array::c_style | py::array::forcecast>& x) {
+  if (x.size() > std::numeric_limits<int>::max())
+    throw std::invalid_argument("more samples than an int counts");
+  py::array_t<float> y(std::vector<py::ssize_t>(x.shape(), x.shape() + x.ndim()));
+  std::copy(x.data(), x.data() + x.size(), y.mutable_data());
+  pm::output::SafetyLimiter limiter;
+  limiter.process(y.mutable_data(), static_cast<int>(x.size()));
+  py::dict stats;
+  stats["over_knee"] = limiter.stats().over_knee;
+  stats["nonfinite"] = limiter.stats().nonfinite;
+  return py::make_tuple(y, stats);
 }
 
 /// One string's row of the table a piano of `spec` is built from, as numpy arrays.
@@ -562,6 +580,11 @@ void bind_piano(py::module_& m) {
         "One string of a piano as data: the row of its string table (piano_strings.hpp) as a dict of arrays, "
         "one\n"
         "value per partial, and modes_kept, the partials the piano keeps at its sample rate");
+  m.def(
+      "safety_limit", &safety_limit, py::arg("x"),
+      "x through the safety limiter that a Piano's render ends in (transparent below -1 dBFS, nothing above\n"
+      "0 dBFS, no memory): for audio that was rendered with limiter=False and changed since. Returns the\n"
+      "limited float32 array, of x's shape, and a dict: over_knee (samples above -1 dBFS) and nonfinite");
   // PianoF and PianoD in every build; Piano is a second name of the audio path's (pm::sample_t).
   bind_piano_class<float>(m, "PianoF");
   bind_piano_class<double>(m, "PianoD");

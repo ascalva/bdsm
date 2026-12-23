@@ -315,6 +315,7 @@ GOOD = {
             ON,
             {"time_s": 1.0, "type": "note_on", "note": 60, "velocity": 0},  # a release
             {"time_s": 1.0, "type": "note_off", "note": 62, "velocity": 30, "channel": 3},
+            {"time_s": 1.0, "type": "note_off", "note": 63},  # at MIDI's default, 64
             {"time_s": 1.0, "type": "note_on", "note": 5, "velocity": 100},  # ignored
             {**CC, "controller": 120, "value": 0},
             {**CC, "controller": 121, "value": 0},
@@ -342,6 +343,9 @@ BAD = {
         "events", [{"time_s": 0, "type": "note_on", "velocity": 9}]
     ),
     "piano note_off without note": _with("events", [{"time_s": 0, "type": "note_off"}]),
+    "piano note_on without velocity": _with(
+        "events", [{"time_s": 0, "type": "note_on", "note": 60}]
+    ),
     "piano speed_mps": _with("events", [{**ON, "speed_mps": 2.0}]),
     "control without controller": _with("events", [{"time_s": 0, "type": "control", "value": 1}]),
     "control without value": _with("events", [{"time_s": 0, "type": "control", "controller": 64}]),
@@ -397,6 +401,7 @@ BAD = {
     "sostenuto mode": _with("assembly.pedals.sostenuto.mode", "both"),
     "catch lift 0": _with("assembly.pedals.sostenuto.catch_lift", 0),
     "on_value 128": _with("assembly.pedals.sostenuto.on_value", 128),
+    "on_value 0": _with("assembly.pedals.una_corda.on_value", 0),  # down for ever
     "sostenuto release velocity 128": _with("assembly.pedals.sostenuto.release_velocity", 128),
     "felt 0": _with("assembly.pedals.una_corda.felt_scale", 0),
     "felt 1.5": _with("assembly.pedals.una_corda.felt_scale", 1.5),

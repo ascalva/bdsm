@@ -2,14 +2,13 @@
 # OBJECT:    TAKES, the short MIDI performances the piano is judged by (single notes at three
 #            velocities, a chord with pedal, fast repeated notes, the pedals, T19's two files, a
 #            Bach prelude); main, which renders them and writes WAV, spectrogram, MIDI and INDEX.md.
-# INVARIANT: a take's notes are a MIDI file, so any instrument can play it; every take is rendered
-#            at one output gain, so their levels compare (bach_heavy_board says how it differs);
-#            every number in INDEX.md is measured on the render it stands beside, none is written
-#            by hand.
+# INVARIANT: a take's notes are a MIDI file, so any instrument can play it; every number in INDEX.md
+#            is measured on the file it stands beside or was reported by the render that wrote it,
+#            none is written by hand; each take's output gain stands beside its levels.
 # ENFORCED:  test: tests/python/test_piano.py's "test_the_demo_takes_are_playable_midi" (each take's
-#            events in order, on the keyboard, no key struck while it is down, every key released)
-#            and "test_the_heavy_board_is_the_default_one_times_three"; the rest is structural (one
-#            gain in one scene, INDEX.md written from the results).
+#            events in order, on the keyboard, no key struck while it is down, every key released),
+#            "test_the_heavy_board_is_the_default_one_times_three" and "test_a_take_is_measured_
+#            from_its_files"; structural: INDEX.md is written from the .json files alone.
 # SEE:       piano.py (render_piano); t19.py (the two seeded files); pmtools/analysis/features.py
 #            (the measurements).
 """Listening renders of the whole piano: MIDI takes, their WAVs, spectrograms and numbers.
@@ -19,7 +18,8 @@
 A sound is judged by ear, but never by ear alone: each take's first AUDIT_S seconds are rendered
 with the energy balance checked at every step, and its index entry says how loud it is, how hard the
 output's limiter worked, and for single notes how their partials' pitch and decay compare with the
-strings' own data. The takes are chosen for what each one exposes:
+strings' own data. What can be heard is measured on the WAV file, so ``--measure-only`` does it
+again without a render. The takes are chosen for what each one exposes:
 
 - ``notes_pp``, ``notes_mf``, ``notes_ff``: ten notes from A0 to C8, one after another. The change
   of tone with velocity is the felt's; evenness across the range is the tables'.
@@ -57,7 +57,7 @@ from .midi import CONTROL, NOTE_OFF, NOTE_ON, MidiEvent, read_midi, write_midi
 from .piano import build_piano_spec, render_piano
 from .piano_scene import PLATE
 from .scene import scene_events
-from .wav import write_wav
+from .wav import read_wav, write_wav
 
 FS = 48000
 SUSTAIN, UNA_CORDA = 64, 67  # the pedals' controllers
@@ -293,7 +293,7 @@ TAKES: dict[str, Take] = {
     "pedals": Take(
         pedals,
         "One cadence three times: dry, with sustain, with sustain and una corda",
-        "dry releases that stop within a tenth of a second; the softer color of una corda",
+        "how fast the dampers stop the dry chords; the softer color of una corda",
     ),
     "t19_typical": Take(
         _t19("typical"),
@@ -320,8 +320,11 @@ TAKES: dict[str, Take] = {
 
 # --------------------------------------------------------------------------- the numbers
 
-# A partial found farther than this from its string's own mode is not that partial but something
-# louder near it: the board pulls none of the ten notes' by more than 14 cents (2026-12-23).
+# A partial counts as found where its band holds this much more power than the bands beside it [dB]:
+# of the ten notes' partials those one can hear stand out by 16 dB and more, those the hammer's
+# knock covers by 9 at most (noise by 2); and where it sounds no farther than this from its string's
+# own mode: the board pulls none by more than 14 cents (all measured on 2026-12-23).
+FOUND_DB = 10.0
 FOUND_CENTS = 50.0
 
 
@@ -339,16 +342,30 @@ def _slope_db_per_s(x: np.ndarray, fs: int, t0: float, t1: float) -> float:
     return float(-np.polyfit(0.05 * np.arange(count), level, 1)[0])
 
 
+def _stands_out_db(
+    x: np.ndarray, fs: int, freq_hz: float, band_hz: float, t0: float, t1: float
+) -> float:
+    """How far the mean power within band_hz of freq_hz, between t0 and t1 [s], stands above that of
+    the bands on both sides, out to three times as far [dB]."""
+    segment = x[round(t0 * fs) : round(t1 * fs)]
+    power = np.abs(np.fft.rfft(segment * np.hanning(len(segment)))) ** 2
+    away = np.abs(np.fft.rfftfreq(len(segment), 1.0 / fs) - freq_hz)
+    inside = float(np.mean(power[away <= band_hz]))
+    beside = float(np.mean(power[(away > band_hz) & (away <= 3.0 * band_hz)]))
+    return 0.5 * (_db(inside) - _db(beside))  # _db is of amplitudes, these are powers
+
+
 def note_numbers(
-    x: np.ndarray, fs: int, spec: Any, note: int, onset_s: float
+    audio: np.ndarray, fs: int, spec: Any, note: int, onset_s: float
 ) -> dict[str, float | None]:
-    """One note's numbers from a take's mono audio x: its peak [dBFS], the spectral centroid of its
-    first 0.5 s [Hz], how fast its level falls early and late [dB/s], and how far its strongest
-    partial (of the first six) sounds from its strings' own modes, the middle of the unison
-    [cents]: None when none of them is found, as where the hammer's knock covers a soft treble
-    note."""
+    """One note's numbers from a take's audio (frames x 2): its peak in the louder channel [dBFS];
+    and of the two channels' mean, the spectral centroid of its first 0.5 s [Hz], how fast its level
+    falls early and late [dB/s], and how far its strongest partial (of the first six) sounds from
+    its strings' own modes, the middle of the unison [cents]: None when none of them is found, as
+    where the hammer's knock covers a soft treble note (FOUND_DB)."""
     import pmcore
 
+    x = audio.mean(axis=1)
     unison = spec.keys[note - 21].key.unison
     modes = [pmcore.piano_string(spec, note, u)["freq_hz"] for u in range(unison)]
     count = min(6, *(len(m) for m in modes))
@@ -363,18 +380,27 @@ def note_numbers(
     best = 0.0
     cents: float | None = None
     for f in own:
+        if _stands_out_db(x, fs, float(f), band_hz, onset_s + 0.05, last) < FOUND_DB:
+            continue
         p = F.measure_partial(x, fs, float(f), band_hz, t0=onset_s + 0.05, t1=last)
         off = float(F.cents(p.freq_hz, float(f)))
         if p.amplitude > best and abs(off) < FOUND_CENTS:
             best, cents = p.amplitude, off
     late = onset_s + (1.0 if note < 84 else 0.3)
     return {
-        "peak_dbfs": _db(float(np.max(np.abs(x[round(onset_s * fs) : round(end * fs)])))),
+        "peak_dbfs": _db(float(np.max(np.abs(audio[round(onset_s * fs) : round(end * fs)])))),
         "centroid_hz": F.spectral_centroid(x, fs, onset_s, onset_s + 0.5),
         "early_db_per_s": _slope_db_per_s(x, fs, onset_s + 0.05, late),
         "late_db_per_s": _slope_db_per_s(x, fs, late, last),
         "cents": cents,
     }
+
+
+def _assembly(name: str, level_db: float) -> dict[str, Any]:
+    """The take's piano, at level_db above its own output gain."""
+    assembly = {"type": "piano", **TAKES[name].piano}
+    assembly["output_gain_db"] = level_db + assembly.get("output_gain_db", 0.0)
+    return assembly
 
 
 def render_take(
@@ -385,23 +411,22 @@ def render_take(
     take = TAKES[name]
     write_midi(out / f"{name}.mid", take.events())
     midi = read_midi(out / f"{name}.mid")  # what pmrender --midi would play
-    assembly = {"type": "piano", **take.piano}
-    assembly["output_gain_db"] = level_db + assembly.get("output_gain_db", 0.0)
+    assembly = _assembly(name, level_db)
     scene = {"schema": "pm-scene/2", "name": name, "assembly": assembly}
     seconds = midi.duration_s + take.tail_s
     started = time.perf_counter()
     audio, tel = render_piano(scene, scene_events(scene, midi), fs, seconds, 2, 1, audit_s=audit_s)
     took = time.perf_counter() - started
     write_wav(out / f"{name}.wav", audio, fs, bits=24)
-    mono = audio.mean(axis=1)
-    save_spectrogram(out / f"{name}.png", mono, fs, title=take.title, max_freq_hz=10000.0)
-    numbers: dict[str, Any] = {
+    save_spectrogram(
+        out / f"{name}.png", audio.mean(axis=1), fs, title=take.title, max_freq_hz=10000.0
+    )
+    facts: dict[str, Any] = {
         "seconds": seconds,
         "notes": sum(e.kind == NOTE_ON for e in midi.events),
-        "peak_dbfs": _db(float(np.max(np.abs(audio)))),
+        "output_gain_db": assembly["output_gain_db"],
         "peak_before_limiter_dbfs": _db(float(tel["limiter_peak_in"])),
         "limited_samples": int(tel["limiter_over_knee"]),
-        "loudness_lufs": F.loudness_lufs(audio, fs),
         "solver_failures": int(tel["solver_failures"]),
         "audited_s": float(tel["audited_s"]),
         "worst_step_balance": float(tel["max_step_error"]),
@@ -410,20 +435,32 @@ def render_take(
         "stored_peak_j": float(np.max(tel["energy"])),
         "render_s": took,
     }
+    (out / f"{name}.json").write_text(json.dumps(facts, indent=2) + "\n")
+    return measure_take(name, out)
+
+
+def measure_take(name: str, out: Path) -> dict[str, Any]:
+    """Measure what can be heard on out's name.wav, put it into name.json beside what the render
+    reported there, and return all of it."""
+    path = out / f"{name}.json"
+    numbers = json.loads(path.read_text())
+    audio, fs = read_wav(out / f"{name}.wav")
+    numbers["peak_dbfs"] = _db(float(np.max(np.abs(audio))))
+    numbers["loudness_lufs"] = F.loudness_lufs(audio, fs)
     if name.startswith("notes_"):
-        spec = build_piano_spec(assembly, fs)
+        spec = build_piano_spec(_assembly(name, 0.0), fs)  # its strings: no level in them
         numbers["per_note"] = {
-            label: note_numbers(mono, fs, spec, note, NOTE_START_S + i * NOTE_EVERY_S)
+            label: note_numbers(audio, fs, spec, note, NOTE_START_S + i * NOTE_EVERY_S)
             for i, (label, note) in enumerate(zip(NOTE_NAMES, NOTES, strict=True))
         }
-    (out / f"{name}.json").write_text(json.dumps(numbers, indent=2) + "\n")
+    path.write_text(json.dumps(numbers, indent=2) + "\n")
     return numbers
 
 
 # --------------------------------------------------------------------------- the index
 
 
-def write_index(out: Path, names: Iterable[str], level_db: float) -> Path:
+def write_index(out: Path, names: Iterable[str]) -> Path:
     """INDEX.md: what each take is, what to listen for, and its numbers, read from the .json files
     in out (so a run of one take keeps the others' rows)."""
     rows, per_note = [], []
@@ -435,7 +472,8 @@ def write_index(out: Path, names: Iterable[str], level_db: float) -> Path:
         take = TAKES[name]
         rows.append(
             f"| [{name}.wav]({name}.wav) | {take.title} | {take.listen_for} | {r['seconds']:.0f} | "
-            f"{r['loudness_lufs']:.1f} | {r['peak_before_limiter_dbfs']:.1f} | "
+            f"{r['output_gain_db']:.1f} | {r['loudness_lufs']:.1f} | "
+            f"{r['peak_before_limiter_dbfs']:.1f} | "
             f"{r['limited_samples']} | {r['solver_failures']} | {r['audited_s']:.0f} | "
             f"{r['worst_step_balance']:.1e} | {r['books_error_j']:.1e} of "
             f"{r['books_thrown_j']:.2f} |"
@@ -451,17 +489,17 @@ def write_index(out: Path, names: Iterable[str], level_db: float) -> Path:
         "",
         "Written by `uv run python -m pmtools.render.piano_demo`. Each take has a `.mid` (what is",
         "played), a `.wav` (48 kHz, 24 bit, stereo: the two virtual mics), a `.png` (its",
-        "spectrogram) and a `.json` (its numbers). All takes are rendered at one output gain,",
-        f"{level_db:g} dB, so their levels compare.",
+        "spectrogram) and a `.json` (its numbers). Levels compare between takes of the same gain,",
+        "the scene's `output_gain_db`.",
         "",
         "The last three columns say whether the model kept its energy in the seconds checked: the",
         "worst step's error, as a share of the energy in play, and how far the stored energy ends",
         "from the books of what came and went, beside what the hammers brought. Both should be",
         "rounding: about 1e-15 and 1e-13 J in double.",
         "",
-        "| File | What | Listen for | s | LUFS | Peak dBFS before the limiter | Samples limited | "
-        "Failed contact solves | s checked | Worst step | Books [J] |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| File | What | Listen for | s | Gain dB | LUFS | Peak dBFS before the limiter | "
+        "Samples limited | Failed contact solves | s checked | Worst step | Books [J] |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         *rows,
     ]
     if per_note:
@@ -469,11 +507,14 @@ def write_index(out: Path, names: Iterable[str], level_db: float) -> Path:
             "",
             "## Single notes",
             "",
-            "Peak and centroid (the spectrum's mean frequency over the first 0.5 s) grow with",
-            "velocity where the felt works. Decay is the fall of the note's level, early (the",
-            "first second; 0.3 s above C6) and after. Cents: how far the note's strongest partial",
-            "sounds from that partial of its strings alone, their bridge ends held still (the",
-            "middle of a unison); a dash where the hammer's knock covers the six looked for.",
+            "The peak is the louder channel's; the rest is measured on the mean of both. Peak and",
+            "centroid (the spectrum's mean frequency over the first 0.5 s) grow with velocity",
+            "where the felt works. Decay is the fall of the note's level, early (the first second;",
+            "0.3 s above C6) and after. Cents: how far the note's strongest partial sounds from",
+            "that partial of its strings alone, their bridge ends held still (the middle of a",
+            "unison). The fit weighs each moment by its loudness, so it tells the first, loud part",
+            "of a note whose pitch settles as it decays. A dash: none of the first six partials",
+            f"stands {FOUND_DB:g} dB out of the hammer's knock.",
             "",
             "| Take | Note | Peak dBFS | Centroid Hz | Decay early dB/s | late dB/s | Cents |",
             "| --- | --- | --- | --- | --- | --- | --- |",
@@ -503,10 +544,19 @@ def main(argv: list[str] | None = None) -> int:
         default=AUDIT_S,
         help=f"seconds of each take with the energy balance checked, > 0 (default {AUDIT_S:g})",
     )
-    p.add_argument("--index-only", action="store_true", help="only write INDEX.md again")
+    p.add_argument(
+        "--measure-only",
+        action="store_true",
+        help="render nothing: measure the takes in --out again and write INDEX.md",
+    )
     args = p.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
-    names = [] if args.index_only else (args.only or list(TAKES))
+    if args.measure_only:
+        for name in args.only or [n for n in TAKES if (args.out / f"{n}.json").exists()]:
+            measure_take(name, args.out)
+        print(write_index(args.out, TAKES))
+        return 0
+    names = args.only or list(TAKES)
     with ProcessPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         jobs = {
             n: pool.submit(render_take, n, args.out, args.level_db, args.audit_s) for n in names
@@ -520,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"rendered in {r['render_s']:.0f} s",
                 file=sys.stderr,
             )
-    print(write_index(args.out, TAKES, args.level_db))
+    print(write_index(args.out, TAKES))
     return 0
 
 

@@ -9,9 +9,10 @@ default: a single key has too little work per sample for others to gain on, and 
 does not run on several yet.
 
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
-telemetry stays at the internal rate, which the .npz records as ``fs``. A string_key scene
-plays one key, its ``assembly.note``: events for other notes, scripted or from ``--midi``, are
-dropped and reported on stderr.
+a string_key's telemetry stays at the internal rate, which the .npz records as ``fs`` (a
+piano's has one value per tenth of a second). A string_key scene plays one key, its
+``assembly.note``: events for other notes, scripted or from ``--midi``, are dropped and reported
+on stderr.
 
 Exit status: 0 on success; 2 for a usage error (bad arguments, an output path that cannot
 be written, a scene or MIDI file that cannot be read, is not valid, or has a value the
@@ -146,8 +147,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--telemetry",
         type=Path,
         default=None,
-        help="write telemetry to this .npz (.npz is appended when missing), sampled at the "
-        "internal rate (2x fs with --hq) and stored with it as 'fs'",
+        help="write telemetry to this .npz (.npz is appended when missing): a string_key's sampled "
+        "at the internal rate (2x fs with --hq), a piano's once in a tenth of a second; the file's "
+        "'fs' is the internal rate",
     )
     p.add_argument(
         "--spectrogram",
@@ -175,8 +177,9 @@ def render_scene(
     samples to reach the strings), and are reported on stderr, as are strikes and note-ons
     for other notes than a string_key scene's assembly.note, which it does not play.
 
-    Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
-    (a 0-d integer array) so a saved .npz says how to read it.
+    A string_key's telemetry is sampled at the internal rate (2 fs with hq), stored as
+    ``telemetry["fs"]`` (a 0-d integer array) so a saved .npz says how to read it; a piano's
+    holds the times of its own values (render_piano).
 
     threads (``--threads``): the threads the engine shares the work among; the result is the
     same at every count.
@@ -205,13 +208,17 @@ def render_scene(
             duration_s = float(scene_s)
     channels = int(render_cfg.get("channels", 2))
     internal_fs = 2 * fs if hq else fs
-    audio, telemetry = engine.render(scene, events, internal_fs, duration_s, channels, threads)
+    # With --hq the limiter waits for the decimation, whose filter overshoots what it had bent.
+    audio, telemetry = engine.render(
+        scene, events, internal_fs, duration_s, channels, threads, limiter=not hq
+    )
     check_finite(audio, internal_fs)  # before filtfilt, which smears a NaN over the take
     _warn_late_events(events, internal_fs, duration_s)  # after render() checked the length
     _warn_unplayed_notes(scene, events)
     if hq:
         audio = engine.decimate_by_two(audio)
         check_finite(audio, fs)  # the filter's gain may still push a huge sample past float32
+        audio = engine.limit_output(scene, audio, telemetry)
     telemetry["fs"] = np.array(internal_fs)
     return audio, telemetry
 
