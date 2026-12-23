@@ -1,0 +1,637 @@
+// -- Bench / pm_threads: the job path on several cores, report only -----------------------------------------
+// OBJECT:    pm_threads, a tool that measures the engine's jobs on a real-time pool as a plug-in runs them
+//            (ADR-0003 7.5; the P3 plan, P3.6), in four parts: "scaling", a sample's time at 1 to 8
+//            participants and on the serial step, for the loads of T21's library; "worst", the longest of
+//            many blocks as a share of their period, at 4 and 8; "joins", a job with next to no work, the
+//            wake of the workers and the last one's arrival; "costs", the plan's cost estimates against its
+//            units' times. It prints tables and, with --json, one line per run. "--smoke" makes one tiny run
+//            of each.
+// INVARIANT: it reports and judges nothing: it exits 0 after its rounds (1 for a bad argument, 2 where a load
+//            did not build, the system refused the threads, or a job was refused); each round runs every
+//            configuration once, in an order drawn anew, each on threads of its own; every round prints its
+//            1-minute load, every part where its threads ran, and each run's line in the JSON file holds
+//            both.
+// ENFORCED:  test: ctest's pm_threads_smoke runs "--smoke" on every platform, so the tool keeps building and
+//            running; review: its numbers are report only, so check_counters.py and bench/compare.py never
+//            see them (pm_bench holds the single-threaded entries they check).
+// SEE:       crew.hpp (the participants: the pool, the caller, the workgroups), loads.hpp (what they run),
+//            joins.hpp, unit_costs.hpp, machine.hpp; ADR-0003 3.6 and 3.7 (the prototypes' numbers these
+//            replace), 8 (deadline and CPU); PROGRESS.md's P3.6 entry (the numbers, with their loads);
+//            tests/cpp/{pool_bench.cpp, workgroup_bench.cpp} (the pools and the workgroups alone).
+//
+// How a number is made. A run is one configuration: a load, a count of participants, what the workers are in
+// (crew.hpp's Arm). It makes a new pool and a new caller, paces blocks of 128 samples at 48 kHz through them,
+// four jobs of 32 a block, and stops them. A pool keeps the cores the system first gave it, and a run whose
+// threads span two groups of cores is slower than one whose threads share a group; so one run says how one
+// placement did, and the rounds, not the blocks, are what the statistics are over: the tables give the lowest
+// round and the median round, each round's own number being the median over its jobs or blocks.
+//
+// The serial step ("serial") and the job path at one participant ("P = 1") run in the same rounds, paced the
+// same way on a thread of the same class, so the three can be compared: what the protocol costs one
+// thread, and what the others give.
+//
+// "scaling": a job's time over its 32 samples, apart by what it held (loads.hpp's JobKind: steady, strike,
+// contact), and "block", a block's over its 128: begin_block, the workers' late arrival and the schedule's
+// events are in it. The CPU a sample costs in every thread, spinning included, is given in cores: at 48 kHz,
+// how many cores the load keeps busy (ADR-0003 8's second number).
+//
+// "worst": 1,500 blocks a run (4 s), the notes struck as the scene's schedule says; every block's time over
+// the period, the rounds' blocks pooled: p50, p99, p99.9 and the longest.
+//
+// "joins": joins.hpp's cluster: a sample's time, its median and 99.9th percentile; begin_block's time and
+// the last worker's arrival are taken over the same blocks (their workers have parked and are woken).
+//
+// Loads are chosen by name (--loads): any scene of T21's library or of loads.hpp's own ("proxy_8_rows",
+// "proxy_88_rows", "wired_rows_ranges", "top_chord_ff_8"), "<scene>:idle" for one without its events,
+// "key_beside_key" for the job of two clusters.
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <random>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "pm/config.hpp"
+
+#include "pm_threads/crew.hpp"
+#include "pm_threads/joins.hpp"
+#include "pm_threads/loads.hpp"
+#include "pm_threads/machine.hpp"
+#include "pm_threads/unit_costs.hpp"
+
+namespace {
+
+using namespace pmbench;
+
+constexpr double kFs = 48000.0;                             ///< the loads' sample rate
+constexpr int kBlock = 128;                                 ///< a block's samples
+constexpr int kJobsPerBlock = kBlock / pm::kControlPeriod;  ///< its jobs
+constexpr double kPeriodS = kBlock / kFs;                   ///< its period: 2.67 ms
+
+// ===========================================================================================================
+// What to run
+// ===========================================================================================================
+
+/// The command line's choices (usage()).
+struct Settings {
+  std::vector<std::string> parts{"scaling", "worst", "joins", "costs"};  ///< which measurements
+  std::vector<std::string> loads;        ///< scaling's and worst's; empty: each one's own list
+  std::vector<std::string> cost_scenes;  ///< costs'; empty: its own list
+  std::vector<int> participants{0, 1, 2, 3, 4, 5, 6, 7, 8};  ///< scaling's and joins'; 0: the serial step
+  std::vector<int> worst_participants{4, 8};                 ///< worst's
+  std::vector<Arm> arms;      ///< the workers' workgroups, in the order printed
+  int rounds = 5;             ///< rounds of scaling and joins
+  int blocks = 150;           ///< blocks per run of scaling and joins: 0.4 s
+  int worst_rounds = 3;       ///< rounds of worst
+  int worst_blocks = 1500;    ///< blocks per run of worst
+  int cost_jobs = 1500;       ///< jobs of costs per scene
+  std::uint64_t seed = 1;     ///< the rounds' orders
+  bool single = false;        ///< the loads in float (ADR-0003 3.6's tables are float's)
+  std::FILE* json = nullptr;  ///< one line per run, or null
+};
+
+/// scaling's loads: the piano's strings with the board whole and split, the wired strings (the bridge's
+/// elements, the FDN, the mics) the same two ways, the piano with its hammers idle and played, the top
+/// octave's chords, the two assemblies. The piano-scale strings stand in host-row order (loads.hpp).
+constexpr std::array kScalingLoads{"typical_rows",      "typical_rows_ranges:idle",
+                                   "wired_rows",        "wired_rows_ranges",
+                                   "proxy_8_rows:idle", "proxy_88_rows:idle",
+                                   "proxy_8_rows",      "proxy_8_pedal",
+                                   "proxy_88_rows",     "top_chord_ff_5",
+                                   "top_chord_ff_8",    "top_chord_ff_10",
+                                   "wired_key",         "key_beside_key"};
+/// worst's: the chord struck with 23 and with 234 contacts in the solver, during a pedal release, the pedal
+/// alone, the top octave's chords.
+constexpr std::array kWorstLoads{"proxy_8_rows",   "proxy_8_pedal",  "proxy_88_rows",  "typical_rows_ranges",
+                                 "top_chord_ff_5", "top_chord_ff_8", "top_chord_ff_10"};
+/// costs': a row's strings, a bank's ranges beside them, strings as units and split, the elements, groups.
+constexpr std::array kCostScenes{"typical_rows",      "typical_rows_ranges", "typical_units", "typical_split",
+                                 "wired_rows_ranges", "proxy_8_rows",        "shared_keys"};
+
+// ===========================================================================================================
+// Numbers
+// ===========================================================================================================
+
+/// The q-quantile of v (0 <= q <= 1; the nearest rank below; 0 of nothing).
+double quantile(std::vector<double> v, double q) {
+  if (v.empty()) return 0.0;
+  std::sort(v.begin(), v.end());
+  return v[static_cast<std::size_t>(q * static_cast<double>(v.size() - 1))];
+}
+double median(const std::vector<double>& v) { return quantile(v, 0.5); }
+
+/// A configuration: a load, its participants (0: the serial step), the workers' arm (Arm::none for up to one
+/// participant, which has no worker).
+struct Config {
+  std::string load;
+  int participants = 1;
+  Arm arm = Arm::none;
+  [[nodiscard]] auto operator<=>(const Config&) const = default;
+};
+
+/// The jobs' times of a run by what they held, in microseconds per sample.
+struct JobTimes {
+  std::array<std::vector<double>, kJobKinds> us;
+  void reserve(int jobs) {
+    for (auto& v : us) v.reserve(static_cast<std::size_t>(jobs));
+  }
+};
+
+/// Each participant's home group in order: "E" the efficiency cores, "0" the first performance group, "1"
+/// ...,
+/// "?" unknown.
+std::string homes_text(const Placement& where, int participants) {
+  std::string s;
+  for (int p = 0; p < std::max(participants, 1); ++p) {
+    const int home = where.home[static_cast<std::size_t>(p)];
+    s += home < 0 ? "?" : home == 0 ? "E" : std::to_string(home - 1);
+  }
+  return s;
+}
+
+/// A run's common fields as a JSON object's start, without its end.
+void json_run(std::FILE* f, const char* what, const Config& c, int round, double load, bool realtime,
+              const BlockLog& log) {
+  std::fprintf(f,
+               "{\"what\":\"%s\",\"load\":\"%s\",\"p\":%d,\"arm\":\"%s\",\"round\":%d,\"load_1m\":%.2f,"
+               "\"realtime\":%s,\"blocks\":%d,\"late\":%d,\"missing\":%d,\"cpu_s\":%.6g,\"wall_s\":%.6g,"
+               "\"homes\":\"%s\",\"together\":%.4g,\"efficiency\":%.4g",
+               what, c.load.c_str(), c.participants, arm_name(c.arm), round, load,
+               realtime ? "true" : "false", log.blocks, log.late, log.missing, log.cpu_s, log.wall_s,
+               homes_text(log.where, c.participants).c_str(), log.where.together, log.where.efficiency);
+}
+/// `"name":[p50,p99,p99.9,max]` of v, after a comma.
+void json_quantiles(std::FILE* f, const char* name, const std::vector<double>& v) {
+  std::fprintf(f, ",\"%s\":[%.6g,%.6g,%.6g,%.6g]", name, quantile(v, 0.5), quantile(v, 0.99),
+               quantile(v, 0.999), quantile(v, 1.0));
+}
+
+/// The rounds' values of one table: by row, by column.
+class Table {
+ public:
+  void add(const std::string& row, int column, double value) {
+    if (rows_.find(row) == rows_.end()) order_.push_back(row);
+    rows_[row][column].push_back(value);
+  }
+  /// Every row, its values' lowest and median per column; 0's heading is "serial".
+  void print(const char* title, const std::vector<int>& columns, int digits) const {
+    if (order_.empty()) return;
+    std::printf("\n%s\n%-32s", title, "");
+    for (const int c : columns)
+      std::printf(" %15s", c == 0 ? "serial" : ("P = " + std::to_string(c)).c_str());
+    std::printf("\n");
+    for (const std::string& r : order_) {
+      std::printf("%-32s", r.c_str());
+      const auto& row = rows_.at(r);
+      for (const int c : columns) {
+        const auto at = row.find(c);
+        if (at == row.end())
+          std::printf(" %15s", "-");
+        else
+          std::printf(" %7.*f/%7.*f", digits, quantile(at->second, 0.0), digits, median(at->second));
+      }
+      std::printf("\n");
+    }
+  }
+
+ private:
+  std::vector<std::string> order_;  ///< the rows, as first added
+  std::map<std::string, std::map<int, std::vector<double>>> rows_;
+};
+
+/// `s` cut or padded to a table's row head.
+std::string row_name(const std::string& load, const char* what) { return load + "  " + what; }
+
+// ===========================================================================================================
+// Runs
+// ===========================================================================================================
+
+/// Every configuration of `loads` at `participants`: one arm where there are workers, else none.
+std::vector<Config> configurations(const std::vector<std::string>& loads,
+                                   const std::vector<int>& participants, const std::vector<Arm>& arms) {
+  std::vector<Config> out;
+  for (const std::string& l : loads)
+    for (const int p : participants) {
+      if (p < 2) {
+        out.push_back({l, p, Arm::none});
+        continue;
+      }
+      if (p > cores().topology().usable_cpus) continue;  // a pure spin on fewer cores would not end
+      for (const Arm a : arms) out.push_back({l, p, a});
+    }
+  return out;
+}
+
+/// Runs `blocks` blocks of load `l` in configuration `c`: `log` its blocks, `jobs` its jobs' times.
+/// realtime: whether its threads were. False, with a message, where something was refused.
+bool run_load(Load& l, const Config& c, int blocks, BlockLog& log, JobTimes& jobs, bool& realtime) {
+  Crew crew(std::max(c.participants, 1), kPeriodS, c.arm);
+  bool ok = crew.ready() && l.bind(c.participants > 0 ? &crew.pool() : nullptr);
+  jobs.reserve(blocks * kJobsPerBlock);
+  const Stopwatch& watch = stopwatch();
+  int before = l.live();
+  ok = ok && crew.run(
+                 blocks,
+                 [&](int /*block*/) {
+                   for (int j = 0; j < kJobsPerBlock; ++j) {
+                     const bool struck = l.events();
+                     const std::uint64_t t0 = watch.now();
+                     if (!l.job(c.participants)) return false;
+                     const std::uint64_t t1 = watch.now();
+                     const int after = l.live();
+                     const JobKind kind = struck                      ? JobKind::strike
+                                          : before > 0 && after > 0   ? JobKind::contact
+                                          : before == 0 && after == 0 ? JobKind::steady
+                                                                      : JobKind::edge;
+                     before = after;
+                     jobs.us[static_cast<std::size_t>(kind)].push_back(watch.us(t0, t1) / pm::kControlPeriod);
+                   }
+                   return true;
+                 },
+                 log);
+  ok = l.bind(nullptr) && ok;  // before the crew goes
+  realtime = crew.realtime();
+  if (!ok)
+    std::fprintf(stderr, "pm_threads: %s at %d participants (%s): refused\n", c.load.c_str(), c.participants,
+                 arm_name(c.arm));
+  return ok;
+}
+
+/// The loads of a measurement, built once, in either precision.
+class Loads {
+ public:
+  explicit Loads(bool single) : single_(single) {}
+  /// Load `name`, or null, with a message, where it is no load or did not build.
+  Load* get(const std::string& name) {
+    std::unique_ptr<Load>& l = loads_[name];
+    if (l == nullptr) l = single_ ? make_load<float>(name) : make_load<double>(name);
+    if (l == nullptr) std::fprintf(stderr, "pm_threads: no load \"%s\"\n", name.c_str());
+    return l.get();
+  }
+
+ private:
+  bool single_;
+  std::map<std::string, std::unique_ptr<Load>> loads_;
+};
+
+/// Where the threads of the runs of one arm and count of participants ran: the runs' shares, summed.
+struct Homes {
+  int runs = 0;
+  double together = 0.0;    ///< Placement::together
+  double efficiency = 0.0;  ///< Placement::efficiency
+  void add(const Placement& where) {
+    ++runs;
+    together += where.together;
+    efficiency += where.efficiency;
+  }
+};
+using HomesTable = std::map<std::pair<Arm, int>, Homes>;
+void print_homes(const HomesTable& homes) {
+  std::printf("\nwhere the threads ran, over the runs\n%-5s %3s %6s  %s\n", "group", "P", "runs",
+              "blocks with every thread in one group of performance cores; threads on efficiency cores");
+  for (const auto& [key, h] : homes) {
+    if (key.second < 2) continue;
+    const double share = 100.0 / static_cast<double>(h.runs);
+    std::printf("%-5s %3d %6d  %5.1f%%; %4.1f%%\n", arm_name(key.first), key.second, h.runs,
+                share * h.together, share * h.efficiency);
+  }
+}
+
+/// "scaling" (the file comment). False where a run was refused.
+bool scaling(const Settings& s, Loads& loads) {
+  const std::vector<std::string> names =
+      !s.loads.empty() ? s.loads : std::vector<std::string>(kScalingLoads.begin(), kScalingLoads.end());
+  std::vector<Config> configs = configurations(names, s.participants, s.arms);
+  std::map<Arm, Table> us, cpu;
+  HomesTable homes;
+  std::mt19937_64 rng(s.seed);
+  std::printf("\nscaling: %d rounds of %zu runs, %d blocks of %d samples each\n", s.rounds, configs.size(),
+              s.blocks, kBlock);
+  for (int r = 0; r < s.rounds; ++r) {
+    std::shuffle(configs.begin(), configs.end(), rng);
+    const double load_start = load_1m();
+    for (const Config& c : configs) {
+      Load* const l = loads.get(c.load);
+      if (l == nullptr) return false;
+      BlockLog log;
+      JobTimes jobs;
+      bool realtime = false;
+      const double load = load_1m();
+      if (!run_load(*l, c, s.blocks, log, jobs, realtime)) return false;
+      const double block = median(log.block_us) / kBlock;
+      const double samples = static_cast<double>(log.blocks) * kBlock;
+      // A configuration without workers stands in every arm's table.
+      for (const Arm a : c.participants < 2 ? s.arms : std::vector<Arm>{c.arm}) {
+        for (int k = 0; k < kJobKinds; ++k) {
+          const std::vector<double>& v = jobs.us[static_cast<std::size_t>(k)];
+          if (!v.empty() && k != static_cast<int>(JobKind::edge))
+            us[a].add(row_name(c.load, job_kind_name(static_cast<JobKind>(k))), c.participants, median(v));
+        }
+        us[a].add(row_name(c.load, "block"), c.participants, block);
+        cpu[a].add(c.load, c.participants, log.cpu_s / samples * kFs);
+      }
+      homes[{c.arm, c.participants}].add(log.where);
+      if (s.json != nullptr) {
+        json_run(s.json, "scaling", c, r, load, realtime, log);
+        for (int k = 0; k < kJobKinds; ++k)
+          if (!jobs.us[static_cast<std::size_t>(k)].empty())
+            json_quantiles(s.json, job_kind_name(static_cast<JobKind>(k)),
+                           jobs.us[static_cast<std::size_t>(k)]);
+        json_quantiles(s.json, "block_us", log.block_us);
+        json_quantiles(s.json, "begin_us", log.begin_us);
+        json_quantiles(s.json, "last_join_us", log.last_join_us);
+        json_quantiles(s.json, "wait_us", log.wait_us);
+        std::fprintf(s.json, "}\n");
+      }
+    }
+    std::printf("round %d of %d done (1-minute load %.2f to %.2f)\n", r + 1, s.rounds, load_start, load_1m());
+    std::fflush(stdout);
+  }
+  for (const Arm a : s.arms) {
+    const std::string head = std::string("the workers in ") + (a == Arm::own    ? "the pool's own workgroup"
+                                                               : a == Arm::host ? "the caller's workgroup"
+                                                                                : "no workgroup");
+    us[a].print((head + ": microseconds per sample, the lowest round / the median round").c_str(),
+                s.participants, 2);
+    cpu[a].print((head + ": CPU of every thread at 48 kHz, in cores").c_str(), s.participants, 2);
+  }
+  print_homes(homes);
+  return true;
+}
+
+/// "worst" (the file comment). False where a run was refused.
+bool worst(const Settings& s, Loads& loads) {
+  const std::vector<std::string> names =
+      !s.loads.empty() ? s.loads : std::vector<std::string>(kWorstLoads.begin(), kWorstLoads.end());
+  std::vector<Config> configs = configurations(names, s.worst_participants, s.arms);
+  struct Row {
+    std::vector<double> share;  ///< every block's, of the period
+    double cpu_s = 0.0;
+    double samples = 0.0;
+  };
+  std::map<Config, Row> rows;
+  HomesTable homes;
+  std::mt19937_64 rng(s.seed + 1);
+  std::printf("\nworst: %d rounds of %zu runs, %d blocks of %d samples each\n", s.worst_rounds,
+              configs.size(), s.worst_blocks, kBlock);
+  for (int r = 0; r < s.worst_rounds; ++r) {
+    std::shuffle(configs.begin(), configs.end(), rng);
+    const double load_start = load_1m();
+    for (const Config& c : configs) {
+      Load* const l = loads.get(c.load);
+      if (l == nullptr) return false;
+      BlockLog log;
+      JobTimes jobs;
+      bool realtime = false;
+      const double load = load_1m();
+      if (!run_load(*l, c, s.worst_blocks, log, jobs, realtime)) return false;
+      Row& row = rows[c];
+      for (const double x : log.block_us) row.share.push_back(1e-6 * x / kPeriodS);
+      row.cpu_s += log.cpu_s;
+      row.samples += static_cast<double>(log.blocks) * kBlock;
+      homes[{c.arm, c.participants}].add(log.where);
+      if (s.json != nullptr) {
+        json_run(s.json, "worst", c, r, load, realtime, log);
+        json_quantiles(s.json, "block_us", log.block_us);
+        json_quantiles(s.json, "begin_us", log.begin_us);
+        json_quantiles(s.json, "last_join_us", log.last_join_us);
+        std::fprintf(s.json, "}\n");
+      }
+    }
+    std::printf("round %d of %d done (1-minute load %.2f to %.2f)\n", r + 1, s.worst_rounds, load_start,
+                load_1m());
+    std::fflush(stdout);
+  }
+  std::printf(
+      "\na block's time as a share of its period (%.2f ms)\n%-22s %3s %-5s %8s %7s %7s %7s %7s %9s %6s\n",
+      1e3 * kPeriodS, "", "P", "group", "blocks", "p50", "p99", "p99.9", "max", "over", "cores");
+  for (const auto& [c, row] : rows) {
+    const auto over = std::count_if(row.share.begin(), row.share.end(), [](double x) { return x > 1.0; });
+    std::printf("%-22s %3d %-5s %8zu %6.1f%% %6.1f%% %6.1f%% %6.1f%% %9lld %6.2f\n", c.load.c_str(),
+                c.participants, c.participants < 2 ? "-" : arm_name(c.arm), row.share.size(),
+                100.0 * quantile(row.share, 0.5), 100.0 * quantile(row.share, 0.99),
+                100.0 * quantile(row.share, 0.999), 100.0 * quantile(row.share, 1.0),
+                static_cast<long long>(over), row.cpu_s / row.samples * kFs);
+  }
+  print_homes(homes);
+  return true;
+}
+
+/// "joins" (the file comment), in precision T. False where a run was refused.
+template <class T>
+bool joins(const Settings& s) {
+  JoinLoad<T> l;
+  if (!l.ready()) {
+    std::fprintf(stderr, "pm_threads: the nearly empty cluster did not build\n");
+    return false;
+  }
+  std::vector<int> participants;
+  for (const int p : s.participants)
+    if (p > 0) participants.push_back(p);
+  std::vector<Config> configs = configurations({"joins"}, participants, s.arms);
+  struct Row {
+    std::vector<double> sample, begin, join;
+  };
+  std::map<Config, Row> rows;
+  HomesTable homes;
+  std::mt19937_64 rng(s.seed + 2);
+  std::printf("\njoins: %d rounds of %zu runs, %d blocks each\n", s.rounds, configs.size(), s.blocks);
+  for (int r = 0; r < s.rounds; ++r) {
+    std::shuffle(configs.begin(), configs.end(), rng);
+    const double load_start = load_1m();
+    for (const Config& c : configs) {
+      BlockLog log;
+      const double load = load_1m();
+      l.stamps().reserve(static_cast<std::size_t>(s.blocks) *
+                         static_cast<std::size_t>(JoinLoad<T>::kJobs * pm::kControlPeriod));
+      Crew crew(c.participants, kPeriodS, c.arm);
+      bool ok = crew.ready() && l.bind(&crew.pool());
+      ok = ok && crew.run(s.blocks, [&](int /*block*/) { return l.block(c.participants); }, log);
+      ok = l.bind(nullptr) && ok;
+      if (!ok) {
+        std::fprintf(stderr, "pm_threads: joins at %d participants (%s): refused\n", c.participants,
+                     arm_name(c.arm));
+        return false;
+      }
+      Row& row = rows[c];
+      const auto append = [](std::vector<double>& to, const std::vector<double>& from) {
+        to.insert(to.end(), from.begin(), from.end());
+      };
+      append(row.sample, l.stamps().us());
+      append(row.begin, log.begin_us);
+      append(row.join, log.last_join_us);
+      homes[{c.arm, c.participants}].add(log.where);
+      if (s.json != nullptr) {
+        json_run(s.json, "joins", c, r, load, crew.realtime(), log);
+        json_quantiles(s.json, "sample_us", l.stamps().us());
+        json_quantiles(s.json, "begin_us", log.begin_us);
+        json_quantiles(s.json, "last_join_us", log.last_join_us);
+        std::fprintf(s.json, "}\n");
+      }
+    }
+    std::printf("round %d of %d done (1-minute load %.2f to %.2f)\n", r + 1, s.rounds, load_start, load_1m());
+    std::fflush(stdout);
+  }
+  std::printf(
+      "\nmicroseconds: a sample of next to no work (three joins); begin_block; the last worker's arrival\n"
+      "%3s %-5s   %8s %8s %8s   %8s %8s   %8s %8s\n",
+      "P", "group", "p50", "p99", "p99.9", "p50", "p99", "p50", "p99");
+  for (const auto& [c, row] : rows)
+    std::printf("%3d %-5s   %8.3f %8.3f %8.3f   %8.2f %8.2f   %8.2f %8.2f\n", c.participants,
+                c.participants < 2 ? "-" : arm_name(c.arm), quantile(row.sample, 0.5),
+                quantile(row.sample, 0.99), quantile(row.sample, 0.999), quantile(row.begin, 0.5),
+                quantile(row.begin, 0.99), quantile(row.join, 0.5), quantile(row.join, 0.99));
+  print_homes(homes);
+  return true;
+}
+
+/// "costs" (the file comment), in precision T. False where a scene is no cluster scene or a job was refused.
+template <class T>
+bool costs(const Settings& s) {
+  const std::vector<std::string> names =
+      !s.cost_scenes.empty() ? s.cost_scenes
+                             : std::vector<std::string>(kCostScenes.begin(), kCostScenes.end());
+  std::printf("\ncosts: %d jobs of %d samples per scene (1-minute load %.2f)\n", s.cost_jobs,
+              pm::kControlPeriod, load_1m());
+  for (const std::string& n : names) {
+    if (unit_costs<T>(n, s.cost_jobs, s.json)) continue;
+    std::fprintf(stderr, "pm_threads: no cluster scene \"%s\", or a job of it was refused\n", n.c_str());
+    return false;
+  }
+  return true;
+}
+
+// ===========================================================================================================
+// The command line
+// ===========================================================================================================
+
+void usage() {
+  std::fprintf(
+      stderr,
+      "usage: pm_threads [--smoke] [--parts scaling,worst,joins,costs] [--loads NAME,...]\n"
+      "                  [--participants 0,1,...] [--worst-participants 4,8] [--arms own,none,host]\n"
+      "                  [--rounds N] [--blocks N] [--worst-rounds N] [--worst-blocks N]\n"
+      "                  [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
+      "participants 0: the serial step. A load is a scene of T21's library, <scene>:idle,\n"
+      "top_chord_ff_8 or key_beside_key.\n");
+}
+
+/// The comma-separated parts of `list`.
+std::vector<std::string> split(const std::string& list) {
+  std::vector<std::string> out;
+  for (std::size_t at = 0; at <= list.size();) {
+    const std::size_t comma = std::min(list.find(',', at), list.size());
+    if (comma > at) out.push_back(list.substr(at, comma - at));
+    at = comma + 1;
+  }
+  return out;
+}
+
+/// The command line into s; false for one usage() should answer.
+bool parse(int argc, char** argv, Settings& s) {
+  const auto numbers = [](const std::string& list, int lowest, std::vector<int>& out) {
+    out.clear();
+    for (const std::string& x : split(list)) {
+      const int n = std::atoi(x.c_str());
+      if (n < lowest || n > kMaxParticipants || (n == 0 && x != "0")) return false;
+      out.push_back(n);
+    }
+    return !out.empty();
+  };
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--smoke") {
+      // One tiny run of each part: a cluster scene, an assembly and the job of two clusters, at one and two
+      // participants (one where there is no second core).
+      s.loads = {"proxy_8_pedal", "wired_key", "key_beside_key"};
+      s.cost_scenes = {"proxy_8_pedal"};
+      s.participants = {0, 1, 2};
+      s.worst_participants = {2};
+      s.rounds = s.worst_rounds = 1;
+      s.blocks = s.worst_blocks = 2;
+      s.cost_jobs = 2;
+      continue;
+    }
+    if (a == "--float") {
+      s.single = true;
+      continue;
+    }
+    if (i + 1 == argc) return false;
+    const std::string v = argv[++i];
+    int* const count = a == "--rounds"         ? &s.rounds
+                       : a == "--blocks"       ? &s.blocks
+                       : a == "--worst-rounds" ? &s.worst_rounds
+                       : a == "--worst-blocks" ? &s.worst_blocks
+                       : a == "--cost-jobs"    ? &s.cost_jobs
+                                               : nullptr;
+    if (count != nullptr) {
+      *count = std::atoi(v.c_str());
+      if (*count < 1 || *count > 1'000'000) return false;
+    } else if (a == "--parts") {
+      s.parts = split(v);
+      for (const std::string& p : s.parts)
+        if (p != "scaling" && p != "worst" && p != "joins" && p != "costs") return false;
+    } else if (a == "--loads") {
+      s.loads = split(v);
+    } else if (a == "--cost-scenes") {
+      s.cost_scenes = split(v);
+    } else if (a == "--participants") {
+      if (!numbers(v, 0, s.participants)) return false;
+    } else if (a == "--worst-participants") {
+      if (!numbers(v, 1, s.worst_participants)) return false;
+    } else if (a == "--arms") {
+      s.arms.clear();
+      for (const std::string& x : split(v)) {
+        Arm arm{};
+        if (!parse_arm(x, arm)) return false;
+        s.arms.push_back(arm);
+      }
+    } else if (a == "--seed") {
+      s.seed = std::strtoull(v.c_str(), nullptr, 10);
+    } else if (a == "--json") {
+      s.json = std::fopen(v.c_str(), "w");
+      if (s.json == nullptr) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  Settings s;
+#if defined(__APPLE__)
+  s.arms = {Arm::own, Arm::none};
+#else
+  s.arms = {Arm::none};
+#endif
+  if (!parse(argc, argv, s)) {
+    usage();
+    return 1;
+  }
+  std::printf("pm_threads: the job path on several cores, report only; %s; %s; the counter's step %.3f us\n",
+              s.single ? "float" : "double", cores().text().c_str(), stopwatch().resolution_us());
+  if (s.json != nullptr)
+    std::fprintf(s.json, "{\"what\":\"machine\",\"cores\":\"%s\",\"precision\":\"%s\",\"load_1m\":%.2f}\n",
+                 cores().text().c_str(), s.single ? "float" : "double", load_1m());
+  Loads loads(s.single);
+  const auto asked = [&s](const char* part) {
+    return std::find(s.parts.begin(), s.parts.end(), part) != s.parts.end();
+  };
+  bool ok = true;
+  if (ok && asked("scaling")) ok = scaling(s, loads);
+  if (ok && asked("worst")) ok = worst(s, loads);
+  if (ok && asked("joins")) ok = s.single ? joins<float>(s) : joins<double>(s);
+  if (ok && asked("costs")) ok = s.single ? costs<float>(s) : costs<double>(s);
+  if (s.json != nullptr) std::fclose(s.json);
+  return ok ? 0 : 2;
+}
