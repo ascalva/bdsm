@@ -401,16 +401,31 @@ M_bb = mu L/3 + I_r / L.
 
 ## 13. Losses
 
-sigma_n = R / (2 mu) + (omega_n/2) [ delta_b s_n + delta_t(omega) s_n + 1/Q_d + delta_w (1 - s_n) ],
+sigma_n = R / (2 mu) + (omega_n/2) [ delta_b s_n + delta_t(omega) s_n + 1/Q_d + delta_w (1 - s_n) + 1/Q_e ],
 s_n = B n^2 / (1 + B n^2) the bending's share of the partial's stiffness, R = 2 pi eta + 2 pi d sqrt(pi eta rho f) the
 air's drag per length and speed on a cylinder of diameter d (Stokes), delta_t Zener's thermoelastic loss of a round rod
 bending, Q_d the dislocations' (frequency independent), delta_w the rubbing of the winding (wound strings only). This is
-Valette's law as Pate, Le Carrou and Fabre (JASA 135, 2014) write it, plus the last term, whose form (a loss factor on the
+Valette's law as Pate, Le Carrou and Fabre (JASA 135, 2014) write it, plus two terms. The winding's form (a loss factor on the
 tension's share, the same at every frequency) is the one Woodhouse fits to measured guitar strings (Acta Acustica 90, 2004).
+Q_e stands for what the string's ends take, at its pins and in the felts beside them, until milestone 10 models that.
 
-Constants proposed: Q_d = 20,000, delta_b = 1.0e-3, delta_w = 5e-5. What bounds them: `t3_losses.py` (Weinreich's string) and
-`t7_measured_string.py`. The second takes the 20 decay rates that Ege and Chaigne (2007) read off a piano string between massive
-ends. Their table and figure give no diameter; the partials' inharmonicity, B = 3.2e-4, gives 0.58 mm. Every rate is an upper bound
-for the string's own, because the ends lose too, at 2.4 and at 11.7 kHz many times as much. The lowest ones, partials 9, 4 and 1,
-allow delta_b = 1.3e-3 at most with Q_d = 20,000, 1.0e-3 with 17,500, and nothing any more below about 15,000. The constants
-proposed keep the law under all 20, by 7, 10 and 15% at those three.
+Constants proposed: Q_d = 20,000, delta_b = 5e-4, delta_w = 5e-5, Q_e = 20,000.
+
+The wire's (`t3_losses.py`, Weinreich's string, and `t7_measured_string.py`). The second takes the 20 decay rates that Ege and
+Chaigne (2007) read off a piano string between massive ends. Their table and figure give no diameter; the partials'
+inharmonicity, B = 3.2e-4, gives 0.58 mm. Every rate is an upper bound for the string's own, because the ends lose too, at 2.4 and
+at 11.7 kHz many times as much. The lowest ones, partials 9, 4 and 1, allow delta_b = 1.3e-3 at most with Q_d = 20,000, 1.0e-3 with
+17,500, and nothing any more below about 15,000. With Q_d = 20,000 and delta_b = 5e-4 the law stays under all 20, by 18, 12 and 16%
+at those three.
+
+The ends' and the bending's (`t8_two_pianos.py`, `t8_by_bending.py`). The decay rates of 1,511 partials of one piano over its 88
+notes (Cheng, Dixon and Mauch, ICASSP 2015), against ours on the full board. Sorted by s_n, below 0.003 | to 0.01 | 0.03 | 0.06 |
+0.12 | above, the median of ours over theirs is, with 1/Q_d + 1/Q_e = 1/10,000:
+
+    delta_b = 1.0e-3    0.77  0.81  0.90  1.14  1.18  1.52
+    delta_b = 5e-4      0.77  0.81  0.85  1.03  1.05  1.28
+    delta_b = 1e-4      0.77  0.80  0.84  0.97  0.92  0.99
+
+The typical miss of a single partial is a factor of 1.63, 1.58 and 1.60, so of these 5e-4 is the best. By pitch, 3e-4 to 7e-4 differ
+by less than the comparison is good to. What bending does not explain, the 0.8 at small s_n, is there on low partials, where the
+bridge takes most.
