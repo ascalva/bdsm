@@ -277,11 +277,11 @@ TEMPLATE_TEST_CASE("a string built from its table row is the formulas' string, b
         pm::CBString<T> b;
         REQUIRE(a.init(arena, modes, ports.count, rate) == pm::Status::ok);
         REQUIRE(b.init(arena, modes, ports.count, rate) == pm::Status::ok);
-        REQUIRE(pm::configure_piano_string(a, row, ports, ks.damper.compensate_warping) == pm::Status::ok);
-        const double pos[3] = {ks.hammer.strike_position, ks.pickup_position, ks.damper.position};
-        REQUIRE(pm::configure_cb_string(
-                    b, sp, std::span<const double>(pos, static_cast<std::size_t>(ports.count))) ==
+        REQUIRE(pm::configure_piano_string(a, row, ports, kFs, ks.damper.compensate_warping) ==
                 pm::Status::ok);
+        const double pos[3] = {ks.hammer.strike_position, ks.pickup_position, ks.damper.position};
+        const std::span<const double> places(pos, static_cast<std::size_t>(ports.count));
+        REQUIRE(pm::configure_cb_string(b, sp, places, kFs) == pm::Status::ok);
         REQUIRE(pm::set_span_port(b, sp, 0, ks.hammer.strike_position, ks.hammer.width_m) == pm::Status::ok);
         if (ks.damper.has_damper) {
           const double c =

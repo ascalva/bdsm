@@ -98,11 +98,21 @@
 // partial keeps its physical loss to the damper (ADR-0002 Q3; it is the resonance anchor's weight factor of
 // ADR-0005 5.2).
 //
+// Why the weights at the bridge's end are scaled as well. A string gives its energy to the bridge through the
+// inertia that couples its modes to the end's acceleration, M_qb,n. The end's motion is known once a sample,
+// at the rate fs of the bridge, and by the trapezoidal rule the acceleration of a sine at f_n comes out at
+// sin x_n / x_n of itself, x_n = pi f_n / fs. It enters twice, once each way, so what a partial loses to the
+// bridge, and how far the bridge pulls its pitch, came out at (sin x_n / x_n)^2: at 48 kHz 6% too little at
+// 6.6 kHz and 23% at 13.5, and the highest partials rang too long by that much, less at higher rates. So
+// every M_qb,n is multiplied by x_n / sin x_n (bridge_end_level, ADR-0004's question 9). The rate is the
+// bridge's also for a string in small steps: its end moves in a straight line between two samples of the
+// bridge, whatever its own steps. The partial's own frequency and loss do not change, nor does what the end
+// does at rest, and the force that a blow sends to the bridge comes nearer to the string's as it is.
+//
 // Not here: the bank's update and each mode's coefficients (modal_bank.hpp, mode_design.hpp); the
 // Craig-Bampton component itself (cb_string.hpp); a damper's coefficient from its T60 and its wiring
-// (dampers.hpp: damper_c_for_t60, configure_damper); the keys' tables (piano_tables.hpp); the resonance
-// anchor on the beta weights (ADR-0004 Q9: not built, so the beta weights here are plain); longitudinal
-// modes (DESIGN.md: later).
+// (dampers.hpp: damper_c_for_t60, configure_damper); the keys' tables (piano_tables.hpp); the same scaling on
+// the board's side (ADR-0004's question 10); longitudinal modes (DESIGN.md: later).
 
 #include <cmath>
 #include <numbers>
@@ -245,17 +255,34 @@ Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
   return Status::ok;
 }
 
+/// What a partial's weight at the bridge's end is multiplied by, x / sin x with x = pi freq_hz / bridge_fs,
+/// so that it loses to the bridge what the string does (the overview says why). bridge_fs [Hz] is the rate at
+/// which the bridge is stepped, whatever the string's own. 1 for a bridge_fs of 0: a string whose end is not
+/// a bridge's. Plan time.
+///
+/// Beyond 0.3628 of the rate, which is 16 kHz at 44.1 kHz, it stays as it is there. No partial of the piano
+/// lies beyond (max_freq_hz), but a key that is built at 8 kHz may have one or two partials close to half the
+/// rate, and with all of the factor they would take more than the mass that the string has at its end
+/// (CBString::prepare() refuses that).
+inline double bridge_end_level(double freq_hz, double bridge_fs) noexcept {
+  if (!(bridge_fs > 0.0)) return 1.0;
+  const double x = std::numbers::pi * std::fmin(freq_hz / bridge_fs, 0.3628);
+  return x / std::sin(x);
+}
+
 /// Configure a Craig-Bampton string: modes, interior weights at positions (fractions of
 /// L), the beta coupling weights and the boundary constants. Calls prepare(). Fails before
 /// touching the string when configure_string_modes would (see there); prepare() reports
 /// Status::unstable only for inconsistent Craig-Bampton matrices.
 ///
 /// positions must hold exactly interior_ports() entries (else invalid_argument); psi_i = x_i. The
-/// constants are the overview's, written as those expressions (a test compares M_bb and K_bb with ==).
+/// constants are the overview's, written as those expressions (a test compares M_bb and K_bb with ==); each
+/// beta weight is M_qb,n times bridge_end_level at bridge_fs [Hz], the bridge's rate. The keys pass theirs.
+/// Without it the weights are the reduced model's own, for whoever wants that model alone.
 /// Returns prepare()'s status (not_ready for a string that is not initialized). Plan time.
 template <class T>
-Status configure_cb_string(CBString<T>& str, const StringPhysics& s,
-                           std::span<const double> positions) noexcept {
+Status configure_cb_string(CBString<T>& str, const StringPhysics& s, std::span<const double> positions,
+                           double bridge_fs = 0.0) noexcept {
   if (static_cast<int>(positions.size()) != str.interior_ports()) return Status::invalid_argument;
   ModalBank<T>& bank = str.bank();
   // 1. The fixed-interface modes and the interior point weights.
@@ -264,11 +291,13 @@ Status configure_cb_string(CBString<T>& str, const StringPhysics& s,
   const double L = s.length_m;
   // 2. Beta's weights M_qb,n = mu L (-1)^(n+1) / (n pi), signs alternating: the sign pattern decides
   //    how much of an interior force reaches the bridge within a step ("Craig-Bampton coupling G
-  //    matches the analytic constraint-mode series" fails on a pattern of one sign).
+  //    matches the analytic constraint-mode series" fails on a pattern of one sign). Each at its level for
+  //    the bridge's rate.
   for (int k = 0; k < bank.modes(); ++k) {
     const int n = k + 1;
     const double sign = (n % 2 == 1) ? 1.0 : -1.0;
-    bank.set_weight(str.beta_port(), k, mu * L * sign / (n * std::numbers::pi));
+    const double level = bridge_end_level(string_mode_freq(s, n), bridge_fs);
+    bank.set_weight(str.beta_port(), k, mu * L * sign / (n * std::numbers::pi) * level);
   }
   // 3. M_bb = mu L / 3, K_bb = T / L, and psi_i = x_i; then the string's prepare(), which checks them.
   str.set_boundary(mu * L / 3.0, s.tension_n / L);
@@ -329,9 +358,10 @@ struct SpanSigns {
 /// has no sign of its own there, and no decay depends on one: a dashpot takes c (sum w_n v_n)^2, and turning
 /// w_n and v_n together changes nothing. But a push F at the port also reaches the bridge's end, by the share
 ///
-///   G = sum_n w_n u_n - x,   u_n = 2 (-1)^(n+1) / (n pi) cos(pi f_n / fs)   (n over the string's partials),
+///   G = sum_n w_n u_n - x,   u_n = 2 (-1)^(n+1) / (n pi) x_n / tan x_n,   x_n = pi f_n / fs
 ///
-/// within the same sample. For the shapes at one point the sum is x, to a rest: a string is too slow to carry
+/// (n over the string's partials; x_n / tan x_n is cos x_n, of the step, times bridge_end_level) within the
+/// same sample. For the shapes at one point the sum is x, to a rest: a string is too slow to carry
 /// a push over that way at once. For a felt's root mean squares it is not: up to a seventh of the push is
 /// there at once. So the free signs are turned one after the other, each time the one that brings G nearest
 /// to zero, until none helps. G is then below 0.3% on half of the piano's damped keys and at most 5%.

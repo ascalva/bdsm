@@ -771,7 +771,7 @@ class Piano {
     const Status s = ks.substeps > 0 ? str.init(arena, modes, ports.count, ks.substeps * spec_.fs)
                                      : str.init(layout_, modes, ports.count, spec_.fs);
     if (s != Status::ok) return s;
-    return configure_piano_string(str, row, ports, ks.damper.compensate_warping);
+    return configure_piano_string(str, row, ports, spec_.fs, ks.damper.compensate_warping);
   }
 
   /// Key k's hammer, a rigid body, in the cluster its contacts run in: the piano's (its bank index into

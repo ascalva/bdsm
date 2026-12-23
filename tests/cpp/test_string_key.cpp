@@ -11,6 +11,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,7 @@
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/junctions/substep.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -109,7 +111,7 @@ struct PartsKey {
         const pm::StringPhysics sp = pm::StringKey<double>::polarized(s, i, pol);
         pm::CBString<double>& str = strings[2 * i + pol];
         REQUIRE(str.init(*arena, pm::string_mode_count(sp, fs), 2, fs) == pm::Status::ok);
-        REQUIRE(pm::configure_cb_string(str, sp, pos) == pm::Status::ok);
+        REQUIRE(pm::configure_cb_string(str, sp, pos, spec.fs) == pm::Status::ok);
         if (s.hammer.width_m > 0.0)  // the hammer's width, as StringKey spans its port (ADR-0002 B7)
           REQUIRE(pm::set_span_port(str, sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
                   pm::Status::ok);
@@ -1056,5 +1058,114 @@ TEST_CASE("the key's board is 2.0-2.2% too mobile to 1 kHz and 0.9% at 3 kHz (AD
       CHECK(r <= e.hi);
     }
     if (e.at_3k > 0.0) CHECK(ratio(3000.0) == pmtest::within(e.at_3k, 0.0005));
+  }
+}
+
+// ===========================================================================================================
+// What a string gives to its bridge
+// ===========================================================================================================
+
+namespace {
+
+/// How fast partial n (from 1) of string p dies away [1/s] with its end on a bridge that is a plain
+/// resistance of r_kg_s and is stepped at fs: the string steps with it (K = 0), or K times as often.
+/// bridge_fs is what configure_cb_string is given.
+///
+/// The string is pushed for one sample and rings. A window of 50 ms on the motion of the mode n, turned back
+/// by the partial's frequency, is a filter 80 Hz to either side: it leaves the partial alone, whose amplitude
+/// is read twice, 0.1 s apart.
+double partial_loss(const pm::StringPhysics& p, int n, double r_kg_s, double fs, int K, double bridge_fs) {
+  const int modes = pm::string_mode_count(p, fs);
+  const double fs_string = K > 0 ? K * fs : fs;
+  // The bridge: a body too light to matter (its inertia is 0.2% of the resistance at 15 kHz) on a dashpot,
+  // by the trapezoidal rule itself, which gives a dashpot its resistance at every frequency.
+  pm::HeapArena bridge_arena(pm::ModalBank<double>::required_bytes(1, 1));
+  pm::ModalBank<double> bridge;
+  REQUIRE(bridge.init(bridge_arena, 1, 1, fs) == pm::Status::ok);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_bilinear_mode(1e-5, r_kg_s, 0.0, fs, c) == pm::Status::ok);
+  bridge.set_mode(0, c);
+  bridge.set_weight(0, 0, 1.0);
+  bridge.prepare();
+  pm::HeapArena string_arena(pm::CBString<double>::required_bytes(modes, 1));
+  pm::CBString<double> str;
+  REQUIRE(str.init(string_arena, modes, 1, fs_string) == pm::Status::ok);
+  const double at[1] = {0.09};  // no node of the partials asked for
+  REQUIRE(pm::configure_cb_string(str, p, at, bridge_fs) == pm::Status::ok);
+
+  pm::Cluster<double>::Capacity cap;
+  cap.banks = 1;
+  cap.strings = 1;
+  cap.ports = cap.junctions = cap.contacts = cap.terms = 0;
+  cap.host_ports = 1;
+  cap.substep_groups = K > 0 ? 1 : 0;
+  pmtest::OwnedCluster<double> host(cap, fs);
+  REQUIRE(host.cluster.add_bank(&bridge) == 0);
+  cap.banks = cap.host_ports = cap.substep_groups = 0;
+  pmtest::OwnedCluster<double> fast(cap, fs_string);
+  pm::HeapArena group_arena(pm::SubstepGroup<double>::required_bytes(modes, K > 0 ? K : 1));
+  pm::SubstepGroup<double> group;
+  if (K > 0) {
+    REQUIRE(group.init(group_arena, &fast.cluster, K, modes) == pm::Status::ok);
+    const int g = host.cluster.add_substep_group(&group);
+    REQUIRE(fast.cluster.add_string(&str) == 0);
+    REQUIRE(host.cluster.add_substep_string(g, 0, 0, 0, 1.0) >= 0);
+  } else {
+    REQUIRE(host.cluster.add_string(&str, 0, 0, 1.0) == 0);
+  }
+  REQUIRE(host.cluster.prepare() == pm::Status::ok);
+
+  const auto width = static_cast<int>(0.05 * fs), apart = static_cast<int>(0.1 * fs);
+  const double turn = 2.0 * pmtest::kPi * pm::string_mode_freq(p, n) / fs;
+  std::complex<double> z[2];
+  (K > 0 ? fast : host).cluster.external_string_effort(0, 0, 1.0);
+  for (int i = 0; i < apart + width; ++i) {
+    host.cluster.step();
+    const std::complex<double> back =
+        str.bank().position(n - 1) * std::polar(1.0, -std::fmod(turn * i, 2.0 * pmtest::kPi));
+    for (int j = 0; j < 2; ++j) {
+      const double x = 2.0 * pmtest::kPi * (i - j * apart + 0.5) / width;
+      if (x > 0.0 && x < 2.0 * pmtest::kPi)  // four cosines (Blackman and Harris): side lobes 92 dB down
+        z[j] += back *
+                (0.35875 - 0.48829 * std::cos(x) + 0.14128 * std::cos(2.0 * x) - 0.01168 * std::cos(3.0 * x));
+    }
+  }
+  return std::log(std::abs(z[0]) / std::abs(z[1])) * fs / apart;
+}
+
+}  // namespace
+
+// Claim: with its weights at their level (bridge_end_level) a string loses to its bridge what the string's
+// equations say, whether it steps with the bridge or in small steps; without them the loss is short by
+// (sin x / x)^2, x = pi f / fs with the *bridge's* rate in both cases (ADR-0004's question 9).
+// Method: a C7 string whose own loss is small and the same for all partials, on a bridge that only resists.
+// Partial n pushes a still end with the force M_qb,n omega_n^2 q, which takes the power (force)^2 / 2 R from
+// it, so it dies away by mu L omega_n^2 / (n^2 pi^2 R) more than by itself. Within 1e-4 of that at
+// partials from 2 to 15 kHz (measured 2e-5; without the level the loss is 28% short at 15 kHz at 48 kHz).
+TEST_CASE("a string gives its bridge what the string's equations say, in small steps too", "[string_key]") {
+  pm::StringPhysics p = pm::default_piano_key(96, 48000.0).strings[0];
+  p.loss_law = false;
+  p.b1 = 0.5;
+  p.b2 = 0.0;
+  constexpr double kResistance = 400.0;
+  struct Case {
+    double fs;
+    int substeps;
+  };
+  for (const Case c : {Case{48000.0, 0}, Case{48000.0, 4}, Case{44100.0, 0}, Case{96000.0, 0}}) {
+    const int modes = pm::string_mode_count(p, c.fs);
+    REQUIRE(modes >= 6);
+    for (const int n : {1, 3, modes}) {
+      const double omega = 2.0 * pmtest::kPi * pm::string_mode_freq(p, n), x = 0.5 * omega / c.fs;
+      const double right =
+          pm::string_mu(p) * p.length_m * omega * omega / (n * n * pmtest::kPi * pmtest::kPi * kResistance);
+      const double level = partial_loss(p, n, kResistance, c.fs, c.substeps, c.fs) - p.b1;
+      const double plain = partial_loss(p, n, kResistance, c.fs, c.substeps, 0.0) - p.b1;
+      INFO(c.fs << " Hz, K " << c.substeps << ", partial " << n << " at " << omega / (2.0 * pmtest::kPi)
+                << " Hz: " << level / right << " and without the level " << plain / right << " of " << right
+                << " 1/s; (sin x / x)^2 = " << std::pow(std::sin(x) / x, 2));
+      CHECK(std::fabs(level / right - 1.0) < 1e-4);
+      CHECK(std::fabs(plain / right / std::pow(std::sin(x) / x, 2) - 1.0) < 1e-4);
+    }
   }
 }
