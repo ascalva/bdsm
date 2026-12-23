@@ -9,7 +9,8 @@
 #   default: lint apple gcc asan rtsan tsan float release python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
-#   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
+#   lint       lint: clang-format (pinned wheel), tests/reference against its commit, ruff, clang-tidy
+#              (Homebrew LLVM, CI: 18)
 #   apple      build-test dev entries (linux-clang, linux-gcc): dev preset, -Werror
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
 #   asan       sanitizers
@@ -53,9 +54,11 @@
 #   bench      bench: release benchmarks and the baseline comparison (report only)
 #   fuzz-full  fuzz-full: the nightly's long tests, CI's six jobs in one: T4 with 10 000 scenes and, on the
 #              test pool's threads, 1000; the sub-stepping configuration fuzz with 20 000 sequences and, its
-#              hosts in jobs on threads, 5000; T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
+#              hosts in jobs on threads, 5000; T21's scenes at full length against the frozen reference with
+#              2 seeds (T21_frozen_full_*); T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
 #              its threaded cases in halves) and its joint scenes with one (T21_joint_full_*); the threaded
-#              ones (*_full_pool*) alone, N of the others at once (the workflow's preset: 4)
+#              ones (*_full_pool*) alone, the pools' random lives at length among them (lives_full_pool_*,
+#              about 10 minutes together), N of the others at once (the workflow's preset: 4)
 #   exit-matrix
 #              P3's exit (ADR-0003 9.1; the P3 plan, P3.6), in the dev build: every T21 scene's cut at every
 #              P = 1-8, under every wait policy, under flush-to-zero and IEEE, in double and in float, each
@@ -63,8 +66,9 @@
 #   plugins    plugins (macOS entry): plugins preset with -Werror (fetches JUCE unless
 #              FETCHCONTENT_SOURCE_DIR_JUCE is set), the plugin-layer tests, then pluginval
 #              at strictness 8 on the VST3 (scripts/pluginval.sh: the pinned release, SHA-256
-#              checked; its editor tests open windows). No auval and no AU validation: both
-#              need the AU installed in ~/Library, which this script never does (CI does)
+#              checked; its editor tests open windows), and again with the plug-in's threads on
+#              (scripts/validate_threads.sh). No auval and no AU validation: both need the AU
+#              installed in ~/Library, which this script never does (CI does)
 #   plugins-rtsan
 #              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
 #              as C and C++ compiler, -Werror
@@ -151,7 +155,7 @@ mkdir -p build
 for job in "${JOBS[@]}"; do
   case "$job" in
     lint)
-      run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
+      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
     apple)
       run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
@@ -194,7 +198,7 @@ for job in "${JOBS[@]}"; do
     exit-matrix)
       run exit-matrix "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR --target test_t21 && ctest --preset exit-matrix" ;;
     plugins)
-      run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs" ;;
+      run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs && scripts/validate_threads.sh build/thread-reports vst3 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3'" ;;
     plugins-rtsan)
       run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DPM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan -j $PAR && ctest --preset plugins-rtsan -j $PAR" ;;
     mutants)

@@ -285,8 +285,9 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
 // the pool's observer, around each worker's block. On macOS the calls and faults are the process's, counted
 // where there is no worker; one that recurs in its block in every fresh instance is the block's own
 // (realtime_pool_fixture.hpp's run_rt_instances), any other is another thread's, such as JUCE's timers'. The
-// first instance of all, whose code has run nowhere in this process yet, has its faults printed: its prepare
-// has read the binary's pages, so there should be none.
+// first instance of all, whose code has run nowhere in this process yet, takes no fault either, since its
+// prepare has read the binary's pages: checked where faults are counted by thread, and printed on macOS,
+// where another thread's could be among them (none so far, here and in CI).
 TEST_CASE("T5 every thread of PM Piano's blocks", "[plugin][pool][rt][T5]") {
   std::vector<std::string> modes{"realtime-normal"};
   if (realtime_granted()) modes.push_back("realtime");
@@ -334,6 +335,7 @@ TEST_CASE("T5 every thread of PM Piano's blocks", "[plugin][pool][rt][T5]") {
         long faults = in_windows ? first.window.faults : 0;
         for (const ThreadCounts& t : first.threads) faults += std::max(t.faults, 0L);
         WARN(text << ": " << faults << " page faults in the first instance's " << first.blocks << " blocks");
+        if (!in_windows) CHECK(faults == 0);
       }
     }
   }

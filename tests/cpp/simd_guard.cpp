@@ -4,7 +4,8 @@
 // port-range units, for a string whose step several threads share), the dot blocks of ModalBank's
 // generic path (a board's flow sums, one to eight ports: kernels::dot_block), and the A6 idle
 // commit's passes (pm/junctions/substep_idle.hpp: fused_idle, lifted_idle; A6 is the step that
-// built the sub-stepped keys), compiled as the build compiles the core (the same flags, one
+// built the sub-stepped keys) and the one a quiet key takes in their place
+// (pm/junctions/substep_quiet.hpp: quiet_idle), compiled as the build compiles the core (the same flags, one
 // instruction-set level), out of line under a fixed name, so that check_simd_guard.py can count its
 // instructions in this executable's object code. Run, the executable prints one line per kernel:
 // its symbol, the least number of vector floating-point instructions its main loops hold (one
@@ -40,6 +41,7 @@
 
 #include "pm/config.hpp"
 #include "pm/junctions/substep_idle.hpp"
+#include "pm/junctions/substep_quiet.hpp"
 #include "pm/resonators/mode_column.hpp"
 #include "pm/resonators/mode_kernels.hpp"
 #include "pm/simd/simd.hpp"
@@ -140,6 +142,12 @@ constexpr int idle_ops(bool is_float, int P, int KD, bool audit) {
 // (4 each).
 constexpr int lifted_ops(bool is_float, int P, bool audit) {
   return 2 * (7 + (P > 0 ? 1 : 0) + (audit ? 2 : 0)) + (is_float ? 16 : 0);
+}
+// quiet_idle's, at least: per vector, once for all its strings, fa (2), fb (1) and the last effort's q
+// column (1); and per string the jump (1), the map (2 + 2), the efforts (2 per effort), dq (1), and with
+// efforts dy (1), x (2) and p_j (2 per effort): without, its sums are scalar chains.
+constexpr int quiet_ops(int S, int KD) {
+  return 2 * (3 + (KD > 0 ? 1 : 0) + S * (6 + 2 * KD + (KD > 0 ? 3 + 2 * KD : 0)));
 }
 
 }  // namespace
@@ -317,6 +325,24 @@ constexpr int lifted_ops(bool is_float, int P, bool audit) {
   PM_GUARD_LIFTED(t, T, 3, 0) PM_GUARD_LIFTED(t, T, 4, 0) PM_GUARD_LIFTED(t, T, 0, 1)                       \
   PM_GUARD_LIFTED(t, T, 1, 1) PM_GUARD_LIFTED(t, T, 2, 1) PM_GUARD_LIFTED(t, T, 3, 1)                       \
   PM_GUARD_LIFTED(t, T, 4, 1)
+// The quiet keys' pass, in double alone: one string or two twins (S) with KD efforts, on both addressings.
+#define PM_GUARD_ARGS_QUIET const pm::substep_detail::QuietRow *r, pm::substep_detail::QuietSums *out
+#define PM_GUARD_QUIET_CALL(S, KD, A, addr)                                                                \
+  pm::substep_detail::quiet_idle<KD, S, A>(                                                                \
+      r->n, r->stride, r->blocks, r->h, r->q[0], r->v[0], (S) == 2 ? r->q[1] : nullptr,                    \
+      (S) == 2 ? r->v[1] : nullptr, r->dv, r->e, out, addr)
+#define PM_GUARD_QUIET(S, KD)                                                                              \
+  extern "C" PM_NOINLINE void pm_guard_quiet_s##S##_k##KD(PM_GUARD_ARGS_QUIET) {                           \
+    PM_GUARD_QUIET_CALL(S, KD, kernels::Contig, kernels::Contig{});                                        \
+  }                                                                                                        \
+  extern "C" PM_NOINLINE void pm_guard_quiet_blk_s##S##_k##KD(PM_GUARD_ARGS_QUIET, std::size_t gap,        \
+                                                              unsigned sh) {                               \
+    PM_GUARD_QUIET_CALL(S, KD, pm::ModeOffsets, (pm::ModeOffsets{gap, sh}));                               \
+  }
+#define PM_GUARD_QUIET_ALL                                                                                 \
+  PM_GUARD_QUIET(1, 0) PM_GUARD_QUIET(1, 2) PM_GUARD_QUIET(1, 3) PM_GUARD_QUIET(1, 4)                      \
+  PM_GUARD_QUIET(2, 0) PM_GUARD_QUIET(2, 1) PM_GUARD_QUIET(2, 2) PM_GUARD_QUIET(2, 3)                      \
+  PM_GUARD_QUIET(2, 4) PM_GUARD_QUIET(2, 5) PM_GUARD_QUIET(2, 6)
 // The board's dot blocks (ModalBank::multi_dot: blocks of eight ports and one of the rest).
 #define PM_GUARD_DOT(t, T, B)                                                                    \
   extern "C" PM_NOINLINE void pm_guard_dot_##t##_b##B(PM_GUARD_ARGS_DOT(T)) {                     \
@@ -427,6 +453,7 @@ PM_GUARD_DOT_TYPE(d, double)
 PM_GUARD_DOT_TYPE(f, float)
 PM_GUARD_IDLE_TYPE(d, double)
 PM_GUARD_IDLE_TYPE(f, float)
+PM_GUARD_QUIET_ALL
 PM_GUARD_RANGE_TYPE(d, double)
 PM_GUARD_RANGE_TYPE(f, float)
 
@@ -524,6 +551,14 @@ namespace {
         lifted_ops(sizeof(T) == 4, P, (A) != 0), -1},                                                      \
       Entry{"pm_guard_lifted_blk_" #t "_p" #P "_a" #A, PM_GUARD_FN(pm_guard_lifted_blk_##t##_p##P##_a##A), \
             lifted_ops(sizeof(T) == 4, P, (A) != 0), -1}
+#define PM_QUIET_ENTRY(S, KD)                                                                            \
+  Entry{"pm_guard_quiet_s" #S "_k" #KD, PM_GUARD_FN(pm_guard_quiet_s##S##_k##KD), quiet_ops(S, KD), -1}, \
+      Entry{"pm_guard_quiet_blk_s" #S "_k" #KD, PM_GUARD_FN(pm_guard_quiet_blk_s##S##_k##KD),            \
+            quiet_ops(S, KD), -1}
+#define PM_QUIET_ENTRIES                                                                      \
+  PM_QUIET_ENTRY(1, 0), PM_QUIET_ENTRY(1, 2), PM_QUIET_ENTRY(1, 3), PM_QUIET_ENTRY(1, 4),     \
+      PM_QUIET_ENTRY(2, 0), PM_QUIET_ENTRY(2, 1), PM_QUIET_ENTRY(2, 2), PM_QUIET_ENTRY(2, 3), \
+      PM_QUIET_ENTRY(2, 4), PM_QUIET_ENTRY(2, 5), PM_QUIET_ENTRY(2, 6)
 #define PM_IDLE_ENTRIES(t, T)                                                                   \
   PM_IDLE_ENTRY(t, T, 1, 1, 0), PM_IDLE_ENTRY(t, T, 1, 2, 0), PM_IDLE_ENTRY(t, T, 1, 3, 0),     \
       PM_IDLE_ENTRY(t, T, 1, 4, 0), PM_IDLE_ENTRY(t, T, 1, 0, 0), PM_IDLE_ENTRY(t, T, 2, 1, 0), \
@@ -597,15 +632,11 @@ namespace {
   PM_GUARD_PR_PK(PM_PRFREE_ENTRY, blkbank, t, T) PM_GUARD_PR_PK(PM_PRAPPLY_ENTRY, blkbank, t, T)
 // clang-format on
 
-const Entry kEntries[] = {PM_ENTRIES(d, double),
-                          PM_ENTRIES(f, float),
-                          PM_BLK_ENTRIES(d, double),
-                          PM_BLK_ENTRIES(f, float),
-                          PM_DOT_ENTRIES(d, double),
-                          PM_DOT_ENTRIES(f, float),
-                          PM_IDLE_ENTRIES(d, double),
-                          PM_IDLE_ENTRIES(f, float),
-                          PM_RANGE_ENTRIES(d, double) PM_RANGE_ENTRIES(f, float)};
+const Entry kEntries[] = {PM_ENTRIES(d, double),      PM_ENTRIES(f, float),
+                          PM_BLK_ENTRIES(d, double),  PM_BLK_ENTRIES(f, float),
+                          PM_DOT_ENTRIES(d, double),  PM_DOT_ENTRIES(f, float),
+                          PM_IDLE_ENTRIES(d, double), PM_IDLE_ENTRIES(f, float),
+                          PM_QUIET_ENTRIES,           PM_RANGE_ENTRIES(d, double) PM_RANGE_ENTRIES(f, float)};
 
 const char* arch() {
 #if defined(__aarch64__)
