@@ -56,6 +56,8 @@ cache-keys = [
   { file = "core/**/*.hpp" },
   { file = "core/**/*.cpp" },
   { file = "core/CMakeLists.txt" },
+  { file = "pools/**/*.hpp" },
+  { file = "pools/**/CMakeLists.txt" },
   { file = "bindings/**/*" },
 ]
 

@@ -35,6 +35,7 @@
 #include "t21/candidates.hpp"
 #include "t21/driver.hpp"
 #include "t21/joint.hpp"
+#include "t21/run_check.hpp"
 #include "test_pool.hpp"
 
 namespace {
@@ -45,26 +46,16 @@ using pm::t21::Echo;
 using pm::t21::JointCoverage;
 using pm::t21::JointReport;
 using pm::t21::JointScene;
+using pm::t21::kSanitized;
 using pm::t21::Length;
 using pm::t21::Policy;
+using pm::t21::precision_name;
 using pm::t21::RunConfig;
 using pm::t21::RunReport;
 using pm::t21::Segmentation;
 
-/// The build's sanitizer: the cut lengths under any, P <= 4 by default under ThreadSanitizer.
+/// ThreadSanitizer: P <= 4 by default (kSanitized: the cut lengths under any sanitizer).
 constexpr bool kTsan = pmtest::pool::kTsan;
-constexpr bool kSanitized =
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
-    true;
-#else
-    false;
-#endif
-#else
-    false;
-#endif
 
 /// The check's sizes (driver.hpp's Sizes) from the environment, read once.
 const pm::t21::Sizes& sizes() {
@@ -98,17 +89,9 @@ template <class T>
 JointReport run(const JointScene& scene, std::uint64_t seed, const CandidateSpec& c, const RunConfig& cfg,
                 JointCoverage& cov) {
   const JointReport r = pm::t21::run_joint<T>(scene, cfg.length, seed, c, cfg, &cov);
-  for (const RunReport& l : r.lanes) std::printf("[t21-joint] %s\n", l.summary().c_str());
   INFO(scene.name << ": " << r.summary());
+  for (const RunReport& l : r.lanes) pm::t21::check_run("t21-joint", l);
   CHECK(r.ok);
-  for (const RunReport& l : r.lanes) {
-    CHECK(l.samples.samples == l.samples_run);
-    CHECK(l.samples.differing_words == 0);
-    CHECK(l.final_differences == 0);
-    CHECK(l.final_quantities > 0);
-    CHECK(l.taken.total() + l.refused.total() == l.scheduled.total());
-    CHECK(l.jobs > 0);
-  }
   return r;
 }
 
@@ -126,12 +109,6 @@ void print(const char* what, const char* precision, int runs, const JointCoverag
       static_cast<long long>(c.wholes_on_workers), static_cast<long long>(c.deferred_lanes),
       c.jobs.threaded_runs, c.jobs.threaded_runs_with_workers, static_cast<long long>(c.jobs.worker_units),
       static_cast<long long>(c.jobs.straggles), static_cast<long long>(c.jobs.straggler_units));
-}
-
-/// "float" or "double": a report's precision.
-template <class T>
-const char* precision_name() {
-  return std::is_same_v<T, float> ? "float" : "double";
 }
 
 /// Every joint scene through the serial executors, each policy in turn, an echo in every third run.
@@ -177,10 +154,11 @@ int pool_max_p() {
 }
 
 /// Every joint scene at every P of 1 .. pool_max_p() on the test pool, the policies in turn (under
-/// ThreadSanitizer SpinWait and the hooked spin policy, by the scene and P, so that each precision meets both
-/// at P = 2 already; a spinning one above the cores runs ParkWait), the
-/// precision by turns too, so that each meets every P: one run per scene, P and seed at the quick length and
-/// under a sanitizer, both precisions at the full one.
+/// ThreadSanitizer SpinWait, the hooked spin policy and TimedSpin, by the scene and P, so that each precision
+/// meets every one at P = 2 already; a spinning one above the cores runs ParkWait), the precision by turns
+/// too, so that each meets every P: one run per scene, P and seed at the quick length and under a sanitizer,
+/// both precisions at the full one. Of the quick length's runs those at P = 4 and 8 are that long, the others
+/// the TSan cut's.
 template <class T>
 void pool_runs() {
   const pm::t21::Sizes& z = sizes();
@@ -201,19 +179,21 @@ void pool_runs() {
       for (std::uint64_t seed = 1; seed <= seeds; ++seed) {
         CandidateSpec c;
         c.participants = p;
-        constexpr Policy kPool[] = {Policy::spin, Policy::elastic, Policy::hooked_spin, Policy::hooked_park,
-                                    Policy::park};
-        c.policy = kTsan ? ((index / 2 + p) % 2 == 0 ? Policy::spin : Policy::hooked_spin)
-                         : kPool[(r / 2 + seed) % 5];
+        constexpr Policy kPool[] = {Policy::spin,        Policy::elastic, Policy::timed_spin,
+                                    Policy::hooked_park, Policy::park,    Policy::elastic_timed,
+                                    Policy::hooked_spin};
+        constexpr Policy kSpins[] = {Policy::spin, Policy::hooked_spin, Policy::timed_spin};
+        c.policy = kTsan ? kSpins[(index / 2 + p) % 3] : kPool[(r / 2 + seed) % 7];
         if (pm::t21::spins(c.policy) && p > pmtest::pool::cores()) c.policy = Policy::park;
-        if (kSanitized && c.policy == Policy::elastic) c.straggle = 0.5;  // test_t21.cpp's pool_candidate
+        if (kSanitized && pm::t21::elastic(c.policy)) c.straggle = 0.5;  // test_t21.cpp's pool_candidate
         c.seed = seed * 977 + r;
         c.echo = (r / 2) % 3 == 1 ? Echo::behind : Echo::none;
         RunConfig cfg = config_of(r, seed, precision_name<T>());
+        if (z.length == Length::quick && z.scene.empty() && p % 4 != 0) cfg.length = Length::tsan;
         cfg.ftz = (r / 2) % 3 != 1;  // mostly under flush-to-zero, where the workers' copy of it matters
         const std::int64_t met = cov.jobs.worker_jobs + cov.jobs.skips;
         run<T>(*s, seed, c, cfg, cov);
-        if (c.policy == Policy::elastic) elastic += cov.jobs.worker_jobs + cov.jobs.skips - met;
+        if (pm::t21::elastic(c.policy)) elastic += cov.jobs.worker_jobs + cov.jobs.skips - met;
         ++runs;
       }
     }

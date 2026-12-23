@@ -151,6 +151,15 @@ def test_scripted_control_events_and_channels() -> None:
     ]
 
 
+def test_a_note_off_without_a_velocity_releases_at_midis_default() -> None:
+    """64 on a piano, whose dampers fall as fast as the key comes up; a single key has none, and its
+    event reads as it always has."""
+    off = {"time_s": 0.5, "type": "note_off", "note": 60}
+    assert scene_events({**PIANO, "events": [off]}) == [SceneEvent(0.5, "note_off", 60, 64)]
+    key = {"assembly": {"type": "string_key", "note": 60}, "events": [off]}
+    assert scene_events(key) == [SceneEvent(0.5, "note_off", 60, 0)]
+
+
 def test_events_at_one_time_keep_the_given_order(tmp_path: Path) -> None:
     """Note-offs used to move ahead of everything at their time, which handed a note-off's
     CC88 prefix to the next note. Now the scene's events keep their listed order, then the
