@@ -123,8 +123,9 @@ below), merged as cd0c1df (PR #29) after two rounds. P3.6, the exit (every scene
 policy, random clusters and the configuration fuzz on threads, the threaded runner; its entry below), is
 built on `m3/p3-6` (PR #34): no difference anywhere.
 The whole piano has begun ahead of ADR-0003's order of work, for offline renders (your OK of 2026-12-22): A5,
-all 88 keys on one soundboard on the serial step (its entry below), is built on `m3/a5-piano` (PR #38). A6 took
-the dampers'
+all 88 keys on one soundboard on the serial step (its entry below), merged as 9d99861 (PR #38). A7's first
+half, the piano from Python and `pmrender` with its first renders (its entry below), is built on
+`m3/a7-render` (PR #40). A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -370,7 +371,98 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### A5: the piano, all 88 keys on one soundboard, on the serial step (ADR-0002 3.7, 4.3, 6.7, 8.3) — on `m3/a5-piano` (PR #38)
+### A7, first half: the piano from Python and `pmrender`, and its first renders (ADR-0002 8.4) — on `m3/a7-render` (PR #40)
+
+`uv run pmrender scenes/piano.json --midi piece.mid --out piece.wav` plays a MIDI file on all 88 keys. Built on A5.
+Tier: API, validation written with the code, a fuzz test and one check. The commits: 09d9413, the bindings, the
+renderer and the takes; 221489a, refusals in the scene's words and the fuzz tests; 36712b4, what the check found; and
+this entry.
+
+**What** (`bindings/python/piano.cpp`, `tools/pmtools/render/`, `scenes/`):
+- *`pmcore.PianoF`, `PianoD`* (`Piano` is the audio path's) and *`PianoSpec`*, edited in place from
+  `default_piano_spec`. `render(n, events)` takes MIDI messages with their offsets and gives the two channels after
+  the limiter; asked for them, also the energy balance of every step, what board, network and case each give, and one
+  key's force, compression and energy. A spec the piano cannot be built from raises `ValueError` with the field and
+  the note.
+- *A scene's piano* (`piano.py`): every field of the scene's piano becomes a field of the spec, and a render goes in
+  stretches of 0.1 s. On a terminal it says how far it is.
+- *The scene format*: `keys.hammer_gap_m`, for all keys or one (question 9(b)); `case.modes` at most 256, the engine's
+  own limit (it said 1,024); a count of strings brings its default detunes.
+- *The listening takes* (`piano_demo.py`): ten notes at three velocities, a chord under the pedal, fast repeated
+  notes, the pedals, T19's two files, and Bach's Prelude in C, BWV 846, written out from the score's notes; each as
+  MIDI, WAV, spectrogram and numbers, with an index.
+
+**Choices**, for code review: `--threads` is accepted and says that a piano renders on one thread for now; string
+sleep's switch is accepted and does nothing yet (the sound is the same); telemetry is one value per 0.1 s, not per
+sample.
+
+**The check** (one reviewer, on 221489a). Right: with every field of a scene set at once the spec was the one worked
+out by hand, on all 88 keys; the levels act on the sound as they say, to 2e-9; events land on their samples at the
+edges of blocks and stretches, and those of a file with two tracks, tempo changes and running status on the frames
+worked out by hand, at four rates; threads, forks and errors leave no lock held; 1,017 random scenes gave no crash and
+no sound that is not a number; loudness, peaks and decays come out the same with the reviewer's own code. Found, all
+fixed, those in the code with a test each:
+- *A piano that goes unstable rendered silence* and reported success: the limiter makes 0 of what is not a number
+  before anyone looks. It is an error now, and nothing is written.
+- *`--hq` decimated after the limiter*, whose filter overshot full scale again, by 0.2 dB on a loud chord. The limiter
+  runs last now.
+- *Three things were read wrong without a word*: a scripted `note_on` without a velocity was a release; a data byte
+  above 127 in a MIDI file lost its top bit; the second of two blocks with one name in a scene replaced the first. All
+  three are refused.
+- *Memory*: strings allowed 100,000 partials took 2.2 GB for partials no piano keeps; a row of the table ends now
+  where a piano at 384 kHz would. A segment count near the largest integer crashed Python.
+- *Nothing was said* when a third mic was not heard, or that a string's length can be what a board is refused for.
+- *The index* gave a note's peak of both channels' mean, up to 4 dB below the louder one, and could read a pitch off
+  the hammer's knock; and several descriptions in the schema were out of date (the network has 32 lines, not 16).
+
+**Tests:** `tests/python/test_piano.py` (145 cases): the default scene is the default piano at 44.1, 48 and 96 kHz,
+field by field; each of the scene's 72 fields, changed, changes the spec, or is the one named as not built; events act
+at their samples; the split of a render changes no bit; the parts add up to the output; the command line end to end.
+*Fuzz:* 4,000 random MIDI messages, half of them any bytes, and random scenes: each plays with finite sound and a
+closed energy balance, or is refused with its field. A longer run outside the suite: 350 scenes, and each number of
+the scene alone at the far ends of its range (486 values): no crash, nothing that is not a number, no failed contact
+solve. The full run, with A7's second half already on top: ctest 973 of 973 (one skipped), pytest 916 passed, 5
+skipped.
+
+**Renders to listen to** (`artifacts/m3/piano/` of the worktree `piano-88-keys-57670d`, `INDEX.md` has all numbers; no
+sample reached the limiter, no contact solve failed):
+
+| Take | What | s | LUFS | peak dBFS | worst step | books, J of J thrown |
+| --- | --- | --- | --- | --- | --- | --- |
+| `notes_pp` | ten single notes, A0 to C8, velocity 30 | 40 | -43.9 | -26.0 | 1.1e-14 | 4.3e-16 of 0.02 |
+| `notes_mf` | the same, velocity 75 | 40 | -37.1 | -18.0 | 5.1e-15 | 1.0e-15 of 0.11 |
+| `notes_ff` | the same, velocity 120 | 40 | -29.7 | -10.5 | 5.3e-15 | 2.7e-14 of 0.64 |
+| `chord_pedal` | C major over four octaves under the pedal, three times louder each time | 23 | -27.0 | -3.7 | 4.9e-15 | 1.4e-14 of 0.91 |
+| `repeated` | C2, C4 and C6 repeated 5, 9 and 13 times a second | 22 | -30.3 | -16.2 | 5.6e-15 | 3.6e-14 of 3.05 |
+| `pedals` | one cadence dry, with sustain, with sustain and una corda | 23 | -33.0 | -13.9 | 4.2e-15 | 4.6e-16 of 0.76 |
+| `t19_typical` | the seeded file 'typical' | 33 | -28.1 | -13.4 | 5.5e-15 | 3.6e-14 of 2.55 |
+| `t19_dense` | the seeded file 'dense', the loudest load | 13 | -14.8 | -1.3 | 1.1e-14 | 9.9e-14 of 25.47 |
+| `bach_prelude` | Bach's Prelude in C, whole | 122 | -32.4 | -16.5 | 4.5e-15 | 1.2e-15 of 0.70 |
+| `bach_heavy_board` | the same on a board three times as heavy and as stiff, 9.5 dB more gain | 122 | -29.3 | -13.8 | 3.5e-15 | 2.1e-15 of 0.70 |
+
+**What the numbers say about the sound** (velocity 75, the default piano):
+- *Notes die too fast.* One string of E flat 4 loses 14 dB/s of its fundamental where Weinreich measured about 8; C4
+  loses 26, F4 62. The level of a whole C4 falls by 36 dB in its first second. It is the placeholder board's mobility:
+  with a board three times as heavy and stiff E flat 4 loses 8 dB/s (`bach_heavy_board` is the prelude on that board).
+- *The board pulls the loud part of some fundamentals off pitch*: 14 cents flat at A0 and A2, 8 flat at C4, 6 sharp at
+  A3, by a fit that weighs each moment by its loudness. The strings themselves are in equal temperament. Tuning the
+  instrument as a tuner does belongs to M4.
+- *From C7 up the hammer takes its energy back*: its strings keep 0.2% of the hammer's energy (C4's 59%, C6's 20%),
+  since the contact lasts 1.8 periods of the fundamental, so the top is mostly knock. The hammer table is a
+  placeholder too.
+- *Dampers stop a chord gently*: the dry chords of `pedals` fall by 7 to 12 dB in the first tenth of a second after
+  the keys come up and by 13 to 19 in 0.28 s (the reviewer's measurement).
+- *One partial rings on under its damper*: G1's 8th, 393 Hz, 64 dB below the chord a second after the pedal is up.
+
+These are the placeholder tables' and the stand-in board's doing, not the assembly's: one key alone on that board
+(`BridgeKey`) is the piano's key to the bit. They go to the decisions on a better board and on the hammer.
+
+**Open questions:**
+- *What you hear in them.* The takes are for your ears; the numbers only say that the model kept its energy and how
+  loud, how bright and how long each note is.
+- *`--threads` for a piano* comes with the piano's jobs, after P1.2 to P1.4 (ADR-0003 9.1).
+
+### A5: the piano, all 88 keys on one soundboard, on the serial step (ADR-0002 3.7, 4.3, 6.7, 8.3) — merged as 9d99861 (PR #38)
 
 The parts existed one by one; this step joins them. It begins ahead of string sleep (A4) and of the cheaper hammers
 (ADR-0003's P2) with your OK of 2026-12-22, because an offline render needs no speed. It runs on one thread, with

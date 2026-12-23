@@ -23,12 +23,12 @@ namespace {
 /// Arrays of a row (freq_hz to pickup), each as long as the string has partials.
 constexpr std::size_t kRowArrays = 7;
 
-/// The partials unison string `unison` of `key` has below its own max_freq_hz, at most its max_modes. The
-/// rate is one no piano runs at, so that only the string's own limits count: what a sample rate leaves out is
+/// The partials unison string `unison` of `key` has below its own max_freq_hz, at most its max_modes, and no
+/// more than a piano at the table's highest rate could keep. What a lower rate leaves out of them is
 /// piano_string_modes' to say.
 int partials(const StringKeySpec& key, int unison, int polarization) noexcept {
-  constexpr double kNoRateLimitHz = 1.0e12;
-  return string_mode_count(StringKey<double>::polarized(key, unison, polarization), kNoRateLimitHz);
+  return string_mode_count(StringKey<double>::polarized(key, unison, polarization),
+                           PianoStringTable::kMaxFsHz);
 }
 
 /// Every value finite and (at_least) not below lo.

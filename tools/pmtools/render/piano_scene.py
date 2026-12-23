@@ -14,9 +14,9 @@ Every block is optional. The defaults are those of the C++ specs the piano is bu
 ``BoardStandinSpec`` and ``OrthotropicPlateSpec`` (board, mics), ``piano_control_spec``,
 ``ControlParams``, ``TouchCurve``, ``ReleaseRamp`` and ``LiftCurve`` (dampers, pedals,
 touch), the host parameter table ``pm/engine/piano_params.hpp`` (levels, una corda felt),
-and ADR-0002's placeholders for the parts not built yet (case B20, FDN B21). Ranges are the
-C++ validity checks where one exists. The engine (ADR-0002 steps A5 and A7) checks again
-when it builds the piano.
+and ADR-0002's placeholders (case B20, FDN B21). Ranges are the C++ validity checks where
+one exists. The engine checks again when it builds the piano (piano.py), which is also where
+each field here is written into the C++ spec: a field added to this table must be added there.
 """
 
 from __future__ import annotations
@@ -175,15 +175,22 @@ class Overrides(Field):
 
 @dataclass(frozen=True)
 class NumberArray(Field):
-    """Exactly length finite numbers."""
+    """Exactly length finite numbers, each in minimum..maximum where those are given."""
 
     default: tuple[float, ...] | None
     length: int
+    minimum: float | None = None
+    maximum: float | None = None
 
     def schema(self) -> dict[str, Any]:
+        item: dict[str, Any] = {"type": "number"}
+        if self.minimum is not None:
+            item["minimum"] = self.minimum
+        if self.maximum is not None:
+            item["maximum"] = self.maximum
         s: dict[str, Any] = {
             "type": "array",
-            "items": {"type": "number"},
+            "items": item,
             "minItems": self.length,
             "maxItems": self.length,
         }
@@ -191,13 +198,25 @@ class NumberArray(Field):
             s["default"] = list(self.default)
         return s
 
+    def _in_range(self, v: Any) -> bool:
+        return (
+            _is_number(v)
+            and (self.minimum is None or v >= self.minimum)
+            and (self.maximum is None or v <= self.maximum)
+        )
+
     def check(self, value: Any, path: str) -> None:
         if not (
             isinstance(value, list)
             and len(value) == self.length
-            and all(_is_number(v) for v in value)
+            and all(self._in_range(v) for v in value)
         ):
-            _fail(path, f"must be an array of {self.length} finite numbers, got {value!r}")
+            bound = _bound_text(self.minimum, False, self.maximum)
+            _fail(
+                path,
+                f"must be an array of {self.length} finite numbers{' ' + bound if bound else ''}, "
+                f"got {value!r}",
+            )
 
     def resolve(self, value: Any) -> Any:
         if value is not None:
@@ -351,6 +370,8 @@ class KeyMap(Field):
 LEVEL_DB = (-60.0, 12.0)  # mix levels and output gain: the host parameters' range
 MAX_SEGMENTS = 16  # BridgeLayoutSpec::kMaxSegments (two ports each, ModalBank kMaxPorts 32)
 MAX_MICS = 4  # BoardStandinSpec::kMaxMics
+MAX_CASE_MODES = 256  # CaseBankSpec::kMaxModes
+MAX_HAMMER_GAP_M = 5e-3  # PianoKeySpec::kMaxHammerGapM
 STRING_DIR_TOLERANCE = 1e-9  # |s|^2 within this of 1 (board_standin.cpp validate)
 
 
@@ -420,12 +441,19 @@ MICS = BlockArray(
     ({"dx_m": 0.35, "dy_m": -0.40, "z_m": 2.5}, {"dx_m": 0.05, "dy_m": 0.45, "z_m": 2.5}),
 )
 
+
+def _hammer_gaps(default: tuple[float, ...] | None) -> NumberArray:
+    """How much farther [m] each string of a unison hangs from the hammer than one of gap 0."""
+    return NumberArray(default, 3, minimum=0, maximum=MAX_HAMMER_GAP_M)
+
+
 KEY = Block(
     {
         "unison": Integer(None, 1, 3),
         "detune_cents": NumberArray(None, 3),
         "string": Overrides(),
         "hammer": Overrides(),
+        "hammer_gap_m": _hammer_gaps(None),
     }
 )
 
@@ -434,6 +462,7 @@ KEYS = Block(
         "unison": Unison(),
         "string": Overrides(),
         "hammer": Overrides(),
+        "hammer_gap_m": _hammer_gaps((0.0, 0.0, 0.0)),
         "overrides": KeyMap(KEY),
     }
 )
@@ -472,7 +501,7 @@ PEDALS = Block(
         "sostenuto": Block(
             {
                 "controller": _controller(66),
-                "on_value": Integer(64, 0, 127),
+                "on_value": Integer(64, 1, 127),
                 "mode": Choice("mechanical", SOSTENUTO_MODES),
                 "catch_lift": Number(0.5, exclusive_minimum=0, maximum=1.0),
                 "release_velocity": Integer(64, 0, 127),
@@ -481,7 +510,7 @@ PEDALS = Block(
         "una_corda": Block(
             {
                 "controller": _controller(67),
-                "on_value": Integer(64, 0, 127),
+                "on_value": Integer(64, 1, 127),
                 "felt_scale": Number(0.6, exclusive_minimum=0, maximum=1.0),
             }
         ),
@@ -492,11 +521,11 @@ CASE = Block(
     {
         "enabled": Boolean(True),
         "level_db": _level(0.0),
-        "modes": Integer(64, 1, 1024),
+        "modes": Integer(64, 1, MAX_CASE_MODES),
         "min_freq_hz": Number(80.0, exclusive_minimum=0),
         "max_freq_hz": Number(4000.0, exclusive_minimum=0),
-        "loss_factor_min": Number(0.02, minimum=0),
-        "loss_factor_max": Number(0.05, minimum=0),
+        "loss_factor_min": Number(0.02, exclusive_minimum=0, maximum=1.0),
+        "loss_factor_max": Number(0.05, exclusive_minimum=0, maximum=1.0),
         "action_ratio": Number(5.0, exclusive_minimum=0),
         "key_bottoming": Boolean(True),
         "hammer_return": Boolean(True),

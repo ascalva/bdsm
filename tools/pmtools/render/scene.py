@@ -28,7 +28,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from .midi import CONTROL, NOTE_OFF, NOTE_ON, MidiFile
+from .midi import CONTROL, NOTE_OFF, NOTE_ON, RELEASE_VELOCITY_DEFAULT, MidiFile
 
 SCHEMA_V1 = "pm-scene/1"
 SCHEMA_IDS = (SCHEMA_V1, "pm-scene/2")  # every version the schema accepts, oldest first
@@ -39,6 +39,7 @@ SCHEMA_RESOURCE = "scene.schema.json"
 NOTE_RANGE = (21, 108)  # A0 ... C8
 UNISON_RANGE = (1, 3)  # StringKeySpec::kMaxUnison
 UNISON_DEFAULT = 1  # strings per key when a scene gives no unison (the schema's default)
+SUBSTEPS_RANGE = (0, 16)  # a string_key's: 0 is the host rate, 16 SubstepGroup::kMaxSubsteps
 MIDI_RANGE = (0, 127)
 CHANNELS_RANGE = (1, 2)
 # Strings keep modes below 0.45 fs: 0.45 fs must stay above the highest table
@@ -204,10 +205,11 @@ def validate_scene_basic(scene: Any) -> None:
     _enum(asm, "type", "$.assembly", ASSEMBLY_TYPES_V1 if v1 else ASSEMBLY_TYPES)
     if asm["type"] == "string_key":
         groups = ("string", "hammer", "board", "coupling")
-        fields = ("type", "note", "unison", "precision", "output_gain", *groups)
+        fields = ("type", "note", "unison", "precision", "output_gain", "substeps", *groups)
         _object(asm, "$.assembly", required=("note",), allowed=fields)
         _int(asm, "note", "$.assembly", *NOTE_RANGE)
         _int(asm, "unison", "$.assembly", *UNISON_RANGE)
+        _int(asm, "substeps", "$.assembly", *SUBSTEPS_RANGE)
         _enum(asm, "precision", "$.assembly", PRECISIONS)
         _number(asm, "output_gain", "$.assembly", 0.0, exclusive=True)
         for group in groups:
@@ -257,6 +259,8 @@ def validate_scene_basic(scene: Any) -> None:
                 _fail(path, "a piano's note event needs 'note'")
             if piano and "speed_mps" in ev:
                 _fail(path, "a piano takes no speed_mps: a hammer speed has no MIDI message")
+            if piano and ev["type"] == "note_on" and "velocity" not in ev:
+                _fail(path, "a piano's note_on needs 'velocity' (0 is a release)")
 
     if "render" in top:
         render = _object(
@@ -302,6 +306,17 @@ def frame_index(time_s: float, fs: float) -> int:
     return round(x) if x < _FAR_FRAME else _FAR_FRAME
 
 
+def _unique_names(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object's members as a dict. json.loads keeps the last of two with one name without a
+    word, so a second block for a key would replace the first."""
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        names = [name for name, _ in pairs]
+        twice = next(name for name in names if names.count(name) > 1)
+        raise SceneError(f"{twice!r} stands twice in one object")
+    return members
+
+
 def _reject_constant(name: str) -> Any:
     raise SceneError(f"{name} is not a JSON number")
 
@@ -328,15 +343,20 @@ def _double_int(text: str) -> int:
 
 
 def load_scene(path: str | Path) -> dict[str, Any]:
-    """Read and validate a scene file. Strict JSON: NaN, Infinity and numbers that overflow
-    a double (float or integer literals) are rejected while parsing, so neither validator
-    ever sees them. Raises SceneError for text that is not such JSON, is nested too deeply
-    to read, or does not match the schema, and OSError when the file cannot be read."""
+    """Read and validate a scene file. Strict JSON: NaN, Infinity, numbers that overflow a double
+    (float or integer literals) and a name that stands twice in one object are rejected while
+    parsing, so neither validator ever sees them. Raises SceneError for text that is not such JSON,
+    is nested too deeply to read, or does not match the schema, and OSError when the file cannot be
+    read."""
     raw = Path(path).read_bytes()
     try:
         text = raw.decode("utf-8")
         scene = json.loads(
-            text, parse_constant=_reject_constant, parse_float=_finite_float, parse_int=_double_int
+            text,
+            object_pairs_hook=_unique_names,
+            parse_constant=_reject_constant,
+            parse_float=_finite_float,
+            parse_int=_double_int,
         )
         validate_scene(scene)
     except UnicodeDecodeError as e:
@@ -358,6 +378,9 @@ def scene_events(scene: dict[str, Any], midi: MidiFile | None = None) -> list[Sc
     decides what it plays (a string_key scene plays its own note and ignores control events;
     a piano ignores notes outside 21-108, see keyboard.py)."""
     default_note = int(scene["assembly"].get("note", 60))
+    # A piano's note_off without a velocity releases at MIDI's default; a single key has no damper.
+    piano = scene["assembly"]["type"] == "piano"
+    default_velocity = {NOTE_OFF: RELEASE_VELOCITY_DEFAULT if piano else 0}
     events: list[SceneEvent] = []
     for ev in scene.get("events", []):
         if ev["type"] == "control":
@@ -376,7 +399,7 @@ def scene_events(scene: dict[str, Any], midi: MidiFile | None = None) -> list[Sc
                 time_s=float(ev["time_s"]),
                 kind=ev["type"],
                 note=int(ev.get("note", default_note)),
-                velocity=int(ev.get("velocity", 0)),
+                velocity=int(ev.get("velocity", default_velocity.get(ev["type"], 0))),
                 speed_mps=ev.get("speed_mps"),
                 channel=int(ev.get("channel", 0)),
             )
