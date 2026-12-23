@@ -212,8 +212,8 @@
 // it reads would let a stale claim succeed or read freed memory. So every call that changes them
 // first waits for the executor's quiesce(), off the audio thread: a bound cluster's prepare() (the
 // plan and the words, rebuilt), its init() (the memory carved again, and the binding forgotten:
-// bind again after it), its assembly's init() (StringKey's, BridgeKey's and KeyChord's carve the
-// key's parts again before the cluster's init()), and the destructors (rt::JobPlan's, the cluster's
+// bind again after it), its assembly's init() (StringKey's, BridgeKey's, KeyChord's and Piano's carve
+// their parts again before the cluster's init()), and the destructors (rt::JobPlan's, the cluster's
 // last member, and the assemblies' own, before any of their parts goes). An arena a bound cluster
 // was carved from must not be freed or reset before one of them, or quiesce(), has run. In a job of several
 // clusters the same calls quiesce that job's executor (multi_cluster_job.hpp's table says what they leave

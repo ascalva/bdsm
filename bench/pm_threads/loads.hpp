@@ -7,9 +7,10 @@
 //            make_load() builds one by name.
 // INVARIANT: a load runs its scene's own code: the same cluster, assembly and hooks' work as T21's candidates
 //            step, so its bits are the serial step's (T21 shows that, and test_piano_jobs.cpp for the piano;
-//            nothing is compared here); every job is 32 samples from a control tick; the schedule repeats
-//            for as long as the run lasts, its events at the ticks they fall in; a refused job ends the run
-//            (job() returns false).
+//            nothing is compared here); job() steps the 32 samples behind a control tick, as one job of the
+//            cluster, or as several where a performance from a file has a message between two ticks; the
+//            schedule repeats for as long as the run lasts, a scene's events moved to the tick before them; a
+//            refused job ends the run (job() returns false).
 // ENFORCED:  test: ctest's pm_threads_smoke steps a load of each kind; review.
 // SEE:       main.cpp (which loads each measurement runs); t21/scene.hpp (a scene's seams for the job path);
 //            t21/candidates.hpp (JobStepper, which holds the same jobs against the serial step);
@@ -79,7 +80,7 @@ enum class Watch : std::uint8_t { plain, probed };
 /// What a job of 32 samples held.
 enum class JobKind : std::uint8_t {
   steady,   ///< no contact at either end, and no key struck: the strings alone
-  strike,   ///< a key was struck at its first sample
+  strike,   ///< a key was struck in it: at its first sample, but in a performance from a file at any
   contact,  ///< a hammer pushed a string before its first sample and after its last: the jobs behind a
             ///< strike's, each cheaper than the one before as the hammers leave their strings
   edge,     ///< a contact began or ended in it
@@ -101,7 +102,8 @@ class Load {
   /// Every job from now on on `executor`, under `watch`'s policy; null: the serial step, no job. The executor
   /// before is quiesced and let go. False where the binding was refused. Off the audio thread.
   [[nodiscard]] virtual bool bind(pm::rt::Executor* executor, Watch watch = Watch::plain) = 0;
-  /// The schedule's events that fall in the next 32 samples, applied; whether a key was struck.
+  /// The schedule's events that fall in the next 32 samples, applied, or given to job() to apply (the
+  /// piano's: MIDI goes in with the samples); whether a key was struck.
   virtual bool events() = 0;
   /// The next 32 samples: one job of `participants`, or serially while nothing is bound. False: refused.
   [[nodiscard]] virtual bool job(int participants) = 0;
@@ -366,11 +368,13 @@ struct PianoPlay {
   int velocity = 0;            ///< their velocity
   int every = 0;               ///< struck again after so many samples; 0: once
   bool pedal = true;           ///< the sustain pedal goes down at sample 0: every string is free to ring
-  bool flutter =
-      false;  ///< then it moves up and down about its bite, so that all 69 dampers move at every tick
+  /// Then it moves up and down about its bite, so that every damper that no played key holds up (61 of the
+  /// 69) moves at every tick.
+  bool flutter = false;
   const char* file = nullptr;  ///< the performance's file name (PianoFiles), or null
 };
-/// BM_Piano's chord, two hands over five octaves: C2 G2 E3 G3 C4 at the host rate, G4 C5 E5 in sub-steps.
+/// BM_Piano's chord, two hands from C2 to E5: C2 G2 E3 G3 C4 G4 C5 E5. Its two outer keys step at the host
+/// rate, the six between them in sub-steps (substep_count at 48 kHz).
 inline constexpr std::array<int, 8> kEightNotes{36, 43, 52, 55, 60, 67, 72, 76};
 /// Every key.
 inline constexpr std::array<int, pm::PianoSpec::kKeys> kEveryNote = [] {
@@ -399,9 +403,8 @@ struct PianoFiles {
 };
 
 /// The default piano of 88 keys at 48 kHz (piano.hpp), a play of kPianoPlays on it, its two channels written
-/// and nothing recorded. Its board is one unit of a job, or as many as `ranges` says. The one member a run
-/// calls on the audio thread that is not the piano's is events(), which fills the messages of the next 32
-/// samples.
+/// and nothing recorded. Its board is one unit of a job, or as many as `ranges` says. On the audio thread a
+/// run calls events(), which fills the messages of the next 32 samples, job() and live().
 template <class T>
 class PianoLoad final : public Load {
  public:
@@ -448,7 +451,7 @@ class PianoLoad final : public Load {
  private:
   static constexpr double kFs = 48000.0;  ///< its sample rate
   /// How long the fluttering pedal goes one way [samples]: the 10 ms its position lags a message by
-  /// (PedalSpec::smoothing_s). Between the values 46 and 81 it then swings from 0.43 to 0.57 of its travel,
+  /// (PedalSpec::smoothing_s). Between the values 46 and 81 it then swings from 0.44 to 0.56 of its travel,
   /// the middle of the dampers' rise (LiftCurve), and reaches neither end of it.
   static constexpr int kFlutter = 480;
   static_assert(kFlutter % pm::kControlPeriod == 0 && kStrikeAgain % pm::kControlPeriod == 0);

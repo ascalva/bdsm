@@ -1,6 +1,6 @@
 #pragma once
 // -- Assemblies / process(): an assembly's per-sample work around its cluster's step, through jobs too -----
-// OBJECT:    what the assemblies' process() functions share (StringKey, BridgeKey, KeyChord): the
+// OBJECT:    what the assemblies' process() functions share (StringKey, BridgeKey, KeyChord, Piano): the
 //            observer a caller may hand process() to see each sample's outputs in double, before their
 //            cast to float (NoSampleObserver, the default, sees nothing), and the helpers that call it;
 //            and the job path's pieces: the observer behind function pointers (SampleObserverRef) that
@@ -358,11 +358,13 @@ struct JobRows {
 };
 
 /// What an assembly keeps for its jobs (bind_assembly fills it): each job's participant cap, the most
-/// it may be, and the last process() call's refusal.
+/// it may be, and the last refusal.
 struct AssemblyJobs {
-  int participants = 1;        ///< each job's cap (set_job_participants), 1 .. max
-  int max = 1;                 ///< the bound executor's max_participants()
-  Status status = Status::ok;  ///< the last process() call through jobs: ok, or its refused job's status
+  int participants = 1;  ///< each job's cap (set_job_participants), 1 .. max
+  int max = 1;           ///< the bound executor's max_participants()
+  /// The last run_jobs(): ok, or its refused job's status. Where a process() call makes several (the piano's,
+  /// one for each stretch between two events), the assembly keeps the call's.
+  Status status = Status::ok;
 };
 
 /// Binds `cluster` (an assembly's) to `executor` with wait policy Wait and the assembly's `hooks`

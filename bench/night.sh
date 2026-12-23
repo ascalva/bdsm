@@ -37,8 +37,8 @@
 #   float      pm_threads: scaling in float, for ADR-0003 3.6's table
 #   piano      pm_threads: the piano itself, all 88 keys (loads.hpp's kPianoPlays), a sample's time at P = 1-8 beside
 #              the serial step: at rest, ringing with its board split and in one piece, struck, its pedal moving
-#   piano-worst    its blocks at P = 1, 2, 4, 6 and 8: a loud chord ten times a second and its first 8 ms, the pedal,
-#              every key at once
+#   piano-worst    its blocks at P = 1, 2, 4, 6 and 8: a loud chord ten times a second and the three blocks from
+#              each strike on, the pedal, every key at once
 #   piano-t19  the first ten seconds of T19's typical performance, at the same P
 #   piano-phases   the units' work and the waits, at rest and ringing
 # and, once, last, what PM_NIGHT_LAST names: a command, run from the repository's root (P3's night:
