@@ -260,7 +260,7 @@ partials in ten, and the pitch moves by nearly a cent. So the air decides in the
 are short. It does not make the bass more beautiful by itself, because the tones of our box-shaped board do not lie
 where those of a real piano do. The air draws one of them down from 139 to 132 Hz, right onto the fundamental of C3. A
 microphone close to the strings hears this partial 7 dB louder for it, and the fundamental of E3 12 dB softer
-(`forms/bass_tones.py` of ADR-0007). Beside a recorded Steinway this partial is 14 dB too strong in our piano, and the
+(`forms/bass_tones.py` of ADR-0007). Beside a recorded Steinway this partial is 14 dB stronger in our piano, and the
 fundamental of E3 only 5 dB (ADR-0007, 3.6). The air is one of the two halves that a real bass needs, and M10 brings
 the other.
 
