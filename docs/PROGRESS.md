@@ -105,6 +105,9 @@ the plug-in's worker pool: PM Piano plays the stub's keys on several threads (it
 98f7e7d (PR #33). P6.6, pmcore's keys on threads and `pmrender --threads` (its entry below), is built on
 `m3/p6-6` (PR #36). P6.7, the program for the pools' measurement night (its entry below), on `m3/p6-7`
 (PR #35). P3.3, the cluster's
+98f7e7d (PR #33). P6.7, the program for the pools' measurement night (its entry below), merged as
+886a4ca (PR #35); its second program, who takes which unit of a job (its entry below), on
+`m3/p6-7-claims` (PR #37). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -558,6 +561,78 @@ out.
 - Renders: with A7's entry.
 
 ### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — on `m3/p6-7` (PR #35)
+### P6.7's second program: who takes which unit of a job (ADR-0003 5.4; P6's plan) — on `m3/p6-7-claims` (PR #37)
+
+The other half of P6's measurements (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7), from 886a4ca: the program for
+a number that ADR-0003 5.4 lacks, and its place in P3's measurement night. Report-only: no change to the engine or the
+pools.
+
+**The question.** A sample's work is cut into units: a row of strings, the board or a range of it. The plan picks some
+for every participant. Each takes its own first and then helps with any that are left, so a late worker holds nobody
+up. For that freedom a unit is claimed before it runs, and the claims cost time. ADR-0003 wants that cost measured on
+a quiet machine, and names a static gang, in which nobody helps and nobody claims, as a possible fast path if it is
+too high.
+
+**What** (`bench/pm_pools/pm_pools_claims.cpp`; `scripts/measure_pools.sh claims`): the typical piano scene (468
+strings, 308 with their dampers on; the board whole and split 4 by 4) on P6.7's live host, at 2 to 8 participants, and
+at one for the scale, with the units given out in three ways:
+- *affinity*, as the engine has it;
+- *gang*: everyone runs its own units and no other, without a claim, and waits for everyone. The engine cannot do that
+  and is not to learn it for a measurement, so the program is built with a copy of the job code that has 15 lines more
+  (`gang_phase.inc`);
+- *dynamic*: nobody has units of its own; whose share a participant takes first is drawn anew for every phase of a
+  sample. It says what keeping the units in place is worth.
+
+All three must leave the board in the state that one participant leaves it in, bit for bit, or the run is named and
+leaves no number.
+
+**The check** (one reviewer, 2026-12-22; `artifacts/m3/p6/p6-7/check/claims.md`) found that two of the three ways were
+not what they said, which the first numbers did not show:
+- *The gang still claimed its units* and looked at everyone else's. So the price of the claims stood in both columns,
+  and the engine's rule seemed to cost nothing. The reviewer built a gang without claims: at 2 participants it was 0.3
+  us a sample faster than the engine's rule, of about 21, where mine had been 0.2 to 0.3 us slower.
+- *"Dynamic" mostly measured a slow order.* It gave out every second row of strings that are stored row by row. That
+  alone cost 1.5 to 2.0 us of the 2.0 to 2.3 it lost. Now a participant takes a whole share of the plan's: 0.6 to 0.9
+  us.
+- *Also mended:* a missing worker is counted, and a gang begins the block again instead of hanging (shown with a pool
+  that admits no worker, and with one that loses it in one block of 97); twelve rounds of 6 seconds in place of three
+  of 30, since a run's level is set as it starts; the ways follow each other in changing order; the percentiles say
+  that they are of blocks.
+
+**Found on the way, for P4.** With the board whole, the engine's rule does not keep a string on one core. The plan
+balances each phase by itself, and the whole board is one long unit of the first. So the free pass and the modal pass
+prefer different participants for 46% of the strings' work at 2 participants and 65% at 4 (from the plan). With the
+board split, which is what the piano will have, for none.
+
+**The dry run** (2026-12-22 23:19, one round of a fifth of a second for each, on a machine in use, load 4.3-4.9): it
+shows that the program works, and is not the number ADR-0003 asks for. Microseconds a sample, the median of the
+blocks:
+
+| Participants | board whole: affinity | gang | dynamic | board split: affinity | gang | dynamic |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 34.6 | | | 36.3 | | |
+| 2 | 21.1 | 20.8 | 21.6 | 21.2 | 20.3 | 21.2 |
+| 3 | 17.3 | 17.2 | 17.3 | 17.9 | 17.5 | 17.9 |
+| 4 | 14.7 | 14.6 | 15.2 | 13.8 | 13.5 | 14.4 |
+| 8 | 19.4 | 18.4 | 24.5 | 18.7 | 18.2 | 24.3 |
+
+From 5 participants on, some of them run in the other cluster of cores, and no way is faster there than at 4.
+
+**In P3's night** its script runs this last (`PM_NIGHT_LAST="scripts/measure_pools.sh claims"`): twelve rounds of the
+44 configurations, about 65 minutes. It takes no lock and changes no setting.
+
+**A test of P6.5's mended.** "caller class: an ended thread's port in other hands" failed once in PR 35's CI: the port
+name that it waits for did not come in 30 seconds. The system hands out the name freed last first, and the test took
+64 at a time, over and over, without waiting for the ended thread's name to be free. If that happened while it held
+the 64, the name lay under them for good. So it went in 5 of 600 runs here, each in a process of its own, and with the
+wait in none of 2,000. The code it tests is as it was.
+
+**Tests:** ctest 937 of 937 (`pm_pools_claims_smoke` is new), pytest 719 passed and 2 skipped (M2 Pro, dev, under the
+lock).
+
+- Renders: none.
+
+### P6.7: the pools' measurement program for the night (ADR-0003 7.5; P6's plan) — merged as 886a4ca (PR #35)
 
 P6's measurement sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.7 and "Measurements on a quiet machine"),
 from 98f7e7d. Report-only: a program and a script, no change to the engine or the pools. The numbers of record come
@@ -11996,9 +12071,14 @@ below.
       both fixed: a child of `fork()` that could get a key half rendered (`main` had it too), and a render of more than
       2,147,482,624 samples that never ended. PR #36.
     - **P6.7's program built on 2026-12-22** on `m3/p6-7` (its entry under M3, above): the pools under a live host,
+    - **P6.7's program built on 2026-12-22**, merged as 886a4ca (its entry under M3, above): the pools under a live host,
       hours long if need be, and the script that runs the night. It changes no engine code. Its one check, one
       reviewer, found two measurements that did not measure what they said, both mended. The numbers wait for the
       night that you pick. PR #35.
+    - **P6.7's second program built on 2026-12-22** on `m3/p6-7-claims` (its entry under M3, above): what the claims of
+      ADR-0003 5.4 cost, against a static gang that has none, and what keeping the units in place is worth. P3's night
+      runs it. Its one check, one reviewer, found that two of its three ways were not what they said; both are
+      rewritten. PR #37.
 
 ---
 
