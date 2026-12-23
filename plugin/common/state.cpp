@@ -1,3 +1,9 @@
+// -- Plugin / state: the chain of migrations ----------------------------------------------------------------
+// OBJECT:    state.hpp's two functions: to_juce() and migrate_state().
+// INVARIANT: state.hpp's: a state accepted names the current schema, and the loop ends.
+// ENFORCED:  test: test_plugin.cpp's "Plugin state: migrations bring an older schema to the current one".
+// SEE:       state.hpp (the form of a state, and why it has a schema).
+
 #include "state.hpp"
 
 #include <cstddef>
@@ -11,6 +17,8 @@ juce::String to_juce(std::string_view s) {
 bool migrate_state(juce::DynamicObject& state, std::string_view current,
                    std::span<const StateMigration> migrations) {
   const juce::Identifier schema_key{"schema"};
+  // Each pass looks at the schema first, then takes one step. A chain without a loop uses each migration at
+  // most once, so after migrations.size() steps one more look is enough.
   for (std::size_t step = 0; step <= migrations.size(); ++step) {
     const juce::var& schema = state.getProperty(schema_key);
     if (!schema.isString()) return false;
@@ -23,6 +31,7 @@ bool migrate_state(juce::DynamicObject& state, std::string_view current,
         break;
       }
     }
+    // No way on: an unknown schema (a newer plugin's, say), or a step that refuses this state.
     if (next == nullptr || next->apply == nullptr || !next->apply(state)) return false;
     state.setProperty(schema_key, to_juce(next->to));
   }
