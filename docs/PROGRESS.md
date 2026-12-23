@@ -386,15 +386,24 @@ the thread that steps, and the network and the microphones in the job's trailing
 copied. Each is the function that the serial loop calls. `pmrender`, `pmcore`, the scene format and the plug-in do not
 know of it.
 
-**Tests** (`tests/cpp/test_piano_jobs.cpp`, 9 cases). Two pianos play one dense performance (loud chord, both pedals,
-strikes on a hammer in flight, all sound off, a silent key) in calls of 1 to 97 samples; one steps serially, the other
-through jobs. After every call their outputs, recordings, states and energy books are the same bits: on one thread
-through three executors, on 2 to 8 threads with every disturbance of the test pool, with waits that park, in float and
-in double, with the board whole and split; all 88 keys on four threads. No call allocates or frees on any thread. The
-refusals of a binding, a piano whose `init()` failed, the spec's bounds and its memory. Five planted defects are caught,
-each in the first three calls: the microphones on the board as it is now instead of on the copies, the energy read
-before the catches, the network driven by the sample before, a call's second job writing where the first one did, the
-output unit run from its last sample to its first.
+**Tests** (`tests/cpp/test_piano_jobs.cpp`, 12 cases). Two pianos play one dense performance (loud chord, both pedals,
+strikes on a hammer in flight, all sound off, a silent key) in calls of 1 to 97 samples; one has no job path and steps
+serially, the other runs through jobs. After every call their outputs, recordings, states and energy books are the same
+bits: on one thread through four executors, one of 64 participants among them, on 2 to 8 threads with every disturbance
+of the test pool, with waits that park, in float and in double, with the board whole and split; all 88 keys on four
+threads. No call allocates on any thread, or frees on a worker's. Also the refusals of a binding, a piano whose `init()`
+failed or refused its spec, an executor that refuses single jobs, the spec's bounds and its memory. Fifteen planted
+defects are caught, among them the microphones on the board as it is now instead of on the copies, the energy read
+before the catches, the network driven by the sample before, a call's second job writing where the first one did, and
+the output unit run from its last sample to its first.
+
+*An independent check* compared 5,488 outputs, recordings, states and books of 140 random scenes on one thread and 393
+of 10 scenes under ThreadSanitizer, and found no bit that differed and no race. It found one real defect: an `init()`
+that refused its spec left the piano not ready but still bound to its executor, which a worker late in the last job
+could outlive the arena with. Now every `init()` first lets go of the executor. And three small ones: the old cap
+survived such an `init()`; a job refused in the middle of a `process()` call was hidden by the call's next job; and the
+stepping thread wrote a value of each sample beside fields that the output unit was reading. All are fixed, each but the
+last with a test that fails without its fix.
 
 *The serial piano did not change.* A performance in double and in float, a bare piano and all 88 keys, hashed with their
 recordings and books, against the tree before (9f0bd14): the same digests. With `max_participants` 0 it asks its arena
@@ -402,10 +411,10 @@ for the same bytes and takes the same at 44.1, 48, 88.2 and 96 kHz, in float and
 the case and the pickups (5.41 MB at 48 kHz in double); the object itself is 192 bytes larger, for the binding.
 
 **The runner** (`bench/pm_threads`): `piano:rest`, `:ring` (eight keys struck once, every string free under the pedal),
-`:chord` (those eight at velocity 127, ten times a second), `:pedal` (the 69 dampers moving at every tick), `:all` (88
-keys at once), and with `--midi FOLDER` T19's two performances, `:typical` and `:dense`; `piano_whole:` leaves the board
-in one piece. An attack, the block with a strike and the two behind it (8 ms), has its own rows, as a time a sample and
-as a share of the period. `bench/night.sh` measures them in four parts of its own.
+`:chord` (those eight at velocity 127, ten times a second), `:pedal` (61 dampers, all that no played key holds up, moving
+at every tick), `:all` (88 keys at once), and with `--midi FOLDER` T19's two performances, `:typical` and `:dense`;
+`piano_whole:` leaves the board in one piece. An attack, the block with a strike and the two behind it, has its own
+rows, as a time a sample and as a share of the period. `bench/night.sh` measures them in four parts of its own.
 
 **Measured:** @@night
 
