@@ -78,10 +78,10 @@
 // every block that Membership's wants_stamps() asks for. An idle stretch matters too, as when a quiet patch
 // runs on the caller alone and the workers sleep. After up to 80 ms without a start nothing changes; after
 // 100 ms or more the workers' next block starts on the efficiency cores, and at times the one after it: the
-// last worker is in after 31-42 us instead of 9-16. One block in every 80 ms with two participants, so that
-// the driver wakes, prevents it; that is the front end's to decide (P6.5). The first block after the pool's
-// start begins there as well. In the host's workgroup, which the host drives whether the workers work or
-// not, an idle stretch changes nothing.
+// last worker is in after 31-42 us instead of 9-16. One block in every 80 ms that the driver joins prevents
+// it (to wake it is not enough: a block of a few microseconds is over before it arrives); that is the front
+// end's (worker_pool.hpp). The first block after the pool's start begins there too. In the host's
+// workgroup, which the host drives whether the workers work or not, an idle stretch changes nothing.
 //
 // The stamps, and the two clocks. The interval is created on OS_CLOCK_MACH_ABSOLUTE_TIME, so its start and
 // its deadline are mach_absolute_time ticks: the front end reads the clock as processBlock begins, adds the
