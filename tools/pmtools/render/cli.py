@@ -2,6 +2,10 @@
 
     pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]
 
+``--threads N`` lets the engine share the render's work among N threads; the files are the same
+to the bit at every N (ADR-0003 9.1). One thread is the default until the engine renders a whole
+piano (ADR-0002 step A7): a single key has too little work per sample for others to gain on.
+
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
 telemetry stays at the internal rate, which the .npz records as ``fs``. Before M3 a
 string_key scene plays one key, its ``assembly.note``: events for other notes, scripted or
@@ -53,6 +57,8 @@ LATE_FRAMES = 2
 
 _F32_MAX = float(np.finfo(np.float32).max)  # the largest sample a float32 WAV can hold
 
+MAX_THREADS = 64  # the most threads a render may use: pmcore.MAX_THREADS (a test compares them)
+
 
 class NonFiniteRenderError(RuntimeError):
     """The render holds a NaN or inf sample: the key went unstable, and no WAV of it is
@@ -80,6 +86,17 @@ def _seconds(text: str) -> float:
         value = math.nan
     if not (math.isfinite(value) and value > 0.0):
         raise argparse.ArgumentTypeError(f"must be a finite number of seconds > 0, got {text!r}")
+    return value
+
+
+def _threads(text: str) -> int:
+    """--threads: an integer in 1..MAX_THREADS."""
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if not 1 <= value <= MAX_THREADS:
+        raise argparse.ArgumentTypeError(f"must be an integer in 1..{MAX_THREADS}, got {text!r}")
     return value
 
 
@@ -114,6 +131,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--bits", type=int, choices=(16, 24, 32), default=32, help="WAV sample format")
     p.add_argument(
+        "--threads",
+        type=_threads,
+        default=1,
+        metavar="N",
+        help=f"threads that share the render's work, 1..{MAX_THREADS} (default: 1); the output is "
+        "the same at every count. A single key renders slower on more than 1: it has too little "
+        "work a sample to share. Batch renders in several processes should keep to 1 each",
+    )
+    p.add_argument(
         "--telemetry",
         type=Path,
         default=None,
@@ -131,7 +157,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def render_scene(
-    scene: dict, midi_path: Path | None, fs: int, hq: bool = False, duration_s: float | None = None
+    scene: dict,
+    midi_path: Path | None,
+    fs: int,
+    hq: bool = False,
+    duration_s: float | None = None,
+    threads: int = 1,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """Render to (frames x channels) float64 audio at fs and a telemetry dict.
 
@@ -143,6 +174,9 @@ def render_scene(
 
     Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
     (a 0-d integer array) so a saved .npz says how to read it.
+
+    threads (``--threads``): the threads the engine shares the work among; the result is the
+    same at every count.
 
     Raises SceneError for a scene value the engine rejects, MidiError for a bad MIDI file,
     OSError for one that cannot be read, and NonFiniteRenderError when the render holds a
@@ -168,7 +202,7 @@ def render_scene(
             duration_s = float(scene_s)
     channels = int(render_cfg.get("channels", 2))
     internal_fs = 2 * fs if hq else fs
-    audio, telemetry = engine.render(scene, events, internal_fs, duration_s, channels)
+    audio, telemetry = engine.render(scene, events, internal_fs, duration_s, channels, threads)
     check_finite(audio, internal_fs)  # before filtfilt, which smears a NaN over the take
     _warn_late_events(events, internal_fs, duration_s)  # after render() checked the length
     _warn_unplayed_notes(scene, events)
@@ -475,7 +509,9 @@ def main(argv: list[str] | None = None) -> int:
     if not FS_RANGE_HZ[0] <= fs <= FS_RANGE_HZ[1]:
         parser.error(f"--fs must be {FS_RANGE_HZ[0]}..{FS_RANGE_HZ[1]} Hz, got {fs}")
     try:
-        audio, telemetry = render_scene(scene, args.midi, fs, hq=args.hq, duration_s=args.duration)
+        audio, telemetry = render_scene(
+            scene, args.midi, fs, hq=args.hq, duration_s=args.duration, threads=args.threads
+        )
     except SceneError as e:
         parser.error(f"{args.scene}: {e}")
     except (MidiError, OSError) as e:  # only the MIDI file is read while rendering

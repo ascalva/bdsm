@@ -16,7 +16,9 @@ if(NOT pybind11_FOUND)
 endif()
 
 pybind11_add_module(pmcore MODULE pmcore.cpp case_noise.cpp)
-target_link_libraries(pmcore PRIVATE pm::core pm_warnings)
+# pm::pools: the keys' own threads and the fork guard (key_pool.hpp, fork_lock.hpp). Never pm::pools_workgroups:
+# it links the audio frameworks, which a Python program must not load (tests/python/test_pmcore_links.py).
+target_link_libraries(pmcore PRIVATE pm::core pm::pools pm_warnings)
 
 if(SKBUILD)
   install(TARGETS pmcore LIBRARY DESTINATION .)
