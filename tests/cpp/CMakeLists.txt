@@ -640,6 +640,18 @@ foreach(prec double float)
                        ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=1" LABELS "fuzz-full" TIMEOUT 7200)
   set_tests_properties(T21_joint_full_pool_${prec} PROPERTIES RUN_SERIAL TRUE)
 endforeach()
+# T4 under threads (t21/test_t21_random.cpp, t21/random_scene.hpp; the P3 plan, P3.6): T4's random clusters
+# (t4_scenes.hpp) through the job path on the test pool, each at a P of its own, against their serial step:
+# 100 scenes, 30 under a sanitizer, 1000 longer ones in fuzz-full (PM_T21_RANDOM_SCENES). The tsan label,
+# RUN_SERIAL, under the watchdog.
+pm_pools_test_executable(test_t21_random t21/test_t21_random.cpp)
+target_include_directories(test_t21_random PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_random PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21_random DISCOVERY_MODE PRE_TEST
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+add_test(NAME T4_threads_full_pool COMMAND test_t21_random "[random]")
+set_tests_properties(T4_threads_full_pool PROPERTIES ENVIRONMENT "PM_T21_RANDOM_SCENES=1000"
+                     LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 # The checks of P3.3's to P3.5's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's
 # lockstep where each mutant must be caught, every case passing here; the threaded ones in the tsan
 # label, RUN_SERIAL.
