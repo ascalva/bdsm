@@ -13,7 +13,7 @@
 //            thread-count test (tests/cpp/t21), shows that jobs give such a scene the samples of the serial
 //            step, which is the step timed here.
 // SEE:       tests/cpp/t21/proxy.hpp (the scene); ADR-0003 3.1 and 3.2 (its first measurements, in float,
-//            phase by phase) and 4.4 (what is to make it cheaper); bench_piano.cpp (the piano itself);
+//            phase by phase) and 4.4 (the live set); cluster_live.hpp; bench_piano.cpp (the piano itself);
 //            bench/pm_threads (the same scene on several threads); bench_substep.cpp (a chord of the top
 //            keys, whose contacts are too short for the host rate).
 //
@@ -27,13 +27,14 @@
 // it is a proxy.
 //
 // What a contact costs. The contact forces of a sample depend on one another, since every string moves the
-// same bridge, so they are solved together. Today every contact of the scene takes part in that solve's
-// bookkeeping, also one whose hammer rests 1 cm below its string: the velocities at its three points (the
-// hammer, and the string in each direction), a test whether it can close within the sample, and its gap moved
-// on. BM_ProxyIdle times that on top of the strings and the bridge. Once a hammer pushes, the solve itself
-// runs over every contact of the scene, closed or not, which is why a chord costs so much more in /88 than in
-// /8 although the same eight hammers strike. Leaving the contacts at rest out (the "live set", ADR-0003 4.4)
-// is planned and not built.
+// same bridge, so they are solved together. A contact that takes part costs the velocities at its three
+// points (the hammer, and the string in each direction), a test whether it can close within the sample, its
+// gap moved on and, once any hammer pushes, its place in the solve. A hammer that rests 1 cm below its
+// strings is out of all that, for as long as a bound on the strings' motion shows that its contacts cannot
+// close (the live set, cluster_live.hpp; ADR-0003 4.4). What is left for it is a short tail that keeps its
+// contacts' gaps, since the strings go on swinging above it. So /88 against /8 is what 80 hammers cost that
+// nobody plays: at rest in BM_ProxyIdle, and during a chord, although the same eight strike, in
+// BM_ProxyChord.
 //
 // Why the entries exist. ADR-0003 3.2 measured such a scene in float, undetuned and with the tail and the
 // microphones, with probes between the phases of a sample. These time the whole sample in double, the default
@@ -47,8 +48,8 @@
 //                                      hammer
 //   BM_ProxyChord/8/1   one sample     the same while the pedal comes up: the other keys' dampers go down a
 //                                      step at every control tick
-//   BM_ProxyChord/88/0  one sample     as /8/0, with a hammer on every key: 234 contacts in the solve, at
-//                                      most 23 of them closed
+//   BM_ProxyChord/88/0  one sample     as /8/0, with a hammer on every key: 234 contacts, at most 23 of them
+//                                      closed; the 80 other hammers rest
 //
 //   counter        what it says
 //   contacts       the felt contacts of the scene, one for each string of a key with a hammer: 23 or 234

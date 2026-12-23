@@ -36,10 +36,11 @@
 // The scene (HostScale) has the size of a piano, not its tables: 230 plain strings from 27.5 Hz up, 30 to the
 // octave, at most 48 modes each, on the segments of the piano's keys, over a board of 182 modes. H = 16 has
 // the vertical rows only; H = 32 has both directions and twice the strings. With contacts there are 88
-// hammers too, all at rest 1 cm below their strings, and 159 felt contacts; an update then also refreshes
-// what the contact solver keeps about every one of them, whichever string changed, since all of them hang on
-// the one bridge. Nothing has a damper: the entries change the impedances themselves, and BM_StrikeMove a
-// strike point.
+// hammers too, all at rest 1 cm below their strings, and 159 felt contacts. Hammers that rest are out of the
+// step with their contacts (the live set, cluster_live.hpp), and an update works out nothing for them. What
+// contacts = 1 adds to it is a look at each of the 159, whether the update concerns it, and a mark: all of
+// them, whichever string changed, since they hang on the one bridge. Nothing has a damper: the entries change
+// the impedances themselves, and BM_StrikeMove a strike point.
 //
 //   entry, arguments                 one iteration               argument values
 //   BM_HostUpdateCompat<T>/contacts  one string                  contacts 0: no hammers; 1: hammers and 159
@@ -63,8 +64,9 @@
 //   rows               the rows whose impedance the last update changed; for BM_HostKernelWoodbury the rows
 //                      of the one update
 //   strings            the strings of a pedal event: 362
-//   contact_diagonals  the contacts whose own entry in the contact solver's matrix the last update refreshed:
-//                      159 with contacts, though only one string moved
+//   contact_diagonals  the contacts that the last update concerned: 159 with contacts, though only one string
+//                      moved. One of a hammer that moves gets its own entry in the contact solver's matrix
+//                      then and there; here every hammer rests, and none does
 //
 // Why two entries are called Compat. The file also compiles in the tree before the service (commit e9d7c69,
 // 2026-12-05), where host_update.hpp does not exist. BM_HostUpdateCompat and BM_PedalLiftCompat use only
@@ -224,8 +226,8 @@ struct HostScale {
 // ===========================================================================================================
 
 /// One string's change, taken in by update_string_impedances(): its new Z is read, its row corrected, and
-/// with contacts (range(0) = 1) the solver's entries of the contacts refreshed. The string changes with the
-/// timer paused: another one each time (37 apart), its K_bb by 1%.
+/// with contacts (range(0) = 1) each contact looked at and marked (the overview's "The scene"). The string
+/// changes with the timer paused: another one each time (37 apart), its K_bb by 1%.
 ///
 /// Even iterations raise K_bb and odd ones lower it, but they never meet: 460 is even, so string 37 i mod 460
 /// has i's parity. The vertical strings (even) are always raised, the horizontal ones always lowered, by 1%
@@ -430,7 +432,7 @@ BENCHMARK(BM_HostUpdateRows<pm::sample_t>)
 /// The sustain pedal: the impedances of all 362 damped strings change at one tick, up by 1% in one iteration
 /// and back in the next, handed over one by one and taken in by one apply_host_updates(). 30 rows change. No
 /// dampers move here: what they add is in bench_dampers.cpp's BM_DamperRelease, where a hook sets each
-/// string's dashpot. range(0) = contacts: with them every contact's own entry is refreshed as well.
+/// string's dashpot. range(0) = contacts: with them every contact is looked at as well.
 template <class T>
 void BM_PedalLift(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -490,9 +492,9 @@ struct StrikeHook {
 /// One vertical string's strike point moves (a parameter a player may turn while playing), committed at once
 /// through the hook; the string is another one each time, 37 further on. Its impedance Z stays, so no row of
 /// the matrix changes (rows = 0). What changes is how a force at the strike point moves the string, and with
-/// it the entries the contact solver keeps: with contacts (range(0) = 1) the service refreshes the own entry
-/// of every contact on the bridge, 159 of them, though one string moved. The hook's new preparation of the
-/// string is in the time.
+/// it the entries the contact solver keeps: with contacts (range(0) = 1) the service looks at every contact
+/// on the bridge, 159 of them, though one string moved, and marks those entries out of date; they are worked
+/// out when a hammer that rests now comes back. The hook's new preparation of the string is in the time.
 template <class T>
 void BM_StrikeMove(benchmark::State& state) {
   pm::DenormalGuard guard;

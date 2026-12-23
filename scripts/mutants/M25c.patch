@@ -1,0 +1,11 @@
+--- a/core/include/pm/junctions/cluster_live.hpp
++++ b/core/include/pm/junctions/cluster_live.hpp
+@@ -879,7 +879,7 @@
+     }
+     push += reach * f;
+   }
+-  if (!(push <= live_forces_)) live_join_all();
++  if (!std::isfinite(push)) live_join_all();  // M25c: the forces' push not compared
+   if (live_check_ != LiveCheck::off) live_check_open(F);
+ }
+ 
