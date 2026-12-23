@@ -223,7 +223,10 @@ second program, which knows no modes and cuts the air into cells instead, agrees
 
 *When does one hear it?* At −5.5 to +6.1 kPa the bent springs add 11 dB between 1 and 3 kHz; above, where a tone of
 that strength has little anyway, they change it by 2 dB up to 12 kHz. At −8.5 to +9.9 kPa they add 17 to 23 dB in
-every band from 1 kHz up, and at the loudest note 21 to 56 (`review/1/out/strengths.txt`).
+every band from 1 kHz up, and at the loudest note 21 to 56 (`review/1/out/strengths.txt`). It is easiest to hear in a
+swell on one note, from soft to as loud as it goes in four seconds (`swell_straight.wav`, `swell_bent.wav`). With
+straight springs the middle of the spectrum, every partial counted by its amplitude, stays at 0.5 kHz all the time.
+With bent ones it leaves there at some 8 kPa at the lips, is at 3.8 kHz at 15, and ends at 4.4 (`swell.txt`).
 
 A step looks up the springs once for their push. Then one more number closes the energy; three rounds find it, to
 $10^{-13}$ of the most that the tube held (`review/1/out/rounds.txt`).
