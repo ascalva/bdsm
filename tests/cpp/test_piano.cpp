@@ -130,12 +130,13 @@ float peak(const std::vector<float> (&out)[2]) {
 
 int index_of(int note) { return note - pm::PianoSpec::kLowestNote; }
 
-/// Collects a BridgeKey's per-sample doubles (BridgeKey::ObservedValue).
+/// Collects a BridgeKey's per-sample doubles (BridgeKey::ObservedValue), from sample `first` of the store on.
 struct KeyDoubles {
   std::vector<double>* store;
+  int first = 0;
   void begin_sample(int /*k*/, bool /*audit*/) const noexcept {}
   void end_sample(int k, bool /*audit*/, std::span<const double> y) const noexcept {
-    std::copy(y.begin(), y.end(), store->begin() + static_cast<std::ptrdiff_t>(k) * 7);
+    std::copy(y.begin(), y.end(), store->begin() + static_cast<std::ptrdiff_t>(first + k) * 7);
   }
 };
 
@@ -201,6 +202,21 @@ TEST_CASE("the highest damped note moves the dampers of the keys and of the cont
     const pm::DamperKeySpec& b = fresh->keys[k].key.damper;
     CHECK(std::tie(a.position, a.width_m, a.t60_s, a.compensate_warping) ==
           std::tie(b.position, b.width_m, b.t60_s, b.compensate_warping));
+  }
+}
+
+// Claim: set_unison gives a key so many strings and the detunes that the default piano's keys of that many
+// have, whatever the key had before. Method: C4, a triple, made a single, a pair and a triple again, against
+// keys of the default piano; exact.
+TEST_CASE("a key given another count of strings takes that count's detunes", "[piano][A5]") {
+  const auto spec = piano_of({});
+  pm::PianoKeySpec& c4 = spec->keys[index_of(60)];
+  for (const int note : {21, 36, 72}) {
+    const pm::StringKeySpec& model = spec->keys[index_of(note)].key;
+    INFO("as note " << note << ", " << model.unison << " strings");
+    pm::set_unison(c4, model.unison);
+    CHECK(c4.key.unison == model.unison);
+    for (int i = 0; i < 3; ++i) CHECK(c4.key.detune_cents[i] == model.detune_cents[i]);
   }
 }
 
@@ -349,6 +365,7 @@ TEST_CASE("the piano refuses what it cannot build, naming the field and the key"
   refused([](pm::PianoSpec& s) { s.fdn_params.lines = 16; }, "fdn", -1);
   refused([](pm::PianoSpec& s) { s.board.mic_count = 0; }, "board", -1);
   refused([](pm::PianoSpec& s) { s.case_spec.slots = 0; }, "case", -1);
+  refused([](pm::PianoSpec& s) { s.board.sound_speed_m_s = 1e-9; }, "case_delay", -1);  // years late
   refused([=](pm::PianoSpec& s) { s.case_gain = kNan; }, "case_gain", -1);
   refused([=](pm::PianoSpec& s) { s.mic_gain_per_pa = kNan; }, "mic_gain_per_pa", -1);
   refused([](pm::PianoSpec& s) { s.output_gain = -1.0; }, "output_gain", -1);
@@ -383,6 +400,51 @@ TEST_CASE("the piano needs the bytes it asks for and reports an arena that is to
   pm::HeapArena again(bytes);
   CHECK(piano->init(again, *spec) == pm::Status::ok);
   CHECK(piano->ready());
+}
+
+// Claim: init() again makes another piano, whatever the last one was: no part, count or sample of it is left,
+// and nothing reads the arena it stood in. Method: one piano object played with a case and a network, built
+// again without them, and once more with them, each time in a new arena while the last one is freed (so ASan
+// sees a read of it), against new objects playing the same notes; compared with ==. Without a case its
+// recording is silence, not what the buffer held.
+TEST_CASE("a piano initialized again has nothing of the last one", "[piano][A5]") {
+  const auto full = piano_of({48, 72});
+  const auto bare = piano_of({48, 72});
+  bare->case_noise = false;
+  bare->fdn = false;
+  const std::vector<At> script = {on(0, 48, 100), on(50, 72, 100)};
+  Rig<double> rig(*full);
+  rig.block(script, 4800);
+  REQUIRE(rig->case_noise().newton_iterations() > 0);
+  const auto init_again = [&](const pm::PianoSpec& spec) {
+    auto arena = std::make_unique<pm::HeapArena>(pm::Piano<double>::required_bytes(spec));
+    REQUIRE(rig->init(*arena, spec) == pm::Status::ok);
+    rig.arena = std::move(arena);
+    for (std::vector<float>& ch : rig.out) ch.clear();
+  };
+
+  init_again(*bare);
+  CHECK_FALSE(rig->case_noise().ready());
+  CHECK(rig->case_noise().energy() == 0.0);
+  CHECK(rig->case_noise().newton_iterations() == 0);
+  CHECK_FALSE(rig->tail().ready());
+  std::vector<double> silent(4800, 1.0);
+  pm::PianoTelemetry tel;
+  tel.case_noise[1] = silent.data();
+  rig.block(script, 4800, &tel);
+  CHECK(std::all_of(silent.begin(), silent.end(), [](double x) { return x == 0.0; }));
+  Rig<double> new_bare(*bare);
+  new_bare.block(script, 4800);
+  CHECK(rig.out[0] == new_bare.out[0]);
+  CHECK(rig.out[1] == new_bare.out[1]);
+
+  init_again(*full);
+  rig.block(script, 4800);
+  Rig<double> new_full(*full);
+  new_full.block(script, 4800);
+  CHECK(rig.out[0] == new_full.out[0]);
+  CHECK(rig.out[1] == new_full.out[1]);
+  CHECK(rig->case_noise().newton_iterations() == new_full->case_noise().newton_iterations());
 }
 
 // ===========================================================================================================
@@ -494,11 +556,14 @@ TEMPLATE_TEST_CASE("one key of the piano is a BridgeKey, bit for bit", "[piano][
 }
 
 // Claim: a piano string's own ports change nothing but the rounding: the same key without a pickup and with
-// its damper (lifted at the note-on) renders the BridgeKey's sound too. Its strings then have other ports, so
-// their kernels sum the modes in other lanes, and the output differs by rounding only: each sample's error is
-// some units in the last place of the modal sums, carried by a passive system that does not amplify it.
-// Tolerance 1e-11 of the peak pressure; measured on 2026-12-23, five keys, 0.2 s each: at most 7.1e-14 Pa of
-// 0.73 Pa.
+// its damper (lifted at the note-on) renders the BridgeKey's sound too, over two strokes. Its strings then
+// have other ports, so their kernels sum the modes in other lanes, and the output differs by rounding only:
+// each sample's error is some units in the last place of the modal sums, carried by a passive system that
+// does not amplify it. The second stroke finds the hammer held here (Piano::kAwayM) and only at rest there,
+// so the distance it starts from carries another rounding, some 1e-14 m; the felt turns that into 1e-14 m
+// times its stiffness, 4e5 N/m, over the 50 N of the stroke: 1e-10 of it. Tolerance 1e-10 of the peak
+// pressure; measured on 2026-12-23, five keys, 0.2 s each: 7.1e-14 Pa of 0.73 Pa after one stroke, at
+// most 7.8e-12 Pa of 0.91 Pa after two.
 TEST_CASE("a damped key with its damper lifted sounds as the BridgeKey without one, to rounding",
           "[piano][A5]") {
   const int note = GENERATE(21, 36, 60, 72, 89);
@@ -515,10 +580,13 @@ TEST_CASE("a damped key with its damper lifted sounds as the BridgeKey without o
   std::vector<double> board(kN), doubles(static_cast<std::size_t>(kN) * 7);
   pm::PianoTelemetry tel;
   tel.board[0] = board.data();
-  rig.block({on(0, note, 110)}, kN, &tel);
+  rig.block({on(0, note, 110), on(kN / 2, note, 90)}, kN, &tel);
   KeyDoubles observer{&doubles};
   REQUIRE(key->strike_velocity(110));
-  key->process(nullptr, nullptr, kN, nullptr, &observer);
+  key->process(nullptr, nullptr, kN / 2, nullptr, &observer);
+  observer.first = kN / 2;
+  REQUIRE(key->strike_velocity(90));
+  key->process(nullptr, nullptr, kN / 2, nullptr, &observer);
   double worst = 0.0;
   double loudest = 0.0;
   for (std::size_t s = 0; s < kN; ++s) {
@@ -527,16 +595,16 @@ TEST_CASE("a damped key with its damper lifted sounds as the BridgeKey without o
     loudest = std::max(loudest, std::fabs(y));
   }
   INFO("note " << note << ": worst " << worst << " of " << loudest << " Pa");
-  CHECK(worst <= 1e-11 * loudest);
+  CHECK(worst <= 1e-10 * loudest);
 }
 
 // Claim: all felts of one key measure one hammer, always. Contact i's compression is the hammer's position
 // less string i's displacement along the push less a constant (its gap), so adding the string's displacement
 // back must give one number per key, the same for every string but for the gaps, whatever has been played:
-// loud strikes, restrikes, una corda throws (whose missed string is out of reach by kMissM) and catches in
+// loud strikes, restrikes, una corda throws (whose missed string is out of reach by kAwayM) and catches in
 // between. It fails if a throw shifts the strings apart, a miss is not undone, a row has a wrong sign, or a
-// contact hangs on another key's string. Tolerance 1e-12 m: a missed string's compression is near kMissM = 1
-// m, where one step's sum rounds by up to 1.1e-16 m, so 28 800 steps that all rounded one way would make
+// contact hangs on another key's string. Tolerance 1e-12 m: a held or missed one's compression is near kAwayM
+// = 1 m, where one step's sum rounds by up to 1.1e-16 m, so 28 800 steps that all rounded one way would make
 // 3e-12, and as a random walk 2e-14; measured on 2026-12-23: 1.1e-14 m.
 TEST_CASE("every felt of a key measures the same hammer, struck, missed or caught", "[piano][A5]") {
   const auto spec = piano_of({36, 48, 60, 100});  // a pair and a triple at the host rate, two sub-stepped
@@ -572,8 +640,8 @@ TEST_CASE("every felt of a key measures the same hammer, struck, missed or caugh
           y += along * (str.bank().port_displacement(0) + str.psi(0) * end);
         }
         const double d = p.contact_cluster(k).contact_state(p.contact_id(k, i)).compression;
-        const bool missed = d < -0.5 * pm::Piano<double>::kMissM;
-        hammer[i] = d + (missed ? pm::Piano<double>::kMissM : 0.0) + y + spec->keys[k].hammer_gap_m[i];
+        const bool away = d < -0.5 * pm::Piano<double>::kAwayM;
+        hammer[i] = d + (away ? pm::Piano<double>::kAwayM : 0.0) + y + spec->keys[k].hammer_gap_m[i];
       }
       for (int i = 1; i < p.unison(k); ++i) worst = std::max(worst, std::fabs(hammer[i] - hammer[0]));
     }
@@ -586,6 +654,40 @@ TEST_CASE("every felt of a key measures the same hammer, struck, missed or caugh
 // ===========================================================================================================
 // Playing
 // ===========================================================================================================
+
+// Claim: a caught hammer is held until its next throw, however far its strings swing: it does not move, and
+// no felt of it pushes. Method: C1 struck at velocity 127 every three periods of its fundamental with the
+// pedal down, so that every stroke adds to the swing: after 0.5 s the string goes more than the catch
+// distance past its rest. Every sample outside a flight is checked; the swing itself too, so that the case
+// stays hard. Without the hold (contacts left within reach of a hammer that is only at rest) the string
+// throws the hammer off 14 times in these two seconds, with up to 0.07 J of the 0.19 J of a throw (measured
+// on 2026-12-23).
+TEST_CASE("a caught hammer is held, whatever its strings do", "[piano][A5]") {
+  const auto spec = piano_of({24});
+  const int k = index_of(24);
+  Rig<double> rig(*spec);
+  const pm::Piano<double>& p = *rig.piano;
+  constexpr int kPeriod = 4403;  // three periods of 32.7 Hz
+  constexpr int kStrokes = kFull ? 22 : 8;
+  std::vector<At> script = {cc(0, 64, 127)};
+  for (int i = 0; i < kStrokes; ++i) script.push_back(on(10 + i * kPeriod, 24, 127));
+  std::vector<double> gap(1);
+  pm::PianoTelemetry tel;
+  tel.note = 24;
+  tel.compression = gap.data();
+  int moved = 0;
+  double nearest = -1.0;  // the closest a string comes to where a held hammer's felt is [m]
+  for (int s = 0; s < kStrokes * kPeriod; ++s) {
+    rig.block(script, 1, &tel);
+    if (p.in_flight(k)) continue;
+    nearest = std::max(nearest, gap[0]);
+    moved += p.hammer(k).velocity(0) != 0.0 || p.cluster().contact_state(p.contact_id(k, 0)).force != 0.0;
+  }
+  CHECK(moved == 0);
+  INFO("nearest " << nearest << " m");
+  CHECK(nearest > 0.0);  // the string has swung through the place of the felt
+  CHECK(rig->solver_failures() == 0);
+}
 
 // Claim (B3): with the una corda pedal down at the throw a triple's leftmost string is not touched, the
 // others meet a felt whose force is 0.6 of the normal one's at every compression, a pair sounds on one
@@ -796,9 +898,9 @@ std::vector<At> performance() {
 // and over the whole performance the stored energy is what the books say went in and did not come out.
 // Method: process<true> over performance(), 0.5 s; the books' closing error relative to all the energy that
 // went through, bounded far above the rounding of 24 000 steps' sums (1e-16 each). Then the case's own books.
-// Measured on 2026-12-23: 3.2e-15 at the worst step; the books close to 6.9e-15 J after 2.57 J went through,
-// 0.063 J of it still stored. Without NDEBUG (the sanitizers' build, some fifty times slower) a third of the
-// keys play a fifth of it.
+// Measured on 2026-12-23: 3.2e-15 at the worst step; the books close to 6.9e-15 J with 1.55 J thrown, 0.063 J
+// of it still stored. Without NDEBUG (the sanitizers' build, some fifty times slower) a third of the keys
+// play a fifth of it.
 TEST_CASE("a performance closes its energy books step by step", "[piano][A5][T3]") {
   const auto spec =
       kFull ? piano_of({}) : piano_of({24, 31, 36, 43, 48, 55, 60, 61, 67, 72, 84, 96, 100, 108});
@@ -830,6 +932,20 @@ TEST_CASE("a performance closes its energy books step by step", "[piano][A5][T3]
   CHECK(peak(rig.out) > 0.1F);
 }
 
+// Claim: a step whose energy is not a number is the worst there is. The books say so, instead of the worst of
+// the steps before it, which a maximum that passes over a NaN would leave standing. Method: a NaN written
+// into one mode of a struck string (nothing a player or a host sends is known to make one).
+TEST_CASE("a state that is not a number shows in the books", "[piano][A5][T3]") {
+  const auto spec = piano_of({48});
+  Rig<double> rig(*spec);
+  rig.block<true>({on(0, 48, 100)}, 480);
+  REQUIRE(rig->books().max_step_error <= 1e-9);
+  const pm::ModalBank<double>& bank = rig->string(index_of(48), 0, 0).bank();
+  const_cast<pm::ModalBank<double>&>(bank).set_state(0, std::numeric_limits<double>::quiet_NaN(), 0.0);
+  rig.block<true>({}, 480);
+  CHECK(std::isinf(rig->books().max_step_error));
+}
+
 // Claim: a caught hammer's kinetic energy goes into the case, to the last bit, and only there. Method:
 // host-rate keys struck in a piano without the other noises: the case's injected energy is the sum of the
 // catches, as long as the throws end in catches; a sub-stepped key's catch gives it nothing (ADR-0002 6.8
@@ -857,7 +973,9 @@ TEST_CASE("a caught hammer lands on the case with the energy it had", "[piano][A
 // of the control period, on a piano that only ever played those. A sub-stepped string is brought to rest to
 // rounding, not exactly (Piano::still_fast_strings), so the board's radiation agrees to 1e-12 of its peak,
 // not in every bit; measured on 2026-12-23: 4.3e-14 Pa of 1.15 Pa. reset() besides starts time and the books
-// again. (No pedal noise: the una corda pedal comes up after the clear, and its landing would be heard.)
+// again. The audit begins after the clear: its first steps hold nothing but the rounding of what was stilled,
+// and must not be judged against that. (No pedal noise: the una corda pedal comes up after the clear, and its
+// landing would be heard.)
 TEST_CASE("all sound off and reset leave a piano at rest", "[piano][A5][B25]") {
   const auto spec = piano_of({30, 48, 60, 72, 100});
   spec->pedal_lyre = false;
@@ -867,7 +985,7 @@ TEST_CASE("all sound off and reset leave a piano at rest", "[piano][A5][B25]") {
   for (const int note : {30, 48, 60, 72, 100}) script.push_back(on(3, note, 110));
   script.push_back(cc(3, 67, 127));
   script.push_back(on(4, 72, 90));
-  rig.block<true>(script, 3200);
+  rig.block(script, 3200);
   const double before = rig->energy();
   REQUIRE(before > 1e-3);
   if (reset) {
@@ -875,13 +993,25 @@ TEST_CASE("all sound off and reset leave a piano at rest", "[piano][A5][B25]") {
     CHECK(rig->sample_time() == 0);
     CHECK(rig->books().thrown == 0.0);
   } else {
-    rig.block({cc(3200, 120, 0)}, 0);
-    pm::TimedMidi m;
-    m.size = 3;
-    m.bytes[0] = 0xB0;
-    m.bytes[1] = 120;
-    rig->process(&m, 1, nullptr, nullptr, 0);  // an empty block applies its events
+    pm::TimedMidi m[2];  // CC120 and a note-on
+    m[0].size = m[1].size = 3;
+    m[0].bytes[0] = 0xB0;
+    m[0].bytes[1] = 120;
+    m[1].bytes[0] = 0x90;
+    m[1].bytes[1] = 48;
+    m[1].bytes[2] = 100;
+    rig->process(m, 1, nullptr, nullptr, 0);  // an empty block applies its events
     CHECK(rig->books().cleared == before);
+    // A second one at the same sample (a panic sends sixteen) finds nothing to do; one after a throw takes
+    // the throw away again.
+    rig->process(m, 1, nullptr, nullptr, 0);
+    CHECK(rig->books().cleared == before);
+    const double thrown = rig->books().thrown;
+    rig->process(m + 1, 1, nullptr, nullptr, 0);
+    CHECK(rig->in_flight(index_of(48)));
+    rig->process(m, 1, nullptr, nullptr, 0);
+    CHECK(rig->books().thrown > thrown);
+    CHECK(std::fabs(rig->books().cleared - before - (rig->books().thrown - thrown)) <= 1e-15 * before);
   }
   CHECK(rig->energy() <= 1e-28 * before);
   for (int k = 0; k < 88; ++k) CHECK_FALSE(rig->in_flight(k));
@@ -889,7 +1019,8 @@ TEST_CASE("all sound off and reset leave a piano at rest", "[piano][A5][B25]") {
   const std::int64_t t = rig->sample_time();
   std::vector<At> up = {cc(t, 67, 0)};
   for (const int note : {30, 48, 60, 72, 100}) up.push_back(off(t, note, 127));
-  rig.block(up, 9600);
+  rig.block<true>(up, 9600);
+  CHECK(rig->books().max_step_error <= 1e-9);
   Rig<double> fresh(*spec);
   fresh.block({}, 9600);
   std::vector<double> heard[2] = {std::vector<double>(4800), std::vector<double>(4800)};

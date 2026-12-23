@@ -27,6 +27,7 @@ M2 Pro at 48 kHz, 3.6 times the sample's own length.
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from collections.abc import Sequence
@@ -85,7 +86,9 @@ def _set_board(board: Any, cfg: dict[str, Any], mics: list[dict[str, float]], pm
 
 
 def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
-    """The keys' strings and hammers: the scene's values for every key, then those of one key."""
+    """The keys' strings and hammers: the scene's values for every key, then those of one key. A
+    count of strings brings its own detunes, the default piano's for so many; a key's detune_cents
+    then replaces them."""
 
     def apply(key: Any, block: dict[str, Any], path: str) -> None:
         for name in ("v_min_mps", "v_max_mps"):  # a key's own are StringKey's: a piano reads none
@@ -105,16 +108,45 @@ def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
 
     for i, key in enumerate(spec.keys):
         if cfg["unison"] != "table":
-            key.key.unison = cfg["unison"]
+            key.set_unison(cfg["unison"])
         apply(key, cfg, "$.assembly.keys")
         one = cfg["overrides"].get(21 + i)
         if one is not None:
             path = f"$.assembly.keys.overrides.{21 + i}"
             if one.get("unison") is not None:
-                key.key.unison = one["unison"]
+                key.set_unison(one["unison"])
             if one.get("detune_cents") is not None:
                 key.key.detune_cents = one["detune_cents"]
             apply(key, one, path)
+
+
+# What the engine's refusal of a part means in the scene's own fields, for the parts it makes from
+# several of them.
+_REFUSED = {
+    "board": (
+        "board.plate has no mode below its max_freq_hz, or far too many, or a segment of "
+        "board.bridges gets no key"
+    ),
+    "fdn": (
+        "the network behind the soundboard needs a board.plate with a loss_factor above 0 and more "
+        "modes per hertz (a larger or a thinner plate has them); fdn.enabled false leaves it out"
+    ),
+    "case": (
+        "case.max_freq_hz must be below 0.45 of the sample rate, both loss factors below 1, and "
+        "every mic at least 1 cm from the case"
+    ),
+    "case_delay": (
+        "a mic is so much farther from the case than from the board, or board.sound_speed_m_s so "
+        "low, that the case is heard more than a second late"
+    ),
+}
+
+
+def _why(error: Exception) -> str:
+    """The engine's refusal of a spec, with what it means in the scene where that is not plain."""
+    found = re.search(r"PianoSpec: (\w+) is out of range", str(error))
+    meaning = _REFUSED.get(found[1]) if found else None
+    return f"{error} ({meaning})" if meaning else str(error)
 
 
 def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
@@ -242,7 +274,7 @@ def render_piano(
     except (ValueError, RuntimeError) as e:  # a field out of range, or init failed
         if isinstance(e, SceneError):
             raise
-        raise SceneError(f"$.assembly: the piano cannot be built: {e}") from None
+        raise SceneError(f"$.assembly: the piano cannot be built: {_why(e)}") from None
     if threads > 1:
         print(
             "pmrender: note: a piano renders on one thread for now (its step on several is a later "
