@@ -3,12 +3,13 @@
 // OBJECT:    Crew, one run's participants: a new real-time pool of P - 1 workers in their class, on macOS in
 //            a workgroup or in none (Arm), and the caller, a thread with a host audio thread's class that
 //            sleeps between blocks; run() paces blocks of audio over them and fills a BlockLog: each block's
-//            time, begin_block's, the last worker's join, participant 0's waits, the process's CPU time, and
-//            the group of cores each participant ran each block on.
+//            time, begin_block's, the last worker's join, participant 0's waits, the clock of its core, the
+//            process's CPU time, and the group of cores each participant ran each block on.
 // INVARIANT: one crew per run: a pool keeps its placement from block to block, so a second run on it would
 //            repeat the first's; every block is timed from begin_block's first instruction to end_block's
-//            return, the caller's sleep never inside; the caller sleeps before every block, a late one too,
-//            as a real-time thread must; a crew the system refuses says so (ready()), and measures nothing.
+//            return, the caller's sleep and the clock's reading never inside; the caller sleeps before every
+//            block, a late one too, as a real-time thread must; a crew the system refuses says so (ready()),
+//            and a run that did not end as it is labelled, a worker outside its workgroup, fails (run()).
 // ENFORCED:  test: ctest's pm_threads_smoke; review: the numbers are report only.
 // SEE:       machine.hpp (the clocks, the classes, the cores); main.cpp (which runs are made);
 //            tests/cpp/workgroup_bench.cpp and pool_bench.cpp (the pools' own numbers, whose protocol this
@@ -30,7 +31,7 @@
 //
 // Elsewhere than on macOS there are no workgroups (Arm::none alone), and where the system refuses the
 // real-time class (Linux without the privilege) both the workers and the caller are ordinary threads;
-// realtime() says which.
+// realtime() says which. macOS refuses it to nobody, so there a refusal fails the run instead.
 
 #include <algorithm>
 #include <array>
@@ -158,17 +159,29 @@ struct BlockLog {
   std::vector<double> begin_us;      ///< begin_block alone, the wake inside
   std::vector<double> last_join_us;  ///< the last worker's join from the block's start, where all joined
   std::vector<double> wait_us;       ///< participant 0's timed waits (TimedSpin's, WaitTimes::total_s)
+  std::vector<double> chain_us;      ///< core_clock_us() on the caller, right after the block
   int blocks = 0;                    ///< run
-  int late = 0;                      ///< begun after they were due (the block before overran)
-  int missing = 0;                   ///< with a worker absent or at rest
-  double cpu_s = 0.0;                ///< the process's CPU time over the run, spinning included
-  double wall_s = 0.0;               ///< the run's length, the sleeps included
-  Placement where;                   ///< the cores the threads ran on
+  int late = 0;         ///< begun after they were due: the block before left under 200 us of rest
+  int missing = 0;      ///< with a worker absent or at rest
+  double cpu_s = 0.0;   ///< the process's CPU time over the run, spinning included
+  double wall_s = 0.0;  ///< the run's length, the sleeps included
+  Placement where;      ///< the cores the threads ran on
 
   /// Room for n blocks, so that nothing allocates on the audio thread.
   void reserve(int n) {
     const auto z = static_cast<std::size_t>(n);
-    for (std::vector<double>* v : {&block_us, &begin_us, &last_join_us, &wait_us}) v->reserve(z);
+    for (std::vector<double>* v : {&block_us, &begin_us, &last_join_us, &wait_us, &chain_us}) v->reserve(z);
+  }
+  /// The clock of the caller's core over the run, in MHz: from the mean of chain_us but its slowest tenth,
+  /// where an interruption may stand (one time is good to a tick of the counter, 2%; their mean to far less).
+  /// 0 where it is not known.
+  [[nodiscard]] double mhz() const {
+    std::vector<double> v = chain_us;
+    std::sort(v.begin(), v.end());
+    v.resize(v.size() - v.size() / 10);
+    double sum = 0.0;
+    for (const double x : v) sum += x;
+    return sum > 0.0 ? kClockChain * static_cast<double>(v.size()) / sum : 0.0;
   }
 };
 
@@ -190,10 +203,11 @@ class Crew {
         spotter_(tracks_),
         pool_(std::make_unique<Pool>(participants)) {
     ready_ = start(pm::pools::ThreadClass::realtime);
-    if (ready_) return;
+    if (ready_ || !kMayBeOrdinary) return;
     // Refused: Linux without the privilege. Ordinary threads, workers and caller alike, on a fresh pool.
     pool_ = std::make_unique<Pool>(participants);
     realtime_ = false;
+    fault_ = "";
     ready_ = start(pm::pools::ThreadClass::interactive);
   }
   ~Crew() {
@@ -206,17 +220,20 @@ class Crew {
   Crew(const Crew&) = delete;
   Crew& operator=(const Crew&) = delete;
 
-  /// Every worker runs in its class, and in its workgroup if the arm has one.
+  /// Every worker runs in its class, and has been told of its workgroup if the arm has one (run() checks at
+  /// its end that it was there: a worker joins the host's at its first block).
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   /// The workers and the caller are real time.
   [[nodiscard]] bool realtime() const noexcept { return realtime_; }
+  /// Why the crew is not ready() or its last run failed, for a message; empty where neither did.
+  [[nodiscard]] const char* fault() const noexcept { return fault_; }
   [[nodiscard]] Pool& pool() noexcept { return *pool_; }
 
   /// `blocks` blocks on a thread of the caller's class, each calling work(block) between begin_block and
   /// end_block, into `log` (cleared first); before them kWarmBlocks that are paced alike and logged nowhere
   /// (work's block is negative there): the threads find their cores, and the load's data its caches. False
-  /// where the system gave the caller no class or interval, or a call of work returned false (the run stops
-  /// there).
+  /// where the system gave the caller no class or interval, a call of work returned false (the run stops
+  /// there), or a worker was outside the arm's workgroup at the end.
   template <class Work>
   [[nodiscard]] bool run(int blocks, Work&& work, BlockLog& log) {
     log = BlockLog{};
@@ -227,12 +244,34 @@ class Crew {
     caller.join();
     pool_->quiesce();  // every worker out of the last block's jobs: its note is written
     log.where = placement(tracks_, participants_, log.blocks);
+    if (ok && !grouped()) {
+      fault_ = "a worker was outside its workgroup";
+      ok = false;
+    }
     return ok;
   }
   /// The blocks before the first logged one: 53 ms at 128 samples.
   static constexpr int kWarmBlocks = 20;
 
  private:
+  /// Whether ordinary threads may stand in where the system refuses the real-time class.
+#if defined(__APPLE__)
+  static constexpr bool kMayBeOrdinary = false;
+#else
+  static constexpr bool kMayBeOrdinary = true;
+#endif
+
+  /// Every worker is where the arm says, as the workers themselves last noted it.
+  [[nodiscard]] bool grouped() const noexcept {
+#if defined(__APPLE__)
+    if (arm_ == Arm::none) return true;
+    const pm::pools::GroupsReport r = groups_.report();
+    return (arm_ == Arm::own ? r.in_interval : r.in_host) == participants_ - 1;
+#else
+    return true;
+#endif
+  }
+
   /// The pool's observer: on each worker, at each block's start, the core it runs on.
   class Spotter final : public pm::pools::PoolObserver {
    public:
@@ -256,6 +295,11 @@ class Crew {
 
   /// The pool started in class `cls`, its workers given the caller's class and the arm's workgroup.
   bool start(pm::pools::ThreadClass cls) {
+    const bool ok = try_start(cls);
+    if (!ok) fault_ = "the system refused the workers, their class or their workgroup";
+    return ok;
+  }
+  bool try_start(pm::pools::ThreadClass cls) {
     const int workers = participants_ - 1;
     pool_->set_observer(&spotter_);
 #if defined(__APPLE__)
@@ -280,8 +324,9 @@ class Crew {
   /// run()'s thread: the caller (the overview's table).
   template <class Work>
   bool paced(int blocks, Work& work, BlockLog& log) {
+    fault_ = "the system refused the caller its class or its interval";
     if (realtime_ && !take_class(audio_class(period_s_))) {
-      if (participants_ > 1) return false;
+      if (participants_ > 1 || !kMayBeOrdinary) return false;
       realtime_ = false;  // no worker to be unlike: an ordinary caller, and the report says so
     }
 #if defined(__APPLE__)
@@ -328,8 +373,9 @@ class Crew {
 #if defined(__APPLE__)
       if (cycle) (void)pm::pools::OsIntervalTraits::finish(host_);
 #endif
-      // 3. Its record.
+      // 3. Its record, and the clock its core still runs at.
       if (b < 0) continue;
+      log.chain_us.push_back(core_clock_us(watch));
       const pm::pools::BlockStats& s = pool_->last_block();
       log.block_us.push_back(watch.us(t0, t2));
       log.begin_us.push_back(watch.us(t0, t1));
@@ -347,6 +393,7 @@ class Crew {
 #if defined(__APPLE__)
     pm::pools::OsIntervalTraits::leave(host_, token);
 #endif
+    fault_ = ok ? "" : "the pool refused a block, or the load a job";
     return ok;
   }
 
@@ -358,6 +405,7 @@ class Crew {
   Arm arm_;
   bool realtime_ = true;
   bool ready_ = false;
+  const char* fault_ = "";   ///< fault()
   std::uint64_t block_ = 0;  ///< the pool's last block id
   Tracks tracks_;            ///< each participant's own, written on its thread
   Spotter spotter_;          ///< writes the workers' tracks
