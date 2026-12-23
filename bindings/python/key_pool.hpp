@@ -11,10 +11,11 @@
 //            renders on its caller alone, with the same bits; no thread but the caller's touches a Python
 //            object, and the caller holds the key's lock and not the GIL.
 // ENFORCED:  test: test_pmcore_bindings.py's thread tests (the bits at 1, 2, 4 and 8 threads, the pools'
-//            workers joining, two Python threads on one key and on two, other Python threads running
-//            meanwhile, and the forks) and test_render.py's (pmrender's files at --threads 1, 2 and 4);
-//            test_pmcore_links.py (pmcore links pm::pools, never the audio frameworks' workgroups); in C++,
-//            T21 holds the jobs themselves to the serial step (tests/cpp/t21).
+//            workers joining and working, two Python threads on one key and on two, other Python threads
+//            running meanwhile, the caller's quality of service on macOS, and the forks) and test_render.py's
+//            (pmrender's files at --threads 1, 2, 4 and 8); test_pmcore_links.py (pmcore links pm::pools,
+//            never the audio frameworks' workgroups); in C++, T21 holds the jobs themselves to the serial
+//            step (tests/cpp/t21); review: a render whose last block ends at the largest int.
 // SEE:       ADR-0003 5.7 (pmrender and pmcore), 5.2 (the offline pool parks inside a block); the P6 plan's
 //            P6.6; pools/include/pm/pools/block_pool.hpp (OfflinePool), thread_class.hpp (the QoS scope);
 //            fork_lock.hpp (the key's lock); pmcore.cpp (the keys).
@@ -32,8 +33,8 @@
 //
 // Blocks. The executor's contract has the caller open a block before the jobs and close it after them; the
 // workers wake for a block and may rest between two. A plug-in's blocks are its host's. A render has none, so
-// render() cuts it into blocks of kBlockSamples; no bit depends on where the cuts fall, since the engine's
-// jobs end at the control ticks, which are the key's own, and not at the blocks' ends.
+// render() cuts it into blocks of kBlockSamples. A block's end ends a job, so where the cuts fall decides how
+// long the jobs are; no bit depends on that, since a job of any length gives the serial step's (T21).
 
 #include <algorithm>
 #include <array>
@@ -129,7 +130,7 @@ struct PoolStats {
 };
 
 /// A key's pool (the overview). Declare it before the key, so that it outlives the key bound to it. Not
-/// copyable. Every call but the constructor under the key's lock.
+/// copyable. The constructor and start() while the key is made, every other call under its lock.
 class KeyPool {
  public:
   using Pool = pm::pools::OfflinePool;
@@ -163,8 +164,8 @@ class KeyPool {
   /// Renders n samples by calls of step(first, count), which renders the samples first .. first + count - 1
   /// of the n and returns the status of the key's last job (ok for a key without a pool): one call for all of
   /// them without a pool, else one per block, in order, all on the calling thread. Throws std::runtime_error
-  /// where the pool refused a block or the key a job (neither happens to a key bound by start()); the key has
-  /// then rendered the samples before it.
+  /// where the pool refused a block or the key a job (neither happens to a key bound by start()): the key has
+  /// then rendered up to that block, or to the end of the block with that job, whose rest it steps serially.
   template <class Step>
   void render(int n, Step&& step) {
     if (pool_ == nullptr) {
@@ -172,12 +173,14 @@ class KeyPool {
       return;
     }
     const pm::pools::ScopedInteractiveQos qos;
-    for (int first = 0; first < n; first += kBlockSamples) {
+    for (int first = 0; first < n;) {
+      const int samples = std::min(kBlockSamples, n - first);
       check(pool_->begin_block(++blocks_, threads_), "the key's block");
-      const pm::Status ran = step(first, std::min(kBlockSamples, n - first));
+      const pm::Status ran = step(first, samples);
       pool_->end_block();
       count(pool_->last_block());
       check(ran, "a job of the key");
+      first += samples;  // to n at most: a whole block past it could pass an int's end
     }
   }
 
