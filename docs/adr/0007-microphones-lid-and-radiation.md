@@ -53,9 +53,9 @@ away as the board it would be 9 dB.
 Some things are still missing. There is no room, only a hard floor in the open. The piano is a rectangular box with a
 flat board. Above 2 kHz the level of a band is right within 2 to 4 dB, and a single partial is typically 1 to 4 dB
 off. The strings do not feel the air before ADR-0008 is built, so that in the bass the wrong partials ring long.
-Beside recordings made close to the strings of a real grand our notes begin as bright as the real ones up to 4 kHz.
-But then their high partials die too fast, and some bass notes are too loud (3.6). The few published measurements of
-what a lid does agree with ours only in part (3.3).
+Beside recordings made close to the strings of a real grand our notes come up as quickly as the real ones and begin as
+bright, up to 4 kHz. But then their high partials die too fast (3.6). The few published measurements of what a lid
+does agree with ours only in part (3.3).
 
 ### 1.3 How it works
 
@@ -328,14 +328,20 @@ comparison our hammers do the same.
 | from 10 to 70 ms after the stroke, without C2 | +7 to +11 dB | −4 to +4 | −1 | −2 | 0 | −5 | −15 |
 | from 50 to 170 ms | +5 to +13 | −5 to +8 | −8 | −6 | −5 | −5 | −10 |
 
-So our notes begin as bright as the recorded ones, up to 4 kHz. Then their high partials die too fast. From 40 to 110
-ms after the stroke a partial between 3 and 4.2 kHz loses 8 dB in our piano and 3 dB in the Steinway. The bridge is
-the reason. At these frequencies ours gives way too easily and takes two to three times as much from the strings as
-the real one does. That is a matter of the board, and ADR-0010 computes a better one.
+So our notes begin as bright as the recorded ones, up to 4 kHz. They also come up as quickly. A note of the Steinway
+is within 3 dB of its full level 4.0 ms after its first sound, and one of ours after 3.5 ms (medians). The microphones
+of today's engine hear every part of the board at the same instant. There it takes 0.8 ms, and every stroke sounds
+sharper than it should.
+
+Then our high partials die too fast. From 40 to 110 ms after the stroke a partial between 3 and 4.2 kHz loses 8 dB in
+our piano and 3 dB in the Steinway. The bridge is the most likely reason. At these frequencies ours gives way too
+easily and, by the decay of the notes, takes two to three times as much from the strings as the real one does. That is
+a matter of the board, and ADR-0010 computes a better one.
 
 In the bass single partials decide. The fundamental of C3 happens to meet a tone of our board at 132 Hz and comes out
-14 dB too loud, that of E3 only 5 dB. Seven notes cannot tell whether our bass as a whole is too strong. Nor do we
-know yet what is missing above 6 kHz in the loud notes. A part of it may be the motion of the strings along their
+14 dB louder than in the recording, that of E3 only 5 dB. In recordings of two grands the fundamentals jump by 10 to
+15 dB from one key to the next as well. So seven notes cannot tell whether our bass as a whole is too strong. Nor do
+we know yet what is missing above 6 kHz in the loud notes. A part of it may be the motion of the strings along their
 length (ADR-0009).
 
 Such a comparison says as much about the hammers as about the microphones. With our own felts at the same speeds our
