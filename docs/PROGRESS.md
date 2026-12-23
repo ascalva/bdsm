@@ -2195,7 +2195,7 @@ c5b41b1 changes tests only.
   cluster type.
 - Renders: none (P3.1 adds no sound).
 
-### The dense solver's own tests, and three repairs in the analysis tools (left by documentation pass 2) — on `m3/p1-5` (PR #42)
+### The dense solver's own tests, and three repairs in the analysis tools (left by documentation pass 2) — on `m3/p1-5` (PR #43)
 
 `core/include/pm/la/dense.hpp` solves the small linear systems of the engine: the bridge with its strings, rigid joints, several felt contacts at
 once. Until now only the tests of those parts held it. **`tests/cpp/test_dense.cpp`**, 7 cases:
@@ -2213,7 +2213,7 @@ largest; the case for it is in).
 a sine to its level); `board_standin.py` refuses a bridge with fewer than two keys, as the C++ `validate()` does, where it raised an IndexError or
 gave NaN; `build_board` takes the high band's resistance from `high_band_resistance()`, which nothing called.
 
-**Evidence**: ctest 979 of 979, pytest 752 passed and 5 skipped (with the piano of A5 merged in). No code of the core changes, so no benchmark.
+**Evidence**: ctest 980 of 980, pytest 911 passed and 5 skipped (507baa3, `main` at f335858 merged in). No code of the core changes, so no benchmark.
 
 **Open**: `Modes.freq_hz` of `board_standin.py` is the undamped frequency where the engine takes it for the damped one (0.087 cent). Mending it
 changes the reference's numbers, so it waits for the full board.
@@ -4206,7 +4206,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
 
 Renders: none (the range form adds no sound).
 
-### P1.5: P3's measurement night, its script and tables (ADR-0003 7.5; the P1 plan, P3's "After P3") — on `m3/p1-5` (PR #42)
+### P1.5: P3's measurement night, its script and tables (ADR-0003 7.5; the P1 plan, P3's "After P3") — on `m3/p1-5` (PR #43)
 
 ADR-0003 7.5 takes its numbers of record while the machine has nothing else to do. This step is the session for the engine as P3 leaves it,
 before P4 (P3's plan, question 7); the night itself waits for its date, and its numbers come into this entry with the next PR. Of P1.5's list
