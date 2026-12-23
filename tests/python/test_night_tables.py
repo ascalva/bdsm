@@ -152,6 +152,29 @@ def test_the_pianos_parts_are_tables_of_their_own(tables, tmp_path: Path, capsys
     assert row_of(text, "strings, steady", "### scaling: 4 runs")[0] == "10.00 (10.00-10.00)"
 
 
+def test_the_live_set_stands_beside_the_step_without_it(tables, tmp_path: Path, capsys) -> None:
+    out = tmp_path / "out"
+    for half in (1, 2):
+        for r, without in ((1, 80.0), (2, 82.0)):
+            # Without P2, with it: a tenth less in the first round of a half, a fifth in the second.
+            for commit, us in ((tables.WITHOUT, without), (tables.WITH, without * (1 - 0.1 * r))):
+                rows = [run("scaling", 0, us, load="piano:rest")]
+                write(out, half, f"liveset-{commit}-{r}", rows)
+        for commit, us in ((tables.WITHOUT, 40.0), (tables.WITH, 30.0)):
+            rows = [run("worst", 4, us, load="piano:typical")]
+            write(out, half, f"livet19-{commit}-1", rows)
+    (out / f"2-livet19-{tables.WITH}-1.jsonl").unlink()
+    assert tables.main([str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "- livet19: 1 rounds with P2, 2 without" in text
+    assert text.startswith(tables.DATA)
+    rest = row_of(text, "piano:rest, steady", "### the piano without P2 and with it")[0]
+    assert rest == "81.00, 68.80: -15.0% (-20.0% to -10.0%)"
+    # 40 and 30 us a sample are 192 and 144% of the period.
+    block = row_of(text, "piano:typical, longest", "### ten seconds of T19's")[0]
+    assert block == "192.0, 144.0: -25.0% (-25.0% to -25.0%)"
+
+
 def test_the_tables_need_a_folder(tables, tmp_path: Path, capsys) -> None:
     assert tables.main([]) == 2
     assert tables.main([str(tmp_path / "nowhere")]) == 2
