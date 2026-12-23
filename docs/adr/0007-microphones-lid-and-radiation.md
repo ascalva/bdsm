@@ -1,22 +1,22 @@
 # ADR-0007: From the soundboard to the listener: microphones, the lid and radiation
 
-- Status: proposed on 2026-12-23. Nothing of this is in the engine yet. The numbers come from test programs. The
-  board, the strings and the tuning of the unisons have the data decided on 2026-12-23.
+- Status: accepted on 2026-12-23, the day it was proposed. The owner approved all five questions as recommended
+  (section 12). Nothing of this is in the engine yet: it comes in M4, and free places in a step of their own right
+  after it. The numbers come from test programs. The board, the strings and the tuning of the unisons have the data
+  decided on 2026-12-23.
 - Scope: what a virtual microphone reads and which kinds the piano offers; how the board's sound reaches it past the
   lid, the rim and the floor; how microphones and lid change while notes ring; the form in which the running program
   computes all this. M4 is the next milestone of DESIGN.md. M10 is a late one, which brings a board computed from its
   real shape.
 - Not here: how the air acts back on the board (ADR-0008), and the room, which stays out of version 1.
 - Evidence: `artifacts/adr0007/`, on the machine that made it. Its `INDEX.md` names the script behind the numbers of
-  this text, and `listen/matched/` holds one passage heard by the microphones described here, `listen/in_room/` the
-  same in a small studio. The formulas are in [0007-derivations.md](0007-derivations.md). A number in brackets, such
-  as [3], points to the notes at the end.
+  this text, and `listen/matched/` holds one passage heard by the microphones described here. The formulas are in
+  [0007-derivations.md](0007-derivations.md). A number in brackets, such as [3], points to the notes at the end.
 
 ## 1. In short
 
 When you record a piano you choose microphones, decide where they stand and where they point, and decide how far the
-lid is open. This ADR proposes the same choices for the virtual piano, worked out from the physics of the air around
-it.
+lid is open. This ADR gives the virtual piano the same choices, worked out from the physics of the air around it.
 
 | You will be able to | At M4 | Later |
 | --- | --- | --- |
@@ -30,17 +30,18 @@ the last of eight microphones has followed within about a second. For that the p
 all four states of the lid when it first runs, which takes about a quarter of an hour in the background, and longer
 while you play.
 
-### 1.1 What we ask you
+### 1.1 What was decided
 
-Two questions are yours, because they decide what you hear and when things come. Section 12 has them in full.
+Two questions decide what you hear and when things come. You answered both on 2026-12-23 as we recommended. Section 12
+has them in full.
 
-| Question | We recommend | The price |
+| Question | Decided | The price |
 | --- | --- | --- |
-| Q1 How exact are the microphones? | exact: what reaches each microphone is worked out from the force of every string on the bridge, from M4 on. In the simpler way of DESIGN.md a typical *partial*, one of the overtones that make up a note, is 3 to 4 dB too loud or too soft. | 58 % of a performance core for four microphones; an FFT, the usual fast way to filter a sound in blocks, in the audio path, where DESIGN.md allows none; work at M4 that DESIGN.md has at M10 |
-| Q2 When can a microphone stand anywhere? | right after M4, as a step of its own. DESIGN.md has it at M10, and until then you would choose from eighteen places. | the milestones after M4 come later by this step |
+| Q1 How exact are the microphones? | exact: what reaches each microphone is worked out from the force of every string on the bridge, from M4 on. In the simpler way of DESIGN.md a typical *partial*, one of the overtones that make up a note, is 3 to 4 dB too loud or too soft. | 58 % of a performance core for four microphones; an FFT, the usual fast way to filter a sound in blocks, in the audio path, where DESIGN.md allowed none; work at M4 that DESIGN.md had at M10 |
+| Q2 When can a microphone stand anywhere? | right after M4, as a step of its own, called M4b. DESIGN.md had it at M10. Until then you choose from eighteen places. | the milestones after M4 come later by this step |
 
-Three minor questions stand there too: which microphones (Q3, we recommend eight in four pairs, of eight kinds), which
-states of the lid (Q4, four) and which outputs (Q5, four stereo outputs beside the main one).
+Three minor questions were settled the same way: eight microphones in four pairs, of eight kinds (Q3), four states of
+the lid (Q4), and four stereo outputs beside the main one (Q5).
 
 ### 1.2 What you will hear
 
@@ -52,21 +53,22 @@ away as the board it would be 9 dB.
 Some things are still missing. There is no room, only a hard floor in the open. The piano is a rectangular box with a
 flat board. Above 2 kHz the level of a band is right within 2 to 4 dB, and a single partial is typically 1 to 4 dB
 off. The strings do not feel the air before ADR-0008 is built, so that in the bass the wrong partials ring long.
-Beside recordings of a real grand our microphones hear about 10 dB too much above 2 kHz (3.6). The few published
-measurements of what a lid does agree with ours only in part (3.3).
+Beside recordings made close to the strings of a real grand our notes begin as bright as the real ones up to 4 kHz.
+But then their high partials die too fast, and some bass notes are too loud (3.6). The few published measurements of
+what a lid does agree with ours only in part (3.3).
 
-### 1.3 What we propose
+### 1.3 How it works
 
-The soundboard can vibrate in thousands of ways, its *modes*. DESIGN.md gives each mode one loudness and one delay per
-microphone. Against our full calculation of the air this makes a typical partial 3 to 4 dB too loud or too soft, and
-one in ten 10 dB or more. We propose to filter the force of each string on the bridge instead, by the way through
-board and air to the microphone. This follows the full calculation within 0.1 dB. When a later milestone brings a
-better board or better air, only the filters change, and the program stays.
+The soundboard can vibrate in thousands of ways, its *modes*. The plan in DESIGN.md was to give each mode one loudness
+and one delay per microphone. Against our full calculation of the air this would make a typical partial 3 to 4 dB too
+loud or too soft, and one in ten 10 dB or more. Instead we filter the force of each string on the bridge by the way
+through board and air to the microphone. This follows the full calculation within 0.1 dB. When a later milestone
+brings a better board or better air, only the filters change, and the program stays.
 
 The full board is too heavy to run live, so today a simplified one carries the strings. The microphones can hear the
 full board all the same, because their filters are computed beforehand. The attack of a note then comes from the full
 board. How long it rings, and how its colour changes while it dies, still comes from the simplified board. Below
-middle C that makes little difference. Above it a single note can be up to 14 dB too loud or too soft between a tenth
+middle C that makes little difference. Above it a single note can be up to 16 dB too loud or too soft between a tenth
 and half a second after its stroke. The live board of ADR-0012 mends this.
 
 ### 1.4 What it costs
@@ -81,7 +83,8 @@ its board. The microphones share the board's cores, and four microphones do not 
 the eighth core as the board's fourth. The four are then busy for 69 % of the time. Eight microphones make it 80 %, a
 little more than ADR-0012 wants to allow. On three cores two microphones just fit, or four with the cheapest setting
 of section 4.5. The listed places take 3 GB on the disk. The sound comes 1.5 ms after the string at the earliest,
-which is the time it needs for half a metre.
+which is the time it needs for half a metre. At the end of M4 ADR-0009 adds a third force per string, the pull along
+its length. The first line of the table then grows by half at most.
 
 ## 2. What a microphone reads
 
@@ -161,10 +164,10 @@ differences that can be heard:
 
 One thing does not fit into two curves. A diaphragm 26 mm wide averages over short waves, so that a published plot has
 it 17 dB down at 60° to the side at 16 kHz. For this the program needs the field at seven points of the diaphragm
-instead of one, which comes with free placement (Q2). Until then the large condenser is too bright from the side above
-10 kHz.
+instead of one, which comes with free placement (M4b). Until then the large condenser is too bright from the side
+above 10 kHz.
 
-We propose eight kinds, and name them by what they are instead of by brands.
+There are eight kinds, named by what they are instead of by brands.
 
 | Kind | Patterns | Its character | Where the two curves come from |
 | --- | --- | --- | --- |
@@ -307,32 +310,43 @@ bridge again. The sound that the string makes meanwhile, and all its reflections
 bridge, filtered, just like the sound of the board, and both can go through the same filter (section 4.3). Only the
 first wave is missing, the one that runs from the hammer to the bridge.
 
-### 3.6 Beside a real grand
+### 3.6 Beside real instruments
 
 The University of Iowa offers recordings of single notes of a Steinway B, a grand about as long as ours [10]. Two
-small cardioids stood 20 cm over the strings, one over the bass and one over the treble, in a room. The lid is not
-mentioned. We let our strings and hammers play eleven of these notes, loud and medium, heard them with two small
-condensers at the same height over our hammers, and compared partial by partial. Our hammers struck where the
-recordings say, and both sides count from their own mean level between 260 Hz and 1.5 kHz.
+small cardioids stood 20 cm over the strings, one over the middle of the bass strings and one over the middle of the
+treble strings, in a room. The lid is not mentioned. We solved the air for these two places, let our piano play seven
+of the notes, C2 to C5, loud and medium, and compared partial by partial. Both sides count from their own mean level
+between 260 Hz and 1.5 kHz.
 
-| Frequency | 110 to 180 Hz | 260 to 1,480 Hz | 1.5 to 2.1 kHz | 2.1 to 3 kHz | 3 to 4.2 kHz | 4.2 to 6 kHz | 6 to 8.5 kHz |
+How hard the recorded notes were struck is not written down, but their pitch tells it. A string that is struck hard is
+stretched, and so it starts a little sharp. By this measure the hammers flew at 1.2 to 3 m/s for the loud notes and at
+0.6 to 1 m/s for the medium ones, and their felts were half as hard as ours (from the work on ADR-0011). For this
+comparison our hammers do the same.
+
+| Our level less that of the recording | 110 to 260 Hz | 260 to 1,480 Hz | 1.5 to 2.1 kHz | 2.1 to 3 kHz | 3 to 4.2 kHz | 4.2 to 6 kHz | 6 to 8.5 kHz |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| our level less that of the recording | +7 dB | −4 to +4 | +3 | +8 | +10 | +14 | +11 |
+| from 10 to 70 ms after the stroke, without C2 | +7 to +11 dB | −4 to +4 | −1 | −2 | 0 | −5 | −15 |
+| from 50 to 170 ms | +5 to +13 | −5 to +8 | −8 | −6 | −5 | −5 | −10 |
 
-So our piano is too bright. In the bass the difference rests on three partials. One of them, the fundamental of C3,
-happens to meet a tone of our board at 132 Hz. If that tone lay a tenth higher or lower, the partial could be 15 dB
-softer. Eleven notes therefore cannot tell whether our bass as a whole is too strong.
+So our notes begin as bright as the recorded ones, up to 4 kHz. Then their high partials die too fast. From 40 to 110
+ms after the stroke a partial between 3 and 4.2 kHz loses 8 dB in our piano and 3 dB in the Steinway. The bridge is
+the reason. At these frequencies ours gives way too easily and takes two to three times as much from the strings as
+the real one does. That is a matter of the board, and ADR-0010 computes a better one.
 
-What takes the high notes away in the real piano we know only in part. One part shows in the strings. From 3.2 to 4.8
-kHz our partials die so much faster than the recorded ones that our bridge must take two to three times as much from
-the strings as the real one does. A bridge that moves less gives less to the air as well, here 3 to 5 dB. The place of
-the microphones is not a reason, because our omnis 2 m away differ from the recording just as much. Nor are the ribs
-by themselves. Beside its own middle, ADR-0010's board with ribs has 3 to 7 dB less treble than our smooth plate 2.5 m
-away, but 2 to 6 dB more at 25 cm, where the microphones of the recording were. That the bridge gives way under a
-string changes 1.5 dB at most. Our model leaves out what lies between the board and a microphone above it, the iron
-frame, the dampers and the strings, which scatter and swallow short waves. The wood may lose more at high frequencies
-than our 2 %, and rim and lid more than our 7 % at each bounce. All of these are data. When they get better, the
-filters are computed again and the program stays as it is.
+In the bass single partials decide. The fundamental of C3 happens to meet a tone of our board at 132 Hz and comes out
+14 dB too loud, that of E3 only 5 dB. Seven notes cannot tell whether our bass as a whole is too strong. Nor do we
+know yet what is missing above 6 kHz in the loud notes. A part of it may be the motion of the strings along their
+length (ADR-0009).
+
+Such a comparison says as much about the hammers as about the microphones. With our own felts at the same speeds our
+notes would begin 8 dB too bright between 3 and 4.2 kHz, and with hammers twice as fast 17 dB.
+
+On an upright the way from the bridge to a microphone has been measured by itself. K. Wogram shook the bridge of an
+instrument in playing condition and recorded the sound 2 m away [11]. By our reading of his figure the same force
+makes about the same sound at all frequencies from 250 Hz to 8 kHz, within some 4 dB. Our piano 2 m away does so too
+up to 1.4 kHz. From there to 2.8 kHz it is 4 to 5 dB louder, and above 4 kHz 4 to 8 dB softer.
+
+All of these are data. When they get better, the filters are computed again and the program stays as it is.
 
 ## 4. The form in the running program
 
@@ -423,8 +437,8 @@ is what remained:
 
 | Error, dB against the full calculation | 63 Hz | 125 Hz | 250 Hz | 500 Hz | 1 kHz | 2 kHz | 4 kHz | 8 kHz | 16 kHz |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| music, 20 cm over the strings | −90 | −86 | −76 | −78 | −75 | −72 | −75 | −58 | −45 |
-| music, 2 m from the rim | −90 | −75 | −77 | −78 | −70 | −73 | −80 | −72 | −63 |
+| music, 20 cm over the strings | −90 | −86 | −76 | −78 | −76 | −72 | −75 | −60 | −45 |
+| music, 2 m from the rim | −90 | −75 | −77 | −78 | −72 | −72 | −81 | −68 | −64 |
 | white noise, 20 cm over the strings | −79 | −84 | −80 | −77 | −69 | −73 | −67 | −43 | −37 |
 | white noise, 2 m from the rim | −79 | −78 | −79 | −74 | −67 | −74 | −73 | −64 | −57 |
 | the worst single string and direction, 20 cm over the strings | −47 | −60 | −56 | −58 | −47 | −58 | −48 | −31 | −17 |
@@ -466,12 +480,12 @@ the strings while the microphones hear the full board through their filters. The
 is then no longer used.
 
 How well this works depends on what the strings notice of the change. We played each note of our passage on both
-boards and compared. During the first 20 ms, which hold the attack, the vertical forces on the bridge agree to 2 % for
-a typical note and to 16 % for the worst. After that every partial dies as the live board makes it die. For the level
-of the notes below middle C this hardly matters. Between 0.1 and 0.5 s their forces agree within 0.4 dB. The higher
-notes meet other tones in the simplified board, and single ones are then up to 14 dB too loud or too soft. In our
-passage too loud has the upper hand. At the microphone over the strings the octaves of 500 Hz and 1 kHz are 7 and 11
-dB louder by then, while all the others are right within about 1 dB. So a note has its attack from the full board. Its
+boards and compared. During the first 20 ms, which hold the attack, the vertical forces on the bridge agree to 2.5 %
+for a typical note and to 16 % for the worst. After that every partial dies as the live board makes it die. For the
+level of the notes below middle C this hardly matters. Between 0.1 and 0.5 s their forces agree within 0.4 dB. The
+higher notes meet other tones in the simplified board, and single ones are then up to 16 dB too loud or too soft. In
+our passage too loud has the upper hand. At the microphone over the strings the octaves of 500 Hz and 1 kHz are 7 and
+11 dB louder by then, while all the others are right within 1.5 dB. So a note has its attack from the full board. Its
 length, and after the first tenth of a second its colour, come from the live one. The live board of ADR-0012 comes
 much closer to the full one in just this respect, and the microphones need no change when it arrives.
 
@@ -530,15 +544,16 @@ of every note.
 
 A path in steps of a centimetre, with a glide, thins the treble by at most 0.8 dB up to 6 kHz close to the strings,
 and not at all 2 m away, and even its Doppler shift is there. For the highest octaves a microphone close to the
-strings needs steps of about 3 mm. Live, a free movement has to wait for the responses of each new place. With Q2 a
-microphone that you drag is heard at its new place about ten seconds after you let it go, or perhaps half a minute
+strings needs steps of about 3 mm. Live, a free movement has to wait for the responses of each new place. From M4b on
+a microphone that you drag is heard at its new place about ten seconds after you let it go, or perhaps half a minute
 while the piano plays and needs the same cores. A path drawn beforehand can be rendered offline in steps as small as
 you like.
 
 No string and no mode is touched in any of these cases, so the notes go on ringing. When another board takes the
 strings over (ADR-0014), the filters follow by the same path, one pair after the other. The old filter and the new one
 both get the whole force of the strings, as if either board had carried them all along, and only their outputs are
-faded. A change to an equal board would then not be heard at all.
+faded, with weights that add up to 1. In a test with 88 strings an equal board then strayed by 1 dB at most, and only
+below 120 Hz (`artifacts/adr0014/py/whole_force.py`).
 
 At M4 the lid works in the same way. When it is shut, there is no room for a pair over the strings. The pair moves to
 the open side until the lid opens again, and the window shows it there. Microphones inside the shut case, as on a loud
@@ -575,7 +590,7 @@ time, but before level and pan. Every host handles stereo outputs, and a single 
 | kind | the eight of 2.3 | fades to new tables |
 | pattern | omni (1) to figure-8 (0) for the ideal kind, the patterns of 2.3 for the others | fades to new tables |
 | aim | −180° to 180° round, −90° to 90° up; or "at" the hammers, the middle of the board or the edge of the lid | fades to new tables |
-| place | from the list; with Q2 also free: x from the middle of the keyboard and y from the hammer line, up to 5 m each way, z from the floor to 4 m | fades to new tables |
+| place | from the list; from M4b on also free: x from the middle of the keyboard and y from the hammer line, up to 5 m each way, z from the floor to 4 m | fades to new tables |
 | level | −60 to +24 dB, and mute | moves smoothly |
 | pan, polarity | left to right; normal or flipped | moves smoothly |
 | trim | −10 to +10 ms, but never earlier than 1.5 ms after the string | glides or fades (section 5) |
@@ -609,12 +624,13 @@ of the air below 2 kHz for every listed point and state of the lid, about 120 MB
 much again (an estimate). The builder computes the rest. The eight kinds, the pairs, the outputs and the strings' own
 sound belong to this step.
 
-With Q2 the boundary-element solver becomes part of the builder and gives any place, any lid angle, and the seven
-points of a wide diaphragm. Nothing in it waits for a later milestone, because the data of the air depend on the
-outline of the piano and on its lid, and not on how the board vibrates. ADR-0008 then lets the strings feel the air
-and brings microphones into the shut case, and M10 brings the real shape of board, rim and case. Both times the
-responses are computed again and the program stays. M10 also adds the strings' pull along their length, which gives
-the stage more forces to filter.
+In M4b, right after M4, the boundary-element solver becomes part of the builder and gives any place, any lid angle,
+and the seven points of a wide diaphragm. Nothing in it waits for a later milestone, because the data of the air
+depend on the outline of the piano and on its lid, and not on how the board vibrates. ADR-0008 lets the strings feel
+the air, at M4 in every state of the lid, and lets one pair of microphones stand inside the shut case. M10 brings the
+real shape of board, rim and case. Each time the responses are computed again and the program stays. ADR-0009 adds the
+strings' pull along their length at the end of M4, which gives the stage three forces per string to filter instead of
+two.
 
 ## 8. In the engine
 
@@ -670,7 +686,7 @@ clearing them would take too long.
 
 ## 10. Text for DESIGN.md
 
-We make these changes after your answers, and only those that you accept. Line numbers are those of `main` at 38d15c4.
+DESIGN.md has carried this text since 2026-12-23. The line numbers are those of `main` at 38d15c4, before the change.
 
 | Line | New text | Question |
 | --- | --- | --- |
@@ -684,13 +700,13 @@ We make these changes after your answers, and only those that you accept. Line n
 | 502 | "stereo, and four optional stereo outputs for the microphone pairs" | Q5 |
 | 521, 623, 627 | the board tool writes the modes' shapes over the board's face; the core gets `output/mic_stage` and an FFT; a new tool `air` holds the solver and the builder | Q1 |
 | after 540 | a row "Microphone stage, piano: 2, 4, 8 microphones" with "41, 58, 103 % of a core" | Q1 |
-| after 587 | a row T24, microphone stage: section 9's tests | Q1 |
-| 599, M4 | scope adds: "the microphone stage (ADR-0007): eight microphones, eight kinds, listed places, four lid states, the strings' own sound, four pair outputs"; done: "T24 passes" | Q1-Q5 |
-| after 599 | a step M4b, "Free placement": the solver in the builder, any place, any lid angle; done when T24's test 8 passes for a new place and a new angle | Q2 |
+| after 587 | a row T26, microphone stage: section 9's tests | Q1 |
+| 599, M4 | scope adds: "the microphone stage (ADR-0007): eight microphones, eight kinds, listed places, four lid states, the strings' own sound, four pair outputs"; done: "T26 passes" | Q1-Q5 |
+| after 599 | a step M4b, "Free placement": the solver in the builder, any place, any lid angle; done when T26's test 8 passes for a new place and a new angle | Q2 |
 | 605, M10 | "lid and mic radiation" becomes "the mics' filters for the FEM body and case" | Q2 |
 
 ADR-0003 (4.9 and requirements 6, 8, 9 and 10) and ADR-0004 (questions 4 and 10) speak of weights per mode for the
-microphones. Each gets a line that points here for M4 and later.
+microphones. Each has a line that points here for M4 and later.
 
 The section "Lid and mics" becomes:
 
@@ -710,12 +726,12 @@ The section "Lid and mics" becomes:
 
 ## 11. Other ways, and what is open
 
-One loudness and one delay per mode is the simplest form and needs no FFT. It stays the fallback if you answer Q1 with
-(b). A delay for each path, straight, by the lid and by the floor, sounds like its natural repair, but 4.2 shows how
-little even eight delays gain. One response per mode would be as exact as one per force, but it leaves 7,835 signals
-to filter. Four signals per place, filtered live and mixed afterwards, would make turning a pattern free, at up to
-four times the cost of every microphone at all times. A program that follows the air wave by wave needs hours of work
-for each second of sound [5].
+One loudness and one delay per mode is the simplest form and needs no FFT. It was answer (b) of question 1. A delay
+for each path, straight, by the lid and by the floor, sounds like its natural repair, but 4.2 shows how little even
+eight delays gain. One response per mode would be as exact as one per force, but it leaves 7,835 signals to filter.
+Four signals per place, filtered live and mixed afterwards, would make turning a pattern free, at up to four times the
+cost of every microphone at all times. A program that follows the air wave by wave needs hours of work for each second
+of sound [5].
 
 Four points are still open.
 
@@ -725,14 +741,17 @@ Four points are still open.
 2. The outline of the piano is still a box with a flat, smooth board. M10 brings the real shape. Nor is there an iron
    frame over the board. A rough test, with a solid sheet along the border and four struts, changed levels between 250
    Hz and 1 kHz by 1 to 7 dB, and the effect of the lid on them as much. A real frame has holes and will do less.
-3. Beside one recorded grand our microphones hear about 10 dB too much above 2 kHz, and we can explain only a part of
-   it (3.6). There are also published measurements of a grand piano's directivity and of levels close to the strings
-   [2] [8] [9], but none that gives the force at the bridge as well. A real instrument with microphones at measured
-   places would settle most of this.
+3. One recorded grand is little to go by (3.6). There are also published measurements of a grand piano's directivity
+   and of levels close to the strings [2] [8] [9], but the only one we know that gives the force at the bridge as well
+   was made on an upright [11]. A real instrument with microphones at measured places would settle most of this.
 4. The strings' forces come from the engine's step. Their upper partials fall short by 0.4 dB at 8 kHz and 1.7 dB at
    16 kHz until ADR-0004's question 9 is built.
 
-## 12. Questions
+## 12. Questions and answers
+
+Answered on 2026-12-23. You wrote "yes to all your recommendations for the current open decisions", and questions 1
+and 2 were two of them: 1 (a), 2 (a). The three minor ones were decided the same day, also as recommended, under your
+permission to settle minor changes without asking: 3 (a), 4 (a), 5 (a). The questions stand here as they were asked.
 
 ### 12.1 For you
 
@@ -817,3 +836,5 @@ remember with a project, so it should be settled once.
 10. University of Iowa, Electronic Music Studios, *Musical Instrument Samples*,
     theremin.music.uiowa.edu/MISpiano.html: Steinway & Sons model B, recorded in 2001 with two Neumann KM 84, 8 inches
     over the bass and the treble strings.
+11. K. Wogram, "The strings and the soundboard", in *Five Lectures on the Acoustics of the Piano*, Royal Swedish
+    Academy of Music, 1990, speech.kth.se/music/5_lectures/wogram/inputimp.html, figure 5.
