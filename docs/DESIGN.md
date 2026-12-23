@@ -67,10 +67,10 @@ One modal physics engine (`pm`) drives three instrument assemblies and an effect
 | Area | Decision |
 | --- | --- |
 | Synthesis method | Modal: every resonator is a bank of damped second-order modes. No waveguides or finite-difference grids in the core |
-| Interaction model | Ports exchange effort and flow (force and velocity, or pressure and volume flow). Every coupling is a junction solved each sample, with no unit delay inside a cluster |
-| Mode discretization | Bilinear transform with per-mode pole matching, so every port stays passive and every mode's frequency and decay are exact. Each mode's level is set at plan time by an anchor, a gain that leaves its poles bit for bit, chosen by where its role drives it (ADR-0005): the ports that drive modes at their resonances (the dampers', the hammers', the strings' coupling to the bridge, the board's ports) and the board's mics have their weights compensated for the frequency warping, the modes keeping their modal mass; the stretch force has weights of its own (ADR-0006); modes driven far below resonance through an internal coupling take a corrected mass, with the exact static stiffness. A bank's port spring also carries its kept modes' static correction, projected to stay passive: the ports' static compliance is exact wherever the projection does not bind, and the plan reports the residual. Synthetic, non-modal elements (the port springs; ADR-0002's high-band elements while they remain), and heavily damped physical elements with two real poles built from M6 on, use the bilinear design without pole matching instead: their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6; ADR-0005). The M2 lumped board keeps pole matching (ADR-0001 2.3) |
+| Interaction model | Ports exchange effort and flow (force and velocity, or pressure and volume flow). Every coupling is a junction solved each sample, with no unit delay inside a cluster. A travel time that the physics has, of sound between bodies or along a jet, is not such a delay; it is as long as the way it stands for (ADR-0015) |
+| Mode discretization | Bilinear transform with per-mode pole matching, so every port stays passive and every mode's frequency and decay are exact. Each mode's level is set at plan time by an anchor, a gain that leaves its poles bit for bit, chosen by where its role drives it (ADR-0005): the ports that drive modes at their resonances (the dampers', the hammers', the strings' coupling to the bridge, the board's ports) and the board's mics have their weights compensated for the frequency warping, the modes keeping their modal mass; the stretch force has weights of its own (ADR-0006); modes driven far below resonance through an internal coupling take a corrected mass, with the exact static stiffness (the strings' own motion along, whose end moves with the bridge, takes factors on its weights instead: ADR-0009). A bank's port spring also carries its kept modes' static correction, projected to stay passive: the ports' static compliance is exact wherever the projection does not bind, and the plan reports the residual. Synthetic, non-modal elements (the port springs; ADR-0002's high-band elements while they remain), and heavily damped physical elements with two real poles built from M6 on, use the bilinear design without pole matching instead: their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6; ADR-0005). The M2 lumped board keeps pole matching (ADR-0001 2.3). Tables whose modes overlap, a wind's bore, have all their levels fitted together (ADR-0015) |
 | Boundary coupling | Craig-Bampton: fixed-interface modes plus static constraint modes |
-| Nonlinear contacts | Hunt-Crossley law in discrete-gradient form, solved by Newton; energy quadratisation (SAV) only as a later optimization |
+| Nonlinear contacts | Hunt-Crossley law in discrete-gradient form, solved by Newton, above some thirty contacts on one body group by group to the same tolerance (ADR-0015); energy quadratisation (SAV) only as a later optimization |
 | Runtime structure | JSON scene graph, compiled off the audio thread into a flat execution plan, swapped in atomically |
 | Languages | Core: C++20 with no dependencies and no JUCE. Tools: Python 3.12 through pybind11 |
 | Plugin framework | JUCE 9 through CMake (9.0.6 at M3), under its AGPLv3 option: VST3, AU, Standalone. CLAP later |
@@ -90,24 +90,24 @@ Off the audio thread
 Audio thread (compiled plan, solved every sample)
   Control and sidechain (MIDI, MPE, host params, mod matrix, sidechain audio)
     -> Exciters (hammer, stick, hand, brush, reed, lips, jet, bow, audio)
-    <-> Junction solver (all port efforts at once; Newton on active contacts)
+    <-> Junction solver (all port efforts within the sample; Newton on active contacts)
     <-> Resonators via ports (modal banks: strings, heads, plates, bars, bores, board)
     -> Radiation and mics (per-mode weights per mic; lid, delays, air absorption)
     -> Outputs (stereo and multi-outs; safety limiter)
 ```
 
-Each sample, resonators predict their free flows, the junction solver sets every port effort at once, and the efforts are applied. Exciters feed efforts into the solver; resonators radiate to the mics.
+Each sample, resonators predict their free flows, the junction solver sets every port effort within the same sample, and the efforts are applied. Exciters feed efforts into the solver; resonators radiate to the mics.
 
 ## Numerical core contract
 
-Every instrument is a network of linear modal resonators joined at ports and driven by exciters, solved each sample in three phases: free response, simultaneous junction solve, apply. Get this layer right first; every assembly is only data on top of it.
+Every instrument is a network of linear modal resonators joined at ports and driven by exciters, solved each sample in three phases: free response, junction solve within the sample, apply. Get this layer right first; every assembly is only data on top of it.
 
 **Vocabulary**
 
 - **Resonator**: a bank of modes. Strings, membranes, plates, bars, bores, air cavities, the soundboard and the case are all resonators.
 - **Port**: a point or weighted region of a resonator where it exchanges effort e and flow f. Mechanical ports use force \[N\] and velocity \[m/s\]; acoustic ports use pressure \[Pa\] and volume flow \[m^3/s\].
 - **Exciter**: a stateful element that turns port flows, its own state and control inputs into efforts (hammer, mallet, hand, brush, bow, reed, lips, jet, audio injection).
-- **Junction**: a constraint between ports: rigid, spring-damper, or gap contact. Linear junctions are precomputed; nonlinear ones are solved per sample.
+- **Junction**: a constraint between ports: rigid, spring-damper, or nonlinear: gap contact, valve, quadratic resistance, friction, moving wall (ADR-0015). Linear junctions are precomputed; nonlinear ones are solved per sample.
 - **Cluster**: a set of ports linked by junctions and solved together.
 - **Plan**: the compiled, immutable execution form of a scene.
 
@@ -120,14 +120,16 @@ Each mode n of a resonator obeys the equation below, and a port's flow is the we
 ```
 
 - w\_pn is the mode shape at the port: sin(n pi x / L) for a point on a string, J\_m(j\_mn r / a) cos(m theta) for a point on a membrane, the shape's area integral for a volume port.
-- m\_n is the modal mass for the chosen shape normalization; the offline tools write it into every mode table. A static-anchored mode runs with m'\_n = m\_n omega\_n^2 / Omega\_n^2, computed at plan time; the table keeps m\_n (ADR-0005).
-- State is stored as physical (q, dq/dt) per mode, never as direct-form filter memories, so retuning and energy are well defined.
+- m\_n is the modal mass for the chosen shape normalization; the offline tools write it into every mode table. A static-anchored mode runs with m'\_n = m\_n omega\_n^2 / Omega\_n^2, computed at plan time; the table keeps m\_n (ADR-0005). The strings' partials along themselves run with m\_n (ADR-0009).
+- State is stored as physical (q, dq/dt) per mode, never as direct-form filter memories, so retuning and energy are well defined. A mode whose mass changes while it rings keeps its place q and its momentum m dq/dt (ADR-0014).
 
 **Discretization (fixed)**
 
 - Trapezoidal (bilinear) rule per mode, with pole matching: choose the continuous parameters so the discrete poles land exactly on exp((-sigma\_n +/- i omega\_dn) T). Frequency and decay are exact. Away from its poles a pole-matched mode is warped (x\_n = omega\_n T / 2): with its modal mass and plain weights its static stiffness is (tan x\_n / x\_n)^2 times the physical one and its conductance at resonance cos^2 x\_n times (in the lossless limit; x 2.74 and 0.25 for a 16 kHz mode at 48 kHz); far above resonance its mass line is exact only relative to a trapezoidal mass. The poles depend on neither the mass nor the weights, so each mode's level is set at plan time, at no run-time cost, by the exactness anchor of its role, a gain that leaves the poles bit for bit (ADR-0005):
   - resonance, at the ports that drive modes at their resonances (the dampers' ports, decided 2026-12-06; the strings' coupling to the bridge and every board port and mic, ADR-0004 Q9 and Q10): the modal mass; each port weight and each mic velocity weight multiplied by sqrt(1 + (T Omega\_n / 2)^2), Omega\_n the mapped frequency the pole design realizes, sqrt(stiffness / mass) (1 / cos x\_n in the lossless limit); each weight read through an acceleration (a string's coupling to its bridge, a mic's acceleration term) multiplied by x\_dn / sin x\_dn, x\_dn = omega\_dn T / 2 = pi f\_dn / fs from the damped frequency f\_dn the table stores (ADR-0004's x\_n). Conductance, power and velocity at resonance are exact in the lossless limit; with loss the peak conductance is sigma\_n T / tanh(sigma\_n T) times the continuous one (1 + 2.7e-4 at 0.45 fs for loss factor 0.02). The hammer's contact port takes it too, with x\_n at the rate of its contact steps (ADR-0006). The stretch force's weights are kappa'\_n = kappa\_n tan x\_n / (x\_n cos^2 x\_n), x\_n at the rate at which the force acts, so that every partial's pitch follows the tension as the string's does. Held over the K sub-steps of a ringing sub-stepped string: kappa\_n (tan x\_s / x\_s)^2 2 x\_n / sin 2 x\_n, x\_s = x\_n / K;
-  - static (modes driven far below resonance through an internal coupling: the strings' longitudinal modes, the plates' in-plane modes of the nonlinear core): the mass m'\_n = m\_n omega\_n^2 / Omega\_n^2 (Omega\_n the mapped frequency the pole design realizes, omega\_n^2 = omega\_dn^2 + sigma\_n^2). The poles stay exact, bit for bit, and the static stiffness is the physical one for any damping; the energy uses m'\_n and the physical stiffness.
+  - static (modes driven far below resonance through an internal coupling: the strings' longitudinal modes, the plates' in-plane modes of the nonlinear core): the mass m'\_n = m\_n omega\_n^2 / Omega\_n^2 (Omega\_n the mapped frequency the pole design realizes, omega\_n^2 = omega\_dn^2 + sigma\_n^2). The poles stay exact, bit for bit, and the static stiffness is the physical one for any damping; the energy uses m'\_n and the physical stiffness. For the strings' partials along themselves, whose end moves with the bridge, the anchor is not a corrected mass but a factor Omega\_n / omega\_n on the weight through which the stretch drives them. Their mass stays, and their coupling to the end takes x\_dn / sin x\_dn like every string's (ADR-0009).
+
+  - together (tables whose modes overlap: a wind's bore): all levels, a resistance and an inertance fitted once to the table, none negative, the static part held, the poles bit for bit (ADR-0015).
 
   Synthetic, non-modal elements, and heavily damped physical elements with two real poles (overdamped) built from M6 on, take the bilinear design without pole matching instead, which is not an anchor: their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6; ADR-0005). For such a physical element T1 covers each real pole with abs(s) T / 2 up to 0.17, whose decay the bilinear design keeps within 1%. A physical element with an underdamped resonance, however damped, keeps pole matching with its role's anchor. The M2 lumped board keeps pole matching (ADR-0001 2.3).
 
@@ -138,7 +140,7 @@ Each mode n of a resonator obeys the equation below, and a port's flow is the we
 **Port contract (every port, every step)**
 
 - `flow_free(p)`: the flow at the end of the step if no new effort is applied.
-- `Y0(p, q)` = sum over n of w\_pn w\_qn y0\_n: instantaneous admittance between ports p and q of the same resonator (p = q is the driving point). Constant until a control-rate or topology change.
+- `Y0(p, q)` = sum over n of w\_pn w\_qn y0\_n: instantaneous admittance between ports p and q of the same resonator (p = q is the driving point). Constant while a plan runs wherever bodies are coupled; at a string's own ports, hammer and damper, it follows the string's pitch at control ticks (ADR-0014), except in small clusters that are solved anew in every sample, and at a contact that moves, which takes its compression from displacements (ADR-0015).
 - A resonator with a global nonlinearity (a loud string) adds to its flows a part that is not affine in the efforts. Its `Y0` stays the constant one. The rest enters the solve as a known term and is asked again until the energy it leaves out is under the step's tolerance (ADR-0006).
 - `apply(p, e)`: adds effort e to every mode through w\_pn.
 - `energy()`: kinetic plus potential energy, exact in double builds.
@@ -147,10 +149,10 @@ Each mode n of a resonator obeys the equation below, and a port's flow is the we
 
 1. Exciters and injections read their smoothed control inputs.
 2. Every awake resonator computes `flow_free` at its ports.
-3. Each cluster solves all its port efforts at once: linear junctions through precomputed matrices, active nonlinear contacts through Newton on the reduced system, with the cheap linear solve re-run inside each iteration, and a loud string's answer asked again (ADR-0006).
+3. Each cluster solves all its port efforts within the sample. A felt or another soft contact that lies far from the boundary its component hangs on has port weights that keep its push inside the component for that sample: it does not feel the boundary's motion of the same sample, and on the sample's mean passes nothing on to it (ADR-0016). It is solved first, by Newton, with its own component and the junctions on it; the coupled system after it. Linear junctions go through precomputed matrices. Which contacts lie far enough, the plan tests, by the size of those weights and by how much they soften the component there; the others are solved together with the boundary. More than some thirty contacts on one body are solved group by group (ADR-0015). A loud string is asked for its answer again until the step is good (ADR-0006).
 4. Efforts are applied, states advance, outputs are tapped.
 
-No unit delays inside a cluster. A lagged cross-cluster term is allowed only for weak couplings (kit air), and only while the energy audit passes.
+No unit delays inside a cluster. Clusters that only air connects hear each other after the sound's travel time, by a fractional delay. What one loses to the air and what the other hears come from one element of air at its port, and the plan checks that this air is passive at every frequency (ADR-0015).
 
 **Boundary ports (Craig-Bampton)**
 
@@ -161,7 +163,7 @@ No unit delays inside a cluster. A lagged cross-cluster term is allowed only for
 **Linear junctions**
 
 - A cluster's solve is e = K times the constraint residual of the free flows, where K comes from the cluster's Y0 blocks and its constraint matrix.
-- Recompute K off the audio thread on topology changes. Recompute it inline at control rate when only a few ports change and the system is small; the 16-segment bridge (Piano) is the design case.
+- K belongs to the plan: it is computed off the audio thread, and no control tick changes it (ADR-0014), except in small systems that are solved anew in every sample (ADR-0015).
 - Use Schur-complement and Woodbury forms wherever a block is diagonal or low rank.
 
 **Nonlinear contacts**
@@ -170,12 +172,14 @@ No unit delays inside a cluster. A lagged cross-cluster term is allowed only for
 - Elastic part in discrete-gradient form (energy-conserving). Damping part evaluated so its dissipated power is never negative.
 - Newton: warm start from the previous force, at most 6 iterations, relative tolerance 1e-9. On non-convergence keep the last iterate and count the event; tests require zero events.
 - Active set: skip contacts that are open and cannot close within the step.
+- Further laws: valve, quadratic resistance, friction, a prescribed moving wall (ADR-0015). A law that can have two solutions names the condition for one and the rule for its branch.
 
 **Global nonlinearities (per resonator)**
 
 - Stretch of strings and drumheads (every sample, ADR-0006): S = 1/2 sum kappa'\_n q\_n^2, for a string over both directions and with u\_b^2 / (2 L) for its bridge end; energy V = c S^2 / 2, and beyond a rise of the tension that the table sets (T0 for strings) a straight line; force -tau kappa'\_n (step-mean q\_n) with tau = (V(S+) - V(S)) / (S+ - S). It conserves energy exactly and has one solution (proved but for the sub-steps under a hammer). A string under 1e-4 T0^2 / c of energy steps without it.
-- A change of the rest tension by a control: mode frequencies are recomputed from the resonator's own dispersion relation at the new tension; the stiffness term does not scale with T. Update every 32 samples and interpolate coefficients per sample. With state carried over, slow changes conserve E/omega, as a slowly retensioned real string does. A `constant_amplitude` retune flag rescales instead, for pitch-bend-style changes.
-- Plate geometric nonlinearity (cymbals, gongs): see Percussion, spike M8.
+- Uneven stretch of strings (every sample, ADR-0009). V = (EA - T0) L (p\_0^2 / 2 + b\_0 p\_0 + 1/2 sum (p\_k^2 / 2 + b\_k p\_k)), without the cap, on every string. p\_0 is half the mean squared slope of all partials (S / L), b\_0 the stretch of the string's end along itself, p\_k the cosine components of half the squared slope (quadratic forms in the partials below 8 kHz), b\_k those of the motion along. The sum runs over the string's partials along itself: those below 12 kHz, and the first one in any case if it lies below 18 kHz (3/8 fs if that is less, for the highest value a control can give it), both counted at the key's nominal string; from D#6 up there are none. Discrete gradient, solved in rounds until the energy the step is off by, which is known exactly, is under 1e-10 of the note's. Under small contact steps the uneven part is held over the sample. A string under ADR-0006's gate drops all of it; when it is loud again, after a retune and with a new plan the densities are formed anew from the partials' places, and the change of V is booked.
+- A change of the rest tension by a control: mode frequencies are recomputed from the resonator's own dispersion relation at the new tension; the stiffness term does not scale with T. Update every 32 samples and interpolate coefficients per sample. With state carried over, slow changes conserve E/omega, as a slowly retensioned real string does.
+- Plate geometric nonlinearity (cymbals, gongs): the same core, with tables of products of two bending modes instead of cosines (ADR-0009 section 8); spike M8.
 
 **Energy audits**
 
@@ -189,7 +193,7 @@ No unit delays inside a cluster. A lagged cross-cluster term is allowed only for
 
 ## Piano assembly
 
-A grand piano is 88 keys driving about 230-240 strings, all coupled to one soundboard through 16 bridge segments. Every item below is scene data and parameters, not piano-specific engine code.
+A grand piano is 88 keys driving about 230-240 strings, all coupled to one soundboard through its bridge. Every item below is scene data and parameters, not piano-specific engine code.
 
 **Strings**
 
@@ -203,11 +207,11 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, with the winding's rotary inertia (ADR-0006). At the 96th partial of A0 they lie 33 cents below the formula.
 
 - Loss per mode: the sum of air drag, bending, thermoelastic, dislocation and winding losses and what the string's ends take, which grows with T0 / L (ADR-0006 section 3), from the string's geometry, its tension and four constants, calibrated at M10.
-- Two polarizations per string. Vertical couples to the bridge strongly and decays fast; horizontal couples through its own bridge degree of freedom on each segment (the bridge cap's motion in the board's plane, across the strings), which the bridge's rocking on the board ties to the board's modes, and decays slowly (ADR-0002, section 4). Hammer force goes 95% vertical, 5% horizontal (user control). Result: the double decay.
+- Two polarizations per string. Vertical couples to the bridge strongly and decays fast; horizontal couples through its own port at the string's landing point (the bridge cap's motion in the board's plane, across the strings), which the bridge's rocking on the board ties to the board's modes, and decays slowly (ADR-0002, section 4). Hammer force goes 95% vertical, 5% horizontal (user control). Result: the double decay.
 - Unison detuning 0-3 cents (user control). With bridge coupling this gives beating and the two-stage decay.
-- Modes: every partial below min(16 kHz, 0.45 fs). About 23.0k string modes in total (234 strings, two polarizations each). A plan may set a lower number for live playing (off by default).
+- Modes: every partial below min(16 kHz, 0.45 fs), and one more per polarization that dies within 2 ms and keeps a touch in its string (ADR-0016). About 23.5k string modes in total (234 strings, two polarizations each). A plan may set a lower number for live playing (off by default).
 - Controls: **Tension** (pitch follows the rod's law; B falls as 1/T), **Stiffness** (B only, pitch held), length, material (steel, copper-wound, gut, nylon, fantasy), per-register scaling.
-- Later (M10): longitudinal modes for phantom partials in the bass.
+- Partials along the string below 12 kHz, the first one up to 18 kHz (3/8 fs if that is less), 840 on A0 to D6, with losses of their own (ADR-0009). They make phantom partials and the wave that reaches the bridge first.
 
 **Hammer**
 
@@ -219,7 +223,7 @@ The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, 
 
 **Dampers and pedals**
 
-- A damper is a physical felt dashpot on the string (ADR-0002, question 3): e\_d = -c f\_d on an interior port whose weights are the string's mode shapes averaged over the felt's span, folded into the string's relation, so engaging it changes the string's coupling to the bridge as a real felt does. The port's weights are compensated for the bilinear rule's frequency warping, so every partial keeps its physical decay. Its strength c comes from the damper table; engagement ramps in over 30-100 ms on key release (release velocity sets the ramp) and changes at control ticks, and the lift at note-on lands on the note-on sample. Modes with a node near the felt ring on briefly, as on a real piano. Physical dampers on every damped key, whatever they cost (decided 2026-12-06): no per-mode-loss approximation.
+- A damper is a physical felt dashpot on the string (ADR-0002, question 3): e\_d = -c f\_d on an interior port whose weights are the string's mode shapes averaged over the felt's span, folded into the string's relation. Engaging it changes its string alone; the bridge's matrix stays (ADR-0016). The port's weights are compensated for the bilinear rule's frequency warping, so every partial keeps its physical decay. Its strength c comes from the damper table; engagement ramps in over 30-100 ms on key release (release velocity sets the ramp) and changes at control ticks, and the lift at note-on lands on the note-on sample. Modes with a node near the felt ring on briefly, as on a real piano. Physical dampers on every damped key, whatever they cost (decided 2026-12-06): no per-mode-loss approximation.
 - No dampers above about F6 (top 19 keys); per-model table.
 - Sustain (CC64) is continuous: half-pedal scales the dampers' engagement with an adjustable bite point and width.
 - Sostenuto (CC66) catches every damper lifted at least halfway when it is pressed, as a real sostenuto rod does; holding only the dampers of keys down is an option.
@@ -227,11 +231,11 @@ The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, 
 
 **Bridge and soundboard**
 
-- Each string's bridge end is a boundary port at its own landing point on the bridge, with two axes: vertical, and horizontal along the string's $\hat h$. The bridge is part of the board's modal body (an explicit beam on the stand-in; a meshed body in the FEM board at M10), so each port's weights are the body's motion at the string's cap point (ADR-0004). Each string's coupling to its port is compensated for the bilinear rule's frequency warping, as the dampers' ports are, so every partial keeps its physical loss to the bridge and its physical pull from it.
-- Per sample the host system has two rows per string (468 for 234 strings, plus rim rows at M10). Its inverse is kept current when tensions or dampers change, at control rate and at the note-on sample for a key's damper lift (ADR-0002, 3.7 and B5), with each update split across the participants by rows (ADR-0003), so tension automation never needs a recompile.
-- Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep every mode up to the top of the audio band (0.45 fs; a few thousand at 48 kHz, as many as the board's modal density gives), each coupled to the strings at their landing points and radiating to the mics (decided 2026-12-06). Board modes are Mindlin (thick-plate) modes until the FEM tables (M10) replace them. The omitted modes' residual compliance, plus the kept modes' static correction projected to stay passive (ADR-0005), is added at every rate; the mics' weights come from the near-field Rayleigh integral at the mic positions (ADR-0004). Port and mic weights are compensated for the bilinear rule's frequency warping.
-- Above about 1.5 kHz the modes overlap (each mode's bandwidth exceeds the spacing to the next), but every one is still carried as a mode: the board's own modes, not a statistical stand-in, load the bridge and radiate, so the high band keeps the board's real spatial coupling. Decided 2026-12-06, replacing ADR-0002 question 6's high-band elements and feedback delay network; the design and its cost are in ADR-0004. Until the full board runs in real time, the plugin keeps the simplified board (16 bridge segments, high-band elements and feedback delay network) for live playing; offline renders use the full board by default (ADR-0004, amended 2026-12-22).
-- Wood type: precomputed tables per material (Sitka spruce, European spruce, maple, mahogany, aluminum, glass, carbon fiber) and a morph control that interpolates neighboring tables.
+- Each string's bridge end is a boundary port at its own landing point on the bridge, with three axes: vertical, horizontal across the string ($\hat h$), and along the string. The motion along is the bridge's height times the board's slope in the string's direction until the computed body's table (ADR-0010) gives it (ADR-0009). Every string holds it there with its stiffness EA / L, struck or not. The bridge is part of the board's modal body (an explicit beam on the stand-in; a meshed body in the FEM board at M10), so each port's weights are the body's motion at the string's cap point (ADR-0004). Each string's coupling to its port is compensated for the bilinear rule's frequency warping, as the dampers' ports are, so every partial keeps its physical loss to the bridge and its physical pull from it.
+- Per sample the host system of the full board has three rows per string (702 for 234 strings, plus rim rows at M10), that of the simplified board three for each of its 16 segments, 48; that of the live board (ADR-0012) has one per shared point, about 140, and each string reads its port's motion from at most four of them and from its key's local modes. The live board has no row for the motion along the strings yet and plays with ADR-0006's strings until it has (ADR-0009). Its inverse belongs to the plan. Tensions and dampers leave it alone (ADR-0013, ADR-0016). Tension automation needs no recompile as long as every string's end keeps some mass: as a rule from two octaves below the plan's tensions to an octave above. Beyond that, and once the strings have come to rest 200 cents away, a new plan lands unheard.
+- Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Until those tables come, the stand-in's plate takes seven times these stiffnesses at the same weight, because a plain rectangle with smeared ribs has too many modes and gives way too easily at the bridge (ADR-0012, question 6). Keep every mode up to the top of the audio band (0.45 fs; a few thousand at 48 kHz, as many as the board's modal density gives), each coupled to the strings at their landing points and radiating to the mics (decided 2026-12-06). Board modes are Mindlin (thick-plate) modes until the FEM tables (M10) replace them. The omitted modes' residual compliance, plus the kept modes' static correction projected to stay passive (ADR-0005), is added at every rate; the mics' weights come from the near-field Rayleigh integral at the mic positions (ADR-0004). Port and mic weights are compensated for the bilinear rule's frequency warping.
+- Above about 1.5 kHz the modes overlap (each mode's bandwidth exceeds the spacing to the next), but every one is still carried as a mode: the board's own modes, not a statistical stand-in, load the bridge and radiate, so the high band keeps the board's real spatial coupling. Decided 2026-12-06, replacing ADR-0002 question 6's high-band elements and feedback delay network; the design and its cost are in ADR-0004. The full board is the reference, and offline renders use it by default. For live playing the plugin has two lighter boards, and the player chooses (ADR-0012): the live board, which keeps the full board's modes up to 10 kHz and carries the bridge's motion by about 140 shared points, with a few broad modes per key above, an approximation made for live playing, used offline only when asked for by name; and the simplified board (16 bridge segments, high-band elements and feedback delay network), for machines with fewer than eight performance cores and for projects that need their cores for other tracks. New projects start with the simplified board.
+- Wood type: precomputed tables per material (Sitka spruce, European spruce, maple, mahogany, aluminum, glass, carbon fiber) and a morph control that runs through versions prepared between neighboring tables (ADR-0014).
 
 **Case and action noise**
 
@@ -276,7 +280,7 @@ Any assembly can use sidechain audio as its exciter with zero added latency. Wha
 
 **Kit**
 
-- Inject into a drum head, a cymbal or the kit air.
+- Inject into a drum head, a cymbal, or the air at a place in the kit, as a source that the heads hear (ADR-0015).
 - Trigger mode doubles as a physical drum replacer: onsets strike chosen drums.
 
 **Winds**
@@ -316,10 +320,10 @@ f_{mn} = \frac{j_{mn}}{2\pi a}\sqrt{\frac{T}{\sigma}}
 ```
 
 - Ratios to f01 for (0,1), (1,1), (2,1), (0,2), (3,1), (1,2), (4,1), (2,2), (0,3), (5,1): 1.000, 1.593, 2.136, 2.295, 2.653, 2.917, 3.155, 3.500, 3.598, 3.647.
-- Air loading lowers the low modes and bending stiffness raises the high ones; both are per-mode corrections from the Python tools.
+- Air loading lowers the low modes and bending stiffness raises the high ones; both are per-mode corrections from the Python tools, the air's less the part that the element of outer air at the head brings (ADR-0015).
 - Every m >= 1 mode is a cos/sin pair. A lug-imbalance control splits each pair slightly: the slow beating of real toms.
 - Strike point (r, theta) sets the weights J\_m(j\_mn r / a) cos(m theta). Center hits excite only m = 0 modes (boomy); edge hits bring in the ringing overtones.
-- 100-250 modes per head.
+- Every mode to 0.45 fs per head; offline where that does not fit (ADR-0015).
 - The stretch force (Core contract) gives the downward pitch glide of hard hits on toms and kicks, with a c chosen for the lowest modes (ADR-0006).
 
 **Two-head drums**
@@ -330,13 +334,13 @@ f_{mn} = \frac{j_{mn}}{2\pi a}\sqrt{\frac{T}{\sigma}}
 
 **Snare wires**
 
-- 8-20 wire bundles, each a small modal string, touching the resonant head at 4-8 points through gap contacts.
+- 8-20 wire bundles, each a small modal string, touching the resonant head through gap contacts at 20 points each and more; how many a live kit takes is M7's choice (ADR-0015).
 - Strainer tension sets wire tension and preload; the throw-off opens the gap.
 - Buzz has a threshold: soft strokes barely buzz, loud strokes buzz hard. Sympathetic buzz from kick and toms arrives through the kit air.
 
 **Hi-hat**
 
-- Two plates, top inverted over bottom, joined by 8 gap contacts around the rim.
+- Two plates, top inverted over bottom, joined by gap contacts around the rim, about 130; how many a live kit takes is M7's choice (ADR-0015).
 - CC4 (pedal) sets gap and clamp force: closed is preloaded contact (short and tight), half-open is intermittent contact (sizzle), open is free.
 - Pedal speed (rate of CC4) drives the plates together, so the foot chick is a real collision.
 
@@ -344,8 +348,8 @@ f_{mn} = \frac{j_{mn}}{2\pi a}\sqrt{\frac{T}{\sigma}}
 
 A linear modal cymbal sounds like a bell. Real crashes bloom: energy cascades from low to high modes through geometric nonlinearity, so ff gets a delayed wash while pp stays a clean ping.
 
-- Linear part: 200-400 modes from FEM (free edge, clamped center, bell profile).
-- Nonlinear core (spike M8): reduced von Karman modal coupling among the lowest N\_w = 32-48 transverse modes and N\_phi = 16-24 in-plane stress modes. Cost is about 2 N\_w^2 N\_phi multiply-adds per sample: 33k at 32/16, about 1.6 G/s at 48 kHz. Coupling coefficients are computed offline.
+- Linear part: every mode to 0.45 fs from FEM (free edge, clamped center, bell profile); live as many as fit, which M8 decides (ADR-0015).
+- Nonlinear core (spike M8): the core of ADR-0009 with von Karman's coupling among the lowest N\_w = 32-48 transverse modes and N\_phi = 16-24 in-plane stress modes. Cost is about 2 N\_w^2 N\_phi multiply-adds per sample: 33k at 32/16, about 1.6 G/s at 48 kHz. Coupling coefficients are computed offline.
 - High-frequency wash: a stochastic mode bank (random frequencies matched to the cymbal's modal density) fed by energy leaving the core above a threshold.
 - Fallback, built first and shippable: linear modes plus energy-dependent damping and frequency drift, plus noise injected in proportion to energy above a threshold. The spike must beat it in a blind listening test.
 - Rivets (sizzle), chains and china edges are preparations on the plate.
@@ -371,7 +375,7 @@ Later: the stick as a pivoting rigid body with grip, so bounces, buzz rolls and 
 
 **Kit coupling and mics**
 
-- Kit air: a shared low-order air resonator. Every drum's volume port drives it and feels it, so the snare buzzes when the kick hits. Coupling amount is a user control.
+- Kit air: every drum's surface drives the others through the air after the sound's travel time, from one radiation model of the kit, so the snare buzzes when the kick hits. The coupling amount is a user control from 0 to 1 (ADR-0015).
 - One mic matrix over all drums: close top and bottom, kick in and out, overhead pair, room. Bleed between mics comes from the same per-mode radiation weights; m = 0 modes radiate like monopoles, m >= 1 modes are weaker in the low end.
 - Outputs: stereo plus optional per-drum and per-mic outs.
 
@@ -391,7 +395,7 @@ Winds reuse the resonator, port and junction code. What is new is an exciter tha
 **Bores as modal impedances**
 
 - Python tool: a transfer-matrix model of the bore (cylinders, cones, open and closed tone holes, bell, radiation) gives the input impedance Z\_in(omega) for each fingering.
-- Vector fitting with passivity enforcement turns Z\_in into 10-30 pole pairs: a modal impedance that the core loads as an acoustic port (pressure from flow).
+- Vector fitting with passivity enforcement turns Z\_in into as many pole pairs as the fit needs, 72-160 for woodwinds and 24-48 for brass (ADR-0015): a modal impedance that the core loads as an acoustic port (pressure from flow).
 - A cylinder closed at the reed end gives mostly odd harmonics (clarinet). A cone gives the full series (sax, oboe, bassoon).
 - Every fingering is a table with the same mode count, so legato interpolates pole and residue pairs while the note keeps sounding.
 
@@ -429,7 +433,7 @@ Brassiness comes from wave steepening along the bore, which a linear modal bore 
 **Voice pool (Steampipe-style poly)**
 
 - 8 voices by default, each an exciter plus resonator; steal the voice with the lowest energy.
-- Retune by scaling a dimensionless mode table (exact for the linear part); reed and jet parameters scale with it.
+- Retune by scaling a dimensionless mode table (exact for the linear part); reed and jet parameters scale with it. The fitted levels go along for a quarter tone upward and are fitted anew otherwise (ADR-0015).
 - Pitched percussion and drum-synth modes use the same pool.
 
 ## Dynamics: velocity as a physical input
@@ -461,24 +465,24 @@ Velocity sets one physical input (hammer or stick speed, or blowing pressure); t
 
 ## Control: parameters, modulation, MIDI
 
-Parameters fall into three tiers by what a change costs. Most musically useful ones, tension and wood morph included, are control rate, so they automate smoothly without recompiles.
+Parameters fall into three tiers by what a change costs. Most musically useful ones, tension included, are control rate, so they automate smoothly without recompiles; a wood morph runs through prepared versions.
 
 **Parameter tiers**
 
 | Tier | Update rate | Examples | Mechanism |
 | --- | --- | --- | --- |
-| A: audio | every sample, smoothed | gains, injection level, mic mix | one-pole smoothing, 5-20 ms |
-| B: control | every 32 samples, coefficients interpolated per sample | tension, stiffness, strike and injection position, material morph, preparation position and mass, lid, damper engagement (the note-on lift lands on its sample) | recompute mode coefficients, port weights and small junction inverses inline |
-| C: topology | background recompile, atomic plan swap | adding or removing objects, mode counts, geometry tables, assembly changes, sample rate | compiler thread builds a new plan; unchanged components keep their state by stable ID; removed parts fade out over 20 ms |
+| A: audio | every sample | gains, injection level and place, mic mix | one-pole smoothing evaluated at ticks, straight lines between |
+| B: control | every 32 samples | pitch and decay of modes (tension, stiffness, tuning, losses); preparations; dampers (a key's own lifts at its note's sample); at the next strike: strike position, felt | mode numbers on straight lines from tick to tick (ADR-0013); numbers local to one string. No coupled matrix changes while a plan runs (ADR-0014), except in small systems that are solved anew in every sample (ADR-0015) |
+| C: plan | background compile, swap at a control tick | objects, mode counts, geometry and board tables, material, sample rate; mics and lid by tables of their own that fade in (ADR-0007) | a new plan lands at a tick fixed by the request; state is kept by stable ID; what leaves and what comes slides off and on within 20 ms; another board takes the strings over within 0.2 s. All of it on a lever that shares a string's force between its old hold and its new one |
 
-- Tier B stays allocation-free and uses vectorized approximations of sin, cos and exp. A big recompute, such as a global tension sweep over all 23.0k string modes, may be spread across several control periods. A change that still costs more than 10% of a block's budget moves to Tier C.
+- A plan may hold several prepared versions of its board (steps of a material). They take over on the same lever.
 - The state store is keyed by stable component IDs and lives outside the plan.
 
 **Modulation matrix**
 
-- Sources: tempo-synced LFOs, envelopes, sidechain envelope follower, MIDI CCs, MPE dimensions, velocity, note number, random and sample-and-hold, macros.
-- Targets: any Tier A or B parameter, with a scope: global, register range, key, drum or object.
-- Evaluated at control rate. Audio-rate sources may drive Tier A only.
+- Sources: tempo-synced LFOs (random steps among their shapes), envelopes, sidechain followers, MIDI CCs, MPE dimensions, velocity, note number, random per note, macros. At most 32, with 64 routes; amounts in the target's own unit.
+- Targets: any Tier A or B parameter, and a morph through prepared versions, with a scope: global, register range, key, string, drum or object.
+- Evaluated at control ticks in a fixed order. Audio-rate sources may drive Tier A only.
 
 **Host automation**
 
@@ -488,13 +492,16 @@ Parameters fall into three tiers by what a change costs. Most musically useful o
 
 **MIDI and MPE**
 
-- Notes, velocity (with CC88 high resolution), release velocity, CC64/66/67 pedals, CC4 hi-hat pedal, CC2 breath, channel and poly aftertouch, MPE through JUCE's MPE support.
+- Notes, velocity (with CC88 high resolution), release velocity, CC64/66/67 pedals, CC4 hi-hat pedal, CC2 breath, channel and poly aftertouch, MPE, all decoded in the core.
 - Piano has no voices: 88 fixed keys, 97 for an extended model.
 
 **Tuning**
 
-- A4 reference, temperaments, Scala .scl/.kbm files, MTS-ESP client.
-- Stretch tuning comes from inharmonicity. Option: tune each note by a chosen partial, as piano tuners do for octaves.
+- One form for every source: a reference pitch, a temperament in a chosen key, Scala .scl/.kbm files, an MTS-ESP client, offsets per key and per string. Each ends in a target frequency for a chosen partial of a string, or a chosen mode of a drumhead; the component's own law gives the tension (ADR-0013).
+- What is tuned is the key as it sounds: all its strings together on the loaded board, softly played, judged by the partials that carry the pitch. The bridge's pull is computed from the board and taken out. The rise of loud notes comes on top.
+- Default: A4 = 440 Hz, equal temperament, octaves stretched by the strings' own inharmonicity (0 to 200%). Option: tune by a chosen partial.
+- Retuning while notes ring: every mode's pitch and decay move in straight lines from tick to tick. Its mass stays, and so does the bridge's matrix: the residual mass at the string's end gives way, and never below zero. Every plan adds enough of it for an octave up; at rest that moves a partial by a few hundredths of a cent. The change of stored energy is booked as the tuning pin's work.
+- A scale more than 300 cents from the strings' own pitches gets strings that follow the pitch (Tier C). A warning past 80% of the wire's strength; nothing is forbidden.
 
 ## Plugin shell and hosts
 
@@ -535,7 +542,7 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 
 ## Performance budget and real-time rules
 
-The piano sets the budget: about 23.0k string modes plus 300 board and case modes, all coupled every sample. Targets are for 48 kHz and a 128-sample buffer on an Apple M-series or AVX2 desktop core; revise them after the M3 benchmarks.
+The piano sets the budget: about 23.5k string modes plus 300 board and case modes, all coupled every sample. Targets are for 48 kHz and a 128-sample buffer on an Apple M-series or AVX2 desktop core; revise them after the M3 benchmarks.
 
 | Scenario | Budget (share of one core) |
 | --- | --- |
@@ -547,12 +554,12 @@ The piano sets the budget: about 23.0k string modes plus 300 board and case mode
 
 **Rules**
 
-- No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except, outside the per-sample loop: one wake of parked workers per block on the audio thread, from one reviewed function; at most one park per block on each worker; and on macOS the workers' workgroup calls that ADR-0003 5.8 names (the private interval's start and finish by its driver, once each per block, and a workgroup join and leave at a worker's start, at a workgroup change and at its stop). Pools that are not real time (the offline bounce, pmrender, pmcore) may also park and wake within a block (ADR-0003 5.2). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread.
+- No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except, outside the per-sample loop: one wake of parked workers per block on the audio thread for each group of workers (a second group only with the live board, ADR-0012), from one reviewed function; at most one park per block on each worker; and on macOS the workers' workgroup calls that ADR-0003 5.8 names (the private interval's start and finish by its driver, once each per block, and a workgroup join and leave at a worker's start, at a workgroup change and at its stop). Pools that are not real time (the offline bounce, pmrender, pmcore) may also park and wake within a block (ADR-0003 5.2). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread.
 - Mark process functions `[[clang::nonblocking]]` and the job functions workers run; CI runs them under RealtimeSanitizer with parking workers, the wake exempted by name, and checks system calls per thread.
 - Struct-of-arrays layout, double, contiguous mode coefficients; skip sleeping resonators.
 - SIMD through a thin in-house wrapper (`core/simd/`) with scalar (reference and Cortex-M), NEON and AVX2 backends, chosen at compile time, one instruction-set level per build; its multiply-add follows `pm::fmadd`; lane order written in the source (ADR-0003). No third-party SIMD dependency in the core.
 - Flush denormals to zero on every platform and on every thread that runs audio work: participants load the audio thread's control register at each job and restore their own at its end.
-- Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, a large bank by ranges of its modes and of its ports, and one string's work by ranges of its modes where it needs it, every cross-string sum runs whole on one thread in plan order, and the threads synchronize within each sample, so the coupling stays per sample with no delay and the output is bit-identical for any thread count, one included (ADR-0003). The Cortex-M7 build runs one thread.
+- Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, a large bank by ranges of its modes and of its ports, and one string's work by ranges of its modes where it needs it, every cross-string sum runs whole on one thread in plan order, and the threads synchronize within each sample, so the coupling stays per sample with no delay and the output is bit-identical for any thread count, one included (ADR-0003). On the live board the sums over strings run in eight groups fixed by the plan, added in one order, and a second group of threads advances the board's modes in blocks of four samples, one block ahead; the forces of the samples in between reach the shared points directly, so no coupling is delayed (ADR-0012). The Cortex-M7 build runs one thread.
 - HQ mode: 2x internal rate for offline bounces and contact-heavy scenes.
 
 **Embedded (Cortex-M7, for example Daisy Seed at 480 MHz)**
@@ -567,10 +574,10 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | ID | Test | Pass condition |
 | --- | --- | --- |
 | T1 | Modal bank accuracy | free-decay frequency within 0.1 cent and T60 within 1% for modes up to 0.45 fs |
-| T2 | Energy conservation | lossless network, no input: relative energy drift below 1e-7 over 10 s (double build); with the stretch force (ADR-0006): the energy of a lossless struck key drifts by less than 1e-7 in 10 s, on nine keys from A0 to C8 |
-| T3 | Energy balance with contacts | per-sample balance error below 1e-9 relative (double build); zero Newton non-convergences; with the stretch force (ADR-0006): every step balances to 1e-9 of the note's energy (ADR-0006 2.6), and no step's error exceeds its bound by more than rounding, 1e-10 of that energy: a loud key, a chord of ten with its hammers down, a damper falling and half falling on loud strings, a key struck while its damper is down or half down, a string leaving and taking up the force, a new plan and a retune on loud strings. After a blow on a damped string its energy is within 0.1 dB of a stored computation at 384 kHz |
-| T4 | Stability fuzz | 10k random scenes, 1 s each: no NaN or Inf, energy bounded by input; with the stretch force (ADR-0006): 1,000 more, half of them the worst kind of ADR-0006 2.6: random keys struck again and again at up to 100 m/s with up to ten times the physical force, dampers on some: finite, energy never above what the blows put in and ADR-0006 2.7 and 2.8 book, no step taken above its tolerance, the slower method asked for in none |
-| T5 | Real-time safety | zero allocations in process (operator new hook); RealtimeSanitizer clean, workers included; per thread, no system call in a per-sample region, at most one wake per block on the audio thread, at most one park per block on each worker, and on macOS only the workgroup calls ADR-0003 5.8 names |
+| T2 | Energy conservation | lossless network, no input: relative energy drift below 1e-7 over 10 s (double build); with the stretch force (ADR-0006): the energy of a lossless struck key drifts by less than 1e-7 in 10 s, on nine keys from A0 to C8; with motion along the string (ADR-0009): with the step's tolerance at 1e-11, a lossless struck key's energy drifts by less than 1e-7 in 10 s on A0, E1, C2, C3, C4, C5 (the prototype: at most 3e-8; at the playing tolerance of 1e-10 up to 6e-7) |
+| T3 | Energy balance with contacts | per-sample balance error below 1e-9 relative (double build); zero Newton non-convergences; with the stretch force (ADR-0006): every step balances to 1e-9 of the note's energy (ADR-0006 2.6), and no step's error exceeds its bound by more than rounding, 1e-10 of that energy: a loud key, a chord of ten with its hammers down, a damper falling and half falling on loud strings, a key struck while its damper is down or half down, a string leaving and taking up the force, a new plan and a retune on loud strings. After a blow on a damped string its energy is within 0.1 dB of a stored computation at 384 kHz; with motion along the string (ADR-0009): every step balances to 1e-9 of the note's energy, what is booked at the gate included: a loud key, a chord, a key under its hammer again, a damper falling, a string turning quiet and loud again, a loud string retuned |
+| T4 | Stability fuzz | 10k random scenes, 1 s each: no NaN or Inf, energy bounded by input; with the stretch force (ADR-0006): 1,000 more, half of them the worst kind of ADR-0006 2.6: random keys struck again and again at up to 100 m/s with up to ten times the physical force, dampers on some: finite, energy never above what the blows put in and ADR-0006 2.7 and 2.8 book, no step taken above its tolerance, the slower method asked for in none; with motion along the string (ADR-0009): 300 random keys struck twice at up to 100 m/s: finite, every step settled |
+| T5 | Real-time safety | zero allocations in process (operator new hook); RealtimeSanitizer clean, workers included; per thread, no system call in a per-sample region, at most one wake per block and group of workers on the audio thread, at most one park per block on each worker, and on macOS only the workgroup calls ADR-0003 5.8 names |
 | T6 | String partials | a string alone: every partial to 16 kHz within 0.5 cent of the rod's frequencies (ADR-0006) |
 | T7 | Hammer contact | C4 contact time 1.5-5 ms, strictly decreasing with velocity |
 | T8 | Velocity timbre | loudness-normalized velocity 120 against 20: spectral centroid ratio at least 1.3 on piano; a measurable difference on every assembly |
@@ -586,12 +593,16 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T18 | Plugin validation | pluginval strictness 8 in CI (10 before release); auval on macOS |
 | T19 | Performance | benchmarks within the budgets; regressions above 15% fail the strict benchmark job on the reference machine (`scripts/ci_local.sh bench` with `PM_BENCH_STRICT=1`); hosted CI reports them |
 | T20 | Golden renders | feature vectors of reference scenes stay within tolerance across commits |
-| T21 | Thread-count invariance | renders, final states, audits and the per-sample double intermediates bit-identical to the serial reference for 1, 2, 3, 4, 6 and 8 threads and random row assignments, on a scene list each piano step extends; with the stretch force (ADR-0006): a loud chord, a loud key with small steps and a release are bit-identical at 1, 2, 3, 4, 6 and 8 threads and for blocks of 1 to 1,024 samples |
-| T22 | Mode anchors | per table and rate: static-anchored modes' poles bit-identical to pole matching and their static compliance within 1e-12 of the physical one; resonance-anchored modes, their weights scaled by sqrt(1 + (T Omega_n / 2)^2) with Omega_n the pole design's mapped frequency, with a peak conductance sigma T / tanh(sigma T) times the continuous mode's peak within 1e-9, every mode to 0.45 fs; synthetic elements' and overdamped physical elements' resistance, stiffness and mass within 1e-12 (T1's T60 holds on such an element's real poles with abs(s) T / 2 up to 0.17; it has no resonance for T1's frequency); the static compliance within 1e-12 at every port pair of each bank whose modes are all static-anchored or whose port spring carries the static correction (to the projection's reported residual where it binds), while banks whose ports are resonance-anchored or plain with no such spring are tested by their per-mode closed forms; against the same modal model, every entry (i, j) of a static-anchored bank's mobility matrix, driving points and transfers, within its closed-form bound at every drive frequency up to 0.45 fs (u = omega T / 2 for a drive at angular frequency omega), sum over modes of (1 - u/tan u + sigma_n T u (1/sin^2 x_n - 1/x_n^2)) times abs(w_in w_jn) times the modulus of the mode's continuous mobility per unit weight, plus (tan u/u - 1) omega abs(C_ij) for its spring's compliance C (verified on grids for loss factors 0-1.5, not proven), and every other bank's mobility per third-octave band within its measured threshold, its own discrete prediction above about 8 kHz at 48 kHz; longitudinal components' transfers within 1.01 times their inertia limit 1 - (x_k/tan x_k)^2 (x_k = omega_k T / 2 with T one step at the rate the component is designed at: 1/fs, or 1/(K fs) when sub-stepped at K), and on the nonlinear string (M8), per key and band below 4 kHz, their force at the bridge without the Kirchhoff-Carrier term within 1 dB above its predicted complex error against a static-anchored reference at 4 times the components' design rate (2 times at a 96 kHz host), read at the host's sample instants, each component's inertia ratio (x_k/tan x_k)^2 at its design rate over the reference's carried through the reference's own per-component forces; time-stepped responses equal to the closed-form discrete mobility to 1e-9; every port spring positive semidefinite at plan time; Craig-Bampton components S > 1e-6 M_bb; T3 holds (ADR-0005); the stretch force's weights: a small constant tension moves each partial's pitch as it moves the string's, within 1e-9 of the shift (1e-5 with losses), after a control has moved it too (ADR-0006) |
-| T23 | The stretching string | A0, C2, G2, C3, G3, C4, C5, C6, D#6, C7 at 6 m/s, at 44.1, 48 and 96 kHz: the glide of partials 1 to 3 within 0.2 cent of a stored reference between 60 and 600 ms; the sideways share within 0.5 dB over a second, for partials within 60 dB of their peak; over the first half second the spectrum of the bridge's force from 8 to 16 kHz, smoothed over 20 Hz, no more than 0.7 dB rms further from its reference than the string without the force is from its own (plain weights miss this by 6 to 15 dB at 48 kHz on every key but C7); at most 1.02 passes per sample after the strike (ADR-0006) |
-| T24 | The strings' losses | with the bridge held, each partial's T60 within 1% of the law on every key (ADR-0006) |
-| T25 | The hammer's blow | all 88 keys at 6 m/s with today's numbers of small steps, 0.25 ms after the hammer has left, against the same key at 768 kHz: over the keys the partials' levels within 0.7 dB rms and the contact times within 0.2% rms (plain weights: 0.93 and 0.32); no contact time off by more than 0.8% (ADR-0006) |
-| T26 | Hammers that cannot touch | the exact test runs beside the engine's bound, made as ADR-0006 2.9 says, on loud strings: no missed contact (ADR-0006) |
+| T21 | Thread-count invariance | renders, final states, audits and the per-sample double intermediates bit-identical to the serial reference for 1, 2, 3, 4, 6 and 8 threads and random row assignments, on a scene list each piano step extends; with the stretch force (ADR-0006): a loud chord, a loud key with small steps and a release are bit-identical at 1, 2, 3, 4, 6 and 8 threads and for blocks of 1 to 1,024 samples; with motion along the string (ADR-0009): a loud bass chord is bit-identical at 1 to 8 threads |
+| T22 | Mode anchors | per table and rate: static-anchored modes' poles bit-identical to pole matching and their static compliance within 1e-12 of the physical one; resonance-anchored modes, their weights scaled by sqrt(1 + (T Omega_n / 2)^2) with Omega_n the pole design's mapped frequency, with a peak conductance sigma T / tanh(sigma T) times the continuous mode's peak within 1e-9, every mode to 0.45 fs; synthetic elements' and overdamped physical elements' resistance, stiffness and mass within 1e-12 (T1's T60 holds on such an element's real poles with abs(s) T / 2 up to 0.17; it has no resonance for T1's frequency); the static compliance within 1e-12 at every port pair of each bank whose modes are all static-anchored or whose port spring carries the static correction (to the projection's reported residual where it binds), while banks whose ports are resonance-anchored or plain with no such spring are tested by their per-mode closed forms; against the same modal model, every entry (i, j) of a static-anchored bank's mobility matrix, driving points and transfers, within its closed-form bound at every drive frequency up to 0.45 fs (u = omega T / 2 for a drive at angular frequency omega), sum over modes of (1 - u/tan u + sigma_n T u (1/sin^2 x_n - 1/x_n^2)) times abs(w_in w_jn) times the modulus of the mode's continuous mobility per unit weight, plus (tan u/u - 1) omega abs(C_ij) for its spring's compliance C (verified on grids for loss factors 0-1.5, not proven), and every other bank's mobility per third-octave band within its measured threshold, its own discrete prediction above about 8 kHz at 48 kHz; longitudinal components' transfers within 1.01 times their inertia limit 1 - x_k^2 cos x_k / sin^2 x_k (x_k = omega_k T / 2 with T one step at the rate the component is designed at: 1/fs, or 1/(K fs) when sub-stepped at K), and on the nonlinear string (M4, ADR-0009), per key and band below 4 kHz, their force at the bridge without the Kirchhoff-Carrier term within 1 dB above its predicted complex error against a static-anchored reference at 4 times the components' design rate (2 times at a 96 kHz host), read at the host's sample instants, each component's inertia ratio x_k^2 cos x_k / sin^2 x_k at its design rate over the reference's carried through the reference's own per-component forces; time-stepped responses equal to the closed-form discrete mobility to 1e-9; every port spring positive semidefinite at plan time; Craig-Bampton components S > 1e-6 M_bb; T3 holds (ADR-0005); tables fitted together: the poles bit-identical, no level negative, the static part within 1e-6, the levels within 1.5 dB rms of the table up to its last resonance (ADR-0015); the stretch force's weights: a small constant tension moves each partial's pitch as it moves the string's, within 1e-9 of the shift (1e-5 with losses), after a control has moved it too (ADR-0006) |
+| T23 | Live board | against the full board on the same table: the decay, pitch, two-stage decay, level, halo and attack limits of ADR-0012 section 9; its blocks over one second within 1e-11 of a double-double reference (contact forces 1e-9); T3 and T21 on its scenes |
+| T24 | The stretching string | A0, C2, G2, C3, G3, C4, C5, C6, D#6, C7 at 6 m/s, at 44.1, 48 and 96 kHz: the glide of partials 1 to 3 within 0.2 cent of a stored reference between 60 and 600 ms; the sideways share within 0.5 dB over a second, for partials within 60 dB of their peak; over the first half second the spectrum of the bridge's force from 8 to 16 kHz, smoothed over 20 Hz, no more than 0.7 dB rms further from its reference than the string without the force is from its own (plain weights miss this by 6 to 15 dB at 48 kHz on every key but C7); at most 1.02 passes per sample after the strike (ADR-0006) |
+| T25 | The strings' losses | with the bridge held, each partial's T60 within 1% of the law on every key (ADR-0006) |
+| T26 | The hammer's blow | all 88 keys at 6 m/s with today's numbers of small steps, 0.25 ms after the hammer has left, against the same key at 768 kHz: over the keys the partials' levels within 0.7 dB rms and the contact times within 0.2% rms (plain weights: 0.93 and 0.32); no contact time off by more than 0.8% (ADR-0006) |
+| T27 | Hammers that cannot touch | the exact test runs beside the engine's bound, made as ADR-0006 2.9 says, on loud strings: no missed contact (ADR-0006) |
+| T28 | Strings against the rod | one string, ends held, 6 m/s, against tables stored from the rod: partials 1 to 6 within 0.15 cent on A0 to C5; the pull up within 0.5 dB and the pull along within 1 dB in every octave band to 8 kHz (C5: 1.5) (ADR-0009) |
+| T29 | Tones along the string | A0 and C2 at 6 m/s, one second against a stored run of the rod: the ten strongest tones of the pull along below 4 kHz within 0.2 Hz and 0.5 dB (the prototype: 0.07 and 0.2) (ADR-0009) |
+| T30 | First arrival | the pull along reaches the bridge before the wave across by the rod's lead, within 0.1 ms, on A0, C2 and C4 (ADR-0009) |
 
 ## Milestones
 
@@ -602,14 +613,14 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M0 Scaffold | repo, CMake presets, CI matrix (macOS arm64 and x86\_64, Windows MSVC, Linux clang and gcc), formatting and linting, sanitizer and RealtimeSanitizer jobs, Cortex-M7 compile job, uv environment, empty pybind11 module, render CLI skeleton, Catch2, pytest and Google Benchmark wired | all CI jobs green; `pmrender` writes a silent WAV; ADR-0001 merged |
 | M1 Modal core | ModalBank (pole-matched bilinear), Port (flow\_free, Y0, apply, energy), rigid and spring-damper junctions, Craig-Bampton boundary port, energy audit harness, sleep and wake | T1, T2, T4, T5 pass; modes per sample per core published in PROGRESS.md |
 | M2 Contact and first string | Hunt-Crossley contact (discrete gradient plus Newton), hammer exciter, stiff string with two polarizations, one bridge segment on a lumped board, telemetry taps, analysis tools | T3, T6, T7 pass, and T8 on a single string; velocity-ladder renders and spectrograms in artifacts/ |
-| M3 Piano v0 | 88 keys with unisons, dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in, the strings coupled at their landing points, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
-| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, the strings of ADR-0006 | T10 passes; ADR-0006's tests pass; tension automation in Live without clicks |
+| M3 Piano v0 | 88 keys with unisons, dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in, the strings coupled at their landing points, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the live board (ADR-0012), the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
+| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, the strings of ADR-0006, strings that move along themselves (ADR-0009) | T10 passes; ADR-0006's and ADR-0009's tests pass; tension automation in Live without clicks |
 | M5 Resonator mode | piano injection modes, PM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
 | M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |
 | M7 Percussion v0 | membranes, cavities, tension modulation, sticks, beaters and hands, snare wires, hi-hat, linear cymbal fallback, kit air, mic matrix, PM Kit target, GM map, MPE | T13, T14, T15 pass |
 | M8 Cymbal spike | nonlinear modal core and high-frequency wash, compared blind against the fallback | T16 passes, or an ADR keeps the fallback |
 | M9 Winds | transfer-matrix bores and vector fitting, reed, lip and jet exciters, breath control, legato, voice pool, organ, brass spike, PM Winds target | T17 passes |
-| M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; lid and mic radiation; calibration pipeline; phantom partials | calibrated piano meets the targets its ADR sets |
+| M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; lid and mic radiation; calibration pipeline | calibrated piano meets the targets its ADR sets |
 | M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit and winds, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
 
 ## Repo layout, conventions and CI
@@ -664,9 +675,9 @@ The biggest risk is a subtle error in the numerical core, so its energy audits g
 | Risk | Why it matters | Mitigation |
 | --- | --- | --- |
 | Numerical core derivations | a wrong y0 or constraint mode silently breaks energy balance | ADR-0001 before code; T2-T4 gate everything |
-| Bridge cluster cost | about 230 strings coupled every sample | 16-segment reduction; benchmark at M1 and M3 |
+| Bridge cluster cost | about 230 strings coupled every sample | the parallel engine (ADR-0003); the live board's shared points (ADR-0012); benchmark at M1 and M3 |
 | Cymbal realism in real time | nonlinear coupling cost grows as N\_w^2 N\_phi | M8 spike; shippable fallback built first |
-| Distributed contacts (snare wires, hi-hat) | many Newton solves per sample | active-set skipping; energy quadratisation (Ducceschi et al., 2021) if needed |
+| Distributed contacts (snare wires, hi-hat) | many Newton solves per sample | active-set skipping; groups of contacts that lie apart (ADR-0015) |
 | Brass brassiness | a linear bore cannot produce it | M9 spike with two candidates |
 | Contact aliasing | sharp contact forces fold down | HQ 2x mode; compare at M2 |
 | Calibration data | realism depends on fitting real instruments | permissively licensed recordings now, own recordings later |

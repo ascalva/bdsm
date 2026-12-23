@@ -1,11 +1,11 @@
 # ADR-0009: One nonlinear core: strings along their length, cymbals, drumheads
 
-- Status: proposed (2026-12-23); questions 1, 2, 3 and 8 wait for you. The others are settled since the same day (14). Nothing here is built.
+- Status: accepted (2026-12-23), approved by the owner, all questions as recommended (14). Nothing here is built.
 - Decides: how a string's tension may differ from place to place along it, how that is computed without losing energy, how its pull along the
   string reaches the soundboard, and that cymbals and drumheads use the same method.
-- Needs your approval because it adds a third row per segment to the bridge of ADR-0002 (6), a line to the mode discretization (4.3) and a
-  feature to milestone 4 that DESIGN.md has at milestone 10 (Q2), departs from the physics roadmap, which wants the exact formula in the
-  engine (3), and changes DESIGN.md's text (12).
+- It adds a third row per segment to the bridge of ADR-0002 (6), a line to the mode discretization (4.3) and a feature to milestone 4 that
+  DESIGN.md had at milestone 10 (Q2), departs from the physics roadmap, which wants the exact formula in the engine (3), and changes
+  DESIGN.md's text (12).
 - Builds on ADR-0006 (the strings, accepted on 2026-12-23), ADR-0005 (what a mode does away from its own frequency) and ADR-0002 (the bridge).
 - Evidence: `artifacts/adr0009/`, which is not in the repository; its `INDEX.md` says which script makes which number. It holds a slow,
   trusted model of the wire with its exact geometry ("the rod"), and prototypes in C++ of one string, of a whole key on the soundboard, and of
@@ -25,9 +25,9 @@ A cymbal is the same problem in two dimensions. A thin plate that bends by more 
 from place to place, and that passes the energy of a hard stroke from the low modes to the high ones. It is the wash that swells after the
 stroke.
 
-I propose one method for both. The tension is described by a few *shapes*, on a string by cosines along its length. How strong each shape is
-follows from products of the partials' positions, two at a time. The shapes pull back on the partials, and on a string they also push it along
-its own length. No energy appears or vanishes in the computation, as in ADR-0006.
+One method serves both. The tension is described by a few *shapes*, on a string by cosines along its length. How strong each shape is follows
+from products of the partials' positions, two at a time. The shapes pull back on the partials, and on a string they also push it along its own
+length. No energy appears or vanishes in the computation, as in ADR-0006.
 
 | Change | What you will hear | What it adds to a sample, which lasts 20.8 µs |
 | --- | --- | --- |
@@ -38,20 +38,14 @@ its own length. No energy appears or vanishes in the computation, as in ADR-0006
 **What is certain and what is not.** Against an exact model of the wire, computed offline, the formula is right within 0.09 cent and 0.2 dB on
 eight keys (3), and the way the engine would compute it within 0.14 cent and about 1 dB (4.3). What the soundboard does with a pull along the
 string is less certain. It depends on how the bridge rocks, and our simplified board has that from a guess about the bridge's height (6). A
-recorded Steinway has the same tones between its overtones, on its low C as strong as ours from 1 to 2 kHz, but weaker than ours above that
-and stronger on the lowest key (2, 13). Part of them comes from the wood, and no model here has that.
+recorded Steinway has the same tones between its overtones. Ours are within 10 dB of its on C2 and C3, but 16 dB too strong on C2 from 2 to 3
+kHz (2, 13). Part of them comes from the wood, and no model here has that.
 
-**Three questions for you,** each explained in section 14:
-
-| | Question | I recommend |
-| --- | --- | --- |
-| Q1 | Let strings move along themselves, both ways and with exact books? | Yes |
-| Q2 | Build that right after ADR-0006's force, at the end of milestone 4, instead of milestone 8 or 10? | Yes |
-| Q3 | Give the bridge a third row, along the strings, now, with the placeholder height of ADR-0002 until milestone 10? It changes every note a little | Yes |
-
-**Smaller ones,** also in section 14: the short formula instead of the exact one (Q4), cymbals at milestone 8 with this method (Q5), settings
-for live playing (Q7), no smaller time steps for the motion along (Q8), the text for DESIGN.md and the older ADRs (Q9). I recommend yes to
-each.
+**What you decided on 2026-12-23,** all as recommended (14): strings move along themselves, both ways and with exact books (Q1), built right
+after ADR-0006's force at the end of milestone 4 (Q2). The bridge gets its third row now (Q3). It takes the numbers of ADR-0010's computed
+body as soon as that table exists, and ADR-0002's placeholder height only until then. The motion along makes one step a sample like everything
+else (Q8). The short formula, cymbals by this method at milestone 8, settings for live playing and the text for DESIGN.md (Q4, Q5, Q7, Q9)
+were settled the same day.
 
 ## 2. What happens in a string
 
@@ -88,11 +82,20 @@ hard edge at the start of a bass note.
 Do people hear it? Bank and Lehtonen (2010) asked listeners about fortissimo piano tones. The motion along the strings was audible up to C5,
 and subtle above A3.
 
-**On a recorded piano** they are there too. In single notes of a Steinway B, recorded at the University of Iowa, the strongest tones between
-the overtones of a loud C2 lie within 0.4 Hz of the sum of two overtones: 1,249 Hz is 9 + 10, 1,449 is 11 + 11, 1,718 is 13 + 13. By chance
-the nearest sum would be 20 Hz away. All of them together, from 1 to 2 kHz, are 9 dB under the strongest overtone of that range. The
-prototype's are 10 dB under it, those of ADR-0006's strings alone 57. Elsewhere the prototype is farther off. Its lowest note has 12 dB too
-little of these tones, and above 2 kHz C2 and C3 have 14 to 17 dB too much (13).
+**On a recorded piano** they are there too. I can hold ours against one so far: single notes of a Steinway B from the University of Iowa, one
+piano in one room, two microphones 20 cm above its strings, 16 bits. The strongest tones between the overtones of its loud C2 lie within 0.4
+Hz of the sum of two overtones: 1,249 Hz is 9 + 10, 1,449 is 11 + 11, 1,718 is 13 + 13. By chance the nearest sum would be 20 Hz away. All of
+them together, in dB against the strongest overtone of their range, in its loud / medium notes, and in the prototype with strings like the
+recorded ones and hammers as fast as the recorded ones on average, 2.5 / 0.9 m/s (how sharp a loud note starts tells its hammer's speed;
+ADR-0011):
+
+| | The recording | Simplified board | ADR-0010's first computed body | ADR-0006's strings alone, 6 m/s |
+| --- | --- | --- | --- | --- |
+| C2, 1–2 kHz | −9 / −9 | −15 / −19 | −6 / −12 | −57 |
+| C2, 2–3 kHz | −22 / −21 | −6 / −9 | −4 / −5 | −58 |
+| C3, 1.5–3 kHz | −26 / −30 | −26 / −35 | −17 / −28 | −57 |
+
+So their number and size are about right, and one range is not (13).
 
 ## 3. The formula, and how good it is
 
@@ -123,8 +126,8 @@ with the exact root, with the short form, or as the engine would run it, at 48 k
 dB. With ADR-0006's force it is off by up to 0.3 dB to C4 and by 0.8 on C5.
 
 The two forms differ from each other by at most 0.02 cent, and up to 8 kHz by at most 0.12 dB. So the short form is as good as the exact one
-here, and it is what makes the method of the next section possible. I recommend it for the engine and keep the exact one offline, where it can
-check the engine whenever something changes.
+here, and it is what makes the method of the next section possible. The engine takes it. The exact one stays offline, where it can check the
+engine whenever something changes.
 
 ## 4. The method
 
@@ -203,9 +206,9 @@ then holds for the highest value it can reach.) On G#5, C6 and D6 the pull along
 right there too. Over the whole piano that makes 840 partials along, against 22,998 across. From D#6 up the tension is the same all along the
 string, as in ADR-0006. Its rise still pulls the bridge along the string, by up to 144 N on C7, against 47 up, at 6 m/s.
 
-ADR-0005 (its Q3) left it to you whether the treble's motion along the string should make smaller time steps than one a sample. I recommend
-that it does not (Q8). With twice the steps the pull along between 4 and 8 kHz would be off by 0.8 dB on those keys instead of 1.3, and
-nothing below 4 kHz would change by more than 0.3 dB.
+ADR-0005 (its Q3) left it to you whether the treble's motion along the string should make smaller time steps than one a sample. It does not
+(Q8). With twice the steps the pull along between 4 and 8 kHz would be off by 0.8 dB on those keys instead of 1.3, and nothing below 4 kHz
+would change by more than 0.3 dB.
 
 ADR-0005 left one more thing open: the bridge moves the string's end, and its static anchor, a corrected mass, can then make the end's own
 share of the energy negative. That does not happen if the mass stays as it is and each of the two places where a partial along the string is
@@ -318,8 +321,11 @@ between 2 and 4 kHz, 1.3 on C3 between 4 and 8, and at most 0.5 elsewhere below 
 The bridge's height is a placeholder in ADR-0002 (its top is 30 mm above the board's middle in the treble and 55 in the bass, from secondary
 sources), and the board there has no bridge that stiffens it. And a real string does not end at the bridge. It runs on to the hitch pin, and
 that short silent end is stiffer still. The engine's strings do not have it (roadmap 5.4). With a guess at its length for every string (5 to
-25 cm), single low bands move by up to 9 dB once more (C3, below 250 Hz). So these numbers are the right size, not more. Milestone 10's
-computed body and strings with their ends replace them. Until then nothing new has to be guessed.
+25 cm), single low bands move by up to 9 dB once more (C3, below 250 Hz). And a first look at a computed body (ADR-0010's draft) shows how far
+off the placeholder can be. Held by all the strings, that body's top gives way along them by 1 to 5 dB more than ours at A0's place, by 1 to
+10 less at E1's and C2's, and by up to 17 more at C3's to C6's, depending on the octave. So these numbers say how large the effect is, not
+where it falls. The third direction takes its numbers from ADR-0010's computed body as soon as that table exists, and from the placeholder
+height only until then; the strings' silent ends come at milestone 10. Nothing new has to be guessed meanwhile.
 
 **On the full board** (ADR-0004) the bridge has two rows per string, 468. Offline each string gets a third one, 702 in all, as the roadmap has
 it. The live version of that board (ADR-0012) has to find room for them; until it does, it plays with ADR-0006's strings.
@@ -396,8 +402,8 @@ of 20.8:
 One key does not get faster with more threads, because it is one piece of work (5). Offline none of this matters: a second of ten loud notes
 takes 1.1 seconds more on one core. Whether such a chord fits live depends on savings that are not built yet.
 
-What section 4.6's settings save, for the ten loud notes on four threads, 7.3 µs as proposed: with a tolerance of $10^{-9}$ they take 4.7.
-With the cut-offs at 8 and 4 kHz they take 5.7, with 4 and 2 kHz 3.8. With motion along only up to B3 they take 5.6, only up to G2 4.4.
+What section 4.6's settings save, for the ten loud notes on four threads, 7.3 µs as planned: with a tolerance of $10^{-9}$ they take 4.7. With
+the cut-offs at 8 and 4 kHz they take 5.7, with 4 and 2 kHz 3.8. With motion along only up to B3 they take 5.6, only up to G2 4.4.
 
 ## 10. Tests
 
@@ -431,9 +437,10 @@ After ADR-0006's branches, at the end of milestone 4:
 At milestone 7 the drumheads take one tension first (ADR-0006), and shapes if the glide of hard hits asks for them. At milestone 8 the spike
 runs on branch 2's kernel, with tables of products instead of the cosines.
 
-## 12. The text to approve
+## 12. The text for DESIGN.md
 
-**DESIGN.md, "Global nonlinearities (per resonator)",** after ADR-0006's item on the stretch:
+Approved on 2026-12-23; DESIGN.md has it since this ADR was merged. **DESIGN.md, "Global nonlinearities (per resonator)",** after ADR-0006's
+item on the stretch:
 
 > - Uneven stretch of strings (every sample, ADR-0009). V = (EA - T0) L (p\_0^2 / 2 + b\_0 p\_0 + 1/2 sum (p\_k^2 / 2 + b\_k p\_k)), without
 >   the cap, on every string. p\_0 is half the mean squared slope of all partials (S / L), b\_0 the stretch of the string's end along itself,
@@ -463,14 +470,15 @@ m'\_n" half a sentence that points here):
 
 **"Bridge and soundboard":** in the item on the bridge end, "with two axes: vertical, and horizontal along the string's $\hat h$" becomes
 "with three axes: vertical, horizontal across the string (h), and along the string", with the sentence "The motion along is the bridge's
-height times the board's slope in the string's direction until the FEM body (M10) gives it (ADR-0009). Every string holds it there with its
-stiffness EA / L, struck or not." In the item on the host system, "two rows per string (468 for 234 strings …)" becomes "three rows per string
-(702 …)", and a sentence is added: "The simplified board has three rows for each of its 16 segments, 48."
+height times the board's slope in the string's direction until the computed body's table (ADR-0010) gives it (ADR-0009). Every string holds it
+there with its stiffness EA / L, struck or not." In the item on the host system, "two rows per string (468 for 234 strings …)" becomes "three
+rows per string (702 for 234 strings …)", followed by "that of the simplified board three for each of its 16 segments, 48", and a sentence is
+added: "The live board has no row for the motion along the strings yet and plays with ADR-0006's strings until it has (ADR-0009)."
 
 **"Cymbals":** the item on the nonlinear core begins "The core of ADR-0009 with von Karman's coupling among the lowest …". **Table of
 milestones:** M4's row adds "strings that move along themselves (ADR-0009)", its definition of done "ADR-0009's tests pass"; M10's row loses
-"phantom partials". **Tests:** T2, T3, T4 and T21 as section 10 words them, the three new rows with the next free numbers, and in T22's clause
-on the strings' motion along the ratio of section 10 and "(M4, ADR-0009)" for "(M8)".
+"phantom partials". **Tests:** T2, T3, T4 and T21 as section 10 words them, the three new rows as T28 to T30, and in T22's clause on the
+strings' motion along the ratio of section 10 and "(M4, ADR-0009)" for "(M8)".
 
 **Notes in older ADRs,** each one sentence that points here: ADR-0002 4.1 (the third direction) · ADR-0005 4.5 and Q3 (a factor for each
 place; no small steps for the motion along) · ADR-0006 2.4 (no cap), 6 ($c$ is the wire's own), 2.8 (what is booked, and densities anew) and 8
@@ -482,16 +490,18 @@ place; no small steps for the motion along) · ADR-0006 2.4 (no cap), 6 ($c$ is 
   measured the sum of the two tones, in proportion to the product of their powers. They think the wood's share may be as large as the
   strings', or larger. They went no higher than 150 Hz, so this says nothing about the region above 400 Hz, where the strings' own are
   strongest. A later abstract of the same group puts the strings' share well below the rest. No law for the wood is known, so none is
-  proposed. The recorded Steinway leaves room for it on the lowest key, where 12 dB are missing, and hardly any on C2 from 1 to 2 kHz.
-- **Too much metal above 2 kHz,** by 14 to 17 dB on C2 and C3 against that recording. I have not found the reason. The bridge's own weight,
-  which the simplified board leaves out, moves these tones by 2 dB at most. Greater losses along the strings take the lower tones down as
-  well. A bridge that passes on an eighth of the pull above 2 kHz takes 3 to 10 dB off, which is not enough either (`n27_bridge.py`,
-  `n28_losses.py`, `n29_highs.py`). A slower hammer makes them weaker too, on C3 by 12 dB at 2 m/s, and how fast the recorded hammers were
-  nobody knows. So what the table in 6.2 adds above 2 kHz is probably too much, and milestone 10 has to fit it.
-- **The bridge's answer along the strings** (6): the right size, not more, until milestone 10 computes the body. The prototype adds to that:
-  it takes the losses of the board and the strings that hold it one by one. Between 1 and 8 kHz that makes the top's give along the strings up
-  to 0.6 dB too small, and what is heard of a pull along up to 1.8 dB too loud. So the gains in the table of 6.2 are that much too large at
-  worst. The engine will not have that error, because it solves the third row with the others.
+  proposed. The recorded Steinway leaves room for it on its lowest note, a B flat, whose tones lie only 2 dB under the strongest overtone
+  between 0.7 and 1.6 kHz. Those of our A0 lie 14 under it at 6 m/s and 23 at 2. (Our lowest strings are not a grand's yet either: they are
+  too supple.)
+- **Too much metal on C2 from 2 to 3 kHz,** by 16 dB against that recording. I have not found the reason. The bridge's own weight, which the
+  simplified board leaves out, moves these tones by 2 dB at most. Greater losses along the strings take the lower tones down as well. A bridge
+  that passes on an eighth of the pull above 2 kHz takes 3 to 10 dB off (`n27_bridge.py`, `n28_losses.py`, `n29_highs.py`). The first computed
+  body makes it no better, and on C3 it is 9 dB too strong where the simplified board is right (`n30_body.py`). So what the table in 6.2 adds
+  to the bass above 2 kHz may be too much, and milestone 10 has to fit it.
+- **The bridge's answer along the strings** (6): a placeholder until ADR-0010's table exists. The prototype adds to that: it takes the losses
+  of the board and the strings that hold it one by one. Between 1 and 8 kHz that makes the top's give along the strings up to 0.6 dB too
+  small, and what is heard of a pull along up to 1.8 dB too loud. So the gains in the table of 6.2 are that much too large at worst. The
+  engine will not have that error, because it solves the third row with the others.
 - **Strings that slip.** The first wave along C4 pulls with 47 N, 7% of its tension. Whether the string then slips over its bridge pins nobody
   has measured. If it does, the first edge is softer than here.
 - **Losses along the string.** I have found no measurement. I took over what ADR-0006 has for the motion across: the steel's own loss (a loss
@@ -507,7 +517,7 @@ place; no small steps for the motion along) · ADR-0006 2.4 (no cap), 6 ($c$ is 
 ## Recordings
 
 In `artifacts/adr0009/audio/`, each file the same note twice, first with ADR-0006's strings and a bridge that is held along them, then with
-everything proposed here. One key on the whole soundboard, two microphones at 2.5 m, no room or case noise, the same gain for both.
+everything in this ADR. One key on the whole soundboard, two microphones at 2.5 m, no room or case noise, the same gain for both.
 
 - `A0_ff_along.wav`, and the same for E1, C2, G2, C3, C4 and C5: 6 m/s. The metal is in the bass. On C4 and C5 the motion along is hardly
   heard; what differs there comes from the bridge's third row, up to 3 dB in single bands at the start and on C4 up to 7 later.
@@ -515,9 +525,10 @@ everything proposed here. One key on the whole soundboard, two microphones at 2.
 - The disc of section 8, struck softly to hard, with and without the nonlinearity: `plate_3_core.wav`, `plate_3_linear.wav`, and the same for
   30, 150 and 500 g·m/s.
 
-## 14. The questions
+## 14. The questions and your answers
 
-Q1, Q2, Q3 and Q8 wait for you. Q4, Q5, Q7 and Q9 change nothing one could hear and were settled on 2026-12-23, each with (a).
+You answered Q1, Q2, Q3 and Q8 with (a) on 2026-12-23. Q4, Q5, Q7 and Q9 change nothing one could hear and were settled the same day, each
+with (a).
 
 **Q1. Shall strings move along themselves, with the full coupling and exact books?** (a) Yes, *recommended*: A0 to D6 get 840 partials along
 their length; the uneven tension acts back on the partials; every step's energy closes to $10^{-10}$. It adds a line to the mode
@@ -530,8 +541,9 @@ milestones, and the piano is what you play. (b) At milestone 8, together with th
 
 **Q3. Shall the bridge get a third row now?** (a) Yes, *recommended*, one per segment on the simplified board and one per string on the full
 one, with the bridge heights ADR-0002 already uses. All strings then hold the bridge as they do in a real piano, and every note's low bands
-move by a few decibels. (b) Let the strings pull along only through the small angle at which they press on the bridge, until milestone 10 has
-a computed bridge. That is certain but a sixtieth of the pull, and nearly all of the effect is lost.
+move by a few decibels. The computed body's numbers (ADR-0010) replace those heights as soon as its table exists. (b) Let the strings pull
+along only through the small angle at which they press on the bridge, until milestone 10 has a computed bridge. That is certain but a sixtieth
+of the pull, and nearly all of the effect is lost.
 
 **Q4. Which formula?** (a) The short one in the engine, the exact root offline as the judge, *recommended*: they differ by at most 0.02 cent
 and, up to 8 kHz, 0.12 dB on eight keys, and only the short one allows shapes. (b) The exact root in the engine (the roadmap's wish): it would
@@ -540,8 +552,8 @@ have to be summed over points along the string, at several times the cost.
 **Q5. Shall milestone 8 try cymbals with this method?** (a) Yes, *recommended*. The plan for the spike stays: it is compared by ear with the
 simple cymbal, and T16 decides. (b) Leave milestone 8 to choose its method.
 
-**Q6** asked whether to measure first how much of these tones the wood makes. It fell away on 2026-12-23: a recorded grand has them about as
-strong as our strings make them where it matters most (2).
+**Q6** asked whether to measure first how much of these tones the wood makes. It fell away on 2026-12-23. A recorded grand now says how much
+of them sounds in all (2), though not who makes it, and nothing here depends on the answer.
 
 **Q7. Shall the plan carry section 4.6's settings for live playing?** (a) Yes, off by default, *recommended*. (b) No: live and offline always
 compute the same.

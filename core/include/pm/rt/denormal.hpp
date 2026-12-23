@@ -6,9 +6,10 @@
 //            thread that creates it flush denormals to zero for the guard's lifetime.
 // INVARIANT: read_fp_control and write_fp_control touch the calling thread's register only, and a
 //            value read and written back reads back the same; fp_control_copy() is the register
-//            without its status flags (x86's six sticky exception flags; none elsewhere); a
-//            DenormalGuard sets the flush bits while it lives and restores the register it read
-//            when it ends; where the build knows no register, all of it does nothing.
+//            without its status flags (x86's six sticky exception flags, and the Cortex-M's condition
+//            and exception flags; none on AArch64); a DenormalGuard sets the flush bits while it lives and
+//            restores the register it read when it ends; where the build knows no register, all of it does
+//            nothing.
 // ENFORCED:  test: test_rt.cpp's "denormal guard flushes subnormal results", "the floating-point
 //            control register round-trips, and FTZ is set and restored through it" and "a job's copy
 //            of the control state keeps the control bits and drops the status flags";
@@ -44,8 +45,10 @@
 // flags that record exceptions (invalid, denormal, divide by zero, overflow, underflow, inexact:
 // bits 0-5). They are the caller's history, not its control state: the copy leaves them out, and a
 // worker compares its own register with the copy without them. FPCR holds control bits only
-// (AArch64 keeps the flags in FPSR); the Cortex-M's FPSCR holds flags, but a job there has one
-// participant (ADR-0003 5.7), so no copy leaves the caller's thread.
+// (AArch64 keeps the flags in FPSR). The Cortex-M's FPSCR holds flags too, the last comparison's
+// among them: a job there has one participant (ADR-0003 5.7), so no copy leaves the caller's
+// thread, but a Cluster compares the copies of two steps to see whether the thread's mode changed
+// (cluster_live.hpp).
 //
 // Not here: when a worker loads and restores the copy (job.hpp, enter_fp and leave_fp).
 
@@ -113,12 +116,14 @@ inline void write_fp_control(std::uint64_t v) noexcept {
 // The control state a job carries to its workers
 // ===========================================================================================================
 
-/// The register's status bits, which a copy for another thread leaves out: on x86 MXCSR's six
-/// sticky exception flags (IE, DE, ZE, OE, UE and PE, bits 0-5). None elsewhere: FPCR holds
-/// control bits only (AArch64 keeps the flags in FPSR), and on the Cortex-M, whose FPSCR holds
-/// flags, a job has one participant (ADR-0003 5.7), so no copy leaves the caller's thread.
+/// The register's status bits, which a copy leaves out: on x86 MXCSR's six sticky exception flags
+/// (IE, DE, ZE, OE, UE and PE, bits 0-5); on the Cortex-M FPSCR's condition flags (N, Z, C, V and QC,
+/// bits 27-31) and sticky exception flags (IOC, DZC, OFC, UFC and IXC, bits 0-4, and IDC, bit 7).
+/// None on AArch64, whose FPCR holds control bits only (the flags are in FPSR).
 #if defined(PM_DENORMAL_X86)
 inline constexpr std::uint64_t kFpStatusFlags = 0x3F;
+#elif defined(PM_DENORMAL_ARM32)
+inline constexpr std::uint64_t kFpStatusFlags = 0xF800009F;
 #else
 inline constexpr std::uint64_t kFpStatusFlags = 0;
 #endif
