@@ -9,8 +9,6 @@ from __future__ import annotations
 import copy
 import json
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -317,6 +315,7 @@ GOOD = {
             ON,
             {"time_s": 1.0, "type": "note_on", "note": 60, "velocity": 0},  # a release
             {"time_s": 1.0, "type": "note_off", "note": 62, "velocity": 30, "channel": 3},
+            {"time_s": 1.0, "type": "note_off", "note": 63},  # at MIDI's default, 64
             {"time_s": 1.0, "type": "note_on", "note": 5, "velocity": 100},  # ignored
             {**CC, "controller": 120, "value": 0},
             {**CC, "controller": 121, "value": 0},
@@ -344,6 +343,9 @@ BAD = {
         "events", [{"time_s": 0, "type": "note_on", "velocity": 9}]
     ),
     "piano note_off without note": _with("events", [{"time_s": 0, "type": "note_off"}]),
+    "piano note_on without velocity": _with(
+        "events", [{"time_s": 0, "type": "note_on", "note": 60}]
+    ),
     "piano speed_mps": _with("events", [{**ON, "speed_mps": 2.0}]),
     "control without controller": _with("events", [{"time_s": 0, "type": "control", "value": 1}]),
     "control without value": _with("events", [{"time_s": 0, "type": "control", "controller": 64}]),
@@ -399,6 +401,7 @@ BAD = {
     "sostenuto mode": _with("assembly.pedals.sostenuto.mode", "both"),
     "catch lift 0": _with("assembly.pedals.sostenuto.catch_lift", 0),
     "on_value 128": _with("assembly.pedals.sostenuto.on_value", 128),
+    "on_value 0": _with("assembly.pedals.una_corda.on_value", 0),  # down for ever
     "sostenuto release velocity 128": _with("assembly.pedals.sostenuto.release_velocity", 128),
     "felt 0": _with("assembly.pedals.una_corda.felt_scale", 0),
     "felt 1.5": _with("assembly.pedals.una_corda.felt_scale", 1.5),
@@ -500,19 +503,3 @@ def test_only_the_notes_own_key_names_it(key: str) -> None:
     jsonschema = pytest.importorskip("jsonschema")
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(scene, S.load_schema())
-
-
-def test_pmrender_refuses_a_piano_scene_until_the_engine_has_one(tmp_path: Path) -> None:
-    """A valid piano scene is a usage error (exit 2, nothing written) until steps A5 and A7
-    build and bind the piano; it was a traceback for any assembly without a renderer."""
-    out = tmp_path / "p.wav"
-    scene = str(REPO / "scenes" / "piano.json")
-    proc = subprocess.run(
-        [sys.executable, "-m", "pmtools.render.cli", scene, "--out", str(out)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 2, proc.stderr
-    assert "cannot render a piano yet" in proc.stderr and "Traceback" not in proc.stderr
-    assert not out.exists()

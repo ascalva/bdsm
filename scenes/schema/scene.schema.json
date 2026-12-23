@@ -79,7 +79,7 @@
         {
           "if": { "properties": { "type": { "const": "piano" } } },
           "then": {
-            "description": "A grand piano (pm-scene/2; ADR-0002): the 88 keys A0-C8 (MIDI 21-108) with unisons, dampers and pedals, the two-axis bridge on the analytic orthotropic board stand-in, case noise, the high-band FDN and virtual mics. Every block and field is optional; pmtools.render.piano_scene.piano_config fills in the defaults stated here, which are those of the C++ specs (ControlSpec, BoardStandinSpec, the host parameter table) and ADR-0002's placeholders. The engine's piano comes with ADR-0002 steps A5 and A7: until then pmrender refuses a piano scene.",
+            "description": "A grand piano (pm-scene/2; ADR-0002): the 88 keys A0-C8 (MIDI 21-108) with unisons, dampers and pedals, the two-axis bridge on the analytic orthotropic board stand-in, case noise, the high-band FDN and virtual mics. Every block and field is optional; pmtools.render.piano_scene.piano_config fills in the defaults stated here, which are those of the C++ specs (ControlSpec, BoardStandinSpec, the host parameter table) and ADR-0002's placeholders. pmtools.render.piano writes them into pmcore's PianoSpec and renders it.",
             "properties": {
               "type": true,
               "precision": {
@@ -105,15 +105,23 @@
                       { "type": "integer", "minimum": 1, "maximum": 3 }
                     ],
                     "default": "table",
-                    "description": "Strings per key: \"table\" for the piano table's 1-3 (1 below F1, 2 below G2, 3 above), or one count for every key."
+                    "description": "Strings per key: \"table\" for the piano table's 1-3 (1 below F1, 2 below G2, 3 above), or one count for every key, detuned as the default piano's keys of so many strings are (detune_cents)."
                   },
                   "string": {
                     "type": "object",
-                    "description": "Overrides of every key's StringSpec fields, as a string_key scene's string (the engine checks the names)."
+                    "description": "Overrides of every key's StringSpec fields, as a string_key scene's string (the engine checks the names). Not length_m: the bridges run where the strings end, so they need lengths that differ (overrides)."
                   },
                   "hammer": {
                     "type": "object",
-                    "description": "Overrides of every key's HammerSpec fields, as a string_key scene's hammer."
+                    "description": "Overrides of every key's HammerSpec fields, as a string_key scene's hammer, but for v_min_mps and v_max_mps: a piano's are touch's."
+                  },
+                  "hammer_gap_m": {
+                    "type": "array",
+                    "items": { "type": "number", "minimum": 0, "maximum": 0.005 },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [0.0, 0.0, 0.0],
+                    "description": "How much farther each unison string hangs from the hammer than a string of gap 0 [m], for every key: the hammer meets it gap / speed later (0.1 mm at 2 m/s: 50 us). 0: every string at once."
                   },
                   "overrides": {
                     "type": "object",
@@ -130,22 +138,29 @@
                           "type": "integer",
                           "minimum": 1,
                           "maximum": 3,
-                          "description": "Strings of this key, 1-3."
+                          "description": "Strings of this key, 1-3, with the default detunes for that count."
                         },
                         "detune_cents": {
                           "type": "array",
                           "items": { "type": "number" },
                           "minItems": 3,
                           "maxItems": 3,
-                          "description": "First-partial offset of each unison string [cents] (StringKeySpec::detune_cents)."
+                          "description": "First-partial offset of each unison string, left to right [cents] (StringKeySpec::detune_cents). Default: 0 for one string; 0 and 1 for two; 1, 0 and -1 for three."
                         },
                         "string": {
                           "type": "object",
-                          "description": "Overrides of this key's StringSpec fields."
+                          "description": "Overrides of this key's StringSpec fields. length_m also moves this key's place on its bridge, and with it a little of where its neighbors land: a length far out of line with theirs is refused."
                         },
                         "hammer": {
                           "type": "object",
                           "description": "Overrides of this key's HammerSpec fields."
+                        },
+                        "hammer_gap_m": {
+                          "type": "array",
+                          "items": { "type": "number", "minimum": 0, "maximum": 0.005 },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "This key's hammer gaps [m], one per unison string (keys.hammer_gap_m)."
                         }
                       }
                     }
@@ -270,7 +285,7 @@
                       },
                       "on_value": {
                         "type": "integer",
-                        "minimum": 0,
+                        "minimum": 1,
                         "maximum": 127,
                         "default": 64,
                         "description": "On while the value is at least this (MIDI 1.0: 64)."
@@ -311,7 +326,7 @@
                       },
                       "on_value": {
                         "type": "integer",
-                        "minimum": 0,
+                        "minimum": 1,
                         "maximum": 127,
                         "default": 64,
                         "description": "On while the value is at least this (MIDI 1.0: 64)."
@@ -519,7 +534,7 @@
                       "type": "number",
                       "not": { "const": 0 },
                       "default": 2.5,
-                      "description": "Distance from the plate's plane [m], not 0; a mic at -z hears the negative of one at z."
+                      "description": "Distance from the plate's plane [m], not 0; a mic at -z hears the board's sound with the sign turned (the case's stays)."
                     }
                   }
                 },
@@ -527,7 +542,7 @@
                   { "dx_m": 0.35, "dy_m": -0.4, "z_m": 2.5 },
                   { "dx_m": 0.05, "dy_m": 0.45, "z_m": 2.5 }
                 ],
-                "description": "Virtual mics on the board's radiation (B22, BoardStandinSpec::mics, at most 4). The default pair is the stand-in's placeholder, 2.5 m under the board."
+                "description": "Virtual mics on the board's radiation (B22, BoardStandinSpec::mics, at most 4). The first is the left channel, the second the right (one alone is both); a third and a fourth are accepted and not heard yet. The default pair is the stand-in's placeholder, 2.5 m under the board."
               },
               "case": {
                 "type": "object",
@@ -549,7 +564,7 @@
                   "modes": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 1024,
+                    "maximum": 256,
                     "default": 64,
                     "description": "Modes of the case bank."
                   },
@@ -567,13 +582,15 @@
                   },
                   "loss_factor_min": {
                     "type": "number",
-                    "minimum": 0,
+                    "exclusiveMinimum": 0,
+                    "maximum": 1.0,
                     "default": 0.02,
                     "description": "Smallest loss factor of the case modes, at most loss_factor_max."
                   },
                   "loss_factor_max": {
                     "type": "number",
-                    "minimum": 0,
+                    "exclusiveMinimum": 0,
+                    "maximum": 1.0,
                     "default": 0.05,
                     "description": "Largest loss factor of the case modes."
                   },
@@ -596,13 +613,13 @@
                   "pedal_lyre": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Impacts of the pedals on the lyre at CC64 edges."
+                    "description": "Impacts of the three pedals on the lyre as they reach an end of their travel (CC64, 66 and 67 by default)."
                   }
                 }
               },
               "fdn": {
                 "type": "object",
-                "description": "The board's high band above its modal bank (B21, ADR-0002 5.7): a 16-line feedback delay network with the board's modal density and loss, driven by the bridge's high-band elements, one way.",
+                "description": "The board's high band above its modal bank (B21, ADR-0002 5.7): a 32-line feedback delay network with the board's modal density and loss, driven by the bridge's high-band elements, one way.",
                 "additionalProperties": false,
                 "properties": {
                   "enabled": {
@@ -634,7 +651,7 @@
                   "enabled": {
                     "type": "boolean",
                     "default": true,
-                    "description": "false: every string stays awake (T-S6 compares the two)."
+                    "description": "false: every string stays awake (T-S6 compares the two). Until string sleep is built every string stays awake either way: the same sound, only slower."
                   }
                 }
               }
@@ -655,7 +672,12 @@
           "time_s": { "type": "number", "minimum": 0 },
           "type": { "enum": ["note_on", "note_off", "strike", "control"] },
           "note": { "type": "integer", "minimum": 0, "maximum": 127 },
-          "velocity": { "type": "integer", "minimum": 0, "maximum": 127 },
+          "velocity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "note_on: 1-127; 0 is a release (velocity 64), as in MIDI. note_off: the release velocity, a piano's dampers falling faster the higher it is (default 64, MIDI's)."
+          },
           "speed_mps": {
             "type": "number",
             "exclusiveMinimum": 0,
@@ -753,7 +775,14 @@
                 "properties": { "type": { "enum": ["note_on", "note_off"] } },
                 "required": ["type"]
               },
-              "then": { "required": ["note"] }
+              "then": { "required": ["note"] },
+              "allOf": [
+                {
+                  "description": "A note_on without a velocity would be a release, so it must say.",
+                  "if": { "properties": { "type": { "const": "note_on" } }, "required": ["type"] },
+                  "then": { "required": ["velocity"] }
+                }
+              ]
             }
           }
         }

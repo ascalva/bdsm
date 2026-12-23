@@ -1,42 +1,58 @@
 #pragma once
-// Safety limiter: the last stage of every engine output (DESIGN.md, "Conditioning and safety":
-// "Output: safety limiter, transparent below -1 dBFS" and "No FFT or lookahead anywhere in the
-// audio path"; ADR-0002 question 9 (a), spec map B22). The engine facade runs it on both
-// outputs after the instrument renders (pm/engine/engine.hpp), so the plugin and every render
-// through the facade get it.
+// -- Output / SafetyLimiter: the last stage of every output, transparent until something is too loud --------
+// OBJECT:    SafetyLimiter, a fixed curve that an output's float samples go through on their way out: the
+//            identity up to a knee (-1 dBFS), then a smooth bend towards a ceiling (0 dBFS) that no sample
+//            passes. LimiterConfig, the knee and the ceiling; LimiterStats, what it has had to do.
+// INVARIANT: a sample at or below the knee comes out unchanged, bit for bit; every output is finite and
+//            within the ceiling, whatever the input, inf and NaN included; the curve never falls, treats
+//            both signs alike and never makes a sample louder; a sample's output depends on that sample
+//            alone, so there is no latency and no dependence on block sizes; nothing allocates or locks.
+// ENFORCED:  test: test_safety_limiter.cpp's six cases: "I8 the limiter passes every sample at or below -1
+//            dBFS unchanged, bit for bit" (every float from half the knee up), "I8 the limiter is monotonic
+//            and odd, never louder than its input, and reaches the ceiling" (every float from the knee to
+//            +48 dBFS) and the four after it; test_engine.cpp's "I8 B24 with the safety limiter engaged the
+//            output still does not depend on the block split"; test_realtime.cpp (no allocation); static:
+//            PM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
+// SEE:       engine.hpp (the facade runs one limiter over both outputs, after the instrument); DESIGN.md,
+//            "Conditioning and safety"; ADR-0002, question 9 (why it was built early); fp.hpp (fmadd).
 //
-// A memoryless curve, applied to each sample of each channel on its own. With the knee k and
-// the ceiling c as amplitudes (defaults -1 dBFS and 0 dBFS, 0 dBFS = 1) and w = c - k:
+// Everything before this stage is physics, and physics has no ceiling: a hard chord, a resonance driven by a
+// sidechain or a mistake in a new model can ask for more than a converter can play, or for a number that is
+// no number. This stage is what stands between that and a loudspeaker. Below the knee it does nothing.
 //
-//   |x| <= k:  y = x, bit for bit (the sample is not written);
-//   |x| >  k:  y = sign(x) (k + w s(u)),  u = (|x| - k) / w,  s(u) = u / sqrt(1 + u^2).
+// Levels are in dBFS, decibels against full scale: 0 dBFS is amplitude 1, the largest a converter plays, and
+// an amplitude a is at 20 log10(a) dBFS. With the knee k and the ceiling c as amplitudes and w = c - k:
 //
-// s(0) = 0, s'(0) = 1 and s''(0) = 0, so the curve leaves the identity at the knee with the
-// same value, slope and curvature; s rises strictly towards 1, so |y| < c for every finite x,
-// and |y| <= |x|. Levels with the default knee and ceiling:
+//   |x| <= k:  y = x                       (the sample is not even written)
+//   |x| >  k:  y = sign(x) (k + w s(u))    u = (|x| - k) / w,  s(u) = u / sqrt(1 + u^2)
+//
+// s leaves the origin with slope 1 and no curvature (s(0) = 0, s'(0) = 1, s''(0) = 0), so the bend meets the
+// identity at the knee in value, slope and curvature: nothing is heard to begin there. And s rises towards 1
+// without reaching it, so the output rises towards the ceiling, and |y| <= |x|. With the defaults:
 //
 //   in  (dBFS)   -0.99   -0.9    -0.5     0     +1     +3     +6    +12   +43.4 and up
 //   out (dBFS)   -0.99   -0.900  -0.549  -0.281 -0.091 -0.020 -0.005 -0.001     0
 //
-// Non-finite input: +-inf gives +-c (the curve's limit) and NaN gives 0, so every output is
-// finite and within [-c, c]. The statistics count both.
+// (from +43.4 dBFS on the output, rounded to float, is the ceiling itself). An infinity gives the ceiling
+// with its sign, the curve's limit; NaN gives 0. The statistics count both.
 //
-// Stereo linking: none. DESIGN.md asks for transparency below -1 dBFS and no lookahead
-// (L282-L283), and its outputs are stereo plus per-mic and per-drum outs (L237, L367). A curve
-// per channel leaves every sample at or below the knee untouched whatever the other channels
-// carry; a linked gain would change a quiet channel whenever another went over. Linking keeps
-// the image steady while a shared gain recovers after a peak; this curve holds no gain, so it
-// changes only the over samples themselves, and it serves any number of outputs without link
-// groups.
+// Why a curve on each sample and not a gain that follows the peaks, as most limiters are. A gain must see a
+// peak coming, which takes lookahead, and DESIGN.md allows none; or it comes late and lets the first samples
+// through; and as it recovers it changes the level of music that was never too loud. This curve changes the
+// samples over the knee and no others. The price is distortion on those: right for a safety stage, wrong for
+// a loudness effect.
 //
-// Arithmetic: the curve runs in double (one fused or unfused multiply-add, a square root and a
-// division: see pm/fp.hpp) and is rounded to float once, then clamped to the ceiling, which
-// keeps the bound in any rounding mode. The statistics are the only state: a sample's output
-// depends on that sample alone, so any block split gives the same output, bit for bit, and
-// there is no latency.
+// Why the channels are not linked. Linking keeps a stereo image steady while a shared gain recovers. This
+// curve holds no gain, and a shared one would turn a quiet channel down whenever the other went over. Each
+// channel on its own leaves every sample at or below the knee untouched whatever the other carries, and that
+// serves any number of outputs.
 //
-// Real time: limit(), curve(), process() and reset_stats() are PM_NONBLOCKING and allocate
-// nothing. configure() runs off the audio thread, never during process().
+// Arithmetic. The samples are float, the hosts' format (engine.hpp). The curve runs in double (six
+// operations, a square root and a division among them), is rounded to float once and then clamped to the
+// ceiling, so the bound holds in any rounding mode.
+//
+// Not here: the soft limiter that DESIGN.md puts on an input, and its energy monitor, which turns up the
+// damping of the model instead of bending its output.
 
 #include <cmath>
 #include <cstdint>
@@ -47,45 +63,60 @@
 
 namespace pm::output {
 
-/// The safety limiter's knee and ceiling, in dBFS (0 dBFS is amplitude 1).
+// ===========================================================================================================
+// What it is told, and what it reports
+// ===========================================================================================================
+
+/// The safety limiter's knee and ceiling, in dBFS (0 dBFS is amplitude 1). A plain value.
 struct LimiterConfig {
-  static constexpr double kMinDbfs = -60.0;  ///< lowest knee or ceiling configure() takes
+  static constexpr double kMinDbfs = -60.0;  ///< lowest knee or ceiling configure() takes [dBFS]
 
-  double knee_dbfs = -1.0;    ///< every sample at or below this level passes unchanged
-  double ceiling_dbfs = 0.0;  ///< no output sample exceeds it
+  double knee_dbfs = -1.0;    ///< every sample at or below this level passes unchanged [dBFS]
+  double ceiling_dbfs = 0.0;  ///< no output sample exceeds this level [dBFS]
 
-  /// Finite, kMinDbfs <= knee_dbfs < ceiling_dbfs <= 0.
+  /// Whether both are numbers with kMinDbfs <= knee_dbfs < ceiling_dbfs <= 0.
   [[nodiscard]] constexpr bool valid() const noexcept {
     // The comparisons are false for NaN, and an infinity fails the range.
     return knee_dbfs >= kMinDbfs && knee_dbfs < ceiling_dbfs && ceiling_dbfs <= 0.0;
   }
 };
 
-/// What the limiter has seen since construction or reset_stats().
+/// What the limiter has seen since construction or reset_stats(): whether an output was ever too loud, and by
+/// how much. A plain value, written by process(): read it on the same thread, or between blocks.
 struct LimiterStats {
   std::uint64_t over_knee = 0;  ///< samples above the knee, the non-finite ones included
   std::uint64_t nonfinite = 0;  ///< +-inf samples (now +-ceiling) and NaN samples (now 0)
-  /// Largest |x| over the knee (NaN aside; inf after an inf), 0 if none: the input's peak
-  /// whenever over_knee > 0. With over_knee == 0 the output is the input, so its peak is the
-  /// output's.
+  /// Largest |x| over the knee (NaN aside; inf after an inf), 0 if none. Above 0 it is the input's peak. At 0
+  /// no sample but a NaN was changed, so the input's peak (NaN aside) is the output's.
   float peak_over = 0.0F;
 };
 
+// ===========================================================================================================
+// The limiter
+// ===========================================================================================================
+
+/// The limiter (the overview above). One object can serve several channels, a process() call for each, as the
+/// engine's serves both outputs: the curve has no memory, and only the statistics run over all of them.
+/// configure() off the audio thread, never while process() runs; everything else is real-time safe. Its
+/// statistics are its only state that a sample changes. It owns no memory outside itself.
 class SafetyLimiter {
  public:
-  /// The default knee (-1 dBFS) and ceiling (0 dBFS).
+  // -- Configuration, off the audio thread ------------------------------------------------------------------
+
+  /// With the default knee (-1 dBFS) and ceiling (0 dBFS).
   SafetyLimiter() noexcept { (void)configure(LimiterConfig{}); }
 
-  /// Off the audio thread, never during process(). Sets the knee to the float nearest
-  /// 10^(knee_dbfs / 20) and the ceiling to the largest float at or below 10^(ceiling_dbfs / 20).
-  /// An invalid config (LimiterConfig::valid(), or a knee that rounds onto the ceiling) returns
-  /// invalid_argument and changes nothing. The statistics stay.
+  /// Set the knee to the float nearest 10^(knee_dbfs / 20) and the ceiling to the largest float at or below
+  /// 10^(ceiling_dbfs / 20). An invalid config (LimiterConfig::valid(), or a knee that rounds onto the
+  /// ceiling) returns invalid_argument and changes nothing. The statistics stay. Off the audio thread, never
+  /// during process().
   Status configure(const LimiterConfig& cfg) noexcept {
     if (!cfg.valid()) return Status::invalid_argument;
     const double knee = std::pow(10.0, cfg.knee_dbfs / 20.0);
     const double ceiling = std::pow(10.0, cfg.ceiling_dbfs / 20.0);
     const auto knee_f = static_cast<float>(knee);
     auto ceiling_f = static_cast<float>(ceiling);
+    // Rounding to float must not lift the ceiling over the level that was asked for.
     if (static_cast<double>(ceiling_f) > ceiling) ceiling_f = std::nextafter(ceiling_f, 0.0F);
     if (!(knee_f > 0.0F && knee_f < ceiling_f)) return Status::invalid_argument;
     cfg_ = cfg;
@@ -97,18 +128,22 @@ class SafetyLimiter {
     return Status::ok;
   }
 
+  /// The configuration in use.
   [[nodiscard]] const LimiterConfig& config() const noexcept { return cfg_; }
   /// The knee as an amplitude: every |x| <= knee() passes unchanged.
   [[nodiscard]] float knee() const noexcept { return knee_; }
   /// The ceiling as an amplitude: every output has |y| <= ceiling().
   [[nodiscard]] float ceiling() const noexcept { return ceiling_; }
 
+  // -- Per sample and per block, on the audio thread --------------------------------------------------------
+
   /// One sample through the limiter, without statistics.
   [[nodiscard]] float limit(float x) const noexcept PM_NONBLOCKING {
     return std::fabs(x) <= knee_ ? x : over(x);  // NaN fails the comparison
   }
 
-  /// The curve before rounding, for a finite magnitude a >= 0: a itself at or below the knee.
+  /// The curve before it is rounded to float, for the magnitude a >= 0 of a finite float: a itself at or
+  /// below the knee. (Past about 1e154 a double's v^2 overflows and the result drops to the knee.)
   [[nodiscard]] double curve(double a) const noexcept PM_NONBLOCKING {
     if (!(a > k_)) return a;
     const double v = a - k_;
@@ -116,15 +151,17 @@ class SafetyLimiter {
     return k_ + (w_ * v) / std::sqrt(fmadd(v, v, w2_));
   }
 
-  /// n samples in place (nothing for a null x or n <= 0); the statistics accumulate.
+  /// n samples of one channel in place (nothing for a null x or n <= 0); the statistics accumulate. A block
+  /// with nothing over the knee costs one pass over its samples and is not written.
   void process(float* x, int n) noexcept PM_NONBLOCKING {
     if (x == nullptr || n <= 0) return;
-    // One pass counts the samples above the knee (NaN counts). It has no loop-carried chain
-    // but the count, so it vectorizes, and a block with none ends here, untouched.
+    // 1. Count the samples above the knee (NaN counts: it fails the comparison). Nothing but the count goes
+    // from one pass of the loop to the next, so it can vectorize, and an ordinary block ends here, untouched.
     const float knee = knee_;
     int over_n = 0;
     for (int i = 0; i < n; ++i) over_n += std::fabs(x[i]) <= knee ? 0 : 1;
     if (over_n == 0) return;
+    // 2. Bend those samples, and note them.
     std::uint64_t nonfinite = 0;
     float peak = stats_.peak_over;
     for (int i = 0; i < n; ++i) {
@@ -139,25 +176,30 @@ class SafetyLimiter {
     stats_.peak_over = peak;
   }
 
+  // -- Statistics -------------------------------------------------------------------------------------------
+
+  /// What it has seen since construction or reset_stats().
   [[nodiscard]] const LimiterStats& stats() const noexcept { return stats_; }
+  /// Start counting again.
   void reset_stats() noexcept PM_NONBLOCKING { stats_ = LimiterStats{}; }
 
  private:
-  /// A sample above the knee, or NaN.
+  /// The output for a sample above the knee, or for NaN.
   [[nodiscard]] float over(float x) const noexcept PM_NONBLOCKING {
     if (std::isnan(x)) return 0.0F;
     if (std::isinf(x)) return std::copysign(ceiling_, x);
     const auto y = static_cast<float>(curve(static_cast<double>(std::fabs(x))));
+    // Rounding to nearest cannot take a value past the ceiling. The clamp is for the other rounding modes.
     return std::copysign(y < ceiling_ ? y : ceiling_, x);
   }
 
-  LimiterConfig cfg_{};
-  float knee_ = 0.0F;
-  float ceiling_ = 0.0F;
-  double k_ = 0.0;   ///< knee_
-  double w_ = 0.0;   ///< ceiling_ - knee_
-  double w2_ = 0.0;  ///< w_ squared
-  LimiterStats stats_{};
+  LimiterConfig cfg_{};   ///< the configuration in use
+  float knee_ = 0.0F;     ///< the knee as an amplitude
+  float ceiling_ = 0.0F;  ///< the ceiling as an amplitude
+  double k_ = 0.0;        ///< knee_ in double
+  double w_ = 0.0;        ///< the bend's height: ceiling_ - knee_
+  double w2_ = 0.0;       ///< w_ squared
+  LimiterStats stats_{};  ///< what process() has seen
 };
 
 }  // namespace pm::output

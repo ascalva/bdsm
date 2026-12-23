@@ -22,6 +22,8 @@
 #include "pm/assemblies/case_noise.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
 #include "pm/assemblies/key_chord.hpp"
+#include "pm/assemblies/piano.hpp"
+#include "pm/assemblies/piano_spec.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/assemblies/substep_table.hpp"
@@ -814,6 +816,82 @@ TEST_CASE("T5 no allocation in the wired two-axis key: stand-in, 32 elements, FD
   CHECK(g_allocs.load() == 0);
   CHECK(struck);
   CHECK(key->fdn_energy() > 0.0);
+}
+
+// The whole piano's process, silent holds, clear and reset, over everything that takes a path of its own:
+// throws and restrikes at the host rate and sub-stepped, una corda, catches into the case, dampers falling
+// and lifted, all three pedals, all sound off, notes off the keyboard, with and without the audit and every
+// telemetry array. Four keys (two of them sub-stepped) run every line that 88 do.
+TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals, audit, clear, reset",
+          "[rt][T5][piano]") {
+  auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(48000.0));
+  for (int k = 0; k < pm::PianoSpec::kKeys; ++k) {
+    const int note = pm::PianoSpec::kLowestNote + k;
+    spec->keys[k].present = note == 36 || note == 60 || note == 64 || note == 100;
+  }
+  spec->pickups = true;
+  pm::HeapArena arena(pm::Piano<pm::sample_t>::required_bytes(*spec));
+  auto piano = std::make_unique<pm::Piano<pm::sample_t>>();
+  REQUIRE(piano->init(arena, *spec) == pm::Status::ok);
+
+  constexpr int kBlock = 480;
+  std::vector<float> l(kBlock), r(kBlock);
+  std::vector<std::vector<double>> columns(13, std::vector<double>(kBlock));
+  pm::PianoTelemetry tel;
+  tel.energy = columns[0].data();
+  tel.balance_error = columns[1].data();
+  for (int j = 0; j < 2; ++j) {
+    tel.board[j] = columns[static_cast<std::size_t>(2 + j)].data();
+    tel.fdn[j] = columns[static_cast<std::size_t>(4 + j)].data();
+    tel.case_noise[j] = columns[static_cast<std::size_t>(6 + j)].data();
+  }
+  tel.note = 60;
+  tel.force = columns[8].data();
+  tel.compression = columns[9].data();
+  tel.hammer_velocity = columns[10].data();
+  tel.key_energy = columns[11].data();
+  tel.pickup = columns[12].data();
+  // One script per block: {offset, status, data 1, data 2}.
+  const std::vector<std::vector<std::array<int, 4>>> script = {
+      {{0, 0xB0, 64, 127}, {10, 0x90, 36, 100}, {10, 0x90, 60, 110}, {11, 0x90, 100, 127}},
+      {{0, 0x80, 60, 64}, {100, 0x90, 60, 90}, {200, 0xB0, 66, 127}, {300, 0x90, 12, 90}},
+      {{5, 0xB0, 67, 127}, {40, 0x90, 64, 120}, {400, 0xB0, 64, 0}},
+      {{0, 0xB0, 66, 0}, {1, 0x80, 36, 10}, {2, 0x80, 60, 64}, {3, 0x80, 64, 127}, {479, 0x80, 100, 64}},
+      {},
+      {{7, 0x90, 60, 127}, {200, 0xB0, 120, 0}},
+      {{0, 0x90, 64, 80}},
+  };
+  std::vector<std::vector<pm::TimedMidi>> events(script.size());
+  for (std::size_t b = 0; b < script.size(); ++b)
+    for (const std::array<int, 4>& e : script[b]) {
+      pm::TimedMidi m;
+      m.offset = e[0];
+      m.size = 3;
+      for (std::size_t i = 0; i < 3; ++i) m.bytes[i] = static_cast<std::uint8_t>(e[i + 1]);
+      events[b].push_back(m);
+    }
+
+  g_allocs = 0;
+  g_watch = true;
+  bool held = piano->hold_silently(36, true);
+  for (int pass = 0; pass < 2; ++pass) {
+    for (std::size_t b = 0; b < events.size(); ++b) {
+      const auto count = static_cast<int>(events[b].size());
+      if ((b + static_cast<std::size_t>(pass)) % 2 == 0)
+        piano->process<true>(events[b].data(), count, l.data(), r.data(), kBlock, &tel);
+      else
+        piano->process<false>(events[b].data(), count, l.data(), r.data(), kBlock, nullptr);
+    }
+    held = piano->hold_silently(36, false) && held;
+    piano->clear();
+    if (pass == 0) piano->reset();
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(held);
+  CHECK(piano->books().thrown > 0.0);
+  CHECK(piano->books().caught > 0.0);
+  CHECK(piano->solver_failures() == 0);
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {

@@ -67,6 +67,7 @@
 #include "pm/rt/sync.hpp"
 
 #include "cluster_job_fixture.hpp"
+#include "coverage_loop.hpp"
 #include "job_fixture.hpp"
 #include "t21/records.hpp"
 #include "test_pool.hpp"
@@ -2204,8 +2205,8 @@ TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial t
 // re-prepares, init() and destruction meet workers still inside a job function: no hang (the
 // watchdog), no race (ThreadSanitizer, in the tsan label), the twin's bits; and the workers claimed
 // units and the straggler was held. Method: the fuzz with a pool of min(3, cores - 1) workers, more
-// operations until the workers ran units and a straggler was held (at most 20 times as many). How
-// many rounds that takes depends on thread timing, and so does the kernel work the test does
+// rounds of it until the workers ran units and a straggler was held (coverage_loop.hpp). How
+// many that takes depends on thread timing, and so does the kernel work the test does
 // ([timing-dependent]: Leg B compares its exit status alone, not its kernel digest; two runs made
 // 146,332 and 248,648 kernel passes in P3.3's round 1).
 TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet stragglers, the twin's bits",
@@ -2232,11 +2233,10 @@ TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet straggl
     };
     FuzzCounts n;
     int rounds = 0;
-    do {
+    const pmtest::CoverageLoop loop(1);
+    for (; loop.more(rounds, covered); ++rounds)
       n = binding_fuzz<TestType, Pool>(900U + static_cast<unsigned>(s) + 17U * static_cast<unsigned>(rounds),
                                        steps, &pool, [&wd] { wd.tick(); });
-      ++rounds;
-    } while (!covered() && rounds < 20);
     pool.quiesce();
     std::uint64_t units = 0;
     std::uint64_t straggles = 0;
