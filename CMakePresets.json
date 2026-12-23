@@ -133,7 +133,8 @@
       "inherits": "base-test",
       "configurePreset": "tsan",
       "configuration": "RelWithDebInfo",
-      "description": "The tsan label only (ADR-0003 7.4): the threaded tests, the planted race as an expected failure, T4 with 300 scenes as under ASan",
+      "description": "The tsan label only (ADR-0003 7.4): the threaded tests, the planted race as an expected failure, T4 with 300 scenes as under ASan. The option: on macOS ThreadSanitizer ignores the accesses of memcpy, memmove and memset unless told otherwise (on Linux it never does), and compilers turn plain copying and clearing loops into them",
+      "environment": { "TSAN_OPTIONS": "ignore_interceptors_accesses=0" },
       "filter": { "include": { "label": "tsan" } }
     },
     {

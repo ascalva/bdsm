@@ -1,9 +1,10 @@
-// P3.3's and P3.4's mutants' checks (the P3 plan, "Mutants"; scripts/mutants): each case runs Leg A's
+// P3.3's to P3.5's mutants' checks (the P3 plan, "Mutants"; scripts/mutants): each case runs Leg A's
 // lockstep (driver.hpp, candidates.hpp) where the plan expects its mutant to be caught, at its first
 // divergent sample and quantity, and passes on the real headers (this binary, test_t21_mutants, in the
 // tsan label). scripts/mutants/run.sh builds mutant_NAME from this file against NAME.patch's headers
 // and runs the case named for it: it must fail (or, for the mutants of code both paths call, pass:
-// Leg B catches those, scripts/level0/run.sh).
+// Leg B catches those, scripts/level0/run.sh). The protocol's mutants on several clusters in one job
+// (M7 to M9, M22) are checked by test_t21_joint_mutants.cpp.
 //
 //   tag      what the mutant breaks                                  where it must fail
 //   [M1]     R0H summed in per-participant partials, the free        Leg A at P >= 2; P = 1 passes ([M1p1])
@@ -30,6 +31,10 @@
 //            ranges are counted (the apply's)                        with delays (the hooked spin policy)
 //   [M21]    the trailing output unit reads the live board, not      Leg A at every P: the wired key's
 //            its sample's capture                                    outputs; ThreadSanitizer at P >= 2
+//   [M23]    a split string's port-range units skip its segment's    Leg A at every P: strings with lanes of
+//            padding                                                 -0, under flush-to-zero
+//   [M24]    a split string's fused apply takes the free increment   Leg A at every P: plain jobs' second
+//            from dv, which a precomputed free pass did not store    sample
 //
 // Every run prints its report on a line starting "[t21-mut]"; a failing one names its first difference
 // (records.hpp's describe: sample, quantity, index, both values in hex), which the runner's table keeps.
@@ -282,5 +287,30 @@ TEST_CASE("t21 mutants: M21's check, the wired key's trailing outputs at P >= 2"
   for (const int p : threaded_ps()) {
     INFO("P = " << p);
     CHECK(run("wired_key", Policy::spin, p, false, Audits::alternate, true).ok);
+  }
+}
+// M23 and M24 are job-only code, wrong at every participant count: one serial run catches each. Plain jobs,
+// whose applies run split: an audited one runs a split string's apply whole, in its first unit, so only the
+// half of M23 in the free pass would act there.
+TEST_CASE("t21 mutants: M23's check, split strings with lanes of -0 under flush-to-zero at P = 1",
+          "[t21][mutant][M23]") {
+  CHECK(run("subnormal_split", Policy::serial_sync, 1, true, Audits::plain, true).ok);
+}
+TEST_CASE("t21 mutants: M23's check, split strings with lanes of -0 under flush-to-zero at P >= 2",
+          "[t21][mutant][M23threads][tsan]") {
+  skip_under_asan();
+  for (const int p : threaded_ps()) {
+    INFO("P = " << p);
+    CHECK(run("subnormal_split", Policy::spin, p, true, Audits::plain, true).ok);
+  }
+}
+TEST_CASE("t21 mutants: M24's check, typical's strings split at P = 1", "[t21][mutant][M24]") {
+  CHECK(run("typical_split", Policy::serial_sync, 1, false, Audits::plain, true).ok);
+}
+TEST_CASE("t21 mutants: M24's check, typical's strings split at P >= 2", "[t21][mutant][M24threads][tsan]") {
+  skip_under_asan();
+  for (const int p : threaded_ps()) {
+    INFO("P = " << p);
+    CHECK(run("typical_split", Policy::spin, p, false, Audits::plain, true).ok);
   }
 }

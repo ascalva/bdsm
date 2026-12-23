@@ -1,5 +1,5 @@
 // A cluster's job plan, its memory and its binding (core/include/pm/junctions/{job_plan,
-// cluster_job}.hpp, cluster.hpp's Capacity; ADR-0003 4.2, 4.3, 5.2, 5.4; the P3 plan, P3.3 and P3.4),
+// cluster_job}.hpp, cluster.hpp's Capacity; ADR-0003 4.2, 4.3, 5.2, 5.4, 15.4; the P3 plan, P3.3 to P3.5),
 // the API tier: validation written with the code.
 // - The job path's memory is carved at init() from the capacity, so Cluster::required_bytes counts
 //   it exactly, for every participant bound, log, range room and scratch size; a bound of 0 carves
@@ -13,6 +13,10 @@
 // - A split board (P3.4): set_bank_ranges' refusals (each changing nothing), and the ranges a split
 //   asked of PlanScene's board makes at prepare() (clamped, non-empty, covering its modes and ports in
 //   order) with their tables, estimates and LPT maps. Its job's bits: test_cluster_job.cpp.
+// - The strings form and split strings (P3.5): set_string_units' and set_string_ranges' refusals (each
+//   changing nothing) and prepare()'s when the rows need more room; every table of a plan with rows in both
+//   forms against a hand-written list; a split string's ranges, on PlanScene and, over every small size, on
+//   a plan built alone (ClusterPlan). Their jobs' bits: test_cluster_job.cpp.
 // - Binding: bind_executor's refusals (each changing nothing), one part one use (a bound cluster
 //   refuses a part used twice; the serial step keeps accepting it), who quiesces (a counting
 //   executor), and a job's bits against the serial step at every participant count and audit
@@ -24,7 +28,8 @@
 //   and their destruction quiesces it (a count, which cannot show the order against their members'
 //   destruction: the case's comment).
 // - The binding fuzz (the API tier's one fuzz): random jobs, bindings, unbindings, prepares, strings
-//   added, splits asked of the board, preference maps, clock jumps, staged impedances, init() again,
+//   added, splits asked of the board and forms of the strings, preference maps, clock jumps, staged
+//   impedances, init() again,
 //   destruction and fresh executors: every refusal the documented one, changing nothing; every job the
 //   serial twin's bits. With the test pool's threads (every seeded control on, the straggler among
 //   them), and a case where every worker is held as a straggler when prepare(), init() or the
@@ -35,10 +40,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <memory>
+#include <ostream>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -106,9 +114,9 @@ void check_exact(const typename pm::Cluster<T>::Capacity& c) {
 
 // Claim: Cluster::required_bytes is exact with the job path's memory (the plan's records, the job
 // plan's block, the participants' scratch, the input log), for participant bounds 0 .. 64, logs of
-// the default size and of 0 .. 1000 entries, range room, a trailing output unit and scratch of 0 to 300
-// doubles (a granule's 16 and one past it). Method: init on an arena of exactly that size uses all of it; one
-// 64-byte unit less is out_of_memory. Exact bytes, no tolerance.
+// the default size and of 0 .. 1000 entries, range room, room for strings that are units, a trailing output
+// unit and scratch of 0 to 300 doubles (a granule's 16 and one past it). Method: init on an arena of exactly
+// that size uses all of it; one 64-byte unit less is out_of_memory. Exact bytes, no tolerance.
 TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for every participant bound",
                    "[cluster][plan][arena]", float, double) {
   using Cl = pm::Cluster<TestType>;
@@ -126,6 +134,8 @@ TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for 
         check_exact<TestType>(c);
         c.trailing_units = 1;
         check_exact<TestType>(c);
+        c.string_units = 6;
+        check_exact<TestType>(c);
       }
     }
   }
@@ -138,6 +148,7 @@ TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for 
   none_big.participant_scratch = 4096;
   none_big.mode_ranges = 64;
   none_big.port_ranges = 64;
+  none_big.string_units = 64;
   none_big.trailing_units = 1;
   CHECK(Cl::required_bytes(none_big) == Cl::required_bytes(none));
   std::size_t last = Cl::required_bytes(none);
@@ -153,11 +164,12 @@ TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for 
 // Claim: the job-path fields are checked by capacity_fits (and so by init, invalid_argument, before
 // the arena is touched): the participant bound in 0 .. 64 (the protocol's sanity limit,
 // rt::JobPlan::kMaxParticipants; no compile-time cap below it), the log at -1 (its default) or more,
-// the range room and the scratch non-negative, the trailing output units 0 or 1, and, with a bound,
-// each table's units at most rt::JobPlan::kMaxEntries, the most a table of the protocol takes: the free
-// table's (a unit per host row and per string, plus the mode-range room), the ports table's (the port-range
-// room) and the groups table's (the sub-stepped groups). Method: one field out of range at a time; init on
-// a large arena.
+// the range room, the string units' and the scratch non-negative, the trailing output units 0 or 1, and, with
+// a bound, each table's units at most rt::JobPlan::kMaxEntries, the most a table of the protocol takes: the
+// free table's (a unit per host row and per string, plus the mode-range room), the ports table's (the
+// port-range room), the groups table's (the sub-stepped groups) and, once a string may be a unit, the advance
+// table's (a unit per host row and per string, plus the port-range room) and the strings table's (the string
+// units, plus the mode-range room). Method: one field out of range at a time; init on a large arena.
 TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant bound's sanity limit, the counts",
                    "[cluster][plan][arena]", float, double) {
   using Cl = pm::Cluster<TestType>;
@@ -183,12 +195,13 @@ TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant boun
     c.input_log = -2;
     refused(c);
   }
-  for (int field = 0; field < 4; ++field) {
+  for (int field = 0; field < 5; ++field) {
     INFO("field " << field);
     typename Cl::Capacity c = good;
     (field == 0   ? c.mode_ranges
      : field == 1 ? c.port_ranges
      : field == 2 ? c.participant_scratch
+     : field == 3 ? c.string_units
                   : c.trailing_units) = -1;
     refused(c);
   }
@@ -215,6 +228,20 @@ TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant boun
     over.max_participants = 0;  // no job path: the room is not carved, so not checked
     CHECK(Cl::capacity_fits(over));
   }
+  // With room for a string unit, the port ranges join the rows in the advance table: past it by the rows and
+  // strings at that edge. Then the strings table: its units and the mode ranges.
+  typename Cl::Capacity units = edge;
+  units.string_units = 1;
+  refused(units);
+  units.port_ranges = kMax - units.host_ports - units.strings;
+  CHECK(Cl::capacity_fits(units));
+  ++units.port_ranges;
+  refused(units);
+  --units.port_ranges;
+  units.string_units = kMax - units.mode_ranges;
+  CHECK(Cl::capacity_fits(units));
+  ++units.string_units;
+  refused(units);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1037,7 +1064,7 @@ TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the as
       int longest = 0;
       for (int r = 0; r < count; ++r) {
         const pm::PlanRange& x = range(r);
-        CHECK(x.bank == 0);
+        CHECK(x.part == 0);
         CHECK(x.begin == next);
         CHECK(x.end > x.begin);
         shortest = std::min(shortest, x.end - x.begin);
@@ -1088,15 +1115,15 @@ TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the as
   for (int r = 0; r < 6; ++r) {
     INFO("mode range " << r);
     const pm::PlanRange& x = p.mode_range(r);
-    CHECK((x.bank == cuts_modes[r][0] && x.begin == cuts_modes[r][1] && x.end == cuts_modes[r][2]));
+    CHECK((x.part == cuts_modes[r][0] && x.begin == cuts_modes[r][1] && x.end == cuts_modes[r][2]));
     CHECK(p.cost(pm::JobTable::free, before + r) == x.end - x.begin);
     CHECK(p.cost(pm::JobTable::modes, r) == x.end - x.begin);
   }
   for (int r = 0; r < 5; ++r) {
     INFO("port range " << r);
     const pm::PlanRange& x = p.port_range(r);
-    CHECK((x.bank == cuts_ports[r][0] && x.begin == cuts_ports[r][1] && x.end == cuts_ports[r][2]));
-    CHECK(p.cost(pm::JobTable::ports, r) == (x.end - x.begin) * (x.bank == Pair::kA ? 9.0 : 14.0));
+    CHECK((x.part == cuts_ports[r][0] && x.begin == cuts_ports[r][1] && x.end == cuts_ports[r][2]));
+    CHECK(p.cost(pm::JobTable::ports, r) == (x.end - x.begin) * (x.part == Pair::kA ? 9.0 : 14.0));
   }
   check_lpt_maps(pair.cl(), p);
   // The bar's four ports are the most the fused kernels take, so it is not on the generic path: it stays
@@ -1109,6 +1136,452 @@ TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the as
   CHECK(p.bank(Pair::kB).role == pm::BankRole::split);
   CHECK(p.mode_ranges() == 4);
   CHECK(p.port_ranges() == 2);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The strings form: strings as units, split strings (ADR-0003 15.4; the P3 plan, P3.5)
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+using pmtest::plan::StringForm;
+
+/// One unit of a table as the tests write it: what it works on, and which one.
+struct TaskView {
+  pm::TaskKind kind;
+  int index;
+  friend bool operator==(const TaskView&, const TaskView&) = default;
+};
+/// Catch2's print of a task: its kind's number and its index.
+std::ostream& operator<<(std::ostream& os, const TaskView& t) {
+  return os << static_cast<int>(t.kind) << ':' << t.index;
+}
+/// Table t's units, in the table's order.
+std::vector<TaskView> tasks_of(const pm::ClusterPlan& p, pm::JobTable t) {
+  std::vector<TaskView> v;
+  for (int u = 0; u < p.table_units(t); ++u) v.push_back({p.task(t, u).kind, p.task(t, u).index});
+  return v;
+}
+/// `n` units of one kind, their indices from 0.
+std::vector<TaskView> run_of(pm::TaskKind kind, int n) {
+  std::vector<TaskView> v;
+  for (int i = 0; i < n; ++i) v.push_back({kind, i});
+  return v;
+}
+/// `lists` one after the other.
+std::vector<TaskView> joined(std::initializer_list<std::vector<TaskView>> lists) {
+  std::vector<TaskView> v;
+  for (const std::vector<TaskView>& l : lists) v.insert(v.end(), l.begin(), l.end());
+  return v;
+}
+
+/// Checks that `count` ranges, range(r) for r = first .. first + count - 1, partition [0, n) in order into
+/// ranges cut on multiples of `block` that hold numbers of blocks within one of each other, all of part
+/// `part`.
+template <class Range>
+void check_partition(Range&& range, int first, int count, int part, int n, int block) {
+  int next = 0;
+  int fewest = n;
+  int most = 0;
+  for (int r = first; r < first + count; ++r) {
+    const pm::PlanRange& x = range(r);
+    CHECK(x.part == part);
+    CHECK(x.begin == next);
+    CHECK(x.end > x.begin);
+    CHECK(x.begin % block == 0);
+    const int blocks = (x.end - x.begin + block - 1) / block;
+    fewest = std::min(fewest, blocks);
+    most = std::max(most, blocks);
+    next = x.end;
+  }
+  CHECK(next == n);
+  CHECK(most - fewest <= 1);
+}
+
+}  // namespace
+
+// Claim: a row any of whose strings was asked to be a unit is in the strings form: each of its strings is a
+// piece and a unit of its own, for R1's free pass and R4s's modal pass, and the row unit is its folds (R1c's
+// table, and R3's), with no task in R1; the other rows stay in the row form; a string on no row asked to be
+// one is a unit of its own instead of part of its neighbours'. Every table lists its units once, kind after
+// kind in JobTable's order. The estimates: a string's unit its modes plus 16; a fold of R3 16 a string, of
+// R1c one a string; every table's preferred owners are LPT's, for every cap. A re-prepare keeps the asks; an
+// ask taken back puts the row back in the row form. Method: PlanScene with strings 0 (row board p0: 0, 1,
+// 3), 8 (board p2: 7, 8), 10 (bar p0: 9, 10) and the rowless 5 asked; the lists written out by hand.
+TEMPLATE_TEST_CASE("strings as units: a row in the strings form, its folds, its strings' units",
+                   "[cluster][plan][strings]", float, double) {
+  using K = pm::TaskKind;
+  using R = pm::StringRole;
+  PlanScene<TestType> sc;
+  sc.set_forms({{0, true, 1, 1}, {8, true, 1, 1}, {10, true, 1, 1}, {5, true, 1, 1}});
+  sc.build(5);
+  pm::Cluster<TestType>& c = sc.cl();
+  const pm::ClusterPlan& p = c.job_plan();
+  const auto check_plan = [&] {
+    REQUIRE(p.rows() == 7);
+    REQUIRE(p.units() == 10);
+    // 1. The pieces: one a string in the rows in the strings form (0, 2 and 5); the others as ever.
+    const std::vector<std::vector<PieceView>> rows = {{{0, 1, true}, {1, 1, true}, {3, 1, true}},
+                                                      {{2, 1, true}, {4, 1, true}},
+                                                      {{7, 1, false}, {8, 1, false}},
+                                                      {{12, 1, true}},
+                                                      {},
+                                                      {{9, 1, true}, {10, 1, true}},
+                                                      {},
+                                                      {{5, 1, true}},
+                                                      {{6, 1, true}},
+                                                      {{11, 1, false}}};
+    for (int u = 0; u < 10; ++u) {
+      INFO("row unit " << u);
+      CHECK(p.unit(u).row == (u < 7 ? u : -1));
+      CHECK(p.unit(u).strings == (u == 0 || u == 2 || u == 5));
+      CHECK(pieces_of(p, u) == rows[static_cast<std::size_t>(u)]);
+    }
+    check_cover(p, 13);
+    const R roles[13] = {R::unit, R::unit, R::row,  R::unit, R::row, R::row, R::row,
+                         R::unit, R::unit, R::unit, R::unit, R::row, R::row};
+    for (int s = 0; s < 13; ++s) {
+      INFO("string " << s);
+      CHECK(p.string(s).role == roles[s]);
+    }
+    CHECK(p.string_units() == 7);
+    CHECK(p.string_mode_ranges() == 0);
+    CHECK(p.string_port_ranges() == 0);
+    // 2. The tables: R1's row units in the row form, the two whole host banks, the strings; the folds of the
+    //    three rows; the strings again in R4s; every row unit in R3 and R5; no range anywhere.
+    const std::vector<TaskView> units = {{K::string, 0}, {K::string, 1}, {K::string, 3}, {K::string, 7},
+                                         {K::string, 8}, {K::string, 9}, {K::string, 10}};
+    CHECK(tasks_of(p, pm::JobTable::free) == joined({{{K::row, 1},
+                                                      {K::row, 3},
+                                                      {K::row, 4},
+                                                      {K::row, 6},
+                                                      {K::row, 7},
+                                                      {K::row, 8},
+                                                      {K::row, 9},
+                                                      {K::bank, 0},
+                                                      {K::bank, 1}},
+                                                     units}));
+    CHECK(p.row_form_units() == 7);
+    CHECK(p.bank_units() == 2);
+    CHECK(p.unit_bank(1) == 1);
+    CHECK(tasks_of(p, pm::JobTable::folds) == std::vector<TaskView>{{K::row, 0}, {K::row, 2}, {K::row, 5}});
+    CHECK(tasks_of(p, pm::JobTable::strings) == units);
+    CHECK(tasks_of(p, pm::JobTable::apply) == run_of(K::row, 10));
+    CHECK(tasks_of(p, pm::JobTable::advance) == run_of(K::row, 10));
+    for (const pm::JobTable t : {pm::JobTable::free_ports, pm::JobTable::ports, pm::JobTable::modes})
+      CHECK(p.table_units(t) == 0);
+    // 3. The estimates, and the maps on them.
+    const auto pass = [&](int s) {
+      return static_cast<double>(sc.strings[static_cast<std::size_t>(s)]->bank().modes()) + 16.0;
+    };
+    for (int i = 0; i < 7; ++i) {
+      CHECK(p.cost(pm::JobTable::free, 9 + i) == pass(units[static_cast<std::size_t>(i)].index));
+      CHECK(p.cost(pm::JobTable::strings, i) == pass(units[static_cast<std::size_t>(i)].index));
+    }
+    CHECK(p.cost(pm::JobTable::apply, 0) == 3 * 16.0);
+    CHECK(p.cost(pm::JobTable::apply, 1) == pass(2) + pass(4));
+    CHECK(p.cost(pm::JobTable::folds, 0) == 3.0);
+    CHECK(p.cost(pm::JobTable::advance, 0) == 3.0);
+    check_lpt_maps(c, p);
+  };
+  check_plan();
+  REQUIRE(c.prepare() == pm::Status::ok);
+  check_plan();
+  // Taken back, one ask at a time: row 0 is in the row form again once no string of it asks.
+  REQUIRE(c.set_string_units(1, true) == pm::Status::ok);
+  REQUIRE(c.set_string_units(0, false) == pm::Status::ok);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  check_plan();
+  REQUIRE(c.set_string_units(1, false) == pm::Status::ok);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  CHECK_FALSE(p.unit(0).strings);
+  CHECK(pieces_of(p, 0) == pmtest::plan::expected_rows(true)[0]);
+  CHECK(p.string_units() == 4);
+  // On a KeyChord a row in the strings form keeps its sub-stepped strings in its folds: a host-rate key and
+  // a sub-stepped one on segment 14, two unison strings each (KeyChordSpec::string_units).
+  pm::KeyChordSpec cs;
+  cs.keys = 2;
+  for (int k = 0; k < 2; ++k) {
+    cs.key[k] = pm::default_piano_key(k == 0 ? 84 : 96, cs.fs);
+    cs.key[k].unison = 2;
+    cs.key[k].substeps = k == 0 ? 0 : 3;
+    cs.segment[k] = 14;
+  }
+  cs.string_units = true;
+  cs.max_participants = 3;
+  pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<TestType>>();
+  REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+  const pm::ClusterPlan& q = chord->cluster().job_plan();
+  CHECK(tasks_of(q, pm::JobTable::free) == joined({{{K::bank, 0}}, run_of(K::string, 4)}));
+  CHECK(tasks_of(q, pm::JobTable::folds) == run_of(K::row, 2));
+  CHECK(tasks_of(q, pm::JobTable::strings) == run_of(K::string, 4));
+  for (int s = 0; s < 8; ++s) CHECK(q.string(s).role == (s < 4 ? R::unit : R::substep));
+  CHECK(q.pieces(0).size() == 4);
+  CHECK(q.cost(pm::JobTable::apply, 0) == 2 * 16.0 + 2 * 4.0);
+  // A chord without a job path asks nothing, whatever its spec says.
+  cs.max_participants = 0;
+  pm::HeapArena arena0(pm::KeyChord<TestType>::required_bytes(cs));
+  auto serial = std::make_unique<pm::KeyChord<TestType>>();
+  CHECK(serial->init(arena0, cs) == pm::Status::ok);
+}
+
+// Claim: a string asked to split is split at prepare() into min(asked, its blocks) mode ranges over its slots
+// (a run string's padded slots, a per-bank one's modes), cut on whole blocks of its kernels (8 slots for its
+// two ports) and holding numbers of blocks within one of each other, and min(asked, its ports) port ranges;
+// its row is in the strings form, its fold beside the other strings' units; its mode ranges are units of R1
+// and R4s, its port ranges of R1b and R5 behind the row units; a split string on no row has a fold of its
+// own; the split board's ranges come first in the tables they share. The estimates: a mode range its slots, a
+// port range its ports times the string's slots in R1b, a sixteenth of that in R5; LPT's maps for every cap.
+// Method: PlanScene with strings 1 and 10 (runs), 8 (per bank) and the rowless 5 and 11 split, the board 4 x
+// 3; the lists written out by hand. Then plans built alone (ClusterPlan): every string size of 1 to 70 slots
+// with blocks of 1, 4 and 8, 1 to 5 ports and 1 to 12 mode ranges asked; and a string that may not be split
+// (PlanString::splits: one-port elements on its bank) or with nothing to cut: a unit of its own instead.
+TEMPLATE_TEST_CASE(
+    "a split string's ranges partition its slots on whole blocks and its ports, the asked split clamped",
+    "[cluster][plan][strings]", float, double) {
+  using K = pm::TaskKind;
+  using R = pm::StringRole;
+  PlanScene<TestType> sc;
+  sc.set_split(4, 3);
+  sc.set_forms({{1, false, 2, 1}, {8, false, 5, 2}, {10, false, 1, 9}, {5, false, 3, 3}, {11, false, 1, 2}});
+  sc.build(5);
+  pm::Cluster<TestType>& c = sc.cl();
+  const pm::ClusterPlan& p = c.job_plan();
+  const R roles[13] = {R::unit, R::split, R::row,  R::unit,  R::row,   R::split, R::row,
+                       R::unit, R::split, R::unit, R::split, R::split, R::row};
+  for (int s = 0; s < 13; ++s) {
+    INFO("string " << s);
+    CHECK(p.string(s).role == roles[s]);
+  }
+  // The strings' slots: 1's 10 modes and 10's 8 padded to 16 and 8, 5's 6 to 8; 8's and 11's own 9 and 5.
+  REQUIRE(sc.strings[1]->bank().modes() == 10);
+  REQUIRE(sc.strings[8]->bank().modes() == 9);
+  struct Cut {
+    int string, slots, modes, ports;  // the ranges expected
+  };
+  const Cut cuts[5] = {{1, 16, 2, 1}, {5, 8, 1, 2}, {8, 9, 2, 2}, {10, 8, 1, 2}, {11, 5, 1, 2}};
+  int m = 0;
+  int q = 0;
+  for (const Cut& x : cuts) {
+    INFO("string " << x.string);
+    check_partition([&p](int r) -> const pm::PlanRange& { return p.string_mode_range(r); }, m, x.modes,
+                    x.string, x.slots, 8);
+    check_partition([&p](int r) -> const pm::PlanRange& { return p.string_port_range(r); }, q, x.ports,
+                    x.string, 2, 1);
+    for (int r = 0; r < x.modes; ++r, ++m)
+      CHECK(p.cost(pm::JobTable::strings, 4 + m) ==
+            p.string_mode_range(m).end - p.string_mode_range(m).begin);
+    for (int r = 0; r < x.ports; ++r, ++q) {
+      const double sums = (p.string_port_range(q).end - p.string_port_range(q).begin) * double{1.0} * x.slots;
+      CHECK(p.cost(pm::JobTable::free_ports, 3 + q) == sums);
+      CHECK(p.cost(pm::JobTable::advance, p.units() + q) == sums / 16.0);
+    }
+  }
+  REQUIRE(p.string_mode_ranges() == m);
+  REQUIRE(p.string_port_ranges() == q);
+  REQUIRE(m == 7);
+  REQUIRE(q == 9);
+  CHECK(p.mode_ranges() == 4);
+  CHECK(p.port_ranges() == 3);
+  // The tables. Row units: rows 0, 2 and 5 in the strings form, and the rowless 5 (unit 7) and 11 (unit 9).
+  const std::vector<TaskView> units = {{K::string, 0}, {K::string, 3}, {K::string, 7}, {K::string, 9}};
+  CHECK(tasks_of(p, pm::JobTable::free) ==
+        joined({{{K::row, 1}, {K::row, 3}, {K::row, 4}, {K::row, 6}, {K::row, 8}, {K::bank, 1}},
+                run_of(K::bank_range, 4),
+                units,
+                run_of(K::string_range, 7)}));
+  CHECK(tasks_of(p, pm::JobTable::free_ports) ==
+        joined({run_of(K::bank_range, 3), run_of(K::string_range, 9)}));
+  CHECK(tasks_of(p, pm::JobTable::folds) ==
+        std::vector<TaskView>{{K::row, 0}, {K::row, 2}, {K::row, 5}, {K::row, 7}, {K::row, 9}});
+  CHECK(tasks_of(p, pm::JobTable::apply) == run_of(K::row, 10));
+  CHECK(tasks_of(p, pm::JobTable::strings) == joined({units, run_of(K::string_range, 7)}));
+  CHECK(tasks_of(p, pm::JobTable::advance) == joined({run_of(K::row, 10), run_of(K::string_range, 9)}));
+  CHECK(tasks_of(p, pm::JobTable::modes) == run_of(K::bank_range, 4));
+  CHECK(tasks_of(p, pm::JobTable::ports) == run_of(K::bank_range, 3));
+  CHECK(p.cost(pm::JobTable::folds, 0) == 1.0 + 16.0 + 1.0);  // string 1's hybrid terms, and three links
+  check_lpt_maps(c, p);
+
+  // Plans alone: two strings, the first split, on a row, the second its neighbour.
+  pm::ClusterPlan::Sizes z;
+  z.participants = 1;
+  z.rows = 1;
+  z.strings = 2;
+  z.units = 3;
+  z.mode_ranges = 12;
+  z.port_ranges = 12;
+  z.string_units = 2;
+  pm::HeapArena arena(1 << 16);
+  pm::ClusterPlan plan;
+  plan.carve(arena, z);
+  REQUIRE_FALSE(arena.failed());
+  pm::PlanString d;
+  const auto build = [&plan, &d] {
+    return plan.build(
+        2, 1, 0, 0,
+        [&d](int s) {
+          pm::PlanString x = d;
+          if (s == 1) x.slots = x.modes = 6;
+          return x;
+        },
+        [](int) { return pm::PlanBankInfo{}; }, [](int) { return 0.0; });
+  };
+  d.row = 0;
+  d.splits = true;
+  for (const int block : {1, 4, 8})
+    for (int slots = 1; slots <= 70; ++slots)
+      for (int ranges = 1; ranges <= 12; ++ranges) {
+        d.modes = d.slots = slots;
+        d.block = block;
+        d.ports = 1 + (slots + ranges) % 5;
+        const int ports = 1 + (slots * 3 + ranges) % 7;
+        INFO(slots << " slots in blocks of " << block << ", " << d.ports << " ports, " << ranges << " x "
+                   << ports << " asked");
+        REQUIRE(plan.ask_string_ranges(0, ranges, ports));
+        REQUIRE(build());
+        const int em = std::min(ranges, (slots + block - 1) / block);
+        const int ep = std::min(ports, d.ports);
+        if (ranges == 1 && ports == 1) {
+          REQUIRE(plan.string_mode_ranges() == 0);
+          continue;
+        }
+        REQUIRE(plan.string(0).role == R::split);
+        REQUIRE(plan.string(1).role == R::unit);
+        REQUIRE(plan.string_mode_ranges() == em);
+        REQUIRE(plan.string_port_ranges() == ep);
+        check_partition([&plan](int r) -> const pm::PlanRange& { return plan.string_mode_range(r); }, 0, em,
+                        0, slots, block);
+        check_partition([&plan](int r) -> const pm::PlanRange& { return plan.string_port_range(r); }, 0, ep,
+                        0, d.ports, 1);
+      }
+  // It may not be split, or has no mode: whole, a unit beside its neighbour's on the row; on no row, a row
+  // unit of its own, in the row form.
+  d = {};
+  d.modes = d.slots = 40;
+  d.ports = 2;
+  d.block = 8;
+  REQUIRE(plan.ask_string_ranges(0, 4, 2));
+  for (const bool empty : {false, true})
+    for (const int row : {0, -1}) {
+      INFO("no mode " << empty << ", row " << row);
+      d.row = row;
+      d.splits = empty;
+      if (empty) d.modes = d.slots = 0;
+      REQUIRE(build());
+      CHECK(plan.string(0).role == (row == 0 ? R::unit : R::row));
+      CHECK(plan.string(1).role == plan.string(0).role);
+      CHECK(plan.string_mode_ranges() == 0);
+      CHECK(plan.table_units(pm::JobTable::folds) == (row == 0 ? 1 : 0));
+      CHECK(plan.pieces() == 2);
+    }
+}
+
+// Claim: set_string_units and set_string_ranges refuse as Cluster documents, each refusal changing nothing
+// (the asks before it, the built plan): not_ready on an uninitialized cluster; invalid_argument on a
+// sub-stepped group's fast cluster, for a string out of range, for a sub-stepped string and for a count below
+// 1; out_of_memory with no room for any string unit (the default capacity, and one without a job path) and
+// when the splits asked of every bank and string would pass the range room, a bank's counted with a string's.
+// Asking for nothing (no unit, 1 and 1) needs no room. prepare() returns out_of_memory, the cluster
+// unprepared, when the asked rows hold more strings than Capacity::string_units, a string on no row counted
+// only where it is split, and prepares again once they do not. An ask takes effect at the next prepare(), and
+// init() forgets it. Method: the calls in turn on PlanScene clusters, one with room for exactly the three
+// strings of its board's first row, and on a KeyChord's clusters.
+TEMPLATE_TEST_CASE("set_string_units and set_string_ranges refuse as documented, changing nothing",
+                   "[cluster][plan][strings]", float, double) {
+  {
+    pm::Cluster<TestType> c;  // never initialized
+    CHECK(c.set_string_units(0, true) == pm::Status::not_ready);
+    CHECK(c.set_string_ranges(0, 2, 2) == pm::Status::not_ready);
+  }
+  for (const int bound : {0, 4}) {
+    INFO("no room, bound " << bound);
+    PlanScene<TestType> none;
+    none.build(bound);
+    pm::Cluster<TestType>& c = none.cl();
+    CHECK(c.set_string_units(0, true) == pm::Status::out_of_memory);
+    CHECK(c.set_string_ranges(0, 2, 1) == pm::Status::out_of_memory);
+    CHECK(c.set_string_units(0, false) == pm::Status::ok);
+    CHECK(c.set_string_ranges(0, 1, 1) == pm::Status::ok);
+    CHECK(c.prepare() == pm::Status::ok);
+  }
+  // Room for three string units, for 5 x 4 ranges; the board split 2 x 2 first.
+  PlanScene<TestType> sc;
+  sc.build(4);
+  auto cap = PlanScene<TestType>::capacity(4, 0, 5, 4, 0, 3);
+  auto arena = std::make_unique<pm::HeapArena>(pm::Cluster<TestType>::required_bytes(cap));
+  pm::Cluster<TestType>& c = sc.cl();
+  REQUIRE(c.init(*arena, cap, kFs) == pm::Status::ok);
+  sc.oc->arena = std::move(arena);
+  sc.add_parts();
+  REQUIRE(c.set_bank_ranges(0, 2, 2) == pm::Status::ok);
+  REQUIRE(c.set_string_ranges(1, 2, 1) == pm::Status::ok);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  const pm::ClusterPlan& p = c.job_plan();
+  REQUIRE(p.string(1).role == pm::StringRole::split);
+  REQUIRE(p.string_units() == 2);
+  const auto asked = [&p](int s) {
+    return std::tuple{p.string(s).unit, p.string(s).mode_ranges, p.string(s).port_ranges};
+  };
+  for (const int s : {-1, 13}) {
+    CHECK(c.set_string_units(s, true) == pm::Status::invalid_argument);
+    CHECK(c.set_string_ranges(s, 2, 2) == pm::Status::invalid_argument);
+  }
+  CHECK(c.set_string_ranges(1, 0, 2) == pm::Status::invalid_argument);
+  CHECK(c.set_string_ranges(1, 2, 0) == pm::Status::invalid_argument);
+  CHECK(c.set_string_ranges(1, 4, 1) == pm::Status::out_of_memory);  // 4 with the board's 2: past 5
+  CHECK(c.set_string_ranges(3, 1, 2) == pm::Status::out_of_memory);  // ports: 2 + 1 + 2 past 4
+  CHECK(c.set_bank_ranges(0, 4, 2) == pm::Status::out_of_memory);    // the bank's with the string's 2
+  CHECK(asked(1) == std::tuple{false, 2, 1});
+  CHECK(asked(3) == std::tuple{false, 1, 1});
+  CHECK(p.bank(0).mode_ranges == 2);
+  CHECK(p.string_mode_ranges() == 2);
+  CHECK(c.prepared());
+  // A row more than the room: prepare() refuses, and nothing steps; taken back, it prepares again.
+  REQUIRE(c.set_string_units(12, true) == pm::Status::ok);
+  CHECK(p.string(12).role == pm::StringRole::row);  // not before the next prepare()
+  CHECK(c.prepare() == pm::Status::out_of_memory);
+  CHECK_FALSE(c.prepared());
+  CHECK(p.units() == 0);
+  REQUIRE(c.set_string_units(12, false) == pm::Status::ok);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  CHECK(p.string(1).role == pm::StringRole::split);
+  CHECK(p.string(12).role == pm::StringRole::row);
+  // A per-bank string on no row (11) is a unit of its own whatever is asked: only split does it take room.
+  REQUIRE(c.set_string_units(11, true) == pm::Status::ok);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  CHECK(p.string(11).role == pm::StringRole::row);
+  CHECK(p.string_units() == 2);
+  REQUIRE(c.set_bank_ranges(0, 1, 1) == pm::Status::ok);  // range room for the string's 2 x 1
+  REQUIRE(c.set_string_ranges(11, 2, 1) == pm::Status::ok);
+  CHECK(c.prepare() == pm::Status::out_of_memory);
+  CHECK_FALSE(c.prepared());
+  REQUIRE(c.set_string_ranges(11, 1, 1) == pm::Status::ok);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  // init() forgets the asks.
+  arena = std::make_unique<pm::HeapArena>(pm::Cluster<TestType>::required_bytes(cap));
+  REQUIRE(c.init(*arena, cap, kFs) == pm::Status::ok);
+  sc.oc->arena = std::move(arena);
+  sc.add_parts();
+  REQUIRE(c.prepare() == pm::Status::ok);
+  CHECK(asked(1) == std::tuple{false, 1, 1});
+  CHECK(p.string_units() == 0);
+  // A sub-stepped string, and a sub-stepped group's fast cluster.
+  pm::KeyChordSpec cs;
+  cs.keys = 1;
+  cs.key[0] = pm::default_piano_key(96, cs.fs);
+  cs.key[0].unison = 1;
+  cs.key[0].substeps = 3;
+  cs.string_units = true;  // no host-rate string: nothing to ask
+  pm::HeapArena chord_arena(pm::KeyChord<TestType>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<TestType>>();
+  REQUIRE(chord->init(chord_arena, cs) == pm::Status::ok);
+  CHECK(chord->cluster().set_string_units(0, true) == pm::Status::invalid_argument);
+  CHECK(chord->cluster().set_string_ranges(0, 1, 1) == pm::Status::invalid_argument);
+  pm::Cluster<TestType>& fast = chord->contact_cluster(0);
+  REQUIRE(fast.owned_by_host());
+  CHECK(fast.set_string_units(0, false) == pm::Status::invalid_argument);
+  CHECK(fast.set_string_ranges(0, 1, 1) == pm::Status::invalid_argument);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1309,6 +1782,7 @@ struct FuzzCounts {
   int jobs = 0, refused_jobs = 0, binds = 0, refused_binds = 0, unbinds = 0, prepares = 0, topology = 0;
   int maps = 0, refused_maps = 0, clocks = 0, impedances = 0, inits = 0, destroys = 0, fresh = 0;
   int splits = 0, refused_splits = 0, split_jobs = 0, whole_jobs = 0;
+  int forms = 0, refused_forms = 0, form_jobs = 0;
   int inits_bound = 0, destroys_bound = 0;
 };
 
@@ -1328,15 +1802,20 @@ struct FuzzExecutors {
   }
 };
 
-/// The binding fuzz (the test's comment): `steps` random operations on PlanScene twins, a serial
-/// and a job-path one (its board split 4 x 3 at first), with executors ex (and the pool, when not null);
-/// every refusal as documented and leaving the job-path twin as it was, every job the serial twin's
-/// bits, the hooks checked per job. tick() feeds the watchdog.
+/// The forms the fuzz asks of its job-path twin's strings at first: two split, one a unit of its own.
+const std::vector<StringForm> kFuzzForms = {{1, false, 2, 2}, {8, false, 2, 1}, {9, true, 1, 1}};
+/// Its board's first split, and the range room its capacity has beside the strings'. At namespace scope: a
+/// constexpr pair local to the function template, read from a lambda, is an internal error of GCC 14's.
+constexpr std::pair<int, int> kFuzzSplit{4, 3};
+
+/// The binding fuzz (the test's comment): `steps` random operations on PlanScene twins, a serial and a
+/// job-path one (its board split as kFuzzSplit at first, its strings as kFuzzForms), with FuzzExecutors' (the
+/// pool among them, when not null); every refusal as documented and leaving the job-path twin as it was,
+/// every job the serial twin's bits, the hooks checked per job. tick() feeds the watchdog.
 template <class T, class Pool, class Tick>
 FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   constexpr int kBound = 8;
   constexpr int kExtra = 3;
-  constexpr std::pair<int, int> kSplit{4, 3};  // the ranges b's capacity has room for, and its first split
   std::mt19937 rng(seed);
   const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
   // The splits' numbers come from a generator of their own: the other operations are the ones the fuzz
@@ -1345,15 +1824,33 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
   const auto split_draw = [&split_rng](int n) {
     return static_cast<int>(split_rng() % static_cast<unsigned>(n));
   };
-  std::pair<int, int> asked = kSplit;  // the split asked of b's board last
-  std::pair<int, int> built = kSplit;  // the split b's plan was built with
+  std::pair<int, int> asked = kFuzzSplit;  // the split asked of b's board last
+  std::pair<int, int> built = kFuzzSplit;  // the split b's plan was built with
+  // The same for b's strings, the extra ones' places included; their capacity's room beside the board's.
+  const std::pair<int, int> string_room = pmtest::plan::range_room(kFuzzForms);
+  const auto first_forms = [] {
+    std::vector<StringForm> f(13 + kExtra);
+    for (std::size_t s = 0; s < f.size(); ++s) f[s].string = static_cast<int>(s);
+    for (const StringForm& x : kFuzzForms) f[static_cast<std::size_t>(x.string)] = x;
+    return f;
+  };
+  std::vector<StringForm> asked_forms = first_forms();
+  std::vector<StringForm> built_forms = asked_forms;
+  // Whether the splits asked of the board and the strings fit the room, as Cluster counts it.
+  const auto fits = [&](std::pair<int, int> board, const std::vector<StringForm>& f) {
+    std::pair<int, int> sum = pmtest::plan::range_room(f);
+    if (board != std::pair{1, 1}) sum = {sum.first + board.first, sum.second + board.second};
+    return sum.first <= kFuzzSplit.first + string_room.first &&
+           sum.second <= kFuzzSplit.second + string_room.second;
+  };
   FuzzExecutors<Pool> ex;
   ex.pool = pool;
   const int executors = pool != nullptr ? 4 : 3;
   auto a = std::make_unique<PlanScene<T>>();
   auto b = std::make_unique<PlanScene<T>>();
   a->build(kBound, true, kExtra);
-  b->set_split(kSplit.first, kSplit.second);
+  b->set_split(kFuzzSplit.first, kFuzzSplit.second);
+  b->set_forms(kFuzzForms);
   b->build(kBound, true, kExtra);
   HookLog log;
   FuzzCounts n;
@@ -1366,9 +1863,11 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
     a = std::make_unique<PlanScene<T>>();
     b = std::make_unique<PlanScene<T>>();
     a->build(kBound, true, kExtra);
-    b->set_split(kSplit.first, kSplit.second);
+    b->set_split(kFuzzSplit.first, kFuzzSplit.second);
+    b->set_forms(kFuzzForms);
     b->build(kBound, true, kExtra);
-    asked = built = kSplit;
+    asked = built = kFuzzSplit;
+    asked_forms = built_forms = first_forms();
     bound_to = -1;
   };
   // Binds c to executor i (with SerialSync when sync, the hooks when with_hooks): ok, or for the
@@ -1405,11 +1904,39 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       // prepare().
       std::pair<int, int> want{1, 1};
       if (split_draw(4) != 0) want = {1 + split_draw(5), 1 + split_draw(4)};
-      const bool room = want.first <= kSplit.first && want.second <= kSplit.second;
+      const bool room = want == std::pair{1, 1} || fits(want, asked_forms);
       REQUIRE(b->cl().set_bank_ranges(0, want.first, want.second) ==
               (room ? pm::Status::ok : pm::Status::out_of_memory));
       if (room) asked = want;
       ++(room ? n.splits : n.refused_splits);
+    }
+    if (split_draw(5) == 0) {
+      // A form asked of one of b's strings, or of an index past them: a unit or not, or a split, in the room
+      // or past it. The plan keeps the forms it was built with until the next prepare().
+      const auto strings = static_cast<int>(b->strings.size());
+      const int s = split_draw(strings + 1);
+      const bool there = s < strings;
+      if (split_draw(3) == 0) {
+        const bool unit = split_draw(2) == 0;
+        REQUIRE(b->cl().set_string_units(s, unit) == (there ? pm::Status::ok : pm::Status::invalid_argument));
+        if (there) asked_forms[static_cast<std::size_t>(s)].unit = unit;
+        ++(there ? n.forms : n.refused_forms);
+      } else {
+        std::vector<StringForm> want = asked_forms;
+        std::pair<int, int> split{1, 1};
+        if (split_draw(3) != 0) split = {1 + split_draw(3), 1 + split_draw(3)};
+        if (there) {
+          want[static_cast<std::size_t>(s)].mode_ranges = split.first;
+          want[static_cast<std::size_t>(s)].port_ranges = split.second;
+        }
+        const bool room = split == std::pair{1, 1} || fits(asked, want);
+        REQUIRE(b->cl().set_string_ranges(s, split.first, split.second) ==
+                (!there ? pm::Status::invalid_argument
+                 : room ? pm::Status::ok
+                        : pm::Status::out_of_memory));
+        if (there && room) asked_forms = want;
+        ++(there && room ? n.forms : n.refused_forms);
+      }
     }
     const int op = draw(100);
     pm::Cluster<T>& cb = b->cl();
@@ -1439,6 +1966,7 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       } else {
         ++n.jobs;
         ++(built == std::pair{1, 1} ? n.whole_jobs : n.split_jobs);
+        n.form_jobs += cb.job_plan().table_units(pm::JobTable::folds) > 0 ? 1 : 0;
         serial_steps(a->cl(), len, audit);
         REQUIRE(cb.last_job_fault() == pm::Status::ok);
         REQUIRE(same());
@@ -1464,6 +1992,7 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       REQUIRE(cb.prepare() == pm::Status::ok);
       REQUIRE(cb.executor_bound() == (bound_to >= 0));
       built = asked;
+      built_forms = asked_forms;
       ++n.prepares;
     } else if (op < 75) {
       // A string added to both (unprepared until the next prepare()).
@@ -1475,15 +2004,16 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
         ++n.topology;
       }
     } else if (op < 81) {
-      // A preference map: a random permutation in random shares, or one with a unit repeated. The row
-      // and rowless units are shuffled; the free phase's table also holds the host banks' units and the
-      // split board's mode ranges after them, which go last, unshuffled, into the last share: so the
-      // fuzz draws the random numbers it drew before those units existed. For the same reason it draws
-      // one of the three row phases' tables, as it drew one of their three phases before the other
-      // tables existed (T21's Leg A redraws every table's maps: t21/candidates.hpp's redraw_maps).
-      const int units = cb.job_plan().units();
+      // A preference map: a random permutation in random shares, or one with a unit repeated. The first
+      // units are shuffled, as many as there are row and rowless units (or the table's all, where it has
+      // fewer: a free table whose rows are in the strings form); the tables' others, the host banks' units,
+      // the split board's and strings' ranges, go last, unshuffled, into the last share: so the fuzz draws
+      // the random numbers it drew before those units existed. For the same reason it draws one of the three
+      // row phases' tables, as it drew one of their three phases before the other tables existed (T21's Leg A
+      // redraws every table's maps: t21/candidates.hpp's redraw_maps).
       const auto kind = static_cast<pm::JobTable>(draw(3));
       const int table = cb.job_plan().table_units(kind);
+      const int units = std::min(cb.job_plan().units(), table);
       const int capn = 1 + draw(kBound);
       std::vector<std::uint32_t> order(static_cast<std::size_t>(units));
       for (int u = 0; u < units; ++u) order[static_cast<std::size_t>(u)] = static_cast<std::uint32_t>(u);
@@ -1515,9 +2045,10 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       // init() again on both (the parts added again): b quiesced and unbound.
       if (bound_to >= 0) ++n.inits_bound;
       a->rebuild_cluster();
-      b->rebuild_cluster();  // forgets the split asked last, then asks for the scene's own again
+      b->rebuild_cluster();  // forgets the asks made since, then asks for the scene's own again
       REQUIRE_FALSE(b->cl().executor_bound());
-      asked = built = kSplit;
+      asked = built = kFuzzSplit;
+      asked_forms = built_forms = first_forms();
       bound_to = -1;
       ++n.inits;
       if (draw(2) == 0) bind_to(b->cl(), pool != nullptr ? 3 : 1, false, draw(2) == 0);
@@ -1548,6 +2079,9 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
     const bool split = built != std::pair{1, 1};
     REQUIRE(b->cl().job_plan().mode_ranges() == (split ? built.first : 0));
     REQUIRE(b->cl().job_plan().port_ranges() == (split ? built.second : 0));
+    for (std::size_t s = 0; s < b->strings.size(); ++s)
+      REQUIRE((b->cl().job_plan().string(static_cast<int>(s)).role == pm::StringRole::split) ==
+              built_forms[s].split());
     tick();
   }
   b.reset();  // b's cluster quiesces its executor before the executors go
@@ -1559,8 +2093,9 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
 // Claim (the API tier's fuzz of the job path's binding): through random sequences of jobs (lengths
 // and caps in range and just out of it, Audit at random), bindings (the serial executor with
 // SerialSync and SpinWait, one of 8 whose workers never come, one of 9, above the bound, refused; with
-// hooks and without), unbindings, re-prepares, strings added, splits asked of the board (in the
-// capacity's room and past it, taken by the next prepare()), preference maps (valid and broken),
+// hooks and without), unbindings, re-prepares, strings added, splits asked of the board and forms of the
+// strings, a unit or a split (in the capacity's room and past it, taken by the next prepare()), preference
+// maps (valid and broken),
 // clock jumps (negative ones and ticks), staged impedances, init() again and destruction (bound or
 // not) and fresh executors whose generations start again, every refusal is the documented one and
 // changes nothing, every job gives the serial twin's bits with its hooks around each sample, and
@@ -1588,6 +2123,9 @@ TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial t
     all.refused_splits += n.refused_splits;
     all.split_jobs += n.split_jobs;
     all.whole_jobs += n.whole_jobs;
+    all.forms += n.forms;
+    all.refused_forms += n.refused_forms;
+    all.form_jobs += n.form_jobs;
     all.clocks += n.clocks;
     all.impedances += n.impedances;
     all.inits += n.inits;
@@ -1607,6 +2145,9 @@ TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial t
   CHECK(all.refused_splits > 0);
   CHECK(all.split_jobs > 0);
   CHECK(all.whole_jobs > 0);
+  CHECK(all.forms > 0);
+  CHECK(all.refused_forms > 0);
+  CHECK(all.form_jobs > 0);
   CHECK(all.clocks > 0);
   CHECK(all.impedances > 0);
   CHECK(all.inits > 0);

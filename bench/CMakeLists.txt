@@ -4,7 +4,8 @@ pm_fetch_benchmark()
 add_executable(pm_bench bench_main.cpp bench_rt.cpp bench_core.cpp bench_control.cpp bench_engine.cpp
                         bench_board.cpp bench_output.cpp bench_case.cpp bench_fdn.cpp
                         bench_host_updates.cpp bench_dampers.cpp bench_substep.cpp bench_job.cpp)
-target_link_libraries(pm_bench PRIVATE pm::core pm_warnings benchmark::benchmark)
+# pm::pools brings the core: the block pool runs bench_job.cpp's jobs at four participants.
+target_link_libraries(pm_bench PRIVATE pm::pools pm_warnings benchmark::benchmark)
 # T21's scene library (tests/cpp/t21) builds the typical and wired clusters the benchmarks run.
 target_include_directories(pm_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests/cpp)
 

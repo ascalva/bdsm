@@ -41,6 +41,7 @@
 #include "pm/assemblies/string_key.hpp"
 #include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/junctions/multi_cluster_job.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/string_modes.hpp"
@@ -69,6 +70,10 @@ struct KeyChordSpec {
   int max_participants = 1;
   /// The board's passes split into units of the chord's jobs (BoardRanges; 1 and 1: whole). Fixed at init().
   BoardRanges board_ranges;
+  /// Each string of the host-rate keys a unit of its own in the chord's jobs, its row in the strings form
+  /// (Cluster::set_string_units; job_plan.hpp's "The strings form"); false, the default: a row is one unit
+  /// with its strings. It changes no bit; without a job path it asks nothing. Fixed at init().
+  bool string_units = false;
 };
 
 template <class T>
@@ -218,7 +223,8 @@ class KeyChord {
   /// (assembly_process.hpp): begin_sample(k, Audit) before its step, stepped(k, Audit) after its catch (an
   /// observer that has it), end_sample(k, Audit, y) after its balance, y the output in double before its
   /// cast (one value; computed for an observer even where out is null). A chord that is not ready() renders
-  /// silence into out and calls no observer. Audio thread; real-time safe.
+  /// silence into out and calls no observer. Real-time safe; on the audio thread, or on the participant that
+  /// steps the chord whole in a job of several clusters (join_whole).
   ///
   /// Through jobs: with an executor bound to the chord (bind_executor), the samples run as the
   /// cluster's jobs (run_jobs: each to the next control tick at most), the same per-sample work in
@@ -280,6 +286,41 @@ class KeyChord {
   /// run_job's), after which it stepped the rest of the call serially.
   [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
+  // -- In a job of several clusters (multi_cluster_job.hpp) ------------------------------------------------
+  // Off the audio thread: join, join_whole. On it, between that job's jobs: open_job. assembly_process.hpp's
+  // "In a job of several clusters" says what each kind runs.
+
+  /// The objects join and join_whole declare to a job (MultiClusterJob::Capacity::objects): the bridge.
+  static constexpr int kJobObjects = 1;
+  /// List the chord's cluster in `job` as stepped per sample, with the chord's hooks (MultiClusterJob::
+  /// add_cluster). Its index there, or -1: a chord not ready(), and as add_cluster refuses. The job's samples
+  /// go nowhere until the first open_job. The chord must outlive its membership; init(), unbind_executor()
+  /// and the chord's end dissolve the job.
+  int join(MultiClusterJob<T>& job) noexcept {
+    const void* const holds[kJobObjects] = {&board_};
+    const int index = ready_ ? job.add_cluster(cluster_, &hooks_, holds) : -1;
+    if (index >= 0) open_job(nullptr);  // the buffers of the last process() call through jobs may be gone
+    return index;
+  }
+  /// List it in `job` as stepped whole by `unit`, the caller's, whose run<Audit>(n) calls process<Audit> for
+  /// the job's n samples (MultiClusterJob::add_whole). False: a chord not ready(), and as add_whole refuses.
+  template <WholeJobUnit Unit>
+  bool join_whole(MultiClusterJob<T>& job, Unit* unit) noexcept {
+    const void* const holds[kJobObjects] = {&board_};
+    return ready_ && job.add_whole(cluster_, unit, holds);
+  }
+  /// The chord is stepped per sample in a job of several clusters (join()).
+  [[nodiscard]] bool joined() const noexcept { return cluster_.joined_with(&hooks_); }
+  /// The output and the observer of the next jobs of the job the chord has joined, as process()'s arguments
+  /// of those names, index 0 the job's first sample: call it before each run_job whose samples go somewhere
+  /// new. The observer sees the job's samples from the participant that drives the chord. Real-time safe.
+  template <class Observer = NoSampleObserver>
+  void open_job(float* out, Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+    hooks_.out = out;
+    hooks_.obs = SampleObserverRef::of(obs);
+    hooks_.base = 0;
+  }
+
   // ---------------------------------------------------------------- queries
   // The parts these return (the clusters, the strings, the board, ...) are those of a chord that is ready():
   // after an init() that failed they may still stand on what the last one carved.
@@ -339,6 +380,7 @@ class KeyChord {
         cap.terms += 3 * u;
       }
     }
+    if (spec.string_units && spec.max_participants > 0) cap.string_units = cap.strings;
     return cap;
   }
   static Cluster<T>::Capacity fast_capacity(int unison) noexcept {
@@ -402,6 +444,9 @@ class KeyChord {
           return Status::out_of_memory;
       } else if (!board_.attach(cluster_, ib_, seg, &strings_[k][2 * i], &strings_[k][2 * i + 1], sv, sh)) {
         return Status::out_of_memory;
+      } else if (spec_.string_units && spec_.max_participants > 0) {  // both strings units of the jobs
+        for (const int s : {sv, sh})
+          if (Status st = cluster_.set_string_units(s, true); st != Status::ok) return st;
       }
       Term row[3];
       TwoAxisBridge<T>::hammer_row(ph, cc.string_port(sv, 0), cc.string_port(sh, 0),
@@ -415,7 +460,8 @@ class KeyChord {
   // -- The per-sample work around the cluster's step --------------------------------------------------------
   // process() runs, per sample: sample_energy (with Audit), the cluster's step, catch_hammers, then
   // end_sample (the output and the balance). Each is a function so that every caller runs the same
-  // statements in the same order; audio thread, real-time safe, allocating nothing.
+  // statements in the same order; real-time safe, allocating nothing. They run where the chord is stepped:
+  // the audio thread, or in a job of several clusters the participant that claimed it.
 
   /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
   /// energy() (its banks, strings, groups, junctions and contacts) with Audit, 0 without (not read).
@@ -479,10 +525,10 @@ class KeyChord {
   }
 
   /// The chord's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls
-  /// them on participant 0 around each sample): the serial loop's per-sample work, around the job's
+  /// them on the driver around each sample): the serial loop's per-sample work, around the job's
   /// sample instead of step(). process() sets the call's output, observer and (run_jobs) the job's
-  /// first sample's index in the call; the energy before the step and the caught energy pass from one
-  /// hook to the next as the loop's locals do.
+  /// first sample's index in the call, or open_job a job's of several clusters; the energy before the step
+  /// and the caught energy pass from one hook to the next as the loop's locals do.
   struct JobHooks {
     KeyChord* chord = nullptr;  ///< the chord (set where the chord is made)
     float* out = nullptr;       ///< the process() call's output, or null

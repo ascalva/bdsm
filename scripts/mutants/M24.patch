@@ -1,0 +1,11 @@
+--- a/core/include/pm/resonators/string_layout.hpp
++++ b/core/include/pm/resonators/string_layout.hpp
+@@ -923,7 +923,7 @@
+     const T* const y0 = b + column_at(P, kY0);
+     const auto i0 = static_cast<std::size_t>(m0);
+     const auto i1 = static_cast<std::size_t>(m1);
+-    if constexpr (kFused<P>) {
++    if constexpr (kFused<P> && P > kMaxPorts) {  // M24: never the fused update: dv, which may be stale
+       const T* const ndk = b + column_at(P, kNdk);
+       const T* const ncq = b + column_at(P, kNcq);
+       if (has_x) {

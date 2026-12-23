@@ -80,8 +80,9 @@ struct ProxyPiano {
 
   /// all_hammers: a hammer on every key (else on the held keys only); detuned: the review's
   /// detuned unisons and polarizations (else the profile study's undetuned strings); participants:
-  /// the cluster's participant bound (set_participant_bound; 1 leaves Capacity's default).
-  ProxyPiano(bool all_hammers, bool detuned, int participants = 1) {
+  /// the cluster's participant bound (set_participant_bound; 1 leaves Capacity's default); options: the
+  /// strings' form in the job path (builders.hpp's StringOptions: units, mode_ranges, port_ranges alone).
+  ProxyPiano(bool all_hammers, bool detuned, int participants = 1, StringOptions options = {}) {
     const BoardStandinSpec spec = default_board_standin();
     std::vector<Rec> recs;
     for (int pass = 0; pass < 2; ++pass)
@@ -125,6 +126,7 @@ struct ProxyPiano {
                                       .terms = 3 * n_contacts,
                                       .host_ports = 32};
     if (participants != 1) set_participant_bound(cap, participants);
+    set_string_room(cap, cap.strings, options);
     HeapArena probe(StandinBoard::required_bytes(spec));
     StandinBoard sizing;
     if (sizing.init(probe, spec) != Status::ok) return;
@@ -192,6 +194,7 @@ struct ProxyPiano {
         if (k.contacts[u] < 0) return;
       }
     }
+    if (!ask_string_forms(cluster, static_cast<int>(strings.size()), options)) return;
     if (cluster.prepare() != Status::ok) return;
     for (Key& k : keys)
       if (k.has_hammer)

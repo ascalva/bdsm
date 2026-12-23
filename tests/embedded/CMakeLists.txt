@@ -26,3 +26,5 @@ pm_add_firmware(pm_firmware_smoke firmware_smoke.cpp)
 pm_add_firmware(pm_firmware_control firmware_control.cpp)
 # The job protocol (the P3 plan, P3.2): a synthetic job through SerialExecutor with SerialSync.
 pm_add_firmware(pm_firmware_job firmware_job.cpp)
+# Several clusters in one job (the P3 plan, P3.5): three keys in one MultiClusterJob.
+pm_add_firmware(pm_firmware_multi firmware_multi.cpp)

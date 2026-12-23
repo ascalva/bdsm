@@ -519,8 +519,8 @@ struct SubstepTestAccess;
 /// builds the tables; the host's step() runs it each host step. The group owns no memory: its tables
 /// are views of the arena of init(), which must outlive it, and it must outlive its host's use of
 /// it. It has no synchronization: one thread at a time, the host's (the thread that builds the plan,
-/// then the audio thread that steps the host, or in a job the participant that runs the group's unit,
-/// the protocol's counts ordering one after another: cluster_job.hpp).
+/// then the one that steps the host, or in a job the participant that runs the group's unit, the
+/// protocol's counts ordering one after another: cluster_job.hpp).
 template <class T>
 class SubstepGroup {
  public:

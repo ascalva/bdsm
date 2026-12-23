@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# The mutants' table: the protocol's (the P3 plan, P3.2 to P3.4; local, per adversarial round) and the
+# The mutants' table: the protocol's (the P3 plan, P3.2 to P3.5; local, per adversarial round) and the
 # block pool's (the P6 plan, P6.1; local). Each mutant is a patch in this directory, applied at build time to
 # a copy of the header it changes (apply_patch.py: no offset, no fuzz), first on the include path of
 # mutant_NAME, or of the core's source it changes, compiled into mutant_NAME in place of the core's own:
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
-#   test_executor.cpp; P3.3's and P3.4's: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
+#   test_executor.cpp; P3.3's to P3.5's: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
-#   twin's bits; the watchdog) and under ThreadSanitizer. P3.2's run once more under TimedSpin, the
+#   twin's bits; the watchdog) and under ThreadSanitizer. Five of them run again on real clusters, several in
+#   one job (P3.5; t21/test_t21_joint_mutants.cpp: the rows NAME_joint, the same patches in binaries of
+#   their own, mutant_NAME_joint). P3.2's run once more under TimedSpin, the
 #   real-time pool's policy (the P6 plan's P6.2; the tags with a "t"): caught there as under SpinWait, they
 #   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row
 #   marked "pass" is a control the mutant must pass: M1, M2 and M10 at P = 1, M3 with an IEEE caller, and
@@ -59,6 +61,9 @@ cd "$(dirname "$0")/../.." || exit 1
 LLVM="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
 LOGS=build/mutants
 mkdir -p "$LOGS"
+# ThreadSanitizer's options: no abort after a report (its exit status is 66 instead), and the tsan preset's
+# option (CMakePresets.json: on macOS it must be told to watch memcpy, memmove and memset).
+TSAN_OPTS="abort_on_error=0:ignore_interceptors_accesses=0"
 
 [ -f build/dev/CMakeCache.txt ] || cmake --preset dev > "$LOGS/configure-dev.log" 2>&1 || { echo "dev: configure failed"; exit 1; }
 [ -f build/tsan/CMakeCache.txt ] || CXX="$LLVM/bin/clang++" cmake --preset tsan > "$LOGS/configure-tsan.log" 2>&1 ||
@@ -83,6 +88,15 @@ ROWS=(
   "M22a|dev|[M22a][serial]|1|SerialSync (the serial executor)|a trailing unit claimable before its driver (R8b removed, R8c's order unchecked, sub-block units in plan order)"
   "M22a|dev|[M22a][spin]|min(4, cores)|SpinWait; every worker dropped|(the same)"
   "M22b|dev|[M22b]|3|hooked spin; free workers pass over the trailing units|a driver that claims another cluster's trailing unit while it waits (R8a broken; R8b kept)"
+  "M7_joint|dev|[M7]|2 to min(4, cores)|SpinWait; three and four clusters in one job|M7 on real clusters: claimed drivers, whole clusters, trailing outputs"
+  "M7_joint|tsan|[M7]|2 to min(4, cores)|SpinWait; three and four clusters in one job|(the same)"
+  "M8_joint|dev|[M8]|2 to min(4, cores)|SpinWait; three and four clusters in one job|M8 on real clusters"
+  "M8_joint|tsan|[M8]|2 to min(4, cores)|SpinWait; three and four clusters in one job|(the same)"
+  "M9_joint|dev|[M9]|2 to min(4, cores)|SpinWait; three and four clusters in one job|M9 on real clusters"
+  "M9_joint|tsan|[M9]|2 to min(4, cores)|SpinWait; three and four clusters in one job|(the same)"
+  "M22a_joint|dev|[M22a][serial]|1|SerialSync; the claim order's clusters, a further trailing unit of each listed first|M22a on real clusters"
+  "M22a_joint|dev|[M22a][spin]|min(4, cores)|SpinWait; the same, every worker dropped|(the same)"
+  "M22b_joint|dev|[M22b]|3|hooked spin; the claim order's clusters, free workers pass over the trailing units|M22b on real clusters"
   "M5|tsan|[M5t]|2 to min(4, cores)|TimedSpin|a count stored relaxed (as M5 above)"
   "M6a|dev|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|a claim without its generation (as M6a above)"
   "M6a|tsan|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|(the same)"
@@ -119,6 +133,10 @@ ROWS=(
   "M20|dev|[M20delays]|2 to min(4, cores)|hooked spin; delays inside units; plain jobs|(the same)"
   "M21|dev|[M21]|1|SerialSync|the trailing output unit reads the live board (its drives and mode velocities), not its sample's capture"
   "M21|tsan|[M21threads]|2 to min(4, cores)|SpinWait|(the same)"
+  "M23|dev|[M23]|1|SerialSync; flush-to-zero; plain jobs|a split string's port-range units skip its segment's padding (seen where every lane is -0)"
+  "M23|dev|[M23threads]|2 to min(4, cores)|SpinWait; flush-to-zero; plain jobs|(the same)"
+  "M24|dev|[M24]|1|SerialSync; plain jobs|a split string's fused apply takes the free increment from dv, stale after a precomputed free pass"
+  "M24|dev|[M24threads]|2 to min(4, cores)|SpinWait; plain jobs|(the same)"
   "W1|dev|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|begin_block's wake without the sleeper check (D6a)"
   "W1|tsan|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|(the same)"
   "W2|dev|[W2]|2 (the worker held before it counts itself; the caller between its read and its store)|BlockPool<SpinWait> and OfflinePool, with hold points|the sleepers read before the word's store, the hold point between the two (D6b)"
@@ -162,10 +180,13 @@ how() { # log -> how the run failed, or "nothing"
     what="${what:+$what; }the watchdog ($(grep -m1 -o 'no progress for [0-9]* s in [^,]*' "$log"))"
   fi
   first=$(grep -m1 -A1 'FAILED:' "$log" | tail -1 | sed -E 's/^ +//')
-  # A T21 run's report names its first difference (scene, P, policy, then sample, quantity, index).
+  # A T21 run's report names its first difference (scene, P, policy, then sample, quantity, index); a joint
+  # run's first line, what its candidate saw, where it stopped by itself.
   t21=$(grep -m1 '^\[t21-mut\].*FAILED' "$log")
   if [ -n "$t21" ]; then
-    first="Leg A: $(echo "$t21" | sed -E 's/^\[t21-mut\] scene=([^ ]+) .* P=([0-9]+) policy=([^ ]+) .*the first at (.*)$/\1, P = \2, \3: first difference at \4/' | cut -c1-400)"
+    first="Leg A: $(echo "$t21" | sed -E \
+      -e 's/^\[t21-mut\] scene=([^ ]+) .* P=([0-9]+) policy=([^ ]+) .*the first at (.*)$/\1, P = \2, \3: first difference at \4/' \
+      -e 's/^\[t21-mut\] scene=([^ ]+) P=([0-9]+) policy=([^ ]+): FAILED; (.*)$/\1, P = \2, \3: \4/' | cut -c1-400)"
   fi
   # The first failed check's expansion, if Catch2 printed one (the block pool's checks: what the values were).
   expanded=$(awk '/FAILED:/ { f = 1; next } f && /with expansion:/ { getline; sub(/^ +/, ""); print; exit }
@@ -185,7 +206,8 @@ declare -a TABLE=()
 status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
-CONTROLS=(test_mutants test_executor test_t21_mutants test_block_pool test_realtime_pool test_engine_jobs)
+CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_block_pool test_realtime_pool
+  test_engine_jobs)
 [ "$(uname -s)" = Darwin ] && CONTROLS+=(test_workgroups)
 for b in dev tsan; do # the controls: the real headers' checks pass
   for t in "${CONTROLS[@]}"; do
@@ -199,7 +221,7 @@ for b in dev tsan; do # the controls: the real headers' checks pass
     [ "$t" = test_engine_jobs ] && spec="[W13],[W14]"
     [ "$t" = test_workgroups ] && spec="[W11],[W12],[W15],[W16]"
     log="$LOGS/control-$t-$b.log"
-    TSAN_OPTIONS="abort_on_error=0" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
+    TSAN_OPTIONS="$TSAN_OPTS" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
     rc=$?
     n=$(grep -c 'WARNING: ThreadSanitizer' "$log")
     if [ $rc -eq 0 ] && [ "$n" -eq 0 ]; then
@@ -218,7 +240,7 @@ for row in "${ROWS[@]}"; do
     result="BUILD FAILED"; caught="($LOGS/build-$target-$build.log)"; status=1
   else
     start=$(date +%s)
-    PM_P3_WATCHDOG_S="${watch:-$WATCH}" TSAN_OPTIONS="abort_on_error=0" ASAN_OPTIONS="abort_on_error=0" \
+    PM_P3_WATCHDOG_S="${watch:-$WATCH}" TSAN_OPTIONS="$TSAN_OPTS" ASAN_OPTIONS="abort_on_error=0" \
       run_capped 1800 "$log" "build/$build/tests/cpp/$target" "$spec"
     rc=$?
     secs=$(($(date +%s) - start))
