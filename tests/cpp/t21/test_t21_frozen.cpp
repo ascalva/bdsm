@@ -96,7 +96,13 @@ const std::vector<std::string_view> kNotRecordedYet = {};
 /// same way, each with its reason beside it. A step can keep its bits and need this: where it no longer forms
 /// a number of its inside that a record took from there. Not compared until the next freeze, which empties
 /// this list too.
-const std::vector<std::string_view> kRecordedOtherwise = {};
+const std::vector<std::string_view> kRecordedOtherwise = {
+    // The quiet keys (cluster_quiet.hpp), which form no number that nobody reads:
+    ".cached",     // the idle relation's sums count only for a running dashpot now
+    ".xnext",      // formed with them
+    ".slow.R0",    // the last step's relation: a quiet key's own record holds the coming one's
+    ".run.rate0",  // the predicate's, which a quiet key does not ask
+};
 
 bool not_frozen_yet(std::string_view scene) {
   return std::find(kNotFrozenYet.begin(), kNotFrozenYet.end(), scene) != kNotFrozenYet.end();

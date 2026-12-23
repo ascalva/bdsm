@@ -174,6 +174,11 @@ class ModeColumn {
   [[nodiscard]] constexpr ModeOffsets offsets() const noexcept PM_NONBLOCKING { return {gap_, shift_}; }
   /// Whether mode n is at data()[n] for every n: the gap is 0.
   [[nodiscard]] constexpr bool contiguous() const noexcept PM_NONBLOCKING { return gap_ == 0; }
+  /// Whether column o has every mode at the same offset from its base as this one: one pass can then step
+  /// through both (a quiet key's twin strings, cluster_quiet.hpp).
+  [[nodiscard]] constexpr bool same_addressing(const ModeColumn& o) const noexcept PM_NONBLOCKING {
+    return gap_ == o.gap_ && (gap_ == 0 || shift_ == o.shift_);
+  }
 
   /// Elements from data() to one past mode n - 1's, for n modes in chunks of `chunk` at chunk
   /// stride s: the length a span needs to hold them, (n - 1) / chunk s + (n - 1) % chunk + 1, and 0
