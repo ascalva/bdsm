@@ -99,7 +99,8 @@ and the non-real-time pool on synthetic jobs (its entry below), merged as a14b24
 one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
 (the rest rule on Linux, then stated, exact since P6.2; a race on the 3-vCPU macOS runner). P6.2, the
 real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P6.3, that pool's
-workgroups on macOS, its own and the host's (its entry below), on `m3/p6-3` (PR #28). P3.3, the cluster's
+workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P6.4, the engine's
+facade on an executor, with StubPiano's keys as its first job (its entry below), on `m3/p6-4` (PR #31). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -352,7 +353,113 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P6.3: macOS workgroups: the private interval, the host's ring and each worker's membership (ADR-0003 5.6, 5.8; P6's plan) — on `m3/p6-3` (PR #28)
+### P6.4: the engine facade on an executor, and StubPiano's keys as a job (ADR-0003 5.2, 5.5; P6's plan) — on `m3/p6-4` (PR #31)
+
+P6's fifth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.4), from c859f4d, with the ring's fallback
+(93622df, PR #30) merged in. The API tier for the facade, bit for bit for the stub's job. One check: two reviewers,
+one per commit, their findings fixed in one batch. A real instrument's threads come with the plug-in (P6.5, on the
+stub) and with A9 (on the piano).
+
+The commits:
+- 223d439: the facade; cc256f6: StubPiano's job, with its tests, two mutants, the benchmark and CI; and this entry.
+
+**What** (`core/include/pm/engine/`, `core/src/`):
+- *The facade takes an executor.* `prepare(rate, max_block, &executor)`; with none, as before, everything runs on the
+  calling thread. Each `process()` is one block on it, opened before the block's events and closed before the limiter,
+  which shares nothing. A block with nothing to share opens none, so it wakes nobody.
+- *How many participants a block gets.* The front end sets a ceiling, below which the instrument's own prediction
+  decides (`Count::at_most`, threads on demand), or a number that every block has, light ones too (`Count::exactly`).
+  The plan had the ceiling alone; a count the user sets, and the validators' test mode, need the second.
+- *StubPiano's job.* Its 88 keys are 22 units of four neighbours, which any participant may play. A unit writes each
+  key's envelope and sine into rows of its own, and the audio thread folds the rows into the sum in key order, with
+  the serial render's own multiply-add. The serial render stays beside it: as the reference, and as what plays if a
+  job is refused.
+- *The stub's prediction* is one participant at any rate below 710 kHz (4 ns per key and sample against a quarter of
+  the period), a placeholder until A8 calibrates one for the piano.
+
+**Level 0** (M2 Pro, dev; double and float):
+- The job has the serial render's bits on the real-time pool and on the offline one, at every P from 1 to 8, for every
+  block size from 1 to 4,096 between them, with a new choice of participants before every block. In one run a pool
+  plays 1,047,552 samples at each P; from P = 2 up, 204 to 336 of its 512 blocks were shared, and its workers played
+  132,000 to 356,000 units (caller and workers together, about 22 per 32 samples).
+- *Outputs alone would not show it.* The stub's sum is a double and its output a float, so a sum taken in another
+  order gives the same output nearly always. The tests therefore compare what the rounding drops: a second render of
+  the same score with the first one's output, negated, on the sidechain (an audio engineer's null test). On a million
+  samples of a busy score:
+
+  | the keys folded in another order | sums that differ | outputs that differ | samples of the null test |
+  | --- | --- | --- | --- |
+  | two neighbouring keys swapped | 1.3% | none | 0.4% |
+  | two units swapped | 10.9% | none | 3.6% |
+  | every unit, reversed | 70.7% | none | 23.5% |
+
+- Leg B (T21's references against the parent commit) on both commits: no bit differs, in 809 and 814 tests (double and
+  float), 124 scene runs and 17 renders each
+
+**The real-time evidence:**
+- *The probe* over the facade's blocks, from block one of a fresh instance at P = 2 and 4: no allocation on any
+  thread, no system call and no page fault inside a block, at most one wake per block and one park per worker outside
+  it. In three runs the workers played 4,755 to 5,264 of the 11,330 units at P = 2, and 8,004 to 8,188 at P = 4.
+- *Sanitizers:* no report from RealtimeSanitizer (3 runs of the new file, one each of `test_engine` and
+  `test_realtime`), ThreadSanitizer (3 runs of the new file) or AddressSanitizer with UBSan (both engine files),
+  Homebrew clang 23.
+- *The mutants:* W13 (the units mixed in the order they finished) fails the identity cases, and only through the null
+  test; W14 (a block never closed) fails the case that counts the wakes. The controls, the same cases on the real
+  sources, pass.
+
+**The check's findings** (2026-12-22; `artifacts/m3/p6/p6-4/check/`): no defect in the code. Between them the two
+reviewers planted 114 wrong versions and 35 survived: 17 of those showed holes in the tests, now closed and each wrong
+version that mattered planted again and caught; the others change neither an output nor a documented rule. The holes
+that mattered most: a job refused in the middle of a stream; an executor of more than 8 participants, for which the
+job's memory was never tried; pools that come and go, a case that passed with no job at all; and a choice of
+participants that a prepare() could have lost. One build defect in a test (GCC 16) and some thirty statements that
+were false in some build or unclear, corrected.
+
+**Report-only numbers** (M2 Pro, release, ten interleaved rounds under the lock, load 5.5-8.2; ns per 128-sample
+block, the median of 30 runs with their minimum in parentheses; `artifacts/m3/p6/p6-4/logs/ab.log`):
+
+| `BM_EngineStub` (no executor) | c859f4d | the facade | with the job's code |
+| --- | --- | --- | --- |
+| no key | 750 (726) | 751 (734) | 756 (749) |
+| 10 keys | 5,842 (5,681) | 5,848 (5,681) | 5,865 (5,670) |
+| 88 keys | 43,297 (41,991) | 43,351 (42,438) | 43,389 (42,482) |
+
+| the job on one participant | serial render | no protocol word | the threaded protocol |
+| --- | --- | --- | --- |
+| no key | 754 (747) | 2,037 (1,989) | 2,077 (2,055) |
+| 10 keys | 5,876 (5,770) | 7,062 (6,933) | 7,358 (7,204) |
+| 88 keys | 43,226 (42,408) | 43,582 (42,963) | 44,242 (42,902) |
+
+- So without an executor the facade and the job's code cost nothing that can be seen (0.1-0.7% at the medians). Played
+  by one thread, the job costs 1.3 us a block without a key, six jobs of 22 units to go through, and 0.8% at 88 keys;
+  the threaded protocol adds 0.04 to 0.7 us.
+
+**Tests** (M2 Pro, each heavy run under the lock): ctest 827 of 827 in 235 s (16 of them new; one case is skipped in
+this build), pytest 688 passed and 2 skipped. `test_engine` has 30 cases and 13,422 assertions, `test_engine_jobs` 7
+cases and 131,685. The first commit's own tree: ctest 816 of 816, pytest 684 passed and 2 skipped. With the ring's
+fallback merged in, as pushed: ctest 828 of 828, pytest 688 passed and 2 skipped. GCC 16, upstream clang 23, the float
+build and the Cortex-M7 compile the changed files without a warning.
+
+**CI found two things** (PR #31), neither in the code. The lint job read the patched copies of two core files that W13
+and W14 are made of; its pattern now begins at the checkout's root. And a case asked for 48 wakes in 48 blocks, which the
+pool does not promise. On Linux a worker that comes too late for a block looks for news for 4 us before it sleeps again,
+and a block that begins just then needs no wake. The GCC job had 47. The case now asks for 24, the least the rules allow;
+with Linux's look given to this Mac's pool, and a random pause before each block, 60 runs had 42 to 48.
+
+**Departures from the plan's text**, for review:
+- *`Count::exactly`* (above), and a hook the plan did not name, `has_jobs()`: false, the default, keeps an instrument
+  without jobs from ever opening a block.
+- *Under an exact count the instrument is not asked*, so its prediction is not counted either. The plan wanted threads
+  on demand "still counted" in the validators' test mode; P6.5's report cannot have that number.
+- *The probe's case* is in the new `test_engine_jobs.cpp`, with the pools, not in `test_realtime.cpp`, whose
+  allocation check of the facade stays as it was.
+
+**Open questions and what to watch:**
+- *An exact count above the instrument's units* gives participants with nothing to do: the caller's business.
+- *P3.5 adds a second kind of job* (a control tick's) to `rt/executor.hpp`. The stub's stays a step's.
+- Renders: none (the stub sounds as before, bit for bit).
+
+### P6.3: macOS workgroups: the private interval, the host's ring and each worker's membership (ADR-0003 5.6, 5.8; P6's plan) — merged as 33628ff (PR #28)
 
 P6's fourth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.3), from 4b84e11 with `main` merged in at
 0cc7d17 (PR #26). The API tier: validation written with the code, a random life on a pretend libdispatch and
@@ -376,8 +483,8 @@ The commits:
 - *`workgroup_ring.hpp`:* `WorkgroupRing`, 16 slots through which the audio thread hands the host's workgroups to
   the workers (AU and Standalone). The audio thread only takes references. The message thread drops them, once
   no worker is in the slot or about to be. The same workgroup again is no change, null sends the workers back to
-  the private interval, and a full ring or a 9th change within a second takes them out of any workgroup until
-  the next prepare.
+  the private interval, and so does a ring that is full or changed a 9th time within a second, until the next
+  prepare. (As merged in PR #28, such a ring took them out of any workgroup: "After the merge", below.)
 - *`membership.hpp`:* `Membership`, the seam's implementation. Each worker is in one workgroup at most and moves
   as it wakes, before its region opens. It starts in the private interval, for every format (your decision on
   question 10). The blocks the interval did not cover are counted, by why, for P6.5's report.
@@ -466,6 +573,36 @@ statements said too much, and are corrected:
   the sanitizers' shards (370/370). `plugins (macos)` got no runner, and the other shard was still running at the next
   push.
 
+**After the merge** (`m3/p6-3-fallback`): your two decisions on ADR-0003, both approved on 2026-12-22 ("i approve
+both"). They are the last two bullets of 5.2's P6 note.
+- *A ring that gives up sends the workers back to the private interval,* no longer out of any workgroup. Its word
+  now says what it says after a null, so the word's third state is gone and `Membership`'s code did not change. The
+  driver starts the interval in the next block.
+- *Which threads may join:* the note says what was measured. The code joined only real-time workers already.
+- *Where the workers run* (report-only, real workgroups: the workers in the caller's, as in an AU, and the ring
+  giving up at block 300 of 900; 10 runs each way, at a load of 7 to 10). No worker was on an efficiency core with the
+  old headers or the new, before the ring gave up or after, so this run does not show the gain: P6.3 measured it on a
+  quiet machine (efficiency cores in 7 runs of 10 in no workgroup, in none in the interval). It shows the cost, the
+  driver's call: the last worker is in 9.1 us after the block's start (8.8-9.3) instead of 7.6 (7.5-7.8). The pools'
+  measurement night takes both again.
+- *Tests:* the cases of a ring that gave up now want the interval, driven in every block, on the pretend libdispatch
+  and on real workgroups. One is new: a host that changes workgroups before every block. All of them fail on the
+  headers as merged in PR #28. The random lives had never met a ring that gave up; now their 24 seeds fill it 101
+  times and hurry it 108 times, and break no rule.
+- *The one check* (one reviewer): no code defect. One test was too weak: every block of the new case ran within the
+  second in which the rate rule alone holds, so a ring that opened again by itself would have passed. It now runs past
+  that second and fails on such a ring. Four wording points, corrected (`artifacts/m3/p6/p6-3/check/fallback.md`, with
+  the six wrong versions of the code that were tried: each fails a case).
+- *Numbers* (M2 Pro, dev): `test_workgroups` has 28 cases and 241,669 assertions, ten runs of ten. ctest 812 of 812;
+  pytest 684 passed, 2 skipped. The changed cases 50 times each at P up to 8, 3 and 2, and at 8 and 3 beside twelve
+  busy loops: no failure in 1,275 runs (at P up to 2 one case is skipped: it needs three participants). Three runs each
+  under RealtimeSanitizer, ThreadSanitizer and AddressSanitizer: no report. The mutants W11, W12, W15 and W16 fail their
+  cases, W15 also under RealtimeSanitizer (a `free` on the audio thread), and the controls pass.
+- *CI's nightly run* has a concurrency group of its own now. It shared `main`'s with the pushes, so P6.3's merge stopped
+  the night of 2026-12-22 during fuzz-full, which has not finished on `main` since 86f4814. Its budget goes from 150 to
+  350 minutes until P3.6 splits the job: T21's two pool cases have not finished on a hosted runner yet, and by estimate
+  need 150 there on their own (`ci.yml` has the numbers).
+
 **Level 0** (dev, M2 Pro). The serial twin's bits at every P from 1 to 8 with the membership moving under the jobs:
 400 blocks at each P, the ring moved before one block in three (a workgroup, a null, the same again), a tenth of
 the joins and a twentieth of the starts and finishes made to fail, the workers resting every 5 ms. In ten
@@ -534,13 +671,8 @@ parentheses:
   fail each.
 
 **Open questions and what to watch:**
-- *Where the workers go once the ring gives up* (full, or a 9th change within a second). Built as ADR-0003 5.6 has it:
-  out of any workgroup until the next prepare. On a quiet machine that put them on efficiency cores in 7 runs of 10.
-  Recommended instead: back to the private interval, which the driver drives. It is a few lines and one sentence of
-  5.6's note, for your approval.
-- *ADR-0003 5.6 says that only a time-constraint thread may join a workgroup* (`EINVAL` otherwise). Neither macOS 15
-  nor 27 does so. For your approval, a dated line in the P6 note: "Measured on macOS 15 and 27 on 2026-12-22: any
-  thread may join. The pools join only workers whose class call succeeded, all the same."
+- *The two questions on ADR-0003,* where the workers go once the ring gives up and which threads may join, are
+  decided: "i approve both" (2026-12-22; "After the merge", above).
 - *The private interval cools down after 100 ms without a parallel block* (above). P6.5's Auto mode should give the
   driver a block in every 80 ms while the workers are in the interval, or accept a first loud block on efficiency
   cores; P6.7 should measure it with real jobs, and A9 in Live, before Q6(a) is settled.
@@ -2833,10 +2965,10 @@ and a sentence on `Capacity`, which came with 07dfe59); in f2ca87c's, "eight fil
 
 ### P3.5: strings as units, split strings, several clusters in one job (ADR-0003 4.3's note (e), 5.2, 15.4; P3's plan) — on `m3/p3-5` (PR #29)
 
-On `m3/p3-5`, cut from `main` at c859f4d (the plan, `artifacts/m3/p3/P3-plan.md`, its P3.5; its range
-kernels came first, as PR #18: the entry below). Tier: adversarial for the strings' forms and the scenes, at
-most three rounds; the API tier for a job of several clusters. The commits, each with its details and
-numbers in its message:
+On `m3/p3-5`, cut from `main` at c859f4d, `main` at 4edf157 merged since, P6.4 in it (the plan,
+`artifacts/m3/p3/P3-plan.md`, its P3.5; its range kernels came first, as PR #18: the entry below). Tier:
+adversarial for the strings' forms and the scenes, at most three rounds; the API tier for a job of several
+clusters. The commits, each with its details and numbers in its message:
 - 0ac4b1e: strings as units, and a string's mode and port ranges, in a cluster's jobs;
 - cdd6cee: jobs of two kinds in one block;
 - 40e5103: `pm::MultiClusterJob`, and the assemblies' way into it;
@@ -2874,8 +3006,9 @@ numbers in its message:
   on every path that steps a string (`t21/scenes.hpp`), so the library holds 40; and the mutants below.
 - *The Cortex-M7*: `tests/embedded/firmware_multi.cpp`, three keys in one job, compiled and checked by `nm`
   there, run on the host.
-- *CI's nightly*: its long tests run in three parts, a build each (`fuzz-full`'s matrix): with the new scenes
-  one job would have passed its 150 minutes.
+- *CI's nightly*: its long tests run in three parts, a build each (`fuzz-full`'s matrix), of up to 240
+  minutes: with the new scenes one job would have passed the 150 it had, and come near the 350 of P6.3's
+  follow-up.
 
 **Choices the plan left open**, for code review: the strings form is asked per string and taken per row,
 its room counted apart (`string_units`), and a `prepare()` whose rows need more is refused
@@ -10989,7 +11122,20 @@ below.
       membership, changed outside its region. The serial twin's bits hold at every P from 1 to 8 with
       the membership moving. Its one check found ten things, one of them a code defect that could have
       ended a host's process, provoked only by hand; a second round on the fixes found none in the
-      code. Two changes to ADR-0003's P6 note wait for your approval (its open questions). PR #28.
+      code. Merged into `main` as 33628ff (PR #28).
+    - **ADR-0003's two lines after P6.3 (2026-12-22).** Asked whether the workers should go back to the
+      pool's private interval when the host's ring gives up, and whether 5.2's P6 note should say that
+      any thread may join a workgroup, you: "i approve both". They are the note's last two bullets, and
+      the first is built on `m3/p6-3-fallback` (P6.3's entry, "After the merge").
+    - **On to the end of P3 and P6 (2026-12-22).** Asked whether both sessions should carry on to the end
+      of P3 and P6, coming back to you only for decisions and to pick a night for the measurements, or
+      stop after each step as before, you: "have them carry on to the end of P3 and P6". So P6.4, P6.5,
+      P6.7 and P6.8 follow, one PR each, merged once CI is green; P6.6 goes to the session that builds P3.
+    - **P6.4 built on 2026-12-22** on `m3/p6-4` (its entry under M3, above; 223d439 to this entry): the
+      engine's facade opens one block of an executor per `process()`. The front end gives a ceiling or an exact
+      number of participants, and under a ceiling the instrument says how many the block needs. StubPiano's keys
+      are the first job of an instrument, with the serial render's bits at every P from 1 to 8. Its one check,
+      two reviewers, found no defect in the code and 17 holes in the tests, all closed. PR #31.
 
 ---
 

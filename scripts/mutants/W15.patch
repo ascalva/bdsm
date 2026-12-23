@@ -1,6 +1,6 @@
 --- a/pools/workgroups/include/pm/pools/workgroup_ring.hpp
 +++ b/pools/workgroups/include/pm/pools/workgroup_ring.hpp
-@@ -513,8 +513,13 @@
+@@ -514,8 +514,13 @@
    void move(std::uint64_t word, std::uint64_t code) noexcept PM_NONBLOCKING {
      word_.store(ring_word::next(word, code), std::memory_order_seq_cst);
      const RingTarget before = ring_word::target(word);
@@ -14,5 +14,5 @@
 +      slots_[at(before.slot)].state.store(SlotState::free, std::memory_order_release);
 +    }
    }
-   /// The audio thread: the ring gives up (the overview).
-   void give_up(std::uint64_t word, RingOut why) noexcept PM_NONBLOCKING {
+   /// The audio thread: the ring gives up (the overview), and the workers follow it into the private interval
+   /// as they would a null.

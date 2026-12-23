@@ -1,16 +1,17 @@
 """The mutants' patches (scripts/mutants): the protocol's and the cluster's job path's (the P3 plan,
-P3.2 to P3.5) and the block pools' (the P6 plan, P6.1 to P6.3).
+P3.2 to P3.5), the block pools' (the P6 plan, P6.1 to P6.3) and the engine facade's (P6.4).
 
-Each mutant is a patch the build applies to a copy of the header it changes
-(scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's pm_add_mutant): every hunk exactly
-at the lines it names, no offset and no fuzz. The protocol's mutants (M) change the core: P3.2's the
-job protocol's headers (core/include/pm/rt/), P3.3's the cluster's job path and the code both paths
-call (core/include/pm/junctions/) and the protocol's join and floating-point copy, P3.4's also the
-banks' range form (core/include/pm/resonators/) and an assembly's trailing output unit
+Each mutant is a patch the build applies to a copy of the file it changes
+(scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's pm_add_mutant): every hunk
+exactly at the lines it names, no offset and no fuzz. The protocol's mutants (M) change the core:
+P3.2's the job protocol's headers (core/include/pm/rt/), P3.3's the cluster's job path and the code
+both paths call (core/include/pm/junctions/) and the protocol's join and floating-point copy, P3.4's
+also the banks' range form (core/include/pm/resonators/) and an assembly's trailing output unit
 (core/include/pm/assemblies/), P3.5's the strings' range form (core/include/pm/resonators/). Five of
 P3.2's are built a second time, against several real clusters in one job (P3.5). The block pools'
 (W, the P6 plan's P6.1 to P6.3) change pools/include/pm/pools/block_pool.hpp, from P6.2 on
-thread_class.hpp, and from P6.3 on the workgroups' headers (pools/workgroups, macOS only). Only
+thread_class.hpp, and from P6.3 on the workgroups' headers (pools/workgroups, macOS only); the
+facade's and the stub piano's job's (W13 and W14, P6.4) the core's two sources of those names. Only
 M6a's binary is in the default build (its expected failure is in the tsan label), W8's in a Linux
 rtsan build and W15's in a macOS one (ctest runs them there, where the sanitizer sees them);
 scripts/mutants/run.sh builds and runs the others, its table. So these checks keep every patch
@@ -40,6 +41,7 @@ NAMES = (
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
     *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
     *("W11", "W12", "W15", "W16"),  # P6.3's: the macOS workgroups
+    *("W13", "W14"),  # P6.4's: the stub piano's job and the engine facade
 )
 # P3.2's that the table and the build name a second time, NAME_joint: the same patch, checked on
 # several real clusters in one job (P3.5; tests/cpp/t21/test_t21_joint_mutants.cpp).
@@ -50,11 +52,12 @@ CTEST_ONLY = {"W8": "mutant_W8_wake"}
 # In the table and in ctest: the table's run sees the audio thread release a workgroup, ctest's (a
 # macOS rtsan build) the free that follows.
 CTEST_TOO = {"W15": "mutant_W15_free"}
-# The headers each family may change: the protocol's mutants (M) the core's rt/ headers and, from
+# The files each family may change: the protocol's mutants (M) the core's rt/ headers and, from
 # P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call), from P3.4
 # on its resonators/ and assemblies/ headers (the banks' range form, the trailing output unit); the
-# pools' (W) the block pool's header, from P6.2 on the workers' class header (the clamp), and from
-# P6.3 on the private interval's and the workgroup ring's.
+# pools' (W) the block pool's header, from P6.2 on the workers' class header (the clamp), from P6.3
+# on the private interval's and the workgroup ring's, and in P6.4 the facade's and the stub
+# piano's sources.
 ALLOWED = {
     "M": (
         "core/include/pm/rt/",
@@ -67,6 +70,8 @@ ALLOWED = {
         "pools/include/pm/pools/thread_class.hpp",
         "pools/workgroups/include/pm/pools/work_interval.hpp",
         "pools/workgroups/include/pm/pools/workgroup_ring.hpp",
+        "core/src/engine.cpp",
+        "core/src/stub_piano.cpp",
     ),
 }
 
@@ -98,7 +103,7 @@ def test_every_mutant_patch_applies_to_this_tree_with_no_fuzz() -> None:
 
 
 @pytest.mark.parametrize("patch", PATCHES, ids=lambda p: p.stem)
-def test_each_patch_changes_only_its_familys_headers_and_marks_its_mutation(patch: Path) -> None:
+def test_each_patch_changes_only_its_familys_files_and_marks_its_mutation(patch: Path) -> None:
     text = patch.read_text()
     files = [line[6:].strip() for line in text.splitlines() if line.startswith("+++ b/")]
     assert files and all(f.startswith(ALLOWED[patch.stem[0]]) for f in files), files

@@ -135,6 +135,15 @@ catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsa
 catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
+# An instrument with jobs behind the engine facade, on the two pools (the P6 plan, P6.4): the stub piano's
+# keys shared among a pool's threads, against its serial render, at every count, block size and split; one
+# wake per block at a fixed count, none where there is nothing to share; the pools that come and go; and the
+# probe over the facade's blocks. As the pools' own tests: in the tsan label, RUN_SERIAL, under the watchdog
+# but for the probe's case, every case with a TIMEOUT. (The facade on one thread: test_engine, below.)
+pm_pools_test_executable(test_engine_jobs test_engine_jobs.cpp)
+target_link_libraries(test_engine_jobs PRIVATE pm_rt_probe)
+catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
 # The real-time pool's macOS workgroups (pools/workgroups: work_interval.hpp, workgroup_ring.hpp,
 # membership.hpp; the P6 plan, P6.3), macOS only: the platform's rules on real intervals, one start and one
 # finish per block, the driver, the errors, the teardown orders and the clock on a pretend libdispatch
@@ -204,10 +213,12 @@ catch_discover_tests(test_mutants DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsa
 find_program(PM_PYTHON3 NAMES python3)
 if(PM_PYTHON3)
   set(PM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
-  # pm_add_mutant(NAME SOURCE [ALL] [SUFFIX S]): mutant_NAMES, SOURCE built against NAME.patch's headers. A
+  # pm_add_mutant(NAME SOURCE [ALL] [SUFFIX S]): mutant_NAMES, SOURCE built against NAME.patch's files. A
   # patch changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include and
   # pools/workgroups/include, P6's W mutants): each patched copy's include root goes first on the binary's
-  # include path. SUFFIX: another binary of the same patch, from another source (a copy of its own).
+  # include path. Or a source of the core (core/src/*.cpp, P6.4's W13 and W14): the patched copy is compiled
+  # into the binary, and since it defines all the original does, the linker takes nothing of that name from
+  # libpm_core.a. SUFFIX: another binary of the same patch, from another source (a copy of its own).
   function(pm_add_mutant name source)
     cmake_parse_arguments(PARSE_ARGV 2 arg "ALL" "SUFFIX" "")
     set(target mutant_${name}${arg_SUFFIX})
@@ -219,13 +230,14 @@ if(PM_PYTHON3)
     set(roots "")
     foreach(head IN LISTS heads)
       string(REGEX REPLACE "^\\+\\+\\+ b/([^\t ]+).*$" "\\1" rel "${head}")
-      string(REGEX MATCH "^(core|pools|pools/workgroups)/include/" root "${rel}")  # sets CMAKE_MATCH_1
-      if(NOT root)
-        message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches the core's or the pools' headers")
+      if(rel MATCHES "^(core|pools|pools/workgroups)/include/")
+        list(APPEND roots ${out}/${CMAKE_MATCH_1}/include)
+      elseif(NOT rel MATCHES "^core/src/[^/]+\\.cpp$")
+        message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches the core's or the pools' headers, "
+                            "or a source of the core")
       endif()
       list(APPEND generated ${out}/${rel})
       list(APPEND originals ${PROJECT_SOURCE_DIR}/${rel})
-      list(APPEND roots ${out}/${CMAKE_MATCH_1}/include)
     endforeach()
     list(REMOVE_DUPLICATES roots)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patch})
@@ -233,7 +245,7 @@ if(PM_PYTHON3)
                        COMMAND ${PM_PYTHON3} ${PM_MUTANTS_DIR}/apply_patch.py --tree ${PROJECT_SOURCE_DIR}
                                --out ${out} ${patch}
                        DEPENDS ${patch} ${originals} ${PM_MUTANTS_DIR}/apply_patch.py
-                       COMMENT "Mutant ${name}: ${name}.patch on a copy of the headers it changes" VERBATIM)
+                       COMMENT "Mutant ${name}: ${name}.patch on a copy of the files it changes" VERBATIM)
     pm_pools_test_executable(${target} ${source} ${generated})
     target_link_libraries(${target} PRIVATE pm_rt_probe)
     target_include_directories(${target} BEFORE PRIVATE ${roots})
@@ -286,6 +298,13 @@ if(PM_PYTHON3)
     set_tests_properties(mutant_W8_wake PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
                          PASS_REGULAR_EXPRESSION "RealtimeSanitizer" LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
   endif()
+  # The facade's and the stub piano's job's (P6.4), patches of the core's sources: W13 (the keys mixed in the
+  # order their units finished) of core/src/stub_piano.cpp and W14 (the executor's block left open) of
+  # core/src/engine.cpp, built from test_engine_jobs.cpp, whose cases tagged [W13] and [W14] must fail on them
+  # (scripts/mutants/run.sh).
+  foreach(m W13 W14)
+    pm_add_mutant(${m} test_engine_jobs.cpp)
+  endforeach()
   # The workgroups' (P6.3, macOS only): W11 (a join's failure ignored) and W16 (the start stamped with the
   # counter) of work_interval.hpp, W12 (a slot released while a worker is in it) and W15 (the replaced
   # workgroup released on the audio thread) of workgroup_ring.hpp, built from test_workgroups.cpp, whose cases

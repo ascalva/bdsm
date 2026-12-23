@@ -17,17 +17,19 @@
 #              block function at P = 1, 2 and 4 with SpinWait, the cluster's job path the same way on
 #              T21's typical cut and wired key, and the pool's canary (a worker's allocation in a job
 #              function must be reported); the block pool's cases (P6.1), the real-time pool's (P6.2:
-#              a block function at P = 1, 2 and 4) and, on macOS, the workgroups' (P6.3), with mutant
-#              W15's report (a workgroup freed on the audio thread). Mutant W8's is Linux's (CI)
+#              a block function at P = 1, 2 and 4), the engine facade's with an instrument's jobs on
+#              both pools (P6.4) and, on macOS, the workgroups' (P6.3), with mutant W15's report (a
+#              workgroup freed on the audio thread). Mutant W8's is Linux's (CI)
 #   macos-pools
 #              macos-pools: the pools' header checks, the real-time pool's tests, its rules', the
-#              platform parts' and the workgroups' in the rtsan preset, Homebrew clang linked with its
-#              own libc++, as CI's job does where Xcode's clang has no RealtimeSanitizer
+#              platform parts', the workgroups' and the engine's jobs' in the rtsan preset, Homebrew
+#              clang linked with its own libc++, as CI's job does where Xcode's clang has no
+#              RealtimeSanitizer
 #              (build/macos-pools). Not in the default list: rtsan runs the same tests
 #   tsan       tsan: ThreadSanitizer, Homebrew clang (CI: clang 18), the tsan label only (the
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
 #              job protocol's threaded checks (P3.2's mutants' under TimedSpin too), the block pool's
-#              cases and the real-time pool's at P = 1-8 (PM_P3_MAX_P=8
+#              cases, the real-time pool's and the engine's jobs' at P = 1-8 (PM_P3_MAX_P=8
 #              unless set: the 8 performance cores; CI's 4-vCPU runner sets 4; OfflinePool's
 #              identity at P = 2 and 4), T21's Leg A in the test pool on the TSan cuts at the same P,
 #              its joint scenes (several clusters in one job), its real-time, elastic and misuse checks,
@@ -60,10 +62,11 @@
 #              as C and C++ compiler, -Werror
 #   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, under SpinWait and
 #              TimedSpin and on real clusters, P3.3's to P3.5's, the block pool's W1-W6, the real-time
-#              pool's W9-W10b and, on macOS, the workgroups' W11-W16, each built from its patch and run
-#              in build/dev and build/tsan; the table in build/mutants-table.md). Local only: CI runs
-#              M6a's expected failure (tsan), W7's failed compile (every C++ job), W8's report (rtsan)
-#              and W15's (macos-pools)
+#              pool's W9-W10b, the engine facade's and its stub's W13 and W14 and, on macOS, the
+#              workgroups' W11, W12, W15 and W16, each built from its patch and run in build/dev and
+#              build/tsan; the table in build/mutants-table.md). Local only: CI runs M6a's expected
+#              failure (tsan), W7's failed compile (every C++ job), W8's report (rtsan) and W15's
+#              (macos-pools)
 #
 # The jobs that run the pool tests (apple, gcc, asan, rtsan, tsan, release) print the pool facts
 # (build/<tree>/tests/cpp/pm_pool_facts, tests/cpp/pool_facts.cpp) into their logs after the build,
@@ -140,7 +143,7 @@ mkdir -p build
 for job in "${JOBS[@]}"; do
   case "$job" in
     lint)
-      run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet 'core/src/.*' 'build/lint/core/pm_all_headers.cpp'" ;;
+      run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
     apple)
       run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
@@ -150,7 +153,7 @@ for job in "${JOBS[@]}"; do
     rtsan)
       run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && (build/rtsan/tests/cpp/pm_pool_facts || true) && ctest --preset rtsan -j $PAR" ;;
     macos-pools)
-      run macos-pools "export LDFLAGS='-L$LLVM/lib/c++ -Wl,-rpath,$LLVM/lib/c++' && CXX=$LLVM/bin/clang++ cmake --preset rtsan -B build/macos-pools -DPM_WERROR=ON$CFG && cmake --build build/macos-pools -j $PAR --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups mutant_W15 pm_pool_facts && (build/macos-pools/tests/cpp/pm_pool_facts || true) && build/macos-pools/tests/cpp/test_pool_platform && build/macos-pools/tests/cpp/test_participation && build/macos-pools/tests/cpp/test_realtime_pool && build/macos-pools/tests/cpp/test_workgroups && ctest --test-dir build/macos-pools --output-on-failure --no-tests=error -R '^mutant_W15_free\$'" ;;
+      run macos-pools "export LDFLAGS='-L$LLVM/lib/c++ -Wl,-rpath,$LLVM/lib/c++' && CXX=$LLVM/bin/clang++ cmake --preset rtsan -B build/macos-pools -DPM_WERROR=ON$CFG && cmake --build build/macos-pools -j $PAR --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs mutant_W15 pm_pool_facts && (build/macos-pools/tests/cpp/pm_pool_facts || true) && build/macos-pools/tests/cpp/test_pool_platform && build/macos-pools/tests/cpp/test_participation && build/macos-pools/tests/cpp/test_realtime_pool && build/macos-pools/tests/cpp/test_workgroups && build/macos-pools/tests/cpp/test_engine_jobs && ctest --test-dir build/macos-pools --output-on-failure --no-tests=error -R '^mutant_W15_free\$'" ;;
     tsan)
       run tsan "export PM_P3_MAX_P=${PM_P3_MAX_P:-8} && CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && (build/tsan/tests/cpp/pm_pool_facts || true) && ctest --preset tsan -j $PAR" ;;
     float)
