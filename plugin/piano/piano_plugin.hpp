@@ -1,7 +1,16 @@
 #pragma once
-// PM Piano: the plugin target over the piano engine. Until the piano assembly lands (M3 A5)
-// the engine is StubPiano, a quiet sine per key that checks the routing
-// (pm/engine/stub_piano.hpp); swapping it is a change of PianoEngine alone.
+// -- Plugin / PM Piano: the plug-in target over the piano engine --------------------------------------------
+// OBJECT:    PianoEngine, the engine PM Piano plays; PianoProcessor, the processor over it; info(), what the
+//            plug-in tells the processor about itself; and createPluginFilter(), JUCE's entry point.
+// INVARIANT: the state's schema, the scene's name and the environment's prefix, once released, keep their
+//            meaning: projects and scripts hold them.
+// ENFORCED:  test: tests/plugin/test_plugin.cpp (the state's schema and scene), test_plugin_pool.cpp (the
+//            environment); review for a change.
+// SEE:       engine_processor.hpp (everything else the plug-in is); pm/engine/stub_piano.hpp;
+//            plugin/identity.cmake (the names and codes hosts know it by).
+//
+// Until the piano's assembly lands (M3 A5) the engine is StubPiano, a quiet sine per key that checks the
+// routing and gives the threads 88 keys to share; swapping it is a change of PianoEngine alone.
 
 #include <string_view>
 
@@ -11,11 +20,11 @@
 
 namespace pm::plugin::piano {
 
-using PianoEngine = pm::engine::StubPiano;
-using PianoProcessor = Processor<PianoEngine>;
+using PianoEngine = pm::engine::StubPiano;      ///< the instrument
+using PianoProcessor = Processor<PianoEngine>;  ///< the plug-in's processor, with the engine in it
 
-inline constexpr std::string_view kStateSchema = "pm-piano-state/1";
-inline constexpr std::string_view kScene = "builtin:grand-placeholder/1";
+inline constexpr std::string_view kStateSchema = "pm-piano-state/1";       ///< PluginInfo::state_schema
+inline constexpr std::string_view kScene = "builtin:grand-placeholder/1";  ///< PluginInfo::scene
 
 /// PM Piano's PluginInfo: state schema 1 (no migrations yet: no older state exists; each
 /// later schema appends its step to the list), the built-in scene, the sidechain bus.

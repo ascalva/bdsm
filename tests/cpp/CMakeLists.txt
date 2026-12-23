@@ -150,6 +150,23 @@ pm_pools_test_executable(test_engine_jobs test_engine_jobs.cpp)
 target_link_libraries(test_engine_jobs PRIVATE pm_rt_probe)
 catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 
+# A plug-in instance's threads, without a plug-in (plugin/common/{worker_pool,thread_settings}.hpp, which use
+# no JUCE; the P6 plan, P6.5): the settings and the plan they give, the caller's class read from outside
+# (pools' caller_class.hpp), the binary's pages (page_touch.hpp), and a WorkerPool with a stub piano or a
+# holdable instrument on it, prepared, played, watched, released and reported. So every C++ job runs them,
+# ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE. The cases
+# with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
+# TIMEOUT. "[fifo]" runs again in CI's Linux step that raises the real-time limit.
+pm_pools_test_executable(test_worker_pool test_worker_pool.cpp)
+target_include_directories(test_worker_pool PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)
+target_link_libraries(test_worker_pool PRIVATE pm_rt_probe)
+if(TARGET pm_pools_workgroups)
+  target_link_libraries(test_worker_pool PRIVATE pm::pools_workgroups)
+endif()
+catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
 # The real-time pool's macOS workgroups (pools/workgroups: work_interval.hpp, workgroup_ring.hpp,
 # membership.hpp; the P6 plan, P6.3), macOS only: the platform's rules on real intervals, one start and one
 # finish per block, the driver, the errors, the teardown orders and the clock on a pretend libdispatch
@@ -222,9 +239,10 @@ if(PM_PYTHON3)
   # pm_add_mutant(NAME SOURCE [ALL] [SUFFIX S]): mutant_NAMES, SOURCE built against NAME.patch's files. A
   # patch changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include and
   # pools/workgroups/include, P6's W mutants): each patched copy's include root goes first on the binary's
-  # include path. Or a source of the core (core/src/*.cpp, P6.4's W13 and W14): the patched copy is compiled
-  # into the binary, and since it defines all the original does, the linker takes nothing of that name from
-  # libpm_core.a. SUFFIX: another binary of the same patch, from another source (a copy of its own).
+  # include path. Or a header of the plug-ins' (plugin/common, P6.5's W17), the same way. Or a source of the
+  # core (core/src/*.cpp, P6.4's W13 and W14): the patched copy is compiled into the binary, and since it
+  # defines all the original does, the linker takes nothing of that name from libpm_core.a. SUFFIX: another
+  # binary of the same patch, from another source (a copy of its own).
   function(pm_add_mutant name source)
     cmake_parse_arguments(PARSE_ARGV 2 arg "ALL" "SUFFIX" "")
     set(target mutant_${name}${arg_SUFFIX})
@@ -238,9 +256,11 @@ if(PM_PYTHON3)
       string(REGEX REPLACE "^\\+\\+\\+ b/([^\t ]+).*$" "\\1" rel "${head}")
       if(rel MATCHES "^(core|pools|pools/workgroups)/include/")
         list(APPEND roots ${out}/${CMAKE_MATCH_1}/include)
+      elseif(rel MATCHES "^plugin/common/[^/]+\\.hpp$")
+        list(APPEND roots ${out}/plugin/common)
       elseif(NOT rel MATCHES "^core/src/[^/]+\\.cpp$")
-        message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches the core's or the pools' headers, "
-                            "or a source of the core")
+        message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches the core's, the pools' or the "
+                            "plug-ins' headers, or a source of the core")
       endif()
       list(APPEND generated ${out}/${rel})
       list(APPEND originals ${PROJECT_SOURCE_DIR}/${rel})
@@ -311,6 +331,14 @@ if(PM_PYTHON3)
   foreach(m W13 W14)
     pm_add_mutant(${m} test_engine_jobs.cpp)
   endforeach()
+  # The plug-ins' pool's (P6.5): W17 (the render-thread rule decided by who called the last block, not by the
+  # preparing thread's class) of plugin/common/worker_pool.hpp, built from test_worker_pool.cpp, whose case
+  # tagged [W17] must fail on it (scripts/mutants/run.sh).
+  pm_add_mutant(W17 test_worker_pool.cpp)
+  target_include_directories(mutant_W17 PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)
+  if(TARGET pm_pools_workgroups)
+    target_link_libraries(mutant_W17 PRIVATE pm::pools_workgroups)
+  endif()
   # The workgroups' (P6.3, macOS only): W11 (a join's failure ignored) and W16 (the start stamped with the
   # counter) of work_interval.hpp, W12 (a slot released while a worker is in it) and W15 (the replaced
   # workgroup released on the audio thread) of workgroup_ring.hpp, built from test_workgroups.cpp, whose cases
