@@ -49,6 +49,25 @@
 // sigma_n [1/s]: b1 [1/s] a frequency-independent loss, b2 [s] one that grows with the square of the
 // frequency (both fitted per note in calibration; DESIGN.md); T60 = 3 ln(10) / sigma_n.
 //
+// Two fitted numbers do not know what a string is made of: change its tension, its length or its steel, and
+// they have nothing to say. With loss_law on, sigma_n is the sum of what takes a partial's energy (ADR-0006
+// 3.1; Valette's law as Pate, Le Carrou and Fabre use it for guitar strings, and Woodhouse's winding):
+//
+//   sigma_n = R(omega_n) / (2 mu) + (omega_n / 2) [ (delta_b + delta_t(omega_n)) s_n + 1 / Q_d
+//                                                   + delta_w (1 - s_n) ],   s_n = B n^2 / (1 + B n^2)
+//
+//   R         the drag of the air that the string carries along, per length and speed [N s/m^2]: Stokes's
+//             drag on a cylinder of the string's outer diameter; no constant to choose
+//   s_n       the share of a partial's stiffness that comes from bending: small for the low partials, up to
+//             0.84 at the top of A0's
+//   delta_b   the loss factor of the steel when it is bent to and fro
+//   delta_t   the same for the heat that flows across the wire from its pressed to its stretched side
+//             (Zener's relaxation, from the steel's thermal data and the wire's thickness)
+//   Q_d       the quality factor of the crystal defects that move with the tension, at every frequency
+//   delta_w   the loss factor of the turns of a winding that rub on each other; wound strings only
+//
+// It is a wire's own loss, between two ends that hold still: what the bridge takes, the bridge's model takes.
+//
 // The modes a bank keeps at a sample rate fs are the n >= 1 with f_n < min(max_freq_hz, 0.45 fs), up to
 // max_modes (string_mode_count): DESIGN.md's everything below 16 kHz and below 0.45 fs (the range the
 // bank's accuracy test, T1, holds to 0.1 cent and 1% of T60), capped at 96 per polarization in the bass.
@@ -109,6 +128,12 @@ struct StringPhysics {
   double winding_mass_kg_m = 0.0;    ///< extra mass per length of a winding (0 for plain strings)
   double b1 = 0.5;                   ///< frequency-independent loss [1/s]
   double b2 = 1.0e-9;                ///< frequency-dependent loss [s]
+  /// Where sigma_n comes from: false, the two numbers above; true, what the string is made of (the
+  /// overview's law) with the three constants below, and b1 and b2 are not read.
+  bool loss_law = false;
+  double loss_q = 2.0e4;         ///< the law's Q_d, of the steel's crystal defects
+  double loss_bending = 1.0e-3;  ///< the law's delta_b, of the steel's bending
+  double loss_winding = 5.0e-5;  ///< the law's delta_w, of a winding's rubbing turns (wound strings only)
   /// Modes are kept while f_n < min(max_freq_hz, 0.45 fs), up to max_modes. A string whose
   /// fundamental is not below that limit keeps no mode and cannot be built at that fs.
   double max_freq_hz = 16000.0;
@@ -136,7 +161,10 @@ double string_bending_term_n(const StringPhysics& s) noexcept;
 double string_mode_freq(const StringPhysics& s, int n) noexcept;
 /// Decay rate of mode n [1/s].
 ///
-/// sigma_n = b1 + b2 omega_n^2, omega_n = 2 pi f_n.
+/// sigma_n = b1 + b2 omega_n^2, omega_n = 2 pi f_n; with loss_law on, the overview's sum over the air, the
+/// bending, the crystal defects and the winding.
+///
+/// Test: "a wire's own loss: ADR-0006's law, mechanism by mechanism, and off by default".
 double string_mode_decay(const StringPhysics& s, int n) noexcept;
 /// Number of modes kept at sample rate fs: the n >= 1 with f_n < min(max_freq_hz, 0.45 fs),
 /// at most max_modes. 0 when not even the fundamental fits, when the physics give no
@@ -162,7 +190,8 @@ double string_mu_for_f1(const StringPhysics& s, double f1_hz) noexcept;
 /// Test: "stiff-string tuning helpers put the first partial exactly where asked" (within 1e-9 cent).
 StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept;
 /// True when every field is finite (max_freq_hz may be +inf) and in its physical range:
-/// L, T, mu and max_freq_hz > 0; d, density, E, winding mass, b1 and b2 >= 0; max_modes >= 1.
+/// L, T, mu and max_freq_hz > 0; d, density, E, winding mass, b1 and b2 >= 0; max_modes >= 1. With loss_law
+/// on also the density and loss_q > 0 and loss_bending and loss_winding >= 0.
 ///
 /// The closed forms above do not check it; a key's builder does (string_key.hpp).
 bool string_physics_valid(const StringPhysics& s) noexcept;

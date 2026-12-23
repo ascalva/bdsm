@@ -130,8 +130,8 @@ _REFUSED = {
         "out of line with its neighbors', or one length for all keys, leaves some without"
     ),
     "fdn": (
-        "the network behind the soundboard needs a board.plate with a loss_factor above 0 and more "
-        "modes per hertz (a larger or a thinner plate has them); fdn.enabled false leaves it out"
+        "the network behind the soundboard needs a board.plate with a loss_factor above 0; "
+        "fdn.enabled false leaves the network out"
     ),
     "case": (
         "case.max_freq_hz must be below 0.45 of the sample rate, both loss factors below 1, and "

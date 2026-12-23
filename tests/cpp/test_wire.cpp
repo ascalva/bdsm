@@ -1723,15 +1723,16 @@ KeyBuild build_key(const pm::BridgeKeySpec& spec, const pm::BoardDescription& d)
 
 }  // namespace
 
-TEST_CASE("the default key builds at 22.05 and 24 kHz; invalid_field names fdn where init refuses it",
+TEST_CASE("the default key builds from 16 to 96 kHz; invalid_field names fdn where init refuses it",
           "[wire][fdn]") {
-  // bridge_key_fdn_defaults() asked for 32 lines at spread 0.5, which has a set of 32 distinct
-  // primes summing to n fs at no total below 4108 samples and at every total from 4120: on the
-  // stand-in (n 0.1617 /Hz) from about 25.5 kHz.
-  // At 22.05 and 24 kHz invalid_field passed the default spec, required_bytes sized it and init
-  // refused it (FdnTail::configure), so pmcore raised RuntimeError, not ValueError. The same
-  // held for any fdn_params FdnTail refuses. The contract: invalid_field names the field init
-  // refuses, or nullptr, and then required_bytes sizes the key and init builds it.
+  // bridge_key_fdn_defaults() asks for 32 lines at spread 0.5, which has a set of 32 distinct primes
+  // summing to n fs at no total below 4108 samples and at every total from 4120: on the stand-in (n 0.1617
+  // /Hz) from about 25.5 kHz. Below, the spread widens, and below 17.3 kHz the network gets
+  // kMinNetworkSamples samples, more than n fs, which would be too few for 32 lines at any spread.
+  // Where a network could not be built, invalid_field once passed the spec, required_bytes sized it and init
+  // refused it (FdnTail::configure), so pmcore raised RuntimeError, not ValueError. The contract:
+  // invalid_field names the field init refuses, or nullptr, and then required_bytes sizes the key and init
+  // builds it.
   OwnedStandin ob;
   const pm::BoardDescription d = ob.board.description();
   auto contract = [&](const pm::BridgeKeySpec& spec, const char* what) {
@@ -1756,15 +1757,16 @@ TEST_CASE("the default key builds at 22.05 and 24 kHz; invalid_field names fdn w
     CHECK(f.lens == g.lens);
     return f;
   };
-  // The default key at the usual rates: it builds, its 32-line network at n fs. Its lengths
-  // are fdn::line_lengths' at spread 0.5 where 0.5 has a set (from 25.5 kHz on the stand-in:
-  // the network as before), else at the first wider spread on the 0.01 grid that has one.
-  for (const double fs : {22050.0, 24000.0, 32000.0, 44100.0, 48000.0, 96000.0}) {
+  // The default key at the usual rates: it builds, its 32-line network at n fs or the least size. Its
+  // lengths are fdn::line_lengths' at spread 0.5 where 0.5 has a set, else at the first wider spread on the
+  // 0.01 grid that has one.
+  for (const double fs : {16000.0, 22050.0, 24000.0, 32000.0, 44100.0, 48000.0, 96000.0}) {
     const KeyBuild b = contract(pm::default_bridge_key(60, fs), "the default key");
     CHECK(b.field == "(none)");
     CHECK(b.status == pm::Status::ok);
     CHECK(b.lines == 32);
-    const int total = static_cast<int>(std::lround(d.modal_density_per_hz * fs));
+    const int total =
+        static_cast<int>(std::lround(std::fmax(d.modal_density_per_hz * fs, pm::kMinNetworkSamples)));
     CHECK(std::abs(b.total - total) <= pm::fdn::kLengthSlack);
     double want = -1.0;
     std::vector<int> m(32);
@@ -1776,26 +1778,21 @@ TEST_CASE("the default key builds at 22.05 and 24 kHz; invalid_field names fdn w
     INFO(fs << " Hz: spread " << b.spread << ", the grid's first " << want);
     CHECK(b.spread == want);
     CHECK(b.lens == m);
+    if (fs == 16000.0) CHECK(std::fabs(b.spread - 0.75) < 1e-12);
     if (fs == 22050.0) CHECK(std::fabs(b.spread - 0.58) < 1e-12);
     if (fs == 24000.0) CHECK(std::fabs(b.spread - 0.55) < 1e-12);
     if (fs >= 32000.0) CHECK(b.spread == 0.5);
   }
-  // 16 kHz: n fs = 2588 samples, below the 2704 that the 32 smallest primes from 17 reach to
-  // the slack (their sum is 2706), so no spread has a set: the key is refused naming "fdn",
-  // and builds without the network.
-  {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 16000.0);
-    CHECK(contract(spec, "the default key").field == "fdn");
+  // With the spread held at 0.5 (max_length_spread 0) neither 2800 nor 3566 samples have a set: the key is
+  // refused naming "fdn", and builds without the network.
+  for (const double fs : {16000.0, 22050.0}) {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+    spec.fdn_params.max_length_spread = 0.0;
+    CHECK(contract(spec, "spread 0.5 held").field == "fdn");
     spec.fdn = false;
     const KeyBuild b = contract(spec, "the key without its network");
     CHECK(b.status == pm::Status::ok);
     CHECK(b.lines == 0);
-  }
-  // At 22.05 kHz with the spread held at 0.5 (max_length_spread 0): no set, named "fdn".
-  {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 22050.0);
-    spec.fdn_params.max_length_spread = 0.0;
-    CHECK(contract(spec, "spread 0.5 held").field == "fdn");
   }
   // Network parameters FdnTail refuses, at 48 kHz: each one names "fdn".
   for (int c = 0; c < 6; ++c) {

@@ -471,7 +471,7 @@ def test_a_count_of_strings_brings_its_detunes() -> None:
         ("keys.overrides.60.string", {"tension_n": -1.0}, r"\$\.assembly: .*note 60"),
         ("board.plate.max_freq_hz", 1.0, r"PianoSpec: board is .*must have modes below"),
         ("keys.string", {"length_m": 0.6}, r"PianoSpec: board is .*one length for all keys"),
-        ("board.plate.thickness_m", 0.03, r"PianoSpec: fdn is .*more modes per hertz"),
+        ("board.plate.loss_factor", 0.0, r"PianoSpec: fdn is .*loss_factor above 0"),
         ("case.max_freq_hz", 22000.0, r"PianoSpec: case is .*below 0\.45 of the sample rate"),
         ("board.sound_speed_m_s", 1e-9, r"PianoSpec: case_delay is .*more than a second late"),
     ],
