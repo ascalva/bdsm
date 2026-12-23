@@ -1,0 +1,11 @@
+--- a/core/src/engine.cpp
++++ b/core/src/engine.cpp
+@@ -212,7 +212,7 @@
+     sample_time_ += static_cast<std::uint64_t>(len);
+     pos = end;
+   }
+-  if (open) executor_->end_block();  // before the output stage, which shares nothing: the workers may go
++  static_cast<void>(open);  // W14: the block left open
+   // The output stage, once the whole block is rendered (every sidechain sample has been read,
+   // so in-place buffers are safe). The limiter is memoryless: splitting the block changes nothing.
+   limiter_.process(out_l, n);

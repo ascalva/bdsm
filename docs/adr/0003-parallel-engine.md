@@ -1984,6 +1984,13 @@ review.
   P6.2; your words: "i approve adding it"). On Linux the block word's park and wake are the futex
   calls (`FUTEX_WAIT`, `FUTEX_WAKE`), after a 4 us poll of the word, so that a rest counts as
   blocking only if the worker slept.
+- **The workers of a ring that gives up go to the private interval** (added on 2026-12-22, after P6.3;
+  your words: "i approve both"). When the ring of the host's workgroups is full, or was changed more
+  than eight times within a second (P6's plan), the workers go back to the pool's private interval
+  until the next prepare. 5.6 has the workers of a full ring leave and stay out.
+- **Who may join a workgroup** (added on 2026-12-22, with the line above), where 5.6 has it that only
+  time-constraint threads may. Measured on macOS 15 and 27 on 2026-12-22: any thread may join. The
+  pools join only workers whose class call succeeded, all the same.
 
 The values in (i) and (k) are provisional, as the plan's question 11(b) proposes, which your
 exception to question 11, about pausing Spotlight, leaves as recommended: P6 reports every firing and

@@ -2,19 +2,18 @@
 // -- Pools / Workgroup ring: the host's workgroups, handed from the audio thread to the workers -------------
 // OBJECT:    WorkgroupRing<Traits, Counter>: kSlots slots, each able to hold one workgroup the host has
 //            delivered, and the ring's word, which says what the workers should be in now: a slot's
-//            workgroup, none delivered (the pool's private interval), or nothing at all, once the ring has
-//            given up. push() on the audio thread, sync_self() on each worker, reclaim() on the message
-//            thread. OsGroupTraits, libdispatch's calls behind it; the concept GroupTraits, which they, the
-//            plugin's JUCE traits (the P6 plan's P6.5) and the tests' fakes meet; RingCounts, what it
-//            reports.
+//            workgroup, or the pool's private interval, while none is delivered and once the ring has given
+//            up. push() on the audio thread, sync_self() on each worker, reclaim() on the message thread.
+//            OsGroupTraits, libdispatch's calls behind it; the concept GroupTraits, which they, the plugin's
+//            JUCE traits (the P6 plan's P6.5) and the tests' fakes meet; RingCounts, what it reports.
 // INVARIANT: the audio thread keeps a reference (a retain, no heap) and never drops one, so it never frees
 //            a workgroup; a slot is released on the message thread only, once another has taken its place
 //            and no worker is in it or between reading the ring and joining; so a worker never joins or
 //            leaves a workgroup whose reference the ring has dropped, and its leave never frees one; a slot
 //            nobody joined never waits for a parked worker; a worker leaves with its own token, on its own
 //            thread; the current workgroup delivered again changes nothing; with no free slot, or more than
-//            kMaxChanges changes in a second, the ring gives up until reopen(): every worker is told to
-//            leave, and what is delivered meanwhile is dropped.
+//            kMaxChanges changes in a second, the ring gives up until reopen(): the workers are asked back
+//            into the private interval, and what is delivered meanwhile is dropped.
 // ENFORCED:  test: test_workgroups.cpp's "workgroup ring: ..." and "membership: ..." cases, on fake traits
 //            that record every call with its thread (no release on the audio thread or a worker; no join or
 //            leave of a released workgroup; slots that parked workers never joined reclaimed; the ring full,
@@ -27,10 +26,11 @@
 //            sync_self, join_self and leave_self are PM_NONBLOCKING, compiled from a nonblocking function
 //            (pools/workgroups/header_check.cpp), and the word's encoding is checked below; review: the
 //            handshake's order (the overview; ThreadSanitizer checks the races, not the argument).
-// SEE:       ADR-0003 5.6 (macOS, AU and Standalone: the ring), 5.2's P6 note of 2026-12-20, item (d)
-//            (retired workgroups released by the message thread only); membership.hpp (what a worker does
-//            with the ring's answer); work_interval.hpp (the private interval, and what ends the process);
-//            block_pool.hpp (quiesce(), the same handshake on jobs); escape.hpp (the marks on the retain).
+// SEE:       ADR-0003 5.6 (macOS, AU and Standalone: the ring), 5.2's P6 note, its item (d) (retired
+//            workgroups released by the message thread only) and its line of 2026-12-22 on a ring that gives
+//            up; membership.hpp (what a worker does with the ring's answer); work_interval.hpp (the private
+//            interval, and what ends the process); block_pool.hpp (quiesce(), the same handshake on jobs);
+//            escape.hpp (the marks on the retain).
 //
 // Where the host's workgroups come from. A host that renders an Audio Unit in a workgroup tells it so: the
 // system calls the unit's render context observer on the render thread, just before the first render in
@@ -58,9 +58,9 @@
 // thread moves it along the first two arrows, the message thread along the last.
 //
 // The word. One 64-bit atomic, (generation << 8) | code: the code says what the workers should be in (0 the
-// private interval, 1 .. kSlots that slot, 255 the ring gave up), and the generation counts the changes, so
-// that a worker which slept through several sees that something changed even if the code is the same. A
-// worker compares it with the word it last followed at each wake: one load, when nothing changed.
+// private interval, 1 .. kSlots that slot), and the generation counts the changes, so that a worker which
+// slept through several sees that something changed even if the code is the same. A worker compares it with
+// the word it last followed at each wake: one load, when nothing changed.
 //
 // The handshake, as quiesce()'s for jobs (block_pool.hpp). A worker between reading the word and joining
 // holds a slot's workgroup in no way the message thread could see, so it says so first:
@@ -90,8 +90,13 @@
 // run, so that no slot is released, and one that renders the same unit in turn from threads of different
 // workgroups, so that every worker would leave and join at every block (PL13 in the P6 plan). With no free
 // slot, or at a change that is more than the kMaxChanges-th within a second (counter ticks, a duration), the
-// ring says so once: every worker leaves and stays out of any workgroup until the next prepare, whatever is
-// delivered meanwhile. With at most kMaxChanges changes a second and reclaim() called twice a second (P6.5's
+// ring gives up: its word then says what it says after a null, so that the workers go back to the private
+// interval, once, and stay there until the next prepare, whatever is delivered meanwhile (or in none, where
+// that interval cannot be used: membership.hpp). The interval is the pool's own and needs nothing of the
+// host's. In no workgroup at all the workers of a quiet machine ran on the efficiency cores in 7 runs of 10;
+// in an interval driven in every block, in none (work_interval.hpp).
+//
+// How much is too much. With at most kMaxChanges changes a second and reclaim() called twice a second (P6.5's
 // timer), kSlots slots are enough for the current workgroup, a second's changes, and one slot held back by
 // each of seven sleeping workers, a full pool on eight performance cores; a larger pool holds back more only
 // if more than seven of its workers fell asleep in as many workgroups. So a full ring means, nearly always, a
@@ -99,8 +104,8 @@
 //
 // Across prepares. The system calls the observer only when the context changes, so a workgroup delivered
 // before a re-prepare is not delivered again after it: the ring keeps it, and the new workers find it at
-// their first wake. After it gave up, reopen() starts from "none": which workgroup is the host's now is not
-// known until the next change, and the private interval is a safe place to wait for it.
+// their first wake. After it gave up, reopen() starts from "none delivered": which workgroup is the host's
+// now is not known until the next change, and the private interval is a safe place to wait for it.
 //
 // The traits. In the plugin a workgroup is a juce::AudioWorkgroup, which keeps its own reference and hides
 // the system's handle, and whose join does not say whether it worked (PL3); its traits are P6.5's.
@@ -190,9 +195,8 @@ static_assert(GroupTraits<OsGroupTraits>);
 
 /// What the workers should be in, as the ring's word says it.
 enum class RingAsk : std::uint8_t {
-  interval = 0,  ///< no workgroup has been delivered, or null was the last: the pool's private interval
+  interval = 0,  ///< the pool's private interval: none delivered, null the last, or the ring gave up
   group = 1,     ///< a slot's workgroup
-  nothing = 2,   ///< the ring gave up: no workgroup at all, until reopen()
 };
 
 /// The ring's word, decoded.
@@ -205,10 +209,9 @@ struct RingTarget {
 /// tests.
 namespace ring_word {
 
-inline constexpr unsigned kGenerationShift = 8;     ///< the generation's place in the word
-inline constexpr std::uint64_t kCodeMask = 255;     ///< the code's bits
-inline constexpr std::uint64_t kIntervalCode = 0;   ///< RingAsk::interval
-inline constexpr std::uint64_t kNothingCode = 255;  ///< RingAsk::nothing
+inline constexpr unsigned kGenerationShift = 8;    ///< the generation's place in the word
+inline constexpr std::uint64_t kCodeMask = 255;    ///< the code's bits
+inline constexpr std::uint64_t kIntervalCode = 0;  ///< RingAsk::interval
 
 /// The code that names slot k.
 [[nodiscard]] constexpr std::uint64_t slot_code(int k) noexcept { return static_cast<std::uint64_t>(k) + 1; }
@@ -220,11 +223,10 @@ inline constexpr std::uint64_t kNothingCode = 255;  ///< RingAsk::nothing
 [[nodiscard]] constexpr RingTarget target(std::uint64_t word) noexcept {
   const std::uint64_t code = word & kCodeMask;
   if (code == kIntervalCode) return {};
-  if (code == kNothingCode) return {RingAsk::nothing, -1};
   return {RingAsk::group, static_cast<int>(code) - 1};
 }
 
-static_assert(target(0).ask == RingAsk::interval && target(next(0, kNothingCode)).ask == RingAsk::nothing);
+static_assert(target(0).ask == RingAsk::interval && target(next(7, kIntervalCode)).ask == RingAsk::interval);
 static_assert(target(next(7, slot_code(3))).slot == 3 &&
               next(0, slot_code(0)) != next(next(0, 0), slot_code(0)));
 
@@ -273,7 +275,7 @@ class WorkgroupRing {
   static constexpr int kSlots = 16;
   /// The most changes within a second; the next one makes the ring give up (the P6 plan's number).
   static constexpr int kMaxChanges = 8;
-  static_assert(kSlots < 255, "a slot's code fits the word's");
+  static_assert(ring_word::slot_code(kSlots - 1) <= ring_word::kCodeMask, "a slot's code fits the word's");
 
   /// An empty ring: no workgroup delivered. `traits` is copied. Off the audio thread (the counter's rate may
   /// be measured here, once per process).
@@ -290,13 +292,14 @@ class WorkgroupRing {
   /// it is the current one. Otherwise into the next free slot, the word moved, the slot before it retired;
   /// or the ring gives up (the overview). Never frees, blocks or waits.
   void push(const Group& group) noexcept PM_NONBLOCKING {
-    // This thread's own last word, or reopen()'s: no other thread moves it while the host renders.
-    const std::uint64_t word = word_.load(std::memory_order_relaxed);
-    const RingTarget now = ring_word::target(word);
-    if (now.ask == RingAsk::nothing) {
+    // It gave up, and no prepare has come since.
+    if (out() != RingOut::no) {
       bump(dropped_);
       return;
     }
+    // This thread's own last word, or clear()'s: no other thread moves it while the host renders.
+    const std::uint64_t word = word_.load(std::memory_order_relaxed);
+    const RingTarget now = ring_word::target(word);
     const bool null = traits_.null(group);
     // Its own live slot, which only this thread retires: safe to read.
     if (null ? now.ask == RingAsk::interval
@@ -394,14 +397,12 @@ class WorkgroupRing {
     return released;
   }
 
-  /// A ring that gave up takes workgroups again, from "none delivered"; one that did not keeps its current
-  /// workgroup (the overview: across prepares). At a prepare: no push runs.
+  /// A ring that gave up takes workgroups again, from "none delivered", which its word has said since; one
+  /// that did not keeps its current workgroup (the overview: across prepares). At a prepare: no push runs.
   void reopen() noexcept {
-    if (out_.load(std::memory_order_relaxed) == RingOut::no) return;
+    if (out() == RingOut::no) return;
     out_.store(RingOut::no, std::memory_order_relaxed);
     timed_ = 0;
-    word_.store(ring_word::next(word_.load(std::memory_order_relaxed), ring_word::kIntervalCode),
-                std::memory_order_seq_cst);
   }
 
   /// Releases every slot, the current one too, and starts from "none delivered". With no other call running
@@ -516,12 +517,13 @@ class WorkgroupRing {
     if (before.ask == RingAsk::group)
       slots_[at(before.slot)].state.store(SlotState::retired, std::memory_order_release);
   }
-  /// The audio thread: the ring gives up (the overview).
+  /// The audio thread: the ring gives up (the overview), and the workers follow it into the private interval
+  /// as they would a null.
   void give_up(std::uint64_t word, RingOut why) noexcept PM_NONBLOCKING {
     out_.store(why, std::memory_order_relaxed);
     bump(gave_up_);
     bump(dropped_);
-    move(word, ring_word::kNothingCode);
+    move(word, ring_word::kIntervalCode);
   }
 
   /// The message thread: a worker is in slot k, or may be about to join it (the overview's handshake: its

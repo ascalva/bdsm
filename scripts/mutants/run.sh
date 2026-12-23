@@ -2,7 +2,7 @@
 # The mutants' table: the protocol's (the P3 plan, P3.2 to P3.5; local, per adversarial round) and the
 # block pool's (the P6 plan, P6.1; local). Each mutant is a patch in this directory, applied at build time to
 # a copy of the header it changes (apply_patch.py: no offset, no fuzz), first on the include path of
-# mutant_NAME:
+# mutant_NAME, or of the core's source it changes, compiled into mutant_NAME in place of the core's own:
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
 #   test_executor.cpp; P3.3's to P3.5's: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
@@ -23,7 +23,10 @@
 #   tests/cpp/test_realtime_pool.cpp, each failing its tagged case ([W9], [W10]) in a plain build. The
 #   workgroups' (P6.3, macOS only): W11 and W16 of pools/workgroups/include/pm/pools/work_interval.hpp and
 #   W12 and W15 of workgroup_ring.hpp beside it, built from tests/cpp/test_workgroups.cpp, each failing its
-#   tagged cases on the pretend libdispatch. Not in this table: W7, a compile that must fail (ctest's
+#   tagged cases on the pretend libdispatch. The engine facade's and the stub piano's job's (P6.4), of the
+#   core's sources: W13 of core/src/stub_piano.cpp and W14 of core/src/engine.cpp, built from
+#   tests/cpp/test_engine_jobs.cpp, each failing its tagged cases on both pools or on the real-time one.
+#   Not in this table: W7, a compile that must fail (ctest's
 #   mutant_W7_compile, in every build); W8, the wake outside RealtimeOff, which only RealtimeSanitizer on
 #   Linux sees (ctest's mutant_W8_wake in a Linux rtsan build, CI's rtsan job: an expected failure, as
 #   M6a's); and W15's second half, the free itself on real workgroups (ctest's mutant_W15_free in a macOS
@@ -147,6 +150,8 @@ ROWS=(
   "W9|dev|[W9]|min(4, cores), 3 at least (one worker's class calls made to fail)|RealtimePool<TimedSpin, TestHolds>|a worker whose class call failed still admitted (every running worker, once not pending)"
   "W10|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 ms ceiling on the computation"
   "W10b|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 us floor (the constraint's and the computation's)"
+  "W13|dev|[W13]|1 to min(8, cores) (spin) and 1 to 8 (offline), a new count before every block|RealtimePool<TimedSpin> and OfflinePool|the stub piano's units mixed in the order they finished, not in key order"
+  "W14|dev|[W14]|2, then min(4, cores), every worker parked before each block|RealtimePool<TimedSpin>|the facade leaves the executor's block open (no end_block)"
 )
 if [ "$(uname -s)" = Darwin ]; then # the workgroups are macOS's
   ROWS+=(
@@ -201,7 +206,8 @@ declare -a TABLE=()
 status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
-CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_block_pool test_realtime_pool)
+CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_block_pool test_realtime_pool
+  test_engine_jobs)
 [ "$(uname -s)" = Darwin ] && CONTROLS+=(test_workgroups)
 for b in dev tsan; do # the controls: the real headers' checks pass
   for t in "${CONTROLS[@]}"; do
@@ -212,6 +218,7 @@ for b in dev tsan; do # the controls: the real headers' checks pass
     [ "$t" = test_executor ] && spec="[slots]"
     [ "$t" = test_block_pool ] && spec="[W1],[W2],[W3],[W4],[W5],[W6]" # the cases the W mutants must fail
     [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10]"
+    [ "$t" = test_engine_jobs ] && spec="[W13],[W14]"
     [ "$t" = test_workgroups ] && spec="[W11],[W12],[W15],[W16]"
     log="$LOGS/control-$t-$b.log"
     TSAN_OPTIONS="$TSAN_OPTS" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
