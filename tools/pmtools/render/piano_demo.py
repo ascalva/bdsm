@@ -320,6 +320,10 @@ TAKES: dict[str, Take] = {
 
 # --------------------------------------------------------------------------- the numbers
 
+# A partial found farther than this from its string's own mode is not that partial but something
+# louder near it: the board pulls none of the ten notes' by more than 14 cents (2026-12-23).
+FOUND_CENTS = 50.0
+
 
 def _db(x: float) -> float:
     return 20.0 * math.log10(x) if x > 0.0 else -math.inf
@@ -335,22 +339,34 @@ def _slope_db_per_s(x: np.ndarray, fs: int, t0: float, t1: float) -> float:
     return float(-np.polyfit(0.05 * np.arange(count), level, 1)[0])
 
 
-def note_numbers(x: np.ndarray, fs: int, spec: Any, note: int, onset_s: float) -> dict[str, float]:
+def note_numbers(
+    x: np.ndarray, fs: int, spec: Any, note: int, onset_s: float
+) -> dict[str, float | None]:
     """One note's numbers from a take's mono audio x: its peak [dBFS], the spectral centroid of its
     first 0.5 s [Hz], how fast its level falls early and late [dB/s], and how far its strongest
-    partial (of the first six) sounds from the first string's own mode [cents]."""
+    partial (of the first six) sounds from its strings' own modes, the middle of the unison
+    [cents]: None when none of them is found, as where the hammer's knock covers a soft treble
+    note."""
     import pmcore
 
-    own = pmcore.piano_string(spec, note)["freq_hz"][:6]
+    unison = spec.keys[note - 21].key.unison
+    modes = [pmcore.piano_string(spec, note, u)["freq_hz"] for u in range(unison)]
+    count = min(6, *(len(m) for m in modes))
+    own = np.exp(np.mean([np.log(m[:count]) for m in modes], axis=0))
     own = own[own < 0.4 * fs]
     end = onset_s + NOTE_HELD_S
     # High notes are gone in half a second, low ones need seconds to separate their partials.
     last = min(end, onset_s + (3.2 if note < 84 else 0.8))
-    best, cents = 0.0, math.nan
+    # The band around a partial keeps out its neighbors, a fundamental away, and in the treble the
+    # knock, which fills the space between them.
+    band_hz = min(0.25 * float(own[0]), 40.0)
+    best = 0.0
+    cents: float | None = None
     for f in own:
-        p = F.measure_partial(x, fs, float(f), 0.25 * float(own[0]), t0=onset_s + 0.05, t1=last)
-        if p.amplitude > best:
-            best, cents = p.amplitude, float(F.cents(p.freq_hz, float(f)))
+        p = F.measure_partial(x, fs, float(f), band_hz, t0=onset_s + 0.05, t1=last)
+        off = float(F.cents(p.freq_hz, float(f)))
+        if p.amplitude > best and abs(off) < FOUND_CENTS:
+            best, cents = p.amplitude, off
     late = onset_s + (1.0 if note < 84 else 0.3)
     return {
         "peak_dbfs": _db(float(np.max(np.abs(x[round(onset_s * fs) : round(end * fs)])))),
@@ -390,7 +406,7 @@ def render_take(
         "audited_s": float(tel["audited_s"]),
         "worst_step_balance": float(tel["max_step_error"]),
         "books_error_j": abs(float(tel["books_stored"]) - float(tel["books_expected_energy"])),
-        "books_turnover_j": float(tel["books_turnover"]),
+        "books_thrown_j": float(tel["books_thrown"]),
         "stored_peak_j": float(np.max(tel["energy"])),
         "render_s": took,
     }
@@ -422,12 +438,13 @@ def write_index(out: Path, names: Iterable[str], level_db: float) -> Path:
             f"{r['loudness_lufs']:.1f} | {r['peak_before_limiter_dbfs']:.1f} | "
             f"{r['limited_samples']} | {r['solver_failures']} | {r['audited_s']:.0f} | "
             f"{r['worst_step_balance']:.1e} | {r['books_error_j']:.1e} of "
-            f"{r['books_turnover_j']:.2f} |"
+            f"{r['books_thrown_j']:.2f} |"
         )
         for label, n in r.get("per_note", {}).items():
+            cents = "-" if n["cents"] is None else f"{n['cents']:+.2f}"
             per_note.append(
                 f"| {name} | {label} | {n['peak_dbfs']:.1f} | {n['centroid_hz']:.0f} | "
-                f"{n['early_db_per_s']:.1f} | {n['late_db_per_s']:.1f} | {n['cents']:+.2f} |"
+                f"{n['early_db_per_s']:.1f} | {n['late_db_per_s']:.1f} | {cents} |"
             )
     text = [
         "# The whole piano: listening renders",
@@ -438,8 +455,9 @@ def write_index(out: Path, names: Iterable[str], level_db: float) -> Path:
         f"{level_db:g} dB, so their levels compare.",
         "",
         "The last three columns say whether the model kept its energy in the seconds checked: the",
-        "worst step's error, as a share of the energy in play, and what the books miss of all the",
-        "energy that passed through. Rounding in double leaves about 1e-15 and 1e-13 J.",
+        "worst step's error, as a share of the energy in play, and how far the stored energy ends",
+        "from the books of what came and went, beside what the hammers brought. Both should be",
+        "rounding: about 1e-15 and 1e-13 J in double.",
         "",
         "| File | What | Listen for | s | LUFS | Peak dBFS before the limiter | Samples limited | "
         "Failed contact solves | s checked | Worst step | Books [J] |",
@@ -454,7 +472,8 @@ def write_index(out: Path, names: Iterable[str], level_db: float) -> Path:
             "Peak and centroid (the spectrum's mean frequency over the first 0.5 s) grow with",
             "velocity where the felt works. Decay is the fall of the note's level, early (the",
             "first second; 0.3 s above C6) and after. Cents: how far the note's strongest partial",
-            "sounds from that partial of its first string alone, its bridge end held still.",
+            "sounds from that partial of its strings alone, their bridge ends held still (the",
+            "middle of a unison); a dash where the hammer's knock covers the six looked for.",
             "",
             "| Take | Note | Peak dBFS | Centroid Hz | Decay early dB/s | late dB/s | Cents |",
             "| --- | --- | --- | --- | --- | --- | --- |",
