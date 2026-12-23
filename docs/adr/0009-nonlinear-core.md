@@ -37,9 +37,9 @@ length. No energy appears or vanishes in the computation, as in ADR-0006.
 
 **What is certain and what is not.** Against an exact model of the wire, computed offline, the formula is right within 0.09 cent and 0.2 dB on
 eight keys (3), and the way the engine would compute it within 0.14 cent and about 1 dB (4.3). What the soundboard does with a pull along the
-string is less certain. It depends on how the bridge rocks, and our simplified board has that from a guess about the bridge's height (6). A
-recorded Steinway has the same tones between its overtones. Ours are within 10 dB of its on C2 and C3, but 16 dB too strong on C2 from 2 to 3
-kHz (2, 13). Part of them comes from the wood, and no model here has that.
+string is less certain. It depends on how the bridge rocks, and our simplified board has that from a guess about the bridge's height (6). Two
+recorded grands have the same tones between their overtones, and the same early wave (2). From key to key the tones differ by 10 to 20 dB
+there, and ours lie within that. The wood may make a part of them, on the lowest notes less than a tenth; no model here has that (13).
 
 **What you decided on 2026-12-23,** all as recommended (14): strings move along themselves, both ways and with exact books (Q1), built right
 after ADR-0006's force at the end of milestone 4 (Q2). The bridge gets its third row now (Q3). It takes the numbers of ADR-0010's computed
@@ -71,8 +71,8 @@ overtone. Conklin measured such tones on grands and named them. Here is A0 struc
 | 122 Hz | 47 | 34 − 30 | 4, 1,609 Hz | 3 |
 
 The last one lies far below its pattern's resonance. It is heard because several pairs make it at once: all partials whose numbers differ by
-4. Everything between the overtones from 1 to 2 kHz together reaches 55 dB SPL, against 62 for the whole band. On E1 the strongest such tone
-is 1,082 Hz (partials 14 + 12) at 46 dB, on C2 2,893 Hz (23 + 20) at 43.
+four. Everything between the overtones from 1 to 2 kHz together reaches 55 dB SPL, against 62 for the whole band. On E1 the strongest such
+tone is 1,082 Hz (partials 14 + 12) at 46 dB, on C2 2,893 Hz (23 + 20) at 43.
 
 There is a second effect. The waves along the string are fast, so they reach the bridge first. On A0 struck at 6 m/s, its ends held, the pull
 along the string arrives 1.3 ms after the hammer has touched, the wave across 11 ms after it. In between the pull along reaches 37 N; the pull
@@ -95,7 +95,14 @@ ADR-0011):
 | C2, 2–3 kHz | −22 / −21 | −6 / −9 | −4 / −5 | −58 |
 | C3, 1.5–3 kHz | −26 / −30 | −26 / −35 | −17 / −28 | −57 |
 
-So their number and size are about right, and one range is not (13).
+So their number and size are about right. One range seems too strong, but a single note proves little: on this piano and on a recorded Yamaha
+C5 the same tones differ by 10 to 20 dB from one key to the next (13).
+
+**The early wave is there too.** Every low note of these recordings begins with a weak sound, some 20 dB under the note itself. It lasts as
+long as the wave along the string is ahead of the one across: 11 ms on the Steinway's lowest keys, 6.5 around C2 and 3 around C3 (medians of
+six or seven keys). The prototype does the same without having been told: 11.5 ms on C1, 5.4 on C2 and 2.2 on C3, 20 to 25 dB under the note,
+with a Steinway B's strings, a hammer at 2.4 m/s and the computed body of a published concert grand (`n31_forerunner.py`). Without the motion
+along the strings nothing comes before the note but its own rise, 4.6, 1.5 and 0.6 ms long.
 
 ## 3. The formula, and how good it is
 
@@ -490,14 +497,15 @@ place; no small steps for the motion along) · ADR-0006 2.4 (no cap), 6 ($c$ is 
   measured the sum of the two tones, in proportion to the product of their powers. They think the wood's share may be as large as the
   strings', or larger. They went no higher than 150 Hz, so this says nothing about the region above 400 Hz, where the strings' own are
   strongest. A later abstract of the same group puts the strings' share well below the rest. No law for the wood is known, so none is
-  proposed. The recorded Steinway leaves room for it on its lowest note, a B flat, whose tones lie only 2 dB under the strongest overtone
-  between 0.7 and 1.6 kHz. Those of our A0 lie 14 under it at 6 m/s and 23 at 2. (Our lowest strings are not a grand's yet either: they are
-  too supple.)
-- **Too much metal on C2 from 2 to 3 kHz,** by 16 dB against that recording. I have not found the reason. The bridge's own weight, which the
-  simplified board leaves out, moves these tones by 2 dB at most. Greater losses along the strings take the lower tones down as well. A bridge
-  that passes on an eighth of the pull above 2 kHz takes 3 to 10 dB off (`n27_bridge.py`, `n28_losses.py`, `n29_highs.py`). The first computed
-  body makes it no better, and on C3 it is 9 dB too strong where the simplified board is right (`n30_body.py`). So what the table in 6.2 adds
-  to the bass above 2 kHz may be too much, and milestone 10 has to fit it.
+  proposed. A recorded Yamaha C5 speaks against a large share. Its A0 and C1 swing up and down and sideways with two slightly different sets
+  of overtones. Inside a string the two sets hardly mix, in the wood they would. Between 0.9 and 3.2 kHz the sums of one overtone from each
+  set are 16 to 21 dB weaker than those within a set would make them, so there the wood has less than a tenth of the power.
+- **Too much metal on C2 from 2 to 3 kHz,** by 16 dB against that one recorded note. It may be chance: where a resonance along the string
+  falls between the overtones moves the tones of one note by 8 to 11 dB, and only medians over many keys can judge a model. I have not found
+  another reason. The bridge's own weight, which the simplified board leaves out, moves these tones by 2 dB at most. Greater losses along the
+  strings take the lower tones down as well. A bridge that passes on an eighth of the pull above 2 kHz takes 3 to 10 dB off (`n27_bridge.py`,
+  `n28_losses.py`, `n29_highs.py`). The first computed body makes it no better, and on C3 it is 9 dB too strong where the simplified board is
+  right (`n30_body.py`). So what the table in 6.2 adds to the bass above 2 kHz may be too much, and milestone 10 has to fit it.
 - **The bridge's answer along the strings** (6): a placeholder until ADR-0010's table exists. The prototype adds to that: it takes the losses
   of the board and the strings that hold it one by one. Between 1 and 8 kHz that makes the top's give along the strings up to 0.6 dB too
   small, and what is heard of a pull along up to 1.8 dB too loud. So the gains in the table of 6.2 are that much too large at worst. The
