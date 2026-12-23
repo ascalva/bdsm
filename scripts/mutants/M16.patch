@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -846,7 +846,7 @@
+@@ -837,7 +837,7 @@
        high_band += au.element_dissipated;
      }
      // F5. The boundary terms, in string order, from each string's advanced state.
@@ -8,4 +8,4 @@
 +    for (int s = n_strings_ - 1; s >= 0; --s) boundary_audit(s, dissipated, damper, gross, ext_work);  // M16
    }
    // X6 (apply_phase's steps 7-11, its statements as they are there). 1. Actual end-of-step solver-port
-   //    flows (a string port's with its advanced v_b).
+   //    flows (a string port's with its advanced v_b), but for the ports outside the live set (live_end).

@@ -307,6 +307,14 @@ if(PM_PYTHON3)
     pm_add_mutant(${m} t21/test_t21_mutants.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
+  # P2's mutants of the live set (cluster_live.hpp; ADR-0003 7.4): M25a, M25b and M25c, a contact that can
+  # close stays out of the step (its gap's floor, the rows' motion, the solve's forces not looked at), and
+  # M26, an idle contact's compression frozen, built from test_live_set.cpp, whose cases tagged with their
+  # names must fail on them (scripts/mutants/run.sh).
+  foreach(m M25a M25b M25c M26)
+    pm_add_mutant(${m} test_live_set.cpp)
+    target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  endforeach()
   # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/pm/pools/block_pool.hpp, built
   # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
   foreach(m W1 W2 W3a W3b W4 W5 W6a W6b)
@@ -637,6 +645,19 @@ pm_test_executable(test_t21_reference t21/test_t21_reference.cpp)
 catch_discover_tests(test_t21_reference DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 3000)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
+# The live set (cluster_live.hpp; ADR-0003 4.4 and 7.4's "P2 on/off" and "Active lists"): a step without its
+# resting hammers against one over everything, in lockstep, on T21's library and on random scenes made for it,
+# by the serial step and as jobs; and its certificates' bound on strings shaken as hard as it allows. The
+# threaded case in the tsan label, RUN_SERIAL, under the watchdog. fuzz-full runs 3000 of the random scenes of
+# each kind (PM_LIVE_SCENES).
+pm_pools_test_executable(test_live_set test_live_set.cpp)
+target_include_directories(test_live_set PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_live_set PRIVATE pm_rt_probe)
+catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 1200)
+catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+add_test(NAME live_set_full COMMAND test_live_set "[random]~[tsan]")
+set_tests_properties(live_set_full PROPERTIES ENVIRONMENT "PM_LIVE_SCENES=3000" LABELS "fuzz-full" TIMEOUT 7200)
 # T21, Leg A (t21/test_t21.cpp; the P3 plan, P3.3): the cluster's job path (t21/candidates.hpp) against
 # the serial step on every scene of the library, every sample and at the end. The serial executors'
 # cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..
