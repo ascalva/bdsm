@@ -78,6 +78,7 @@ using pmtest::engine::play;
 using pmtest::engine::sidechain;
 using pmtest::engine::Stereo;
 using pmtest::engine::Timed;
+using pmtest::rt_pool::idle_before;
 using pmtest::rt_pool::kBoundS;
 using pmtest::rt_pool::rt_participants;
 using pmtest::rt_pool::rt_timing;
@@ -400,7 +401,8 @@ class ProbedPool final : public pm::rt::Executor {
     return pool_.run(job, participants);
   }
   void quiesce() noexcept override { pool_.quiesce(); }
-  /// Blocks a worker was not in after 5 s.
+  /// Times a worker was not in its block 5 s after it opened. After the first no block waits any more
+  /// (RtRun::late says why).
   [[nodiscard]] int late() const noexcept { return late_; }
 
  private:
@@ -409,7 +411,7 @@ class ProbedPool final : public pm::rt::Executor {
   void open(std::uint64_t id, int participants) noexcept PM_NONBLOCKING {
     [[maybe_unused]] const pm::pools::RealtimeOff off{};
     ++joined_;
-    const TimeBound on(5.0);
+    const TimeBound on(late_ == 0 ? 5.0 : 0.0);
     for (int w = 1; w < participants; ++w) {
       while (pool_.worker_counts(w).joins < joined_ && on.left()) pm::rt::cpu_relax();
       if (pool_.worker_counts(w).joins < joined_) ++late_;
@@ -436,8 +438,8 @@ class ProbedPool final : public pm::rt::Executor {
 
 /// One fresh instance: a probe, a pool of `p` participants and a stub piano on it, run from its first block
 /// by a thread that plays the audio thread: 48 blocks of 128 samples, more (200 at most) until every worker
-/// has run a job, with notes and parameter changes in each; the output against a serial piano's, given the
-/// same.
+/// has run a job, every second one after an idle time in which the workers park (idle_before), with notes and
+/// parameter changes in each; the output against a serial piano's, given the same.
 RtRun probe_instance(int p) {
   RtRun out;
   Probe probe;
@@ -469,6 +471,7 @@ RtRun probe_instance(int p) {
     piano->set_participants(p, Engine::Count::exactly);
     std::vector<std::int64_t> units(static_cast<std::size_t>(p), 0);
     std::atomic<int> blocks{0};
+    int awake = 0;  // idle times that a worker did not park in
     // The workers park before block one, past their wait's start (system calls a window would count).
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     REQUIRE(probe.spawn(0, [&] {
@@ -480,6 +483,7 @@ RtRun probe_instance(int p) {
       };
       for (int b = 0; b < 48 || (b < kMostBlocks && !entered_all()); ++b) {
         push(*piano, b);
+        if (probed.late() + awake == 0 && !idle_before(pool, p - 1, b)) ++awake;
         float* const block = got[static_cast<std::size_t>(b)].data();
         piano->process(block, block + kBlock, kBlock);
         for (std::size_t q = 0; q < units.size(); ++q) units[q] += pool.last_block().units[q];
@@ -489,7 +493,7 @@ RtRun probe_instance(int p) {
     probe.join_all();
     out.blocks = blocks.load();
     out.refused = static_cast<int>(piano->refused_blocks());
-    out.late = probed.late();
+    out.late = probed.late() + awake;
     out.units = units;
     for (int q = 0; q < p; ++q) out.entered.push_back(q == 0 ? 0 : pool.worker_counts(q).jobs);
   }

@@ -108,6 +108,7 @@ using pmtest::block_pool::kSlow;
 using pmtest::block_pool::kTsan;
 using pmtest::block_pool::max_p;
 using pmtest::block_pool::max_spin_p;
+using pmtest::block_pool::OnExit;
 using pmtest::block_pool::Recorder;
 using pmtest::block_pool::TestHolds;
 using pmtest::block_pool::TimeBound;
@@ -136,16 +137,6 @@ PoolTiming no_rest(PoolTiming t = PoolTiming{}) {
   t.rest_after_s = 60.0;
   return t;
 }
-
-/// Runs a function at scope exit (releasing holds before a pool's destructor joins its workers, so a
-/// failed REQUIRE never leaves a worker held while it is joined).
-template <class F>
-struct OnExit {
-  F f;  ///< what runs
-  ~OnExit() { f(); }
-};
-template <class F>
-OnExit(F) -> OnExit<F>;
 
 /// A thread joined at scope exit (a failed REQUIRE never leaves a joinable std::thread behind).
 class Joined {
@@ -1681,16 +1672,17 @@ TEST_CASE(
   const int p = 3;
   pmtest::block_pool::StragglerControl& c = pmtest::block_pool::g_straggler;
   Pool pool(p, no_rest());
-  OnExit release_all{[&] {
-    c.hold.release();
-    c.participant.store(0);
-  }};
   REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
   const Shape shape{3, true, true, p};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<pmtest::block_pool::StragglerWait>(pool) == Status::ok);
   Twin twin(shape);
+  // After the job: its plan's destructor waits for a worker held inside it.
+  OnExit release_all{[&] {
+    c.hold.release();
+    c.participant.store(0);
+  }};
   pmtest::Watchdog wd = guard("quiesce with a straggler", pool, &job);
   std::mt19937_64 rng(5150);
   const double bound = kJoinBoundS * kSlow;
@@ -1993,13 +1985,13 @@ void check_forks(const char* what, int p, const PoolTiming& timing) {
   const double limit_s = 30.0 * kSlow;
   HoldInFn hold;
   Pool pool(p, no_rest(timing));  // a worker held in fn for long would otherwise rest at its next block
-  OnExit release_all{[&hold] { hold.hold.release(); }};
   REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
   const Shape shape{3, true, true, p};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
+  OnExit release_all{[&hold] { hold.hold.release(); }};  // after the job, as the straggler's
   pmtest::Watchdog wd = guard(what, pool, &job);
   std::mt19937_64 rng(7300U + static_cast<unsigned>(p));
   std::uint64_t block = 0;
