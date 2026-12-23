@@ -447,7 +447,7 @@ nothing to measure). S1's affinity-first claiming is a program of its own, for P
   one takes an hour each at 0, 4, 8 and 12, so it can only put the rate of false firings below 6 an hour, not 3.
 - Renders: none.
 
-### P6.6: pmcore's keys on threads, `pmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — on `m3/p6-6` (PR #36)
+### P6.6: pmcore's keys on threads, `pmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 8b2bc17 (PR #36)
 
 P6's step for Python (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.6), cut from P3.6's branch, whose keys it binds.
 Tier: API, validation written with the code and one check. No code of the core or of the pools changes. The commits:
@@ -2004,6 +2004,56 @@ c5b41b1 changes tests only.
   only if it shows the same `Cluster<T>` objects, or if `RecordPlan` becomes generic over the
   cluster type.
 - Renders: none (P3.1 adds no sound).
+
+### Documentation pass 2: the control layer, the parameter tables, the solver, the limiter, the SIMD layer, the plugin's state, and the analysis and FEM tools, to `docs/CODE-DOCS.md` — on `docs/older-files` (PR #39)
+
+The older files that the plan's sessions do not have in hand this week, comments only:
+- `core/include/pm/control/`: `midi.hpp`, `curves.hpp`, `control_spec.hpp`, `control_layer.hpp`;
+- `core/include/pm/engine/`: `params.hpp`, `piano_params.hpp`; `la/dense.hpp`; `output/safety_limiter.hpp`; `simd/simd.hpp`;
+- `plugin/common/state.hpp` and `.cpp`;
+- `tools/pmtools/` without `render/`: `analysis/` (`features.py`, `plots.py`, `t9.py`, `substep_table.py`), `fem/` (`board_standin.py`,
+  `standin_tables.py`) and the packages' `__init__.py`;
+- `tests/cpp/approx_util.hpp`, whose header block clang-format had run together, and two comments in the board stand-in's tests.
+
+Each has the header block, an overview that teaches, banners, and a doc on every type, member and function. The labels of the M3 gap list
+("spec map B12") are gone from them: they name the thing, and cite ADR-0002 8.3's row where the decision is written down. Two writers; four
+independent readers then checked every statement, about 1,400 in all, against the code, the tests and the ADRs, deriving the formulas and
+computing the numbers again. They found about 100 to change, and all are in.
+
+**What the pass corrected** (old comments that were not true to the code):
+- `safety_limiter.hpp`: `peak_over` is the input's peak only where it is above 0 (a block whose one excess is a NaN leaves it 0).
+- `dense.hpp`: `lu_factor` refuses a column of zeros or a NaN, not a matrix "singular to working precision": a nearly singular one passes.
+- `simd.hpp`: widening is exact but for a subnormal float under flush-to-zero, which reads as zero.
+- `control_layer.hpp`: `set_pedal_curve` with a smoothing time of 0 jumps to the pedal's target, and `reset()` leaves a damper partly lifted where
+  the lift curve is above 0 at rest; `control_spec.hpp`: a control tick falls between a note-on and its throw unless the queue of delayed events
+  overflows.
+- `features.py`: `contact_duration` counts nothing after a longer gap, which need not be a later strike (a loud blow on a bass string often touches
+  twice); `substep_table.py`: no key takes its sub-steps from the table yet, and the table's test measures the top octave alone.
+- `approx_util.hpp`: `within()` holds to the rounding of its own sums.
+
+**A defect found by it, fixed in a commit of its own**: `pmtools.analysis.t9` took energies without strings, shape (0, samples), for silence, so
+T9's damped half would have passed on them. They are refused now, and a test holds it.
+
+**The tests' coverage loops** (asked for by the pools' session after PR #33's first CI run). The threaded cases run the jobs they plan, and then
+more until their workers have had their part. Five test files gave up after 20 times the planned jobs, which on a busy runner can pass before a
+worker gets a core at all; `test_mutants.cpp` had been mended with a time. Now all of them use one class, `tests/cpp/coverage_loop.hpp`: it
+gives up only when 20 times the jobs *and* 2 s (10 s under ThreadSanitizer) are spent. No case plans more or fewer jobs, and none waits the
+time out when it passes.
+
+**Evidence**: `scripts/docs_check.py` gives OK for every documented file (no code token changed); clang-format, ruff and the docs' widths are
+clean; ctest 945 of 945, pytest 749 passed, 5 skipped. The five tests also ran at background priority on the efficiency cores, beside a load of 25: they pass.
+
+**For a later cleanup** (code, so not in this pass):
+- `la/dense.hpp` has no unit test of its own: only its users' tests hold it.
+- `plots.py`: the color bar says "dB (re max)", but its numbers are absolute levels.
+- `board_standin.py`: `high_band_resistance()` is called by nothing (`build_board` repeats the formula); a bridge without a key raises an
+  IndexError, and one with a single key on one segment gives NaN, where the C++ `validate()` refuses both; `Modes.freq_hz` is the undamped
+  frequency where the engine takes it for the damped one (0.087 cent).
+- `pmcore.cpp`, `substep.hpp` and `substep_table.hpp` call the sub-step table's bands octaves; the last two are 8 to 12 and 12 to 16 kHz.
+- `plugin/piano/piano_plugin.cpp`: its header block, run together by clang-format as `approx_util.hpp`'s was (told the pools' session).
+
+**Left without the standard's header**: `assemblies/`, `core/src/`'s files of the board stand-in, the case bank, the dampers, the tables and the
+synthetic board, `tools/pmtools/render/` (the piano's session has them in hand), `version.hpp` and `.cpp`.
 
 ### Documentation pass 1: the core files P3.3 builds on, to `docs/CODE-DOCS.md` — merged as eaa8e8e (PR #14)
 
@@ -3943,7 +3993,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
 
 Renders: none (the range form adds no sound).
 
-### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — on `m3/p3-6` (PR #34)
+### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — merged as 38d15c4 (PR #34)
 
 P3's last sub-step (`artifacts/m3/p3/P3-plan.md`, its P3.6), cut from P3.5's branch while its CI ran, `main` at
 bebaa7c and P6.5's branch at 0047d01 (PR #33) merged since. Tier: the exit check, one full run. Nothing in the core
