@@ -146,3 +146,9 @@ def test_bad_telemetry_is_refused() -> None:
         t9.contact_onset(np.zeros(10))
     with pytest.raises(ValueError, match="expected"):
         t9.key_energy(np.zeros((2, 3, 4)))
+    with pytest.raises(ValueError, match="expected"):
+        t9.key_energy(np.zeros((3, 0)))
+    # A selection that matched no string: silence, for the damped half, would be a pass.
+    none = np.zeros((0, N))
+    with pytest.raises(ValueError, match="c3: expected"):
+        t9.damped(good, t9.T9Run(FS, ONSET, none, _decay(0.0), none))
