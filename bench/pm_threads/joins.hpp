@@ -105,10 +105,10 @@ class JoinLoad {
     return executor == nullptr || strings_->cluster.template bind_executor<pm::pools::TimedSpin>(
                                       *executor, &stamps_) == pm::Status::ok;
   }
-  /// One block's jobs.
-  [[nodiscard]] bool block(int participants) {
+  /// One block's jobs; its samples' times are kept from the job kWarmJobs on, where `logged`.
+  [[nodiscard]] bool block(int participants, bool logged) {
     for (int j = 0; j < kJobs; ++j) {
-      stamps_.keep(j >= kWarmJobs);
+      stamps_.keep(logged && j >= kWarmJobs);
       if (strings_->cluster.template run_job<false>(pm::kControlPeriod, participants) != pm::Status::ok)
         return false;
     }
