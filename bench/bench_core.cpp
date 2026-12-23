@@ -1,12 +1,87 @@
-// Core benchmarks: modal bank throughput, piano-scale bridge cluster, linear junctions,
-// contact solve and the multi-contact fallback.
-//   items_per_second on BM_ModalBank = mode-steps per second; divide by 48000 for
-//   "modes per sample per core" at 48 kHz (PROGRESS.md).
-// Derived counters (checked against the measured time by bench/check_counters.py):
-//   modes_per_sample_48k  modes one core can run at 48 kHz = modes / (48000 * time per sample)
-//   core_share_48k        share of one core a 48 kHz stream needs = 48000 * time per sample
-//   core_share_96k        the same for a 96 kHz stream = 96000 * time per sample
-//   fallback_share        steps that failed and took the multi-contact fallback, per step
+// -- Benchmarks / Core: the physics core's parts, alone and joined at a piano's size ------------------------
+// OBJECT:    what the core's parts cost on one thread, from the smallest up: a bank of modes; the 460 string
+//            banks of a piano on a soundboard's bridge; the board's own output; the bridge's changes at
+//            control rate; the junction and the contact solves; one whole key; and a string's step cut into
+//            the units that several threads could share.
+// INVARIANT: every derived counter follows from the CPU time and the work done, whatever the number of
+//            iterations; a cluster of a piano's size steps its strings in the form its entry names (all of
+//            them in one pass, or each by itself), and on a two-axis bridge on its 32 rows, or the entry
+//            reports an error and no time; BM_ContactFallback takes the contact solver's fallback on at
+//            least half of its steps.
+// ENFORCED:  test: check_counters.py (ctest's bench_counters) runs one entry each of BM_ModalBank,
+//            BM_PianoScaleCluster, BM_JunctionCluster, BM_StringKey and BM_ContactFallback, and holds their
+//            counters to the CPU time (1e-6 relative) and the fallback's share to 0.5 or more; structural:
+//            a check of the cluster before the timed loop (SkipWithError). The times are held by nothing:
+//            compare.py sets them against baseline.json, and only reports unless PM_BENCH_STRICT=1.
+// SEE:       modal_bank.hpp, string_layout.hpp, cluster.hpp, contact.hpp, bridge.hpp, string_key.hpp and
+//            bridge_key.hpp (what is timed); tests/cpp/t21/builders.hpp (scale_physics and PianoScaleWired,
+//            shared with the tests' scenes); docs/PROGRESS.md (the numbers, change by change).
+//
+// The model in a few words. A vibrating body, a string or a soundboard, is a sum of damped modes, each an
+// oscillator with a displacement q and a velocity v. A bank (ModalBank) holds one body's modes and moves
+// them by one sample. Bodies meet at ports: at a port a body takes an effort, the force [N] acting there,
+// and gives a flow, the velocity [m/s] of that point, a weighted sum over its modes. A cluster (Cluster)
+// joins bodies: each sample it lets them all move freely, solves the forces they put on each other, and
+// applies those. A string on a bridge (CBString) is a bank with one port more, for the end that the bridge
+// moves, and it stands here twice, once for each direction it vibrates in (its two polarizations, vertical
+// and horizontal): 230 strings, about a piano's number, are 460 banks.
+//
+// The entries. A name reads BM_Family<type>/argument/argument; the type is pm::sample_t, the audio path's
+// number type (double by default). BM_ContactSolveWarm and BM_StringKey are no templates, so their names have
+// no type. Every argument value that is run is in this table; the comment above each function says what the
+// arguments do.
+//
+//   family                         arguments: every value run                                  one iteration
+//   BM_ModalBank                   modes/ports: 16/2, 48/2, 96/1, 96/2, 96/3, 96/4, 1024/2,    a sample
+//                                  4096/2, 300/16
+//   BM_PianoScaleCluster           strings/mode cap: 230/48, 230/96                            a sample
+//   BM_PianoScaleClusterPerBank    strings/mode cap: 230/48                                    a sample
+//   BM_PianoScaleTwoAxisProxy      strings/mode cap: 230/48, 230/96                            a sample
+//   BM_PianoScaleTwoAxis           strings/mode cap/board's top frequency [Hz]: 230/48/1500,   a sample
+//                                  230/48/2300, 230/96/1500
+//   BM_PianoScaleTwoAxisHighBand   the same three: 230/48/1500                                 a sample
+//   BM_PianoScaleTwoAxisWired      strings/mode cap/output: 230/48/0 without, 230/48/1 with    a sample
+//   BM_BoardRadiate                output: 0 two microphones, 1 the volume velocity            a sample
+//   BM_BoardElements               high band: 0 without its elements, 1 with all 32            a sample
+//   BM_HighBandDrive               channels: 32                                                a sample
+//   BM_HostRank1                   none                                                        one update
+//   BM_HostRebuild32               none                                                        one rebuild
+//   BM_JunctionCluster             rigid rows/board modes/modes per piece: 16/300/48,          a sample
+//                                  0/300/48, 8/300/48, 16/16/4, 0/16/4
+//   BM_JunctionCluster32Proxy      the same three: 32/300/48, 0/300/48, 32/16/4                a sample
+//   BM_JunctionPrepare             board modes: 300                                            one change
+//   BM_ContactSolveWarm            none                                                        one solve
+//   BM_ContactFallback             none (it runs at 96 kHz)                                    a sample
+//   BM_StringKey                   strings/mode cap (0: none): 1/0, 3/0, 1/40                  48 samples
+//   BM_BridgeKey                   output: 0 two microphones, 1 the volume velocity            48 samples
+//   BM_RangeKernels<type, P>       mode ranges 0, 1, 2, 4/port ranges 1, P/padded 1, 0,        a sample
+//                                  for P = 1, 2, 3 and 4 ports
+//   BM_StringRanges<type, P>       the same                                                    a sample
+//
+// What the counters say, beside the time of an iteration. A rate is taken over the thread's CPU time.
+//
+//   items_per_second       mode-steps a second (one mode moved by one sample), where the work is modes; in
+//                          BM_StringKey and BM_BridgeKey, samples a second; in the two range families,
+//                          slots a second (a slot is a mode, or an empty place that pads a string)
+//   modes_per_sample_48k   how many modes a core could move in real time at 48 kHz, at this cost per mode
+//   core_share_48k         the share of a core that the work needs in real time at 48 kHz: the time per
+//                          sample over the 20.8 us that a sample lasts. Above 1 it cannot keep up
+//   core_share_96k         the same at 96 kHz, where a sample lasts 10.4 us
+//   fallback_share         the share of steps whose joint contact solve failed (BM_ContactFallback)
+//   modes, board_modes,    the size of what was built: every mode, of the strings and the board or of the
+//   elements, mics         board and its pieces of bridge; the board's alone; the high-band elements, which
+//                          modes leaves out; the board's microphones
+//
+// Why most functions begin with a DenormalGuard. What moves dies away where nothing drives it. On its way to
+// zero it passes through the subnormal numbers, the smallest that a double can hold, and arithmetic on those
+// can take a slow path. The guard makes the thread round them to zero, as every thread that renders audio
+// does.
+//
+// Not here: the whole instrument (bench_piano.cpp); a piano's strings with dampers (bench_dampers.cpp), and
+// with hammers in contact (bench_proxy.cpp); the bridge's control-rate updates in detail
+// (bench_host_updates.cpp); keys stepped at several times the sample rate (bench_substep.cpp); a step run as
+// jobs (bench_job.cpp, on one participant and for three families also on four; pm_threads, on several cores).
+
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -34,22 +109,32 @@
 
 #include "t21/builders.hpp"
 
+// ===========================================================================================================
+// Shared pieces
+// ===========================================================================================================
+
 namespace {
-constexpr double kFs = 48000.0;
+constexpr double kFs = 48000.0;  ///< the sample rate of every entry but BM_ContactFallback [Hz]
 constexpr double kPi = 3.14159265358979323846;
 
-// rate_hz * (time per sample): the share of one core a stream at rate_hz needs. A rate
-// counter divides its value by the measured time and kInvert flips the result, so the
-// value is the number of samples rendered over rate_hz.
+/// The core_share counters: rate_hz times the time per sample, the share of one core that a stream at
+/// rate_hz needs. The library divides a rate counter's value by the CPU time it measured, and kInvert turns
+/// the quotient over; so the value handed over is the sound made in seconds, the samples stepped over
+/// rate_hz.
 benchmark::Counter core_share(const benchmark::State& state, double samples_per_iteration, double rate_hz) {
   return benchmark::Counter(static_cast<double>(state.iterations()) * samples_per_iteration / rate_hz,
                             benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
 }
 
+/// Fill a bank for BM_ModalBank: mode n at 40 + 15 n Hz, decaying at 1 + 0.01 n per second, 10 g; weights
+/// sin((n + 1) pi (0.125 + 0.3 p)) at port p, the shapes of a string's modes; every mode in motion.
 template <class T>
 void setup_bank(pm::ModalBank<T>& bank, int modes, int ports) {
   for (int n = 0; n < modes; ++n) {
     pm::ModeCoeffs c;
+    // The status is dropped. A frequency at or above half the sample rate is refused, and c then stays what
+    // it is here, a free unit mass that no force moves. That happens to the 2,498 modes from 24 kHz up in the
+    // bank of 4096. They cost as much as the others: a loop over modes does not look at what a mode is.
     (void)pm::design_resonant_mode(40.0 + 15.0 * n, 1.0 + 0.01 * n, 0.01, kFs, c);
     bank.set_mode(n, c);
     for (int p = 0; p < ports; ++p) bank.set_weight(p, n, std::sin((n + 1) * kPi * (0.125 + 0.3 * p)));
@@ -58,6 +143,21 @@ void setup_bank(pm::ModalBank<T>& bank, int modes, int ports) {
   for (int n = 0; n < modes; ++n) bank.set_state(n, 0.0, 1e-3 * std::cos(n));
 }
 
+// ===========================================================================================================
+// One bank of modes
+// ===========================================================================================================
+
+/// One bank alone, range(0) modes with range(1) ports: a free pass (where each mode goes with no new force)
+/// and an apply (the force's part, and the flows at the ports), one sample per iteration. This is what a
+/// mode costs, and every larger entry is made of modes.
+///
+/// A bank of one to four ports runs a kernel written for its number of ports: that is the case of a string.
+/// More ports take the generic path, the case of a soundboard; 300/16 has a soundboard's size, 300 modes and
+/// a port for each of 16 bridge segments. Only port 0 is pushed. The kernels fold in every port's effort all
+/// the same, but the generic path skips a port without one, so a board that is pushed on every port costs
+/// more than 300/16 says (BM_BoardElements pushes all 32 of its ports).
+///
+/// Left out: an effort known before the step (a free pass can take one), the energy audit, sleep.
 template <class T>
 void BM_ModalBank(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -70,11 +170,12 @@ void BM_ModalBank(benchmark::State& state) {
   double e[pm::ModalBank<T>::kMaxPorts] = {};
   for (auto _ : state) {
     bank.free_pass(nullptr);
-    e[0] = 1e-6;
+    e[0] = 1e-6;  // 1 uN, at every sample
     bank.apply(e);
     benchmark::DoNotOptimize(bank.flow_end(0));
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * modes);
+  // Mode-steps per second of CPU time, over the 48000 samples that a second of sound takes.
   state.counters["modes_per_sample_48k"] = benchmark::Counter(
       static_cast<double>(state.iterations()) * modes / 48000.0, benchmark::Counter::kIsRate);
 }
@@ -89,30 +190,56 @@ BENCHMARK(BM_ModalBank<pm::sample_t>)
     ->Args({4096, 2})
     ->Args({300, 16});
 
-// Piano-scale bridge cluster: 230 strings x 2 polarizations on 16 segments of a 300-mode
-// board, no active contacts, every string awake (pedal down). The strings sit in one
-// StringLayout, so the cluster advances them as one run (the production path); the PerBank
-// variant carves each string from the arena instead, so each runs as its own bank (the path
-// before the layout, kept for reference). One iteration = one sample.
+// ===========================================================================================================
+// The strings of a piano on its bridge
+// ===========================================================================================================
 //
-// two_axis: the cost proxy of the two-axis bridge (ADR-0001 section 10: a separate horizontal
-// degree of freedom per segment, a 32-row segment system). The board gets 16 more ports, one
-// per segment's horizontal degree of freedom, with placeholder admittances (other mode shapes,
-// scaled by sqrt(0.1), DESIGN.md's reduced horizontal admittance), and each string's
-// horizontal polarization hangs on its segment's horizontal row with weight 1 instead of on
-// the vertical row with weight sqrt(0.1). It is not a model of the bridge: it measures what a
-// 32-row segment system costs (a 32-port host and a 32 x 32 elimination).
+// The bridge is cut into 16 segments, and every string stands on one of them. A string's end moves with its
+// segment and pushes back on it, so each string feels all the others through the board. The cluster solves
+// that within the sample. What the strings of a segment push back is summed into one row of a small linear
+// system, whose unknowns are the segments' motions; the rows are solved together, and every string gets the
+// motion of its end (cluster.hpp calls it the host elimination: the board is the strings' host). One row for
+// each segment makes a 16 x 16 system.
+//
+// Every string is in motion here, as with the sustain pedal down after many keys. Nothing strikes them and no
+// damper rests on them, so what is timed is the strings, the board and the rows between them.
+
+/// The strings of a piano on a board with one vertical row for each bridge segment, in one cluster. The
+/// numbers of the board are placeholders: the counts are what matters for the time.
+///
+/// The board: board_modes modes at 50 + 5 n Hz, decaying at 20 per second, 2 kg each. String i stands on
+/// segment i % segments: plain steel, 0.62 m long and 1.05 mm thick, tuned, its stiffness aside, to
+/// 27.5 x 2^(i / 30) Hz (t21::scale_physics), with two polarizations and a port at an eighth of its length,
+/// where a hammer would strike. Each polarization has the modes below 16 kHz, modes_per_string at most. At
+/// its low notes a string this short is slack, and its stiffness spreads the modes: none of the 230 strings
+/// has more than 54. So a cap of 96 keeps every mode, 14,630 in all, and a cap of 48 cuts the lowest strings
+/// and leaves 13,866.
+///
+/// use_layout: the modes of all strings lie in one StringLayout, one string after another in memory, and the
+/// cluster steps them as one run, in one pass. The piano keeps the strings it steps at the sample rate in
+/// such a layout, but not those of its sub-stepped keys (piano.hpp). Without it every string is a bank of its
+/// own, which each step calls twice, for the free pass and for the apply.
+///
+/// two_axis: what a bridge that also moves sideways costs, without being one. Such a bridge has a second,
+/// horizontal row for each segment (ADR-0001 section 10 decided for it; PianoScaleTwoAxis below is the real
+/// one). Here the board gets 16 more ports with placeholder weights: other mode shapes, scaled by sqrt(0.1),
+/// the reduced horizontal admittance of ADR-0001 5.2. The horizontal polarization of a string hangs on its
+/// segment's second row with weight 1, instead of on the vertical row with weight sqrt(0.1). It measures a
+/// board of 32 ports and a 32 x 32 system.
 template <class T>
 struct PianoScale {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::ModalBank<T> board;
-  pm::StringLayout<T> layout;
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
-  pm::Cluster<T> cluster;
+  std::unique_ptr<pm::HeapArena> arena;                   ///< the memory of every part; released last
+  pm::ModalBank<T> board;                                 ///< the soundboard, the strings' host
+  pm::StringLayout<T> layout;                             ///< every string's modes, with use_layout
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;  ///< two for each string: vertical, horizontal
+  pm::Cluster<T> cluster;                                 ///< the board and the strings, solved together
 
+  /// Build the scene and set it in motion (see the struct). The statuses are dropped; piano_scale asks the
+  /// cluster whether it is prepared.
   PianoScale(int n_strings, int segments, int board_modes, int modes_per_string, bool use_layout,
              bool two_axis = false) {
-    const int rows = two_axis ? 2 * segments : segments;
+    const int rows = two_axis ? 2 * segments : segments;  // the board's ports: vertical, then horizontal
+    // 1. The sizes: the mode count of each string, then the bytes of every part.
     std::vector<int> mode_counts;
     for (int i = 0; i < n_strings; ++i)
       mode_counts.push_back(
@@ -126,12 +253,14 @@ struct PianoScale {
                                           .terms = 1,
                                           .host_ports = rows};
     bytes += pm::Cluster<T>::required_bytes(cap);
+    // Two banks for each string, two ports for each bank: the struck point and the end on the bridge.
     typename pm::StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
     for (const int m : mode_counts) lcap.modes += 2 * m;
     bytes += use_layout ? pm::StringLayout<T>::required_bytes(lcap)
                         : static_cast<std::size_t>(2 * n_strings) *
                               pm::CBString<T>::required_bytes(modes_per_string, 1);
     arena = std::make_unique<pm::HeapArena>(bytes + 4096);
+    // 2. The board.
     (void)board.init(*arena, board_modes, rows, kFs);
     for (int n = 0; n < board_modes; ++n) {
       pm::ModeCoeffs c;
@@ -142,6 +271,7 @@ struct PianoScale {
         board.set_weight(s, n, std::sqrt(0.1) * std::sin((n + 1) * 0.53 * (s - segments + 1)));
     }
     board.prepare();
+    // 3. The strings, each polarization on its row.
     if (use_layout) (void)layout.init(*arena, lcap);
     (void)cluster.init(*arena, cap, kFs);
     const int b = cluster.add_bank(&board);
@@ -153,6 +283,7 @@ struct PianoScale {
         (void)(use_layout ? s->init(layout, m, 1, kFs) : s->init(*arena, m, 1, kFs));
         const double pos[1] = {0.125};
         (void)pm::configure_cb_string(*s, sp, pos);
+        // On one axis both polarizations push the vertical row, the horizontal one with the smaller weight.
         if (pol == 0 || !two_axis)
           cluster.add_string(s.get(), b, i % segments, pol == 0 ? 1.0 : std::sqrt(0.1));
         else
@@ -160,20 +291,30 @@ struct PianoScale {
         strings.push_back(std::move(s));
       }
     }
+    // 4. The rows' system factored, then the first mode of every string set moving at 1 mm/s.
     (void)cluster.prepare();
     for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
   }
 
+  /// The physics of string i, with a cap of modes_per_string modes: the one the tests' scenes use.
   static pm::StringPhysics physics(int i, int modes_per_string) {
     return pm::t21::scale_physics(i, modes_per_string);
   }
 };
 
+/// What the three families below run: a PianoScale of range(0) strings, at most range(1) modes for each
+/// polarization, on 16 segments of a 300-mode board; one step of the cluster, one sample, per iteration.
+///
+/// It is the layout's best case. The pass over a layout string that ends a step also works out how the string
+/// moves freely in the next, and the next step uses that, unless the string was given a new state or a force
+/// known in advance, or the step keeps an energy audit (string_layout.hpp, "The precomputed free pass and the
+/// fresh flag"; ADR-0002 section 2). None of these happens here.
 template <class T, bool Layout, bool TwoAxis = false>
 void piano_scale(benchmark::State& state) {
   pm::DenormalGuard guard;
   PianoScale<T> ps(static_cast<int>(state.range(0)), 16, 300, static_cast<int>(state.range(1)), Layout,
                    TwoAxis);
+  // An unprepared cluster would only count samples, and strings in other runs would take another path.
   if (!ps.cluster.prepared() || ps.cluster.string_runs() != (Layout ? 1 : 0)) {
     state.SkipWithError("the cluster did not prepare, or the strings did not form the expected runs");
     return;
@@ -189,15 +330,19 @@ void piano_scale(benchmark::State& state) {
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
 }
 
+/// Every string of a piano ringing, in one layout and one run. It leaves out what makes them ring, what stops
+/// them and what is heard: hammers and their contacts, dampers, the board's output.
 template <class T>
 void BM_PianoScaleCluster(benchmark::State& state) {
   piano_scale<T, true>(state);
 }
+/// The same strings, each a bank of its own in the arena: what the layout replaced, kept for reference.
 template <class T>
 void BM_PianoScaleClusterPerBank(benchmark::State& state) {
   piano_scale<T, false>(state);
 }
-// The two-axis bridge's cost proxy (see PianoScale): 32-row segment system, layout path.
+/// The same strings in the layout on 32 rows with placeholder weights: what a two-axis bridge costs
+/// (PianoScale's two_axis), not a model of one.
 template <class T>
 void BM_PianoScaleTwoAxisProxy(benchmark::State& state) {
   piano_scale<T, true, true>(state);
@@ -212,30 +357,44 @@ BENCHMARK(BM_PianoScaleTwoAxisProxy<pm::sample_t>)
     ->Args({230, 96})
     ->Unit(benchmark::kMicrosecond);
 
-// The two-axis bridge itself at piano scale (ADR-0002 4.5, step A1): the synthetic board
-// (pm/assemblies/synthetic_board.hpp: the stand-in's 182 modes up to 1500 Hz; the third arg
-// sets f_max), the vertical and horizontal rows of its 16 segments with the rocking weights
-// (a dense 32 x 32 Y_H and the block factor), and 230 strings x 2 polarizations, string i on
-// the segment of note 21 + 88 i / 230: vertical on v_k, horizontal on h_k, weight 1. Strings
-// as in BM_PianoScaleCluster: one layout run, all awake, no contacts, so no solver effort
-// reaches the host rows (the elimination's second product is skipped). One iteration = one
-// sample. Args: strings, modes per string, board f_max [Hz]. BM_PianoScaleTwoAxisHighBand is
-// the same system with the board's 32 high-band elements (ADR-0002 section 5, default_high_band:
-// one Kelvin-Voigt one-port per segment and axis) and the FDN drive's high-pass on every sample
-// into a sink that drops it.
+// ===========================================================================================================
+// The same strings on the two-axis bridge
+// ===========================================================================================================
+//
+// A bridge segment k has two motions: v_k, up and down with the board, and h_k, sideways, because the bridge
+// stands off the board and rocks when the board bends (bridge.hpp; ADR-0002 section 4). A string pushes on
+// both, the vertical polarization on v_k and the horizontal on h_k. That makes 32 rows, in the order
+// [v_0 .. v_15 | h_0 .. h_15]. The same board modes move them all. So Y_H, the matrix that says how much a
+// push on one row changes the velocity of another within a sample, has no zeros that would save work.
+//
+// The high band. A board's bank stops at some frequency, yet the board goes on taking energy from the strings
+// above it. For the modes that are missing stands one high-band element for each segment and direction, 32 in
+// all: a small mass on a spring, with a resistance that absorbs (ADR-0002 section 5). What the resistances
+// absorb drives a feedback delay network, the FDN tail, which gives the output the dense ringing of those
+// modes. On the way it passes a high-pass filter for each element, which keeps the bank's own range out.
+
+/// PianoScale's strings on a real two-axis bridge, in one layout run. String i stands on the segment of note
+/// 21 + 88 i / n_strings, both polarizations with weight 1.
+///
+/// The board is SyntheticBoard, the plate of 1.9 x 1.3 m on which ADR-0002 section 4.4 was worked out, with
+/// its modes up to fmax_hz: 182 up to 1500 Hz, 285 up to 2300 Hz. high_band adds default_high_band's 32
+/// elements.
 template <class T>
 struct PianoScaleTwoAxis {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::SyntheticBoard sb;
-  pm::TwoAxisBridge<T> br;
-  pm::StringLayout<T> layout;
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
-  pm::Cluster<T> cluster;
-  bool ok = false;
+  std::unique_ptr<pm::HeapArena> arena;                   ///< the memory of every part; released last
+  pm::SyntheticBoard sb;                                  ///< the plate's modes, as the bridge reads them
+  pm::TwoAxisBridge<T> br;                                ///< the board's bank, its 32 ports, its elements
+  pm::StringLayout<T> layout;                             ///< every string's modes
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;  ///< two for each string: vertical, horizontal
+  pm::Cluster<T> cluster;                                 ///< the board and the strings, solved together
+  bool ok = false;  ///< the cluster prepared, with 32 rows and the strings in one run
 
-  int elements = 0;
+  int elements = 0;  ///< the high-band elements: 32, or 0 without high_band
 
+  /// Build the scene and set it in motion; ok says whether that worked.
   PianoScaleTwoAxis(int n_strings, int modes_per_string, double fmax_hz, bool high_band = false) {
+    // 1. The sizes: room for 64 elements, twice what is built, and for the one number for each mode that the
+    //    bridge keeps beside its bank, the air the mode moves.
     pm::SyntheticBoardSpec spec;
     spec.fmax_hz = fmax_hz;
     std::vector<int> mode_counts;
@@ -257,6 +416,7 @@ struct PianoScaleTwoAxis {
         static_cast<std::size_t>(board_modes) * 8 + pm::Cluster<T>::required_bytes(cap) +
         pm::StringLayout<T>::required_bytes(lcap) + pm::HighBandDrive<T>::required_bytes(64) + 8192;
     arena = std::make_unique<pm::HeapArena>(bytes);
+    // 2. The board, its elements, the bridge.
     if (sb.init(*arena, spec) != pm::Status::ok) return;
     pm::HighBandElement el[64];
     elements = high_band ? pm::default_high_band(sb.description(), kFs, el) : 0;
@@ -264,6 +424,7 @@ struct PianoScaleTwoAxis {
                 std::span<const pm::HighBandElement>(el, static_cast<std::size_t>(elements))) !=
         pm::Status::ok)
       return;
+    // 3. The strings, each polarization on its row.
     (void)layout.init(*arena, lcap);
     (void)cluster.init(*arena, cap, kFs);
     const int b = cluster.add_bank(&br.board());
@@ -279,11 +440,18 @@ struct PianoScaleTwoAxis {
         strings.push_back(std::move(s));
       }
     }
+    // 4. The rows' system factored, then the first mode of every string set moving at 1 mm/s.
     ok = cluster.prepare() == pm::Status::ok && cluster.host_ports() == 32 && cluster.string_runs() == 1;
     for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
   }
 };
 
+/// What the two families below run: PianoScaleTwoAxis with range(0) strings, at most range(1) modes for each
+/// polarization and the board's modes up to range(2) Hz; one sample per iteration.
+///
+/// A step finds the rows' motion with one product by the 32 x 32 matrix. A second one follows for the forces
+/// that hammers and junctions put on the rows; there are none here, so the cluster skips it (ADR-0002 4.5).
+/// For the layout it is the best case, as in piano_scale.
 template <class T, bool HighBand>
 void two_axis_bench(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -295,7 +463,7 @@ void two_axis_bench(benchmark::State& state) {
   }
   std::int64_t modes = ps.br.board().modes();
   for (auto& s : ps.strings) modes += s->bank().modes();
-  pm::NullDriveSink sink{ps.elements};
+  pm::NullDriveSink sink{ps.elements};  // takes the filtered drive and drops it: no FDN is run here
   for (auto _ : state) {
     ps.cluster.template step<false>();
     if constexpr (HighBand) ps.br.drive_fdn(sink);
@@ -306,10 +474,15 @@ void two_axis_bench(benchmark::State& state) {
   state.counters["board_modes"] = static_cast<double>(ps.br.board().modes());
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
 }
+/// Every string ringing on the two-axis bridge: 230/48/1500 as the base, 230/48/2300 with 103 board modes
+/// more, 230/96/1500 with every string mode. It leaves out the high band, the board's output, and as above
+/// hammers, contacts and dampers.
 template <class T>
 void BM_PianoScaleTwoAxis(benchmark::State& state) {
   two_axis_bench<T, false>(state);
 }
+/// The same with the board's 32 high-band elements, and their drive through its high-pass at every sample.
+/// The FDN that the drive is meant for is not run.
 template <class T>
 void BM_PianoScaleTwoAxisHighBand(benchmark::State& state) {
   two_axis_bench<T, true>(state);
@@ -321,14 +494,17 @@ BENCHMARK(BM_PianoScaleTwoAxis<pm::sample_t>)
     ->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_PianoScaleTwoAxisHighBand<pm::sample_t>)->Args({230, 48, 1500})->Unit(benchmark::kMicrosecond);
 
-// The wired two-axis bridge at piano scale (ADR-0002 steps I5 + A1 + I6): the board stand-in
-// (pm/assemblies/standin_board.hpp: 227 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band
-// elements and their drive's high-pass on every sample, 230 strings x 2 polarizations as in
-// BM_PianoScaleTwoAxis. Arg 2: 0 drops the drive into a sink (BM_PianoScaleTwoAxisHighBand on
-// the stand-in); 1 runs BridgeKey's output path as well: the 32-line FDN tail (one line per
-// element) and both mics' radiation from the 227 modes. One iteration = one sample. The builder
-// is T21's scene library's (tests/cpp/t21/builders.hpp: PianoScaleWired), whose wired scenes build
-// the same cluster.
+/// The same strings on the board that BridgeKey and the piano build on, the board stand-in
+/// (standin_board.hpp: 227 modes up to 1500 Hz on 2.1 x 1.45 m), with its 32 high-band elements and their
+/// drive. range(0) strings, at most range(1) modes for each polarization; one sample per iteration.
+///
+/// range(2) is the output. 0: the drive is dropped, as in BM_PianoScaleTwoAxisHighBand. 1: it runs the FDN
+/// tail, one of its 32 delay lines for each element, and the 227 modes are summed into the pressure at two
+/// microphones. That is BridgeKey's output path without its last step, the mix of the two into the channels.
+/// Left out, as above: hammers, contacts and dampers.
+///
+/// The scene is PianoScaleWired from the tests' scene library (tests/cpp/t21/builders.hpp): the tests compare
+/// thread counts on the same cluster, and bench_job.cpp times its step as jobs.
 template <class T>
 void BM_PianoScaleTwoAxisWired(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -364,8 +540,18 @@ BENCHMARK(BM_PianoScaleTwoAxisWired<pm::sample_t>)
     ->Args({230, 48, 1})
     ->Unit(benchmark::kMicrosecond);
 
-// The output's board part alone (ADR-0002 B22): TwoAxisBridge::radiate on the stand-in's 227
-// modes for its two mics (arg 0), or the volume-velocity proxy (arg 1). One iteration = one sample.
+// ===========================================================================================================
+// Parts of that step alone: the board's output, its high band, the drive's filter
+// ===========================================================================================================
+
+/// What the board gives the output, from the 227 modes of the board stand-in, one sample per iteration.
+/// range(0) 0: TwoAxisBridge::radiate, the pressure at the board's two microphones (ADR-0002 8.3's B22),
+/// two sums over the modes for each. 1: volume_velocity, the air the whole board moves, one sum over the
+/// modes: a proxy for the sound that needs no microphone.
+///
+/// The board is not stepped: its modes keep the velocities they were given. The FDN's part of the output is
+/// left out too. The counter mics is the number of microphones the board has: 2 in both entries, also in the
+/// one that computes none.
 template <class T>
 void BM_BoardRadiate(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -384,7 +570,7 @@ void BM_BoardRadiate(benchmark::State& state) {
     return;
   }
   for (int n = 0; n < d.modes; ++n) br.board().set_state(n, 0.0, 1e-4 * std::sin(0.37 * n));
-  double p[pm::kMaxBoardMics] = {};
+  double p[pm::kMaxBoardMics] = {};  // the pressures [Pa], or in p[0] the volume velocity [m^3/s]
   const bool volume = state.range(0) != 0;
   for (auto _ : state) {
     if (volume) {
@@ -399,11 +585,15 @@ void BM_BoardRadiate(benchmark::State& state) {
 }
 BENCHMARK(BM_BoardRadiate<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kNanosecond);
 
-// The board bank alone, with and without its 32 high-band elements (ADR-0002 5.7: a sparse list
-// of one-port modes, estimated at 0.05 us per sample, against 0.19-0.21 us as dense board
-// modes): free pass and apply with an effort on every port, as the cluster drives a host whose
-// rows all carry strings. Arg: 0 (no elements) or 1 (default_high_band's 32). One iteration =
-// one sample.
+/// The board's bank alone, SyntheticBoard's 182 modes with 32 ports: a free pass and an apply with a force on
+/// every port, as the cluster drives a board whose every row carries strings. One sample per iteration.
+///
+/// range(0) 0: the modes alone. 1: with the 32 high-band elements. The difference is what the elements cost.
+/// Each touches one port only, so the bank keeps them in a list of their own, apart from the modes, which
+/// touch every port. ADR-0002 5.7 chose the list for its cost: an estimated 0.05 us per sample, against
+/// 0.19-0.21 us measured with the elements as 32 more modes of the board.
+///
+/// Left out: the cluster around the board, and the elements' drive (BM_HighBandDrive).
 template <class T>
 void BM_BoardElements(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -438,9 +628,10 @@ void BM_BoardElements(benchmark::State& state) {
 }
 BENCHMARK(BM_BoardElements<pm::sample_t>)->Arg(0)->Arg(1);
 
-// The FDN drive's high-pass (ADR-0002 5.5): `channels` drives through 4th-order Butterworth
-// high-passes at 1.5 kHz into a sink that drops them. Inputs cycle through a 64-sample table.
-// One iteration = one sample.
+/// The filter between the high-band elements and the FDN (ADR-0002 5.5): range(0) channels, one for each
+/// element, each through a high-pass at 1.5 kHz (Butterworth, 4th order: two second-order sections). One
+/// sample of every channel per iteration. Left out: the elements, whose place a table takes, and the FDN,
+/// whose place a sink takes that drops what it gets.
 template <class T>
 void BM_HighBandDrive(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -451,6 +642,7 @@ void BM_HighBandDrive(benchmark::State& state) {
     state.SkipWithError("the drive did not build");
     return;
   }
+  // The input: a table of 64 samples, played round and round.
   constexpr int kTable = 64;
   std::vector<double> u(static_cast<std::size_t>(kTable * channels));
   for (std::size_t i = 0; i < u.size(); ++i) u[i] = 1e-3 * std::sin(0.37 * static_cast<double>(i));
@@ -467,12 +659,26 @@ void BM_HighBandDrive(benchmark::State& state) {
 }
 BENCHMARK(BM_HighBandDrive<pm::sample_t>)->Arg(32);
 
-// Control rate on that 32-row system (ADR-0002 3.7, 9.2 item 6). BM_HostRank1: one string's
-// row changes (its K_bb steps by 1%, the string is re-prepared outside the timed part) and
-// update_string_impedances follows with one rank-one update of the 32 x 32 block plus the
-// rebuild of the (one-port) effective admittance; the refresh is pushed out of reach.
-// BM_HostRebuild32: refresh_hosts() rebuilds the block from scratch (block factor, 32 loaded
-// rows). One iteration = one change.
+// ===========================================================================================================
+// Changes to the 32-row bridge, at control rate
+// ===========================================================================================================
+//
+// The steps above use a matrix worked out beforehand, M Y_H: how every row answers a force on every other
+// with the strings hanging on the bridge (cluster.hpp's overview). When a damper comes down on a string, the
+// string pushes back on its row with another impedance, and the matrix must follow before the next step: on
+// the audio thread, as a rule at a control tick, every 32nd sample. There are two ways to follow (ADR-0002
+// 3.7): correct the matrix for the row that changed (the Sherman-Morrison formula), or work it out again from
+// nothing. These two entries time one of each, on the scene of
+// BM_PianoScaleTwoAxis/230/48/1500; an iteration is one change, not a sample. bench_host_updates.cpp has
+// the rest: several rows at once, strings with contacts, a pedal that moves 362 strings.
+
+/// One string's impedance changes and the matrix is corrected for its row: update_string_impedances stages
+/// the change, commits it, sums the impedances on that row again and makes one Sherman-Morrison update of the
+/// 32 x 32 matrix. One change per iteration.
+///
+/// The change itself is left out: a new stiffness for the string's end, and the constants that follow from
+/// it, with the clock stopped. Stopping and starting the clock leaves about 0.3 us in the time all the same
+/// (docs/PROGRESS.md, "Host update service").
 template <class T>
 void BM_HostRank1(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -481,10 +687,15 @@ void BM_HostRank1(benchmark::State& state) {
     state.SkipWithError("the two-axis cluster did not prepare");
     return;
   }
+  // The cluster works the matrix out again after 64 updates, against rounding that adds up. Out of reach
+  // here, so that every iteration is one update.
   ps.cluster.set_host_refresh_updates(1 << 30);
   int i = 0;
   for (auto _ : state) {
     state.PauseTiming();
+    // The 460 strings in turn, 37 places apart, so that the row changes from one iteration to the next. The
+    // end's stiffness goes up by 1% at an even i and down by 1% at an odd one. A string always meets the same
+    // of the two, since 460 is even, so its stiffness drifts; the work of an update does not depend on it.
     const int s = (37 * i) % static_cast<int>(ps.strings.size());
     pm::CBString<T>& str = *ps.strings[static_cast<std::size_t>(s)];
     str.set_boundary(str.boundary_mass(), str.boundary_stiffness() * ((i & 1) != 0 ? 1.0 / 1.01 : 1.01));
@@ -496,6 +707,10 @@ void BM_HostRank1(benchmark::State& state) {
   }
   if (!ps.cluster.prepared()) state.SkipWithError("an update failed");
 }
+/// The matrix worked out again: refresh_hosts collects the strings on each row and their impedances, reads
+/// the board's 32 x 32 admittance Y_H, factors the rows' system (Cholesky) and solves for M Y_H. One rebuild
+/// per iteration. The strings are not prepared again. Nothing has changed since the last rebuild, but that
+/// does not make this one cheaper.
 template <class T>
 void BM_HostRebuild32(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -510,26 +725,46 @@ void BM_HostRebuild32(benchmark::State& state) {
 BENCHMARK(BM_HostRank1<pm::sample_t>)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_HostRebuild32<pm::sample_t>)->Unit(benchmark::kMicrosecond);
 
-// Linear junctions sized like DESIGN.md's 16-segment bridge: a board bank with 16 ports
-// joined port by port to four bridge banks (4 ports each) by 16 junction rows, rigid or
-// spring-damper (ADR-0001 section 4). prepare() factors the 16 x 16 junction matrix; every
-// sample solves lambda0 = A^-1 (C phi - r) with it and applies the junction efforts. No
-// strings, no contacts. Pieces = 8 gives the two-axis bridge's 32 rows (a 32-port board).
+// ===========================================================================================================
+// Linear junctions
+// ===========================================================================================================
+//
+// A junction here ties two ports together: rigidly, so that they move as one, or by a spring with a damper
+// beside it. Its force depends on the motion that every other junction's force causes, so a cluster finds
+// all of them at once, as one linear system for each sample (ADR-0001 section 4):
+//
+//   lambda0 = A^-1 (C phi - r)
+//
+//   lambda0   the junctions' forces [N], one row for each junction
+//   phi       the velocities at the ports if no junction pulled
+//   C         which ports a junction joins: here +1 on one and -1 on the other
+//   r         a spring-damper's extension and velocity at the start of the step; 0 for a rigid junction
+//   A         how much the forces move the joined ports and, on its diagonal, how much a spring-damper gives
+//             way itself; prepare() builds it and factors it, once
+
+/// Banks joined by junctions at the size of DESIGN.md's bridge of 16 segments: a board whose 16 ports are
+/// tied, one by one, to four pieces of bridge with 4 ports each. No strings, no contacts. Pieces = 8 makes
+/// the 32 rows of a two-axis bridge, on a board of 32 ports.
+///
+/// The first `rigid` rows are rigid, the rest spring-dampers. The board's modes are PianoScale's. Mode n of
+/// piece i lies at 120 + 37 n + 11 i Hz, decays at 8 per second and weighs 50 g. All placeholders: the counts
+/// are what matters for the time.
 template <class T, int Pieces = 4>
 struct JunctionScale {
-  static constexpr int kPieces = Pieces;
-  static constexpr int kPiecePorts = 4;
-  static constexpr int kRows = kPieces * kPiecePorts;  // one row per board port
-  static constexpr double kSpringNPerM = 1e5;
-  static constexpr double kDamperKgPerS = 2.0;
+  static constexpr int kPieces = Pieces;               ///< pieces of bridge
+  static constexpr int kPiecePorts = 4;                ///< ports of each piece
+  static constexpr int kRows = kPieces * kPiecePorts;  ///< junctions, one for each port of the board
+  static constexpr double kSpringNPerM = 1e5;          ///< a spring-damper's stiffness [N/m]
+  static constexpr double kDamperKgPerS = 2.0;         ///< a spring-damper's damping [kg/s]
 
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::ModalBank<T> board;
-  pm::ModalBank<T> pieces[kPieces];
-  pm::Cluster<T> cluster;
-  pm::Status status = pm::Status::ok;
+  std::unique_ptr<pm::HeapArena> arena;  ///< the memory of every part; released last
+  pm::ModalBank<T> board;                ///< the board: kRows ports
+  pm::ModalBank<T> pieces[kPieces];      ///< the pieces of bridge
+  pm::Cluster<T> cluster;                ///< all of them, joined
+  pm::Status status = pm::Status::ok;    ///< ok if every junction was taken and the cluster prepared
 
-  // The first `rigid` rows are rigid, the rest spring-dampers.
+  /// Build the scene and set its modes in motion, all but the first of each piece; status says whether that
+  /// worked.
   JunctionScale(int rigid, int board_modes, int piece_modes) {
     typename pm::Cluster<T>::Capacity cap{.banks = 1 + kPieces,
                                           .strings = 0,
@@ -575,6 +810,7 @@ struct JunctionScale {
     for (auto& piece : pieces)
       for (int n = 0; n < piece_modes; ++n) piece.set_state(n, 0.0, 1e-3 * std::sin(n));
   }
+  /// The modes of the board and of every piece.
   [[nodiscard]] std::int64_t modes() const {
     std::int64_t m = board.modes();
     for (const auto& piece : pieces) m += piece.modes();
@@ -582,6 +818,8 @@ struct JunctionScale {
   }
 };
 
+/// What the two families below run: a JunctionScale with range(0) rigid rows, range(1) board modes and
+/// range(2) modes in each piece; one step of the cluster, one sample, per iteration.
 template <class T, int Pieces>
 void junction_cluster(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -601,9 +839,10 @@ void junction_cluster(benchmark::State& state) {
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
 }
 
-// Args: rigid rows (the rest of the 16 are spring-dampers), board modes, modes per bridge
-// bank. 300 / 48 is the bridge (its board as in BM_PianoScaleCluster); 16 / 4 leaves
-// little but the junction solve. One iteration = one sample.
+/// The bridge as 16 junctions. .../300/48 is its full size, with BM_PianoScaleCluster's board of 300 modes;
+/// .../16/4 has so few modes that little is left but the solve. The first argument says how many junctions
+/// are rigid: all 16, none, or 8. The system has 16 rows whichever they are; a spring-damper adds the
+/// extension of its spring, brought up to date at every sample.
 template <class T>
 void BM_JunctionCluster(benchmark::State& state) {
   junction_cluster<T, 4>(state);
@@ -615,10 +854,10 @@ BENCHMARK(BM_JunctionCluster<pm::sample_t>)
     ->Args({16, 16, 4})
     ->Args({0, 16, 4});
 
-// Cost proxy for the two-axis bridge (ADR-0001 section 10: a separate horizontal degree of
-// freedom per segment, so 32 rows): BM_JunctionCluster with 32 junction rows, a 32-port board
-// joined to eight bridge banks of 4 ports. Placeholder banks; it times a 32 x 32 junction
-// solve next to the 16 x 16 one. Args as BM_JunctionCluster (rigid rows of the 32).
+/// The same with 32 junctions, eight pieces on a board of 32 ports: what a two-axis bridge made of junctions
+/// would cost (ADR-0001 section 10 decided for a second, horizontal motion of each segment). It stands
+/// beside BM_JunctionCluster to compare a solve of 32 rows with one of 16; the banks are placeholders. The
+/// first argument counts the rigid ones among the 32.
 template <class T>
 void BM_JunctionCluster32Proxy(benchmark::State& state) {
   junction_cluster<T, 8>(state);
@@ -628,9 +867,13 @@ BENCHMARK(BM_JunctionCluster32Proxy<pm::sample_t>)
     ->Args({0, 300, 48})
     ->Args({32, 16, 4});
 
-// The control-rate path DESIGN.md keeps inline for the bridge: one spring-damper changes
-// and prepare() refactors the 16 x 16 junction matrix (and rebuilds the admittances). Arg:
-// board modes; 16 spring-damper rows, 48 modes per bridge bank. One iteration = one change.
+/// A junction changes and prepare() works out A and its factor again: 16 spring-dampers, range(0) = 300 board
+/// modes, 48 modes in each piece; one change per iteration. DESIGN.md ("Linear junctions") wants such a
+/// change made at control rate on the audio thread when few ports of a small system change, and names the
+/// bridge of 16 segments as the case.
+///
+/// The time is that of all of prepare(), which also checks the parts and lays out the cluster's job plan. The
+/// banks' own constants stay as they are, since no mode has changed; so the number of modes hardly matters.
 template <class T>
 void BM_JunctionPrepare(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -639,6 +882,8 @@ void BM_JunctionPrepare(benchmark::State& state) {
     state.SkipWithError("the junction cluster did not prepare");
     return;
   }
+  // The rows in turn, the even ones at 1e5 N/m and the odd ones at 1.1e5. After the first round every row is
+  // given the value it has. That costs the same: neither call looks at whether a value is new.
   int changes = 0;
   for (auto _ : state) {
     const double k = (changes & 1) ? 1.1 * JunctionScale<T>::kSpringNPerM : JunctionScale<T>::kSpringNPerM;
@@ -651,11 +896,32 @@ void BM_JunctionPrepare(benchmark::State& state) {
 }
 BENCHMARK(BM_JunctionPrepare<pm::sample_t>)->Arg(300)->Unit(benchmark::kMicrosecond);
 
+// ===========================================================================================================
+// Contacts
+// ===========================================================================================================
+//
+// A hammer's felt pushes back harder the more it is pressed, by a power law, and loses some energy on the
+// way (contact.hpp, the Hunt-Crossley law). The force decides how far the felt is pressed at the end of the
+// step, and that decides the force: a nonlinear equation, solved by Newton's method at every sample. One
+// contact has one unknown. Several at once, such as the three strings under one hammer, take a joint Newton
+// iteration on all their forces. Where that does not get there in 16 evaluations, a fallback chooses forces
+// that make no energy, as far as it can predict (cluster.hpp, "Why a failed contact solve takes a checked
+// fallback").
+
+/// One contact, solved from a good start: one call of solve_contact per iteration. The felt is that of C4's
+/// default hammer, 130 N at 1 mm, exponent 2.6, loss 0.1 s/m. It is pressed by 0.4 mm and would be pressed
+/// by 2 um more in this step if it did not push; each newton of its force changes the speed at which it is
+/// pressed by 0.22 m/s.
+///
+/// Each solve starts from the force that the one before it found. After a few of them that force is exact to
+/// the last bit (on the reference machine from the fourth solve on): a solve then evaluates the law twice,
+/// finds nothing to correct and stops before its Newton step. A closed contact costs more in a strike, where
+/// the start is only an estimate from the last two forces. No cluster is around it here.
 void BM_ContactSolveWarm(benchmark::State& state) {
   const pm::ContactLaw law = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
   const double T = 1.0 / kFs;
-  double f = 10.0;
-  double d0 = 4e-4;
+  double f = 10.0;   // the first start [N]; then the last solution
+  double d0 = 4e-4;  // the compression at the start of the step [m]
   for (auto _ : state) {
     const pm::ContactSolve s = pm::solve_contact(law, d0, 2e-6, 0.5 * T * 0.22, T, f);
     f = s.force;
@@ -664,21 +930,28 @@ void BM_ContactSolveWarm(benchmark::State& state) {
 }
 BENCHMARK(BM_ContactSolveWarm);
 
-// A failing multi-contact step (ADR-0001 5.4 and question 23): 8 walls of 0.1-0.8 MN at
-// 1 mm on a 0.14 mg body at 96 kHz, pushed by 100 N whose sign flips every 100 samples
-// (the third review's walls scene). Nearly every step's joint Newton misses within its 16
-// evaluations and takes the checked fallback: Gauss-Seidel sweeps, then the freeze. One
-// iteration = one step; the scene restarts from the same state every 2000 steps, so the
-// work per step does not drift with the run's length. core_share_96k above 1 means a step
-// takes longer than the 10.4 us period; fallback_share is the share of steps that failed
-// (check_counters.py requires at least 0.5, so this keeps timing the fallback).
+/// Steps whose joint contact solve fails, at 96 kHz; one step per iteration. A body of 0.14 mg sits between
+/// 8 stiff walls without loss, 4 on either side, whose forces at 1 mm are 0.1 to 0.8 MN, and is pushed by
+/// 100 N that change sign every 100 steps.
+///
+/// Nearly every step (1,903 of 2,000 in double, measured on 2026-12-07) the joint Newton iteration misses
+/// within its 16 evaluations, and the fallback runs: at most 8 Gauss-Seidel sweeps, each contact solved in
+/// turn against the others' forces; then the freeze, which presses no closed contact further; then the glue,
+/// which holds every contact where it is. The first of them that is predicted to make no energy is taken, or
+/// if none is, the one that comes nearest (ADR-0001 5.4). The scene is the one with walls from the third
+/// review of that solver (ADR-0001 section 9, question 23). No instrument is like it; it shows what a failed
+/// step costs.
+///
+/// core_share_96k above 1 says that a step takes longer than the 10.4 us between two samples.
+/// fallback_share is the share of the steps that failed. check_counters.py requires 0.5 or more, so that
+/// this goes on timing the fallback.
 template <class T>
 void BM_ContactFallback(benchmark::State& state) {
   pm::DenormalGuard guard;
   constexpr double rate_hz = 96000.0;
   constexpr int walls = 8;
-  constexpr int episode_steps = 2000;
-  constexpr double push_n = 100.0;
+  constexpr int episode_steps = 2000;  // steps from one restart to the next
+  constexpr double push_n = 100.0;     // the push on the body [N]
   const typename pm::Cluster<T>::Capacity cap{.banks = 1,
                                               .strings = 0,
                                               .ports = 1,
@@ -709,6 +982,9 @@ void BM_ContactFallback(benchmark::State& state) {
     state.SkipWithError("the walls scene did not prepare");
     return;
   }
+  // The start of an episode: walls 0, 3 and 6 pressed by 0.1 mm, the others 0.05 mm away, the body moving at
+  // 0.1 m/s. Every 2000 steps the scene starts again from here, so that the work of a step does not drift
+  // with the length of the run.
   auto restart = [&] {
     for (int w = 0; w < walls; ++w) cl.set_contact_compression(w, 1e-4 * (w % 3 == 0 ? 1.0 : -0.5));
     body.set_state(0, 0.0, 0.1);
@@ -727,6 +1003,7 @@ void BM_ContactFallback(benchmark::State& state) {
     ++k;
   }
   state.counters["core_share_96k"] = core_share(state, 1.0, rate_hz);  // one iteration = one step
+  // The failures of the timed steps, over their number.
   state.counters["fallback_share"] = benchmark::Counter(
       static_cast<double>(cl.newton_failures() - failed_before), benchmark::Counter::kAvgIterations);
 }
@@ -734,13 +1011,28 @@ BENCHMARK(BM_ContactFallback<pm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 }  // namespace
 
+// ===========================================================================================================
+// One key, struck
+// ===========================================================================================================
+//
+// Middle C (C4, MIDI note 60), a hammer on one or three strings, struck again every half second while the
+// last note still rings. Here everything a key needs runs at every sample: the strings, the hammer's flight,
+// its contacts, the board, the output. An iteration is a block of 48 samples, 1 ms. The hammer is on the
+// strings for about 3 ms of the 500 between two strikes, so the time is that of a ringing key; the
+// samples of a contact cost more than the mean says. (bench_substep.cpp times a strike by itself, on a
+// treble key.)
+
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 
 namespace {
-// One M2 key per sample: C4 single string (2 polarizations, 44 modes each), hammer in
-// contact for the first 3 ms of every 0.5 s, lumped board. Arg 1: 40-mode cap (the
-// Cortex-M7 target's size).
+/// The key on the simplest board: StringKey, whose board is one damped mode. range(0) strings, 1 or 3, each
+/// in two polarizations. range(1) caps the modes of a polarization: 0 leaves the 44 that C4 has below 16 kHz.
+/// 40 is the mode count of the string that DESIGN.md wants, with its hammer, on a Cortex-M7 microcontroller:
+/// one string of 40 modes, where this one has 40 in each polarization.
+///
+/// Its few strings are banks of their own, not a layout, and the output is the board's velocity. Left out: a
+/// damper, the telemetry, the energy audit.
 void BM_StringKey(benchmark::State& state) {
   pm::DenormalGuard guard;
   pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
@@ -749,9 +1041,9 @@ void BM_StringKey(benchmark::State& state) {
     for (auto& s : spec.strings) s.max_modes = static_cast<int>(state.range(1));
   pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
   auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
-  (void)key->init(arena, spec);
+  (void)key->init(arena, spec);  // not checked: a key that refused its spec would write silence
   float block[48];
-  int n = 0;
+  int n = 0;  // the samples made so far
   for (auto _ : state) {
     if (n % 24000 == 0) key->strike_velocity(100);
     key->process(block, 48);
@@ -763,10 +1055,12 @@ void BM_StringKey(benchmark::State& state) {
 }
 BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
 
-// One wired key per block (ADR-0002 steps I5 + I6 into A1): C4 unison 3 on the board stand-in
-// (227 modes), its 32 high-band elements and the 32-line FDN tail, the hammer striking every
-// 0.5 s as BM_StringKey's. Arg: the output, 0 the two mics (the board's radiation plus the
-// calibrated FDN), 1 the volume-velocity proxy, both without telemetry.
+/// The key on a whole soundboard: BridgeKey, C4 with its three strings on a two-axis bridge of its own, the
+/// board stand-in's 227 modes with 32 high-band elements, and the FDN tail of 32 lines that they drive.
+///
+/// range(0) is the output. 0: two microphones, each the sound of the board's modes plus the FDN's. 1: the
+/// volume velocity, one sum over the modes, on both channels; the FDN still runs, unheard. Left out in both:
+/// a damper, the telemetry, the energy audit.
 template <class T>
 void BM_BridgeKey(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -779,7 +1073,7 @@ void BM_BridgeKey(benchmark::State& state) {
     return;
   }
   float b0[48], b1[48];
-  int n = 0;
+  int n = 0;  // the samples made so far
   for (auto _ : state) {
     if (n % 24000 == 0) key->strike_velocity(100);
     key->process(b0, b1, 48);
@@ -792,34 +1086,52 @@ void BM_BridgeKey(benchmark::State& state) {
 BENCHMARK(BM_BridgeKey<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 }  // namespace
 
+// ===========================================================================================================
+// One string's step, cut into units
+// ===========================================================================================================
+//
+// The parallel engine may share one string's step among several threads (ADR-0003 15.3 item 4). A step does
+// two things. It moves the modes, and that can be cut, because no mode needs another. And it sums
+// the modes into the flow at each port. A port's sum cannot be cut: added up in pieces it could differ in
+// the last bit, and the engine gives the same bits on any number of threads. So a cut step has two kinds of
+// unit: a mode-range unit moves some of the modes, and after those a port-range unit sums all the modes for
+// some of the ports (mode_kernels.hpp, "The range form").
+//
+// The two families here run the units of a cut step one after another on one core, to be set beside the
+// whole step. That shows what the cut costs before a second thread helps: every port-range unit reads all
+// the modes again and, where one pass serves two steps ("padded", below), works out for itself how they move
+// freely in the next. BM_RangeKernels times the loops alone, BM_StringRanges the string's functions that run
+// them. In BM_StringRanges a cut step took 6 to 101% longer than a whole one with every port in one unit,
+// and 45 to 150% longer with a unit for each port (docs/PROGRESS.md, "P3.5's range kernels"). Both families
+// only report: they are not in baseline.json.
+//
+// The arguments, R/Q/padded, are the same for both, and so is the string's size: 93 modes, and P ports, the
+// last of which is its end on the bridge. (Only BM_StringRanges gives that port an end's weights. The work is
+// the same.) One iteration is one sample.
+//
+//   R        the mode ranges: 1, 2 or 4, cut between chunks (a chunk is the 8 modes, or 4 with three or four
+//            ports, that a loop takes at once). 0 is the whole step, the reference
+//   Q        the port ranges: 1, all ports in one unit; P, a unit for each port
+//   padded   1: the string as it lies in a StringLayout, filled up to 96 slots so that every loop runs whole
+//            chunks. With one to three ports a single pass applies the forces and works out the free motion
+//            of the next step; with four there are two passes
+//            0: the string as a bank of its own, 93 modes and no filling: two passes, each with its last
+//            modes one by one
+//
+// items_per_second counts slots, so a padded entry counts 96 for its 93 modes.
+
 #include "pm/resonators/mode_kernels.hpp"
 
 namespace {
-// The string kernels' range form (mode_kernels.hpp, "The range form"): one P-port string's step,
-// through its whole kernels or split into mode-range and port-range units, the units run one after
-// another on one core. So it measures what the split costs before any participant shares it: each
-// port-range unit reads every slot again, and the fused apply's recomputes the next free increment
-// there. Report only (the P3 plan's P3.5 benchmarks). BM_RangeKernels<T, P> for P = 1 to 4 ports,
-// with the args:
-//   R         mode ranges: 0, the whole kernels (the reference); 1, 2 or 4 ranges on chunk bounds
-//   Q         port ranges: 1, every port in one unit; P, one unit per port
-//   padded    1: a StringLayout segment, its 93 modes padded to 96 slots in blocks (the stride known
-//             at compile time), the fused apply for one to three ports and the two passes for four,
-//             no tail, as the layout's runs; 0: a bank's own 93 modes on contiguous columns, the two
-//             passes with the scalar tail, as an arena string's bank
-// Each step applies a solved effort on every port (a string's beta port carries one whenever its
-// host moves), no known effort, and the modes are designed (pm::design_resonant_mode), so the state
-// stays finite. One iteration = one sample's step of the string.
-
-/// One P-port string's mode columns for BM_RangeKernels: 93 designed modes (55 Hz apart, decaying at
-/// 3/s), in a StringLayout segment's blocks padded to 96 slots, or contiguous; plain heap vectors,
-/// built once per benchmark run.
+/// The modes of one string with P ports, as BM_RangeKernels steps them: mode n at 55 (n + 1) Hz, decaying at
+/// 3 per second, 10 g, in columns laid out as a StringLayout segment has them, padded to 96 slots, or as a
+/// bank of its own has them. Plain heap vectors, filled once for each run of a benchmark.
 template <class T, int P>
 struct RangeString {
-  static constexpr std::size_t kL = static_cast<std::size_t>(pm::kernels::lanes_for<P>());  ///< L
+  static constexpr std::size_t kL = static_cast<std::size_t>(pm::kernels::lanes_for<P>());  ///< a chunk
   static constexpr std::size_t kStride = kL * (5 + P);  ///< a padded segment's block, in elements
   static constexpr std::size_t kModes = 93;             ///< the string's modes
-  static constexpr std::size_t kSlots = 96;             ///< padded to whole chunks of 4 or 8
+  static constexpr std::size_t kSlots = 96;             ///< the same, padded to whole chunks of 4 or 8
   using Blocks = pm::kernels::Blocked<kStride>;         ///< the padded segment's addressing
 
   bool padded;           ///< in blocks (a layout segment), or contiguous (an arena bank)
@@ -828,9 +1140,9 @@ struct RangeString {
   T* col[5 + P] = {};    ///< each column's base: q, v, ndk, ncq, y0, then the weights
   const T* wp[P] = {};   ///< the weight columns' bases, as the kernels take them
   T e[P] = {};           ///< the solved efforts every step applies
-  T h = T(0);            ///< T/2 at 48 kHz
+  T h = T(0);            ///< half a sample's length, at 48 kHz [s]
 
-  /// The designed columns, padded (pad) or contiguous; the padding inert.
+  /// Fill the columns, padded (pad) or contiguous. The slots of the padding hold a mode that never moves.
   explicit RangeString(bool pad) : padded(pad), dv(kSlots, T(0)) {
     store.assign(pad ? kSlots / kL * kStride : (5 + P) * kSlots, T(0));
     for (std::size_t c = 0; c < 5 + P; ++c) col[c] = store.data() + (pad ? c * kL : c * kSlots);
@@ -858,7 +1170,8 @@ struct RangeString {
   }
 };
 
-/// The mode ranges of a step: R ranges on chunk bounds over N slots (the last ends at N).
+/// The bounds of R mode ranges over N slots, R + 1 of them: 0, then multiples of the chunk L as evenly
+/// spaced as whole chunks allow, and N at the end.
 std::vector<std::size_t> range_bounds(std::size_t N, std::size_t L, int R) {
   const std::size_t chunks = (N + L - 1) / L;
   std::vector<std::size_t> b;
@@ -867,8 +1180,10 @@ std::vector<std::size_t> range_bounds(std::size_t N, std::size_t L, int R) {
   return b;
 }
 
-/// One string's step per iteration, by the whole kernels (R = 0) or by the range form's units (the
-/// family's comment above).
+/// The loops alone: one string's step per iteration, by the whole kernels (R = 0) or by their units, mode
+/// ranges before port ranges (the arguments are above). Every port is pushed, the string's end among them,
+/// as a moving bridge pushes it at every step; no force is known before the step. Left out: everything that
+/// a string does around its loops (BM_StringRanges).
 template <class T, int P>
 void BM_RangeKernels(benchmark::State& state) {
   namespace k = pm::kernels;
@@ -880,6 +1195,7 @@ void BM_RangeKernels(benchmark::State& state) {
   using S = RangeString<T, P>;
   const std::size_t N = padded ? S::kSlots : S::kModes;
   const std::vector<std::size_t> mb = range_bounds(N, S::kL, R > 0 ? R : 1);
+  // The port ranges' bounds: 0 and P, or with Q = P every port.
   std::vector<int> pb;
   for (int a = 0; a <= P; a += P / Q) pb.push_back(a);
   T* const q = s.col[0];
@@ -887,6 +1203,7 @@ void BM_RangeKernels(benchmark::State& state) {
   const T* const ndk = s.col[2];
   const T* const ncq = s.col[3];
   const T* const y0 = s.col[4];
+  // The ports' sums: of the free motion, of the velocities at the end, of the next step's free motion.
   double free_out[P] = {}, end_out[P] = {}, next_out[P] = {};
   const T x[P] = {};  // no known effort (read by no variant here)
   for (auto _ : state) {
@@ -906,7 +1223,7 @@ void BM_RangeKernels(benchmark::State& state) {
         }
       }
     } else if (padded) {
-      // Four ports on the padded blocks: the free pass, then the two-pass apply.
+      // Four ports on the padded blocks, a step in two passes: the free pass, then the apply.
       if (R == 0) {
         k::free_modes<T, P, false, false>(N, s.dv.data(), q, v, ndk, ncq, y0, s.wp, x, s.h, free_out,
                                           typename S::Blocks{});
@@ -926,7 +1243,7 @@ void BM_RangeKernels(benchmark::State& state) {
           k::apply_port_range<T, P, false>(N, pb[r], pb[r + 1], v, s.wp, end_out, typename S::Blocks{});
       }
     } else {
-      // A bank's own modes, contiguous, with the scalar tail: the free pass, then the two-pass apply.
+      // A bank's own modes, contiguous, with the scalar tail, in two passes: the free pass, then the apply.
       if (R == 0) {
         k::free_modes<T, P, false>(N, s.dv.data(), q, v, ndk, ncq, y0, s.wp, x, s.h, free_out);
         k::apply_modes<T, P, true, false>(N, q, v, s.dv.data(), y0, nullptr, s.wp, s.e, s.h, end_out);
@@ -946,10 +1263,9 @@ void BM_RangeKernels(benchmark::State& state) {
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * static_cast<std::int64_t>(N));
 }
-/// The args per port count: the whole kernels (R = 0) and 1, 2 and 4 mode ranges, with every port in
-/// one unit and (two or more ports) one unit per port; padded and on a bank's own modes. Each arg set
-/// once: with one port, one unit per port is every port in one unit (until the range form's third
-/// adversarial round a loop over Q in {1, P} registered each one-port set twice, under one name).
+/// The arguments of both families for P ports: the whole step, and 1, 2 and 4 mode ranges, each with all
+/// ports in one unit and with a unit for each port; padded and not. Over P = 1 to 4 that makes 50 entries of
+/// each. With one port the two choices of Q are the same, and registering both would give one name twice.
 void range_args(benchmark::Benchmark* b, int P) {
   for (const int padded : {1, 0})
     for (const int R : {0, 1, 2, 4}) {
@@ -964,33 +1280,26 @@ BENCHMARK(BM_RangeKernels<pm::sample_t, 4>)->Apply([](benchmark::Benchmark* b) {
 }  // namespace
 
 namespace {
-// The range form at the string level (string_layout.hpp's and modal_bank.hpp's "The range form"): one
-// P-port string's step through its whole step, or through its units run one after another on one
-// core, the decisions and the rows included. BM_RangeKernels above times the kernels alone; the
-// difference is what the string-level forms add: each unit's decision, its rows, and the string-wide
-// work (the free terms and the efforts row, once per step, as a Cluster's fold units would run them).
-// Report only (the P3 plan's P3.5 benchmarks). BM_StringRanges<T, P> for P = 1 to 4 ports, with the
-// args:
-//   R       mode ranges: 0, the whole step (StringLayout::free_run and apply_run; ModalBank::free_pass,
-//           CBString::hybrid_free and apply_modes); 1, 2 or 4 ranges on chunk bounds
-//   Q       port ranges: 1, every port in one unit; P, one unit per port
-//   padded  1: a layout string in a run, its segment's 93 modes padded to 96 slots (StringLayout's
-//           segment units: the fused apply for one to three ports, so the next free pass takes the
-//           precomputed sums; the two passes for four); 0: an arena string, its bank's 93 modes on
-//           contiguous columns (ModalBank's range units: the two passes with the scalar tail)
-// Each step applies a solved effort on every interior port and a boundary velocity change (beta's
-// effort), and no known effort. One iteration = one sample's step of the string.
+// -- The same step through the string's own functions -------------------------------------------------------
+//
+// These are the units that the threads of a parallel step run (string_layout.hpp and modal_bank.hpp, "The
+// range form"). The difference from BM_RangeKernels is what they add to the loops: each unit chooses the
+// kernel of its pass, and reads and writes its ports' numbers; and two things are done once for each string
+// and step: its free terms, which say how its end pulls and its ports move if no new force acts, and the row
+// of the forces to apply.
 
-/// One P-port string of 93 designed modes for BM_StringRanges, carved from a StringLayout (padded) or
-/// from its own arena: resonant modes 55 Hz apart decaying at 3/s, a sine's interior weights, beta's
-/// small alternating weights, a boundary heavier than the coupled mass; prepared, every mode moving.
+/// One string with P ports for BM_StringRanges: a CBString with P - 1 interior ports and its end on the
+/// bridge, in a StringLayout of its own (padded) or in an arena. Its modes are BM_RangeKernels'. The weights
+/// at an interior port are a point's on the string; at the end they are small, alternate in sign and fall as
+/// 1 / n, as a real string's do. It is prepared, and every mode is in motion.
 template <class T, int P>
 struct StringRangeRig {
-  static constexpr int kModes = 93;  ///< the string's modes
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::StringLayout<T> layout;  ///< padded: the one segment's store
-  pm::CBString<T> str;
+  static constexpr int kModes = 93;      ///< the string's modes
+  std::unique_ptr<pm::HeapArena> arena;  ///< the memory of the layout, or of the string; released last
+  pm::StringLayout<T> layout;            ///< padded: the store of this one string, its segment 0
+  pm::CBString<T> str;                   ///< the string
 
+  /// Build the string, in a layout (padded) or not. The statuses are dropped.
   explicit StringRangeRig(bool padded) {
     if (padded) {
       const typename pm::StringLayout<T>::Capacity cap{1, kModes, P};
@@ -1012,6 +1321,7 @@ struct StringRangeRig {
       b.set_weight(P - 1, n, wb);
       coupled += wb * wb / b.mass(n);
     }
+    // The mass at the end must exceed what the modes already move with it (coupled), or prepare() refuses.
     str.set_boundary(2.0 * coupled + 1e-3, 400.0);
     for (int i = 0; i < P - 1; ++i) str.set_psi(i, 0.1 * (i + 1));
     (void)str.prepare();
@@ -1019,7 +1329,14 @@ struct StringRangeRig {
   }
 };
 
-/// One string's step per iteration, whole (R = 0) or by its units (the family's comment above).
+/// One string's step per iteration, through the string's functions: whole (R = 0), by a layout's free_run
+/// and apply_run, or for a string that is a bank of its own by free_pass, hybrid_free and apply_modes; else
+/// by its units. R/Q/padded as above.
+///
+/// Every step applies a force at each interior port, and a change of the end's velocity. That one reaches the
+/// modes through the end's port, whose effort is no force but an acceleration, minus the change over the
+/// step's length (cb_string.hpp, "The beta port"). No force is known before the step. Left out: what a
+/// cluster does with a string's end, its pull on the bridge and its motion; so the end stays at rest here.
 template <class T, int P>
 void BM_StringRanges(benchmark::State& state) {
   pm::DenormalGuard guard;
@@ -1030,14 +1347,14 @@ void BM_StringRanges(benchmark::State& state) {
   pm::StringLayout<T>& layout = rig.layout;
   pm::CBString<T>& str = rig.str;
   pm::ModalBank<T>& bank = str.bank();
-  const int N = padded ? layout.segment_slots(0) : bank.modes();
+  const int N = padded ? layout.segment_slots(0) : bank.modes();  // 96 slots, or 93 modes
   const std::vector<std::size_t> mb = range_bounds(
       static_cast<std::size_t>(N), static_cast<std::size_t>(pm::kernels::lanes_for<P>()), R > 0 ? R : 1);
   std::vector<int> pb;
   for (int a = 0; a <= P; a += P / Q) pb.push_back(a);
-  const double e[3] = {1e-6, -2e-6, 3e-6};  // the interior ports' solved efforts [N]
-  const double delta = 1e-9;                // the boundary velocity change [m/s]: beta's effort
-  double row[4] = {};                       // no known effort (per bank: beta's slot too)
+  const double e[3] = {1e-6, -2e-6, 3e-6};  // the forces at the interior ports [N]
+  const double delta = 1e-9;                // the change of the end's velocity in the step [m/s]
+  double row[4] = {};                       // no force known before the step, at any port
   const auto delta_of = [delta](int) noexcept PM_NONBLOCKING { return delta; };
   const auto m = [&mb](std::size_t r) { return static_cast<int>(mb[r]); };
   for (auto _ : state) {

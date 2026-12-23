@@ -1,23 +1,61 @@
-// Dampers (ADR-0002 step A3, Q3): what the physical dashpot costs per sample and per pedal event.
-// One iteration = one sample unless stated. Physical dampers on every damped key, whatever they cost
-// (decided 2026-12-06: ADR-0002 section 11, question 3); the per-mode-loss fallback and the hybrid
-// that were measured against them here are withdrawn, so arguments 1 and 3 of BM_DamperTypical and
-// 1 and 2 of BM_DamperRelease no longer exist (the other arguments keep their numbers and scenes).
+// -- Benchmarks / Dampers: what the felt dampers cost the strings, per sample and per pedal event -----------
+// OBJECT:    strings on a bridge with their dampers, each damper a dashpot on its string, on one thread. What
+//            a sample of 460 like strings costs without dampers, with lifted ones and with pressed ones
+//            (BM_DamperStrings); what a sample of the piano's own 468 strings costs with the pedal up and
+//            with it down (BM_DamperTypical); what one pedal event costs there (BM_DamperRelease).
+// INVARIANT: every string steps at every sample: none sleeps. The argument of BM_DamperStrings changes the
+//            damper ports, the dashpots and the known forces, never the strings, their modes or the bridge,
+//            so the differences between its times are theirs.
+// ENFORCED:  structural: the loop that describes the 460 strings reads the argument only for the damper's
+//            port and its lift, and a cluster locks its strings' sleep; a check before the timed loop, which
+//            reports an error where the scene did not build. That a damped step is right is
+//            test_dampers.cpp's ("the dashpot's elimination equals a monolithic solve of the step").
+// SEE:       dampers.hpp (the table of dampers, and the driver that moves them); cb_string.hpp ("The
+//            dashpot"); string_layout.hpp (the runs, in which many strings step together);
+//            bench_host_updates.cpp (what the bridge's solve pays when a string changes, on its own);
+//            tests/cpp/t21/builders.hpp (the scenes); bench_job.cpp (BM_JobTypical, the scene of
+//            BM_DamperTypical/0 cut into jobs).
 //
-//   BM_DamperStrings/v: the string kernel, 230 strings x 2 polarizations of 48 modes in one
-//     StringLayout on a 16-row, 300-mode board: v = 0 hammer port only (2 ports, the fused
-//     one-pass kernel: no damper port, as before A3), 1 hammer and damper ports with the dashpot
-//     disengaged (3 ports, c = 0), 2 the dashpot engaged, 3 as 0 with a known effort on every
-//     string's hammer port at every step (Cluster::external_string_effort: strings in hammer
-//     contact, the two-port step with both effort kinds, the external and beta's; ADR-0003 P5a's
-//     question 8).
-//   BM_DamperTypical/v: a typical-playing scene on the real piano strings (88 keys, the table's
-//     unisons, 2 polarizations, the table's mode counts) on a 32-row, 300-mode board, every string
-//     awake. v = 0 pedal up: 8 keys held (their dampers lifted), every other damper engaged;
-//     v = 2 pedal down: every damper lifted.
-//   BM_DamperRelease/0: one pedal event on the typical scene's strings (every damped string's c
-//     changes: 30 of the 32 rows), alternately up and down, under the default 64-update refresh
-//     rule; the commit hook sets each string's dashpot (set_dashpot). One iteration = one event.
+// What a damper is here. A strip of felt that rests on its string is modelled as a dashpot: it pulls the
+// string with the force -c times the velocity under the felt (averaged over the felt's 15 mm and over the
+// sample), c [kg/s] from a table of decay times. The key or the pedal lifts it: c = 0. The dashpot is solved
+// for inside the string's own equation, so the bridge's solve gets no new unknown. It costs three things:
+//   - a port on every string that has a damper, lifted or not: one more column of mode weights to sum over (a
+//     port is a point of the string where forces act and the velocity is read);
+//   - a few terms per string and sample while it presses;
+//   - an update of the bridge's solve when c changes, since the string's impedance at the bridge changes with
+//     it: a cost per event, not per sample.
+//
+// The scenes hold nothing but strings, dampers and a bridge: no hammers, contacts, reverberant tail or
+// microphones. A string swings in two directions, and each direction counts as a string here. The bridge is a
+// board of 300 synthetic modes with 16 or 32 rows, one for each of the bridge's unknown velocities; every
+// string stands on a row. Every string's first mode starts with a velocity of 1 mm/s, so all of them move.
+//
+//   entry               one iteration  what the argument chooses
+//   BM_DamperStrings/0  one sample     no damper: 2 ports a string, the hammer's and the end on the bridge
+//   BM_DamperStrings/1  one sample     a lifted damper on every string (c = 0): 3 ports a string
+//   BM_DamperStrings/2  one sample     a pressed damper on every string: 3 ports and the dashpot's terms
+//   BM_DamperStrings/3  one sample     as 0, with a known force on every string's hammer port in every sample
+//   BM_DamperTypical/0  one sample     the piano, pedal up: 8 keys held, the other damped keys' dampers down
+//   BM_DamperTypical/2  one sample     the piano, pedal down: every damper lifted
+//   BM_DamperRelease/0  one event      the piano's dampers, all lifted or all put down, in turn
+//
+// The arguments that are missing. BM_DamperTypical/1 and /3 and BM_DamperRelease/1 and /2 timed two cheaper
+// stand-ins for the dashpot: a larger loss in each mode, and a mix of that with the dashpot. They are
+// withdrawn: every damped key gets the physical dashpot, whatever it costs (decided 2026-12-06: ADR-0002
+// section 11, question 3). The other arguments kept their numbers and their scenes.
+//
+//   counter           what it says
+//   items_per_second  mode updates per second: every mode of the strings and the board once per sample
+//   modes             how many modes that is: 14,166 in BM_DamperStrings, 18,600 in BM_DamperTypical
+//   strings           the strings of the scene (468); in BM_DamperRelease those an event changes (354)
+//   engaged           strings with a pressed damper: counted in BM_DamperTypical, stated in BM_DamperStrings
+//   runs              groups of neighbors in memory with equal ports, each stepped by one kernel call in each
+//                     of a sample's two passes: 2, the damped strings and the undamped ones
+//   rows              rows of the bridge whose solve an event changes: 26 of 32
+//   refactor_share    the share of events that made that solve anew instead of correcting it: 1 in 3
+//
+// At 48 kHz a sample lasts 20.8 us: a time per sample above that is more than one core can do in real time.
 
 #include <cmath>
 #include <cstdint>
@@ -36,14 +74,24 @@
 
 namespace {
 
-using S = pm::sample_t;  // the audio path's sample type
+using S = pm::sample_t;  ///< the audio path's sample type
 
-// The scenes' builders are T21's scene library's (tests/cpp/t21/builders.hpp: DampedStrings, the
-// strings of a scene in one StringLayout on a board with the DamperDriver; piano_strings, the typical
-// scene's strings), so that the benchmarks and T21's typical scenes build the same cluster.
+// The scenes are built by the library of T21, the test that a scene's samples do not depend on the number of
+// threads (tests/cpp/t21/builders.hpp). The piano's strings are those of the test's scene "typical"; the 460
+// like strings of BM_DamperStrings are described here alone.
+
+/// One string of a scene: its physics, its damper, its row on the bridge, and whether its key is held.
 using Spec = pm::t21::DampedStringSpec;
+/// The strings in one memory layout, damped ones first, on a board; with the driver that moves the dampers.
 using Scene = pm::t21::DampedStrings<S>;
 
+// -- The string kernel: 460 like strings --------------------------------------------------------------------
+
+/// One sample of 460 strings under each state of the damper (range(0) = v, the table above). They are 230
+/// strings tuned from A0 (27.5 Hz) up, 30 to the octave, each in two directions, with at most 48 modes; a
+/// damper, where v gives one, is C3's felt on every string. They form one run, so the difference between two
+/// arguments is what the strings' step costs more (for v = 3 the calls that give the forces are in it). Not
+/// timed: the building, and any change of a dashpot (BM_DamperRelease).
 void BM_DamperStrings(benchmark::State& state) {
   pm::DenormalGuard guard;
   const int v = static_cast<int>(state.range(0));
@@ -54,16 +102,17 @@ void BM_DamperStrings(benchmark::State& state) {
       s.sp.max_modes = 48;
       s.sp.tension_n = pm::string_tension_for_f0(s.sp, 27.5 * std::pow(2.0, i / 30.0));
       s.dk = pm::default_piano_damper(48);
-      s.dk.has_damper = v == 1 || v == 2;
+      s.dk.has_damper = v == 1 || v == 2;  // without one the string gets no damper port
       s.c_full = pm::damper_c_for_t60(s.sp, s.dk.position, s.dk.width_m, s.dk.t60_s);
       s.row = i % 16;
+      // Both directions stand on one row; the horizontal one feels a tenth of the row's admittance (w^2).
       s.w = pol == 0 ? 1.0 : std::sqrt(0.1);
-      s.damper = i % 69;
-      s.held = v == 1;  // engagement 0: the dashpot disengaged
+      s.damper = i % 69;  // the piano has 69 dampers, A0 to F6; nothing moves them here
+      s.held = v == 1;    // a held key's damper is lifted: c = 0, and the port stays
       specs.push_back(s);
     }
   }
-  Scene sc(specs, 16, false, 0.0);
+  Scene sc(specs, 16, false, 0.0);  // 16 rows, all vertical; a held string's damper fully lifted
   if (!sc.ok || !sc.cluster.prepared() || sc.cluster.string_runs() != 1) {
     state.SkipWithError("the scene did not build, or its strings did not form one run");
     return;
@@ -73,7 +122,13 @@ void BM_DamperStrings(benchmark::State& state) {
   const int struck = v == 3 ? static_cast<int>(sc.strings.size()) : 0;
   std::uint32_t k = 0;
   for (auto _ : state) {
-    // A small force of alternating sign on each hammer port (string i: (1 + i % 7) mN).
+    // v = 3: a force of 1 to 7 mN on each hammer port, its sign turning from sample to sample, given again
+    // each time because a step uses it up. It is a known force, one given before the step; a hammer's is not,
+    // the step's solve finds it. It costs a second pass over the modes: the step sums ahead of time what the
+    // next sample needs, and a known force makes those sums void (string_layout.hpp, "The precomputed free
+    // pass"). And it takes the kernel through its two-port step with both kinds of force, the known one and
+    // the bridge's solved one, which no other entry here runs. The entry was made to time that step, whose
+    // sums had not fitted the registers (docs/PROGRESS.md, "P5a's question 8, the spill").
     const double sign = (++k & 1u) != 0 ? 1.0 : -1.0;
     for (int i = 0; i < struck; ++i) sc.cluster.external_string_effort(i, 0, sign * 1e-3 * (1 + i % 7));
     sc.cluster.step<false>();
@@ -81,15 +136,23 @@ void BM_DamperStrings(benchmark::State& state) {
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * modes);
   state.counters["modes"] = static_cast<double>(modes);
-  state.counters["engaged"] = static_cast<double>(v == 2 ? 460 : 0);
+  state.counters["engaged"] = static_cast<double>(v == 2 ? 460 : 0);  // by construction, not counted
 }
 BENCHMARK(BM_DamperStrings)->Arg(0)->Arg(1)->Arg(2)->Arg(3)->Unit(benchmark::kMicrosecond);
 
+// -- The piano's strings ------------------------------------------------------------------------------------
+
+/// One sample of the piano's strings as they stand while it is played: 88 keys, one to three strings a key,
+/// each in two directions, with the table's mode counts, on 32 rows (16 bridge segments, vertical and
+/// horizontal). range(0) = 0, the pedal up: eight held keys ring free (46 strings), and the dampers of the
+/// other keys up to F6 press (308 strings). 2, the pedal down: no damper presses, though the 354 damper ports
+/// stay. The keys above F6 have no damper (114 strings). Not timed: hammers, and the coming and going of a
+/// damper.
 void BM_DamperTypical(benchmark::State& state) {
   pm::DenormalGuard guard;
   std::vector<Spec> specs = pm::t21::piano_strings(true);
   if (state.range(0) == 2)
-    for (Spec& s : specs) s.held = true;  // the pedal down: every damper lifted
+    for (Spec& s : specs) s.held = true;  // the pedal down: every damper lifted, as if every key were held
   Scene sc(specs, 32, true, 0.0);
   if (!sc.ok || !sc.cluster.prepared()) {
     state.SkipWithError("the scene did not build");
@@ -113,9 +176,18 @@ void BM_DamperTypical(benchmark::State& state) {
 }
 BENCHMARK(BM_DamperTypical)->Arg(0)->Arg(2)->Unit(benchmark::kMicrosecond);
 
+// -- A pedal event ------------------------------------------------------------------------------------------
+
+/// One pedal event on the piano's strings: every damper is told its new engagement, 0 (lifted) or 1
+/// (pressing) in turn, then the change is committed, as a playing cluster commits it at a control tick. Each
+/// of the 354 damped strings takes its new c, and the bridge's solve follows on the rows they stand on. That
+/// is 26 of the 32 rows: no key on the last three of the 16 segments has a damper. The solve's matrix is
+/// corrected row by row, and made anew before its corrections pass 64 (the default). So of three events in a
+/// row two correct it and one makes it anew, and the time is the mean over both kinds. Not timed: any sample;
+/// the strings do not step here.
 void BM_DamperRelease(benchmark::State& state) {
   pm::DenormalGuard guard;
-  Scene sc(pm::t21::piano_strings(true), 32, true, 1.0);
+  Scene sc(pm::t21::piano_strings(true), 32, true, 1.0);  // 1.0: the held keys' dampers press too
   if (!sc.ok || !sc.cluster.prepared()) {
     state.SkipWithError("the scene did not build");
     return;
@@ -125,6 +197,7 @@ void BM_DamperRelease(benchmark::State& state) {
   for (auto _ : state) {
     up = !up;
     const double e = up ? 0.0 : 1.0;
+    // The driver has 128 slots and the piano fills 69 of them; an empty one has no string to change.
     for (int d = 0; d < sc.drv.dampers(); ++d) (void)sc.drv.set_engagement(d, e);
     (void)sc.cluster.apply_host_updates();
     refactors += sc.cluster.last_host_update().rebuilt_blocks;
