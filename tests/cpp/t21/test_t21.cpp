@@ -24,7 +24,7 @@
 //   strings on no row, but for split ones                          r  PlanScene
 //   a dashpot on a per-bank string, but for a split one's             PlanScene
 //   a string of one bank port; one of four stepped per bank           KernelsTwin (test_cluster_job.cpp)
-//   a row whose strings are whole, units of their own and split       PlanScene in the strings form
+//   a row whose strings are whole, units of their own and split    r  PlanScene in the strings form
 //   side by side
 //   a cluster with no unit: no phase opens                         r  test_cluster_plan.cpp's plan with
 //                                                                     fewer units than participants
@@ -64,21 +64,25 @@
 // unit's own state at each job's last sample (records.hpp's "Parts"). It has a threaded case of its own,
 // at every P, since the quick run of the library gives each scene one P; so have the scenes whose strings are
 // units of the jobs or split into ranges (scenes.hpp's 13).
-// Every run draws its configuration from its scene's index and its seed (config_of): the caller
-// under flush-to-zero (DenormalGuard, which the workers copy) or IEEE, blocks of 1, 7, 32, 128 or 1024
-// samples or drawn ones, jobs of the longest length or drawn ones, audited and plain jobs drawn or
-// alternating; and inside the run a cap drawn per job and new preferred owners at random ticks.
+// Every run takes its configuration from its scene's index and its seed (config_of; the pool's cases set the
+// FP mode in turns of their own): the caller under flush-to-zero (DenormalGuard, which the workers copy) or
+// IEEE, blocks of 1, 7, 32, 128 or 1024 samples or drawn ones, jobs of the longest length or drawn ones,
+// audited and plain jobs drawn or alternating; and inside the run a cap drawn per job and new preferred
+// owners at random ticks.
 // Coverage is asserted per run (every scheduled event taken or refused as the reference did,
 // run_lockstep) and per case (every P and every cap ran where the case has the runs for them, as it does
 // up to 8, and every policy; from P = 2 on, workers entered jobs and ran units; the input log was used,
-// the maps were redrawn).
+// the maps were redrawn). P3's exit is a case of its own, hidden from the presets but its own: the whole
+// library at every P, policy, precision and FP mode, no draw deciding which of them meet.
 //
 // Sizes (driver.hpp's Sizes): PM_T21_SIZE (quick by default; the TSan cut under a sanitizer; full in
 // fuzz-full), PM_T21_SEEDS (2 quick, 8 full, 1 under a sanitizer), PM_T21_MAX_P (8; 4 under
 // ThreadSanitizer: scripts/ci_local.sh tsan sets 8 through PM_P3_MAX_P and PM_T21_MAX_P),
-// PM_T21_SCENE (one scene, for localizing), PM_T21_PART ("2/4": the second of four shares of the pool's runs
-// or of the exit's matrix). Each run prints its report, one line (the test log is the record): scene, length,
-// precision, FP mode, P, policy, seed, segmentation, audits, then the counts.
+// PM_T21_SCENE (one scene, for localizing: its runs keep the numbers they have in the whole case, so a run
+// that failed comes again as it was, and the pool's case adds the scene's other seeds), PM_T21_PART ("2/4":
+// the second of four shares of the pool's runs or of the exit's matrix). Each run prints its report, one line
+// (the test log is the record): scene, length, precision, FP mode, P, policy, seed, segmentation, audits,
+// then the counts.
 
 #include <algorithm>
 #include <cmath>
@@ -350,7 +354,9 @@ bool pool_runs_scene(std::size_t i, std::uint64_t seed) {
 
 /// Leg A through the test pool: every scene (pool_runs_scene's share of seeds and precisions), or with
 /// PM_T21_PART one scene in `parts`, all its seeds; under ThreadSanitizer every P of 1 .. pool_max_p() for
-/// each (the TSan cuts), else one run per scene and seed with P and the policy in turn.
+/// each (the TSan cuts), else one run per scene and seed with P and the policy in turn. PM_T21_SCENE's scene
+/// runs every seed; the runs the whole case has too keep their numbers r there, and with them their P, policy
+/// and draws (another seed's run takes the number of the run after it).
 template <class T>
 void pool_runs() {
   const pm::t21::Sizes& z = sizes();
@@ -364,13 +370,14 @@ void pool_runs() {
   std::uint64_t r = 0;
   std::vector<int> per_p(static_cast<std::size_t>(max_p) + 1, 0);
   bool policies[pm::t21::kPolicies] = {};
-  for (const std::size_t i : scenes_of<T>(0, 1)) {
+  for (std::size_t i = 0; i < lib.size(); ++i) {
     if (i % parts != part) continue;
     const SceneEntry<T>& e = lib[i];
     for (std::uint64_t seed = 1; seed <= static_cast<std::uint64_t>(z.seeds); ++seed) {
-      if (z.scene.empty() && !pool_runs_scene<T>(i, seed)) continue;
+      const bool in_whole = pool_runs_scene<T>(i, seed);  // the case has this run without PM_T21_SCENE too
       const int per_scene = kTsan ? max_p : 1;
-      for (int j = 0; j < per_scene; ++j, ++r) {
+      const bool runs_here = z.scene.empty() ? in_whole : z.scene == e.name;
+      for (int j = 0; j < per_scene && runs_here; ++j) {
         const CandidateSpec c = pool_candidate(kTsan ? static_cast<std::uint64_t>(j) : r, seed, max_p, i);
         RunConfig cfg =
             config_of(e.name, i + static_cast<std::size_t>(j), seed, z.length, precision_name<T>());
@@ -380,11 +387,13 @@ void pool_runs() {
         cfg.ftz = kTsan ? (i + static_cast<std::size_t>(j)) % 2 == 0 : r % 3 != 1;
         const RunReport rep = pm::t21::run_lockstep<T>(
             pm::t21::reference_of(e, z.length, seed), pm::t21::candidate_of(e, z.length, seed, c, &cov), cfg);
+        INFO("run " << r << " of the case, the candidate's seed " << c.seed);
         check_run(rep);
         ++per_p[static_cast<std::size_t>(c.participants)];
         policies[static_cast<int>(c.policy)] = true;
         ++runs;
       }
+      if (in_whole) ++r;
     }
   }
   std::printf(
@@ -565,9 +574,14 @@ void form_runs() {
 namespace {
 
 /// The exit's matrix (ADR-0003 9.1's exit of P3): the TSan cut of every scene of the library at every P of 1
-/// .. pool_max_p(), under flush-to-zero and IEEE, under every policy of the pool (a spinning one up to the
-/// cores), a run each, its jobs audited and plain by turns, blocks and jobs cut by the run's number.
-/// PM_T21_PART takes a share of the runs, one in `parts`.
+/// .. pool_max_p(), under every policy of the pool, under IEEE and under flush-to-zero, a run each, its jobs
+/// plain and audited by turns, the first of either kind at a cap of all P participants (whole_first_jobs).
+/// A run's number n comes from its place in the matrix alone, and the rest from n: the schedule's seed (one
+/// of four), the cut into blocks and jobs, the candidate's draws. So neither PM_T21_SCENE nor PM_T21_PART (a
+/// share, one in `parts`, of the scene, P and policy triples, each under both FP modes) changes a run.
+/// With the whole library the matrix checks that it is one: at least eight participants, each with a core
+/// under the spinning policies (which would run ParkWait above the cores, a run the matrix has already),
+/// every run of the share done, each with both kinds of job at P, and every cap drawn.
 template <class T>
 void exit_matrix() {
   const pm::t21::Sizes& z = sizes();
@@ -579,63 +593,76 @@ void exit_matrix() {
   constexpr Policy kPool[] = {Policy::spin,       Policy::hooked_spin,   Policy::elastic,
                               Policy::timed_spin, Policy::elastic_timed, Policy::park,
                               Policy::hooked_park};
+  const std::size_t of_a_scene = static_cast<std::size_t>(max_p) * std::size(kPool);  // its P and policies
   JobCoverage cov;
-  int runs = 0;
+  std::size_t runs = 0;
   int skipped = 0;
-  std::size_t r = 0;
-  for (std::size_t i = 0; i < lib.size(); ++i) {
-    if (!z.scene.empty() && z.scene != lib[i].name) continue;
-    for (int p = 1; p <= max_p; ++p)
-      for (const Policy policy : kPool)
-        for (const bool ftz : {false, true}) {
-          if (pm::t21::spins(policy) && p > pmtest::pool::cores()) {
-            ++skipped;  // it would run ParkWait, which has a run of its own here
-            continue;
-          }
-          if (r++ % parts != part) continue;
-          const auto seed = static_cast<std::uint64_t>(1 + r % 2);
-          CandidateSpec c;
-          c.policy = policy;
-          c.participants = p;
-          c.seed = 9000U + r;
-          if (kSanitized && pm::t21::elastic(policy)) c.straggle = 0.5;  // pool_candidate
-          RunConfig cfg = config_of(lib[i].name, r, seed, Length::tsan, precision_name<T>());
-          cfg.ftz = ftz;
-          cfg.audits = Audits::alternate;
-          check_run(pm::t21::run_lockstep<T>(pm::t21::reference_of(lib[i], Length::tsan, seed),
-                                             pm::t21::candidate_of(lib[i], Length::tsan, seed, c, &cov),
-                                             cfg));
-          ++runs;
-        }
+  for (std::size_t m = part; m < lib.size() * of_a_scene; m += parts) {  // m: a scene, a P and a policy
+    const SceneEntry<T>& e = lib[m / of_a_scene];
+    if (!z.scene.empty() && z.scene != e.name) continue;
+    const int p = 1 + static_cast<int>(m % of_a_scene / std::size(kPool));
+    const Policy policy = kPool[m % std::size(kPool)];
+    for (const bool ftz : {false, true}) {
+      if (pm::t21::spins(policy) && p > pmtest::pool::cores()) {
+        ++skipped;
+        continue;
+      }
+      const std::size_t n = 2 * m + (ftz ? 1 : 0);
+      const auto seed = static_cast<std::uint64_t>(1 + m % 4);
+      CandidateSpec c;
+      c.policy = policy;
+      c.participants = p;
+      c.seed = 9000U + n;
+      c.whole_first_jobs = true;
+      if (kSanitized && pm::t21::elastic(policy)) c.straggle = 0.5;  // pool_candidate
+      RunConfig cfg = config_of(e.name, n, seed, Length::tsan, precision_name<T>());
+      cfg.ftz = ftz;
+      cfg.audits = Audits::alternate;
+      INFO("run " << n << " of the matrix; alone: PM_T21_SCENE=" << e.name);
+      check_run(pm::t21::run_lockstep<T>(pm::t21::reference_of(e, Length::tsan, seed),
+                                         pm::t21::candidate_of(e, Length::tsan, seed, c, &cov), cfg));
+      ++runs;
+    }
   }
   std::printf(
-      "[t21-exit] part %zu of %zu, %s: %d runs (%d of a spinning policy above the cores left out), %lld jobs "
-      "(%lld audited), %lld samples, %lld efforts staged, maps redrawn %lld times, caps 0x%x; threaded runs "
-      "%d "
-      "(%d with a worker in a job), worker jobs %lld, worker units %lld, straggler holds %lld (units after "
-      "one "
-      "%lld)\n",
-      part + 1, parts, precision_name<T>(), runs, skipped, static_cast<long long>(cov.jobs),
+      "[t21-exit] part %zu of %zu, %s: %zu runs (%d with an audited and a plain job at a cap of all P; %d of "
+      "a spinning policy above the cores left out), %lld jobs (%lld audited), %lld samples, %lld efforts "
+      "staged, maps redrawn %lld times, caps 0x%x; threaded runs %d (%d with a worker in a job), worker jobs "
+      "%lld, worker units %lld, straggler holds %lld (units after one %lld)\n",
+      part + 1, parts, precision_name<T>(), runs, cov.whole_runs, skipped, static_cast<long long>(cov.jobs),
       static_cast<long long>(cov.audited_jobs), static_cast<long long>(cov.samples),
       static_cast<long long>(cov.staged), static_cast<long long>(cov.maps_redrawn), cov.caps,
       cov.threaded_runs, cov.threaded_runs_with_workers, static_cast<long long>(cov.worker_jobs),
       static_cast<long long>(cov.worker_units), static_cast<long long>(cov.straggles),
       static_cast<long long>(cov.straggler_units));
   CHECK(runs > 0);
-  CHECK(cov.audited_jobs > 0);
-  CHECK(cov.audited_jobs < cov.jobs);
+  CHECK(static_cast<std::size_t>(cov.whole_runs) == runs);
   CHECK(cov.straggler_units == 0);
   if (max_p > 1) CHECK(2 * cov.threaded_runs_with_workers >= cov.threaded_runs);
+  if (z.scene.empty()) {
+    CHECK(max_p >= 8);
+    CHECK(skipped == 0);
+    CHECK(runs == 2 * ((lib.size() * of_a_scene + parts - 1 - part) / parts));
+    CHECK(cov.caps == (1U << static_cast<unsigned>(max_p)) - 1U);
+    CHECK(cov.staged > 0);
+    CHECK(cov.maps_redrawn > 0);
+    CHECK(cov.worker_units > 0);
+    CHECK(cov.straggles > 0);
+    CHECK(cov.lates > 0);
+  }
 }
 
 }  // namespace
 
-// Claim: P3's exit (ADR-0003 9.1; the P3 plan, P3.6): every scene of the library, at every P of 1 ..
-// PM_T21_MAX_P, in this precision, under flush-to-zero and under IEEE, in audited and in plain jobs, under
-// every policy of the test pool, the real-time pool's among them, gives the serial step's bits: no
-// combination is left to a draw. Method: run_lockstep on each scene's TSan cut, a run per combination (4,704
-// a precision at P = 1-8 on 8 cores or more). Exact bits, no tolerance. Hidden: ctest runs it in parts
-// (PM_T21_PART) under the label exit-matrix, which no other preset runs.
+// Claim: P3's exit (ADR-0003 9.1; the P3 plan, P3.6): every scene of the library, at every P of 1-8, in this
+// precision, under flush-to-zero and under IEEE, in audited and in plain jobs that all P may take part in,
+// under every policy of the test pool, the real-time pool's among them, gives the serial step's bits. No
+// combination of these is left to a draw; the caps of a run's later jobs, the maps, the events' seed and
+// the cut into blocks and jobs are drawn. Method: run_lockstep on each scene's TSan cut, a run per scene, P,
+// policy and FP mode (4,704 a precision), and the checks that every one of them ran (exit_matrix). It needs 8
+// cores for the policies that spin, and fails with fewer, or under a smaller PM_T21_MAX_P. Exact bits, no
+// tolerance. Hidden: ctest runs it in parts (PM_T21_PART) under the label exit-matrix, which no other preset
+// runs.
 TEST_CASE("t21 exit: every scene, P, policy and FP mode, double", "[.exit][t21][leg-a]") {
   exit_matrix<double>();
 }

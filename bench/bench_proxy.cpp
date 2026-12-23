@@ -10,12 +10,13 @@
 //                      (today every one of them stands in the contact solver's ports: ADR-0003 6's live set
 //                      is P2's).
 //   BM_ProxyChord/h/p  the contact samples of the ff chord: the 8 held keys struck together at velocity 127,
-//                      the first 128 samples from the first contact timed, in fours of 32, the throw, the
-//                      flight and the catch untimed; h as above, so 23 or 234 contacts in the solver, up to
-//                      23 of them closed. p = 1: during a pedal release, the pedal down at the strike and up
-//                      over the 16 control ticks from the first contact, a host update of 30 rows at each
-//                      (four in the timed samples), against p = 0's row, whose dampers stay down, for what
-//                      the release adds.
+//                      and 128 samples timed from the first control tick that finds a contact closed, in four
+//                      batches of 32. The throw, the flight, the contact's first samples up to that tick (the
+//                      dearest of all) and the catch are untimed. h as above, so 23 or 234 contacts in the
+//                      solver, up to 23 of them closed. p = 1: during a pedal release, the pedal down at the
+//                      strike and up over the 16 control ticks from that one on, a host update of 30 rows at
+//                      each (four in the timed samples), against p = 0's row, whose dampers stay down, for
+//                      what the release adds.
 //
 // contact_share, BM_ProxyChord's counter: the timed batches of 32 samples that ended with a contact closed,
 // per batch. The longest contacts, the bass keys', last about as long as the timed samples, so it reads 0.96

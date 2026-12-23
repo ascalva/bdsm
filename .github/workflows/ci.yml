@@ -151,10 +151,9 @@ jobs:
     #   tests do not share a vCPU: T4's double fuzz with per-step balance, the longest, took 36-69
     #   minutes beside seven others and takes 22 so.
     # - Why three. In one job main's run at a14b247 was cancelled at 90 minutes with 555 of 613 tests
-    #   done. In two, P3.5's (PR #29, 854 tests, 16,900 s of them) took 71 and 58 minutes, 51 and 46 of them
-    #   ctest's. The same times in three shards make 5,400 to 5,800 s of tests each, by a model of ctest's
-    #   order 31 to 37 minutes. The split goes by position, so the heaviest tests can drift into one shard as
-    #   tests are added.
+    #   done. In two, P3.5's (PR #29, 854 tests) took 71 and 58 minutes. In three (876 tests, P3.6's run
+    #   51208480461) they take 30, 57 and 35, of which ctest 18, 42 and 25: the split goes by position, and four
+    #   of the five longest tests stand in the second shard. A list that changes deals them out anew.
     strategy:
       fail-fast: false
       matrix:
@@ -319,10 +318,12 @@ jobs:
   # with a TIMEOUT, at P <= 4 (PM_P3_MAX_P: this runner's 4 vCPUs; scripts/ci_local.sh tsan runs 1-8);
   # and mutant M6a (a claim without its generation, the straggler at every job) as an expected failure
   # (WILL_FAIL). P3.3's, the cluster's job path on physics: T21's Leg A on the TSan cuts in the test
-  # pool at every P up to PM_P3_MAX_P under SpinWait and the hooked spin policy (each scene in one
-  # precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
+  # pool at every P up to PM_P3_MAX_P under SpinWait, the hooked spin policy and TimedSpin (each scene in
+  # one precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
   # the elastic controls and the straggler, the misuse list, and the threaded checks P3.3's to P3.5's
-  # mutants must fail (test_t21, test_t21_rt, test_t21_mutants). P3.5's, a job of several clusters:
+  # mutants must fail (test_t21, test_t21_rt, test_t21_mutants). P3.6's: T4's random scenes in jobs on the
+  # pool (test_t21_random) and the sub-stepping configuration fuzz with its hosts in jobs
+  # (test_substep_fuzz). P3.5's, a job of several clusters:
   # T21's joint scenes at the same P, the claim order, the protocol's mutants' checks on them
   # (test_t21_joint, test_t21_joint_mutants) and the misuse fuzz with threads (test_multi_cluster); the
   # scenes whose strings are units or split, each at every P (test_t21); jobs of two kinds in one block
@@ -476,7 +477,8 @@ jobs:
           path: bench.json
 
   # The nightly's long tests (labelled fuzz-full), in six jobs with a build each, so that none comes near its
-  # limit:
+  # limit: 47 to 60 minutes a job, 11 to 16 of them the build, and 94 on a runner that was slower throughout
+  # (P3.6's run 51208480461):
   #   serial          the tests that make no threads: T4 with 10 000 float and 10 000 double scenes, and with
   #                   sub-stepped keys 1000 of each; the sub-stepping configuration fuzz with 20 000 sequences;
   #                   T21's Leg A at full length with 8 seeds and its jobs of several clusters with one,
