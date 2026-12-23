@@ -6,9 +6,10 @@
 #            asked for was there, every block was opened for all its threads, and every worker did
 #            some of the work.
 # INVARIANT: it passes only on evidence: no report, a report without blocks, a span whose pool was
-#            refused, or an expected run that is missing is a failure, never a pass; it reads files
-#            and changes none. The folder must hold this run's lines only: those of an earlier run
-#            in the same mode would pass for it.
+#            refused, a line that could not be written, an expected run that is missing, or a line
+#            of a run that nobody expects is a failure, never a pass; it reads files and changes
+#            none. The folder must hold this run's lines only: those of an earlier run in the same
+#            mode would pass for it.
 # ENFORCED:  test: tests/python/test_check_pool_report.py (each rule, by a report that breaks it
 #            alone; the empty folder; the exit statuses); ctest's plugin_pool_report (a real run of
 #            the plug-in's processor, tests/plugin).
@@ -40,6 +41,9 @@ What is checked, for each `--expect`, over all lines of that format, mode and co
 A span may be short, a block or two, and end before a worker has woken: so the last rule is asked
 of many spans together, and the others of each.
 
+And of the whole folder: every line belongs to a run that is expected (an instance that did not see
+the mode it was asked for would write another), and none was lost on its way to the file.
+
 What is printed but not checked: the share of blocks that every worker joined, since on a virtual
 machine a worker's core may be taken away at any time (`--together` sets a floor for it); the spans
 in which a worker ran nothing; and, for the real-time modes, how often the safety rules would have
@@ -69,7 +73,7 @@ EXPECT = re.compile(r"^(?P<format>[^=]+)=(?P<mode>offline|realtime|realtime-norm
 # where the system has workgroups.
 FIELDS = frozenset(
     "format mode asked pool participants ready realtime_workers class_failed pending unmatched "
-    "host_blocks blocks full together stalls lowered late joins units".split()
+    "host_blocks blocks full together stalls lowered late lost_lines joins units".split()
 )
 
 HALVES_FROM = 20  # spans: from here on each half of a run is asked by itself
@@ -162,6 +166,8 @@ def span_faults(e: Expected, span: Span) -> list[tuple[str, str]]:
         missing = span["blocks"] - span["full"]
         text = f"{missing} of {span['blocks']} blocks had fewer than {e.participants} participants"
         out.append(("full", text))
+    if span["lost_lines"] != 0:  # counted by the instance from its start
+        out.append(("lost", f"{span['lost_lines']} lines before it could not be written"))
     never = sum(span["joins"][w] == 0 for w in range(1, e.participants))
     if e.mode == "realtime" and span.line.get("in_none", 0) > never:
         out.append(("workgroup", f"{span['in_none'] - never} workers were in no workgroup"))
@@ -262,7 +268,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'FAIL' if wrong else 'ok  '} {e}: {about}")
         for text in wrong:
             print(f"     {text}")
-    return 1 if failed else 0
+    strangers = [s for s in spans if not any(e.covers(s) for e in expected)]
+    if strangers:
+        first = strangers[0]
+        print(
+            f"FAIL {len(strangers)} of {len(spans)} spans are of a run that nobody expects, the "
+            f"first {first['format']} {first['mode']}:{first['asked']} ({first.place})"
+        )
+    return 1 if failed or strangers else 0
 
 
 if __name__ == "__main__":
