@@ -5,7 +5,7 @@
 // INVARIANT: no difference on any scene, in double and in float, each under flush-to-zero and under IEEE, in
 //            plain and audited samples, signed zeros included; every scene of the library has a frozen twin
 //            with the same schedule, and every quantity of the records a frozen twin of the same shape, but
-//            for those that kNotFrozenYet and kNotRecordedYet name.
+//            for those that kNotFrozenYet, kNotRecordedYet and kRecordedOtherwise name.
 // ENFORCED:  this file is the check; its own teeth: a change of one bit in today's step found at its sample
 //            and place, records that do not meet refused by name; scripts/mutants (the rows M18_frozen and
 //            M19_frozen: a rounding changed in code that the serial step and the job path share).
@@ -37,8 +37,9 @@
 // scripts/freeze_reference.py says.
 //
 // If you add a scene to the library, or change one: name it in kNotFrozenYet below. If you add a quantity to
-// the records: name it in kNotRecordedYet. What stands there is compared with nothing until the next freeze,
-// in a pull request of its own (scripts/freeze_reference.py says why), which empties both lists.
+// the records: name it in kNotRecordedYet. If a quantity keeps its name and changes its meaning, or goes:
+// name it in kRecordedOtherwise, with the reason. What stands there is compared with nothing until the next
+// freeze, in a pull request of its own (scripts/freeze_reference.py says why), which empties the three lists.
 //
 // Sizes: PM_T21_SIZE, PM_T21_SEEDS and PM_T21_SCENE (driver.hpp); under a sanitizer the TSan cut.
 
@@ -91,12 +92,18 @@ const std::vector<std::string_view> kNotFrozenYet = {};
 /// The quantities that the records have gained since the freeze, each by the end of its name, from a dot on
 /// (".contact.force"): not compared until the next one, which empties this list too.
 const std::vector<std::string_view> kNotRecordedYet = {};
+/// The quantities that the records hold in another meaning than at the freeze, or no longer, named in the
+/// same way, each with its reason beside it. A step can keep its bits and need this: where it no longer forms
+/// a number of its inside that a record took from there. Not compared until the next freeze, which empties
+/// this list too.
+const std::vector<std::string_view> kRecordedOtherwise = {};
 
 bool not_frozen_yet(std::string_view scene) {
   return std::find(kNotFrozenYet.begin(), kNotFrozenYet.end(), scene) != kNotFrozenYet.end();
 }
-bool not_recorded_yet(std::string_view quantity) {
-  return std::any_of(kNotRecordedYet.begin(), kNotRecordedYet.end(),
+/// Whether `quantity` ends as one of `ends` (one of the two lists above).
+bool ends_as_one_of(std::string_view quantity, const std::vector<std::string_view>& ends) {
+  return std::any_of(ends.begin(), ends.end(),
                      [quantity](std::string_view end) { return quantity.ends_with(end); });
 }
 
@@ -162,12 +169,16 @@ void every_scene(std::size_t part) {
   int runs = 0;
   std::int64_t audited = 0;
   std::int64_t jobs = 0;
+  // The frozen quantities under today's names; under none those that today's records hold otherwise.
+  const Rename same_meaning = [](const std::string& name) {
+    return ends_as_one_of(name, kRecordedOtherwise) ? std::string() : name;
+  };
   const auto run = [&](const SceneEntry<T>& e, Length length, std::uint64_t seed, bool ftz) {
-    const RunReport r = against_frozen<T>(e, e.name, config_of<T>(e.name, length, seed, ftz));
+    const RunReport r = against_frozen<T>(e, e.name, config_of<T>(e.name, length, seed, ftz), same_meaning);
     pm::t21::check_run("t21-frozen", r);
     for (const std::string& name : r.not_compared) {
-      INFO(name << " is new in the records: see \"If you add a scene\" in this file");
-      CHECK(not_recorded_yet(name));
+      INFO(name << " has no frozen twin: see \"If you add a scene\" in this file");
+      CHECK((ends_as_one_of(name, kNotRecordedYet) || ends_as_one_of(name, kRecordedOtherwise)));
     }
     ++runs;
     audited += r.audited_jobs;
@@ -238,9 +249,11 @@ TEST_CASE("t21 frozen: every scene of the library is a frozen one", "[t21][froze
     INFO(name << " is in kNotFrozenYet and no scene of the library");
     CHECK(std::any_of(lib.begin(), lib.end(), [&](const auto& e) { return name == e.name; }));
   }
-  for (const std::string_view end : kNotRecordedYet) {
-    INFO(end << " is in kNotRecordedYet: give a quantity's whole last name, from its dot on");
-    CHECK(end.starts_with('.'));
+  for (const std::vector<std::string_view>& ends : {kNotRecordedYet, kRecordedOtherwise}) {
+    for (const std::string_view end : ends) {
+      INFO(end << " is in one of the lists: give a quantity's whole last name, from its dot on");
+      CHECK(end.starts_with('.'));
+    }
   }
 }
 

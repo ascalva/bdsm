@@ -192,26 +192,29 @@ jobs:
     steps: *build_test_steps
 
   sanitizers:
-    name: sanitizers (${{ matrix.shard }}/3)
+    name: sanitizers (${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
-    # Debug ASan, its tests split across three runners. A shard's time is its build, 12 to 20 minutes, and then
+    # Debug ASan, its tests split across four runners. A shard's time is its build, 12 to 20 minutes, and then
     # its tests' whole work over the runner's 4 vCPUs, with the threaded tests (RUN_SERIAL) alone after the
     # others.
-    # - Shard k runs every third test from the k-th (`-I k,,3`). -I counts positions in the list the
+    # - Shard k runs every fourth test from the k-th (`-I k,,4`). -I counts positions in the list the
     #   test preset's filter leaves, and every runner discovers that list in the same order (Catch2's
     #   tests by name), so the shards run every test once. No test needs a fixture's setup, which
     #   ctest would add to each. The test step checks its shard's count against the whole list's.
     # - Each shard runs one test per vCPU (`-j $(nproc)`), not the test preset's eight, so its longest
     #   tests do not share a vCPU: T4's double fuzz with per-step balance, the longest, took 36-69
     #   minutes beside seven others and takes 22 so.
-    # - Why three. In one job main's run at a14b247 was cancelled at 90 minutes with 555 of 613 tests
+    # - Why four. In one job main's run at a14b247 was cancelled at 90 minutes with 555 of 613 tests
     #   done. In two, P3.5's (PR #29, 854 tests) took 71 and 58 minutes. In three (876 tests, P3.6's run
-    #   51208480461) they take 30, 57 and 35, of which ctest 18, 42 and 25: the split goes by position, and four
-    #   of the five longest tests stand in the second shard. A list that changes deals them out anew.
+    #   51208480461) they took 30, 57 and 35, of which ctest 18, 42 and 25: the split goes by position, and four
+    #   of the five longest tests stood in the second shard. A list that changes deals them out anew. With P2's
+    #   960 tests (PR #44's run 51435882598) two took 41 and 48 minutes, and the third was cancelled at 90 with
+    #   311 of its 320 done. The runners differ that much: T4's double fuzz took 27, 41 and 44 minutes in three
+    #   runs of one day. So a shard's time on a quick runner has to stay well under the limit.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     timeout-minutes: 90
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -234,17 +237,17 @@ jobs:
         if: matrix.shard == 1
         continue-on-error: true
         run: build/asan/tests/cpp/pm_pool_facts
-      - name: Test (shard ${{ matrix.shard }} of 3)
+      - name: Test (shard ${{ matrix.shard }} of 4)
         run: |
-          # The shard holds every third test of the filtered list from the k-th, or the step fails:
+          # The shard holds every fourth test of the filtered list from the k-th, or the step fails:
           # a change in -I or in the list would otherwise drop tests silently.
           k=${{ matrix.shard }}
           total=$(ctest --preset asan -N | sed -n 's/^Total Tests: //p')
-          mine=$(ctest --preset asan -N -I "$k,,3" | sed -n 's/^Total Tests: //p')
-          want=$(( (total + 3 - k) / 3 ))
-          echo "shard $k of 3: $mine of $total tests"
+          mine=$(ctest --preset asan -N -I "$k,,4" | sed -n 's/^Total Tests: //p')
+          want=$(( (total + 4 - k) / 4 ))
+          echo "shard $k of 4: $mine of $total tests"
           if [ "$mine" != "$want" ]; then echo "::error::shard $k holds $mine tests, not $want of $total"; exit 1; fi
-          ctest --preset asan -j "$(nproc)" -I "$k,,3"
+          ctest --preset asan -j "$(nproc)" -I "$k,,4"
 
   rtsan:
     runs-on: ubuntu-24.04
