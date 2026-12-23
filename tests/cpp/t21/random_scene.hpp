@@ -14,8 +14,8 @@
 //            executor").
 //
 // Why T4's scenes. T21's library holds the piano's shapes; the job path has branches none of them takes
-// (test_t21.cpp's header lists them): junctions on ports that strings share, strings on no row, host solves
-// that miss their tolerance, two split boards in one plan, a split board beside sub-stepped groups. T4 draws
+// (test_t21.cpp's header lists them): junctions on ports that strings share, strings on no row, two split
+// boards in one plan, and, among the nightly's scenes, host solves that miss their tolerance. T4 draws
 // clusters of 1-4 small banks with whatever stands on them, so a few hundred scenes meet every combination
 // of the parts, and each is small enough to step thousands of samples of. T4 gives a scene about ten known
 // efforts a second; the job path's input log is worth more, so a scene here has one on a random port about
@@ -56,6 +56,7 @@ struct RandomCoverage {
   int damped_keys = 0;                 ///< of them, with a damper
   std::int64_t contact_steps = 0;      ///< closed host contacts, summed over the steps
   std::int64_t group_runs = 0;         ///< running keys, summed over the steps
+  std::int64_t unit_run_steps = 0;     ///< steps whose running keys ran as units of a job: two or more ran
   std::int64_t failed_steps = 0;       ///< steps with a host contact or a key that missed its tolerance
   std::int64_t many_solve_steps = 0;   ///< steps with more host solves than a pass each (over P_max)
   int max_solves = 0;                  ///< the most host solves of a step
@@ -76,6 +77,7 @@ struct RandomCoverage {
     damped_keys += o.damped_keys;
     contact_steps += o.contact_steps;
     group_runs += o.group_runs;
+    unit_run_steps += o.unit_run_steps;
     failed_steps += o.failed_steps;
     many_solve_steps += o.many_solve_steps;
     max_solves = std::max(max_solves, o.max_solves);
@@ -186,6 +188,7 @@ class RandomScene final : public Scene<T> {
     }
     cov_.failed_steps += failed ? 1 : 0;
     if (t4_.keys.empty()) return;
+    cov_.unit_run_steps += ClusterTestAccess::job_run_phases(cl) > 0 ? 1 : 0;
     const int solves = cl.substep_last_solves();
     cov_.max_solves = std::max(cov_.max_solves, solves);
     cov_.many_solve_steps += solves > SubstepGroup<T>::kMaxPasses ? 1 : 0;

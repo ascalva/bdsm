@@ -5,9 +5,8 @@
 //   1. typical             bench_dampers' typical scene (builders.hpp: DampedStrings): 468 piano
 //                          strings, 32 rows, 308 dashpots engaged;
 //      typical_rows        the same strings ordered by host row at build time (9.1);
-//      typical_rows_ranges the same with the board split 4 x 4 and the pedal's ramps: the order A5's builder
-//      is
-//                          to emit beside range units (P3.6);
+//      typical_rows_ranges the same with the board split 4 x 4 and the pedal's ramps: the order
+//                          A5's builder is to emit, beside range units (P3.6);
 //   2. typical_pedal       pedal ramps through the DamperDriver: host updates at every ramp tick;
 //   3. wired               bench_core's wired scene (builders.hpp: PianoScaleWired): 460 strings,
 //                          32 high-band elements, the FDN tail and the mics;
@@ -228,9 +227,8 @@ class CallSets {
 /// into a buffer. Quick: 4,800 samples, struck at 0 (velocity 100) and again at 2,400 (60) while
 /// the strings ring; TSan: 512, the restrike at 400, after the first throw's catch (at sample 329 in
 /// double); full: 24,000, a strike every 4,800 samples. Its call buffers (the two channels, every
-/// telemetry array and the drive's frames: two sets in turn) hold kCallSamples samples; Parts reads the shown
-/// sample
-/// (show_sample) and, observed (where takes_observer), the key's seven doubles (BridgeKey's
+/// telemetry array and the drive's frames: two sets in turn) hold kCallSamples samples; Parts reads the
+/// shown sample (show_sample) and, observed (where takes_observer), the key's seven doubles (BridgeKey's
 /// ObservedValue: both channels, each mic's radiation and FDN part, the volume velocity).
 template <class T>
 class WiredKeyScene final : public Scene<T> {
