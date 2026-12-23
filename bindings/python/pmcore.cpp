@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -24,12 +23,17 @@
 #include "pm/assemblies/substep_table.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
 #include "pm/config.hpp"
+#include "pm/pools/fork_guard.hpp"
+#include "pm/pools/topology.hpp"
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/orthotropic_plate.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 #include "pm/version.hpp"
+
+#include "fork_lock.hpp"
+#include "key_pool.hpp"
 
 namespace py = pybind11;
 
@@ -53,16 +57,31 @@ void validate_key_spec(const pm::StringKeySpec& spec) {
     throw std::invalid_argument("StringKeySpec.fs must be a positive, finite sample rate");
 }
 
+/// What a key's pool has done, as Python's dict (the pool_stats properties' docstring). With the GIL held.
+py::dict stats_dict(const pmcore::PoolStats& s) {
+  py::list units;
+  for (int p = 0; p < s.threads; ++p) units.append(s.units[static_cast<std::size_t>(p)]);
+  py::dict d;
+  d["threads"] = s.threads;
+  d["blocks"] = s.blocks;
+  d["joins"] = s.joins;
+  d["units"] = units;
+  return d;
+}
+
 /// One StringKey owned by Python. render() releases the GIL, so the GIL no longer
-/// serializes calls on one key: every method takes the key's mutex. The mutex is always
-/// taken after the GIL is released and released before the GIL is re-acquired, so no
+/// serializes calls on one key: every method takes the key's lock (fork_lock.hpp). The lock is
+/// always taken after the GIL is released and released before the GIL is re-acquired, so no
 /// thread waits for one while holding the other (no lock-order deadlock), and separate
-/// keys still render in parallel threads.
+/// keys still render in parallel threads. With threads above 1 the key has a pool of its own
+/// (key_pool.hpp), whose workers share each render's work with the thread that called it.
 template <class T>
 class PyStringKey {
  public:
-  explicit PyStringKey(const pm::StringKeySpec& spec) {
-    validate_key_spec(spec);
+  PyStringKey(const pm::StringKeySpec& asked, int threads) : pool_(threads) {
+    validate_key_spec(asked);
+    pm::StringKeySpec spec = asked;
+    pmcore::set_max_participants(spec, threads);
     // Name the first out-of-range field instead of a bare 'init: invalid_argument'.
     if (const char* field = pm::StringKey<T>::invalid_field(spec))
       throw std::invalid_argument(std::string("StringKeySpec.") + field + " is out of range");
@@ -70,6 +89,7 @@ class PyStringKey {
     key_ = std::make_unique<pm::StringKey<T>>();
     check(key_->init(*arena_, spec), "StringKey.init");
     unison_ = spec.unison;
+    pool_.start(*key_);
   }
 
   /// The core's result: false when it ignored the strike (a speed that is not finite and in
@@ -107,17 +127,22 @@ class PyStringKey {
       result["balance_error"] = balance_buf;
     }
     float* const out_data = out.mutable_data();
-    const pm::KeyTelemetry* const tp = (telemetry || audit) ? &tel : nullptr;
+    const bool observed = telemetry || audit;
     {
-      // Release the GIL first, then lock: the guard is destroyed (unlocked) before
+      // Release the GIL first, then lock: the hold is destroyed (unlocked) before
       // `release` re-acquires the GIL at the end of this scope.
       py::gil_scoped_release release;
-      const std::lock_guard<std::mutex> lock(mutex_);
+      const pmcore::ForkHold hold(lock_, "key");
       pm::DenormalGuard guard;
-      if (audit)
-        key_->template process<true>(out_data, n, tp);
-      else
-        key_->template process<false>(out_data, n, tp);
+      pool_.render(n, [&](int first, int count) {
+        const pm::KeyTelemetry t = pmcore::from_sample(tel, first);
+        const pm::KeyTelemetry* const tp = observed ? &t : nullptr;
+        if (audit)
+          key_->template process<true>(out_data + first, count, tp);
+        else
+          key_->template process<false>(out_data + first, count, tp);
+        return key_->last_job_status();
+      });
     }
     result["out"] = out;
     return result;
@@ -147,28 +172,46 @@ class PyStringKey {
   [[nodiscard]] pm::StringKeySpec spec() const {
     return locked([](const pm::StringKey<T>& k) { return k.spec(); });
   }
+  /// The threads a render uses (KeyPool::threads).
+  [[nodiscard]] int threads() const {
+    return locked([this](const pm::StringKey<T>&) { return pool_.threads(); });
+  }
+  [[nodiscard]] py::dict pool_stats() const {
+    return stats_dict(locked([this](const pm::StringKey<T>&) { return pool_.stats(); }));
+  }
 
  private:
-  /// f(key) with the GIL released and the mutex held (see the class comment). `auto`
-  /// returns f's result by value, so nothing refers into the key once the mutex is free.
+  /// f(key) with the GIL released and the lock held (see the class comment). `auto`
+  /// returns f's result by value, so nothing refers into the key once the lock is free.
   template <class F>
   auto locked(F&& f) {
     py::gil_scoped_release release;
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const pmcore::ForkHold hold(lock_, "key");
     return std::forward<F>(f)(*key_);
   }
   template <class F>
   auto locked(F&& f) const {
     py::gil_scoped_release release;
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const pmcore::ForkHold hold(lock_, "key");
     return std::forward<F>(f)(std::as_const(*key_));
   }
 
+  pmcore::KeyPool pool_;  ///< before the key, which is bound to it: the key goes first
   std::unique_ptr<pm::HeapArena> arena_;
   std::unique_ptr<pm::StringKey<T>> key_;
   int unison_ = 0;
-  mutable std::mutex mutex_;
+  mutable pmcore::ForkLock lock_;
 };
+
+/// The docstrings of both kinds of key's threads and pool_stats.
+constexpr const char* kThreadsDoc =
+    "The threads a render uses, the calling one among them: the constructor's, or 1 in a child of\n"
+    "os.fork() for a key made before it, whose other threads stayed in the parent";
+constexpr const char* kPoolStatsDoc =
+    "What the key's threads have done since it was made, a dict: \"threads\" (as the property);\n"
+    "\"blocks\", the blocks of up to 1024 samples rendered on them; \"joins\", the other threads'\n"
+    "arrivals, summed over the blocks; \"units\", the units of work each thread began, the calling\n"
+    "one's first. A key of one thread counts none";
 
 // The strike docstrings below state this bound as a number.
 static_assert(pm::HammerSpec::kMaxSpeedMps == 100.0, "update the strike and strike_velocity docstrings");
@@ -179,10 +222,14 @@ void bind_key(py::module_& m, const char* name) {
       m, name,
       "One piano key: unison strings, hammer, one bridge segment on a lumped board.\n\n"
       "Calls on one key are serialized (render releases the GIL and holds the key's\n"
-      "lock); render separate keys in separate threads to run in parallel.")
-      .def(py::init<const pm::StringKeySpec&>(), py::arg("spec"),
-           "Build the key. Raises ValueError naming the first out-of-range spec field, RuntimeError if\n"
-           "init fails")
+      "lock); render separate keys in separate threads to run in parallel. In a child of\n"
+      "os.fork(), a key that another thread was using at the fork raises RuntimeError on\n"
+      "every call; any other goes on, on one thread, with the same output.")
+      .def(py::init<const pm::StringKeySpec&, int>(), py::arg("spec"), py::arg("threads") = 1,
+           "Build the key. threads, 1..64: the threads a render of it runs on, the calling one among\n"
+           "them (the others are the key's own, and sleep between renders); the output is the same to\n"
+           "the bit at every count. Raises ValueError for threads outside that range or naming the\n"
+           "first out-of-range spec field, RuntimeError if init fails or a thread cannot be made")
       .def("strike", &PyStringKey<T>::strike, py::arg("speed_mps"),
            "Throw the hammer at the strings [m/s]. Returns True when the key took the strike, and\n"
            "False, changing nothing, unless speed_mps is finite and in (0, 100] m/s\n"
@@ -200,9 +247,10 @@ void bind_key(py::module_& m, const char* name) {
       .def_property_readonly("max_balance_error", &PyStringKey<T>::max_balance_error)
       .def("string_modes", &PyStringKey<T>::string_modes, py::arg("unison_index") = 0,
            "Modes per polarization of unison string i (IndexError outside 0..unison-1)")
-      .def_property_readonly(
-          "spec", &PyStringKey<T>::spec,
-          "A copy of the spec the key was built from; changing it does not change the key");
+      .def_property_readonly("spec", &PyStringKey<T>::spec,
+                             "A copy of the spec the key was built from; changing it does not change the key")
+      .def_property_readonly("threads", &PyStringKey<T>::threads, kThreadsDoc)
+      .def_property_readonly("pool_stats", &PyStringKey<T>::pool_stats, kPoolStatsDoc);
 }
 
 /// The board description as a dict of numpy arrays and lists (tests and tools).
@@ -305,12 +353,14 @@ py::dict board_dict(const pm::BoardStandinSpec& spec) {
 /// every R (and k_c, m_c) scaled by high_band_scale, or none at 0; the FDN tail they drive
 /// (fdn=True); the output "mics" (the two virtual mics: board radiation plus the calibrated
 /// FDN, times mic_gain_per_pa) or "volume" (the volume-velocity proxy, times the spec's
-/// output_gain). Calls are serialized as PyStringKey's.
+/// output_gain). Calls are serialized, and its threads shared out, as PyStringKey's.
 template <class T>
 class PyBridgeKey {
  public:
   PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale, double high_band_scale,
-              const std::string& board, const std::string& output, bool fdn, double mic_gain_per_pa) {
+              const std::string& board, const std::string& output, bool fdn, double mic_gain_per_pa,
+              int threads)
+      : pool_(threads) {
     validate_key_spec(key);
     if (!(rocking_scale >= 0.0) || !std::isfinite(rocking_scale))
       throw std::invalid_argument("rocking_scale must be finite and >= 0");
@@ -323,6 +373,7 @@ class PyBridgeKey {
     if (spec.high_band) spec.high_band_rules.resistance_scale = high_band_scale;
     spec.fdn = fdn;
     spec.mic_gain_per_pa = mic_gain_per_pa;
+    pmcore::set_max_participants(spec, threads);
     if (output == "mics")
       spec.output = pm::BridgeKeyOutput::mics;
     else if (output == "volume")
@@ -372,6 +423,7 @@ class PyBridgeKey {
     key_ = std::make_unique<pm::BridgeKey<T>>();
     check(key_->init(*arena_, spec, d), "BridgeKey.init");
     segment_ = key_->segment();
+    pool_.start(*key_);
   }
 
   bool strike(double speed_mps) {
@@ -423,12 +475,16 @@ class PyBridgeKey {
     float* const out1_data = out1.mutable_data();
     {
       py::gil_scoped_release release;
-      const std::lock_guard<std::mutex> lock(mutex_);
+      const pmcore::ForkHold hold(lock_, "key");
       pm::DenormalGuard guard;
-      if (audit)
-        key_->template process<true>(out_data, out1_data, n, &tel);
-      else
-        key_->template process<false>(out_data, out1_data, n, &tel);
+      pool_.render(n, [&](int first, int count) {
+        const pm::BridgeKeyTelemetry t = pmcore::from_sample(tel, first);
+        if (audit)
+          key_->template process<true>(out_data + first, out1_data + first, count, &t);
+        else
+          key_->template process<false>(out_data + first, out1_data + first, count, &t);
+        return key_->last_job_status();
+      });
     }
     result["out"] = out;
     result["out1"] = out1;
@@ -486,6 +542,13 @@ class PyBridgeKey {
         [](const pm::BridgeKey<T>& k) { return std::pair<double, double>(k.fdn_gain(0), k.fdn_gain(1)); });
     return py::make_tuple(g.first, g.second);
   }
+  /// The threads a render uses (KeyPool::threads).
+  [[nodiscard]] int threads() const {
+    return locked([this](const pm::BridgeKey<T>&) { return pool_.threads(); });
+  }
+  [[nodiscard]] py::dict pool_stats() const {
+    return stats_dict(locked([this](const pm::BridgeKey<T>&) { return pool_.stats(); }));
+  }
 
  private:
   /// Run f on the key under its lock with the GIL released: f must return plain C++ values,
@@ -493,16 +556,17 @@ class PyBridgeKey {
   template <class F>
   auto locked(F&& f) {
     py::gil_scoped_release release;
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const pmcore::ForkHold hold(lock_, "key");
     return std::forward<F>(f)(*key_);
   }
   template <class F>
   auto locked(F&& f) const {
     py::gil_scoped_release release;
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const pmcore::ForkHold hold(lock_, "key");
     return std::forward<F>(f)(std::as_const(*key_));
   }
 
+  pmcore::KeyPool pool_;  ///< before the key, which is bound to it: the key goes first
   std::unique_ptr<pm::HeapArena> board_arena_;
   std::unique_ptr<pm::StandinBoard> standin_;
   std::unique_ptr<pm::SyntheticBoard> synthetic_;
@@ -510,7 +574,7 @@ class PyBridgeKey {
   std::unique_ptr<pm::HeapArena> arena_;
   std::unique_ptr<pm::BridgeKey<T>> key_;
   int segment_ = 0;
-  mutable std::mutex mutex_;
+  mutable pmcore::ForkLock lock_;
 };
 
 template <class T>
@@ -519,12 +583,14 @@ void bind_bridge_key(py::module_& m, const char* name) {
       m, name,
       "One piano key on a two-axis bridge segment of the board stand-in (or the\n"
       "synthetic draft board), ADR-0002 sections 4 and 5: each polarization on its own\n"
-      "row, rocking couples them; the high band rings through the FDN; two mics")
+      "row, rocking couples them; the high band rings through the FDN; two mics.\n"
+      "Calls from several threads, and in a child of os.fork(), as StringKey's")
       .def(py::init<const pm::StringKeySpec&, int, double, double, const std::string&, const std::string&,
-                    bool, double>(),
+                    bool, double, int>(),
            py::arg("spec"), py::arg("segment") = -1, py::arg("rocking_scale") = 1.0,
            py::arg("high_band_scale") = 1.0, py::arg("board") = "standin", py::arg("output") = "mics",
            py::arg("fdn") = true, py::arg("mic_gain_per_pa") = pm::kBridgeKeyMicGainPerPa,
+           py::arg("threads") = 1,
            "Build the key and its board. segment -1: the note's segment. high_band_scale scales the\n"
            "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n), 0 removes them. board: \"standin\"\n"
            "or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\" or \"volume\" (the\n"
@@ -532,9 +598,10 @@ void bind_bridge_key(py::module_& m, const char* name) {
            "fdn: the FDN tail the elements drive (its 32 delay lines need n fs of at least 2704\n"
            "samples: the stand-in from about 16.7 kHz). mic_gain_per_pa: the mics output's gain,\n"
            "full scale per pascal (0.36: an ff C4 peaks near -6 dBFS; a placeholder until step A5\n"
-           "calibrates the output level); the volume proxy keeps spec.output_gain. Raises\n"
-           "ValueError naming an out-of-range field (\"fdn\" where the network refuses the board at\n"
-           "fs), RuntimeError if init fails")
+           "calibrates the output level); the volume proxy keeps spec.output_gain. threads: as\n"
+           "StringKey's, the same output at every count. Raises ValueError naming an out-of-range\n"
+           "field (\"fdn\" where the network refuses the board at fs) or for threads outside 1..64,\n"
+           "RuntimeError if init fails or a thread cannot be made")
       .def("strike", &PyBridgeKey<T>::strike, py::arg("speed_mps"))
       .def("strike_velocity", &PyBridgeKey<T>::strike_velocity, py::arg("midi_velocity"))
       .def("render", &PyBridgeKey<T>::render, py::arg("n"), py::arg("audit") = false,
@@ -551,16 +618,27 @@ void bind_bridge_key(py::module_& m, const char* name) {
                              "smallest wider one on the 0.01 grid with a set of lines for n fs")
       .def_property_readonly("fdn_gain", &PyBridgeKey<T>::fdn_gain)
       .def_property_readonly("mic_gain_per_pa", &PyBridgeKey<T>::mic_gain_per_pa,
-                             "The mics output's gain, full scale per pascal at the mics");
+                             "The mics output's gain, full scale per pascal at the mics")
+      .def_property_readonly("threads", &PyBridgeKey<T>::threads, kThreadsDoc)
+      .def_property_readonly("pool_stats", &PyBridgeKey<T>::pool_stats, kPoolStatsDoc);
 }
 
 }  // namespace
 
 PYBIND11_MODULE(pmcore, m) {
   m.doc() = "Physical-modeling engine core (pm) bindings";
+  // Before any key or pool: from here a child of fork() knows that it is one, and refuses the objects that
+  // were in use at the fork instead of waiting for them (fork_lock.hpp).
+  check(pm::pools::install_fork_guard(), "pmcore cannot register its fork handler");
   m.def("version", &pm::version, "Engine version string");
   m.def("sample_type", &pm::sample_type_name, "Audio-path sample type of this build");
   m.attr("CONTROL_PERIOD") = pm::kControlPeriod;
+  m.attr("MAX_THREADS") = pmcore::KeyPool::Pool::kMaxParticipants;  // the keys' threads=
+  m.def(
+      "performance_cluster_cores", [] { return pm::pools::read_topology().cluster_cores; },
+      "The cores of one performance cluster of this machine, those that share an L2 cache: the most\n"
+      "threads a render gains from (jobs that span two clusters cost about three times as much to\n"
+      "join). On Linux, the CPUs the calling thread may use");
 
   py::class_<pm::StringPhysics>(m, "StringPhysics")
       .def(py::init<>())

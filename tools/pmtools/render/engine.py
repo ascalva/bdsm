@@ -22,15 +22,21 @@ from .scene import (
     frame_index,
 )
 
+# (scene, events, fs, duration_s, channels, threads) to (audio, telemetry).
 Renderer = Callable[
-    [dict, Sequence[SceneEvent], int, float, int], tuple[np.ndarray, dict[str, np.ndarray]]
+    [dict, Sequence[SceneEvent], int, float, int, int], tuple[np.ndarray, dict[str, np.ndarray]]
 ]
 
 MAX_FRAMES = 2**31 - 1  # pmcore's render takes an int sample count
 
 
 def _render_silence(
-    scene: dict, events: Sequence[SceneEvent], fs: int, duration_s: float, channels: int
+    scene: dict,
+    events: Sequence[SceneEvent],
+    fs: int,
+    duration_s: float,
+    channels: int,
+    threads: int,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     frames = round(duration_s * fs)
     return np.zeros((frames, channels)), {}
@@ -171,16 +177,23 @@ TELEMETRY_CHANNELS = (
 
 
 def _render_string_key(
-    scene: dict, events: Sequence[SceneEvent], fs: int, duration_s: float, channels: int
+    scene: dict,
+    events: Sequence[SceneEvent],
+    fs: int,
+    duration_s: float,
+    channels: int,
+    threads: int,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """The scene's key, struck by its events and rendered between them on `threads` threads (the
+    key's own beside this one: pmcore's threads=), with every telemetry channel."""
     import pmcore
 
     assembly = scene["assembly"]
     spec = build_string_key_spec(assembly, fs)
     key_cls = key_class(pmcore, assembly.get("precision"))
     try:
-        key = key_cls(spec)
-    except (ValueError, RuntimeError) as e:  # a field out of range, or init failed
+        key = key_cls(spec, threads=threads)
+    except (ValueError, RuntimeError) as e:  # a field out of range, init failed or no thread
         raise SceneError(f"$.assembly: the key cannot be built: {e}") from None
     frames = round(duration_s * fs)
     out = np.zeros(frames, dtype=np.float32)
@@ -234,8 +247,15 @@ RENDERERS: dict[str, Renderer] = {
 
 
 def render(
-    scene: dict, events: Sequence[SceneEvent], fs: int, duration_s: float, channels: int
+    scene: dict,
+    events: Sequence[SceneEvent],
+    fs: int,
+    duration_s: float,
+    channels: int,
+    threads: int = 1,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Render the scene's assembly: (frames x channels) float64 audio at fs, and its telemetry.
+    threads: how many threads the engine may use, 1..64; no sample depends on it."""
     kind = scene["assembly"]["type"]
     if kind == "piano" and kind not in RENDERERS:
         raise SceneError(
@@ -250,7 +270,7 @@ def render(
         raise SceneError(
             f"a {duration_s:.6g} s render at {fs} Hz is not 0..{MAX_FRAMES} frames long"
         )
-    return renderer(scene, events, fs, duration_s, channels)
+    return renderer(scene, events, fs, duration_s, channels, threads)
 
 
 def decimate_by_two(audio: np.ndarray) -> np.ndarray:

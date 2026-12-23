@@ -1,4 +1,5 @@
-"""pmcore binding contract: spec copies, input validation, strike results, per-key locking.
+"""pmcore binding contract: spec copies, input validation, strike results, per-key locking, the
+threads a key renders on, and what a fork leaves of it.
 
 The threaded tests run their scenario in a child process: run this file as a script with
 a scenario name (python tests/python/test_pmcore_bindings.py two_threads).
@@ -7,12 +8,18 @@ a scenario name (python tests/python/test_pmcore_bindings.py two_threads).
 from __future__ import annotations
 
 import faulthandler
+import gc
 import math
+import multiprocessing
 import re
 import subprocess
 import sys
 import threading
 import time
+import traceback
+import warnings
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pytest
@@ -209,11 +216,87 @@ def test_every_velocity_maps_between_v_min_and_v_max() -> None:
     assert hammer.speed_for_velocity(-127.0) == pytest.approx(0.5 * 0.5 / 6.0)
 
 
-# --------------------------------------------------------------------------- threads
+# --------------------------------------------------------------------------- threads=
+#
+# A key made with threads=N shares each render's work among N threads: the caller's and N - 1 of
+# the key's own (bindings/python/key_pool.hpp). It must give the bits of the key without them,
+# which steps serially, in every array it returns.
+
+THREAD_COUNTS = (2, 4, 8)
+# Renders around the pool's blocks of 1024 samples, struck before the second and the fifth.
+RENDER_LENGTHS = (0, 1, 1023, 1024, 1025, 1500)
+STRUCK_BEFORE = {1: 110, 4: 60}
+ALL_KEYS = (pmcore.StringKeyF, pmcore.StringKeyD, pmcore.BridgeKeyF, pmcore.BridgeKeyD)
+
+
+def _key(key_cls, threads: int = 1, substeps: int = 0) -> Any:
+    """A three-string C4 of either kind on `threads` threads; substeps: its contact's sub-steps."""
+    bridge = key_cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD)
+    spec = pmcore.default_bridge_key(60, FS) if bridge else c4_spec(unison=3)
+    spec.substeps = substeps
+    return key_cls(spec, threads=threads)
+
+
+def _bits(arrays: dict[str, np.ndarray]) -> dict[str, bytes]:
+    """A render's arrays as bytes: equal means bit for bit, signed zeros and all."""
+    return {name: a.tobytes() for name, a in arrays.items()}
+
+
+def _play(key: Any, audit: bool) -> list[dict[str, bytes]]:
+    """The bits of RENDER_LENGTHS' renders, with every array a key of its kind can give."""
+    bridge = isinstance(key, pmcore.BridgeKeyF | pmcore.BridgeKeyD)
+    options = {"audit": audit, "drive": True} if bridge else {"audit": audit, "telemetry": True}
+    renders = []
+    for i, n in enumerate(RENDER_LENGTHS):
+        if i in STRUCK_BEFORE:
+            assert key.strike_velocity(STRUCK_BEFORE[i])
+        renders.append(_bits(key.render(n, **options)))
+    return renders
+
+
+@pytest.mark.parametrize("substeps", [0, 4])
+@pytest.mark.parametrize("key_cls", ALL_KEYS)
+def test_a_key_gives_the_same_bits_on_any_number_of_threads(key_cls, substeps: int) -> None:
+    """Every array of every render, with and without the audit, at 2, 4 and 8 threads against one,
+    whether or not the machine has as many cores; and the threads did take part."""
+    serial = _key(key_cls, 1, substeps)
+    reference = _play(serial, audit=False)
+    assert any(np.frombuffer(r["out"], np.float32).any() for r in reference), "nothing sounded"
+    assert serial.pool_stats == {"threads": 1, "blocks": 0, "joins": 0, "units": [0]}
+    blocks = sum(-(-n // 1024) for n in RENDER_LENGTHS)
+    joins, work = 0, set()
+    for threads in THREAD_COUNTS:
+        key = _key(key_cls, threads, substeps)
+        assert _play(key, audit=False) == reference, f"{threads} threads"
+        assert (key.energy, key.max_balance_error) == (serial.energy, serial.max_balance_error)
+        stats = key.pool_stats
+        assert (key.threads, stats["threads"], stats["blocks"]) == (threads, threads, blocks)
+        assert len(stats["units"]) == threads
+        joins += stats["joins"]
+        work.add(sum(stats["units"]))
+    assert joins > 0, "no thread but the caller ever came to a block"
+    assert len(work) == 1 and work != {0}, f"the units of work differ with the threads: {work}"
+    audited = _play(_key(key_cls, 1, substeps), audit=True)
+    assert _play(_key(key_cls, 4, substeps), audit=True) == audited, "4 threads, audited"
+
+
+@pytest.mark.parametrize("threads", [0, -1, pmcore.MAX_THREADS + 1])
+@pytest.mark.parametrize("key_cls", ALL_KEYS)
+def test_threads_outside_the_range_raise(key_cls, threads: int) -> None:
+    with pytest.raises(ValueError, match=rf"threads must be 1\.\.64, got {threads}"):
+        _key(key_cls, threads)
+
+
+def test_the_performance_cluster_has_cores() -> None:
+    cores = pmcore.performance_cluster_cores()
+    assert isinstance(cores, int) and 1 <= cores <= (multiprocessing.cpu_count() or 1)
+
+
+# --------------------------------------------------------------------------- Python's threads
 #
 # Each threaded scenario runs in a child process (this file run as a script) under a
-# watchdog. A lock-order regression deadlocks: one thread holds the key's mutex and waits
-# for the GIL while another holds the GIL and waits for the mutex. In-process, that hung
+# watchdog. A lock-order regression deadlocks: one thread holds the key's lock and waits
+# for the GIL while another holds the GIL and waits for the lock. In-process, that hung
 # the whole pytest run; in a child it fails the test, with every thread's stack.
 
 WATCHDOG_S = 30.0  # the child dumps its stacks and exits; a scenario takes about 1 s
@@ -237,8 +320,8 @@ def _run_in_child(scenario: str) -> None:
     assert proc.stdout.strip().endswith("ok"), proc.stdout
 
 
-def _struck_key(unison: int = 3):
-    key = pmcore.StringKey(c4_spec(unison=unison))
+def _struck_key(unison: int = 3, threads: int = 1):
+    key = pmcore.StringKey(c4_spec(unison=unison), threads=threads)
     key.strike_velocity(100)
     return key
 
@@ -261,12 +344,12 @@ def _render_in_threads(key, n: int, threads: int) -> list[np.ndarray]:
     return [o for o in outs if o is not None]
 
 
-def _two_threads() -> None:
+def _two_threads(key_threads: int = 1) -> None:
     n = int(0.5 * FS)
     ref = _struck_key()
     serial = [ref.render(n)["out"], ref.render(n)["out"]]
     for _ in range(3):
-        a, b = _render_in_threads(_struck_key(), n, threads=2)
+        a, b = _render_in_threads(_struck_key(threads=key_threads), n, threads=2)
         assert np.all(np.isfinite(a)) and np.all(np.isfinite(b)), "a render went non-finite"
         in_order = np.array_equal(a, serial[0]) and np.array_equal(b, serial[1])
         swapped = np.array_equal(a, serial[1]) and np.array_equal(b, serial[0])
@@ -279,6 +362,30 @@ def test_two_threads_rendering_one_key_get_the_serial_result() -> None:
     one after the other, so the two outputs are the two serial chunks in some order.
     A render that took the lock before it released the GIL deadlocks here."""
     _run_in_child("two_threads")
+
+
+def _two_threads_on_threaded_keys() -> None:
+    _two_threads(key_threads=3)
+    # And a key each, both rendering at once, each on threads of its own.
+    n = int(0.5 * FS)
+    expected = _struck_key().render(n)["out"]
+    keys = [_struck_key(threads=3) for _ in range(2)]
+    outs: dict[int, np.ndarray] = {}
+    workers = [
+        threading.Thread(target=lambda i=i: outs.update({i: keys[i].render(n)["out"]}))
+        for i in range(2)
+    ]
+    for t in workers:
+        t.start()
+    for t in workers:
+        t.join()
+    assert all(np.array_equal(outs[i], expected) for i in range(2)), "two keys disturbed each other"
+
+
+def test_two_threads_rendering_threaded_keys_get_the_serial_result() -> None:
+    """The same with keys that render on three threads each: a key's pool has one caller at a
+    time, whichever Python thread it is, and two keys have a pool each."""
+    _run_in_child("two_threads_on_threaded_keys")
 
 
 def _strike_during() -> None:
@@ -337,10 +444,10 @@ def test_getters_during_a_render_do_not_deadlock() -> None:
     _run_in_child("getters_during")
 
 
-def _getter_wait(n: int) -> tuple[float, int]:
+def _getter_wait(n: int, key_threads: int) -> tuple[float, int]:
     """(seconds a getter waited for an n-sample render on another thread, ticks a third
-    thread made inside that wait, away from its ends)."""
-    key = _struck_key()
+    thread made inside that wait, away from its ends), on a key of `key_threads` threads."""
+    key = _struck_key(threads=key_threads)
     ticks: list[float] = []
     stop = threading.Event()
     rendering = threading.Event()
@@ -374,10 +481,10 @@ def _getter_wait(n: int) -> tuple[float, int]:
     return t1 - t0, sum(1 for t in ticks if t0 + margin < t < t1 - margin)
 
 
-def _python_runs_while_a_getter_waits() -> None:
+def _python_runs_while_a_getter_waits(key_threads: int = 1) -> None:
     n = int(10.0 * FS)  # about 0.2 s of rendering here; doubled until the getter waits
     for _ in range(4):
-        waited, inside = _getter_wait(n)
+        waited, inside = _getter_wait(n, key_threads)
         if waited > 0.1:
             break
         n *= 2
@@ -395,11 +502,175 @@ def test_python_threads_run_while_a_getter_waits_for_a_render() -> None:
     _run_in_child("python_runs_while_a_getter_waits")
 
 
+def test_python_threads_run_while_a_key_renders_on_threads_of_its_own() -> None:
+    """The same for a render shared among three threads: it holds no GIL either."""
+    _run_in_child("python_runs_during_a_threaded_render")
+
+
+# --------------------------------------------------------------------------- forks
+#
+# fork() copies a process with the calling thread alone. A key's other threads do not exist in the
+# child, and neither does a Python thread that was rendering a key at that moment, so the child must
+# render an idle key by itself and refuse one that was in use, without waiting for anybody
+# (bindings/python/fork_lock.hpp, key_pool.hpp). Linux only: nothing forks a process of several
+# threads on macOS, whose own frameworks do not survive it. By hand the scenarios run there too.
+
+forks = pytest.mark.skipif(sys.platform != "linux", reason="forks a process of several threads")
+
+
+def _in_a_fork(task: Callable[[], Any]) -> Any:
+    """What task() returns in a child of this process, made with fork(). Its exceptions, and a
+    child that does not answer, fail here."""
+    context = multiprocessing.get_context("fork")
+    mine, childs = context.Pipe(duplex=False)
+
+    def work() -> None:
+        try:
+            childs.send((True, task()))
+        except BaseException:
+            childs.send((False, traceback.format_exc()))
+
+    child = context.Process(target=work)
+    with warnings.catch_warnings():
+        # "This process is multi-threaded, use of fork() may lead to deadlocks in the child":
+        # the case under test.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        child.start()
+    if not mine.poll(WATCHDOG_S / 2):
+        child.kill()
+        raise AssertionError("the forked child hung")
+    good, answer = mine.recv()
+    child.join()
+    assert good, f"in the forked child:\n{answer}"
+    return answer
+
+
+def _fork_idle() -> None:
+    """Keys idle at the fork, one of each kind, rendered before it."""
+    n = 3000
+    kinds = [(cls, substeps) for cls in ALL_KEYS for substeps in (0, 4)]
+    keys, expected = [], []
+    for cls, substeps in kinds:
+        for threads in (1, 4):
+            key = _key(cls, threads, substeps)
+            key.strike_velocity(100)
+            key.render(n)
+            if threads == 1:
+                expected.append(_bits(key.render(n)))
+            else:
+                keys.append(key)
+
+    def child() -> tuple:
+        counts = [k.threads for k in keys]
+        renders = [_bits(k.render(n)) for k in keys]
+        # A key made here has threads of its own.
+        fresh = _key(pmcore.StringKeyD, 2)
+        fresh.strike_velocity(100)
+        fresh.render(n)
+        made_here = (fresh.threads, fresh.pool_stats["joins"] > 0, _bits(fresh.render(n)))
+        keys.clear()  # and the old ones go without waiting for threads that do not exist
+        gc.collect()
+        return counts, renders, made_here
+
+    counts, renders, made_here = _in_a_fork(child)
+    assert counts == [1] * len(kinds), "the child has the caller alone"
+    assert renders == expected, "the child's bits"
+    assert made_here == (2, True, expected[kinds.index((pmcore.StringKeyD, 0))])
+    # The parent's keys go on with their threads.
+    joins = [k.pool_stats["joins"] for k in keys]
+    assert [_bits(k.render(n)) for k in keys] == expected, "the parent's bits"
+    assert [k.threads for k in keys] == [4] * len(kinds)
+    assert sum(k.pool_stats["joins"] for k in keys) > sum(joins)
+
+
+@forks
+def test_a_forked_child_renders_idle_keys_alone_with_the_same_bits() -> None:
+    _run_in_child("fork_idle")
+
+
+def _fork_during() -> None:
+    """A fork while two other Python threads are inside a render: one of a key on four threads,
+    whose own threads are in the middle of the engine's work, and one of the case."""
+    n = int(30.0 * FS)  # a second or more of rendering
+    few = 3000
+    reference = _struck_key()
+    long_render = reference.render(n)["out"]
+    idle_bits = _bits(_struck_key().render(few))
+
+    busy, idle = _struck_key(threads=4), _struck_key(threads=4)
+    # The case, knocked on every 2.5 s for a minute and never quiet enough to sleep: half a second
+    # of rendering or more.
+    case = pmcore.CaseNoise(sleep_bound_dbfs=-1000.0)
+    for i in range(24):
+        assert case.key_bottom(60, 2.0, offset=int(2.5 * i * FS))
+    result: dict[str, np.ndarray] = {}
+    inside = threading.Barrier(3)
+
+    def render() -> None:
+        inside.wait()
+        result["out"] = busy.render(n)["out"]
+
+    def knock() -> None:
+        inside.wait()
+        result["mics"] = case.process(int(60.0 * FS))["mics"]
+
+    threads = [threading.Thread(target=render), threading.Thread(target=knock)]
+    for t in threads:
+        t.start()
+    inside.wait()
+    time.sleep(0.1)  # both release the GIL and take their locks
+
+    held = [busy, idle, case]
+
+    def child() -> tuple:
+        refusals = []
+        for call in (
+            lambda: busy.render(8),
+            lambda: busy.strike(1.0),
+            lambda: busy.energy,
+            lambda: busy.threads,
+            lambda: case.process(8),
+            lambda: case.energy,
+        ):
+            try:
+                refusals.append(f"no error: {call()!r}")
+            except RuntimeError as e:
+                refusals.append(str(e))
+        bits = _bits(idle.render(few))
+        held.clear()
+        gc.collect()
+        return refusals, bits
+
+    refusals, bits = _in_a_fork(child)
+    for i, text in enumerate(refusals):
+        what = "case" if i >= 4 else "key"
+        assert text.startswith(
+            f"this {what} was in use on another thread when the process was forked"
+        ), text
+    assert bits == idle_bits, "the idle key in the child"
+    for t in threads:
+        t.join()
+    assert np.array_equal(result["out"], long_render), "the parent's render"
+    assert np.all(np.isfinite(result["mics"]))
+    assert _bits(idle.render(few)) == idle_bits, "the idle key in the parent"
+
+
+@forks
+def test_a_forked_child_refuses_what_was_in_use_and_renders_the_rest() -> None:
+    """The child waited forever for a lock whose holder does not exist there: with a std::mutex
+    every call on the busy key hung."""
+    _run_in_child("fork_during")
+
+
 SCENARIOS = {
     "two_threads": _two_threads,
+    "two_threads_on_threaded_keys": _two_threads_on_threaded_keys,
     "strike_during": _strike_during,
     "getters_during": _getters_during,
     "python_runs_while_a_getter_waits": _python_runs_while_a_getter_waits,
+    "python_runs_during_a_threaded_render": lambda: _python_runs_while_a_getter_waits(3),
+    "fork_idle": _fork_idle,
+    "fork_during": _fork_during,
 }
 
 if __name__ == "__main__":

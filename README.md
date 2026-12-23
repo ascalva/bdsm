@@ -85,6 +85,10 @@ With `--midi` the render lasts at least to the last MIDI event plus the scene's 
 stderr). Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz`
 stores that rate as `fs`.
 
+`--threads N` shares a render's work among N threads (1 by default); the files are the same to
+the bit at every N. A single key has too little work per sample to gain by it: it is for the
+piano. Batch renders that run in several processes at once should leave it at 1.
+
 `pmrender` exits with 2 for a usage error: a bad argument, an output it cannot write, a
 scene or MIDI file that cannot be read or is not valid, or a scene value the engine
 rejects (the message names the field). It exits with 1 when the render holds a NaN or inf
