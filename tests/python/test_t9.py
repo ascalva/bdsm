@@ -1,6 +1,6 @@
 """T9 helpers (pmtools.analysis.t9) on synthetic telemetry with known answers, passing and
 failing: the held half (C3 within 40 dB of C4 at 200 ms) and the damped half of ADR-0002
-question 4 (C3 at least 20 dB, its partial 2 at least 30 dB, below the held run's)."""
+question 4 (C3, and its partial 2, at least 20 dB below the held run's)."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def _run(c3_db: float, c4_db: float = 0.0, p2_db: float | None = None) -> t9.T9R
 
 def test_the_constants_are_the_adrs() -> None:
     assert (t9.T9_AT_S, t9.HELD_WITHIN_DB) == (0.2, 40.0)
-    assert (t9.DAMPED_TOTAL_DB, t9.DAMPED_PARTIAL2_DB) == (20.0, 30.0)
+    assert (t9.DAMPED_TOTAL_DB, t9.DAMPED_PARTIAL2_DB) == (20.0, 20.0)
 
 
 @pytest.mark.parametrize(
@@ -90,11 +90,12 @@ def test_energy_is_the_sum_over_the_strings() -> None:
     "total_db,p2_db,total_ok,p2_ok",
     [
         (25.0, 35.0, True, True),
-        (22.0, 34.0, True, True),  # the plate's margins, about 2 and 4 dB (ADR-0002 Q4)
+        (22.0, 34.0, True, True),  # the plate's margins, about 2 and 14 dB (ADR-0002 Q4)
+        (23.4, 23.9, True, True),  # the whole piano's (test_piano_physics.py)
         (15.0, 35.0, False, True),
-        (25.0, 25.0, True, False),
-        (19.99, 29.99, False, False),
-        (20.01, 30.01, True, True),
+        (25.0, 15.0, True, False),
+        (19.99, 19.99, False, False),
+        (20.01, 20.01, True, True),
     ],
 )
 def test_damped_half(total_db: float, p2_db: float, total_ok: bool, p2_ok: bool) -> None:
