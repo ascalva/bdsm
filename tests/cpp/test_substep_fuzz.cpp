@@ -46,6 +46,17 @@
 // PM_SUBSTEP_FUZZ_SEQUENCES sets the sequence count (default 150), PM_SUBSTEP_FUZZ_SEED the first
 // seed (default 1): sequence i runs seed + i, so a failure's seed reruns it alone, and
 // PM_SUBSTEP_FUZZ_TRACE prints each call.
+//
+// The threaded case (ADR-0003 7.4; the P3 plan, P3.6): the same sequences, the world's hosts stepping in
+// jobs on a test pool of 2 to 8 participants while its mirror and its twins step serially, so every
+// comparison above now holds a job to the serial step's bits. A host binds the pool at its first prepared
+// step after an init(), and stays bound: every configuration call then falls between its jobs, on workers
+// that may still be on their way out of the last one (a third of them held at a claim until the next job
+// or a quiesce()), and each prepare() quiesces them and builds the plan again. Jobs are one sample long,
+// since the sequence compares every step; each at a cap of its own; the known efforts of a bound host, its
+// fast clusters' among them, go through its input log. A host whose topology uses a part twice, which a job
+// refuses and step() takes, is stepped serially until it is configured again. PM_SUBSTEP_FUZZ_SEQUENCES
+// sets its count too (default 100; 20 under ThreadSanitizer).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -67,6 +78,10 @@
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/string_modes.hpp"
+
+#include "test_pool.hpp"
+#include "timed_policies.hpp"
+#include "watchdog.hpp"
 
 // A twin built fresh takes the held state of the group it copies: each string's held flow, its
 // predictor's previous flow and its host-rate record, which the string's attach carries (substep.hpp).
@@ -130,8 +145,11 @@ struct SetSpec {
   bool damped = false;
 };
 
-Cl::Capacity host_cap() {  // room for the host-rate key at K = 1 too (hammers, ports, contacts)
+/// A host's capacity: room for the host-rate key at K = 1 too (hammers, ports, contacts); `participants`: the
+/// most its jobs may run with (the threaded case's world; elsewhere the caller alone).
+Cl::Capacity host_cap(int participants = 1) {
   Cl::Capacity c;
+  c.max_participants = participants;
   c.banks = 6;
   c.strings = kSlots;
   c.ports = 24;
@@ -169,6 +187,7 @@ struct Hook {
 /// key: the components (never initialized again), the clusters and groups (each on an arena of its
 /// own, reset at each init()).
 struct World {
+  int participants = 1;  ///< what its hosts' jobs may run with (host_cap)
   SetSpec spec[kSets];
   pm::StringKeySpec key[kSets];
   int nstr[kSets] = {};  // the unison's strings; fstr[i][nstr[i]] is the spare
@@ -194,7 +213,11 @@ struct World {
     return pm::StringKey<double>::polarized(pm::default_piano_key(100, kFs), 0, 0);
   }
 
-  explicit World(const SetSpec (&s)[kSets]) {
+  /// The hosts leave their executor before their arenas go (members end in reverse order).
+  ~World() {
+    for (Cl& c : host) c.unbind_executor();
+  }
+  explicit World(const SetSpec (&s)[kSets], int job_participants = 1) : participants(job_participants) {
     std::size_t bytes = 64 * pm::Arena::kAlign + (2 * kHosts + 2 * kSets) * Bank::required_bytes(1, 1);
     int all_modes = 0;
     for (int i = 0; i < kSets; ++i) {
@@ -229,7 +252,8 @@ struct World {
       const double hp[1] = {0.37};
       REQUIRE(hstr[h].init(*comp, pm::string_mode_count(hpolar(), kFs), 1, kFs) == Status::ok);
       REQUIRE(pm::configure_cb_string(hstr[h], hpolar(), std::span<const double>(hp, 1)) == Status::ok);
-      host_arena[h] = std::make_unique<pm::HeapArena>(Cl::required_bytes(host_cap()) + 8 * pm::Arena::kAlign);
+      host_arena[h] =
+          std::make_unique<pm::HeapArena>(Cl::required_bytes(host_cap(participants)) + 8 * pm::Arena::kAlign);
       host[h].set_string_commit_hook(&Hook::run, &hook[h]);
     }
     for (int i = 0; i < kSets; ++i) {
@@ -312,7 +336,21 @@ struct Stats {
   long foreign = 0, attaches = 0, carried = 0;  // lists not the host's own; attaches checked, carrying
   long again = 0, full = 0, forgot = 0;  // attaches refused: a string listed, no room; states forgotten
   double t3 = 0.0, k1_dev = 0.0;
+  // The threaded case: the hosts' jobs, the bindings, the steps of hosts no job can run, and the pool's.
+  long jobs = 0;             ///< jobs of one sample
+  long binds = 0;            ///< hosts bound to the pool
+  long rebuilt = 0;          ///< prepare() calls of a bound host that built its plan again
+  long serial_steps = 0;     ///< steps of a host whose topology a job refuses (a part used twice)
+  long staged = 0;           ///< known efforts staged for a job
+  long worker_jobs = 0;      ///< jobs the workers entered
+  long worker_units = 0;     ///< units they ran
+  long straggles = 0;        ///< claims held until the next job or a quiesce()
+  long straggler_units = 0;  ///< units run after such a hold: must stay 0
 };
+
+/// The threaded case's pool: the hooked spin policy, whose switch points the seeded controls act at.
+using JobWait = pmtest::pool::HookedSpinWait;
+using JobPool = pmtest::pool::TestPool<JobWait>;
 
 std::vector<double> audit_of(const pm::ClusterAudit& a) {
   return {a.dissipated,
@@ -414,6 +452,14 @@ struct Fuzz {
   int nsets = kSets;  // the sets in use (the others' groups are never initialized)
   Rng rng;
   std::uint64_t seed;
+  /// The threaded case: the pool the world's hosts run their jobs on (null: they step serially), its
+  /// participants, the jobs' own draws (so that a seed's sequence is the serial case's), the blocks opened,
+  /// and the watchdog that reports the pool if a job hangs. Declared before the world, which leaves it first.
+  std::unique_ptr<JobPool> pool;
+  int participants = 1;
+  Rng job_rng{0};
+  std::uint64_t block = 0;
+  std::unique_ptr<pmtest::Watchdog> watchdog;
   std::unique_ptr<World> real, mirror;
   HostM hm[kHosts];
   FastM fm[kSets];
@@ -466,9 +512,21 @@ struct Fuzz {
   const char* what = "";
   bool trace = std::getenv("PM_SUBSTEP_FUZZ_TRACE") != nullptr;
 
-  Fuzz(std::uint64_t s, Stats& stats, bool numbered_anew = false)
-      : rng{s * 0x2545f4914f6cdd1dULL + 1}, seed(s), st(stats) {
+  /// A sequence of seed s, its counts added to `stats`; numbered_anew: `renumber`; job_participants above 1:
+  /// the world's hosts step in jobs on a pool of that many (the threaded case).
+  Fuzz(std::uint64_t s, Stats& stats, bool numbered_anew = false, int job_participants = 1)
+      : rng{s * 0x2545f4914f6cdd1dULL + 1}, seed(s), participants(job_participants), st(stats) {
     renumber = numbered_anew;
+    if (participants > 1) {
+      job_rng.s = s * 0x9e3779b97f4a7c15ULL + 7;
+      JobPool::Options o;
+      o.workers = participants - 1;
+      o.controls = pmtest::pool::all_controls(s * 7919 + 3);
+      o.controls.straggle = 0.33;
+      pool = std::make_unique<JobPool>(o);
+      watchdog = std::make_unique<pmtest::Watchdog>("the threaded configuration fuzz",
+                                                    [this](std::FILE* f) { pool->dump(f); });
+    }
     for (SetSpec& p : spec) {
       static const int notes[] = {84, 89, 96, 100};
       p.note = notes[rng.below(4)];
@@ -479,7 +537,7 @@ struct Fuzz {
     }
     hosts = 2 + rng.below(2);
     nsets = 1 + rng.below(kSets);
-    real = std::make_unique<World>(spec);
+    real = std::make_unique<World>(spec, participants);
     mirror = std::make_unique<World>(spec);
     for (int h = 0; h < kHosts; ++h) canon_board[h][0] = canon_board[h][1] = canon_hstr[h] = true;
     for (int f = 0; f < kSets; ++f) {
@@ -487,6 +545,19 @@ struct Fuzz {
       for (bool& b : canon_fstr[f]) b = true;
     }
   }
+
+  /// The pool's counts, once no worker is in a job.
+  ~Fuzz() {
+    if (pool == nullptr) return;
+    pool->quiesce();
+    using pmtest::pool::Counts;
+    st.worker_jobs += static_cast<long>(pool->workers_sum(&Counts::jobs));
+    st.worker_units += static_cast<long>(pool->workers_sum(&Counts::units));
+    st.straggles += static_cast<long>(pool->workers_sum(&Counts::straggles));
+    st.straggler_units += static_cast<long>(pool->workers_sum(&Counts::straggler_units));
+  }
+  Fuzz(const Fuzz&) = delete;
+  Fuzz& operator=(const Fuzz&) = delete;
 
   bool expect(bool ok, const std::string& msg) {
     if (!ok && fail.empty())
@@ -506,11 +577,12 @@ struct Fuzz {
 
   void host_init(int h, bool bad) {
     what = bad ? "host init(), a bad capacity" : "host init()";
-    Cl::Capacity cap = host_cap();
-    if (bad) cap.banks = -1;
     Status r[2];
     int i = 0;
     for (World* w : {real.get(), mirror.get()}) {
+      Cl::Capacity cap = host_cap(w->participants);
+      if (bad) cap.banks = -1;
+      w->host[h].quiesce();  // a bound host's arena: no worker may still read what was carved from it
       w->host_arena[h]->reset();
       r[i++] = w->host[h].init(*w->host_arena[h], cap, kFs);
       w->hook[h] = Hook{};
@@ -879,7 +951,13 @@ struct Fuzz {
     const bool again = real->host[h].prepared() && twin[h].w;  // the same configuration prepared again
     const bool own = own_lists(h);
     const std::vector<double> before = config_of(*real);
-    const Status r = real->host[h].prepare();
+    const bool bound = real->host[h].executor_bound();
+    Status r = real->host[h].prepare();
+    if (bound && r == Status::invalid_argument) {  // perhaps only as bound: a part used twice
+      real->host[h].unbind_executor();
+      r = real->host[h].prepare();
+    }
+    if (bound && r == Status::ok) ++st.rebuilt;
     expect(documented(r, {Status::ok, Status::not_ready, Status::invalid_argument, Status::unstable}),
            "prepare()'s status");
     if (hm[h].init && !own) {
@@ -1692,8 +1770,8 @@ struct Fuzz {
         if (rng.chance(0.05) && hm[h].strings > 0) effort(h);
         e0[h] = real->host[h].energy();
       }
-      for (World* w : {real.get(), mirror.get()})
-        for (Cl& c : w->host) c.step<true>();
+      step_world();
+      for (Cl& c : mirror->host) c.step<true>();
       for (int h = 0; h < kHosts; ++h) {
         if (twin[h].w) twin[h].w->host[h].step<true>();
         if (twin[h].k1) twin[h].k1->host[h].step<true>();
@@ -1758,16 +1836,60 @@ struct Fuzz {
       }
     }
   }
+  /// The world's hosts, one sample each: serially, or as jobs of one block of the pool (the file comment). A
+  /// host that another host holds as a group's fast cluster is stepped by it alone: step() does nothing
+  /// there.
+  void step_world() {
+    if (pool != nullptr) expect(pool->begin_block(++block, participants) == Status::ok, "begin_block()");
+    for (Cl& c : real->host) {
+      if (pool == nullptr || !c.initialized() || c.owned_by_host() || !(c.executor_bound() || bind(c))) {
+        c.step<true>();
+        continue;
+      }
+      expect(c.run_job<true>(1, 1 + job_rng.below(participants)) == Status::ok, "a job was refused");
+      expect(c.last_job_fault() == Status::ok && c.staged_inputs() == 0, "a job faulted or left inputs");
+      ++st.jobs;
+    }
+    if (pool == nullptr) return;
+    pool->end_block();
+    watchdog->tick();
+  }
+  /// Binds a prepared host to the pool. False where it is not prepared yet, or where its topology uses a part
+  /// twice (refused: a job shares the parts out).
+  bool bind(Cl& c) {
+    if (!c.prepared()) return false;
+    const Status r = c.bind_executor<JobWait>(*pool);
+    if (r == Status::invalid_argument) {
+      ++st.serial_steps;
+      return false;
+    }
+    if (expect(r == Status::ok, "bind_executor()")) ++st.binds;
+    return r == Status::ok;
+  }
+  /// A known effort for host h's next step on one of its strings and, on a key's, now and then on its hammer:
+  /// per-step calls, and for a bound host of the threaded world its input log.
   void effort(int h) {
     const int s = rng.below(hm[h].strings);
     const int set = hm[h].slot_set[static_cast<std::size_t>(s)];
     const int port = set == kNone ? 0 : rng.below(3);
     const double e = rng.uniform(-0.05, 0.05);
-    for (World* w : {real.get(), mirror.get(), twin[h].w.get(), twin[h].k1.get()})
+    Cl& c = real->host[h];
+    const bool log = c.executor_bound();
+    if (log) {
+      expect(c.stage_string_effort(0, s, port, e) == Status::ok, "staging an effort");
+      ++st.staged;
+    }
+    for (World* w : {log ? nullptr : real.get(), mirror.get(), twin[h].w.get(), twin[h].k1.get()})
       if (w != nullptr) w->host[h].external_string_effort(s, port, e);
     if (set == kNone || gm[set].fast < 0 || !rng.chance(0.5)) return;
     const int f = gm[set].fast;
-    for (World* w : {real.get(), mirror.get(), twin[h].w.get()})
+    if (log) {
+      const auto g = std::find(hm[h].groups.begin(), hm[h].groups.end(), set) - hm[h].groups.begin();
+      expect(c.stage_fast_bank_effort(static_cast<int>(g), 0, 0, 0, -e) == Status::ok,
+             "staging an effort on a fast cluster");
+      ++st.staged;
+    }
+    for (World* w : {log ? nullptr : real.get(), mirror.get(), twin[h].w.get()})
       if (w != nullptr) w->fast[f].external_bank_effort(0, 0, -e);
     if (twin[h].k1) twin[h].k1->host[h].external_bank_effort(twin[h].k1_hammer[f], 0, -e);
   }
@@ -1884,14 +2006,16 @@ struct Fuzz {
   }
 };
 
-/// Run the sequences of the given seeds (renumber: fast clusters numbered anew now and then), print
-/// the totals and return the failures (each failure's seed reruns it alone: PM_SUBSTEP_FUZZ_SEED with
-/// PM_SUBSTEP_FUZZ_SEQUENCES=1, and PM_SUBSTEP_FUZZ_RENUMBER=1 for the renumbered case's).
-std::vector<std::string> run_seeds(const std::vector<std::uint64_t>& seeds, Stats& st,
-                                   bool renumber = false) {
+/// Run the sequences of the given seeds (renumber: fast clusters numbered anew now and then; max_p above 1:
+/// the threaded case, a pool of 2 to max_p participants in turn), print the totals and return the failures
+/// (each failure's seed reruns it alone: PM_SUBSTEP_FUZZ_SEED with PM_SUBSTEP_FUZZ_SEQUENCES=1, and
+/// PM_SUBSTEP_FUZZ_RENUMBER=1 for the renumbered case's).
+std::vector<std::string> run_seeds(const std::vector<std::uint64_t>& seeds, Stats& st, bool renumber = false,
+                                   int max_p = 1) {
   std::vector<std::string> fails;
   for (std::uint64_t seed : seeds) {
-    Fuzz z(seed, st, renumber);
+    Fuzz z(seed, st, renumber,
+           max_p > 1 ? 2 + static_cast<int>(seed % static_cast<std::uint64_t>(max_p - 1)) : 1);
     z.run(90);
     if (!z.fail.empty()) fails.push_back(z.fail);
   }
@@ -1904,6 +2028,15 @@ std::vector<std::string> run_seeds(const std::vector<std::uint64_t>& seeds, Stat
       st.sequences, st.ops, st.accepted, st.refused, st.steps, st.prepare_ok, st.prepare_refused, st.foreign,
       st.clean, st.attaches, st.carried, st.again, st.full, st.forgot, st.twins, st.retaken, st.twin_steps,
       st.k1, st.k1_steps, st.k1_dev, st.t3, fails.size());
+  if (max_p > 1)
+    std::printf(
+        "  in jobs at P = 2 to %d: %ld jobs, %ld bindings, %ld plans built again on a bound host, %ld "
+        "efforts "
+        "staged, %ld steps of a host no job takes; the workers entered %ld jobs and ran %ld units, %ld "
+        "claims "
+        "held (%ld units after one)\n",
+        max_p, st.jobs, st.binds, st.rebuilt, st.staged, st.serial_steps, st.worker_jobs, st.worker_units,
+        st.straggles, st.straggler_units);
   for (std::size_t i = 0; i < fails.size() && i < 8; ++i) {
     INFO(fails[i]);
     CHECK(false);
@@ -1967,4 +2100,29 @@ TEST_CASE("Sub-stepping configuration fuzz: the regression seeds", "[substep][fu
   CHECK(st.foreign > 0);
   CHECK(st.again > 0);
   CHECK(st.full > 0);
+}
+
+// Claim: the hosts stepped in jobs on a test pool's threads keep every property above: the mirror's and the
+// fresh twins' bits at every step, T3's balance, the documented statuses of every configuration call made on
+// a bound cluster, whose prepare() quiesces the pool (a third of the workers' claims held until then or until
+// the next job) and builds the plan again; no race (ThreadSanitizer, in the tsan label), no hang (the
+// watchdog), and no unit run by a worker held at a claim of an earlier job. Method: the sequences of the
+// first case from seeds of their own, a pool of 2 to max_spin_p participants in turn. Exact bits.
+TEST_CASE("Sub-stepping configuration fuzz: the hosts stepped in jobs on threads",
+          "[substep][fuzz][config][job][tsan]") {
+  const int max_p = pmtest::pool::max_spin_p();
+  if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  const int count = env_int("PM_SUBSTEP_FUZZ_SEQUENCES", pmtest::pool::kTsan ? 20 : 100);
+  const auto first = static_cast<std::uint64_t>(env_int("PM_SUBSTEP_FUZZ_SEED", 3000001));
+  std::vector<std::uint64_t> seeds;
+  for (int i = 0; i < count; ++i) seeds.push_back(first + static_cast<std::uint64_t>(i));
+  Stats st;
+  CHECK(run_seeds(seeds, st, false, max_p).empty());
+  CHECK(st.straggler_units == 0);
+  if (count < 20) return;
+  CHECK(st.jobs > 0);
+  CHECK(st.rebuilt > 0);
+  CHECK(st.staged > 0);
+  CHECK(st.straggles > 0);
+  CHECK(st.worker_units > 0);
 }
