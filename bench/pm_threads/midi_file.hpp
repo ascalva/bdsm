@@ -3,8 +3,9 @@
 // OBJECT:    read_midi_file(), the reader of the performances a load plays from a file: those of the
 //            performance test T19 (tests/python/data/t19_typical.mid and t19_dense.mid, made by
 //            pmtools.render.t19).
-// INVARIANT: it reads what it understands or nothing: a file that is not there, is cut short or holds
-//            something this reader leaves out (a second tempo, SMPTE time) gives no message at all.
+// INVARIANT: it reads what it understands or nothing: a file that is not there, is cut short, breaks the
+//            format's rules or holds something this reader leaves out (a second tempo, SMPTE time, tracks
+//            that follow each other: format 2) gives no message at all.
 // ENFORCED:  review; a load whose file gives no message does not build, and the runner names it.
 // SEE:       loads.hpp (PianoLoad, its one user); tools/pmtools/render/midi.py (the project's full reader).
 //
@@ -41,6 +42,13 @@ struct MidiBytes {
     if (at >= data.size()) ok = false;
     return ok ? data[at++] : 0U;
   }
+  /// n bytes passed over.
+  void skip(std::size_t n) {
+    if (!ok || n > data.size() - at)
+      ok = false;
+    else
+      at += n;
+  }
   /// An unsigned number of `n` bytes, the highest first.
   std::uint32_t number(int n) {
     std::uint32_t v = 0;
@@ -74,9 +82,10 @@ struct MidiBytes {
   };
   std::vector<AtTick> found;
   std::uint32_t tempo_us = 500'000;  // a quarter note's length where the file says nothing: 120 a minute
+  bool tempo_said = false;
   MidiBytes in{data};
   if (in.number(4) != 0x4D546864U || in.number(4) != 6) return {};  // "MThd", its six bytes
-  in.number(2);                                                     // the format: tracks play together
+  if (in.number(2) > 1) return {};                                  // 0 or 1: the tracks play together
   const std::uint32_t tracks = in.number(2);
   const std::uint32_t per_quarter = in.number(2);
   if (per_quarter == 0 || (per_quarter & 0x8000U) != 0) return {};  // the latter: SMPTE time
@@ -93,15 +102,16 @@ struct MidiBytes {
         const std::uint32_t type = in.byte();
         const std::uint32_t n = in.variable();
         if (type == 0x51U && n == 3) {
-          if (tick != 0) return {};
+          if (tick != 0 || tempo_said) return {};
           tempo_us = in.number(3);
+          tempo_said = true;
         } else {
-          in.at += n;
+          in.skip(n);
         }
         continue;
       }
       if (b == 0xF0U || b == 0xF7U) {  // system exclusive: its length, its bytes
-        in.at += in.variable();
+        in.skip(in.variable());
         continue;
       }
       if ((b & 0x80U) != 0) {
@@ -111,11 +121,14 @@ struct MidiBytes {
       if (status < 0x80U || status >= 0xF0U) return {};
       const bool two = (status & 0xE0U) == 0xC0U;  // a program change or channel pressure: one data byte
       AtTick e{tick, {}};
+      const std::uint32_t second = two ? 0U : in.byte();
+      if (b > 0x7FU || second > 0x7FU) return {};  // a data byte has seven bits
       e.message.bytes[0] = static_cast<std::uint8_t>(status);
       e.message.bytes[1] = static_cast<std::uint8_t>(b);
-      e.message.bytes[2] = two ? std::uint8_t{0} : static_cast<std::uint8_t>(in.byte());
+      e.message.bytes[2] = static_cast<std::uint8_t>(second);
       found.push_back(e);
     }
+    if (in.at != end) return {};  // the last event ran past its track
   }
   if (!in.ok) return {};
   // Tracks are read one after another; what they hold at one tick stays in their order.

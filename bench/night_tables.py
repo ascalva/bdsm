@@ -184,8 +184,8 @@ def cells(
 
 
 def per_sample(run: dict, blocks: str) -> list[float] | None:
-    """The median of a run's blocks ("block") or of those of its attacks, the first 8 ms from a
-    strike on ("attack"; None for a run without one), over their 128 samples."""
+    """The median of a run's blocks ("block") or of those of its attacks, the one with a strike and
+    the two behind it ("attack"; None for a run without one), over their 128 samples."""
     q = run.get(f"{blocks}_us")
     return [q[0] / 128] if q is not None else None
 
@@ -257,7 +257,7 @@ def worst(rows: list[dict], part: str) -> None:
         f"\n### {part}: {len(rows)} runs; a block of 128 samples as a share of its 2.67 ms, %\n\n"
         "p50 and p99: each run's own, the median of the rounds and their range. p99.9: the worst "
         "run's. longest and over: of every block of every run. An attack: the block with a strike "
-        "and the two behind it, 8 ms.\n"
+        "and the two behind it.\n"
     )
     head = ["load", "P", "workgroup", "blocks", "p50", "p99", "p99.9", "longest", "over the period"]
     head += ["cores", "MHz", "in one group, %", "on efficiency cores, %", "1-minute load"]

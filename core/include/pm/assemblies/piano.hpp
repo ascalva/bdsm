@@ -330,10 +330,9 @@ class Piano {
   /// a row, a row invalid_field(PianoString) refuses), and the first failure of a part otherwise; every
   /// failure leaves the piano not ready(). After it the piano is at rest at sample 0: hammers at the catch
   /// distance, keys and pedals up, every damper on its strings. It steps serially: an executor bound before
-  /// is let go.
+  /// is let go, whatever the call returns.
   Status init(Arena& arena, const PianoSpec& spec, const PianoStringTable& strings) noexcept {
-    ready_ = false;
-    unbind_executor();  // before any part is carved again: its workers may still look at the last job
+    give_up();
     if (StandinBoard::required_bytes(spec.board) == 0) return Status::invalid_argument;
     if (const Status s = standin_.init(arena, spec.board); s != Status::ok) return s;
     const BoardDescription d = heard(standin_.description());
@@ -345,7 +344,7 @@ class Piano {
   /// The same with the table of the stiff-string formulas, which lives in heap memory of its own for the
   /// length of the call.
   Status init(Arena& arena, const PianoSpec& spec) noexcept {
-    ready_ = false;
+    give_up();
     if (pm::invalid_field(spec) != nullptr) return Status::invalid_argument;
     HeapArena table_arena(PianoStringTable::required_bytes(spec));
     PianoStringTable strings;
@@ -372,6 +371,7 @@ class Piano {
           for (int s = 0; s < n; ++s) out[s] = 0.0f;
       return;
     }
+    if (executor_bound()) jobs_.status = Status::ok;  // render() notes a job refused in any stretch
     Player<Audit> player{this, {out0, out1}, tel};
     control_.process(events, count, n, player);
   }
@@ -448,7 +448,8 @@ class Piano {
   }
   /// How many that is.
   [[nodiscard]] int job_participants() const noexcept { return jobs_.participants; }
-  /// The last stretch of samples through jobs: ok, or why a job was refused; its samples then ran serially.
+  /// The last process() call with an executor bound: ok, or why the last refused job of it was refused; its
+  /// samples ran serially.
   [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
   // =========================================================================================================
@@ -737,6 +738,14 @@ class Piano {
     return Status::ok;
   }
 
+  /// What every init() does before anything else: the piano is not ready, and no executor is bound to it. The
+  /// executor's workers may still look at the last job, so this waits for them, and only then may a part be
+  /// carved again, or the arena of the last init() go.
+  void give_up() noexcept {
+    ready_ = false;
+    unbind_executor();
+    jobs_ = AssemblyJobs{};
+  }
   /// Every part again, in the arena (init()). `d` is the board as the channels hear it (heard()), its arrays
   /// in the same arena.
   Status build(Arena& arena, const PianoSpec& spec, const PianoStringTable& table,
@@ -749,7 +758,6 @@ class Piano {
     for (bool& h : held_) h = false;
     for (double& p : pedal_) p = 0.0;
     for (Key& key : keys_) key = Key{};
-    jobs_ = AssemblyJobs{};
     captures_ = Captures{};
     const double fs = spec.fs;
     const Sizes z = sizes_of(spec, table);
@@ -1174,7 +1182,9 @@ class Piano {
       hooks_.tel = tel;
       hooks_.mix = mix;
       hooks_.offset = offset;
+      const Status earlier = jobs_.status;  // the call's stretches before this one, which run_jobs forgets
       s = run_jobs<Audit>(cluster_, hooks_, count, jobs_);  // all of them, unless a job was refused
+      if (jobs_.status == Status::ok) jobs_.status = earlier;
     }
     for (; s < count; ++s) {
       [[maybe_unused]] double e0 = 0.0;
@@ -1344,12 +1354,12 @@ class Piano {
   // Samples through jobs (the overview's "Through jobs")
   // =========================================================================================================
 
-  /// What the stepping thread keeps of a sample for after the job, on sharing granules of its own: another
-  /// thread reads the last sample's rows while this one writes the next's.
+  /// What the stepping thread keeps of a sample for after the job. On sharing granules of its own, apart from
+  /// all that the thread of the output unit touches meanwhile.
   struct alignas(rt::kSharingGranule) ClusterCapture {
     double e0 = 0.0;       ///< with Audit: the cluster's stored energy before the step [J]
     double e1 = 0.0;       ///< with Audit, or where it is recorded: and after the catches [J]
-    double caught = 0.0;   ///< with Audit: what the catches took [J]
+    double caught = 0.0;   ///< what the catches took [J]
     ClusterAudit audit{};  ///< with Audit: the step's audit
   };
   /// What the trailing unit keeps of it, for the same reader.
@@ -1393,7 +1403,6 @@ class Piano {
     double (*mix)[kControlPeriod] = nullptr;  ///< the stretch's mix, a row per channel
     int offset = 0;                           ///< where the stretch begins in the call's buffers
     int base = 0;                             ///< where the job begins in the stretch
-    double caught = 0.0;                      ///< what this sample's catches took [J]
 
     template <bool Audit>
     void at_sample_begin(int s) noexcept PM_NONBLOCKING {
@@ -1402,7 +1411,7 @@ class Piano {
     }
     template <bool Audit>
     void after_tail(int s) noexcept PM_NONBLOCKING {
-      caught = piano->catch_hammers(base + s);
+      piano->captures_.cluster[static_cast<std::size_t>(s)].caught = piano->catch_hammers(base + s);
     }
     template <bool Audit>
     void at_sample_end(int s) noexcept PM_NONBLOCKING {
@@ -1424,10 +1433,7 @@ class Piano {
   void capture_sample(const JobHooks& h, int s) noexcept PM_NONBLOCKING {
     ClusterCapture& c = captures_.cluster[static_cast<std::size_t>(s)];
     if (Audit || (h.tel != nullptr && h.tel->energy != nullptr)) c.e1 = cluster_.energy();
-    if constexpr (Audit) {
-      c.caught = h.caught;
-      c.audit = cluster_.last_audit();
-    }
+    if constexpr (Audit) c.audit = cluster_.last_audit();
     if (tail_.ready()) {
       const std::span<const double> u = board_.board().element_drive_row();
       const std::span<double> row = captures_.drives.row(s);

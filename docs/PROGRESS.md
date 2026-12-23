@@ -468,6 +468,52 @@ test).
 **What is left of a piano at rest.** 48 of the 88 keys are sub-stepped, and their strings' idle step, not their
 hammers, is most of the whole piano's time. That step can be made smaller exactly, too, by the same bound: next, on a
 branch of its own.
+### The piano through jobs, for the thread benchmark only (ADR-0003 4.3, 9.1) — on `m3/piano-jobs`
+
+What the real piano costs on 1 to 8 threads. Until now only stand-ins could say (P3.6's 14.3 us a sample at four threads
+is a scene without sub-stepped keys). Your order of 2026-12-22 puts P1.2 to P1.4 before the piano runs on the parallel
+step, so the job path is off by default and nobody plays on it: `pmrender` and the plug-in step serially. That the
+benchmark, and only it, may already use it was decided on 2026-12-23 by the review session, as a minor change under
+your permission of that day; ADR-0003 9.1 has the line.
+
+**What.** `PianoSpec::max_participants` (0, the default: no job path, and no memory for one) and
+`PianoSpec::board_ranges`; `Piano::bind_executor<Wait>()`. A stretch of samples between two ticks or events then runs as
+one job of the cluster, in schedule S1. The piano's own work around a step stands in the job's hooks: the catches run on
+the thread that steps, and the network and the microphones in the job's trailing output unit, on what that thread
+copied. Each is the function that the serial loop calls. `pmrender`, `pmcore`, the scene format and the plug-in do not
+know of it.
+
+**Tests** (`tests/cpp/test_piano_jobs.cpp`, 12 cases). Two pianos play one dense performance (loud chord, both pedals,
+strikes on a hammer in flight, all sound off, a silent key) in calls of 1 to 97 samples; one has no job path and steps
+serially, the other runs through jobs. After every call their outputs, recordings, states and energy books are the same
+bits: on one thread through four executors, one of 64 participants among them, on 2 to 8 threads with every disturbance
+of the test pool, with waits that park, in float and in double, with the board whole and split; all 88 keys on four
+threads. No call allocates on any thread, or frees on a worker's. Also the refusals of a binding, a piano whose `init()`
+failed or refused its spec, an executor that refuses single jobs, the spec's bounds and its memory. Fifteen planted
+defects are caught, among them the microphones on the board as it is now instead of on the copies, the energy read
+before the catches, the network driven by the sample before, a call's second job writing where the first one did, and
+the output unit run from its last sample to its first.
+
+*An independent check* compared 5,488 outputs, recordings, states and books of 140 random scenes on one thread and 393
+of 10 scenes under ThreadSanitizer, and found no bit that differed and no race. It found one real defect: an `init()`
+that refused its spec left the piano not ready but still bound to its executor, which a worker late in the last job
+could outlive the arena with. Now every `init()` first lets go of the executor. And three small ones: the old cap
+survived such an `init()`; a job refused in the middle of a `process()` call was hidden by the call's next job; and the
+stepping thread wrote a value of each sample beside fields that the output unit was reading. All are fixed, each but the
+last with a test that fails without its fix.
+
+*The serial piano did not change.* A performance in double and in float, a bare piano and all 88 keys, hashed with their
+recordings and books, against the tree before (9f0bd14): the same digests. With `max_participants` 0 it asks its arena
+for the same bytes and takes the same at 44.1, 48, 88.2 and 96 kHz, in float and in double, with and without the network,
+the case and the pickups (5.41 MB at 48 kHz in double); the object itself is 192 bytes larger, for the binding.
+
+**The runner** (`bench/pm_threads`): `piano:rest`, `:ring` (eight keys struck once, every string free under the pedal),
+`:chord` (those eight at velocity 127, ten times a second), `:pedal` (61 dampers, all that no played key holds up, moving
+at every tick), `:all` (88 keys at once), and with `--midi FOLDER` T19's two performances, `:typical` and `:dense`;
+`piano_whole:` leaves the board in one piece. An attack, the block with a strike and the two behind it, has its own
+rows, as a time a sample and as a share of the period. `bench/night.sh` measures them in four parts of its own.
+
+**Measured:** not yet. The measurement night is the one from 23 to 24 December (P1.5); its numbers come with P1.5's entry.
 
 ### A7, first half: the piano from Python and `pmrender`, and its first renders (ADR-0002 8.4) — on `m3/a7-render` (PR #40)
 
@@ -2365,7 +2411,7 @@ c5b41b1 changes tests only.
   cluster type.
 - Renders: none (P3.1 adds no sound).
 
-### The dense solver's own tests, and three repairs in the analysis tools (left by documentation pass 2) — on `m3/p1-5` (PR #42)
+### The dense solver's own tests, and three repairs in the analysis tools (left by documentation pass 2) — on `m3/p1-5` (PR #43)
 
 `core/include/pm/la/dense.hpp` solves the small linear systems of the engine: the bridge with its strings, rigid joints, several felt contacts at
 once. Until now only the tests of those parts held it. **`tests/cpp/test_dense.cpp`**, 7 cases:
@@ -2383,7 +2429,7 @@ largest; the case for it is in).
 a sine to its level); `board_standin.py` refuses a bridge with fewer than two keys, as the C++ `validate()` does, where it raised an IndexError or
 gave NaN; `build_board` takes the high band's resistance from `high_band_resistance()`, which nothing called.
 
-**Evidence**: ctest 979 of 979, pytest 752 passed and 5 skipped (with the piano of A5 merged in). No code of the core changes, so no benchmark.
+**Evidence**: ctest 980 of 980, pytest 911 passed and 5 skipped (507baa3, `main` at f335858 merged in). No code of the core changes, so no benchmark.
 
 **Open**: `Modes.freq_hz` of `board_standin.py` is the undamped frequency where the engine takes it for the damped one (0.087 cent). Mending it
 changes the reference's numbers, so it waits for the full board.
@@ -4376,7 +4422,7 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
 
 Renders: none (the range form adds no sound).
 
-### P1.5: P3's measurement night, its script and tables (ADR-0003 7.5; the P1 plan, P3's "After P3") — on `m3/p1-5` (PR #42)
+### P1.5: P3's measurement night, its script and tables (ADR-0003 7.5; the P1 plan, P3's "After P3") — on `m3/p1-5` (PR #43)
 
 ADR-0003 7.5 takes its numbers of record while the machine has nothing else to do. This step is the session for the engine as P3 leaves it,
 before P4 (P3's plan, question 7); the night itself waits for its date, and its numbers come into this entry with the next PR. Of P1.5's list
