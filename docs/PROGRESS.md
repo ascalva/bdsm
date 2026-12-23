@@ -374,6 +374,34 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### A string's end at its level (ADR-0004's question 9) — on `m3/string-end-level`, into `m3/piano-data`
+
+A string gives its energy to the bridge through its end. The end's motion is known once a sample, and that made every
+partial's loss to the bridge too small, more so the higher it is: by 6% at 6.6 kHz and 28% at 15 kHz, at 48 kHz. ADR-0004's
+question 9 (approved 2026-12-07) takes the error back with one factor per partial, x / sin x with x = pi f / fs, on the
+weight with which the partial works on the end. It is in now, for the piano and for the single keys
+(`bridge_end_level`, `string_modes.hpp`). The highest partials of the treble die away faster by that much, as far as the
+bridge is what takes their energy. It costs nothing while playing.
+
+*Made exact on the way* (decided 2026-12-23 under the owner's permission of that day): the rate in x is the bridge's, also
+for a key in small steps.
+
+| Loss of a C7 string to a bridge that is a plain resistance, over what the string's equations say | 2.1 kHz | 6.6 kHz | 15 kHz |
+| --- | --- | --- | --- |
+| before, at 48 kHz, one step a sample and four | 0.994 | 0.940 | 0.718 |
+| now, the same | 1.00001 | 1.00000 | 0.99999 |
+
+**Tests:** `test_string_key.cpp`, "a string gives its bridge what the string's equations say, in small steps too" (44.1, 48
+and 96 kHz; bounds 1e-4). The force that a blow sends to a bridge that holds still comes nearer to the string's as well
+(0.20% of its rms off at C4, before 0.26%; C8 4.7% and 5.8%). Beyond 0.36 of the rate, 16 kHz at 44.1 kHz, the factor stays
+as it is there: at 8 kHz the top keys, with one or two partials, would be left without mass at their end.
+
+**What it changes elsewhere:** the solver's passes for keys in small steps converge a little more slowly. Blows of 1 to 7 m/s
+need four solves at most, as before. Of six keys thrown at one stretch of bridge at 20 to 100 m/s, a test's scene, 5 of
+160,000 steps now miss the last pass's 1e-9 of the force, by up to 5.8 times. T3 allows one in 10,000 there, by less than
+ten times (ADR-0002 9.4, approved under the owner's permission of 2026-12-23 for minor changes), until ADR-0016's step, which
+has no passes. The sub-step table and three of its numbers (`test_substep.py`) are taken again with the piano's new data.
+
 ### A7, second half: DESIGN.md's T3, T6, T7 and T9 on the whole piano (ADR-0002 8.4, 9.6) — on `m3/a7-tests` (PR #41)
 
 The acceptance tests that one key passes, asked again of the instrument, and T9, which needs two keys. (T5, no
