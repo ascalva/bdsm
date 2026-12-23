@@ -323,14 +323,16 @@ So our piano is too bright. In the bass the difference rests on three partials. 
 happens to meet a tone of our board at 132 Hz. If that tone lay a tenth higher or lower, the partial could be 15 dB
 softer. Eleven notes therefore cannot tell whether our bass as a whole is too strong.
 
-What takes the high notes away in the real piano we do not know yet. It is not the place of the microphones, because
-our omnis 2 m away differ from the recording just as much. Nor is it the ribs alone. Beside its own middle, ADR-0010's
-board with ribs has 3 to 7 dB less treble than our smooth plate 2.5 m away, but 2 to 6 dB more at 25 cm, where the
-microphones of the recording were. That the bridge gives way under a string changes 1.5 dB at most. Our model leaves
-out what lies between the board and a microphone above it, the iron frame, the dampers and the strings, which scatter
-and swallow short waves. The wood may lose more at high frequencies than our 2 %, and rim and lid more than our 7 % at
-each bounce. All of these are data. When they get better, the filters are computed again and the program stays as it
-is.
+What takes the high notes away in the real piano we know only in part. One part shows in the strings. From 3.2 to 4.8
+kHz our partials die so much faster than the recorded ones that our bridge must take two to three times as much from
+the strings as the real one does. A bridge that moves less gives less to the air as well, here 3 to 5 dB. The place of
+the microphones is not a reason, because our omnis 2 m away differ from the recording just as much. Nor are the ribs
+by themselves. Beside its own middle, ADR-0010's board with ribs has 3 to 7 dB less treble than our smooth plate 2.5 m
+away, but 2 to 6 dB more at 25 cm, where the microphones of the recording were. That the bridge gives way under a
+string changes 1.5 dB at most. Our model leaves out what lies between the board and a microphone above it, the iron
+frame, the dampers and the strings, which scatter and swallow short waves. The wood may lose more at high frequencies
+than our 2 %, and rim and lid more than our 7 % at each bounce. All of these are data. When they get better, the
+filters are computed again and the program stays as it is.
 
 ## 4. The form in the running program
 
@@ -723,10 +725,10 @@ Four points are still open.
 2. The outline of the piano is still a box with a flat, smooth board. M10 brings the real shape. Nor is there an iron
    frame over the board. A rough test, with a solid sheet along the border and four struts, changed levels between 250
    Hz and 1 kHz by 1 to 7 dB, and the effect of the lid on them as much. A real frame has holes and will do less.
-3. Beside one recorded grand our microphones hear about 10 dB too much above 2 kHz, and we do not know yet why (3.6).
-   There are also published measurements of a grand piano's directivity and of levels close to the strings [2] [8]
-   [9], but none that gives the force at the bridge as well. A real instrument with microphones at measured places
-   would settle most of this.
+3. Beside one recorded grand our microphones hear about 10 dB too much above 2 kHz, and we can explain only a part of
+   it (3.6). There are also published measurements of a grand piano's directivity and of levels close to the strings
+   [2] [8] [9], but none that gives the force at the bridge as well. A real instrument with microphones at measured
+   places would settle most of this.
 4. The strings' forces come from the engine's step. Their upper partials fall short by 0.4 dB at 8 kHz and 1.7 dB at
    16 kHz until ADR-0004's question 9 is built.
 
