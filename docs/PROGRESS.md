@@ -2438,7 +2438,7 @@ gave NaN; `build_board` takes the high band's resistance from `high_band_resista
 **Open**: `Modes.freq_hz` of `board_standin.py` is the undamped frequency where the engine takes it for the damped one (0.087 cent). Mending it
 changes the reference's numbers, so it waits for the full board.
 
-### Documentation pass 3: the benches and the job tests' fixtures, to `docs/CODE-DOCS.md` — on `docs/benches`, with the piano through jobs (@@pr)
+### Documentation pass 3: the benches and the job tests' fixtures, to `docs/CODE-DOCS.md` — on `docs/benches`, merged with the piano through jobs
 
 Comments only, in the files that say what the engine costs and in those that its parallel tests stand on:
 - `bench/`: `bench_core.cpp`, `bench_control.cpp`, `bench_output.cpp`, `bench_rt.cpp`, `bench_main.cpp`, `bench_case.cpp`, `bench_dampers.cpp`,
