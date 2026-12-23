@@ -1,15 +1,16 @@
-// -- Tests / Piano through jobs: the whole instrument on several threads against itself on one -------------
+// -- Tests / Piano through jobs: the whole instrument on several threads against itself on one --------------
 // OBJECT:    piano.hpp's job path (its overview's "Through jobs"): what bind_executor() binds, and what
 //            process() gives with an executor bound.
 // INVARIANT: a performance through jobs has the serial performance's bits (Level 0, signed zeros included):
 //            both channels, every recording, every state of the piano and its energy books, after every call,
-//            whatever the threads do and however many there are; the binding refuses what it cannot take,
-//            and no call of it leaves a piano that sounds different.
+//            whatever the threads do and however many there are; no process() call allocates or frees on
+//            any of its threads; the binding refuses what it cannot take, and no call of it leaves a piano
+//            that sounds different.
 // ENFORCED:  test: this file, in the default test run; the cases with threads carry the label tsan and run
 //            alone, under a watchdog, and CI runs them under ThreadSanitizer too.
-// SEE:       test_assembly_process.cpp (the same check of the one-key assemblies, whose helpers these
-// follow);
-//            test_piano.cpp (whether the serial piano is right); t21/records.hpp (the records compared).
+// SEE:       test_assembly_process.cpp (the same check of the one-key assemblies); test_piano.cpp (whether
+//            the serial piano is right); t21/records.hpp (the records compared); rt_probe.hpp (how a
+//            thread's allocations are counted).
 //
 // How the path is checked. Two pianos built from one spec play the same events in calls of the same random
 // lengths. One steps serially; the other is bound to an executor. After every call the two must agree on bit
@@ -57,6 +58,7 @@
 #include "pm/rt/sync.hpp"
 
 #include "job_fixture.hpp"
+#include "rt_probe.hpp"
 #include "t21/records.hpp"
 #include "test_pool.hpp"
 #include "watchdog.hpp"
@@ -240,9 +242,11 @@ struct Twin {
     t.hammer_velocity = row(kHammer);
     t.key_energy = row(kKeyEnergy);
     t.pickup = row(kPickup);
+    pmtest::rt::g_watch = true;  // this thread's allocations count from here (lockstep reads them)
     piano->template process<Audit>(
         events.data(), static_cast<int>(events.size()), asked.out[0] ? out[0].data() + at : nullptr,
         asked.out[1] ? out[1].data() + at : nullptr, n, asked.recordings != 0 ? &t : nullptr);
+    pmtest::rt::g_watch = false;
   }
 };
 
@@ -329,6 +333,7 @@ Covered lockstep(Twin<T>& a, Twin<T>& b, pm::rt::Executor& ex, int max_cap, cons
   std::mt19937_64 rng(seed);
   Covered cov;
   static std::uint64_t block = 0;
+  const long allocated = pmtest::rt::g_allocs.load();
   std::size_t k = from;
   const std::size_t end = from + static_cast<std::size_t>(samples);
   while (k < end) {
@@ -369,6 +374,7 @@ Covered lockstep(Twin<T>& a, Twin<T>& b, pm::rt::Executor& ex, int max_cap, cons
     ++cov.calls;
     k += static_cast<std::size_t>(n);
   }
+  CHECK(pmtest::rt::g_allocs.load() == allocated);  // in process(), on this thread; a worker's: its probe's
   return cov;
 }
 
@@ -435,8 +441,9 @@ TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, one 
 // the machine has cores), with every disturbance the test pool can make: workers late, absent, delayed inside
 // units and between them, claiming in another order. No race (ThreadSanitizer), no hang (the watchdog). At
 // odd counts the caller flushes subnormals to zero, which the workers take from it; at even ones the board is
-// split. The workers took units, and one of them the output unit. When the piano is built again and when it
-// goes, the pool's workers have left the last job. Method: play(), float and double. Exact.
+// split. The workers took units, and one of them the output unit; none allocated or freed inside a block.
+// When the piano is built again and when it goes, the pool's workers have left the last job. Method: play(),
+// float and double, the workers under a probe. Exact.
 TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, several threads",
                    "[piano][job][tsan]", float, double) {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
@@ -445,26 +452,36 @@ TEMPLATE_TEST_CASE("a performance through jobs has the serial piano's bits, seve
   std::uint64_t trailed = 0;  // output units a worker took
   for (int P = 2; P <= max_p; ++P) {
     INFO("P " << P);
-    typename Pool::Options o;
-    o.workers = P - 1;
-    o.controls = pmtest::pool::all_controls(900U + static_cast<std::uint64_t>(P));
-    Pool pool(o);  // before the pianos, which quiesce it as they go
-    pmtest::Watchdog wd("the piano through jobs", [&pool](std::FILE* f) { pool.dump(f); });
-    std::optional<pm::DenormalGuard> flush;
-    if (P % 2 == 1) flush.emplace();
-    play<TestType, typename Pool::Wait>(
-        *piano_of(kTwelve, 8, P % 2 == 0 ? pm::BoardRanges{4, 4} : pm::BoardRanges{}), pool, P,
-        20U + static_cast<std::uint64_t>(P), [&wd] { wd.tick(); });
-    CHECK(pool.quiesced());  // the bound piano is gone
-    std::uint64_t units = 0;
-    for (int w = 1; w < P; ++w) {
-      const pmtest::pool::Counts& c = pool.counts(w);
-      std::uint64_t in_phases = 0;
-      for (const auto& n : c.phase_units) in_phases += n.load(std::memory_order_relaxed);
-      units += c.units.load(std::memory_order_relaxed);
-      trailed += c.units.load(std::memory_order_relaxed) - in_phases;
+    pmtest::rt::Probe probe({.seccomp = false});  // the workers' allocations; joined before it ends
+    {
+      typename Pool::Options o;
+      o.workers = P - 1;
+      o.controls = pmtest::pool::all_controls(900U + static_cast<std::uint64_t>(P));
+      o.probe = &probe;
+      Pool pool(o);  // before the pianos, which quiesce it as they go
+      pmtest::Watchdog wd("the piano through jobs", [&pool](std::FILE* f) { pool.dump(f); });
+      std::optional<pm::DenormalGuard> flush;
+      if (P % 2 == 1) flush.emplace();
+      play<TestType, typename Pool::Wait>(
+          *piano_of(kTwelve, 8, P % 2 == 0 ? pm::BoardRanges{4, 4} : pm::BoardRanges{}), pool, P,
+          20U + static_cast<std::uint64_t>(P), [&wd] { wd.tick(); });
+      CHECK(pool.quiesced());  // the bound piano is gone
+      std::uint64_t units = 0;
+      for (int w = 1; w < P; ++w) {
+        const pmtest::pool::Counts& c = pool.counts(w);
+        std::uint64_t in_phases = 0;
+        for (const auto& n : c.phase_units) in_phases += n.load(std::memory_order_relaxed);
+        units += c.units.load(std::memory_order_relaxed);
+        trailed += c.units.load(std::memory_order_relaxed) - in_phases;
+      }
+      CHECK(units > 0);
     }
-    CHECK(units > 0);
+    for (int w = 1; w < P; ++w) {
+      INFO(probe.describe(w));
+      const pmtest::rt::ThreadCounts c = probe.counts(w);
+      CHECK(c.regions > 0);
+      if (pmtest::rt::Probe::counts_allocations()) CHECK((c.allocations == 0 && c.frees == 0));
+    }
   }
   CHECK(trailed > 0);
 }
