@@ -1709,6 +1709,12 @@ the cap near the top of the audio band (11.2 µs per mic), about 84 µs with eve
 at those counts is not measured (6.5 measured them on today's 227-mode chains). A's and B's
 mics run inside their items (0.8-1.6 µs on the Kirchhoff count).
 
+**Amended 2026-12-23 by ADR-0007 (not built yet; it comes with M4).** The microphones no longer read the
+board's modes. A one-way stage behind the cluster filters the strings' forces on the bridge, by a partitioned
+convolution in blocks of 64 to 3,584 samples. What falls due within a block is a trailing job as here. The later
+parts are the multi-block units that 15.3's requirement 6 kept possible, the FFT is requirement 8's, and the stage
+lies outside the audits (requirement 9) and sleeps by itself (requirement 10); ADR-0007, section 8.
+
 ### 4.10 Multi-sample forms (not now)
 
 Two exact-in-exact-arithmetic forms were derived and checked in float64 (8 strings × 24
