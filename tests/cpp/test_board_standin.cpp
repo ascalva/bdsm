@@ -4,6 +4,7 @@
 // tests/python/test_board_standin.py checks the same description against the Python reference.
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <random>
 #include <set>
@@ -55,7 +56,7 @@ TEST_CASE("plate modes: closed form, order, cap and crown", "[board]") {
   pm::PlateRigidities r;
   REQUIRE(pm::plate_rigidities(p, r) == pm::Status::ok);
   const int n = pm::plate_mode_count(p, p.max_freq_hz);
-  // DESIGN.md L223: 200-300 modes up to about 1.5 kHz (ADR-0002 B18). Measured: 227.
+  // 200-300 modes up to about 1.5 kHz (ADR-0002 8.3, row B18). Measured: 227.
   CHECK(n >= 200);
   CHECK(n <= 300);
   std::vector<pm::PlateMode> modes(static_cast<std::size_t>(n));
@@ -583,7 +584,9 @@ TEST_CASE("board description: storage, regeneration and validation", "[board]") 
     return pm::validate(s) == pm::Status::invalid_argument && pm::board_standin_bytes(s) == 0;
   };
   CHECK(bad([](auto& s) { s.bridges.bass_segments = 0; }));
-  CHECK(bad([](auto& s) { s.bridges.treble_segments = 11; }));  // 17 segments
+  CHECK(bad([](auto& s) { s.bridges.treble_segments = 11; }));                             // 17 segments
+  CHECK(bad([](auto& s) { s.bridges.bass_segments = std::numeric_limits<int>::max(); }));  // no overflow
+  CHECK(bad([](auto& s) { s.bridges.treble_segments = std::numeric_limits<int>::max(); }));
   CHECK(bad([](auto& s) { s.bridges.first_treble_note = 22; }));
   CHECK(bad([](auto& s) { s.bridges.first_treble_note = 108; }));
   CHECK(bad([](auto& s) { s.bridges.margin_m = 0.8; }));

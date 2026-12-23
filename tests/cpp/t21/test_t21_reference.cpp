@@ -8,8 +8,8 @@
 //   - filling, comparing and hashing records allocate nothing (T5's hook);
 //   - the reference driven twice in lockstep gives 0 differences, per sample and in the final
 //     states, on every scene of the library, in double and float, IEEE and flush-to-zero, at the
-//     check's size (PM_T21_SIZE; quick by default) and at the TSan cut, its events counted in the
-//     threaded part and asserted;
+//     check's size (PM_T21_SIZE; quick by default, where each scene and precision runs one of its two
+//     seeds) and at the TSan cut, its events counted in the threaded part and asserted;
 //   - changes injected mid-run are caught at the sample where each is injected, in a recorded
 //     quantity (a solver port's f_end, a contact's force) and in a state (the hammer's velocity
 //     before a step, a caught hammer's velocity, a damper's engagement, a string's or a board's
@@ -33,6 +33,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -438,7 +439,9 @@ Segmentation segmentation_of(std::uint64_t seed) {
 }
 
 /// The determinism runs of the library's scenes of one half (entries i with i % 2 == half; ctest's
-/// parallel jobs share the four cases), or of PM_T21_SCENE's scene (in half 0).
+/// parallel jobs share the four cases), or of PM_T21_SCENE's scene (in half 0). At the quick length with two
+/// seeds (ctest's default) a scene runs one of them per precision, the other one in the other, so each scene
+/// meets both, and both FP modes, in half the time.
 template <class T>
 void reference_twice(Length length, std::size_t half) {
   const pm::t21::Sizes& z = sizes();
@@ -449,7 +452,10 @@ void reference_twice(Length length, std::size_t half) {
   for (std::size_t i = 0; i < lib.size(); ++i) {
     const SceneEntry<T>& e = lib[i];
     if (z.scene.empty() ? i % 2 != half : (z.scene != e.name || half != 0)) continue;
+    const bool share = length == Length::quick && z.seeds == 2 && z.scene.empty();
+    const std::uint64_t mine = 1 + (i / 2 + (std::is_same_v<T, float> ? 1 : 0)) % 2;
     for (std::uint64_t seed = 1; seed <= static_cast<std::uint64_t>(z.seeds); ++seed) {
+      if (share && seed != mine) continue;
       RunConfig cfg;
       cfg.scene = e.name;
       cfg.length = length;

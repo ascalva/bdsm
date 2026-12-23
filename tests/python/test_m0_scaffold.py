@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -219,6 +220,18 @@ def test_midi_lengths_past_their_track_or_file_are_errors(
     with pytest.raises(
         midi.MidiError, match=re.escape(f"bad.mid: truncated or malformed MIDI file: {message}")
     ):
+        midi.read_midi(path)
+
+
+@pytest.mark.parametrize("event", [b"\x90\xc8\x40", b"\x90\x3c\xff", b"\xb0\x40\x80", b"\xd0\x81"])
+def test_midi_data_bytes_above_127_are_errors(tmp_path: Path, event: bytes) -> None:
+    """A byte with its top bit set is a status byte, never data. Note 200 used to be read, reported
+    as outside the keyboard, and played as note 72, its lower seven bits."""
+    track = b"\x00" + event + b"\x00\xff\x2f\x00"
+    path = tmp_path / "bad.mid"
+    header = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 96)
+    path.write_bytes(header + b"MTrk" + struct.pack(">I", len(track)) + track)
+    with pytest.raises(midi.MidiError, match="data byte above 127 in the event at byte 22"):
         midi.read_midi(path)
 
 

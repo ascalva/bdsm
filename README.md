@@ -89,8 +89,8 @@ uv run pmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry art
 uv run pmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/c4_midi.wav --hq
 ```
 
-Before M3 a scene plays one key: a string_key scene plays only its `assembly.note`, and
-notes for other keys, from `--midi` or scripted, are dropped and reported on stderr.
+A string_key scene plays one key, its `assembly.note`: notes for other keys, from `--midi` or
+scripted, are dropped and reported on stderr.
 `string_key_c4_midi.json` is the C4 key without scripted events, for MIDI renders; the
 other `string_key_*` scenes strike their key at 10 ms, with or without `--midi`.
 
@@ -98,13 +98,24 @@ Scenes are versioned by their `schema` field. `pm-scene/1` (silence and string_k
 frozen. `pm-scene/2` adds the piano assembly (`scenes/piano.json`, every block optional with
 the defaults the schema states), `control` events (pedals, CC88, CC120-127, any controller)
 and event channels; `--midi` passes a file's control changes through, which string_key
-scenes ignore (they have no pedals). A piano plays notes 21-108 and reports the others.
-`pmrender` renders a piano once the engine has one (ADR-0002 steps A5 and A7).
+scenes ignore (they have no pedals). A piano plays notes 21-108 and reports the others:
+
+```bash
+uv run pmrender scenes/piano.json --midi piece.mid --out artifacts/piece.wav
+```
+
+plays a MIDI file on all 88 keys, with the sustain, sostenuto and una corda pedals. It is slower
+than real time: a minute of music takes about four on one core of an M2 Pro.
 
 With `--midi` the render lasts at least to the last MIDI event plus the scene's `tail_s`
 (`--duration` sets an exact length; events too close to the end to sound are reported on
-stderr). Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz`
-stores that rate as `fs`.
+stderr). A string_key's telemetry is sampled at the internal rate, 2x `--fs` with `--hq`,
+which the `.npz` stores as `fs`; a piano's has one value for each tenth of a second.
+
+`--threads N` shares a render's work among N threads (1 by default); the files are the same to
+the bit at every N. A single key has too little work per sample to gain by it: it is for the
+piano, whose step runs on one thread for now. Batch renders that run in several processes at
+once should leave it at 1.
 
 `pmrender` exits with 2 for a usage error: a bad argument, an output it cannot write, a
 scene or MIDI file that cannot be read or is not valid, or a scene value the engine
@@ -125,8 +136,16 @@ add `--scenes` with the repository's `scenes/` directory.
 uv run python -m pmtools.render.ladders --out artifacts/m2
 ```
 
-The last one writes the M2 listening set: velocity ladders on A0, C4 and C7, the
-loudness-normalized C4 ladder, spectrograms and a feature table (see docs/PROGRESS.md).
+writes the M2 listening set: velocity ladders on A0, C4 and C7, the loudness-normalized C4
+ladder, spectrograms and a feature table (see docs/PROGRESS.md).
+
+```bash
+uv run python -m pmtools.render.piano_demo --out artifacts/m3/piano --jobs 4
+```
+
+writes the piano's: single notes from A0 to C8, chords and pedals, fast repeated notes, two dense
+test files and a Bach prelude, each as MIDI, WAV and spectrogram, with an `INDEX.md` of what to
+listen for and what was measured.
 
 ## Layout
 
@@ -139,7 +158,7 @@ loudness-normalized C4 ladder, spectrograms and a feature table (see docs/PROGRE
 | `scenes/` | reference JSON scenes; `scenes/schema/` holds a copy of the schema, whose source is `tools/pmtools/render/scene.schema.json` (it ships with the package) |
 | `plugin/` | JUCE plugins: the shared template in `plugin/common` (with `cmake/PmPlugin.cmake`), PM Piano in `plugin/piano` |
 | `tests/cpp`, `tests/python`, `tests/plugin` | Catch2 and pytest suites; the plugin-layer tests |
-| `bench/` | Google Benchmark |
+| `bench/` | Google Benchmark; `bench/pm_pools` measures the worker pools under a live host on a Mac, for hours if need be (`scripts/measure_pools.sh`) |
 | `docs/` | the design document, the ADRs, the progress log and the field guide (LaTeX and PDF) |
 | `artifacts/` | renders for listening (gitignored) |
 

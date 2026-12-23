@@ -140,29 +140,26 @@ jobs:
           build/${{ matrix.preset }}/tests/cpp/test_worker_pool "[fifo]"
 
   sanitizers:
-    name: sanitizers (${{ matrix.shard }}/2)
+    name: sanitizers (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
-    # Debug ASan, its tests split across two runners. On one runner the job outgrew its limit: ctest
-    # keeps about seven tests running on the 4 vCPUs, so its time is the tests' whole work over that.
-    # It took 40 minutes on a fast runner (P3.1, PR #9) and 79 on a slow one (P6.1, PR #20, each test
-    # a median 1.9 times as long); main's run at a14b247, its build cold, was cancelled at 90 minutes
-    # with 555 of 613 tests done; and with P3.3's tests ctest took 85 minutes (PR #19 at a9c2b88).
-    # - Shard k runs every other test from the k-th (`-I k,,2`). -I counts positions in the list the
-    #   test preset's filter leaves, and both runners discover that list in the same order (Catch2's
-    #   tests by name), so the two shards run every test once. No test needs a fixture's setup, which
-    #   ctest would add to both. The test step checks its shard's count against the whole list's.
+    # Debug ASan, its tests split across three runners. A shard's time is its build, 12 to 20 minutes, and then
+    # its tests' whole work over the runner's 4 vCPUs, with the threaded tests (RUN_SERIAL) alone after the
+    # others.
+    # - Shard k runs every third test from the k-th (`-I k,,3`). -I counts positions in the list the
+    #   test preset's filter leaves, and every runner discovers that list in the same order (Catch2's
+    #   tests by name), so the shards run every test once. No test needs a fixture's setup, which
+    #   ctest would add to each. The test step checks its shard's count against the whole list's.
     # - Each shard runs one test per vCPU (`-j $(nproc)`), not the test preset's eight, so its longest
     #   tests do not share a vCPU: T4's double fuzz with per-step balance, the longest, took 36-69
-    #   minutes beside seven others. A shard's time is then about its longest tests', and its
-    #   RUN_SERIAL tests run alone after them.
-    # - Simulated from the logs' test times (the cores shared among the tests running), the shards
-    #   take 46 and 41 minutes of ctest from a9c2b88's run, and the longer of the two 23-46 in the
-    #   five runs before P3.3. The split goes by position, so the heaviest tests can drift into one
-    #   shard as tests are added: then up to about 68 minutes on the slowest runner seen (PROGRESS.md).
+    #   minutes beside seven others and takes 22 so.
+    # - Why three. In one job main's run at a14b247 was cancelled at 90 minutes with 555 of 613 tests
+    #   done. In two, P3.5's (PR #29, 854 tests) took 71 and 58 minutes. In three (876 tests, P3.6's run
+    #   51208480461) they take 30, 57 and 35, of which ctest 18, 42 and 25: the split goes by position, and four
+    #   of the five longest tests stand in the second shard. A list that changes deals them out anew.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     timeout-minutes: 90
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -171,7 +168,7 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: asan
-          # Both shards build the same objects, so one saves them: the repository's 10 GB of caches
+          # The shards build the same objects, so one saves them: the repository's 10 GB of caches
           # is full, and main's ASan cache was evicted before a14b247's run.
           save: ${{ matrix.shard == 1 }}
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
@@ -185,17 +182,17 @@ jobs:
         if: matrix.shard == 1
         continue-on-error: true
         run: build/asan/tests/cpp/pm_pool_facts
-      - name: Test (shard ${{ matrix.shard }} of 2)
+      - name: Test (shard ${{ matrix.shard }} of 3)
         run: |
-          # The shard holds every other test of the filtered list from the k-th, or the step fails:
+          # The shard holds every third test of the filtered list from the k-th, or the step fails:
           # a change in -I or in the list would otherwise drop tests silently.
           k=${{ matrix.shard }}
           total=$(ctest --preset asan -N | sed -n 's/^Total Tests: //p')
-          mine=$(ctest --preset asan -N -I "$k,,2" | sed -n 's/^Total Tests: //p')
-          want=$(( (total + 2 - k) / 2 ))
-          echo "shard $k of 2: $mine of $total tests"
+          mine=$(ctest --preset asan -N -I "$k,,3" | sed -n 's/^Total Tests: //p')
+          want=$(( (total + 3 - k) / 3 ))
+          echo "shard $k of 3: $mine of $total tests"
           if [ "$mine" != "$want" ]; then echo "::error::shard $k holds $mine tests, not $want of $total"; exit 1; fi
-          ctest --preset asan -j "$(nproc)" -I "$k,,2"
+          ctest --preset asan -j "$(nproc)" -I "$k,,3"
 
   rtsan:
     runs-on: ubuntu-24.04
@@ -338,10 +335,12 @@ jobs:
   # with a TIMEOUT, at P <= 4 (PM_P3_MAX_P: this runner's 4 vCPUs; scripts/ci_local.sh tsan runs 1-8);
   # and mutant M6a (a claim without its generation, the straggler at every job) as an expected failure
   # (WILL_FAIL). P3.3's, the cluster's job path on physics: T21's Leg A on the TSan cuts in the test
-  # pool at every P up to PM_P3_MAX_P under SpinWait and the hooked spin policy (each scene in one
-  # precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
+  # pool at every P up to PM_P3_MAX_P under SpinWait, the hooked spin policy and TimedSpin (each scene in
+  # one precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
   # the elastic controls and the straggler, the misuse list, and the threaded checks P3.3's to P3.5's
-  # mutants must fail (test_t21, test_t21_rt, test_t21_mutants). P3.5's, a job of several clusters:
+  # mutants must fail (test_t21, test_t21_rt, test_t21_mutants). P3.6's: T4's random scenes in jobs on the
+  # pool (test_t21_random) and the sub-stepping configuration fuzz with its hosts in jobs
+  # (test_substep_fuzz). P3.5's, a job of several clusters:
   # T21's joint scenes at the same P, the claim order, the protocol's mutants' checks on them
   # (test_t21_joint, test_t21_joint_mutants) and the misuse fuzz with threads (test_multi_cluster); the
   # scenes whose strings are units or split, each at every P (test_t21); jobs of two kinds in one block
@@ -495,20 +494,22 @@ jobs:
           name: bench
           path: bench.json
 
-  # The nightly's long tests (labelled fuzz-full), in three parts with a build each, so that no part comes
-  # near the limit:
-  #   rest         T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple
-  #                silicon), and with sub-stepped keys 1000 of each, about 4 minutes more; the
-  #                sub-stepping configuration fuzz with 20 000 sequences: under a minute; T21's Leg A at
-  #                full length with 8 seeds (P3.3) and its jobs of several clusters with one (P3.5),
-  #                through the serial executors. The preset runs four tests at once (this runner's 4
-  #                vCPUs).
-  #   pool-double  T21's same scenes through the test pool's threads, each test alone (RUN_SERIAL), in
-  #   pool-float   double and in float.
-  # In one job the night of 2026-12-22 took 13 minutes to build and 55 before the pool's tests, with 27
-  # scenes. The library has 40 since P3.5, whose strings as units and split strings take 1 to 10 ms a sample
-  # under the elastic policy: a model of the logs' times per sample gives the first part 85 minutes and each
-  # of the others 60 to 100, by the runner's speed.
+  # The nightly's long tests (labelled fuzz-full), in six jobs with a build each, so that none comes near its
+  # limit: 47 to 60 minutes a job, 11 to 16 of them the build, and 94 on a runner that was slower throughout
+  # (P3.6's run 51208480461):
+  #   serial          the tests that make no threads: T4 with 10 000 float and 10 000 double scenes, and with
+  #                   sub-stepped keys 1000 of each; the sub-stepping configuration fuzz with 20 000 sequences;
+  #                   T21's Leg A at full length with 8 seeds and its jobs of several clusters with one,
+  #                   through the serial executors. The preset runs four at once (this runner's 4 vCPUs)
+  #   pool-double-1   T21's Leg A through the test pool's threads, each scene with its 8 seeds at P = 1-8 (above
+  #   pool-double-2   the vCPUs under ParkWait), in double and in float; half the library's 42 scenes a job
+  #   pool-float-1    (PM_T21_PART)
+  #   pool-float-2
+  #   pool-rest       the other threaded ones, each alone (RUN_SERIAL): the jobs of several clusters, T4 under
+  #                   threads with 1000 scenes, the configuration fuzz with its hosts in jobs, and the pools'
+  #                   random lives at length (lives_full_pool_*, about 10 minutes; macos-pools runs them on
+  #                   macOS). Its filter takes every full_pool test the four do not, so none that is added
+  #                   falls between the jobs
   fuzz-full:
     name: fuzz-full (${{ matrix.name }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -516,13 +517,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: rest, tests: "-E full_pool" }
-          - { name: pool-double, tests: "-R full_pool_double" }
-          - { name: pool-float, tests: "-R full_pool_float" }
+          - { name: serial, tests: "-E full_pool" }
+          - { name: pool-double-1, tests: "-R full_pool_double_1" }
+          - { name: pool-double-2, tests: "-R full_pool_double_2" }
+          - { name: pool-float-1, tests: "-R full_pool_float_1" }
+          - { name: pool-float-2, tests: "-R full_pool_float_2" }
+          - { name: pool-rest, tests: "-R full_pool -E 'full_pool_(double|float)_[12]'" }
     runs-on: ubuntu-24.04
-    # 240 until the first nights' numbers are in: only the first part's tests but T21's new scenes have been
-    # timed here (P3.6 splits the pool's again).
-    timeout-minutes: 240
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build

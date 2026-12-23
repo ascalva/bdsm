@@ -83,6 +83,12 @@ catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsa
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
+# pmcore's lock (bindings/python/fork_lock.hpp, which needs no Python; P6.6) among threads and under forks, in
+# the tsan label, RUN_SERIAL; a waiter that is never woken hangs a case into its TIMEOUT.
+pm_pools_test_executable(test_fork_lock test_fork_lock.cpp)
+target_include_directories(test_fork_lock PRIVATE ${PROJECT_SOURCE_DIR}/bindings/python)
+catch_discover_tests(test_fork_lock DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+
 # pm_pool_facts (pool_facts.cpp): the platform facts the P6 plan reads from CI's logs, printed by CI's
 # pool jobs and scripts/ci_local.sh. A tool, not a test: pool_facts_smoke only runs it, so that it keeps
 # building and running in every configuration (in the tsan label too: it makes a thread and forks).
@@ -570,12 +576,19 @@ pm_add_test(test_substep_dampers test_substep_dampers.cpp)
 pm_add_test(test_substep_contract test_substep_contract.cpp)
 pm_add_test(test_substep_idle test_substep_idle.cpp)
 # The configuration-sequence fuzz of sub-stepped groups: the discovered tests run 150 sequences and
-# 100 with the fast clusters numbered anew (PM_SUBSTEP_FUZZ_SEQUENCES), and the regression seeds;
-# fuzz-full runs 20000 of each.
-pm_test_executable(test_substep_fuzz test_substep_fuzz.cpp)
-catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
-add_test(NAME substep_config_fuzz_full COMMAND test_substep_fuzz "[config]")
+# 100 with the fast clusters numbered anew (PM_SUBSTEP_FUZZ_SEQUENCES), the regression seeds, and 100
+# with the hosts stepped in jobs on the test pool's threads (the P3 plan, P3.6: the tsan label, RUN_SERIAL,
+# under the watchdog); fuzz-full runs 20000 of the first two and 5000 of the last.
+pm_pools_test_executable(test_substep_fuzz test_substep_fuzz.cpp)
+target_link_libraries(test_substep_fuzz PRIVATE pm_rt_probe)
+catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES LABELS "fuzz")
+catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+add_test(NAME substep_config_fuzz_full COMMAND test_substep_fuzz "[config]~[tsan]")
 set_tests_properties(substep_config_fuzz_full PROPERTIES ENVIRONMENT "PM_SUBSTEP_FUZZ_SEQUENCES=20000" LABELS "fuzz-full")
+add_test(NAME substep_config_fuzz_full_pool COMMAND test_substep_fuzz "[config][tsan]")
+set_tests_properties(substep_config_fuzz_full_pool PROPERTIES ENVIRONMENT "PM_SUBSTEP_FUZZ_SEQUENCES=5000"
+                     LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 pm_add_test(test_control test_control.cpp)
 pm_add_test(test_control_layer test_control_layer.cpp)
 pm_add_test(test_engine test_engine.cpp)
@@ -585,6 +598,8 @@ pm_add_test(test_bridge test_bridge.cpp)
 pm_add_test(test_high_band test_high_band.cpp)
 pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
+# The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
+pm_add_test(test_piano test_piano.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)
 pm_add_test(test_dampers test_dampers.cpp)
 pm_add_test(test_dampers_rt test_dampers_rt.cpp)
@@ -632,13 +647,14 @@ target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # the serial step on every scene of the library, every sample and at the end. The serial executors'
 # cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..
 # PM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
-# candidate under the watchdog. fuzz-full runs the library at full length with 8 seeds, one test per
-# case that steps it (T21_leg_a_full_*): the serial executors' eight beside the other fuzz-full tests (the
-# fuzz-full preset runs four at once), the pool's two alone, in parts of their own in CI's nightly (the tests
-# named *_full_pool_*). (The wired key's own threaded cases, and those of the scenes whose strings are units
-# or split, are in the default suite only.) At one seed the ten took 815 s here (2026-12-21, 31 scenes, the
-# machine shared): the serial executors' eight 385 s, the pool's two 430 s; P3.5's nine scenes add 68 s to
-# the eight and, at P = 1, 73 s to the two (2026-12-22).
+# candidate under the watchdog. fuzz-full runs the library at full length with 8 seeds (T21_leg_a_full_*): the
+# serial executors' eight parts beside the other fuzz-full tests (the fuzz-full preset runs four at once), the
+# pool's four alone (PM_T21_PART: a precision's scenes in two halves), each in a job of its own in CI's nightly,
+# as the other tests named *_full_pool* are in one of theirs. (The wired key's own threaded cases, and those of
+# the scenes whose strings are units or split, are in the default suite only.) At one seed the serial eight took
+# 385 s here and the pool's 430 s (2026-12-21, 31 scenes, the machine shared); P3.5's nine scenes add 68 s to
+# the eight and, at P = 1, 73 s to the pool's (2026-12-22). In CI's nightly, with 42 scenes, each of the pool's
+# four takes 35 to 48 minutes, and took 74 on a slow runner, of the 120 its TIMEOUT gives (2026-12-22).
 # The serial parts' TIMEOUT: under RealtimeSanitizer one took 496 s on a slow CI runner (2026-12-22).
 pm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -653,10 +669,22 @@ foreach(prec double float)
     set_tests_properties(T21_leg_a_full_serial_${prec}_${part} PROPERTIES
                          ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
   endforeach()
-  add_test(NAME T21_leg_a_full_pool_${prec}
-           COMMAND test_t21 "t21 leg A: the test pool's threads\\, every P and policy\\, ${prec}")
-  set_tests_properties(T21_leg_a_full_pool_${prec} PROPERTIES ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8"
-                       LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+  # The pool's runs, one scene in two a part.
+  foreach(part 1 2)
+    add_test(NAME T21_leg_a_full_pool_${prec}_${part}
+             COMMAND test_t21 "t21 leg A: the test pool's threads\\, every P and policy\\, ${prec}")
+    set_tests_properties(T21_leg_a_full_pool_${prec}_${part} PROPERTIES
+                         ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8;PM_T21_PART=${part}/2"
+                         LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+  endforeach()
+  # P3's exit (P3.6): every scene's TSan cut at every P, policy and FP mode, in four parts a precision; only
+  # `ctest --preset exit-matrix` runs it.
+  foreach(part 1 2 3 4)
+    add_test(NAME T21_exit_${prec}_${part}
+             COMMAND test_t21 "t21 exit: every scene\\, P\\, policy and FP mode\\, ${prec}")
+    set_tests_properties(T21_exit_${prec}_${part} PROPERTIES ENVIRONMENT "PM_T21_PART=${part}/4"
+                         LABELS "exit-matrix" RUN_SERIAL TRUE TIMEOUT 7200)
+  endforeach()
 endforeach()
 # T21 on the job path: the real-time checks (the probe from block one; RealtimeSanitizer from a
 # nonblocking block function), the elastic controls and the straggler, and the misuse list
@@ -694,6 +722,18 @@ foreach(prec double float)
                        ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=1" LABELS "fuzz-full" TIMEOUT 7200)
   set_tests_properties(T21_joint_full_pool_${prec} PROPERTIES RUN_SERIAL TRUE)
 endforeach()
+# T4 under threads (t21/test_t21_random.cpp, t21/random_scene.hpp; the P3 plan, P3.6): T4's random clusters
+# (t4_scenes.hpp) through the job path on the test pool, each at a P of its own, against their serial step:
+# 100 scenes, 30 under a sanitizer, 1000 longer ones in fuzz-full (PM_T21_RANDOM_SCENES). The tsan label,
+# RUN_SERIAL, under the watchdog.
+pm_pools_test_executable(test_t21_random t21/test_t21_random.cpp)
+target_include_directories(test_t21_random PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_random PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21_random DISCOVERY_MODE PRE_TEST
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+add_test(NAME T4_threads_full_pool COMMAND test_t21_random "[random]")
+set_tests_properties(T4_threads_full_pool PROPERTIES ENVIRONMENT "PM_T21_RANDOM_SCENES=1000"
+                     LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 # The checks of P3.3's to P3.5's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's
 # lockstep where each mutant must be caught, every case passing here; the threaded ones in the tsan
 # label, RUN_SERIAL.

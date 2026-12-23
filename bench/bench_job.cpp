@@ -42,9 +42,9 @@
 // The strings' other forms (ADR-0003 15.4 and its note's item (e); the P3 plan, P3.5: report only, placement
 // is P4's). Per sample, in wall time, at P = 1 (the serial executor with SpinWait) and at P = 4 (a block pool
 // of three spinning workers, in one executor block; skipped with fewer cores), in jobs of 32 samples:
-//   BM_JobTypicalForms/f/P: BM_JobTypical/0's scene; f = 0 its rows as units (the piano's plan), 1 a unit
-//     per string (Cluster::set_string_units), 2 every string split into 2 mode and 2 port ranges
-//     (set_string_ranges; the runs' fused kernels in ranges);
+//   BM_JobTypicalForms/f/P: BM_JobTypical/1's scene (the strings in host-row order); f = 0 its rows as units
+//     (the piano's plan), 1 a unit per string (Cluster::set_string_units), 2 every string split into 2 mode
+//     and 2 port ranges (set_string_ranges; the runs' fused kernels in ranges);
 //   BM_JobChordForms/f/P: a chord of ten keys from C2 to E5 at the host rate, three strings a key in two
 //     polarizations, struck once every half second: f = 0 rows, 1 a unit per string;
 //   BM_JobLongStrings/r/P: T21's long-string scene (39 strings of six and eight bank ports, the generic
@@ -335,7 +335,7 @@ void BM_JobTypicalForms(benchmark::State& state) {
   pm::t21::StringOptions o;
   o.units = state.range(0) == 1;
   if (state.range(0) == 2) o.mode_ranges = o.port_ranges = 2;
-  pm::t21::DampedStrings<S> sc(pm::t21::piano_strings(true), 32, true, 0.0, pm::t21::StringOrder::source, p,
+  pm::t21::DampedStrings<S> sc(pm::t21::piano_strings(true), 32, true, 0.0, pm::t21::StringOrder::by_row, p,
                                {}, pm::t21::DampedStrings<S>::kBoardModes, o);
   if (!sc.ok || !sc.cluster.prepared() || (sc.cluster.job_plan().string_units() > 0) != o.units ||
       (sc.cluster.job_plan().string_port_ranges() > 0) != o.split()) {

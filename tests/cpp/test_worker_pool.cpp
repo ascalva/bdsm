@@ -403,8 +403,8 @@ TEST_CASE("caller class: a read keeps no reference to the thread's port", "[work
 
 // Claim: read() asks nothing of the port that has an ended thread's old name by now: a call on a port that is
 // no thread's ends the process, and with it the host. Method: a caller that ended and that nobody has joined;
-// ports made and dropped, 64 at a time, until one is given that name, as happens by itself in a program that
-// uses ports; and a read, which ends this program if it is wrong.
+// once its name is free, ports made and dropped, 64 at a time, until one is given that name, as happens by
+// itself in a program that uses ports; and a read, which ends this program if it is wrong.
 TEST_CASE("caller class: an ended thread's port in other hands", "[worker_pool]") {
   pm::pools::CallerSlot slot;
   AudioThread caller(ThreadClass::interactive);
@@ -415,6 +415,10 @@ TEST_CASE("caller class: an ended thread's port in other hands", "[worker_pool]"
   });
   caller.end();
   const mach_port_t self = mach_task_self();
+  // The system hands out the name freed last first: one freed while the 64 ports below exist would lie under
+  // theirs, round after round, and never come up.
+  mach_port_type_t rights = 0;
+  REQUIRE(wait_until([&] { return mach_port_type(self, old, &rights) != KERN_SUCCESS; }, kPatienceS));
   std::vector<mach_port_t> ports;
   const auto drop = [&] {
     for (const mach_port_t p : ports) (void)mach_port_mod_refs(self, p, MACH_PORT_RIGHT_RECEIVE, -1);

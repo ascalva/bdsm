@@ -254,7 +254,20 @@ class CaseNoise {
     for (int m = 0; m < desc_.mics; ++m) mic_port_[m] = case_mic_port(desc_, m);
     ready_ = true;
     reset();
+    reset_counts();
     return Status::ok;
+  }
+
+  /// Forget the case: not ready(), no mic, no energy, nothing in the books or the counts, until init() builds
+  /// one again. For an owner initialized again without a case: the last one's modes lie in an arena that may
+  /// be gone, and no call here touches them but through bank() and description(), which are then the last
+  /// one's. Plan time. Test: test_piano.cpp's "a piano initialized again has nothing of the last one".
+  void drop() noexcept {
+    ready_ = false;
+    n_active_ = n_events_ = 0;
+    slots_ = {};
+    books_ = CaseBooks{};
+    reset_counts();
   }
 
   // ---------------------------------------------------------------- events (audio thread)
@@ -334,7 +347,8 @@ class CaseNoise {
   }
 
   /// Silence: the case at rest, no impact in flight, no event queued, the clock and the books
-  /// at zero. The bank stays awake (at rest) until its sleep hold has passed.
+  /// at zero; the counts go on (only init() begins them again). The bank stays awake (at rest) until its
+  /// sleep hold has passed.
   void reset() noexcept PM_NONBLOCKING {
     if (!ready_) return;
     bank_.clear();
@@ -356,8 +370,10 @@ class CaseNoise {
   [[nodiscard]] const CaseDescription& description() const noexcept { return desc_; }
   [[nodiscard]] const ModalBank<T>& bank() const noexcept { return bank_; }
   [[nodiscard]] int mics() const noexcept { return ready_ ? desc_.mics : 0; }
-  /// Stored energy: the case modes, plus each impact in flight's kinetic energy and felt potential.
+  /// Stored energy: the case modes, plus each impact in flight's kinetic energy and felt potential; 0 before
+  /// init() and after drop().
   [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
+    if (!ready_) return 0.0;
     double e = bank_.energy();
     for (const Slot& s : slots_)
       if (s.active) e += fmadd(0.5 * s.mass, s.u * s.u, s.law.potential(s.d));
@@ -381,6 +397,11 @@ class CaseNoise {
   [[nodiscard]] std::uint64_t dropped_events() const noexcept { return dropped_; }
 
  private:
+  /// Every count at zero (init(), drop()).
+  void reset_counts() noexcept {
+    failures_ = iterations_ = evaluations_ = joint_solves_ = steals_ = dropped_ = 0;
+  }
+
   struct Slot {
     ContactLaw law;
     double mass = 0.0;

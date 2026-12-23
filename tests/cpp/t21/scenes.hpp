@@ -5,6 +5,8 @@
 //   1. typical             bench_dampers' typical scene (builders.hpp: DampedStrings): 468 piano
 //                          strings, 32 rows, 308 dashpots engaged;
 //      typical_rows        the same strings ordered by host row at build time (9.1);
+//      typical_rows_ranges the same with the board split 4 x 4 and the pedal's ramps: the order
+//                          A5's builder is to emit, beside range units (P3.6);
 //   2. typical_pedal       pedal ramps through the DamperDriver: host updates at every ramp tick;
 //   3. wired               bench_core's wired scene (builders.hpp: PianoScaleWired): 460 strings,
 //                          32 high-band elements, the FDN tail and the mics;
@@ -14,6 +16,9 @@
 //   5. proxy_8             the review's piano proxy (proxy.hpp), hammers on the 8 held keys (23
 //      proxy_8_detuned     contacts), undetuned and detuned, the chord struck ff, catches after
 //                          every sample, string impedance changes committed at ticks;
+//      proxy_8_pedal       the detuned chord, its strings ordered by host row, struck with the pedal down,
+//                          which then comes up over the ticks of its contacts: host updates of 30 rows
+//                          between contact samples (P3.6);
 //   6. proxy_88_chord      the proxy with 88 hammers (234 contacts, 556 solver ports): the ff
 //      proxy_88_top        chord, and the top ten keys struck ff;
 //   7. top_chord_ff_<n>    KeyChord's top octave struck ff, n = 2, 5 and 10 (BM_TopChordFF's
@@ -197,6 +202,24 @@ inline void keep_observed(std::span<double> observed, std::span<const double> y)
   for (std::size_t i = 0; i < observed.size() && i < y.size(); ++i) observed[i] = y[i];
 }
 
+/// The buffers of an assembly scene's process() calls, a Call per set: two sets in turn, so that every call
+/// writes where the call before it did not. A job whose hooks kept a former call's buffers leaves the shown
+/// sample at values of two calls before, which the records show.
+template <class Call>
+class CallSets {
+ public:
+  /// The next call's set.
+  [[nodiscard]] Call& next() noexcept { return sets_[at_ ^= 1]; }
+  /// The last call's.
+  [[nodiscard]] Call& last() noexcept { return sets_[at_]; }
+  /// Both, to set up.
+  [[nodiscard]] std::span<Call> all() noexcept { return sets_; }
+
+ private:
+  Call sets_[2];
+  std::size_t at_ = 0;  ///< the last call's set
+};
+
 // ---- 4. wired_key ---------------------------------------------------------------------------------
 
 /// BridgeKey of MIDI 60 at 48 kHz (default_bridge_key: the board stand-in, its 32 high-band
@@ -204,8 +227,8 @@ inline void keep_observed(std::span<double> observed, std::span<const double> y)
 /// into a buffer. Quick: 4,800 samples, struck at 0 (velocity 100) and again at 2,400 (60) while
 /// the strings ring; TSan: 512, the restrike at 400, after the first throw's catch (at sample 329 in
 /// double); full: 24,000, a strike every 4,800 samples. Its call buffers (the two channels, every
-/// telemetry array and the drive's frames) hold kCallSamples samples; Parts reads the shown sample
-/// (show_sample) and, observed (where takes_observer), the key's seven doubles (BridgeKey's
+/// telemetry array and the drive's frames: two sets in turn) hold kCallSamples samples; Parts reads the
+/// shown sample (show_sample) and, observed (where takes_observer), the key's seven doubles (BridgeKey's
 /// ObservedValue: both channels, each mic's radiation and FDN part, the volume velocity).
 template <class T>
 class WiredKeyScene final : public Scene<T> {
@@ -215,12 +238,11 @@ class WiredKeyScene final : public Scene<T> {
     BridgeKeySpec spec = default_bridge_key(60, 48000.0);
     set_participant_bound(spec.key, kSceneParticipants);
     s->arena_ = std::make_unique<HeapArena>(BridgeKey<T>::required_bytes(spec) +
-                                            FdnDriveBuffer::required_bytes(kMaxDrive, kCallSamples));
+                                            2 * FdnDriveBuffer::required_bytes(kMaxDrive, kCallSamples));
     s->key_ = std::make_unique<BridgeKey<T>>();
     if (s->key_->init(*s->arena_, spec) != Status::ok) return nullptr;
     s->channels_ = s->key_->bridge().high_band_elements();
-    if (s->channels_ > kMaxDrive || s->drive_.init(*s->arena_, s->channels_, kCallSamples) != Status::ok)
-      return nullptr;
+    if (s->channels_ > kMaxDrive) return nullptr;
     s->length_ = length;
     switch (length) {
       case Length::quick:
@@ -236,20 +258,22 @@ class WiredKeyScene final : public Scene<T> {
         for (int k = 0; k < 5; ++k) s->events_.push_back(strike_at(4800 * k, 0, k % 2 == 0 ? 100.0 : 60.0));
         break;
     }
-    Call& c = s->call_;
-    s->tel_.vertical = c.vertical;
-    s->tel_.horizontal = c.horizontal;
-    s->tel_.volume = c.volume;
-    s->tel_.force = c.force;
-    s->tel_.energy = c.energy;
-    s->tel_.balance_error = c.balance;
-    s->tel_.high_band = c.high_band;
-    s->tel_.drive = &s->drive_;
-    s->tel_.radiation[0] = c.radiation[0];
-    s->tel_.radiation[1] = c.radiation[1];
-    s->tel_.fdn[0] = c.fdn[0];
-    s->tel_.fdn[1] = c.fdn[1];
-    s->tel_.fdn_energy = c.fdn_energy;
+    for (Call& c : s->calls_.all()) {
+      if (c.drive.init(*s->arena_, s->channels_, kCallSamples) != Status::ok) return nullptr;
+      c.tel.vertical = c.vertical;
+      c.tel.horizontal = c.horizontal;
+      c.tel.volume = c.volume;
+      c.tel.force = c.force;
+      c.tel.energy = c.energy;
+      c.tel.balance_error = c.balance;
+      c.tel.high_band = c.high_band;
+      c.tel.drive = &c.drive;
+      c.tel.radiation[0] = c.radiation[0];
+      c.tel.radiation[1] = c.radiation[1];
+      c.tel.fdn[0] = c.fdn[0];
+      c.tel.fdn[1] = c.fdn[1];
+      c.tel.fdn_energy = c.fdn_energy;
+    }
     Parts<T>& p = s->parts_;
     p.bridge_keys = {s->key_.get()};
     p.key_hammers = {&std::as_const(s->key_->hammer())};
@@ -280,30 +304,32 @@ class WiredKeyScene final : public Scene<T> {
   }
   [[nodiscard]] AssemblyRef<T> assembly() noexcept override { return {key_.get(), nullptr, nullptr}; }
   [[nodiscard]] CallBuffers begin_call() noexcept override {
-    drive_.rewind();  // a call's drive frames start at frame 0
-    return CallBuffers{call_.out0, call_.out1, &tel_, nullptr};
+    Call& c = calls_.next();
+    c.drive.rewind();  // a call's drive frames start at frame 0
+    return CallBuffers{c.out0, c.out1, &c.tel, nullptr};
   }
   void show(int k, bool audited, std::span<const double> y) noexcept override { show_sample(k, audited, y); }
   /// show()'s work, and ShowSample's: sample k of the call buffers into the fields Parts reads (the
   /// audit outputs only when audited: a plain sample leaves them stale, as process() does), y kept.
   void show_sample(int k, bool audited, std::span<const double> y) noexcept {
     const auto i = static_cast<std::size_t>(k);
-    out_[0] = call_.out0[i];
-    out_[1] = call_.out1[i];
-    vertical_ = call_.vertical[i];
-    horizontal_ = call_.horizontal[i];
-    volume_ = call_.volume[i];
-    force_ = call_.force[i];
+    const Call& call = calls_.last();
+    out_[0] = call.out0[i];
+    out_[1] = call.out1[i];
+    vertical_ = call.vertical[i];
+    horizontal_ = call.horizontal[i];
+    volume_ = call.volume[i];
+    force_ = call.force[i];
     for (int j = 0; j < 2; ++j) {
-      radiation_[j] = call_.radiation[j][i];
-      fdn_[j] = call_.fdn[j][i];
+      radiation_[j] = call.radiation[j][i];
+      fdn_[j] = call.fdn[j][i];
     }
-    for (int c = 0; c < channels_; ++c) drive_frame_[c] = drive_.at(k, c);
-    energy_ = call_.energy[i];
-    fdn_energy_ = call_.fdn_energy[i];
+    for (int c = 0; c < channels_; ++c) drive_frame_[c] = call.drive.at(k, c);
+    energy_ = call.energy[i];
+    fdn_energy_ = call.fdn_energy[i];
     if (audited) {
-      balance_ = call_.balance[i];
-      high_band_ = call_.high_band[i];
+      balance_ = call.balance[i];
+      high_band_ = call.high_band[i];
     }
     keep_observed(observed_, y);
   }
@@ -327,13 +353,13 @@ class WiredKeyScene final : public Scene<T> {
     double fdn_energy[kCallSamples] = {};
     double balance[kCallSamples] = {};
     double high_band[kCallSamples] = {};
+    FdnDriveBuffer drive;    ///< the elements' drive, kCallSamples frames
+    BridgeKeyTelemetry tel;  ///< the arrays above, as process() takes them
   };
 
   std::unique_ptr<HeapArena> arena_;
   std::unique_ptr<BridgeKey<T>> key_;
-  FdnDriveBuffer drive_;  ///< the elements' drive, kCallSamples frames
-  BridgeKeyTelemetry tel_;
-  Call call_;
+  CallSets<Call> calls_;
   int channels_ = 0;
   // The shown sample (show_sample), which Parts reads.
   float out_[2] = {};
@@ -360,8 +386,8 @@ void set_chord_units(Spec& cs, bool on) noexcept {
 /// host rate, C#7 on C7's bridge segment and F7 on one of its own sub-stepped, two unison strings each, so
 /// that a row's folds take units alone, or units and sub-stepped strings. Blocks of 128 samples: quick 48
 /// blocks, the restrike at block 24; TSan 8 blocks, the restrike at block 6 (the quick schedule's would fall
-/// outside the cut); full 200 blocks, a restrike every 24. Its call buffer holds kCallSamples samples; Parts
-/// reads the shown sample and, observed (where takes_observer), the output in double.
+/// outside the cut); full 200 blocks, a restrike every 24. Its call buffers (two in turn) hold kCallSamples
+/// samples each; Parts reads the shown sample and, observed (where takes_observer), the output in double.
 template <class T>
 class ChordScene final : public Scene<T> {
  public:
@@ -440,24 +466,29 @@ class ChordScene final : public Scene<T> {
   }
   [[nodiscard]] AssemblyRef<T> assembly() noexcept override { return {nullptr, chord_.get(), nullptr}; }
   [[nodiscard]] CallBuffers begin_call() noexcept override {
-    return CallBuffers{out_call_, nullptr, nullptr, nullptr};
+    return CallBuffers{calls_.next().out, nullptr, nullptr, nullptr};
   }
   void show(int k, bool audited, std::span<const double> y) noexcept override { show_sample(k, audited, y); }
   /// show()'s work, and ShowSample's: sample k's output into the field Parts reads, y kept.
   void show_sample(int k, bool /*audited*/, std::span<const double> y) noexcept {
-    out_ = out_call_[static_cast<std::size_t>(k)];
+    out_ = calls_.last().out[static_cast<std::size_t>(k)];
     keep_observed(std::span<double>(&observed_, 1), y);
   }
 
  private:
   ChordScene() = default;
 
+  /// A process() call's output, a sample per index.
+  struct Call {
+    float out[kCallSamples] = {};
+  };
+
   const char* name_ = "";
   std::unique_ptr<HeapArena> arena_;
   std::unique_ptr<KeyChord<T>> chord_;
-  float out_call_[kCallSamples] = {};  ///< a process() call's output, a sample per index
-  float out_ = 0.0f;                   ///< the shown sample's, which Parts reads
-  double observed_ = 0.0;              ///< its output in double (P3.3 on)
+  CallSets<Call> calls_;
+  float out_ = 0.0f;       ///< the shown sample's, which Parts reads
+  double observed_ = 0.0;  ///< its output in double (P3.3 on)
 };
 
 // ---- 8. damped_key_<m>_k<K> --------------------------------------------------------------------------
@@ -470,8 +501,8 @@ class ChordScene final : public Scene<T> {
 /// cycle; full: ten; TSan: 672 samples (14 blocks) holding every kind: the lift and strike at 0,
 /// the ramp from 160 to 288, half pedal at 352, the lift and restrike at 576, after the first
 /// throw's catch (at 193 to 511 in double, MIDI 89 to 43), the damper down at 640. Its call
-/// buffers (the output and every telemetry array) hold kCallSamples samples; Parts reads the shown
-/// sample and, observed (where takes_observer), the output in double.
+/// buffers (the output and every telemetry array: two sets in turn) hold kCallSamples samples; Parts reads
+/// the shown sample and, observed (where takes_observer), the output in double.
 template <class T>
 class DampedKeyScene final : public Scene<T> {
  public:
@@ -497,9 +528,9 @@ class DampedKeyScene final : public Scene<T> {
         s->cycle(t0, t0 + 960, 320, t0 + 1600, t0 + 1920, t0 + 2400);
       }
     }
-    Call& c = s->call_;
-    s->tel_ =
-        KeyTelemetry{c.tf[0], c.tf[1], c.tf[2], c.tf[3], c.tf[4], c.tf[5], c.tf[6], c.energy, c.balance};
+    for (Call& c : s->calls_.all())
+      c.tel =
+          KeyTelemetry{c.tf[0], c.tf[1], c.tf[2], c.tf[3], c.tf[4], c.tf[5], c.tf[6], c.energy, c.balance};
     s->parts_.string_keys = {s->key_.get()};
     s->parts_.key_hammers = {&std::as_const(*s->key_).hammer()};
     s->parts_.float_outputs = {std::span<const float>(&s->out_, 1), std::span<const float>(s->tf_)};
@@ -533,17 +564,19 @@ class DampedKeyScene final : public Scene<T> {
   }
   [[nodiscard]] AssemblyRef<T> assembly() noexcept override { return {nullptr, nullptr, key_.get()}; }
   [[nodiscard]] CallBuffers begin_call() noexcept override {
-    return CallBuffers{call_.out, nullptr, nullptr, &tel_};
+    Call& c = calls_.next();
+    return CallBuffers{c.out, nullptr, nullptr, &c.tel};
   }
   void show(int k, bool audited, std::span<const double> y) noexcept override { show_sample(k, audited, y); }
   /// show()'s work, and ShowSample's: sample k of the call buffers into the fields Parts reads (the
   /// balance error only when audited, which alone writes it), y kept.
   void show_sample(int k, bool audited, std::span<const double> y) noexcept {
     const auto i = static_cast<std::size_t>(k);
-    out_ = call_.out[i];
-    for (int j = 0; j < 7; ++j) tf_[j] = call_.tf[j][i];
-    energy_ = call_.energy[i];
-    if (audited) balance_ = call_.balance[i];
+    const Call& call = calls_.last();
+    out_ = call.out[i];
+    for (int j = 0; j < 7; ++j) tf_[j] = call.tf[j][i];
+    energy_ = call.energy[i];
+    if (audited) balance_ = call.balance[i];
     keep_observed(std::span<double>(&observed_, 1), y);
   }
 
@@ -557,6 +590,7 @@ class DampedKeyScene final : public Scene<T> {
     float tf[7][kCallSamples] = {};
     double energy[kCallSamples] = {};
     double balance[kCallSamples] = {};
+    KeyTelemetry tel;  ///< the arrays above, as process() takes them
   };
 
   // One cycle's events: the lift and strike at `strike`, the ramp down from `ramp` over `ramp_len`
@@ -579,8 +613,7 @@ class DampedKeyScene final : public Scene<T> {
   const char* name_ = "";
   std::unique_ptr<HeapArena> arena_;
   std::unique_ptr<StringKey<T>> key_;
-  KeyTelemetry tel_;
-  Call call_;
+  CallSets<Call> calls_;
   // The shown sample (show_sample), which Parts reads.
   float out_ = 0.0f;
   float tf_[7] = {};
@@ -637,17 +670,27 @@ void effort_events(std::vector<Event>& ev, Draw& d, std::int64_t begin, std::int
   }
 }
 
+/// The pedal at engagement `value` for every key with a damper that is not held (damper note - 21 of drv), at
+/// the next tick. Always true: a pedal event is never refused.
+template <class T>
+bool pedal_to(DamperDriver<T>& drv, double value) noexcept {
+  for (int note = 21; note <= 108; ++note)
+    if (default_piano_damper(note).has_damper && !held_key(note)) (void)drv.set_engagement(note - 21, value);
+  return true;
+}
+
 // ---- 1, 2, 9: typical and its variants -------------------------------------------------------------
 
 /// What a typical scene adds to typical's cluster.
 enum class TypicalVariant : std::uint8_t {
-  plain,      ///< typical alone (read-tests.md 3.4's row 1)
-  rows,       ///< its strings ordered by host row at build time (9.1's "strings ordered by row")
-  pedal,      ///< pedal ramps: host updates at every tick of a ramp (row 2)
-  efforts,    ///< external efforts at random samples (row 9)
-  nonfinite,  ///< the same, and one non-finite effort (row 9's NaN run)
-  ranges,     ///< efforts' run with the board split for the job path (P3.4)
-  large,      ///< the same on the 3,433-mode board, the partition by the seed (row 12)
+  plain,        ///< typical alone (read-tests.md 3.4's row 1)
+  rows,         ///< its strings ordered by host row at build time (9.1's "strings ordered by row")
+  rows_ranges,  ///< the same with the board split for the job path, and pedal's ramps (P3.6)
+  pedal,        ///< pedal ramps: host updates at every tick of a ramp (row 2)
+  efforts,      ///< external efforts at random samples (row 9)
+  nonfinite,    ///< the same, and one non-finite effort (row 9's NaN run)
+  ranges,       ///< efforts' run with the board split for the job path (P3.4)
+  large,        ///< the same on the 3,433-mode board, the partition by the seed (row 12)
   // P3.5's, each efforts' run with its strings as typical_options says:
   units,         ///< every string a unit
   split,         ///< every string split (runs: the fused kernels), one non-finite effort
@@ -717,7 +760,7 @@ inline constexpr int kLargeBoardModes = 3433;
 /// uneven, a unit per 107 modes with every port in one, and one mode range with a unit per port. Not split
 /// for the other variants.
 [[nodiscard]] inline BoardSplit typical_split(TypicalVariant v, std::uint64_t seed) noexcept {
-  if (v == TypicalVariant::ranges) return BoardSplit{4, 4};
+  if (v == TypicalVariant::ranges || v == TypicalVariant::rows_ranges) return BoardSplit{4, 4};
   if (v == TypicalVariant::split_banks) return BoardSplit{3, 5};
   if (v != TypicalVariant::large) return BoardSplit{};
   constexpr BoardSplit kSplits[4] = {{8, 8}, {3, 5}, {32, 1}, {1, 32}};
@@ -729,6 +772,7 @@ inline constexpr int kLargeBoardModes = 3433;
 /// (two axes), the 8 held keys' dampers lifted and the other 308 dashpots engaged, every string's
 /// first mode at velocity 1e-3. Quick 4,800 samples, TSan 256, full 24,000. Variants:
 ///   - rows: the same strings sorted by host row (four layout runs instead of two);
+///   - rows_ranges: rows' strings with the board split 4 x 4, and pedal's schedule. Quick 2,400 samples;
 ///   - pedal: the pedal pressed over 4 ticks (engagement 0.75, 0.5, 0.25, 0 for every key not
 ///     held) and released from 960 over 16 ticks (1/16 .. 1), every 2,400 samples; each ramp's tick
 ///     commits a host update on the 26 rows with damped strings. TSan: pressed at 0 and 32,
@@ -754,18 +798,20 @@ class TypicalScene final : public Scene<T> {
     s->name_ = name;
     const bool large = v == TypicalVariant::large;
     const bool forms = v >= TypicalVariant::units;  // P3.5's
+    const bool by_row = v == TypicalVariant::rows || v == TypicalVariant::rows_ranges;
     s->ds_ = std::make_unique<DampedStrings<T>>(
-        typical_strings(v), kRows, true, 0.0,
-        v == TypicalVariant::rows ? StringOrder::by_row : StringOrder::source, kSceneParticipants,
-        typical_split(v, seed), large ? kLargeBoardModes : DampedStrings<T>::kBoardModes, typical_options(v));
+        typical_strings(v), kRows, true, 0.0, by_row ? StringOrder::by_row : StringOrder::source,
+        kSceneParticipants, typical_split(v, seed), large ? kLargeBoardModes : DampedStrings<T>::kBoardModes,
+        typical_options(v));
     DampedStrings<T>& ds = *s->ds_;
     if (!ds.ok || !ds.cluster.prepared()) return nullptr;
     s->length_ = length;
     s->samples_ = length == Length::quick ? 4800 : length == Length::tsan ? 256 : 24000;
     if (large) s->samples_ = length == Length::quick ? 1600 : length == Length::tsan ? 128 : 12000;
     if (forms) s->samples_ = length == Length::quick ? 1200 : length == Length::tsan ? 192 : 12000;
+    if (v == TypicalVariant::rows_ranges && length == Length::quick) s->samples_ = 2400;  // one ramp each way
     std::vector<Event>& ev = s->events_;
-    if (v == TypicalVariant::pedal) {
+    if (v == TypicalVariant::pedal || v == TypicalVariant::rows_ranges) {
       if (length == Length::tsan) {
         ev.push_back(Event{0, EventKind::pedal, 0, 0, 0.5});
         ev.push_back(Event{32, EventKind::pedal, 0, 0, 0.0});
@@ -778,7 +824,7 @@ class TypicalScene final : public Scene<T> {
             ev.push_back(Event{t0 + 960 + 32 * j, EventKind::pedal, 0, 0, (j + 1) / 16.0});
         }
       }
-    } else if (v != TypicalVariant::plain && v != TypicalVariant::rows) {  // the variants with efforts
+    } else if (v != TypicalVariant::plain && !by_row) {  // the variants with efforts
       Draw d(seed);
       const auto two = [&ds](int str) {
         return ds.strings[static_cast<std::size_t>(str)]->interior_ports() > 1;
@@ -815,10 +861,7 @@ class TypicalScene final : public Scene<T> {
     DampedStrings<T>& ds = *ds_;
     switch (e.kind) {
       case EventKind::pedal:
-        for (int note = 21; note <= 108; ++note)
-          if (default_piano_damper(note).has_damper && !held_key(note))
-            (void)ds.drv.set_engagement(note - 21, e.value);
-        return true;
+        return pedal_to(ds.drv, e.value);
       case EventKind::bank_effort:
         if (!takes_effort(e)) return false;
         ds.cluster.external_bank_effort(e.a, e.b, e.value);
@@ -929,6 +972,8 @@ enum class ProxyVariant : std::uint8_t {
   keys8_detuned,  ///< the same with the review's detuned strings
   keys8_efforts,  ///< keys8_detuned with string and board efforts at random samples
   keys8_split,    ///< the same with every string split for the job path (P3.5)
+  keys8_pedal,    ///< keys8_detuned, its strings by row, the dampers on a pedal released during the chord
+                  ///< (P3.6)
   chord88,        ///< hammers on all 88 keys (detuned), the 8 held keys struck: the ff chord
   top88,          ///< hammers on all 88 keys (detuned), the top ten (C8 down) struck
 };
@@ -943,20 +988,30 @@ enum class ProxyVariant : std::uint8_t {
 /// every 2,400; TSan: the chord's as the 8-key ones', the top ten's 256, struck at 0 and 160 (caught
 /// at 115-118). keys8_efforts adds string and board efforts at random samples (effort_events), and
 /// keys8_split is its run with every string split (quick 2,400 samples, struck at 0 and 1,200).
+/// keys8_pedal's strings are sorted by host row, and it has no impedance changes: the pedal is down at each
+/// strike (every damper but the held keys' lifted), comes up over the 16 ticks after it (engagement 1/16 ..
+/// 1, a host update of the damped strings' rows at each, the first of them while contacts are live) and goes
+/// down again over the 4 ticks before the next strike; quick 2,400 samples, struck at 0 and 1,216; full
+/// 24,000, every 2,400; TSan 512, struck at 0 and 448, the release over 8 ticks.
 template <class T>
 class ProxyScene final : public Scene<T> {
  public:
   static constexpr int kTop[10] = {99, 100, 101, 102, 103, 104, 105, 106, 107, 108};
 
-  static std::unique_ptr<Scene<T>> build(ProxyVariant v, const char* name, Length length,
-                                         std::uint64_t seed) {
+  /// by_row: the strings sorted by host row (keys8_pedal's always are; the library's others are not: the
+  /// runner of bench/pm_threads asks).
+  static std::unique_ptr<Scene<T>> build(ProxyVariant v, const char* name, Length length, std::uint64_t seed,
+                                         bool by_row = false) {
     auto s = std::unique_ptr<ProxyScene>(new ProxyScene());
     s->name_ = name;
     const bool all = v == ProxyVariant::chord88 || v == ProxyVariant::top88;
     const bool split = v == ProxyVariant::keys8_split;
+    const bool pedal = v == ProxyVariant::keys8_pedal;
     StringOptions options;
     if (split) options.mode_ranges = options.port_ranges = 2;
-    s->piano_ = std::make_unique<ProxyPiano<T>>(all, v != ProxyVariant::keys8, kSceneParticipants, options);
+    s->piano_ =
+        std::make_unique<ProxyPiano<T>>(all, v != ProxyVariant::keys8, kSceneParticipants, options, pedal,
+                                        pedal || by_row ? StringOrder::by_row : StringOrder::source);
     ProxyPiano<T>& pp = *s->piano_;
     if (!pp.ok) return nullptr;
     s->length_ = length;
@@ -966,13 +1021,26 @@ class ProxyScene final : public Scene<T> {
       s->samples_ = v == ProxyVariant::top88 ? 256 : 512;
       restrike = v == ProxyVariant::top88 ? 160 : 448;
     } else if (length == Length::quick) {
-      s->samples_ = all || split ? 2400 : 4800;
-      restrike = all || split ? 1200 : 2400;
+      const bool half = all || split || pedal;
+      s->samples_ = half ? 2400 : 4800;
+      restrike = pedal ? 1216 : half ? 1200 : 2400;  // the pedal's: on a tick, as its ramps
     } else {
       s->samples_ = 24000;
     }
     std::vector<Event>& ev = s->events_;
+    // The pedal around the strike at t: down with it at the run's start (else by the ramp before it), up over
+    // the ticks after it.
+    const std::int64_t next = length == Length::full ? period : restrike;
+    const int up = length == Length::tsan ? 8 : 16;
+    const auto pedal_around = [&](std::int64_t t) {
+      if (t == 0) ev.push_back(Event{0, EventKind::pedal, 0, 0, 0.0});
+      for (int j = 1; j <= up; ++j)
+        ev.push_back(Event{t + 32 * j, EventKind::pedal, 0, 0, static_cast<double>(j) / up});
+      for (int j = 1; j <= 4; ++j)
+        ev.push_back(Event{t + next - 32 * (5 - j), EventKind::pedal, 0, 0, 1.0 - 0.25 * j});
+    };
     const auto strike_set = [&](std::int64_t t) {
+      if (pedal) pedal_around(t);
       if (v == ProxyVariant::top88) {
         for (const int note : kTop) ev.push_back(strike_at(t, note - 21, 127.0));
       } else {
@@ -985,9 +1053,10 @@ class ProxyScene final : public Scene<T> {
       strike_set(0);
       strike_set(restrike);
     }
+    std::erase_if(ev, [&s](const Event& e) { return e.sample >= s->samples_; });  // a ramp past the end
     Draw d(seed);
     const int n = static_cast<int>(pp.strings.size());
-    for (std::int64_t t = static_cast<std::int64_t>(d.below(64)); t < s->samples_;
+    for (std::int64_t t = static_cast<std::int64_t>(d.below(64)); !pedal && t < s->samples_;
          t += 16 + static_cast<std::int64_t>(d.below(97)))
       ev.push_back(Event{t, EventKind::impedance, static_cast<int>(d.below(static_cast<std::uint64_t>(n))), 0,
                          1.0 + 0.002 * d.sign()});
@@ -1007,6 +1076,7 @@ class ProxyScene final : public Scene<T> {
     for (const auto& k : pp.keys) p.key_hammers.push_back(k.hammer);
     for (const auto& str : pp.strings) p.strings.push_back(str.get());
     p.bridges = {&pp.br};
+    if (pedal) p.dampers = {DamperPart<T>{&pp.drv, static_cast<int>(pp.strings.size())}};
     return s;
   }
 
@@ -1014,6 +1084,8 @@ class ProxyScene final : public Scene<T> {
   bool apply(const Event& e) noexcept override {
     ProxyPiano<T>& pp = *piano_;
     switch (e.kind) {
+      case EventKind::pedal:
+        return pedal_to(pp.drv, e.value);
       case EventKind::strike: {
         typename ProxyPiano<T>::Key* k = pp.key(e.a);
         if (k == nullptr) return false;
@@ -1729,6 +1801,10 @@ template <class T>
        [](Length l, std::uint64_t s) {
          return TypicalScene<T>::build(TypicalVariant::rows, "typical_rows", l, s);
        }},
+      {"typical_rows_ranges",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::rows_ranges, "typical_rows_ranges", l, s);
+       }},
       {"typical_pedal",
        [](Length l, std::uint64_t s) {
          return TypicalScene<T>::build(TypicalVariant::pedal, "typical_pedal", l, s);
@@ -1753,6 +1829,10 @@ template <class T>
       {"proxy_8_efforts",
        [](Length l, std::uint64_t s) {
          return ProxyScene<T>::build(ProxyVariant::keys8_efforts, "proxy_8_efforts", l, s);
+       }},
+      {"proxy_8_pedal",
+       [](Length l, std::uint64_t s) {
+         return ProxyScene<T>::build(ProxyVariant::keys8_pedal, "proxy_8_pedal", l, s);
        }},
       {"proxy_88_chord",
        [](Length l, std::uint64_t s) {
