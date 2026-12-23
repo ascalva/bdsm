@@ -1,0 +1,11 @@
+--- a/core/include/pm/junctions/cluster_live.hpp
++++ b/core/include/pm/junctions/cluster_live.hpp
+@@ -957,7 +957,7 @@
+       }
+       open = open && cs.d <= lc.floor;
+     }
+-    if (!open) key.wake = true;
++    if (!open) key.wake = false;  // M25a: a gap past its floor does not bring its key back
+   }
+ }
+ 
