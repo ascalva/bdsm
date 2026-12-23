@@ -1844,6 +1844,24 @@ different instruments and uses", in language that "sounds like a human written t
   for the float kernels); DESIGN.md L230 (the board's modes overlap from about 310 Hz with the
   stand-in's values, not 1.5 kHz) and L535 (300 board and case modes; the case bank is not coupled).
 
+### CI: a pull request of documents alone leaves the Macs out (2026-12-23) — on `ci/docs-skip-macs`
+
+GitHub had too few Macs on 23 December ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience
+longer queue times"): Mac jobs waited 33 to 45 minutes, and then many got none. At 11:28 thirteen of them were queued for
+five pull requests, four of these for two that change nothing but ADRs.
+
+- **The change** (`.github/workflows/ci.yml` only). A first job, `changes`, lists the files that a pull request changes, from
+  its merge commit, and prints them. If all of them lie under `docs/` or are Markdown files at the top, the four Mac jobs
+  are skipped: build-test (macos-arm64), macos-pools, python (macos-15) and plugins (macos). Any other file, and any doubt,
+  means that they run: a merge commit that is not of this very head, an empty list, an error in the job itself. A push to
+  `main` and the nightly run everything as before, and the Linux jobs run always, since they check the documents too.
+- **How.** A job's condition cannot look at its matrix, so three of the Mac entries are jobs of their own now, with the
+  steps of the Linux job before them (a YAML alias, not a copy). The names of the checks are the same.
+- **The check.** The decision's script on small made-up repositories: documents alone skip; a code file beside them, a code
+  file moved into `docs/`, a Markdown file in another folder, no change at all, another head, no merge commit, a push and the
+  nightly do not. actionlint passes. On GitHub, two trial pull requests,
+  closed since: two documents (#47), the four Mac jobs skipped; the same and a line in `config.hpp` (#48), all four queued.
+
 ### CI: the ASan job on two runners (2026-12-21; your decision of that day, open question 30) — merged as 299d4e5 (PR #21)
 
 CI's `sanitizers` job (Debug ASan on ubuntu-24.04: 4 vCPUs, 16 GB) ran every test on one runner and
