@@ -1438,7 +1438,7 @@ TEST_CASE("membership: an interval without a driver is given up, or never used",
   auto then = [&](FakeGroup* g, int count) {
     MovedCounter::pass(1.0);
     deliver(rig.groups, g);
-    for (int b = 0; b < count; ++b) REQUIRE(rig.block(3, world.now()));
+    for (int i = 0; i < count; ++i) REQUIRE(rig.block(3, world.now()));
     REQUIRE(rig.settled());
     wd.tick();
   };
