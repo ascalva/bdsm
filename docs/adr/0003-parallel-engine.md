@@ -53,6 +53,9 @@
   budget table's text still comes back to you, with A8's values. Nothing here is built.
 - Amended on 2026-12-23 by ADR-0014, ADR-0015 and ADR-0016: dated notes in 2.1 (the accuracy
   gate), 4.5, 4.6, 4.8, 5.2 (`retire`), 9.1 (P4), questions 2 (e) and 10, and 15.2 (requirement 2).
+- Amended on 2026-12-23 by ADR-0017, which computes the strings in blocks of 16 samples and takes the
+  place of step P4: dated notes in 2.1, 2.4, 4.3, 4.4, 4.8 to 4.10, 5.5, 6.4, 7.3, 9.1 (P1, P4) and
+  questions 7, 8 and 11.
 - Date: 2026-12-06; updated and accepted 2026-12-07; amended 2026-12-23 by ADR-0012, for its live board: notes in
   1.1, 2.1, 2.2, 4.1 to 4.3, 4.10, 5.3, 5.5, 5.7, 8, 9.1, 12 and 15.3
 - Scope: what "exact" means for results across thread counts and SIMD paths; the measured
@@ -576,6 +579,12 @@ their kind. Level-0 work needs no gate: it changes no bit.
   for by name, and never a test's reference. Its look-ahead is not a lag: every force acts in its
   own sample.
 
+**Amended 2026-12-23 by ADR-0017 (your answers to its questions 1 and 2; not built yet).** Blocks
+of 16 samples for the strings and the simplified board are a Level 1 change of the step. They
+replace it once they have passed the gate, against the step as ADR-0016 leaves it, which stays in
+the test program for good. The damped strings' own partials are a second one, and pass the gate
+again. What follows is Level 0 against the new step, as before.
+
 ### 2.2 The rule that gives Level 0
 
 Every per-sample quantity is either an update of one item (a mode, a string, a hammer, a
@@ -650,7 +659,9 @@ Each is checked by a test of 7.4; the studies and the review found each one by b
    differ (`review-correctness/out/s2emu_sweep_detuned.txt`, `apply-review/out/s2ext.txt`).
 6. Every contact's compression integrates its port flows every sample, whether or not the
    solver scans the contact (4.4). Freezing it changed the output after a restrike by 7-10% of
-   its peak (`review-correctness/out/p2skip.txt`).
+   its peak (`review-correctness/out/p2skip.txt`). *Amended 2026-12-23 by ADR-0017 (not built
+   yet):* in blocks a resting hammer's compression is neither integrated nor frozen. It is read
+   from the string's place when its key is solved sample by sample again.
 7. Every thread runs the same compiled kernels: one instruction-set level per build, no
    runtime dispatch.
 8. Audited sums and the energy are folded on one thread in plan order (7.1).
@@ -1449,6 +1460,13 @@ Names are settled in code review; R1, R1b, R3, B4a, B4b, R5, G0 and G6 name the 
 **Amended 2026-12-23: the live board** (ADR-0012 6.2 and A.4). Three joins under S1, one barrier and
 three events under S2, and a second group of participants that runs the board one block ahead.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** S2 and S3 are not built. In their place the
+strings go in blocks of 16 samples. The threads meet twice in a block: together they finish the
+last block and run the next one ahead, and in between the audio thread solves the bridge 16 times.
+S1 stays, for bodies that cannot go in blocks and as the frozen step of the tests. Beside the live
+board only the strings' group changes in this way; the board's group keeps its blocks of four, one
+block ahead.
+
 ### 4.4 The serial path, made smaller exactly
 
 This comes first (Q2): it is exact, it helps at every thread count including one, and every
@@ -1520,6 +1538,9 @@ speedup of 3.5 depends on it.
 
 The A5 builder must not put idle contacts into today's loops: as measured, an 8-key ff chord
 would take 8.5 times its block deadline.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** In blocks a struck key is solved against the
+short sums of its strings. The live set stays, and so does the placing of the keys' work.
 
 ### 4.5 Contacts
 
@@ -1657,6 +1678,10 @@ tick changes the host's matrix, so the host updates above fall away. New numbers
 string's modes are computed by the participant that owns the string, as units of a tick job
 that is due at its own tick.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** When a damper moves, its string's short sums
+are made anew at each tick by the thread that owns the string. The block before the tick is
+finished with the old ones.
+
 ### 4.9 The output path
 
 The high-band drive, the FDN tail (0.14-0.19 µs per sample), the two mics (0.52) and the
@@ -1693,6 +1718,9 @@ the cap near the top of the audio band (11.2 µs per mic), about 84 µs with eve
 at those counts is not measured (6.5 measured them on today's 227-mode chains). A's and B's
 mics run inside their items (0.8-1.6 µs on the Kirchhoff count).
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** In blocks the outputs are summed once per
+block.
+
 ### 4.10 Multi-sample forms (not now)
 
 Two exact-in-exact-arithmetic forms were derived and checked in float64 (8 strings × 24
@@ -1716,6 +1744,13 @@ Both are Level 1 at best and cost more work than the synchronizations they save
 **Amended 2026-12-23.** That holds for the strings. For the live board a block form pays, for another
 reason: the board's tables are read once in four samples, and its work moves to other cores
 (ADR-0012 6.1).
+
+**Amended 2026-12-23 by ADR-0017 (your answer to its question 1; not built yet): adopted.** The
+strings and the simplified board take the $N$-sample form, with $N=16$. The objections above are
+met. New short sums for moving dampers cost 3 µs a sample on one core. The simplified board goes
+in blocks too. Each row's speed is carried through the block with its rounding beside it, so that
+no drift builds up. And the cost counted here left out the way to memory, which is where the time
+goes.
 
 ---
 
@@ -2158,6 +2193,12 @@ that has not claimed work**, implemented by the protocol of 5.2.
   it runs: it then looks at the file twice a second, and a change applies as above. Reading at
   prepare only is the default (your decision of 2026-12-22).
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** The job protocol, the waiting and the rules
+for late workers stay. A job has one parallel part per block of 16 samples instead of three per
+sample; two more meetings per sample come only while hammers or loud strings are in play. Two
+presets take eight threads and give up the limit of one core cluster and the fast core left to the
+host: the live board, and in milestone 4 "Live, loud".
+
 ### 5.6 Platforms
 
 **Amended 2026-12-20 (5.2's P6 note).** Where this section differs from the note, the note holds:
@@ -2500,6 +2541,9 @@ groups formed across all strings in note order:
   measured above; the layout was not measured in double (the precision report's 5). P5
   measures it in double, in place, before its gate.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** The block kernels take the place of the
+strings' kernels of 6.3 and of this section.
+
 ### 6.5 The radiation sums (Level 1; Q8)
 
 Approved on 2026-12-07 (Q8(b)), through the gate. With the full board the same rule applies
@@ -2668,6 +2712,11 @@ harness's own pool and work interval).
   `test_dampers_layout`) keep their reference; across lanes (Q8) redefines the per-bank twin
   as the width-1 lane.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** Two parts of P1 come first: the frozen step
+(P1.2), which is the step as ADR-0016 leaves it, and the reference with 32 digits (P1.6). Blocks
+are judged against both by the gate. The numbers of threads and the sizes of buffers are still
+compared bit for bit, against the serial step in blocks.
+
 ### 7.4 New tests
 
 | Test | Requirement |
@@ -2799,10 +2848,10 @@ any DSP change (CLAUDE.md).
 | --- | --- | --- | --- |
 | G3 | Done (2026-12-07): this ADR accepted. Q1-Q11 were answered on 2026-12-07 and Q12 the same day ("and i accept q12"); DESIGN.md took 9.4's texts at acceptance, all but L529-536's, whose text comes back to you with A8's values (9.4, 13); L523's came out again after the acceptance's first check (section 14) and went back in as "float64 arrays" with your OK of 2026-12-07 (13) | — | — |
 | A6 | Top-octave sub-stepping (built on `m3/substep`; as committed at 2401d3d without dampers on its sub-stepped keys): its integration, in progress, brings it up to `milestone/m3` (the dampers' speedup) and adds physical dampers on the sub-stepped keys (4.6); then your review and the merge | Q2 (approved) | — |
-| P1 | The exactness and measurement harness, ready before the parallel step exists: `ReferenceCluster` (7.3); T21's sweep, extensible, and its mutants; the serial emulation of S2's order extended to the idle tails on row owners and to A6's passes; the deterministic interleaving executor, over units of several kinds and several completion counts per sample: rows, the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2), and with Q12 also strings and a string's mode ranges as units and jobs of more than one kind; the system-call checks of 7.2; a TSan job; the benchmarks of 7.5; the quiet-machine protocol, in double, re-measuring this ADR's float times (section 3), with the two-harness efficiency question (3.5); `FP_FAST_FMA*` in the embedded log; the accuracy gate's harness and its double-double reference build, with every per-sample function in double-double, the contact law included, and its own error measured on the contact scenes before the first gate runs (2.1, 7.3) | A6 | — |
+| P1 | The exactness and measurement harness, ready before the parallel step exists: `ReferenceCluster` (7.3); T21's sweep, extensible, and its mutants; the serial emulation of S2's order extended to the idle tails on row owners and to A6's passes; the deterministic interleaving executor, over units of several kinds and several completion counts per sample: rows, the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2), and with Q12 also strings and a string's mode ranges as units and jobs of more than one kind; the system-call checks of 7.2; a TSan job; the benchmarks of 7.5; the quiet-machine protocol, in double, re-measuring this ADR's float times (section 3), with the two-harness efficiency question (3.5); `FP_FAST_FMA*` in the embedded log; the accuracy gate's harness and its double-double reference build, with every per-sample function in double-double, the contact law included, and its own error measured on the contact scenes before the first gate runs (2.1, 7.3) *Amended 2026-12-23 by ADR-0017: P1.2 and P1.6 come first; P1.3, S2's order in series, falls away; P1.4 takes units of one part per block* | A6 | — |
 | P2 | The serial path (4.4): the live set and its scans, resting hammers, reused start flows, the conservative can-close bound shared with A6; the P2 on/off test; the piano proxy as a benchmark | A6 | 0 |
 | P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; with your decision of 2026-12-14, the job keyed by solver cluster, sub-block units for a cluster that synchronizes with no other, and a synthetic two-cluster scene in P3's check (5.2's amendment of 2026-12-14); with your decisions of 2026-12-18 and 2026-12-19, 64-bit claim tickets, `JobCall`, `quiesce()`, `begin_block` with the participant count, rows claimed per sample and phase under S1, the claim order of drivers and trailing units, and the spin-then-park policy in a header-only target outside `core/` (5.2's protocol note of 2026-12-19); schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
-| P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7). *Amended 2026-12-23: ADR-0016's step comes first. It takes out the passes and the joint solve; their loop stays* | P3, ADR-0016 | 0 |
+| P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7). *Amended 2026-12-23: ADR-0016's step comes first. It takes out the passes and the joint solve; their loop stays.* *Amended 2026-12-23 by ADR-0017 (your answer to its question 1): P4 is not built. The strings go in blocks of 16 samples instead, in the seven steps of its section 8, after ADR-0016's step; the piano's budgets (A8) are measured after the sixth* | P3, ADR-0016 | 0; the blocks 1 |
 | P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the kernel changes of 6.3 (Level 0, but for the negated columns and four-slot padding: Level 1, signed zeros only, approved on 2026-12-13), each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double from the start (6.2); the full board's L0 kernels with ADR-0004 | G3, alongside P3-P4 | 0; 6.3's two signed-zero changes 1 |
 | P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), pmrender and pmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; pmrender with no real-time cap and the same bits (5.7); exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with the real-time pool (`SpinWait` inside jobs, parking only between blocks: decision 2(a) of 5.2's protocol note) | P3 | 0 |
 | ADR-0004 | The full modal board, in ADR-0004's own steps once it is accepted: its L0 as items of P3's jobs (S1) and P4's events (S2), with P5's kernels; the elements and the FDN leave the board's path when its tests pass; its Level-1 forms only as ADR-0004 decides, each through the gate | P3, P4, P5 | 0 (L0) |
@@ -3384,6 +3433,8 @@ you approved the same day (after the answers below).
    - **Answer (2026-12-07):** adopted if a quiet machine confirms the gain (P4), and only
      through the accuracy gate. With the full board the gain is re-measured: the board's items
      can then start with the strings' modal passes (4.3).
+   - *2026-12-23:* with your yes to ADR-0017's question 1 neither S2 nor S3 is built. The strings go
+     in blocks of 16 samples.
 
 8. **SIMD layouts that change a summation order (Level 1).**
    - Proposal: (a) strings across lanes in blocks (6.4), with two accumulators per string and
@@ -3403,6 +3454,7 @@ you approved the same day (after the answers below).
      $6.4\cdot10^{-11}$ relative.
    - **Answer (2026-12-07):** (a) and (b) approved, each through the accuracy gate. With the
      full board, (b) also applies to L0's mic chains (4.9).
+   - *2026-12-23:* with ADR-0017 the block kernels take the place of (a). (b) stays.
 
 9. **x86 builds.**
    - Proposal: (a) x86-64-v3 (AVX2 and FMA) as the floor of shipped x86 builds, with no runtime
@@ -3452,6 +3504,9 @@ you approved the same day (after the answers below).
       price of a Level-1 change to ADR-0001 5.4's definition of the compression.
     - **Answer (2026-12-07):** approved as proposed: keep the integration. There is no
       resync step.
+    - *2026-12-23:* with your yes to ADR-0017's question 1 this answer changes. In blocks the
+      compression of a resting hammer is read from the string's place when its key is solved sample
+      by sample again; nothing is frozen in between.
 
 12. **The physics roadmap's requirements on the parallel design (section 15; new on
     2026-12-07).**
