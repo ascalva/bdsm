@@ -675,6 +675,87 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### P1.5: the measurement night of 23 December 2026: the baseline re-taken, and what the job path costs and gives (ADR-0003 7.5) — on `m3/p1-5-night` (PR #@@pr)
+
+The numbers of record for the engine as P3 and P2 leave it. The script, its tables and how it measures are the entry of PR #43
+below. No code changes here: a new `bench/baseline.json` and this text. (Raw data, tables and the check:
+`artifacts/m3/p1/p1-5/`, `out`, `check`.)
+
+**The session** ran at c478e70 from 19:07 to 1:35, on mains, nobody at the Mac; the load was 2.4 to 14.8, the night's own
+threads included. All 28 parts, S1's claims (P6.7) and the pools' short session ended without a failure; the claims' and the
+pools' numbers come with the pools' own entry. A second program that shares nothing with `night_tables.py` went through the raw
+files and found the tables' 6,029 checked cells right.
+
+**Which piano.** Its data are those of 7 to 22 December: a soft plate with 227 modes, the strings' old loss, 48 of the 88 keys
+stepped more than once a sample. The data on `main` since PR #57 (81 modes, 39 such keys) are cheaper and were not in this
+night.
+
+**The baseline**: 373 entries, five repetitions each, where it had 215; what is only reported is left out as before (the whole
+piano, what runs on several threads). The 215 that both have took 1.01 times as long at the median, half of them between 0.99
+and 1.03 times, none more than 1.10. Two are much faster: a hammer's throw (`BM_StrikeMove/1`, 3.2 to 0.8 us) and a change of
+the hosts' constants (`BM_HostUpdateCompat/1`, 3.9 to 1.4). The night's two halves agree within 5% but for 21 of 385 entries,
+the worst of them on several threads.
+
+**The piano on several threads** (microseconds a sample; the sample itself lasts 20.8; workers in the pool's workgroup):
+
+| | serial | 2 threads | 4 | 5 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| at rest | 65 | 40 | 25 | 32 | 31 |
+| ringing | 72 | 44 | 27 | 33 | 32 |
+| the sample of a loud chord's strike | 116 | 73 | 51 | 58 | 57 |
+| a block of T19's typical performance, median / longest, % of its time | 338 / 428 | 204 / 255 | 130 / 167 | - | 154 / 207 |
+| a block of the loud chords, median / longest, % | 356 / 619 (one thread, as a job) | 211 / 342 | 129 / 214 | - | 154 / 243 |
+
+- *This piano does not play live at any number of threads.* At four it needs 1.3 times the time it has, and 2.1 times in the
+  worst block of a chord. With all 88 keys struck at once the worst block takes 23 times. That is what ADR-0017 changes, with
+  strings in blocks of 16 samples.
+- *Four threads are the best number, and a fifth makes it slower.* The Mac's fast cores stand in two groups of four with a cache
+  each. From five threads on both groups work on the same strings, and the same work takes longer: in the piano at rest, over
+  all threads, the strings' last pass goes from 15.6 to 25.7 us and the sub-stepped keys' from 40 to 49. ADR-0003 3.5's e(P),
+  the work at one thread over that at P, is 0.87 at four, 0.61 to 0.63 at five and 0.49 to 0.51 at eight for the piano; for the
+  scenes with the strings and the board alone 0.71 to 0.79 at four and 0.29 to 0.38 at eight.
+- *Those scenes would be in time at four threads*: a block takes 66 to 79% of its time at the median. In the longest they are
+  late, but for the one with its board in ranges (`typical_rows_ranges`: 66%, longest 76%, none of 6,000 late).
+- *The joins.* A sample of three joins with next to no work takes 0.85 us on one thread, 1.6 on four, 2.8 on five, 3.0 on eight.
+  The last worker is there 10.5 us after a block begins at four threads (one in a hundred: 18), 22 at eight (30).
+- *The plan's estimates* share the work out almost as well as the measured times would: the longest participant is 0 to 5%
+  longer, at worst 9%.
+- *In float* the same scenes take 0.66 to 0.68 times as long on one thread and 0.75 to 0.78 on four.
+
+**P2, the hammers at rest out of the step**, against the same tree without it, builds taking turns:
+
+| | serial | 4 threads | 8 threads |
+| --- | --- | --- | --- |
+| the piano at rest, ringing, its pedal moving | -5% | -13% | -11% |
+| the sample of a loud chord's strike | -25% | -44% | -42% |
+| T19's performance: median block / longest | -5% / -10% | -13% / -27% | - |
+
+In `pm_bench`: 88 hammers, eight of them playing (`BM_ProxyChord/88/0`), 173 to 47 us; `BM_Piano/0` 2.21 to 2.08 ms for 32
+samples.
+
+**The two commits that P3.3 left to measure** cost nothing that 20 rounds in turn can show. 9256e23 (the plan's memory carved at
+`init()`): -0.1%, rounds from -4.6 to +4.1%. 06640ca (`process()` through the job's hooks): 23 entries, medians from -3.8 to
++4.5%, each with rounds on both sides of zero; `BM_DampedSubsteppedKey/84/4/3`, a damper's commit, which had been 5 to 6% slower
+by day, +4.5% (-3.7 to +11.3).
+
+**Blocks that a worker missed.** In 99 runs of `scaling` (11,014 blocks) and 10 of `worst` (9,664) one of the workers was not
+there for a block. All 109 are runs in which the workers belong to no workgroup, and all have six threads or more; that is 99 of
+336 such runs and 10 of 28. In a workgroup, the pool's own or the caller's, no block was missed at any number of threads, and
+none at all up to five. Without one, one worker in a hundred blocks comes 1.35 ms late (the joins' last worker: 13 us at the
+median, 1,352 at the 99th percentile), and the pool goes on without it. The short scenes suffer most, one or two keys and the
+loud chords of five and eight: 52 to 94% of their blocks. *What it means:* the columns "in no workgroup" at six to eight threads
+are not the time that so many threads need. They belong to steps that fewer threads did, and are 1.1 to 1.9 times as long as in
+a workgroup. No sentence above rests on them. And they say again what ADR-0003 found: a worker belongs in the audio thread's
+workgroup, or in one of the pool's own.
+
+**What it changes.** Nothing in the code. ADR-0003's sections 3 and 10 estimate the parallel step that ADR-0017 has replaced
+since; they stay as they are.
+
+**Open:**
+- The baseline is older than the piano's new data (PR #57): the entries built from the default piano's keys, strings and board
+  will differ from it. It is taken again on the next night, before the first commit of ADR-0017's blocks.
+- Renders: none.
+
 ### The piano's new data: a stiffer board, strings that lose by a physical law, uneven unisons, real felts, a grand's strike points — on `m3/piano-data` (PR #57)
 
 Six decisions of yours of 2026-12-23, built together so that every reference changes once. Commits: 90974cb, ADR-0006's
@@ -4838,7 +4919,7 @@ Renders: none (the range form adds no sound).
 ### P1.5: P3's measurement night, its script and tables (ADR-0003 7.5; the P1 plan, P3's "After P3") — on `m3/p1-5` (PR #43)
 
 ADR-0003 7.5 takes its numbers of record while the machine has nothing else to do. This step is the session for the engine as P3 leaves it,
-before P4 (P3's plan, question 7); the night itself waits for its date, and its numbers come into this entry with the next PR. Of P1.5's list
+before P4 (P3's plan, question 7); the night was that of 23 December, and its numbers stand in an entry of their own, above. Of P1.5's list
 it holds the part P3 needs; section 3's phase table in float beside double and the per-string board stay with P1.5. Tier: validation written
 with the code, one check. No line of the core or the pools changes.
 
