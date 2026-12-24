@@ -3067,6 +3067,9 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      over every mode they are within 0.6 dB up to 2.5 kHz but 1.3-3.0 dB low at 2.5-5 kHz and
      4.4-18.4 dB low at 5-21.6 kHz (4.4). The near field is the more accurate.
    - **Answer (2026-12-07):** approved. DESIGN.md L223 took its text at acceptance.
+   - **Amended 2026-12-23 by ADR-0007 (not built yet; it comes with M4).** It is the output-path ADR named
+     above, and takes the second form: responses from the forces at every string's landing place, with lid,
+     rim, floor and the push of the air. The weights per mode stay until then.
 
 5. **Range and truncation.**
    - Proposal: every mode up to 0.45 fs at every rate, 96 kHz included (no lower cap), plus the
@@ -3306,6 +3309,8 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
     - **Amended by ADR-0005 Q1:** the factor on port and mic-velocity weights is
       `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$, of which $1/\cos x_n$ is the
       lossless limit (4.2's note).
+    - **Amended 2026-12-23 by ADR-0007:** from M4 on the mics have no weights per mode. The port's factor
+      stays.
 
 DESIGN.md text, approved with the questions on 2026-12-07 (the lines at 0306050 and bd14aaf; at
 ab035f8 L590 is L591):
