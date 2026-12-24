@@ -1,89 +1,189 @@
+// -- Assemblies / Piano tables (implementation): the tables, and a key made from a row ----------------------
+// OBJECT:    kGrand211, the 88 rows of a grand of 211 cm; default_piano_key, which turns a row into a key's
+//            specification; first_treble_note.
+// INVARIANT: a row holds what a maker measures or chooses; what follows from it (the mass of a winding, the
+//            tension) is worked out here and stands nowhere else.
+// ENFORCED:  test: test_string_key.cpp's "the default strings are a Steinway B's: how many, how long, how
+//            hard they pull, how stiff" and its cases on the strike points and the tuning; test_piano.cpp's
+//            "the default piano is a valid spec with the tables' keys"; test_board_standin.py's comparison
+//            of the lengths with the Python reference's.
+// SEE:       piano_tables.hpp (how a key follows from its row); ADR-0002 1.1 (the decisions of 2026-12-23).
+
 #include "pm/assemblies/piano_tables.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
-#include "pm/fp.hpp"
+#include "pm/assemblies/piano_model.hpp"
 
 namespace pm {
 namespace {
 
-struct Anchor {
-  int note;
-  double length_m;
-  double core_diameter_m;
-  double hammer_mass_kg;
-  double felt_alpha;
-  double felt_force_1mm_n;
-  double hammer_width_m;  // contact width along the string (ADR-0001 9.17, ADR-0002 B7)
+constexpr int kLowestNote = 21;  ///< A0, the first row
+constexpr int kKeys = 88;        ///< to C8
+
+/// One key as a piano maker lists it: its strings, all alike, and its hammer.
+struct KeyRow {
+  int strings;              ///< how many: 1 to 3
+  double length_m;          ///< their speaking length
+  double wire_m;            ///< the steel wire's diameter, of a wound string its core's
+  double copper_m;          ///< the diameter of the copper wire wound round it; 0: a plain string
+  double youngs_pa;         ///< the steel's Young's modulus; of a wound string's core, see the table
+  double strike_position;   ///< where the hammer strikes, as a fraction of the string
+  double hammer_mass_kg;    ///< the hammer's mass
+  double felt_alpha;        ///< the exponent of its felt
+  double felt_force_1mm_n;  ///< the felt's force at 1 mm compression
+  double felt_width_m;      ///< the felt's contact width along the string
 };
 
-// Literature-scale placeholders for a concert grand (calibrated at M10). The hammer widths
-// (ADR-0002 Q8: in M3, a per-key column with placeholder widths) span ADR-0001 9.17's 1-2 cm,
-// narrowing toward the treble; from C#7 up the strike point narrows them further (below).
+/// A piano: its keys, A0 to C8, and where its long bridge begins.
+struct PianoTable {
+  int first_treble_note;  ///< the lowest key on the long bridge (MIDI)
+  KeyRow key[kKeys];      ///< A0 first
+};
+
+// A grand of 211 cm.
 //
-// No loss stands here: what a string loses by itself follows from what it is made of (loss_law, below).
-constexpr Anchor kAnchors[] = {
-    {21, 2.000, 1.55e-3, 11.0e-3, 2.2, 40.0, 20.0e-3},  // A0
-    {36, 1.450, 1.35e-3, 10.0e-3, 2.3, 60.0, 18.0e-3},  // C2
-    {48, 1.020, 1.15e-3, 9.0e-3, 2.45, 90.0, 16.0e-3},  // C3
-    {60, 0.620, 1.05e-3, 8.0e-3, 2.6, 130.0, 14.0e-3},  // C4
-    {72, 0.320, 0.95e-3, 7.0e-3, 2.8, 180.0, 12.0e-3},  // C5
-    {84, 0.165, 0.90e-3, 6.0e-3, 3.0, 240.0, 11.0e-3},  // C6
-    {96, 0.085, 0.84e-3, 5.2e-3, 3.2, 300.0, 10.0e-3},  // C7
-    {108, 0.052, 0.79e-3, 4.5e-3, 3.5, 380.0, 9.0e-3},  // C8
-};
+// The strings are a Steinway B's: numbers, lengths, wires and copper from M. Matthias, Steinway Service
+// Manual (1990), as plotted in A. Bogucki, A. Wlodarczyk and P. Nurowski, "Acoustic Decaphonic Piano",
+// Archives of Acoustics 50(3), 2025, Fig. 4, doi 10.24425/aoa.2025.154818 (CC BY 4.0). Two readings of ours:
+// B3 is 697 mm long, where the figure has 679, a misprint by its neighbors and by the measured stiffness; and
+// the plain wires have the inch gauge's diameters for the figure's numbers (no. 13 is 0.031 in, no. 20 0.045
+// in), 1.6% more than the metric gauge's, because the stiffness measured on a recorded B asks for them. 236
+// strings pull with 173 kN; the maker's figure is 173.7.
+//
+// The steel has 202 GPa, as makers of music wire state. The plain strings of a recorded B (University of Iowa
+// Musical Instrument Samples) confirm it: from F2 to A6 the stiffness read from their partials is the
+// table's within 6%. Above that the table is 3 to 22% stiffer, where a string is a few centimetres long, a
+// millimetre of it counts, and two or three partials are all that can be read.
+//
+// A wound core has the modulus that gives its string the inharmonicity measured on the same recording, evened
+// out over the keys: 204 to 381 GPa, more than steel has, because the bare ends of the string raise it
+// (piano_tables.hpp). With the modulus the share of the bending in the string's own loss grows too, which the
+// bare ends do not do: a partial of a wound string dies a little faster than it should, at most 4% among the
+// first ten and 16% at worst (B0, near the 51st). The cores go back to the steel's 202 GPa when ADR-0006's
+// law for bare ends is built.
+//
+// The hammers are placeholders (to be calibrated at M10): mass, exponent and force run evenly between the Cs
+// and A0. Their widths span ADR-0001 9.17's 1 to 2 cm, narrowing toward the treble. A felt lies on the string
+// up to 0.75 of the way to its near end, at most, so from D7 up it is 1.5 times as wide as the strike point
+// is far from the end (4.5 mm at C8).
+//
+// The strike points. A hammer at a fraction x of the string gives partial n the weight sin(n pi x), so it
+// cannot excite a partial with a node there. At exactly 1/8 on every key, as it was until 2026-12-23,
+// partials 8, 16 and 24 of every note are missing, at the same number on every key, which happens on no
+// piano. Up to C5 these are read from the partials that are missing in that B's recorded single notes, key by
+// key, to 0.05 in the denominator (partials 8.55, 17, 25.6 and 34 on nearly every key from B0 to E2), and at
+// C6 less surely; above it they follow Conklin's published curves for grands (Five lectures on the acoustics
+// of the piano, KTH, 1990, Fig. 11), which end near 1/16 at C8. Between 16 keys they run evenly.
+//
+// All this approved by the owner, 2026-12-23.
+//
+//   strings, length, wire, copper, Young's modulus, strike point; hammer: mass, exponent, force, width
+constexpr PianoTable kGrand211 = {
+    41,  // F2: the bass bridge carries the wound strings, A0 to E2
+    {
+        {1, 1.506, 1.6000e-3, 2.15e-3, 297e9, 0.11550, 11.00e-3, 2.200, 40.0, 20.0e-3},  // A0, wire 26
+        {1, 1.491, 1.5000e-3, 2.00e-3, 324e9, 0.11590, 10.93e-3, 2.207, 41.3, 19.9e-3},  // A#0, wire 25
+        {1, 1.473, 1.4000e-3, 1.95e-3, 381e9, 0.11630, 10.87e-3, 2.213, 42.7, 19.7e-3},  // B0, wire 24
+        {1, 1.450, 1.4000e-3, 1.85e-3, 328e9, 0.11670, 10.80e-3, 2.220, 44.0, 19.6e-3},  // C1, wire 24
+        {1, 1.427, 1.3000e-3, 1.85e-3, 381e9, 0.11710, 10.73e-3, 2.227, 45.3, 19.5e-3},  // C#1, wire 23
+        {1, 1.410, 1.3000e-3, 1.70e-3, 307e9, 0.11750, 10.67e-3, 2.233, 46.7, 19.3e-3},  // D1, wire 23
+        {1, 1.387, 1.3000e-3, 1.60e-3, 260e9, 0.11740, 10.60e-3, 2.240, 48.0, 19.2e-3},  // D#1, wire 23
+        {1, 1.361, 1.2250e-3, 1.50e-3, 276e9, 0.11730, 10.53e-3, 2.247, 49.3, 19.1e-3},  // E1, wire 22
+        {2, 1.335, 1.0750e-3, 1.20e-3, 303e9, 0.11720, 10.47e-3, 2.253, 50.7, 18.9e-3},  // F1, wire 19
+        {2, 1.307, 1.0750e-3, 1.10e-3, 264e9, 0.11710, 10.40e-3, 2.260, 52.0, 18.8e-3},  // F#1, wire 19
+        {2, 1.283, 1.0250e-3, 1.00e-3, 277e9, 0.11700, 10.33e-3, 2.267, 53.3, 18.7e-3},  // G1, wire 18
+        {2, 1.255, 1.0250e-3, 0.95e-3, 269e9, 0.11690, 10.27e-3, 2.273, 54.7, 18.5e-3},  // G#1, wire 18
+        {2, 1.231, 1.0250e-3, 0.90e-3, 268e9, 0.11680, 10.20e-3, 2.280, 56.0, 18.4e-3},  // A1, wire 18
+        {2, 1.200, 1.0000e-3, 0.85e-3, 285e9, 0.11670, 10.13e-3, 2.287, 57.3, 18.3e-3},  // A#1, wire 17 1/2
+        {2, 1.170, 1.0000e-3, 0.80e-3, 278e9, 0.11660, 10.07e-3, 2.293, 58.7, 18.1e-3},  // B1, wire 17 1/2
+        {2, 1.138, 1.0000e-3, 0.75e-3, 260e9, 0.11650, 10.00e-3, 2.300, 60.0, 18.0e-3},  // C2, wire 17 1/2
+        {2, 1.111, 0.9750e-3, 0.70e-3, 259e9, 0.11695, 9.92e-3, 2.312, 62.5, 17.8e-3},   // C#2, wire 17
+        {2, 1.081, 0.9750e-3, 0.65e-3, 235e9, 0.11740, 9.83e-3, 2.325, 65.0, 17.7e-3},   // D2, wire 17
+        {2, 1.052, 0.9500e-3, 0.60e-3, 226e9, 0.11785, 9.75e-3, 2.337, 67.5, 17.5e-3},   // D#2, wire 16 1/2
+        {2, 1.027, 0.9500e-3, 0.55e-3, 204e9, 0.11830, 9.67e-3, 2.350, 70.0, 17.3e-3},   // E2, wire 16 1/2
+        {3, 1.472, 1.1430e-3, 0.0, 202e9, 0.11858, 9.58e-3, 2.362, 72.5, 17.2e-3},       // F2, wire 20
+        {3, 1.441, 1.1430e-3, 0.0, 202e9, 0.11886, 9.50e-3, 2.375, 75.0, 17.0e-3},       // F#2, wire 20
+        {3, 1.415, 1.0922e-3, 0.0, 202e9, 0.11914, 9.42e-3, 2.388, 77.5, 16.8e-3},       // G2, wire 19
+        {3, 1.381, 1.0922e-3, 0.0, 202e9, 0.11942, 9.33e-3, 2.400, 80.0, 16.7e-3},       // G#2, wire 19
+        {3, 1.340, 1.0922e-3, 0.0, 202e9, 0.11970, 9.25e-3, 2.413, 82.5, 16.5e-3},       // A2, wire 19
+        {3, 1.308, 1.0922e-3, 0.0, 202e9, 0.12027, 9.17e-3, 2.425, 85.0, 16.3e-3},       // A#2, wire 19
+        {3, 1.275, 1.0922e-3, 0.0, 202e9, 0.12083, 9.08e-3, 2.438, 87.5, 16.2e-3},       // B2, wire 19
+        {3, 1.215, 1.0414e-3, 0.0, 202e9, 0.12140, 9.00e-3, 2.450, 90.0, 16.0e-3},       // C3, wire 18
+        {3, 1.161, 1.0414e-3, 0.0, 202e9, 0.12132, 8.92e-3, 2.463, 93.3, 15.8e-3},       // C#3, wire 18
+        {3, 1.111, 1.0414e-3, 0.0, 202e9, 0.12124, 8.83e-3, 2.475, 96.7, 15.7e-3},       // D3, wire 18
+        {3, 1.060, 1.0414e-3, 0.0, 202e9, 0.12117, 8.75e-3, 2.488, 100.0, 15.5e-3},      // D#3, wire 18
+        {3, 1.001, 1.0414e-3, 0.0, 202e9, 0.12109, 8.67e-3, 2.500, 103.3, 15.3e-3},      // E3, wire 18
+        {3, 0.959, 1.0414e-3, 0.0, 202e9, 0.12101, 8.58e-3, 2.513, 106.7, 15.2e-3},      // F3, wire 18
+        {3, 0.908, 1.0414e-3, 0.0, 202e9, 0.12093, 8.50e-3, 2.525, 110.0, 15.0e-3},      // F#3, wire 18
+        {3, 0.862, 1.0414e-3, 0.0, 202e9, 0.12086, 8.42e-3, 2.538, 113.3, 14.8e-3},      // G3, wire 18
+        {3, 0.817, 0.9906e-3, 0.0, 202e9, 0.12078, 8.33e-3, 2.550, 116.7, 14.7e-3},      // G#3, wire 17
+        {3, 0.776, 0.9906e-3, 0.0, 202e9, 0.12070, 8.25e-3, 2.562, 120.0, 14.5e-3},      // A3, wire 17
+        {3, 0.735, 0.9906e-3, 0.0, 202e9, 0.11913, 8.17e-3, 2.575, 123.3, 14.3e-3},      // A#3, wire 17
+        {3, 0.697, 0.9906e-3, 0.0, 202e9, 0.11757, 8.08e-3, 2.587, 126.7, 14.2e-3},      // B3, wire 17
+        {3, 0.657, 0.9906e-3, 0.0, 202e9, 0.11600, 8.00e-3, 2.600, 130.0, 14.0e-3},      // C4, wire 17
+        {3, 0.622, 0.9906e-3, 0.0, 202e9, 0.11450, 7.92e-3, 2.617, 134.2, 13.8e-3},      // C#4, wire 17
+        {3, 0.589, 0.9906e-3, 0.0, 202e9, 0.11300, 7.83e-3, 2.633, 138.3, 13.7e-3},      // D4, wire 17
+        {3, 0.559, 0.9906e-3, 0.0, 202e9, 0.11150, 7.75e-3, 2.650, 142.5, 13.5e-3},      // D#4, wire 17
+        {3, 0.527, 0.9906e-3, 0.0, 202e9, 0.11000, 7.67e-3, 2.667, 146.7, 13.3e-3},      // E4, wire 17
+        {3, 0.498, 0.9906e-3, 0.0, 202e9, 0.10957, 7.58e-3, 2.683, 150.8, 13.2e-3},      // F4, wire 17
+        {3, 0.473, 0.9906e-3, 0.0, 202e9, 0.10913, 7.50e-3, 2.700, 155.0, 13.0e-3},      // F#4, wire 17
+        {3, 0.448, 0.9906e-3, 0.0, 202e9, 0.10870, 7.42e-3, 2.717, 159.2, 12.8e-3},      // G4, wire 17
+        {3, 0.427, 0.9652e-3, 0.0, 202e9, 0.10790, 7.33e-3, 2.733, 163.3, 12.7e-3},      // G#4, wire 16 1/2
+        {3, 0.403, 0.9652e-3, 0.0, 202e9, 0.10710, 7.25e-3, 2.750, 167.5, 12.5e-3},      // A4, wire 16 1/2
+        {3, 0.384, 0.9652e-3, 0.0, 202e9, 0.10630, 7.17e-3, 2.767, 171.7, 12.3e-3},      // A#4, wire 16 1/2
+        {3, 0.365, 0.9652e-3, 0.0, 202e9, 0.10550, 7.08e-3, 2.783, 175.8, 12.2e-3},      // B4, wire 16 1/2
+        {3, 0.337, 0.9652e-3, 0.0, 202e9, 0.10470, 7.00e-3, 2.800, 180.0, 12.0e-3},      // C5, wire 16 1/2
+        {3, 0.322, 0.9398e-3, 0.0, 202e9, 0.10390, 6.92e-3, 2.817, 185.0, 11.9e-3},      // C#5, wire 16
+        {3, 0.311, 0.9398e-3, 0.0, 202e9, 0.10310, 6.83e-3, 2.833, 190.0, 11.8e-3},      // D5, wire 16
+        {3, 0.298, 0.9398e-3, 0.0, 202e9, 0.10230, 6.75e-3, 2.850, 195.0, 11.8e-3},      // D#5, wire 16
+        {3, 0.286, 0.9398e-3, 0.0, 202e9, 0.10150, 6.67e-3, 2.867, 200.0, 11.7e-3},      // E5, wire 16
+        {3, 0.272, 0.9398e-3, 0.0, 202e9, 0.10060, 6.58e-3, 2.883, 205.0, 11.6e-3},      // F5, wire 16
+        {3, 0.256, 0.9398e-3, 0.0, 202e9, 0.09970, 6.50e-3, 2.900, 210.0, 11.5e-3},      // F#5, wire 16
+        {3, 0.242, 0.9144e-3, 0.0, 202e9, 0.09880, 6.42e-3, 2.917, 215.0, 11.4e-3},      // G5, wire 15 1/2
+        {3, 0.230, 0.9144e-3, 0.0, 202e9, 0.09790, 6.33e-3, 2.933, 220.0, 11.3e-3},      // G#5, wire 15 1/2
+        {3, 0.219, 0.9144e-3, 0.0, 202e9, 0.09700, 6.25e-3, 2.950, 225.0, 11.2e-3},      // A5, wire 15 1/2
+        {3, 0.206, 0.9144e-3, 0.0, 202e9, 0.09610, 6.17e-3, 2.967, 230.0, 11.2e-3},      // A#5, wire 15 1/2
+        {3, 0.197, 0.9144e-3, 0.0, 202e9, 0.09520, 6.08e-3, 2.983, 235.0, 11.1e-3},      // B5, wire 15 1/2
+        {3, 0.188, 0.9144e-3, 0.0, 202e9, 0.09430, 6.00e-3, 3.000, 240.0, 11.0e-3},      // C6, wire 15 1/2
+        {3, 0.178, 0.8890e-3, 0.0, 202e9, 0.09310, 5.93e-3, 3.017, 245.0, 10.9e-3},      // C#6, wire 15
+        {3, 0.168, 0.8890e-3, 0.0, 202e9, 0.09190, 5.87e-3, 3.033, 250.0, 10.8e-3},      // D6, wire 15
+        {3, 0.159, 0.8890e-3, 0.0, 202e9, 0.09070, 5.80e-3, 3.050, 255.0, 10.8e-3},      // D#6, wire 15
+        {3, 0.151, 0.8890e-3, 0.0, 202e9, 0.08950, 5.73e-3, 3.067, 260.0, 10.7e-3},      // E6, wire 15
+        {3, 0.140, 0.8890e-3, 0.0, 202e9, 0.08830, 5.67e-3, 3.083, 265.0, 10.6e-3},      // F6, wire 15
+        {3, 0.133, 0.8890e-3, 0.0, 202e9, 0.08710, 5.60e-3, 3.100, 270.0, 10.5e-3},      // F#6, wire 15
+        {3, 0.126, 0.8636e-3, 0.0, 202e9, 0.08590, 5.53e-3, 3.117, 275.0, 10.4e-3},      // G6, wire 14 1/2
+        {3, 0.122, 0.8636e-3, 0.0, 202e9, 0.08470, 5.47e-3, 3.133, 280.0, 10.3e-3},      // G#6, wire 14 1/2
+        {3, 0.114, 0.8636e-3, 0.0, 202e9, 0.08349, 5.40e-3, 3.150, 285.0, 10.2e-3},      // A6, wire 14 1/2
+        {3, 0.108, 0.8636e-3, 0.0, 202e9, 0.08228, 5.33e-3, 3.167, 290.0, 10.2e-3},      // A#6, wire 14 1/2
+        {3, 0.101, 0.8382e-3, 0.0, 202e9, 0.08106, 5.27e-3, 3.183, 295.0, 10.1e-3},      // B6, wire 14
+        {3, 0.094, 0.8382e-3, 0.0, 202e9, 0.07985, 5.20e-3, 3.200, 300.0, 10.0e-3},      // C7, wire 14
+        {3, 0.089, 0.8382e-3, 0.0, 202e9, 0.07864, 5.14e-3, 3.225, 306.7, 9.9e-3},       // C#7, wire 14
+        {3, 0.084, 0.8382e-3, 0.0, 202e9, 0.07742, 5.08e-3, 3.250, 313.3, 9.7e-3},       // D7, wire 14
+        {3, 0.080, 0.8128e-3, 0.0, 202e9, 0.07621, 5.03e-3, 3.275, 320.0, 9.1e-3},       // D#7, wire 13 1/2
+        {3, 0.074, 0.8128e-3, 0.0, 202e9, 0.07500, 4.97e-3, 3.300, 326.7, 8.3e-3},       // E7, wire 13 1/2
+        {3, 0.071, 0.8128e-3, 0.0, 202e9, 0.07337, 4.91e-3, 3.325, 333.3, 7.8e-3},       // F7, wire 13 1/2
+        {3, 0.067, 0.8128e-3, 0.0, 202e9, 0.07175, 4.85e-3, 3.350, 340.0, 7.2e-3},       // F#7, wire 13 1/2
+        {3, 0.064, 0.7874e-3, 0.0, 202e9, 0.07012, 4.79e-3, 3.375, 346.7, 6.7e-3},       // G7, wire 13
+        {3, 0.060, 0.7874e-3, 0.0, 202e9, 0.06850, 4.73e-3, 3.400, 353.3, 6.1e-3},       // G#7, wire 13
+        {3, 0.057, 0.7874e-3, 0.0, 202e9, 0.06688, 4.67e-3, 3.425, 360.0, 5.7e-3},       // A7, wire 13
+        {3, 0.054, 0.7874e-3, 0.0, 202e9, 0.06525, 4.62e-3, 3.450, 366.7, 5.2e-3},       // A#7, wire 13
+        {3, 0.051, 0.7874e-3, 0.0, 202e9, 0.06363, 4.56e-3, 3.475, 373.3, 4.8e-3},       // B7, wire 13
+        {3, 0.049, 0.7874e-3, 0.0, 202e9, 0.06200, 4.50e-3, 3.500, 380.0, 4.5e-3},       // C8, wire 13
+    }};
 
-/// Where a key's hammer strikes, as a fraction of the string.
-struct Strike {
-  int note;
-  double position;
-};
+/// Copper's density [kg/m^3].
+constexpr double kCopperKgM3 = 8920.0;
 
-// The strike points, linear in the note between these. A hammer at a fraction x of the string gives partial n
-// the weight sin(n pi x), so it cannot excite a partial with a node there. At exactly 1/8 on every key, as it
-// was until 2026-12-23, partials 8, 16 and 24 of every note are missing, at the same number on every key,
-// which happens on no piano. Up to C5 these are read from the partials that are missing in recorded single
-// notes of a grand (a Steinway B, University of Iowa Musical Instrument Samples), key by key, to 0.05 in the
-// denominator (partials 8.55, 17, 25.6 and 34 on nearly every key from B0 to E2), and at C6 less surely;
-// above it they follow Conklin's published curves for grands (Five lectures on the acoustics of the piano,
-// KTH, 1990, Fig. 11), which end near 1/16 at C8. (Approved by the owner, 2026-12-23.)
-constexpr Strike kStrikes[] = {
-    {21, 0.1155},   // A0, 1/8.7
-    {26, 0.1175},   // D1
-    {36, 0.1165},   // C2, 1/8.6
-    {40, 0.1183},   // E2
-    {45, 0.1197},   // A2
-    {48, 0.1214},   // C3, 1/8.2
-    {57, 0.1207},   // A3
-    {60, 0.1160},   // C4, 1/8.6
-    {64, 0.1100},   // E4
-    {67, 0.1087},   // G4
-    {72, 0.1047},   // C5, 1/9.6
-    {76, 0.1015},   // E5
-    {84, 0.0943},   // C6, 1/10.6
-    {92, 0.0847},   // G#6
-    {100, 0.0750},  // E7, 1/13.3
-    {108, 0.0620},  // C8, 1/16.1
-};
-
-// The hammer's felt lies on the string up to 0.75 of the way to its near end, at most: the shorter the string
-// and the nearer the strike point, the narrower the felt that fits (4.8 mm at C8).
-constexpr double kFeltReach = 1.5;
-
-// The bass break: G2 (43) is the first plain trichord; notes below it (F#2 and down) are
-// wound, single up to E1 and pairs from F1.
-constexpr int kBassBreak = 43;
-
-double lerp(double a, double b, double t) { return fmadd(b - a, t, a); }
-
-/// The strike point of a note, 21 to 108.
-double strike_position(int note) noexcept {
-  int k = 0;
-  while (kStrikes[k + 1].note < note) ++k;
-  const Strike &a = kStrikes[k], &b = kStrikes[k + 1];
-  return lerp(a.position, b.position,
-              static_cast<double>(note - a.note) / static_cast<double>(b.note - a.note));
+/// The tables, by PianoModel.
+const PianoTable& piano_table(PianoModel model) noexcept {
+  switch (model) {
+    case PianoModel::grand_211:
+      break;
+  }
+  return kGrand211;
 }
 
 }  // namespace
@@ -92,56 +192,48 @@ double midi_note_hz(int midi_note, double a4_hz) noexcept {
   return a4_hz * std::pow(2.0, (midi_note - 69) / 12.0);
 }
 
-StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
-  const int note = std::clamp(midi_note, 21, 108);
-  int k = 0;
-  while (k + 2 < static_cast<int>(sizeof(kAnchors) / sizeof(kAnchors[0])) && kAnchors[k + 1].note < note) ++k;
-  const Anchor& a = kAnchors[k];
-  const Anchor& b = kAnchors[k + 1];
-  const double t = static_cast<double>(note - a.note) / static_cast<double>(b.note - a.note);
+int first_treble_note(PianoModel model) noexcept { return piano_table(model).first_treble_note; }
+
+StringKeySpec default_piano_key(int midi_note, double fs, PianoModel model) noexcept {
+  const int note = std::clamp(midi_note, kLowestNote, kLowestNote + kKeys - 1);
+  const KeyRow& row = piano_table(model).key[note - kLowestNote];
 
   StringKeySpec spec;
   spec.midi_note = note;
   spec.fs = fs;
-  spec.unison = note < 29 ? 1 : (note < kBassBreak ? 2 : 3);
+  spec.unison = row.strings;
 
+  // 1. One string, in tune.
   StringPhysics sp;
-  sp.length_m = std::exp(lerp(std::log(a.length_m), std::log(b.length_m), t));
-  sp.core_diameter_m = lerp(a.core_diameter_m, b.core_diameter_m, t);
+  sp.length_m = row.length_m;
+  sp.core_diameter_m = row.wire_m;
+  sp.youngs_pa = row.youngs_pa;
+  // One turn of the copper is pi (d + w) long, and a metre of string has 1 / w turns.
+  sp.winding_mass_kg_m =
+      kCopperKgM3 * 0.25 * std::numbers::pi * std::numbers::pi * row.copper_m * (row.wire_m + row.copper_m);
   // The law of ADR-0006 3.1, chosen by ear on 2026-12-23; its constants by the decays of two measured pianos.
   // Until then two fitted numbers stood here, b1 0.30 per second (A0) to 1.50 (C8) and b2 1e-9 s. They look
   // fitted to whole piano tones, whose decay holds the board's share already, and here the board takes its
   // share once more.
   sp.loss_law = true;
-  // The isolated (rigid-end) string's first partial f1 = f0 sqrt(1 + B), not the flexible
-  // f0, is equal-tempered. On the board, bridge coupling moves it (piano_tables.hpp).
-  const double f1 = midi_note_hz(note);
-  if (note < kBassBreak) {
-    // Wound: copper winding sized so that f1 is in tune at a target tension falling from
-    // 1800 N at A0 to 1000 N at F#2. Placeholder physics (PROGRESS.md open question 4,
-    // calibrated at M10): G2, the first plain string, tunes to about 500 N with its
-    // geometry, so tension and wave impedance sqrt(T mu) about halve across the break.
-    const double target =
-        lerp(1800.0, 1000.0, static_cast<double>(note - 21) / static_cast<double>(kBassBreak - 21));
-    sp.tension_n = target;
-    sp.winding_mass_kg_m = 0.0;
-    const double mu_core = string_mu(sp);
-    sp.winding_mass_kg_m = std::max(0.0, string_mu_for_f1(sp, f1) - mu_core);
-  } else {
-    sp.tension_n = string_tension_for_f1(sp, f1);
-  }
+  // The first partial of the string alone, f1 = f0 sqrt(1 + B), is equal-tempered, not f0 of a string without
+  // stiffness. On a board, bridge coupling moves it (piano_tables.hpp).
+  sp.tension_n = string_tension_for_f1(sp, midi_note_hz(note));
+
+  // 2. The unison: every string of the key the same, detuned by +-1 cent around the centre string.
   for (int i = 0; i < StringKeySpec::kMaxUnison; ++i) spec.strings[i] = sp;
-  // Unisons detuned by +-1 cent around the centre string by default.
   spec.detune_cents[0] = 0.0;
   spec.detune_cents[1] = spec.unison >= 2 ? 1.0 : 0.0;
   spec.detune_cents[2] = spec.unison >= 3 ? -1.0 : 0.0;
 
-  spec.hammer.mass_kg = lerp(a.hammer_mass_kg, b.hammer_mass_kg, t);
-  spec.hammer.felt_alpha = lerp(a.felt_alpha, b.felt_alpha, t);
-  spec.hammer.felt_force_1mm_n = lerp(a.felt_force_1mm_n, b.felt_force_1mm_n, t);
-  spec.hammer.strike_position = strike_position(note);
-  spec.hammer.width_m = std::min(lerp(a.hammer_width_m, b.hammer_width_m, t),
-                                 kFeltReach * spec.hammer.strike_position * sp.length_m);
+  // 3. The hammer.
+  spec.hammer.mass_kg = row.hammer_mass_kg;
+  spec.hammer.felt_alpha = row.felt_alpha;
+  spec.hammer.felt_force_1mm_n = row.felt_force_1mm_n;
+  spec.hammer.strike_position = row.strike_position;
+  spec.hammer.width_m = row.felt_width_m;
+
+  // 4. The key's own output, where a key is played alone.
   // Board velocity [m/s] to digital full scale: A0 at velocity 127 peaks near -4 dBFS,
   // the loudest key of the M2 single-string renders. One gain for every key, so relative
   // levels stay physical.
