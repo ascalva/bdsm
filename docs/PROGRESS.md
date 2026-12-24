@@ -165,6 +165,10 @@ and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later 
 below): ADR-0016's step comes in M3, before P4; ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
 and M9.
 
+**ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
+samples, after ADR-0016's step and in place of step P4. Nothing of it is built before the measurement on several cores on the
+morning of 24 December.
+
 **ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
 for microphones and lid are a new step M4b right after it.
 
@@ -181,14 +185,39 @@ pytest have nothing to say about it. Checked by independent readers in three rou
 - **One tube with holes that move (question 1).** The modes of the bore with every opening shut, once; each hole an opening with a pad.
   Twelve fingerings agree with transfer matrices within 2.1 cents and 1.1 dB to 4 kHz, but for one of 4.7 cents and one of 1.8 dB.
   A slur takes 5 to 9 ms although the fingers take 16 to 36. The walls' losses need a memory, eight numbers a mode.
-- **The blare as physics (question 2).** Loud air along the whole tube, worked out once a sample at a few hundred places and shared out among the modes; the energy is kept to 1e-13. Against the same air in cells, at the loudest note: a trombone's tube within 0.1 dB to 6 kHz
-  and 1.2 to 12, a horn-shaped one within 1.1 dB to 6 kHz. A plain tube is 24 to 48 dB too dull from 1 kHz up in the trombone, 13 to 18 in the horn.
+- **The blare as physics (question 2).** Loud air along the whole tube, worked out once a sample at a few hundred places and shared out
+  among the modes; the energy is kept to 1e-13. Against the same air in cells, at the loudest note: a trombone's tube within 0.1 dB to 6 kHz
+  and 1.2 to 12, a horn-shaped one within 1.1 dB to 6 kHz. A plain tube is 24 to 48 dB too dull from 1 kHz up in the trombone, 13 to 18 in
+  the horn.
 - **The order (question 3).** Clarinet to the end, then saxophone, **French horn**, trombone and trumpet, flute and recorder; oboe, bassoon,
   organ and the voice pool after milestone 9. The horn brings the valves, the hand in the bell and the tube that grows wider to the front of
-  the brass. Its stand-in has the resonances of a measured Yamaha within 43 cents and 2.5 dB from the 4th to the 17th, and a hand in the bell does to them
-  what it does to the Yamaha's; with the hand shut they sink to a semitone above the next lower open ones, as players know.
+  the brass. Its stand-in has the resonances of a measured Yamaha within 43 cents and 2.5 dB from the 4th to the 17th, and a hand in the
+  bell does to them what it does to the Yamaha's; with the hand shut they sink to a semitone above the next lower open ones, as players
+  know.
 - **Cost:** a clarinet 1.2 to 2.8 us a sample (counted), eight players two cores; a loud trombone 6.7 us with its slide in, 10.1 far out; a loud
   horn 9.7 in B flat, 15.0 in F, 19.1 with all its valves down (the loud air timed on a busy Mac, the rest counted). 17.2 are safe.
+
+### ADR-0017 (accepted 2026-12-23): the piano, live
+
+[docs/adr/0017-the-live-piano.md](adr/0017-the-live-piano.md): how the whole piano plays in real time on this Mac. Proposed and
+answered on the same day, "i approve the remaining decisions": questions 1 and 2 as recommended. Question 3, what gives way first in
+milestone 4's live playing, waits until both can be heard. Documents only: no code; ctest and pytest have nothing to say about it.
+Checked by independent readers in two rounds. Evidence: `artifacts/adr0017/` (gitignored), with an `INDEX.md`; the prototype takes over
+the engine's whole piano (`main` f335858 with ADR-0016's patch) and carries on in the new form.
+
+- **Strings in blocks (question 1).** A string that no hammer touches runs 16 samples ahead, and what the bridge does to it meanwhile
+  comes from short sums. One core, us a sample: ringing under the pedal 78 -> 13, at rest 81 -> 35, ten hard blows 109 -> 27. The same sound
+  as today's engine to 3e-13 to 6e-13 of the bridge's largest motion after a second, and nearer to a computation with 32 digits (0.02 to
+  0.35 of the engine's own rounding error while strings ring, are held or rest).
+- **Damped strings by their own partials (question 2),** as the last step: at rest 35 -> 14. It takes 80 MB, and 3 s of one core in the
+  background after each change of tuning.
+- **Four cores, by estimate** (a safe sample takes 17.2 us): 12 at rest, 5 under the pedal, 10 to 16 in hard chords. Milestone 4's strings need
+  all eight cores, and loud playing then reaches the limit.
+- **What goes:** ADR-0003's schedules S2 and S3 and with them P4 and P1.3, the resting hammer's compression followed in every sample, and
+  the full board's kernels one at a time (three answers of 2026-12-07). In place of "bit for bit" stands the accuracy gate against the
+  step as ADR-0016 leaves it; thread counts and buffer sizes are still compared bit for bit.
+- **Order:** the gate itself (P1.2, P1.6), tables and kernels, what moves, struck keys, the gate on the whole piano, the jobs, the damped
+  strings' partials. The live board's second half and A8's budgets follow the jobs.
 
 ### ADR-0008 (accepted 2026-12-23): the instrument's air: what acts back on the board, the drumhead and the bore
 
@@ -341,6 +370,47 @@ in it is built. Branch `adr/0012`, from `main`. The evidence is in that worktree
 
 **ADR-0006 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): the strings
 of M4. Its loss law comes first and by itself, in M3's table of strings.
+
+**ADR-0009 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): strings that
+move along themselves, at the end of M4, right after ADR-0006's force. Cymbals (M8) and drumheads (M7) take the
+same method.
+
+### ADR-0009 (accepted 2026-12-23): one nonlinear core: strings along their length, cymbals, drumheads
+
+[docs/adr/0009-nonlinear-core.md](adr/0009-nonlinear-core.md), with its proofs and derivations in
+[docs/adr/0009-derivations.md](adr/0009-derivations.md): how the tension of a string, and of a plate, may differ from place to
+place without energy being made or lost. Approved by the owner on 2026-12-23, all questions as recommended. Documents only: no
+code; ctest and pytest have nothing to say about them. Its checks by readers who had not written it are recorded beside the
+evidence, in `artifacts/adr0009/` (gitignored; its `INDEX.md` says which script makes which number).
+
+- **What it decided:**
+  - *Strings move along themselves* (Q1), 840 partials along on A0 to D6. The uneven tension is described by a few cosines along
+    the string, whose strengths are products of two partials' positions, and it acts back on the partials. Every step's energy
+    closes to 1e-10 of the note's. What one hears: the metal in the bass, tones between the overtones, a harder edge at the start.
+  - *When* (Q2): at the end of M4, not M10, right after ADR-0006's force.
+  - *The bridge gets a third row per segment* (Q3), along the strings, in which every string holds it, struck or not. That moves
+    single low bands of every note by a few decibels. Its numbers come from the bridge's placeholder height only until
+    ADR-0010's computed body gives them.
+  - *One step a sample* for the motion along (Q8), which settles what ADR-0005's question 3 had left.
+  - *The short formula* in the engine, the exact root offline as its judge (Q4), and cymbals at M8 by the same method (Q5).
+- **Its numbers, from a prototype in C++.** Against an exact model of the wire (a rod that bends, stretches, shears and twists,
+  computed offline), on eight keys at 6 m/s: the pitch of partials 1 to 6 within 0.09 cent, the pull on the bridge within 0.13 dB
+  in every octave band to 8 kHz; as the engine would run it, at 48 kHz, within 0.14 cent and about 1 dB. In 600 random scenes with
+  blows of up to 100 m/s no step needed more than 10 rounds.
+- **What it costs** (M2 Pro, us per sample of 20.8, one thread and four): the third row 2.2 and 0.6, always; one loud A0 7.4; ten
+  loud notes 24 and 7.3. Estimates from the prototype's kernels.
+- **DESIGN.md amended** with its section 12: the global nonlinearities, the static anchor's item, the piano's strings, its bridge
+  and host rows, cymbals, M4's and M10's rows, tests T2, T3, T4, T21 and T22, and three new tests, T28 to T30. ADR-0002, ADR-0005
+  and ADR-0006 carry dated notes.
+- **To listen to** (`artifacts/adr0009/audio/`; each file has the note with ADR-0006's strings, then with everything):
+  `A0_ff_along.wav`, `E1_ff_along.wav`, `C2_ff_along.wav`, `G2_ff_along.wav`, `C3_ff_along.wav`, `C4_ff_along.wav`,
+  `C5_ff_along.wav`; softer: `A0_mf_along.wav`, `E1_mf_along.wav`, `C2_mf_along.wav`; the bronze disc: `plate_3_core.wav` and its
+  linear twin, and the same for 30, 150 and 500 g m/s.
+- **Beside a recorded Steinway B** (University of Iowa; one piano, one room, two microphones): it has the same tones, at the exact
+  sums of two overtones. At the speeds at which its hammers flew, ours are within 10 dB of its on C2 (1 to 2 kHz) and C3, and 16 dB
+  too strong on C2 from 2 to 3 kHz. ADR-0010's first computed body, tried in place of the placeholder height, makes them stronger.
+- **Open:** the wood's own share of these tones, which no model here has; the losses along a string, never measured; whether the
+  string slips over its pins in the first wave; the live board (ADR-0012), which has no row for the motion along yet.
 
 ### ADR-0006 (accepted 2026-12-23): the piano's strings (milestone 4)
 
