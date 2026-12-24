@@ -288,8 +288,8 @@ TEST_CASE("Dampers review: the placeholder damper table at its ends (Q3, B14)",
     const pm::DamperKeySpec d = pm::default_piano_damper(note);
     INFO("note " << note);
     CHECK(d.has_damper == (note < 90));  // none from F#6 (MIDI 90-108)
-    if (note <= 42) CHECK(d.width_m == 0.060);
-    if (note == 43) CHECK(d.width_m == 0.048);
+    if (note <= 40) CHECK(d.width_m == 0.060);
+    if (note == 41) CHECK(d.width_m == 0.048);
     if (note == 89) CHECK(std::fabs(d.width_m - 0.034) < 1e-15);
     // Every key's felt fits its string, also where the piano has no damper.
     CHECK(d.width_m < 2.0 * d.position * pm::default_piano_key(note, kFs).strings[0].length_m);
@@ -297,7 +297,7 @@ TEST_CASE("Dampers review: the placeholder damper table at its ends (Q3, B14)",
       const pm::DamperKeySpec prev = pm::default_piano_damper(note - 1);
       CHECK(d.position > prev.position);  // 0.12 L to 0.14 L
       CHECK(d.t60_s < prev.t60_s);        // 0.5 s to 0.1 s
-      if (note > 42) CHECK(d.width_m < prev.width_m);
+      if (note > 40) CHECK(d.width_m < prev.width_m);
     }
     if (!d.has_damper) continue;
     const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];

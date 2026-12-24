@@ -555,7 +555,7 @@ void probe_check(const char* scene) {
 }  // namespace
 
 // Claim: the job path is real-time safe as measured, from its first block (the file comment's first
-// item), on the typical scene's TSan cut (468 strings on 32 rows: the rows' units on every
+// item), on the typical scene's TSan cut (472 strings on 32 rows: the rows' units on every
 // participant) and the wired key (a BridgeKey through its jobs: its hooks' catch on participant 0, its
 // FDN and mics in the trailing output unit, on any), at P = 2 and min(4, the cores), and its bits are its
 // serial twin's. Method: the probe, as test_pool.cpp's real-time check (48 blocks of 3 jobs, more until

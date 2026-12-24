@@ -38,6 +38,7 @@
 #include "pm/resonators/string_modes.hpp"
 
 #include "eig_util.hpp"
+#include "spruce_fixture.hpp"
 #include "test_util.hpp"
 
 namespace {
@@ -853,11 +854,12 @@ Decay substep_decay(int note, int K, bool warp_at_host) {
 // the exact damped string (test_dampers' [decay] measurement): the K-step map is the trapezoidal
 // rule at tau = T / K, so with the warping compensation at tau (configure_damper on the fast bank:
 // warp_compensate_port reads the bank's step) its errors fall as 1 / K^2 below the host rate's own
-// gates there (partials 1-12 within 0.25% in T60, every partial within 3%, every pitch within a
-// cent): measured, K = 2: 0.04%, 0.53%, 0.050 cent; K = 8: 0.0025%, 0.033%, 0.0031 cent. The map's
-// poles are K explicit sub-steps' within 7.4e-12 (gate 1e-9; the trapezoidal rule's on the mapped
-// modes plus the dashpot). The compensation taken at the host step T instead is wrong by tens of
-// percent in the treble (C6 and F6 at K = 2: 40%; uncompensated, 27%).
+// gates there (partials 1-12 within 0.25% in T60, every partial within 3.5%, 3% on these keys, every
+// pitch within a cent). Measured on the first placeholder strings, K = 2: 0.04%, 0.53%, 0.050 cent;
+// K = 8: 0.0025%, 0.033%, 0.0031 cent. The map's poles are K explicit sub-steps' within 7.4e-12 (gate
+// 1e-9; the trapezoidal rule's on the mapped modes plus the dashpot). The compensation taken at the
+// host step T instead is wrong by tens of percent in the treble (C6 and F6 at K = 2: 40%;
+// uncompensated, 27%).
 TEST_CASE("Damped sub-stepping: the K-step map's damped decay against the exact damped string",
           "[substep][dampers][decay]") {
   for (int note : {43, 60, 72, 84, 89}) {
@@ -1069,7 +1071,9 @@ TEST_CASE("Damped sub-stepping: no closure is missed with a dashpot engaged",
 // change can exceed T times the bound without the term (by 0.05% to 0.95%). With the hammer placed between
 // the two, the bound with the term finds the contact closable and the group runs; without the term
 // (mutant M7) the idle step ends closed, the felt's potential stored with no work booked, which T3
-// does not see (the verification measured end compressions of 2e-13 to 8e-12 m, balance 3e-16).
+// does not see (the verification measured end compressions of 2e-13 to 8e-12 m, balance 3e-16). Which
+// places of the felt are such scenes hangs on the string, so the test keeps the ones it was found on
+// (spruce_fixture.hpp).
 TEST_CASE("Damped sub-stepping: a scene needs the can-close bound's dashpot term",
           "[substep][dampers][predicate]") {
   const double T = 1.0 / kFs;
@@ -1078,6 +1082,9 @@ TEST_CASE("Damped sub-stepping: a scene needs the can-close bound's dashpot term
     for (double pos : {0.2, 0.3, 0.6, 0.7, 0.87}) {
       auto build = [note, pos] {
         pm::StringKeySpec s = damped_spec(note, 1, 2);
+        const pm::StringKeySpec old = pmtest::old_piano_key(note, kFs);
+        s.strings[0] = old.strings[0];
+        s.hammer = old.hammer;
         s.damper.position = pos;
         s.board.mass_kg = 1e9;
         s.board.resistance_kg_s = 1e-9;

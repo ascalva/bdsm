@@ -2,10 +2,10 @@
 // T21's scene library (scene.hpp): the piano proxy of ADR-0003's review (correctness lens),
 // artifacts/m3-parallel/review-correctness/src/piano_proxy.inc, ported to the public API of the
 // tree before P3 (its emu_* accessors are gone: the scenes read the public ones). The profile
-// study's proxy (ADR-0003 3.1): typical's 468 strings on the stand-in two-axis bridge with its
+// study's proxy (ADR-0003 3.1): typical's 472 strings on the stand-in two-axis bridge with its
 // high-band elements, every damped string's dashpot engaged except the 8 held keys' (kHeldKeys),
 // and hammer banks with Hunt-Crossley contacts on both polarizations of every unison string:
-// on the 8 held keys only (23 contacts, 54 solver ports), or on all 88 keys (234 contacts, 556
+// on the 8 held keys only (23 contacts, 54 solver ports), or on all 88 keys (236 contacts, 560
 // solver ports). The review's copy detunes the strings as BridgeKey does (StringKey::polarized:
 // the table's unison and polarization detuning); the profile study's did not (both polarizations
 // and every unison from ks.strings[u]). Every string's first mode starts at velocity 1e-3, every

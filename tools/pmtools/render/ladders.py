@@ -39,15 +39,18 @@ def take(
     hq: bool = False,
     substeps: int = 0,
     hammer: dict[str, float] | None = None,
+    string: dict[str, float] | None = None,
 ) -> tuple[np.ndarray, dict]:
     """One strike of a single-string key. substeps: the hammer contact's sub-steps per sample
-    (ADR-0002 section 6; 0 the host rate). hammer: overrides of the table's HammerSpec fields, as
-    a scene's hammer (width_m 0: the point contact of M2)."""
+    (ADR-0002 section 6; 0 the host rate). hammer and string: overrides of the table's HammerSpec
+    and StringPhysics fields, as a scene's (hammer width_m 0: the point contact of M2)."""
     assembly: dict = {"type": "string_key", "note": note, "unison": 1}
     if substeps:
         assembly["substeps"] = substeps
     if hammer is not None:
         assembly["hammer"] = dict(hammer)
+    if string is not None:
+        assembly["string"] = dict(string)
     scene = {
         "schema": "pm-scene/1",
         "name": f"note{note}_v{velocity}",
@@ -92,16 +95,17 @@ def aliasing_comparison(
     seconds: float = 0.5,
     substeps: int = 0,
     hammer: dict[str, float] | None = None,
+    string: dict[str, float] | None = None,
 ) -> dict:
     """Render at fs and at 2 fs (decimated): how much does the contact discretization move
     the result? Band levels (Welch) are the meaningful measure, once the lumped board's own
     error at each rate is taken out (lumped_board_level); the waveform difference holds that
     error and also counts tiny coupled-frequency phase drift. substeps: the fs render's sub-steps
-    (ADR-0002 section 6; the 2 fs render stays at its own rate); hammer as take()."""
+    (ADR-0002 section 6; the 2 fs render stays at its own rate); hammer and string as take()."""
     from scipy import signal
 
-    x1, t1 = take(note, velocity, seconds, fs, substeps=substeps, hammer=hammer)
-    x2, t2 = take(note, velocity, seconds, fs, hq=True, hammer=hammer)
+    x1, t1 = take(note, velocity, seconds, fs, substeps=substeps, hammer=hammer, string=string)
+    x2, t2 = take(note, velocity, seconds, fs, hq=True, hammer=hammer, string=string)
     n = min(len(x1), len(x2))
     x1, x2 = x1[:n], x2[:n]
     f, p1 = signal.welch(x1, fs=fs, nperseg=4096)

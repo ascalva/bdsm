@@ -25,7 +25,7 @@
 //            piano_sleep.hpp (what may fall asleep); ADR-0002 3.1, 4, 6.7 and 8.3 (the decisions); ADR-0003
 //            4.2 (why the strings stand in row order).
 //
-// The whole instrument is one coupled system. 88 hammers, 234 strings (each two polarizations, so 468
+// The whole instrument is one coupled system. 88 hammers, 236 strings (each two polarizations, so 472
 // Craig-Bampton strings), 69 dampers and the board meet at the bridge: 16 segments with a vertical and a
 // horizontal axis, 32 rows of the board's bank. A string struck in the bass moves the bridge under every
 // other string, and those that are free (a held key, a raised pedal) ring with it. Nothing here computes that

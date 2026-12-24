@@ -199,6 +199,7 @@ def test_piano_config_fills_in_every_default() -> None:
     assert cfg["mics"] == [{"dx_m": 0.0, "dy_m": 0.0, "z_m": -1.0}]
     assert cfg["keys"]["unison"] == "table"
     assert cfg["precision"] == "double"  # the audio path (decided 2026-12-07); float on request
+    assert cfg["model"] == "grand_211"
     assert set(cfg) == {"type", *P.PIANO.fields}
 
 
@@ -303,6 +304,7 @@ GOOD = {
     "fdn seed": _with("assembly.fdn", {"seed": 2**53 - 1, "level_db": 12}),
     "sleep off": _with("assembly.sleep", {"enabled": False}),
     "double": _with("assembly.precision", "double"),
+    "a piano by its name": _with("assembly.model", "grand_211"),
     "flat plate": _with("assembly.board.plate", {"crown_radius_m": 0, "loss_factor": 0}),
     "pedals and notes": _with(
         "events",
@@ -363,6 +365,7 @@ BAD = {
     ),
     "unknown piano field": _with("assembly.note", 60),
     "precision": _with("assembly.precision", "half"),
+    "a piano nobody has": _with("assembly.model", "grand_212"),
     "output_gain_db 13": _with("assembly.output_gain_db", 13),
     "unison 0": _with("assembly.keys.unison", 0),
     "unison 4": _with("assembly.keys.unison", 4),

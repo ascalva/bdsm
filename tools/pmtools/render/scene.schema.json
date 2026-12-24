@@ -82,6 +82,11 @@
             "description": "A grand piano (pm-scene/2; ADR-0002): the 88 keys A0-C8 (MIDI 21-108) with unisons, dampers and pedals, the two-axis bridge on the analytic orthotropic board stand-in, case noise, the high-band FDN and virtual mics. Every block and field is optional; pmtools.render.piano_scene.piano_config fills in the defaults stated here, which are those of the C++ specs (ControlSpec, BoardStandinSpec, the host parameter table) and ADR-0002's placeholders. pmtools.render.piano writes them into pmcore's PianoSpec and renders it.",
             "properties": {
               "type": true,
+              "model": {
+                "enum": ["grand_211"],
+                "default": "grand_211",
+                "description": "Which piano (pmcore.PianoModel): its strings and hammers, and where its long bridge begins. grand_211 is a grand of 211 cm with the strings of a Steinway B. Every other field of the scene is written over it."
+              },
               "precision": {
                 "enum": ["float", "double"],
                 "default": "double",
@@ -105,7 +110,7 @@
                       { "type": "integer", "minimum": 1, "maximum": 3 }
                     ],
                     "default": "table",
-                    "description": "Strings per key: \"table\" for the piano table's 1-3 (1 below F1, 2 below G2, 3 above), or one count for every key, with the detunes that each note has for so many (detune_cents)."
+                    "description": "Strings per key: \"table\" for the model's own 1-3 (grand_211: 1 below F1, 2 below F2, 3 above), or one count for every key, with the detunes that each note has for so many (detune_cents)."
                   },
                   "unison_detuning_cents": {
                     "type": "number",
@@ -454,8 +459,7 @@
                         "type": "integer",
                         "minimum": 23,
                         "maximum": 107,
-                        "default": 43,
-                        "description": "First key on the treble bridge (G2 = 43)."
+                        "description": "First key on the treble bridge. Without it the model's own: F2 (41) for grand_211, whose bass bridge carries the wound strings."
                       },
                       "bass_segments": {
                         "type": "integer",

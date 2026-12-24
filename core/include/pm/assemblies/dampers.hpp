@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <span>
 
+#include "pm/assemblies/piano_model.hpp"
 #include "pm/config.hpp"
 #include "pm/control/control_layer.hpp"
 #include "pm/junctions/cluster.hpp"
@@ -48,15 +49,16 @@ struct DamperKeySpec {
 /// note; T60 geometric from 0.5 s at A0 to 0.1 s at F6, 0.5 (0.2)^((note - 21) / 68); no damper from
 /// F#6 (90). Notes are clamped into 21..108.
 ///
-/// The felt: 60 mm from A0 to F#2 (42), then 48 mm at G2 falling evenly to 34 mm at F6 (for a piano that has
-/// dampers above F6, half as long per octave, so that it fits the shorter strings). Those are two felts
+/// The felt: 60 mm on the bass bridge's strings, which are wound (A0 to E2 of the grand of 211 cm), then 48
+/// mm on the first plain ones (first_treble_note) falling evenly to 34 mm at F6 (for a piano that has dampers
+/// above F6, half as long per octave, so that it fits the shorter strings). Those are two felts
 /// in line of the lengths sold for grands: wedges of 25 to 30 mm for the wound strings, pads of 24 to 17 mm
 /// above. That one damper carries two of them is read off the numbers in a set (60 wedges for some 30 notes,
 /// 84 pads for some 40), and no maker says so. If it were one, the widths here would be half, and one would
-/// hear it in the bass after a dry chord: the longest partial of a damped string would ring for 2.7 s instead
-/// of 1.2 (ADR-0002, question 3, amended 2026-12-23). With the 15 mm that stood here before, and a damper
-/// that felt the average alone, a partial rang on for more than 10 s on 23 of the 69 damped keys.
-DamperKeySpec default_piano_damper(int midi_note) noexcept;
+/// hear it in the bass after a dry chord: the longest partial of a damped string would ring for 2.9 s instead
+/// of 0.8 (ADR-0002, question 3, amended 2026-12-23). A damper that felt the average alone would let a
+/// partial ring on for more than 10 s on 21 of the 69 damped keys.
+DamperKeySpec default_piano_damper(int midi_note, PianoModel model = PianoModel::grand_211) noexcept;
 
 /// The full damper coefficient c [kg/s] of a string: partial 1's decay rate in the per-mode
 /// reading, sigma_1 + c w_1^2 / (2 m) with m = mu L / 2 and w_1 the root mean square of mode 1
