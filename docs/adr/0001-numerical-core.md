@@ -1498,6 +1498,8 @@ marked as an interpretation.
    different exponents mixes units. Proposal: per-key tables give $\alpha$ and the force at
    1 mm compression, $F_1$; then $k = F_1/(10^{-3})^\alpha$. M2 values are literature-scale
    placeholders, refined at M10.
+   **Amended 2026-12-24 (ADR-0011).** The force at 1 mm is the whole hammer's and follows its curve;
+   each string of a key gets its share.
 10. **Mapped energy.** Audits use $m\Omega^2$ (section 2.3) (a static-anchored mode: $m'$
     and the physical $k$; ADR-0005). Fine for T2/T3. Physical-energy readouts (such as
     tension modulation's $E(t)$ at M7) should use the same quantity so the modulation stays
