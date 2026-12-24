@@ -382,8 +382,9 @@ same method.
 ### ADR-0006 amended (2026-12-23): what a string loses, and the bare ends of wound strings
 
 Two sections of [docs/adr/0006-piano-strings.md](adr/0006-piano-strings.md) after two recorded grands had been measured (Steinway B,
-University of Iowa Musical Instrument Samples; Yamaha C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0). Documents only: no
-code; ctest and pytest have nothing to say about them.
+University of Iowa Musical Instrument Samples; Yamaha C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0). The constants approved
+by the owner on 2026-12-24, together with a Steinway B's strings and ADR-0011's hammers; the bare ends under the owner's permission of
+2026-12-23 for minor changes. Documents only: no code; ctest and pytest have nothing to say about them.
 
 - **The constants of the losses (3.2):** bending 1.5e-4 instead of 3e-4, winding 0.5e-5 instead of 5e-5, the ends 0.6e-8 m/N instead of
   1e-8; the wire's Q stays 20,000. No partial can die more slowly than its string does by itself, and with the first set most bass partials

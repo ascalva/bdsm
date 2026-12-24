@@ -2,7 +2,7 @@
 
 - Status: accepted (2026-12-23), all seven questions as recommended (14). Nothing here is built. Amended the same day by ADR-0009: no cap on
   the tension (2.4), what is booked for a soft string (2.8), $c$ is always the wire's own (6), shapes for drumheads (8); and by what two
-  recorded grands showed: the constants of the losses (3.2) and the bare ends of wound strings (4.1).
+  recorded grands showed: the losses' constants (3.2, approved 2026-12-24) and the bare ends of wound strings (4.1, a minor change).
 - Decides: the force a string gains by stretching, its own losses, the pitch and number of its partials, the data a string is made of, how the
   hammer's blow reaches the partials, and one form for strings and drumheads.
 - It changes the mode discretization (2.5, 7), the port contract (2.9: a loud string no longer answers a push in exact proportion),
@@ -560,8 +560,8 @@ gain: one key alone, on the whole soundboard, without room or case noise.
 ## 14. The questions and your answers
 
 You answered all with (a) on 2026-12-23, Q2 after hearing the Prelude with three sets of losses. Its constants fitted two measured pianos
-best. Those of 3.2 took their place after two recorded grands had been measured, though by Q2's own yardstick they fit no better than (b)
-(3.2).
+best. On 2026-12-24 you approved those of 3.2 in their place, read from two recorded grands, though by Q2's own yardstick they fit no better
+than (b).
 
 **Q1. Shall the engine compute the stretching force at every sample, in the exact form of section 2, for strings and later for drumheads?**
 (a) Yes, *recommended*: the only form here that keeps the energy exactly and gets both the glide and the exchange right. It brings a factor in
