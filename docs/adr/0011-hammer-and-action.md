@@ -1,6 +1,6 @@
 # ADR-0011: Hammer and action
 
-- Status: proposed (2026-12-23). Nothing here is built.
+- Status: proposed (2026-12-23). Q1, the choice by ear, is open; Q2 to Q5 are decided (12). Nothing here is built.
 - Decides: how hard the hammers' felts are until milestone 10 calibrates them, how much energy they keep, and what the control for their
   voicing does; that the law by which felt pushes back stays as it is until then, and which law is tried against it there; and which parts of
   the shank and the action are worth modelling.
@@ -24,9 +24,9 @@ key. So at F1, where a key gets its second string, the hammer is suddenly twice 
 it is half as hard again. And from F#6 up ours are far too soft: on both recorded pianos the top hammers leave the string sooner. That is why
 our highest notes all but vanish when they are played softly.
 
-**I propose one smooth curve for the whole hammer.** Up to F#6 it lies midway between the two grands, above that it stays lower than both. The
-strings of a key share its force. And more of a blow stays in the felt: up to C7 8 to 29% of its energy, instead of 1 to 12. Both pianos ask
-for that, and so do contact times that were measured on a third.
+**I propose one smooth curve for the whole hammer.** Up to F#6 its force lies midway between the two grands', above that it stays under both.
+The strings of a key share its force. And more of a blow stays in the felt: up to C7 8 to 29% of its energy, instead of 1 to 12. Both pianos
+ask for that, and so do contact times that were measured on a third.
 
 **Voicing gets its measure.** The plug-in will have a control for it (`hammer_hardness`, ADR-0014). On average the two pianos are nearly a
 factor of three apart, on single keys from 1.3 to 15: the Steinway's felts push back with 0.6 of the curve's force, the Yamaha's with 1.6
@@ -58,8 +58,8 @@ does at 5 m/s no recording has shown yet.
 | --- | --- | --- |
 | Q1 | Shall the hammers follow the new curve, and lose more? You choose by ear, as question 33 of 23 December 2026 | Yes |
 
-**Smaller ones,** also in section 12: today's law until milestone 10 (Q2), the knock later in soft notes (Q3), the shank's bending at
-milestone 10 and no control that lets touch change the tone (Q4), the text for DESIGN.md (Q5). I recommend yes to each.
+**Smaller ones,** also in section 12, are decided as I recommended: today's law until milestone 10 (Q2), the knock later in soft notes (Q3),
+the shank's bending at milestone 10 and no control that lets touch change the tone (Q4), the text for DESIGN.md once Q1 is answered (Q5).
 
 ## 2. What two recorded pianos say
 
@@ -131,8 +131,10 @@ of the knock, from a loud note to a medium one, tells how short the contact is. 
 
 The two pianos agree in all four groups, and ours is far off in the upper three. (The recorded numbers are medians, of six keys each on the
 Steinway and of one to three on the Yamaha, where a group may be off by 0.4. The model's stand for one key in each group. On notes of our own
-engine, whose hammers are known, the reading was right within 0.12 on nine keys.) Here too the recordings ask for still harder felts from C7
-up.
+engine, whose hammers are known, the reading was right within 0.12 on nine keys. A second program, written without knowledge of mine, reads
+1.51, 1.58, 1.81 and 1.88 from 24 keys of the Steinway and 1.54, 1.60, 1.78 and 1.78 from nine of the Yamaha. The engine itself, with a
+Steinway B's strings, gives 1.5 at C6 and 2.9 at C7 with today's hammers, 1.4 and 1.7 with the proposed ones.) Here too the recordings ask for
+still harder felts from C7 up.
 
 **Why the whole hammer?** At F1 a key gets its second string and at G2 its third, but the row of hammers runs on evenly. If every string of a
 key got the same force, the hammer would double at F1 and be half as hard again at G2, as ours does today: 49 N at E1 and 101 at F1, 150 at
@@ -197,6 +199,12 @@ faster, felts six tenths as hard would do. Below C1 only the Yamaha's A0 could b
 at best. The hammers' masses are our table's; a hammer a tenth heavier would have flown a twentieth slower. The Yamaha was read with a
 Steinway B's strings, because its own are not published. And a wire that slides a little over its pins rises less. By the physics roadmap's
 estimate (5.5: 13% less at C2, 50% at C7) the true speeds would be a tenth to a quarter higher, and the felts softer to match.
+
+And 0.6 and 1.6 are factors on a hammer's force, not yet on what the ear calls dark and bright. With the voicing at 1 and a Steinway B's
+strings the whole piano already sounds nearer to the Steinway than to the Yamaha. On nine notes from C3 to C6 the octave from 1.5 to 3 kHz
+lies 19 dB under what is below it when they are loud and 24 when they are medium; on the recorded Steinway it is 17 and 23, on the Yamaha 14
+and 17. Today's board gives less there than either piano's. So how dark or bright a voicing sounds can be told only when the full board and
+its microphones are in (ADR-0010, ADR-0007).
 
 ## 3. What others have measured
 
@@ -309,7 +317,9 @@ The piano's first renders showed that from C7 up the hammer takes nearly all of 
 that is real. A treble hammer stays longer than one period of the string, and the string hands back what it was given. With the new hammers
 that changes. C7's strings get 2, 13 and 27% of a blow at 0.7, 2 and 5 m/s instead of 0, 4 and 16, and C8's 0, 6 and 21 instead of 0, 0 and 4.
 At 1 m/s C7 sounds 8 dB louder and G7 17, nearly all of it in their own tone. How loud the knock itself is depends on the board and the case,
-which are not this ADR's subject.
+which are not this ADR's subject. On the whole piano C7's fundamental then stands 12 dB further above the knock than on the recorded Yamaha at
+a loud blow and 13 at a medium one; with today's hammers it was 15 and 6. That the gap is now the same at both points to a way for the knock
+that the model does not have yet, through the string's other end into the frame (ADR-0010).
 
 ## 6. The shank and the touch
 
@@ -465,10 +475,12 @@ In `artifacts/adr0011/`, all dry:
 
 ## 12. The questions
 
+Q1 is open. Q2 to Q5 were answered with (a) on 2026-12-23, approved under the owner's permission of that day for minor changes.
+
 **Q1. Shall the hammers follow the new curve, and lose more?** You choose this one by ear. It is question 33 of 23 December 2026, asked with
 the whole piano on a Steinway B's strings beside both recorded grands, and it is open. (a) Yes, *recommended*. The curve follows two recorded
 grands and fits the contact times of a third, it takes the two steps out of the row of hammers, and it lets the top octave speak. The voicing
-starts at 1, midway between the two pianos. (b) No, the hammers stay as they are.
+starts at 1, where the force, not yet the sound, lies midway between the two pianos (2.4). (b) No, the hammers stay as they are.
 
 **Q2. Shall today's law stay until milestone 10 fits it, and the felt with a memory, to recordings?** (a) Yes, *recommended*: with the losses
 put right the two do equally well on the recordings we have, and the design is ready. (b) Build the memory at milestone 4. It would change
