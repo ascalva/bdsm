@@ -66,12 +66,14 @@ std::vector<At> later(std::vector<At> script, std::int64_t by) {
 
 int index_of(int note) { return note - pm::PianoSpec::kLowestNote; }
 
-/// The default piano with these notes only, silent from `level_dbfs` down.
+/// The default piano with these notes only, silent from `level_dbfs` down. C4 takes two sub-steps a sample,
+/// whatever the selection table says for it: which keys do moves with the board and the strings.
 std::unique_ptr<pm::PianoSpec> piano_of(std::initializer_list<int> notes, double level_dbfs) {
   auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
   for (int k = 0; k < pm::PianoSpec::kKeys; ++k)
     spec->keys[k].present =
         std::find(notes.begin(), notes.end(), pm::PianoSpec::kLowestNote + k) != notes.end();
+  spec->keys[index_of(60)].key.substeps = 2;
   spec->sleep_bound_dbfs = level_dbfs;
   return spec;
 }
@@ -509,7 +511,7 @@ TEST_CASE("the books close over a sleep", "[piano][A4][T3]") {
 // it, one with the soft pedal, a key held silently, releases, and a second sleep.
 TEMPLATE_TEST_CASE("asleep, a piano gives the bits of one at rest", "[piano][A4]", double, float) {
   using T = TestType;
-  const auto spec = piano_of(kNotes, -10.0);
+  const auto spec = piano_of(kNotes, -40.0);  // so low that the case, too, has come to rest by then
   Rig<T> sleeper(*spec);
   spec->sleep = false;
   Rig<T> still(*spec);
@@ -621,8 +623,9 @@ TEST_CASE("sleep does not depend on how the stream is split into blocks", "[pian
 
 // Claim: after reset() the same events give a new piano's output, bit for bit, whatever was played before:
 // dampers that moved and rounded the bridge's block as they did, hammers thrown again in flight, a soft
-// pedal, a sleep. Method: a piece on a new piano; the same piece on one that has played it, and slept, and is
-// reset in the middle of other notes. The energy after every block, and the books, too.
+// pedal, a sleep. Method: a piece on a new piano; the same piece on one that has played it, let its keys and
+// its pedal go, slept, and is reset in the middle of other notes. The energy after every block, and the
+// books, too.
 TEMPLATE_TEST_CASE("after a reset the piano is a new one, bit for bit", "[piano][A4][B25]", double, float) {
   using T = TestType;
   const auto spec = piano_of({30, 36, 48, 60, 72, 100}, 0.0);
@@ -638,8 +641,12 @@ TEMPLATE_TEST_CASE("after a reset the piano is a new one, bit for bit", "[piano]
   piece.push_back(cc(3500, 67, 0));
   piece.push_back(on(3600, 36, 110));
   piece.push_back(cc(5000, 64, 60));
+  constexpr int kBlocks = 40, kSize = 240;  // what is compared
+  std::vector<At> let_go = piece;
+  let_go.push_back(cc(kBlocks * kSize, 64, 0));
+  for (const int note : {30, 36, 60, 72, 100}) let_go.push_back(off(kBlocks * kSize, note));
   Rig<T> played(*spec);
-  REQUIRE(played.to_sleep(piece, kLongest));
+  REQUIRE(played.to_sleep(let_go, kLongest));
   const std::int64_t t = played->sample_time();
   played.block({on(t + 3, 30, 90), cc(t + 100, 64, 127), on(t + 900, 60, 120)}, 1000);
   CHECK(played->hold_silently(48, true));
@@ -650,14 +657,14 @@ TEMPLATE_TEST_CASE("after a reset the piano is a new one, bit for bit", "[piano]
   for (std::vector<double>& x : played.exact) x.clear();
   Rig<T> fresh(*spec);
   int energies = 0;
-  for (int b = 0; b < 40; ++b) {
-    played.block(piece, 240);
-    fresh.block(piece, 240);
+  for (int b = 0; b < kBlocks; ++b) {
+    played.block(piece, kSize);
+    fresh.block(piece, kSize);
     energies += played->energy() == fresh->energy() ? 1 : 0;
   }
   CHECK(peak(fresh.out) > 0.1F);
   CHECK(first_difference(played, fresh) == -1);
-  CHECK(energies == 40);
+  CHECK(energies == kBlocks);
   CHECK(played->books().thrown == fresh->books().thrown);
   CHECK(played->books().caught == fresh->books().caught);
 }

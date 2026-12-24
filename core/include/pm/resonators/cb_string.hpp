@@ -200,8 +200,8 @@
 // Not here: how the host solves for delta and loads its ports (cluster.hpp; ADR-0001 3.4); the constants
 // from a string's physics (string_modes.hpp: configure_cb_string, set_span_port); many strings in one
 // store, stepped in one pass per phase (string_layout.hpp); a damper's c from its table and when it
-// changes (dampers.hpp; the commit hook of Cluster::stage_string_update); sleep string by string (not built);
-// the resonance anchor on the beta weights (ADR-0004 Q9, x_n / sin x_n on M_qb,n: not built, so
+// changes (dampers.hpp; the commit hook of Cluster::stage_string_update); string sleep (not built); the
+// resonance anchor on the beta weights (ADR-0004 Q9, x_n / sin x_n on M_qb,n: not built, so
 // configure_cb_string's weights are plain; ADR-0005 4.2).
 
 #include <cmath>
