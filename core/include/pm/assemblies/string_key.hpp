@@ -311,10 +311,8 @@ class StringKey {
         const StringPhysics sp = polarized(spec, i, pol);
         CBString<T>& str = strings_[2 * i + pol];
         if (Status s = str.init(arena, string_mode_count(sp, fs), pi, fs_fast); s != Status::ok) return s;
-        if (Status s =
-                configure_cb_string(str, sp, std::span<const double>(pos, static_cast<std::size_t>(pi)));
-            s != Status::ok)
-          return s;
+        const std::span<const double> places(pos, static_cast<std::size_t>(pi));
+        if (Status s = configure_cb_string(str, sp, places, fs); s != Status::ok) return s;
         if (spec.hammer.width_m > 0.0)
           if (Status s = set_span_port(str, sp, 0, spec.hammer.strike_position, spec.hammer.width_m);
               s != Status::ok)

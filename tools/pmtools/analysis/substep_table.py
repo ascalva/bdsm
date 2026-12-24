@@ -22,12 +22,13 @@
 Why there is a table
 --------------------
 A felt hammer stays on its strings for 2 to 4 ms in the bass and for less the higher the key: the
-loudest blow lasts 1.9 ms at C4, 1.1 ms (52 samples at 48 kHz) at C6 and 0.5 ms (23 samples) at C8
-(ADR-0002 6.1, 9.6). The force rises and falls within that time, and computed only once per sample
-it comes out too coarse: one string of C7, struck by a hammer of no width, is 8.2 dB too loud
-between 8 and 12 kHz against the same strike at 96 kHz (2.4 dB with the table's 10 mm hammer). So a
-key may take K steps per sample of the sound (sub-stepping): its hammer, the vibration of its
-strings and their contact advance K times, the soundboard and all else once. That costs time during
+loudest blow lasts 1.8 ms at C4, 0.9 ms (41 samples at 48 kHz) at C6 and 0.4 ms (20 samples) at C8
+(measured 2026-12-23). The force rises and falls within that time, and computed only once per sample
+it comes out too coarse: one string of C7, struck an eighth of its length from its end by a hammer
+of no width, is 8.1 dB too loud between 8 and 12 kHz against the same strike at 96 kHz. (The table's
+own hammer is 10 mm wide and strikes nearer the end: 5.7 dB too loud from 4 to 8 kHz.) So a key
+may take K steps per sample of the sound (sub-stepping): its hammer, the vibration of its strings
+and their contact advance K times, the soundboard and all else once. That costs time during
 every strike, so a key should take the smallest K that is accurate enough, and "accurate enough" has
 to be measured.
 
@@ -63,12 +64,14 @@ e(K) follow 1 / K^2 - 1 / 16^2, which is 6% too little at K = 4 and 25% at K = 8
 shows it: in the median over its keys e(4) / e(8) is 5.0 at every rate, and not 4.
 
 Why every key is measured. The error does not follow the keyboard smoothly: at 48 kHz, without
-sub-steps, it is 12.3 dB at B7 and 7.5 dB at C8. ADR-0002 6.7 rejected a rule from a few keys, which
-missed A7 and B7, and one with a reference at K = 4, which understated the error up to twofold.
+sub-steps, it is 3.4 dB at A7, 0.7 at A#7 and 5.8 at B7. So few partials fall into a band up there
+that one of them decides its level, and the blow's spectrum has gaps, where a small error in the
+blow's length changes a partial by a lot. ADR-0002 6.7 rejected a rule from a few keys, which missed
+A7 and B7, and one with a reference at K = 4, which understated the error up to twofold.
 
 The key that is measured is the piano's own, as far as it is built: pmcore.BridgeKey, with the
 tables' strings, unison, hammer and hammer width, on a bridge that moves in two axes, vertical and
-horizontal, on the board stand-in (an analytic plate in the soundboard's place, 227 modes below 1.5
+horizontal, on the board stand-in (an analytic plate in the soundboard's place, 81 modes below 1.5
 kHz). Above 1.5 kHz the board is a resistance at each piece of the bridge (the high-band elements),
 and what it absorbs rings on in a feedback delay network (FDN). The sound is the first of two
 virtual mics'.
