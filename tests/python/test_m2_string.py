@@ -197,7 +197,7 @@ def test_the_laws_air_is_stokes_cylinder() -> None:
     from scipy.special import kve
 
     rho, nu = 1.204, 1.81e-5 / 1.204
-    for note in (21, 42, 43, 60, 84, 108):
+    for note in (21, 40, 41, 60, 84, 108):
         s = pmcore.default_piano_key(note, FS).strings[0]
         s.loss_law, s.loss_q = True, 1e300
         s.loss_bending = s.loss_winding = s.loss_ends_m_n = 0.0

@@ -165,10 +165,11 @@ void accumulate_piece(std::span<const PlateMode> modes, double a, double b, doub
 
 }  // namespace
 
-BoardStandinSpec default_board_standin() noexcept {
+BoardStandinSpec default_board_standin(PianoModel model) noexcept {
   BoardStandinSpec s;
+  s.bridges.first_treble_note = first_treble_note(model);
   for (int k = 0; k < kBoardKeys; ++k) {
-    const StringKeySpec key = default_piano_key(kBoardLowestNote + k, 48000.0);
+    const StringKeySpec key = default_piano_key(kBoardLowestNote + k, 48000.0, model);
     s.bridges.key_length_m[k] = key.strings[0].length_m;
     s.bridges.key_strings[k] = key.unison;
   }

@@ -1,29 +1,35 @@
-// -- Assemblies / Piano tables (implementation): one row of numbers for every key --------------------------
-// OBJECT:    the table of the 88 keys, what each one's strings and hammer are made of, and default_piano_key,
-//            which turns a row into a key's specification.
-// INVARIANT: every string of the default piano is tuned: its first partial, the ends held, is the
-//            equal-tempered pitch of its key, whatever its length, wire and winding. A row holds what a maker
-//            measures or chooses; what follows from it (the tension of a plain string, the mass of a winding)
-//            is worked out here and stands nowhere else.
-// ENFORCED:  test: test_string_key.cpp (the default keys' pitch, tension and partials); test_piano.cpp's "the
-//            default piano is a valid spec with the tables' keys".
-// SEE:       piano_tables.hpp (what the numbers are and how a key is tuned); string_modes.hpp (the string's
-//            formulas); unison_table.hpp and dampers.hpp (how the strings of a key differ, and their felts).
+// -- Assemblies / Piano tables (implementation): the tables, and a key made from a row ----------------------
+// OBJECT:    kGrand211, the 88 rows of a grand of 211 cm; default_piano_key, which turns a row into a key's
+//            specification; first_treble_note.
+// INVARIANT: a row holds what a maker measures or chooses; what follows from it (the mass of a winding, the
+//            tension) is worked out here and stands nowhere else.
+// ENFORCED:  test: test_string_key.cpp's "the default strings are a Steinway B's: how many, how long, how
+//            hard they pull, how stiff" and its cases on the strike points and the tuning; test_piano.cpp's
+//            "the default piano is a valid spec with the tables' keys"; test_board_standin.py's comparison
+//            of the lengths with the Python reference's.
+// SEE:       piano_tables.hpp (how a key follows from its row); ADR-0002 1.1 (the decisions of 2026-12-23).
 
 #include "pm/assemblies/piano_tables.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
+
+#include "pm/assemblies/piano_model.hpp"
 
 namespace pm {
 namespace {
 
-/// One key as a piano maker's table lists it: its strings, all alike, and its hammer.
+constexpr int kLowestNote = 21;  ///< A0, the first row
+constexpr int kKeys = 88;        ///< to C8
+
+/// One key as a piano maker lists it: its strings, all alike, and its hammer.
 struct KeyRow {
   int strings;              ///< how many: 1 to 3
   double length_m;          ///< their speaking length
-  double core_diameter_m;   ///< the steel wire's diameter, of a wound string its core's
-  double tension_n;         ///< a wound string's tension, which its winding is made for; 0: a plain string
+  double wire_m;            ///< the steel wire's diameter, of a wound string its core's
+  double copper_m;          ///< the diameter of the copper wire wound round it; 0: a plain string
+  double youngs_pa;         ///< the steel's Young's modulus; of a wound string's core, see the table
   double strike_position;   ///< where the hammer strikes, as a fraction of the string
   double hammer_mass_kg;    ///< the hammer's mass
   double felt_alpha;        ///< the exponent of its felt
@@ -31,190 +37,154 @@ struct KeyRow {
   double felt_width_m;      ///< the felt's contact width along the string
 };
 
-// The 88 keys, A0 to C8.
+/// A piano: its keys, A0 to C8, and where its long bridge begins.
+struct PianoTable {
+  int first_treble_note;  ///< the lowest key on the long bridge (MIDI)
+  KeyRow key[kKeys];      ///< A0 first
+};
+
+// A grand of 211 cm.
 //
-// Strings and hammers are placeholders of the size of a concert grand's (to be calibrated at M10): lengths,
-// wires, masses and felts at the eight Cs and A0 with an even course between them, which is why the digits
-// run on. Wound are the strings of A0 to F#2, single up to E1 and in pairs from F1; their tension falls from
-// 1800 N at A0 to 1000 N at F#2. G2, the first plain string, tunes to about 500 N with its length and wire,
-// so tension and wave impedance sqrt(T mu) about halve across that break (PROGRESS.md open question 4). The
-// hammers' widths span ADR-0001 9.17's 1 to 2 cm, narrowing toward the treble.
+// The strings are a Steinway B's: numbers, lengths, wires and copper from M. Matthias, Steinway Service
+// Manual (1990), as plotted in A. Bogucki, A. Wlodarczyk and P. Nurowski, "Acoustic Decaphonic Piano",
+// Archives of Acoustics 50(3), 2025, Fig. 4, doi 10.24425/aoa.2025.154818 (CC BY 4.0). Two readings of ours:
+// B3 is 697 mm long, where the figure has 679, a misprint by its neighbors and by the measured stiffness; and
+// the plain wires have the inch gauge's diameters for the figure's numbers (no. 13 is 0.031 in, no. 20 0.045
+// in), 1.6% more than the metric gauge's, because the stiffness measured on a recorded B asks for them. 236
+// strings pull with 173 kN; the maker's figure is 173.7.
+//
+// The steel has 202 GPa, as makers of music wire state. The plain strings of a recorded B (University of Iowa
+// Musical Instrument Samples) confirm it: from F2 to A6 the stiffness read from their partials is the
+// table's within 6%. Above that the table is 3 to 22% stiffer, where a string is a few centimetres long, a
+// millimetre of it counts, and two or three partials are all that can be read.
+//
+// A wound core has the modulus that gives its string the inharmonicity measured on the same recording, evened
+// out over the keys: 204 to 381 GPa, more than steel has, because the bare ends of the string raise it
+// (piano_tables.hpp). With the modulus the share of the bending in the string's own loss grows too, which the
+// bare ends do not do: a partial of a wound string dies a little faster than it should, at most 4% among the
+// first ten and 16% at worst (B0, near the 51st). The cores go back to the steel's 202 GPa when ADR-0006's
+// law for bare ends is built.
+//
+// The hammers are placeholders (to be calibrated at M10): mass, exponent and force run evenly between the Cs
+// and A0. Their widths span ADR-0001 9.17's 1 to 2 cm, narrowing toward the treble. A felt lies on the string
+// up to 0.75 of the way to its near end, at most, so from D7 up it is 1.5 times as wide as the strike point
+// is far from the end (4.5 mm at C8).
 //
 // The strike points. A hammer at a fraction x of the string gives partial n the weight sin(n pi x), so it
 // cannot excite a partial with a node there. At exactly 1/8 on every key, as it was until 2026-12-23,
 // partials 8, 16 and 24 of every note are missing, at the same number on every key, which happens on no
-// piano. Up to C5 these are read from the partials that are missing in recorded single notes of a grand (a
-// Steinway B, University of Iowa Musical Instrument Samples), key by key, to 0.05 in the denominator
-// (partials 8.55, 17, 25.6 and 34 on nearly every key from B0 to E2), and at C6 less surely; above it they
-// follow Conklin's published curves for grands (Five lectures on the acoustics of the piano, KTH, 1990, Fig.
-// 11), which end near 1/16 at C8. (Approved by the owner, 2026-12-23.) They run evenly between 16 keys.
+// piano. Up to C5 these are read from the partials that are missing in that B's recorded single notes, key by
+// key, to 0.05 in the denominator (partials 8.55, 17, 25.6 and 34 on nearly every key from B0 to E2), and at
+// C6 less surely; above it they follow Conklin's published curves for grands (Five lectures on the acoustics
+// of the piano, KTH, 1990, Fig. 11), which end near 1/16 at C8. Between 16 keys they run evenly.
 //
-// The felt lies on the string up to 0.75 of the way to its near end, at most: the shorter the string and the
-// nearer the strike point, the narrower the felt that fits. From C#7 up that decides its width, 1.5 times the
-// strike point's distance from the end (4.8 mm at C8).
+// All this approved by the owner, 2026-12-23.
 //
-// No loss stands here: what a string loses by itself follows from what it is made of (loss_law, below).
-constexpr KeyRow kRows[] = {
-    {1, 2.0, 0.00155, 1800.0, 0.1155, 0.011, 2.2, 40.0, 0.02},  // A0
-    {1, 1.957578543135035, 0.0015366666666666666, 1763.6363636363637, 0.1159, 0.010933333333333333,
-     2.206666666666667, 41.333333333333336, 0.019866666666666668},  // A#0
-    {1, 1.9160568762713432, 0.0015233333333333334, 1727.2727272727273, 0.1163, 0.010866666666666667,
-     2.2133333333333334, 42.666666666666664, 0.019733333333333332},  // B0
-    {1, 1.8754159142075613, 0.00151, 1690.909090909091, 0.1167, 0.010799999999999999, 2.22, 44.0,
-     0.0196},  // C1
-    {1, 1.835636976553349, 0.0014966666666666665, 1654.5454545454545, 0.1171, 0.010733333333333333,
-     2.2266666666666666, 45.333333333333336, 0.019466666666666667},  // C#1
-    {1, 1.7967017791430526, 0.0014833333333333332, 1618.1818181818182, 0.1175, 0.010666666666666666,
-     2.2333333333333334, 46.666666666666664, 0.019333333333333334},  // D1
-    {1, 1.7585924256314913, 0.00147, 1581.8181818181818, 0.11739999999999999, 0.0106, 2.24, 48.0,
-     0.0192},  // D#1
-    {1, 1.7212913992680012, 0.0014566666666666667, 1545.4545454545455, 0.1173, 0.010533333333333334,
-     2.2466666666666666, 49.333333333333336, 0.019066666666666666},  // E1
-    {2, 1.68478155484496, 0.0014433333333333334, 1509.090909090909, 0.1172, 0.010466666666666666,
-     2.2533333333333334, 50.666666666666664, 0.018933333333333333},                           // F1
-    {2, 1.649046110817088, 0.00143, 1472.7272727272727, 0.1171, 0.0104, 2.26, 52.0, 0.0188},  // F#1
-    {2, 1.6140686415879055, 0.0014166666666666668, 1436.3636363636365, 0.11699999999999999,
-     0.010333333333333333, 2.2666666666666666, 53.333333333333336, 0.018666666666666665},  // G1
-    {2, 1.5798330699597987, 0.0014033333333333335, 1400.0, 0.1169, 0.010266666666666667, 2.2733333333333334,
-     54.666666666666664, 0.018533333333333332},                                                // G#1
-    {2, 1.5463236597442263, 0.00139, 1363.6363636363637, 0.1168, 0.0102, 2.28, 56.0, 0.0184},  // A1
-    {2, 1.5135250085286691, 0.0013766666666666667, 1327.2727272727273, 0.1167, 0.010133333333333333,
-     2.2866666666666666, 57.333333333333336, 0.018266666666666667},  // A#1
-    {2, 1.481422040596997, 0.0013633333333333334, 1290.909090909091, 0.11660000000000001,
-     0.010066666666666666, 2.293333333333333, 58.666666666666664, 0.01813333333333333},  // B1
-    {2, 1.45, 0.00135, 1254.5454545454545, 0.1165, 0.01, 2.3, 60.0, 0.018},              // C2
-    {2, 1.408112486705971, 0.0013333333333333335, 1218.1818181818182, 0.11695, 0.009916666666666667, 2.3125,
-     62.5, 0.017833333333333333},  // C#2
-    {2, 1.3674350173912229, 0.0013166666666666667, 1181.8181818181818, 0.1174, 0.009833333333333333,
-     2.3249999999999997, 65.0, 0.017666666666666667},  // D2
-    {2, 1.3279326363776398, 0.0013, 1145.4545454545455, 0.11785000000000001, 0.00975, 2.3375, 67.5,
-     0.017499999999999998},  // D#2
-    {2, 1.2895713977846444, 0.0012833333333333334, 1109.090909090909, 0.1183, 0.009666666666666667, 2.35,
-     70.0, 0.017333333333333333},  // E2
-    {2, 1.2523183363582278, 0.0012666666666666666, 1072.7272727272727, 0.11858, 0.009583333333333333, 2.3625,
-     72.5, 0.017166666666666667},  // F2
-    {2, 1.2161414391426681, 0.00125, 1036.3636363636363, 0.11886000000000001, 0.0095, 2.375, 75.0,
-     0.017},  // F#2
-    {3, 1.1810096179705936, 0.0012333333333333332, 0.0, 0.11914, 0.009416666666666667, 2.3875, 77.5,
-     0.016833333333333332},  // G2
-    {3, 1.1468926827477526, 0.0012166666666666667, 0.0, 0.11942, 0.009333333333333332, 2.4, 80.0,
-     0.016666666666666666},                                                                      // G#2
-    {3, 1.1137613155095312, 0.0012000000000000001, 0.0, 0.1197, 0.00925, 2.4125, 82.5, 0.0165},  // A2
-    {3, 1.0815870452269238, 0.0011833333333333333, 0.0, 0.12026666666666666, 0.009166666666666667,
-     2.4250000000000003, 85.0, 0.01633333333333333},  // A#2
-    {3, 1.0503422233403084, 0.0011666666666666668, 0.0, 0.12083333333333333, 0.009083333333333332, 2.4375,
-     87.5, 0.016166666666666666},                               // B2
-    {3, 1.02, 0.00115, 0.0, 0.1214, 0.009, 2.45, 90.0, 0.016},  // C3
-    {3, 0.9785494974567155, 0.0011416666666666667, 0.0, 0.12132222222222222, 0.008916666666666666,
-     2.4625000000000004, 93.33333333333333, 0.015833333333333335},  // C#3
-    {3, 0.938783449973324, 0.0011333333333333334, 0.0, 0.12124444444444445, 0.008833333333333334, 2.475,
-     96.66666666666667, 0.015666666666666666},  // D3
-    {3, 0.9006334050902723, 0.001125, 0.0, 0.12116666666666666, 0.008749999999999999, 2.4875000000000003,
-     100.0, 0.0155},  // D#3
-    {3, 0.8640336921017808, 0.0011166666666666666, 0.0, 0.12108888888888888, 0.008666666666666666, 2.5,
-     103.33333333333333, 0.015333333333333334},  // E3
-    {3, 0.8289213090116354, 0.0011083333333333333, 0.0, 0.12101111111111111, 0.008583333333333333, 2.5125,
-     106.66666666666667, 0.015166666666666667},  // F3
-    {3, 0.7952358140828417, 0.0010999999999999998, 0.0, 0.12093333333333334, 0.0085, 2.5250000000000004,
-     110.0, 0.015},  // F#3
-    {3, 0.7629192217944576, 0.0010916666666666666, 0.0, 0.12085555555555555, 0.008416666666666666, 2.5375,
-     113.33333333333333, 0.014833333333333334},  // G3
-    {3, 0.7319159030265049, 0.0010833333333333333, 0.0, 0.12077777777777778, 0.008333333333333333,
-     2.5500000000000003, 116.66666666666667, 0.014666666666666666},                  // G#3
-    {3, 0.7021724893011416, 0.001075, 0.0, 0.1207, 0.00825, 2.5625, 120.0, 0.0145},  // A3
-    {3, 0.6736377809152579, 0.0010666666666666665, 0.0, 0.11913333333333334, 0.008166666666666666, 2.575,
-     123.33333333333333, 0.014333333333333333},  // A#3
-    {3, 0.6462626588063556, 0.0010583333333333332, 0.0, 0.11756666666666667, 0.008083333333333333, 2.5875,
-     126.66666666666667, 0.014166666666666668},                // B3
-    {3, 0.62, 0.00105, 0.0, 0.116, 0.008, 2.6, 130.0, 0.014},  // C4
-    {3, 0.5867524075111217, 0.0010416666666666667, 0.0, 0.1145, 0.007916666666666667, 2.6166666666666667,
-     134.16666666666666, 0.013833333333333333},  // C#4
-    {3, 0.5552877221291894, 0.0010333333333333334, 0.0, 0.113, 0.007833333333333333, 2.6333333333333333,
-     138.33333333333334, 0.013666666666666667},                                                 // D4
-    {3, 0.5255103351946269, 0.0010249999999999999, 0.0, 0.1115, 0.00775, 2.65, 142.5, 0.0135},  // D#4
-    {3, 0.49732976507649007, 0.0010166666666666666, 0.0, 0.11, 0.007666666666666667, 2.6666666666666665,
-     146.66666666666666, 0.013333333333333334},  // E4
-    {3, 0.4706603822347922, 0.0010083333333333333, 0.0, 0.10956666666666667, 0.007583333333333333,
-     2.683333333333333, 150.83333333333334, 0.013166666666666667},  // F4
-    {3, 0.4454211490264018, 0.001, 0.0, 0.10913333333333333, 0.0075, 2.7, 155.0,
-     0.013000000000000001},  // F#4
-    {3, 0.42153537346388925, 0.0009916666666666667, 0.0, 0.1087, 0.007416666666666667, 2.716666666666667,
-     159.16666666666666, 0.012833333333333334},  // G4
-    {3, 0.3989304761790917, 0.0009833333333333332, 0.0, 0.10790000000000001, 0.007333333333333333,
-     2.7333333333333334, 163.33333333333334, 0.012666666666666666},                // G#4
-    {3, 0.3775377698832907, 0.000975, 0.0, 0.1071, 0.00725, 2.75, 167.5, 0.0125},  // A4
-    {3, 0.35729225065387205, 0.0009666666666666667, 0.0, 0.1063, 0.007166666666666667, 2.7666666666666666,
-     171.66666666666666, 0.012333333333333333},  // A#4
-    {3, 0.3381324004132687, 0.0009583333333333333, 0.0, 0.1055, 0.007083333333333334, 2.783333333333333,
-     175.83333333333334, 0.012166666666666668},                 // B4
-    {3, 0.32, 0.00095, 0.0, 0.1047, 0.007, 2.8, 180.0, 0.012},  // C5
-    {3, 0.302815296047547, 0.0009458333333333334, 0.0, 0.1039, 0.0069166666666666664, 2.8166666666666664,
-     185.0, 0.011916666666666667},  // C#5
-    {3, 0.28655344850113595, 0.0009416666666666667, 0.0, 0.1031, 0.006833333333333334, 2.833333333333333,
-     190.0, 0.011833333333333333},                                                                 // D5
-    {3, 0.2711648979416155, 0.0009375, 0.0, 0.1023, 0.00675, 2.8499999999999996, 195.0, 0.01175},  // D#5
-    {3, 0.2566027463996661, 0.0009333333333333333, 0.0, 0.1015, 0.006666666666666667, 2.8666666666666667,
-     200.0, 0.011666666666666667},  // E5
-    {3, 0.2428226144300891, 0.0009291666666666667, 0.0, 0.10060000000000001, 0.006583333333333333,
-     2.8833333333333333, 205.0, 0.011583333333333333},  // F5
-    {3, 0.22978250586152113, 0.000925, 0.0, 0.09970000000000001, 0.006500000000000001, 2.9, 210.0,
-     0.0115},  // F#5
-    {3, 0.2174426798093866, 0.0009208333333333333, 0.0, 0.0988, 0.006416666666666667, 2.9166666666666665,
-     215.0, 0.011416666666666667},  // G5
-    {3, 0.20576552956203553, 0.0009166666666666666, 0.0, 0.0979, 0.006333333333333333, 2.933333333333333,
-     220.0, 0.011333333333333332},                                                  // G#5
-    {3, 0.1947154679709627, 0.0009125, 0.0, 0.097, 0.00625, 2.95, 225.0, 0.01125},  // A5
-    {3, 0.18425881899582408, 0.0009083333333333333, 0.0, 0.09609999999999999, 0.006166666666666667,
-     2.966666666666667, 230.0, 0.011166666666666667},  // A#5
-    {3, 0.1743637150737245, 0.0009041666666666666, 0.0, 0.09519999999999999, 0.006083333333333334,
-     2.9833333333333334, 235.0, 0.011083333333333332},                        // B5
-    {3, 0.16500000000000004, 0.0009, 0.0, 0.0943, 0.006, 3.0, 240.0, 0.011},  // C6
-    {3, 0.15612718378831128, 0.000895, 0.0, 0.09309999999999999, 0.005933333333333334, 3.0166666666666666,
-     245.0, 0.010916666666666667},  // C#6
-    {3, 0.14773150010708558, 0.00089, 0.0, 0.0919, 0.005866666666666667, 3.033333333333333, 250.0,
-     0.010833333333333334},                                                                     // D6
-    {3, 0.1397872913244962, 0.0008849999999999999, 0.0, 0.0907, 0.0058, 3.05, 255.0, 0.01075},  // D#6
-    {3, 0.13227027953872625, 0.00088, 0.0, 0.0895, 0.005733333333333333, 3.066666666666667, 260.0,
-     0.010666666666666666},  // E6
-    {3, 0.12515749238347887, 0.000875, 0.0, 0.08829999999999999, 0.005666666666666666, 3.0833333333333335,
-     265.0, 0.010583333333333333},                                                             // F6
-    {3, 0.11842719282327013, 0.00087, 0.0, 0.0871, 0.0056, 3.1, 270.0, 0.010499999999999999},  // F#6
-    {3, 0.11205881272395436, 0.000865, 0.0, 0.0859, 0.005533333333333333, 3.1166666666666667, 275.0,
-     0.010416666666666666},  // G6
-    {3, 0.10603288999547136, 0.00086, 0.0, 0.0847, 0.0054666666666666665, 3.1333333333333333, 280.0,
-     0.010333333333333333},  // G#6
-    {3, 0.10033100911471966, 0.0008550000000000001, 0.0, 0.08348749999999999, 0.0054, 3.1500000000000004,
-     285.0, 0.01025},  // A6
-    {3, 0.09493574484679132, 0.0008500000000000001, 0.0, 0.082275, 0.005333333333333333, 3.166666666666667,
-     290.0, 0.010166666666666666},  // A#6
-    {3, 0.08983060899257704, 0.000845, 0.0, 0.0810625, 0.005266666666666667, 3.1833333333333336, 295.0,
-     0.010083333333333333},                                       // B6
-    {3, 0.085, 0.00084, 0.0, 0.07985, 0.0052, 3.2, 300.0, 0.01},  // C7
-    {3, 0.08158950417014524, 0.0008358333333333334, 0.0, 0.0786375, 0.005141666666666667, 3.225,
-     306.6666666666667, 0.009623991951269693},  // C#7
-    {3, 0.07831584930270762, 0.0008316666666666668, 0.0, 0.077425, 0.005083333333333333, 3.25,
-     313.3333333333333, 0.009095406948393205},  // D7
-    {3, 0.07517354486202034, 0.0008275, 0.0, 0.0762125, 0.005025, 3.2750000000000004, 320.0,
-     0.008593745681695087},  // D#7
-    {3, 0.07215732061181657, 0.0008233333333333334, 0.0, 0.075, 0.004966666666666666, 3.3000000000000003,
-     326.6666666666667, 0.008117698568829363},  // E7
-    {3, 0.06926211777605075, 0.0008191666666666667, 0.0, 0.073375, 0.004908333333333333, 3.325,
-     333.3333333333333, 0.007623161837726585},                                                     // F7
-    {3, 0.06648308055437865, 0.000815, 0.0, 0.07175, 0.00485, 3.35, 340.0, 0.007155241544665003},  // F#7
-    {3, 0.06381554797806564, 0.0008108333333333333, 0.0, 0.07012499999999999, 0.004791666666666666, 3.375,
-     346.6666666666667, 0.006712597952942779},  // G7
-    {3, 0.061255046092664585, 0.0008066666666666667, 0.0, 0.0685, 0.004733333333333333, 3.4,
-     353.3333333333333, 0.006293955986021287},  // G#7
-    {3, 0.058797280454351716, 0.0008025, 0.0, 0.066875, 0.0046749999999999995, 3.425, 360.0,
-     0.005898102195577157},  // A7
-    {3, 0.05643812892733563, 0.0007983333333333333, 0.0, 0.06525, 0.0046166666666666665, 3.45,
-     366.6666666666667, 0.005523881868762975},  // A#7
-    {3, 0.05417363477025935, 0.0007941666666666667, 0.0, 0.063625, 0.004558333333333333, 3.475,
-     373.3333333333333, 0.005170196268386627},                      // B7
-    {3, 0.052, 0.00079, 0.0, 0.062, 0.0045, 3.5, 380.0, 0.004836},  // C8
-};
-constexpr int kLowestNote = 21;  ///< A0, the first row
-static_assert(sizeof(kRows) / sizeof(kRows[0]) == 88);
+//   strings, length, wire, copper, Young's modulus, strike point; hammer: mass, exponent, force, width
+constexpr PianoTable kGrand211 = {
+    41,  // F2: the bass bridge carries the wound strings, A0 to E2
+    {
+        {1, 1.506, 1.6000e-3, 2.15e-3, 297e9, 0.11550, 11.00e-3, 2.200, 40.0, 20.0e-3},  // A0, wire 26
+        {1, 1.491, 1.5000e-3, 2.00e-3, 324e9, 0.11590, 10.93e-3, 2.207, 41.3, 19.9e-3},  // A#0, wire 25
+        {1, 1.473, 1.4000e-3, 1.95e-3, 381e9, 0.11630, 10.87e-3, 2.213, 42.7, 19.7e-3},  // B0, wire 24
+        {1, 1.450, 1.4000e-3, 1.85e-3, 328e9, 0.11670, 10.80e-3, 2.220, 44.0, 19.6e-3},  // C1, wire 24
+        {1, 1.427, 1.3000e-3, 1.85e-3, 381e9, 0.11710, 10.73e-3, 2.227, 45.3, 19.5e-3},  // C#1, wire 23
+        {1, 1.410, 1.3000e-3, 1.70e-3, 307e9, 0.11750, 10.67e-3, 2.233, 46.7, 19.3e-3},  // D1, wire 23
+        {1, 1.387, 1.3000e-3, 1.60e-3, 260e9, 0.11740, 10.60e-3, 2.240, 48.0, 19.2e-3},  // D#1, wire 23
+        {1, 1.361, 1.2250e-3, 1.50e-3, 276e9, 0.11730, 10.53e-3, 2.247, 49.3, 19.1e-3},  // E1, wire 22
+        {2, 1.335, 1.0750e-3, 1.20e-3, 303e9, 0.11720, 10.47e-3, 2.253, 50.7, 18.9e-3},  // F1, wire 19
+        {2, 1.307, 1.0750e-3, 1.10e-3, 264e9, 0.11710, 10.40e-3, 2.260, 52.0, 18.8e-3},  // F#1, wire 19
+        {2, 1.283, 1.0250e-3, 1.00e-3, 277e9, 0.11700, 10.33e-3, 2.267, 53.3, 18.7e-3},  // G1, wire 18
+        {2, 1.255, 1.0250e-3, 0.95e-3, 269e9, 0.11690, 10.27e-3, 2.273, 54.7, 18.5e-3},  // G#1, wire 18
+        {2, 1.231, 1.0250e-3, 0.90e-3, 268e9, 0.11680, 10.20e-3, 2.280, 56.0, 18.4e-3},  // A1, wire 18
+        {2, 1.200, 1.0000e-3, 0.85e-3, 285e9, 0.11670, 10.13e-3, 2.287, 57.3, 18.3e-3},  // A#1, wire 17 1/2
+        {2, 1.170, 1.0000e-3, 0.80e-3, 278e9, 0.11660, 10.07e-3, 2.293, 58.7, 18.1e-3},  // B1, wire 17 1/2
+        {2, 1.138, 1.0000e-3, 0.75e-3, 260e9, 0.11650, 10.00e-3, 2.300, 60.0, 18.0e-3},  // C2, wire 17 1/2
+        {2, 1.111, 0.9750e-3, 0.70e-3, 259e9, 0.11695, 9.92e-3, 2.312, 62.5, 17.8e-3},   // C#2, wire 17
+        {2, 1.081, 0.9750e-3, 0.65e-3, 235e9, 0.11740, 9.83e-3, 2.325, 65.0, 17.7e-3},   // D2, wire 17
+        {2, 1.052, 0.9500e-3, 0.60e-3, 226e9, 0.11785, 9.75e-3, 2.337, 67.5, 17.5e-3},   // D#2, wire 16 1/2
+        {2, 1.027, 0.9500e-3, 0.55e-3, 204e9, 0.11830, 9.67e-3, 2.350, 70.0, 17.3e-3},   // E2, wire 16 1/2
+        {3, 1.472, 1.1430e-3, 0.0, 202e9, 0.11858, 9.58e-3, 2.362, 72.5, 17.2e-3},       // F2, wire 20
+        {3, 1.441, 1.1430e-3, 0.0, 202e9, 0.11886, 9.50e-3, 2.375, 75.0, 17.0e-3},       // F#2, wire 20
+        {3, 1.415, 1.0922e-3, 0.0, 202e9, 0.11914, 9.42e-3, 2.388, 77.5, 16.8e-3},       // G2, wire 19
+        {3, 1.381, 1.0922e-3, 0.0, 202e9, 0.11942, 9.33e-3, 2.400, 80.0, 16.7e-3},       // G#2, wire 19
+        {3, 1.340, 1.0922e-3, 0.0, 202e9, 0.11970, 9.25e-3, 2.413, 82.5, 16.5e-3},       // A2, wire 19
+        {3, 1.308, 1.0922e-3, 0.0, 202e9, 0.12027, 9.17e-3, 2.425, 85.0, 16.3e-3},       // A#2, wire 19
+        {3, 1.275, 1.0922e-3, 0.0, 202e9, 0.12083, 9.08e-3, 2.438, 87.5, 16.2e-3},       // B2, wire 19
+        {3, 1.215, 1.0414e-3, 0.0, 202e9, 0.12140, 9.00e-3, 2.450, 90.0, 16.0e-3},       // C3, wire 18
+        {3, 1.161, 1.0414e-3, 0.0, 202e9, 0.12132, 8.92e-3, 2.463, 93.3, 15.8e-3},       // C#3, wire 18
+        {3, 1.111, 1.0414e-3, 0.0, 202e9, 0.12124, 8.83e-3, 2.475, 96.7, 15.7e-3},       // D3, wire 18
+        {3, 1.060, 1.0414e-3, 0.0, 202e9, 0.12117, 8.75e-3, 2.488, 100.0, 15.5e-3},      // D#3, wire 18
+        {3, 1.001, 1.0414e-3, 0.0, 202e9, 0.12109, 8.67e-3, 2.500, 103.3, 15.3e-3},      // E3, wire 18
+        {3, 0.959, 1.0414e-3, 0.0, 202e9, 0.12101, 8.58e-3, 2.513, 106.7, 15.2e-3},      // F3, wire 18
+        {3, 0.908, 1.0414e-3, 0.0, 202e9, 0.12093, 8.50e-3, 2.525, 110.0, 15.0e-3},      // F#3, wire 18
+        {3, 0.862, 1.0414e-3, 0.0, 202e9, 0.12086, 8.42e-3, 2.538, 113.3, 14.8e-3},      // G3, wire 18
+        {3, 0.817, 0.9906e-3, 0.0, 202e9, 0.12078, 8.33e-3, 2.550, 116.7, 14.7e-3},      // G#3, wire 17
+        {3, 0.776, 0.9906e-3, 0.0, 202e9, 0.12070, 8.25e-3, 2.562, 120.0, 14.5e-3},      // A3, wire 17
+        {3, 0.735, 0.9906e-3, 0.0, 202e9, 0.11913, 8.17e-3, 2.575, 123.3, 14.3e-3},      // A#3, wire 17
+        {3, 0.697, 0.9906e-3, 0.0, 202e9, 0.11757, 8.08e-3, 2.587, 126.7, 14.2e-3},      // B3, wire 17
+        {3, 0.657, 0.9906e-3, 0.0, 202e9, 0.11600, 8.00e-3, 2.600, 130.0, 14.0e-3},      // C4, wire 17
+        {3, 0.622, 0.9906e-3, 0.0, 202e9, 0.11450, 7.92e-3, 2.617, 134.2, 13.8e-3},      // C#4, wire 17
+        {3, 0.589, 0.9906e-3, 0.0, 202e9, 0.11300, 7.83e-3, 2.633, 138.3, 13.7e-3},      // D4, wire 17
+        {3, 0.559, 0.9906e-3, 0.0, 202e9, 0.11150, 7.75e-3, 2.650, 142.5, 13.5e-3},      // D#4, wire 17
+        {3, 0.527, 0.9906e-3, 0.0, 202e9, 0.11000, 7.67e-3, 2.667, 146.7, 13.3e-3},      // E4, wire 17
+        {3, 0.498, 0.9906e-3, 0.0, 202e9, 0.10957, 7.58e-3, 2.683, 150.8, 13.2e-3},      // F4, wire 17
+        {3, 0.473, 0.9906e-3, 0.0, 202e9, 0.10913, 7.50e-3, 2.700, 155.0, 13.0e-3},      // F#4, wire 17
+        {3, 0.448, 0.9906e-3, 0.0, 202e9, 0.10870, 7.42e-3, 2.717, 159.2, 12.8e-3},      // G4, wire 17
+        {3, 0.427, 0.9652e-3, 0.0, 202e9, 0.10790, 7.33e-3, 2.733, 163.3, 12.7e-3},      // G#4, wire 16 1/2
+        {3, 0.403, 0.9652e-3, 0.0, 202e9, 0.10710, 7.25e-3, 2.750, 167.5, 12.5e-3},      // A4, wire 16 1/2
+        {3, 0.384, 0.9652e-3, 0.0, 202e9, 0.10630, 7.17e-3, 2.767, 171.7, 12.3e-3},      // A#4, wire 16 1/2
+        {3, 0.365, 0.9652e-3, 0.0, 202e9, 0.10550, 7.08e-3, 2.783, 175.8, 12.2e-3},      // B4, wire 16 1/2
+        {3, 0.337, 0.9652e-3, 0.0, 202e9, 0.10470, 7.00e-3, 2.800, 180.0, 12.0e-3},      // C5, wire 16 1/2
+        {3, 0.322, 0.9398e-3, 0.0, 202e9, 0.10390, 6.92e-3, 2.817, 185.0, 11.9e-3},      // C#5, wire 16
+        {3, 0.311, 0.9398e-3, 0.0, 202e9, 0.10310, 6.83e-3, 2.833, 190.0, 11.8e-3},      // D5, wire 16
+        {3, 0.298, 0.9398e-3, 0.0, 202e9, 0.10230, 6.75e-3, 2.850, 195.0, 11.8e-3},      // D#5, wire 16
+        {3, 0.286, 0.9398e-3, 0.0, 202e9, 0.10150, 6.67e-3, 2.867, 200.0, 11.7e-3},      // E5, wire 16
+        {3, 0.272, 0.9398e-3, 0.0, 202e9, 0.10060, 6.58e-3, 2.883, 205.0, 11.6e-3},      // F5, wire 16
+        {3, 0.256, 0.9398e-3, 0.0, 202e9, 0.09970, 6.50e-3, 2.900, 210.0, 11.5e-3},      // F#5, wire 16
+        {3, 0.242, 0.9144e-3, 0.0, 202e9, 0.09880, 6.42e-3, 2.917, 215.0, 11.4e-3},      // G5, wire 15 1/2
+        {3, 0.230, 0.9144e-3, 0.0, 202e9, 0.09790, 6.33e-3, 2.933, 220.0, 11.3e-3},      // G#5, wire 15 1/2
+        {3, 0.219, 0.9144e-3, 0.0, 202e9, 0.09700, 6.25e-3, 2.950, 225.0, 11.2e-3},      // A5, wire 15 1/2
+        {3, 0.206, 0.9144e-3, 0.0, 202e9, 0.09610, 6.17e-3, 2.967, 230.0, 11.2e-3},      // A#5, wire 15 1/2
+        {3, 0.197, 0.9144e-3, 0.0, 202e9, 0.09520, 6.08e-3, 2.983, 235.0, 11.1e-3},      // B5, wire 15 1/2
+        {3, 0.188, 0.9144e-3, 0.0, 202e9, 0.09430, 6.00e-3, 3.000, 240.0, 11.0e-3},      // C6, wire 15 1/2
+        {3, 0.178, 0.8890e-3, 0.0, 202e9, 0.09310, 5.93e-3, 3.017, 245.0, 10.9e-3},      // C#6, wire 15
+        {3, 0.168, 0.8890e-3, 0.0, 202e9, 0.09190, 5.87e-3, 3.033, 250.0, 10.8e-3},      // D6, wire 15
+        {3, 0.159, 0.8890e-3, 0.0, 202e9, 0.09070, 5.80e-3, 3.050, 255.0, 10.8e-3},      // D#6, wire 15
+        {3, 0.151, 0.8890e-3, 0.0, 202e9, 0.08950, 5.73e-3, 3.067, 260.0, 10.7e-3},      // E6, wire 15
+        {3, 0.140, 0.8890e-3, 0.0, 202e9, 0.08830, 5.67e-3, 3.083, 265.0, 10.6e-3},      // F6, wire 15
+        {3, 0.133, 0.8890e-3, 0.0, 202e9, 0.08710, 5.60e-3, 3.100, 270.0, 10.5e-3},      // F#6, wire 15
+        {3, 0.126, 0.8636e-3, 0.0, 202e9, 0.08590, 5.53e-3, 3.117, 275.0, 10.4e-3},      // G6, wire 14 1/2
+        {3, 0.122, 0.8636e-3, 0.0, 202e9, 0.08470, 5.47e-3, 3.133, 280.0, 10.3e-3},      // G#6, wire 14 1/2
+        {3, 0.114, 0.8636e-3, 0.0, 202e9, 0.08349, 5.40e-3, 3.150, 285.0, 10.2e-3},      // A6, wire 14 1/2
+        {3, 0.108, 0.8636e-3, 0.0, 202e9, 0.08228, 5.33e-3, 3.167, 290.0, 10.2e-3},      // A#6, wire 14 1/2
+        {3, 0.101, 0.8382e-3, 0.0, 202e9, 0.08106, 5.27e-3, 3.183, 295.0, 10.1e-3},      // B6, wire 14
+        {3, 0.094, 0.8382e-3, 0.0, 202e9, 0.07985, 5.20e-3, 3.200, 300.0, 10.0e-3},      // C7, wire 14
+        {3, 0.089, 0.8382e-3, 0.0, 202e9, 0.07864, 5.14e-3, 3.225, 306.7, 9.9e-3},       // C#7, wire 14
+        {3, 0.084, 0.8382e-3, 0.0, 202e9, 0.07742, 5.08e-3, 3.250, 313.3, 9.7e-3},       // D7, wire 14
+        {3, 0.080, 0.8128e-3, 0.0, 202e9, 0.07621, 5.03e-3, 3.275, 320.0, 9.1e-3},       // D#7, wire 13 1/2
+        {3, 0.074, 0.8128e-3, 0.0, 202e9, 0.07500, 4.97e-3, 3.300, 326.7, 8.3e-3},       // E7, wire 13 1/2
+        {3, 0.071, 0.8128e-3, 0.0, 202e9, 0.07337, 4.91e-3, 3.325, 333.3, 7.8e-3},       // F7, wire 13 1/2
+        {3, 0.067, 0.8128e-3, 0.0, 202e9, 0.07175, 4.85e-3, 3.350, 340.0, 7.2e-3},       // F#7, wire 13 1/2
+        {3, 0.064, 0.7874e-3, 0.0, 202e9, 0.07012, 4.79e-3, 3.375, 346.7, 6.7e-3},       // G7, wire 13
+        {3, 0.060, 0.7874e-3, 0.0, 202e9, 0.06850, 4.73e-3, 3.400, 353.3, 6.1e-3},       // G#7, wire 13
+        {3, 0.057, 0.7874e-3, 0.0, 202e9, 0.06688, 4.67e-3, 3.425, 360.0, 5.7e-3},       // A7, wire 13
+        {3, 0.054, 0.7874e-3, 0.0, 202e9, 0.06525, 4.62e-3, 3.450, 366.7, 5.2e-3},       // A#7, wire 13
+        {3, 0.051, 0.7874e-3, 0.0, 202e9, 0.06363, 4.56e-3, 3.475, 373.3, 4.8e-3},       // B7, wire 13
+        {3, 0.049, 0.7874e-3, 0.0, 202e9, 0.06200, 4.50e-3, 3.500, 380.0, 4.5e-3},       // C8, wire 13
+    }};
+
+/// Copper's density [kg/m^3].
+constexpr double kCopperKgM3 = 8920.0;
+
+/// The tables, by PianoModel.
+const PianoTable& piano_table(PianoModel model) noexcept {
+  switch (model) {
+    case PianoModel::grand_211:
+      break;
+  }
+  return kGrand211;
+}
 
 }  // namespace
 
@@ -222,9 +192,11 @@ double midi_note_hz(int midi_note, double a4_hz) noexcept {
   return a4_hz * std::pow(2.0, (midi_note - 69) / 12.0);
 }
 
-StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
-  const int note = std::clamp(midi_note, kLowestNote, kLowestNote + 87);
-  const KeyRow& row = kRows[note - kLowestNote];
+int first_treble_note(PianoModel model) noexcept { return piano_table(model).first_treble_note; }
+
+StringKeySpec default_piano_key(int midi_note, double fs, PianoModel model) noexcept {
+  const int note = std::clamp(midi_note, kLowestNote, kLowestNote + kKeys - 1);
+  const KeyRow& row = piano_table(model).key[note - kLowestNote];
 
   StringKeySpec spec;
   spec.midi_note = note;
@@ -234,24 +206,19 @@ StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
   // 1. One string, in tune.
   StringPhysics sp;
   sp.length_m = row.length_m;
-  sp.core_diameter_m = row.core_diameter_m;
+  sp.core_diameter_m = row.wire_m;
+  sp.youngs_pa = row.youngs_pa;
+  // One turn of the copper is pi (d + w) long, and a metre of string has 1 / w turns.
+  sp.winding_mass_kg_m =
+      kCopperKgM3 * 0.25 * std::numbers::pi * std::numbers::pi * row.copper_m * (row.wire_m + row.copper_m);
   // The law of ADR-0006 3.1, chosen by ear on 2026-12-23; its constants by the decays of two measured pianos.
   // Until then two fitted numbers stood here, b1 0.30 per second (A0) to 1.50 (C8) and b2 1e-9 s. They look
   // fitted to whole piano tones, whose decay holds the board's share already, and here the board takes its
   // share once more.
   sp.loss_law = true;
-  // The isolated (rigid-end) string's first partial f1 = f0 sqrt(1 + B), not the flexible
-  // f0, is equal-tempered. On the board, bridge coupling moves it (piano_tables.hpp).
-  const double f1 = midi_note_hz(note);
-  if (row.tension_n > 0.0) {
-    // Wound: as much copper as puts f1 in tune at the row's tension.
-    sp.tension_n = row.tension_n;
-    sp.winding_mass_kg_m = 0.0;
-    const double mu_core = string_mu(sp);
-    sp.winding_mass_kg_m = std::max(0.0, string_mu_for_f1(sp, f1) - mu_core);
-  } else {
-    sp.tension_n = string_tension_for_f1(sp, f1);
-  }
+  // The first partial of the string alone, f1 = f0 sqrt(1 + B), is equal-tempered, not f0 of a string without
+  // stiffness. On a board, bridge coupling moves it (piano_tables.hpp).
+  sp.tension_n = string_tension_for_f1(sp, midi_note_hz(note));
 
   // 2. The unison: every string of the key the same, detuned by +-1 cent around the centre string.
   for (int i = 0; i < StringKeySpec::kMaxUnison; ++i) spec.strings[i] = sp;

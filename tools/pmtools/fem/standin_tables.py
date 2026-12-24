@@ -244,8 +244,8 @@ def connection_table(b: bs.Board, full: bs.Modes) -> None:
 
     On the default board the parallel dashpot halves the conductance inside the band and stops the
     port above it (0.01 of the truth at the top), and the series one doubles it inside the band,
-    where it is counted on top of the modes. With the spring the medians are 1.11 to 1.33 inside and
-    0.80 to 1.02 above.
+    where it is counted on top of the modes. With the spring the medians are 1.12 to 1.32 inside and
+    0.71 to 1.00 above.
 
     The last line is the reason for the draft's rule. Far below their own frequencies the missing
     modes give way like a spring, whose stiffness is one over the sum of w_n^2 / (m_n omega_n^2)
@@ -326,13 +326,13 @@ def crossover_table(b: bs.Board, full: bs.Modes) -> None:
 
     Why it is a question at all: a segment's port is an average along its line, and an average loses
     part of what a single point has. On the default board the segment alone gives, in the median,
-    0.77 to 0.89 of the point's conductance from 354 to 1414 Hz. An element that takes over sooner
-    gives more of that back: at pi f_N / 2, the corner of the draft's rule, it comes to 0.95 to
-    0.99; at f_N to 1.01 to 1.18; at f_N / 2 it goes too far, to 1.23 to 1.54. The corner was chosen
-    with plain spruce, whose shorter waves lose more to the average: on the plate as it was until
-    2026-12-23, 0.55 to 0.76 without the element and 0.87 to 0.95 with its corner at f_N. Above f_N
-    that corner is still the nearer one: from 1414 to 2828 Hz 0.70 and 0.83, the draft's 0.46 and
-    0.59."""
+    0.62 to 0.82 of the point's conductance from 354 to 1414 Hz. An element that takes over sooner
+    gives more of that back: at pi f_N / 2, the corner of the draft's rule, it comes to 0.82 to
+    0.87; at f_N to 0.93 to 1.09; at f_N / 2 it goes too far, to 1.17 to 1.43. The corner was chosen
+    with plain spruce, whose shorter waves lose more to the average: on the plate and with the
+    strings as they were until 2026-12-23, 0.55 to 0.76 without the element and 0.87 to 0.95 with
+    its corner at f_N. Above f_N that corner is the nearer one too: from 1414 to 2828 Hz 0.68 and
+    0.82, the draft's 0.44 and 0.58."""
     print("\n== 5.3: segment model / each landing point's own Re Y, medians over the 88 keys")
     R = b.resistance_kg_s
     mc = bs.element_mass(R, FS)
@@ -486,7 +486,7 @@ def m2_sanity(b: bs.Board) -> None:
     dB in about 3 s (ADR-0001 9.7). On a plate many times more or less mobile the strings would die
     far too fast or far too slowly. The means run over 100 to 1400 Hz, at the segments' vertical
     ports without the element; 1 / R, the mean over the whole plate that the theory gives, is
-    printed beside them. The segments are half as mobile as that first board, 0.52 of it in the
+    printed beside them. The segments are half as mobile as that first board, 0.51 of it in the
     median. What they are held to is the impedance of a real bridge (test_board_standin.py's
     test_the_bridge_is_as_hard_to_move_as_an_uprights)."""
     print("\n== Mobility against the M2 lumped board (m 20 g, R 500 kg/s, k 2e5 N/m)")

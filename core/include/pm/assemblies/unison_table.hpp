@@ -34,17 +34,17 @@
 // makes the outermost two of three strings lie 1.5 cents apart on average (from 0.56 to 2.64). A player who
 // wants cleaner or wider unisons changes that factor (set_unison's detuning_cents). The stiffness is a normal
 // draw of 1.5% rms, the largest 4.4%. No measurement of the strings of one unison was found, so this is an
-// estimate from the tolerance of music wire: 0.01 mm more of diameter makes a string 1.6 to 2.6% stiffer at
-// the same pitch and length, and wires of one coil differ less (ADR-0006, section 6). What stands here is
-// rounded to 0.01 cent and 0.1%. A key that has one or two strings by default has numbers for three all the
-// same, for a piano that is told to have them.
+// estimate from the tolerance of music wire: 0.01 mm more of diameter makes a plain string 1.7 to 2.5%
+// stiffer at the same pitch and length, and wires of one coil differ less (ADR-0006, section 6). What stands
+// here is rounded to 0.01 cent and 0.1%. A key that has one or two strings by default has numbers for three
+// all the same, for a piano that is told to have them.
 //
 // Which of the two does what. The offsets part all partials alike, the steel mostly the high ones: a string
-// 1% stiffer lies about B n^2 / 200 higher in partial n, 0.9 cent at C4's 16th. With +1, 0 and -1 cent and
-// one steel on every key the partials of a loud chord swing together by 5.2 dB rms. Uneven offsets alone make
-// that 1.9, uneven steel alone 1.4, both 0.9, which is what partials that beat each by itself, by 4 to 5 dB,
-// have in common by chance (features.partial_swing, 0.7 to 8 kHz). So a player who closes the unisons to 0
-// cents still has the wires' part in the high partials, as a tuner has.
+// 1% stiffer lies about B n^2 / 200 higher in partial n, 0.6 cent at C4's 16th. With +1, 0 and -1 cent and
+// one steel on every key the partials of a loud chord swing together by 5.3 dB rms. Uneven offsets alone make
+// that 1.4, uneven steel alone 1.4 too, both 0.9, which is what partials that beat each by itself, by 4 to 5
+// dB, have in common by chance (features.partial_swing, 0.7 to 8 kHz). So a player who closes the unisons to
+// 0 cents still has the wires' part in the high partials, as a tuner has.
 //
 // Units: cents of the first partial; the stiffness as a share. Not here: the strings' common data; the
 // horizontal polarization's offset (StringKeySpec::polarization_detune_cents); how an offset becomes a

@@ -33,7 +33,7 @@
 // That holds for elements of the plate's own R. The piano's have kStandinHighBandScale = 3 times
 // as much (board_standin.hpp), so for the same force they pass on a third of the power, 4.8 dB
 // less. The rest stays in the strings, whose partials up there ring the longer for it: a loud note
-// is 1.3 to 1.7 dB softer above f_N in its first 50 ms than with the plate's own R, and 1.6 to 5 dB
+// is 1.4 to 1.7 dB softer above f_N in its first 50 ms than with the plate's own R, and 2 to 4.5 dB
 // louder half a second later. The rule itself does not change: a joule in the network still sounds
 // like a joule in the board's top modes.
 

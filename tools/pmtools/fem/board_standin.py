@@ -131,8 +131,11 @@ where the board tilts, the bridge tilts with it and carries its cap sideways. s_
 (1 by default). Both integrals are exact, one straight piece of the line at a time (piece_averages).
 
 Why an average and not the value at one point. At 1.5 kHz the waves in this board are 0.30 to 0.36 m
-long, and a segment is 0.13 to 0.14 m, not far from half a wave: the deflection can change its sign
-under one segment. A segment that moves as one piece takes the mean.
+long. A segment is 0.11 m on the bass bridge and 0.21 m on the treble bridge, more than half a wave:
+the deflection can change its sign under one segment. A segment that moves as one piece takes the
+mean. (The treble bridge is long since it starts at F2, whose strings are nearly as long as A0's.
+Four segments in the bass and twelve in the treble, 0.16 and 0.17 m, would give the treble 5 to 13%
+more of a point's mobility between 0.7 and 1.4 kHz and the bass 10 to 20% less.)
 
 The frame, which fixes the signs. x runs along the strings (agraffe to bridge), y across them from
 A0 toward C8, and z = x cross y is the board's normal. Vertical velocities and the deflection w
@@ -266,7 +269,7 @@ class BridgeSpec:
     """The two bridges: which keys each carries, where they land, and how much the bridge rocks
     (overview, "The bridges and their ports")."""
 
-    first_treble_note: int = 43  # G2: the bass bridge carries A0-F#2
+    first_treble_note: int = 41  # F2: the bass bridge carries A0-E2, the wound strings
     bass_segments: int = 6  # how many equal arcs the bass bridge is cut into
     treble_segments: int = 10  # and the treble bridge
     margin_m: float = 0.15  # no landing point is nearer to the rim than this
@@ -459,36 +462,30 @@ def bending_wavenumber(p: PlateSpec, freq_hz: float, theta: float) -> float:
 # ==================================================================================================
 
 
+# The speaking lengths [mm] of the grand of 211 cm, a Steinway B's (the engine's table in
+# core/src/piano_tables.cpp names the source): A0 to B0, then an octave to a line from C1, then C8.
+_LENGTHS_MM = """
+1506 1491 1473
+1450 1427 1410 1387 1361 1335 1307 1283 1255 1231 1200 1170
+1138 1111 1081 1052 1027 1472 1441 1415 1381 1340 1308 1275
+1215 1161 1111 1060 1001 959 908 862 817 776 735 697
+657 622 589 559 527 498 473 448 427 403 384 365
+337 322 311 298 286 272 256 242 230 219 206 197
+188 178 168 159 151 140 133 126 122 114 108 101
+94 89 84 80 74 71 67 64 60 57 54 51
+49
+"""
+
+
 def default_lengths() -> np.ndarray:
-    """Speaking lengths [m] of A0..C8 from the engine's key table (core/src/piano_tables.cpp): that
-    of eight keys, and between two of them a constant ratio from key to key."""
-    anchors = [
-        (21, 2.000),
-        (36, 1.450),
-        (48, 1.020),
-        (60, 0.620),
-        (72, 0.320),
-        (84, 0.165),
-        (96, 0.085),
-        (108, 0.052),
-    ]
-    out = np.empty(NUM_NOTES)
-    for n in range(LOWEST_NOTE, HIGHEST_NOTE + 1):
-        k = 0
-        while k + 2 < len(anchors) and anchors[k + 1][0] < n:
-            k += 1
-        (na, la), (nb, lb) = anchors[k], anchors[k + 1]
-        t = (n - na) / (nb - na)
-        # Linear in log(length), written as the C++ table writes it: equal to it within 1e-14.
-        out[n - LOWEST_NOTE] = math.exp((math.log(lb) - math.log(la)) * t + math.log(la))
-    return out
+    """Speaking lengths [m] of A0..C8, those of the engine's default piano."""
+    return np.array([float(mm) for mm in _LENGTHS_MM.split()]) / 1000.0
 
 
 def default_unisons() -> np.ndarray:
-    """Strings per key (core/src/piano_tables.cpp): 1 below F1, 2 from F1 to F#2, 3 from G2 up; 234
-    in all."""
+    """Strings per key of the same piano: 1 below F1, 2 from F1 to E2, 3 from F2 up; 236 in all."""
     n = np.arange(LOWEST_NOTE, HIGHEST_NOTE + 1)
-    return np.where(n < 29, 1, np.where(n < 43, 2, 3))
+    return np.where(n < 29, 1, np.where(n < 41, 2, 3))
 
 
 def landing_points(p: PlateSpec, br: BridgeSpec, lengths: np.ndarray) -> np.ndarray:

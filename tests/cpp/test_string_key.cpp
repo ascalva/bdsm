@@ -1,8 +1,9 @@
 // StringKey (the M2 key): spec validation before anything is built (including the
 // physical magnitude bounds), string mode counts against the sample rate, strike() on keys
-// that cannot take it, restrikes of ringing unison strings (one rigid hammer), the tuning
-// of the default key table (isolated strings), the pitch the key renders on its board, and
-// the board's realized mobility (ADR-0001 2.3).
+// that cannot take it, restrikes of ringing unison strings (one rigid hammer), the strings
+// of the default key table against what is known of the piano that has them, their tuning
+// (isolated strings), the pitch the key renders on its board, and the board's realized
+// mobility (ADR-0001 2.3).
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -29,6 +30,7 @@
 #include "pm/rt/denormal.hpp"
 
 #include "approx_util.hpp"
+#include "spruce_fixture.hpp"
 #include "test_util.hpp"
 
 namespace {
@@ -668,8 +670,9 @@ TEST_CASE("a restrike of a ringing unison matches a rigid-hammer reference", "[s
     worst_reset = std::fmax(worst_reset, std::fabs(imp_reset[i] / imp_rigid[i] - 1.0));
   }
   // The scenario tells the two apart: resetting each contact moves some string's
-  // excitation by far more than the tolerance above (3.5x for the middle string at M2).
-  CHECK(worst_reset > 0.25);
+  // excitation by far more than the tolerance above (24% with today's strings, 3.5x for
+  // the middle string of M2's).
+  CHECK(worst_reset > 0.2);
   CHECK(key.newton_failures() == 0);
 }
 
@@ -772,9 +775,10 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
   limp.loss_q = 1e300;
   CHECK(std::fabs(pm::string_mode_decay(limp, 40) / pm::string_mode_decay(limp, 10) - 2.0) < 0.05);
 
-  // The time to fall by 60 dB with the bridge held still. With rigid ends, for a wire by itself and for the
-  // lossy end of what is published, these are ADR-0006's own numbers (3.3); with the default constants they
-  // are the law's worked out in Python (test_m2_string.py), rounded alike.
+  // The time to fall by 60 dB with the bridge held still, on the strings that ADR-0006 has its tables for:
+  // the piano's before it had a Steinway B's. With rigid ends, for a wire by itself and for the lossy end of
+  // what is published, these are its own numbers (3.3); with the default constants they are the law's worked
+  // out in Python (test_m2_string.py), rounded alike.
   struct Row {
     int note, partial;
     double t60_s[3];
@@ -793,7 +797,7 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
        {Row{21, 30, {17.5, 18.0, 6.6}}, Row{21, 96, {2.6, 2.2, 0.6}}, Row{60, 1, {52.0, 60.0, 31.0}},
         Row{60, 10, {7.3, 8.5, 2.8}}, Row{84, 1, {12.0, 21.0, 8.8}}}) {
     for (int c = 0; c < 3; ++c) {
-      pm::StringPhysics s = pm::default_piano_key(r.note, 48000.0).strings[0];
+      pm::StringPhysics s = pmtest::old_piano_key(r.note, 48000.0).strings[0];
       s.loss_q = kConstants[c].q;
       s.loss_bending = kConstants[c].bending;
       s.loss_winding = kConstants[c].winding;
@@ -806,7 +810,7 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
   // Short and tight strings lose more at their ends: the wire and the ends together, as one quality factor
   // for a low partial (ADR-0006 3.2's figures).
   for (const auto& [note, q] : {std::pair{21, 14700.0}, {60, 13700.0}, {84, 8200.0}, {108, 3100.0}}) {
-    const pm::StringPhysics s = pm::default_piano_key(note, 48000.0).strings[0];
+    const pm::StringPhysics s = pmtest::old_piano_key(note, 48000.0).strings[0];
     CHECK(std::fabs(q * (1.0 / s.loss_q + 2.0 * s.loss_ends_m_n * s.tension_n / s.length_m) - 1.0) < 0.01);
   }
 
@@ -821,6 +825,66 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
     CHECK(pm::string_physics_valid(s));
     s.loss_law = true;
     CHECK_FALSE(pm::string_physics_valid(s));
+  }
+}
+
+// The default piano has a Steinway B's strings, by its maker's table (piano_tables.cpp names the source).
+// Here they are held against what is known of that piano by other ways: 236 strings that pull with 173.7 kN
+// by the maker's own word, and the stiffness of the strings of one that was recorded (University of Iowa
+// Musical Instrument Samples), which shows in how far its partials are stretched.
+TEST_CASE("the default strings are a Steinway B's: how many, how long, how hard they pull, how stiff",
+          "[string_key][tables]") {
+  int keys[4] = {}, strings = 0;
+  double pull_n = 0.0, last_m = 0.0;
+  for (int note = 21; note <= 108; ++note) {
+    const pm::StringKeySpec key = pm::default_piano_key(note, 48000.0);
+    const pm::StringPhysics& s = key.strings[0];
+    INFO("MIDI " << note);
+    REQUIRE(key.unison >= 1);
+    REQUIRE(key.unison <= 3);
+    ++keys[key.unison];
+    strings += key.unison;
+    pull_n += key.unison * s.tension_n;
+    for (const pm::StringPhysics& x : key.strings) {  // a key's strings are alike
+      CHECK(x.length_m == s.length_m);
+      CHECK(x.tension_n == s.tension_n);
+    }
+    // The copper ends where the bass bridge does, and on each bridge a string is shorter than its neighbor
+    // below.
+    CHECK((s.winding_mass_kg_m > 0.0) == (note < pm::first_treble_note()));
+    if (note != 21 && note != pm::first_treble_note()) CHECK(s.length_m < last_m);
+    last_m = s.length_m;
+    // The steel is never near its breaking point, some 2 GPa and more for wires of this size.
+    const double d = s.core_diameter_m, stress_pa = s.tension_n / (0.25 * pmtest::kPi * d * d);
+    INFO("stress " << 1e-9 * stress_pa << " GPa");
+    CHECK(stress_pa > 0.5e9);
+    CHECK(stress_pa < 1.3e9);
+  }
+  CHECK(pm::first_treble_note() == 41);
+  CHECK(keys[1] == 8);
+  CHECK(keys[2] == 12);
+  CHECK(keys[3] == 68);
+  CHECK(strings == 236);
+  INFO("all strings pull with " << 1e-3 * pull_n << " kN");
+  CHECK(std::fabs(pull_n / 173.7e3 - 1.0) < 0.01);
+
+  // Lengths as printed (B3's 679 mm is a misprint), and the measured inharmonicity. The plain strings have it
+  // from their wire alone, the wound ones by the modulus of their core. In the top octave the table's strings
+  // are up to a fifth stiffer than the recorded ones: a millimetre counts there, and two or three partials
+  // are all that can be read.
+  struct Known {
+    int note;
+    double length_m, inharmonicity;
+  };
+  for (const Known& k :
+       {Known{22, 1.491, 2.784e-4}, Known{28, 1.361, 1.375e-4}, Known{33, 1.231, 1.148e-4},
+        Known{40, 1.027, 1.129e-4}, Known{41, 1.472, 1.484e-4}, Known{48, 1.215, 1.168e-4},
+        Known{59, 0.697, 2.764e-4}, Known{60, 0.657, 3.117e-4}, Known{69, 0.403, 7.318e-4},
+        Known{72, 0.337, 1.088e-3}, Known{84, 0.188, 2.553e-3}, Known{93, 0.114, 5.522e-3}}) {
+    const pm::StringPhysics s = pm::default_piano_key(k.note, 48000.0).strings[0];
+    INFO("MIDI " << k.note << ": B " << pm::string_inharmonicity(s) << ", measured " << k.inharmonicity);
+    CHECK(s.length_m == k.length_m);
+    CHECK(std::fabs(pm::string_inharmonicity(s) / k.inharmonicity - 1.0) < 0.06);
   }
 }
 
@@ -868,10 +932,8 @@ TEST_CASE("every default key's isolated first partial is equal-tempered, A4 = 44
     const double err = pmtest::cents(f1, et);
     worst_et = std::fmax(worst_et, std::fabs(err));
     CHECK(std::fabs(err) < 0.01);
-    // Layout: one string up to E1, two up to F#2, three from G2; wound strings are F#2
-    // and down (the bass break sits between F#2 and G2).
-    CHECK(spec.unison == (note < 29 ? 1 : (note < 43 ? 2 : 3)));
-    CHECK((spec.strings[0].winding_mass_kg_m > 0.0) == (note <= 42));
+    // Layout: one string up to E1, two up to E2, three from F2, where the plain strings begin.
+    CHECK(spec.unison == (note < 29 ? 1 : (note < 41 ? 2 : 3)));
     const double detune[3] = {0.0, spec.unison >= 2 ? 1.0 : 0.0, spec.unison >= 3 ? -1.0 : 0.0};
     for (int i = 0; i < spec.unison; ++i) {
       CHECK(spec.detune_cents[i] == detune[i]);
@@ -978,7 +1040,9 @@ KeySignals render_key(const pm::StringKeySpec& spec, double velocity, double sec
 //   - the uncoupled string (rigid end) reads its analytic f1, so the measurement is right;
 //   - the vertical polarization alone on the board reads the impedance-terminated string;
 //   - the default key (both polarizations; pickup and board output) stays in a band
-//     around the M2 values. A0 at 44.1 and 96 kHz is within 0.15 c of 48 kHz.
+//     around the values measured with a Steinway B's strings, 2026-12-23 (M2's own strings
+//     gave -6.65 and -7.42 cents at A0, -0.15 and -0.51 at C4). A0 at 44.1 and 96 kHz was
+//     within 0.15 c of 48 kHz at M2.
 TEST_CASE("the board flattens the rendered first partial: A0 and C4 regression bands",
           "[string_key][tuning]") {
   const double fs = 48000.0;
@@ -986,13 +1050,13 @@ TEST_CASE("the board flattens the rendered first partial: A0 and C4 regression b
   const auto i0 = static_cast<std::size_t>(0.05 * fs);  // after the hammer has left
   struct Band {
     int note;
-    double pickup_cents, out_cents, band_cents;  ///< default key: M2 values and the band half-width
+    double pickup_cents, out_cents, band_cents;  ///< default key: measured, and the band's half-width
     double physics_cents;                        ///< vertical alone vs the terminated string
   };
-  // M2, 48 kHz, unison 1, velocity 64, 0.05-2 s; float and double agree to 1e-4 c.
+  // 48 kHz, unison 1, velocity 64, 0.05-2 s; float and double agree to 1e-4 c.
   const Band bands[] = {
-      {.note = 21, .pickup_cents = -6.65, .out_cents = -7.42, .band_cents = 0.25, .physics_cents = 0.05},
-      {.note = 60, .pickup_cents = -0.15, .out_cents = -0.51, .band_cents = 0.10, .physics_cents = 0.02},
+      {.note = 21, .pickup_cents = -6.47, .out_cents = -7.23, .band_cents = 0.25, .physics_cents = 0.05},
+      {.note = 60, .pickup_cents = -0.09, .out_cents = -0.49, .band_cents = 0.10, .physics_cents = 0.02},
   };
   auto run = [&](auto tag) {
     using T = decltype(tag);

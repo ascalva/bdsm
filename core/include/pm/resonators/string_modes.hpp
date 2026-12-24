@@ -60,8 +60,8 @@
 //
 //   R         the drag of the air that the string carries along, per length and speed [N s/m^2]: Stokes's
 //             drag on a cylinder of the string's outer diameter; no constant to choose
-//   s_n       the share of a partial's stiffness that comes from bending: small for the low partials, 0.42
-//             for the highest that a bank keeps of A0 (the 96th) and at most 0.71 (G2's 87th)
+//   s_n       the share of a partial's stiffness that comes from bending: small for the low partials, and
+//             at most 0.74, for the highest that a bank keeps of A0 (the 96th)
 //   delta_b   the loss factor of the steel when it is bent to and fro
 //   delta_t   the same for the heat that flows across the wire from its pressed to its stretched side
 //             (Zener's relaxation, from the steel's thermal data and the wire's thickness)
@@ -75,8 +75,8 @@
 // support of stiffness k and loss factor eta moves with the velocity omega eta / k = omega e in step with the
 // force, so it takes the power (force)^2 omega e / 2. Partial n pulls on its end with its amplitude times
 // (n pi / L) T (1 + B n^2); over twice the partial's energy that power is the term above. So short and tight
-// strings lose more: T / L is 900 N/m on A0, 1,150 on C4 and 13,800 on C8, where the ends take three quarters
-// of all that is lost. Such a support would also flatten the string, by 0.4 cent on C4 and 4.8 on C8, nearly
+// strings lose more: T / L is 880 N/m on A0, 1,090 on C4 and 12,800 on C8, where the ends take three quarters
+// of all that is lost. Such a support would also flatten the string, by 0.4 cent on C4 and 4.4 on C8, nearly
 // alike for all partials: a tuner takes that out, and it is not in these formulas.
 //
 // It is what a string loses with the board held still: what the board takes, the bridge's model takes. The
@@ -382,7 +382,7 @@ struct SpanSigns {
 /// same sample. For the shapes at one point the sum is x, to a rest: a string is too slow to carry
 /// a push over that way at once. For a felt's root mean squares it is not: up to 16% of the push is there at
 /// once. So the free signs are turned one after the other, each time the one that brings G nearest to zero,
-/// until none helps. G is then below 0.35% on half of the piano's damped keys and at most 6% on any, at 44.1
+/// until none helps. G is then at most 0.35% on half of the piano's damped keys and 4% on any, at 44.1
 /// to 96 kHz (in a key that takes K sub-steps the cosine is the sub-step's, of pi f_n / (K fs)).
 /// (ADR-0016 will add a partial that takes the rest.)
 ///
@@ -443,13 +443,13 @@ Status set_loss_span_port(CBString<T>& str, const StringPhysics& s, int port, do
 /// mapped frequency Omega in z as if scaled by 1 / (1 + (T Omega / 2)^2); the factor undoes that
 /// for the diagonal of the loss, as the per-mode loss's Delta Sigma_n (1 + (T Omega_n / 2)^2) does
 /// (ADR-0002 Q3). Damped T60 errors of the placeholder damper table against the exact damped string
-/// fall from up to 205% (partials 1-12 of the top octave) to at most 0.24% (2.4% over every
+/// fall from up to 163% (partials 1-12 of the top octave) to at most 0.24% (3.2% over every
 /// partial; test_dampers.cpp, [decay]). The port's flow then is no physical velocity: use it for a
 /// loss element only. Call prepare() afterwards (the string's prepare() for a CBString).
 ///
-/// The 205% is at C6 (the plain weights' worst, partials 1-12; measured 2026-12-23); the test is "the table
+/// The 163% is at C6 (the plain weights' worst, partials 1-12; measured 2026-12-23); the test is "the table
 /// keys' damped decay against the exact complex eigenvalues", which bounds the compensated errors at 0.25%
-/// and 3%. Omega_n is read from the bank's stored mass and mapped stiffness, so the factor follows whatever
+/// and 3.5%. Omega_n is read from the bank's stored mass and mapped stiffness, so the factor follows whatever
 /// the modes were designed with. It is the resonance anchor's weight factor (ADR-0005 5.2: in the lossless
 /// limit T Omega_n / 2 = tan x_n, with x_n = pi f_n / fs = omega_n T / 2, so the factor is 1 / cos x_n).
 /// Each call multiplies the weights again: call it once per configuration. Plan time.
