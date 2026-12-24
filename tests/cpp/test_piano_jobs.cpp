@@ -291,18 +291,20 @@ std::string first_state(const pm::t21::Recorder<T>& a, const pm::t21::Recorder<T
   return {};
 }
 
-/// What the piano keeps beside its cluster: the books, the case's energy, which hammers fly.
+/// What the piano keeps beside its cluster: the books, the case's energy, which hammers fly, whether it
+/// sleeps.
 template <class T>
 std::vector<std::uint64_t> own_state(const pm::Piano<T>& p) {
   const pm::PianoBooks& b = p.books();
   std::vector<std::uint64_t> s;
-  for (const double x : {b.thrown, b.caught, b.cleared, b.dissipated, b.high_band, b.dampers, b.contacts,
-                         b.external, b.parametric, b.fdn_input, b.fdn_dissipated, b.max_step_error,
-                         p.case_noise().ready() ? p.case_noise().energy() : 0.0})
+  for (const double x : {b.thrown, b.caught, b.cleared, b.slept, b.dissipated, b.high_band, b.dampers,
+                         b.contacts, b.external, b.parametric, b.fdn_input, b.fdn_dissipated,
+                         b.max_step_error, p.case_noise().ready() ? p.case_noise().energy() : 0.0})
     s.push_back(std::bit_cast<std::uint64_t>(x));
   for (int k = 0; k < pm::PianoSpec::kKeys; ++k) s.push_back(p.in_flight(k) ? 1U : 0U);
   s.push_back(static_cast<std::uint64_t>(p.sample_time()));
   s.push_back(p.solver_failures());
+  s.push_back(p.asleep() ? 1U : 0U);
   return s;
 }
 
@@ -534,6 +536,27 @@ TEST_CASE("all 88 keys through jobs have the serial piano's bits", "[piano][job]
   CHECK(cov.throws == 1);
   CHECK(cov.catches > 0);
   CHECK(a->solver_failures() == 0);
+}
+
+// Claim: the piano falls asleep through jobs at the sample at which it does without them, sleeps as it does
+// (a call to a sleeping piano is no job), and the next note finds it in jobs again. Method: lockstep() over
+// one soft note let go at once, with everything below -10 dB of full scale taken for silence instead of -110,
+// so that it sleeps within a second. Exact.
+TEST_CASE("a piano falls asleep and wakes through jobs as it does without them", "[piano][job]") {
+  constexpr int kQuiet = 48000, kAfter = 600;
+  const auto spec = piano_of({60, 84}, 4);
+  spec->sleep_bound_dbfs = -10.0;
+  pmtest::job::LoneExecutor lone(4);
+  Twin<double> a(*serial_of(*spec), kQuiet + kAfter), b(*spec, kQuiet + kAfter);
+  REQUIRE(b->bind_executor<pm::rt::SpinWait>(lone) == pm::Status::ok);
+  const std::vector<At> script = {on(0, 60, 20), off(200, 60), on(kQuiet + 100, 84, 90)};
+  const auto none = [] {};
+  (void)lockstep(a, b, lone, 4, script, 0, kQuiet, 480, 21, none);
+  CHECK(b->asleep());
+  CHECK(b->books().slept > 0.0);
+  (void)lockstep(a, b, lone, 4, script, kQuiet, kAfter, 97, 22, none);
+  CHECK_FALSE(b->asleep());
+  CHECK(b->energy() > 0.0);
 }
 
 // ===========================================================================================================
