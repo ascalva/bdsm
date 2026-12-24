@@ -65,9 +65,11 @@ REFUSED = GOOD | {
 }
 
 
-def run(folder: Path, *args: str) -> subprocess.CompletedProcess:
+def run(folder: Path, *args: str, joins_from: int | None = 1) -> subprocess.CompletedProcess:
+    # GOOD has 100 blocks, so most cases here have a run of any length asked for its workers' joins.
+    asked = [] if joins_from is None else ["--joins-from", str(joins_from)]
     return subprocess.run(
-        [sys.executable, str(SCRIPT), str(folder), *args],
+        [sys.executable, str(SCRIPT), str(folder), *args, *asked],
         capture_output=True,
         text=True,
         check=False,
@@ -163,6 +165,24 @@ def test_threads_that_work_only_at_first_fail_a_long_run(tmp_path: Path) -> None
     assert r.returncode == 0, r.stdout
 
 
+def test_a_run_of_few_blocks_is_not_asked_for_its_workers_joins(tmp_path: Path) -> None:
+    alone = {"together": 0, "joins": [0, 0, 0], "jobs": [0, 0, 0], "units": [2200, 0, 0]}
+    for blocks, status in ((25, 0), (999, 0), (1000, 1)):
+        counts = {"host_blocks": blocks, "blocks": blocks, "full": blocks}
+        write(tmp_path, GOOD | alone | counts)
+        r = run(tmp_path, "--expect", "VST3=offline:3", "--together", "0.5", joins_from=None)
+        assert r.returncode == status, r.stdout
+        assert f"{blocks} blocks" in r.stdout and "joins [0, 0]" in r.stdout  # printed either way
+        assert ("under 1000 blocks, so not asked" in r.stdout) == (status == 0)
+        assert ("worker 2 joined no block" in r.stdout) == (status == 1)
+        assert ("under the floor 50.0%" in r.stdout) == (status == 1)
+    # Its other rules hold for a short run too.
+    write(tmp_path, GOOD | alone | {"host_blocks": 25, "blocks": 25, "full": 24})
+    r = run(tmp_path, "--expect", "VST3=offline:3", joins_from=None)
+    assert r.returncode == 1
+    assert "1 of 25 blocks had fewer than 3 participants" in r.stdout
+
+
 def test_a_line_of_another_run_fails_the_folder(tmp_path: Path) -> None:
     # One instance as asked, and nine that did not see the mode: the one must not speak for them.
     other = GOOD | {"mode": "none", "asked": 1}
@@ -193,6 +213,8 @@ def test_an_empty_folder_and_bad_input_never_pass(tmp_path: Path) -> None:
         assert run(tmp_path, "--expect", bad).returncode == 2, bad
     for share in ("nan", "-0.1", "1.5", "most"):
         assert run(tmp_path, "--expect", "VST3=offline:2", "--together", share).returncode == 2
+    for few in (0, -1):
+        assert run(tmp_path, "--expect", "VST3=offline:2", joins_from=few).returncode == 2
     lacking = json.dumps({k: v for k, v in GOOD.items() if k != "ready"})
     for text, why in (
         ('{"format": "VST3", "mode"', "not a report"),
