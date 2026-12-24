@@ -178,6 +178,32 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+**ADR-0010 accepted on 2026-12-24, and DESIGN.md amended with its text** (the entry below): a second piano, a concert grand with a
+computed soundboard, as soon as the full board plays the Steinway B's table. M3 does not wait for it.
+
+### ADR-0010 (accepted 2026-12-24): the concert grand, and a piano's body computed from its shape and its wood
+
+[docs/adr/0010-piano-body.md](adr/0010-piano-body.md). Approved by the owner, 2026-12-24: questions 1 to 3 as recommended; 4 and 5 (our own
+elements, no new dependency; large tables computed on this Mac) were decided the day before as minor. Uploading the table of 1.4 GB with a
+release needs the owner's own yes when the time comes. Documents only: no code; ctest and pytest have nothing to say about it. Checked by
+independent readers in three rounds. Evidence: `artifacts/adr0010/` (gitignored), with an `INDEX.md`.
+
+- **The board from its parts:** panel, ribs, bridges and bridge pins as layers of wood, by finite elements of high degree, with the published
+  sizes and weights of a grand built in Hamburg. Beside the measurements on that instrument: the first resonances 59, 87, 124 Hz (measured
+  56 to 59, 80 to 84, 114 to 120; one length fitted) and the next four, with nothing fitted, 147, 170, 206, 234 (151, 174, 211, 246); how hard
+  the bridge is to move, within a factor of 1.2 at a typical place from 200 Hz to 1 kHz, 1.6 at the worst.
+- **How a note begins** (ADR-0007, test 14): around 4 kHz the computed board stands 2 to 3 dB above two recorded grands after half a
+  millisecond, the plate 7; around 1 and 2 kHz both boards stay within 2 dB of the two from 1 ms on.
+- **What is less good:** partials below 400 Hz ring one and a half times as long as on the recorded Steinway B. The arch, the strings' pressure, the
+  rim's own motion and the frame are missing until M10.
+- **Decided:** step 1, the concert grand as a second piano, `grand_274` (question 1); then a scaled computed board for the Steinway B,
+  `grand_211`, which until then keeps its plate and the bridges it was chosen with (question 2); computed boards have modes up to 21.6 kHz
+  at 96 kHz too (question 3).
+- **Cost** (estimates): 13,415 modes against the plate's 7,835, about 1.4 GB, a night of computing. Live, its board needs 18 us of a sample on
+  four threads, more than the 16.2 that ADR-0012 allows, so for now it plays offline. The B's scaled board needs 11 to 13.
+- **To listen to:** `artifacts/adr0010/renders/listen/prelude_lid_close.wav` and `prelude_lid_2m.wav`: the Prelude in C on the plate, on the
+  computed board and on the whole concert grand, equally loud, with lid, rim and floor.
+
 ### ADR-0019 (accepted 2026-12-23): the winds
 
 [docs/adr/0019-the-winds.md](adr/0019-the-winds.md): how the air in a wind instrument is computed, for milestone 9. Approved by the
@@ -678,6 +704,85 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### The Steinway B's strings: the piano gets a real grand's strings, key by key — on `m3/model-b-strings` (PR #60)
+
+Your decision of 2026-12-23: the strings of two real grands, a Steinway B's first. A concert grand's come with a soundboard of
+its own (ADR-0010). Two commits: the strings and hammers as a table with one row per key and the values of before, bit for
+bit (52e5bf7); then the B's rows, everything that hangs on them, and this entry.
+
+**What was wrong.** Beside recorded notes of a Steinway B ours sounded like a small piano's, and they were: C3's strings were
+1.02 m long where the B's have 1.215. Short, thick strings are stiff, and stiffness stretches the partials.
+
+| | Before | Now |
+| --- | --- | --- |
+| Strings | 234, a guess that ran evenly between eight keys | 236: 8 keys with one, 12 with two, 68 with three; every length, wire and copper from the maker's table |
+| Length of A0, C2, C3, C4, C6, C8 | 2.00, 1.45, 1.02, 0.62, 0.165, 0.052 m | 1.506, 1.138, 1.215, 0.657, 0.188, 0.049 m |
+| C3's 20th partial above a harmonic one | 92 cents | 39 |
+| A0's | 26 cents | 102: a grand of 211 cm has a short, thick A0 |
+| Plain strings begin at | G2 | F2, and with them the long bridge |
+| Pull of all strings | 171 kN | 172.9 kN; the maker says 173.7 |
+| String modes (at most 96 a string) | 18,300 | 19,800 |
+
+**Where the numbers come from.** M. Matthias, Steinway Service Manual, 1990, as plotted in an open paper (A. Bogucki, A.
+Wlodarczyk and P. Nurowski, Archives of Acoustics 50(3), 2025, CC BY 4.0). B3 is 697 mm long, not the 679 printed. Two
+checks that do not use the table agree with it: the maker's own figure for the pull, and the stiffness of the strings of a
+recorded Steinway B (University of Iowa Musical Instrument Samples), within 6% from F2 to A6. In the top octave the table's
+strings are 3 to 22% stiffer than the recorded ones.
+
+**The wound strings are stiffer than their core.** The copper stops some 20 mm before each end, and a bare end bends less
+easily. ADR-0006's next step has the law for it. Until then each wound string's core has the Young's modulus that gives the
+stiffness measured on the recording, 204 to 381 GPa instead of steel's 202 (minor). That puts the low partials where they
+belong. The high ones lie a little too low, the 40th by up to 13 cents, and pull too hard on the bridge: from A0 to C2 a
+middling blow is 2 to 3 dB too loud between 1 and 2 kHz (by the prototype of ADR-0006's law). They also die away a little too
+fast, by at most 4% among the first ten and 16% at worst.
+
+**A scene names its piano:** `assembly.model`, so far with one value, `grand_211`. The concert grand becomes a second set of
+rows beside this one (`piano_tables.cpp`; `piano_model.hpp` lists what a second piano has to bring).
+
+**What it does** (default piano, measured as the entry below measured it):
+- *The highs* fall by 9.7, 14.2 and 22.7 dB/s in the three bands of ADR-0002 5.3's table (before 9.9, 16.2 and 24.0; the
+  recorded grand 10.4, 15.5 and 23.8).
+- *One loud C4* is 1.6 dB softer, 1.56 Pa at the microphones: its strings are 5% lighter to move and hang on another place of the
+  board. Longer pieces keep their level: a chord under the pedal is 1.6 LU softer, `notes_mf` 0.7 louder, `pedals` 0.5 softer.
+  T19's dense file peaks at 6.7 Pa, -3.5 dBFS, and no sample reaches the limiter. The output gain stays.
+- *The partials of a loud chord* swing together by 0.9 dB, as before.
+- *A damper* stops every partial below 4 kHz within 0.8 s (before 1.2 s). The long felts of 60 mm end with the wound strings,
+  now at E2.
+- *T9*: C3's strings, held, take up energy to 11.2 dB below C4's own (within 40 asked), and damped 26.4 dB less than held, their
+  second partial 25.0 (at least 20 for both).
+- *The pitch of a sounding key*, by the lumped board's reactance: A0 7.2 cents flat (before 7.4), C4 0.5, and no key more than 1.0
+  sharp, as before.
+
+**The board.** The strings end elsewhere on it, since each landing point follows from the string's length. The treble bridge
+starts at F2 now, beside the bass bridge, and is 2.1 m long instead of 1.4. Its ten segments are 21 cm each (before 14),
+more than half a wave at 1.5 kHz, so a string finds 0.6 to 0.9 of the mobility of its own point there (before 0.8 to 0.95).
+Four segments in the bass and twelve in the treble would share this more evenly between the bridges and not make it smaller
+(tried; left at six and ten). The full board, where every string has its own point, ends it.
+
+**The sub-step table** is measured again: 31 keys take sub-steps at 48 kHz (39 before), 32 at 44.1, 14 at 88.2 and 10 at 96.
+
+**Not changed:** the hammers (rounded to four digits), the strike points, what a string loses by itself, the unisons, the bridge
+above 1.5 kHz. The recordings say that some of these can come nearer to a real piano too; each waits for your ear.
+
+**Tests,** release preset, all of them on these strings: C++ 997 of 997 (one of them skipped: it needs a debug build);
+Python 940 passed, 5 skipped, 1 deselected (T3's minute and a half). New: the table against what is known of the piano by
+other ways (236 strings, the pull, some lengths, the stiffness measured on the recording). Cases that show a mechanism at a
+chosen key, and ADR-0002's and M2's numbers, keep the old strings (`tests/cpp/spruce_fixture.hpp`, `draft_key` in
+`test_m3_bridge.py`, `M2_C7` in `test_substep.py`).
+
+**Benchmarks** (CPU time, medians of three rounds, before and after in turns under the lock, the Mac busy with light work;
+before is the data of PR #57). The differences are within what the rounds differ among themselves:
+
+| | Before | After |
+| --- | --- | --- |
+| one key on the bridge (`BM_BridgeKey`), 48 samples | 97 us (83 to 98) | 92 us (90 to 109) |
+| the piano at rest on the serial step, 32 samples | 2.74 ms (2.38 to 2.90) | 2.40 ms (2.24 to 2.80) |
+| the same with eight keys ringing | 2.73 ms (2.46 to 2.81) | 2.35 ms (2.25 to 2.65) |
+| the same, every step audited | 16.1 ms (15.4 to 19.8) | 16.9 ms (15.7 to 19.4) |
+
+There are 4 strings and 1,500 modes more than before and 8 keys fewer that take sub-steps.
+
+**Renders to listen to:** none yet on these strings; the nine takes are rendered once, at the end of the changes to the data.
 ### P6 closed: what the measurement night said of the pools (ADR-0003 5.4, 7.5; P6's plan) — documents
 
 The pools were built by 23 December; P6.8's entry below lists them item by item. What only a quiet machine can say was
@@ -770,8 +875,8 @@ first 1.4 s, not 3.2: low partials ring longer, high ones and the top notes shor
 1/20,000 for the steel, 3e-4 for its bending and 5e-5 for a winding, and 1e-8 m/N for what holds the ends. That share
 follows the string, since short, tight strings pull harder on their ends: 1/43,000 at C4, 1/3,600 at C8. In the version
 chosen by ear it was the same on every string, and from C6 up the notes then died half as fast as on the measured
-piano. A test holds the new term to the exact solution of a stiff string on a lossy support, within 1%. A scene that sets `b1` while
-the law is on is refused, since nothing would read it; `loss_law: false` gives the two numbers back.
+piano. A test holds the new term to the exact solution of a stiff string on a lossy support, within 1%. A scene that sets
+`b1` while the law is on is refused, since nothing would read it; `loss_law: false` gives the two numbers back.
 
 **No partial is missing on every note any more.** The hammer struck every string at exactly an eighth of its length, so
 partials 8, 16 and 24 of all 88 notes were missing, as on no piano. The strike points are now read, key by key, from the

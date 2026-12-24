@@ -120,6 +120,17 @@ TEST_CASE("the spruce fixture is the board that ADR-0002's tables were made on",
   CHECK(std::fabs(ob.d.resistance_kg_s - 378.9) < 0.05);
   const pm::BridgeKeySpec c4 = pmtest::spruce_bridge_key(60, 48000.0);
   for (const pm::StringPhysics& sp : c4.key.strings) CHECK(sp.b1 == 0.5);
+  // Its strings: 234 of them, F#2 the last wound one, C3's 1.02 m long, each in tune as the piano's are.
+  int strings = 0;
+  for (int k = 0; k < pm::kBoardKeys; ++k) {
+    const pm::StringKeySpec key = pmtest::old_piano_key(pm::kBoardLowestNote + k, 48000.0);
+    strings += key.unison;
+    CHECK((key.strings[0].winding_mass_kg_m > 0.0) == (key.midi_note <= 42));
+    CHECK(std::fabs(pm::string_mode_freq(key.strings[0], 1) / pm::midi_note_hz(key.midi_note) - 1.0) < 1e-12);
+    CHECK(s.bridges.key_length_m[k] == key.strings[0].length_m);
+  }
+  CHECK(strings == 234);
+  CHECK(std::fabs(pmtest::old_piano_key(48, 48000.0).strings[0].length_m - 1.02) < 1e-12);
 }
 
 TEST_CASE("plate spec validation", "[board]") {
@@ -269,7 +280,7 @@ TEST_CASE("board description: geometry, segments and keys (B16)", "[board]") {
   }
   CHECK(d.segment_of_note(spec.bridges.first_treble_note) == spec.bridges.bass_segments);
   CHECK(next_note == pm::kBoardHighestNote + 1);
-  CHECK(strings == 234);
+  CHECK(strings == 236);  // a Steinway B's: 8 keys with one, 12 with two, 68 with three
   CHECK(d.segment_of_note(20) == -1);
   CHECK(d.segment_of_note(109) == -1);
   // Every segment lies on the plate, margin_m inside the rim (segment 0 included: in the
@@ -658,6 +669,6 @@ TEST_CASE("board description: storage, regeneration and validation", "[board]") 
   split.bridges.treble_segments = 12;
   OwnedBoard os(split);
   REQUIRE(os.status == pm::Status::ok);
-  CHECK(os.d.segment_of_note(42) == 3);
-  CHECK(os.d.segment_of_note(43) == 4);
+  CHECK(os.d.segment_of_note(split.bridges.first_treble_note - 1) == 3);
+  CHECK(os.d.segment_of_note(split.bridges.first_treble_note) == 4);
 }

@@ -1,9 +1,9 @@
 // The piano proxy's cost per sample on one thread (ADR-0003 3.1 and 3.2, their numbers in double; the P1
 // plan's P1.5 list: the single-threaded entries of bench/baseline.json that no other benchmark gives). The
-// scene is T21's (tests/cpp/t21/proxy.hpp: ProxyPiano): the piano's 468 detuned strings on the board
+// scene is T21's (tests/cpp/t21/proxy.hpp: ProxyPiano): the piano's 472 detuned strings on the board
 // stand-in's two-axis bridge with its high-band elements, in host-row order (as the piano's builder, A5, is
 // to emit them, and as bench/pm_threads' loads stand), every damped string's dashpot engaged but the 8 held
-// keys', and hammers with felt contacts either on the 8 held keys (23 contacts) or on all 88 (234). One
+// keys', and hammers with felt contacts either on the 8 held keys (23 contacts) or on all 88 (236). One
 // iteration = one sample: the cluster's serial step, then the backcheck's catch.
 //
 //   BM_ProxyIdle/h     h = 8 or 88 keys with a hammer, every one at rest: what open contacts cost a sample
@@ -12,7 +12,7 @@
 //   BM_ProxyChord/h/p  the contact samples of the ff chord: the 8 held keys struck together at velocity 127,
 //                      and 128 samples timed from the first control tick that finds a contact closed, in four
 //                      batches of 32. The throw, the flight, the contact's first samples up to that tick (the
-//                      dearest of all) and the catch are untimed. h as above, so 23 or 234 contacts in the
+//                      dearest of all) and the catch are untimed. h as above, so 23 or 236 contacts in the
 //                      solver, up to 23 of them closed. p = 1: during a pedal release, the pedal down at the
 //                      strike and up over the 16 control ticks from that one on, a host update of 30 rows at
 //                      each (four in the timed samples), against p = 0's row, whose dampers stay down, for

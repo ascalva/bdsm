@@ -588,7 +588,7 @@ void bind_bridge_key(py::module_& m, const char* name) {
            "or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\" or \"volume\" (the\n"
            "proxy; the synthetic board needs it).\n"
            "fdn: the FDN tail the elements drive, or the key without it. mic_gain_per_pa: the mics\n"
-           "output's gain, full scale per pascal (0.22: an ff C4 peaks near -6 dBFS; the whole piano has\n"
+           "output's gain, full scale per pascal (0.22: an ff C4 peaks at -7.5 dBFS; the whole piano has\n"
            "a gain of its own); the volume proxy keeps spec.output_gain.\n"
            "threads: as StringKey's, the same output at every count. Raises ValueError naming an\n"
            "out-of-range field or for threads outside 1..64, RuntimeError if init fails or a thread\n"
@@ -718,13 +718,20 @@ PYBIND11_MODULE(pmcore, m) {
         s.strings[i] = p;
       });
 
+  py::enum_<pm::PianoModel>(m, "PianoModel", "The pianos whose strings and hammers the engine knows")
+      .value("grand_211", pm::PianoModel::grand_211, "A grand of 211 cm, with the strings of a Steinway B");
+  m.def("first_treble_note", &pm::first_treble_note, py::arg("model") = pm::PianoModel::grand_211,
+        "The lowest MIDI note on the long bridge of a piano");
   m.def("default_piano_key", &pm::default_piano_key, py::arg("midi_note"), py::arg("fs") = 48000.0,
-        "Placeholder per-key defaults (strings, hammer, lumped board)");
+        py::arg("model") = pm::PianoModel::grand_211,
+        "One key of a piano (strings, hammer), with the lumped board for a key alone");
   m.def("midi_note_hz", &pm::midi_note_hz, py::arg("midi_note"), py::arg("a4_hz") = 440.0);
   m.def(
       "default_bridge_key",
-      [](int midi_note, double fs) { return pm::default_bridge_key(midi_note, fs).key; },
-      py::arg("midi_note"), py::arg("fs") = 48000.0,
+      [](int midi_note, double fs, pm::PianoModel model) {
+        return pm::default_bridge_key(midi_note, fs, -1, model).key;
+      },
+      py::arg("midi_note"), py::arg("fs") = 48000.0, py::arg("model") = pm::PianoModel::grand_211,
       "default_piano_key with the two-axis defaults (ADR-0002 Q5): polarization detune 0.0, signed\n"
       "horizontal_fraction +0.05");
   m.def("hammer_tilt_rad", &pm::hammer_tilt_rad, py::arg("horizontal_fraction"),
@@ -851,8 +858,8 @@ PYBIND11_MODULE(pmcore, m) {
           "The mic_count mics in use (views: edit them in place); assign a list of 1-4 mics to set "
           "them and mic_count");
 
-  m.def("default_board_standin", &pm::default_board_standin,
-        "Board stand-in spec: plate and bridge placeholders, keys from default_piano_key");
+  m.def("default_board_standin", &pm::default_board_standin, py::arg("model") = pm::PianoModel::grand_211,
+        "Board stand-in spec: plate and bridge placeholders, with the keys of a piano");
   m.def("board_standin", &board_dict, py::arg("spec"),
         "Generate the board description (ADR-0002 I5) as a dict of numpy arrays");
   m.def("plate_mode_count", &pm::plate_mode_count, py::arg("plate"), py::arg("max_freq_hz"));

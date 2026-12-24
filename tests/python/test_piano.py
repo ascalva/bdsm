@@ -358,8 +358,10 @@ def _other(field: P.Field) -> Any:
     raise AssertionError(type(field))
 
 
-# Fields whose changed value needs a hand: an object of overrides, arrays, vectors of length 1.
+# Fields whose changed value needs a hand: an object of overrides, arrays, vectors of length 1, and
+# the piano's name, which has one value so far.
 _BY_HAND: dict[str, Any] = {
+    "model": "grand_211",
     "keys.string": {"tension_n": 700.0},
     "keys.hammer": {"mass_kg": 0.009},
     "keys.hammer_gap_m": [0.0, 1e-4, 2e-4],
@@ -409,7 +411,7 @@ def _assembly(path: str, value: Any) -> dict[str, Any]:
 
 
 def test_the_scenes_fields_are_all_listed() -> None:
-    """The walk finds every field: as many leaves as the table has (72 on 2026-12-23), each once."""
+    """The walk finds every field: as many leaves as the table has (73 on 2026-12-23), each once."""
     names = [name for name, _ in LEAVES]
     assert len(set(names)) == len(names) >= 70
     assert set(_BY_HAND) <= set(names)
@@ -419,10 +421,11 @@ def test_the_scenes_fields_are_all_listed() -> None:
 @pytest.mark.parametrize("path,value", LEAVES, ids=[name for name, _ in LEAVES])
 def test_every_scene_field_reaches_the_spec(path: str, value: Any) -> None:
     """One field changed in the scene changes the spec the piano is built from, or is one of those
-    named as not built yet. precision picks the class instead of a field (a test below)."""
+    named as not built yet. precision picks the class instead of a field (a test below), and model
+    names the only piano there is."""
     default = snapshot(R.build_piano_spec({"type": "piano"}, FS))
     changed = snapshot(R.build_piano_spec(_assembly(path, value), FS))
-    if path in R.NOT_BUILT or path == "precision":
+    if path in R.NOT_BUILT or path in ("precision", "model"):
         assert changed == default
     else:
         assert changed != default, path
