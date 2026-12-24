@@ -57,6 +57,10 @@ namespace pm {
 struct BoardDescription {
   int modes = 0;     ///< N
   int segments = 0;  ///< K (DESIGN.md: 16); the board bank gets 2K ports
+  /// Optional (0: any): the one sample rate [Hz] that the numbers below are made for. The simple board's hold
+  /// at every rate; a FullBoard's weights and its spring's modes belong to one, and a bridge at another
+  /// refuses it.
+  double fs_hz = 0.0;
   /// Per mode n (N entries each): damped frequency [Hz], the pole target of pole matching
   /// (0 < f < 0.45 fs); decay rate sigma [1/s] >= 0 (T60 = 3 ln 10 / sigma); modal mass [kg]
   /// of the shape the weights below sample (M/4 for the unit sin x sin shapes of a simply
@@ -64,6 +68,10 @@ struct BoardDescription {
   std::span<const double> freq_hz;
   std::span<const double> decay_per_s;
   std::span<const double> mass_kg;
+  /// Optional (empty: every mode plain): each mode's role (mode_design.hpp), N entries. It says at which
+  /// frequency the mode's level is exact in the discrete model, and changes neither the mode's poles nor any
+  /// weight here (ADR-0005 5.3: a quasistatic mode takes another mass).
+  std::span<const ModeRole> role;
   /// Segment weights, K x N, row-major ([k N + n]), dimensionless, in the board frame
   /// (board_frame.hpp: phi_n the deflection along +z, the cap at zeta = -l_k):
   ///   vertical   w_v,kn = (1/|Gamma_k|) int_Gamma_k phi_n ds  (line average, B17)
@@ -258,12 +266,13 @@ struct HighBandRules {
 
 /// The first field of d that a TwoAxisBridge at sample rate fs refuses ("modes", "segments",
 /// "freq_hz", ...), or nullptr when it takes d: at least one mode, 1 to ModalBank::kMaxArenaPorts / 2
-/// segments, every span of its size, frequencies in (0, 0.45 fs), decays >= 0 and masses > 0,
-/// every value finite.
+/// segments, made for this rate or for any, every span of its size, frequencies in (0, 0.45 fs), decays
+/// >= 0 and masses > 0, every value finite.
 [[nodiscard]] inline const char* invalid_board_field(const BoardDescription& d, double fs) noexcept {
   if (d.modes < 1) return "modes";
   if (d.segments < 1 || d.segments > ModalBank<double>::kMaxArenaPorts / 2) return "segments";
   if (!(fs > 0.0) || !std::isfinite(fs)) return "fs";
+  if (d.fs_hz != 0.0 && d.fs_hz != fs) return "fs_hz";
   const auto n = static_cast<std::size_t>(d.modes);
   const std::size_t kn = n * static_cast<std::size_t>(d.segments);
   if (d.freq_hz.size() != n) return "freq_hz";
@@ -272,6 +281,11 @@ struct HighBandRules {
   if (d.w_vertical.size() != kn) return "w_vertical";
   if (d.w_horizontal.size() != kn) return "w_horizontal";
   if (!d.volume_m2.empty() && d.volume_m2.size() != n) return "volume_m2";
+  if (!d.role.empty()) {
+    if (d.role.size() != n) return "role";
+    for (const ModeRole r : d.role)
+      if (!valid(r)) return "role";
+  }
   for (std::size_t i = 0; i < n; ++i) {
     if (!(d.freq_hz[i] > 0.0 && d.freq_hz[i] < 0.45 * fs)) return "freq_hz";
     if (!(d.decay_per_s[i] >= 0.0) || !std::isfinite(d.decay_per_s[i])) return "decay_per_s";
@@ -316,7 +330,7 @@ struct HighBandRules {
 }
 
 /// The board bank of a two-axis bridge, built from a BoardDescription: N modes, 2K ports
-/// [v_0 .. v_{K-1} | h_0 .. h_{K-1}], pole-matched modes (design_resonant_mode), and the
+/// [v_0 .. v_{K-1} | h_0 .. h_{K-1}], pole-matched modes (design_resonant_mode), each with its role, and the
 /// high-band elements (ADR-0002 section 5) as the bank's one-port elements, element i on the
 /// port of its (segment, axis), by the bilinear design (design_bilinear_mode). A Cluster that
 /// hosts the board books the elements' absorbed energy in ClusterAudit::high_band_dissipated
@@ -400,7 +414,8 @@ class TwoAxisBridge {
     for (int n = 0; n < d.modes; ++n) {
       const auto i = static_cast<std::size_t>(n);
       ModeCoeffs c;
-      if (const Status s = design_resonant_mode(d.freq_hz[i], d.decay_per_s[i], d.mass_kg[i], fs, c);
+      const ModeRole role = d.role.empty() ? ModeRole::plain : d.role[i];
+      if (const Status s = design_resonant_mode(d.freq_hz[i], d.decay_per_s[i], d.mass_kg[i], fs, role, c);
           s != Status::ok)
         return s;
       board_.set_mode(n, c);

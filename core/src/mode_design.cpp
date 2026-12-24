@@ -1,16 +1,18 @@
 // -- Resonators / Mode design (implementation): pole matching, the bilinear design, the readings back -------
 // OBJECT:    the arithmetic of mode_design.hpp: the pole-matched coefficients from the targets' eps sums
-//            (from_eps_sums), each design's targets, the bilinear closed form, and the readings back
-//            (the realized mass, damping and stiffness; the discrete mobility; the polynomial).
+//            (from_eps_sums, and from_eps_sums_static for a quasistatic mode), each design's targets, the
+//            bilinear closed form, and the readings back (the realized mass, damping and stiffness; the
+//            discrete mobility; the polynomial).
 // INVARIANT: every coefficient is formed in double from small numbers computed directly (eps_i by
-//            expm1, or (1 - r)^2 + 4 r sin^2(theta/2)), so nothing cancels near z = 1; an invalid target
-//            is refused before out is written; nothing here allocates.
+//            expm1, or (1 - r)^2 + 4 r sin^2(theta/2)), so nothing cancels near z = 1; a design's two roles
+//            take the same eps sums from the same function, so their poles are the same bits; an invalid
+//            target is refused before out is written; nothing here allocates.
 // ENFORCED:  test: mode_design.hpp's (test_modal_bank.cpp's "pole matching puts the discrete poles on
 //            the targets" and "overdamped, physical and rigid-body modes match their poles";
 //            test_high_band.cpp's "the bilinear Kelvin-Voigt element realizes R, k_c and m_c and the
-//            warped mobility").
+//            warped mobility"; test_mode_roles.cpp).
 // SEE:       mode_design.hpp (the update, the formulas, the units and each design's contract); ADR-0001
-//            2.2 (pole matching); ADR-0002 5.4 (the bilinear design).
+//            2.2 (pole matching); ADR-0002 5.4 (the bilinear design); ADR-0005 5.2 (the static anchor).
 //
 // The model and every symbol are mode_design.hpp's overview (h = T/2, eps_i = 1 - z_i, s = eps1 + eps2,
 // p = eps1 eps2, d4 = (1 + z1)(1 + z2) = 4 - 2s + p, Delta = 4 / d4). Each definition below says how it
@@ -60,68 +62,143 @@ Status from_eps_sums(double s, double p, double mass, double T, ModeCoeffs& out)
   return Status::ok;
 }
 
-}  // namespace
+/// The same poles with the mass that makes the mapped stiffness the physical one, k [N/m]: Omega^2 =
+/// p Delta / T^2 does not depend on the mass, so m' = k / Omega^2 = k T^2 d4 / (4 p) (mode_design.hpp, "The
+/// level is chosen after the poles"). from_eps_sums forms the rest: c_q, delta and c_v do not see the mass,
+/// and are the plain design's bits. invalid_argument, writing nothing, where that mass is none: p or k not
+/// positive, or a mass that overflows or rounds to 0.
+Status from_eps_sums_static(double s, double p, double k, double T, ModeCoeffs& out) noexcept {
+  const double d4 = fmadd(-2.0, s, 4.0) + p;
+  if (!(p > 0.0) || !(k > 0.0)) return Status::invalid_argument;
+  const double mass = k * T * T * d4 / (4.0 * p);
+  if (!std::isfinite(mass)) return Status::invalid_argument;
+  return from_eps_sums(s, p, mass, T, out);
+}
 
-// -- Pole-matched designs -----------------------------------------------------------------------------------
+/// The eps sums of a design's target: s = eps1 + eps2 and p = eps1 eps2.
+struct EpsSums {
+  double s = 0.0;  ///< eps1 + eps2
+  double p = 0.0;  ///< eps1 eps2
+};
 
-/// The resonant pair z = r e^(+-i theta), r = exp(-sigma T), theta = 2 pi f T, from small numbers:
+/// Those of the resonant pair z = r e^(+-i theta), r = exp(-sigma T), theta = 2 pi f T, from small numbers:
 /// 1 - r = -expm1(-sigma T), to full relative precision (no cancellation) for a slow decay, where
 /// 1 - exp(-sigma T) would cancel, and 4 r sin^2(theta/2) = 2 r (1 - cos theta), to full relative
 /// precision for a low frequency, where 1 - cos would cancel. Then s = 2 (1 - r) + 4 r sin^2(theta/2)
-/// and p = (1 - r)^2 + 4 r sin^2(theta/2), one multiply-add each. Refuses, writing nothing, fs <= 0, a
-/// frequency outside (0, fs/2) or a negative decay (each bound written so that a NaN fails it);
-/// from_eps_sums refuses a mass that is not positive.
-Status design_resonant_mode(double freq_hz, double decay_per_s, double mass_kg, double fs,
-                            ModeCoeffs& out) noexcept {
-  if (!(fs > 0.0) || !(freq_hz > 0.0) || !(freq_hz < 0.5 * fs) || !(decay_per_s >= 0.0))
-    return Status::invalid_argument;
-  const double T = 1.0 / fs;
+/// and p = (1 - r)^2 + 4 r sin^2(theta/2), one multiply-add each.
+EpsSums resonant_sums(double freq_hz, double decay_per_s, double T) noexcept {
   const double theta = 2.0 * kPi * freq_hz * T;
   const double one_minus_r = -std::expm1(-decay_per_s * T);
   const double r = 1.0 - one_minus_r;
   const double sh = std::sin(0.5 * theta);
   const double four_r_sin2 = 4.0 * r * sh * sh;  // 2 r (1 - cos theta)
   // eps1 + eps2 = 2 - 2 r cos theta and eps1 eps2 = |1 - z|^2 = 1 - 2 r cos theta + r^2, rewritten.
-  const double s = fmadd(2.0, one_minus_r, four_r_sin2);
-  const double p = fmadd(one_minus_r, one_minus_r, four_r_sin2);
-  return from_eps_sums(s, p, mass_kg, T, out);
+  return {fmadd(2.0, one_minus_r, four_r_sin2), fmadd(one_minus_r, one_minus_r, four_r_sin2)};
 }
 
-/// Two real poles exp(s_i T): eps_i = -expm1(s_i T), to full relative precision (no cancellation) for a
-/// slow pole (s_i T near 0); s and p as their sum and product. Refuses, writing nothing, fs <= 0 or a
-/// pole above 0 (a NaN too).
+/// Those of two real poles exp(s_i T), s_i <= 0 [1/s]: eps_i = -expm1(s_i T), to full relative precision (no
+/// cancellation) for a slow pole (s_i T near 0).
+EpsSums real_sums(double s1, double s2, double T) noexcept {
+  const double e1 = -std::expm1(s1 * T);
+  const double e2 = -std::expm1(s2 * T);
+  return {e1 + e2, e1 * e2};
+}
+
+/// What a resonant mode needs of its rate, frequency and decay: fs > 0, 0 < f < fs/2, sigma >= 0, each bound
+/// written so that a NaN fails it.
+bool resonant_target(double freq_hz, double decay_per_s, double fs) noexcept {
+  return fs > 0.0 && freq_hz > 0.0 && freq_hz < 0.5 * fs && decay_per_s >= 0.0;
+}
+
+/// The continuous poles of m s^2 + c s + k (m > 0, c and k >= 0): a resonant pair (its damped frequency and
+/// decay) where c^2 < 4 m k, else two real ones.
+struct PhysicalPoles {
+  bool resonant = false;     ///< a pair: the next two; else the two after them
+  double freq_hz = 0.0;      ///< the pair's damped frequency [Hz]
+  double decay_per_s = 0.0;  ///< its decay rate [1/s]
+  double slow = 0.0;         ///< the real pole nearer 0 [1/s]
+  double fast = 0.0;         ///< the other [1/s]
+};
+PhysicalPoles physical_poles(double m, double c, double k) noexcept {
+  PhysicalPoles r;
+  const double disc = fmadd(c, c, -(4.0 * m * k));  // c^2 - 4 m k
+  if (disc < 0.0) {
+    const double wd = std::sqrt(-disc) / (2.0 * m);
+    r.resonant = true;
+    r.freq_hz = wd / (2.0 * kPi);
+    r.decay_per_s = c / (2.0 * m);
+    return r;
+  }
+  const double sq = std::sqrt(disc);
+  // The slow root (-c + sq) / (2m) cancels when 4 m k << c^2; -2k / (c + sq) is the same root, from a
+  // sum. c + sq = 0 only for c = k = 0 (a free mass): both poles 0.
+  r.fast = -(c + sq) / (2.0 * m);
+  r.slow = (c + sq) > 0.0 ? -2.0 * k / (c + sq) : 0.0;
+  return r;
+}
+
+}  // namespace
+
+// -- Pole-matched designs -----------------------------------------------------------------------------------
+
+/// The resonant pair (resonant_sums) with the mass given. Refuses, writing nothing, what resonant_target
+/// does; from_eps_sums refuses a mass that is not positive.
+Status design_resonant_mode(double freq_hz, double decay_per_s, double mass_kg, double fs,
+                            ModeCoeffs& out) noexcept {
+  if (!resonant_target(freq_hz, decay_per_s, fs)) return Status::invalid_argument;
+  const double T = 1.0 / fs;
+  const EpsSums e = resonant_sums(freq_hz, decay_per_s, T);
+  return from_eps_sums(e.s, e.p, mass_kg, T, out);
+}
+
+/// quasistatic: the same pair, and k = m (omega_d^2 + sigma^2), the stiffness of the mode whose damped
+/// frequency and decay these are. A mass that is not positive gives no k > 0, and from_eps_sums_static
+/// refuses it.
+Status design_resonant_mode(double freq_hz, double decay_per_s, double mass_kg, double fs, ModeRole role,
+                            ModeCoeffs& out) noexcept {
+  if (role == ModeRole::plain) return design_resonant_mode(freq_hz, decay_per_s, mass_kg, fs, out);
+  if (role != ModeRole::quasistatic || !resonant_target(freq_hz, decay_per_s, fs))
+    return Status::invalid_argument;
+  const double T = 1.0 / fs;
+  const EpsSums e = resonant_sums(freq_hz, decay_per_s, T);
+  const double wd = 2.0 * kPi * freq_hz;
+  return from_eps_sums_static(e.s, e.p, mass_kg * fmadd(wd, wd, decay_per_s * decay_per_s), T, out);
+}
+
+/// Two real poles (real_sums). Refuses, writing nothing, fs <= 0 or a pole above 0 (a NaN too).
 Status design_real_pole_mode(double s1, double s2, double mass_kg, double fs, ModeCoeffs& out) noexcept {
   if (!(fs > 0.0) || !(s1 <= 0.0) || !(s2 <= 0.0)) return Status::invalid_argument;
   const double T = 1.0 / fs;
-  const double e1 = -std::expm1(s1 * T);
-  const double e2 = -std::expm1(s2 * T);
-  return from_eps_sums(e1 + e2, e1 * e2, mass_kg, T, out);
+  const EpsSums e = real_sums(s1, s2, T);
+  return from_eps_sums(e.s, e.p, mass_kg, T, out);
 }
 
-/// The roots of m s^2 + c s + k. Underdamped (c^2 < 4 m k): sigma = c / (2m) and the damped angular
-/// frequency sqrt(4 m k - c^2) / (2m), designed as a resonant mode at that frequency in Hz. Otherwise
-/// two real poles. Refuses, writing nothing, a mass that is not positive, a negative damping or
-/// stiffness, or fs <= 0 (a NaN fails each).
+/// The roots of m s^2 + c s + k (physical_poles), as a resonant mode or as two real poles. Refuses, writing
+/// nothing, a mass that is not positive, a negative damping or stiffness, or fs <= 0 (a NaN fails each).
 Status design_physical_mode(double mass_kg, double damping_kg_per_s, double stiffness_n_per_m, double fs,
                             ModeCoeffs& out) noexcept {
   if (!(mass_kg > 0.0) || !(damping_kg_per_s >= 0.0) || !(stiffness_n_per_m >= 0.0) || !(fs > 0.0))
     return Status::invalid_argument;
-  const double m = mass_kg;
-  const double c = damping_kg_per_s;
-  const double k = stiffness_n_per_m;
-  const double disc = fmadd(c, c, -(4.0 * m * k));  // c^2 - 4 m k
-  if (disc < 0.0) {
-    const double sigma = c / (2.0 * m);
-    const double wd = std::sqrt(-disc) / (2.0 * m);
-    return design_resonant_mode(wd / (2.0 * kPi), sigma, m, fs, out);
-  }
-  const double sq = std::sqrt(disc);
-  // Real poles; the small one without cancellation.
-  // The slow root (-c + sq) / (2m) cancels when 4 m k << c^2; -2k / (c + sq) is the same root, from a
-  // sum. c + sq = 0 only for c = k = 0 (a free mass): both poles 0.
-  const double s_fast = -(c + sq) / (2.0 * m);
-  const double s_slow = (c + sq) > 0.0 ? -2.0 * k / (c + sq) : 0.0;
-  return design_real_pole_mode(s_slow, s_fast, m, fs, out);
+  const PhysicalPoles r = physical_poles(mass_kg, damping_kg_per_s, stiffness_n_per_m);
+  if (r.resonant) return design_resonant_mode(r.freq_hz, r.decay_per_s, mass_kg, fs, out);
+  return design_real_pole_mode(r.slow, r.fast, mass_kg, fs, out);
+}
+
+/// quasistatic: the same poles, their eps sums formed as the plain design forms them, and the element's own
+/// stiffness at rest. A resonant element is refused where the plain one is (its damped frequency at or above
+/// fs/2).
+Status design_physical_mode(double mass_kg, double damping_kg_per_s, double stiffness_n_per_m, double fs,
+                            ModeRole role, ModeCoeffs& out) noexcept {
+  if (role == ModeRole::plain || (role == ModeRole::quasistatic && stiffness_n_per_m == 0.0))
+    return design_physical_mode(mass_kg, damping_kg_per_s, stiffness_n_per_m, fs, out);
+  if (role != ModeRole::quasistatic || !(mass_kg > 0.0) || !(damping_kg_per_s >= 0.0) ||
+      !(stiffness_n_per_m > 0.0) || !(fs > 0.0))
+    return Status::invalid_argument;
+  const PhysicalPoles r = physical_poles(mass_kg, damping_kg_per_s, stiffness_n_per_m);
+  if (r.resonant && !resonant_target(r.freq_hz, r.decay_per_s, fs)) return Status::invalid_argument;
+  const double T = 1.0 / fs;
+  const EpsSums e = r.resonant ? resonant_sums(r.freq_hz, r.decay_per_s, T) : real_sums(r.slow, r.fast, T);
+  return from_eps_sums_static(e.s, e.p, stiffness_n_per_m, T, out);
 }
 
 /// z1 = z2 = 1: s = p = 0, so c_q = delta = c_v = 0 and y0 = T / m. Refuses fs <= 0 (a NaN too);

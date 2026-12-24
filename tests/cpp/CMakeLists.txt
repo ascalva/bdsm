@@ -499,6 +499,8 @@ else()
 endif()
 
 pm_add_test(test_modal_bank test_modal_bank.cpp)
+# T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.
+pm_add_test(test_mode_roles test_mode_roles.cpp)
 pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)

@@ -138,6 +138,22 @@ def test_string_modes_index_is_bounds_checked(key_cls) -> None:
         key3.string_modes(3)
 
 
+# --------------------------------------------------------------------------- mode designs
+
+
+def test_a_modes_role_sets_its_level_and_not_its_poles() -> None:
+    """design_resonant_mode's role (ADR-0005, T22): the same c_q and delta whatever it is, and for a
+    quasistatic mode the physical compliance at rest, which a plain one near 0.2 fs misses."""
+    mode = 9000.0, 40.0, 0.02, FS  # Hz, 1/s, kg
+    plain = pmcore.design_resonant_mode(*mode)
+    assert plain == pmcore.design_resonant_mode(*mode, role=pmcore.ModeRole.plain)
+    quasi = pmcore.design_resonant_mode(*mode, role=pmcore.ModeRole.quasistatic)
+    assert (quasi["c_q"], quasi["delta"]) == (plain["c_q"], plain["delta"])
+    compliance = 1.0 / (mode[2] * ((2.0 * math.pi * mode[0]) ** 2 + mode[1] ** 2))
+    assert quasi["y0"] / quasi["c_q"] == pytest.approx(compliance, rel=1e-12)
+    assert plain["y0"] / plain["c_q"] < 0.8 * compliance
+
+
 # --------------------------------------------------------------------------- strike
 
 

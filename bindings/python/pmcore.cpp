@@ -784,11 +784,15 @@ PYBIND11_MODULE(pmcore, m) {
   m.def("substep_error_db", &pm::substep_error_db, py::arg("midi_note"), py::arg("fs"), py::arg("substeps"),
         "The selection table's e(K) [dB] of a key at a table rate (44.1, 48, 88.2, 96 kHz), K in\n"
         "[1, 8]: the worst octave band of an ff strike against K = 16; NaN where not measured");
+  py::enum_<pm::ModeRole>(m, "ModeRole", "Where a pole-matched mode's level is exact (ADR-0005)")
+      .value("plain", pm::ModeRole::plain, "the modal mass as given")
+      .value("quasistatic", pm::ModeRole::quasistatic,
+             "driven far below its resonance: the compliance at rest is the physical one");
   m.def(
       "design_resonant_mode",
-      [](double f, double decay, double mass, double fs) {
+      [](double f, double decay, double mass, double fs, pm::ModeRole role) {
         pm::ModeCoeffs c;
-        check(pm::design_resonant_mode(f, decay, mass, fs, c), "design_resonant_mode");
+        check(pm::design_resonant_mode(f, decay, mass, fs, role, c), "design_resonant_mode");
         py::dict d;
         d["c_q"] = c.c_q;
         d["delta"] = c.delta;
@@ -798,7 +802,10 @@ PYBIND11_MODULE(pmcore, m) {
         d["damping"] = c.damping;
         return d;
       },
-      py::arg("freq_hz"), py::arg("decay_per_s"), py::arg("mass_kg"), py::arg("fs"));
+      py::arg("freq_hz"), py::arg("decay_per_s"), py::arg("mass_kg"), py::arg("fs"),
+      py::arg("role") = pm::ModeRole::plain,
+      "One mode's discrete coefficients at fs, its poles matched (mode_design.hpp): c_q, delta, y0 and the\n"
+      "mass, stiffness and damping its energy uses. Every role gives the same c_q and delta.");
   py::class_<pm::OrthotropicPlateSpec>(m, "OrthotropicPlateSpec")
       .def(py::init<>())
       .def_readwrite("length_x_m", &pm::OrthotropicPlateSpec::length_x_m)

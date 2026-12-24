@@ -198,7 +198,8 @@
 //
 // Energy and the audit (ADR-0001 2.3, 7). The conserved quantity is the discrete system's energy,
 // H = sum_n (1/2) (m_n v_n^2 + m_n Omega_n^2 q_n^2): the mapped stiffness m Omega^2 (stiff,
-// ModeCoeffs::stiffness) stands where m omega^2 stood, and differs from it by O((omega T)^2).
+// ModeCoeffs::stiffness) stands where m omega^2 stood, and differs from it by O((omega T)^2) (a
+// quasistatic mode has them equal, by its mass: mode_design.hpp, "The level is chosen after the poles").
 // Multiplying the trapezoidal rule's velocity equation by T m vbar, and using q+ - q = T vbar, gives
 // per mode (m/2) (v+^2 - v^2) + (m Omega^2 / 2) (q+^2 - q^2) = T u vbar - 2 Sigma m T vbar^2. Summed
 // over the modes, with sum_n u_n vbar_n = sum_p (ext_p + e_p) fbar_p, that is, per step and in exact
@@ -1417,11 +1418,13 @@ class ModalBank {
   [[nodiscard]] double delta(int n) const noexcept {
     return -static_cast<double>(ndk_[static_cast<std::size_t>(n)]);
   }
-  /// Mode n's modal mass m [kg], as stored (1 for a mode never set).
+  /// Mode n's modal mass m [kg], as stored (1 for a mode never set; a quasistatic mode's is its design's
+  /// k / Omega^2, not the mass of its shape: mode_design.hpp's ModeRole).
   [[nodiscard]] double mass(int n) const noexcept {
     return static_cast<double>(mass_[static_cast<std::size_t>(n)]);
   }
-  /// Mapped stiffness m Omega^2 of mode n [N/m] (ModeCoeffs::stiffness, as stored).
+  /// Mapped stiffness m Omega^2 of mode n [N/m] (ModeCoeffs::stiffness, as stored; the physical one, k, for a
+  /// quasistatic mode).
   [[nodiscard]] double stiffness(int n) const noexcept {
     return static_cast<double>(stiff_[static_cast<std::size_t>(n)]);
   }
