@@ -40,6 +40,8 @@ pm_add_test(test_rt test_rt.cpp)
 # The small dense solvers (core/include/pm/la/dense.hpp, header-only): the bridge's and the contacts'
 # linear systems.
 pm_add_test(test_dense test_dense.cpp)
+# The principal directions of a symmetric matrix (la/symmetric_eigen.hpp, header-only): the full board's spring.
+pm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
 
 # The executor interface and the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
@@ -622,6 +624,13 @@ pm_add_test(test_engine test_engine.cpp)
 pm_add_test(test_board_standin test_board_standin.cpp)
 pm_add_test(test_safety_limiter test_safety_limiter.cpp)
 pm_add_test(test_bridge test_bridge.cpp)
+# The full board (ADR-0004): the reader of the generator's tables, on a small one that the Python writer made
+# (data/mode_table_sample.pmt), and the board that the engine makes of a table.
+pm_add_test(test_mode_table test_mode_table.cpp)
+target_compile_definitions(test_mode_table PRIVATE PM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+pm_add_test(test_full_board test_full_board.cpp)
+# One string on the full board against the continuous equations: ADR-0004's treble gate.
+pm_add_test(test_treble_gate test_treble_gate.cpp)
 pm_add_test(test_high_band test_high_band.cpp)
 pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
