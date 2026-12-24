@@ -181,7 +181,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The full board, part 1: computed, read, and a treble string on it (ADR-0004; ADR-0005 7.1, steps 1 and 4) — on `m3/full-board`
+### The full board, part 1: computed, read, and a treble string on it (ADR-0004; ADR-0005 7.1, steps 1 and 4) — on `m3/full-board` (PR #74)
 
 The simple soundboard has 81 modes up to 1.5 kHz and pushes the strings of a stretch of bridge together. ADR-0004's has
 the two bridges as beams glued to the plate, every mode up to 21.6 kHz, and a place of its own for each of
@@ -276,7 +276,7 @@ branch.
 The simple board's weights have none of question 10's factors, which is worth 1% of its conductance at 1.5 kHz, where its
 modes end.
 
-### ADR-0005 7.1, step 1, the half without the spring: a role and a level for each mode (T22) — on `m3/mode-anchors`
+### ADR-0005 7.1, step 1, the half without the spring: a role and a level for each mode (T22) — on `m3/mode-anchors` (PR #74)
 
 The engine steps every mode with exact poles, so its frequency and its decay are right at any sample rate. How strongly
 it answers is exact at one frequency only, and ADR-0005 lets the mode's place in the instrument say which. This step
@@ -321,7 +321,7 @@ before and 57.5 after, 68.7 with a role for each; the bridge's whole build (`BM_
 **What is left of step 1** waits for ADR-0004's residual spring: the spring's correction for the modes a table keeps, its
 projection and the eigensolver. ADR-0012, which is with you, corrects that spring's formula; this half has no spring.
 
-### Ports as a quantity of the plan: a bank with a place for every string (ADR-0004, question 1; its P-step for the core) — on `m3/port-count`
+### Ports as a quantity of the plan: a bank with a place for every string (ADR-0004, question 1; its P-step for the core) — on `m3/port-count` (PR #74)
 
 ADR-0004 gives each of the piano's 236 strings a place of its own on the bridge, up and down and across: 472 ports on the
 soundboard's bank. A bank had at most 32, and the cluster kept every bank's forces in rows of 32.
@@ -1160,7 +1160,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### The piano through jobs, for the thread benchmark only (ADR-0003 4.3, 9.1) — on `m3/piano-jobs`
+### The piano through jobs, for the thread benchmark only (ADR-0003 4.3, 9.1) — on `m3/piano-jobs` (PR #74)
 
 What the real piano costs on 1 to 8 threads. Until now only stand-ins could say (P3.6's 14.3 us a sample at four threads
 is a scene without sub-stepped keys). Your order of 2026-12-22 puts P1.2 to P1.4 before the piano runs on the parallel
