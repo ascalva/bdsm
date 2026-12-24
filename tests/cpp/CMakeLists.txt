@@ -334,6 +334,12 @@ if(PM_PYTHON3)
     pm_add_mutant(${m} test_live_set.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
+  # The quiet keys' (cluster_quiet.hpp): M27a, a certificate that forgets the jumps to come, M27b, a contact's
+  # floor not looked at, and M28, a relation formed ahead that stands over a damper's commit, built from
+  # test_quiet_keys.cpp, whose cases tagged with their names must fail on them (scripts/mutants/run.sh).
+  foreach(m M27a M27b M28)
+    pm_add_mutant(${m} test_quiet_keys.cpp)
+  endforeach()
   # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/pm/pools/block_pool.hpp, built
   # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
   foreach(m W1 W2 W3a W3b W4 W5 W6a W6b)
@@ -588,6 +594,10 @@ pm_add_test(test_substep_review test_substep_review.cpp)
 pm_add_test(test_substep_dampers test_substep_dampers.cpp)
 pm_add_test(test_substep_contract test_substep_contract.cpp)
 pm_add_test(test_substep_idle test_substep_idle.cpp)
+# The short path of a sub-stepped key that nothing touches (junctions/cluster_quiet.hpp, substep_quiet.hpp):
+# its pass against the idle passes, one key beside its double, its certificate beside the predicate. (Whole
+# pianos of random keys, on against off, are test_live_set's.)
+pm_add_test(test_quiet_keys test_quiet_keys.cpp)
 # The configuration-sequence fuzz of sub-stepped groups: the discovered tests run 150 sequences and
 # 100 with the fast clusters numbered anew (PM_SUBSTEP_FUZZ_SEQUENCES), the regression seeds, and 100
 # with the hosts stepped in jobs on the test pool's threads (the P3 plan, P3.6: the tsan label, RUN_SERIAL,
@@ -613,6 +623,8 @@ pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 pm_add_test(test_piano test_piano.cpp)
+# And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
+pm_add_test(test_piano_sleep test_piano_sleep.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)
 pm_add_test(test_dampers test_dampers.cpp)
 pm_add_test(test_dampers_rt test_dampers_rt.cpp)
@@ -656,6 +668,11 @@ pm_test_executable(test_t21_reference t21/test_t21_reference.cpp)
 catch_discover_tests(test_t21_reference DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 3000)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
+# A cluster set to rest (Cluster::rest()) beside one that never moved: T4's random clusters, T21's records.
+pm_test_executable(test_cluster_rest test_cluster_rest.cpp)
+catch_discover_tests(test_cluster_rest DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1200)
+target_include_directories(test_cluster_rest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_cluster_rest PRIVATE pm_rt_probe)
 # The live set (cluster_live.hpp; ADR-0003 4.4 and 7.4's "P2 on/off" and "Active lists"): a step without its
 # resting hammers against one over everything, in lockstep, on T21's library and on random scenes made for it,
 # by the serial step and as jobs; and its certificates' bound on strings shaken as hard as it allows. The

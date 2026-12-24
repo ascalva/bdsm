@@ -1,0 +1,11 @@
+--- a/core/include/pm/junctions/cluster_quiet.hpp
++++ b/core/include/pm/junctions/cluster_quiet.hpp
+@@ -765,7 +765,7 @@
+ void Cluster<T>::quiet_floors(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+   const Cluster<T>& f = *g.fast_;
+   for (int c = 0; c < g.n_con_; ++c)
+-    if (!(f.contacts_[static_cast<std::size_t>(c)].d <= g.floor_[c])) g.quiet_wake_ = true;
++    if (!(f.contacts_[static_cast<std::size_t>(c)].d <= g.floor_[c])) g.quiet_wake_ = false;  // M27b: a floor not looked at
+ }
+ 
+ // ===========================================================================================================

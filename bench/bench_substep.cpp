@@ -4,8 +4,8 @@
 //
 // BM_SubsteppedKey/K/mode: the C7 key (MIDI 96, the table's unison 3) on the M2 lumped
 //   board at 48 kHz, K = 0 the host rate (ADR-0001's step) or K sub-steps (ADR-0002 6.2).
-//   mode 0, idle: no contact can close (the collapsed map, 6.6); one iteration = one 48-sample
-//     block, core_share_48k = 48000 * time / 48.
+//   mode 0, idle: no contact can close (a sub-stepped key's short path, pm/junctions/cluster_quiet.hpp);
+//     one iteration = one 48-sample block, core_share_48k = 48000 * time / 48.
 //   mode 1, strike window: an ff throw (velocity 127) and the next 192 samples (the approach, the
 //     contact of about 52 host samples, the release); one iteration = one window,
 //     ns_per_sample = time / 192.
@@ -31,7 +31,8 @@
 //   host rate (K = 0) or sub-stepped (ADR-0002 Q3 on step A6: the collapsed coupled map).
 //   mode 0, idle with the dampers engaged: a note struck lifted, caught, then the dampers down;
 //     one iteration = one 48-sample block, ns_per_key_step = time / 48.
-//   mode 1, idle with the dampers lifted (the per-mode map, A6's path).
+//   mode 1, idle with the dampers lifted (the per-mode map). Both by the short path of a key that nothing
+//     touches.
 //   mode 2, the strike window with the damper resting on the strings (the coupled runs): an ff
 //     throw and the next 192 samples; ns_per_key_step = time / 192.
 //   mode 3, a lift's commit: one host update committing the key's 6 strings at c = 0 (a frame
@@ -53,7 +54,10 @@
 //   or its loop through with_modes, and recompute_flows' strided form), which only the tests built
 //   before. engaged 1: the damper resting on every string (the dashpot's fused pass); 0: lifted (the
 //   per-mode map). One iteration = one 48-sample block, ns_per_key_step = time / 48; idle_share =
-//   the group's idle host steps per host step (1: every step idle).
+//   the group's idle host steps per host step (1: every step idle). The live set is off, and with it the
+//   short path, so that this times the idle path of a key whose certificate has ended.
+// BM_SubstepQuietLayout/layout/engaged: the same key by the short path (cluster_quiet.hpp), as it runs
+//   whenever nothing touches it; quiet_share = the blocks after which the group was quiet, per block.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -323,8 +327,9 @@ struct IdleGroup {
   }
 };
 
-// BM_SubstepIdleLayout: the A6 group's idle host step (the header comment).
-void BM_SubstepIdleLayout(benchmark::State& state) {
+// BM_SubstepIdleLayout and BM_SubstepQuietLayout: the A6 group's idle host step, by the idle path and by a
+// quiet key's short one (the header comment).
+void idle_steps(benchmark::State& state, bool quiet) {
   pm::DenormalGuard guard;
   pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
   spec.substeps = 2;
@@ -334,18 +339,26 @@ void BM_SubstepIdleLayout(benchmark::State& state) {
     state.SkipWithError("the group did not build");
     return;
   }
+  using LiveSet = pm::Cluster<S>::LiveSet;
+  g->host.set_live_set(quiet ? LiveSet::on : LiveSet::off);
   const std::uint64_t idle0 = g->group.idle_steps();
   std::uint64_t steps = 0;
+  std::uint64_t quiet_blocks = 0;
   for (auto _ : state) {
     for (int t = 0; t < 48; ++t) g->host.step();
     steps += 48;
+    quiet_blocks += g->group.quiet() ? 1 : 0;
     benchmark::DoNotOptimize(g->board.velocity(0));
   }
   state.counters["ns_per_key_step"] = per_sample(state, 48.0 * 1e-9);
-  state.counters["idle_share"] =
-      steps > 0 ? static_cast<double>(g->group.idle_steps() - idle0) / static_cast<double>(steps) : 0.0;
+  const double n = steps > 0 ? static_cast<double>(steps) : 1.0;
+  state.counters["idle_share"] = static_cast<double>(g->group.idle_steps() - idle0) / n;
+  if (quiet) state.counters["quiet_share"] = 48.0 * static_cast<double>(quiet_blocks) / n;
   if (!g->host.prepared()) state.SkipWithError("the host is not prepared");
 }
+void BM_SubstepIdleLayout(benchmark::State& state) { idle_steps(state, false); }
+void BM_SubstepQuietLayout(benchmark::State& state) { idle_steps(state, true); }
 BENCHMARK(BM_SubstepIdleLayout)->ArgsProduct({{0, 1}, {0, 1}})->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_SubstepQuietLayout)->ArgsProduct({{0, 1}, {0, 1}})->Unit(benchmark::kNanosecond);
 
 }  // namespace

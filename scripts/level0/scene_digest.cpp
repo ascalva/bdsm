@@ -275,6 +275,16 @@ struct When {
 };
 
 class Hasher {
+  /// R0^(K) of group string s at the last host step: SubstepGroup::relation where the tree has it (a quiet
+  /// key's slow record may hold the coming step's), else the slow record's.
+  template <class G>
+  static double relation_of(const G& g, int s) {
+    if constexpr (requires { g.relation(s); })
+      return g.relation(s);
+    else
+      return g.string(s).slow.R0;
+  }
+
  public:
   explicit Hasher(Digest& d) : d_(d) {}
 
@@ -574,7 +584,7 @@ class Hasher {
       d_.add_int(st.dport);
       d_.add_bool(st.engaged);
       d_.add_bool(st.stale);
-      d_.add_bool(st.cached);
+      d_.add_bool(st.cached && st.engaged);  // without a running dashpot a quiet key keeps the sums, too
       d_.add(st.vhat);
       d_.add(st.vhat_prev);
       d_.add(st.vrun);
@@ -582,7 +592,7 @@ class Hasher {
       d_.add(st.e_rel);
       d_.add(st.flowb0);
       d_.add(st.eacc);
-      d_.add(st.xnext);
+      d_.add(st.cached && st.engaged ? st.xnext : 0.0);
       d_.add_int(static_cast<long long>(st.edits));
       d_.add_int(static_cast<long long>(st.coeffs));
       d_.label("slow");
@@ -592,7 +602,7 @@ class Hasher {
       d_.add(st.slow.schur_mass);
       d_.add(st.slow.residual_mass);
       d_.add(st.slow.Z);
-      d_.add(st.slow.R0);
+      d_.add(relation_of(g, s));
       d_.add(st.slow.u_b);
       d_.add(st.slow.v_b);
       d_.add(st.slow.v_b_now);
@@ -666,7 +676,7 @@ class Hasher {
       d_.add(rc.d0);
       d_.add(rc.F_prev);
       d_.add(rc.F_prev2);
-      d_.add(rc.rate0);
+      d_.add(g.last_active() ? rc.rate0 : 0.0);  // the predicate's, which a quiet key does not ask
       d_.add_int(rc.n_str);
       for (int t = 0; t < rc.n_str && t < pm::SubstepContact::kMaxTerms; ++t) {
         d_.add_int(rc.str[t]);

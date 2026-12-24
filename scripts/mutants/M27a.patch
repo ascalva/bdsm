@@ -1,0 +1,11 @@
+--- a/core/include/pm/junctions/cluster_quiet.hpp
++++ b/core/include/pm/junctions/cluster_quiet.hpp
+@@ -328,7 +328,7 @@
+     flow[k] = std::fmax(std::fmax(3.0 * most, std::fabs(2.0 * st.vhat - st.vhat_prev)),
+                         2.0 * most + std::fabs(st.vhat));
+     y[k] = std::sqrt(2.0 * b.energy()) + kLiveTiny + jump * (first + repeated) + drag[k] * flow[k];
+-    grow[k] = w * std::fmax(jump, drag[k] / kLiveFlowShare);
++    grow[k] = 0.0 * w;  // M27a: a certificate that forgets the jumps to come
+     if (!(y[k] <= kQuietPlain && grow[k] <= kQuietPlain)) return false;  // no state may overflow meanwhile
+   }
+   // 2. Per contact: the predicate's rate with that y, the hammer's flow in it, against what its gap allows.

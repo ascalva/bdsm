@@ -144,6 +144,9 @@ const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
   if (!gain_ok(spec.case_gain)) return "case_gain";
   if (!gain_ok(spec.mic_gain_per_pa)) return "mic_gain_per_pa";
   if (!gain_ok(spec.output_gain)) return "output_gain";
+  if (!(std::isfinite(spec.sleep_bound_dbfs) && spec.sleep_bound_dbfs <= 0.0)) return "sleep_bound_dbfs";
+  if (!(spec.sleep_hold_s >= PianoSpec::kMinSleepHoldS && spec.sleep_hold_s <= PianoSpec::kMaxSleepHoldS))
+    return "sleep_hold_s";
   return nullptr;
 }
 

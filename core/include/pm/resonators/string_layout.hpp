@@ -230,12 +230,13 @@
 // R0 onto its host after its free terms (a Cluster's fold unit). No asleep mask: a Cluster passes
 // none.
 //
-// String sleep: built here, not yet used. Both run kernels take a per-segment `asleep` mask
+// String sleep: built here, not used. Both run kernels take a per-segment `asleep` mask
 // (nullable) and treat a flagged segment exactly as ModalBank treats a sleeping bank: no mode work
 // and zero free flows, and a nonzero effort wakes it (the mask's byte cleared, the bank woken) and
-// runs the step from its state at rest. No Cluster passes a mask yet: string sleep (ADR-0002 3,
-// its step A4) is not built, Cluster::prepare() locks every string bank's sleep, and run_free and
-// run_apply pass nullptr; the tests drive the mask directly.
+// runs the step from its state at rest. No Cluster passes a mask: a piano sleeps as a whole
+// (assemblies/piano.hpp), so sleep string by string (ADR-0002 3.3 to 3.9) is not built,
+// Cluster::prepare() locks every string bank's sleep, and run_free and run_apply pass nullptr; the
+// tests drive the mask directly.
 //
 // Not here: the bank's model and phases (modal_bank.hpp); the kernels' lanes, signs, padding and
 // addressing (mode_kernels.hpp); the hybrid relation and the dashpot's elimination (cb_string.hpp);
