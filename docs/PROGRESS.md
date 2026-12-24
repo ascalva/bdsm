@@ -379,6 +379,30 @@ of M4. Its loss law comes first and by itself, in M3's table of strings.
 move along themselves, at the end of M4, right after ADR-0006's force. Cymbals (M8) and drumheads (M7) take the
 same method.
 
+### ADR-0011 (accepted 2026-12-24): hammer and action
+
+[docs/adr/0011-hammer-and-action.md](adr/0011-hammer-and-action.md): how hard the hammers are, how much they keep of a blow, and what is worth
+modelling of the shank and the action. Approved by the owner on 2026-12-24 (question 1) and under the owner's permission of 2026-12-23 for
+minor changes (questions 2 to 5). Documents only: no code; ctest and pytest have nothing to say about them. Checked by independent readers
+in three rounds. Evidence: `artifacts/adr0011/` (gitignored), with an `INDEX.md`. Measured on two recorded grands, note by note (Steinway B,
+University of Iowa Musical Instrument Samples; Yamaha C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0).
+
+- **One curve for the whole hammer (question 1),** shared by the key's strings: A0 50 N at 1 mm, C2 80, C3 100, C4 175, C5 350, C6 900, F#6
+  2,500, C7 5,000, C8 15,000, straight in the logarithm; the loss 0.8 s/m instead of 0.1; no exponent under 2.5. Up to F#6 it lies midway
+  between the two pianos, above that under both. Until now every string of a key had the table's whole force, so the hammer jumped by 2 at the
+  first pair and by 1.5 at the first triple. The curve goes into M3's table with the checked constants of the strings.
+- **What one hears:** the Prelude in C 1.3 dB less between 1 and 2 kHz and 2.7 between 2 and 4; the eight lowest notes brighter; struck
+  softly, C7 8 dB louder and G7 17. C4's hammer stays 2.7 ms at the softest blow and 1.8 at the hardest.
+- **Voicing (M4):** `hammer_hardness` 0.4 to 2.5, one factor read at each strike. 0.6 is the recorded Steinway's force, 1.6 the Yamaha's. At
+  1 the force lies midway between them, not yet the sound: that waits for the full board and its microphones.
+- **The knock (M4):** the key lands 12 ms later than the throw for every halving of the hammer's speed below 2 m/s, at most 20. On C7 the
+  fundamental now stands 12 to 13 dB further above the knock than on the recorded Yamaha, the same at both loudnesses: a way for the knock
+  through the frame is missing (ADR-0010).
+- **Not now:** a felt that remembers (Stulov's law, worked out with exact energy) and the shank's three bending modes wait for M10's
+  recordings. No control lets touch change the tone: at the same hammer speed the shank changes a soft note by 0.1 dB at most.
+- **DESIGN.md amended** with its section 10: the hammer's two items, una corda, key bottoming, dynamics, touch, the rows of M3, M4 and M10,
+  and two new tests, T33 and T34. ADR-0001 carries a dated note.
+
 ### ADR-0006 amended (2026-12-23): what a string loses, and the bare ends of wound strings
 
 Two sections of [docs/adr/0006-piano-strings.md](adr/0006-piano-strings.md) after two recorded grands had been measured (Steinway B,

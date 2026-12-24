@@ -218,11 +218,12 @@ The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, 
 
 **Hammer**
 
-- Mass from a per-key hammer-weight table (about 11 g in the bass to 4-5 g in the treble; refined in calibration) plus Hunt-Crossley felt: exponent 2.2-3.5, stiffness rising toward the treble.
+- Mass per key from a table (11 g at A0 to 4.5 g at C8). Hunt-Crossley felt: exponent 2.5 up to E3, then rising to 3.5 at C8; loss 0.8 s/m; the whole hammer's force at 1 mm A0 50 N, C2 80, C3 100, C4 175, C5 350, C6 900, F#6 2,500, C7 5,000, C8 15,000, straight in the logarithm between them, shared by the key's strings. Up to F#6 the curve lies midway between a recorded Steinway B and a recorded Yamaha C5; above, it is lower than both, held by the contact time measured at C7 of a third piano. Each key deviates from it a little and for good (1% rms in mass, 5% in force, 0.3 mm in the place struck). M10 fits this law and a felt with a memory, F = Q0 (u^p + alpha d(u^p)/dt), to more recordings and keeps the one that leaves less over (ADR-0011).
+- Voicing (`hammer_hardness`, 0.4 to 2.5, 1 by default): one factor on the force of all felts, or of one key's, read at each strike. 0.6 is the recorded Steinway, 1.6 the Yamaha. The numbers of small steps are the most that any of five voicings over this range asks for (ADR-0011).
 - Strike position per key, with a user offset. By default about 1/8.5 of L in the bass, 1/8.6 at C4, and nearer the end in the treble, to 1/16 at C8 (decided 2026-12-23: at exactly 1/8 on every key, partials 8, 16 and 24 of every note are missing).
 - Velocity to hammer speed: v = v\_min (v\_max / v\_min)^(vel / 127), default 0.5-6 m/s, user touch curve, CC88 high-resolution velocity.
 - The hammer stays in contact until it rebounds by itself; there is no fixed pulse shape.
-- Una corda (CC67): the hammer misses one string of each pair or triple and strikes a softer felt region (lower k).
+- Una corda (CC67): the hammer misses one string of each pair or triple and strikes a softer felt region (lower k); the strings it still strikes keep their share of the force (ADR-0011).
 
 **Dampers and pedals**
 
@@ -243,7 +244,7 @@ The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, 
 **Case and action noise**
 
 - A small modal case resonator (rim, keybed, frame; 50-100 modes) couples to the board at the rim.
-- Key bottoming, hammer return and pedal mechanics are Hunt-Crossley impacts into the case, scaled by velocity. They are physics, not samples.
+- Key bottoming, hammer return and pedal mechanics are Hunt-Crossley impacts into the case, scaled by velocity. They are physics, not samples. The key lands later than the hammer is thrown by 12 ms log2(2 m/s / v), at least 0 and at most 20 ms (ADR-0011).
 
 **Lid and mics**
 
@@ -457,7 +458,7 @@ Velocity sets one physical input (hammer or stick speed, or blowing pressure); t
 
 | Family | Nonlinearity | What you hear |
 | --- | --- | --- |
-| Piano | felt stiffens under compression (Hunt-Crossley, exponent 2.2-3.5) | shorter contact (about 4 ms pp to 2 ms ff near C4), brighter |
+| Piano | felt stiffens under compression (Hunt-Crossley, exponent 2.5-3.5) | shorter contact (about 2.7 ms pp to 1.8 ms ff near C4), brighter |
 | Piano | hammer and string interact; no scaled pulse | natural rebound and restrikes |
 | Strings, membranes | tension modulation | ff starts sharp and settles; tom and kick glides |
 | Preparations, snare wires, hi-hat | gap contacts | buzz and rattle only above a threshold |
@@ -468,7 +469,7 @@ Velocity sets one physical input (hammer or stick speed, or blowing pressure); t
 | Case and action | impact noise | louder key thump at ff |
 
 - Resonator mode drives the same nonlinearities, so a loud sidechain changes character, not just level.
-- Optional second piano touch control: struck versus pressed keys change only the finger-on-key noise, because the hammer is in free flight at impact.
+- Optional second piano touch control: struck versus pressed keys change only the finger-on-key noise, because the hammer is in free flight at impact, and what bending its shank still has changes the tone little: nothing in a soft note, single partials by up to 3 dB in a very hard one (ADR-0011).
 - Acceptance: T8 (Testing).
 
 ## Control: parameters, modulation, MIDI
@@ -616,6 +617,8 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T30 | First arrival | the pull along reaches the bridge before the wave across by the rod's lead, within 0.1 ms, on A0, C2 and C4 (ADR-0009) |
 | T31 | Microphone stage | ADR-0007 section 9: the stage against the direct sum of exact responses, the FFT, patterns, proximity and kinds, the strings' own sound, the first sound to the sample, changes of pattern, place and lid under a held chord without a click, the pair outputs, threads, the solver of the air and its energy balance, cost |
 | T32 | The instrument's air | ADR-0008 section 9: the solver against the shut box's closed form, folded tables against board and air together, the measured kettledrum, the air joint's energy with and without losses, the tones of drums and guitar, the lid and a hole that change while they ring, the audit, threads |
+| T33 | The hammers' voicing | a change while a key sounds leaves its sound as it was, bit for bit; the next strike is, bit for bit, that of an engine whose table had the changed force; one soft and one loud note on each of seven keys, for blocks of 1 to 1,024 samples (ADR-0011) |
+| T34 | The key's knock | C4 at 0.5, 1, 2 and 4 m/s: the knock begins 20, 12, 0 and 0 ms after the throw, to the sample and for blocks of 1 to 1,024 samples; let go before, there is none; struck again before, it comes with the new throw; a new plan in between changes nothing (ADR-0011) |
 
 ## Milestones
 
@@ -626,15 +629,15 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M0 Scaffold | repo, CMake presets, CI matrix (macOS arm64 and x86\_64, Windows MSVC, Linux clang and gcc), formatting and linting, sanitizer and RealtimeSanitizer jobs, Cortex-M7 compile job, uv environment, empty pybind11 module, render CLI skeleton, Catch2, pytest and Google Benchmark wired | all CI jobs green; `pmrender` writes a silent WAV; ADR-0001 merged |
 | M1 Modal core | ModalBank (pole-matched bilinear), Port (flow\_free, Y0, apply, energy), rigid and spring-damper junctions, Craig-Bampton boundary port, energy audit harness, sleep and wake | T1, T2, T4, T5 pass; modes per sample per core published in PROGRESS.md |
 | M2 Contact and first string | Hunt-Crossley contact (discrete gradient plus Newton), hammer exciter, stiff string with two polarizations, one bridge segment on a lumped board, telemetry taps, analysis tools | T3, T6, T7 pass, and T8 on a single string; velocity-ladder renders and spectrograms in artifacts/ |
-| M3 Piano v0 | 88 keys with unisons, dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in, the strings coupled at their landing points, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the strings in blocks of 16 samples (ADR-0017), the live board (ADR-0012), the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
-| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, the strings of ADR-0006, strings that move along themselves (ADR-0009); the microphone stage (ADR-0007): eight microphones, eight kinds, listed places, four lid states, the strings' own sound, four pair outputs; a board table for each lid state (ADR-0008) | T10 and T31 pass; ADR-0006's and ADR-0009's tests pass; tension automation in Live without clicks |
+| M3 Piano v0 | 88 keys with unisons, dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in, the strings coupled at their landing points, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the strings in blocks of 16 samples (ADR-0017), the live board (ADR-0012), the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer, the hammers' curve (ADR-0011) | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
+| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, the strings of ADR-0006, strings that move along themselves (ADR-0009); the microphone stage (ADR-0007): eight microphones, eight kinds, listed places, four lid states, the strings' own sound, four pair outputs; a board table for each lid state (ADR-0008); the hammers' voicing, the knock's timing (ADR-0011) | T10 and T31 pass; ADR-0006's, ADR-0009's and ADR-0011's tests pass; tension automation in Live without clicks |
 | M4b Free placement | the solver of the air in the builder: a mic anywhere, any lid angle, wide diaphragms (ADR-0007) | T31 passes for a new place and a new lid angle |
 | M5 Resonator mode | piano injection modes, PM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
 | M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |
 | M7 Percussion v0 | membranes, air banks and the air joint (ADR-0008), tension modulation, sticks, beaters and hands, snare wires, hi-hat, linear cymbal fallback, kit air, mic matrix, PM Kit target, GM map, MPE | T13, T14, T15 pass |
 | M8 Cymbal spike | nonlinear modal core and high-frequency wash, compared blind against the fallback | T16 passes, or an ADR keeps the fallback |
 | M9 Winds | in the order of ADR-0019 section 9: the bore with openings that move, a clarinet to the end, saxophone, French horn (valves, the hand in the bell, loud air), trombone and trumpet, flute and recorder; PM Winds target. After it: oboe and bassoon, the organ, the voice pool | T17 passes, with W1 to W14 |
-| M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; the mics' filters for the FEM body and case; calibration pipeline | calibrated piano meets the targets its ADR sets |
+| M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; the mics' filters for the FEM body and case; calibration pipeline; the shank's three bending modes; felt, mass, loss and memory fitted to recordings; one note with two touches (ADR-0011) | calibrated piano meets the targets its ADR sets |
 | M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
 
 ## Repo layout, conventions and CI

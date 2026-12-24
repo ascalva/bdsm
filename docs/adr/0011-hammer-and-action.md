@@ -1,11 +1,12 @@
 # ADR-0011: Hammer and action
 
-- Status: proposed (2026-12-23). Q1, the choice by ear, is open; Q2 to Q5 are decided (12). Nothing here is built.
+- Status: accepted (2026-12-24), all five questions as recommended (12). The curve and its loss go into milestone 3's table of hammers now;
+  the rest is not built.
 - Decides: how hard the hammers' felts are until milestone 10 calibrates them, how much energy they keep, and what the control for their
   voicing does; that the law by which felt pushes back stays as it is until then, and which law is tried against it there; and which parts of
   the shank and the action are worth modelling.
-- Needs your approval because the hammers are heard in every note, and because of DESIGN.md's text (10). The curve and its loss (Q1) are your
-  choice by ear, question 33 of 23 December 2026. It is open.
+- It needed your approval because the hammers are heard in every note, and because of DESIGN.md's text (10). The curve and its loss (Q1) were
+  question 33 of 23 December 2026.
 - Builds on ADR-0001 (contacts, and what the force at 1 mm means), ADR-0002 (keys with small steps), ADR-0006 (the correction of the blow; the
   rise of a loud string's pitch) and ADR-0014 (what a control changes at the next strike).
 - Evidence: `artifacts/adr0011/`, which is not in the repository; its `INDEX.md` says which script makes which number. Unless something else
@@ -24,7 +25,7 @@ key. So at F1, where a key gets its second string, the hammer is suddenly twice 
 it is half as hard again. And from F#6 up ours are far too soft: on both recorded pianos the top hammers leave the string sooner. That is why
 our highest notes all but vanish when they are played softly.
 
-**I propose one smooth curve for the whole hammer.** Up to F#6 its force lies midway between the two grands', above that it stays under both.
+**From now on one smooth curve holds for the whole hammer.** Up to F#6 its force lies midway between the two grands', above that it stays under both.
 The strings of a key share its force. And more of a blow stays in the felt: up to C7 8 to 29% of its energy, instead of 1 to 12. Both pianos
 ask for that, and so do contact times that were measured on a third.
 
@@ -52,14 +53,14 @@ starts, and a trial on notes of our own found them within 9%. But two pianos are
 than "at least this hard". And the loudest notes in both sets are no fortissimo: their hammers flew at 2.1 to 2.4 m/s on average. What a felt
 does at 5 m/s no recording has shown yet.
 
-**One question for your ear,** still open, explained in section 12 with the others:
+**One question was yours to decide,** explained in section 12 with the others:
 
-| | Question | I recommend |
+| | Question | Your answer, 2026-12-24 |
 | --- | --- | --- |
-| Q1 | Shall the hammers follow the new curve, and lose more? You choose by ear, as question 33 of 23 December 2026 | Yes |
+| Q1 | Shall the hammers follow the new curve, and lose more? | Yes |
 
-**Smaller ones,** also in section 12, are decided as I recommended: today's law until milestone 10 (Q2), the knock later in soft notes (Q3),
-the shank's bending at milestone 10 and no control that lets touch change the tone (Q4), the text for DESIGN.md once Q1 is answered (Q5).
+**Smaller ones,** also in section 12, were decided as I recommended: today's law until milestone 10 (Q2), the knock later in soft notes (Q3),
+the shank's bending at milestone 10 and no control that lets touch change the tone (Q4), the text for DESIGN.md (Q5).
 
 ## 2. What two recorded pianos say
 
@@ -378,7 +379,7 @@ What remains of the action is timing and noise.
   gravity slows it over that distance: for 3 mm and 0.5 m/s by 12% of its speed, for 1 mm by 4%, at 1 m/s by a quarter of that. It is
   contained in what "hammer speed" means at the string, so nothing has to be modelled.
 - **Key bottom.** The key hits its stop when the hammer hits the string at mezzo forte, a little before it at forte, and after it at piano, by
-  up to about 20 ms (KTH). In the engine the knock always comes with the hammer's throw. I propose a simple rule with these three facts: the
+  up to about 20 ms (KTH). In the engine the knock always comes with the hammer's throw. A simple rule has these three facts: the
   knock comes later than the throw by 12 ms for every halving of the hammer's speed below 2 m/s, and by 20 ms at most. The slope is my choice;
   KTH's figure shows a smooth change without giving a formula. The few milliseconds before the string in loud notes are left out, because the
   hammer would have to wait for them, and with it every loud note you play. If the key is struck again before a late knock has come, the knock
@@ -423,7 +424,9 @@ stored references that have today's hammer in them. All three are taken anew, on
 What the last test in the table looks at is the energy that comes back. The energy lost is nearly all of it, so an error in the memory would
 hardly show there.
 
-## 10. The text to approve
+## 10. The text for DESIGN.md
+
+Approved on 2026-12-24; DESIGN.md has it since this ADR was merged.
 
 **DESIGN.md, "Hammer".** The first item becomes two:
 
@@ -453,7 +456,7 @@ little: nothing in a soft note, single partials by up to 3 dB in a very hard one
 and is done when this ADR's tests pass too; M10's row adds "the shank's three bending modes; felt, mass, loss and memory fitted to recordings;
 one note with two touches (ADR-0011)". **Tests:** section 9's two new rows with the next free numbers.
 
-The curve and its loss are data. They can go into milestone 3's table at once, each string's share worked out when the table is made, and no
+The curve and its loss are data. They go into milestone 3's table at once, each string's share worked out when the table is made, and no
 code changes. The engine's solver takes them as it is: in 8,000 keys drawn at random, with the voicing from 0.4 to 2.5 and in half of them the
 loss from 0.1 to 3 s/m and the force up to ten times larger or smaller, struck up to four times at up to 100 m/s and at sample rates from 11
 to 96 kHz, every step settled, and the energy balanced to $7\cdot10^{-12}$. Every reference render changes with them once, the table of small
@@ -475,10 +478,11 @@ In `artifacts/adr0011/`, all dry:
 
 ## 12. The questions
 
-Q1 is open. Q2 to Q5 were answered with (a) on 2026-12-23, approved under the owner's permission of that day for minor changes.
+You answered Q1 with (a) on 2026-12-24. Q2 to Q5 were answered with (a) on 2026-12-23, approved under the owner's permission of that day for
+minor changes.
 
-**Q1. Shall the hammers follow the new curve, and lose more?** You choose this one by ear. It is question 33 of 23 December 2026, asked with
-the whole piano on a Steinway B's strings beside both recorded grands, and it is open. (a) Yes, *recommended*. The curve follows two recorded
+**Q1. Shall the hammers follow the new curve, and lose more?** Asked as question 33 of 23 December 2026, with the whole piano on a Steinway
+B's strings beside both recorded grands. (a) Yes, *recommended*. The curve follows two recorded
 grands and fits the contact times of a third, it takes the two steps out of the row of hammers, and it lets the top octave speak. The voicing
 starts at 1, where the force, not yet the sound, lies midway between the two pianos (2.4). (b) No, the hammers stay as they are.
 
