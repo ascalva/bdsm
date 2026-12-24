@@ -153,6 +153,9 @@ system with such contacts, a bowed string under a finger say, stands outside in 
 holding and slipping. Several friction contacts in one system, the wires of a brush or a wide bow, cannot all stand
 outside. They take turns, round and round as in section 6; whether that comes to rest, M7 and M9 have to show.
 
+**Amended 2026-12-23 by ADR-0019 (not built yet).** For the winds the pads' slits are solved inside, for each drop of
+pressure that the valve tries (ADR-0019, A.1).
+
 ## 3. Numbers that change at every sample
 
 A port promises today that a force moves it equally far in every sample until the next *control tick* (every 32
@@ -187,6 +190,9 @@ On a drum head with all its 3700 to 7000 modes one finger takes 30 to 56 thousan
 sample's time on one core. A brush of twenty wires there is a case for rendering.
 
 Contacts that stay where they are keep today's sum, and their ports keep today's promise.
+
+**Amended 2026-12-23 by ADR-0019 (not built yet).** A wind voice has up to some 30 ports. The modes of its tube are
+those with every opening shut, and only the openings' numbers move.
 
 ## 4. Sound that takes its time
 
@@ -299,6 +305,9 @@ pitch of the fit, 0.5 to 0.7 from there to 50 cents above it, 1.5 at 25 cents be
 cents it is 1.3 dB upward and 3.3 downward, by 400 cents 5 and 10 (`broad_retune.txt`). So one fit serves its own
 pitch and the 50 cents above it. Every other voice gets a fit of its own when the plan is made. A bend takes the
 levels along: they stay passive, and the top octave is off by that much while it lasts.
+
+**Amended 2026-12-23 by ADR-0019 (not built yet).** A bore has one body of modes for every fingering, and its openings
+are ports. The resistance and the inertance beside the levels are then small tables between the ports.
 
 ## 6. Hundreds of contacts
 
@@ -459,6 +468,11 @@ change must have no more failed iterations than the computation it replaces, as 
 | Skins and cymbals that fall silent mode by mode | the high modes of a head sleep first; the decision comes from the state, so it is the same for any number of threads | M7 |
 | A kit's microphones | near fields, a real delay per path, sums in a fixed order | M7, ADR-0007 |
 
+**Amended 2026-12-23 by ADR-0019 (not built yet).** For the winds: about 100 modes for a clarinet, 250 for two metres
+of trombone tube and 470 for a French horn in F, each with eight relaxations for the walls. Two small steps a sample
+are enough for a beating reed, four when rendering (ADR-0019, 2.4), where this ADR expected 4 to 8. The steepening of
+loud brass is no spike any more: ADR-0019, section 5, computes it in the tube's own modes.
+
 ## 9. For the parallel engine
 
 - **Several systems in one job** exist since your decision of 2026-12-14 (ADR-0003, amendment). A kit is 7 to 12 of
@@ -473,6 +487,10 @@ change must have no more failed iterations than the computation it replaces, as 
   that no one writes meanwhile, and each writes only its own. Forces are never added up by thread.
 - **Energy.** New entries in the audit's fixed order: the loss of each law, the hand's work of a wandering contact,
   the work of a neighbour's sound, a mode's booked change at every sample.
+
+**Amended 2026-12-23 by ADR-0019 (not built yet).** A block of 32 samples takes a clarinet 40 to 90 µs, and the audio
+thread can step in for it. A loud brass voice takes 210 to 480, and nobody steps in; if its thread comes late, the
+block is late.
 
 ## 10. Tests
 
