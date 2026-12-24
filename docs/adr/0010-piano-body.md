@@ -16,11 +16,13 @@
 ## 1. In one page
 
 **Two grands.** There will be two grands to choose from; you decided that on 23 December 2026. The first is a Steinway
-B, the second a concert grand. The B gets its own strings now. Its soundboard stays, for the time being, the plate you
-chose by ear (ADR-0012, question 6): a rectangle, calculated by a formula, with one factor on its stiffness that
-stands for the ribs, the curved rim and the bass bridge as well as one number can. The concert grand is the subject of
-this ADR. Its soundboard is *computed* from the shape, the ribs, the bridges and the wood of a real one. So its own
-resonances decide which notes sing and which fall fast, as on every real piano.
+B, the second a concert grand. In scenes and in the plug-in they have neutral names after their length in centimeters,
+`grand_211` and `grand_274`; the makers are named only where a number comes from them. The B gets its own strings now.
+Its soundboard stays, for the time being, the plate you chose by ear (ADR-0012, question 6): a rectangle, calculated
+by a formula, with one factor on its stiffness that stands for the ribs, the curved rim and the bass bridge as well as
+one number can. The concert grand is the subject of this ADR. Its soundboard is *computed* from the shape, the ribs,
+the bridges and the wood of a real one. So its own resonances decide which notes sing and which fall fast, as on every
+real piano.
 
 **What the concert grand is made of:**
 
@@ -59,6 +61,7 @@ then loads a table, as it loads today's.
 | | Computed | Measured on the same instrument |
 | --- | --- | --- |
 | The first three resonances of the board in its rim, without strings | 59, 87 and 124 Hz | 56 to 59, 80 to 84 and 114 to 120 Hz |
+| The next four, to which nothing was fitted | 147, 170, 206 and 234 Hz | 151, 174, 211 and 246 Hz |
 | The same with the strings holding the bridge | 72, 98 and 136 Hz | 74 to 76, 98 to 106 and 136 to 149 Hz |
 | How much force it takes to move the bridge at B3, below and above 1 kHz | 2,200 and 2,100 kg/s | 2,300 and 1,900 kg/s |
 | The same at F2 | 1,300 and 2,400 kg/s | 1,300 and 2,100 kg/s |
@@ -83,9 +86,9 @@ than the four fast cores that ADR-0012 gives it on your Mac (section 5).
 | 2 | A computed board for the Steinway B too? Not all of its sizes are published. The bridge follows from its strings; the rest can be scaled from the concert grand | Yes, right after the concert grand: half a day's work and a night of computing (estimates). It would be the right kind of board, though not that very piano's; and being smaller, it should also play live |
 | 3 | At 96 kHz, may the computed board's modes end at 21.6 kHz, as at 48? You approved modes up to 43.2 kHz there (ADR-0004) | Yes |
 
-Two smaller questions stand there too. They change nothing that you would hear: with which tools (our own elements, so
-no new dependency), and where the large tables come from. And one thing needs no decision now: which measurements you
-could make or find (section 8).
+Two smaller questions, which change nothing that you would hear, were settled on 23 December under your permission for
+minor changes: the tools are our own elements, so there is no new dependency, and the large tables are computed on
+your Mac. And one thing needs no decision now: which measurements you could make or find (section 8).
 
 ## 2. What the body does, and what has to be calculated
 
@@ -523,7 +526,7 @@ Each step ends with tables that the engine plays, so each can be heard.
 
 | Step | What | When |
 | --- | --- | --- |
-| 1 | The concert grand as the second piano: panel, ribs, bridges and the strings behind them, the edge held; its 243 strings and their strike points. The tool, the piano's file, its tables for the full and the live board. A scene names which piano it plays. One branch, about as large as a step of M3, and a night of computing | As soon as the full board plays the Steinway B's table (question 1) |
+| 1 | The concert grand as the second piano: panel, ribs, bridges and the strings behind them, the edge held; its 243 strings and their strike points. The tool, the piano's file, its tables for the full and the live board. A scene names which piano it plays, `grand_211` or `grand_274`. One branch, about as large as a step of M3, and a night of computing | As soon as the full board plays the Steinway B's table (question 1) |
 | 1b | A scaled board for the Steinway B | Right after step 1 (question 2) |
 | 2 | Rim, belly rail (the beam under the strings' front ends), keybed (the shelf that carries the keys) and case as wood; the arch and the strings' pressure | M10 |
 | 3 | The iron frame, and with it a second port at each string's near end, the one by the hammer. Through it the blow gets into frame and case: at least a part of the knock that two recorded grands have in their top two octaves, and ours has 5 to 11 dB too weak | M10 |
@@ -582,16 +585,19 @@ approved.
    the table's static give carries that. *Choices:* (a) yes, for the computed board; (b) no, compute them all. *I
    recommend (a).*
 
-The last two are smaller: they change neither the sound nor the project's dependencies.
+The last two are smaller: they change neither the sound nor the project's dependencies. They were decided as
+recommended on 23 December 2026, under your permission to settle minor changes without asking.
 
 4. **With which tools?** DESIGN.md names scikit-fem for this tool. *Choices:* (a) our own elements, on the equation
    solver of macOS or SciPy's: no new dependency, about 1,400 lines that exist as a prototype and are ours to
    maintain; (b) scikit-fem and gmsh: two dependencies, any shape; the layers of wood and the search for the modes
    would still be ours to write; (c) neither yet: then this ADR waits. *I recommend (a).* Nothing has been installed
-   or downloaded. Only (b) would be a larger matter, because it adds dependencies.
+   or downloaded. Only (b) would be a larger matter, because it adds dependencies. **Decided: (a).**
 5. **Where do large tables come from?** DESIGN.md says that the build server makes them. This one takes a night on
    your Mac. *Choices:* (a) computed on your Mac and published with a release, about 1.4 GB, found by the hash of the
-   piano's file; (b) on the build server, in many pieces: slower, and to be written. *I recommend (a).*
+   piano's file; (b) on the build server, in many pieces: slower, and to be written. *I recommend (a).* **Decided:
+   (a).** What is decided is only where the table is computed. Uploading 1.4 GB with a release is an act of its own,
+   and you say yes to it when the time comes.
 
 ## Appendix A: formulas
 
@@ -672,7 +678,7 @@ texts of ADR-0006 to 0008 and ADR-0012 in it (b0c9151).
 
 | Where | Today | New |
 | --- | --- | --- |
-| L195 | "A grand piano is 88 keys driving about 230-240 strings, all coupled to one soundboard through its bridge." | adds: "There are two to choose from: a Steinway B, and a concert grand with its own strings and a computed body (ADR-0010). A scene names which one it plays." |
+| L195 | "A grand piano is 88 keys driving about 230-240 strings, all coupled to one soundboard through its bridge." | adds: "There are two to choose from (ADR-0010): `grand_211`, with the strings of a Steinway B, and `grand_274`, a concert grand with its own strings and a computed body. A scene names which one it plays." |
 | L233 | "(an explicit beam on the stand-in; a meshed body in the FEM board at M10), so each port's weights are the body's motion at the string's cap point (ADR-0004)" | "(an explicit beam on the stand-in; a body of its own in the finite-element board of ADR-0010), so each port's weights are the body's motion where the string presses on the cap (ADR-0004, ADR-0010)" |
 | L235 | "Board modes are Mindlin (thick-plate) modes until the FEM tables (M10) replace them." | "Board modes are Mindlin (thick-plate) modes until the finite-element tables of ADR-0010 replace them: first the board with its ribs and bridges, in M10 the rim, the case and the frame." |
 | L235 | "Keep every mode up to the top of the audio band (0.45 fs; ..." | adds, with question 3: "The computed board's modes end at 21.6 kHz at every sample rate (ADR-0010)." |
