@@ -21,7 +21,7 @@
 //            control_layer.hpp, dampers.hpp, case_noise.hpp, high_band_tail.hpp (the parts it wires);
 //            ADR-0002 4, 6.7 and 8.3 (the decisions); ADR-0003 4.2 (why the strings stand in row order).
 //
-// The whole instrument is one coupled system. 88 hammers, 234 strings (each two polarizations, so 468
+// The whole instrument is one coupled system. 88 hammers, 236 strings (each two polarizations, so 472
 // Craig-Bampton strings), 69 dampers and the board meet at the bridge: 16 segments with a vertical and a
 // horizontal axis, 32 rows of the board's bank. A string struck in the bass moves the bridge under every
 // other string, and those that are free (a held key, a raised pedal) ring with it. Nothing here computes that
@@ -276,7 +276,10 @@ class Piano {
     const Sizes z = sizes_of(spec, strings);
     if (z.strings == 0) return 0;
     std::size_t b = standin_bytes + TwoAxisBridge<T>::required_bytes(d, ne);
-    if (spec.fdn && ne > 0) b += HighBandTail<T>::required_bytes(d.modal_density_per_hz, spec.fs);
+    if (spec.fdn && ne > 0)
+      b += HighBandTail<T>::required_bytes(
+          BridgeKey<T>::network_params(bridge_view(spec, first_key(spec)), d).board.modal_density_per_hz,
+          spec.fs);
     if (z.host_strings > 0) b += StringLayout<T>::required_bytes(layout_capacity(z));
     b += z.fast_bytes;  // the sub-stepped keys' strings, fast clusters and groups
     b += static_cast<std::size_t>(z.keys) * ModalBank<T>::required_bytes(1, 1);
@@ -768,7 +771,7 @@ class Piano {
     const Status s = ks.substeps > 0 ? str.init(arena, modes, ports.count, ks.substeps * spec_.fs)
                                      : str.init(layout_, modes, ports.count, spec_.fs);
     if (s != Status::ok) return s;
-    return configure_piano_string(str, row, ports, ks.damper.compensate_warping);
+    return configure_piano_string(str, row, ports, spec_.fs, ks.damper.compensate_warping);
   }
 
   /// Key k's hammer, a rigid body, in the cluster its contacts run in: the piano's (its bank index into

@@ -288,35 +288,49 @@ TEST_CASE("Dampers review: the placeholder damper table at its ends (Q3, B14)",
     const pm::DamperKeySpec d = pm::default_piano_damper(note);
     INFO("note " << note);
     CHECK(d.has_damper == (note < 90));  // none from F#6 (MIDI 90-108)
-    CHECK(d.width_m == 0.015);
+    if (note <= 40) CHECK(d.width_m == 0.060);
+    if (note == 41) CHECK(d.width_m == 0.048);
+    if (note == 89) CHECK(std::fabs(d.width_m - 0.034) < 1e-15);
+    // Every key's felt fits its string, also where the piano has no damper.
+    CHECK(d.width_m < 2.0 * d.position * pm::default_piano_key(note, kFs).strings[0].length_m);
     if (note < 90 && note > 21) {
       const pm::DamperKeySpec prev = pm::default_piano_damper(note - 1);
       CHECK(d.position > prev.position);  // 0.12 L to 0.14 L
       CHECK(d.t60_s < prev.t60_s);        // 0.5 s to 0.1 s
+      if (note > 40) CHECK(d.width_m < prev.width_m);
     }
     if (!d.has_damper) continue;
     const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];
     const double c = pm::damper_c_for_t60(sp, d.position, d.width_m, d.t60_s);
-    const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
-    const double w1 = pm::span_averaged_weight(1, d.position, 0.5 * d.width_m / sp.length_m);
-    const double sigma = pm::string_mode_decay(sp, 1) + c * w1 * w1 / (2.0 * m);
+    const pm::StringPartial p = pm::string_partial(sp, 1);
+    const double w1 = pm::span_rms_weight(p.wave, p.phase, d.position, 0.5 * d.width_m / sp.length_m);
+    const double sigma = p.decay_per_s + c * w1 * w1 / (2.0 * p.mass_kg);
     CHECK(std::fabs(sigma * d.t60_s / std::log(1000.0) - 1.0) < 1e-12);
   }
 }
 
-TEST_CASE("Dampers review: the felt port's psi and G at every damped key (ADR-0001 3.3's bound)",
-          "[dampers][A3][probe][psi]") {
+TEST_CASE("Dampers review: the felt port's psi and G at every damped key", "[dampers][A3][probe][psi]") {
+  // The share of a push at the felt that reaches the bridge within the sample. With the shapes at a point, or
+  // averaged, it is the rest of a series and below ADR-0001 3.3's bound, 2 / (pi N (1 - x)); with the root
+  // mean squares of a real felt's length it is what span_rms_signs leaves (test_dampers.cpp, [weights]).
+  int above_bound = 0;
   for (int note = 21; note < 90; ++note) {
     const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];
-    const pm::DamperKeySpec dk = pm::default_piano_damper(note);
+    pm::DamperKeySpec dk = pm::default_piano_damper(note);
     const int N = pm::string_mode_count(sp, kFs);
     pmtest::OwnedString<double> os(N, 2, kFs);
     configure_damped(os.str, sp, dk, 1.0);
     const double bound = 2.0 / (std::numbers::pi * N * (1.0 - dk.position));
     INFO("note " << note << ": G_d " << os.str.dashpot_state().G_d << ", bound " << bound);
     CHECK(os.str.psi(1) == dk.position);
-    CHECK(std::fabs(os.str.dashpot_state().G_d) < bound);
+    CHECK(std::fabs(os.str.dashpot_state().G_d) < 0.05);
+    above_bound += std::fabs(os.str.dashpot_state().G_d) > bound ? 1 : 0;
+    dk.width_m = 0.0;  // a point felt
+    pmtest::OwnedString<double> point(N, 2, kFs);
+    configure_damped(point.str, sp, dk, 1.0);
+    CHECK(std::fabs(point.str.dashpot_state().G_d) < bound);
   }
+  CHECK(above_bound < 69);
 }
 
 TEST_CASE("Dampers review: a lift between two equal frames is undone at the next tick (DamperDriver)",

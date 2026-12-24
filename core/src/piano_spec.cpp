@@ -1,14 +1,15 @@
-// -- Assemblies / Piano spec (implementation): the placeholder grand, and what no piano can be --------------
+// -- Assemblies / Piano spec (implementation): the default grand, and what no piano can be ------------------
 // OBJECT:    piano_spec.hpp's functions: default_piano_spec, set_unison, set_board_keys,
 //            set_highest_damped_note and invalid_field.
 // INVARIANT: key i of the default is default_bridge_key's key of note 21 + i with default_piano_damper's
-//            damper and substep_count's sub-steps, value for value, but for the order of a triple's detunes;
+//            damper and substep_count's sub-steps, value for value, but for its unison: the strings' offsets
+//            and stiffness are unison_row's, each string tuned to the first partial it has there;
 //            invalid_field accepts it; nothing here allocates.
 // ENFORCED:  test: test_piano.cpp's "the default piano is a valid spec with the tables' keys" and "the piano
 //            refuses what it cannot build, naming the field and the key".
 // SEE:       piano_spec.hpp (the fields and their meaning); piano_tables.hpp (the strings and hammers),
-//            dampers.hpp (the felts), substep_table.hpp (which keys take sub-steps), board_standin.hpp (the
-//            board): the tables these defaults come from.
+//            unison_table.hpp (how the strings of a key differ), dampers.hpp (the felts), substep_table.hpp
+//            (which keys take sub-steps), board_standin.hpp (the board): the tables these defaults come from.
 //
 // The checks here are those that need neither the board nor the sample type, so they are not a template.
 // Bounds are written !(x > lo && x <= hi), so that a NaN fails them.
@@ -18,10 +19,11 @@
 #include <cmath>
 
 #include "pm/assemblies/substep_table.hpp"
+#include "pm/assemblies/unison_table.hpp"
 
 namespace pm {
 
-PianoSpec default_piano_spec(double fs) noexcept {
+PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
   PianoSpec s;
   s.fs = fs;
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
@@ -29,26 +31,38 @@ PianoSpec default_piano_spec(double fs) noexcept {
     StringKeySpec& key = s.keys[i].key;
     // The key a BridgeKey plays alone, so that the two can be compared: no polarization detune, the hammer's
     // tilt +0.05 (ADR-0002 4.3).
-    key = default_bridge_key(note, fs).key;
+    key = default_bridge_key(note, fs, -1, model).key;
     set_unison(s.keys[i], key.unison);
-    key.damper = default_piano_damper(note);
+    // No two wires are quite alike. The tuner brings each to its pitch whatever its steel is, so a stiffer
+    // one is a little slacker: its first partial stays where the table has it, and the upper ones lie higher.
+    for (int j = 0; j < StringKeySpec::kMaxUnison; ++j) {
+      StringPhysics& wire = key.strings[j];
+      const double f1_hz = string_mode_freq(wire, 1);
+      wire.youngs_pa *= 1.0 + unison_row(note).stiffness[j];
+      wire.tension_n = string_tension_for_f1(wire, f1_hz);
+    }
+    key.damper = default_piano_damper(note, model);
     // One contact step per sample where the table finds that accurate enough: such a key stays at the host
     // rate (0), it is not sub-stepped by 1.
     const int substeps = substep_count(note, fs);
     key.substeps = substeps >= 2 ? substeps : 0;
   }
-  s.board = default_board_standin();  // its key lengths are the same table's
+  s.board = default_board_standin(model);  // its bridges are the same table's
+  s.high_band_rules = standin_high_band_rules();
   s.case_spec.fs = fs;
   return s;
 }
 
-void set_unison(PianoKeySpec& key, int unison) noexcept {
+void set_unison(PianoKeySpec& key, int unison, double detuning_cents) noexcept {
+  const UnisonRow& row = unison_row(key.key.midi_note);
+  const double scale = detuning_cents / kUnisonDetuningCents;  // 1 at the default, so the table's own digits
   key.key.unison = unison;
-  // The strings' table detunes by a cent (piano_tables.cpp) and lists a triple's centre string first; here
-  // strings count from the left (una corda misses string 0), so the centre one is string 1.
-  key.key.detune_cents[0] = unison == 3 ? 1.0 : 0.0;
-  key.key.detune_cents[1] = unison == 2 ? 1.0 : 0.0;
-  key.key.detune_cents[2] = unison == 3 ? -1.0 : 0.0;
+  for (int j = 0; j < StringKeySpec::kMaxUnison; ++j)
+    key.key.detune_cents[j] = unison == 3 ? scale * row.triple_cents[j] : 0.0;
+  if (unison == 2) {
+    key.key.detune_cents[0] = scale * row.pair_cents;
+    key.key.detune_cents[1] = -scale * row.pair_cents;
+  }
 }
 
 void set_board_keys(PianoSpec& spec) noexcept {
@@ -68,9 +82,14 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept {
     DamperKeySpec& damper = spec.keys[i].key.damper;
     if (!damper.has_damper) damper = default_piano_damper(PianoSpec::kLowestNote + i);
     damper.has_damper = PianoSpec::kLowestNote + i <= note;
-    // The felt must end before the string does, or it is no port of the string. The table's 15 mm fit down
-    // to B7's 54 mm string; C8's 52 mm leave 14.6 mm around the felt's place.
-    const double room_m = 2.0 * damper.position * spec.keys[i].key.strings[0].length_m;
+    // The felt must end before the string does, or it is no port of the string. The table's fit the default
+    // piano's strings (F6's 34 mm have 35 mm of room around the felt's place); a key may have a shorter one,
+    // and the felt lies on all of them, so the shortest decides.
+    const StringKeySpec& key = spec.keys[i].key;
+    double shortest_m = key.strings[0].length_m;
+    for (int j = 1; j < std::min(key.unison, StringKeySpec::kMaxUnison); ++j)
+      shortest_m = std::fmin(shortest_m, key.strings[j].length_m);
+    const double room_m = 2.0 * damper.position * shortest_m;
     if (damper.has_damper && !(damper.width_m < room_m)) damper.width_m = 0.9 * room_m;
   }
 }

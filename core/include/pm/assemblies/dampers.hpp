@@ -2,11 +2,11 @@
 // Dampers (ADR-0002 Q3, B5, B8-B11, B14, B15): data and wiring, no damper physics of their own.
 //
 // The physics is the generic dashpot of CBString (cb_string.hpp): e_d = -c fbar_d on an interior
-// port whose weights are the mode shapes averaged over the felt's span (set_span_port),
-// eliminated inside the string's hybrid relation. This file only wires data to it:
+// port whose weights are the mode shapes' root mean squares over the felt's length
+// (set_loss_span_port), eliminated inside the string's hybrid relation. This file only wires data to it:
 //   - the per-key table (DamperKeySpec, default_piano_damper: placeholders, every column a
-//     parameter): felt position 0.12-0.14 L, felt width 0.015 m, a damped T60 from 0.5 s at A0
-//     to 0.1 s at F6, and no damper from F#6 (MIDI 90-108, B14);
+//     parameter): felt position 0.12-0.14 L, a felt 60 mm long in the bass and 48 to 34 mm above, a
+//     damped T60 from 0.5 s at A0 to 0.1 s at F6, and no damper from F#6 (MIDI 90-108, B14);
 //   - damper_c_for_t60, the full coefficient c of a string from the table's T60;
 //   - DamperDriver, which takes the control layer's engagement (ControlFrame::engagement, the
 //     data-driven pedal map of core/control: sustain with the half-pedal curve, the sostenuto,
@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <span>
 
+#include "pm/assemblies/piano_model.hpp"
 #include "pm/config.hpp"
 #include "pm/control/control_layer.hpp"
 #include "pm/junctions/cluster.hpp"
@@ -30,35 +31,45 @@
 
 namespace pm {
 
-/// One key's damper (ADR-0002 Q3's table columns; placeholders, all parameters).
+/// One key's damper (ADR-0002 Q3's table columns; placeholders, all parameters). The defaults are A0's.
 struct DamperKeySpec {
   bool has_damper = true;  ///< has_damper (false from F#6, B14)
   double position = 0.12;  ///< damper_pos: felt centre, fraction of L
-  double width_m = 0.015;  ///< damper_width_m: felt span along the string [m]
+  double width_m = 0.060;  ///< damper_width_m: the felt's length along the string [m]
   /// damper_t60_s: damped T60 of partial 1 [s] in the per-mode reading (damper_c_for_t60).
   double t60_s = 0.5;
   /// The felt's weights scaled for the trapezoidal rule (warp_compensate_port): the damped
   /// partials then decay as the continuous damped string's (ADR-0002 step A3's measurement; with
-  /// false, the plain span weights, the upper partials of the treble decay up to 2.9 times too
-  /// slowly).
+  /// false, the felt's weights as they are, the upper partials of the treble decay up to 3 times
+  /// too slowly).
   bool compensate_warping = true;
 };
 
 /// The placeholder table: position from 0.12 L at A0 (21) to 0.14 L at F6 (89), linear in the
-/// note; width 0.015 m; T60 geometric from 0.5 s at A0 to 0.1 s at F6, 0.5 (0.2)^((note - 21) /
-/// 68); no damper from F#6 (90). Notes are clamped into 21..108.
-DamperKeySpec default_piano_damper(int midi_note) noexcept;
+/// note; T60 geometric from 0.5 s at A0 to 0.1 s at F6, 0.5 (0.2)^((note - 21) / 68); no damper from
+/// F#6 (90). Notes are clamped into 21..108.
+///
+/// The felt: 60 mm on the bass bridge's strings, which are wound (A0 to E2 of the grand of 211 cm), then 48
+/// mm on the first plain ones (first_treble_note) falling evenly to 34 mm at F6 (for a piano that has dampers
+/// above F6, half as long per octave, so that it fits the shorter strings). Those are two felts
+/// in line of the lengths sold for grands: wedges of 25 to 30 mm for the wound strings, pads of 24 to 17 mm
+/// above. That one damper carries two of them is read off the numbers in a set (60 wedges for some 30 notes,
+/// 84 pads for some 40), and no maker says so. If it were one, the widths here would be half, and one would
+/// hear it in the bass after a dry chord: the longest partial of a damped string would ring for 2.9 s instead
+/// of 0.8 (ADR-0002, question 3, amended 2026-12-23). A damper that felt the average alone would let a
+/// partial ring on for more than 10 s on 25 of the 69 damped keys.
+DamperKeySpec default_piano_damper(int midi_note, PianoModel model = PianoModel::grand_211) noexcept;
 
 /// The full damper coefficient c [kg/s] of a string: partial 1's decay rate in the per-mode
-/// reading, sigma_1 + c w_1^2 / (2 m) with m = mu L / 2 and w_1 the span-averaged weight of mode 1
-/// at `position` over width_m (set_span_port), equals ln(1000) / t60_s. 0 when the string's own
-/// decay is already that fast; 0 for a t60_s that is not finite and positive or a span that does
-/// not fit inside the string. (The real damped string's partial 1 decays at another rate: the
+/// reading, sigma_1 + c w_1^2 / (2 m) with m its mass (string_partial) and w_1 the root mean square
+/// of mode 1 at `position` over width_m (span_rms_weight), equals ln(1000) / t60_s. 0 when the string's
+/// own decay is already that fast; 0 for a t60_s that is not finite and positive or a span that does
+/// not fit on the string (string_span_wound). (The real damped string's partial 1 decays at another rate: the
 /// dashpot is not diagonal; ADR-0002 Q3 quotes how far.)
 double damper_c_for_t60(const StringPhysics& s, double position, double width_m, double t60_s) noexcept;
 
-/// Make interior port `port` of a configured string the damper felt of `spec`: span weights
-/// (set_span_port, which re-prepares the string; scaled by warp_compensate_port when
+/// Make interior port `port` of a configured string the damper felt of `spec`: its weights
+/// (set_loss_span_port, which re-prepares the string; scaled by warp_compensate_port when
 /// spec.compensate_warping), the dashpot on it, and its coefficient at
 /// c_full_kg_s (engaged, as ControlLayer::reset() leaves every damper). Before Cluster::prepare.
 /// invalid_argument for a spec without a damper, a port out of range or a span that does not
@@ -69,7 +80,7 @@ Status configure_damper(CBString<T>& str, const StringPhysics& s, int port, cons
   if (!spec.has_damper || !(c_full_kg_s >= 0.0) || !std::isfinite(c_full_kg_s))
     return Status::invalid_argument;
   if (Status st = str.set_dashpot_port(port); st != Status::ok) return st;
-  if (Status st = set_span_port(str, s, port, spec.position, spec.width_m); st != Status::ok) {
+  if (Status st = set_loss_span_port(str, s, port, spec.position, spec.width_m); st != Status::ok) {
     (void)str.set_dashpot_port(-1);
     return st;
   }

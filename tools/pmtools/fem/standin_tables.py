@@ -22,9 +22,15 @@ What it is for
 The engine's board has modes up to 1.5 kHz, and a resistance at the bridge stands for those above.
 ADR-0002 designed both, the bridge and the resistance, with numbers computed on a first draft of the
 board: a plate of 1.9 x 1.3 m with 182 modes, bridge segment 0 off the plate, and 428 kg/s for the
-modes left out. The board that was then built is another one: 2.1 x 1.45 m, 227 modes, every landing
-point on the plate, 379 kg/s. This script prints the same tables for it, so that what the ADR argues
-from them can be checked on the board in use. A run takes about 15 s of processor time.
+modes left out. The board in use is another one: 2.1 x 1.45 m, every landing point on the plate, and
+since 2026-12-23 seven times as stiff as plain spruce (ADR-0012, question 6), with 81 modes and 1003
+kg/s. Before that it had 227 modes and 379 kg/s. This script prints the same tables for it, so that
+what the ADR argues from them can be checked on the board in use. A run takes about 7 s of processor
+time.
+
+The 1003 kg/s are the smooth plate's, and the tables keep to them. The piano's elements resist three
+times as much since the same day, since a grand's bridge gives way less up there than such a plate
+(kStandinHighBandScale, in core/include/pm/assemblies/board_standin.hpp, says why).
 
 Each table answers one question, most of them about the conductance Re Y [s/kg] at the bridge, the
 real part of the mobility: how much of a string's vibration the board takes at a frequency
@@ -40,7 +46,7 @@ real part of the mobility: how much of a string's vibration the board takes at a
 
 How the numbers are made
 ------------------------
-The "truth" is the same plate with all its modes up to 24 kHz: 3813 of them, the crown included. The
+The "truth" is the same plate with all its modes up to 24 kHz: 1425 of them, the crown included. The
 engine's board stops at f_N = 1.5 kHz, and the tables show how close it comes to this one.
 
 Conductances are compared as means over bands of frequency. A plate's conductance leaps from one
@@ -115,8 +121,8 @@ def summary(b: bs.Board) -> None:
     Two lines check R = 4 M / n. One counts the plate's modes between f_N and 2 f_N, just above the
     bank's, beside n f_N, the number the modal density predicts (they are to agree within 5%:
     ADR-0002 9.3). The other gives 8 sqrt(rho h) (D_x D_y)^(1/4), the formula behind the draft's
-    428 kg/s. It holds only for a plate whose H is sqrt(D_x D_y); here it would give 431 kg/s where
-    R is 379.
+    428 kg/s. It holds only for a plate whose H is sqrt(D_x D_y); here it would give 1139 kg/s where
+    R is 1003.
 
     n fs is the total delay, in samples, of the feedback delay network (FDN), the reverberator that
     rings in place of the missing modes. Delay lines of N samples in all, in a loop, have N / fs
@@ -183,7 +189,7 @@ def kappa_table(b: bs.Board) -> None:
     Two more lines are for C4's fundamental (261.63 Hz). The first is l^2 k_y^2 / 2, with l the
     treble bridge's lever arm [m] and k_y the wavenumber across the strings [rad/m]: about what
     kappa_h would be on a plate without edges (exactly that if its waves were as long in every
-    direction; on this plate it would be 0.083, not 0.072). It grows with the frequency, as the
+    direction; on this plate it would be 0.031, not 0.027). It grows with the frequency, as the
     table's kappa_h does. The second is |Y_vh| / |Y_vv| on C4's segment."""
     print("\n== 4.2: kappa_h and rho per band, medians over the 16 segments (modal part only)")
     bands = [(50, 100), (100, 200), (200, 400), (400, 800), (800, 1400)]
@@ -238,8 +244,8 @@ def connection_table(b: bs.Board, full: bs.Modes) -> None:
 
     On the default board the parallel dashpot halves the conductance inside the band and stops the
     port above it (0.01 of the truth at the top), and the series one doubles it inside the band,
-    where it is counted on top of the modes. With the spring the medians are 1.11 to 1.32 inside and
-    0.78 to 1.01 above.
+    where it is counted on top of the modes. With the spring the medians are 1.12 to 1.32 inside and
+    0.71 to 1.00 above.
 
     The last line is the reason for the draft's rule. Far below their own frequencies the missing
     modes give way like a spring, whose stiffness is one over the sum of w_n^2 / (m_n omega_n^2)
@@ -320,9 +326,13 @@ def crossover_table(b: bs.Board, full: bs.Modes) -> None:
 
     Why it is a question at all: a segment's port is an average along its line, and an average loses
     part of what a single point has. On the default board the segment alone gives, in the median,
-    0.55 to 0.76 of the point's conductance from 354 to 1414 Hz. An element that takes over sooner
-    gives more of that back: at pi f_N / 2, the corner of the draft's rule, it comes to 0.76 to
-    0.81; at f_N to 0.87 to 0.95; at f_N / 2 it goes too far, to 1.09 to 1.30."""
+    0.62 to 0.82 of the point's conductance from 354 to 1414 Hz. An element that takes over sooner
+    gives more of that back: at pi f_N / 2, the corner of the draft's rule, it comes to 0.82 to
+    0.87; at f_N to 0.93 to 1.09; at f_N / 2 it goes too far, to 1.17 to 1.43. The corner was chosen
+    with plain spruce, whose shorter waves lose more to the average: on the plate and with the
+    strings as they were until 2026-12-23, 0.55 to 0.76 without the element and 0.87 to 0.95 with
+    its corner at f_N. Above f_N that corner is the nearer one too: from 1414 to 2828 Hz 0.68 and
+    0.82, the draft's 0.44 and 0.58."""
     print("\n== 5.3: segment model / each landing point's own Re Y, medians over the 88 keys")
     R = b.resistance_kg_s
     mc = bs.element_mass(R, FS)
@@ -470,14 +480,15 @@ def transfer_3db(b: bs.Board) -> None:
 def m2_sanity(b: bs.Board) -> None:
     """Print the segments' mean conductance beside that of the first key's board, a check of size.
 
-    The first key the project built (milestone M2) stood on a board of one heavily damped mode:
-    20 g, 500 kg/s and 2e5 N/m, the defaults of LumpedBoardSpec in
-    core/include/pm/assemblies/string_key.hpp, on which a C4 string's vertical vibration falls by
-    60 dB in about 3 s (ADR-0001 9.7). On a plate many times more or less mobile the strings would
-    die far too fast or far too slowly. The means run over 100 to 1400 Hz, at the segments' vertical
+    The first key the project built (milestone M2) stood on a board of one heavily damped mode: 20
+    g, 500 kg/s and 2e5 N/m, the defaults of LumpedBoardSpec in
+    core/include/pm/assemblies/string_key.hpp, on which a C4 string's vertical vibration falls by 60
+    dB in about 3 s (ADR-0001 9.7). On a plate many times more or less mobile the strings would die
+    far too fast or far too slowly. The means run over 100 to 1400 Hz, at the segments' vertical
     ports without the element; 1 / R, the mean over the whole plate that the theory gives, is
-    printed beside them. test_board_standin.py's test_mobility_sanity_against_the_m2_board holds
-    every segment to within a factor of two."""
+    printed beside them. The segments are half as mobile as that first board, 0.51 of it in the
+    median. What they are held to is the impedance of a real bridge (test_board_standin.py's
+    test_the_bridge_is_as_hard_to_move_as_an_uprights)."""
     print("\n== Mobility against the M2 lumped board (m 20 g, R 500 kg/s, k 2e5 N/m)")
     f = np.geomspace(100, 1400, 600)
     om = 2 * np.pi * f

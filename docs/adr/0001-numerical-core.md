@@ -3,14 +3,15 @@
 - Status: accepted on 2026-12-01 (merged to `main` in PR #1) and amended by ADR-0005: 2.2,
   2.3, section 10's decision on heavily damped modes, and sentences of 3.2, 3.3 and
   question 10; and on 2026-12-08 by your A6 review (section 1's sub-stepped components: the
-  sentence that bounds the passes, in place, and the note after them, which marks it). M1 and
+  sentence that bounds the passes, in place, and the note after them, which marks it); and on
+  2026-12-23 by ADR-0006 (section 1: a loud string's flows are not affine). M1 and
   M2 were implemented against it, with the amendments marked "amended during M1", "amended
   during/after the M2 review", "amended after the third review" and "amended after its
   verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records
   the decisions on its open questions.
-- Amended on 2026-12-23 by ADR-0013, ADR-0014, ADR-0015 and ADR-0016: dated notes in sections 1,
-  3.3, 3.4, 5.4 and 6. What they describe is not built yet.
-- Date: 2026-11-29
+- Amended on 2026-12-23 by ADR-0013 to ADR-0017: dated notes in sections 1, 3.3, 3.4, 5.4, 6
+  and 7. What they describe is not built yet.
+- Date: 2026-11-29; 3.4 amended 2026-12-23 by ADR-0012 (a string on several ports)
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
 - Source of truth: docs/DESIGN.md, sections "Numerical core contract" and "Piano assembly"
@@ -47,6 +48,12 @@ $$
 - `apply(e)` advances the state with the solved efforts.
 - `energy()` is the stored energy $H$. In exact arithmetic every bank satisfies
   $H^+ - H = T \sum_p e_p \bar f_p - D$ with dissipation $D \ge 0$.
+
+**Amended by ADR-0006 (2026-12-23).** From M4 on, a loud string pulls back harder the further it
+is stretched, so its end-of-step flows are not an affine function of the efforts. $Y_0$ stays
+the constant matrix of the string without that force; what the force adds enters the solve as a
+known term, and the string is asked again until the energy left out is below the step's
+tolerance (ADR-0006 2.6 and 2.9).
 
 Two consequences shape the rest of this ADR:
 
@@ -122,6 +129,11 @@ on it. The passes above stay for contacts near a boundary. And by ADR-0014 and A
 $Y_0$ is constant while a plan runs wherever bodies are coupled; at a string's own ports it
 follows the pitch at control ticks, and in small systems that are solved anew in every
 sample it may change with each of them.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** A body made of linear modes may also answer
+for a whole block of $B$ samples. It then gives its free flows for each of the next $B$ samples,
+and its *lag tables*: what a unit push at one port does at another $r$ samples later. Both forms
+give the same step, up to the order of its sums.
 
 ---
 
@@ -482,6 +494,11 @@ times, so $\delta_s = w_s \Delta_h$ with $\Delta_h = f_h^+ - f_h$, and the host 
 effort $-w_s\bar R_s$. (Vertical polarization $w = 1$; horizontal $w = \sqrt{\kappa_h}$,
 section 5.2.)
 
+**Amended 2026-12-23 (ADR-0012).** On the live board a string hangs on up to four ports and on its
+key's local modes: $v_{b,s} = \sum_j W_{sj} f_j + (L\ell)_s$, and port $j$ receives
+$-\sum_s W_{sj}\bar R_s$ (ADR-0012 A.1). The invariant and the solve keep their form with $W$ in place
+of $w$.
+
 **Establishing the invariant (amended after the M2 review).** Each step keeps
 $v_{b,s} = w_s f_{h(s)}$: the boundary moves to the host port's actual end-of-step velocity.
 Nothing in a step establishes it. `Cluster::prepare()` and `Cluster::sync_boundaries()` set
@@ -526,7 +543,16 @@ belongs to the plan. Neither tensions nor dampers change it while the plan runs.
 
 **Energy across the attachment.** The host gains $-T w_s \bar R_s \bar f_h$ and the
 string gains $T\bar R_s \bar v_b = T \bar R_s w_s \bar f_h$: they cancel exactly, so the
-attachment is lossless by construction.
+attachment is lossless by construction. **Amended 2026-12-23 (ADR-0012):** with several ports they
+cancel to rounding.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** On the simplified board the segments are
+still solved in every sample. What a string brings into the solve then has two parts: the sum
+that its modes give if its end moves on evenly from the block's start, worked out 16 samples
+ahead, and a short sum over the changes of the segment's speed since then. The string takes in
+the block's 16 changes at the block's end. Each row's speed is carried through the block from its
+forces, with its rounding kept beside it, and taken anew from the board's modes at the next
+block's start, so no drift builds up (ADR-0017, A.4).
 
 ### 3.5 Effective admittance at solver ports
 
@@ -653,6 +679,10 @@ $h = \Delta d/2$ (truncation $O((h/\bar d)^4) < 10^{-16}$); otherwise the quotie
 4 digits lost, $10^{-12}$ relative). The Newton derivative uses the matching expressions.
 
 ### 5.4 Reduced contact system and Newton, nested with the linear solve
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** The compression of a resting hammer's
+contact is no longer integrated in every sample. It is read from the string's place when its
+key is solved sample by sample again.
 
 **Amended 2026-12-23 by ADR-0016 and ADR-0015 (not built yet).** A soft contact that lies
 far enough from its component's boundary no longer enters this system: it is solved first,
@@ -1211,6 +1241,10 @@ No unit delay appears anywhere inside a cluster.
 solves its own contacts and dampers that lie far from its boundary. Step 3 is then linear,
 with a matrix that belongs to the plan.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** A string that nothing touches, and the
+simplified board, do steps 2 and 4 for 16 samples at once: the free flows of the whole block at
+its start, the block's pushes at its end. Step 3 stays in every sample.
+
 ---
 
 ## 7. Energy audits
@@ -1293,6 +1327,10 @@ not, and the per-step balance on the steps whose contact solve converged. The de
 
 Release builds keep a cheap per-bank energy estimate, updated at control rate, for sleep
 and the safety monitor.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** In blocks the balance is summed over each
+block in every run, and taken sample by sample in the blocks for which an audit asks. The limits
+stay.
 
 ---
 
@@ -1460,6 +1498,8 @@ marked as an interpretation.
    different exponents mixes units. Proposal: per-key tables give $\alpha$ and the force at
    1 mm compression, $F_1$; then $k = F_1/(10^{-3})^\alpha$. M2 values are literature-scale
    placeholders, refined at M10.
+   **Amended 2026-12-24 (ADR-0011).** The force at 1 mm is the whole hammer's and follows its curve;
+   each string of a key gets its share.
 10. **Mapped energy.** Audits use $m\Omega^2$ (section 2.3) (a static-anchored mode: $m'$
     and the physical $k$; ADR-0005). Fine for T2/T3. Physical-energy readouts (such as
     tension modulation's $E(t)$ at M7) should use the same quantity so the modulation stays
