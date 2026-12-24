@@ -19,8 +19,9 @@
 //            contact stays above -1e-9 of the step's scale over the stability fuzz's scenes (T4), not
 //            everywhere (ADR-0001 5.4 records extreme scenes below it, and what escapes the check); the
 //            host blocks M Y_H are symmetric to the bit; step() never allocates, locks or calls the
-//            system (PM_NONBLOCKING); a job (run_job) of n samples gives the bits of n steps at every
-//            participant count, and a cluster bound to an executor steps no part twice.
+//            system (PM_NONBLOCKING); a step that leaves the hammers at rest out of its loops (the live
+//            set) gives the bits of one over every part; a job (run_job) of n samples gives the bits of n
+//            steps at every participant count, and a cluster bound to an executor steps no part twice.
 // ENFORCED:  structural (the efforts a step solves are the ones its apply hands the parts; the boundary
 //            is assigned w f_h after every apply; the host blocks' entries are computed in symmetric
 //            pairs); test: test_cluster.cpp's "rigid junction makes two oscillators one", "spring
@@ -34,22 +35,23 @@
 //            after long random sequences" (M Y_H symmetric to the bit) and "T3 holds across host
 //            updates; a damper or a lift does no parametric work"; test_substep.cpp's "Sub-stepping:
 //            the T3 matrix"; test_realtime.cpp's "T5 no allocation in bank, string and cluster
-//            processing"; test_cluster_plan.cpp's "a job gives the serial step's bits at every
-//            participant count and audit pattern" and "a bound cluster refuses a topology that uses a
-//            part twice; the serial step keeps accepting it"; test_cluster_job.cpp's "the job path gives
-//            the serial step's bits on PlanScene, serial executors", "the job path gives the serial
-//            step's bits with sub-stepped keys, serial executors" and "the job path gives the serial
-//            step's bits with the test pool's threads"; property: test_fuzz.cpp's "T4
-//            stability fuzz, double with per-step balance and contact passivity"; static:
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
-//            (clang 20+); and at run time CI's rtsan job (RealtimeSanitizer).
+//            processing"; test_live_set.cpp's "live set: random scenes, on against off, double" and "live
+//            set: the T21 library, on against off, double"; test_cluster_plan.cpp's "a job gives the serial
+//            step's bits at every participant count and audit pattern" and "a bound cluster refuses a
+//            topology that uses a part twice; the serial step keeps accepting it"; test_cluster_job.cpp's
+//            "the job path gives the serial step's bits on PlanScene, serial executors", "the job path gives
+//            the serial step's bits with sub-stepped keys, serial executors" and "the job path gives the
+//            serial step's bits with the test pool's threads"; property: test_fuzz.cpp's "T4 stability fuzz,
+//            double with per-step balance and contact passivity"; static: PM_NONBLOCKING, by
+//            -Werror=function-effects in the tests wherever the compiler has it (clang 20+); and at run time
+//            CI's rtsan job (RealtimeSanitizer).
 // SEE:       ADR-0001 1, 3-8 (the port contract, the string's hybrid relation and its elimination,
 //            junctions, contacts, the schedule, audits, sleep); ADR-0002 3.6, 3.7 (parametric work,
-//            host updates), 4.5 (the host blocks), 6 (sub-stepping); ADR-0003 7.3 (the reference a
-//            threaded step must match); modal_bank.hpp (the port contract); cb_string.hpp (the hybrid
-//            relation, the dashpot); contact.hpp (the law, the scalar solve); host_update.hpp (the
-//            update kernels); substep.hpp and cluster_substep.hpp (sub-stepped groups);
-//            string_layout.hpp (string runs); la/dense.hpp (the factorizations).
+//            host updates), 4.5 (the host blocks), 6 (sub-stepping); ADR-0003 4.4 (the live set), 7.3 (the
+//            reference a threaded step must match); modal_bank.hpp (the port contract); cb_string.hpp (the
+//            hybrid relation, the dashpot); contact.hpp (the law, the scalar solve); host_update.hpp (the
+//            update kernels); substep.hpp and cluster_substep.hpp (sub-stepped groups); cluster_live.hpp (the
+//            live set); string_layout.hpp (string runs); la/dense.hpp (the factorizations).
 //
 // A cluster is one coupled system of an instrument: the parts that push on each other so directly
 // that their forces must be found within the sample. A piano key's hammer, the strings it strikes
@@ -170,17 +172,19 @@
 //   phase function             reads                          writes
 //   1     apply_host_updates   the staged strings             Z_H, M Y_H, A, W, K, B; parametric work
 //   2     (the clock)          sample_time_                   sample_time_ + 1
-//   3     substep_begin        held flows, fast states        the slow records' R0^(K)
+//   3     live_begin,          what changed since last step   the loops' lists (the live set)
+//         substep_begin        held flows, fast states        the slow records' R0^(K)
 //   4     free_phase           states, bank_ext_, str_ext_    free flows, R0, ftilde, R0H_, f_start_
 //   5     host_free_phase      rhs_h_, R0H_, MY_, ZH_         delta0_, phi_
 //   6     solve_phase          phi_, f_start_, A_, W_, K_, B  lambda_, F_, e_S_
 //   7     substep_passes       the solved host flows          runs; phases 5 and 6 again
 //   8     apply_phase          e_S_, delta_                   states, f_end_, x, d, audit_
-//   9     substep_commit       the boundaries' mean flows     fast states, audit_
+//   9     substep_commit       the boundaries' mean flows     fast states, audit_, quiet groups' R0^(K)
 //   10    control_tick         the banks' energies            sleep, the discards into audit_
 //
 // Phase 1 runs at a control tick with strings staged; an unprepared cluster stops after phase 2;
-// phases 3, 7 and 9 run only with sub-stepped groups, and phase 10 after every 32nd prepared step.
+// substep_begin and phases 7 and 9 run only with sub-stepped groups, and phase 10 after every 32nd prepared
+// step.
 // The parts' own docs (modal_bank.hpp, cb_string.hpp) number ADR-0001 6's four phases instead (1 the
 // known efforts, given before step(); 2 the free pass; 3 the solve; 4 the apply): step()'s phases 4,
 // 5-6 and 8 are their 2, 3 and 4. cluster_substep.hpp numbers its functions as step() does.
@@ -230,7 +234,21 @@
 // onto the solved flow. From this cluster's prepare() until its init() (or a prepare() that fails because
 // the fast cluster's own refuses) a group and its fast cluster are this cluster's (SubstepGroup::holder_,
 // owner_), and their configuration calls refuse.
-// cluster_substep.hpp defines those functions; substep.hpp holds the data and the slow equation.
+// cluster_substep.hpp defines those functions; substep.hpp holds the data and the slow equation. A group that
+// nothing touches, whose contacts provably cannot close, is quiet: it takes a shorter path through the same
+// phases, with the same bits (cluster_quiet.hpp).
+//
+// The live set (ADR-0003 4.4, its step P2; cluster_live.hpp). Most of a piano's hammers rest most of the
+// time, and a step over all of them spends more on the 80 that rest than on the eight that play. So the
+// step's loops over banks, solver ports and contacts go over lists (StepLists): everything, or the live
+// set, from which a hammer at rest is missing, with its contacts and their ports, for as long as a bound
+// shows that none of the contacts can close. Its bank then ends each step where it began, its forces are +0,
+// and its contacts' compressions stay exact through a short tail (live_tails), because the strings under
+// them go on moving. The bits are those of loops over everything, signed zeros included. A hammer leaves the
+// set and comes back by itself, at a step's start or in the middle of a solve; set_live_set(off) keeps every
+// one in it. The one thing a caller can see is a contact's telemetry: free_increment and half_T_b belong to
+// a problem that is not posed while the contact is outside the set. (A caller that steps the cluster's parts
+// itself sees more: cluster_live.hpp's "Whose parts".)
 //
 // Sleep (ADR-0001 8). A sleeping bank is exactly a bank at rest: zero flows, Y0 kept, so nothing the
 // cluster built changes. That holds only if nothing else in the cluster stores a term that depends
@@ -353,7 +371,8 @@
 // Not here: a bank's update and its port contract (modal_bank.hpp); a string's hybrid relation and
 // its dashpot's elimination (cb_string.hpp); the contact law and its scalar Newton (contact.hpp); the
 // host-block update kernels and their cost model (host_update.hpp); the sub-stepped path
-// (cluster_substep.hpp, included at the end of this file) and its data (substep.hpp); the string run
+// (cluster_substep.hpp, included at the end of this file) and its data (substep.hpp); which hammers the live
+// set leaves out, and why their contacts cannot close (cluster_live.hpp, included there too); the string run
 // kernels (string_layout.hpp); the dense factorizations (la/dense.hpp); string sleep (ADR-0002 3,
 // step A4: not built, and string banks never sleep here); the job path's binding, entry and driver
 // (cluster_job.hpp, included at the end of this file) and its plan (job_plan.hpp); what each assembly
@@ -479,7 +498,9 @@ struct ContactState {
   bool converged = true;
   // The contact's scalar problem given the other contacts' final forces (diagnostics):
   // solve_contact(law, start_compression, free_increment, half_T_b, T, warm_start) reproduces `force`
-  // when the solve converged.
+  // when the solve converged. The solver poses none for a contact outside the live set, one that cannot
+  // close while its key's hammer rests (Cluster::contact_live): free_increment and half_T_b are then the
+  // last posed problem's, and every other field is this step's.
   double start_compression = 0.0;  ///< d at the step's start [m]
   double free_increment = 0.0;     ///< dd_free with the other contacts' final forces [m]
   double half_T_b = 0.0;           ///< (T/2) B_cc [m/N]: compression per unit of its own force
@@ -849,6 +870,20 @@ class Cluster {
     wrow_ = arena.alloc<int>(H);
     cvalid_ = arena.alloc<std::uint8_t>(C);
     groups_ = arena.alloc<SubstepGroup<T>*>(static_cast<std::size_t>(cap.substep_groups));
+    // The live set (cluster_live.hpp): the step's lists, whose key each part is, the keys, their contacts
+    // and the contacts' terms.
+    every_ = arena.alloc<int>(max4(B, P, C, 0));
+    live_banks_ = arena.alloc<int>(B);
+    live_ports_ = arena.alloc<int>(P);
+    live_rows_ = arena.alloc<int>(C);
+    key_of_bank_ = arena.alloc<int>(B);
+    key_of_port_ = arena.alloc<int>(P);
+    key_of_contact_ = arena.alloc<int>(C);
+    live_keys_ = arena.alloc<LiveKey>(B < C ? B : C);
+    live_contacts_ = arena.alloc<LiveContact>(C);
+    live_terms_ = arena.alloc<LiveTerm>(static_cast<std::size_t>(cap.terms));
+    live_reach_ = arena.alloc<LiveReach>(static_cast<std::size_t>(cap.terms));
+    awake_ = arena.alloc<int>(static_cast<std::size_t>(cap.substep_groups));  // the groups that are not quiet
     // The job path's memory, last (job_plan.hpp: the plan's records, the job plan's block, the
     // participants' scratch, the input log): prepare() builds the plan in it.
     if (cap.max_participants > 0) plan_.carve(arena, plan_sizes(cap));
@@ -955,6 +990,7 @@ class Cluster {
     if (first < 0) return -1;
     contacts_[static_cast<std::size_t>(n_contacts_)] =
         ContactSlot{law, first, static_cast<int>(terms.size()), 0.0, 0.0, 0.0, ContactState{}};
+    key_of_contact_[static_cast<std::size_t>(n_contacts_)] = -1;  // prepare() finds its key (build_live_set)
     prepared_ = false;
     return n_contacts_++;
   }
@@ -1038,6 +1074,7 @@ class Cluster {
     for (int i = 0; i < n_groups_; ++i)  // already this cluster's (a group it holds is one of them)
       if (groups_[static_cast<std::size_t>(i)] == g) return -1;
     groups_[static_cast<std::size_t>(n_groups_)] = g;
+    quiet_take_back(*g);  // a relation formed ahead is that of the strings listed so far
     g->n_str_ = 0;
     prepared_ = false;
     return n_groups_++;
@@ -1135,6 +1172,11 @@ class Cluster {
     cs.F_prev = 0.0;
     cs.F_prev2 = 0.0;
     cs.state.compression = d_m;
+    // Its key, if it is outside the live set, comes back into it: what showed that it cannot close was of the
+    // old compression (cluster_live.hpp's "What brings a key back").
+    if (const int k = key_of_contact_[static_cast<std::size_t>(c)]; k >= 0)
+      live_keys_[static_cast<std::size_t>(k)].wake = true;
+    contact_set_ = true;  // likewise a quiet key's, on its fast cluster (quiet_untouched)
   }
 
   // -- prepare() --------------------------------------------------------------------------------------------
@@ -1210,6 +1252,11 @@ class Cluster {
     // 3. The groups' checks, which change nothing, then the sleep rule's refusals and locks.
     if (Status st = substep_check(); st != Status::ok) return st;  // the groups, before anything changes
     if (Status st = build_sleep_locks(); st != Status::ok) return st;
+    //    What quiet keys' steps left behind comes up to date while the parts are as those steps left them,
+    //    and in the floating-point mode of those steps (cluster_quiet.hpp); in a fast cluster that its host
+    //    gave back, here by itself.
+    if (n_quiet_ > 0 && rt::fp_control_copy() != live_fp_mode_) quiet_new_mode();
+    if (rates_behind_) settle_released();
     // 4. The parts' own constants: each bank's Y0 where its coefficients changed, each host-rate string's
     //    boundary constants (a sub-stepped string's group prepares it below).
     for (int b = 0; b < n_banks_; ++b) {
@@ -1228,7 +1275,7 @@ class Cluster {
     // 5. The cluster's own tables, each after what it reads: the groups (their Z^(K) enter Z_H), the host
     //    blocks, the gross-work port map (it needs the host rows), the junction factor (A reads M Y_H
     //    through Yc), the contact matrices (W, K and B read A's factor), the runs with each string's
-    //    dashpot view; last, the boundaries onto their hosts.
+    //    dashpot view; the boundaries onto their hosts; last, the keys the live set may leave out.
     clear_staged();  // every string's Z now comes from its own prepare()
     if (Status st = substep_prepare(); st != Status::ok) return st;  // the groups' tables and Z^(K)
     if (Status st = build_hosts(); st != Status::ok) return st;
@@ -1237,6 +1284,7 @@ class Cluster {
     build_contact_matrices();
     build_runs();
     sync_boundaries();
+    build_live_set();  // every key back in the live set (cluster_live.hpp)
     // 6. The job's plan, last, from the runs and the host rows (job_plan.hpp): the serial step reads
     //    none of it.
     if (cap_.max_participants > 0)
@@ -1375,6 +1423,10 @@ class Cluster {
   Status apply_host_updates() noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     if (n_pend_ == 0) return Status::ok;
+    // What the quiet keys' steps left behind is brought up to date in the floating-point mode of those steps,
+    // before a commit does it in another (cluster_quiet.hpp).
+    if (n_quiet_ > 0 && rt::fp_control_copy() != live_fp_mode_) [[unlikely]]
+      quiet_new_mode();
     // The report records sample_time() (the step it precedes) and what each part did
     // (last_host_update()), also how far a failed update got.
     HostUpdateReport rep;
@@ -1563,6 +1615,7 @@ class Cluster {
   /// (0 <= port < the bank's ports()).
   void external_bank_effort(int bank, int port, double e) noexcept PM_NONBLOCKING {
     bank_ext_[static_cast<std::size_t>(bank) * kMaxBankPorts + static_cast<std::size_t>(port)] += e;
+    bank_ext_pending_ = true;  // the live set looks whether it is on a resting hammer
   }
   /// Known effort e for the next step on a string's interior port (summed if called twice), folded into
   /// the string's free pass; its work, the constraint mode's share T e psi_i vbar_b included, is booked in
@@ -1601,9 +1654,13 @@ class Cluster {
       if constexpr (Audit) audit_ = ClusterAudit{};
       return;
     }
-    // 3. Sub-stepped groups first: each group's slow record must hold its R0^(K) before the free phase
-    //    sums the host rows' free reactions.
-    if (n_groups_ > 0)
+    // 3. The live set for this sample: which banks, solver ports and contacts the loops below go through
+    //    (cluster_live.hpp). Then the sub-stepped groups: each group's slow record must hold its R0^(K)
+    //    before the free phase sums the host rows' free reactions.
+    if (rates_behind_) [[unlikely]]
+      settle_released();
+    if (watches_rows()) live_begin<Audit>();
+    if (group_begins_ > 0)
       substep_begin<Audit>();  // the groups' relations (and first runs) into their slow records
     // 4-6. The free phase, the host elimination and the effort solve (the overview's steps 1-6).
     //      failures0, the failure count at the step's start: the passes' host solves and the groups'
@@ -1877,8 +1934,18 @@ class Cluster {
   /// Contacts added (add_contact).
   [[nodiscard]] int contacts() const noexcept { return n_contacts_; }
   /// Contact c's telemetry of the last step (ContactState).
-  [[nodiscard]] const ContactState& contact_state(int c) const noexcept {
-    return contacts_[static_cast<std::size_t>(c)].state;
+  ///
+  /// On a sub-stepped key's fast cluster after a quiet step (cluster_quiet.hpp) the rate is formed here, from
+  /// the strings as they are now. So ask again after each step (a reference kept from an earlier one holds
+  /// that one's rate), and before a string is changed or moved by hand: after it the rate is that of the
+  /// string as it then is (cluster_quiet.hpp, "What is left behind", lists what changes it). A string must
+  /// not be gone; one that was initialized again without memory, or without the contact's port, leaves the
+  /// rate of an earlier step. (It writes what it forms: like every call here, from one thread at a time.)
+  [[nodiscard]] const ContactState& contact_state(int c) const noexcept PM_NONBLOCKING {
+    ContactState& state = contacts_[static_cast<std::size_t>(c)].state;
+    if (rates_behind_ && end_rate_at_hand(c)) [[unlikely]]
+      state.rate = end_rate(c);
+    return state;
   }
   /// Contact c's law (add_contact, set_contact_law).
   [[nodiscard]] const ContactLaw& contact_law(int c) const noexcept {
@@ -1938,6 +2005,58 @@ class Cluster {
   /// steps miss and take the scalar solve's passive force, which with the retries only rare physical
   /// scenes reach (milligram bodies bouncing on walls of meganewtons at 1 mm). Not reset by init.
   void set_scalar_iteration_limit(int iterations) noexcept { scalar_iteration_limit_ = iterations; }
+
+  // -- The live set (ADR-0003 4.4; cluster_live.hpp) --------------------------------------------------------
+
+  /// How the step uses its live set (set_live_set). Every choice gives the same bits (Level 0), as long as
+  /// nobody else steps the cluster's parts (cluster_live.hpp's "Whose parts").
+  enum class LiveSet : std::uint8_t {
+    off,     ///< no key ever leaves it: the loops go over every bank, port and contact; and no sub-stepped
+             ///< group is quiet
+    on,      ///< the loops go over the live set alone, and the groups that can be are quiet (the default)
+    shadow,  ///< the set is kept as with `on`, but the loops go over everything: its bound against the full
+             ///< solve (no group is quiet)
+  };
+  /// The exact can-close test beside the live set's bound, and beside the quiet groups' certificates
+  /// (set_live_check).
+  enum class LiveCheck : std::uint8_t {
+    off,    ///< not run
+    count,  ///< run at every solve and every joint residual; a disagreement is counted (live_disagreements)
+    trap,   ///< as count, then the program stops: what a debug build does by default
+  };
+  /// Testing aid: whether contacts that provably cannot close leave the step's loops. Takes effect at the
+  /// next step. Not reset by init. Real-time safe. Test: test_live_set.cpp ("on" against "off", bit for bit).
+  void set_live_set(LiveSet m) noexcept PM_NONBLOCKING { live_mode_ = m; }
+  /// Testing aid: whether every solve also runs the exact can-close test on every contact outside the live
+  /// set (ADR-0003 7.4's "Active lists"). By default `trap` in a debug build (NDEBUG not defined) and `off`
+  /// otherwise. Not reset by init. Real-time safe but for the trap.
+  void set_live_check(LiveCheck c) noexcept PM_NONBLOCKING { live_check_ = c; }
+  /// Whether contact c is in the live set. False: it cannot close, and its key's hammer rests; then its
+  /// telemetry's free_increment and half_T_b are of the last step that posed its scalar problem, an older
+  /// one. (So they are just after a prepare() too, which takes every contact back but computes nothing.)
+  [[nodiscard]] bool contact_live(int c) const noexcept {
+    const int k = key_of_contact_[static_cast<std::size_t>(c)];
+    return k < 0 || !live_keys_[static_cast<std::size_t>(k)].idle;
+  }
+  /// The keys the live set may leave out when their hammers rest, as the last prepare() found them: hammers
+  /// of one mode off the host rows, whose every contact is on strings of its own or on a wall
+  /// (cluster_live.hpp's "Which keys may leave").
+  [[nodiscard]] int live_set_keys() const noexcept { return n_live_keys_; }
+  /// Of those, the keys outside the live set now.
+  [[nodiscard]] int idle_keys() const noexcept { return n_idle_keys_; }
+  /// Keys that came back into the live set since init because of a step's own motion or forces (the rows
+  /// moved further than their certificate allowed), in the middle of a solve or before it: telemetry.
+  [[nodiscard]] std::uint64_t live_recalls() const noexcept { return live_recalls_; }
+  /// Contacts outside the live set that the exact test found able to close, or whose start rate was not the
+  /// last end rate, and quiet groups that the predicate did, since init (set_live_check): 0, or a bound is
+  /// wrong.
+  [[nodiscard]] std::uint64_t live_disagreements() const noexcept { return live_disagreements_; }
+  /// Testing aid, between a step and the next: fills in what the last solve did not compute for the contacts
+  /// outside the live set (their ports' phi, and free_increment and half_T_b of their telemetry) as the loops
+  /// over every contact leave it, from the terms the step still holds; and what the quiet groups' steps left
+  /// behind (quiet_settle). So a comparison with a step that has no live set needs no exceptions. Changes
+  /// nothing a step reads.
+  void complete_idle_contacts() noexcept PM_NONBLOCKING;
 
   // -- Junctions, solver ports and strings ------------------------------------------------------------------
 
@@ -2198,6 +2317,20 @@ class Cluster {
     s.template add<int>(H);
     s.template add<std::uint8_t>(C);
     s.template add<SubstepGroup<T>*>(static_cast<std::size_t>(c.substep_groups));
+    // The live set: the identity list and the lists of banks, ports and contacts, the key of each, the keys,
+    // their contacts, the contacts' terms and what the bound reads of them.
+    s.template add<int>(max4(B, P, C, 0));
+    s.template add<int>(B);
+    s.template add<int>(P);
+    s.template add<int>(C);
+    s.template add<int>(B);
+    s.template add<int>(P);
+    s.template add<int>(C);
+    s.template add<LiveKey>(B < C ? B : C);
+    s.template add<LiveContact>(C);
+    s.template add<LiveTerm>(static_cast<std::size_t>(c.terms));
+    s.template add<LiveReach>(static_cast<std::size_t>(c.terms));
+    s.template add<int>(static_cast<std::size_t>(c.substep_groups));
     // The job path (job_plan.hpp): the plan's records, the job plan's block, the participants'
     // scratch and the input log; nothing without a participant bound.
     if (c.max_participants > 0) ClusterPlan::count(s, plan_sizes(c));
@@ -2263,8 +2396,8 @@ class Cluster {
     ///   contacts' W and K, refactored at any update with a junction on a committed string's port or on a
     ///   changed block (one holding a committed string), anywhere in the cluster, and at refresh_hosts() or
     ///   a rebuild; the contacts' Schur entries, refreshed with them or for a contact on such a port; a
-    ///   contact entry evaluated on demand within a step (contact_b, the contact freeze); an audited step's
-    ///   prediction error.
+    ///   contact entry evaluated on demand within a step (contact_b, the contact freeze, a key that comes
+    ///   back into the live set); an audited step's prediction error.
     ///
     /// A sub-stepped group's fast cluster is the exception (committed_dash_): there dash_port and the
     /// DashSlot come from the group's committed record (sync_dashpot_record), and so do the string's Y' in
@@ -2309,6 +2442,7 @@ class Cluster {
     int first_segment = 0;              ///< the first string's segment in the layout
     int ports = 1;                      ///< interior ports + beta, 1..StringLayout::kMaxPorts
     int engaged = 0;                    ///< its strings with dash_port >= 0 (sync_dashpot keeps it)
+    int keyed = 0;  ///< its strings under a key the live set may leave out (build_live_set)
   };
   /// One solver port: a bank's port (kind 0) or a string's interior port (kind 1). Its owner's index is
   /// 16 bits wide (kMaxOwners).
@@ -2354,6 +2488,68 @@ class Cluster {
     /// change with its Z or alone, enter every entry between its ports and the block's), whether or not
     /// M Y_H changed; or every block was built.
     bool changed = false;
+    /// The bank's edit count (ModalBank's edits_) when the live set last looked: another count means its
+    /// state was set directly.
+    std::uint32_t edits = 0;
+  };
+
+  // -- The slots of the live set (cluster_live.hpp) ---------------------------------------------------------
+
+  /// What a step's loops go through: indices of banks, solver ports and contacts, each in increasing order
+  /// (the order every sum over them takes).
+  struct StepLists {
+    std::span<const int> banks;     ///< the banks whose passes run
+    std::span<const int> ports;     ///< the solver ports whose flows and efforts the solve needs
+    std::span<const int> contacts;  ///< the contacts the solve is over
+  };
+  /// One term of a contact of a key, as its idle tail reads it: where the port's modal flow and its string's
+  /// boundary velocity are. (A hammer's term: no boundary, its flow constant.)
+  struct LiveTerm {
+    const double* flow = nullptr;  ///< the port's modal end flow, in its bank's flow_end_ [m/s]
+    const double* vb = nullptr;    ///< its string's boundary velocity v_b [m/s]; null: the hammer's port
+    double psi = 0.0;              ///< a string port's constraint mode psi [1]
+    double coeff = 0.0;            ///< the term's coefficient [1]
+    int port = 0;                  ///< the solver port
+    int string = -1;               ///< its string's index, -1: the hammer's port
+  };
+  /// What the bound reads of the same term, for a string's port; kept until the string's bank is edited or
+  /// the floating-point mode changes.
+  struct LiveReach {
+    double flow = 0.0;   ///< W, the port's modal flow per unit of sqrt(2 E) [kg^-1/2]
+    double grow = 0.0;   ///< growth of sqrt(2 E) per unit of the boundary's motion [kg^1/2]
+    double most = 0.0;   ///< no mode's |v| or |q|, port flow or dashpot force is larger per sqrt(2 E) (SI)
+    double dust = 0.0;   ///< what the type's smallest numbers may add to sqrt(2 E) in kLiveSteps [sqrt(J)]
+    double psi_d = 0.0;  ///< the dashpot port's psi the growth was computed with
+    std::uint32_t edits = 0;  ///< the string bank's edit count it was computed at
+    int dash = -1;            ///< the string's dashpot port then (-1: none)
+    bool known = false;       ///< computed since prepare(), in the present floating-point mode
+    bool passive = false;     ///< the bank's coefficients are such that its energy cannot grow by itself
+  };
+  /// One contact of a key, outside the solver's loops while the key is idle.
+  struct LiveContact {
+    int contact = 0;     ///< its index in contacts_
+    int first = 0;       ///< its first term in live_terms_ (and live_reach_)
+    int count = 0;       ///< its terms, its row's in the row's order
+    double floor = 0.0;  ///< while idle, the compression above which its key goes live again [m], < 0
+    double next = 0.0;   ///< the floor of the certificate being tried (live_certify)
+  };
+  /// A key the live set may leave out: a hammer (a bank of one mode and one port) and its contacts.
+  struct LiveKey {
+    ModalBank<T>* hammer = nullptr;  ///< the hammer (not owned)
+    int bank = 0;                    ///< its index in banks_
+    int first = 0;                   ///< its first contact in live_contacts_
+    int count = 0;                   ///< its contacts
+    bool idle = false;               ///< outside the live set
+    bool wake = false;               ///< an event asks for it back at the next step's start
+    bool still = false;              ///< the last step left the hammer as it found it, with no effort on it
+    std::uint32_t edits = 0;         ///< the hammer's edit count at the last look
+    T q{};                           ///< a live key's hammer at the last look: its coordinate,
+    T v{};                           ///< its velocity
+    double f = 0.0;                  ///< and its port's end flow
+    double motion_end = 0.0;     ///< its certificate holds while live_motion_ stays at or below this [m/s]
+    double motion_renew = 0.0;   ///< past this it is worth renewing [m/s]
+    std::uint64_t step_end = 0;  ///< the last step it holds for (live_steps_)
+    std::uint64_t retry = 0;     ///< no certificate is tried before this step
   };
 
   // -- Flags ------------------------------------------------------------------------------------------------
@@ -2372,6 +2568,10 @@ class Cluster {
   static constexpr std::uint8_t kRowValid = 1;
   /// The contact's diagonal entry of B is stored up to date.
   static constexpr std::uint8_t kDiagValid = 2;
+  /// The contact is outside the live set, and some other contact's row was stored without its entry
+  /// (refresh_contact_row): contact_b evaluates such an entry, and live_return stores the missing ones when
+  /// its key comes back.
+  static constexpr std::uint8_t kColumnSkipped = 4;
 
   // =========================================================================================================
   // Plan time: the parts' rows, the effective admittance, sleep locks, host blocks
@@ -2614,6 +2814,7 @@ class Cluster {
       loaded += hs.loaded;
     }
     host_min_pivot_ = loaded > 0 ? min_pivot : 1.0;  // 1: no loaded rows (S is empty, M = I)
+    live_mobility_ = -1.0;                           // M Y_H is new: its largest entry is to be found again
     return Status::ok;
   }
 
@@ -2943,6 +3144,7 @@ class Cluster {
       // factor, W, K and the block's contact Schur entries refresh as for a changed M Y_H.
       hs.changed = committed;
       if (k == 0) continue;
+      live_mobility_ = -1.0;  // this block's M Y_H changes: its largest entry is to be found again
       // The path: forced (a testing aid) or the cost model's; a refactor once past the budget.
       HostUpdateMethod m =
           forced_method_ != HostUpdateMethod::automatic ? forced_method_ : host_update_method(n, k);
@@ -3030,9 +3232,12 @@ class Cluster {
   /// affected contacts, the diagonals are refreshed, the active contacts' rows as well (in contact, a
   /// force at the last step, or active then), and the other rows are marked stale: contact_b evaluates
   /// their entries on demand until solve_contacts stores the row of a contact that can close. No step
-  /// depends on which entries are stored: a stored entry and an evaluated one are the same number. Nothing
-  /// here is O(contacts^2) unless every contact is active. Test: "the incremental contact refresh equals
-  /// an eager one, bit for bit".
+  /// depends on which entries are stored: a stored entry and an evaluated one are the same number, as long as
+  /// a string's admittance changes at its commits alone (a dashpot's c set outside the hook reaches the two
+  /// at different times: CBString::set_dashpot). A contact outside the live set (cluster_live.hpp) gets no
+  /// entry computed, its diagonal included: contact_b evaluates one that a step over every contact asks for
+  /// (an audited one), and its key's return stores them. Nothing here is O(contacts^2) unless every contact
+  /// is active. Test: "the incremental contact refresh equals an eager one, bit for bit".
   Status refresh_solver_blocks(HostUpdateReport& rep, bool rebuild_all) noexcept PM_NONBLOCKING {
     // 1. A junction on an affected port (or a full build): A, W and K again, and every contact affected.
     bool junctions = false;
@@ -3059,8 +3264,8 @@ class Cluster {
       } else {
         std::uint8_t& v = cvalid_[static_cast<std::size_t>(c)];
         if ((v & kRowValid) != 0) ++n_stale_rows_;
-        v = 0;
-        refresh_contact_diag(c);
+        v = static_cast<std::uint8_t>(v & kColumnSkipped);
+        if (contact_live(c)) refresh_contact_diag(c);
       }
       ++rep.contact_diagonals;
     }
@@ -3078,17 +3283,33 @@ class Cluster {
       b = fmadd(-W_[static_cast<std::size_t>(c) * J + j], K_[static_cast<std::size_t>(d) * J + j], b);
     return b;
   }
-  /// Store contact c's row and column of B up to date.
+  /// Store contact c's row and column of B up to date: its entries with the live set's contacts, which are
+  /// all that a loop reads. The contacts outside it are marked, so that their entries with c are evaluated if
+  /// one is asked for, and stored when their key comes back (kColumnSkipped, live_return).
   void refresh_contact_row(int c) noexcept PM_NONBLOCKING {
+    const auto cu = static_cast<std::size_t>(c);
+    store_contact_pair(c, c);
+    for (const int d : live_set_.contacts)
+      if (d != c) store_contact_pair(c, d);
+    if (n_idle_keys_ > 0)
+      for (int d = 0; d < n_contacts_; ++d)
+        if (d != c && !contact_live(d)) skip_contact_column(d);
+    if ((cvalid_[cu] & kRowValid) == 0) --n_stale_rows_;
+    cvalid_[cu] = static_cast<std::uint8_t>((cvalid_[cu] & kColumnSkipped) | kRowValid | kDiagValid);
+  }
+  /// Store the entries B(c, d) and B(d, c) up to date.
+  void store_contact_pair(int c, int d) noexcept PM_NONBLOCKING {
     const auto C = static_cast<std::size_t>(n_contacts_);
     const auto cu = static_cast<std::size_t>(c);
-    for (int d = 0; d < n_contacts_; ++d) {
-      const auto du = static_cast<std::size_t>(d);
-      Bc_[cu * C + du] = contact_b_eval(c, d);
-      if (d != c) Bc_[du * C + cu] = contact_b_eval(d, c);
-    }
-    if ((cvalid_[cu] & kRowValid) == 0) --n_stale_rows_;
-    cvalid_[cu] = kRowValid | kDiagValid;
+    const auto du = static_cast<std::size_t>(d);
+    Bc_[cu * C + du] = contact_b_eval(c, d);
+    if (d != c) Bc_[du * C + cu] = contact_b_eval(d, c);
+  }
+  /// Mark that some stored row lacks its entry with contact d (kColumnSkipped).
+  void skip_contact_column(int d) noexcept PM_NONBLOCKING {
+    std::uint8_t& v = cvalid_[static_cast<std::size_t>(d)];
+    if ((v & kColumnSkipped) == 0) ++n_skipped_columns_;
+    v = static_cast<std::uint8_t>(v | kColumnSkipped);
   }
   /// Store contact c's diagonal entry of B up to date (its row may stay stale).
   void refresh_contact_diag(int c) noexcept PM_NONBLOCKING {
@@ -3240,6 +3461,7 @@ class Cluster {
     }
     for (int c = 0; c < C; ++c) cvalid_[static_cast<std::size_t>(c)] = kRowValid | kDiagValid;
     n_stale_rows_ = 0;
+    n_skipped_columns_ = 0;
   }
 
   /// W = C_C Yc C_L^T (C x J); K = A^-1 C_L Yc C_C^T (J x C, stored row-major as C x J transposed):
@@ -3455,8 +3677,9 @@ class Cluster {
   /// (R0H_, in string order on every path); then each solver port's start-of-step flow (f_start_).
   template <bool Audit>
   void free_phase() noexcept PM_NONBLOCKING {
-    // 1. The banks' free passes, their known efforts folded in.
-    for (int b = 0; b < n_banks_; ++b)
+    // 1. The banks' free passes, their known efforts folded in (not a resting hammer's outside the live set:
+    //    the pass would write again what its rows hold).
+    for (const int b : lists_.banks)
       banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
     // 2. The strings' free passes and hybrid terms, in string order, each loading its host row.
     for (int g = 0; g < n_hport_; ++g) R0H_[static_cast<std::size_t>(g)] = 0.0;
@@ -3484,13 +3707,25 @@ class Cluster {
       add_free_reaction(ss);
       ++s;
     }
-    // 3. Every solver port's start-of-step flow (a string port's with its constraint mode).
-    for (int p = 0; p < n_ports_; ++p) {
-      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
-      f_start_[static_cast<std::size_t>(p)] =
-          ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_now(ps.port)
-                       : strings_[static_cast<std::size_t>(ps.owner)].s->flow_now(ps.port);
-    }
+    // 3. Every solver port's start-of-step flow.
+    start_flows();
+  }
+
+  /// Every solver port's start-of-step flow into f_start_, a string port's with its constraint mode
+  /// (free_phase's step 3 and the job path's X2: after the free passes, which move flow_now to the last end
+  /// flow). The last step's end flows are the start: the two vectors change places, which gives every port
+  /// its flow, bit for bit, unless its part was changed between the steps; the ports of the loops read their
+  /// parts, and a part outside the live set was not changed (ADR-0003 4.4, "The start flows reused").
+  /// f_end_ holds nothing until the apply writes it.
+  void start_flows() noexcept PM_NONBLOCKING {
+    std::swap(f_start_, f_end_);
+    for (const int p : lists_.ports) f_start_[static_cast<std::size_t>(p)] = start_flow(p);
+  }
+  /// Solver port p's start-of-step flow, from its part.
+  [[nodiscard]] double start_flow(int p) const noexcept PM_NONBLOCKING {
+    const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+    return ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_now(ps.port)
+                        : strings_[static_cast<std::size_t>(ps.owner)].s->flow_now(ps.port);
   }
 
   /// Phase 5, the host elimination (the overview's step 2): per host row the free velocity change
@@ -3526,23 +3761,28 @@ class Cluster {
         column_update(hs.count, d, &MY_[hh(hs.first + j, hs.first)], -fmadd(ZH_[g], rhs_h_[g], R0H_[g]));
       }
     }
-    // 3. The free solver-port flows phi: flow_now + delta0 at a bank port on a host row, flow_free at
-    //    another bank port, ftilde - G w delta0 at an attached string's port (ftilde unattached).
-    for (int p = 0; p < n_ports_; ++p) {
-      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
-      double phi = 0.0;
-      if (ps.kind == 0) {
-        const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(ps.owner)];
-        phi = ps.hidx >= 0 ? bank.flow_now(ps.port) + delta0_[static_cast<std::size_t>(ps.hidx)]
-                           : bank.flow_free(ps.port);
-      } else {
-        const StringSlot& ss = strings_[static_cast<std::size_t>(ps.owner)];
-        phi = ss.s->ftilde(ps.port);
-        if (ss.hidx >= 0)
-          phi = fmadd(-(ss.s->G(ps.port) * ss.w), delta0_[static_cast<std::size_t>(ss.hidx)], phi);
-      }
-      phi_[static_cast<std::size_t>(p)] = phi;
+    // 3. The rows' free motion is known: the keys outside the live set stay there only if it leaves none of
+    //    their contacts able to close (cluster_live.hpp); one that must come back joins the loops here.
+    if (watches_rows()) live_admit_motion();
+    // 4. The free solver-port flows phi of the loops' ports. A port outside the live set has none: its
+    //    contact's force is zero whatever its phi.
+    for (const int p : lists_.ports) phi_[static_cast<std::size_t>(p)] = free_flow(p);
+  }
+
+  /// Solver port p's free end flow phi, after the host elimination: flow_now + delta0 at a bank port on a
+  /// host row, flow_free at another bank port, ftilde - G w delta0 at an attached string's port (ftilde
+  /// unattached).
+  [[nodiscard]] double free_flow(int p) const noexcept PM_NONBLOCKING {
+    const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+    if (ps.kind == 0) {
+      const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(ps.owner)];
+      return ps.hidx >= 0 ? bank.flow_now(ps.port) + delta0_[static_cast<std::size_t>(ps.hidx)]
+                          : bank.flow_free(ps.port);
     }
+    const StringSlot& ss = strings_[static_cast<std::size_t>(ps.owner)];
+    const double phi = ss.s->ftilde(ps.port);
+    return ss.hidx >= 0 ? fmadd(-(ss.s->G(ps.port) * ss.w), delta0_[static_cast<std::size_t>(ss.hidx)], phi)
+                        : phi;
   }
 
   /// Phase 6, the effort solve (the overview's steps 4-6): the linear junctions' lambda0 with every
@@ -3569,8 +3809,8 @@ class Cluster {
     solve_contacts();
 
     // 3. Solver-port efforts: lambda = lambda0 - K F per junction, then e_S = -C_L^T lambda - C_C^T F
-    //    (a contact with F = 0 adds nothing).
-    for (int p = 0; p < n_ports_; ++p) e_S_[static_cast<std::size_t>(p)] = 0.0;
+    //    (a contact with F = 0 adds nothing; a port outside the live set keeps its +0).
+    for (const int p : lists_.ports) e_S_[static_cast<std::size_t>(p)] = 0.0;
     for (int j = 0; j < J; ++j) {
       const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
       double lam = lambda_[static_cast<std::size_t>(j)];
@@ -3585,7 +3825,7 @@ class Cluster {
             fmadd(-tm.coeff, lam, e_S_[static_cast<std::size_t>(tm.port)]);
       }
     }
-    for (int c = 0; c < n_contacts_; ++c) {
+    for (const int c : lists_.contacts) {
       const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       const double F = F_[static_cast<std::size_t>(c)];
       if (F == 0.0) continue;
@@ -3676,14 +3916,21 @@ class Cluster {
   }
 
   /// B(c, d) [m/(N s)]: the stored entry while it is up to date (contact c's or d's row is, or c's
-  /// diagonal), else evaluated on demand (refresh_solver_blocks): the same number either way. With no
-  /// stale row (n_stale_rows_ 0) every stored entry is read directly.
-  [[nodiscard]] double contact_b(int c, int d) const noexcept PM_NONBLOCKING {
-    if (n_stale_rows_ == 0)
+  /// diagonal, and neither's column was left out of a row), else evaluated on demand
+  /// (refresh_solver_blocks): the same number either way. With no stale row (n_stale_rows_ 0) and none left
+  /// out (n_skipped_columns_ 0) every stored entry is read directly, inline: the solver's loops ask for it.
+  [[nodiscard]] PM_ALWAYS_INLINE double contact_b(int c, int d) const noexcept PM_NONBLOCKING {
+    if ((n_stale_rows_ | n_skipped_columns_) == 0) [[likely]]
       return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
                  static_cast<std::size_t>(d)];
-    const std::uint8_t vc = cvalid_[static_cast<std::size_t>(c)];
-    const bool stored = c == d ? vc != 0 : ((vc | cvalid_[static_cast<std::size_t>(d)]) & kRowValid) != 0;
+    return contact_b_checked(c, d);
+  }
+  /// contact_b with some row stale or some entry left out.
+  [[nodiscard]] PM_NOINLINE double contact_b_checked(int c, int d) const noexcept PM_NONBLOCKING {
+    const unsigned vc = cvalid_[static_cast<std::size_t>(c)];
+    const unsigned vd = cvalid_[static_cast<std::size_t>(d)];
+    const bool stored = c == d ? (vc & (unsigned{kRowValid} | kDiagValid)) != 0
+                               : ((vc | vd) & kRowValid) != 0 && ((vc | vd) & kColumnSkipped) == 0;
     return stored ? Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
                         static_cast<std::size_t>(d)]
                   : contact_b_eval(c, d);
@@ -3694,8 +3941,8 @@ class Cluster {
   [[nodiscard]] double contact_increment(int c, std::span<const double> F) const noexcept PM_NONBLOCKING {
     double ddf = ddf_[static_cast<std::size_t>(c)];
     // A zero force adds nothing (up to the sign of a zero sum), and its entry is not read: the
-    // contacts that cannot close cost nothing here.
-    for (int d = 0; d < n_contacts_; ++d) {
+    // contacts that cannot close cost nothing here, and those outside the live set are not looked at.
+    for (const int d : lists_.contacts) {
       const double Fd = F[static_cast<std::size_t>(d)];
       if (d != c && Fd != 0.0) ddf = fmadd(-(0.5 * T_ * contact_b(c, d)), Fd, ddf);
     }
@@ -3774,31 +4021,31 @@ class Cluster {
     bool ok = true;      ///< every |G_c| within tolerance
   };
 
-  /// G_c = F_c - Phi_c(x_c(F)) and Phi_c' for every contact: what the Newton step solves with
-  /// (joint_step). The tolerance is rel_tol F_c, plus the rounding of x_c times Phi_c' (it
-  /// matters only for a tiny force sharing ports with large ones); the merit and the
-  /// tolerance use G and Phi' as defined. One exception for the step: a contact clamped by its
-  /// damping (Phi = 0 where F_el > 0) whose force misses its tolerance gets the law's linear
-  /// extension past the clamp boundary x_cl = d - T k / c, the residual F_c - F_el (c/k) / T
-  /// (x_c - x_cl) and the slope F_el (c/k) / T: with Phi' = 0 the step sent its force to zero
-  /// (ADR-0001 5.4). It does so only where that extension's root, with the other forces held,
-  /// is a positive force: where the damping factor is positive at x0 = x_c + (T/2) B_cc F_c,
-  /// the contact's end compression without its own force. Elsewhere the scalar root is F_c = 0
-  /// (Phi clamped there too), and Phi' = 0 steps right to it; the extension's step went far
-  /// below zero, the projection cut it off there, and the other contacts moved as if it had not
-  /// (a force of 1e-17 N that the LU's rounding left beside two of 3.8 N: they overshot by 1.3%
+  /// G_c = F_c - Phi_c(x_c(F)) and Phi_c' for every contact of the live set (a contact outside it has
+  /// F_c = Phi_c = Phi_c' = 0, so it adds nothing to the merit and meets every tolerance; live_admit_forces
+  /// shows it for these forces first): what the Newton step solves with (joint_step). The tolerance is
+  /// rel_tol F_c, plus the rounding of x_c times Phi_c' (it matters only for a tiny force sharing ports with
+  /// large ones); the merit and the tolerance use G and Phi' as defined. One exception for the step: a
+  /// contact clamped by its damping (Phi = 0 where F_el > 0) whose force misses its tolerance gets the law's
+  /// linear extension past the clamp boundary x_cl = d - T k / c, the residual F_c - F_el (c/k) / T (x_c -
+  /// x_cl) and the slope F_el (c/k) / T: with Phi' = 0 the step sent its force to zero (ADR-0001 5.4). It
+  /// does so only where that extension's root, with the other forces held, is a positive force: where the
+  /// damping factor is positive at x0 = x_c + (T/2) B_cc F_c, the contact's end compression without its own
+  /// force. Elsewhere the scalar root is F_c = 0 (Phi clamped there too), and Phi' = 0 steps right to it; the
+  /// extension's step went far below zero, the projection cut it off there, and the other contacts moved as
+  /// if it had not (a force of 1e-17 N that the LU's rounding left beside two of 3.8 N: they overshot by 1.3%
   /// and the line search used up the evaluations).
   JointResidual joint_residual(std::span<const double> F, std::span<double> G,
                                std::span<double> dphi) const noexcept PM_NONBLOCKING {
     JointResidual jr;
-    for (int c = 0; c < n_contacts_; ++c) {
+    for (const int c : lists_.contacts) {
       const auto cu = static_cast<std::size_t>(c);
       const ContactSlot& cs = contacts_[cu];
       // x_c, the end compression with every force in F, and x_scale, the size of the terms it sums (the
       // scale of its rounding).
       double x = cs.d + ddf_[cu];
       double x_scale = std::fabs(cs.d) + std::fabs(ddf_[cu]);
-      for (int d = 0; d < n_contacts_; ++d) {
+      for (const int d : lists_.contacts) {
         const double Fd = F[static_cast<std::size_t>(d)];
         if (Fd == 0.0) continue;  // adds nothing (up to the sign of a zero x); entry not read
         const double dx = 0.5 * T_ * contact_b(c, d) * Fd;
@@ -3839,6 +4086,15 @@ class Cluster {
     return jr;
   }
 
+  /// joint_residual at the forces F (F_ or cscr_), once they leave every contact outside the live set unable
+  /// to close (live_admit_forces); a key they do not leave so joins the solve first, with zeros in F, G and
+  /// dphi, as in the loops over every contact.
+  JointResidual joint_residual_at(std::span<const double> F, std::span<double> G,
+                                  std::span<double> dphi) noexcept PM_NONBLOCKING {
+    if (n_idle_keys_ > 0) live_admit_forces(F);
+    return joint_residual(F, G, dphi);
+  }
+
   /// The joint Newton step on the live contacts at F_, from cg_ and cdphi_ (joint_residual's,
   /// with the clamp boundary's for a contact clamped by its damping):
   /// (I + diag(Phi') (T/2) B_AA) step = -G_A, which is nonsingular because B is PSD and
@@ -3851,7 +4107,7 @@ class Cluster {
     // 1. The live set: F > 0, or a residual that asks for force (G < 0: Phi > F, or a clamped contact's
     //    extension), or live at an earlier evaluation of this step (clive_).
     int m = 0;
-    for (int c = 0; c < n_contacts_; ++c) {
+    for (const int c : lists_.contacts) {
       const auto cu = static_cast<std::size_t>(c);
       if (F_[cu] > 0.0 || cg_[cu] < 0.0) clive_[cu] = 1;
       if (clive_[cu] != 0) cidx_[static_cast<std::size_t>(m++)] = c;
@@ -3910,7 +4166,6 @@ class Cluster {
   /// does not confirm. Failed also when the evaluations run out or a Newton step is not finite: the forces
   /// are then not passive, and the caller replaces them (contact_fallback).
   JointOutcome joint_newton(JointResidual jr) noexcept PM_NONBLOCKING {
-    const int C = n_contacts_;
     int evals = 0;
     for (;;) {
       // 1. Met: polish once (as the scalar solve's last step), converged.
@@ -3932,7 +4187,7 @@ class Cluster {
         contact_update_retried(c1);
         ++evals;
         const bool scalar_ok = contacts_[static_cast<std::size_t>(c1)].state.converged;
-        jr = joint_residual(F_, cg_, cdphi_);
+        jr = joint_residual_at(F_, cg_, cdphi_);
         if (jr.live == 1 && jr.last_live == c1) {
           if (jr.ok) return JointOutcome::converged;  // also a missed solve's passive force within it
           return scalar_ok ? JointOutcome::failed : JointOutcome::passive;
@@ -3946,16 +4201,18 @@ class Cluster {
       bool accepted = false;
       while (!accepted && evals < kJointEvaluations) {
         ++evals;
-        for (int c = 0; c < C; ++c) cscr_[static_cast<std::size_t>(c)] = F_[static_cast<std::size_t>(c)];
+        for (const int c : lists_.contacts)
+          cscr_[static_cast<std::size_t>(c)] = F_[static_cast<std::size_t>(c)];
         for (std::size_t i = 0; i < mu; ++i) {
           const auto ci = static_cast<std::size_t>(cidx_[i]);
           cscr_[ci] = std::fmax(0.0, fmadd(t, cstep_[i], F_[ci]));
           ++contacts_[ci].state.iterations;
         }
         newton_iterations_ += static_cast<std::uint64_t>(m);
-        const JointResidual trial = joint_residual(cscr_, cg2_, cdphi2_);
+        const JointResidual trial = joint_residual_at(cscr_, cg2_, cdphi2_);
         if (trial.ok || trial.merit <= fmadd(-2e-4, t, 1.0) * jr.merit) {
-          for (int c = 0; c < C; ++c) F_[static_cast<std::size_t>(c)] = cscr_[static_cast<std::size_t>(c)];
+          for (const int c : lists_.contacts)
+            F_[static_cast<std::size_t>(c)] = cscr_[static_cast<std::size_t>(c)];
           std::swap(cg_, cg2_);
           std::swap(cdphi_, cdphi2_);
           jr = trial;
@@ -4264,9 +4521,12 @@ class Cluster {
   }
 
   /// A failed joint solve's forces: the candidates above, in order. Returns true if the
-  /// Gauss-Seidel sweeps met the joint tolerance after all (the step converged).
+  /// Gauss-Seidel sweeps met the joint tolerance after all (the step converged). Every contact takes part, so
+  /// every key joins the solve first (live_join_all): the predicted works and the freeze are over all of
+  /// them.
   bool contact_fallback() noexcept PM_NONBLOCKING {
     const int C = n_contacts_;
+    live_join_all();
     double v_start = 0.0;  // the contacts' stored energy before the step
     for (int c = 0; c < C; ++c) {
       const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
@@ -4327,14 +4587,13 @@ class Cluster {
   /// live contact's passive scalar force, or a candidate chosen by its predicted work
   /// (contact_fallback), passive within the check when one passes it.
   bool solve_coupled_contacts() noexcept PM_NONBLOCKING {
-    const int C = n_contacts_;
     // 1. The gate: at the warm start, a scalar solve (retried) for each contact whose residual is above
     //    kContactWarmTol of its force or Phi (onset, release, a clamp).
-    for (int c = 0; c < C; ++c) clive_[static_cast<std::size_t>(c)] = 0;
-    JointResidual jr = joint_residual(F_, cg_, cdphi_);
+    for (const int c : lists_.contacts) clive_[static_cast<std::size_t>(c)] = 0;
+    JointResidual jr = joint_residual_at(F_, cg_, cdphi_);
     if (!jr.ok) {
       bool updated = false;
-      for (int c = 0; c < C; ++c) {
+      for (const int c : lists_.contacts) {
         // cg_ is from the warm start: after an earlier update it is a hint, not exact.
         const auto cu = static_cast<std::size_t>(c);
         const double scale =
@@ -4343,7 +4602,7 @@ class Cluster {
         contact_update_retried(c);
         updated = true;
       }
-      if (updated) jr = joint_residual(F_, cg_, cdphi_);
+      if (updated) jr = joint_residual_at(F_, cg_, cdphi_);
     }
     // 2. The joint Newton, then the fallback if it failed.
     const JointOutcome outcome = joint_newton(jr);
@@ -4357,7 +4616,8 @@ class Cluster {
   /// and whether it can close; if none can, F = 0 exactly and nothing is solved. Else the scalar solve (one
   /// contact) or solve_coupled_contacts (several), judged by the joint residual; a failed step counts
   /// once in newton_failures. Last, each contact's telemetry from the final forces. Nothing but the setup
-  /// runs unless a contact can close.
+  /// runs unless a contact can close. Every loop is over the live set: a contact outside it cannot close, its
+  /// force is +0 and its telemetry stays as live_leave and the idle tail keep it (cluster_live.hpp).
   void solve_contacts() noexcept PM_NONBLOCKING {
     const int C = n_contacts_;
     const int J = n_junctions_;
@@ -4365,7 +4625,7 @@ class Cluster {
     bool any_can_close = false;
     // 1. Per contact: its free end rate a and free increment dd_free with the junctions eliminated, a warm
     //    start, and whether it can close (closed now, or closing with no force).
-    for (int c = 0; c < C; ++c) {
+    for (const int c : lists_.contacts) {
       ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       double a = row_dot(cs.first, cs.count, phi_);
       for (int j = 0; j < J; ++j)
@@ -4393,7 +4653,8 @@ class Cluster {
       cs.state.warm_start = F_[static_cast<std::size_t>(c)];
     }
     if (!any_can_close) {  // every contact open with every force zero: F = 0 is exact
-      for (int c = 0; c < C; ++c) {
+      if (live_check_ != LiveCheck::off) live_check_open(F_);
+      for (const int c : lists_.contacts) {
         ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
         cs.state.active = false;
         cs.state.converged = true;
@@ -4411,15 +4672,17 @@ class Cluster {
       // passive force meets that tolerance converged after all. The scalar step test has no
       // rounding term, and near the damping clamp the residual's rounding, Phi' times an ulp
       // of x, exceeds 1e-9 F (a fast release whose force decays through the floor).
-      converged = contacts_[0].state.converged || joint_residual(F_, cg_, cdphi_).ok;
+      converged = contacts_[0].state.converged || joint_residual_at(F_, cg_, cdphi_).ok;
     } else {
       converged = solve_coupled_contacts();
     }
     if (!converged) ++newton_failures_;  // once per step
     // 3. State from the final forces: the active set, the step's outcome, and each contact's scalar problem
     //    given the others' final forces. (Only a glued contact can carry a negative force; it counts as
-    //    active, open or not.)
-    for (int c = 0; c < C; ++c) {
+    //    active, open or not.) The final forces may differ from the last ones judged (the polish), so the
+    //    keys outside the live set are asked once more.
+    if (n_idle_keys_ > 0) live_admit_forces(F_);
+    for (const int c : lists_.contacts) {
       ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       const double ddf = contact_increment(c, F_);
       cs.state.active = F_[static_cast<std::size_t>(c)] != 0.0 || cs.d > 0.0 || cs.d + ddf > 0.0;
@@ -4438,9 +4701,9 @@ class Cluster {
   /// -w G e_S at an attached string's port, then delta = delta0 + M Y_H ge per host block (apply_phase;
   /// the sub-stepped path reads them after each host solve, substep_passes).
   void host_deltas() noexcept PM_NONBLOCKING {
-    // 1. The solver efforts that reach each host row.
+    // 1. The solver efforts that reach each host row (none from a port outside the live set: its e_S is +0).
     for (int g = 0; g < n_hport_; ++g) ge_[static_cast<std::size_t>(g)] = 0.0;
-    for (int p = 0; p < n_ports_; ++p) {
+    for (const int p : lists_.ports) {
       const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
       const double e = e_S_[static_cast<std::size_t>(p)];
       if (e == 0.0) continue;
@@ -4472,6 +4735,50 @@ class Cluster {
         const double g = ge_[static_cast<std::size_t>(hs.first + j)];
         if (g != 0.0) column_update(hs.count, d, &MY_[hh(hs.first + j, hs.first)], g);
       }
+    }
+  }
+
+  /// The apply's effort rows (apply_phase's step 2; the job path's X3): every row cleared, only the slots its
+  /// part uses, then e_S added at its port in port order (several solver ports may share a slot), so that a
+  /// row's board effort, onto which the strings' reactions are chained next, starts from the scattered e_S. A
+  /// bank or a port outside the live set keeps its +0.
+  void scatter_efforts() noexcept PM_NONBLOCKING {
+    for (const int b : lists_.banks) {
+      double* e = &bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts];
+      for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
+    }
+    for (int s = 0; s < n_strings_; ++s)
+      clear_interior(&str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts],
+                     strings_[static_cast<std::size_t>(s)].pi);
+    for (const int p : lists_.ports) {
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      const double e = e_S_[static_cast<std::size_t>(p)];
+      if (ps.kind == 0)
+        bank_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] +=
+            e;
+      else
+        str_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] += e;
+    }
+  }
+  /// Solver port p's actual end-of-step flow, from its part (a string port's with its advanced v_b).
+  [[nodiscard]] double end_flow(int p) const noexcept PM_NONBLOCKING {
+    const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+    return ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port)
+                        : strings_[static_cast<std::size_t>(ps.owner)].s->flow_end(ps.port);
+  }
+  /// The known efforts are spent: their rows cleared for the next step (apply_phase's step 10; the job path's
+  /// X6). A bank outside the live set has none: an effort brings its key back at the step's start.
+  void clear_known_efforts() noexcept PM_NONBLOCKING {
+    for (const int b : lists_.banks) {
+      double* e = &bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts];
+      for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
+    }
+    bank_ext_pending_ = false;
+    if (string_ext_pending_) {
+      for (int s = 0; s < n_strings_; ++s)
+        clear_interior(&str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts],
+                       strings_[static_cast<std::size_t>(s)].pi);
+      string_ext_pending_ = false;
     }
   }
 
@@ -4514,24 +4821,8 @@ class Cluster {
     // 1. Host deltas with the solved efforts (already formed by substep_passes after its last solve).
     if (!deltas_fresh_) host_deltas();
     deltas_fresh_ = false;
-    // 2. The effort rows start with the solver-port efforts at their ports; clear only the slots each part
-    //    uses.
-    for (int b = 0; b < n_banks_; ++b) {
-      double* e = &bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts];
-      for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
-    }
-    for (int s = 0; s < n_strings_; ++s)
-      clear_interior(&str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts],
-                     strings_[static_cast<std::size_t>(s)].pi);
-    for (int p = 0; p < n_ports_; ++p) {
-      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
-      const double e = e_S_[static_cast<std::size_t>(p)];
-      if (ps.kind == 0)
-        bank_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] +=
-            e;
-      else
-        str_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] += e;
-    }
+    // 2. The effort rows start with the solver-port efforts at their ports.
+    scatter_efforts();
     // 3. Strings, in order: delta, reaction, apply; their reactions load the hosts. Attachment is decided
     //    by hidx (set by prepare), for the reaction and the boundary sync alike. A run does the same for
     //    each of its strings (run_apply). The audit's sums below are read only by step<true>
@@ -4569,8 +4860,8 @@ class Cluster {
       }
     }
     // 5. Every bank, in bank order: a host's efforts now hold every string's -w Rbar, so its end flow is
-    //    flow_now + delta to rounding.
-    for (int b = 0; b < n_banks_; ++b) {
+    //    flow_now + delta to rounding. (A resting hammer outside the live set would end where it is.)
+    for (const int b : lists_.banks) {
       ModalBank<T>* bank = banks_[static_cast<std::size_t>(b)];
       bank->template apply<Audit>(&bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts]);
       if constexpr (Audit) {
@@ -4593,13 +4884,9 @@ class Cluster {
       // Its audited boundary terms, from the state just advanced (boundary_audit: the job path's too).
       if constexpr (Audit) boundary_audit(s, dissipated, damper, gross, ext_work);
     }
-    // 7. Actual end-of-step solver-port flows; junction and contact states advance with them.
-    for (int p = 0; p < n_ports_; ++p) {
-      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
-      f_end_[static_cast<std::size_t>(p)] =
-          ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port)
-                       : strings_[static_cast<std::size_t>(ps.owner)].s->flow_end(ps.port);
-    }
+    // 7. Actual end-of-step solver-port flows; junction and contact states advance with them. (Outside the
+    //    live set, a contact's idle tail reads its ports' flows, step 9.)
+    for (const int p : lists_.ports) f_end_[static_cast<std::size_t>(p)] = end_flow(p);
     // The solve's prediction against the actual end flows, phi + Yc e_S against f_end (rounding level).
     if constexpr (Audit) {
       double worst = 0.0;
@@ -4632,7 +4919,7 @@ class Cluster {
     [[maybe_unused]] double contact_diss = 0.0;
     [[maybe_unused]] double contact_actual = 0.0;
     [[maybe_unused]] double contact_actual_min = 0.0;
-    for (int c = 0; c < n_contacts_; ++c) {
+    for (const int c : lists_.contacts) {
       ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       const double rate0 = row_dot(cs.first, cs.count, f_start_);
       const double rate1 = row_dot(cs.first, cs.count, f_end_);
@@ -4656,17 +4943,10 @@ class Cluster {
       cs.state.compression = cs.d;
       cs.state.rate = rate1;
     }
+    //    The contacts outside the live set, and what the next sample's set rests on (cluster_live.hpp).
+    if (watches_rows()) live_end();
     // 10. The known efforts are spent: clear them for the next step.
-    for (int b = 0; b < n_banks_; ++b) {
-      double* e = &bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts];
-      for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
-    }
-    if (string_ext_pending_) {
-      for (int s = 0; s < n_strings_; ++s)
-        clear_interior(&str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts],
-                       strings_[static_cast<std::size_t>(s)].pi);
-      string_ext_pending_ = false;
-    }
+    clear_known_efforts();
     // 11. The audit, the laws' contact dissipation counted in `dissipated`.
     if constexpr (Audit) {
       audit_.dissipated = dissipated + contact_diss;
@@ -4693,7 +4973,8 @@ class Cluster {
   /// The uninitialized state (init's starting point and its failure result): zero capacity, no
   /// components, no storage, nothing prepared, every counter at zero. Not reset: the testing aids'
   /// settings (host_refresh_, forced_method_, runs_enabled_, freeze_pivot_limit_,
-  /// scalar_iteration_limit_), the commit hook, and the list of held groups (release_groups empties it).
+  /// scalar_iteration_limit_, live_mode_, live_check_), the commit hook, and the list of held groups
+  /// (release_groups empties it).
   void reset_uninitialized() noexcept {
     initialized_ = false;
     prepared_ = false;
@@ -4714,6 +4995,23 @@ class Cluster {
     deltas_fresh_ = false;
     groups_ = {};
     string_ext_pending_ = false;
+    bank_ext_pending_ = false;
+    n_skipped_columns_ = 0;
+    n_live_keys_ = n_idle_keys_ = 0;
+    live_cursor_ = 0;
+    live_motion_ = live_last_ = live_speed_ = 0.0;
+    live_mobility_ = -1.0;
+    live_least_ = live_forces_ = std::numeric_limits<double>::infinity();
+    live_steps_ = live_recalls_ = live_disagreements_ = 0;
+    lists_ = live_set_ = StepLists{};
+    live_keys_ = {};
+    live_contacts_ = {};
+    live_terms_ = {};
+    live_reach_ = {};
+    n_quiet_ = n_awake_ = quiet_cursor_ = group_begins_ = 0;
+    quiet_next_ = -1;
+    quiet_least_ = std::numeric_limits<double>::infinity();
+    rates_behind_ = contact_set_ = false;
     committed_dash_ = false;
     owner_ = nullptr;
     tick_ = 0;
@@ -4738,8 +5036,10 @@ class Cluster {
         &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,   &cjac_,  &fz_M_,
         &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_, &wb_};
     for (std::span<double>* s : doubles) *s = {};
-    std::span<int>* const ints[] = {&cidx_,     &cpiv_, &clive_,  &fz_basic_, &fz_rigid_, &gport_,
-                                    &iscratch_, &hmem_, &hfirst_, &wrow_,     &pend_list_};
+    std::span<int>* const ints[] = {&cidx_,        &cpiv_,        &clive_,          &fz_basic_,   &fz_rigid_,
+                                    &gport_,       &iscratch_,    &hmem_,           &hfirst_,     &wrow_,
+                                    &pend_list_,   &every_,       &live_banks_,     &live_ports_, &live_rows_,
+                                    &key_of_bank_, &key_of_port_, &key_of_contact_, &awake_};
     for (std::span<int>* s : ints) *s = {};
     std::span<std::uint8_t>* const bytes[] = {&pend_kind_, &row_dirty_, &cvalid_};
     for (std::span<std::uint8_t>* s : bytes) *s = {};
@@ -4766,6 +5066,9 @@ class Cluster {
   int n_pend_ = 0;        ///< staged strings (pend_list_[0, n_pend_))
   int n_committed_ = 0;   ///< strings the current update committed (pend_list_[0, n_committed_))
   int n_stale_rows_ = 0;  ///< contacts whose stored Schur row is stale (contact_b's fast path at 0)
+  /// Contacts outside the live set that some stored row lacks an entry of (kColumnSkipped; the same fast
+  /// path).
+  int n_skipped_columns_ = 0;
   /// The absolute index of the next step (sample_time()): host updates land on its multiples of 32.
   std::int64_t sample_time_ = 0;
   /// What the last host update did (last_host_update()).
@@ -4787,6 +5090,7 @@ class Cluster {
   bool prepared_ = false;
   bool runs_enabled_ = true;         ///< set_string_runs (a testing aid: not reset by init)
   bool string_ext_pending_ = false;  ///< external_string_effort since the last step (rows to clear)
+  bool bank_ext_pending_ = false;    ///< external_bank_effort since the last step (live_begin looks where)
   /// A sub-stepped group's fast cluster, while its host holds it (with owner_: set by the host's
   /// substep_prepare, cleared with it): its strings' dashpots are the group's committed records
   /// (sync_dashpot_record), which its admittance entries (string_y) and its strings' reactions
@@ -4887,6 +5191,67 @@ class Cluster {
   /// its host around each sub-step of a rerun (substep_run), read by solve_contacts.
   const double* warm_override_ = nullptr;
   bool deltas_fresh_ = false;  ///< delta_ holds the last solve's host deltas (substep_passes)
+
+  // =========================================================================================================
+  // The live set (ADR-0003 4.4; cluster_live.hpp defines the functions)
+  // =========================================================================================================
+
+  /// What this step's loops go through: live_set_, or everything (an audited step, `shadow`, no key left
+  /// out).
+  StepLists lists_;
+  /// The live set: every bank, solver port and contact but those of the idle keys.
+  StepLists live_set_;
+  /// The identity 0, 1, 2, ... (every_), and the memory of live_set_'s three lists.
+  std::span<int> every_, live_banks_, live_ports_, live_rows_;
+  /// Per bank, solver port and contact, its key in live_keys_, or -1: always in the live set.
+  std::span<int> key_of_bank_, key_of_port_, key_of_contact_;
+  std::span<LiveKey> live_keys_;          ///< the keys the set may leave out, in bank order
+  std::span<LiveContact> live_contacts_;  ///< their contacts, key by key, in contact order
+  std::span<LiveTerm> live_terms_;        ///< those contacts' terms
+  std::span<LiveReach> live_reach_;       ///< what the bound reads of each term
+  int n_live_keys_ = 0;                   ///< keys in live_keys_
+  int n_idle_keys_ = 0;                   ///< of them, the idle ones
+  int live_cursor_ = 0;                   ///< the key the next search for a certificate starts at
+  LiveSet live_mode_ = LiveSet::on;       ///< set_live_set (a testing aid: not reset by init)
+#if defined(NDEBUG)
+  LiveCheck live_check_ = LiveCheck::off;  ///< set_live_check (a testing aid: not reset by init)
+#else
+  LiveCheck live_check_ = LiveCheck::trap;  ///< set_live_check (a testing aid: not reset by init)
+#endif
+  /// The rows' motion so far, the sum the certificates are measured in [m/s] (live_step_motion per step), and
+  /// the last step's part of it. The sum starts again at 0 whenever no key is idle and no group quiet, and
+  /// past kLiveSumMost.
+  double live_motion_ = 0.0, live_last_ = 0.0;
+  /// The thread's floating-point mode at the last step (rt::fp_control_copy): what was seen of the keys holds
+  /// in it alone.
+  std::uint64_t live_fp_mode_ = 0;
+  double live_speed_ = 0.0;      ///< the fastest host row at this step's start [m/s] (live_admit_motion)
+  double live_mobility_ = -1.0;  ///< the largest |M Y_H| entry [m/(N s)], -1 until found again
+  /// At most the least LiveKey::motion_end over the idle keys (infinite without one).
+  double live_least_ = std::numeric_limits<double>::infinity();
+  /// The most the contacts' forces may press on the host rows in this solve [N] before an idle key must join
+  /// it (live_admit_motion sets it, live_admit_forces compares).
+  double live_forces_ = std::numeric_limits<double>::infinity();
+  std::uint64_t live_steps_ = 0;          ///< prepared steps counted since init (LiveKey::step_end, retry)
+  std::uint64_t live_recalls_ = 0;        ///< live_recalls()
+  std::uint64_t live_disagreements_ = 0;  ///< live_disagreements()
+
+  // The quiet keys (cluster_quiet.hpp defines the functions).
+  std::span<int> awake_;  ///< the groups that are not quiet at this step, in group order: [0, n_awake_)
+  int n_awake_ = 0;       ///< see awake_
+  int n_quiet_ = 0;       ///< the groups that are
+  int quiet_cursor_ = 0;  ///< the group the next search for a certificate starts at
+  int quiet_next_ = -1;   ///< the group that gets one at this step, -1: none (quiet_look, for quiet_renew)
+  int group_begins_ = 0;  ///< the groups whose begin has something to do at this step (quiet_renew)
+  /// At most the least motion_end_ of the quiet groups (infinite without one).
+  double quiet_least_ = std::numeric_limits<double>::infinity();
+  /// On a sub-stepped group's fast cluster: the last commit was a quiet one, which formed neither its
+  /// contacts' rates nor its strings' flows (quiet_settle, contact_state).
+  bool rates_behind_ = false;
+  /// There, its rigid bodies' flows (each on its one port, by bank), which no quiet step changes [m/s].
+  double quiet_flow_[SubstepGroup<T>::kMaxBanks] = {};
+  /// On a fast cluster: a compression was set since its host last looked (set_contact_compression).
+  bool contact_set_ = false;
 
   // =========================================================================================================
   // The job path (job_plan.hpp, cluster_job.hpp; ADR-0003 4, 5)
@@ -5107,6 +5472,183 @@ class Cluster {
   /// moved their R0^(K).
   void recompute_r0h() noexcept PM_NONBLOCKING;
 
+  // -- Declarations (cluster_quiet.hpp) ---------------------------------------------------------------------
+
+  /// Whether the step follows its host rows' motion: for the keys the live set may leave out, or for the
+  /// sub-stepped groups that may be quiet.
+  [[nodiscard]] bool watches_rows() const noexcept PM_NONBLOCKING { return (n_live_keys_ | n_groups_) != 0; }
+  /// The blocks of group g's strings, its twins, its contacts' rows, and whether it may be quiet.
+  void quiet_tables(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  /// Where a quiet step of group g finds its parts' states and records.
+  void quiet_arm(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  /// A certificate for group g from its state now: true, and its bounds set, if its contacts can stay open
+  /// for a while.
+  bool quiet_certify(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  /// Whether nobody changed group g's parts, or gave them an effort, since its last step.
+  [[nodiscard]] bool quiet_untouched(const SubstepGroup<T>& g) const noexcept PM_NONBLOCKING;
+  /// Whether group g may become quiet, its certificate apart.
+  [[nodiscard]] bool quiet_ready(const SubstepGroup<T>& g) const noexcept PM_NONBLOCKING;
+  /// Group g quiet no longer.
+  void quiet_end(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  /// Who stays quiet at this step's start, and who gets the step's certificate ...
+  void quiet_look(bool all_back) noexcept PM_NONBLOCKING;
+  /// ... and that certificate, then awake_.
+  void quiet_renew() noexcept PM_NONBLOCKING;
+  /// What the quiet groups' steps left behind, before a step in another floating-point mode.
+  void quiet_new_mode() noexcept PM_NONBLOCKING;
+  /// After a host solve: the quiet groups against the rows' motion.
+  void quiet_admit() noexcept PM_NONBLOCKING;
+  /// The exact predicate beside every certificate (set_live_check).
+  void quiet_check(bool predicted) noexcept PM_NONBLOCKING;
+  /// A quiet string's K dashpot efforts at held flow v into e; their sum.
+  template <class Projection>
+  static double quiet_efforts(const SubstepString<T>& st, const double* head, int K, double v,
+                              Projection&& projection, double* e) noexcept PM_NONBLOCKING;
+  /// A quiet string's relation R0^(K) for the coming step, from the sums its last pass left.
+  void quiet_string_relation(SubstepString<T>& st, int K) const noexcept PM_NONBLOCKING;
+  /// A quiet group's begin (where its last commit did not see to it), commit, and look at its floors.
+  void quiet_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void quiet_commit(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void quiet_floors(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  /// What its quiet steps leave behind: marked, and brought up to date.
+  void quiet_leave_behind(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void quiet_settle(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  /// The relations its last commit formed ahead are void: the slow records hold the last host step's again
+  /// (SubstepGroup::relation).
+  void quiet_take_back(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+    if (!g.ahead_) return;
+    g.ahead_ = false;
+    for (int k = 0; k < g.n_str_; ++k) g.str_[k].slow.R0 = g.str_[k].r0_was;
+  }
+  /// A fast cluster behind a quiet step: its contacts' rates, stored again.
+  void store_rates() noexcept PM_NONBLOCKING;
+  /// A fast cluster whose host gave it back after a quiet step, at its own first step: its contacts' rates
+  /// and its strings' flows, from the parts.
+  void settle_released() noexcept PM_NONBLOCKING;
+  /// On a fast cluster behind a quiet step: contact c's rate at that step's end [m/s], in the arithmetic of
+  /// the idle commit: a rigid body's flow as it was then (quiet_flow_), whatever was done to the body since;
+  /// a string's formed from its modes, weights and boundary as they are, which is that step's until one of
+  /// them is changed by hand.
+  [[nodiscard]] double end_rate(int c) const noexcept PM_NONBLOCKING {
+    const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+    double rate = 0.0;
+    for (int t = 0; t < cs.count; ++t) {
+      const Term& tm = terms_[static_cast<std::size_t>(cs.first + t)];
+      const PortSlot& ps = ports_[static_cast<std::size_t>(tm.port)];
+      rate = fmadd(tm.coeff, ps.kind == 0 ? quiet_flow_[ps.owner] : end_flow(tm.port), rate);
+    }
+    return rate;
+  }
+  /// Whether contact c's strings still have what end_rate reads: none is without memory, or without the port,
+  /// after an init() of its own.
+  [[nodiscard]] bool end_rate_at_hand(int c) const noexcept PM_NONBLOCKING {
+    const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+    for (int t = 0; t < cs.count; ++t) {
+      const PortSlot& ps =
+          ports_[static_cast<std::size_t>(terms_[static_cast<std::size_t>(cs.first + t)].port)];
+      if (ps.kind == 0) continue;
+      const CBString<T>& s = *strings_[static_cast<std::size_t>(ps.owner)].s;
+      if (!s.initialized() || ps.port >= s.interior_ports()) return false;
+    }
+    return true;
+  }
+
+  // -- Declarations (cluster_live.hpp) ----------------------------------------------------------------------
+
+  /// prepare()'s last table but the job's: the keys the live set may leave out, all of them in it.
+  void build_live_set() noexcept;
+  /// Whether bank b can be such a key's hammer.
+  [[nodiscard]] bool live_hammer_ok(int b) const noexcept;
+  /// Whether contact c can be a contact of such a key; users[s] is the one contact on string s, -1 for none
+  /// and -2 for several or a junction.
+  [[nodiscard]] bool live_contact_ok(int c, std::span<const int> users) const noexcept;
+  /// live_set_'s three lists again, from which keys are idle.
+  void live_lists() noexcept PM_NONBLOCKING;
+  /// The set for the step that starts: events, one certificate, the lists.
+  template <bool Audit>
+  void live_begin() noexcept PM_NONBLOCKING;
+  /// Whether some host bank's state was set directly since the last step.
+  [[nodiscard]] bool live_hosts_edited() noexcept PM_NONBLOCKING;
+  /// Whether every string of key k is as its last apply left it.
+  [[nodiscard]] bool live_strings_untouched(const LiveKey& key) const noexcept PM_NONBLOCKING;
+  /// Whether a known effort waits on key k's hammer or strings.
+  [[nodiscard]] bool live_effort_waits(const LiveKey& key) const noexcept PM_NONBLOCKING;
+  /// Whether live key k may leave the set at this step's start, its certificate apart.
+  [[nodiscard]] bool live_ready(const LiveKey& key) const noexcept PM_NONBLOCKING;
+  /// A certificate for key k from its strings' energies now: true, and the key's bounds set, if its contacts
+  /// can stay open for a while.
+  bool live_certify(LiveKey& key) noexcept PM_NONBLOCKING;
+  /// The constants of a string term's bound, from the string's modes.
+  void live_measure(const LiveTerm& term, LiveReach& reach) const noexcept PM_NONBLOCKING;
+  /// Whether a mode's stored update can only lose energy, and is the one whose energy its stored mass and
+  /// stiffness give (live_measure's doc; the quiet keys ask it too).
+  [[nodiscard]] static bool live_mode_passive(double mass, double k, double c_q, double delta, double y0,
+                                              double step_s) noexcept PM_NONBLOCKING;
+  /// Key k out of the live set (certified) ...
+  void live_leave(LiveKey& key) noexcept PM_NONBLOCKING;
+  /// ... and back into it.
+  void live_return(LiveKey& key) noexcept PM_NONBLOCKING;
+  /// A solve in progress takes in the idle keys whose certificate ends below `motion`, or every one.
+  void live_join(double motion, bool every) noexcept PM_NONBLOCKING;
+  /// Every idle key joins the solve.
+  void live_join_all() noexcept PM_NONBLOCKING {
+    if (n_idle_keys_ > 0) live_join(0.0, true);
+  }
+  /// One step's part of live_motion_ for rows that move by at most `change` from at most `speed`.
+  [[nodiscard]] static double live_step_motion(double change, double speed) noexcept PM_NONBLOCKING {
+    return change + kLiveFlowShare * (speed + 0.5 * change);
+  }
+  /// live_motion_ from 0 again, the idle keys' certificates with it.
+  void live_restart_sum() noexcept PM_NONBLOCKING;
+  /// After a host elimination: the idle keys against the rows' motion with no solver effort.
+  void live_admit_motion() noexcept PM_NONBLOCKING;
+  /// Before the solver judges the forces F: the idle keys against what those add to it.
+  void live_admit_forces(std::span<const double> F) noexcept PM_NONBLOCKING;
+  /// The exact can-close test of every idle contact at the forces F (set_live_check).
+  void live_check_open(std::span<const double> F) noexcept PM_NONBLOCKING;
+  /// The end of a step's contact work: the rows' motion counted, the idle keys' tails, the live hammers
+  /// looked at.
+  void live_end() noexcept PM_NONBLOCKING;
+  /// The tails of the idle keys among [k0, k1): their contacts' compressions advanced.
+  void live_tails(int k0, int k1) noexcept PM_NONBLOCKING;
+
+  // The live set's constants (cluster_live.hpp's "The certificate").
+  /// The part of its gap a certified contact keeps: past it, its key goes live again.
+  static constexpr double kLiveKeep = 0.5;
+  /// Every certified rate is kept this many times below what the gap allows: the bound's rounding, what
+  /// rounding adds to a string's energy over kLiveSteps steps, and kLiveShape.
+  static constexpr double kLiveMargin = 1.25;
+  /// How far, relatively, a mode's stored coefficients may be from its stored mass and stiffness
+  /// (live_measure).
+  static constexpr double kLiveShape = 0.05;
+  /// A contact nearer than this to closing [m] is never certified: a nanometer is worth no certificate. Nor
+  /// is one farther than kLiveMostGap [m], as a gap of infinity is (set_contact_compression takes one): the
+  /// solver judges those.
+  static constexpr double kLiveLeastGap = 1e-9;
+  static constexpr double kLiveMostGap = 1e3;
+  /// Added to sqrt(2 E) [sqrt(J)]: an energy too small for a double reads as 0.
+  static constexpr double kLiveTiny = 1e-150;
+  /// The least the rows may move under a certificate [m/s], and where live_motion_ starts again. The sum
+  /// loses at most 2^-53 of itself per step, 2^-28 m/s over kLiveSteps steps, 1/256 of the least span.
+  static constexpr double kLiveLeastSpan = 0x1p-20;
+  static constexpr double kLiveSumMost = 1024.0;
+  /// The speed of a host row that every certificate allows for [m/s]; a faster row brings every key back.
+  static constexpr double kLiveRowSpeed = 4.0;
+  /// The same for the quiet keys (cluster_quiet.hpp), whose begin looks further ahead: a piano's bridge stays
+  /// below a tenth of it.
+  static constexpr double kQuietRowSpeed = 1.0;
+  /// The numbers of a quiet string's tables, and the bounds of its motion, lie between this and its inverse
+  /// in size, or are zero: no product of two, and no square, comes near a double's ends.
+  static constexpr double kQuietPlain = 1e100;
+  /// The weight of a row's speed beside its change in live_motion_ (what an engaged dashpot feeds a string).
+  static constexpr double kLiveFlowShare = 0.125;
+  /// The most steps a certificate holds for (0.68 s at 48 kHz).
+  static constexpr std::uint64_t kLiveSteps = std::uint64_t{1} << 15U;
+  /// A certificate that the last step's motion would use up in this many steps is refused ...
+  static constexpr double kLiveWorth = 32.0;
+  /// ... and one refused is not tried again for this many.
+  static constexpr std::uint64_t kLiveRetry = 64;
+
   // -- Declarations (cluster_job.hpp) -----------------------------------------------------------------------
 
   /// Whether set_string_units and set_string_ranges take string `string`: not on a held fast cluster, nor on
@@ -5298,5 +5840,7 @@ class Cluster {
 }  // namespace pm
 
 #include "pm/junctions/cluster_job.hpp"        // IWYU pragma: keep
+#include "pm/junctions/cluster_live.hpp"       // IWYU pragma: keep
+#include "pm/junctions/cluster_quiet.hpp"      // IWYU pragma: keep
 #include "pm/junctions/cluster_substep.hpp"    // IWYU pragma: keep
 #include "pm/junctions/multi_cluster_job.hpp"  // IWYU pragma: keep
