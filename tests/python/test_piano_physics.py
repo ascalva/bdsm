@@ -324,10 +324,10 @@ def t9_run(cls: Any, velocity: int, hold: bool) -> t9.T9Run:
 @pytest.mark.parametrize("cls", [pmcore.PianoF, pmcore.PianoD], ids=["float", "double"])
 @pytest.mark.parametrize("velocity", [112, 127])
 def test_t9_sympathetic_resonance(cls: Any, velocity: int) -> None:
-    """T9. Held, C3's strings take up energy to 11.1 dB below C4's own (the bound: 40). Damped, they
-    hold 26.5 dB less than held, and their partial 2, C4's fundamental, 25.0 dB less (at least 20
-    for both; measured on 2026-12-23). Partial 2 was asked for 30 dB until that day, a number found
-    with a damper that stops C3 in 0.1 s; the table's takes 0.26 s (ADR-0002, question 4)."""
+    """T9. Held, C3's strings take up energy to 11.0 dB below C4's own (the bound: 40). Damped, they
+    hold 26.4 dB less than held, and their partial 2, C4's fundamental, 25.0 dB less (at least 20
+    for both; measured on 2026-12-24). Partial 2 was asked for 30 dB until 2026-12-23, a number
+    found with a damper that stops C3 in 0.1 s; the table's takes 0.26 s (ADR-0002, question 4)."""
     held_run, damped_run = t9_run(cls, velocity, True), t9_run(cls, velocity, False)
     held = t9.held(held_run)
     damped = t9.damped(held_run, damped_run)

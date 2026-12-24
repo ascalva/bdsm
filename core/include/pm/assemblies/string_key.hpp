@@ -58,7 +58,7 @@ struct HammerSpec {
   static constexpr double kMaxSpeedMps = 100.0;
 
   double mass_kg = 8.0e-3;
-  double felt_force_1mm_n = 130.0;  ///< felt force at 1 mm compression (sets k with alpha)
+  double felt_force_1mm_n = 130.0;  ///< felt force on each string at 1 mm compression (sets k with alpha)
   double felt_alpha = 2.6;          ///< Hunt-Crossley exponent
   double felt_lambda_s_m = 0.1;     ///< Hunt-Crossley damping c / k [s/m]
   double strike_position = 0.125;   ///< fraction of L

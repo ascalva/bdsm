@@ -65,8 +65,8 @@ namespace pm {
 /// The output's gain from pressure at a mic to digital full scale [1/Pa] (PianoSpec::mic_gain_per_pa's
 /// default): 1 Pa is -20 dBFS. The loudest playing stays below the safety limiter, which bends samples above
 /// -1 dBFS: the densest test file (t19_dense.mid: 20 notes a second and ten-note chords, all fortissimo with
-/// the pedal down) peaks at 6.49 Pa at the default mics, -3.8 dBFS; one fortissimo C4 peaks at 1.61 Pa,
-/// -15.9 dBFS (measured 2026-12-23).
+/// the pedal down) peaks at 6.89 Pa at the default mics, -3.2 dBFS; one fortissimo C4 peaks at 1.57 Pa,
+/// -16.1 dBFS (measured 2026-12-24).
 inline constexpr double kPianoMicGainPerPa = 0.10;
 
 /// One key of the piano (the overview). A value type; plan time.

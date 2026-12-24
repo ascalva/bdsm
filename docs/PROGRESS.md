@@ -178,6 +178,48 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### One curve for all hammers, and felts that keep more of the blow — on `m3/new-felts` (PR #«NN»)
+
+Your decision of 2026-12-24 (question 33; ADR-0011's Q1). ADR-0011 has the evidence: how the partials of a
+recorded Steinway B and of a recorded Yamaha C5 grow with the blow, and contact times measured on a third grand.
+
+**Two steps are gone.** The table gave each key one force, and the engine gave that force to every string of the key. So at F1,
+where a key gets its second string, a hammer was suddenly twice as hard as its neighbor, and at F2, where a third comes, half as
+hard again. The table now has the whole hammer's force and a key's strings share it: 50 N at 1 mm of compression at A0, 80 at
+C2, 100 at C3, 175 at C4, 350 at C5, 900 at C6, 2,500 at F#6, 5,000 at C7, 15,000 at C8, and straight lines in the logarithm
+between them. On C4 each string gets 58 N where it had 130; on C8 5,000 where it had 380.
+
+**The felts keep more:** 0.8 s/m instead of 0.1. And no exponent lies under 2.5 (it was 2.2 at A0, 2.45 at C3).
+
+**What it does** (default piano, before and now):
+- *How long a hammer stays on the string*, velocity 100: C4 1.9 and 2.0 ms, C6 0.90 and 0.98, C7 0.69 and 0.52, C8 0.52 and 0.27. At 127:
+  C6 0.81 and 0.69, C7 0.60 and 0.48, C8 0.42 and 0.25.
+- *Levels*: one loud C4 1.61 and 1.57 Pa at the microphones; longer pieces (`chord_pedal`, `notes_mf`, `pedals`) are 0.7 LU quieter; T19's
+  dense file peaks at 6.5 and 6.9 Pa, -3.2 dBFS, and no sample reaches the limiter. The output gain stays.
+- *T9*: C3's strings, held, take up energy to 11.1 and 11.0 dB below C4's own; damped 26.5 and 26.4 dB less than held.
+
+**The sub-step table** is measured again: 41 keys take sub-steps at 48 kHz (36 before), as many as ADR-0011 expected. They take
+93 steps between them (96 before; ADR-0011 had 83, on other strings): the softer bass and middle need two on more keys, and the
+top, whose blows are short now, four at most instead of five. At 44.1 kHz it is 42 keys, at 88.2 13 and at 96 9. T21's counts of
+contact samples move by up to 11%, 1913 to 1698 in the full `proxy_8`.
+
+**Tests,** release preset: C++ 1006 of 1006 (one of them skipped: it needs a debug build); Python 955 passed, 5 skipped, 1
+deselected (T3's minute and a half). Three sub-step tests that ask for a number of contact samples ask for fewer, since contacts
+are shorter. In single precision a contact step of the top ten keys together ends above the solver's tolerance in up to 0.9% of
+the cases (at most 0.1% with the soft felts): the same rounding moves a force of the hard ones more. The tests allow 2% there.
+In double, which is what the piano runs in, there is none, as before.
+
+**Benchmarks** (CPU time, medians of three rounds, before and after in turns under the lock; before is PR #67):
+
+| | Before | After |
+| --- | --- | --- |
+| one key on the bridge (`BM_BridgeKey`), 48 samples | 70 us (69 to 70) | 70 us (69 to 70) |
+| the piano at rest on the serial step, 32 samples | 1.86 ms (1.81 to 1.87) | 1.91 ms (1.91 to 1.96) |
+| the same with eight keys ringing | 1.92 ms (1.91 to 2.00) | 2.11 ms (2.09 to 2.14) |
+| the same, every step audited | 11.8 ms (11.6 to 11.8) | 10.4 ms (10.3 to 11.1) |
+
+**Renders to listen to:** none; the takes are rendered once, after the last change of the data.
+
 ### Nearer to two recorded grands: what a string loses, the bridge in the middle, closer unisons — on `m3/checked-numbers` (PR #67)
 
 Your decision of 2026-12-24 (question 33). Every loud and medium note of a Steinway B and thirty keys of a Yamaha C5
