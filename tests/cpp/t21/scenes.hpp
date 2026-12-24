@@ -690,7 +690,7 @@ enum class TypicalVariant : std::uint8_t {
   plain,        ///< typical alone (read-tests.md 3.4's row 1)
   rows,         ///< its strings ordered by host row at build time (9.1's "strings ordered by row")
   rows_ranges,  ///< the same with the board split for the job path, and pedal's ramps (P3.6)
-  pedal,        ///< pedal ramps: host updates at every tick of a ramp (row 2)
+  pedal,        ///< pedal ramps: host updates at every tick of a ramp (row 2); no added partial
   efforts,      ///< external efforts at random samples (row 9)
   nonfinite,    ///< the same, and one non-finite effort (row 9's NaN run)
   ranges,       ///< efforts' run with the board split for the job path (P3.4)
@@ -744,7 +744,9 @@ enum class TypicalVariant : std::uint8_t {
   return o;
 }
 
-/// The strings a typical variant has: the piano's 472, or every sixth or twelfth of them.
+/// The strings a typical variant has: the piano's 472, or every sixth or twelfth of them. pedal's go without
+/// the added partial (ADR-0016): their dampers change the bridge's matrix, as those of a string touched close
+/// to its end do. (rows_ranges ramps the pedal on the piano's own.)
 [[nodiscard]] inline std::vector<DampedStringSpec> typical_strings(TypicalVariant v) {
   const std::vector<DampedStringSpec> all = piano_strings(true);
   const std::size_t every = v == TypicalVariant::split_long                                         ? 12
@@ -752,6 +754,7 @@ enum class TypicalVariant : std::uint8_t {
                                                                                                     : 1;
   std::vector<DampedStringSpec> out;
   for (std::size_t i = 0; i < all.size(); i += every) out.push_back(all[i]);
+  for (DampedStringSpec& s : out) s.added = v != TypicalVariant::pedal;
   return out;
 }
 
@@ -978,7 +981,7 @@ enum class ProxyVariant : std::uint8_t {
   keys8_efforts,  ///< keys8_detuned with string and board efforts at random samples
   keys8_split,    ///< the same with every string split for the job path (P3.5)
   keys8_pedal,    ///< keys8_detuned, its strings by row, the dampers on a pedal released during the chord
-                  ///< (P3.6)
+                  ///< (P3.6); without the added partial, so that the release changes the bridge's matrix
   chord88,        ///< hammers on all 88 keys (detuned), the 8 held keys struck: the ff chord
   top88,          ///< hammers on all 88 keys (detuned), the top ten (C8 down) struck
 };

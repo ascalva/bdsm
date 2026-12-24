@@ -719,6 +719,7 @@ PYBIND11_MODULE(pmcore, m) {
       .def_readwrite("attach_to_board", &pm::StringKeySpec::attach_to_board)
       .def_readwrite("fs", &pm::StringKeySpec::fs)
       .def_readwrite("substeps", &pm::StringKeySpec::substeps)
+      .def_readwrite("added_partial", &pm::StringKeySpec::added_partial)
       .def_property(
           "strings",
           [](const pm::StringKeySpec& s) {

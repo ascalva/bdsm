@@ -44,6 +44,8 @@
 //     them (job_solve's). And the same with both groups' contacts missing theirs too: a sample's failed
 //     groups book one Newton failure together, and none beside the host's own (job_fold_groups). The
 //     host-rate hammer sleeps as it flies free: the tick's discarded energy comes after the groups' books.
+//     These chords' strings carry no added partial (StringKeySpec::added_partial): their touches are solved
+//     together with the bridge, and only so do groups run several times; the first is stepped with it too.
 //   - Eight keys on one bridge segment (CapTwin), six of them sub-stepped, thrown again or let go at
 //     random every seventh sample, so that groups start at a host solve and, in float, still miss at the
 //     last solve a sample may take: the job knows which solve is the last (job_judge).
@@ -406,9 +408,10 @@ struct ChordTwin {
   bool was_asleep = false;             ///< it slept after the last step
   int slept_audited = 0;               ///< audited samples whose tick put it to sleep (coverage)
   /// The chord, its cluster's participant bound `bound`, the solves of `miss` missing (above), its board (81
-  /// modes, 32 ports, an element on each) split into `ranges` in its jobs, and with `units` key 84's strings
-  /// units of them (KeyChordSpec::string_units).
-  void build(int bound, Misses miss = Misses::none, pm::BoardRanges ranges = {}, bool units = false) {
+  /// modes, 32 ports, an element on each) split into `ranges` in its jobs, with `units` key 84's strings
+  /// units of them (KeyChordSpec::string_units), and with `added` the added partial on every string.
+  void build(int bound, Misses miss = Misses::none, pm::BoardRanges ranges = {}, bool units = false,
+             bool added = false) {
     misses = miss;
     pm::KeyChordSpec cs;
     cs.keys = 3;
@@ -418,6 +421,7 @@ struct ChordTwin {
       cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
       cs.key[k].unison = miss == Misses::all || (miss == Misses::host && k == 0) ? 1 : 2;
       cs.key[k].substeps = ks[k];
+      cs.key[k].added_partial = added;
       if (ks[k] > 0) group_key.push_back(k);
     }
     cs.max_participants = bound;
@@ -510,6 +514,7 @@ struct CapTwin {
     for (int k = 0; k < 8; ++k) {
       cs.key[k] = pmtest::old_piano_key(notes[k], cs.fs);
       cs.key[k].substeps = ks[k];
+      cs.key[k].added_partial = false;
       cs.key[k].hammer.felt_lambda_s_m = 1.0;
       cs.segment[k] = 14;
     }
@@ -589,6 +594,7 @@ struct LateTwin {
     for (int k = 0; k < 6; ++k) {
       cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
       cs.key[k].substeps = ks[k];
+      cs.key[k].added_partial = false;
       cs.key[k].unison = k < 2 ? 2 : 1;
       cs.key[k].hammer.felt_lambda_s_m = 1.0;
       cs.segment[k] = 14;
@@ -1297,15 +1303,18 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
                    "[cluster][job]", float, double) {
   int slept_audited = 0;
   int most_phases = 0;  // with the board split
-  for (const Misses misses : {Misses::none, Misses::host, Misses::all})
+  // The chords: without the added partial and each kind of misses; with it and none.
+  constexpr std::pair<Misses, bool> kChords[] = {
+      {Misses::none, false}, {Misses::host, false}, {Misses::all, false}, {Misses::none, true}};
+  for (const auto& [misses, added] : kChords)
     for (int mode = 0; mode < 3; ++mode) {
-      INFO("misses " << static_cast<int>(misses) << ", mode " << mode);
+      INFO("misses " << static_cast<int>(misses) << ", mode " << mode << ", added partial " << added);
       SerialExecutor serial;
       LoneExecutor lone(8);
       ChordTwin<TestType> a;
       ChordTwin<TestType> b;
-      a.build(8, misses);
-      b.build(8, misses, kChordRanges[mode], mode > 0);
+      a.build(8, misses, {}, false, added);
+      b.build(8, misses, kChordRanges[mode], mode > 0, added);
       REQUIRE(a.cl().substep_groups() == 2);
       pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
       if (mode == 0)
@@ -1317,9 +1326,11 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
           71U + static_cast<unsigned>(mode) + 5U * static_cast<unsigned>(misses), 0.1, [] {});
       CHECK(cov.jobs > 80);
       CHECK(cov.efforts > 100);
-      CHECK(cov.run_phase_jobs > 0);
+      CHECK((cov.run_phase_jobs > 0) == !added);  // with it no group runs twice, nor the host
+      if (added) CHECK(a.cl().substep_max_solves() == 1);
       if (mode > 0) most_phases = std::max(most_phases, cov.most_phases);
-      WARN("chord, misses " << static_cast<int>(misses) << ", mode " << mode << ": Newton failures "
+      WARN("chord, misses " << static_cast<int>(misses) << ", mode " << mode
+                            << (added ? ", with" : ", without") << " the added partial: Newton failures "
                             << a.cl().newton_failures() << ", the host's in " << a.failed_with_passes
                             << " samples the groups' passes solved again; a group failed alone in "
                             << a.group_failed_alone << " samples, with the host in "

@@ -112,7 +112,7 @@ struct PartsKey {
       for (int pol = 0; pol < 2; ++pol) {
         const pm::StringPhysics sp = pm::StringKey<double>::polarized(s, i, pol);
         pm::CBString<double>& str = strings[2 * i + pol];
-        REQUIRE(str.init(*arena, pm::string_mode_count(sp, fs), 2, fs) == pm::Status::ok);
+        REQUIRE(str.init(*arena, pm::string_bank_modes(sp, fs), 2, fs) == pm::Status::ok);
         REQUIRE(pm::configure_cb_string(str, sp, pos, spec.fs) == pm::Status::ok);
         if (s.hammer.width_m > 0.0)  // the hammer's width, as StringKey spans its port (ADR-0002 B7)
           REQUIRE(pm::set_span_port(str, sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
