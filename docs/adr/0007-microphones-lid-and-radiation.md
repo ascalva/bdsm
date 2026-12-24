@@ -352,8 +352,9 @@ B6, and for the microphones of this ADR those of six notes from C4 to C6.
 | ours, with the microphones of this ADR | −2 | +1 | +2 | +2 | +3 |
 
 In the octave of 1 kHz our notes come up like the recorded ones as well. In that of 4 kHz they still do so too quickly,
-whatever the felt. We do not know why. The board is the first suspect, since waves of this pitch run through our smooth
-plate twice as fast as through the air, and ADR-0010's board with ribs can show whether it is to blame.
+whatever the felt. We do not know why. The board is the first suspect. Waves of this pitch run through our smooth plate
+one and a half to two times as fast as through the air, so all of it sounds almost at once. ADR-0010's board with ribs
+can show whether that is to blame.
 
 Before the note itself both recorded grands have something that ours lacks. A weak sound comes first, on the Steinway 11
 ms ahead of the note in the lowest keys, 6.5 ms around C2 and 3 ms around C3. That is just how much sooner a wave along
