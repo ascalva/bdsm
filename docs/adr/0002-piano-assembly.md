@@ -6,6 +6,7 @@
   2026-12-23 by ADR-0006: 6.5, 6.6 and 6.7, marked there.
 - Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016: dated notes in 3.6, 3.7, 6.2, 6.5
   to 6.8, 6.10, 8.3 (B5, B6) and section 11 (3 and 11). What they describe is not built yet.
+- Amended on 2026-12-23 by ADR-0009: 4.1 (a third row per segment, along the string).
 - Date: 2026-12-01 (accepted 2026-12-05)
 - Scope: the M3 design that ADR-0001 section 10 assigned to this ADR: string sleep, the
   two-axis bridge, high-band loading, top-octave sub-stepping (an amendment to ADR-0001
@@ -540,6 +541,12 @@ Each segment $k$ has two velocity degrees of freedom, both host ports of the boa
 
 So $H = 32$ bridge rows (35 with rim rows, Q7). The third direction, along the string in the
 board plane, is the down-bearing and longitudinal path of M10 and is not modelled.
+
+**Amended by ADR-0009 (2026-12-23).** From the end of M4 on the third direction is modelled:
+each segment gets a third row, the cap's motion along its strings, and $H = 48$ (51 with rim
+rows). Its weights are the cap's height over the board's middle times the board's slope along the
+string, as 4.2 has it for the sideways motion, until the computed body's table (ADR-0010) gives
+them. Every string, struck or not, holds the cap there with its stiffness $EA/L$ (ADR-0009 6).
 
 ### 4.2 Segment admittance and the rocking weights
 
