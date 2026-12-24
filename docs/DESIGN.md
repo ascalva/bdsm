@@ -198,13 +198,13 @@ A grand piano is 88 keys driving about 230-240 strings, all coupled to one sound
 **Strings**
 
 - 1-3 unison strings per key from a per-key table: single in the lowest octave, pairs in the low tenor, triples above.
-- Physical inputs per string: speaking length L, diameter d (core plus winding in the bass), density, Young's modulus E, tension T, the winding's diameter, the shear modulus and four loss constants.
+- Physical inputs per string: speaking length L, diameter d (core plus winding in the bass), density, Young's modulus E, tension T, the winding's diameter, the copper's bare length at either end and by how much it stiffens the core, the shear modulus and four loss constants.
 
 ```latex
 f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qquad B = \frac{\pi^3 E d^4}{64\, T L^2}
 ```
 
-The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, with the winding's rotary inertia (ADR-0006). At the 96th partial of A0 they lie 33 cents below the formula.
+The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, with the winding's rotary inertia (ADR-0006). With copper up to the pins they lie 33 cents below the formula at the 96th partial of A0. Where the copper of a wound string stops short of the pins the rod is solved in three parts: its high partials are sharper than that and pull less on the bridge (ADR-0006 4.1).
 
 - Loss per mode: the sum of air drag, bending, thermoelastic, dislocation and winding losses and what the string's ends take, which grows with T0 / L (ADR-0006 section 3), from the string's geometry, its tension and four constants, calibrated at M10.
 - Two polarizations per string. Vertical couples to the bridge strongly and decays fast; horizontal couples through its own port at the string's landing point (the bridge cap's motion in the board's plane, across the strings), which the bridge's rocking on the board ties to the board's modes, and decays slowly (ADR-0002, section 4). Hammer force goes 95% vertical, 5% horizontal (user control). Result: the double decay.
@@ -583,7 +583,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T3 | Energy balance with contacts | per-sample balance error below 1e-9 relative (double build); zero Newton non-convergences; with the stretch force (ADR-0006): every step balances to 1e-9 of the note's energy (ADR-0006 2.6), and no step's error exceeds its bound by more than rounding, 1e-10 of that energy: a loud key, a chord of ten with its hammers down, a damper falling and half falling on loud strings, a key struck while its damper is down or half down, a string leaving and taking up the force, a new plan and a retune on loud strings. After a blow on a damped string its energy is within 0.1 dB of a stored computation at 384 kHz; with motion along the string (ADR-0009): every step balances to 1e-9 of the note's energy, what is booked at the gate included: a loud key, a chord, a key under its hammer again, a damper falling, a string turning quiet and loud again, a loud string retuned |
 | T4 | Stability fuzz | 10k random scenes, 1 s each: no NaN or Inf, energy bounded by input; with the stretch force (ADR-0006): 1,000 more, half of them the worst kind of ADR-0006 2.6: random keys struck again and again at up to 100 m/s with up to ten times the physical force, dampers on some: finite, energy never above what the blows put in and ADR-0006 2.7 and 2.8 book, no step taken above its tolerance, the slower method asked for in none; with motion along the string (ADR-0009): 300 random keys struck twice at up to 100 m/s: finite, every step settled |
 | T5 | Real-time safety | zero allocations in process (operator new hook); RealtimeSanitizer clean, workers included; per thread, no system call in a per-sample region, at most one wake per block and group of workers on the audio thread, at most one park per block on each worker, and on macOS only the workgroup calls ADR-0003 5.8 names |
-| T6 | String partials | a string alone: every partial to 16 kHz within 0.5 cent of the rod's frequencies (ADR-0006) |
+| T6 | String partials | a string alone: every partial to 16 kHz within 0.5 cent of the rod's frequencies; on A0, C1, E1, C2 and E2 with bare ends (ADR-0006 4.1) the same, and their pulls on the bridge within 0.1%, against a stored solution by transfer matrices through the three parts (ADR-0006) |
 | T7 | Hammer contact | C4 contact time 1.5-5 ms, strictly decreasing with velocity |
 | T8 | Velocity timbre | loudness-normalized velocity 120 against 20: spectral centroid ratio at least 1.3 on piano; a measurable difference on every assembly |
 | T9 | Sympathetic resonance | C3 held silently, C4 struck ff: C3 string energy within 40 dB of C4's at 200 ms; with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 20 dB below the held run's (ADR-0002, question 4, as amended on 2026-12-23) |
