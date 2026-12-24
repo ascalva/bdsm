@@ -1,6 +1,8 @@
+# Two branches that each add an entry to the progress log conflict on the same lines although neither
+# touches the other's text. A union merge keeps both. After such a merge, look that no entry stands
+# there twice: a branch that already held the other's entry gives that.
+docs/PROGRESS.md merge=union
+
 # Copies of other files of this repository, checked by their sums (scripts/freeze_reference.py).
 tests/reference/core/** linguist-generated=true
 tests/reference/tests/** linguist-generated=true
-# Every step adds its entry near the top: two branches' entries stand one after the other, instead of a conflict.
-# Look at the merged file: a line that both sides changed is there twice.
-docs/PROGRESS.md merge=union

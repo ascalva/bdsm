@@ -1,5 +1,5 @@
 // High-band FDN benchmarks (ADR-0002 I6): the network with 16 lines (the draft board's n 0.1318)
-// and 32 (the bridge's: the stand-in's n 0.1617, one line per element), and its design step.
+// and 32 (the bridge's: the stand-in's n 0.0611, one line per element), and its design step.
 //   BM_FdnTail<T>/fs/lossless/lines   128 frames per iteration with a noise drive high-passed
 //                               by the bridge's HighBandDrive and both microphone outputs;
 //                               lossless = 1 skips the loss filters (delay lines, Hadamard,
@@ -61,8 +61,9 @@ void BM_FdnTail(benchmark::State& state) {
   p.lines = static_cast<int>(state.range(2));
   if (p.lines ==
       32) {  // the bridge's network: the stand-in's n, BridgeKey's spread (bridge_key_fdn_defaults)
-    p.board.modal_density_per_hz = 0.1617;
+    p.board.modal_density_per_hz = 0.0611;
     p.length_spread = 0.5;
+    p.max_length_spread = pm::fdn::kMaxLengthSpread;  // 2933 samples at 48 kHz have no set at 0.5
   }
   const int cap = pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
   pm::HeapArena arena(pm::FdnTail<T>::required_bytes(cap));
