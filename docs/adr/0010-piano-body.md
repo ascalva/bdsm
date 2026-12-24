@@ -48,8 +48,9 @@ fades a little faster.
 
 Beside measured pianos neither board wins on every count (section 6). The concert grand is closer in how hard its
 bridge is to move and in how fast the partials from 400 Hz to 3.2 kHz die away; the plate is closer below 400 Hz,
-where the grand's partials ring too long. The plate will change too: its next table gets bridges of real thickness,
-and should then ring longer.
+where the grand's partials ring too long. That the concert grand rings longer is as it should be in part: it is
+larger, so its bridge is harder to move. For a piano of a Steinway B's size the plate is about right in this (section
+6).
 
 **The idea.** Cut the body into small pieces, each simple enough to calculate, and let the computer join them: the
 method of *finite elements*. Out come the body's *modes*, the patterns in which it can vibrate, each with a frequency,
@@ -335,10 +336,11 @@ dissertation the measured numbers may lie 15% lower than they stand here.
 
 Question 6's plate, as you hear it today, has about 1,300 kg/s from C4 up, and 2,000 to 3,000 in the bass. So in the
 middle and the treble it takes, up to 3 kHz, about one and a half times as much from the strings as this grand does.
-That difference will go: the full board's next table gives the plate bridges of the published size (decided on 23
-December), and then it has 2,000 to 2,600 there. Another concert grand was measured at E2: 2,500 kg/s below 1 kHz and
-3,700 above it (Conklin, read off his curves in [Ege and Boutillon](https://ar5iv.arxiv.org/html/1210.5688)); ours has
-3,000 and 2,200 there. Uprights have about 1,000.
+For a smaller piano that is about right: the scaled board of a Steinway B (section 7) has 1,570 to 1,690 kg/s from F2
+to B5 (200 Hz to 1 kHz), and the plate, with the glue line of its next table, 1,350 to 1,660. So the plate keeps the
+bridges it was chosen with. Another concert grand was measured at E2: 2,500 kg/s below 1 kHz and 3,700 above it
+(Conklin, read off his curves in [Ege and Boutillon](https://ar5iv.arxiv.org/html/1210.5688)); ours has 3,000 and
+2,200 there. Uprights have about 1,000.
 
 *An open question from ADR-0004* was whether a computed bridge gets easier to move above 2.5 kHz. Ours does. Counting
 only the motion that takes energy from the strings, at their own places from G2 up, it has 2,000 kg/s from 2 to 3 kHz,
@@ -373,9 +375,8 @@ dB, in seconds:
 | **The concert grand**: the computed board, its own strings | 4.6 (3.7 to 5.1) | 2.7 (2.4 to 3.0) | 1.4 (1.3 to 1.9) | 0.95 (0.84 to 1.04) | 0.32 (0.26 to 0.40) |
 
 The Prelude's grand is one of the nine, the unmoved one: with its own strings the three octaves of the list from C3 on
-have 2.5, 1.3 and 1.0 s there, on the plate 2.1, 0.8 and 0.3. With the thicker bridges of its next table the plate
-should come closer to the grand. (The dissertation also gives the decay of every note of the finished instrument, but
-not over which part of the fall it was read, so I leave it out.)
+have 2.5, 1.3 and 1.0 s there, on the plate 2.1, 0.8 and 0.3. (The dissertation also gives the decay of every note of
+the finished instrument, but not over which part of the fall it was read, so I leave it out.)
 
 *Beside two real pianos* (ADR-0012, Appendix D, has the method; both comparisons are good to about 20%). On a grand of
 which 1,511 partials were measured, those below 1.6 kHz fall in the first two seconds 1.2 times as fast as the concert
@@ -466,7 +467,7 @@ formula. For a computed one its sizes are needed. This is what there is:
 | The outline | read off [a drawing of its case in plan](https://www.dimensions.com/element/steinway-grand-piano-model-b), less 7.5 cm of rim. The same source's concert grand, treated the same way, is the published soundboard to within 1.5 cm. The B's board has 64% of its area |
 | The panel, and the distance of the ribs | published: [9 mm in the middle, 6 at the rim](https://steinway.co.uk/?p=1821); [12.2 cm on average](https://ar5iv.arxiv.org/html/1210.3948) |
 | The bridges' width and height | the concert grand's. The paper just named calculated the impedance of both pianos from their true sizes, and the bridge's part in it differs by only 2% |
-| How stiff the ribs make it | no sizes are published, but two signs agree: that paper's curves (the plate's part in the impedance is 0.72 of the concert grand's, the modes per hertz 0.76), and the resonances that the treble notes of a recorded B have in common (the strongest near 110 and 146 Hz). Both come out about right with ribs half as high as the concert grand's, and wrong with its own. This one number stands for their width, height and taper together |
+| How stiff the ribs make it | no sizes are published, but two signs agree: that paper's curves (the plate's part in the impedance is 0.72 of the concert grand's, the modes per hertz 0.76), and the resonances that the treble notes of a recorded B have in common (the strongest near 110 and 146 Hz). Both come out about right with ribs half as high as the concert grand's, and wrong with its own. This one number, fitted and not measured, stands for their width, height and taper together |
 | The angle of the grain, how the rim holds the edge | taken from the concert grand |
 
 So its board can be *scaled*: the bridge from the B's own strings, what is not published from the concert grand. The
