@@ -49,10 +49,10 @@
 // Which keys, and K (ADR-0002 6.7; substep_table.hpp). Per key and host rate a measured table holds
 // e(K), K = 1 to 8: the worst octave band level difference between an ff strike at K and the same
 // strike at K = 16 at that host rate, which isolates the contact's error from the board's. A key
-// takes the least K with e(K) <= e_tol (1 dB), fixed per plan. As the generated table stood on
-// 2026-12-23: at 48 kHz, 39 keys from F#3 up, 32 of them at K = 2 (their worst band 1.02 to 2.99 dB off at
-// the host rate, median 1.5 dB), E7 and F7 at K = 3, F#7 at K = 4, A7, B7 and C8 at K = 5, G#7 at K = 6; at
-// 96 kHz, 8 keys from A#6 up. K = 16 is the table's reference, so a group takes K up to kMaxSteps = 16. K = 1
+// takes the least K with e(K) <= e_tol (1 dB), fixed per plan. The generated table follows the
+// piano's data. In December 2026 it held 31 to 48 keys at 48 kHz, from the middle of the keyboard up, most of
+// them at K = 2 (their worst band 1 to 3 dB off at the host rate) and those of the top octave at K = 3 to 6,
+// and 8 to 10 keys at 96 kHz. K = 16 is the table's reference, so a group takes K up to kMaxSteps = 16. K = 1
 // is legal too: ADR-0001's step in other variables, which the tests compare against.
 //
 // The split (ADR-0002 6.2). The fast side is the group's fast cluster, an ordinary Cluster at K fs:
