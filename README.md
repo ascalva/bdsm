@@ -1,8 +1,7 @@
-# BDSM
+# Bounded Dissipative Solver and Modeler (BDSM)
 
-**Bounded Dissipative Solver and Modeler:** a physical-modeling engine for a prepared grand
-piano, drums and winds. Nothing is sample playback: every sound is computed from physical
-parameters.
+A physical-modeling engine for a prepared grand piano, drums and winds. Nothing is sample
+playback: every sound is computed from physical parameters.
 
 - **Bounded.** Energy comes in only through playing. The tests keep the books, and no step may
   add any beyond the solver's tolerance.
