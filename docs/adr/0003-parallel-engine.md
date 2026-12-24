@@ -2177,6 +2177,13 @@ that has not claimed work**, implemented by the protocol of 5.2.
   is heavy: a heavy block needs more participants, not fewer. The participant count for the
   work itself is chosen per block (5.5).
 
+**Measured on 2026-12-24 (P6's half of the condition above, under S1).** On a quiet M2 Pro, in
+double, on the typical scene with the board split, the affinity-first form costs 0.2 µs a sample
+more than a static gang that claims nothing at 4 threads (13.9 against 13.7), and 0.45 at 3 (17.9
+against 17.4). Units given out anew in every phase cost another 0.6 at 4, round by round
+(`bench/pm_pools/pm_pools_claims.cpp`, twelve rounds; PROGRESS.md, P6's closing entry). So no fast
+path without claims is needed. P4's half falls away with S2 (ADR-0017).
+
 ### 5.5 How many threads, and where
 
 - **Auto means threads on demand.** At each block's start the front end knows the predicted
