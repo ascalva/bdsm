@@ -37,6 +37,10 @@ target_link_libraries(pm_rt_probe PUBLIC Threads::Threads PRIVATE pm_warnings pm
 
 pm_add_test(test_rt test_rt.cpp)
 
+# The small dense solvers (core/include/pm/la/dense.hpp, header-only): the bridge's and the contacts'
+# linear systems.
+pm_add_test(test_dense test_dense.cpp)
+
 # The executor interface and the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
 # threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
@@ -176,7 +180,7 @@ catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # probe's case, whose counts are the whole process's); every case with a TIMEOUT.
 if(TARGET pm_pools_workgroups)
   pm_pools_test_executable(test_workgroups test_workgroups.cpp)
-  target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe)
+  target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe objc)  # objc: its [first] case
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
@@ -409,7 +413,7 @@ if(PM_PYTHON3)
       pm_add_mutant(${m} test_workgroups.cpp)
     endforeach()
     foreach(m W11 W12 W15 W16)
-      target_link_libraries(mutant_${m} PRIVATE pm::pools_workgroups)
+      target_link_libraries(mutant_${m} PRIVATE pm::pools_workgroups objc)
     endforeach()
     if("realtime" IN_LIST PM_SANITIZE)
       add_test(NAME mutant_W15_free COMMAND mutant_W15 "[W15rt]")
@@ -605,6 +609,7 @@ if("thread" IN_LIST PM_SANITIZE)
 endif()
 pm_add_test(test_contact test_contact.cpp)
 pm_add_test(test_string_key test_string_key.cpp)
+pm_add_test(test_string_rod test_string_rod.cpp)
 pm_add_test(test_substep test_substep.cpp)
 pm_add_test(test_substep_review test_substep_review.cpp)
 pm_add_test(test_substep_dampers test_substep_dampers.cpp)
@@ -639,6 +644,8 @@ pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 pm_add_test(test_piano test_piano.cpp)
+# And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
+pm_add_test(test_piano_sleep test_piano_sleep.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)
 pm_add_test(test_dampers test_dampers.cpp)
 pm_add_test(test_dampers_rt test_dampers_rt.cpp)
@@ -682,6 +689,11 @@ pm_test_executable(test_t21_reference t21/test_t21_reference.cpp)
 catch_discover_tests(test_t21_reference DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 3000)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
+# A cluster set to rest (Cluster::rest()) beside one that never moved: T4's random clusters, T21's records.
+pm_test_executable(test_cluster_rest test_cluster_rest.cpp)
+catch_discover_tests(test_cluster_rest DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1200)
+target_include_directories(test_cluster_rest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_cluster_rest PRIVATE pm_rt_probe)
 # The live set (cluster_live.hpp; ADR-0003 4.4 and 7.4's "P2 on/off" and "Active lists"): a step without its
 # resting hammers against one over everything, in lockstep, on T21's library and on random scenes made for it,
 # by the serial step and as jobs; and its certificates' bound on strings shaken as hard as it allows. The

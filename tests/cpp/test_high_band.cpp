@@ -6,6 +6,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <random>
@@ -338,6 +339,48 @@ TEST_CASE("the board gives R = 4M/n, which predicts its mode count above f_N; th
   CHECK(pm::default_high_band(d, 48000.0, std::span<pm::HighBandElement>(el2, 31)) == 0);
 }
 
+// Claim: the rules may give a range of keys its own share of the bridge's resistance (HighBandRules::
+// middle_scale): the segments whose keys all lie in it have it whole, the two across its ends by the share of
+// their keys, the others nothing of it; on both axes, k_c and m_c with it. Method: the stand-in's sixteen
+// segments with the piano's rules, three times 4M/n and from C3 to B5 half of that. Which keys a segment has
+// is read off the board's map by hand: segment 7 has A#2 to C#3, two of its four in the range, segment 14
+// A#5 to A6, two of twelve. Then a board that names no keys, which has no middle, and the refusals.
+TEST_CASE("the middle keys' segments have their own share of the bridge's resistance", "[high_band][board]") {
+  OwnedBoard ob;
+  pm::BoardDescription d = ob.board.description();
+  REQUIRE(d.segments == 16);
+  const auto segment_of = [&](int note) { return pm::board_segment_of_note(d, note); };
+  REQUIRE((segment_of(45) == 6 && segment_of(46) == 7 && segment_of(49) == 7 && segment_of(50) == 8));
+  REQUIRE((segment_of(81) == 13 && segment_of(82) == 14 && segment_of(93) == 14 && segment_of(94) == 15));
+  const pm::HighBandRules rules = pm::standin_high_band_rules();
+  pm::HighBandElement el[64];
+  REQUIRE(pm::default_high_band(d, 48000.0, el, rules) == 32);
+  const double smooth = 4.0 * d.plate_mass_kg / d.modal_density_per_hz;
+  for (int k = 0; k < 16; ++k) {
+    INFO("segment " << k);
+    const double scale = k == 7    ? 3.0 * std::pow(0.5, 2.0 / 4.0)
+                         : k == 14 ? 3.0 * std::pow(0.5, 2.0 / 12.0)
+                                   : (k >= 8 && k <= 13 ? 1.5 : 3.0);
+    const pm::HighBandElement& v = el[k];
+    const pm::HighBandElement& h = el[16 + k];
+    CHECK(std::fabs(v.resistance_kg_s / (scale * smooth) - 1.0) < 1e-14);
+    CHECK(h.resistance_kg_s == v.resistance_kg_s / d.kappa_hb[static_cast<std::size_t>(k)]);
+    CHECK(v.stiffness_n_m == 2.0 * kPi * kFN * v.resistance_kg_s);
+    CHECK(v.mass_kg == v.resistance_kg_s / pm::warped_omega(16000.0, 48000.0));
+  }
+  // A board that names no keys: every segment as the rest.
+  d.note_segment = {};
+  REQUIRE(pm::default_high_band(d, 48000.0, el, rules) == 32);
+  for (int k = 0; k < 16; ++k) CHECK(el[k].resistance_kg_s == 3.0 * smooth);
+  // Refusals.
+  for (const double wrong :
+       {0.0, -0.5, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    pm::HighBandRules bad = rules;
+    bad.middle_scale = wrong;
+    CHECK(pm::default_high_band(d, 48000.0, el, bad) == 0);
+  }
+}
+
 TEST_CASE(
     "a two-axis key with high-band elements keeps the balance; high_band_dissipated is T sum u^2 to the bit",
     "[high_band][audit]") {
@@ -617,37 +660,48 @@ double weak_coupling_t60(const pm::BoardDescription& d, std::span<const pm::High
 }  // namespace
 
 TEST_CASE(
-    "treble partials above f_N decay as the weak-coupling estimate, 3x faster than without the elements",
+    "treble partials above f_N decay as the weak-coupling estimate, far faster than without the elements",
     "[high_band][treble]") {
   constexpr double fs = 48000.0;
   OwnedBoard ob;
   const pm::BoardDescription d = ob.board.description();
-  pm::HighBandElement el[64];
-  const int ne = pm::default_high_band(d, fs, el);
-  REQUIRE(ne == 32);
-  for (const int note : {84, 90, 96, 102, 108}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(note, fs, ob.board.segment_of_note(note));
-    spec.key.unison = 1;
-    spec.key.hammer.horizontal_fraction = 0.0;  // the vertical polarization alone is struck
-    const DecayRun with = run_key(d, spec, 0.6);
-    spec.high_band = false;
-    const DecayRun without = run_key(d, spec, 0.6);
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 0);
-    for (int n = 1; n <= 2; ++n) {
-      const double f = pm::string_mode_freq(sp, n);
-      if (f <= kFN) continue;
-      const double t_with = fit_t60(n == 1 ? with.e1 : with.e2, fs, 0.02);
-      const double t_without = fit_t60(n == 1 ? without.e1 : without.e2, fs, 0.02);
-      const double est =
-          weak_coupling_t60(d, std::span<const pm::HighBandElement>(el, 32), spec.segment, sp, n, fs);
-      const double est0 = weak_coupling_t60(d, {}, spec.segment, sp, n, fs);
-      WARN("note " << note << " n" << n << " " << f << " Hz: T60 " << t_with
-                   << " s with the elements (estimate " << est << "), " << t_without
-                   << " s without (estimate " << est0 << ")");
-      INFO("note " << note << " partial " << n);
-      CHECK(t_with / est <= 2.0);
-      CHECK(t_with / est >= 0.5);
-      CHECK(t_without >= 3.0 * t_with);
+  // The board's elements with the resistance of ADR-0002 5.1, R_v = 4M/n, and with what the piano has, three
+  // times that (kStandinHighBandScale). ADR-0002 9.3 asks for a decay within a factor of 2 of the estimate,
+  // and at least 3 times as fast as without the elements, 2 times with the piano's. Measured: within 0.2% of
+  // it, and 5.3 to 13 and 2.4 to 5.1 times as fast.
+  for (const double scale : {1.0, pm::kStandinHighBandScale}) {
+    pm::HighBandRules rules;
+    rules.resistance_scale = scale;
+    pm::HighBandElement el[64];
+    const int ne = pm::default_high_band(d, fs, el, rules);
+    REQUIRE(ne == 32);
+    for (const int note : {84, 90, 96, 102, 108}) {
+      pm::BridgeKeySpec spec = pm::default_bridge_key(note, fs, ob.board.segment_of_note(note));
+      spec.key.unison = 1;
+      // On ends that take nothing: on the shortest strings their share (ADR-0006 3.1) would hide the
+      // elements'.
+      for (pm::StringPhysics& s : spec.key.strings) s.loss_ends_m_n = 0.0;
+      spec.key.hammer.horizontal_fraction = 0.0;  // the vertical polarization alone is struck
+      spec.high_band_rules = rules;
+      const DecayRun with = run_key(d, spec, 0.6);
+      spec.high_band = false;
+      const DecayRun without = run_key(d, spec, 0.6);
+      const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 0);
+      for (int n = 1; n <= 2; ++n) {
+        const double f = pm::string_mode_freq(sp, n);
+        if (f <= kFN) continue;
+        const double t_with = fit_t60(n == 1 ? with.e1 : with.e2, fs, 0.02);
+        const double t_without = fit_t60(n == 1 ? without.e1 : without.e2, fs, 0.02);
+        const double est =
+            weak_coupling_t60(d, std::span<const pm::HighBandElement>(el, 32), spec.segment, sp, n, fs);
+        const double est0 = weak_coupling_t60(d, {}, spec.segment, sp, n, fs);
+        WARN("R x " << scale << ", note " << note << " n" << n << " " << f << " Hz: T60 " << t_with
+                    << " s with the elements (estimate " << est << "), " << t_without
+                    << " s without (estimate " << est0 << ")");
+        INFO("R x " << scale << ", note " << note << " partial " << n);
+        CHECK(std::fabs(t_with / est - 1.0) <= 0.02);
+        CHECK(t_without >= (scale == 1.0 ? 3.0 : 2.0) * t_with);
+      }
     }
   }
   // Monotone in R: C7's first partial with R (and k_c, m_c) scaled by 0.5, 1 and 2.

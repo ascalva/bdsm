@@ -8,8 +8,9 @@
 //   E_L 11 GPa, E_R 0.8 GPa, G_LR 0.7 GPa, nu_LR 0.37, rho 430 kg/m^3, h 9 mm, ribs smeared
 //   into D_y (x10) and rho h (x1.3), loss factor 0.02 (sigma_n = eta omega_n / 2); modes
 //   phi_ij = sin(i pi x / a) sin(j pi y / b) up to 1500 Hz (182 modes), modal mass M/4;
-// - landing points of the placeholder scale mapped 0.15 m inside the rim: x linear in the
-//   string length (piano_tables.hpp), y linear in the note;
+// - landing points of the draft's scale (synthetic_board.cpp has its strings' lengths; the piano's
+//   own are others since 2026-12-23) mapped 0.15 m inside the rim: x linear in the string length,
+//   y linear in the note;
 // - 16 equal-arc segments, 6 on the bass bridge (A0..F#2) and 10 on the treble bridge
 //   (G2..C8), each sampled at 9 points along its arc: w_v = the mean of phi (the deflection
 //   along +z, away from the strings), w_h = +l_k s_r times the mean of d phi / d y (strings

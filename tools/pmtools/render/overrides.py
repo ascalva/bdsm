@@ -1,12 +1,15 @@
 # -- Render / Overrides: a scene's free-form fields written onto a pmcore spec ---------------------
 # OBJECT:    apply_overrides, which sets the fields a scene names ("string": {"tension_n": 700}) on
-#            the pmcore object they belong to; spec_fields, the names it may set.
+#            the pmcore object they belong to; apply_string_overrides, the same for a string;
+#            spec_fields, the names they may set.
 # INVARIANT: a name that is no data field, a value of another kind than the field's, and a value the
 #            binding refuses each raise SceneError naming the scene's field; nothing is rounded: a
 #            number with a fraction never becomes an integer field.
 # ENFORCED:  test: tests/python/test_render.py's "test_override_values_must_match_the_field_type",
 #            "test_coupling_overrides_set_only_coupling_fields" (a string_key's overrides);
-#            tests/python/test_piano.py's "test_a_scene_the_engine_refuses_names_the_field".
+#            tests/python/test_piano.py's "test_a_scene_the_engine_refuses_names_the_field",
+#            "test_a_loss_that_nothing_reads_is_refused" and
+#            "test_bare_ends_that_nothing_reads_are_refused".
 # SEE:       engine.py (a string_key's string, hammer, board, coupling); piano.py (a piano's keys).
 """Scene overrides of a pmcore spec object: which fields it has, and setting them safely.
 
@@ -85,3 +88,38 @@ def apply_overrides(
         except (TypeError, ValueError) as e:  # the binding's own checks (detune length)
             reason = str(e).splitlines()[0] if str(e) else type(e).__name__
             raise SceneError(f"{where}: {value!r} is not accepted ({reason})") from None
+
+
+def apply_string_overrides(s: Any, overrides: Any, path: str) -> None:
+    """apply_overrides for a string, which also refuses a loss that nothing would read: a string
+    loses by the law of what it is made of (loss_law true, the piano's default) or by two fitted
+    numbers, b1 and b2, and the constants of the other one change nothing. Turning the law off asks
+    for both numbers, since the piano's strings have none of their own. (loss_winding is taken on a
+    plain string too, where it does nothing: one block may set it for all keys.)
+
+    In the same way it refuses what only a rod has (its shear modulus, its bare ends, a winding that
+    stiffens it) on a string that is none. A wound string of the piano with rod false has its copper
+    up to the pins and a core that it does not stiffen, which is all that the formula knows."""
+    by_law, by_waves = s.loss_law, s.rod
+    apply_overrides(s, overrides, path)
+    for name in ("shear_pa", "bare_near_m", "bare_bridge_m", "winding_stiffens"):
+        if name in overrides and not s.rod:
+            raise SceneError(
+                f"{path}.{name}: not read while the string's rod is false; set rod to true with it"
+            )
+    if by_waves and not s.rod:
+        s.bare_near_m = s.bare_bridge_m = s.winding_stiffens = 0.0
+    if by_law and not s.loss_law and not {"b1", "b2"} <= set(overrides):
+        raise SceneError(
+            f"{path}.loss_law: false needs b1 [1/s] and b2 [s] beside it, the two numbers by which "
+            "the string then loses"
+        )
+    law = ("loss_q", "loss_bending", "loss_winding", "loss_ends_m_n")
+    unread = ("b1", "b2") if s.loss_law else law
+    for name in unread:
+        if name in overrides:
+            now, other = ("true", "false") if s.loss_law else ("false", "true")
+            raise SceneError(
+                f"{path}.{name}: not read while the string's loss_law is {now}; "
+                f"set loss_law to {other} with it"
+            )

@@ -33,6 +33,8 @@
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/denormal.hpp"
 
+#include "spruce_fixture.hpp"
+
 namespace {
 
 constexpr double kFs = 48000.0;
@@ -636,7 +638,11 @@ struct PairBoard {
   std::vector<pm::HighBandElement> el;
   std::vector<pm::ModeCoeffs> ec;
   double fs = kFs;
-  PairBoard(const pm::BoardDescription& desc, double rate, bool elements = true) : d(&desc), fs(rate) {
+  /// The board of desc at `rate` [Hz], with the elements above its modes (unless `elements` is false) sized
+  /// by `rules`: the plain ones, or a key's own (BridgeKeySpec::high_band_rules).
+  PairBoard(const pm::BoardDescription& desc, double rate, bool elements = true,
+            const pm::HighBandRules& rules = {})
+      : d(&desc), fs(rate) {
     for (int m = 0; m < desc.modes; ++m) {
       const auto i = static_cast<std::size_t>(m);
       pm::ModeCoeffs c;
@@ -646,7 +652,7 @@ struct PairBoard {
     }
     if (elements) {
       pm::HighBandElement buf[64];
-      const int ne = pm::default_high_band(desc, fs, buf);
+      const int ne = pm::default_high_band(desc, fs, buf, rules);
       for (int e = 0; e < ne; ++e) {
         el.push_back(buf[e]);
         pm::ModeCoeffs c;
@@ -765,51 +771,6 @@ double first_mode_energy(const pm::CBString<double>& s, double w1) {
 }
 
 }  // namespace
-
-TEST_CASE("the tilt's sign against the rocking's: the engine's aftersound follows the pair analysis",
-          "[wire][frame][sign]") {
-  // C4, one string, on the stand-in: the aftersound's amplitude for h_f = +0.05 against -0.05,
-  // measured as the horizontal string's first-mode energy at 5-6 s (the prompt is then far
-  // under it), against the weak-coupling pair's |e_a^T d+| / |e_a^T d-| from the segment's
-  // admittance. The pair analysis takes the push from board_frame.hpp, the engine from its
-  // contact row: flipping the hammer's sign in either fails here; the Kirchhoff tests above
-  // fail if the rocking's flips.
-  OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
-  const PairBoard pb(d, kFs);
-  double late[2] = {};
-  PairResult pr[2];
-  for (int s = 0; s < 2; ++s) {
-    const double hf = s == 0 ? 0.05 : -0.05;
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
-    spec.key.unison = 1;
-    spec.key.hammer.horizontal_fraction = hf;
-    OwnedKey<double> ok(spec);
-    pm::BridgeKey<double>& key = *ok.key;
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
-    pr[s] = pair_analysis(pb, key.segment(), sp, hf, -1);
-    const double w1 = 2.0 * kPi * pm::string_mode_freq(sp, 1);
-    REQUIRE(key.strike_velocity(90));
-    key.process(nullptr, static_cast<int>(5.0 * kFs));
-    double e = 0.0;
-    const int m = static_cast<int>(1.0 * kFs);
-    for (int k = 0; k < m; ++k) {
-      key.process(nullptr, 1);
-      e += first_mode_energy(key.string(0, 1), w1) / m;
-    }
-    late[s] = e;
-  }
-  const double measured = 10.0 * std::log10(late[0] / late[1]);
-  const double predicted = 20.0 * std::log10(std::abs(pr[0].amp_after) / std::abs(pr[1].amp_after));
-  std::printf(
-      "[wire] C4 on the stand-in: rho %+.3f (modal, f1 %.2f Hz); aftersound h_f = +0.05 vs -0.05: "
-      "engine %+.2f dB, pair analysis %+.2f dB; levels at the output (pair, volume velocity): "
-      "%.1f / %.1f dB\n",
-      pr[0].rho_modal, pr[0].f_hz, measured, predicted, pr[0].level_db, pr[1].level_db);
-  CHECK(measured * predicted > 0.0);
-  CHECK(std::fabs(measured - predicted) < 1.5);
-  CHECK(std::fabs(measured) > 1.0);
-}
 
 namespace {
 
@@ -936,19 +897,19 @@ PairModes pair_modes(const PairBoard& pb, int seg, const pm::StringPhysics& sp) 
   return m;
 }
 
-/// The engine's late sound on one stand-in key for a tilt h_f: one string, velocity 90, no
-/// network (it is one-way), the volume-velocity output (unheard); the horizontal string's
+/// The engine's late sound on one key of board d (spruce_fixture.hpp's data) for a tilt h_f: one string,
+/// velocity 90, no network (it is one-way), the volume-velocity output (unheard); the horizontal string's
 /// first-mode energy over [t0, t1], its mean and its T60 (a line through its level).
 struct LateEnergy {
   double mean = 0.0, t60 = 0.0;
 };
-LateEnergy engine_late(int note, double hf, double t0, double t1) {
-  pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
+LateEnergy engine_late(const pm::BoardDescription& d, int note, double hf, double t0, double t1) {
+  pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(note, kFs);
   spec.key.unison = 1;
   spec.key.hammer.horizontal_fraction = hf;
   spec.fdn = false;
   spec.output = pm::BridgeKeyOutput::volume_velocity;
-  OwnedKey<double> ok(spec);
+  OwnedKey<double> ok(spec, d);
   pm::BridgeKey<double>& key = *ok.key;
   const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
   const double w1 = 2.0 * kPi * pm::string_mode_freq(sp, 1);
@@ -974,6 +935,58 @@ LateEnergy engine_late(int note, double hf, double t0, double t1) {
 
 }  // namespace
 
+TEST_CASE("the tilt's sign against the rocking's: the engine's aftersound follows the pair analysis",
+          "[wire][frame][sign]") {
+  // C4, one string, on the stand-in: the aftersound's amplitude for h_f = +0.05 against -0.05,
+  // measured as the horizontal string's first-mode energy at 15-16 s (the prompt, which falls by
+  // 60 dB in 11 s on this board and the aftersound in 49, is then 48 dB under it in that string
+  // or more), against the pair's |e_a^T d+| / |e_a^T d-| from the segment's admittance, the
+  // slower mode at its own frequency (pair_modes; the first-order pair is printed beside it). At
+  // one tilt the push all but cancels in that mode, by 19 dB against the other, so a small error of
+  // the mode's direction counts. The pair analysis takes the push from board_frame.hpp, the engine
+  // from its contact row: flipping the hammer's sign in either fails here; the Kirchhoff tests above
+  // fail if the rocking's flips.
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  const PairBoard pb(d, kFs, true, pm::default_bridge_key(60, kFs).high_band_rules);
+  double late[2] = {};
+  double predicted = 0.0;
+  PairResult pr[2];
+  for (int s = 0; s < 2; ++s) {
+    const double hf = s == 0 ? 0.05 : -0.05;
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    spec.key.unison = 1;
+    spec.key.hammer.horizontal_fraction = hf;
+    OwnedKey<double> ok(spec);
+    pm::BridgeKey<double>& key = *ok.key;
+    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
+    pr[s] = pair_analysis(pb, key.segment(), sp, hf, -1);
+    const PairModes pair = pair_modes(pb, key.segment(), sp);
+    REQUIRE(pair.converged);
+    predicted = pair.own.aftersound().tilt_gap_db(0.05);
+    const double w1 = 2.0 * kPi * pm::string_mode_freq(sp, 1);
+    REQUIRE(key.strike_velocity(90));
+    key.process(nullptr, static_cast<int>(15.0 * kFs));
+    double e = 0.0;
+    const int m = static_cast<int>(1.0 * kFs);
+    for (int k = 0; k < m; ++k) {
+      key.process(nullptr, 1);
+      e += first_mode_energy(key.string(0, 1), w1) / m;
+    }
+    late[s] = e;
+  }
+  const double measured = 10.0 * std::log10(late[0] / late[1]);
+  const double weak = 20.0 * std::log10(std::abs(pr[0].amp_after) / std::abs(pr[1].amp_after));
+  std::printf(
+      "[wire] C4 on the stand-in: rho %+.3f (modal, f1 %.2f Hz); aftersound h_f = +0.05 vs -0.05: "
+      "engine %+.2f dB, the pair %+.2f dB (to first order %+.2f); levels at the output (pair, volume "
+      "velocity): %.1f / %.1f dB\n",
+      pr[0].rho_modal, pr[0].f_hz, measured, predicted, weak, pr[0].level_db, pr[1].level_db);
+  CHECK(measured * predicted > 0.0);
+  CHECK(std::fabs(measured - predicted) < 0.5);
+  CHECK(std::fabs(measured) > 1.0);
+}
+
 TEST_CASE("the aftersound's louder tilt is the slower mode's at its own frequency; rho's sign misses 11 keys",
           "[wire][frame][sign]") {
   // board_frame.hpp: the push d = (-cos theta, sin theta) gives a mode (x, y) in (v, h) the
@@ -985,8 +998,9 @@ TEST_CASE("the aftersound's louder tilt is the slower mode's at its own frequenc
   // and the prompt, the other mode, is the quieter for the aftersound's louder tilt. At their
   // own frequencies nearly so: the aftersound's level against the prompt moves the aftersound's
   // way at every output. Every key of the stand-in (one string, h_f = +-0.05) in the pair
-  // analysis; the next cases measure the engine.
-  OwnedStandin ob;
+  // analysis; the next cases measure the engine. The keys listed below are those of the plate of plain
+  // spruce, whose 227 modes lie closer to the strings' fundamentals (spruce_fixture.hpp).
+  OwnedStandin ob(pmtest::spruce_standin());
   const pm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   // mobility_at is discrete_mobility on the real axis.
@@ -1006,7 +1020,7 @@ TEST_CASE("the aftersound's louder tilt is the slower mode's at its own frequenc
   int weak_rule_holds = 0, weak_prompt_quieter = 0, weak_agrees = 0, d_resistive = 0, reactive_leads = 0;
   double worst_formula = 0.0, worst_t60 = 0.0, worst_prompt_louder = 0.0;
   for (int note = 21; note <= 108; ++note) {
-    const pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
+    const pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(note, kFs);
     const int seg = pm::board_segment_of_note(d, note);
     const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
     const PairModes m = pair_modes(pb, seg, sp);
@@ -1102,7 +1116,7 @@ TEST_CASE("the aftersound's louder tilt is the slower mode's at its own frequenc
 
 TEST_CASE("where rho's sign misses the engine's aftersound follows the pair at its own frequency",
           "[wire][frame][sign]") {
-  // Four keys of the stand-in where the tilt of rho's sign is the quieter (the case above), two
+  // Four keys of the case above (on its data) where the tilt of rho's sign is the quieter, two
   // of each sign of rho, two of them with |rho| above 0.4, each with the horizontal-like mode the
   // slower: one string, h_f = +-0.05, the aftersound measured as the C4 case does (the
   // horizontal string's first-mode energy), over a window where the beat with the prompt has
@@ -1111,16 +1125,16 @@ TEST_CASE("where rho's sign misses the engine's aftersound follows the pair at i
     int note;
     double t0, t1;  // the window [s]
   };
-  OwnedStandin ob;
+  OwnedStandin ob(pmtest::spruce_standin());
   const pm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   for (const Key kk : {Key{40, 3.0, 3.5}, Key{75, 2.0, 2.5}, Key{81, 2.5, 3.0}, Key{83, 2.0, 2.5}}) {
-    const pm::BridgeKeySpec spec = pm::default_bridge_key(kk.note, kFs);
+    const pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(kk.note, kFs);
     const PairModes m = pair_modes(pb, pm::board_segment_of_note(d, kk.note),
                                    pm::StringKey<double>::polarized(spec.key, 0, 1));
     REQUIRE(m.converged);
-    const double measured = 10.0 * std::log10(engine_late(kk.note, 0.05, kk.t0, kk.t1).mean /
-                                              engine_late(kk.note, -0.05, kk.t0, kk.t1).mean);
+    const double measured = 10.0 * std::log10(engine_late(d, kk.note, 0.05, kk.t0, kk.t1).mean /
+                                              engine_late(d, kk.note, -0.05, kk.t0, kk.t1).mean);
     const double predicted = m.own.aftersound().tilt_gap_db();
     std::printf(
         "[wire] MIDI %d: rho %+.3f, Re eps_h %+.4f; aftersound h_f = +0.05 vs -0.05 (%.1f-%.1f s):\n"
@@ -1143,19 +1157,19 @@ TEST_CASE("the engine's aftersound is the pair's slower mode at its own frequenc
   // although Re(Y_vv - Y_hh) > 0, so the aftersound is (1, eps_v), louder for the tilt of
   // -Re eps_v's sign (rho's here). MIDI 35: a board mode sits 0.62 Hz above f1, Y moves fast
   // there, and Re eps changes sign between f1 and the horizontal-like mode's own frequency: the
-  // weak pair has the wrong sign, the pair at its own frequency the engine's. The engine as the
-  // case above, late enough for the prompt to have died out: the tilt gap and the T60 are the
+  // weak pair has the wrong sign, the pair at its own frequency the engine's. The engine and the data
+  // as in the case above, late enough for the prompt to have died out: the tilt gap and the T60 are the
   // slower mode's.
-  OwnedStandin ob;
+  OwnedStandin ob(pmtest::spruce_standin());
   const pm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   for (const int note : {63, 35}) {
     const double t0 = 6.0, t1 = 6.5;
-    const pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
+    const pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(note, kFs);
     const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
     const PairModes m = pair_modes(pb, pm::board_segment_of_note(d, note), sp);
     REQUIRE(m.converged);
-    const LateEnergy plus = engine_late(note, 0.05, t0, t1), minus = engine_late(note, -0.05, t0, t1);
+    const LateEnergy plus = engine_late(d, note, 0.05, t0, t1), minus = engine_late(d, note, -0.05, t0, t1);
     const double measured = 10.0 * std::log10(plus.mean / minus.mean);
     const PairMode& a = m.own.aftersound();
     const double predicted = a.tilt_gap_db(), weak = m.weak.aftersound().tilt_gap_db();
@@ -1203,14 +1217,15 @@ TEST_CASE(
   // where the aftersound should lead the prompt by 45 dB (the weak pair's start levels in that
   // string, the T60s of the pair at its own frequencies), from 1 s and at most 20 s. Keys whose
   // two modes decay within 5% of each other have no distinct aftersound and are not compared.
-  OwnedStandin ob;
+  // On spruce_fixture.hpp's data, as the cases above.
+  OwnedStandin ob(pmtest::spruce_standin());
   const pm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   int compared = 0, sign_agrees = 0, within_025 = 0, capped = 0;
   std::vector<int> no_distinct, sign_misses;
   double worst = 0.0;
   for (int note = 21; note <= 108; ++note) {
-    const pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
+    const pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(note, kFs);
     const PairModes m =
         pair_modes(pb, pm::board_segment_of_note(d, note), pm::StringKey<double>::polarized(spec.key, 0, 1));
     REQUIRE(m.converged);
@@ -1236,8 +1251,8 @@ TEST_CASE(
       t0 = 20.0;
       ++capped;
     }
-    const LateEnergy plus = engine_late(note, 0.05, t0, t0 + 0.5),
-                     minus = engine_late(note, -0.05, t0, t0 + 0.5);
+    const LateEnergy plus = engine_late(d, note, 0.05, t0, t0 + 0.5),
+                     minus = engine_late(d, note, -0.05, t0, t0 + 0.5);
     const double measured = 10.0 * std::log10(plus.mean / minus.mean);
     ++compared;
     sign_agrees += sign_of(measured) == sign_of(predicted) ? 1 : 0;
@@ -1455,7 +1470,7 @@ TEST_CASE("the FDN's level continues the board's radiation across f_N", "[wire][
       const double slope = 10.0 * std::log10(pb[2] / pb[1]);
       // The sum alone cannot pin the network's level: above f_N the board's modes still radiate
       // (mass-controlled) about as loud as the network. So also, two-sided: the network's part
-      // just above f_N against the board's part just below (the residual, -1 to -2.5 dB here, is
+      // just above f_N against the board's part just below (the residual, -0.7 to -3.2 dB here, is
       // the high-pass and the element near f_N).
       const double handover = 10.0 * std::log10(pf[3] / pb[2]);
       std::printf(
@@ -1532,11 +1547,12 @@ TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output
   CHECK(strike_peak(*k.key, n) > 0.0);
 }
 
-TEST_CASE("the mics output: an ff C4 peaks at about -6 dBFS; the proxy keeps output_gain", "[wire][output]") {
+TEST_CASE("the mics output: an ff C4 peaks at about -7.3 dBFS; the proxy keeps output_gain",
+          "[wire][output]") {
   // The mics' pressure [Pa] went out through StringKey's output_gain (4.0, calibrated for M2's
   // board velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics have their own placeholder
-  // gain now (BridgeKeySpec::mic_gain_per_pa, full scale per pascal), until step A5 calibrates
-  // the output level; the volume-velocity proxy keeps output_gain.
+  // gain now (BridgeKeySpec::mic_gain_per_pa, full scale per pascal); the volume-velocity proxy
+  // keeps output_gain.
   const int n = static_cast<int>(0.3 * kFs);  // the peak comes in the first 40 ms
   auto ff_peak = [n](auto tag) {
     using T = decltype(tag);
@@ -1554,8 +1570,8 @@ TEST_CASE("the mics output: an ff C4 peaks at about -6 dBFS; the proxy keeps out
   const double dbfs = ff_peak(float{}), dbfs_d = ff_peak(double{});
   std::printf("[wire] ff C4 (velocity 127, unison 3) through the mics: peak %+.2f dBFS (double key %+.2f)\n",
               dbfs, dbfs_d);
-  CHECK(dbfs > -7.0);
-  CHECK(dbfs < -5.0);
+  CHECK(dbfs > -8.5);
+  CHECK(dbfs < -6.5);
   CHECK(std::fabs(dbfs_d - dbfs) < 0.05);
   // The proxy: output_gain times the volume velocity on both channels.
   pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
@@ -1723,15 +1739,16 @@ KeyBuild build_key(const pm::BridgeKeySpec& spec, const pm::BoardDescription& d)
 
 }  // namespace
 
-TEST_CASE("the default key builds at 22.05 and 24 kHz; invalid_field names fdn where init refuses it",
+TEST_CASE("the default key builds from 16 to 96 kHz; invalid_field names fdn where init refuses it",
           "[wire][fdn]") {
-  // bridge_key_fdn_defaults() asked for 32 lines at spread 0.5, which has a set of 32 distinct
-  // primes summing to n fs at no total below 4108 samples and at every total from 4120: on the
-  // stand-in (n 0.1617 /Hz) from about 25.5 kHz.
-  // At 22.05 and 24 kHz invalid_field passed the default spec, required_bytes sized it and init
-  // refused it (FdnTail::configure), so pmcore raised RuntimeError, not ValueError. The same
-  // held for any fdn_params FdnTail refuses. The contract: invalid_field names the field init
-  // refuses, or nullptr, and then required_bytes sizes the key and init builds it.
+  // bridge_key_fdn_defaults() asks for 32 lines at spread 0.5, which has a set of 32 distinct primes
+  // summing to n fs at no total below 4108 samples and at every total from 4120: on the stand-in (n 0.0611
+  // /Hz) from about 67.4 kHz. Below, the spread widens, and below 45.8 kHz the network gets
+  // kMinNetworkSamples samples, more than n fs, which would be too few for 32 lines at any spread.
+  // Where a network could not be built, invalid_field once passed the spec, required_bytes sized it and init
+  // refused it (FdnTail::configure), so pmcore raised RuntimeError, not ValueError. The contract:
+  // invalid_field names the field init refuses, or nullptr, and then required_bytes sizes the key and init
+  // builds it.
   OwnedStandin ob;
   const pm::BoardDescription d = ob.board.description();
   auto contract = [&](const pm::BridgeKeySpec& spec, const char* what) {
@@ -1756,15 +1773,16 @@ TEST_CASE("the default key builds at 22.05 and 24 kHz; invalid_field names fdn w
     CHECK(f.lens == g.lens);
     return f;
   };
-  // The default key at the usual rates: it builds, its 32-line network at n fs. Its lengths
-  // are fdn::line_lengths' at spread 0.5 where 0.5 has a set (from 25.5 kHz on the stand-in:
-  // the network as before), else at the first wider spread on the 0.01 grid that has one.
-  for (const double fs : {22050.0, 24000.0, 32000.0, 44100.0, 48000.0, 96000.0}) {
+  // The default key at the usual rates: it builds, its 32-line network at n fs or the least size. Its
+  // lengths are fdn::line_lengths' at spread 0.5 where 0.5 has a set, else at the first wider spread on the
+  // 0.01 grid that has one.
+  for (const double fs : {16000.0, 22050.0, 24000.0, 32000.0, 44100.0, 48000.0, 64000.0, 96000.0}) {
     const KeyBuild b = contract(pm::default_bridge_key(60, fs), "the default key");
     CHECK(b.field == "(none)");
     CHECK(b.status == pm::Status::ok);
     CHECK(b.lines == 32);
-    const int total = static_cast<int>(std::lround(d.modal_density_per_hz * fs));
+    const int total =
+        static_cast<int>(std::lround(std::fmax(d.modal_density_per_hz * fs, pm::kMinNetworkSamples)));
     CHECK(std::abs(b.total - total) <= pm::fdn::kLengthSlack);
     double want = -1.0;
     std::vector<int> m(32);
@@ -1776,26 +1794,21 @@ TEST_CASE("the default key builds at 22.05 and 24 kHz; invalid_field names fdn w
     INFO(fs << " Hz: spread " << b.spread << ", the grid's first " << want);
     CHECK(b.spread == want);
     CHECK(b.lens == m);
-    if (fs == 22050.0) CHECK(std::fabs(b.spread - 0.58) < 1e-12);
-    if (fs == 24000.0) CHECK(std::fabs(b.spread - 0.55) < 1e-12);
-    if (fs >= 32000.0) CHECK(b.spread == 0.5);
+    if (fs <= 44100.0) CHECK(std::fabs(b.spread - 0.75) < 1e-12);
+    if (fs == 48000.0) CHECK(std::fabs(b.spread - 0.73) < 1e-12);
+    if (fs == 64000.0) CHECK(std::fabs(b.spread - 0.56) < 1e-12);
+    if (fs == 96000.0) CHECK(b.spread == 0.5);
   }
-  // 16 kHz: n fs = 2588 samples, below the 2704 that the 32 smallest primes from 17 reach to
-  // the slack (their sum is 2706), so no spread has a set: the key is refused naming "fdn",
-  // and builds without the network.
-  {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 16000.0);
-    CHECK(contract(spec, "the default key").field == "fdn");
+  // With the spread held at 0.5 (max_length_spread 0) neither 2800 nor 2934 samples have a set: the key is
+  // refused naming "fdn", and builds without the network.
+  for (const double fs : {22050.0, 48000.0}) {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+    spec.fdn_params.max_length_spread = 0.0;
+    CHECK(contract(spec, "spread 0.5 held").field == "fdn");
     spec.fdn = false;
     const KeyBuild b = contract(spec, "the key without its network");
     CHECK(b.status == pm::Status::ok);
     CHECK(b.lines == 0);
-  }
-  // At 22.05 kHz with the spread held at 0.5 (max_length_spread 0): no set, named "fdn".
-  {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 22050.0);
-    spec.fdn_params.max_length_spread = 0.0;
-    CHECK(contract(spec, "spread 0.5 held").field == "fdn");
   }
   // Network parameters FdnTail refuses, at 48 kHz: each one names "fdn".
   for (int c = 0; c < 6; ++c) {
@@ -2227,10 +2240,10 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
         key_table(pb, d, 0.05, -1));
     print_table("draft geometry, h_f -0.05, volume velocity", key_table(pb, d, -0.05, -1));
   }
-  // The stand-in.
+  // The stand-in, with the elements that the piano has on it.
   OwnedStandin ob;
   const pm::BoardDescription d = ob.board.description();
-  const PairBoard pb(d, kFs);
+  const PairBoard pb(d, kFs, true, pm::default_bridge_key(60, kFs).high_band_rules);
   std::vector<PairResult> rows;
   const KeyTable plus = key_table(pb, d, 0.05, -1, &rows);
   print_table("stand-in, h_f +0.05, volume velocity", plus);

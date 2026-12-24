@@ -49,11 +49,11 @@
 // Which keys, and K (ADR-0002 6.7; substep_table.hpp). Per key and host rate a measured table holds
 // e(K), K = 1 to 8: the worst octave band level difference between an ff strike at K and the same
 // strike at K = 16 at that host rate, which isolates the contact's error from the board's. A key
-// takes the least K with e(K) <= e_tol (1 dB), fixed per plan. As the generated table stood on
-// 2026-12-19: at 48 kHz, 48 keys from G2 up, 37 of them at K = 2 (their worst band 1.05-2.8 dB off at
-// the host rate, median 1.7 dB), D7 to G#7 at K = 3, A7, A#7 and C8 at K = 4, B7 at K = 5; at 96 kHz,
-// 11 keys from D7 up. K = 16 is the table's reference, so a group takes K up to kMaxSteps = 16. K = 1 is
-// legal too: ADR-0001's step in other variables, which the tests compare against.
+// takes the least K with e(K) <= e_tol (1 dB), fixed per plan. The generated table follows the
+// piano's data. In December 2026 it held 31 to 48 keys at 48 kHz, from the middle of the keyboard up, most of
+// them at K = 2 (their worst band 1 to 3 dB off at the host rate) and those of the top octave at K = 3 to 6,
+// and 8 to 10 keys at 96 kHz. K = 16 is the table's reference, so a group takes K up to kMaxSteps = 16. K = 1
+// is legal too: ADR-0001's step in other variables, which the tests compare against.
 //
 // The split (ADR-0002 6.2). The fast side is the group's fast cluster, an ordinary Cluster at K fs:
 // the hammer (a rigid body: one mode with no stiffness and no damping), the strings as unattached
@@ -337,7 +337,7 @@ struct SubstepString {
 
   // -- The quiet path (cluster_quiet.hpp) -------------------------------------------------------------------
   // What a quiet host step reads and writes of the string stands together, from here to pj: its key is one of
-  // some fifty, each visited once a step from the second-level cache.
+  // some forty, each visited once a step from the second-level cache.
   int cport = 0;  ///< the interior port its contacts are on (0 if it has none)
   int twin = -1;  ///< the group string whose tables are its own, bit for bit (its other plane), or -1
   /// Its tables in blocks (QuietHead, then substep_quiet.hpp's), or its twin's; nullptr: it has none, and its

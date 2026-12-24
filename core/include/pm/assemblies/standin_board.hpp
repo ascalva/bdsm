@@ -23,6 +23,17 @@
 
 namespace pm {
 
+/// How the piano's bridge on the simplified board sizes its elements above the board's modes (ADR-0002 5.3):
+/// kStandinHighBandScale times the smooth plate's resistance, and from C3 to B5 kStandinMiddleScale of that.
+/// default_piano_spec and default_bridge_key take these, so that a key by itself and the same key in the
+/// piano lose alike. HighBandRules' own defaults are the smooth plate's.
+[[nodiscard]] inline HighBandRules standin_high_band_rules() noexcept {
+  HighBandRules rules;
+  rules.resistance_scale = kStandinHighBandScale;
+  rules.middle_scale = kStandinMiddleScale;
+  return rules;
+}
+
 class StandinBoard {
  public:
   StandinBoard() noexcept = default;

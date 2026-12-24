@@ -1,17 +1,18 @@
 // -- Benchmarks / Piano: what the whole instrument costs per sample, on one thread --------------------------
 // OBJECT:    BM_Piano, the default piano of 88 keys (piano.hpp) rendering blocks of 32 samples, one control
 //            period, at 48 kHz: at rest, while eight keys ring, the same with the energy audit, with every
-//            key ringing, and in the first 8 ms of a fortissimo chord; and BM_PianoTolerance, three of
-//            these at other tolerances of the sub-stepping's selection rule.
+//            key ringing, in the first 8 ms of a fortissimo chord, and asleep; and BM_PianoTolerance, three
+//            of these at other tolerances of the sub-stepping's selection rule.
 // INVARIANT: report only: no entry of baseline.json gates it, since the serial piano is known to be slower
-//            than real time and what will make it fast (the parallel step, string sleep) is still to come.
+//            than real time and what will make it fast (the parallel step) is still to come. Every case but
+//            the last has the piano's sleep off: what is timed is the step.
 // ENFORCED:  by nothing here; the piano's correctness is test_piano.cpp's.
 // SEE:       piano.hpp ("Serial, for now"); bench_core.cpp (BM_BridgeKey, one key); bench_dampers.cpp
 //            (BM_DamperTypical, the strings and the board alone); substep_table.hpp (the selection rule);
 //            docs/PROGRESS.md (the measured numbers).
 //
 //   BM_Piano<T>/v, one iteration = one block of 32 samples (v = 4: the 12 blocks of 8 ms):
-//     v = 0  at rest: no key played. No string sleeps yet, so every string and the board step all the same;
+//     v = 0  at rest: no key played, and the piano kept awake: every string and the board step all the same;
 //            the host-rate keys' hammers and contacts are out of the step (the live set, cluster_live.hpp),
 //            and the sub-stepped keys take their short path (cluster_quiet.hpp).
 //     v = 1  ringing: a chord of eight keys (C2 to E5) at velocity 100 with the sustain pedal down, struck
@@ -22,6 +23,7 @@
 //            quarter of a second on.
 //     v = 4  the first 8 ms of the chord at velocity 127 under the pedal, the hammers' flights and contacts;
 //            the 142 ms up to the next chord are untimed.
+//     v = 5  asleep: not stepped any more (piano.hpp, "Sleep"); the control layer, the case and zeros.
 //   BM_PianoTolerance/d/v: v = 0, 1 or 4 as above, the sub-steps of every key chosen for a tolerance of d
 //            tenths of a decibel (substep_count; the piano's own is 10, kSubstepDefaultTolDb).
 //
@@ -71,7 +73,8 @@ struct Instrument {
   float out0[kBlock] = {};
   float out1[kBlock] = {};
 
-  explicit Instrument(benchmark::State& state, double tolerance_db = 0.0) {
+  explicit Instrument(benchmark::State& state, double tolerance_db = 0.0, bool sleep = false) {
+    spec->sleep = sleep;
     for (int k = 0; k < pm::Piano<T>::kKeys; ++k) {
       int& substeps = spec->keys[k].key.substeps;
       if (tolerance_db > 0.0) {  // one step a sample is the host's rate, which a spec writes as 0
@@ -142,7 +145,7 @@ void time_strikes(benchmark::State& state, Instrument<T>& p) {
 template <class T>
 void BM_Piano(benchmark::State& state) {
   pm::DenormalGuard guard;
-  Instrument<T> p(state);
+  Instrument<T> p(state, 0.0, state.range(0) == 5);
   if (p.piano == nullptr) return;
   switch (state.range(0)) {
     case 2:
@@ -162,11 +165,16 @@ void BM_Piano(benchmark::State& state) {
     case 4:
       time_strikes(state, p);
       return;
+    case 5:
+      for (int b = 0; b < kStrikeBlocks; ++b) p.block();  // two looks 50 ms apart, and it sleeps
+      if (!p.piano->asleep()) state.SkipWithError("the piano does not sleep");
+      time_blocks<false>(state, p, false);
+      return;
     default:
       time_blocks<false>(state, p, state.range(0) == 1);
   }
 }
-BENCHMARK(BM_Piano<pm::sample_t>)->DenseRange(0, 4)->MinTime(2.0)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_Piano<pm::sample_t>)->DenseRange(0, 5)->MinTime(2.0)->Unit(benchmark::kMicrosecond);
 
 void BM_PianoTolerance(benchmark::State& state) {
   pm::DenormalGuard guard;

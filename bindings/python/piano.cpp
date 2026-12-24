@@ -191,6 +191,7 @@ class PyPiano {
     d["thrown"] = b.thrown;
     d["caught"] = b.caught;
     d["cleared"] = b.cleared;
+    d["slept"] = b.slept;
     d["dissipated"] = b.dissipated;
     d["high_band"] = b.high_band;
     d["dampers"] = b.dampers;
@@ -308,10 +309,15 @@ void bind_piano_class(py::module_& m, const char* name) {
            "for a\n"
            "note without a damper")
       .def("clear", &P::clear, "Everything still at once (MIDI's all sound off)")
-      .def("reset", &P::reset, "At rest at sample 0: keys and pedals up, the books empty")
+      .def("reset", &P::reset,
+           "At rest at sample 0: keys and pedals up, the books empty; it then plays as a new piano, bit for "
+           "bit")
+      .def_property_readonly(
+          "asleep", [](const P& p) { return p.query([](const C& x) { return x.asleep(); }); },
+          "At rest and not stepped until the next note (spec.sleep): nothing it held could be heard any more")
       .def_property_readonly(
           "books", &P::books,
-          "Where the energy went [J] since the build or reset: thrown, caught and cleared always;\n"
+          "Where the energy went [J] since the build or reset: thrown, caught, cleared and slept always;\n"
           "the losses, the FDN's terms and max_step_error from audited renders only")
       .def_property_readonly("case_books",
                              [](const P& p) {
@@ -423,7 +429,10 @@ void bind_specs(py::module_& m) {
   py::class_<pm::HighBandRules>(m, "HighBandRules")
       .def_readwrite("crossover_hz", &pm::HighBandRules::crossover_hz)
       .def_readwrite("mass_sizing_hz", &pm::HighBandRules::mass_sizing_hz)
-      .def_readwrite("resistance_scale", &pm::HighBandRules::resistance_scale);
+      .def_readwrite("resistance_scale", &pm::HighBandRules::resistance_scale)
+      .def_readwrite("middle_scale", &pm::HighBandRules::middle_scale)
+      .def_readwrite("middle_first_note", &pm::HighBandRules::middle_first_note)
+      .def_readwrite("middle_last_note", &pm::HighBandRules::middle_last_note);
   py::class_<pm::HighBandCalibration>(m, "HighBandCalibration")
       .def_readwrite("band_octaves", &pm::HighBandCalibration::band_octaves)
       .def_readwrite("level_scale", &pm::HighBandCalibration::level_scale);
@@ -473,8 +482,10 @@ void bind_specs(py::module_& m) {
           },
           "How much farther each unison string hangs from the hammer [m] (assign a whole list)")
       .def("set_unison", &pm::set_unison, py::arg("unison"),
-           "Give the key so many strings, 1 to 3, with the detunes the default piano has for that count;\n"
-           "key.unison alone keeps the detunes of another")
+           py::arg("detuning_cents") = pm::kUnisonDetuningCents,
+           "Give the key so many strings, 1 to 3, with the detunes its note has for that count, scaled so\n"
+           "that the outermost of three strings lie detuning_cents apart on average over the keys (0: one\n"
+           "first partial for all); key.unison alone keeps the detunes of another count")
       .def_readwrite("segment", &pm::PianoKeySpec::segment,
                      "The bridge segment; -1: the board's for the note")
       .def_readwrite("present", &pm::PianoKeySpec::present, "False leaves the key out");
@@ -514,12 +525,15 @@ void bind_specs(py::module_& m) {
       .def_readwrite("case_gain", &pm::PianoSpec::case_gain)
       .def_readwrite("mic_gain_per_pa", &pm::PianoSpec::mic_gain_per_pa)
       .def_readwrite("output_gain", &pm::PianoSpec::output_gain)
+      .def_readwrite("sleep", &pm::PianoSpec::sleep)
+      .def_readwrite("sleep_bound_dbfs", &pm::PianoSpec::sleep_bound_dbfs)
+      .def_readwrite("sleep_hold_s", &pm::PianoSpec::sleep_hold_s)
       .def("set_highest_damped_note", &pm::set_highest_damped_note, py::arg("note"),
            "Dampers on the keys up to this MIDI note, none above; below 21: none at all")
       .def("set_board_keys", &pm::set_board_keys,
            "The bridges' key lengths and string counts from the keys': call it after changing strings");
   m.def("default_piano_spec", &pm::default_piano_spec, py::arg("fs") = 48000.0,
-        "The placeholder concert grand at sample rate fs");
+        py::arg("model") = pm::PianoModel::grand_211, "A piano of the engine's tables at sample rate fs");
 }
 
 /// A copy of x, of any shape, through the safety limiter as an output's last stage, and what that met. The

@@ -245,7 +245,7 @@
 // the double efforts are nonzero, as the whole kernels' callers decide it, the values then cast to T:
 // with zero efforts the variant without the effort term, since fmadd(y0, +0, -0) would turn an
 // increment of -0 into +0); the completion count between the two phases; the precomputed free sums
-// (StringLayout's next_free and its fresh flag); the audited apply, whose dissipation is one chain in
+// (StringLayout's next_free and its marks); the audited apply, whose dissipation is one chain in
 // mode order and so runs whole (apply_modes_audited); and a non-finite effort on a padded segment,
 // which runs the whole kernel on the segment's own modes ("Padding"). The fused apply's units read and
 // write no dv, as step_modes writes none: after a precomputed free pass dv is stale, and

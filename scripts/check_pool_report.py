@@ -3,8 +3,8 @@
 # OBJECT:    the check for a run of the plug-in with its threads on, a validator's above all: it
 #            reads the reports the plug-in wrote (one line of JSON per span between two prepares)
 #            and says, for each plug-in format, mode and thread count expected, whether the pool
-#            asked for was there, every block was opened for all its threads, and every worker did
-#            some of the work.
+#            asked for was there, every block was opened for all its threads, and, in a run of 1,000
+#            blocks or more, every worker did some of the work.
 # INVARIANT: it passes only on evidence: no report, a report without blocks, a span whose pool was
 #            refused, a line that could not be written, an expected run that is missing, or a line
 #            of a run that nobody expects is a failure, never a pass; it reads files and changes
@@ -19,6 +19,7 @@
 """Check the thread reports a plug-in wrote while a validator ran it.
 
     check_pool_report.py DIR --expect FORMAT=MODE:N [--expect ...] [--together SHARE]
+                         [--joins-from BLOCKS]
 
 Why. When something goes wrong with the plug-in's threads, nothing sounds wrong: every rule that
 protects the audio thread does so by letting it run alone, with the same samples. A validator would
@@ -34,12 +35,17 @@ What is checked, for each `--expect`, over all lines of that format, mode and co
   the mode names (as the system reports it), all of them ready and none refused its class; every
   block of the host's was opened on the pool, and for all N participants; and, in `realtime` on
   macOS, every worker that joined a block was in a workgroup;
-- over the spans together, every worker joined blocks and ran some of their units; and in a run of
-  20 spans or more, in each half of them, since threads that worked only until the second prepare
-  would leave one good span to hide behind.
+- over the spans together, if they have 1,000 blocks or more (`--joins-from`), every worker joined
+  blocks and ran some of their units; and in a run of 20 spans or more, in each half of them, since
+  threads that worked only until the second prepare would leave one good span to hide behind.
 
 A span may be short, a block or two, and end before a worker has woken: so the last rule is asked
-of many spans together, and the others of each.
+of many spans together, and the others of each. And of a run with few blocks it is not asked at
+all, since there it would judge chance. auval renders 25 short blocks, and a piano that nobody has
+touched leaves next to nothing to share in them: on 2026-12-24 no worker came in time for any, in a
+job whose pluginval runs, of 26,000 to 44,000 blocks, all had their threads at work. What such a
+run's workers did is printed. A caller that knows its few blocks to be full of work can ask all the
+same (`--joins-from 1`, ctest's plugin_pool_report).
 
 And of the whole folder: every line belongs to a run that is expected (an instance that did not see
 the mode it was asked for would write another), and none was lost on its way to the file.
@@ -77,6 +83,7 @@ FIELDS = frozenset(
 )
 
 HALVES_FROM = 20  # spans: from here on each half of a run is asked by itself
+JOINS_FROM = 1000  # blocks: a run with fewer is not asked what its workers did
 SHOWN = 3  # of the same complaint about several spans, how many are printed
 
 
@@ -186,9 +193,12 @@ def worker_faults(e: Expected, spans: list[Span], where: str) -> list[str]:
     return out
 
 
-def check(e: Expected, spans: list[Span], together: float) -> tuple[list[str], str]:
+def check(
+    e: Expected, spans: list[Span], together: float, joins_from: int
+) -> tuple[list[str], str]:
     """What is wrong with the run `e` in `spans` (empty: nothing), and one line about it.
-    `together`: the least share of blocks that every worker must have joined."""
+    `together`: the least share of blocks that every worker must have joined; `joins_from`: the
+    blocks a run must have to be asked for that share, and for its workers' joins and units."""
     mine = [s for s in spans if e.covers(s)]
     if not mine:
         held = sorted({f"{s['format']} {s['mode']}:{s['asked']}" for s in spans})
@@ -209,9 +219,10 @@ def check(e: Expected, spans: list[Span], together: float) -> tuple[list[str], s
     blocks = sum(s["blocks"] for s in good)
     if blocks == 0:
         return [*wrong, "no block had work to share"], f"{len(mine)} spans, no blocks"
-    if len(good) < HALVES_FROM:
+    asked = blocks >= joins_from  # with fewer, a worker that stays away looks like bad luck
+    if asked and len(good) < HALVES_FROM:
         wrong += worker_faults(e, good, "")
-    else:
+    elif asked:
         half = len(good) // 2
         wrong += worker_faults(e, good[:half], " in the first half of the spans")
         wrong += worker_faults(e, good[half:], " in the second half of the spans")
@@ -219,7 +230,7 @@ def check(e: Expected, spans: list[Span], together: float) -> tuple[list[str], s
         if sum(s.line.get("started", 0) for s in good) == 0:
             wrong.append("the workers' private interval was never started")
     share = sum(s["together"] for s in good) / blocks
-    if share < together:
+    if asked and share < together:
         wrong.append(
             f"every worker joined {share:.1%} of the blocks, under the floor {together:.1%}"
         )
@@ -231,6 +242,8 @@ def check(e: Expected, spans: list[Span], together: float) -> tuple[list[str], s
         f"of them with every worker; joins {[sum(s['joins'][w] for s in good) for w in workers]}, "
         f"units {[sum(s['units'][w] for s in good) for w in workers]}"
     )
+    if not asked:
+        about += f"; under {joins_from} blocks, so not asked for its workers' joins"
     if e.mode != "offline":
         rules = ", ".join(
             f"{sum(s[key] for s in good)} {name}"
@@ -248,12 +261,21 @@ def share_of(text: str) -> float:
     return value
 
 
+def blocks_of(text: str) -> int:
+    """A count of blocks, 1 or more (argparse's type for --joins-from)."""
+    value = int(text)
+    if value < 1:
+        raise ValueError
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     """The command line above."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("folder", type=Path, help="where PM_PIANO_POOL_REPORT pointed")
     parser.add_argument("--expect", action="append", required=True, metavar="FORMAT=MODE:N")
     parser.add_argument("--together", type=share_of, default=0.0, metavar="SHARE")
+    parser.add_argument("--joins-from", type=blocks_of, default=JOINS_FROM, metavar="BLOCKS")
     args = parser.parse_args(argv)
     try:
         expected = [Expected.parse(text) for text in args.expect]
@@ -263,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     failed = False
     for e in expected:
-        wrong, about = check(e, spans, args.together)
+        wrong, about = check(e, spans, args.together, args.joins_from)
         failed = failed or bool(wrong)
         print(f"{'FAIL' if wrong else 'ok  '} {e}: {about}")
         for text in wrong:

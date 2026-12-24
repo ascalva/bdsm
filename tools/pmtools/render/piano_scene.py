@@ -229,8 +229,8 @@ UNISON_TABLE = "table"
 
 @dataclass(frozen=True)
 class Unison(Field):
-    """Strings per key for every key: "table" (the piano table's 1-3: 1 below F1, 2 below
-    G2, 3 above) or one count, 1-3."""
+    """Strings per key for every key: "table" (the model's 1-3, for grand_211 1 below F1, 2 below
+    F2, 3 above) or one count, 1-3."""
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -391,9 +391,9 @@ PLATE = Block(
         "width_y_m": Number(1.45, exclusive_minimum=0),
         "thickness_m": Number(0.009, exclusive_minimum=0),
         "density_kg_m3": Number(430.0, exclusive_minimum=0),
-        "youngs_x_pa": Number(11.0e9, exclusive_minimum=0),
-        "youngs_y_pa": Number(0.8e9, exclusive_minimum=0),
-        "shear_xy_pa": Number(0.7e9, exclusive_minimum=0),
+        "youngs_x_pa": Number(77.0e9, exclusive_minimum=0),
+        "youngs_y_pa": Number(5.6e9, exclusive_minimum=0),
+        "shear_xy_pa": Number(4.9e9, exclusive_minimum=0),
         "poisson_xy": Number(0.37, minimum=0),
         "rib_stiffness_factor": Number(10.0, exclusive_minimum=0),
         "rib_mass_factor": Number(1.3, exclusive_minimum=0),
@@ -406,7 +406,8 @@ PLATE = Block(
 
 BRIDGES = Block(
     {
-        "first_treble_note": Integer(43, NOTE_RANGE[0] + 2, NOTE_RANGE[1] - 1),
+        # No default: the model's own, where its wound strings end (41, F2, for grand_211).
+        "first_treble_note": Integer(None, NOTE_RANGE[0] + 2, NOTE_RANGE[1] - 1),
         "bass_segments": Integer(6, 1, MAX_SEGMENTS - 1),
         "treble_segments": Integer(10, 1, MAX_SEGMENTS - 1),
         "margin_m": Number(0.15, minimum=0),
@@ -460,6 +461,7 @@ KEY = Block(
 KEYS = Block(
     {
         "unison": Unison(),
+        "unison_detuning_cents": Number(1.39, minimum=0, maximum=3.0),  # kUnisonDetuningCents
         "string": Overrides(),
         "hammer": Overrides(),
         "hammer_gap_m": _hammer_gaps((0.0, 0.0, 0.0)),
@@ -543,8 +545,13 @@ FDN = Block(
 
 SLEEP = Block({"enabled": Boolean(True)})
 
+# The pianos whose strings and hammers the engine has (pmcore.PianoModel's names). Every other field
+# of a scene is written over the one that it names.
+MODELS = ("grand_211",)
+
 PIANO = Block(
     {
+        "model": Choice("grand_211", MODELS),
         "precision": Choice("double", ("float", "double")),
         "output_gain_db": _level(0.0),
         "keys": KEYS,

@@ -113,6 +113,7 @@
 
 #include "cluster_job_fixture.hpp"
 #include "job_fixture.hpp"
+#include "spruce_fixture.hpp"
 #include "t21/records.hpp"
 #include "test_pool.hpp"
 #include "watchdog.hpp"
@@ -404,7 +405,7 @@ struct ChordTwin {
   pm::ModalBank<T>* hammer = nullptr;  ///< key 84's, the cluster's bank 1
   bool was_asleep = false;             ///< it slept after the last step
   int slept_audited = 0;               ///< audited samples whose tick put it to sleep (coverage)
-  /// The chord, its cluster's participant bound `bound`, the solves of `miss` missing (above), its board (227
+  /// The chord, its cluster's participant bound `bound`, the solves of `miss` missing (above), its board (81
   /// modes, 32 ports, an element on each) split into `ranges` in its jobs, and with `units` key 84's strings
   /// units of them (KeyChordSpec::string_units).
   void build(int bound, Misses miss = Misses::none, pm::BoardRanges ranges = {}, bool units = false) {
@@ -486,23 +487,28 @@ inline double draw(std::mt19937& rng) { return static_cast<double>(rng() >> 8U) 
 /// every seventh sample a random key is thrown or let go (throw_or_release), as test_substep_review.cpp's
 /// restrikes_and_releases does with the serial step. So the solved flow departs from the extrapolated one,
 /// groups start at a host solve, and in float some still miss at the P_max-th solve with runs to spare: only
-/// the job's own count of solves (job_judge's last_solve) then stops their next run.
+/// the job's own count of solves (job_judge's last_solve) then stops their next run. A handful of samples do
+/// that, and which ones hangs on the strings and on the last bits, so on the machine too: the keys are those
+/// it was found with (spruce_fixture.hpp), and the events' seed is the test's to choose.
 template <class T>
 struct CapTwin {
+  static constexpr std::uint32_t kSeed = 3;  ///< the first draw of the events that a test takes
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::KeyChord<T>> chord;
   pm::t21::Parts<T> parts;
-  std::mt19937 rng{3};  ///< the events' draws: both twins make the same
-  int capped = 0;  ///< samples whose P_max-th solve left a group with runs to spare unaccepted (coverage)
-  /// The chord, its cluster's participant bound `bound`, its board split into `ranges` in its jobs, and with
-  /// `units` the host-rate keys' strings units of them, on rows they share with the sub-stepped keys'.
-  void build(int bound, pm::BoardRanges ranges = {}, bool units = false) {
+  std::mt19937 rng;  ///< the events' draws: both twins make the same
+  int capped = 0;    ///< samples whose P_max-th solve left a group with runs to spare unaccepted (coverage)
+  /// The chord, its cluster's participant bound `bound`, its events drawn from `events_seed`, its board split
+  /// into `ranges` in its jobs, and with `units` the host-rate keys' strings units of them, on rows they
+  /// share with the sub-stepped keys'.
+  void build(int bound, std::uint32_t events_seed, pm::BoardRanges ranges = {}, bool units = false) {
+    rng.seed(events_seed);
     const int notes[8] = {108, 107, 105, 102, 100, 97, 93, 91};
     const int ks[8] = {3, 5, 4, 2, 8, 2, 0, 0};
     pm::KeyChordSpec cs;
     cs.keys = 8;
     for (int k = 0; k < 8; ++k) {
-      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k] = pmtest::old_piano_key(notes[k], cs.fs);
       cs.key[k].substeps = ks[k];
       cs.key[k].hammer.felt_lambda_s_m = 1.0;
       cs.segment[k] = 14;
@@ -1342,34 +1348,43 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
 // the two host-rate keys' strings units of their own beside the split board, on the two rows all eight keys
 // share, so that each fold chains sub-stepped strings' terms and the units' in string order.
 // Method: lockstep() over 6,000 samples through the serial executor (SerialSync, SpinWait) and one of 8 whose
-// workers never come, float and double. Exact bits. Coverage: in float, samples the cap decides (5, 8 and 7
-// in the three runs, measured 2026-12-21; none in double); in every run, jobs whose last sample opened a
-// phase for the runs (555 to 574 of 2,400).
+// workers never come, float and double. Exact bits. Coverage: in float, a sample the cap decides in each of
+// the three runs. Which samples those are hangs on the last bits, so on the machine, and a run may hold none
+// (47 of 180 did, 60 seeds in each mode on an Apple M2, 2026-12-24; the others held up to 6): then the next
+// draw of the events is run, of 16 at most. In double no run held one, and the first draw is enough. In every
+// run, jobs whose last sample opened a phase for the runs (221 to 427 of some 2,400).
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits where the cap on host solves decides",
                    "[cluster][job]", float, double) {
+  constexpr bool kFloat = std::is_same_v<TestType, float>;
+  constexpr std::uint32_t kFirst = CapTwin<TestType>::kSeed;
+  constexpr std::uint32_t kSeeds = kFloat ? 16 : 1;
   for (int mode = 0; mode < 3; ++mode) {
-    INFO("mode " << mode);
-    SerialExecutor serial;
-    LoneExecutor lone(8);
-    CapTwin<TestType> a;
-    CapTwin<TestType> b;
-    a.build(8);
-    b.build(8, kChordRanges[mode], mode > 0);
-    REQUIRE(a.cl().substep_groups() == 6);
-    pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
-    if (mode == 0)
-      bind<TestType, SerialSync>(b.cl(), serial);
-    else
-      bind<TestType, SpinWait>(b.cl(), ex);
-    const Covered cov = lockstep<TestType>(a, b, ex, mode == 2 ? 8 : 1, 6000,
-                                           1100U + static_cast<unsigned>(mode), 0.02, [] {});
-    WARN("eight keys, mode " << mode << ": " << a.capped << " samples held at the cap, at most "
-                             << a.cl().substep_max_solves() << " host solves a sample; " << cov.run_phase_jobs
-                             << " of " << cov.jobs
-                             << " jobs ended on a sample with a phase of runs, the most "
-                             << "phases there " << cov.most_phases);
-    CHECK(cov.run_phase_jobs > 0);
-    if constexpr (std::is_same_v<TestType, float>) CHECK(a.capped > 0);
+    int capped = 0;
+    for (std::uint32_t seed = kFirst; capped == 0 && seed < kFirst + kSeeds; ++seed) {
+      INFO("mode " << mode << ", events' seed " << seed);
+      SerialExecutor serial;
+      LoneExecutor lone(8);
+      CapTwin<TestType> a;
+      CapTwin<TestType> b;
+      a.build(8, seed);
+      b.build(8, seed, kChordRanges[mode], mode > 0);
+      REQUIRE(a.cl().substep_groups() == 6);
+      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      if (mode == 0)
+        bind<TestType, SerialSync>(b.cl(), serial);
+      else
+        bind<TestType, SpinWait>(b.cl(), ex);
+      const Covered cov = lockstep<TestType>(a, b, ex, mode == 2 ? 8 : 1, 6000,
+                                             1100U + static_cast<unsigned>(mode), 0.02, [] {});
+      WARN("eight keys, mode " << mode << ", seed " << seed << ": " << a.capped
+                               << " samples held at the cap, at most " << a.cl().substep_max_solves()
+                               << " host solves a sample; " << cov.run_phase_jobs << " of " << cov.jobs
+                               << " jobs ended on a sample with a phase of runs, the most "
+                               << "phases there " << cov.most_phases);
+      CHECK(cov.run_phase_jobs > 0);
+      capped = a.capped;
+    }
+    if constexpr (kFloat) CHECK(capped > 0);
   }
 }
 
@@ -1494,8 +1509,8 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool
     {
       CapTwin<TestType> a;
       CapTwin<TestType> b;
-      a.build(8);
-      b.build(8, ranges, P % 2 == 0);
+      a.build(8, a.kSeed);
+      b.build(8, b.kSeed, ranges, P % 2 == 0);
       pool_lockstep<TestType>(a, b, pool, 1200, 1150U + static_cast<unsigned>(P), 0.02, [&wd] { wd.tick(); });
     }
     pool.quiesce();
