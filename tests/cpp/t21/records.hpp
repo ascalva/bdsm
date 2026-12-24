@@ -127,6 +127,11 @@ struct ClusterTestAccess {
   static int group_begins(const Cluster<T>& c) noexcept {
     return c.group_begins_;
   }
+  /// B(i, j) of two contacts, as the solver reads it: stored, or formed on demand (Cluster::contact_b).
+  template <class T>
+  static double contact_admittance(const Cluster<T>& c, int i, int j) noexcept {
+    return c.contact_b(i, j);
+  }
   /// What c's last step did not compute for the contacts outside its live set, filled in as the loops over
   /// every contact leave it (Cluster::complete_idle_contacts), so that a record holds the same quantities
   /// whichever contacts a step left out. No step reads them, so the cluster is not changed for the run.

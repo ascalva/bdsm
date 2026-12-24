@@ -134,6 +134,24 @@ struct QuietSums {
 // quiet_idle: the pass
 // ===========================================================================================================
 
+/// a x added to the first lane of a sum, the other lane left as it is: one mode alone (quiet_idle's
+/// `single`).
+template <class D>
+PM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x) noexcept PM_NONBLOCKING {
+  double lane[D::width];
+  simd::store(lane, sum);
+  lane[0] = fmadd(a, x, lane[0]);
+  sum = D::load(lane);
+}
+/// The same with a x, then b y.
+template <class D>
+PM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x, double b, double y) noexcept PM_NONBLOCKING {
+  double lane[D::width];
+  simd::store(lane, sum);
+  lane[0] = fmadd(b, y, fmadd(a, x, lane[0]));
+  sum = D::load(lane);
+}
+
 /// The idle host step of S strings (1, or 2 twins) with KD dashpot efforts each (0: no dashpot runs) from one
 /// set of blocks: the overview's lines, mode by mode. addr: the addressing of q and v (idle_at). Ref: the
 /// scalar reference types for the vectors (the tests' twin). Every array is a restrict-qualified parameter,
@@ -247,12 +265,6 @@ template <int KD, int S, class A, bool Ref = false>
     const auto col = [t](int k) noexcept PM_NONBLOCKING { return t[static_cast<std::size_t>(k * L) + o]; };
     const double fa = col(kQuietMc) * (col(kQuietAvv) - 1.0);
     const double fb = col(kQuietMc) * col(kQuietAvq);
-    const auto on_first = [](D& sum, auto add) noexcept PM_NONBLOCKING {
-      double x[D::width];
-      simd::store(x, sum);
-      x[0] = add(x[0]);
-      sum = D::load(x);
-    };
     PM_SIMD_UNROLL
     for (int s = 0; s < S; ++s) {
       double& q = (s == 0 ? qa : qb)[ib + o];
@@ -270,13 +282,10 @@ template <int KD, int S, class A, bool Ref = false>
       q = qk;
       v = vk;
       if constexpr (KD > 0) {
-        on_first(ad[s][g], [&](double x) noexcept PM_NONBLOCKING { return fmadd(col(kQuietW), qk - q0, x); });
-        on_first(ax[s][g], [&](double x) noexcept PM_NONBLOCKING { return fmadd(fa, vk, fmadd(fb, qk, x)); });
+        add_on_first(ad[s][g], col(kQuietW), qk - q0);
+        add_on_first(ax[s][g], fb, qk, fa, vk);
         PM_SIMD_UNROLL
-        for (int j = 0; j < KD; ++j)
-          on_first(ap[s][j][g], [&](double x) noexcept PM_NONBLOCKING {
-            return fmadd(col(quiet_phq(j)), qk, fmadd(col(quiet_phv(j)), vk, x));
-          });
+        for (int j = 0; j < KD; ++j) add_on_first(ap[s][j][g], col(quiet_phv(j)), vk, col(quiet_phq(j)), qk);
       } else {
         cx[s] = fmadd(fa, vk, fmadd(fb, qk, cx[s]));
         cd[s] = fmadd(col(kQuietW), qk - q0, cd[s]);
