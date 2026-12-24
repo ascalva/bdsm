@@ -1,7 +1,17 @@
-# pm-engine
+# Bounded Dissipative Solver and Modeler (BDSM)
 
-A modal physical-modeling engine for a prepared grand piano, drums and winds. Nothing is
-sample playback: every sound is computed from physical parameters.
+A physical-modeling engine for a prepared grand piano, drums and winds. Nothing is sample
+playback: every sound is computed from physical parameters.
+
+- **Bounded.** Energy comes in only through playing. The tests keep the books, and no step may
+  add any beyond the solver's tolerance.
+- **Dissipative.** What was struck gives its energy away, to friction and to the air, until it
+  is still.
+- **Solver.** Whatever touches is solved together, within the same sample: hammer, strings and
+  soundboard, with no delay between them.
+- **Modeler.** You give it strings, skins, plates and tubes, not recordings.
+
+Where to read on:
 
 - Design and decisions: [docs/DESIGN.md](docs/DESIGN.md), [docs/adr/](docs/adr/)
 - Status, test numbers and renders to listen to: [docs/PROGRESS.md](docs/PROGRESS.md)
@@ -164,13 +174,13 @@ listen for and what was measured.
 
 ## License
 
-Copyright (C) 2026 the pm-engine contributors.
+Copyright (C) 2026 the BDSM contributors.
 
-pm-engine is free software: you can redistribute it and/or modify it under the terms of the
+BDSM is free software: you can redistribute it and/or modify it under the terms of the
 GNU Affero General Public License as published by the Free Software Foundation, either
 version 3 of the License, or (at your option) any later version (SPDX
-`AGPL-3.0-or-later`). It is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
-PURPOSE. See [LICENSE](LICENSE) for the full text.
+`AGPL-3.0-or-later`). It is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
 
 The plugins link JUCE 9.0.6, which they use under its AGPLv3 option.
