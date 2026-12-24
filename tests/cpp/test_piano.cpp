@@ -191,7 +191,7 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
     CHECK(spec->board.bridges.key_length_m[k] == ks.strings[0].length_m);
     CHECK(spec->board.bridges.key_strings[k] == ks.unison);
   }
-  if (fs == 48000.0) CHECK(substepped == 39);  // it was 48 on ADR-0002 6.7's board and strings
+  if (fs == 48000.0) CHECK(substepped == 31);  // it was 48 on ADR-0002 6.7's board and strings
   // Above the board's modes the piano and a key by itself have the same elements (ADR-0002 5.3).
   CHECK(spec->high_band_rules.resistance_scale == pm::kStandinHighBandScale);
   CHECK(pm::default_bridge_key(60, fs).high_band_rules.resistance_scale == pm::kStandinHighBandScale);
@@ -367,7 +367,7 @@ TEMPLATE_TEST_CASE("a string built from its table row is the formulas' string, b
         same(a.dashpot_gain(), b.dashpot_gain());
       }
   }
-  CHECK(strings == 468);
+  CHECK(strings == 472);  // 236, each in two directions
   CHECK(differences == 0);
 }
 
@@ -566,14 +566,14 @@ TEST_CASE("the strings stand in the order of their bridge rows", "[piano][A5]") 
   const auto spec = piano_of({}, fs);
   Rig<double> rig(*spec);
   const pm::Piano<double>& p = *rig.piano;
-  REQUIRE(p.strings() == 468);
+  REQUIRE(p.strings() == 472);  // 236, each in two directions
   struct Place {
     int row, part, key, unison;
     bool operator<(const Place& o) const {
       return std::tie(row, part, key, unison) < std::tie(o.row, o.part, o.key, o.unison);
     }
   };
-  std::vector<Place> place(468, Place{-1, -1, -1, -1});
+  std::vector<Place> place(472, Place{-1, -1, -1, -1});
   for (int k = 0; k < 88; ++k) {
     CHECK(p.segment(k) == pm::board_segment_of_note(p.standin().description(), 21 + k));
     for (int i = 0; i < p.unison(k); ++i)
@@ -585,7 +585,7 @@ TEST_CASE("the strings stand in the order of their bridge rows", "[piano][A5]") 
   CHECK(std::is_sorted(place.begin(), place.end()));
   // Every string hangs on the row of its place, and the host-rate ones of one kind in a row share a run.
   int runs = 0;
-  for (int s = 0; s < 468; ++s) {
+  for (int s = 0; s < 472; ++s) {
     const Place& at = place[static_cast<std::size_t>(s)];
     REQUIRE(at.row >= 0);
     CHECK(p.cluster().host_bank_port(p.cluster().string_host_row(s)) == at.row);

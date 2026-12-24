@@ -59,6 +59,7 @@
 #include <cstddef>
 #include <span>
 
+#include "pm/assemblies/piano_model.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -78,8 +79,8 @@ inline constexpr int kBoardKeys = kBoardHighestNote - kBoardLowestNote + 1;
 /// a real bridge gives way less up there than an endless smooth plate: its own stiffness and mass and the
 /// ribs hold it. Three times as much lets them last about as long as in recorded single notes of a grand
 /// (a Steinway B, University of Iowa Musical Instrument Samples). Medians in dB/s over the partials of loud
-/// notes from C3 to E5 that stand out of the recordings' noise: 1.6 to 3.2 kHz 9.9 (the recorded grand 10.4,
-/// with 1 12.4); to 5 kHz 16.2 (15.5, 20.9); to 9 kHz 24.0 (23.8, 33.0). Measured 2026-12-23, and decided by
+/// notes from C3 to E5 that stand out of the recordings' noise: 1.6 to 3.2 kHz 9.7 (the recorded grand 10.4,
+/// with 1 12.3); to 5 kHz 14.2 (15.5, 19.3); to 9 kHz 22.7 (23.8, 30.8). Measured 2026-12-23, and decided by
 /// the owner that day. It stands in for what this board leaves out, so it goes when the full board comes,
 /// whose modes carry the bridge themselves (ADR-0004).
 inline constexpr double kStandinHighBandScale = 3.0;
@@ -87,7 +88,7 @@ inline constexpr double kStandinHighBandScale = 3.0;
 struct BridgeLayoutSpec {
   static constexpr int kMaxSegments = ModalBank<double>::kMaxPorts / 2;  ///< two ports each
 
-  int first_treble_note = 43;  ///< G2: the bass bridge carries A0-F#2
+  int first_treble_note = 41;  ///< F2: the bass bridge carries A0-E2 (piano_tables.hpp, first_treble_note)
   int bass_segments = 6;
   int treble_segments = 10;
   double margin_m = 0.15;          ///< landing points this far inside the rim
@@ -97,7 +98,8 @@ struct BridgeLayoutSpec {
   double string_dir_x = 1.0;       ///< mean string direction s (agraffe to bridge), unit
   double string_dir_y = 0.0;
   /// Speaking length [m] and string count of each key A0..C8: the bridge curve's shape and the
-  /// segment string counts. default_board_standin() fills them from default_piano_key.
+  /// segment string counts. default_board_standin() fills them, and first_treble_note, from the piano's
+  /// table.
   double key_length_m[kBoardKeys] = {};
   int key_strings[kBoardKeys] = {};
 };
@@ -124,8 +126,9 @@ struct BoardStandinSpec {
   double sound_speed_m_s = 343.0;
 };
 
-/// The default stand-in: the plate and bridge placeholders, keys from default_piano_key.
-BoardStandinSpec default_board_standin() noexcept;
+/// The default stand-in: the plate and bridge placeholders, with the keys of a piano (their lengths and
+/// string counts from default_piano_key, the split between the bridges from first_treble_note).
+BoardStandinSpec default_board_standin(PianoModel model = PianoModel::grand_211) noexcept;
 
 /// invalid_argument unless the plate is valid, 1 <= segments per bridge, at most kMaxSegments
 /// in all, both bridges hold at least two keys, the margin leaves room on the plate, the

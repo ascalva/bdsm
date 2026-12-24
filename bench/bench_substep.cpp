@@ -27,7 +27,7 @@
 //   that miss ADR-0001 5.4's tolerance after P_max runs count there: float's rounding can leave
 //   some in the float configuration, PROGRESS.md). n = 0 is the idle chord.
 // BM_DampedSubsteppedKey/note/K/mode: the M2 key of `note` (the table's unison, 6 strings
-//   from G2 up) with the table's damper on every string (StringKeySpec::damper) at 48 kHz, at the
+//   from F2 up) with the table's damper on every string (StringKeySpec::damper) at 48 kHz, at the
 //   host rate (K = 0) or sub-stepped (ADR-0002 Q3 on step A6: the collapsed coupled map).
 //   mode 0, idle with the dampers engaged: a note struck lifted, caught, then the dampers down;
 //     one iteration = one 48-sample block, ns_per_key_step = time / 48.
