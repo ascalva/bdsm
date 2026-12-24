@@ -178,7 +178,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### Where the copper stops: the wound strings as rods with bare ends (ADR-0006 4.1) — on `m3/bare-ends` (PR #«NN»)
+### Where the copper stops: the wound strings as rods with bare ends (ADR-0006 4.1) — on `m3/bare-ends` (PR #69)
 
 ADR-0006's amendment of 2026-12-23. On a wound string the copper ends 16 to 22 mm before each pin. The bare core left there is
 four to thirteen times as light as the rest, and a wave runs through it two to three and a half times as fast. A low partial does
