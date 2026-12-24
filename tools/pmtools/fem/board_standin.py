@@ -530,8 +530,8 @@ def segments(
     lengths: np.ndarray | None = None,
     unisons: np.ndarray | None = None,
 ) -> tuple[list[Segment], np.ndarray]:
-    """The segments, bass bridge first, and the segment of each key (88,). ValueError if a
-    segment holds no key (C++: validate()).
+    """The segments, bass bridge first, and the segment of each key (88,). ValueError if a bridge
+    has fewer than two keys, or a segment none (C++: validate()).
 
     lengths [m] and unisons are those of the 88 keys (default: the engine's own key table). Equal
     arcs can miss every landing point where a bridge has few keys for its segments: two keys, say,
@@ -544,6 +544,10 @@ def segments(
     note_seg = np.full(NUM_NOTES, -1, dtype=np.int64)
     out: list[Segment] = []
     split = br.first_treble_note - LOWEST_NOTE
+    if not 2 <= split <= NUM_NOTES - 2:  # one key's landing point is no line to cut into arcs
+        raise ValueError(
+            f"first_treble_note {br.first_treble_note} leaves a bridge with fewer than two keys"
+        )
     for name, lo_k, hi_k, ns, lever in (
         ("bass", 0, split, br.bass_segments, br.bass_lever_m),
         ("treble", split, NUM_NOTES, br.treble_segments, br.treble_lever_m),
@@ -749,13 +753,13 @@ def build_board(
 
     spec: the plate, the bridges, the mics and the air (default: the engine's). lengths [m] and
     unisons: the speaking length and the number of strings of the 88 keys (default: the engine's
-    key table). ValueError when a segment of a bridge would hold no key."""
+    key table). ValueError when a bridge would have fewer than two keys, or a segment none."""
     spec = BoardSpec() if spec is None else spec
     p, br = spec.plate, spec.bridges
     rig = rigidities(p)
     modes = plate_modes(p)
     n = modal_density_per_hz(p)
-    R = 4.0 * rig.mass_kg / n
+    R = high_band_resistance(p)
     segs, note_seg = segments(p, br, lengths, unisons)
     S = len(segs)
     W = np.zeros((2 * S, modes.count))

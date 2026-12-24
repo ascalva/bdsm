@@ -165,6 +165,100 @@ and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later 
 below): ADR-0016's step comes in M3, before P4; ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
 and M9.
 
+**ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
+samples, after ADR-0016's step and in place of step P4. Nothing of it is built before the measurement on several cores on the
+morning of 24 December.
+
+**ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
+for microphones and lid are a new step M4b right after it.
+
+**ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
+full board and, at M4, the lid; a new junction for the air in drums comes at M7.
+
+### ADR-0019 (accepted 2026-12-23): the winds
+
+[docs/adr/0019-the-winds.md](adr/0019-the-winds.md): how the air in a wind instrument is computed, for milestone 9. Approved by the
+owner, 2026-12-23: questions 1 and 2 as recommended, question 3 with a French horn as the third instrument. Documents only: no code; ctest and
+pytest have nothing to say about it. Checked by independent readers in three rounds. Evidence: `artifacts/adr0019/` (gitignored), with an
+`INDEX.md`; clarinet, trombone tube and horn are made up from published sizes, not measured.
+
+- **One tube with holes that move (question 1).** The modes of the bore with every opening shut, once; each hole an opening with a pad.
+  Twelve fingerings agree with transfer matrices within 2.1 cents and 1.1 dB to 4 kHz, but for one of 4.7 cents and one of 1.8 dB.
+  A slur takes 5 to 9 ms although the fingers take 16 to 36. The walls' losses need a memory, eight numbers a mode.
+- **The blare as physics (question 2).** Loud air along the whole tube, worked out once a sample at a few hundred places and shared out
+  among the modes; the energy is kept to 1e-13. Against the same air in cells, at the loudest note: a trombone's tube within 0.1 dB to 6 kHz
+  and 1.2 to 12, a horn-shaped one within 1.1 dB to 6 kHz. A plain tube is 24 to 48 dB too dull from 1 kHz up in the trombone, 13 to 18 in
+  the horn.
+- **The order (question 3).** Clarinet to the end, then saxophone, **French horn**, trombone and trumpet, flute and recorder; oboe, bassoon,
+  organ and the voice pool after milestone 9. The horn brings the valves, the hand in the bell and the tube that grows wider to the front of
+  the brass. Its stand-in has the resonances of a measured Yamaha within 43 cents and 2.5 dB from the 4th to the 17th, and a hand in the
+  bell does to them what it does to the Yamaha's; with the hand shut they sink to a semitone above the next lower open ones, as players
+  know.
+- **Cost:** a clarinet 1.2 to 2.8 us a sample (counted), eight players two cores; a loud trombone 6.7 us with its slide in, 10.1 far out; a loud
+  horn 9.7 in B flat, 15.0 in F, 19.1 with all its valves down (the loud air timed on a busy Mac, the rest counted). 17.2 are safe.
+
+### ADR-0017 (accepted 2026-12-23): the piano, live
+
+[docs/adr/0017-the-live-piano.md](adr/0017-the-live-piano.md): how the whole piano plays in real time on this Mac. Proposed and
+answered on the same day, "i approve the remaining decisions": questions 1 and 2 as recommended. Question 3, what gives way first in
+milestone 4's live playing, waits until both can be heard. Documents only: no code; ctest and pytest have nothing to say about it.
+Checked by independent readers in two rounds. Evidence: `artifacts/adr0017/` (gitignored), with an `INDEX.md`; the prototype takes over
+the engine's whole piano (`main` f335858 with ADR-0016's patch) and carries on in the new form.
+
+- **Strings in blocks (question 1).** A string that no hammer touches runs 16 samples ahead, and what the bridge does to it meanwhile
+  comes from short sums. One core, us a sample: ringing under the pedal 78 -> 13, at rest 81 -> 35, ten hard blows 109 -> 27. The same sound
+  as today's engine to 3e-13 to 6e-13 of the bridge's largest motion after a second, and nearer to a computation with 32 digits (0.02 to
+  0.35 of the engine's own rounding error while strings ring, are held or rest).
+- **Damped strings by their own partials (question 2),** as the last step: at rest 35 -> 14. It takes 80 MB, and 3 s of one core in the
+  background after each change of tuning.
+- **Four cores, by estimate** (a safe sample takes 17.2 us): 12 at rest, 5 under the pedal, 10 to 16 in hard chords. Milestone 4's strings need
+  all eight cores, and loud playing then reaches the limit.
+- **What goes:** ADR-0003's schedules S2 and S3 and with them P4 and P1.3, the resting hammer's compression followed in every sample, and
+  the full board's kernels one at a time (three answers of 2026-12-07). In place of "bit for bit" stands the accuracy gate against the
+  step as ADR-0016 leaves it; thread counts and buffer sizes are still compared bit for bit.
+- **Order:** the gate itself (P1.2, P1.6), tables and kernels, what moves, struck keys, the gate on the whole piano, the jobs, the damped
+  strings' partials. The live board's second half and A8's budgets follow the jobs.
+
+### ADR-0008 (accepted 2026-12-23): the instrument's air: what acts back on the board, the drumhead and the bore
+
+Proposed and answered on the same day, "yes to all your recommendations for the current open decisions": questions 1 and 2 as recommended. The
+minor one was settled the same way. [The text](adr/0008-the-instruments-air.md) is in DESIGN.md (port and junction, the air cavity, the soundboard,
+the lid, drums, T32, M4 and M7), and ADR-0014 and ADR-0015 carry dated notes where it changes them. Documents only: no code, no benchmark; ctest and
+pytest have nothing to say about them. Independent readers checked it twice; the second time they found no fault of the design. Evidence: `artifacts/adr0008/` (gitignored), with an `INDEX.md`.
+
+- **The piano** (question 1): the modes of the board and of the air on it are computed together and stored in the board's table, up to 1 kHz. The engine does not
+  change. With the lid open the lowest tone of the board falls from 40.2 to 34.6 Hz, and below 120 Hz nearly half of the partials ring more than three times as long or less
+  than a third as long as today. The bass of every render on the full board changes with it.
+- **The lid** acts on the strings too: a table for each of its four states, which takes over the board's motion in one step. Under the shut lid the board has
+  about 110 modes more, 3 % more work for the live board.
+- **Drums, guitars and winds** (question 2): a fourth kind of junction, the *air joint*, between something that moves and a bank of air. No energy appears or
+  vanishes in it. The air in a drum takes 2 to 6 % of a core. A measured kettledrum comes out within 1 % on its five tones.
+- **When:** with the next table of the full board, lid open; all four states of the lid at M4; the air joint with the drums at M7.
+- **Open:** a lid that swings and leaks (M10), the loss of the air inside the piano (assumed), and how much the wood itself loses: ADR-0010 settles that.
+
+### ADR-0007 (accepted 2026-12-23): from the soundboard to the listener: microphones, the lid and radiation
+
+Proposed and answered on the same day, "yes to all your recommendations for the current open decisions": questions 1 and 2 as
+recommended. The three minor ones were settled the same way. [The text](adr/0007-microphones-lid-and-radiation.md) is in DESIGN.md (section
+"Lid and mics", the budget of the microphone stage, T31, milestone M4b), and ADR-0003, ADR-0004 and ADR-0014 carry dated notes where it
+changes them. Documents only: no code, no benchmark; ctest and pytest have nothing to say about them. Independent readers checked it in three rounds. What came
+after them, the comparison with recordings (3.6) and the numbers with a grand's strike points, rests on its scripts alone. Evidence: `artifacts/adr0007/` (gitignored), with an `INDEX.md`.
+
+- **The microphones** (question 1): the force of every string on the bridge, filtered by the way through board and air, in place of one
+  loudness and one delay per mode. That follows the full calculation within 0.1 dB, where the old plan has a typical partial 3 to 4 dB off. Up to
+  eight microphones in four pairs, eight kinds, eighteen places, four states of the lid, four stereo outputs beside the main one.
+- **Cost:** 41, 58 and 103 % of a performance core for 2, 4 and 8 microphones; first sound after 1.5 ms. This brings a one-way FFT into the
+  output stage. ADR-0009's pull along the strings will add up to half.
+- **When:** the stage at M4. Any place and any angle of the lid (question 2) in M4b, a step of its own right after it.
+- **Beside a recorded Steinway B** (3.6), at the places of its microphones and with its hammers' speed and felt: our notes begin as bright as the
+  recorded ones, within 2 dB from 1.5 to 4.2 kHz, and they come up as quickly, within 3 dB of their full level after 3.5 ms where the Steinway's take 4.0. (By M3's microphones it
+  is 0.8 ms, which makes a stroke sound sharper than it is.) Then our high partials die too fast, 8 dB between 40 and 110 ms where the Steinway's lose 3 (3 to 4.2 kHz): the
+  bridge probably gives way too easily there.
+- **To listen to** (dry, all equally loud): `artifacts/adr0007/listen/matched/`, 28 files, described in `listen/files.txt`. `0c_both_pairs.wav` is what the
+  plug-in would open with; `5_2m_exact.wav` beside `5_2m_modal.wav` is question 1; `3a` to `3d` are the four states of the lid.
+- **Open:** waves that bend round edges above 2 kHz, the real outline and the iron frame (M10), and a second instrument with microphones at measured
+  places (section 11).
+
 ### ADR-0013 to ADR-0016 (accepted 2026-12-23): tuning, live changes, what drums and winds share, and a touch that stays in its string
 
 Four ADRs, proposed and answered on the same day, "i approve the remaining questions you had": every question as recommended.
@@ -276,6 +370,47 @@ in it is built. Branch `adr/0012`, from `main`. The evidence is in that worktree
 
 **ADR-0006 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): the strings
 of M4. Its loss law comes first and by itself, in M3's table of strings.
+
+**ADR-0009 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): strings that
+move along themselves, at the end of M4, right after ADR-0006's force. Cymbals (M8) and drumheads (M7) take the
+same method.
+
+### ADR-0009 (accepted 2026-12-23): one nonlinear core: strings along their length, cymbals, drumheads
+
+[docs/adr/0009-nonlinear-core.md](adr/0009-nonlinear-core.md), with its proofs and derivations in
+[docs/adr/0009-derivations.md](adr/0009-derivations.md): how the tension of a string, and of a plate, may differ from place to
+place without energy being made or lost. Approved by the owner on 2026-12-23, all questions as recommended. Documents only: no
+code; ctest and pytest have nothing to say about them. Its checks by readers who had not written it are recorded beside the
+evidence, in `artifacts/adr0009/` (gitignored; its `INDEX.md` says which script makes which number).
+
+- **What it decided:**
+  - *Strings move along themselves* (Q1), 840 partials along on A0 to D6. The uneven tension is described by a few cosines along
+    the string, whose strengths are products of two partials' positions, and it acts back on the partials. Every step's energy
+    closes to 1e-10 of the note's. What one hears: the metal in the bass, tones between the overtones, a harder edge at the start.
+  - *When* (Q2): at the end of M4, not M10, right after ADR-0006's force.
+  - *The bridge gets a third row per segment* (Q3), along the strings, in which every string holds it, struck or not. That moves
+    single low bands of every note by a few decibels. Its numbers come from the bridge's placeholder height only until
+    ADR-0010's computed body gives them.
+  - *One step a sample* for the motion along (Q8), which settles what ADR-0005's question 3 had left.
+  - *The short formula* in the engine, the exact root offline as its judge (Q4), and cymbals at M8 by the same method (Q5).
+- **Its numbers, from a prototype in C++.** Against an exact model of the wire (a rod that bends, stretches, shears and twists,
+  computed offline), on eight keys at 6 m/s: the pitch of partials 1 to 6 within 0.09 cent, the pull on the bridge within 0.13 dB
+  in every octave band to 8 kHz; as the engine would run it, at 48 kHz, within 0.14 cent and about 1 dB. In 600 random scenes with
+  blows of up to 100 m/s no step needed more than 10 rounds.
+- **What it costs** (M2 Pro, us per sample of 20.8, one thread and four): the third row 2.2 and 0.6, always; one loud A0 7.4; ten
+  loud notes 24 and 7.3. Estimates from the prototype's kernels.
+- **DESIGN.md amended** with its section 12: the global nonlinearities, the static anchor's item, the piano's strings, its bridge
+  and host rows, cymbals, M4's and M10's rows, tests T2, T3, T4, T21 and T22, and three new tests, T28 to T30. ADR-0002, ADR-0005
+  and ADR-0006 carry dated notes.
+- **To listen to** (`artifacts/adr0009/audio/`; each file has the note with ADR-0006's strings, then with everything):
+  `A0_ff_along.wav`, `E1_ff_along.wav`, `C2_ff_along.wav`, `G2_ff_along.wav`, `C3_ff_along.wav`, `C4_ff_along.wav`,
+  `C5_ff_along.wav`; softer: `A0_mf_along.wav`, `E1_mf_along.wav`, `C2_mf_along.wav`; the bronze disc: `plate_3_core.wav` and its
+  linear twin, and the same for 30, 150 and 500 g m/s.
+- **Beside a recorded Steinway B** (University of Iowa; one piano, one room, two microphones): it has the same tones, at the exact
+  sums of two overtones. At the speeds at which its hammers flew, ours are within 10 dB of its on C2 (1 to 2 kHz) and C3, and 16 dB
+  too strong on C2 from 2 to 3 kHz. ADR-0010's first computed body, tried in place of the placeholder height, makes them stronger.
+- **Open:** the wood's own share of these tones, which no model here has; the losses along a string, never measured; whether the
+  string slips over its pins in the first wave; the live board (ADR-0012), which has no row for the motion along yet.
 
 ### ADR-0006 (accepted 2026-12-23): the piano's strings (milestone 4)
 
@@ -1162,6 +1297,35 @@ nothing to measure). S1's affinity-first claiming is a program of its own, for P
   short one watches the stall detector for half an hour quiet and half an hour beside 8 busy threads, where the full
   one takes an hour each at 0, 4, 8 and 12, so it can only put the rate of false firings below 6 an hour, not 3.
 - Renders: none.
+
+### Pool tests that failed by chance on CI (2026-12-23) — on `m3/pool-tests`
+
+Tests only. Three CI jobs of the last two days failed in the pools' tests. In the two repaired here the test took for granted what
+only the scheduler decides, and the pool was not at fault. (The third, an ended thread's port in other hands, is repaired in PR #44.)
+
+- **The adaptive cap's case hung** in the AddressSanitizer job until ctest's 900 s limit. It holds a worker on its way back to the block
+  word, and ran one block to bring it there. A worker that had counted itself a sleeper just before, and then lost its core until the
+  block was over, rightly sleeps on; the check failed, and the pool's destructor waited for a worker that the test still held. Blocks now
+  run until the worker is held, and every hold is released however a case ends.
+- **The engine's probe** asked each worker for a park in 48 blocks that follow at once. A worker parks only if it finds no block open,
+  and on Linux it polls 4 us first. Every second block now begins after an idle time in which all workers park.
+- The same weakness stood in the stall detector's and the identity case, and in the cap's three claims that rests, the budget and heavy
+  work do not lower it: they took a machine without a free core for the pool's doing. Each claim is now judged by the blocks in which all
+  workers were in time, on any machine, and as before by all blocks unless a thread beside the pool, woken with it, was late too.
+
+At background priority on a busy Mac, three runs at once:
+
+| Case | Before | After |
+| --- | --- | --- |
+| Adaptive cap | 0 of 460 passed | 200 of 200 |
+| the same, the worker stalled 2 ms at that point | 2 of 40, 23 hung | 200 of 200 |
+| Engine probe, with Linux's poll put into the pool | 17 of 60 | 100 of 100 |
+| Stall detector | 38 of 60 | 200 of 200 |
+| Identity with rests and firings | 57 of 60 | 200 of 200 |
+
+Eleven planted defects are caught, nine in the cap's case 10 times of 10. ctest 971 of 973, one skipped, one failed under a load of
+about 100 ("real-time priority 97", which CI only reports; it passed four times when run again); pytest 904 passed, 5 skipped. Open: a
+machine that gives background work no core for seconds can still outlast a bounded wait; Linux and ThreadSanitizer have run in CI only.
 
 ### P6.6: pmcore's keys on threads, `pmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 8b2bc17 (PR #36)
 
@@ -2738,6 +2902,29 @@ c5b41b1 changes tests only.
   only if it shows the same `Cluster<T>` objects, or if `RecordPlan` becomes generic over the
   cluster type.
 - Renders: none (P3.1 adds no sound).
+
+### The dense solver's own tests, and three repairs in the analysis tools (left by documentation pass 2) — on `m3/p1-5` (PR #43)
+
+`core/include/pm/la/dense.hpp` solves the small linear systems of the engine: the bridge with its strings, rigid joints, several felt contacts at
+once. Until now only the tests of those parts held it. **`tests/cpp/test_dense.cpp`**, 7 cases:
+- *exact*: Cholesky and LU on systems multiplied out from factors of whole numbers and quarters, up to 12 unknowns: every operation is exact, so
+  the factors, the row exchanges and the solutions must come back to the last bit;
+- *random* systems up to 48 unknowns, some of them badly scaled, the Newton step's I + D B among them: the residual against the bound that
+  rounding obeys (Higham, theorems 9.4 and 10.4). Worst measured: 0.10 of the bound for Cholesky, 0.07 for LU;
+- *refusals*: Cholesky's threshold from both sides and in any unit, redundant, indefinite and zero matrices, singular ones for LU, and a NaN in
+  every place; the first of equal pivots; nothing written outside the matrix.
+
+20 mutants of the solver, made by hand, all fail it (one passed at first: a threshold taken from the first diagonal entry instead of the
+largest; the case for it is in).
+
+**The repairs**, all in tools: the spectrogram's color bar said "dB (re max)" over absolute levels, and says "level [dB]" (`test_plots.py` holds
+a sine to its level); `board_standin.py` refuses a bridge with fewer than two keys, as the C++ `validate()` does, where it raised an IndexError or
+gave NaN; `build_board` takes the high band's resistance from `high_band_resistance()`, which nothing called.
+
+**Evidence**: ctest 980 of 980, pytest 911 passed and 5 skipped (507baa3, `main` at f335858 merged in). No code of the core changes, so no benchmark.
+
+**Open**: `Modes.freq_hz` of `board_standin.py` is the undamped frequency where the engine takes it for the damped one (0.087 cent). Mending it
+changes the reference's numbers, so it waits for the full board.
 
 ### Documentation pass 2: the control layer, the parameter tables, the solver, the limiter, the SIMD layer, the plugin's state, and the analysis and FEM tools, to `docs/CODE-DOCS.md` — on `docs/older-files` (PR #39)
 
@@ -4726,6 +4913,40 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   release, float, asan and lint jobs, all passed (the tests paragraph).
 
 Renders: none (the range form adds no sound).
+
+### P1.5: P3's measurement night, its script and tables (ADR-0003 7.5; the P1 plan, P3's "After P3") — on `m3/p1-5` (PR #43)
+
+ADR-0003 7.5 takes its numbers of record while the machine has nothing else to do. This step is the session for the engine as P3 leaves it,
+before P4 (P3's plan, question 7); the night itself waits for its date, and its numbers come into this entry with the next PR. Of P1.5's list
+it holds the part P3 needs; section 3's phase table in float beside double and the per-string board stay with P1.5. Tier: validation written
+with the code, one check. No line of the core or the pools changes.
+
+**What** (`bench/night.sh`, `bench/night_tables.py`, `bench/pm_threads/phases.hpp`, `bench/bench_board.cpp`):
+- *The session* runs unattended: every `pm_bench` entry, 5 repetitions, for `bench/baseline.json`; the two commits that P3.3 left to measure,
+  each against its parent; and the threaded runner's parts (scaling at P = 1-8, the worst blocks, the joins, the phases, the plan's estimates,
+  scaling in float), in interleaved rounds. All of it runs twice, so that a drift over the night shows between the halves. Last comes S1's
+  claiming, `scripts/measure_pools.sh claims` (P6.7's second program).
+- *Its conditions*: mains power, or it does not start; nothing else running; Spotlight on (your decision of 2026-12-20); no gate on the load,
+  which every part and every threaded run records, with the programs that made it. A run that fails is named, and the rest go on.
+- *`--dry`* takes one round of every part and says how long the night will be.
+- *The runner's new part, "phases"*: a wait policy of its own times every unit and every wait of every participant, so a sample's time comes
+  apart into each phase's work, the driver's waits and the rest. The work at one participant over that at P is e(P), ADR-0003 3.5's
+  efficiency. The probes add about 1%, and the job path is not patched: the smoke test holds its bits to the serial step's.
+- *The tables*: each number is the median of the night's rounds with their range, marked where the range is 5% or more (7.5's gate) and where
+  the halves disagree. What is missing is named at the top and stands as a dash.
+- *Three new entries for the board's plan-time work*, `BM_ModeDesigns`, `BM_BoardBankBuild` and `BM_BridgeBuild`: ADR-0005 7.1 asks its first
+  commit for them, as the "before" of the modes' anchors, and this night is the quiet machine it wants. Beside a load of 25: 12.4 and 16.6 ns
+  a mode; 0.14 and 2.4 ms for the bank, 0.14 and 2.8 ms for the bridge (227 modes to 1.5 kHz, and 3433 to 0.45 fs).
+
+**The check**, one reviewer before the night (fc87a9a): the session went on after no failure, lacked four of the second pair's 23 entries, and
+its tables gave numbers without their range, load and clock. All mended, and tried on programs that pretend and fail.
+
+**The dry run** (2026-12-23, every part ended well): one round of everything took 13 minutes beside a load of 21 to 31, from which the session's
+length is about 177 minutes, and an hour more for S1's claiming.
+
+**Open questions and what to watch:**
+- Numbers that change ADR-0003's sections 3 or 10 come to you as a question.
+- Renders: none.
 
 ### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — merged as 38d15c4 (PR #34)
 
