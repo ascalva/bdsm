@@ -470,7 +470,8 @@ change must have no more failed iterations than the computation it replaces, as 
 
 **Amended 2026-12-23 by ADR-0019 (not built yet).** For the winds: about 100 modes for a clarinet, 250 for two metres
 of trombone tube and 470 for a French horn in F, each with eight relaxations for the walls. Two small steps a sample
-are enough for a beating reed, four when rendering (ADR-0019, 2.4), where this ADR expected 4 to 8.
+are enough for a beating reed, four when rendering (ADR-0019, 2.4), where this ADR expected 4 to 8. The steepening of
+loud brass is no spike any more: ADR-0019, section 5, computes it in the tube's own modes.
 
 ## 9. For the parallel engine
 

@@ -181,13 +181,12 @@ pytest have nothing to say about it. Checked by independent readers in three rou
 - **One tube with holes that move (question 1).** The modes of the bore with every opening shut, once; each hole an opening with a pad.
   Twelve fingerings agree with transfer matrices within 2.1 cents and 1.1 dB to 4 kHz, but for one of 4.7 cents and one of 1.8 dB.
   A slur takes 5 to 9 ms although the fingers take 16 to 36. The walls' losses need a memory, eight numbers a mode.
-- **The blare as physics (question 2).** Loud air along the whole tube, worked out once a sample at some hundred places and shared out among
-  the modes; the energy is kept to 1e-13. Against the same air in cells, at the loudest note: a trombone's tube within 0.2 dB to 6 kHz and
-  1.3 to 12, a horn-shaped one within 1.3 dB to 6 kHz. A plain tube is 25 to 60 dB too dull in the trombone, some 18 in the horn.
+- **The blare as physics (question 2).** Loud air along the whole tube, worked out once a sample at a few hundred places and shared out among the modes; the energy is kept to 1e-13. Against the same air in cells, at the loudest note: a trombone's tube within 0.1 dB to 6 kHz
+  and 1.2 to 12, a horn-shaped one within 1.1 dB to 6 kHz. A plain tube is 24 to 48 dB too dull from 1 kHz up in the trombone, 13 to 18 in the horn.
 - **The order (question 3).** Clarinet to the end, then saxophone, **French horn**, trombone and trumpet, flute and recorder; oboe, bassoon,
   organ and the voice pool after milestone 9. The horn brings the valves, the hand in the bell and the tube that grows wider to the front of
-  the brass. Its stand-in has the resonances of a measured Yamaha within 40 cents and 2.2 dB from the 4th to the 17th; with the hand shut
-  they sink to a semitone above the next lower open ones, as players know.
+  the brass. Its stand-in has the resonances of a measured Yamaha within 43 cents and 2.5 dB from the 4th to the 17th, and a hand in the bell does to them
+  what it does to the Yamaha's; with the hand shut they sink to a semitone above the next lower open ones, as players know.
 - **Cost:** a clarinet 1.2 to 2.8 us a sample (counted), eight players two cores; a loud trombone 6.7 us with its slide in, 10.1 far out; a loud
   horn 9.7 in B flat, 15.0 in F, 19.1 with all its valves down (the loud air timed on a busy Mac, the rest counted). 17.2 are safe.
 
