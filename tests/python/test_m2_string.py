@@ -106,14 +106,118 @@ def test_string_formulas_against_hand_values(
     np.testing.assert_allclose(designed, n * ref[1] * np.sqrt(1.0 + ref[2] * n * n), rtol=1e-12)
 
 
+def loss_law(s, n: np.ndarray) -> np.ndarray:
+    """The decay rates [1/s] of partials n by ADR-0006 3.1, written out from its text: the drag of
+    the air on a cylinder of the outer diameter, the loss of bending (the steel's own and the heat
+    that crosses the wire), of crystal defects, of a winding's turns, one close layer of copper
+    wire, and of what holds the ends."""
+    mu, f0, b = string_reference(s)
+    f = n * f0 * np.sqrt(1.0 + b * n * n)
+    w = 2.0 * np.pi * f
+    d = s.core_diameter_m
+    wire = max(np.roots([1.0, d, -4.0 * s.winding_mass_kg_m / (8930.0 * np.pi**2)]).real)
+    outer = d + 2.0 * wire
+    viscosity, air = 1.81e-5, 1.204
+    drag = 2.0 * np.pi * (viscosity + outer * np.sqrt(np.pi * viscosity * air * f))
+    share = b * n * n / (1.0 + b * n * n)
+    turn = w * d * d / (13.56 * 1.2e-5)
+    heat = s.youngs_pa * 11.5e-6**2 * 293.0 / (s.density_kg_m3 * 470.0) * turn / (1.0 + turn**2)
+    rub = s.loss_winding * (1.0 - share) if s.winding_mass_kg_m > 0 else 0.0
+    ends = 2.0 * s.loss_ends_m_n * s.tension_n / s.length_m * (1.0 + b * n * n)
+    wire = (s.loss_bending + heat) * share + 1.0 / s.loss_q + rub
+    return drag / (2.0 * mu) + 0.5 * w * (wire + ends)
+
+
+@pytest.mark.parametrize("constants", [None, (5.5e3, 2.0e-3, 7.0e-5, 0)], ids=["default", "lossy"])
+def test_the_loss_law_is_adr_0006s(constants: tuple[float, float, float, float] | None) -> None:
+    """Every partial of every default string within 1e-12 of the law's text, with the constants that
+    the strings have and with those of the ADR's lossy end, on rigid ends."""
+    worst = 0.0
+    for note in range(21, 109):
+        s = pmcore.default_piano_key(note, FS).strings[0]
+        assert s.loss_law
+        assert (s.loss_q, s.loss_bending, s.loss_winding) == (2.0e4, 3.0e-4, 5.0e-5)
+        assert s.loss_ends_m_n == 1.0e-8
+        if constants is not None:
+            s.loss_q, s.loss_bending, s.loss_winding, s.loss_ends_m_n = constants
+        n = np.arange(1, s.mode_count(FS) + 1)
+        got = np.array([s.mode_decay(int(k)) for k in n])
+        worst = max(worst, float(np.max(np.abs(got / loss_law(s, n) - 1.0))))
+    assert worst < 1e-12
+
+
+def decay_on_a_support(s, n: int, stiffness_n_m: float, loss_factor: float) -> float:
+    """The decay [1/s] of partial n of a stiff string without losses, hinged at one end on something
+    rigid and at the other on a spring that gives and loses: the complex root of its equation. The
+    shape a sin(k1 x) + b sinh(k2 x) has no moment at the far end, and pulls there as hard as the
+    spring pushes back."""
+    tension, length, mu = s.tension_n, s.length_m, s.mu
+    bending = s.youngs_pa * np.pi * s.core_diameter_m**4 / 64.0  # E I
+    spring = stiffness_n_m * (1.0 + 1j * loss_factor)
+
+    def mismatch(w: complex) -> complex:
+        root = np.sqrt(tension**2 + 4.0 * bending * mu * w * w)
+        k1 = np.sqrt((root - tension) / (2.0 * bending))
+        k2 = np.sqrt((root + tension) / (2.0 * bending))
+        b = k1 * k1 * np.sin(k1 * length) / (k2 * k2)  # b sinh(k2 L), for a = 1
+        pull = (tension * k1 + bending * k1**3) * np.cos(k1 * length)
+        pull += b * (tension * k2 - bending * k2**3) / np.tanh(k2 * length)
+        return pull + spring * (np.sin(k1 * length) + b)
+
+    w = complex(2.0 * np.pi * s.mode_freq(n))
+    step = 1e-6 * w
+    for _ in range(50):  # Newton's method, the slope by a difference
+        here = mismatch(w)
+        step = here * step / (mismatch(w + step) - here)
+        w -= step
+        if abs(step) < 1e-12 * abs(w):
+            return w.imag
+        step = 1e-7 * w
+    raise AssertionError((n, w))
+
+
+@pytest.mark.parametrize("note", [21, 60, 84, 108])
+def test_the_ends_take_what_a_lossy_support_takes(note: int) -> None:
+    """The law's term for the ends, omega e (T / L) (1 + B n^2), is what the exact stiff string
+    loses on a support of 5 million N/m with a loss factor of 5%, whose e is 1e-8 m/N: within 1% for
+    the first ten partials. (The term is of first order in T / (L k), 0.3% at C8.)"""
+    s = pmcore.default_piano_key(note, FS).strings[0]
+    stiffness, loss_factor = 5.0e6, 0.05
+    assert s.loss_ends_m_n == pytest.approx(loss_factor / stiffness, rel=1e-12)
+    for n in range(1, min(10, s.mode_count(FS)) + 1):
+        held = pmcore.default_piano_key(note, FS).strings[0]
+        held.loss_ends_m_n = 0.0
+        term = s.mode_decay(n) - held.mode_decay(n)
+        assert term == pytest.approx(decay_on_a_support(s, n, stiffness, loss_factor), rel=0.01), n
+
+
+def test_the_laws_air_is_stokes_cylinder() -> None:
+    """The drag's two terms against Stokes's exact solution for a cylinder that moves to and fro in
+    still air, on every default string's partials up to 16 kHz: within 3%."""
+    from scipy.special import kve
+
+    rho, nu = 1.204, 1.81e-5 / 1.204
+    for note in (21, 42, 43, 60, 84, 108):
+        s = pmcore.default_piano_key(note, FS).strings[0]
+        s.loss_law, s.loss_q = True, 1e300
+        s.loss_bending = s.loss_winding = s.loss_ends_m_n = 0.0
+        s.youngs_pa = 0.0  # no stiffness, so nothing but the air takes energy
+        d, wound = s.core_diameter_m, s.winding_mass_kg_m
+        wire = max(np.roots([1.0, d, -4.0 * wound / (8930.0 * np.pi**2)]).real)
+        r = 0.5 * d + wire
+        for n in range(1, s.mode_count(FS) + 1):
+            w = 2.0 * np.pi * s.mode_freq(n)
+            z = r * np.sqrt(1j * w / nu)
+            exact = (1j * w * rho * np.pi * r * r * (1.0 + 4.0 * kve(1, z) / (z * kve(0, z)))).real
+            assert s.mode_decay(n) == pytest.approx(exact / (2.0 * s.mu), rel=0.03), (note, n)
+
+
 def excited_partials(spec, n_max: int) -> np.ndarray:
     """Partials n <= n_max that both the hammer and the pickup see.
 
-    The default strike point is L/8 (DESIGN.md: about 1/8 of L), a node of modes 8 and 16:
-    sin(n pi / 8) = 0, so the hammer puts no energy into them and they ring at rounding
-    level, with no frequency to measure. T6's n <= 20 is therefore checked on the other 18
-    partials (on all 6 modes at C7). Modes 8 and 16 are designed by the same code as every
-    other n, and test_string_formulas_against_hand_values checks their design frequency.
+    One with a node near the strike point or the pickup hardly rings there, and has no frequency to
+    measure. It is designed by the same code as every other, and
+    test_string_formulas_against_hand_values checks its design frequency.
     """
     k = np.arange(1, n_max + 1)
     ok = (np.abs(np.sin(k * np.pi * spec.hammer.strike_position)) > 0.05) & (
@@ -122,10 +226,11 @@ def excited_partials(spec, n_max: int) -> np.ndarray:
     return k[ok]
 
 
-@pytest.mark.parametrize("note,seconds", [(21, 6.0), (60, 3.0), (96, 2.0)])
+@pytest.mark.parametrize("note,seconds", [(21, 6.0), (60, 3.0), (96, 0.25)])
 def test_t6_uncoupled_string_partials(note: int, seconds: float) -> None:
     """The fixed-bridge string's measured partials within 0.5 cent of n f0 sqrt(1 + B n^2),
-    with mu, f0 and B from string_reference, and the engine's own values equal to them."""
+    with mu, f0 and B from string_reference, and the engine's own values equal to them. C7's time is
+    short because its 6th partial falls by 60 dB in 0.43 s: over 2 s its neighbors drown it."""
     spec = pmcore.default_piano_key(note, FS)
     spec.unison = 1
     spec.attach_to_board = False

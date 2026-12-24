@@ -6,9 +6,9 @@
 #            is measured on the file it stands beside or was reported by the render that wrote it,
 #            none is written by hand; each take's output gain stands beside its levels.
 # ENFORCED:  test: tests/python/test_piano.py's "test_the_demo_takes_are_playable_midi" (each take's
-#            events in order, on the keyboard, no key struck while it is down, every key released),
-#            "test_the_heavy_board_is_the_default_one_times_three" and "test_a_take_is_measured_
-#            from_its_files"; structural: INDEX.md is written from the .json files alone.
+#            events in order, on the keyboard, no key struck while it is down, every key released)
+#            and "test_a_take_is_measured_from_its_files"; structural: INDEX.md is written from the
+#            .json files alone.
 # SEE:       piano.py (render_piano); t19.py (the two seeded files); pmtools/analysis/features.py
 #            (the measurements).
 """Listening renders of the whole piano: MIDI takes, their WAVs, spectrograms and numbers.
@@ -29,9 +29,6 @@ again without a render. The takes are chosen for what each one exposes:
 - ``t19_typical``, ``t19_dense``: the seeded random files the engine's load tests use (t19.py).
 - ``bach_prelude``: J. S. Bach's Prelude in C major, BWV 846, written out here from the score's
   notes (a work of 1722, in the public domain): music, with every harmony caught in the pedal.
-- ``bach_heavy_board``: the same performance with the soundboard's mass and stiffness three times
-  what they are, so that it takes the strings' energy three times as slowly: what the placeholder
-  board does to the sound, by comparison.
 """
 
 from __future__ import annotations
@@ -43,7 +40,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +52,6 @@ from pmtools.analysis.plots import save_spectrogram
 from . import t19
 from .midi import CONTROL, NOTE_OFF, NOTE_ON, MidiEvent, read_midi, write_midi
 from .piano import build_piano_spec, render_piano
-from .piano_scene import PLATE
 from .scene import scene_events
 from .wav import read_wav, write_wav
 
@@ -70,14 +66,13 @@ AUDIT_S = 20.0  # how much of a take has its energy balance checked: it takes th
 
 @dataclass(frozen=True)
 class Take:
-    """One performance: how its MIDI is made, what it is for, how long the render lasts after its
-    last event, and the fields of the scene's piano it changes (none: the default piano)."""
+    """One performance: how its MIDI is made, what it is for, and how long the render lasts after
+    its last event."""
 
     events: Callable[[], list[MidiEvent]]
     title: str
     listen_for: str
     tail_s: float = TAIL_S
-    piano: dict[str, Any] = field(default_factory=dict)
 
 
 def _note(t: float, key: int, velocity: int, length: float, release: int = 64) -> list[MidiEvent]:
@@ -245,21 +240,6 @@ def bach_prelude(sixteenth_s: float = 0.205) -> list[MidiEvent]:
     return ev
 
 
-HEAVIER = 3.0
-
-
-def heavy_board() -> dict[str, Any]:
-    """The default board with HEAVIER times the density and the moduli: the same modes at the same
-    frequencies, each with HEAVIER times the mass, so the bridge moves that much less for a force.
-    The output gain gives back the level this costs."""
-    plate = PLATE.defaults()
-    names = ("density_kg_m3", "youngs_x_pa", "youngs_y_pa", "shear_xy_pa", "crown_modulus_pa")
-    return {
-        "board": {"plate": {name: HEAVIER * plate[name] for name in names}},
-        "output_gain_db": 20.0 * math.log10(HEAVIER),
-    }
-
-
 def _t19(scenario: str) -> Callable[[], list[MidiEvent]]:
     return lambda: sorted(t19.midi_events(*t19.SCENARIOS[scenario](t19.DEFAULT_SEED)))
 
@@ -310,20 +290,15 @@ TAKES: dict[str, Take] = {
         "J. S. Bach, Prelude in C major, BWV 846",
         "music in the middle of the keyboard: attack, ringing under the pedal, pedal noise",
     ),
-    "bach_heavy_board": Take(
-        bach_prelude,
-        "The same Prelude on a board three times as heavy and as stiff, 9.5 dB more gain",
-        "against bach_prelude: longer notes, a softer attack, purer pitch",
-        piano=heavy_board(),
-    ),
 }
 
 # --------------------------------------------------------------------------- the numbers
 
 # A partial counts as found where its band holds this much more power than the bands beside it [dB]:
-# of the ten notes' partials those one can hear stand out by 16 dB and more, those the hammer's
-# knock covers by 9 at most (noise by 2); and where it sounds no farther than this from its string's
-# own mode: the board pulls none by more than 14 cents (all measured on 2026-12-23).
+# the ten notes' partials stand out by 30 dB and more, the softest notes' too, and noise by 2. A
+# partial that the hammer's knock covered would fall between. And it counts where it sounds no
+# farther than this from its string's own mode: the board pulls none of them by more than 6 cents
+# (all measured on 2026-12-23).
 FOUND_DB = 10.0
 FOUND_CENTS = 50.0
 
@@ -396,13 +371,6 @@ def note_numbers(
     }
 
 
-def _assembly(name: str, level_db: float) -> dict[str, Any]:
-    """The take's piano, at level_db above its own output gain."""
-    assembly = {"type": "piano", **TAKES[name].piano}
-    assembly["output_gain_db"] = level_db + assembly.get("output_gain_db", 0.0)
-    return assembly
-
-
 def render_take(
     name: str, out: Path, level_db: float = LEVEL_DB, audit_s: float = AUDIT_S, fs: int = FS
 ) -> dict[str, Any]:
@@ -411,7 +379,7 @@ def render_take(
     take = TAKES[name]
     write_midi(out / f"{name}.mid", take.events())
     midi = read_midi(out / f"{name}.mid")  # what pmrender --midi would play
-    assembly = _assembly(name, level_db)
+    assembly = {"type": "piano", "output_gain_db": level_db}
     scene = {"schema": "pm-scene/2", "name": name, "assembly": assembly}
     seconds = midi.duration_s + take.tail_s
     started = time.perf_counter()
@@ -424,7 +392,7 @@ def render_take(
     facts: dict[str, Any] = {
         "seconds": seconds,
         "notes": sum(e.kind == NOTE_ON for e in midi.events),
-        "output_gain_db": assembly["output_gain_db"],
+        "output_gain_db": level_db,
         "peak_before_limiter_dbfs": _db(float(tel["limiter_peak_in"])),
         "limited_samples": int(tel["limiter_over_knee"]),
         "solver_failures": int(tel["solver_failures"]),
@@ -448,7 +416,7 @@ def measure_take(name: str, out: Path) -> dict[str, Any]:
     numbers["peak_dbfs"] = _db(float(np.max(np.abs(audio))))
     numbers["loudness_lufs"] = F.loudness_lufs(audio, fs)
     if name.startswith("notes_"):
-        spec = build_piano_spec(_assembly(name, 0.0), fs)  # its strings: no level in them
+        spec = build_piano_spec({"type": "piano"}, fs)  # its strings
         numbers["per_note"] = {
             label: note_numbers(audio, fs, spec, note, NOTE_START_S + i * NOTE_EVERY_S)
             for i, (label, note) in enumerate(zip(NOTE_NAMES, NOTES, strict=True))

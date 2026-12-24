@@ -11,7 +11,7 @@
 //     ns_per_sample = time / 192.
 // BM_TopChordFF/n/sel: the worst block (ADR-0002 6.9, Q8): n keys of the top octave (C8
 //   down to D#7, unison 3) struck ff at the start of one 128-sample block of a KeyChord on the
-//   board stand-in (227 modes and the 32 high-band elements), timed from the strikes to the end
+//   board stand-in (81 modes and the 32 high-band elements), timed from the strikes to the end
 //   of that block (manual time: the reported time is the mean over the timed blocks); between
 //   timed blocks the keys settle for 8 untimed blocks (the hammers caught) while the strings ring
 //   on, so the blocks are alike but not identical. sel 0: every key at the host rate (the cost
