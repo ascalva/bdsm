@@ -65,8 +65,8 @@ namespace pm {
 /// The output's gain from pressure at a mic to digital full scale [1/Pa] (PianoSpec::mic_gain_per_pa's
 /// default): 1 Pa is -20 dBFS. The loudest playing stays below the safety limiter, which bends samples above
 /// -1 dBFS: the densest test file (t19_dense.mid: 20 notes a second and ten-note chords, all fortissimo with
-/// the pedal down) peaks at 6.92 Pa at the default mics, -3.2 dBFS; one fortissimo C4 peaks at 1.88 Pa,
-/// -14.5 dBFS (measured 2026-12-23).
+/// the pedal down) peaks at 6.72 Pa at the default mics, -3.5 dBFS; one fortissimo C4 peaks at 1.56 Pa,
+/// -16.1 dBFS (measured 2026-12-23).
 inline constexpr double kPianoMicGainPerPa = 0.10;
 
 /// One key of the piano (the overview). A value type; plan time.
@@ -140,12 +140,12 @@ struct PianoSpec {
   double output_gain = 1.0;                     ///< on top of it: the player's output level, linear
 };
 
-/// The placeholder concert grand at sample rate fs: every key from default_bridge_key (strings, unison,
+/// A piano of the engine's tables at sample rate fs: every key from default_bridge_key (strings, unison,
 /// hammer and its tilt) with set_unison's detunes and each string's own stiffness (unison_row), its damper
 /// from default_piano_damper, its sub-steps from the selection table (substep_count: 0 where one contact step
-/// per sample is accurate enough); the board stand-in with its bridges from the keys' string lengths;
-/// everything else as the fields above default. Plan time.
-[[nodiscard]] PianoSpec default_piano_spec(double fs) noexcept;
+/// per sample is accurate enough; measured on the grand of 211 cm); the board stand-in with its bridges from
+/// the keys' string lengths; everything else as the fields above default. Plan time.
+[[nodiscard]] PianoSpec default_piano_spec(double fs, PianoModel model = PianoModel::grand_211) noexcept;
 
 /// Give key `key` `unison` strings (1 to StringKeySpec::kMaxUnison; another count is left to invalid_field)
 /// and the detunes that its note has for so many (unison_row), from left to right: 0 for one string, one

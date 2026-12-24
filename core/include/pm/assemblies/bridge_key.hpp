@@ -46,7 +46,7 @@
 // Output. Two virtual mics (BridgeKeyOutput::mics, the default): each hears the board's own
 // radiation (the description's far-field weights, TwoAxisBridge::radiate) plus the network's
 // tap calibrated against that radiation (high_band_mic_gain), in pascals, times the mics' own
-// gain mic_gain_per_pa (full scale per pascal: a placeholder that puts an ff C4 near -6 dBFS;
+// gain mic_gain_per_pa (full scale per pascal: a placeholder with which an ff C4 peaks at -7.5 dBFS;
 // the whole piano has another, piano_spec.hpp); it needs a board with mics (a board without any,
 // such as the synthetic one, is refused: both channels would be silent). The radiation proxy
 // of step A1 stays available (BridgeKeyOutput::volume_velocity): the board's volume velocity,
@@ -145,11 +145,11 @@ enum class BridgeKeyOutput : std::uint8_t {
 /// samples at 48 kHz, and 2696 at 44.1 kHz, which this raises by 4%.
 inline constexpr double kMinNetworkSamples = 2800.0;
 
-/// The mics output's gain [1/Pa], full scale per pascal at the mics: a placeholder, set so that
-/// an ff C4 (velocity 127, unison 3, the default stand-in and mics) peaks at about -6 dBFS (its
-/// 2.18 Pa peak times 0.22 is 0.48 full scale). The whole piano's is lower, to leave room for
-/// chords (kPianoMicGainPerPa). The volume-velocity proxy keeps StringKeySpec::output_gain (M2's
-/// calibration for a board velocity in m/s): the mics' ff C4 would come out of it at +19 dBFS.
+/// The mics output's gain [1/Pa], full scale per pascal at the mics: a placeholder that leaves one
+/// loud key some room. An ff C4 (velocity 127, unison 3, the default stand-in and mics) peaks at
+/// -7.5 dBFS (its 1.91 Pa times 0.22 is 0.42 full scale). The whole piano's is lower, to leave room
+/// for chords (kPianoMicGainPerPa). The volume-velocity proxy keeps StringKeySpec::output_gain (M2's
+/// calibration for a board velocity in m/s): the mics' ff C4 would come out of it at +18 dBFS.
 inline constexpr double kBridgeKeyMicGainPerPa = 0.22;
 
 struct BridgeKeySpec {
@@ -215,9 +215,10 @@ struct BridgeKeyTelemetry {
 /// (the termination-asymmetry control), the signed horizontal_fraction +0.05; and the stand-in
 /// board's resistance above its modes (kStandinHighBandScale), as the piano has it. segment -1: the
 /// board's own segment for the note.
-inline BridgeKeySpec default_bridge_key(int midi_note, double fs, int segment = -1) noexcept {
+inline BridgeKeySpec default_bridge_key(int midi_note, double fs, int segment = -1,
+                                        PianoModel model = PianoModel::grand_211) noexcept {
   BridgeKeySpec s;
-  s.key = default_piano_key(midi_note, fs);
+  s.key = default_piano_key(midi_note, fs, model);
   s.key.polarization_detune_cents = 0.0;
   s.key.hammer.horizontal_fraction = 0.05;
   s.high_band_rules.resistance_scale = kStandinHighBandScale;

@@ -521,7 +521,7 @@ void bind_specs(py::module_& m) {
       .def("set_board_keys", &pm::set_board_keys,
            "The bridges' key lengths and string counts from the keys': call it after changing strings");
   m.def("default_piano_spec", &pm::default_piano_spec, py::arg("fs") = 48000.0,
-        "The placeholder concert grand at sample rate fs");
+        py::arg("model") = pm::PianoModel::grand_211, "A piano of the engine's tables at sample rate fs");
 }
 
 /// A copy of x, of any shape, through the safety limiter as an output's last stage, and what that met. The

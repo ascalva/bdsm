@@ -7,13 +7,18 @@
 
 namespace pm {
 
-DamperKeySpec default_piano_damper(int midi_note) noexcept {
+DamperKeySpec default_piano_damper(int midi_note, PianoModel model) noexcept {
   const int note = std::clamp(midi_note, 21, 108);
   DamperKeySpec d;
   d.has_damper = note < 90;  // F#6 (90) to C8 (108) have none (B14)
   const double t = static_cast<double>(std::min(note, 89) - 21) / 68.0;
   d.position = fmadd(0.02, t, 0.12);
-  d.width_m = note <= 42 ? 0.060 : fmadd(-0.014, static_cast<double>(std::min(note, 89) - 43) / 46.0, 0.048);
+  const int plain = first_treble_note(model);  // the lowest key with plain strings
+  d.width_m =
+      note < plain
+          ? 0.060
+          : fmadd(-0.014, static_cast<double>(std::min(note, 89) - plain) / static_cast<double>(89 - plain),
+                  0.048);
   if (note > 89) d.width_m *= std::exp2(static_cast<double>(89 - note) / 12.0);
   d.t60_s = 0.5 * std::pow(0.2, t);
   return d;

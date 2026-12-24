@@ -2,8 +2,8 @@
 // T21's scene library (scene.hpp's interface): the scenes, and library(), the list every consumer
 // walks (read-tests.md 3.4's table; the P3 plan, P3.1). Public API of the tree before P3 only
 // (scene.hpp). Templates on the sample type; each scene in three lengths with its own schedule:
-//   1. typical             bench_dampers' typical scene (builders.hpp: DampedStrings): 468 piano
-//                          strings, 32 rows, 308 dashpots engaged;
+//   1. typical             bench_dampers' typical scene (builders.hpp: DampedStrings): 472 piano
+//                          strings, 32 rows, 312 dashpots engaged;
 //      typical_rows        the same strings ordered by host row at build time (9.1);
 //      typical_rows_ranges the same with the board split 4 x 4 and the pedal's ramps: the order
 //                          A5's builder is to emit, beside range units (P3.6);
@@ -19,7 +19,7 @@
 //      proxy_8_pedal       the detuned chord, its strings ordered by host row, struck with the pedal down,
 //                          which then comes up over the ticks of its contacts: host updates of 30 rows
 //                          between contact samples (P3.6);
-//   6. proxy_88_chord      the proxy with 88 hammers (234 contacts, 556 solver ports): the ff
+//   6. proxy_88_chord      the proxy with 88 hammers (236 contacts, 560 solver ports): the ff
 //      proxy_88_top        chord, and the top ten keys struck ff;
 //   7. top_chord_ff_<n>    KeyChord's top octave struck ff, n = 2, 5 and 10 (BM_TopChordFF's
 //                          chord at the selection table's K): A6 runs of several keys in one pass,
@@ -384,10 +384,12 @@ void set_chord_units(Spec& cs, bool on) noexcept {
 /// table's K at 48 kHz (a K below 2: the host rate): BM_TopChordFF's chord, the top octave's first N keys (C8
 /// down); and chord_units, whose host-rate strings are units of the chord's jobs: C4, E4, G4 and C7 at the
 /// host rate, C#7 on C7's bridge segment and F7 on one of its own sub-stepped, two unison strings each, so
-/// that a row's folds take units alone, or units and sub-stepped strings. Blocks of 128 samples: quick 48
-/// blocks, the restrike at block 24; TSan 8 blocks, the restrike at block 6 (the quick schedule's would fall
-/// outside the cut); full 200 blocks, a restrike every 24. Its call buffers (two in turn) hold kCallSamples
-/// samples each; Parts reads the shown sample and, observed (where takes_observer), the output in double.
+/// that a row's folds take units alone, units and sub-stepped strings, or those alone. Those three keys'
+/// segments are named here, since which notes share one hangs on the strings' lengths. Blocks of 128 samples:
+/// quick 48 blocks, the restrike at block 24; TSan 8 blocks, the restrike at block 6 (the quick schedule's
+/// would fall outside the cut); full 200 blocks, a restrike every 24. Its call buffers (two in turn) hold
+/// kCallSamples samples each; Parts reads the shown sample and, observed (where takes_observer), the output
+/// in double.
 template <class T>
 class ChordScene final : public Scene<T> {
  public:
@@ -407,9 +409,11 @@ class ChordScene final : public Scene<T> {
     KeyChordSpec cs;
     cs.fs = 48000.0;
     constexpr int kNotes[] = {60, 64, 67, 96, 97, 101};
+    constexpr int kSegments[] = {-1, -1, -1, 14, 14, 15};  // -1: the note's own
     cs.keys = 6;
     for (int k = 0; k < cs.keys; ++k) {
       cs.key[k] = at_table_k(kNotes[k], cs.fs);
+      cs.segment[k] = kSegments[k];
       if (k < 4) cs.key[k].substeps = 0;  // at the host rate, whatever the table says
       cs.key[k].unison = 2;
     }
@@ -740,7 +744,7 @@ enum class TypicalVariant : std::uint8_t {
   return o;
 }
 
-/// The strings a typical variant has: the piano's 468, or every sixth or twelfth of them.
+/// The strings a typical variant has: the piano's 472, or every sixth or twelfth of them.
 [[nodiscard]] inline std::vector<DampedStringSpec> typical_strings(TypicalVariant v) {
   const std::vector<DampedStringSpec> all = piano_strings(true);
   const std::size_t every = v == TypicalVariant::split_long                                         ? 12
@@ -768,9 +772,9 @@ inline constexpr int kLargeBoardModes = 3433;
   return kSplits[(seed + 3) % 4];
 }
 
-/// bench_dampers' typical scene (BM_DamperTypical/0, DampedStrings): the piano's 468 strings (88
+/// bench_dampers' typical scene (BM_DamperTypical/0, DampedStrings): the piano's 472 strings (88
 /// keys, the table's unisons, two polarizations) in one StringLayout on a 300-mode, 32-row board
-/// (two axes), the 8 held keys' dampers lifted and the other 308 dashpots engaged, every string's
+/// (two axes), the 8 held keys' dampers lifted and the other 312 dashpots engaged, every string's
 /// first mode at velocity 1e-3. Quick 4,800 samples, TSan 256, full 24,000. Variants:
 ///   - rows: the same strings sorted by host row (four layout runs instead of two);
 ///   - rows_ranges: rows' strings with the board split 4 x 4, and pedal's schedule. Quick 2,400 samples;

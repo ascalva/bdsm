@@ -74,6 +74,22 @@ the work stops for review.
     notes, and above from Conklin's published curves. With 1/8 on every key, as it was, partials 8,
     16 and 24 of all 88 notes were missing. The felt is at most 1.5 times as wide as its place is far
     from the string's end, which narrows it from C#7 up (4.8 mm at C8).
+  - Amended 2026-12-23 (your decision: the strings of two real grands, a Steinway B first, then a
+    concert grand with a soundboard of its own, ADR-0010): the strings are a Steinway B's, key by key.
+    Their numbers, lengths, wires and copper are the maker's (M. Matthias, Steinway Service Manual,
+    1990, as plotted in an open paper that `core/src/piano_tables.cpp` names). A0-E1 are single (8
+    keys), F1-E2 pairs (12) and F2-C8 triples (68): 236 strings, 472 in the cluster, 19 800 string
+    modes at the limit of 96 for each, 236 contacts and 560 hammer-side ports. The treble bridge
+    begins at F2, not G2, and the dampers' long felts (section 10, question 3) end with the wound
+    strings at E2. All strings pull with 172.9 kN; the maker says 173.7.
+    Before, they were a small piano's: C3 was 1.02 m long and is 1.215 m now, and its 20th partial
+    lies 39 cents above a harmonic one, as on the recorded Steinway B, not 92. A wound string's core
+    has the Young's modulus that gives the measured stiffness, until the law for its bare ends is
+    built (ADR-0006); until then its high partials pull a little too hard on the bridge. A scene
+    names its piano (`assembly.model`), so that the concert grand can stand beside this one. The
+    numbers of 2 to 7 were computed with the old strings; tests that repeat them keep those
+    (`tests/cpp/spruce_fixture.hpp`). DESIGN.md's counts follow: 236 strings, 472 rows with one pair
+    to a string, and about 24.5k modes with all partials up to 16 kHz.
 - Measured starting point (PROGRESS question 10, `BM_PianoScaleCluster<float>/230/48` on
   `milestone/m3`): 230 synthetic strings × 2 polarizations with a 48-mode cap (13 866 string
   modes, against the table's 18 300), one interior port each and no contacts, all awake:
@@ -855,6 +871,7 @@ E5 that stand out of the recordings' noise (44, 47 and 8 of them), with the stri
 | the recorded grand | 10.4 | 15.5 | 23.8 |
 | $4M/n$ | 12.4 | 20.9 | 33.0 |
 | three times $4M/n$ | 9.9 | 16.2 | 24.0 |
+| the same two with the Steinway B's strings (1.1) | 12.3, 9.7 | 19.3, 14.2 | 30.8, 22.7 |
 
 $k_c$ and $m_c$ scale with $R$, so the crossover stays at $f_N$ and the elements take a third: in the
 terms of the next paragraph, on the board of 2026-12-23, 0.28-0.33 of each landing point's own
