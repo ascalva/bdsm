@@ -391,9 +391,9 @@ PLATE = Block(
         "width_y_m": Number(1.45, exclusive_minimum=0),
         "thickness_m": Number(0.009, exclusive_minimum=0),
         "density_kg_m3": Number(430.0, exclusive_minimum=0),
-        "youngs_x_pa": Number(11.0e9, exclusive_minimum=0),
-        "youngs_y_pa": Number(0.8e9, exclusive_minimum=0),
-        "shear_xy_pa": Number(0.7e9, exclusive_minimum=0),
+        "youngs_x_pa": Number(77.0e9, exclusive_minimum=0),
+        "youngs_y_pa": Number(5.6e9, exclusive_minimum=0),
+        "shear_xy_pa": Number(4.9e9, exclusive_minimum=0),
         "poisson_xy": Number(0.37, minimum=0),
         "rib_stiffness_factor": Number(10.0, exclusive_minimum=0),
         "rib_mass_factor": Number(1.3, exclusive_minimum=0),
@@ -460,6 +460,7 @@ KEY = Block(
 KEYS = Block(
     {
         "unison": Unison(),
+        "unison_detuning_cents": Number(1.5, minimum=0, maximum=3.0),
         "string": Overrides(),
         "hammer": Overrides(),
         "hammer_gap_m": _hammer_gaps((0.0, 0.0, 0.0)),

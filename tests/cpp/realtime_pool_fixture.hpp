@@ -5,7 +5,8 @@
 //            realtime_setup, rt_caller, rt_participants, start_workers); busy_counter, a unit's work; and
 //            the per-thread probe on the pool: ProbeObserver, which attaches each worker and opens its
 //            regions, run_rt_instance, one fresh instance run from its block one, with RtHooks for what a
-//            test adds around the pool, and run_rt_instances, as many of them as the windows need.
+//            test adds around the pool and idle_before for the idle time between its blocks, and
+//            run_rt_instances, as many of them as the windows need.
 // INVARIANT: every wait here is bounded; ProbeObserver's calls into the probe are named escapes of the
 //            tests, outside what the probe measures; run_rt_instance opens its window and its region only
 //            once every worker is in the block, and closes both before the block ends.
@@ -23,13 +24,16 @@
 // The probe's run (run_rt_instance). A probe thread plays the audio thread and runs blocks of the synthetic
 // job from the instance's first block on: nothing has run before, so a call or a page fault that only the
 // first use makes is seen too. Each block waits until every worker has joined it, then opens the macOS
-// window (task-wide counters, so no worker may be parking in it) and its own region around the jobs.
+// window (task-wide counters, so no worker may be parking in it) and its own region around the jobs. Every
+// second block begins once every worker is parked, as after a host's idle time, so that the probe has wakes
+// and parks to count; the others follow the block before at once.
 //
 // Judging the windows (run_rt_instances). macOS counts system calls and faults for the whole process, so
 // another thread's can land in a window; one on the measured path recurs in its block in every fresh
-// instance. The first instance in a process is reported, not judged: it takes the faults of the code's first
-// execution. The next one is judged, with up to two more if a window of it had a call or a fault: what counts
-// is a block whose window had one in each of them.
+// instance. The first instance in a process is reported, not judged here: it takes the faults of the code's
+// first execution. (The plug-in's prepare reads the code's pages first, so its test judges them too, where
+// they are counted by thread: tests/plugin/test_plugin_realtime.cpp.) The next one is judged, with up to two
+// more if a window of it had a call or a fault: what counts is a block whose window had one in each of them.
 //
 // Not here: the cases; the pools' own fixture (block_pool_fixture.hpp).
 #include <algorithm>
@@ -198,6 +202,21 @@ class ProbeObserver final : public pm::pools::PoolObserver {
   std::array<std::atomic<bool>, 16> attached_{};          ///< each worker attached
 };
 
+/// The idle time between two of a host's callbacks, before block `b` of a probe's run: before every second
+/// block the caller waits until each of the `workers` has parked since the block before, 5 s at most (false:
+/// one has not). The blocks between follow at once.
+///
+/// Without it there may be no park to count. A worker parks only if it finds no block open on its way back to
+/// the word, and in 48 blocks that all follow at once it need never find that, least of all on Linux, where
+/// it polls the word for 4 us before it parks. (With that poll put into macOS's pool, each worker parked once
+/// in 48 blocks, after the last, or not at all if the pool's stop came first; on CI's Linux one had not
+/// parked, 2026-12-23.)
+template <class Pool>
+bool idle_before(const Pool& pool, int workers, int b) {
+  return b % 2 != 0 ||
+         pmtest::block_pool::wait_until([&] { return pmtest::block_pool::all_parked(pool, workers); }, 5.0);
+}
+
 /// One instance's counts (as test_pool.cpp's RtRun).
 struct RtRun {
   std::vector<ThreadCounts> threads;
@@ -205,7 +224,10 @@ struct RtRun {
   pmtest::rt::WindowCounts window;
   std::vector<std::int64_t> units;
   std::vector<std::uint64_t> entered;
-  int blocks = 0, refused = 0, late = 0;
+  int blocks = 0, refused = 0;
+  /// Waits for a worker, to park before a block or to join it, that ran out after 5 s. After the first the
+  /// run has failed and no later block waits: 200 such waits would outlast ctest's TIMEOUT.
+  int late = 0;
   bool identical = false;
 };
 
@@ -219,8 +241,9 @@ struct RtHooks {
 
 /// One fresh instance of the real-time pool, the probe and the synthetic job at P participants, run from
 /// its block one by a probe thread as test_pool.cpp's run_rt_instance runs the test pool: each block waits
-/// for every worker to join it, then opens the macOS window and its region around the jobs. `hooks`: what the
-/// test adds around the pool.
+/// for every worker to join it, then opens the macOS window and its region around the jobs. Unlike there,
+/// every second block begins after an idle time (idle_before): the test pool's workers note a park after
+/// every block, this pool's only where they find none open. `hooks`: what the test adds around the pool.
 inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
   RtRun out;
   Probe probe;
@@ -254,9 +277,10 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
         return true;
       };
       for (int b = 0; b < 48 || (b < 200 && !entered_all()); ++b) {
+        if (late == 0 && !idle_before(pool, p - 1, b)) ++late;
         if (hooks.before_block) hooks.before_block(pool);
         if (pool.begin_block(static_cast<std::uint64_t>(b), p) != Status::ok) refused.fetch_add(1);
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(late == 0 ? 5 : 0);
         bool in = true;
         for (int w = 1; w < p; ++w) {
           while (pool.worker_counts(w).joins < static_cast<std::uint64_t>(b) + 1) {

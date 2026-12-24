@@ -1,11 +1,13 @@
 """Two-axis bridge (ADR-0002 sections 4 and 5, steps A1 and its wiring) on the engine.
 
-BridgeKey's default board is the stand-in (pm/assemblies/standin_board.hpp, 227 modes, R_v =
-4M/n = 378.9 kg/s) with the FDN tail and two virtual mics. The tests that compare with ADR-0002
-4.4's and 5.6's numbers need the draft's geometry: they run on the synthetic board
-(pm/assemblies/synthetic_board.hpp, the corrected stand-in of ADR-0002 4.4: R_v = 377 kg/s, C4
-on segment 9) with the volume-velocity proxy as output, as step A1 measured them. Decays are
-measured with pmtools.analysis.
+BridgeKey's default board is the stand-in (pm/assemblies/standin_board.hpp: 81 modes, and above
+them elements of three times 4M/n = 1002.5 kg/s) with the FDN tail and two virtual mics. The tests
+that compare with ADR-0002 4.4's and 5.6's numbers need the draft's geometry: they run on the
+synthetic board (pm/assemblies/synthetic_board.hpp, the corrected stand-in of ADR-0002 4.4: R_v =
+377 kg/s, C4 on segment 9) with the volume-velocity proxy as output, as step A1 measured them,
+with the plain rule for the elements above the modes (high_band_scale 1; the instrument has 3),
+and with the strings' own loss as it was then (draft_key). Decays are measured with
+pmtools.analysis.
 
 ADR-0002 4.4's eigenvalues for this key on the corrected stand-in (with the high-band
 elements): prompt 3.53 s, aftersound 10.27 s, aftersound -33.5 dB at its start. The two stages
@@ -19,6 +21,7 @@ import ast
 import math
 import subprocess
 import sys
+from typing import Any
 
 import numpy as np
 import pytest
@@ -30,6 +33,18 @@ FS = 48000.0
 F1 = 261.6
 
 
+def draft_key(note: int) -> Any:
+    """The default key with its strings' own loss as ADR-0002's tables have it, two fitted numbers:
+    0.5 per second at C4 and 1.2 at C7, and 1e-9 s."""
+    spec = pmcore.default_bridge_key(note, FS)
+    strings = spec.strings
+    for s in strings:
+        s.loss_law = False
+        s.b1, s.b2 = {60: 0.5, 96: 1.2}[note], 1.0e-9
+    spec.strings = strings
+    return spec
+
+
 def _render(
     note: int,
     unison: int,
@@ -39,9 +54,9 @@ def _render(
     board: str = "synthetic",
     output: str = "volume",
 ) -> tuple:
-    spec = pmcore.default_bridge_key(note, FS)
+    spec = draft_key(note)
     spec.unison = unison
-    key = pmcore.BridgeKey(spec, -1, rocking, board=board, output=output)
+    key = pmcore.BridgeKey(spec, -1, rocking, high_band_scale=1.0, board=board, output=output)
     assert key.strike_velocity(velocity)
     return key, key.render(int(seconds * FS))["out"].astype(np.float64)
 
@@ -118,8 +133,9 @@ def test_high_band_elements_shorten_treble_partials() -> None:
     """ADR-0002 9.3 item 5 through the bindings: C7's first partial (2093 Hz, above f_N = 1.5
     kHz; one string, the hammer straight down) decays at least 3x faster with the board's 32
     high-band elements than without them, near 5.6's weak-coupling estimates (0.49 s with the
-    element, 4.73 s without; the C++ test measures 0.51 s and 4.75 s on the string's own mode)."""
-    spec = pmcore.default_bridge_key(96, FS)
+    element, 4.73 s without). It keeps the draft's board and key, which 5.6 is about; the C++ test
+    (test_high_band.cpp) holds the piano's board to the estimate for C6 to C8."""
+    spec = draft_key(96)
     spec.unison = 1
     spec.hammer.horizontal_fraction = 0.0
     t60 = {}
@@ -167,17 +183,20 @@ def test_high_band_audit_and_drive_double() -> None:
 
 def test_two_stage_decay_on_the_standin_through_the_mics() -> None:
     """ADR-0002 9.2 item 1 on the stand-in, output = the two virtual mics plus the FDN path: C4
-    one string, detune 0, velocity 90, M2's windows: late T60 >= 1.5 x early T60, the late stage
-    far above the numerical floor; unison 3: the output at 3 s above -80 dB of the prompt."""
+    one string, detune 0, velocity 90: late T60 >= 1.5 x early T60, the late stage far above the
+    numerical floor; unison 3: the output at 3 s above -80 dB of the prompt. One string alone moves
+    this stiff board so little that its first stage takes 11.3 s to fall by 60 dB, where it took 3.5
+    on the draft's board. The second (49 s) starts about 40 dB below it and leads from about 10 s
+    on, so the late window is 12 to 18 s, not M2's 3 to 6."""
     for mic in ("out", "out1"):
         spec = pmcore.default_bridge_key(60, FS)
         spec.unison = 1
         key = pmcore.BridgeKey(spec)
-        assert key.board_modes == 227
+        assert key.board_modes == 81
         assert key.strike_velocity(90)
-        x = key.render(int(6.0 * FS))[mic].astype(np.float64)
+        x = key.render(int(18.0 * FS))[mic].astype(np.float64)
         early = F.measure_partial(x, FS, F1, 30.0, t0=0.05, t1=1.0)
-        late = F.measure_partial(x, FS, F1, 30.0, t0=3.0, t1=6.0)
+        late = F.measure_partial(x, FS, F1, 30.0, t0=12.0, t1=18.0)
         level = 20.0 * math.log10(late.amplitude / early.amplitude)
         print(
             f"\nC4 one string on the stand-in, {mic}: early T60 {early.t60_s:.2f} s, late "
@@ -249,16 +268,16 @@ def test_a_board_without_mics_refuses_the_mics_output() -> None:
         assert np.max(np.abs(key.render(int(0.2 * FS))["out"])) > 0.0
 
 
-def test_the_default_key_builds_at_22_and_24_khz_or_names_the_network() -> None:
-    """The default key's network asked for 32 delay lines at spread 0.5, which has no set of
-    lengths for the stand-in's n fs below 25.5 kHz: at 22.05 and 24 kHz the spec passed
-    invalid_field and init refused it, so pmcore raised RuntimeError. Such a key builds, its
-    lengths at the first wider spread on the 0.01 grid that has a set (0.58, 0.55), and sounds;
-    from 32 kHz up the spread stays 0.5. At 16 kHz (n fs = 2588 samples, below the 2706 that
-    the 32 primes from 17 sum to) no spread has a set: the key is refused naming the network
-    (ValueError), and builds without it (fdn=False)."""
+def test_the_default_key_builds_from_16_khz_up() -> None:
+    """The default key's network asks for 32 delay lines at spread 0.5, which has no set of lengths
+    for the stand-in's n fs below 67.4 kHz. There its lengths take the first wider spread on the
+    0.01 grid that has one, and below 45.8 kHz, where n fs falls below the 2800 samples that a
+    network has at least (kMinNetworkSamples), it gets those. The key builds and sounds at every
+    rate, with its network and without it."""
     b = pmcore.board_standin(pmcore.default_board_standin())
-    for fs, spread in ((22050.0, 0.58), (24000.0, 0.55), (32000.0, 0.5), (48000.0, 0.5)):
+    for fs, spread in (
+        (16000.0, 0.75), (22050.0, 0.75), (44100.0, 0.75), (48000.0, 0.73), (96000.0, 0.5)
+    ):  # fmt: skip
         for cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):
             key = cls(pmcore.default_bridge_key(60, fs))
             assert key.fdn_lines == 32
@@ -268,10 +287,8 @@ def test_the_default_key_builds_at_22_and_24_khz_or_names_the_network() -> None:
             assert np.max(np.abs(out)) > 0.0
             assert key.fdn_energy > 0.0
     spec = pmcore.default_bridge_key(60, 16000.0)
-    assert round(b["modal_density_per_hz"] * 16000.0) == 2588
+    assert round(b["modal_density_per_hz"] * 16000.0) == 978
     for cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):
-        with pytest.raises(ValueError, match=r"fdn is out of range.*2588 samples.*fdn=False"):
-            cls(spec)
         key = cls(spec, fdn=False)
         assert key.fdn_lines == 0
         assert key.fdn_length_spread == 0.0
@@ -282,15 +299,15 @@ def test_the_default_key_builds_at_22_and_24_khz_or_names_the_network() -> None:
 def test_the_mics_output_has_its_own_gain() -> None:
     """The mics' pressure [Pa] went out through output_gain (4.0, M2's calibration for a board
     velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics output has its own placeholder
-    gain, mic_gain_per_pa (full scale per pascal, until step A5 calibrates the output level): an
-    ff C4 (velocity 127, unison 3) peaks near -6 dBFS, and each channel is that gain times its
-    own mic's radiation plus its FDN part. The volume proxy keeps output_gain."""
+    gain, mic_gain_per_pa (full scale per pascal): an ff C4 (velocity 127, unison 3) peaks near
+    -6 dBFS, and each channel is that gain times its own mic's radiation plus its FDN part. The
+    volume proxy keeps output_gain."""
     spec = pmcore.default_bridge_key(60, FS)
     n = int(0.3 * FS)
     for cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):
         key = cls(spec)
         g = key.mic_gain_per_pa
-        assert g == 0.36
+        assert g == 0.22
         assert key.strike_velocity(127)
         r = key.render(n)
         peak = max(float(np.max(np.abs(r["out"]))), float(np.max(np.abs(r["out1"]))))

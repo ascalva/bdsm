@@ -4,7 +4,8 @@
 //
 // One network. The FDN stands for the board's modes above f_N, which both axes drive (the
 // rocking reaches the same modes as the vertical), so it has the board's modal density: one
-// network with total delay n fs, decaying at the board's loss factor (T60(f) = 3 ln 10 /
+// network with total delay n fs (or a few more samples, where those are too few for 32 lines:
+// kMinNetworkSamples, bridge_key.hpp), decaying at the board's loss factor (T60(f) = 3 ln 10 /
 // (pi eta f)). The bridge's 2K elements (32 for 16 segments) drive it one line each, channel c
 // on line c, an isometric injection: the network takes L = 32 lines (16 when the drive has at
 // most 16 channels). The drive is the elements' u = sqrt(R) vbar high-passed at f_N by the
@@ -28,6 +29,13 @@
 // resistance is the mean-value 1/R the modes give, and both decay at eta), so the output
 // spectrum continues across f_N; the residual step comes from the element and the high-pass
 // near f_N (both below 1/R there) and from the band's mode-to-mode spread.
+//
+// That holds for elements of the plate's own R. The piano's have kStandinHighBandScale = 3 times
+// as much (board_standin.hpp), so for the same force they pass on a third of the power, 4.8 dB
+// less. The rest stays in the strings, whose partials up there ring the longer for it: a loud note
+// is 1.3 to 1.7 dB softer above f_N in its first 50 ms than with the plate's own R, and 1.6 to 5 dB
+// louder half a second later. The rule itself does not change: a joule in the network still sounds
+// like a joule in the board's top modes.
 
 #include <cmath>
 #include <cstddef>
