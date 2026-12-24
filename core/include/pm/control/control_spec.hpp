@@ -273,8 +273,8 @@ inline const char* invalid_field(const ControlSpec& spec, double fs) noexcept {
 /// (damper d belongs to note lowest + d), controller 64 lifts every damper through the half-pedal curve, 66
 /// is the sostenuto and 67 the una corda. Defaults: 88 keys (21-108), dampers up to F6 (89), so the top 19
 /// keys have none: their strings ring so briefly that a piano leaves them undamped (DESIGN.md, "No dampers
-/// above about F6"). Wiring it to the strings is the part of the piano's builder (ADR-0002, step A5); nothing
-/// in the control layer asks whether it runs a piano. Not checked here: ControlLayer::configure does that.
+/// above about F6"). The piano (assemblies/piano.hpp) wires it to the strings; nothing in the control layer
+/// asks whether it runs a piano. Not checked here: ControlLayer::configure does that.
 inline ControlSpec piano_control_spec(int lowest_note = 21, int highest_note = 108,
                                       int highest_damped_note = 89) noexcept {
   ControlSpec s;

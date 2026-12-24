@@ -1210,11 +1210,22 @@ TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
 
 namespace {
 
-/// The bridge's network: 32 lines on the stand-in's density (n 0.1617) with BridgeKey's spread.
+/// The bridge's network: 32 lines on the stand-in's density (n 0.0611) with BridgeKey's spread, which at 48
+/// kHz widens from 0.5 to 0.73: lines of 19 to 181 samples.
 pm::FdnTailParams params32() {
   pm::FdnTailParams p;
   p.lines = 32;
   p.length_spread = 0.5;
+  p.max_length_spread = pm::fdn::kMaxLengthSpread;
+  p.board.modal_density_per_hz = 0.0611;
+  return p;
+}
+
+/// The network of a board with more modes, the stand-in as it was until 2026-12-23 (n 0.1617), its spread
+/// held at 0.5: that has a set at 48 kHz and none at 22.05 kHz.
+pm::FdnTailParams params32_dense() {
+  pm::FdnTailParams p = params32();
+  p.max_length_spread = 0.0;
   p.board.modal_density_per_hz = 0.1617;
   return p;
 }
@@ -1268,19 +1279,25 @@ TEST_CASE("FdnTail 32 lines: distinct primes summing to n fs, refused counts, th
   CHECK(std::fabs(n0 - 1.0) < 1e-15);
   CHECK(std::fabs(n1 - 1.0) < 1e-15);
   CHECK(std::fabs(dot) < 1e-15);
-  // The stand-in's network at 44.1, 48 and 96 kHz.
-  auto network = [](auto tag, double fs) {
+  // The stand-in's network at 48 and 96 kHz, at 44.1 kHz on the 2800 samples that a BridgeKey raises it to
+  // (kMinNetworkSamples), and the denser board's.
+  auto network = [](auto tag, const pm::FdnTailParams& p, double fs) {
     using T = decltype(tag);
-    INFO((sizeof(T) == 4 ? "float" : "double") << " at " << fs << " Hz");
-    OwnedFdn<T> o(params32(), fs);
+    const double n = p.board.modal_density_per_hz;
+    INFO((sizeof(T) == 4 ? "float" : "double") << " at " << fs << " Hz, n " << n);
+    OwnedFdn<T> o(p, fs);
     CHECK(o.fdn->lines() == 32);
-    CHECK(std::abs(o.fdn->total_delay() - static_cast<int>(std::lround(0.1617 * fs))) <= 2);
+    CHECK(std::abs(o.fdn->total_delay() - static_cast<int>(std::lround(n * fs))) <= 2);
     CHECK(o.fdn->feedback_loss() >= 0.0);
     CHECK(o.fdn->feedback_loss() < 1e-6);
   };
   for (const double fs : {44100.0, 48000.0, 96000.0}) {
-    network(double{}, fs);
-    network(float{}, fs);
+    pm::FdnTailParams p = params32();
+    p.board.modal_density_per_hz = std::max(p.board.modal_density_per_hz, 2800.0 / fs);
+    for (const pm::FdnTailParams& q : {p, params32_dense()}) {
+      network(double{}, q, fs);
+      network(float{}, q, fs);
+    }
   }
 }
 
@@ -1487,11 +1504,11 @@ Configured configure_at(const pm::FdnTailParams& p, double fs) {
 }  // namespace
 
 TEST_CASE("FdnTail max_length_spread: the first spread of the 0.01 grid that has a set", "[fdn][fdn32]") {
-  // 32 lines need spread 0.5 at the stand-in's density (bridge_key_fdn_defaults), which has no
-  // set for its n fs below about 4120 samples: 3565 at 22.05 kHz. With max_length_spread the
-  // network takes the first spread of 0.5, 0.5 + k 0.01 (capped at the max) that has one.
+  // A spread of 0.5 (bridge_key_fdn_defaults) has no set of 32 lines for fewer than about 4120 samples, and
+  // the denser board has 3565 at 22.05 kHz. With max_length_spread the network takes the first spread of
+  // 0.5, 0.5 + k 0.01 (capped at the max) that has one.
   const double fs = 22050.0;
-  pm::FdnTailParams p = params32();
+  pm::FdnTailParams p = params32_dense();
   const int total = static_cast<int>(std::lround(p.board.modal_density_per_hz * fs));
   REQUIRE(total == 3565);
   auto grid = [](int k) { return std::min(0.5 + k * pm::fdn::kLengthSpreadStep, pm::fdn::kMaxLengthSpread); };
@@ -1547,7 +1564,7 @@ TEST_CASE("FdnTail max_length_spread: the first spread of the 0.01 grid that has
 
   // Where length_spread has a set (48 kHz) the max changes nothing: the same network.
   {
-    pm::FdnTailParams q = params32();
+    pm::FdnTailParams q = params32_dense();
     OwnedFdn<float> a(q, 48000.0);
     q.max_length_spread = 0.9;
     OwnedFdn<float> b(q, 48000.0);
@@ -1573,7 +1590,7 @@ TEST_CASE("FdnTail max_length_spread: the first spread of the 0.01 grid that has
        {std::pair{0.5, std::numeric_limits<double>::quiet_NaN()}, std::pair{0.5, -0.01}, std::pair{0.5, 0.91},
         std::pair{-0.1, 0.9}, std::pair{0.95, 0.9},
         std::pair{std::numeric_limits<double>::quiet_NaN(), 0.9}}) {
-    pm::FdnTailParams q = params32();
+    pm::FdnTailParams q = params32_dense();
     q.length_spread = spread;
     q.max_length_spread = max;
     INFO("length_spread " << spread << ", max_length_spread " << max);
@@ -1607,8 +1624,9 @@ TEST_CASE("FdnTail::validate is configure()'s refusals, without an arena or the 
   constexpr double kInf = std::numeric_limits<double>::infinity();
   for (const double fs : {16000.0, 22050.0, 48000.0}) {
     count(agree(pm::FdnTailParams{}, fs, "the defaults"));
-    count(agree(params32(), fs, "32 lines at spread 0.5"));
-    // Each of configure()'s refusals, a few accepted variants, from the bridge's network.
+    count(agree(params32(), fs, "the bridge's network"));
+    count(agree(params32_dense(), fs, "32 lines at spread 0.5"));
+    // Each of configure()'s refusals, a few accepted variants, from the denser board's network.
     struct Edit {
       const char* what;
       void (*apply)(pm::FdnTailParams&, double rate);
@@ -1653,7 +1671,7 @@ TEST_CASE("FdnTail::validate is configure()'s refusals, without an arena or the 
          }},
     };
     for (const Edit& e : edits) {
-      pm::FdnTailParams p = params32();
+      pm::FdnTailParams p = params32_dense();
       p.max_length_spread = 0.9;
       e.apply(p, fs);
       count(agree(p, fs, e.what));
@@ -1670,7 +1688,7 @@ TEST_CASE("FdnTail::validate is configure()'s refusals, without an arena or the 
     const double fs = pick(48000.0, {16000.0, 22050.0, 24000.0, 96000.0});
     pm::FdnTailParams p;
     p.lines = static_cast<int>(pick(32.0, {16.0, 24.0}));
-    p.board.modal_density_per_hz = pick(0.1617, {0.03, 0.1318, 0.3, 0.0});
+    p.board.modal_density_per_hz = pick(0.1617, {0.03, 0.0611, 0.1318, 0.3, 0.0});
     p.board.loss_factor = pick(0.02, {0.0, 0.2, 1.0, 1.01});
     p.board.modal_cutoff_hz = pick(1500.0, {400.0, 5000.0, 0.499 * fs, 0.5 * fs});
     p.floor_hz = pick(0.0, {100.0, 1500.0, 0.499 * fs, 0.5 * fs});

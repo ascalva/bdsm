@@ -138,10 +138,11 @@
 // trailing output unit").
 //
 // The G0, A6, runs and G6 rows exist only with sub-stepped groups. Their phases open for two groups or
-// more (a pass's: two marked ones, and at most kJobRunPhases passes); fewer run on the driver, in group
-// order, by the same calls. A cluster with no unit (no string, hence no host bank and no group) runs
-// every step in stage 0 and opens no phase. After the job's last sample the protocol releases the
-// job's end (rt/job.hpp's rule R5), on a prepared cluster and an unprepared one alike.
+// more (G0: with a begin to make, which a quiet group's last commit has seen to; a pass's: two marked ones,
+// and at most kJobRunPhases passes); fewer run on the driver, in group order, by the same calls. A cluster
+// with no unit (no string, hence no host bank and no group) runs every step in stage 0 and opens no phase.
+// After the job's last sample the protocol releases the job's end (rt/job.hpp's rule R5), on a prepared
+// cluster and an unprepared one alike.
 //
 // Why the bits are step()'s. Every reduction that crosses rows (the host elimination, the solve, the
 // e_S scatter, the effort sums of a bank's ports, every audited sum, the tick's discards) runs on
@@ -197,7 +198,9 @@
 // (live_begin), X2 and each pass's solve (host_free_phase and the contact solve ask it), X6 (live_end). It is
 // a function of the cluster's state alone, so every participant count has the same set at every sample. The
 // units do not see it: every string is stepped, whoever's key it is under, and a hammer hosts no string, so
-// its passes are the driver's (X2, B4), which go over the set's banks.
+// its passes are the driver's (X2, B4), which go over the set's banks. Which sub-stepped groups are quiet is
+// the driver's to say as well, in X0 and in each pass (A6: quiet_admit), and those it leaves quiet are not
+// judged; their begins and commits, by their short path, are the units' (G0, G6), each its own group's.
 //
 // Inputs inside a job (ADR-0003 4.8). Per-step calls (external_bank_effort) before run_job act at the
 // job's first sample; the efforts of its later samples are staged in the input log with their sample,
@@ -561,10 +564,11 @@ int Cluster<T>::job_drive(Cluster& c, int sample, int stage, int /*participant*/
           at = JobStep::end;
           break;
         }
-        // G0: a phase for two groups or more; one group's begin runs here (none: nothing).
+        // G0: a phase where two groups or more have a begin to make; one group's runs here (none: nothing, as
+        // where every group is quiet and its last commit has formed what its begin would).
         c.job_at_ = JobStep::rows;
-        if (c.n_groups_ > 1) return static_cast<int>(JobPhase::group_begin);
-        if (c.n_groups_ > 0) c.template substep_begin<Audit>();
+        if (c.group_begins_ > 1) return static_cast<int>(JobPhase::group_begin);
+        if (c.group_begins_ > 0) c.template substep_begin<Audit>();
         at = JobStep::rows;
         break;
       case JobStep::rows:
@@ -711,8 +715,10 @@ void Cluster<T>::job_start(int sample) noexcept PM_NONBLOCKING {
   //    step() finds it, after the updates and the known efforts and before anything reads the parts.
   if (!prepared_) {
     if constexpr (Audit) audit_ = ClusterAudit{};
-  } else if (n_live_keys_ > 0) {
-    live_begin<Audit>();
+  } else {
+    if (rates_behind_) [[unlikely]]
+      settle_released();
+    if (watches_rows()) live_begin<Audit>();
   }
 }
 
@@ -761,11 +767,14 @@ int Cluster<T>::job_judge() noexcept PM_NONBLOCKING {
   // substep_passes' decisions (phase 7) for every group, in group order, with every run left for after
   // the last: a decision reads its own group and the solve's deltas, which no run changes. The mark is
   // the group's own place; the run's unit reads the flows again from the same deltas (unit_group_run).
+  // A quiet group (quiet_admit) is not asked: its mark stays off, as the last pass of a sample leaves all.
   host_deltas();
+  quiet_admit();
   const bool last_solve = job_solves_ >= SubstepGroup<T>::kMaxPasses;
   double v[SubstepGroup<T>::kMaxStrings];
   int marked = 0;
-  for (int gi = 0; gi < n_groups_; ++gi) {
+  for (int i = 0; i < n_awake_; ++i) {
+    const int gi = awake_[static_cast<std::size_t>(i)];
     SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
     substep_flows(g, v);
     const bool run = substep_judge(g, v, last_solve);
@@ -898,7 +907,7 @@ void Cluster<T>::job_finish() noexcept PM_NONBLOCKING {
     cs.state.rate = rate1;
   }
   //    The contacts outside the live set, and what the next sample's set rests on (cluster_live.hpp).
-  if (n_live_keys_ > 0) live_end();
+  if (watches_rows()) live_end();
   // 4. The known efforts are spent: their rows cleared for the next sample (the overview's departure:
   //    here, as in step(), not by the free pass that reads them).
   clear_known_efforts();

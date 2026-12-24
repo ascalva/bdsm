@@ -25,18 +25,18 @@
 //   BM_FdnTail<T>/48000/0/16                128 samples    16 lines, 6,326 samples long in all; K = 5
 //   BM_FdnTail<T>/48000/1/16                128 samples    the same lines without loss filters; K = 0
 //   BM_FdnTail<T>/96000/0/16                128 samples    16 lines at 96 kHz, 12,654 samples; K = 8
-//   BM_FdnTail<T>/48000/0/32                128 samples    32 lines, as the piano's: 7,762 samples; K = 4
+//   BM_FdnTail<T>/48000/0/32                128 samples    32 lines, as the piano's: 2,932 samples; K = 3
 //   BM_FdnTail<T>/48000/1/32                128 samples    the same lines without loss filters; K = 0
-//   BM_FdnTail<T>/96000/0/32                128 samples    32 lines at 96 kHz, 15,524 samples; K = 6
+//   BM_FdnTail<T>/96000/0/32                128 samples    32 lines at 96 kHz, 5,866 samples; K = 3
 //   BM_FdnConfigure/48000 and /96000        one design     the 16 lines, designed for that rate
 //
 // fs is the sample rate [Hz]. lossless = 1 leaves out the loss filters' sections, so an entry less its
 // lossless twin is what they cost. lines = 16 is FdnTail's default, sized for the soundboard of ADR-0002's
 // draft; 32 is the network of the piano's bridge, with a line for each of its 32 high-band elements, the
 // parts of the bridge that absorb what the missing modes would. (The density of modes is rounded here, so the
-// lines hold 2 samples fewer than the piano's own, 7,764 at 48 kHz.) The design chooses the lengths and K;
-// those above are the baseline's of 2026-12-19. T is the audio path's number type, pm::sample_t: double, or
-// float in a build with PM_FLOAT=1.
+// lines hold 2 samples fewer than the piano's own, 2,934 at 48 kHz.) The design chooses the lengths and K;
+// those above are for the board's data of 2026-12-23. T is the audio path's number type, pm::sample_t:
+// double, or float in a build with PM_FLOAT=1.
 //
 //   counter           what it says
 //   items_per_second  samples per second, a sample being one value for every line
@@ -117,9 +117,11 @@ void BM_FdnTail(benchmark::State& state) {
   if (p.lines ==
       32) {  // the bridge's network: the stand-in's n, BridgeKey's spread (bridge_key_fdn_defaults)
     // The density of modes n [1/Hz] sets the lines' lengths, which sum to n fs. The spread says how far a
-    // line may lie from the mean length: here half of it either way.
-    p.board.modal_density_per_hz = 0.1617;
+    // line may lie from the mean length: half of it either way, and more where no set of different primes
+    // fits into that. The 2,933 samples at 48 kHz need 0.73 of it.
+    p.board.modal_density_per_hz = 0.0611;
     p.length_spread = 0.5;
+    p.max_length_spread = pm::fdn::kMaxLengthSpread;
   }
   const int cap = pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
   pm::HeapArena arena(pm::FdnTail<T>::required_bytes(cap));

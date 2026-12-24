@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -1091,9 +1091,12 @@
+@@ -1100,9 +1100,12 @@
    // (ADR-0003 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
    // itself, without a store per string into a line other rows' units store to. A rowless unit's chain is
    // never stored (its strings load no row).
@@ -14,7 +14,7 @@
      const StringSlot* const slots = &strings_[static_cast<std::size_t>(pc.first)];
      // A run piece's segments, or a per-bank string's bank; a sub-stepped string's R0^(K) stands since
      // substep_begin set it (its group moves its modes).
-@@ -1106,7 +1109,8 @@
+@@ -1115,7 +1118,8 @@
    // The row's chain, stored once at its row as its strings name it now (a host update may renumber
    // rows: their strings stay together, so the unit's strings still share one row).
    if (plan_.unit(u).row >= 0 && !pieces.empty())

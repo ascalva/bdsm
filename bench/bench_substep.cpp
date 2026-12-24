@@ -2,8 +2,9 @@
 // OBJECT:    what sub-stepped keys cost on one thread at 48 kHz. One high key, silent and through a loud
 //            strike, with 0 to 8 sub-steps (BM_SubsteppedKey); up to ten keys of the top octave struck loudly
 //            in one block, the hardest case for a block's deadline (BM_TopChordFF); keys with a damper, idle,
-//            struck and while the damper moves (BM_DampedSubsteppedKey); and one idle step with the strings
-//            in two memory layouts (BM_SubstepIdleLayout).
+//            struck and while the damper moves (BM_DampedSubsteppedKey); and the step of a key that no
+//            hammer touches, in full and by its short path, with the strings in two memory layouts
+//            (BM_SubstepIdleLayout, BM_SubstepQuietLayout).
 // INVARIANT: a key's sub-step count K changes nothing else in its description, so an entry with K sub-steps
 //            and its twin at K = 0, the same key at the host's rate, differ by the sub-stepping alone. The
 //            keys run in the audio path's number type, pm::sample_t (double unless the build defines
@@ -12,9 +13,10 @@
 //            enforced: contact solves that failed (failures) and steps that did not stay idle (idle_share).
 //            That a sub-stepped key is right is test_substep.cpp's and test_substep_dampers.cpp's.
 // SEE:       substep.hpp (the model, "Why sub-step"); cluster_substep.hpp (one host step of such a key);
-//            substep_idle.hpp (the idle step's passes); substep_table.hpp (which keys take how many
-//            sub-steps); string_key.hpp and key_chord.hpp (the keys timed here); ADR-0002 6; bench_job.cpp
-//            (BM_JobChord, the chord of BM_TopChordFF/10/1 cut into jobs).
+//            cluster_quiet.hpp (the short path); substep_idle.hpp and substep_quiet.hpp (the two paths'
+//            passes over the modes); substep_table.hpp (which keys take how many sub-steps); string_key.hpp
+//            and key_chord.hpp (the keys timed here); ADR-0002 6; bench_job.cpp (BM_JobChord, the chord of
+//            BM_TopChordFF/10/1 cut into jobs).
 //
 // Why keys are sub-stepped. A felt hammer touches a high string for a millisecond or less: struck loudly, 34
 // samples at C7 and 23 at C8 (48 kHz; ADR-0002 6.1). One step per sample is too coarse for so short a
@@ -25,10 +27,13 @@
 //
 // Two kinds of samples. While no contact of the key is closed, or can close before the sample ends, the K
 // sub-steps of a mode are one fixed 2 x 2 map, applied once: the idle step. (A pressed damper couples the
-// modes, which adds K terms to the map.) Otherwise the K sub-steps are run one by one, each with its contact
-// solve, and run again, up to four times in all, until the contact forces fit the motion that the bridge's
-// solve then gives: the active step. An active step costs many times an idle one, and a chord's keys are all
-// active in the same samples. So the entries time the two apart, and the chord by its worst block.
+// modes, which adds K terms to the map.) A key that nothing touches is quiet: a bound found once shows for
+// many samples ahead that no contact can close, and its idle step leaves out the look for one, and whatever
+// nobody reads. That is the short path; its bits are the idle step's. Otherwise the K sub-steps are run one
+// by one, each with its contact solve, and run again, up to four times in all, until the contact forces fit
+// the motion that the bridge's solve then gives: the active step. An active step costs many times an idle
+// one, and a chord's keys are all active in the same samples. So the entries time the two apart, and the
+// chord by its worst block.
 //
 //   entry, arguments                     one iteration             argument values
 //   BM_SubsteppedKey/K/mode              48 samples; in mode 1,    C7 with its three strings. K = 0 (the
@@ -46,11 +51,17 @@
 //                                                                  their own; 1: all strings in one
 //                                                                  StringLayout. engaged 0: the damper
 //                                                                  lifted; 1: pressed
+//   BM_SubstepQuietLayout                the same                  the same
+//        /layout/engaged
+//
+// BM_SubstepIdleLayout has the live set off, and with it the short path: it times the idle step in full,
+// which a key takes when it has just been touched. BM_SubstepQuietLayout times the short path. All other
+// entries take whichever their key would take in the piano: silent keys the short one.
 //
 // The modes of BM_DampedSubsteppedKey:
 //   mode  what it times
-//   0     idle steps with the damper pressed on ringing strings: the map with its K terms
-//   1     idle steps with the damper lifted: the map alone
+//   0     idle steps, quiet, with the damper pressed on ringing strings: the map with its K terms
+//   1     idle steps, quiet, with the damper lifted: the map alone
 //   2     a loud throw against strings whose damper presses, and the 192 samples after it
 //   3     one damper update that commits "lifted", as a note-on's lift does, on strings that are lifted
 //         already
@@ -60,8 +71,8 @@
 //   core_share_48k      BM_SubsteppedKey, mode 0: the share of one core the key needs in real time at 48 kHz
 //   ns_per_sample       BM_SubsteppedKey, mode 1: CPU time per sample over the whole window, contact and all
 //   ns_per_key_step     the same per sample (one host step of the key) for modes 0 to 2 of
-//                       BM_DampedSubsteppedKey and for BM_SubstepIdleLayout. A sample at 48 kHz lasts 20,833
-//                       ns
+//                       BM_DampedSubsteppedKey and for the two layout entries. A sample at 48 kHz lasts
+//                       20,833 ns
 //   block_share         BM_TopChordFF: the mean time of a timed block over the 2.667 ms it lasts; above 1 it
 //                       is late
 //   worst_block_us      the slowest timed block of the run [us] by the wall clock, with whatever else the
@@ -74,7 +85,9 @@
 //                       work without the machine's noise. 0 with sel 0
 //   failures            contact solves that missed their tolerance, over the whole run, untimed blocks
 //                       included. 0 is right in double; float's rounding can leave some (docs/PROGRESS.md)
-//   idle_share          BM_SubstepIdleLayout: the share of steps that were idle; 1 is right
+//   idle_share          the two layout entries: the share of steps that were idle, by either path; 1 is right
+//   quiet_share         BM_SubstepQuietLayout: the share of blocks of 48 samples after which the key was
+//                       quiet; 1 is right
 
 #include <algorithm>
 #include <chrono>
@@ -119,7 +132,7 @@ benchmark::Counter per_sample(const benchmark::State& state, double samples_per_
 /// so K = 1 against K = 0 shows what the scheme costs before it resolves anything.
 ///
 /// range(1) = 0: idle steps, 48 samples per iteration. The key was never struck, so every state and force is
-/// exactly zero. The sub-stepped key's idle step does the same work for any state; but at K = 0 the strings'
+/// exactly zero. The sub-stepped key is quiet and does the same work for any state; but at K = 0 the strings'
 /// kernel leaves out its force terms when every force is zero, so /0/0 is less than a ringing key costs. The
 /// keys of BM_DampedSubsteppedKey do ring.
 ///
@@ -163,7 +176,7 @@ BENCHMARK(BM_SubsteppedKey)->ArgsProduct({{0, 1, 2, 3, 4, 8}, {0, 1}})->Unit(ben
 constexpr int kChordBlock = 128;  ///< samples of the timed block: 2.667 ms
 
 /// range(0) = n keys from C8 down, three strings each, struck at velocity 127 at the start of a block of 128
-/// samples, on the bridge of the soundboard of 227 modes with its high-band elements (KeyChord; no
+/// samples, on the bridge of the soundboard of 81 modes with its high-band elements (KeyChord; no
 /// reverberant tail or microphones). range(1) = 0: every key at the host's rate, the cost without
 /// sub-stepping; 1: each key with the K the table gives it at 48 kHz for a tolerance of 1 dB (every octave
 /// band of the strike within 1 dB of the same strike in many more sub-steps), from C8 down 4, 5, 4, 4, then 3
@@ -432,8 +445,9 @@ struct IdleGroup {
 /// StringLayout, which keeps the modes of strings with four ports, as these are, in blocks of four. No key is
 /// built that way: the tests do it, and this entry times it. range(1) = 1: the damper pressed, whose map
 /// couples the modes; 0: lifted. The two layouts give the same samples, bit for bit, and differ in how the
-/// passes reach the modes. Not timed: the building.
-void BM_SubstepIdleLayout(benchmark::State& state) {
+/// passes reach the modes. With quiet the key takes the short path, without it the idle step in full. Not
+/// timed: the building.
+void idle_steps(benchmark::State& state, bool quiet) {
   pm::DenormalGuard guard;
   pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
   spec.substeps = 2;
@@ -443,19 +457,29 @@ void BM_SubstepIdleLayout(benchmark::State& state) {
     state.SkipWithError("the group did not build");
     return;
   }
+  using LiveSet = pm::Cluster<S>::LiveSet;
+  g->host.set_live_set(quiet ? LiveSet::on : LiveSet::off);
   const std::uint64_t idle0 = g->group.idle_steps();
   std::uint64_t steps = 0;
+  std::uint64_t quiet_blocks = 0;
   for (auto _ : state) {
     for (int t = 0; t < 48; ++t) g->host.step();
     steps += 48;
+    quiet_blocks += g->group.quiet() ? 1 : 0;
     benchmark::DoNotOptimize(g->board.velocity(0));
   }
   state.counters["ns_per_key_step"] = per_sample(state, 48.0 * 1e-9);
-  state.counters["idle_share"] =
-      steps > 0 ? static_cast<double>(g->group.idle_steps() - idle0) / static_cast<double>(steps) : 0.0;
+  const double n = steps > 0 ? static_cast<double>(steps) : 1.0;
+  state.counters["idle_share"] = static_cast<double>(g->group.idle_steps() - idle0) / n;
+  if (quiet) state.counters["quiet_share"] = 48.0 * static_cast<double>(quiet_blocks) / n;
   // An unprepared cluster stops early in its step, and the time would mean nothing.
   if (!g->host.prepared()) state.SkipWithError("the host is not prepared");
 }
+/// The idle step in full.
+void BM_SubstepIdleLayout(benchmark::State& state) { idle_steps(state, false); }
+/// The short path of a key that nothing touches.
+void BM_SubstepQuietLayout(benchmark::State& state) { idle_steps(state, true); }
 BENCHMARK(BM_SubstepIdleLayout)->ArgsProduct({{0, 1}, {0, 1}})->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_SubstepQuietLayout)->ArgsProduct({{0, 1}, {0, 1}})->Unit(benchmark::kNanosecond);
 
 }  // namespace

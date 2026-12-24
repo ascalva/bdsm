@@ -5,7 +5,7 @@
 #include <numbers>
 
 #include "pm/assemblies/board_frame.hpp"
-#include "pm/assemblies/piano_tables.hpp"
+#include "pm/fp.hpp"
 
 namespace pm {
 
@@ -82,8 +82,24 @@ void for_each_mode(const SyntheticBoardSpec& s, const Plate& p, F&& f) noexcept 
     }
 }
 
-// Landing point of a note before mapping: x = L + 0.05 (agraffe 5 cm in), y by note.
-double raw_x(int note) noexcept { return default_piano_key(note, 48000.0).strings[0].length_m + 0.05; }
+/// The strings' lengths that the draft was drawn with [m]: those of eight keys, and an even ratio between two
+/// of them (the engine's own until 2026-12-23).
+double draft_length_m(int note) noexcept {
+  constexpr struct {
+    int note;
+    double length_m;
+  } kKeys[] = {{21, 2.000}, {36, 1.450}, {48, 1.020}, {60, 0.620},
+               {72, 0.320}, {84, 0.165}, {96, 0.085}, {108, 0.052}};
+  int k = 0;
+  while (k < 6 && kKeys[k + 1].note < note) ++k;
+  const double t =
+      static_cast<double>(note - kKeys[k].note) / static_cast<double>(kKeys[k + 1].note - kKeys[k].note);
+  const double a = std::log(kKeys[k].length_m), b = std::log(kKeys[k + 1].length_m);
+  return std::exp(fmadd(b - a, t, a));
+}
+
+/// Landing point of a note before mapping: x = L + 0.05 (agraffe 5 cm in), y by note.
+double raw_x(int note) noexcept { return draft_length_m(note) + 0.05; }
 
 }  // namespace
 

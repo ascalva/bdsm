@@ -11,20 +11,23 @@
 //            how the stream is split into blocks, bit for bit (every event acts at its sample, control ticks
 //            fall on the absolute sample count), nor on how many threads step it; with Audit every step's
 //            balance (the cluster and the FDN, the FDN's input booked as outside work) closes to the
-//            cluster's own bound, and every joule a throw brings leaves through a named book; what the audio
-//            thread calls allocates nothing.
+//            cluster's own bound, and every joule a throw brings leaves through a named book; asleep, its
+//            output has the bits of a piano at rest that is still stepped, and what it left out when it fell
+//            asleep could not have been heard; what the audio thread calls allocates nothing.
 // ENFORCED:  test: test_piano.cpp's "one key of the piano is a BridgeKey, bit for bit", "the piano's bits do
 //            not depend on how the stream is split into blocks", "a performance closes its energy books step
 //            by step", "una corda ..." and "the piano refuses what it cannot build ..."; test_piano_jobs.cpp
-//            (a performance through jobs against the serial one, bit for bit); test_realtime.cpp's
-//            "T5 no allocation in the piano: ..."; static: PM_NONBLOCKING, by -Werror=function-effects in the
-//            tests wherever the compiler has it, and at run time CI's rtsan job.
+//            (a performance through jobs against the serial one, bit for bit); test_piano_sleep.cpp (sleep);
+//            test_realtime.cpp's "T5 no allocation in the piano: ..."; static: PM_NONBLOCKING, by
+//            -Werror=function-effects in the tests wherever the compiler has it, and at run time CI's rtsan
+//            job.
 // SEE:       piano_spec.hpp (what it is built from); piano_strings.hpp (the strings' data); bridge_key.hpp
 //            (one key on this bridge, the model of the step below); cluster.hpp (the coupled step);
 //            control_layer.hpp, dampers.hpp, case_noise.hpp, high_band_tail.hpp (the parts it wires);
-//            ADR-0002 4, 6.7 and 8.3 (the decisions); ADR-0003 4.2 (why the strings stand in row order).
+//            piano_sleep.hpp (what may fall asleep); ADR-0002 3.1, 4, 6.7 and 8.3 (the decisions); ADR-0003
+//            4.2 (why the strings stand in row order).
 //
-// The whole instrument is one coupled system. 88 hammers, 234 strings (each two polarizations, so 468
+// The whole instrument is one coupled system. 88 hammers, 236 strings (each two polarizations, so 472
 // Craig-Bampton strings), 69 dampers and the board meet at the bridge: 16 segments with a vertical and a
 // horizontal axis, 32 rows of the board's bank. A string struck in the bass moves the bridge under every
 // other string, and those that are free (a held key, a raised pedal) ring with it. Nothing here computes that
@@ -98,6 +101,32 @@
 // did, so over any stretch of playing E closes against the sum of the books (PianoBooks). The case keeps
 // books of its own (CaseNoise::books()): what a catch hands it leaves here as `caught`.
 //
+// Sleep (ADR-0002 3.1, the note of 2026-12-23). A piano nobody plays is still stepped: the last partials die
+// away for the better part of a minute, and numbers go on being computed when they have. So every 50 ms with
+// no hammer in flight the piano looks at the energy it still holds and asks whether that could ever be heard
+// (piano_sleep.hpp: a bound no state of that energy exceeds). Two looks in a row that say no, and it falls
+// asleep: strings, board, network and hammers go to rest at once, what they held is booked as lost
+// (PianoBooks::slept), and from then on a sample is a zero. The next note wakes it, from rest, at its own
+// sample.
+//
+// It sleeps as a whole or not at all. Strings that slept one by one would save nothing: the board shakes all
+// of them as long as one sounds, and a string that stops answering changes how the others decay, so none may
+// stop before everything is nearly silent (measured on this piano, 2026-12-23: none for a single sample of
+// playing). What sleep saves is the case of a piano that is loaded and not played.
+//
+// Three things go on meanwhile. The case, which hears the pedals (a pedal pressed is heard, and wakes
+// nothing: no string moves with it) and sleeps by a rule of its own. The dampers, which follow the keys and
+// pedals as ever, so that the next note finds them where they belong. And time. A piano that sleeps gives
+// the same samples, bit for bit, as one that was stilled at the same sample and went on stepping. (Only what
+// energy() reports may differ in its last bit: the network's is added up from where its delay lines stand,
+// and those stand still while it sleeps.) And since the looks fall on control ticks, the output still does
+// not depend on how the stream is split into blocks.
+//
+// In the float build (PM_FLOAT, not the default) a piano that has been played stays awake at the default
+// level. Rounding leaves the ends of its strings standing a little off the board they hang on, like springs
+// held stretched, and that energy does not die away (some 1e-16 J after a chord, where 4e-18 would count as
+// silence). It goes on being stepped, as every piano did before there was sleep.
+//
 // Through jobs. bind_executor() gives the piano an executor: a pool of worker threads, or the caller alone. A
 // stretch of samples then runs as a job of the cluster (cluster_job.hpp), whose units the threads share: the
 // bridge's rows with the strings on them, the sub-stepped keys, the board. What stands around step() in the
@@ -118,11 +147,12 @@
 // bench/pm_threads measures it.
 //
 // What rests costs little. A host-rate key whose hammer rests leaves the cluster's loops with its contacts by
-// itself (the live set, ADR-0003 4.4: cluster_live.hpp), so a chord costs what its own keys cost. String
-// sleep (ADR-0002 section 3) is still to come, behind the calls made here.
+// itself (the live set, ADR-0003 4.4: cluster_live.hpp), so a chord costs what its own keys cost. And a piano
+// asleep has no jobs: nothing is stepped.
 //
 // Not here: what a string, a felt, a damper or the board is (the files above); the parameters a host moves
-// while playing, smoothed (the engine facade's instrument, step A9); tuning (milestone 4).
+// while playing, smoothed (the engine facade's instrument, step A9; the bound that sleep is decided by takes
+// the spec's gains, so a gain that moves must bring its largest value there); tuning (milestone 4).
 
 #include <bit>
 #include <cmath>
@@ -138,6 +168,7 @@
 #include "pm/assemblies/case_noise.hpp"
 #include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/high_band_tail.hpp"
+#include "pm/assemblies/piano_sleep.hpp"
 #include "pm/assemblies/piano_spec.hpp"
 #include "pm/assemblies/piano_strings.hpp"
 #include "pm/assemblies/standin_board.hpp"
@@ -179,13 +210,14 @@ struct PianoTelemetry {
   double* pickup = nullptr;           ///< string 0's vertical velocity at its pickup [m/s] (0 without one)
 };
 
-/// Where the energy went since init() or reset() (the overview's "Energy"). The first three are kept by every
+/// Where the energy went since init() or reset() (the overview's "Energy"). The first four are kept by every
 /// render; the rest by process<true> only, so a balance over a stretch of playing needs it audited
 /// throughout.
 struct PianoBooks {
   double thrown = 0.0;      ///< hammers' kinetic energy at their throws, less what each throw took away [J]
   double caught = 0.0;      ///< hammers' kinetic energy at their catches (part of it into the case) [J]
   double cleared = 0.0;     ///< what clears discarded (all sound off), the case's own energy apart [J]
+  double slept = 0.0;       ///< what it still held when it fell asleep: lost then, all at once [J]
   double dissipated = 0.0;  ///< the cluster's losses: strings, board, felts, dampers, high band [J]
   double high_band = 0.0;   ///< of it, the board's high-band elements [J]
   double dampers = 0.0;     ///< of it, the dampers [J]
@@ -199,13 +231,14 @@ struct PianoBooks {
 
   /// What must be stored now if E was 0 at the start, from the books [J].
   [[nodiscard]] double expected_energy() const noexcept {
-    return thrown + external + parametric + fdn_input - caught - cleared - dissipated - fdn_dissipated;
+    return thrown + external + parametric + fdn_input - caught - cleared - slept - dissipated -
+           fdn_dissipated;
   }
   /// The sizes of all that came in and all that went, added up [J], so a joule counts when it comes and again
   /// when it goes: the scale a closing error is judged by.
   [[nodiscard]] double turnover() const noexcept {
     return std::fabs(thrown) + std::fabs(external) + std::fabs(parametric) + std::fabs(fdn_input) + caught +
-           cleared + dissipated + fdn_dissipated;
+           cleared + slept + dissipated + fdn_dissipated;
   }
 };
 
@@ -301,7 +334,10 @@ class Piano {
     const Sizes z = sizes_of(spec, strings);
     if (z.strings == 0) return 0;
     std::size_t b = standin_bytes + TwoAxisBridge<T>::required_bytes(d, ne);
-    if (spec.fdn && ne > 0) b += HighBandTail<T>::required_bytes(d.modal_density_per_hz, spec.fs);
+    if (spec.fdn && ne > 0)
+      b += HighBandTail<T>::required_bytes(
+          BridgeKey<T>::network_params(bridge_view(spec, first_key(spec)), d).board.modal_density_per_hz,
+          spec.fs);
     if (z.host_strings > 0) b += StringLayout<T>::required_bytes(layout_capacity(z));
     b += z.fast_bytes;  // the sub-stepped keys' strings, fast clusters and groups
     b += static_cast<std::size_t>(z.keys) * ModalBank<T>::required_bytes(1, 1);
@@ -396,8 +432,9 @@ class Piano {
   /// under way or to come dropped and its own books (CaseNoise::books()) at zero. Keys, pedals and dampers
   /// stay as they are, and time goes on. What MIDI's all sound off (controller 120) does.
   ///
-  /// It costs 0.4 ms on 88 keys (still_fast_strings), so one that finds the piano as the last one left it
-  /// does nothing: a panic sends the message on all 16 channels at once.
+  /// It writes every mode of the piano, so one that finds the piano as the last one left it does nothing: a
+  /// panic sends the message on all 16 channels at once. It also cures a state that has become not finite;
+  /// the books, which have added such a number up, only a reset() does.
   void clear() noexcept PM_NONBLOCKING {
     if (!ready_ || still_) return;
     books_.cleared += energy();
@@ -405,12 +442,8 @@ class Piano {
   }
 
   /// clear(), then sample 0 again: keys and pedals up, no event pending, the books at zero. The same events
-  /// then give a new piano's sound to rounding, not to the bit: every damper that moved has updated the
-  /// bridge's block in place, and its rounding stays in it (Cluster's host updates); a sub-stepped string is
-  /// stilled by a sum that cancels (still_fast_strings). Every stroke on a string that still moves amplifies
-  /// the difference: 5e-14 of the peak where each key is struck once, up to 1.2e-10 over a second of fast
-  /// repeated notes and chords (2026-12-23). init() again is exact. It is also the only cure for a state that
-  /// has become not finite, which a sub-stepped string keeps through a clear.
+  /// then give a new piano's output, bit for bit (test_piano_sleep.cpp, "after a reset the piano is a new
+  /// one, bit for bit").
   void reset() noexcept PM_NONBLOCKING {
     if (!ready_) return;
     clear_motion();
@@ -419,6 +452,13 @@ class Piano {
     for (bool& h : held_) h = false;
     for (double& p : pedal_) p = 0.0;
     books_ = PianoBooks{};
+    wake();
+    look_in_ = hold_ticks_;
+    // Every damper back on its strings. A damper that moved has updated the bridge's block in place, which
+    // leaves that update's rounding in it: the blocks are built again from the strings as they now stand.
+    for (int d = 0; d < dampers_.dampers(); ++d) (void)dampers_.set_engagement(d, 1.0);
+    (void)cluster_.apply_host_updates();
+    (void)cluster_.refresh_hosts();
   }
 
   // =========================================================================================================
@@ -462,10 +502,14 @@ class Piano {
   /// Samples rendered since init() or reset().
   [[nodiscard]] std::int64_t sample_time() const noexcept { return control_.now(); }
   /// The stored energy [J]: the cluster's (board, strings, hammers, felts) and the FDN's. The case's is
-  /// case_noise().energy(). O(modes).
+  /// case_noise().energy(). O(modes); asleep there is none to add up.
   [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
-    return cluster_.energy() + (tail_.ready() ? tail_.energy() : 0.0);
+    return asleep_ ? 0.0 : cluster_.energy() + (tail_.ready() ? tail_.energy() : 0.0);
   }
+  /// The piano is at rest and not stepped, until the next note (the overview's "Sleep").
+  [[nodiscard]] bool asleep() const noexcept PM_NONBLOCKING { return asleep_; }
+  /// What the energy left can still become at the channels, which sleep is decided by.
+  [[nodiscard]] const PianoLoudness& loudness() const noexcept { return loudness_; }
   [[nodiscard]] const PianoBooks& books() const noexcept { return books_; }
   /// Steps whose contact solve missed its tolerance, the sub-stepped keys' and the case's included.
   [[nodiscard]] std::uint64_t solver_failures() const noexcept {
@@ -754,6 +798,7 @@ class Piano {
     books_ = PianoBooks{};
     prev_gross_ = 0.0;
     still_ = false;
+    wake();
     in_flight_[0] = in_flight_[1] = 0;
     for (bool& h : held_) h = false;
     for (double& p : pedal_) p = 0.0;
@@ -827,7 +872,17 @@ class Piano {
     for (int k = 0; k < kKeys; ++k)
       if (keys_[k].present) rest_hammer(k);
 
-    // 6. The case, and MIDI.
+    // 6. How loud what it holds can become, and how often it asks: the hold in whole control ticks, at least
+    //    one.
+    //    A gain of 0 counts as 1, as for the case: an output that is off says nothing about the piano.
+    const int mics[kChannels] = {mic_of(0, d.mics), mic_of(1, d.mics)};
+    const double gain = spec.mic_gain_per_pa * spec.output_gain;
+    loudness_ = piano_loudness(d, mics, tail_.ready() ? &tail_.network() : nullptr, fdn_gain_,
+                               gain > 0.0 ? gain : 1.0, fs, spec.sleep_bound_dbfs);
+    const double ticks = std::ceil(spec.sleep_hold_s * fs / kControlPeriod);
+    look_in_ = hold_ticks_ = ticks > 1.0 ? static_cast<int>(ticks) : 1;
+
+    // 7. The case, and MIDI.
     if (Status s = build_case(arena, spec); s != Status::ok) return s;
     return control_.configure(spec.control, fs);
   }
@@ -843,7 +898,7 @@ class Piano {
     const Status s = ks.substeps > 0 ? str.init(arena, modes, ports.count, ks.substeps * spec_.fs)
                                      : str.init(layout_, modes, ports.count, spec_.fs);
     if (s != Status::ok) return s;
-    return configure_piano_string(str, row, ports, ks.damper.compensate_warping);
+    return configure_piano_string(str, row, ports, spec_.fs, ks.damper.compensate_warping);
   }
 
   /// Key k's hammer, a rigid body, in the cluster its contacts run in: the piano's (its bank index into
@@ -1012,6 +1067,7 @@ class Piano {
     const int k = key_of(t.key);
     if (k < 0) return;
     still_ = false;
+    wake();
     if (t.damper >= 0) (void)dampers_.lift_now(t.damper);
     throw_hammer(k, t.speed_mps, t.una_corda);
     if (has_case_ && spec_.key_bottoming)
@@ -1059,7 +1115,8 @@ class Piano {
   }
 
   /// A control tick (ControlLayer's on_tick), before the sample it falls on: every damper's engagement for
-  /// the next kControlPeriod samples (the step commits those that changed), and the pedals' landings.
+  /// the next kControlPeriod samples (the step commits those that changed; asleep there is none, and they are
+  /// committed here), the pedals' landings, and at every hold_ticks_-th tick a look at what is left.
   void tick(const ControlFrame& f) noexcept PM_NONBLOCKING {
     const int n = f.num_dampers < dampers_.dampers() ? f.num_dampers : dampers_.dampers();
     for (int d = 0; d < n; ++d) {
@@ -1067,6 +1124,41 @@ class Piano {
       (void)dampers_.set_engagement(d, held_[k] ? 0.0 : f.engagement[d]);
     }
     if (has_case_ && spec_.pedal_lyre) land_pedals(f);
+    if (!asleep_ && spec_.sleep && --look_in_ <= 0) look();
+    // No step commits what a sleeping piano's dampers were given, from the tick on at which it falls asleep.
+    if (asleep_) (void)cluster_.apply_host_updates();
+  }
+
+  /// Whether what the piano holds can still be heard (piano_sleep.hpp), and if two looks in a row said no,
+  /// hold_ticks_ apart, to sleep (the overview). Between them nothing can have come back: only a throw brings
+  /// energy, and a second look finds the energy of any that came and went. What the strings and the board
+  /// lost between the two may still be on its way to the network, so the second counts what the first found
+  /// (piano_sleep.hpp, "The filter between them"). The energy takes a pass over every mode, so it is asked
+  /// for only when nothing plainer says that the piano sounds: a hammer in flight, or the last sample.
+  void look() noexcept PM_NONBLOCKING {
+    look_in_ = hold_ticks_;
+    bool silent = false;
+    if ((in_flight_[0] | in_flight_[1]) == 0 && heard_ <= loudness_.silence) {
+      const double now = cluster_.energy();
+      // (Written so that a `now` that is not a number stays one, and is loud.)
+      const double coupled = was_silent_ && looked_ > now ? looked_ : now;
+      silent = loudness_.silent(coupled, tail_.ready() ? tail_.energy() : 0.0);
+      looked_ = now;
+    }
+    if (silent && was_silent_) fall_asleep();
+    was_silent_ = silent;
+  }
+  /// Everything but the case to rest, what it held booked as lost, and no step until the next throw.
+  void fall_asleep() noexcept PM_NONBLOCKING {
+    books_.slept += energy();
+    still_strings();
+    asleep_ = true;
+  }
+  /// The piano steps again, from rest if it slept (a throw, or a new beginning). The looks begin anew: two
+  /// more must find it silent.
+  void wake() noexcept PM_NONBLOCKING {
+    asleep_ = was_silent_ = false;
+    heard_ = 0.0;
   }
 
   /// The pedals that reached a stop since the last tick, as impacts into the case. A pedal's position runs
@@ -1100,53 +1192,26 @@ class Piano {
     return 2;
   }
 
-  /// Everything at rest (clear(), reset()); nothing booked. The next step's balance is judged against the
-  /// size of the terms that cancel in a stilled sub-stepped string (prev_gross_), whose rounding is all the
-  /// energy there is.
-  void clear_motion() noexcept PM_NONBLOCKING {
-    board_.board().clear();
+  /// Strings, board, network and hammers at rest, each hammer back at the catch distance; nothing booked
+  /// (falling asleep, and the clears).
+  void still_strings() noexcept PM_NONBLOCKING {
+    for (int k = 0; k < kKeys; ++k)
+      if (keys_[k].present) rest_hammer(k);
+    cluster_.rest();
     board_.drive().reset();
     board_.reset_radiation();
     if (tail_.ready()) tail_.clear();
-    for (int k = 0; k < kKeys; ++k) {
-      if (!keys_[k].present) continue;
-      rest_hammer(k);
-      for (int i = 0; i < unison(k); ++i)
-        for (int pol = 0; pol < kPolarizations; ++pol) strings_[keys_[k].string[i][pol]].bank().clear();
-    }
-    cluster_.sync_boundaries();  // every bridge end onto the board, which is still
     prev_gross_ = 0.0;
-    for (int k = 0; k < kKeys; ++k)
-      if (keys_[k].present && substepped(k)) prev_gross_ += still_fast_strings(k);
+  }
+  /// Everything at rest, the case too (clear(), reset()); nothing booked.
+  void clear_motion() noexcept PM_NONBLOCKING {
+    still_strings();
     if (has_case_) {
       case_.reset();
       for (const std::span<double>& line : delay_)
         for (double& x : line) x = 0.0;
     }
     still_ = true;
-  }
-  /// A sub-stepped key's strings at rest. Its modes are held relative to the flow vhat of their bridge end
-  /// over the last step (substep.hpp, "The held flow"): mode n moves at v_n + c_n vhat, c_n = M_qb,n / m_n,
-  /// and vhat outlasts a clear of the bank. So each v_n takes -c_n vhat, which leaves the string without
-  /// motion to rounding. Returns the size of the energy's terms that cancel [J]: sum_n m_n c_n^2 vhat^2 / 2
-  /// of the modes and of the held flow each, and twice that between them. O(modes^2) per string: for a clear,
-  /// not for playing.
-  double still_fast_strings(int k) noexcept PM_NONBLOCKING {
-    double gross = 0.0;
-    for (int i = 0; i < unison(k); ++i)
-      for (int pol = 0; pol < kPolarizations; ++pol) {
-        CBString<T>& str = strings_[keys_[k].string[i][pol]];
-        const double vhat = str.v_b();
-        if (vhat == 0.0) continue;
-        ModalBank<T>& bank = str.bank();
-        const int beta = str.beta_port();
-        for (int n = 0; n < bank.modes(); ++n) {
-          const double c = bank.weight(beta, n) / bank.mass(n);
-          bank.set_state(n, 0.0, -c * vhat);
-          gross += 2.0 * bank.mass(n) * c * c * vhat * vhat;
-        }
-      }
-    return gross;
   }
 
   // =========================================================================================================
@@ -1171,12 +1236,34 @@ class Piano {
   };
 
   /// `count` samples (1 to kControlPeriod: the control layer stops at every tick) with nothing in between,
-  /// sample s of them at offset + s in the call's buffers: the overview's sample loop, as a job where an
-  /// executor is bound, then the case and the channels.
+  /// sample s of them at offset + s in the call's buffers: the strings, the board and the network (play, or
+  /// sleep_through), then the case and the channels.
   template <bool Audit>
   void render(float* const* out, const PianoTelemetry* tel, int offset, int count) noexcept PM_NONBLOCKING {
     still_ = false;
     double mix[kChannels][kControlPeriod];
+    if (asleep_)
+      sleep_through(mix, tel, offset, count);
+    else
+      play<Audit>(mix, tel, offset, count);
+    const double gain = spec_.mic_gain_per_pa * spec_.output_gain;
+    heard_ = gain * std::fmax(std::fabs(mix[0][count - 1]), std::fabs(mix[1][count - 1]));
+    if (has_case_) {
+      mix_case<Audit>(mix, tel, offset, count);
+    } else if (tel != nullptr) {
+      for (double* const silent : tel->case_noise)
+        for (int s = 0; silent != nullptr && s < count; ++s) silent[offset + s] = 0.0;
+    }
+    for (int j = 0; j < kChannels; ++j)
+      if (out[j] != nullptr)
+        for (int s = 0; s < count; ++s) out[j][offset + s] = static_cast<float>(gain * mix[j][s]);
+  }
+
+  /// The samples of a stretch, strings, board and network: the overview's sample loop, as a job where an
+  /// executor is bound, each channel's share into `mix` [Pa].
+  template <bool Audit>
+  void play(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
+            int count) noexcept PM_NONBLOCKING {
     int s = 0;
     if (executor_bound()) {
       hooks_.tel = tel;
@@ -1202,16 +1289,21 @@ class Piano {
         record_step(*tel, offset + s, tel->energy != nullptr ? energy() : 0.0, error);
       }
     }
-    if (has_case_) {
-      mix_case<Audit>(mix, tel, offset, count);
-    } else if (tel != nullptr) {
-      for (double* const silent : tel->case_noise)
-        for (int i = 0; silent != nullptr && i < count; ++i) silent[offset + i] = 0.0;
-    }
-    const double gain = spec_.mic_gain_per_pa * spec_.output_gain;
+  }
+  /// The same of a piano asleep: nothing to hear, and the cluster's clock kept.
+  void sleep_through(double (*mix)[kControlPeriod], const PianoTelemetry* tel, int offset,
+                     int count) noexcept PM_NONBLOCKING {
     for (int j = 0; j < kChannels; ++j)
-      if (out[j] != nullptr)
-        for (int i = 0; i < count; ++i) out[j][offset + i] = static_cast<float>(gain * mix[j][i]);
+      for (int s = 0; s < count; ++s) {
+        mix[j][s] = 0.0;
+        if (tel != nullptr && tel->board[j] != nullptr) tel->board[j][offset + s] = 0.0;
+        if (tel != nullptr && tel->fdn[j] != nullptr) tel->fdn[j][offset + s] = 0.0;
+      }
+    for (int s = 0; tel != nullptr && s < count; ++s) {
+      record_key(*tel, offset + s);
+      record_step(*tel, offset + s, 0.0, 0.0);
+    }
+    cluster_.set_sample_time(cluster_.sample_time() + count);
   }
 
   /// The network's part of a sample: what the high band's elements absorbed, their drives u [sqrt(W)],
@@ -1512,8 +1604,14 @@ class Piano {
   std::size_t delay_at_ = 0;                    ///< where the next sample goes
   int case_delay_[kChannels] = {};              ///< case_delay()
   PianoBooks books_;                            ///< books()
-  double prev_gross_ = 0.0;  ///< the last audited step's gross work, or what the last clear
-                             ///< cancelled if it came after that step [J] (balance())
+  double prev_gross_ = 0.0;  ///< the last audited step's gross work [J], 0 after a rest (balance())
+  PianoLoudness loudness_;   ///< loudness()
+  double heard_ = 0.0;       ///< the strings' and network's last sample, the louder channel's [full scale]
+  int hold_ticks_ = 1;       ///< control ticks from one look to the next: sleep_hold_s
+  int look_in_ = 1;          ///< control ticks to the next look (look())
+  double looked_ = 0.0;      ///< the coupled system's energy at the last look that asked for it [J]
+  bool was_silent_ = false;  ///< the last look found nothing that could be heard
+  bool asleep_ = false;      ///< asleep()
   bool still_ = false;       ///< nothing has happened since the last clear (clear())
   bool ready_ = false;       ///< ready()
   JobHooks hooks_{this};     ///< what the cluster's jobs call (bind_executor)

@@ -12,8 +12,8 @@
 //            exact closed forms; a spec validate() refuses gives no rigidities, no modes and no density;
 //            nothing allocates.
 // ENFORCED:  test: test_board_standin.cpp's "plate modes: closed form, order, cap and crown" (none
-//            missing below the cap, none twice, sorted; 227 modes up to 1.5 kHz, the lowest at 36.4 Hz
-//            with the crown and 9.08 Hz without), "plate spec validation", "modal density: general
+//            missing below the cap, none twice, sorted; 81 modes up to 1.5 kHz, the lowest at 42.7 Hz
+//            with the crown and 24.0 Hz without), "plate spec validation", "modal density: general
 //            orthotropic integral, isotropic limit, the count above f_N" (within 1e-12 of an independent
 //            quadrature), "line averages of the mode shape and its slopes are exact" (within 1e-12 of a
 //            quadrature) and "far-field factor against quadrature" (within 1e-13);
@@ -63,8 +63,8 @@
 // exactly sin x sin (Navier's solution), so every mode, its shape along any line, and its far field
 // have closed forms: no mesh and no eigensolver, and each is cheap enough to recompute at control rate
 // (a regeneration of the board allocates nothing). The ribs are smeared, since a closed form needs a
-// uniform plate; the crown term lifts the lowest modes, which a flat plate of this size puts below A0
-// (9.08 Hz against 36.4 Hz with the default 20 m crown, A0 being 27.5 Hz).
+// uniform plate; the crown term lifts the lowest modes, the first of which a flat plate of this size and
+// stiffness puts below A0 (24.0 Hz against 42.7 Hz with the default 20 m crown, A0 being 27.5 Hz).
 //
 // The derived quantities (ADR-0002 5.1). The asymptotic modal density, the modes per Hz far above the
 // first, is n = (a b / pi) sqrt(rho h) int_0^(pi/2) D(theta)^-1/2 dtheta [1/Hz], with D(theta) =
@@ -96,14 +96,20 @@ namespace pm {
 /// calibration (the Python reference says so); validate says which specs are physical. L and R in
 /// E_L, E_R, G_LR and nu_LR are wood's longitudinal and radial directions: along the grain and across
 /// it, x and y here.
+///
+/// The three moduli are seven times those of spruce (11, 0.8 and 0.7 GPa), at the wood's own weight. A
+/// grand's board fills about two thirds of this rectangle, and its ribs stiffen it more than the factor
+/// below, so a plate of plain spruce has too many modes and gives way too easily at the bridge. The one
+/// factor makes up for both: it brings the mean impedance at the bridge (about 1000 kg/s from 100 Hz to
+/// 1 kHz) and the modes per hertz near those measured on uprights (ADR-0012, question 6, 2026-12-23).
 struct OrthotropicPlateSpec {
   double length_x_m = 2.1;             ///< along the grain (and the strings)
   double width_y_m = 1.45;             ///< across the grain
   double thickness_m = 0.009;          ///< h
   double density_kg_m3 = 430.0;        ///< rho
-  double youngs_x_pa = 11.0e9;         ///< E_L, along the grain
-  double youngs_y_pa = 0.8e9;          ///< E_R, across
-  double shear_xy_pa = 0.7e9;          ///< G_LR (literature scale)
+  double youngs_x_pa = 77.0e9;         ///< E_L, along the grain: 7 x spruce's 11 GPa
+  double youngs_y_pa = 5.6e9;          ///< E_R, across: 7 x 0.8 GPa
+  double shear_xy_pa = 4.9e9;          ///< G_LR: 7 x 0.7 GPa (literature scale)
   double poisson_xy = 0.37;            ///< nu_LR (literature scale)
   double rib_stiffness_factor = 10.0;  ///< D_y multiplier of the smeared ribs
   double rib_mass_factor = 1.3;        ///< rho h multiplier of the smeared ribs
@@ -148,7 +154,7 @@ struct ShapeAverage {
 
 /// Upper bound on the number of modes a spec may produce (guards runaway specs).
 ///
-/// 2^20: a cap far above any board's (the stand-in has 227 below 1.5 kHz), so that a spec with a huge
+/// 2^20: a cap far above any board's (the stand-in has 81 below 1.5 kHz), so that a spec with a huge
 /// cap or a tiny stiffness fails instead of counting for ever.
 inline constexpr int kMaxPlateModes = 1048576;
 

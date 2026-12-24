@@ -495,11 +495,11 @@ BENCHMARK(BM_PianoScaleTwoAxis<pm::sample_t>)
 BENCHMARK(BM_PianoScaleTwoAxisHighBand<pm::sample_t>)->Args({230, 48, 1500})->Unit(benchmark::kMicrosecond);
 
 /// The same strings on the board that BridgeKey and the piano build on, the board stand-in
-/// (standin_board.hpp: 227 modes up to 1500 Hz on 2.1 x 1.45 m), with its 32 high-band elements and their
+/// (standin_board.hpp: 81 modes up to 1500 Hz on 2.1 x 1.45 m), with its 32 high-band elements and their
 /// drive. range(0) strings, at most range(1) modes for each polarization; one sample per iteration.
 ///
 /// range(2) is the output. 0: the drive is dropped, as in BM_PianoScaleTwoAxisHighBand. 1: it runs the FDN
-/// tail, one of its 32 delay lines for each element, and the 227 modes are summed into the pressure at two
+/// tail, one of its 32 delay lines for each element, and the 81 modes are summed into the pressure at two
 /// microphones. That is BridgeKey's output path without its last step, the mix of the two into the channels.
 /// Left out, as above: hammers, contacts and dampers.
 ///
@@ -544,7 +544,7 @@ BENCHMARK(BM_PianoScaleTwoAxisWired<pm::sample_t>)
 // Parts of that step alone: the board's output, its high band, the drive's filter
 // ===========================================================================================================
 
-/// What the board gives the output, from the 227 modes of the board stand-in, one sample per iteration.
+/// What the board gives the output, from the 81 modes of the board stand-in, one sample per iteration.
 /// range(0) 0: TwoAxisBridge::radiate, the pressure at the board's two microphones (ADR-0002 8.3's B22),
 /// two sums over the modes for each. 1: volume_velocity, the air the whole board moves, one sum over the
 /// modes: a proxy for the sound that needs no microphone.
@@ -1056,7 +1056,7 @@ void BM_StringKey(benchmark::State& state) {
 BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
 
 /// The key on a whole soundboard: BridgeKey, C4 with its three strings on a two-axis bridge of its own, the
-/// board stand-in's 227 modes with 32 high-band elements, and the FDN tail of 32 lines that they drive.
+/// board stand-in's 81 modes with 32 high-band elements, and the FDN tail of 32 lines that they drive.
 ///
 /// range(0) is the output. 0: two microphones, each the sound of the board's modes plus the FDN's. 1: the
 /// volume velocity, one sum over the modes, on both channels; the FDN still runs, unheard. Left out in both:

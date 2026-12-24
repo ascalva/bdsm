@@ -121,6 +121,17 @@ struct ClusterTestAccess {
   static int job_run_phases(const Cluster<T>& c) noexcept {
     return c.job_run_phases_;
   }
+  /// The sub-stepped groups whose begin had something to do at c's last step (cluster_quiet.hpp: not a quiet
+  /// key's whose last commit has formed it). A job opens a phase for the begins where there are two or more.
+  template <class T>
+  static int group_begins(const Cluster<T>& c) noexcept {
+    return c.group_begins_;
+  }
+  /// B(i, j) of two contacts, as the solver reads it: stored, or formed on demand (Cluster::contact_b).
+  template <class T>
+  static double contact_admittance(const Cluster<T>& c, int i, int j) noexcept {
+    return c.contact_b(i, j);
+  }
   /// What c's last step did not compute for the contacts outside its live set, filled in as the loops over
   /// every contact leave it (Cluster::complete_idle_contacts), so that a record holds the same quantities
   /// whichever contacts a step left out. No step reads them, so the cluster is not changed for the run.
@@ -1224,7 +1235,9 @@ class RecordPlan {
       s.i64("dport", st.dport);
       s.i64("engaged", st.engaged ? 1 : 0);
       s.i64("stale", st.stale ? 1 : 0);
-      s.i64("cached", st.cached ? 1 : 0);
+      // The idle relation's sums: a running dashpot's. (Without one a quiet key keeps them too, and the idle
+      // path forms them when it needs them.)
+      s.i64("cached", st.cached && st.engaged ? 1 : 0);
       s.f64("held.vhat", st.vhat);
       s.f64("held.vhat_prev", st.vhat_prev);
       s.f64("held.vrun", st.vrun);
@@ -1232,7 +1245,7 @@ class RecordPlan {
       s.f64("e_rel", st.e_rel);
       s.f64("flowb0", st.flowb0);
       s.f64("eacc", st.eacc);
-      s.f64("xnext", st.xnext);
+      s.f64("xnext", st.cached && st.engaged ? st.xnext : 0.0);
       s.i64("edits", st.edits);
       s.i64("coeffs", st.coeffs);
       s.f64("slow.T", st.slow.T);
@@ -1241,7 +1254,7 @@ class RecordPlan {
       s.f64("slow.schur_mass", st.slow.schur_mass);
       s.f64("slow.residual_mass", st.slow.residual_mass);
       s.f64("slow.Z", st.slow.Z);
-      s.f64("slow.R0", st.slow.R0);
+      s.f64("slow.R0", g.relation(i));  // the last step's: a quiet key's record holds the coming one's
       s.f64("slow.u_b", st.slow.u_b);
       s.f64("slow.v_b", st.slow.v_b);
       s.f64("slow.v_b_now", st.slow.v_b_now);
@@ -1299,7 +1312,8 @@ class RecordPlan {
       s.f64("run.d0", rc.d0);
       s.f64("run.F_prev", rc.F_prev);
       s.f64("run.F_prev2", rc.F_prev2);
-      s.f64("run.rate0", rc.rate0);
+      s.f64("run.rate0",
+            g.last_active() ? rc.rate0 : 0.0);  // the predicate's, which a quiet key does not ask
       const int terms = std::clamp(rc.n_str, 0, SubstepContact::kMaxTerms);
       s.i64("run.terms", rc.n_str);
       s.i64n("term.string", terms, [&](int t) { return rc.str[t]; });

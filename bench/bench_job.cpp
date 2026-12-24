@@ -51,16 +51,16 @@
 //      stretches, a call each
 //
 //   entry, arguments           one iteration  scene and argument values
-//   BM_JobTypical/o/m          one sample     the piano's 468 strings, 308 of them under a pressed damper, on
+//   BM_JobTypical/o/m          one sample     the piano's 472 strings, 312 of them under a pressed damper, on
 //                                             a board of 300 modes: the cluster of BM_DamperTypical/0. o = 0,
 //                                             1; m = 0, 1, 2
-//   BM_JobWired/o/m            one sample     460 strings on the bridge of the soundboard of 227 modes with
+//   BM_JobWired/o/m            one sample     460 strings on the bridge of the soundboard of 81 modes with
 //                                             its high-band elements. o = 0, 1; m = 0, 1, 2
 //   BM_JobWiredRanges/r/m      one sample     BM_JobWired/0 with the board cut into r ranges of modes and r
 //                                             of ports: r = 2, 8, 32; m = 1, 2
 //   BM_JobStringKey/m          48 samples     middle C, three strings, on StringKey's board of one mode. m =
 //                                             0, 1, 2
-//   BM_JobBridgeKey/m          48 samples     middle C on the soundboard of 227 modes, with the reverberant
+//   BM_JobBridgeKey/m          48 samples     middle C on the soundboard of 81 modes, with the reverberant
 //                                             tail and both microphones. m = 0, 1, 2
 //   BM_JobBridgeKeyTrailing/m  48 samples     the same key, its tail and microphones run after the job's
 //                                             samples. m = 1, 2
@@ -152,7 +152,7 @@ void run_mode(benchmark::State& state, pm::Cluster<S>& c, pm::rt::SerialExecutor
   c.unbind_executor();
 }
 
-/// The piano's strings while it is played: 468 strings on 32 rows, 8 keys held and the dampers of the others
+/// The piano's strings while it is played: 472 strings on 32 rows, 8 keys held and the dampers of the others
 /// pressed, on a board of 300 synthetic modes. range(0) = o, the strings' order; range(1) = m, the path. With
 /// both 0 it is BM_DamperTypical/0's step (bench_dampers.cpp). There are no hammers, so no contact is solved.
 /// Not timed: the building and the binding.
