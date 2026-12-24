@@ -273,9 +273,9 @@ def test_a_silently_held_key_rings_with_another() -> None:
 
 @pytest.mark.parametrize("note", [48, C4])
 def test_clear_and_reset(note: int) -> None:
-    """clear() stills the piano in place; reset() also takes the clock and the books to zero, and
-    the same events then give the same sound, bit for bit (C3 is at the host rate, C4
-    sub-stepped)."""
+    """clear() stills the piano in place; reset() also takes the clock and the books to zero, so the
+    same events then give the same sound, to rounding (Piano::reset says what is not exact: C3 is at
+    the host rate, C4 sub-stepped)."""
     piano = pmcore.PianoD(small_spec(note))
     events = [(0, on(note)), (600, off(note)), (1800, on(note, 40))]
     first = piano.render(2400, events)["out"]
