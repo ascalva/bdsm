@@ -137,13 +137,16 @@ struct QuietSums {
 /// The idle host step of S strings (1, or 2 twins) with KD dashpot efforts each (0: no dashpot runs) from one
 /// set of blocks: the overview's lines, mode by mode. addr: the addressing of q and v (idle_at). Ref: the
 /// scalar reference types for the vectors (the tests' twin). Every array is a restrict-qualified parameter,
-/// as the stores into the states must not alias the blocks. Per sample, for a quiet key; O(S N K).
+/// as the stores into the states must not alias the blocks. Its two passes, `pair` and `single`, are inlined
+/// at every K (flatten): one that a compiler finds too large and leaves out of line has its sums in memory,
+/// chunk after chunk (clang on x86-64 did so to `pair` with two strings and six efforts, and to `single` from
+/// two efforts on: test simd_guard). Per sample, for a quiet key; O(S N K).
 template <int KD, int S, class A, bool Ref = false>
-PM_ALWAYS_INLINE void quiet_idle(std::size_t N, std::size_t stride, const double* PM_RESTRICT b, double h,
-                                 double* PM_RESTRICT qa, double* PM_RESTRICT va, double* PM_RESTRICT qb,
-                                 double* PM_RESTRICT vb, const double* PM_RESTRICT dv,
-                                 const double (*PM_RESTRICT e)[kQuietMaxSteps], QuietSums* PM_RESTRICT out,
-                                 [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+[[gnu::flatten]] PM_ALWAYS_INLINE void quiet_idle(
+    std::size_t N, std::size_t stride, const double* PM_RESTRICT b, double h, double* PM_RESTRICT qa,
+    double* PM_RESTRICT va, double* PM_RESTRICT qb, double* PM_RESTRICT vb, const double* PM_RESTRICT dv,
+    const double (*PM_RESTRICT e)[kQuietMaxSteps], QuietSums* PM_RESTRICT out,
+    [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
   static_assert(KD >= 0 && KD <= kQuietMaxSteps && (S == 1 || S == 2), "a quiet pass's efforts and strings");
   using D = std::conditional_t<Ref, simd::ref<double, 2>, simd::vec<double, 2>>;
   constexpr int L = kIdleLanes;
