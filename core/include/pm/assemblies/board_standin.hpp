@@ -245,15 +245,22 @@ Status board_standin_generate(const BoardStandinSpec& spec, BoardStandin& out) n
 Status make_board_standin(const BoardStandinSpec& spec, Arena& arena, BoardStandin& out) noexcept;
 
 /// Configure a board bank from a description: its modes pole-matched at fs (mode_design.hpp)
-/// and its 2 S ports' weights. The bank's energy() and audits are the board's.
+/// and its 2 S ports' weights. The bank's energy() and audits are the board's. `role`: each mode's role
+/// (mode_design.hpp), or empty for a board of plain modes, which the stand-in's are; invalid_argument for
+/// another count of them than d.modes, or a byte that is no role.
 template <class T>
-Status init_board_bank(ModalBank<T>& bank, Arena& arena, const BoardStandin& d, double fs) noexcept {
+Status init_board_bank(ModalBank<T>& bank, Arena& arena, const BoardStandin& d, double fs,
+                       std::span<const ModeRole> role = {}) noexcept {
   if (d.modes <= 0 || d.segments <= 0 || d.modes > d.mode_capacity) return Status::not_ready;
+  if (!role.empty() && role.size() != static_cast<std::size_t>(d.modes)) return Status::invalid_argument;
   if (const Status s = bank.init(arena, d.modes, d.ports(), fs); s != Status::ok) return s;
   for (int n = 0; n < d.modes; ++n) {
-    const PlateMode& m = d.mode[static_cast<std::size_t>(n)];
+    const auto i = static_cast<std::size_t>(n);
+    const PlateMode& m = d.mode[i];
     ModeCoeffs c;
-    if (const Status s = design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, fs, c); s != Status::ok)
+    if (const Status s = design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, fs,
+                                              role.empty() ? ModeRole::plain : role[i], c);
+        s != Status::ok)
       return s;
     bank.set_mode(n, c);
   }

@@ -29,10 +29,9 @@
 //                                           ranges, R port ranges) on one thread: what the cut costs (P3.4)
 //
 // M of the plan-time entries: 0, the default table, whose modes end at 1.5 kHz; 1, every mode to 0.45 fs, as
-// the full modal board will have them (ADR-0004). They stand here for ADR-0005's order of work (7.1): the
-// modes' anchors, which come next, change the designs and the builds, and need these times as their "before".
-// A build goes into memory that was used before, as a morph's would; a first one pays the system's page
-// faults on top.
+// the full modal board will have them (ADR-0004); 2, the same with every mode quasistatic (mode_design.hpp's
+// ModeRole), against 1 the price of a role that is not plain. A build goes into memory that was used before,
+// as a morph's would; a first one pays the system's page faults on top.
 
 #include <cstddef>
 #include <cstdint>
@@ -88,16 +87,22 @@ void BM_BoardStandinPlateModes(benchmark::State& state) {
 }
 BENCHMARK(BM_BoardStandinPlateModes)->Unit(benchmark::kMicrosecond);
 
-/// The spec of an entry's M (the overview): the default table, or every mode below 0.45 fs at 48 kHz, the
+/// The table of an entry's M (the overview): the default one, or every mode below 0.45 fs at 48 kHz, the
 /// limit that a board's modes must stay under (invalid_board_field).
 pm::BoardStandinSpec standin_spec(const benchmark::State& state) {
   pm::BoardStandinSpec spec = pm::default_board_standin();
   if (state.range(0) != 0) spec.plate.max_freq_hz = 0.45 * 48000.0 - 1e-6;
   return spec;
 }
+/// Its modes' roles: none given, which is plain, or every one quasistatic.
+std::vector<pm::ModeRole> roles(const benchmark::State& state, int modes) {
+  if (state.range(0) != 2) return {};
+  return std::vector<pm::ModeRole>(static_cast<std::size_t>(modes), pm::ModeRole::quasistatic);
+}
 
-// Every mode of the table designed for 48 kHz (design_resonant_mode: the poles matched exactly), as each
-// build does it first. No bank, no weights: what a change of the design rule alone costs.
+// Every mode of the table designed for 48 kHz (design_resonant_mode: the poles matched exactly, the level by
+// the mode's role), as each build does it first. No bank, no weights: what a change of the design rule alone
+// costs.
 void BM_ModeDesigns(benchmark::State& state) {
   const pm::BoardStandinSpec spec = standin_spec(state);
   pm::HeapArena arena(pm::board_standin_bytes(spec));
@@ -106,12 +111,13 @@ void BM_ModeDesigns(benchmark::State& state) {
     state.SkipWithError("make_board_standin failed");
     return;
   }
+  const pm::ModeRole role = state.range(0) == 2 ? pm::ModeRole::quasistatic : pm::ModeRole::plain;
   for (auto _ : state) {
     double sum = 0.0;  // of the modes' own admittances: something that needs every design
     for (int n = 0; n < d.modes; ++n) {
       const pm::PlateMode& m = d.mode[static_cast<std::size_t>(n)];
       pm::ModeCoeffs c;
-      if (pm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, 48000.0, c) != pm::Status::ok) {
+      if (pm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, 48000.0, role, c) != pm::Status::ok) {
         state.SkipWithError("design_resonant_mode failed");
         return;
       }
@@ -124,7 +130,7 @@ void BM_ModeDesigns(benchmark::State& state) {
       benchmark::Counter(static_cast<double>(state.iterations()) * d.modes,
                          benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
 }
-BENCHMARK(BM_ModeDesigns)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_ModeDesigns)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
 
 // The board's bank from its table: designs, weights and Y0, in an arena that is reset for every build.
 template <class T>
@@ -136,11 +142,12 @@ void BM_BoardBankBuild(benchmark::State& state) {
     state.SkipWithError("make_board_standin failed");
     return;
   }
+  const std::vector<pm::ModeRole> role = roles(state, d.modes);
   pm::HeapArena arena(pm::ModalBank<T>::required_bytes(d.modes, d.ports()));
   for (auto _ : state) {
     arena.reset();
     pm::ModalBank<T> bank;
-    if (pm::init_board_bank(bank, arena, d, 48000.0) != pm::Status::ok) {
+    if (pm::init_board_bank(bank, arena, d, 48000.0, role) != pm::Status::ok) {
       state.SkipWithError("init_board_bank failed");
       return;
     }
@@ -148,7 +155,7 @@ void BM_BoardBankBuild(benchmark::State& state) {
   }
   state.counters["modes"] = static_cast<double>(d.modes);
 }
-BENCHMARK(BM_BoardBankBuild<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_BoardBankBuild<pm::sample_t>)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMillisecond);
 
 // The two-axis bridge on the same table, without the high-band elements that stand for the modes above a
 // table that ends at 1.5 kHz: they are few, and a table to 0.45 fs has none.
@@ -161,7 +168,9 @@ void BM_BridgeBuild(benchmark::State& state) {
     state.SkipWithError("StandinBoard::init failed");
     return;
   }
-  const pm::BoardDescription d = board.description();
+  pm::BoardDescription d = board.description();
+  const std::vector<pm::ModeRole> role = roles(state, d.modes);
+  d.role = role;
   pm::HeapArena arena(pm::TwoAxisBridge<T>::required_bytes(d));
   for (auto _ : state) {
     arena.reset();
@@ -174,7 +183,7 @@ void BM_BridgeBuild(benchmark::State& state) {
   }
   state.counters["modes"] = static_cast<double>(d.modes);
 }
-BENCHMARK(BM_BridgeBuild<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_BridgeBuild<pm::sample_t>)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMillisecond);
 
 template <class T>
 void BM_BoardBank(benchmark::State& state) {

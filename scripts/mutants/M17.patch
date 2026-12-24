@@ -1,6 +1,6 @@
 --- a/core/include/pm/resonators/modal_bank.hpp
 +++ b/core/include/pm/resonators/modal_bank.hpp
-@@ -1951,6 +1951,17 @@
+@@ -1954,6 +1954,17 @@
    void dot_ports(const T* PM_RESTRICT x, int a0, int a1, double* out) const noexcept PM_NONBLOCKING {
      constexpr int kBlock = kernels::kDotBlockPorts;
      const auto N = static_cast<std::size_t>(n_);
