@@ -4,8 +4,8 @@
 // merge. One iteration = one sample; the jobs run whole control periods (32 samples) from a tick, as
 // KeepRunningBatch(32) counts them, so the time per iteration is a sample's either way.
 //
-//   BM_JobTypical/o/m: the typical scene (T21's DampedStrings: the piano's 468 strings in one layout on
-//     a 32-row, 300-mode board, 308 dashpots engaged; BM_DamperTypical/0's cluster);
+//   BM_JobTypical/o/m: the typical scene (T21's DampedStrings: the piano's 472 strings in one layout on
+//     a 32-row, 300-mode board, 312 dashpots engaged; BM_DamperTypical/0's cluster);
 //   BM_JobWired/o/m: the wired scene's cluster (T21's PianoScaleWired: 460 strings on the board
 //     stand-in's two-axis bridge with its 32 high-band elements; BM_PianoScaleTwoAxisWired/230/48/1's
 //     cluster, without its FDN tail and mics, which an assembly's hooks would run).

@@ -13,9 +13,10 @@
 """A scene's piano: its JSON made a ``pmcore.PianoSpec``, and its MIDI rendered.
 
 The scene describes the instrument in the words of ADR-0002 (a pedal's bite, a case's level in
-decibels); the engine takes a ``PianoSpec``. :func:`build_piano_spec` starts from the placeholder
-grand at the render's sample rate, ``pmcore.default_piano_spec``, and writes every field of the
-resolved scene (``piano_scene.piano_config``) over it, so the default scene is the default piano.
+decibels); the engine takes a ``PianoSpec``. :func:`build_piano_spec` starts from the piano the
+scene names, ``pmcore.default_piano_spec`` of its model at the render's sample rate, and writes
+every field of the resolved scene (``piano_scene.piano_config``) over it, so the default scene is
+the default piano.
 
 :func:`render_piano` then plays the events through ``Piano.render`` in stretches of
 :data:`STRETCH_S`, each event at its sample. The length of a stretch changes no sample of the
@@ -152,14 +153,14 @@ def _why(error: Exception) -> str:
 
 
 def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
-    """The ``pmcore.PianoSpec`` of a scene's piano assembly at sample rate fs [Hz]: the default
-    grand with every field of the scene written over it. Raises SceneError for a field the scene's
-    rules refuse or an override that is no field of a string or a hammer. Whether the engine can
-    build it is ``pmcore.Piano``'s to say."""
+    """The ``pmcore.PianoSpec`` of a scene's piano assembly at sample rate fs [Hz]: the piano of
+    its model with every field of the scene written over it. Raises SceneError for a field the
+    scene's rules refuse or an override that is no field of a string or a hammer. Whether the engine
+    can build it is ``pmcore.Piano``'s to say."""
     import pmcore
 
     cfg = piano_config(assembly)
-    spec = pmcore.default_piano_spec(float(fs))
+    spec = pmcore.default_piano_spec(float(fs), getattr(pmcore.PianoModel, cfg["model"]))
     _set_keys(spec, cfg["keys"])
     spec.set_board_keys()  # the bridges where the strings now end
 

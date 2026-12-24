@@ -5,9 +5,9 @@
 // ENFORCED:  test: test_piano.cpp's "the strings of a unison are all a little different".
 // SEE:       unison_table.hpp.
 //
-// The offsets of F1 to F#2 for two strings, of G2 to C8 for three, and the stiffness of every string that the
-// default piano has are those of the recording that was chosen by ear on 2026-12-23. The rest was drawn later
-// by the same rule and has not been listened to.
+// The offsets of F1 to E2 for two strings and of G2 to C8 for three, and the stiffness of those strings, are
+// those of the recording that was chosen by ear on 2026-12-23. The rest was drawn later by the same rule and
+// has not been listened to, F2's and F#2's third strings among it: those keys had two when it was made.
 
 #include <algorithm>
 

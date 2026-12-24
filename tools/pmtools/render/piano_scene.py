@@ -229,8 +229,8 @@ UNISON_TABLE = "table"
 
 @dataclass(frozen=True)
 class Unison(Field):
-    """Strings per key for every key: "table" (the piano table's 1-3: 1 below F1, 2 below
-    G2, 3 above) or one count, 1-3."""
+    """Strings per key for every key: "table" (the model's 1-3, for grand_211 1 below F1, 2 below
+    F2, 3 above) or one count, 1-3."""
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -406,7 +406,8 @@ PLATE = Block(
 
 BRIDGES = Block(
     {
-        "first_treble_note": Integer(43, NOTE_RANGE[0] + 2, NOTE_RANGE[1] - 1),
+        # No default: the model's own, where its wound strings end (41, F2, for grand_211).
+        "first_treble_note": Integer(None, NOTE_RANGE[0] + 2, NOTE_RANGE[1] - 1),
         "bass_segments": Integer(6, 1, MAX_SEGMENTS - 1),
         "treble_segments": Integer(10, 1, MAX_SEGMENTS - 1),
         "margin_m": Number(0.15, minimum=0),
@@ -544,8 +545,13 @@ FDN = Block(
 
 SLEEP = Block({"enabled": Boolean(True)})
 
+# The pianos whose strings and hammers the engine has (pmcore.PianoModel's names). Every other field
+# of a scene is written over the one that it names.
+MODELS = ("grand_211",)
+
 PIANO = Block(
     {
+        "model": Choice("grand_211", MODELS),
         "precision": Choice("double", ("float", "double")),
         "output_gain_db": _level(0.0),
         "keys": KEYS,
