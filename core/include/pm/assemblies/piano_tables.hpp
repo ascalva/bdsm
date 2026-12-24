@@ -43,7 +43,10 @@
 // C4 0.1 and 0.5; no key is more than 0.2 and 1.0 cents sharp. test_string_key pins A0 and C4.
 // Tuning the sounding key, or compensating for the bridge, is left to M4 and M10.
 //
-// Felt is given by its exponent and its force at 1 mm compression (ADR-0001 9.9).
+// Felt is given by its exponent and its force at 1 mm compression (ADR-0001 9.9). The table has the whole
+// hammer's force; a key's strings lie side by side under one felt and share it, so that a contact between the
+// hammer and one string has the table's force over the number of the key's strings (HammerSpec's
+// felt_force_1mm_n is that of one contact).
 //
 // C8's fundamental (about 4.19 kHz) must lie below 0.45 fs, so every key builds only
 // above fs = 9.31 kHz; below that the top keys' StringKey::init is invalid_argument.

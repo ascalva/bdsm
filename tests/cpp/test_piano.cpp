@@ -191,7 +191,7 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
     CHECK(spec->board.bridges.key_length_m[k] == ks.strings[0].length_m);
     CHECK(spec->board.bridges.key_strings[k] == ks.unison);
   }
-  if (fs == 48000.0) CHECK(substepped == 36);  // it was 48 on ADR-0002 6.7's board and strings
+  if (fs == 48000.0) CHECK(substepped == 41);  // it was 48 on ADR-0002 6.7's board and strings
   // Above the board's modes the piano and a key by itself have the same elements (ADR-0002 5.3).
   const pm::BridgeKeySpec alone = pm::default_bridge_key(60, fs);
   for (const pm::HighBandRules& rules : {spec->high_band_rules, alone.high_band_rules}) {

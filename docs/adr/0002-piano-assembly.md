@@ -76,6 +76,13 @@ the work stops for review.
     notes, and above from Conklin's published curves. With 1/8 on every key, as it was, partials 8,
     16 and 24 of all 88 notes were missing. The felt is at most 1.5 times as wide as its place is far
     from the string's end, which narrows it from C#7 up (4.8 mm at C8).
+  - Amended 2026-12-24 (your decision): the hammers' felts follow one smooth curve for the
+    whole hammer, and a key's strings share its force: 50 N at 1 mm of compression at A0, 80 at C2, 100
+    at C3, 175 at C4, 350 at C5, 900 at C6, 2,500 at F#6, 5,000 at C7 and 15,000 at C8, straight lines in
+    the logarithm between them. They lose 0.8 s/m, not 0.1, and have an exponent of 2.5 at least
+    (ADR-0011, Q1, held against a recorded Steinway B and a recorded Yamaha C5). Before, every string got
+    the table's whole force, 40 N at A0 to 380 at C8, so that at F1, where a key gets its second string,
+    the hammer was twice as hard as its neighbor.
   - Amended 2026-12-23 (your decision: the strings of two real grands, a Steinway B first, then a
     concert grand with a soundboard of its own, ADR-0010): the strings are a Steinway B's, key by key.
     Their numbers, lengths, wires and copper are the maker's (M. Matthias, Steinway Service Manual,

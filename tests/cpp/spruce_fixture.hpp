@@ -95,7 +95,8 @@ inline double old_lerp(double a, double b, double t) noexcept { return pm::fmadd
 
   spec.hammer.mass_kg = old_lerp(a.hammer_mass_kg, b.hammer_mass_kg, t);
   spec.hammer.felt_alpha = old_lerp(a.felt_alpha, b.felt_alpha, t);
-  spec.hammer.felt_force_1mm_n = old_lerp(a.felt_force_1mm_n, b.felt_force_1mm_n, t);
+  spec.hammer.felt_force_1mm_n = old_lerp(a.felt_force_1mm_n, b.felt_force_1mm_n, t);  // on every string
+  spec.hammer.felt_lambda_s_m = 0.1;
   spec.hammer.strike_position = old_lerp(kStrikes[j].position, kStrikes[j + 1].position, u);
   spec.hammer.width_m = std::min(old_lerp(a.hammer_width_m, b.hammer_width_m, t),
                                  1.5 * spec.hammer.strike_position * s.length_m);
