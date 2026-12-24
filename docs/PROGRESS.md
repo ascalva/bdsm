@@ -675,6 +675,163 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### The piano's new data: a stiffer board, strings that lose by a physical law, uneven unisons, real felts, a grand's strike points — on `m3/piano-data` (PR #57)
+
+Six decisions of yours of 2026-12-23, built together so that every reference changes once. Commits: 90974cb, ADR-0006's
+loss law as an option of a string, and the least size of the network behind the board; 4127fc0, the dampers; 630ff98 and
+750a280, ADR-0004's question 9 (its own entry below); e3868ae, the data and the output level; and this entry.
+
+| What | Before | Now | Decided |
+| --- | --- | --- | --- |
+| The simplified board's plate | plain spruce: 227 modes below 1.5 kHz, 379 kg/s for those above | seven times as stiff at the same weight: 81 modes, 1,003 kg/s | ADR-0012, question 6 |
+| What a string loses by itself | two numbers per key, `b1` from 0.30 per second (A0) to 1.50 (C8) | ADR-0006's law: the air, the bending, the heat across the wire, the steel's defects, a winding's rubbing turns, and what holds the ends | by ear; ADR-0006, question 2 |
+| The strings of a unison | +1, 0 and -1 cent on every key, all equally stiff | offsets and stiffness of their own on every key, 1.5 cents apart on average | by ear; ADR-0002 1.1's note |
+| The dampers' felts | 15 mm, resisting the string's mean motion under them | 60 mm up to F#2, 48 to 34 mm above, resisting along their whole length | ADR-0002, question 3 |
+| Where the hammer strikes | 1/8 of the string on every key | about 1/8.5 in the bass, 1/8.2 at C3, 1/8.6 at C4, 1/10.6 at C6, 1/16 at C8; the felt at most 1.5 times as wide as its place is far from the end | from recorded single notes of a Steinway B (University of Iowa Musical Instrument Samples) and Conklin's curves |
+| How hard the bridge is to move above 1.5 kHz | a smooth plate's resistance, 1,003 kg/s on the new plate | three times that | from the same notes; ADR-0002 5.3's note |
+
+**The sweep on loud chords is gone.** The higher partials of loud chords had sounded like a flanger. It came from the
+unisons. With the same three offsets on every key, all partials of all notes have their dips at the same products of
+frequency and time since the strike, and the dips sweep down through the sound together, as a flanger's do. Measured
+on a loud chord of eight notes (`features.partial_swing`, 0.7 to 8 kHz): 5.2 dB rms of common swing with even unisons,
+0.9 with the uneven ones, about what partials have in common by chance, while each still beats by 4.8 dB by itself.
+The uneven offsets alone bring it to 1.9, the strings' own stiffness alone to 1.5; `test_piano_physics.py` holds all
+four. A scene's `keys.unison_detuning_cents` opens or closes the unisons, 1.5 by default, 0 to 3. It scales the
+offsets, not the wires: at 0 the strings of a key share their first partial, and the high ones still lie a little
+apart, as on a real piano.
+
+**The strings lose by a physical law,** chosen by ear, with the constants that two measured pianos ask for. The two old
+numbers look fitted to whole piano tones, whose decay holds the board's share already, and here the board took its
+share once more.
+With the board held still C4's first partial now takes 52 s to fall by 60 dB, not 14, its 10th 7 s, not 9, and C8's
+first 1.4 s, not 3.2: low partials ring longer, high ones and the top notes shorter. The constants: loss factors of
+1/20,000 for the steel, 3e-4 for its bending and 5e-5 for a winding, and 1e-8 m/N for what holds the ends. That share
+follows the string, since short, tight strings pull harder on their ends: 1/43,000 at C4, 1/3,600 at C8. In the version
+chosen by ear it was the same on every string, and from C6 up the notes then died half as fast as on the measured
+piano. A test holds the new term to the exact solution of a stiff string on a lossy support, within 1%. A scene that sets `b1` while
+the law is on is refused, since nothing would read it; `loss_law: false` gives the two numbers back.
+
+**No partial is missing on every note any more.** The hammer struck every string at exactly an eighth of its length, so
+partials 8, 16 and 24 of all 88 notes were missing, as on no piano. The strike points are now read, key by key, from the
+partials that are missing in recorded single notes of a grand (a Steinway B, University of Iowa Musical Instrument
+Samples), and above C6 from Conklin's published curves. Contacts get a little shorter (C4 at velocity 100: 1.94 to
+1.83 ms) and the treble has more of its high partials.
+
+**The highs last as long as in the recorded notes.** Beside them our partials above 1.6 kHz died away 1.2 to 1.4 times
+too fast. The strings alone come close to the real rate, so it was the board: above its modes it has the mobility of
+an endless smooth plate, and a grand's bridge gives way less. With three times the resistance they last as long as the
+recorded ones up to 9 kHz (ADR-0002 5.3 has the numbers). A loud note begins 1.3 to 1.7 dB softer above 1.5 kHz and is
+1.6 to 5 dB louder there after half a second. The full board carries its bridge in its modes and does not take this
+factor.
+
+**A damper stops every partial.** A felt lies at about an eighth of its string, where the 8th partial has a node: the
+string turns there and hardly lifts the felt. The old damper felt only the lift, and on 23 of the 69 damped keys a
+partial rang on for more than 10 seconds. Now the longest one below 4 kHz rings for 1.2 s. The second dashpot of your
+decision comes with ADR-0016's step (open question 32).
+
+**Projects keep about their level.** For the same playing the new data give more sound pressure at the microphones, the
+more so the longer the notes ring: single notes 2 LU louder, a chord under the pedal 3, T19's dense file 4.4, a cadence
+of `pedals` 4.6, the Prelude 6.5. So the output gain falls by 5 dB (`kPianoMicGainPerPa`, from 0.18 to 0.10 of full
+scale per pascal: 1 Pa is now -20 dBFS), and these pieces come out between 3 LU softer and 1.4 louder than before. The
+densest file peaks at 6.9 Pa, -3.2 dBFS, and no sample reaches the limiter. The knocks of the case and of the pedals do
+not come from the board. They are as loud in pascals as before, as they were when the board was chosen, and so 5 dB
+quieter in the output than they were.
+
+**The network behind the board has a least size.** A stiffer plate has fewer modes per hertz, 0.061 instead of 0.162,
+and the 32 delay lines that stand for the modes above 1.5 kHz share that number times the sample rate. Below 45.8 kHz
+that is too little for 32 different prime lengths: at 44.1 kHz the piano could not be built. So there are at least
+2,800 samples in all (minor; ADR-0002, row B21), and a test builds the piano at every usual rate.
+
+**C4's second stage comes later.** One string of C4 alone moves the stiffer board so little that its first stage takes
+11.3 s to fall by 60 dB (3.5 on ADR-0002's draft board). The slow one (49 s) starts about 40 dB below it and leads from
+about 10 s on. With the note's three strings the first takes 5.1 s and the slow one shows after 4 s. ADR-0002 9.2's test
+of the double decay looks for it at 12 to 18 s on this board (minor; a note at its item 1).
+
+**T9** gives -8.4 dB for the held string (within 40 asked), 26.4 for the damped one and 26.2 for its second partial (at
+least 20 for both). **The sub-step table** is measured again: 39 keys take sub-steps at 48 kHz (48 before). **C4's
+aftersound** agrees with the theory of its two directions to 0.01 dB (`test_wire.cpp`, 15 s after the blow).
+
+**The check** (one reviewer, who derived the dampers' weights, the loss law, the term for the ends and the comb anew
+and measured every quoted figure again). Right: all four, to rounding or within the percent that a first-order formula
+leaves; no damped partial below 4 kHz rings longer than 1.16 s; the network, the plate and the levels. Found, and mended:
+- *The chord's test could not tell* whether the offsets or the steel did the work; it holds each by itself now.
+- *A scene that turned the loss law off* gave all 88 keys the same two numbers. It is refused unless it names both.
+- *A damper described by hand* still had the old felt of 15 mm, and a felt was shortened to fit the first string of its
+  key, not the shortest.
+- *Texts:* some twenty figures and sentences older than the last data, among them what the term for the ends means (the
+  sum over both ends) and what a denser network does to the level (up to 2.6 dB at 16 kHz, under 0.1 at 44.1).
+
+**The second check** (another reviewer, on the last data: the strike points, the bridge above 1.5 kHz, and question 9
+together with them). The engine is right: the elements above the board's modes at three times the resistance; the
+strings' level at the bridge, by the bridge's rate in every assembly; what the aliasing comparison takes out for the
+lumped board; the strike points (the 17th partial is weak on 15 keys, every other one on 4 at most; before, the 8th,
+16th and 24th were missing on all 88). Two tests were behind the engine and are mended: the share of a damper's push
+that reaches the bridge within a step was counted without question 9's level (it is at most 6%, not 5), and the
+treble's decay was held to its estimate with the smooth plate's resistance only (now with the piano's too, within
+0.2%). A dozen sentences are corrected, among them ADR-0002 5.3 on what the higher resistance does to the sound.
+
+**Tests** (release preset, under the lock, on the last data): C++ 995 of 995, one skipped; Python 938 passed, 5 skipped,
+the slow ones included. New among them: the loss law against the exact stiff string on a lossy support, the unison table
+and the common swing of a chord's partials, the felts' weights and the longest damped partial, the treble's decay at
+the piano's resistance.
+
+**Benchmarks** (CPU time, medians of six rounds, before and after in turns under the lock, the Mac busy with light work;
+before is `main` with P2 and A7's second half):
+
+| | Before | After |
+| --- | --- | --- |
+| one key on the bridge (`BM_BridgeKey`), 48 samples | 189 us | 92 us |
+| the board's modes alone (227, now 81), a sample | 2.68 us | 1.10 us |
+| making the board | 242 us | 113 us |
+| the network, 128 samples | 13.2 us | 11.9 us |
+| the piano at rest on the serial step, 32 samples | 3.78 ms | 3.10 ms |
+| the same with eight keys ringing | 4.10 ms | 3.45 ms |
+| the same, every step audited | 15.0 ms | 16.3 ms |
+
+**Kept for comparisons.** The old board and strings are a test fixture (`tests/cpp/spruce_fixture.hpp`), since
+ADR-0002's tables and some cases that show a mechanism at a chosen key belong to them. A key by itself (`BridgeKey`,
+`StringKey`) keeps 0, +1 and -1 cent. The take `bach_heavy_board` is gone: it showed what a stiffer board would do,
+and the default is one now.
+
+**Still the same on every key,** and so more even than a piano is: the hammer's tilt (0.05) and its distance to each
+string of a unison. Neither sets a rate, so neither can make a sweep; they make neighboring notes more alike than they
+should be. They wait for the calibration.
+
+**Renders to listen to:** none yet on these data. The strings' lengths, wires and tensions are to become a real grand's
+next, so the nine takes are rendered once, after that, and you compare once. Until then `artifacts/m3/piano/` of the
+worktree `piano-88-keys-57670d` holds the takes of the old data.
+
+**Left for later.** The rows of `bench/baseline.json` that time the board or the bridge belong to the old plate with its
+227 modes; they are measured again with the next baseline. The field guide describes commit 328b571, before the piano.
+
+### A string's end at its level (ADR-0004's question 9) — on `m3/string-end-level`, into `m3/piano-data`
+
+A string gives its energy to the bridge through its end. The end's motion is known once a sample, and that made every
+partial's loss to the bridge too small, more so the higher it is: by 6% at 6.6 kHz and 28% at 15 kHz, at 48 kHz. ADR-0004's
+question 9 (approved 2026-12-07) takes the error back with one factor per partial, x / sin x with x = pi f / fs, on the
+weight with which the partial works on the end. It is in now, for the piano and for the single keys
+(`bridge_end_level`, `string_modes.hpp`). The highest partials of the treble die away faster by that much, as far as the
+bridge is what takes their energy. It costs nothing while playing.
+
+*Made exact on the way* (decided 2026-12-23 under the owner's permission of that day): the rate in x is the bridge's, also
+for a key in small steps.
+
+| Loss of a C7 string to a bridge that is a plain resistance, over what the string's equations say | 2.1 kHz | 6.6 kHz | 15 kHz |
+| --- | --- | --- | --- |
+| before, at 48 kHz, one step a sample and four | 0.994 | 0.940 | 0.718 |
+| now, the same | 1.00001 | 1.00000 | 0.99999 |
+
+**Tests:** `test_string_key.cpp`, "a string gives its bridge what the string's equations say, in small steps too" (44.1, 48
+and 96 kHz; bounds 1e-4). The force that a blow sends to a bridge that holds still comes nearer to the string's as well
+(0.20% of its rms off at C4, before 0.26%; C8 4.7% and 5.8%). Beyond 0.36 of the rate, 16 kHz at 44.1 kHz, the factor stays
+as it is there: at 8 kHz the top keys, with one or two partials, would be left without mass at their end.
+
+**What it changes elsewhere:** the solver's passes for keys in small steps converge a little more slowly. Blows of 1 to 7 m/s
+need four solves at most, as before. Of six keys thrown at one stretch of bridge at 20 to 100 m/s, a test's scene, 5 of
+160,000 steps now miss the last pass's 1e-9 of the force, by up to 5.8 times. T3 allows one in 10,000 there, by less than
+ten times (ADR-0002 9.4, approved under the owner's permission of 2026-12-23 for minor changes), until ADR-0016's step, which
+has no passes. The sub-step table and three of its numbers (`test_substep.py`) are taken again with the piano's new data.
+
 ### A7, second half: DESIGN.md's T3, T6, T7 and T9 on the whole piano (ADR-0002 8.4, 9.6) — on `m3/a7-tests` (PR #41)
 
 The acceptance tests that one key passes, asked again of the instrument, and T9, which needs two keys. (T5, no
@@ -12484,13 +12641,17 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       `m3/a7-tests` (PR #41).
     - **T9's damped half, decided 2026-12-23** (A7's second entry, under M3, above): C3's second partial is asked for
       20 dB, not 30, which belonged to a faster damper than the approved table's.
-32. **A partial that no damper stops (open, 2026-12-23).** A damper's felt lies at about an eighth of its string,
+32. **A partial that no damper stopped (decided 2026-12-23).** A damper's felt lies at about an eighth of its string,
     where the 8th partial has a node. Under the felt that partial does not lift the string, it only turns it about the
-    node. The engine's damper (ADR-0002, question 3) feels the string's mean motion under the felt, which is then
-    zero, so the partial rings on.
-    - **How much.** G1's 8th, 393 Hz, has a T60 of 10.5 s under its damper, where the 7th stops in 0.4 s and the 9th
-      in 0.5; 23 of the 69 damped keys have a partial below 4 kHz that rings longer than 10 s (computed for strings
-      with both ends held still). It is quiet, since the hammer strikes near the same node: on the piano G1's 8th is
+    node. The engine's damper (ADR-0002, question 3) felt the string's mean motion under the felt, which is then
+    zero, so the partial rang on.
+    - **Decided** (your words: "i approve the remaining questions you had, felt included"): felts as long as real ones,
+      with one dashpot and the other weights now, and two dashpots on each string with ADR-0016's step. The first half
+      is built (its entry under M3, above): no partial below 4 kHz of a damped string rings longer than 1.2 s. What
+      follows is what the decision rested on, with the damper as it was.
+    - **How much.** G1's 8th, 393 Hz, had a T60 of 10.5 s under its damper, where the 7th stops in 0.4 s and the 9th
+      in 0.5; 23 of the 69 damped keys had a partial below 4 kHz that rang longer than 10 s (computed for strings
+      with both ends held still). It was quiet, since the hammer strikes near the same node: on the piano G1's 8th was
       58 dB below the note a quarter of a second after the key comes up, and in the take `pedals` 64 dB below the
       chord a second after the pedal does.
     - **A wider felt alone changes nothing:** the mean stays zero however wide it is (11.1 s at 60 mm).
@@ -12506,7 +12667,7 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       Both fit ADR-0016's draft if the signs of a few weights are chosen for it, which changes no decay of the first
       form and little in the second: its added partial then needs a weight of 1.4 at most for the first and 0.8 for
       the second, where it allows 1.5.
-    - **How long a felt is.** The table's 15 mm is a placeholder. Felts sold for grands are wedges of 25 to 30 mm for
+    - **How long a felt is.** The table's 15 mm was a placeholder. Felts sold for grands are wedges of 25 to 30 mm for
       the bass and pads of 24 to 17 mm above it (Howard Piano Industries' sets S-1596-1/2 and S-1596, Vanda King's
       1597). By the numbers in the sets each damper has two in line (60 wedges for a bass of about 30 notes), which no
       page says in words. With the turning and one such felt no partial below 4 kHz rings longer than 2.6 s, with two
@@ -12518,9 +12679,6 @@ below. Question 1 was answered on 2026-12-23 (ADR-0013).
       27 instead of 17 to 24.
     - **T9** hardly moves: at most 24.3 dB between C3 damped and held instead of 23.4, and 24.2 instead of 23.9 for
       its partial 2.
-    - **To decide,** since both the form and the felts' length change what you approved with question 3. Recommended:
-      two dashpots and felts of real length, built after ADR-0016 is answered, and until then the other weights with
-      the same felts, which are data only. The damper can also stay as it is until the calibration of M10.
 
 ---
 

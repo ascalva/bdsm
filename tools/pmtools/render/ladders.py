@@ -38,16 +38,16 @@ def take(
     fs: int,
     hq: bool = False,
     substeps: int = 0,
-    hammer_width_m: float | None = None,
+    hammer: dict[str, float] | None = None,
 ) -> tuple[np.ndarray, dict]:
     """One strike of a single-string key. substeps: the hammer contact's sub-steps per sample
-    (ADR-0002 section 6; 0 the host rate). hammer_width_m: overrides the table's hammer width
-    (0: the point contact of M2)."""
+    (ADR-0002 section 6; 0 the host rate). hammer: overrides of the table's HammerSpec fields, as
+    a scene's hammer (width_m 0: the point contact of M2)."""
     assembly: dict = {"type": "string_key", "note": note, "unison": 1}
     if substeps:
         assembly["substeps"] = substeps
-    if hammer_width_m is not None:
-        assembly["hammer"] = {"width_m": hammer_width_m}
+    if hammer is not None:
+        assembly["hammer"] = dict(hammer)
     scene = {
         "schema": "pm-scene/1",
         "name": f"note{note}_v{velocity}",
@@ -73,26 +73,43 @@ def concatenate(takes: list[np.ndarray], fs: int, fade_s: float = 0.05) -> np.nd
 BANDS_HZ = (250, 500, 1000, 2000, 4000, 8000, 12000, 16000)
 
 
+def lumped_board_level(freq_hz: np.ndarray, fs: float) -> np.ndarray:
+    """How much too large the lumped board's velocity comes out for the force on it: x / sin x,
+    x = pi freq_hz / fs, with fs [Hz] the rate at which the board is stepped.
+
+    Far above its resonance the board is a mass, and the trapezoidal rule takes the acceleration of
+    a sine for sin x / x of what it is: 1.1 dB at 13 kHz and 48 kHz, 0.3 at 96. The strings' push on
+    the board used to be too small by the same factor, so the two cancelled. Since 2026-12-23 the
+    push is right (ADR-0004's question 9), and the board's own share is left."""
+    x = np.pi * np.maximum(np.asarray(freq_hz, dtype=float), 1e-9) / fs
+    return x / np.sin(x)
+
+
 def aliasing_comparison(
     note: int,
     velocity: int,
     fs: int,
     seconds: float = 0.5,
     substeps: int = 0,
-    hammer_width_m: float | None = None,
+    hammer: dict[str, float] | None = None,
 ) -> dict:
     """Render at fs and at 2 fs (decimated): how much does the contact discretization move
-    the result? Band levels (Welch) are the meaningful measure; the waveform difference
-    also counts tiny coupled-frequency phase drift. substeps: the fs render's sub-steps
-    (ADR-0002 section 6; the 2 fs render stays at its own rate); hammer_width_m as take()."""
+    the result? Band levels (Welch) are the meaningful measure, once the lumped board's own
+    error at each rate is taken out (lumped_board_level); the waveform difference holds that
+    error and also counts tiny coupled-frequency phase drift. substeps: the fs render's sub-steps
+    (ADR-0002 section 6; the 2 fs render stays at its own rate); hammer as take()."""
     from scipy import signal
 
-    x1, t1 = take(note, velocity, seconds, fs, substeps=substeps, hammer_width_m=hammer_width_m)
-    x2, t2 = take(note, velocity, seconds, fs, hq=True, hammer_width_m=hammer_width_m)
+    x1, t1 = take(note, velocity, seconds, fs, substeps=substeps, hammer=hammer)
+    x2, t2 = take(note, velocity, seconds, fs, hq=True, hammer=hammer)
     n = min(len(x1), len(x2))
     x1, x2 = x1[:n], x2[:n]
     f, p1 = signal.welch(x1, fs=fs, nperseg=4096)
     _, p2 = signal.welch(x2, fs=fs, nperseg=4096)
+    inside = f < BANDS_HZ[-1]  # the factor grows without bound toward fs
+    p1, p2, f = p1[inside], p2[inside], f[inside]
+    p1 = p1 / lumped_board_level(f, fs) ** 2
+    p2 = p2 / lumped_board_level(f, 2 * fs) ** 2
     bands = {}
     for lo, hi in itertools.pairwise(BANDS_HZ):
         b = (f >= lo) & (f < hi)

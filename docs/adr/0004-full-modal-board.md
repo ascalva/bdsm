@@ -3272,6 +3272,16 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      sibling of `warp_compensate_port` for the beta port) and its tests; Q6's gate then runs
      against the continuous prediction too.
    - **Answer (2026-12-07):** approved. DESIGN.md L221 took its sentence at acceptance.
+   - **Made exact 2026-12-23** (approved under the owner's permission of that day). The $f_s$ in
+     $x_n = \pi f_n/f_s$ is the rate at which the *bridge* is stepped, also for a key in small steps,
+     whose strings run at $Kf_s$. The factor takes back an error of the end's motion, which is known
+     once a sample of the bridge and is a straight line between two of them, whatever steps the
+     string takes. Measured on a C7 string at 44.1, 48 and 96 kHz: without the factor the loss to the
+     bridge is $(\sin x/x)^2$ of the string's own equations', with $x$ at the bridge's rate, for
+     $K = 0$ and $K = 4$ alike, and with it the loss is right, each within $2\cdot10^{-5}$
+     (`tests/cpp/test_string_key.cpp`). With the strings' own rate most of the treble, which runs in
+     small steps, would have kept today's error. Built the same day (`bridge_end_level` in
+     `string_modes.hpp`, for every key and for the piano).
 
 10. **The board's side of the string-board coupling: its port and mic weights.**
     - Proposal: at plan time each board mode's port weights are scaled by $1/\cos x_n$ and its

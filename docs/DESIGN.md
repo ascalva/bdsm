@@ -211,7 +211,7 @@ The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, 
 
 - Loss per mode: the sum of air drag, bending, thermoelastic, dislocation and winding losses and what the string's ends take, which grows with T0 / L (ADR-0006 section 3), from the string's geometry, its tension and four constants, calibrated at M10.
 - Two polarizations per string. Vertical couples to the bridge strongly and decays fast; horizontal couples through its own port at the string's landing point (the bridge cap's motion in the board's plane, across the strings), which the bridge's rocking on the board ties to the board's modes, and decays slowly (ADR-0002, section 4). Hammer force goes 95% vertical, 5% horizontal (user control). Result: the double decay.
-- Unison detuning 0-3 cents (user control). With bridge coupling this gives beating and the two-stage decay.
+- Unison detuning 0-3 cents (user control). With bridge coupling this gives beating and the two-stage decay. Every key's strings have offsets of their own, some 1.5 cents apart, and each string its own stiffness, about 1.5% rms from its neighbors' (decided 2026-12-23): the same unison on every key would make all partials beat together, which sounds like a flanger.
 - Modes: every partial below min(16 kHz, 0.45 fs), and one more per polarization that dies within 2 ms and keeps a touch in its string (ADR-0016). About 23.5k string modes in total (234 strings, two polarizations each). A plan may set a lower number for live playing (off by default).
 - Controls: **Tension** (pitch follows the rod's law; B falls as 1/T), **Stiffness** (B only, pitch held), length, material (steel, copper-wound, gut, nylon, fantasy), per-register scaling.
 - Partials along the string below 12 kHz, the first one up to 18 kHz (3/8 fs if that is less), 840 on A0 to D6, with losses of their own (ADR-0009). They make phantom partials and the wave that reaches the bridge first.
@@ -219,14 +219,14 @@ The engine uses the frequencies of the string as a thin rod: hinged Timoshenko, 
 **Hammer**
 
 - Mass from a per-key hammer-weight table (about 11 g in the bass to 4-5 g in the treble; refined in calibration) plus Hunt-Crossley felt: exponent 2.2-3.5, stiffness rising toward the treble.
-- Strike position per key, about 1/8 of L by default, with a user offset.
+- Strike position per key, with a user offset. By default about 1/8.5 of L in the bass, 1/8.6 at C4, and nearer the end in the treble, to 1/16 at C8 (decided 2026-12-23: at exactly 1/8 on every key, partials 8, 16 and 24 of every note are missing).
 - Velocity to hammer speed: v = v\_min (v\_max / v\_min)^(vel / 127), default 0.5-6 m/s, user touch curve, CC88 high-resolution velocity.
 - The hammer stays in contact until it rebounds by itself; there is no fixed pulse shape.
 - Una corda (CC67): the hammer misses one string of each pair or triple and strikes a softer felt region (lower k).
 
 **Dampers and pedals**
 
-- A damper is a physical felt dashpot on the string (ADR-0002, question 3): e\_d = -c f\_d on an interior port whose weights are the string's mode shapes averaged over the felt's span, folded into the string's relation. Engaging it changes its string alone; the bridge's matrix stays (ADR-0016). The port's weights are compensated for the bilinear rule's frequency warping, so every partial keeps its physical decay. Its strength c comes from the damper table; engagement ramps in over 30-100 ms on key release (release velocity sets the ramp) and changes at control ticks, and the lift at note-on lands on the note-on sample. Modes with a node near the felt ring on briefly, as on a real piano. Physical dampers on every damped key, whatever they cost (decided 2026-12-06): no per-mode-loss approximation.
+- A damper is a physical felt dashpot on the string (ADR-0002, question 3): e\_d = -c f\_d on an interior port whose weights are the root mean squares of the string's mode shapes over a felt as long as a real one (decided 2026-12-23; two dashpots, one for the shapes' mean and one for what it leaves, once ADR-0016 is built), folded into the string's relation. Engaging it changes its string alone; the bridge's matrix stays (ADR-0016). The port's weights are compensated for the bilinear rule's frequency warping, so every partial keeps its physical decay. Its strength c comes from the damper table; engagement ramps in over 30-100 ms on key release (release velocity sets the ramp) and changes at control ticks, and the lift at note-on lands on the note-on sample. Modes with a node near the felt ring on briefly, as on a real piano. Physical dampers on every damped key, whatever they cost (decided 2026-12-06): no per-mode-loss approximation.
 - No dampers above about F6 (top 19 keys); per-model table.
 - Sustain (CC64) is continuous: half-pedal scales the dampers' engagement with an adjustable bite point and width.
 - Sostenuto (CC66) catches every damper lifted at least halfway when it is pressed, as a real sostenuto rod does; holding only the dampers of keys down is an option.

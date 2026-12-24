@@ -111,9 +111,9 @@
 // its characteristic polynomial, for the tests.
 //
 // Not here: the update itself and its energy balance (modal_bank.hpp); the anchors per mode role
-// (ADR-0005; built so far: the resonance anchor's factor on the dampers' ports, warp_compensate_port in
-// string_modes.hpp); each table's choice of design (string_modes.hpp, board_standin.hpp, bridge.hpp,
-// case_bank.cpp, string_key.hpp).
+// (ADR-0005; built so far: the resonance anchor's factor on the dampers' ports and on the strings' coupling
+// to the bridge, warp_compensate_port and bridge_end_level in string_modes.hpp); each table's choice of
+// design (string_modes.hpp, board_standin.hpp, bridge.hpp, case_bank.cpp, string_key.hpp).
 
 #include "pm/config.hpp"
 

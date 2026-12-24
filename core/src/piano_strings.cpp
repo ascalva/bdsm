@@ -2,8 +2,9 @@
 // OBJECT:    piano_strings.hpp's functions but configure_piano_string (a template): the rows' storage, the
 //            checks, and the stiff string's numbers written into a row.
 // INVARIANT: PianoStringTable::init carves exactly required_bytes(); make_piano_string writes the expressions
-//            configure_string_modes, configure_cb_string and set_span_port evaluate, operation for operation,
-//            so a string built from the row has their bits; nothing here allocates but init, from the arena.
+//            configure_string_modes, configure_cb_string, set_span_port and (for the damper)
+//            set_loss_span_port evaluate, operation for operation, so a string built from the row has their
+//            bits; nothing here allocates but init, from the arena.
 // ENFORCED:  test: test_piano.cpp's "a string built from its table row is the formulas' string, bit for bit"
 //            and "a string row that is not a string is refused".
 // SEE:       piano_strings.hpp (what each number is); string_modes.hpp (the formulas).
@@ -129,9 +130,12 @@ void make_piano_string(const StringKeySpec& key, int unison, int polarization, d
   const double mu = string_mu(s);
   const double length = s.length_m;
   const double m_n = 0.5 * mu * length;
-  // Half of each felt's width as a fraction of the string: the span the shapes are averaged over.
+  // Half of each felt's length as a fraction of the string: a hammer pushes where the string moves on average
+  // over it, a damper takes energy wherever it moves (string_modes.hpp has both weights).
   const double hammer_h = 0.5 * key.hammer.width_m / length;
   const double damper_h = 0.5 * key.damper.width_m / length;
+  const SpanSigns signs =
+      key.damper.has_damper ? span_rms_signs(s, key.damper.position, damper_h) : SpanSigns{};
   for (int k = 0; k < row.modes(); ++k) {
     const auto i = static_cast<std::size_t>(k);
     const int n = k + 1;
@@ -142,7 +146,8 @@ void make_piano_string(const StringKeySpec& key, int unison, int polarization, d
     const double sign = (n % 2 == 1) ? 1.0 : -1.0;
     row.boundary_kg[i] = mu * length * sign / (n * std::numbers::pi);
     row.hammer[i] = span_averaged_weight(n, key.hammer.strike_position, hammer_h);
-    row.damper[i] = key.damper.has_damper ? span_averaged_weight(n, key.damper.position, damper_h) : 0.0;
+    row.damper[i] =
+        key.damper.has_damper ? signs.of(n) * span_rms_weight(n, key.damper.position, damper_h) : 0.0;
     row.pickup[i] = std::sin(n * std::numbers::pi * key.pickup_position);
   }
   row.boundary_mass_kg = mu * length / 3.0;
