@@ -50,10 +50,10 @@
 // e(K), K = 1 to 8: the worst octave band level difference between an ff strike at K and the same
 // strike at K = 16 at that host rate, which isolates the contact's error from the board's. A key
 // takes the least K with e(K) <= e_tol (1 dB), fixed per plan. As the generated table stood on
-// 2026-12-19: at 48 kHz, 48 keys from G2 up, 37 of them at K = 2 (their worst band 1.05-2.8 dB off at
-// the host rate, median 1.7 dB), D7 to G#7 at K = 3, A7, A#7 and C8 at K = 4, B7 at K = 5; at 96 kHz,
-// 11 keys from D7 up. K = 16 is the table's reference, so a group takes K up to kMaxSteps = 16. K = 1 is
-// legal too: ADR-0001's step in other variables, which the tests compare against.
+// 2026-12-23: at 48 kHz, 39 keys from F#3 up, 32 of them at K = 2 (their worst band 1.02 to 2.99 dB off at
+// the host rate, median 1.5 dB), E7 and F7 at K = 3, F#7 at K = 4, A7, B7 and C8 at K = 5, G#7 at K = 6; at
+// 96 kHz, 8 keys from A#6 up. K = 16 is the table's reference, so a group takes K up to kMaxSteps = 16. K = 1
+// is legal too: ADR-0001's step in other variables, which the tests compare against.
 //
 // The split (ADR-0002 6.2). The fast side is the group's fast cluster, an ordinary Cluster at K fs:
 // the hammer (a rigid body: one mode with no stiffness and no damping), the strings as unattached
@@ -337,7 +337,7 @@ struct SubstepString {
 
   // -- The quiet path (cluster_quiet.hpp) -------------------------------------------------------------------
   // What a quiet host step reads and writes of the string stands together, from here to pj: its key is one of
-  // some fifty, each visited once a step from the second-level cache.
+  // some forty, each visited once a step from the second-level cache.
   int cport = 0;  ///< the interior port its contacts are on (0 if it has none)
   int twin = -1;  ///< the group string whose tables are its own, bit for bit (its other plane), or -1
   /// Its tables in blocks (QuietHead, then substep_quiet.hpp's), or its twin's; nullptr: it has none, and its

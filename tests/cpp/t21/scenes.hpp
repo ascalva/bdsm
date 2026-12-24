@@ -751,8 +751,9 @@ enum class TypicalVariant : std::uint8_t {
   return out;
 }
 
-/// large_bank's board: 3,433 modes, as many as the board stand-in's plate has up to 0.45 fs at 48 kHz
-/// (ADR-0004's full modal board), here make_damper_board's synthetic ones, 50 to 17,210 Hz.
+/// large_bank's board: 3,433 modes, as many as the board stand-in's plate of plain spruce had up to 0.45 fs
+/// at 48 kHz (ADR-0004's full modal board; today's stiffer one has 1,283), here make_damper_board's synthetic
+/// ones, 50 to 17,210 Hz.
 inline constexpr int kLargeBoardModes = 3433;
 
 /// The board's split of a typical scene: typical_ranges' 4 x 4, typical_split_banks' 3 x 5 (its ranges beside
@@ -904,12 +905,12 @@ class TypicalScene final : public Scene<T> {
 // ---- 3: wired and its row-ordered variant ----------------------------------------------------------
 
 /// bench_core's wired scene (BM_PianoScaleTwoAxisWired/230/48/1, PianoScaleWired): 230 synthetic
-/// strings x 2 polarizations at a 48-mode cap (14,093 modes with the board's 227) on the board
+/// strings x 2 polarizations at a 48-mode cap (13,947 modes with the board's 81) on the board
 /// stand-in's two-axis bridge with its 32 high-band elements, the 32-line FDN tail and the two mics,
 /// every string's first mode at velocity 1e-3. A sample: the cluster's step, the elements' drive
 /// into the FDN, its step, the mics' radiation. Quick 4,800, TSan 256, full 24,000; no events.
 /// wired_rows: the same strings sorted by host row (the vertical rows', then the horizontal ones').
-/// wired_ranges: wired with its board split 5 x 7 for the job path, uneven in modes (227) and ports, so
+/// wired_ranges: wired with its board split 5 x 7 for the job path, uneven in modes (81) and ports, so
 /// that the elements' scatter runs inside every port range.
 template <class T>
 class WiredScene final : public Scene<T> {
@@ -1144,8 +1145,8 @@ class ProxyScene final : public Scene<T> {
 /// Four damped sub-stepped keys on one host, built on the Cluster API as test_substep_dampers.cpp
 /// builds its groups, on KeyChord's shape (the board stand-in's two-axis bridge with its high-band
 /// elements; each key's strings on its segment, each polarization on its own row, weight 1): MIDI
-/// 43, 60, 72 and 89 (G2-F6, the damped and sub-stepped set at 48 kHz, ADR-0003 4.6), each at the
-/// selection table's K, its hammer, strings (hammer, pickup and damper ports), contacts and fast
+/// 43, 60, 72 and 89 (G2-F6, the damped and sub-stepped set at 48 kHz of ADR-0003 4.6), each at two
+/// steps a sample, its hammer, strings (hammer, pickup and damper ports), contacts and fast
 /// cluster in its SubstepGroup, the table's damper on every string, one DamperDriver on the host
 /// (damper k: key k's strings). KeyChord refuses a damper; today only T4's random scenes have this.
 /// One cycle of 2,880 samples: key k lifted at once and struck at 24 k (velocity 80 + 10 k), so
@@ -1256,8 +1257,8 @@ class SharedKeysScene final : public Scene<T> {
       StringKeySpec& ks = spec_[k];
       ks = default_piano_key(kNotes[k], kSceneFs);
       ks.damper = default_piano_damper(kNotes[k]);
-      ks.substeps = substep_count(kNotes[k], kSceneFs);
-      if (ks.substeps < 2 || !ks.damper.has_damper) return false;
+      ks.substeps = 2;  // a number of the scene's: the table's moves with the board and the strings
+      if (!ks.damper.has_damper) return false;
       const int ns = 2 * ks.unison;
       hc.strings += ns;
       strings += ns;

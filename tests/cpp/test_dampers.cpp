@@ -21,6 +21,7 @@
 
 #include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/substep_table.hpp"
 #include "pm/control/control_layer.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -311,6 +312,7 @@ TEST_CASE("the dashpot is passive: Z' >= Z, g >= 0, and a run books its dissipat
     const int note = 21 + static_cast<int>(u(rng) * 69.0);
     KeyString k = key_string(note, 32);
     k.dk.position = 0.08 + 0.3 * u(rng);
+    k.dk.width_m = std::min(k.dk.width_m, 1.8 * k.dk.position * k.sp.length_m);  // inside the string
     pmtest::OwnedString<double> os(pm::string_mode_count(k.sp, kFs), 2, kFs);
     configure_key_string(os.str, k, 0.0);
     const double z0 = os.str.Z();
@@ -386,7 +388,7 @@ Roots continuous_roots(double m, double c, const std::vector<double>& w, const s
 }
 
 /// `compensate`: DamperKeySpec::compensate_warping (the default), the damper port's weights times
-/// sqrt(1 + (T Omega_n / 2)^2), Omega_n the mode's mapped frequency; else the plain span weights.
+/// sqrt(1 + (T Omega_n / 2)^2), Omega_n the mode's mapped frequency; else the felt's weights as they are.
 DecayErrors damped_decay(int note, int nmax, bool compensate) {
   KeyString k = key_string(note);
   k.dk.compensate_warping = compensate;
@@ -395,10 +397,11 @@ DecayErrors damped_decay(int note, int nmax, bool compensate) {
   const double T = 1.0 / kFs;
   const double m = 0.5 * pm::string_mu(k.sp) * k.sp.length_m;
   const double h = 0.5 * k.dk.width_m / k.sp.length_m;
+  const pm::SpanSigns signs = pm::span_rms_signs(k.sp, k.dk.position, h);
   std::vector<double> w(Nu), sig(Nu), om(Nu), c_exact(Nu), k_exact(Nu), c_map(Nu), k_map(Nu), w_port(Nu);
   for (std::size_t n = 0; n < Nu; ++n) {
     const int p = static_cast<int>(n) + 1;
-    w[n] = pm::span_averaged_weight(p, k.dk.position, h);
+    w[n] = signs.of(p) * pm::span_rms_weight(p, k.dk.position, h);
     sig[n] = pm::string_mode_decay(k.sp, p);
     om[n] = 2.0 * pmtest::kPi * pm::string_mode_freq(k.sp, p);
     c_exact[n] = 2.0 * m * sig[n];
@@ -525,9 +528,80 @@ TEST_CASE("the eigen solver finds known eigenvalues", "[dampers][A3][eig]") {
   }
 }
 
+TEST_CASE(
+    "the damper's weights: the root mean square over the felt, its signs, and what they leave of the "
+    "push that reaches the bridge",
+    "[dampers][weights]") {
+  // 1. The weight against its definition, by a midpoint rule over the felt: the root of the mean of the
+  //    shape's square, with the sign of its mean; the shape itself where the felt is a point.
+  for (const int n : {1, 2, 7, 8, 9, 40, 96}) {
+    for (const double x : {0.12, 0.125, 0.137}) {
+      for (const double h : {0.004, 0.015, 0.1}) {
+        constexpr int kN = 20000;
+        double mean = 0.0, square = 0.0;
+        for (int i = 0; i < kN; ++i) {
+          const double s = std::sin(n * pmtest::kPi * (x - h + (i + 0.5) * 2.0 * h / kN));
+          mean += s / kN;
+          square += s * s / kN;
+        }
+        const double w = pm::span_rms_weight(n, x, h);
+        INFO("partial " << n << ", x " << x << ", h " << h);
+        CHECK(std::fabs(std::fabs(w) - std::sqrt(square)) < 1e-7);
+        if (std::fabs(mean) > 1e-6) CHECK((w > 0.0) == (mean > 0.0));
+        CHECK(pm::span_rms_weight(n, x, 0.0) == std::sin(n * pmtest::kPi * x));
+      }
+    }
+  }
+  // 2. The partial with its node in the middle of the felt: no mean, however long the felt, but a weight.
+  CHECK(std::fabs(pm::span_averaged_weight(8, 0.125, 0.02)) < 1e-15);
+  CHECK(std::fabs(pm::span_rms_weight(8, 0.125, 0.02)) > 0.25);
+
+  // 3. The signs, on every damped key: turned where the felt turns the partial more than it lifts it and
+  //    nowhere else, a few at most, so that the push's share G at the bridge within a step is small at every
+  //    rate. Without them it is up to 16%. G is taken as the piano has it: a sub-stepped key's step is
+  //    its sub-step, and every partial pulls the bridge at its level (bridge_end_level, by the bridge's
+  //    rate).
+  for (const double fs : {44100.0, 48000.0, 88200.0, 96000.0}) {
+    std::vector<double> plain, chosen;
+    int most = 0;
+    for (int note = 21; note < 90; ++note) {
+      const pm::StringPhysics sp = pm::default_piano_key(note, fs).strings[0];
+      const pm::DamperKeySpec dk = pm::default_piano_damper(note);
+      const double step_fs = fs * pm::substep_count(note, fs);
+      const double h = 0.5 * dk.width_m / sp.length_m;
+      const pm::SpanSigns signs = pm::span_rms_signs(sp, dk.position, h);
+      most = std::max(most, signs.count);
+      double g0 = -dk.position, g1 = -dk.position;
+      for (int n = 1; n <= pm::string_mode_count(sp, fs); ++n) {
+        const double w = pm::span_rms_weight(n, dk.position, h),
+                     mean = pm::span_averaged_weight(n, dk.position, h);
+        if (signs.of(n) < 0.0) CHECK(std::fabs(mean) < 0.5 * std::fabs(w));
+        const double f = pm::string_mode_freq(sp, n);
+        const double u = 2.0 / (n * pmtest::kPi) * (n % 2 == 1 ? 1.0 : -1.0) *
+                         std::cos(pmtest::kPi * f / step_fs) * pm::bridge_end_level(f, fs);
+        g0 += w * u;
+        g1 += signs.of(n) * w * u;
+      }
+      plain.push_back(std::fabs(g0));
+      chosen.push_back(std::fabs(g1));
+    }
+    std::sort(plain.begin(), plain.end());
+    std::sort(chosen.begin(), chosen.end());
+    std::printf(
+        "[dampers] a felt's push at the bridge within a step, %.1f kHz: median %.2f%%, largest %.2f%% with "
+        "the signs chosen (at most %d turned), %.2f%% and %.2f%% without\n",
+        fs / 1000.0, 100.0 * chosen[34], 100.0 * chosen.back(), most, 100.0 * plain[34],
+        100.0 * plain.back());
+    CHECK(chosen[34] < 0.004);
+    CHECK(chosen.back() < 0.065);
+    CHECK(plain.back() > 0.1);
+    CHECK(most <= 3);
+  }
+}
+
 TEST_CASE("the table keys' damped decay against the exact complex eigenvalues", "[dampers][A3][decay]") {
   // ADR-0002 Q3's table rows. The implementation's poles are exactly the trapezoidal rule's on the
-  // pole-matched modes plus the dashpot (map_err). Against the exact damped string, the plain span
+  // pole-matched modes plus the dashpot (map_err). Against the exact damped string, the felt's plain
   // weights' errors are that rule's on the coupling: a loss that moves a pole at mapped frequency
   // Omega moves it in z as if scaled by 1 / (1 + (T Omega / 2)^2), which the pole-matched modes undo
   // for their own loss and nothing undoes for the dashpot's. So the upper partials of the treble,
@@ -551,20 +625,20 @@ TEST_CASE("the table keys' damped decay against the exact complex eigenvalues", 
     worst12_cents = std::max({worst12_cents, e.dash_cents, x.dash_cents});
     worst_map = std::max({worst_map, e.map_err, x.map_err});
     // The default (compensated) damper: partials 1-12 within 0.25% in T60, every partial within
-    // 1.5%, every pitch within 0.7 cent, and below the per-mode loss's errors on every key.
+    // 3%, every pitch within a cent, and below the per-mode loss's errors on every key.
     CHECK(x.dash_t60 < 0.0025);
-    CHECK(x.dash_t60_all < 0.015);
-    CHECK(x.dash_cents < 0.7);
-    CHECK(x.dash_cents_all < 0.7);
+    CHECK(x.dash_t60_all < 0.03);
+    CHECK(x.dash_cents < 1.0);
+    CHECK(x.dash_cents_all < 1.0);
     CHECK(x.dash_t60 < e.diag_t60);
     CHECK(x.dash_cents < e.diag_cents);
-    // The plain span weights: as accurate below C3 (partials 1-12 within 1%), far off above.
+    // The felt's weights as they are: as accurate below C3 (partials 1-12 within 1%), far off above.
     if (note < 48) CHECK(e.dash_t60 < 0.01);
   }
   std::printf("[decay] worst pitch error of partials 1-12: %.3f cent; worst |z - z_trap| %.2g\n",
               worst12_cents, worst_map);
   CHECK(worst_map < 1e-9);
-  CHECK(worst12_cents < 1.1);
+  CHECK(worst12_cents < 1.5);
 }
 
 // ------------------------------------------------------------------ staging rules (A2's open item)

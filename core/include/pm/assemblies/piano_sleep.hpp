@@ -99,6 +99,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 
 #include "pm/assemblies/bridge.hpp"
 #include "pm/config.hpp"
@@ -134,7 +135,7 @@ struct PianoLoudness {
 /// The bound a of the board's own sound at mic `mic` [Pa per sqrt(J)] (the overview, "The board"): at sample
 /// rate fs, for any system that stores at least the kinetic energy of board d's modes. Plan time, O(modes).
 [[nodiscard]] inline double board_loudness(const BoardDescription& d, int mic, double fs) noexcept {
-  const std::size_t n = static_cast<std::size_t>(d.modes);
+  const auto n = static_cast<std::size_t>(d.modes);
   const std::size_t row = static_cast<std::size_t>(mic) * n;
   double now = 0.0;   // sum of (A fs + R / 2)^2 / m: the weights of this step's velocities
   double last = 0.0;  // sum of (A fs - R / 2)^2 / m: of the last one's
@@ -144,7 +145,7 @@ struct PianoLoudness {
     now += (accel + half) * (accel + half) / d.mass_kg[i];
     last += (accel - half) * (accel - half) / d.mass_kg[i];
   }
-  return std::sqrt(2.0) * (std::sqrt(now) + std::sqrt(last));
+  return std::numbers::sqrt2 * (std::sqrt(now) + std::sqrt(last));
 }
 
 /// The most energy a network can come to hold for each joule it is driven with, 1 / (1 - g^2) (the overview,

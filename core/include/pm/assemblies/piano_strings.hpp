@@ -17,7 +17,8 @@
 //            builder, which reads the table).
 //
 // A string reaches the piano as numbers, not as formulas. Today those numbers come from the stiff string with
-// hinged ends (string_modes.hpp): f_n = n f0 sqrt(1 + B n^2), decays b1 + b2 omega_n^2, sines at the hammer.
+// hinged ends (string_modes.hpp): f_n = n f0 sqrt(1 + B n^2), decays by what the wire and the air take, sines
+// at the hammer.
 // Better strings will come from elsewhere: a scaled bass string whose winding stops short of its ends, a loss
 // law fitted to recordings, mode shapes from a finite-element run. They change the table, not the builder. So
 // the table holds what a Craig-Bampton string needs to be stepped (ADR-0001 3), and the formulas are one way
@@ -29,7 +30,8 @@
 //   decay_per_s[n]   sigma_n [1/s]: the partial's amplitude falls as exp(-sigma_n t)
 //   mass_kg[n]       m_n [kg]: the modal mass its shape is normalized to (mu L / 2 for a sine of height 1)
 //   hammer[n]        the shape where the hammer strikes, averaged over the felt's width
-//   damper[n]        the shape under the damper's felt, averaged over it
+//   damper[n]        the shape under the damper's felt, its root mean square over it: what the felt takes
+//                    from the partial, also where the string only turns under it (string_modes.hpp)
 //   pickup[n]        the shape at a pickup point, for tests that listen to the string
 //   boundary_kg[n]   M_qb,n [kg]: how the mode moves the bridge end by its own inertia
 //
@@ -41,8 +43,8 @@
 // Why the row holds no sample rate. The same string must sound the same at 44.1 and at 96 kHz, and at a fast
 // rate for a sub-stepped key. So what depends on the step is made when the string is built: the modes are
 // designed at the string's own rate (mode_design.hpp), the partials at or above 0.45 of the piano's sample
-// rate are left out (piano_string_modes), and the damper's weights are scaled for the trapezoidal rule
-// (warp_compensate_port).
+// rate are left out (piano_string_modes), and the weights at the damper and at the bridge are scaled for the
+// trapezoidal rule (warp_compensate_port; bridge_end_level, by the piano's rate).
 //
 // Order of use, all at plan time: PianoStringTable::required_bytes and init for a spec; make_piano_strings
 // (or a tool) fills it; Piano::init reads it. The piano keeps nothing of it: the table can go once the piano
@@ -141,9 +143,10 @@ class PianoStringTable {
 
 /// Fill `row` (its spans of the string's length) with the stiff string of unison string `unison` of `key`,
 /// polarization `polarization` (StringKey::polarized's physics: detuned by its tension), by
-/// string_modes.hpp's closed forms: the partials and their decays, sines averaged over the hammer's and the
-/// damper's felt, a point pickup, M_qb,n = mu L (-1)^(n+1) / (n pi), M_bb = mu L / 3, K_bb = T / L; and the
-/// damper's c from its table's T60 (damper_c_for_t60) times `damper_strength`. Plan time.
+/// string_modes.hpp's closed forms: the partials and their decays, sines averaged over the hammer's felt and
+/// their root mean squares over the damper's, a point pickup, M_qb,n = mu L (-1)^(n+1) / (n pi), M_bb =
+/// mu L / 3, K_bb = T / L; and the damper's c from its table's T60 (damper_c_for_t60) times
+/// `damper_strength`. Plan time.
 void make_piano_string(const StringKeySpec& key, int unison, int polarization, double damper_strength,
                        PianoString& row) noexcept;
 
@@ -174,14 +177,15 @@ struct PianoStringPorts {
 
 /// Make `str` (initialized: its modes at most the row's, its interior ports ports.count, its rate the rate it
 /// will be stepped at) the string of `row`: every mode pole-matched at the string's rate
-/// (design_resonant_mode), the port weights, the boundary constants, and with a damper port the dashpot at
-/// rest on the string, its weights scaled for the trapezoidal rule where `compensate_warping` asks
+/// (design_resonant_mode), the port weights, those at the bridge at their level for the rate bridge_fs [Hz]
+/// of the bridge (bridge_end_level), the boundary constants, and with a damper port the dashpot at rest on
+/// the string, its weights scaled for the trapezoidal rule where `compensate_warping` asks
 /// (warp_compensate_port says why). Then prepare(). Returns the first refusal: invalid_argument for a string
 /// or a row that does not fit or a mode that cannot be designed, unstable where the row's masses are no
 /// string's. A refusal leaves the string partly written: build it again. Plan time.
 template <class T>
 Status configure_piano_string(CBString<T>& str, const PianoString& row, const PianoStringPorts& ports,
-                              bool compensate_warping) noexcept {
+                              double bridge_fs, bool compensate_warping) noexcept {
   ModalBank<T>& bank = str.bank();
   if (!str.initialized() || str.interior_ports() != ports.count || bank.modes() > row.modes())
     return Status::invalid_argument;
@@ -198,7 +202,7 @@ Status configure_piano_string(CBString<T>& str, const PianoString& row, const Pi
     bank.set_weight(0, k, row.hammer[n]);
     if (ports.pickup >= 0) bank.set_weight(ports.pickup, k, row.pickup[n]);
     if (ports.damper >= 0) bank.set_weight(ports.damper, k, row.damper[n]);
-    bank.set_weight(beta, k, row.boundary_kg[n]);
+    bank.set_weight(beta, k, row.boundary_kg[n] * bridge_end_level(row.freq_hz[n], bridge_fs));
   }
   // 2. The bridge end.
   str.set_boundary(row.boundary_mass_kg, row.boundary_stiffness_n_m);

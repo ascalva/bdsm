@@ -53,7 +53,8 @@ without it: at least 20 dB, both for the whole string, which keeps its forced mo
 partial that resonates. That partial was asked for 30 dB at first: the studies had found 22 to 34 dB
 for the whole string and 34 to 41 dB for the partial, with a damper that stops C3 in 0.1 s. The
 piano's own damper takes 0.26 s. Measured with it on the whole piano, as ADR-0002 8.4 asks of step
-A7, the drops are 23 and 24 dB, and the threshold became 20 dB that day (2026-12-23).
+A7, the drops were 23 and 24 dB, and the threshold became 20 dB that day (2026-12-23). Since then
+the dampers have felts of real length and the board is stiffer: both drops are 26 dB.
 
 How it is used
 --------------

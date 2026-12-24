@@ -1,7 +1,8 @@
-// -- Plugin / PM Piano: what it says of itself, and where JUCE begins
-// ---------------------------------------- OBJECT:    piano_plugin.hpp's two functions. INVARIANT:
-// piano_plugin.hpp's. ENFORCED:  test: as piano_plugin.hpp says. SEE:       engine_processor.hpp (PluginInfo;
-// Processor); thread_settings.hpp (the environment's variables).
+// -- Plugin / PM Piano: what it says of itself, and where JUCE begins ---------------------------------------
+// OBJECT:    piano_plugin.hpp's two functions.
+// INVARIANT: piano_plugin.hpp's.
+// ENFORCED:  test: as piano_plugin.hpp says.
+// SEE:       engine_processor.hpp (PluginInfo; Processor); thread_settings.hpp (the environment's variables).
 
 #include "piano_plugin.hpp"
 

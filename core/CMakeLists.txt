@@ -26,10 +26,10 @@ add_library(pm_core STATIC
   src/version.cpp
 )
 add_library(pm::core ALIAS pm_core)
-# The whole piano (piano.hpp and the two sources behind it) is not built for the Cortex-M7: its state alone
+# The whole piano (piano.hpp and the three sources behind it) is not built for the Cortex-M7: its state alone
 # is larger than the chip's memory, and its plan-time helpers use the heap arena, which that build leaves out.
 if(NOT PM_EMBEDDED)
-  target_sources(pm_core PRIVATE src/piano_spec.cpp src/piano_strings.cpp)
+  target_sources(pm_core PRIVATE src/piano_spec.cpp src/piano_strings.cpp src/unison_table_data.cpp)
 endif()
 
 target_include_directories(pm_core PUBLIC

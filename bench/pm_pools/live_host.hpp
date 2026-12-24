@@ -13,7 +13,8 @@
 // ENFORCED:  test: ctest's pm_pools_live_smoke runs each measurement for a moment; static: the units and the
 //            observer are PM_NONBLOCKING, under -Werror=function-effects; review: the numbers are
 //            report-only.
-// SEE:       pm_pools_live.cpp (the measurements); block_pool.hpp, membership.hpp (what is measured);
+// SEE:       pm_pools_live.cpp and pm_pools_claims.cpp (the measurements; the second brings a work of its
+//            own, the piano's strings); block_pool.hpp, membership.hpp (what is measured);
 //            stub_piano.hpp (the keys); tests/cpp/workgroup_bench.cpp and pool_bench.cpp (the short
 //            report-only benches this grew from); ADR-0003 5.2 to 5.6 (the pool) and 7.5 (what a number of
 //            record carries).
@@ -555,7 +556,8 @@ class LiveHost {
   /// Plays `blocks` blocks on an audio thread of their own: `ask(b)` says what each is, `on_block(b, Block)`
   /// gets what it gave; both run on that thread. `settle_s` seconds of blocks like the first come before them
   /// and are in no number (the overview). `aside()` runs on the calling thread meanwhile, again and again,
-  /// until all is over. False if the system refused the thread its class or its workgroup.
+  /// until all is over. False if the system refused the thread its class or its workgroup, or if a block was
+  /// refused, which ends the run.
   bool run(std::uint64_t blocks, const std::function<Ask(std::uint64_t)>& ask,
            const std::function<void(std::uint64_t, const Block&)>& on_block, double settle_s = 0.0,
            const std::function<void()>& aside = {}) {
@@ -615,7 +617,7 @@ class LiveHost {
     std::uint64_t from = 0;  // where the span begins
     Span before;             // what was used until then
     bool ok = true;
-    for (std::uint64_t k = 0; k < settle + blocks; ++k) {
+    for (std::uint64_t k = 0; ok && k < settle + blocks; ++k) {
       if (k == settle) {
         placement_.mark();
         before = {0.0, cpu_seconds(pthread_self()), workers_cpu_s()};
@@ -637,7 +639,7 @@ class LiveHost {
       if (groups_.wants_stamps()) pool_.set_block_timing({entry, entry + period});
       placement_.caller_core.store(core_now(), std::memory_order_relaxed);
       const std::uint64_t t0 = mach_absolute_time();
-      ok = work_.block(pool_, b_ + k, setup_.samples, a, placement_.block) && ok;
+      ok = work_.block(pool_, b_ + k, setup_.samples, a, placement_.block);
       const std::uint64_t end = mach_absolute_time();
       const pm::pools::BlockStats stats = pool_.last_block();
       const bool joined_empty = a.warm && warm_up(entry + period);

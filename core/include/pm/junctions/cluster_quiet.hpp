@@ -32,9 +32,9 @@
 // A key of the upper half of the piano runs its hammer in sub-steps, but only while the hammer is at the
 // strings. The rest of the time, which is nearly always, its strings move by a closed form, the idle path
 // (cluster_substep.hpp): per host step their relation R0^(K) for the host, a look whether a contact could
-// close, and the map of the modes. At 48 kHz 48 of the 88 keys are such keys, and with every hammer at rest
-// their idle path was two thirds of the whole piano's time. A quiet key takes the same path with what it need
-// not do left out:
+// close, and the map of the modes. At 48 kHz 39 of the 88 keys are such keys; with every hammer at rest their
+// idle path was two thirds of the whole piano's time (when there were 48 of them, by the table before
+// 2026-12-23's). A quiet key takes the same path with what it need not do left out:
 //
 //   left out                                  because
 //   the look before the host's solve and      the certificate says that no contact can close, whatever the
