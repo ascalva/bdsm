@@ -129,7 +129,7 @@ Each mode n of a resonator obeys the equation below, and a port's flow is the we
   - resonance, at the ports that drive modes at their resonances (the dampers' ports, decided 2026-12-06; the strings' coupling to the bridge and every board port and mic, ADR-0004 Q9 and Q10): the modal mass; each port weight and each mic velocity weight multiplied by sqrt(1 + (T Omega\_n / 2)^2), Omega\_n the mapped frequency the pole design realizes, sqrt(stiffness / mass) (1 / cos x\_n in the lossless limit); each weight read through an acceleration (a string's coupling to its bridge, a mic's acceleration term) multiplied by x\_dn / sin x\_dn, x\_dn = omega\_dn T / 2 = pi f\_dn / fs from the damped frequency f\_dn the table stores (ADR-0004's x\_n). Conductance, power and velocity at resonance are exact in the lossless limit; with loss the peak conductance is sigma\_n T / tanh(sigma\_n T) times the continuous one (1 + 2.7e-4 at 0.45 fs for loss factor 0.02). The hammer's contact port takes it too, with x\_n at the rate of its contact steps (ADR-0006). The stretch force's weights are kappa'\_n = kappa\_n tan x\_n / (x\_n cos^2 x\_n), x\_n at the rate at which the force acts, so that every partial's pitch follows the tension as the string's does. Held over the K sub-steps of a ringing sub-stepped string: kappa\_n (tan x\_s / x\_s)^2 2 x\_n / sin 2 x\_n, x\_s = x\_n / K;
   - static (modes driven far below resonance through an internal coupling: the strings' longitudinal modes, the plates' in-plane modes of the nonlinear core): the mass m'\_n = m\_n omega\_n^2 / Omega\_n^2 (Omega\_n the mapped frequency the pole design realizes, omega\_n^2 = omega\_dn^2 + sigma\_n^2). The poles stay exact, bit for bit, and the static stiffness is the physical one for any damping; the energy uses m'\_n and the physical stiffness. For the strings' partials along themselves, whose end moves with the bridge, the anchor is not a corrected mass but a factor Omega\_n / omega\_n on the weight through which the stretch drives them. Their mass stays, and their coupling to the end takes x\_dn / sin x\_dn like every string's (ADR-0009).
 
-  - together (tables whose modes overlap: a wind's bore): all levels, a resistance and an inertance fitted once to the table, none negative, the static part held, the poles bit for bit (ADR-0015).
+  - together (tables whose modes overlap: a wind's bore): all levels, a resistance and an inertance fitted once to the table, none negative, the static part held, the poles bit for bit (ADR-0015). For a bore with many openings these two are small tables between its ports (ADR-0019).
 
   Synthetic, non-modal elements, and heavily damped physical elements with two real poles (overdamped) built from M6 on, take the bilinear design without pole matching instead, which is not an anchor: their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6; ADR-0005). For such a physical element T1 covers each real pole with abs(s) T / 2 up to 0.17, whose decay the bilinear design keeps within 1%. A physical element with an underdamped resonance, however damped, keeps pole matching with its role's anchor. The M2 lumped board keeps pole matching (ADR-0001 2.3).
 
@@ -159,7 +159,7 @@ No unit delays inside a cluster. Clusters that only air connects hear each other
 
 **Boundary ports (Craig-Bampton)**
 
-- A port on a component boundary (string end at the bridge, membrane rim, bore input) sits on a node of the fixed-boundary modes, so its mode-shape weights would be zero.
+- A port on a component boundary (string end at the bridge, membrane rim) sits on a node of the fixed-boundary modes, so its mode-shape weights would be zero. (A bore's modes are those with every opening shut. Its ends and holes are antinodes, so it needs no boundary mode; ADR-0019.)
 - Use fixed-interface modes plus one static constraint mode per boundary degree of freedom; for a string that mode is the shape x/L.
 - The constraint mode carries the boundary motion. The fixed-interface modes keep analytic frequencies and converge fast.
 
@@ -299,7 +299,7 @@ Any assembly can use sidechain audio as its exciter with zero added latency. Wha
 - Input: 40 Hz high-pass, gain, soft limiter before injection.
 - Energy monitor: when total energy passes a ceiling, raise global damping briefly instead of clipping.
 - Output: safety limiter, transparent below -1 dBFS; above that each channel saturates smoothly toward a 0 dBFS ceiling, with no lookahead or latency. Built in M3, on every engine output (ADR-0002, question 9).
-- No lookahead anywhere in the audio path, and no FFT except in the one-way microphone stage, whose delay lies within the sound's travel time (ADR-0007).
+- No lookahead anywhere in the audio path, and no FFT except in two places: the one-way microphone stage, whose delay lies within the sound's travel time (ADR-0007), and the transforms within a sample by which a loud brass tube works out its air (ADR-0019).
 - Bus setup per plugin target: see Plugin shell and hosts.
 
 ## Percussion assembly
@@ -392,44 +392,46 @@ Later: the stick as a pivoting rigid body with grip, so bounces, buzz rolls and 
 - Velocity sets stick speed through the exciter's calibrated range on the exponential curve.
 - MPE: slide (CC74) moves the strike radius, pressure is hand pressure (damping, or tension for hand drums and timpani), pitch bend changes tension.
 - Cymbal choke: poly aftertouch, or optionally note-off, applies a hand-damping contact.
-- Pitched percussion and drum-synth modes use the voice pool (Wind assembly): retuning scales a normalized mode table, so nothing is recomputed.
+- Pitched percussion and drum-synth modes use the voice pool (Wind assembly): each note has a table of its own, because a stretched one is 3 dB off after an octave (ADR-0019).
 
 ## Wind assembly
 
 Winds reuse the resonator, port and junction code. What is new is an exciter that sustains the oscillation: it stays coupled to the bore every sample for the whole note.
 
-**Bores as modal impedances**
+**The bore (ADR-0019)**
 
-- Python tool: a transfer-matrix model of the bore (cylinders, cones, open and closed tone holes, bell, radiation) gives the input impedance Z\_in(omega) for each fingering.
-- Vector fitting with passivity enforcement turns Z\_in into as many pole pairs as the fit needs, 72-160 for woodwinds and 24-48 for brass (ADR-0015): a modal impedance that the core loads as an acoustic port (pressure from flow).
+- One body of air for the whole instrument: the modes of the bore with every opening shut, the bell too, to 0.45 fs, made once by the Python tool (about 100 for a clarinet, 250 for two metres of trombone tube, 470 for a French horn in F). Every fingering is this same body. The omitted modes stay as a mass between the openings, with the walls' share in it, and as a resistance beside it.
+- Walls: each mode carries eight relaxations, four for friction and four for heat, all passive, so the loss follows the frequency at which the mode is driven.
+- Openings: a tone hole is a port with a slit under a pad (or a finger) that moves at every sample. The air in the slit has a mass, a friction and at loud notes eddies, all from the pad's height, and behind it stands a ball of air of its own. The bell is an opening without a pad. A horn player's hand in the bell is one more opening that moves, and so is each of the two ways through a valve; there the tube is cut into bodies of its own. The holes hear each other through the outer air after the sound's way, and the flow out of each goes to the mics.
+- The transfer-matrix model of each fingering (cylinders, cones, tone holes, bell, radiation) stays in the tools as the check.
 - A cylinder closed at the reed end gives mostly odd harmonics (clarinet). A cone gives the full series (sax, oboe, bassoon).
-- Every fingering is a table with the same mode count, so legato interpolates pole and residue pairs while the note keeps sounding.
+- A slur moves the pads, each finger with its own speed and lateness, and passes through the fingerings on the way. No table slides into another.
 
 **Exciters**
 
 | Exciter | Model | Key controls |
 | --- | --- | --- |
-| Single or double reed | one-DOF reed mass-spring beating against the lay (gap contact); Bernoulli flow u = w h sqrt(2 abs(dp) / rho) sign(dp) | reed stiffness, opening h0 (embouchure), reed resonance |
-| Lips | outward-striking mass-spring valve, sharing the hammer's mass-spring code | lip tension selects the register |
+| Single or double reed | one-DOF reed mass-spring beating against the lay (gap contact), then a bending beam that rolls onto it; the air that the reed pushes; a double reed has a narrow channel behind it; Bernoulli flow u = w h sqrt(2 abs(dp) / rho) sign(dp) | reed stiffness, opening h0 (embouchure), reed resonance |
+| Lips | outward-striking valve of two masses and springs that knock together; the air that they push | lip tension selects the register |
 | Jet (flute, recorder, flue pipe) | jet delay proportional to distance over jet speed, tanh deflection, turbulence noise tied to jet speed | blowing pressure, jet length |
 | Bow | friction curve with stick-slip, shared with percussion | bow force, speed, position |
 
 - The reed-bore and lip-bore loops are solved implicitly every sample. Any unit delay in the loop shifts the pitch and the oscillation threshold.
-- With a modal impedance the quasi-static reed has a closed-form solution (Guillemain et al., 2005). Use Newton when the reed is dynamic.
+- The valve is solved between bounds for the drop of pressure across it, with reed, lay and the slits' eddies inside (ADR-0015, ADR-0019). Two small steps a sample live, four when rendering.
+- The tongue is a wall that moves, the throat a small room with five to ten modes on the other side of the reed. The breath hisses in every wind, more with more flow.
 
 **Breath and control**
 
 - Velocity shapes the attack: peak mouth pressure and rise time (soft versus hard tonguing).
-- Sustain pressure comes from breath CC2, channel or poly aftertouch, or MPE pressure. Vibrato is pressure modulation, not a pitch LFO.
+- Sustain pressure comes from breath CC2, channel or poly aftertouch, or MPE pressure. Vibrato goes to breath, lip or both, never to a pitch LFO.
 - Embouchure (reed opening or lip tension) comes from a CC or MPE slide; register jumps come out of the physics.
-- The MIDI note selects the fingering table.
+- The MIDI note chooses a fingering from a chart, and the fingers move the pads. Breath, tongue and pads act at their own sample; breath is smoothed over 1 to 2 ms (ADR-0019).
 
 **Brass at ff**
 
-Brassiness comes from wave steepening along the bore, which a linear modal bore cannot produce. Spike in M9, pick by listening and cost:
+Brassiness comes from wave steepening along the bore, because loud air is not linear: a flow carries more air where it is denser, moving air gives up pressure for its speed, and squeezed air is stiffer but heavier. Once a sample, between the two small steps, the modes are summed into density and speed at some 300 to 800 places along the tube, the three are worked out there and shared out among the modes again, by cosine and sine transforms; the energy is booked exactly (ADR-0019). The tube may grow wider as it likes. That takes the place of the two candidates of the M9 spike.
 
-1. A short nonlinear propagation segment between mouthpiece and bore (Msallam et al., 2000).
-2. Amplitude-dependent spectral enrichment after radiation.
+M9 still has to settle, on the French horn: how a shock's energy leaves at the top of the band, the waves that bulge in a wide bell, the mouthpiece's throat, valves in loud air, and the comparison with measured horns; then the trombone's slide (ADR-0019 section 5.5).
 
 **Organ**
 
@@ -439,7 +441,7 @@ Brassiness comes from wave steepening along the bore, which a linear modal bore 
 **Voice pool (Steampipe-style poly)**
 
 - 8 voices by default, each an exciter plus resonator; steal the voice with the lowest energy.
-- Retune by scaling a dimensionless mode table (exact for the linear part); reed and jet parameters scale with it. The fitted levels go along for a quarter tone upward and are fitted anew otherwise (ADR-0015).
+- After M9. Each note has a table of its own; within a quarter tone upward it is stretched, with its fitted levels (ADR-0015, ADR-0019). Reed and jet parameters scale with the note.
 - Pitched percussion and drum-synth modes use the same pool.
 
 ## Dynamics: velocity as a physical input
@@ -536,7 +538,7 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 - Environment: uv, Python 3.12, scikit-build-core with pybind11 for the `pmcore` module.
 - `tools/fem`: scikit-fem modal analysis of plates, membranes, bars and shells (the piano board: Reissner-Mindlin shells with orthotropic transverse shear and rotary inertia that keep their membrane degrees of freedom, ribs and the bridge as bodies; ADR-0004). Writes frequencies, damping, mode shapes sampled on port grids (for the piano board, at each string's cap point), and radiation weights.
 - `tools/air`: the air round the piano by boundary elements (lid, rim, floor) and straight lines above, and the builder of the microphones' filters, which also needs the board's mode shapes over its face (ADR-0007).
-- `tools/impedance`: transfer-matrix bores with tone holes and radiation; vector fitting (scikit-rf or in-house) with passivity enforcement.
+- `tools/impedance`: from an instrument's drawing the modes of its bore with every opening shut, what the omitted modes leave between the ports and the walls' relaxations; and, as the check, transfer matrices for every fingering (ADR-0019).
 - `tools/calibrate`: partial tracking on reference recordings, fitting f0, B, per-partial decay and two-stage decay per note. Use permissively licensed sources (for example the Salamander Grand Piano, CC-BY) or your own recordings.
 - `tools/render`: `pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]`, plus spectrogram and partial plots.
 - `tools/analysis`: the feature extractors tests use: partial frequencies and cents error, T60 per partial, spectral centroid, loudness (EBU R128 via pyloudnorm), contact duration from telemetry, pitch glide.
@@ -557,7 +559,8 @@ The piano sets the budget: about 23.5k string modes plus 300 board and case mode
 | Piano, pedal down, dense ff | 70% |
 | Microphone stage, piano: 2, 4, 8 microphones | 41, 58, 103% (ADR-0007) |
 | Kit, full | 40% |
-| Winds, 8 voices | 15% |
+| Winds: eight clarinets on two threads | some 100% (estimate, ADR-0019; set after its step 4) |
+| Winds: a loud brass voice | trombone 32 to 49%, horn 47 to 72%, on one thread (estimates) |
 | Per-sample working set | reported per scene and rate (ADR-0003); it sets how many participants and clusters a scene needs; it is not a limit on the model |
 
 **Rules**
@@ -597,7 +600,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T14 | Snare | wires off: no wire energy; wires on: buzz energy above 2 kHz grows with velocity; a kick hit excites the wires through the kit air |
 | T15 | Hi-hat | closed T60 under 150 ms; open T60 over 2 s; half-open shows intermittent contact events |
 | T16 | Cymbal | ff: energy above 5 kHz peaks 10-100 ms after the strike; pp: no delayed peak |
-| T17 | Reed | clarinet bore, low register: even harmonics at least 10 dB below odd for harmonics 1-5; a clear oscillation threshold; pitch drift under 15 cents across playable pressure |
+| T17 | Reed | clarinet, low register, heard at the reed: even harmonics at least 10 dB below odd for harmonics 1-5; a clear oscillation threshold; pitch against breath as measured on real clarinets; and W1 to W14 of ADR-0019 section 10 |
 | T18 | Plugin validation | pluginval strictness 8 in CI (10 before release); auval on macOS |
 | T19 | Performance | benchmarks within the budgets; regressions above 15% fail the strict benchmark job on the reference machine (`scripts/ci_local.sh bench` with `PM_BENCH_STRICT=1`); hosted CI reports them |
 | T20 | Golden renders | feature vectors of reference scenes stay within tolerance across commits |
@@ -630,9 +633,9 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |
 | M7 Percussion v0 | membranes, air banks and the air joint (ADR-0008), tension modulation, sticks, beaters and hands, snare wires, hi-hat, linear cymbal fallback, kit air, mic matrix, PM Kit target, GM map, MPE | T13, T14, T15 pass |
 | M8 Cymbal spike | nonlinear modal core and high-frequency wash, compared blind against the fallback | T16 passes, or an ADR keeps the fallback |
-| M9 Winds | transfer-matrix bores and vector fitting, reed, lip and jet exciters, breath control, legato, voice pool, organ, brass spike, PM Winds target | T17 passes |
+| M9 Winds | in the order of ADR-0019 section 9: the bore with openings that move, a clarinet to the end, saxophone, French horn (valves, the hand in the bell, loud air), trombone and trumpet, flute and recorder; PM Winds target. After it: oboe and bassoon, the organ, the voice pool | T17 passes, with W1 to W14 |
 | M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; the mics' filters for the FEM body and case; calibration pipeline | calibrated piano meets the targets its ADR sets |
-| M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit and winds, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
+| M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
 
 ## Repo layout, conventions and CI
 
@@ -689,7 +692,7 @@ The biggest risk is a subtle error in the numerical core, so its energy audits g
 | Bridge cluster cost | about 230 strings coupled every sample | the parallel engine (ADR-0003); the live board's shared points (ADR-0012); benchmark at M1 and M3 |
 | Cymbal realism in real time | nonlinear coupling cost grows as N\_w^2 N\_phi | M8 spike; shippable fallback built first |
 | Distributed contacts (snare wires, hi-hat) | many Newton solves per sample | active-set skipping; groups of contacts that lie apart (ADR-0015) |
-| Brass brassiness | a linear bore cannot produce it | M9 spike with two candidates |
+| Brass brassiness | a linear bore cannot produce it | loud air along the tube, in its modes, checked by W10 (ADR-0019) |
 | Contact aliasing | sharp contact forces fold down | HQ 2x mode; compare at M2 |
 | Calibration data | realism depends on fitting real instruments | permissively licensed recordings now, own recordings later |
 | Host quirks | Live sidechain into instruments, MIDI into effects | two builds; verify at M3 and M5 |
