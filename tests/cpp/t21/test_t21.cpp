@@ -6,12 +6,13 @@
 // serial step's, bit for bit, signed zeros included, whatever the participant count P, the cap of each job,
 // the preferred owners (the row maps), the segmentation into blocks and jobs and the order participants
 // arrive in. The reference is the serial step with the live set off (ADR-0003 4.4; driver.hpp's
-// ReferenceStepper): every bank, port and contact in every sample, the step of the time before P3 and P2. The
-// candidates leave the live set on, as it is by default, so a run compares the hammers at rest as well as the
-// jobs, and a change to job-only code on the paths the library's scenes take shows here at every P, P = 1
-// through the serial executor included. An assembly scene's process() calls each write into
-// buffers, and report to an observer, that the call before them did not have (the scene's begin_call(), the
-// candidate's adapters), so bound hooks that kept a former call's show too.
+// ReferenceStepper): every bank, port and contact in every sample and every sub-stepped key on its whole
+// path, the step of the time before P3 and P2. The candidates leave the live set on, as it is by default, so
+// a run compares the hammers at rest and the quiet keys as well as the jobs, and a change to job-only code on
+// the paths the library's scenes take shows here at every P, P = 1 through the serial executor included. An
+// assembly scene's process() calls each write into buffers, and report to an observer, that the call before
+// them did not have (the scene's begin_call(), the candidate's adapters), so bound hooks that kept a former
+// call's show too.
 //
 // Paths of the job no scene of the library takes (the sources' coverage, 2026-12-21, and P3.5's scenes
 // since), and the smaller tests that do. Those marked r, T4's random scenes take too, on the pool's threads

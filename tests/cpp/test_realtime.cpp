@@ -820,9 +820,10 @@ TEST_CASE("T5 no allocation in the wired two-axis key: stand-in, 32 elements, FD
 
 // The whole piano's process, silent holds, clear and reset, over everything that takes a path of its own:
 // throws and restrikes at the host rate and sub-stepped, una corda, catches into the case, dampers falling
-// and lifted, all three pedals, all sound off, notes off the keyboard, with and without the audit and every
-// telemetry array. Four keys (two of them sub-stepped) run every line that 88 do.
-TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals, audit, clear, reset",
+// and lifted, all three pedals, all sound off, notes off the keyboard, falling asleep, a sleep and a wake,
+// with and without the audit and every telemetry array. Four keys (two of them sub-stepped) run every line
+// that 88 do.
+TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals, audit, clear, reset, sleep",
           "[rt][T5][piano]") {
   auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(48000.0));
   for (int k = 0; k < pm::PianoSpec::kKeys; ++k) {
@@ -886,8 +887,18 @@ TEST_CASE("T5 no allocation in the piano: MIDI, throws, catches, dampers, pedals
     piano->clear();
     if (pass == 0) piano->reset();
   }
+  // At rest since that clear: 0.12 s for two looks, and it sleeps; the pedal under it; the note that wakes
+  // it.
+  for (int b = 0; b < 12; ++b) piano->process<false>(nullptr, 0, l.data(), r.data(), kBlock);
+  const bool slept = piano->asleep();
+  piano->process<true>(events[0].data(), 1, l.data(), r.data(), kBlock, &tel);
+  const bool slept_on = piano->asleep();
+  piano->process<false>(events[6].data(), 1, l.data(), r.data(), kBlock);
   g_watch = false;
   CHECK(g_allocs.load() == 0);
+  CHECK(slept);
+  CHECK(slept_on);
+  CHECK_FALSE(piano->asleep());
   CHECK(held);
   CHECK(piano->books().thrown > 0.0);
   CHECK(piano->books().caught > 0.0);

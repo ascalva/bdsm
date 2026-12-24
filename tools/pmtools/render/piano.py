@@ -43,11 +43,8 @@ from .scene import SceneError, SceneEvent, frame_index
 
 STRETCH_S = 0.1  # one Piano.render call: about a third of a second of work
 
-#: Scene fields the engine has nothing for yet, and what a render does instead.
-NOT_BUILT = {
-    "sleep.enabled": "every string stays awake: the same sound, only slower (string sleep is a "
-    "later step)",
-}
+#: Scene fields the engine has nothing for yet, and what a render does instead (none today).
+NOT_BUILT: dict[str, str] = {}
 
 
 def _gain(level_db: float) -> float:
@@ -194,6 +191,7 @@ def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
     spec.fdn_calibration.level_scale = _gain(cfg["fdn"]["level_db"])
     spec.fdn_params.seed = cfg["fdn"]["seed"]
     spec.output_gain = _gain(cfg["output_gain_db"])
+    spec.sleep = cfg["sleep"]["enabled"]
     return spec
 
 

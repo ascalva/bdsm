@@ -1,22 +1,36 @@
 // -- Benchmarks / Piano: what the whole instrument costs per sample, on one thread --------------------------
 // OBJECT:    BM_Piano, the default piano of 88 keys (piano.hpp) rendering blocks of 32 samples, one control
-//            period, at 48 kHz: at rest, while eight keys ring, and the same with the energy audit.
+//            period, at 48 kHz: at rest, while eight keys ring, the same with the energy audit, with every
+//            key ringing, in the first 8 ms of a fortissimo chord, and asleep; and BM_PianoTolerance, three
+//            of these at other tolerances of the sub-stepping's selection rule.
 // INVARIANT: report only: no entry of baseline.json gates it, since the serial piano is known to be slower
-//            than real time and what will make it fast (the parallel step, string sleep) is still to come.
+//            than real time and what will make it fast (the parallel step) is still to come. Every case but
+//            the last has the piano's sleep off: what is timed is the step.
 // ENFORCED:  by nothing here; the piano's correctness is test_piano.cpp's.
 // SEE:       piano.hpp ("Serial, for now"); bench_core.cpp (BM_BridgeKey, one key); bench_dampers.cpp
-//            (BM_DamperTypical, the strings and the board alone); docs/PROGRESS.md (the measured numbers).
+//            (BM_DamperTypical, the strings and the board alone); substep_table.hpp (the selection rule);
+//            docs/PROGRESS.md (the measured numbers).
 //
-//   BM_Piano<T>/v, one iteration = one block of 32 samples:
-//     v = 0  at rest: no key played. No string sleeps yet, so every string and the board step all the same;
-//            the host-rate keys' hammers and contacts are out of the step (the live set, cluster_live.hpp).
+//   BM_Piano<T>/v, one iteration = one block of 32 samples (v = 4: the 12 blocks of 8 ms):
+//     v = 0  at rest: no key played, and the piano kept awake: every string and the board step all the same;
+//            the host-rate keys' hammers and contacts are out of the step (the live set, cluster_live.hpp),
+//            and the sub-stepped keys take their short path (cluster_quiet.hpp).
 //     v = 1  ringing: a chord of eight keys (C2 to E5) at velocity 100 with the sustain pedal down, struck
 //            again every half second, as BM_BridgeKey strikes its key. The strikes, whose contacts cost
 //            most, are a small part of that time: the worst block is not this number.
 //     v = 2  as 1, every step audited (the stored energy before and after it, over every mode).
+//     v = 3  everything ringing: all 88 keys struck once at velocity 100 with the pedal down, timed from a
+//            quarter of a second on.
+//     v = 4  the first 8 ms of the chord at velocity 127 under the pedal, the hammers' flights and contacts;
+//            the 142 ms up to the next chord are untimed.
+//     v = 5  asleep: not stepped any more (piano.hpp, "Sleep"); the control layer, the case and zeros.
+//   BM_PianoTolerance/d/v: v = 0, 1 or 4 as above, the sub-steps of every key chosen for a tolerance of d
+//            tenths of a decibel (substep_count; the piano's own is 10, kSubstepDefaultTolDb).
+//
+// Each runs for two seconds, so that v = 1 holds the strikes in about the share they have in half a second.
 //
 // core_share_48k is the time per sample over a sample's length at 48 kHz: above 1 it is slower than real
-// time.
+// time. substepped counts the keys whose hammers run at a multiple of the rate.
 
 #include <cstdint>
 #include <memory>
@@ -25,6 +39,7 @@
 
 #include "pm/assemblies/piano.hpp"
 #include "pm/assemblies/piano_spec.hpp"
+#include "pm/assemblies/substep_table.hpp"
 #include "pm/config.hpp"
 #include "pm/control/midi.hpp"
 #include "pm/rt/arena.hpp"
@@ -35,6 +50,7 @@ namespace {
 constexpr double kFs = 48000.0;
 constexpr int kBlock = pm::kControlPeriod;  ///< samples per iteration
 constexpr int kStrikeBlocks = 750;          ///< blocks between two strikes of the chord: 0.5 s
+constexpr int kFirstBlocks = 12;            ///< the blocks of a chord's first 8 ms
 
 /// A MIDI message at the block's first sample.
 pm::TimedMidi message(int status, int data1, int data2) {
@@ -46,41 +62,132 @@ pm::TimedMidi message(int status, int data1, int data2) {
   return m;
 }
 
+/// The default piano, its sub-steps chosen for tolerance_db where that is above 0, with its arena; `piano` is
+/// null, and the benchmark skipped, where it did not build.
+template <class T>
+struct Instrument {
+  std::unique_ptr<pm::PianoSpec> spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::Piano<T>> piano;
+  int substepped = 0;
+  float out0[kBlock] = {};
+  float out1[kBlock] = {};
+
+  explicit Instrument(benchmark::State& state, double tolerance_db = 0.0, bool sleep = false) {
+    spec->sleep = sleep;
+    for (int k = 0; k < pm::Piano<T>::kKeys; ++k) {
+      int& substeps = spec->keys[k].key.substeps;
+      if (tolerance_db > 0.0) {  // one step a sample is the host's rate, which a spec writes as 0
+        const int steps = pm::substep_count(pm::kSubstepTableFirstNote + k, kFs, tolerance_db);
+        substeps = steps > 1 ? steps : 0;
+      }
+      substepped += substeps > 0 ? 1 : 0;
+    }
+    arena = std::make_unique<pm::HeapArena>(pm::Piano<T>::required_bytes(*spec));
+    piano = std::make_unique<pm::Piano<T>>();
+    if (piano->init(*arena, *spec) == pm::Status::ok) return;
+    state.SkipWithError("the piano did not build");
+    piano.reset();
+  }
+  /// One block, the messages at its first sample.
+  template <bool Audit = false>
+  void block(const pm::TimedMidi* events = nullptr, int count = 0) {
+    piano->template process<Audit>(events, count, out0, out1, kBlock);
+    benchmark::DoNotOptimize(out0[kBlock - 1] + out1[kBlock - 1]);
+  }
+  /// The counters of a run that timed `blocks` blocks per iteration.
+  void report(benchmark::State& state, int blocks = 1) const {
+    const auto samples = static_cast<double>(state.iterations()) * blocks * kBlock;
+    state.SetItemsProcessed(static_cast<std::int64_t>(samples));
+    state.counters["core_share_48k"] =
+        benchmark::Counter(samples / kFs, benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+    state.counters["strings"] = piano->strings();
+    state.counters["substepped"] = substepped;
+    if (piano->solver_failures() != 0) state.SkipWithError("a contact solve failed");
+  }
+};
+
+/// The pedal, then the chord C2 G2 E3 G3 C4 G4 C5 E5 at `velocity`. Struck again, each key is a restrike
+/// under the pedal.
+struct Chord {
+  static constexpr int kMessages = 9;
+  pm::TimedMidi messages[kMessages] = {message(0xB0, 64, 127)};
+  explicit Chord(int velocity) {
+    constexpr int kNotes[8] = {36, 43, 52, 55, 60, 67, 72, 76};
+    for (int i = 0; i < 8; ++i) messages[i + 1] = message(0x90, kNotes[i], velocity);
+  }
+};
+
+/// Blocks timed one by one, the chord struck every half second where `playing`.
+template <bool Audit, class T>
+void time_blocks(benchmark::State& state, Instrument<T>& p, bool playing) {
+  const Chord chord(100);
+  int block = 0;
+  for (auto _ : state)
+    p.template block<Audit>(chord.messages, playing && block++ % kStrikeBlocks == 0 ? 9 : 0);
+  p.report(state);
+}
+
+/// The first kFirstBlocks blocks of a fortissimo chord, timed together, struck again and again; the rest of
+/// the 150 ms from one to the next is not timed.
+template <class T>
+void time_strikes(benchmark::State& state, Instrument<T>& p) {
+  const Chord chord(127);
+  for (auto _ : state) {
+    for (int b = 0; b < kFirstBlocks; ++b) p.block(chord.messages, b == 0 ? Chord::kMessages : 0);
+    state.PauseTiming();
+    for (int b = kFirstBlocks; b < 225; ++b) p.block();
+    state.ResumeTiming();
+  }
+  p.report(state, kFirstBlocks);
+}
+
 template <class T>
 void BM_Piano(benchmark::State& state) {
   pm::DenormalGuard guard;
-  const bool playing = state.range(0) > 0;
-  const bool audit = state.range(0) == 2;
-  const auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
-  pm::HeapArena arena(pm::Piano<T>::required_bytes(*spec));
-  auto piano = std::make_unique<pm::Piano<T>>();
-  if (piano->init(arena, *spec) != pm::Status::ok) {
-    state.SkipWithError("the piano did not build");
-    return;
+  Instrument<T> p(state, 0.0, state.range(0) == 5);
+  if (p.piano == nullptr) return;
+  switch (state.range(0)) {
+    case 2:
+      time_blocks<true>(state, p, true);
+      return;
+    case 3: {  // every key, a block apart
+      const pm::TimedMidi pedal = message(0xB0, 64, 127);
+      p.block(&pedal, 1);
+      for (int k = 0; k < pm::Piano<T>::kKeys; ++k) {
+        const pm::TimedMidi on = message(0x90, pm::kSubstepTableFirstNote + k, 100);
+        p.block(&on, 1);
+      }
+      for (int b = 0; b < kStrikeBlocks / 2; ++b) p.block();
+      time_blocks<false>(state, p, false);
+      return;
+    }
+    case 4:
+      time_strikes(state, p);
+      return;
+    case 5:
+      for (int b = 0; b < kStrikeBlocks; ++b) p.block();  // two looks 50 ms apart, and it sleeps
+      if (!p.piano->asleep()) state.SkipWithError("the piano does not sleep");
+      time_blocks<false>(state, p, false);
+      return;
+    default:
+      time_blocks<false>(state, p, state.range(0) == 1);
   }
-  // The pedal, then the chord: C2 G2 E3 G3 C4 G4 C5 E5. Struck again, each key is a restrike under the pedal.
-  constexpr int kNotes[8] = {36, 43, 52, 55, 60, 67, 72, 76};
-  pm::TimedMidi strike[9] = {message(0xB0, 64, 127)};
-  for (int i = 0; i < 8; ++i) strike[i + 1] = message(0x90, kNotes[i], 100);
-  float out0[kBlock];
-  float out1[kBlock];
-  int block = 0;
-  for (auto _ : state) {
-    const int events = playing && block % kStrikeBlocks == 0 ? 9 : 0;
-    if (audit)
-      piano->template process<true>(strike, events, out0, out1, kBlock);
-    else
-      piano->template process<false>(strike, events, out0, out1, kBlock);
-    ++block;
-    benchmark::DoNotOptimize(out0[kBlock - 1] + out1[kBlock - 1]);
-  }
-  state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * kBlock);
-  state.counters["core_share_48k"] =
-      benchmark::Counter(static_cast<double>(state.iterations()) * kBlock / kFs,
-                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
-  state.counters["strings"] = piano->strings();
-  if (piano->solver_failures() != 0) state.SkipWithError("a contact solve failed");
 }
-BENCHMARK(BM_Piano<pm::sample_t>)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_Piano<pm::sample_t>)->DenseRange(0, 5)->MinTime(2.0)->Unit(benchmark::kMicrosecond);
+
+void BM_PianoTolerance(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  Instrument<pm::sample_t> p(state, 0.1 * static_cast<double>(state.range(0)));
+  if (p.piano == nullptr) return;
+  if (state.range(1) == 4)
+    time_strikes(state, p);
+  else
+    time_blocks<false>(state, p, state.range(1) == 1);
+}
+BENCHMARK(BM_PianoTolerance)
+    ->ArgsProduct({{5, 10, 20}, {0, 1, 4}})
+    ->MinTime(2.0)
+    ->Unit(benchmark::kMicrosecond);
 
 }  // namespace
