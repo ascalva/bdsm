@@ -519,8 +519,10 @@ three lie between two accesses of memory, three need units passed over in the cl
 do, and two change nothing that could show.
 
 **What is left of the plan's P1.4.** The sub-stepped keys as units and the kinds of units beyond rows came with P3.4
-and P3.5; they run here as they stand. P1.3, the emulation of schedule S2's order, is left out: ADR-0003 9.1 has the
-line.
+and P3.5; they run here as they stand. P1.3, the emulation of schedule S2's order, falls away with S2 itself (ADR-0017,
+which you accepted on 23 December), and so do the plan's two mutants of S2: the external row cleared late, and a buffer
+that two samples share. The strings' blocks of 16 samples bring jobs of a new form. The turns pool runs them as it is,
+once they are jobs of the same protocol; which faults to try on them is for their own step.
 
 **Tests:** on the M2 Pro, ctest release 1030 of 1030 (six new ones of the protocol, ten of the cluster), pytest 938
 passed and 5 skipped, and the twelve mutants above. AppleClang and GCC 16 build both programs without a warning.
