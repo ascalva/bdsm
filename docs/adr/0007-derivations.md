@@ -114,6 +114,7 @@ belongs to $F = 1$ added.
 | elements: a microphone inside the shut case, against the closed form of a box | within 1 % from 60 to 300 Hz, 6 % at 600 Hz | `forms/under_lid.py` |
 | elements: power that the board gives to the air against power through a box round the piano; lid open, shut and off | within 3 % up to 500 Hz; for the shut lid between the tones of its case, where two meshes cannot agree | `bem/power_balance.py` |
 | elements against finite differences in time, octaves up to 500 Hz | within 1 dB | `review/round1/A/fdtd/` |
+| the filters against every mode solved in time, with every point of the board late by its own distance: the first 3 ms of seven notes at four places | within 1 dB (medians) | `listen/first_ms.py` |
 | straight lines against elements, 1.7 to 2.2 kHz, on either stick or without the lid | the band within 1.8 dB; a single partial typically 1 to 4 dB off | `forms/check_solvers.py` |
 | the same behind the shut lid | 6.5 dB too soft at the rim, 0.6 dB at 2 m | `forms/check_solvers.py` |
 
