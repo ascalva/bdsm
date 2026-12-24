@@ -349,6 +349,47 @@ in it is built. Branch `adr/0012`, from `main`. The evidence is in that worktree
 **ADR-0006 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): the strings
 of M4. Its loss law comes first and by itself, in M3's table of strings.
 
+**ADR-0009 accepted on 2026-12-23, and DESIGN.md amended with its text** (its entry below): strings that
+move along themselves, at the end of M4, right after ADR-0006's force. Cymbals (M8) and drumheads (M7) take the
+same method.
+
+### ADR-0009 (accepted 2026-12-23): one nonlinear core: strings along their length, cymbals, drumheads
+
+[docs/adr/0009-nonlinear-core.md](adr/0009-nonlinear-core.md), with its proofs and derivations in
+[docs/adr/0009-derivations.md](adr/0009-derivations.md): how the tension of a string, and of a plate, may differ from place to
+place without energy being made or lost. Approved by the owner on 2026-12-23, all questions as recommended. Documents only: no
+code; ctest and pytest have nothing to say about them. Its checks by readers who had not written it are recorded beside the
+evidence, in `artifacts/adr0009/` (gitignored; its `INDEX.md` says which script makes which number).
+
+- **What it decided:**
+  - *Strings move along themselves* (Q1), 840 partials along on A0 to D6. The uneven tension is described by a few cosines along
+    the string, whose strengths are products of two partials' positions, and it acts back on the partials. Every step's energy
+    closes to 1e-10 of the note's. What one hears: the metal in the bass, tones between the overtones, a harder edge at the start.
+  - *When* (Q2): at the end of M4, not M10, right after ADR-0006's force.
+  - *The bridge gets a third row per segment* (Q3), along the strings, in which every string holds it, struck or not. That moves
+    single low bands of every note by a few decibels. Its numbers come from the bridge's placeholder height only until
+    ADR-0010's computed body gives them.
+  - *One step a sample* for the motion along (Q8), which settles what ADR-0005's question 3 had left.
+  - *The short formula* in the engine, the exact root offline as its judge (Q4), and cymbals at M8 by the same method (Q5).
+- **Its numbers, from a prototype in C++.** Against an exact model of the wire (a rod that bends, stretches, shears and twists,
+  computed offline), on eight keys at 6 m/s: the pitch of partials 1 to 6 within 0.09 cent, the pull on the bridge within 0.13 dB
+  in every octave band to 8 kHz; as the engine would run it, at 48 kHz, within 0.14 cent and about 1 dB. In 600 random scenes with
+  blows of up to 100 m/s no step needed more than 10 rounds.
+- **What it costs** (M2 Pro, us per sample of 20.8, one thread and four): the third row 2.2 and 0.6, always; one loud A0 7.4; ten
+  loud notes 24 and 7.3. Estimates from the prototype's kernels.
+- **DESIGN.md amended** with its section 12: the global nonlinearities, the static anchor's item, the piano's strings, its bridge
+  and host rows, cymbals, M4's and M10's rows, tests T2, T3, T4, T21 and T22, and three new tests, T28 to T30. ADR-0002, ADR-0005
+  and ADR-0006 carry dated notes.
+- **To listen to** (`artifacts/adr0009/audio/`; each file has the note with ADR-0006's strings, then with everything):
+  `A0_ff_along.wav`, `E1_ff_along.wav`, `C2_ff_along.wav`, `G2_ff_along.wav`, `C3_ff_along.wav`, `C4_ff_along.wav`,
+  `C5_ff_along.wav`; softer: `A0_mf_along.wav`, `E1_mf_along.wav`, `C2_mf_along.wav`; the bronze disc: `plate_3_core.wav` and its
+  linear twin, and the same for 30, 150 and 500 g m/s.
+- **Beside a recorded Steinway B** (University of Iowa; one piano, one room, two microphones): it has the same tones, at the exact
+  sums of two overtones. At the speeds at which its hammers flew, ours are within 10 dB of its on C2 (1 to 2 kHz) and C3, and 16 dB
+  too strong on C2 from 2 to 3 kHz. ADR-0010's first computed body, tried in place of the placeholder height, makes them stronger.
+- **Open:** the wood's own share of these tones, which no model here has; the losses along a string, never measured; whether the
+  string slips over its pins in the first wave; the live board (ADR-0012), which has no row for the motion along yet.
+
 ### ADR-0006 (accepted 2026-12-23): the piano's strings (milestone 4)
 
 [docs/adr/0006-piano-strings.md](adr/0006-piano-strings.md), with its proofs and derivations in
