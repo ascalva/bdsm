@@ -178,7 +178,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### Nearer to two recorded grands: what a string loses, the bridge in the middle, closer unisons — on `m3/checked-numbers` (PR #«NN»)
+### Nearer to two recorded grands: what a string loses, the bridge in the middle, closer unisons — on `m3/checked-numbers` (PR #67)
 
 Your decision of 2026-12-24 (question 33). Every loud and medium note of a Steinway B and thirty keys of a Yamaha C5
 were measured, and the measurements held a second time against programs that did not know the first ones' results. Three
