@@ -227,8 +227,8 @@ struct World {
       key[i] = pm::default_piano_key(s[i].note, kFs);
       key[i].unison = s[i].unison;
       key[i].substeps = s[i].K;
-      const pm::DamperKeySpec d = pm::default_piano_damper(s[i].note);
-      key[i].damper = d.has_damper ? d : pm::default_piano_damper(89);
+      key[i].damper = pm::default_piano_damper(s[i].note);
+      key[i].damper.has_damper = true;  // also above F6, where the piano has none
       nstr[i] = 2 * s[i].unison;
       for (int k = 0; k <= nstr[i]; ++k) {
         const int n = pm::string_mode_count(polar(i, k < nstr[i] ? k : 0), kFs);

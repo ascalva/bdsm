@@ -1,16 +1,17 @@
 # -- Analysis / Features: the numbers behind every claim about a sound -----------------------------
 # OBJECT:    functions that turn a rendered sound, or the record of a hammer's contact force, into
 #            numbers: when a contact begins and how long it lasts; a partial's frequency, decay rate
-#            and amplitude; a pitch difference; the spectral centroid; the loudness.
+#            and amplitude; whether partials beat together; a pitch difference; the spectral
+#            centroid; the loudness.
 # INVARIANT: no function changes its input or keeps anything between calls; measure_partial gives
 #            back what a single decaying cosine was made of: the frequency to 1e-6 Hz, the decay
 #            rate to 1e-6 and the amplitude to 1e-3 of its value (on the test's signal).
 # ENFORCED:  test: tests/python/test_features.py's test_measure_partial_recovers_a_known_partial
-#            (three bandwidths, three window starts); convention: the untouched inputs. The other
-#            functions have no test of their own: the tests of the strings and of the renderer
-#            measure with them (test_m2_string.py, test_render.py), and test_ladders.py pins the
-#            loudness of a 1 kHz sine: -inf below the gate, -43.0 LUFS (within 0.1) at an amplitude
-#            of 0.01.
+#            (three bandwidths, three window starts) and "test_partial_swing_tells_one_clock_from_
+#            many"; convention: the untouched inputs. The other functions have no test of their own:
+#            the tests of the strings and of the renderer measure with them (test_m2_string.py,
+#            test_render.py), and test_ladders.py pins the loudness of a 1 kHz sine: -inf below the
+#            gate, -43.0 LUFS (within 0.1) at an amplitude of 0.01.
 # SEE:       docs/DESIGN.md, "Testing and acceptance criteria" (what the tests ask of these
 #            numbers); plots.py (pictures, for listening reviews); t9.py (the strings' energies);
 #            tools/pmtools/render/ladders.py (a set of renders and its table of features).
@@ -24,6 +25,7 @@ own, such as partial_freq_hz in tests/cpp/test_string_key.cpp):
     contact_intervals / contact_duration   when the hammer touches, from contact-force telemetry
     stiff_string_partials                  where theory puts the partials: n f0 sqrt(1 + B n^2)
     measure_partial / partial_frequencies  where they are, how fast they decay, how large they are
+    partial_swing                          whether they beat each by itself or all together
     cents                                  pitch difference
     spectral_centroid                      long-term magnitude-weighted mean frequency
     loudness_lufs / normalize_loudness     loudness, EBU R128 through pyloudnorm
@@ -294,6 +296,73 @@ def partial_frequencies(
         spacing = min(g - lo, hi - g)
         out[i] = measure_partial(x, fs, g, bandwidth_hz=0.25 * spacing, t0=t0, t1=t1).freq_hz
     return out
+
+
+# -- How partials beat -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Swing:
+    """How far partials go up and down about their decays, as root mean squares [dB]."""
+
+    common_db: float  # together: what they all do at one product of frequency and time
+    own_db: float  # each by itself: what is left when the common part is taken out
+    partials: int  # how many were measured
+
+
+def partial_swing(
+    x: np.ndarray,
+    fs: float,
+    freqs_hz: np.ndarray,
+    onset_s: float = 0.0,
+    span: tuple[float, float] = (400.0, 3500.0),
+) -> Swing:
+    """Whether the partials of notes struck together at onset_s beat each by itself or all at once.
+
+    The strings of a unison, a relative step eps apart in pitch, beat in a partial of frequency f
+    with the rate f eps. If eps is the same for every key, all partials of all notes have their dips
+    at the same products f t of frequency and time since the strike, wherever they lie in the
+    spectrum: a comb that sweeps down through the sound, as a flanger makes it
+    (core/include/pm/assemblies/unison_table.hpp). So the levels are compared at equal f t.
+
+    x is a mono signal at fs [Hz]; freqs_hz the partials to look at, which should stand 40 Hz or
+    more from any other. The level of each is read every 256 samples through a Hann window of 4096
+    (85 ms and +- 23 Hz at 48 kHz) that begins after the strike, as long as it stays within 50 dB of
+    its loudest; a parabola through the levels [dB over s] is its decay, and what is left its
+    swing. The swings are averaged over steps of 100 Hz s from span[0] to span[1]: the mean over
+    all partials (of eight or more) in a step is the common part. With partials that have nothing
+    to do with each other the common part is not zero but about own_db over the square root of their
+    number."""
+    n, hop, step = 4096, 256, 100.0
+    x = np.asarray(x, dtype=np.float64)[round(onset_s * fs) :]
+    frames = np.lib.stride_tricks.sliding_window_view(x, n)[::hop] * signal.windows.hann(n)
+    t = (np.arange(len(frames)) * hop + n / 2) / fs
+    turns = np.outer(np.arange(n) / fs, np.asarray(freqs_hz, dtype=np.float64))
+    level = 10.0 * np.log10(
+        (frames @ np.cos(2.0 * np.pi * turns)) ** 2
+        + (frames @ np.sin(2.0 * np.pi * turns)) ** 2
+        + 1e-300
+    )
+    edges = np.arange(span[0], span[1] + step, step)
+    swing = np.full((len(freqs_hz), len(edges) - 1), np.nan)
+    for i, f in enumerate(freqs_hz):
+        heard = level[:, i] > level[:, i].max() - 50.0
+        if np.count_nonzero(heard) < 20:
+            continue
+        left = level[heard, i] - np.polyval(np.polyfit(t[heard], level[heard, i], 2), t[heard])
+        where = np.digitize(f * t[heard], edges) - 1
+        for k in range(len(edges) - 1):
+            if np.any(where == k):
+                swing[i, k] = np.mean(left[where == k])
+    seen = np.count_nonzero(~np.isnan(swing), axis=0) >= 8
+    if not np.any(seen):
+        raise ValueError("fewer than eight partials at every product of frequency and time")
+    common = np.nanmean(swing[:, seen], axis=0)
+    return Swing(
+        common_db=float(np.sqrt(np.mean(common**2))),
+        own_db=float(np.sqrt(np.nanmean((swing[:, seen] - common) ** 2))),
+        partials=int(np.count_nonzero(~np.isnan(swing[:, seen]).all(axis=1))),
+    )
 
 
 # -- Spectrum and loudness -------------------------------------------------------------------------

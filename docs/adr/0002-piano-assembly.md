@@ -4,8 +4,8 @@
   answers; where an answer differs from a proposal, section 11 wins. Amended on 2026-12-08 by
   your A6 review (decisions 2, 3 and 5): 6.4, 6.5, 6.6, 6.8 and 6.10, marked there; and on
   2026-12-23 by ADR-0006: 6.5, 6.6 and 6.7, marked there.
-- Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016: dated notes in 3.6, 3.7, 6.2, 6.5
-  to 6.8, 6.10, 8.3 (B5, B6) and section 11 (3 and 11). What they describe is not built yet.
+- Amended on 2026-12-23 by ADR-0013, ADR-0014, ADR-0016 and ADR-0017: dated notes in 3.4, 3.6, 3.7,
+  6.2, 6.5 to 6.8, 6.10, 8.3 (B5, B6) and section 11 (3 and 11). What they describe is not built yet.
 - Amended on 2026-12-23 by ADR-0009: 4.1 (a third row per segment, along the string).
 - Date: 2026-12-01 (accepted 2026-12-05)
 - Scope: the M3 design that ADR-0001 section 10 assigned to this ADR: string sleep, the
@@ -54,6 +54,26 @@ the work stops for review.
   F1-F#2 pairs (14), G2-C8 triples (66). Each string has two polarizations, so the cluster
   holds 468 Craig-Bampton strings, 18 300 string modes (`spec-gaps/s1_mode_counts.py`),
   88 hammers, 234 contacts and 556 hammer-side ports.
+  - Amended 2026-12-23 (your answer to ADR-0006's question 2, by ear): what a string loses by
+    itself follows ADR-0006's law (3.1) from what it is made of and how its ends are held: loss
+    factors of 1/20,000 for the wire, $3\cdot10^{-4}$ for its bending and $5\cdot10^{-5}$ for a
+    winding, and $10^{-8}$ m/N for what holds the ends. Before, $b_1$ ran from 0.30 per second (A0)
+    to 1.50 (C8), with $b_2$ = 1e-9 s. C4's first partial takes 52 s to fall by 60 dB with the board
+    held still, not 14, and C8's 1.4 s, not 3.2. The numbers of 4 and 5 were computed with the old
+    values.
+  - Amended 2026-12-23 (your decision, by ear): the strings of a unison are tuned unevenly. Each
+    key has offsets of its own from a fixed table, 1.5 cents from the lowest to the highest string
+    on average and 0 in the mean, and each string a stiffness of its own (1.5% rms, estimated from
+    the tolerance of music wire). With +1, 0 and −1 cent on every key, as it was, all partials of
+    all notes had their dips at the same products of frequency and time since the strike, which
+    sounds like a flanger on loud chords.
+  - Amended 2026-12-23 (your decision, after our notes were put beside recorded single notes of a
+    grand: a Steinway B, University of Iowa Musical Instrument Samples): every key has a strike
+    point of its own. It lies at about 1/8.5 of the string in the bass, 1/8.2 at C3, 1/8.6 at C4,
+    1/10.6 at C6 and 1/16 at C8, read up to C6 from the partials that are missing in the recorded
+    notes, and above from Conklin's published curves. With 1/8 on every key, as it was, partials 8,
+    16 and 24 of all 88 notes were missing. The felt is at most 1.5 times as wide as its place is far
+    from the string's end, which narrows it from C#7 up (4.8 mm at C8).
 - Measured starting point (PROGRESS question 10, `BM_PianoScaleCluster<float>/230/48` on
   `milestone/m3`): 230 synthetic strings × 2 polarizations with a 48-mode cap (13 866 string
   modes, against the table's 18 300), one interior port each and no contacts, all awake:
@@ -370,6 +390,9 @@ ports of sleeping strings, wakes forced at arbitrary samples): worst per-step ba
 $1.4\cdot10^{-15}$ (group) and $1.3\cdot10^{-15}$ (independent: 75 host sleeps with the
 absolute-frame reset, 363 W5 wakes, 224 forced wakes); string-sleep discards at least
 $+3\cdot10^{-3}$ of the string's energy; host discards at least $+6.3\cdot10^{-7}$ J.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** Strings and bridge fall asleep and wake at
+the edges of a block of 16 samples; so does the bridge's gate (3.5).
 
 ### 3.5 Thresholds and the bridge gate
 
@@ -814,10 +837,35 @@ later (decision 5's "flexible"); the default list has one.
 
 | Parameter | Default | Basis |
 | --- | --- | --- |
-| $R_{v,k}$ | $4M/n$ from the board: 377 kg/s for the stand-in | 5.1 |
+| $R_{v,k}$ | $4M/n$ from the board: 377 kg/s for the stand-in. **Amended 2026-12-23 (your decision):** three times $4M/n$ on the default board, see below | 5.1 |
 | $k_c$ | $2\pi f_NR$: crossover at $f_N$ | below |
 | $m_c$ | $R/\omega_w$, $\omega_w = \tfrac2T\tan(\pi\cdot16\,\text{kHz}\cdot T)$ | keeps the discrete element resistive to 16 kHz |
 | $R_{h,k}$ | $R_{v,k}/\kappa_{hb,k}$, $\kappa_{hb} = s_r^2\ell_k^2k_{\hat h}(f_N)^2/2$ | continuity with the rocking modes at $f_N$: $\kappa_{hb}$ = 0.417 (treble), 904 kg/s; 1.424 (bass), 265 kg/s (`adr0002-final/a1`). DESIGN.md's factor 0.1 would give 3770 kg/s |
+
+**Three times the plate's resistance** (amended 2026-12-23, your decision after our notes were
+put beside recorded single notes of a grand: a Steinway B, University of Iowa Musical Instrument
+Samples). $4M/n$ is what an endless smooth plate offers. A grand's bridge gives way less above $f_N$,
+held by its own stiffness and mass and by the ribs, which the stand-in's plate does not have. With
+$4M/n$ the board took two to three times too much from our strings up there, and their partials died
+away too fast; with three times as much resistance they last about as long as the recorded ones. Medians in dB/s over the partials of loud notes from C3 to
+E5 that stand out of the recordings' noise (44, 47 and 8 of them), with the strike points of 1.1:
+
+| | 1.6-3.2 kHz | 3.2-5 kHz | 5-9 kHz |
+| --- | --- | --- | --- |
+| the recorded grand | 10.4 | 15.5 | 23.8 |
+| $4M/n$ | 12.4 | 20.9 | 33.0 |
+| three times $4M/n$ | 9.9 | 16.2 | 24.0 |
+
+$k_c$ and $m_c$ scale with $R$, so the crossover stays at $f_N$ and the elements take a third: in the
+terms of the next paragraph, on the board of 2026-12-23, 0.28-0.33 of each landing point's own
+$\mathrm{Re}\,Y$ above $f_N$, where $4M/n$ gives 0.70-1.00, and 0.91-0.93 from 354 to 1414 Hz, where it
+gives 1.01-1.18. The network's level rule (B22) stays as well, so for the same force the elements and
+the network have 4.8 dB less. At the microphones a loud note is only 1.3 to 1.7 dB softer above $f_N$
+in its first 50 ms, since the modes below $f_N$ still move up there and are heard about as loud as the
+network, and 1.6 to 5 dB louder between half a second and a second, since its partials keep their
+energy longer (medians of eight keys from C3 to C6). The factor (`HighBandRules::resistance_scale`,
+`kStandinHighBandScale`) stands in for what this board leaves out. The full board (ADR-0004) carries
+its bridge in its modes and does not take it.
 
 **Crossover.** $f_c = f_N$ rather than the residual rule $\pi f_N/2$ (where
 $k_c = k_\text{res}$): line-averaged segment weights lose part of a landing point's own
@@ -1149,6 +1197,12 @@ string's modes and between its two directions, so the "can close" predicate take
 the whole string, both directions and the stretch together. The ringing string of a sub-stepped
 key holds the force over the host step, with weights of its own (ADR-0006 2.7 and 2.9).
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** Blocks of 16 samples take the place of
+this path. For a string that nothing touches, its small steps are one map per sample, whatever
+their number, and sixteen samples go at once. The felt of a resting damper is solved within
+its string by short sums, or, as the last step, folded into the string's own partials
+(ADR-0017, 3.3 and 3.4).
+
 ### 6.7 Selection rule
 
 Offline, per key and supported host rate (44.1, 48, 88.2 and 96 kHz), a table of $e(K)$: the
@@ -1448,10 +1502,10 @@ and an M3 build. "Here" means approval of this ADR settles it; "Qn" needs your a
 | B15 | "Not piano-specific engine code" (L185) | The damper is a generic dashpot or loss element on any resonator port (M6's damping patch and drum hand-damping reuse it); a data-driven pedal map in `core/control` drives it; `assemblies/` only wires data | here |
 | B16 | Bridge geometry and assignment | Placeholder geometry from the scale (landing at $L$ from the agraffe line, 14 mm per key), equal-arc segments per bridge, landing points at least 0.15 m inside the rim (4.4); the treble/bass split is a table parameter (10/6 naive; about 12/4 for an overstrung bass, estimate) | here |
 | B17 | Point or region weights | Mode shapes averaged along each segment's bridge line (a 0.149 m segment spans 0.6-1.2 bending wavelengths at 1.5 kHz) | here |
-| B18 | The analytic stand-in | Simply supported orthotropic plate, ribs smeared into $D_y$ and $\rho h$, area and rib factor for 200-300 modes below 1.5 kHz (1.9 × 1.3 m with $D_y$ × 10 gives 182; to adjust), a shallow-shell crown term to lift the lowest modes above A0 (a 20 m radius adds about 40 Hz in quadrature, estimate), $\eta$ = 0.02; computed in C++ with a Python mirror | here |
+| B18 | The analytic stand-in | Simply supported orthotropic plate, ribs smeared into $D_y$ and $\rho h$, area and rib factor for 200-300 modes below 1.5 kHz (1.9 × 1.3 m with $D_y$ × 10 gives 182; to adjust), a shallow-shell crown term to lift the lowest modes above A0 (a 20 m radius adds about 40 Hz in quadrature, estimate), $\eta$ = 0.02; computed in C++ with a Python mirror. **Amended 2026-12-23 (your yes to ADR-0012's question 6, by ear):** the plate's three moduli are seven times spruce's, at the same weight, so that the impedance at the bridge and the density of modes are near those measured on uprights: 81 modes below 1.5 kHz instead of 200-300 (227 as built at step I5), the first at 42.7 Hz, $R$ = 1002.5 kg/s | here |
 | B19 | Board-case coupling at the rim (L229) | Defer to M10 | Q7 |
 | B20 | Case and action noise (L229-230, L447) | One 64-mode case bank (80 Hz-4 kHz, $\eta$ 0.02-0.05, placeholders); key bottoming, hammer return (today the backcheck discards the hammer's energy, `string_key.hpp:371-377`) and pedal-lyre impacts as Hunt-Crossley contacts with the case; a sub-stepped key's hammer return waits for its own amendment (6.8) | here; Q13 for sub-stepped keys |
-| B21 | High-band FDN (L224) | 5.7: delay from the modal density, isometric drives, one-way, seeded | here, drive Q6 |
+| B21 | High-band FDN (L224) | 5.7: delay from the modal density, isometric drives, one-way, seeded. **Amended 2026-12-23 (minor, approved under the owner's permission of that day):** the total delay is at least 2,800 samples. The stiffer plate (B18's note) has fewer modes per hertz, and below 45.8 kHz its share would be too short for 32 lines of different prime lengths | here, drive Q6 |
 | B22 | Output at M3 | Two virtual mics with analytic baffled-plate radiation weights on board modal acceleration, plus the FDN and case outputs; per-mic outs wait for M10 with the bus layout fixed now; the safety limiter | here, limiter Q9 |
 | B23 | Sleep's output bound (ADR-0001 §8, deferred) | Banks with output taps (board, case) use the −110 dBFS bound; strings keep the energy test and the gate (3.5) | here |
 | B24 | Event timing and determinism | Events at their sample offsets; control ticks on the absolute sample counter; output independent of how the host splits blocks | here |
@@ -1534,6 +1588,10 @@ work; the test pins a bound with margin.
    criterion, `test_m2_string.py:173`) with the late stage above the numerical floor; unison
    3: every polarization mode above −80 dB in the output (today, shared degree of freedom at
    0 cent: −258 dB). The 88-key crossing levels of 4.4 are reported, not gated, until M10.
+   Amended 2026-12-23 (minor, approved under the owner's permission of that day): on the
+   stiffer plate (B18's note) one string's first stage takes 11.3 s to fall by 60 dB, and the
+   second (49 s) starts about 40 dB below it and leads from about 10 s on, so on the default
+   board the late window is 12 to 18 s; on the draft's board M2's windows stay.
 2. **Regression:** zero rocking weights with the horizontal attached at the vertical port at
    $\sqrt{0.1}$ reproduce M2 (2.300 / 13.164 s); with zero rocking weights the vertical
    output is bit-identical to a vertical-only bridge.
@@ -1564,7 +1622,10 @@ work; the test pins a bound with margin.
    below $f_N/2$ the drive is at least 20 dB below the elements' dissipation in that band.
 5. **Treble:** the engine's partial $T_{60}$ for keys from C6 up, above $f_N$, within a
    factor of 2 of the weak-coupling estimate from the engine's own segment admittance; at
-   least 3× shorter than with the elements removed; monotone in $R$.
+   least 3× shorter than with the elements removed; monotone in $R$. (Amended 2026-12-23,
+   approved under the owner's permission of that day for minor changes: 3× holds for $4M/n$;
+   with the three times that of the default board (5.3) at least 2×. Measured: 5.3× to 13×
+   and 2.4× to 5.1×, and the estimate within 0.2% in both.)
 
 ### 9.4 Top-octave sub-stepping
 
@@ -1574,7 +1635,7 @@ work; the test pins a bound with margin.
 | Linear condensation | Without contact, $\bar R = Z^{(K)}\delta + R_0^{(K)}$ to rounding | $1.1\cdot10^{-14}$ N of 16 N |
 | Superposition | Against a frozen-force rerun, $10^{-13}$ | $2\cdot10^{-16}$ |
 | Consistency | Committed step's energy consistency every step, $10^{-13}$ of the scale | $1.2\cdot10^{-15}$ |
-| T3 matrix | Balance $< 10^{-9}$, zero failures, passes $\le P_\text{max}$: C6-C8, unison 1-3, velocities 10, 64, 127, $\lambda$ 0.1-1 s/m, $K$ = 2-8, 44.1-96 kHz; onset phases, restrikes in contact, bursts, 50 and 100 m/s; chords and clusters on one segment; host-rate keys in contact on the same segment; the 32-row coupled host | $\le 1.9\cdot10^{-11}$, 0 failures, $\le 3$ passes |
+| T3 matrix | Balance $< 10^{-9}$, zero failures, passes $\le P_\text{max}$: C6-C8, unison 1-3, velocities 10, 64, 127, $\lambda$ 0.1-1 s/m, $K$ = 2-8, 44.1-96 kHz; onset phases, restrikes in contact, bursts, 50 and 100 m/s; chords and clusters on one segment; host-rate keys in contact on the same segment; the 32-row coupled host. (Amended 2026-12-23, approved under the owner's permission of 2026-12-23 for minor changes: of six keys thrown at one segment at 20 to 100 m/s with $\lambda$ = 1 s/m, one step in 10,000 may miss the last pass's $10^{-9}$, by less than ten times. With the strings' ends at their level (ADR-0004's question 9) the passes converge a little more slowly there: with the hammers still at 1/8 of every string 5 of 160,000 steps missed, by up to 5.8 times, and none for blows of 1 to 7 m/s; with that day's strike points (1.1) none does. ADR-0016's step has no passes, and with it this amendment goes.) | $\le 1.9\cdot10^{-11}$, 0 failures, $\le 3$ passes |
 | Fallback | With capped iterations (a testing aid): counted, consistent, contact work $\ge -10^{-12}$ of the scale, energy never rises | 0 outer failures |
 | T4 | Fuzz with random sub-stepped components | — |
 | Contact pulse | Against single rate at $Kf_s$, within $10^{-4}$ of the peak | $\le 8.8\cdot10^{-5}$ |
@@ -1714,6 +1775,19 @@ approving this ADR.
      $\Delta\Sigma_n = \Delta\sigma_n(1 + (T\Omega_n/2)^2)$
      (poles within 0.26 cent and 0.018% in $T_{60}$ of the damped oscillator, no parametric
      work; `spec-gaps/s3`).
+   - Amended 2026-12-23 (your decision): the felt is as long as a real one and resists the string
+     along its whole length. `damper_width_m` is 0.060 from A0 to F#2 and 0.048 at G2, falling
+     evenly to 0.034 at F6. A damper is two dashpots with the same $c$: one with the mode shapes
+     averaged over the felt, as before, one with what the average leaves of the felt's loss, the
+     root of the mean square less the square of the mean. Until ADR-0016 is built it is one
+     dashpot with the root of the mean square.
+     Why: a damper lies at about an eighth of its string, where partial 8 has a node, and the
+     average of its shape over the felt is zero however long the felt is. On 23 of the 69 damped
+     keys a partial below 4 kHz rang on for more than 10 s; it is 1.2 s at most now (strings with
+     both ends held still). The lengths are two felts in line of those sold for grands: 25 to
+     30 mm for the wound strings, 24 to 17 mm above. That one damper carries two is read off the
+     numbers in a set (60 for some 30 notes, 84 for some 40), and no maker says so. With one, a
+     partial would ring for up to 2.6 s, in the bass after a dry chord.
 
 4. **T9's damped half (DESIGN.md L568).** *Decided: the new criterion (section 11).*
    - Proposal: replace "with C3 damped, more than 80 dB below" by "with C3 damped, at least
@@ -1882,7 +1956,9 @@ approving this ADR.
   modes on a 2.1 x 1.45 m plate, $R$ = 379 kg/s. The recomputed values are in PROGRESS.md
   (board stand-in) and supersede the draft values in those four places and in 5.7 (total
   delay 7763 samples at 48 kHz). The signs of $\rho$ behind 4.3 and 4.4 are rerun in the
-  stand-in's frame at step A1.
+  stand-in's frame at step A1. Since 2026-12-23 the plate is seven times as stiff (B18's note):
+  81 modes, $R = 4M/n$ = 1002.5 kg/s (the piano's elements take three times that, 5.3), total
+  delay 2934 samples at 48 kHz; `pmtools.fem.standin_tables` prints the four tables for it.
 - JUCE 9's API details (8.1) are checked at step I1.
 - Plugin identity (B30): placeholders, as you decided (1.3), marked as such in one CMake
   file. When you choose: product name, manufacturer name, the four-character AU manufacturer
@@ -1904,7 +1980,7 @@ everything not listed there.
 | --- | --- |
 | 1 | As proposed: strings sleep at absolute rest (3.3); ADR-0001 §8 item 1 is amended (1.4) |
 | 2 | As proposed: (a) the strict gate is the default; (b) `sleep_tolerance_db`, off, for experiments once an error measure is designed; (c) the piano budgets are revised after step A8 measures the assembled piano, and until then the piano part of T19 reports against them and gates regressions |
-| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6). Decision (2026-12-06, your answer): physical dampers on every damped key whatever they cost, for accuracy and flexibility, with no idealized assumption; the per-mode loss and the per-register mix are withdrawn, and the work goes into making the dashpot faster. DESIGN.md L213-216, L461 and T9 (question 4) amended. Amended 2026-12-23 by ADR-0016 (your answer): the dashpot acts on its string's modes only and leaves the bridge's matrix alone |
+| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6). Decision (2026-12-06, your answer): physical dampers on every damped key whatever they cost, for accuracy and flexibility, with no idealized assumption; the per-mode loss and the per-register mix are withdrawn, and the work goes into making the dashpot faster. Amended 2026-12-23 (your decision): felts of real length, which resist the string along their whole length (question 3's note). DESIGN.md L213-216, L461 and T9 (question 4) amended. Amended 2026-12-23 by ADR-0016 (your answer): the dashpot acts on its string's modes only and leaves the bridge's matrix alone |
 | 4 | As proposed, after an explanation: T9's damped half becomes "with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's" (amends DESIGN.md L568); the thresholds are re-measured with the damper of Q3 at step A7 (done, and partial 2's amended: question 4's note of 2026-12-23) |
 | 5 | As proposed: the rocking model, detune 0.0, signed hammer tilt |
 | 6 | As proposed: (a)-(e), every value a parameter. Decision (2026-12-06, your answer): the board's full modal set up to the top of the audio band replaces the high-band elements and the FDN (built in A1, I6 and their wiring), for accuracy, with no statistical stand-in; the design and its cost go into ADR-0003, and DESIGN.md's soundboard text says so |

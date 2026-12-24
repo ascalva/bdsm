@@ -1965,6 +1965,11 @@ The study also measured float32 port weights in a double build (its option 3) an
 against them: they are reduced precision, which ADR-0003 2.1 excludes, as section 11 excludes
 half-precision weights.
 
+**Amended 2026-12-23 by ADR-0017 (your answer to its question 1; not built yet).** Offline the
+full board goes in blocks of 16 samples, as products of matrices. That takes less than half the
+time on one core, some 520 µs a sample instead of 1,170 with the new plate. It is a Level 1 form
+like these and passes the same gate. The forms A, B, B' and O, one at a time, are not built.
+
 ---
 
 ## 6. Cost
@@ -3045,6 +3050,8 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      measurement rule, when you accepted ADR-0003 Q12; and the audio path's precision, "the
      whole path in double", so this question's costs, measured in float, scale as 1.4 says
      until ADR-0003's P1 re-measures them in double.
+   - *2026-12-23:* with your yes to ADR-0017's question 1 the board's Level-1 form is one, blocks of
+     16 samples as products of matrices, offline (5.3's note).
 
 4. **The mics' weights.**
    - Proposal: per-mode mic weights from the near-field Rayleigh integral at each mic and mode of
@@ -3265,6 +3272,16 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      sibling of `warp_compensate_port` for the beta port) and its tests; Q6's gate then runs
      against the continuous prediction too.
    - **Answer (2026-12-07):** approved. DESIGN.md L221 took its sentence at acceptance.
+   - **Made exact 2026-12-23** (approved under the owner's permission of that day). The $f_s$ in
+     $x_n = \pi f_n/f_s$ is the rate at which the *bridge* is stepped, also for a key in small steps,
+     whose strings run at $Kf_s$. The factor takes back an error of the end's motion, which is known
+     once a sample of the bridge and is a straight line between two of them, whatever steps the
+     string takes. Measured on a C7 string at 44.1, 48 and 96 kHz: without the factor the loss to the
+     bridge is $(\sin x/x)^2$ of the string's own equations', with $x$ at the bridge's rate, for
+     $K = 0$ and $K = 4$ alike, and with it the loss is right, each within $2\cdot10^{-5}$
+     (`tests/cpp/test_string_key.cpp`). With the strings' own rate most of the treble, which runs in
+     small steps, would have kept today's error. Built the same day (`bridge_end_level` in
+     `string_modes.hpp`, for every key and for the piano).
 
 10. **The board's side of the string-board coupling: its port and mic weights.**
     - Proposal: at plan time each board mode's port weights are scaled by $1/\cos x_n$ and its

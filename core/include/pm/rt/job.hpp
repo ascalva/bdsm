@@ -512,8 +512,8 @@ class JobPlan {
   }
 
   /// Off the audio thread: binds the executor jobs run on, with wait policy Wait (the pool's own: a
-  /// pool exports using Wait = ..., as the test pool does; the plugin's real-time pool, still to be
-  /// built, is to static-assert Wait::kRealtime). Quiesces the executor bound before (debug builds
+  /// pool exports using Wait = ..., as the test pool does; the plug-in's real-time pool
+  /// static-asserts Wait::kRealtime). Quiesces the executor bound before (debug builds
   /// refuse, not_ready, if a worker is still inside fn after it) and zeroes the claim, release and
   /// captured words, since a new executor's generations start again. SerialSync needs an executor
   /// of one participant (invalid_argument otherwise). Unbuilt: not_ready. Never while run() runs.

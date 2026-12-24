@@ -11,8 +11,9 @@
 // SEE:       string_modes.hpp (the model, the units and each function's contract); fp.hpp (fmadd).
 //
 // The model, its symbols and units are string_modes.hpp's overview: f_n = n f0 sqrt(1 + B n^2),
-// f0 = sqrt(T/mu) / (2L), B = pi^3 E d^4 / (64 T L^2), K = B T, sigma_n = b1 + b2 omega_n^2, with T the
-// tension. Each definition below says how it computes its formula, and why where the form matters.
+// f0 = sqrt(T/mu) / (2L), B = pi^3 E d^4 / (64 T L^2), K = B T, sigma_n = b1 + b2 omega_n^2 (or the law of
+// what the string is made of), with T the tension. Each definition below says how it computes its formula,
+// and why where the form matters.
 // Plan time and control rate: none of them is a per-sample function (string_mode_freq recomputes f0 and
 // B on each call).
 
@@ -27,7 +28,54 @@
 namespace pm {
 namespace {
 constexpr double kPi = std::numbers::pi;  // pi in double, for the closed forms' powers of it
+
+// What the loss law takes from the tables of nature, for a string of steel in a room at 20 C.
+constexpr double kAirViscosityPaS = 1.81e-5;            // the air's viscosity
+constexpr double kAirDensityKgM3 = 1.204;               // ... and its density
+constexpr double kCopperKgM3 = 8930.0;                  // the winding's density
+constexpr double kSteelExpansionPerK = 11.5e-6;         // how much steel lengthens per kelvin
+constexpr double kSteelHeatJPerKgK = 470.0;             // its heat capacity
+constexpr double kSteelHeatDiffusivityM2PerS = 1.2e-5;  // how fast heat spreads in it
+constexpr double kRoomK = 293.0;                        // 20 C
+
+/// The string's outer diameter [m], which the air meets: the core's d; on a wound string d + 2 w, with w the
+/// diameter of a round copper wire laid around the core in one close layer. A meter of string then holds 1 /
+/// w turns, each pi (d + w) long, so the winding's mass is rho_cu (pi^2 / 4) (d + w) w; solved for w > 0.
+double outer_diameter_m(const StringPhysics& s) noexcept {
+  if (!(s.winding_mass_kg_m > 0.0)) return s.core_diameter_m;
+  const double a = kCopperKgM3 * kPi * kPi / 4.0;
+  const double ad = a * s.core_diameter_m;
+  return s.core_diameter_m + 2.0 * (std::sqrt(ad * ad + 4.0 * a * s.winding_mass_kg_m) - ad) / (2.0 * a);
 }
+
+/// The loss law [1/s] (string_modes.hpp's overview) for partial n, whose frequency is f_hz.
+double physical_decay(const StringPhysics& s, int n, double f_hz) noexcept {
+  const double w = 2.0 * kPi * f_hz;
+  // The air: Stokes's drag on a slim cylinder, a part that friction alone makes and one that grows with the
+  // layer of air the string shakes along, which is thinner the faster the shaking. Amplitudes fall at half
+  // the drag over the mass.
+  const double drag =
+      2.0 * kPi * kAirViscosityPaS +
+      2.0 * kPi * outer_diameter_m(s) * std::sqrt(kPi * kAirViscosityPaS * kAirDensityKgM3 * f_hz);
+  // The bending's share of this partial's stiffness; the tension has the rest.
+  const double bn = string_inharmonicity(s) * n * n;
+  const double share = bn / (1.0 + bn);
+  // Bent wire is warmer where it is pressed, and the heat that crosses it is lost. It needs the time tau
+  // (13.56 for a round rod: Zener), and most is lost at omega tau = 1: at 11 Hz in the thickest core (1.55
+  // mm) and 41 Hz in the thinnest (0.79 mm). Every partial lies above that, where the loss per cycle falls as
+  // 1 / f.
+  const double tau = s.core_diameter_m * s.core_diameter_m / (13.56 * kSteelHeatDiffusivityM2PerS);
+  const double strength = s.youngs_pa * kSteelExpansionPerK * kSteelExpansionPerK * kRoomK /
+                          (s.density_kg_m3 * kSteelHeatJPerKgK);
+  const double heat = strength * w * tau / (1.0 + w * tau * (w * tau));
+  const double winding = s.winding_mass_kg_m > 0.0 ? s.loss_winding * (1.0 - share) : 0.0;
+  // What holds the ends takes power as a bridge does, with the conductance omega e of a lossy spring.
+  const double ends = w * s.loss_ends_m_n * (s.tension_n / s.length_m) * (1.0 + bn);
+  return drag / (2.0 * string_mu(s)) +
+         0.5 * w * (share * (s.loss_bending + heat) + 1.0 / s.loss_q + winding) + ends;
+}
+
+}  // namespace
 
 // -- Density, fundamental, stiffness ------------------------------------------------------------------------
 
@@ -66,9 +114,12 @@ double string_mode_freq(const StringPhysics& s, int n) noexcept {
   return nn * string_f0(s) * std::sqrt(fmadd(B * nn, nn, 1.0));
 }
 
-/// sigma_n = b1 + b2 omega_n^2 [1/s], omega_n = 2 pi f_n, as one multiply-add (b2 omega) omega + b1.
+/// sigma_n = b1 + b2 omega_n^2 [1/s], omega_n = 2 pi f_n, as one multiply-add (b2 omega) omega + b1; or the
+/// loss law's sum (physical_decay).
 double string_mode_decay(const StringPhysics& s, int n) noexcept {
-  const double w = 2.0 * kPi * string_mode_freq(s, n);
+  const double f = string_mode_freq(s, n);
+  if (s.loss_law) return physical_decay(s, n, f);
+  const double w = 2.0 * kPi * f;
   return fmadd(s.b2 * w, w, s.b1);
 }
 
@@ -116,6 +167,43 @@ StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept {
   return out;
 }
 
+// -- A felt's signs -----------------------------------------------------------------------------------------
+
+/// The greedy choice string_modes.hpp describes: G with every sign as span_rms_weight gives it, then one free
+/// sign after the other. A turn has to bring G down by a thousandth of itself, so rounding cannot keep the
+/// loop going, and no partial is turned twice. Each pass costs the string's partials once.
+SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept {
+  constexpr double kRateHz = 48000.0;
+  SpanSigns signs;
+  const int modes = string_mode_count(s, kRateHz);
+  // What partial n's weight adds to G.
+  const auto part = [&](int n) {
+    const double x = kPi * string_mode_freq(s, n) / kRateHz;
+    const double u = 2.0 / (n * kPi) * x / std::tan(x);
+    return span_rms_weight(n, position, h) * (n % 2 == 1 ? u : -u);
+  };
+  double g = -position;
+  for (int n = 1; n <= modes; ++n) g += part(n);
+  while (signs.count < SpanSigns::kMax) {
+    int best = 0;
+    double best_g = g;
+    for (int n = 1; n <= modes; ++n) {
+      const bool free =
+          std::fabs(span_averaged_weight(n, position, h)) < 0.5 * std::fabs(span_rms_weight(n, position, h));
+      if (!free || signs.of(n) < 0.0) continue;
+      const double turned = g - 2.0 * part(n);
+      if (std::fabs(turned) < std::fabs(best_g)) {
+        best = n;
+        best_g = turned;
+      }
+    }
+    if (best == 0 || !(std::fabs(best_g) < 0.999 * std::fabs(g))) break;
+    signs.partial[signs.count++] = best;
+    g = best_g;
+  }
+  return signs;
+}
+
 // -- Validity -----------------------------------------------------------------------------------------------
 
 /// Every field finite and in its physical range, as the header lists; mu last, from the fields, since
@@ -128,7 +216,10 @@ bool string_physics_valid(const StringPhysics& s) noexcept {
          finite_at_least(s.density_kg_m3, 0.0) && finite_at_least(s.youngs_pa, 0.0) &&
          finite_positive(s.tension_n) && finite_at_least(s.winding_mass_kg_m, 0.0) &&
          finite_at_least(s.b1, 0.0) && finite_at_least(s.b2, 0.0) && s.max_freq_hz > 0.0 &&
-         s.max_modes >= 1 && finite_positive(string_mu(s));
+         s.max_modes >= 1 && finite_positive(string_mu(s)) &&
+         (!s.loss_law ||
+          (s.density_kg_m3 > 0.0 && finite_positive(s.loss_q) && finite_at_least(s.loss_bending, 0.0) &&
+           finite_at_least(s.loss_winding, 0.0) && finite_at_least(s.loss_ends_m_n, 0.0)));
 }
 
 }  // namespace pm
