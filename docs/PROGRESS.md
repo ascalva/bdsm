@@ -178,7 +178,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The nine reference takes on the final data — on `m3/reference-takes` (PR #«NN»)
+### The nine reference takes on the final data — on `m3/reference-takes` (PR #72)
 
 All changes of the piano's data are on `main` (PRs #57, #60 and #67 to #69), so the takes that it is judged by are rendered once
 more, from ec9e596. They lie in `artifacts/m3/piano/` on the Mac that made them, each as MIDI, WAV (48 kHz, 24 bit, dry: no reverb and
