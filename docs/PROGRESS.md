@@ -178,6 +178,32 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+**ADR-0010 accepted on 2026-12-24, and DESIGN.md amended with its text** (the entry below): a second piano, a concert grand with a
+computed soundboard, as soon as the full board plays the Steinway B's table. M3 does not wait for it.
+
+### ADR-0010 (accepted 2026-12-24): the concert grand, and a piano's body computed from its shape and its wood
+
+[docs/adr/0010-piano-body.md](adr/0010-piano-body.md). Approved by the owner, 2026-12-24: questions 1 to 3 as recommended; 4 and 5 (our own
+elements, no new dependency; large tables computed on this Mac) were decided the day before as minor. Uploading the table of 1.4 GB with a
+release needs the owner's own yes when the time comes. Documents only: no code; ctest and pytest have nothing to say about it. Checked by
+independent readers in three rounds. Evidence: `artifacts/adr0010/` (gitignored), with an `INDEX.md`.
+
+- **The board from its parts:** panel, ribs, bridges and bridge pins as layers of wood, by finite elements of high degree, with the published
+  sizes and weights of a grand built in Hamburg. Beside the measurements on that instrument: the first resonances 59, 87, 124 Hz (measured
+  56 to 59, 80 to 84, 114 to 120; one length fitted) and the next four, with nothing fitted, 147, 170, 206, 234 (151, 174, 211, 246); how hard
+  the bridge is to move, within a factor of 1.2 at a typical place from 200 Hz to 1 kHz, 1.6 at the worst.
+- **How a note begins** (ADR-0007, test 14): around 4 kHz the computed board stands 2 to 3 dB above two recorded grands after half a
+  millisecond, the plate 7; around 1 and 2 kHz both boards stay within 2 dB of the two from 1 ms on.
+- **What is less good:** partials below 400 Hz ring one and a half times as long as on the recorded Steinway B. The arch, the strings' pressure, the
+  rim's own motion and the frame are missing until M10.
+- **Decided:** step 1, the concert grand as a second piano, `grand_274` (question 1); then a scaled computed board for the Steinway B,
+  `grand_211`, which until then keeps its plate and the bridges it was chosen with (question 2); computed boards have modes up to 21.6 kHz
+  at 96 kHz too (question 3).
+- **Cost** (estimates): 13,415 modes against the plate's 7,835, about 1.4 GB, a night of computing. Live, its board needs 18 us of a sample on
+  four threads, more than the 16.2 that ADR-0012 allows, so for now it plays offline. The B's scaled board needs 11 to 13.
+- **To listen to:** `artifacts/adr0010/renders/listen/prelude_lid_close.wav` and `prelude_lid_2m.wav`: the Prelude in C on the plate, on the
+  computed board and on the whole concert grand, equally loud, with lid, rim and floor.
+
 ### ADR-0019 (accepted 2026-12-23): the winds
 
 [docs/adr/0019-the-winds.md](adr/0019-the-winds.md): how the air in a wind instrument is computed, for milestone 9. Approved by the

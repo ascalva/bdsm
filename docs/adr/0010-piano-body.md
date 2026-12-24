@@ -1,6 +1,8 @@
 # ADR-0010: The concert grand, and a piano's body computed from its shape and its wood
 
-- Status: proposed, 2026-12-23. A design with a working prototype; nothing of it is in the engine.
+- Status: accepted on 2026-12-24, proposed the day before: questions 1 to 3 as recommended; 4 and 5, which are
+  smaller, were decided on the 23rd (section 11). A design with a working prototype; nothing of it is in the engine
+  yet.
 - Decides: what the second piano, the concert grand, is made of and when it comes; how soundboard, ribs, bridges, rim,
   case and frame become the tables that the engine plays; with which tools; in which steps; how we know that it is
   right; what a computed board for the first piano, the Steinway B, would need.
@@ -34,23 +36,27 @@ real piano.
 | Rim, case, iron frame, the arch of the board | not yet: steps 2 and 3 (section 10) |
 | Lid, air, microphones | ADR-0007 and ADR-0008; they get this board's shape |
 
-**You can hear it,** as far as it is: `artifacts/adr0010/renders/listen/prelude_three.wav` plays the first eleven bars
-of Bach's Prelude in C three times, equally loud: today's piano on the plate you chose; the same strings on the
-concert grand's board; and the whole concert grand. Nothing is added: no room, no microphone's color.
+**You can hear it,** as far as it is, in `artifacts/adr0010/renders/listen/`: the first eleven bars of Bach's Prelude
+in C three times, equally loud. First today's strings on the plate you chose, then the same strings on the concert
+grand's board, then the whole concert grand. The microphones are ADR-0007's, with the lid on its long stick, the rim
+and the floor, and without a room: close over the strings in `prelude_lid_close.wav`, two meters from the rim on the
+audience's side in `prelude_lid_2m.wav`. They replace `prelude_three.wav` of 23 December. There the boards sounded as
+if set into an endless wall, without lid, rim and floor, and that made the grand darker than it is.
 
 *From the first take to the second* only the board changes. The grand's board rings longer, most of all in the upper
 half: the typical note from C4 to B4 needs 1.6 seconds to fall by 20 dB instead of 0.8, from C5 to B5 1.0 instead of
-0.3. It is also fuller and darker. Equally loud (it had to be raised by 2 dB for that), it has 2 to 5 dB more in the
-octaves around 63, 125 and 250 Hz, 3 dB less around 500 Hz, 2 kHz and 4 kHz, and 9 dB less around 8 kHz. *From the
-second take to the third* the strings change, and much less is different, about 1 dB at most in any octave. The longer
-and tighter strings have purer overtones (at C3 the twentieth is 37 cents sharp instead of 92), and the last chord
-fades a little faster.
+0.3. It is quieter, by about 4 dB, which the files make up for. Equally loud, it is fuller in the bass and clearer
+above. Around 125 Hz it has 6 to 7 dB more, around 1 kHz 3 to 4, around 2 kHz 1 to 2, and around 250 and 500 Hz about
+the same (2 dB less at 250, from two meters). Around 4 kHz it has 3 dB more close to the strings and 1 dB less from
+two meters. *From the second take to the third* the strings change, and much less is different, at most 1 dB in any
+octave up to 4 kHz. The longer and tighter strings have purer overtones (at C3 the twentieth is 37 cents sharp instead
+of 92), and the last chord fades a little faster.
 
 Beside measured pianos neither board wins on every count (section 6). The concert grand is closer in how hard its
-bridge is to move and in how fast the partials from 400 Hz to 3.2 kHz die away; the plate is closer below 400 Hz,
-where the grand's partials ring too long. That the concert grand rings longer is as it should be in part: it is
-larger, so its bridge is harder to move. For a piano of a Steinway B's size the plate is about right in this (section
-6).
+bridge is to move, in how fast the partials from 400 Hz to 3.2 kHz die away, and in how a note begins, where the
+plate's highs come too early. The plate is closer below 400 Hz, where the grand's partials ring too long. That the
+concert grand rings longer is as it should be in part: it is larger, so its bridge is harder to move. For a piano of a
+Steinway B's size the plate is about right in this (section 6).
 
 **The idea.** Cut the body into small pieces, each simple enough to calculate, and let the computer join them: the
 method of *finite elements*. Out come the body's *modes*, the patterns in which it can vibrate, each with a frequency,
@@ -79,9 +85,9 @@ The table takes about 1.4 GB, nearly all of it for the microphones. This board h
 render takes about 1.7 times as long. And the concert grand plays *offline first*: its live board needs a little more
 than the four fast cores that ADR-0012 gives it on your Mac (section 5).
 
-**What I ask you** (section 11):
+**What was asked** (section 11). You said yes to all three on 24 December 2026:
 
-| | Question | I recommend |
+| | Question | Recommended, and decided |
 | --- | --- | --- |
 | 1 | When does the concert grand come? With its computed board alone, as soon as the full board plays; or with rim and frame in M10? | The board alone, soon: a branch about as large as a step of M3. M3 does not wait for it |
 | 2 | A computed board for the Steinway B too? Not all of its sizes are published. The bridge follows from its strings; the rest can be scaled from the concert grand | Yes, right after the concert grand: half a day's work and a night of computing (estimates). It would be the right kind of board, though not that very piano's; and being smaller, it should also play live |
@@ -191,17 +197,18 @@ first suspect.
 A recorded Steinway B speaks against growing losses too. Two microphones hear each of its notes, one over the bass
 strings and one over the treble strings. How the difference between them changes with the string's place tells how
 fast the highs die out on their way: by 2 ± 2 dB a meter from 1.5 to 3 kHz, 6 ± 1 from 3 to 6, and 4 ± 1 from 6 to
-9.5. The computed grand has 1 ± 3, 10 ± 2 and 13 ± 2. If the added losses grew to 6% at 4 kHz and 8% at 8, it would
-have 6, 15 and 28.
+9.5. The computed grand has −1 ± 3, 8 ± 2 and 9 ± 2 (with lid, rim and floor, through ADR-0007's microphones). If the
+added losses grew to 6% at 4 kHz and 8% at 8, it would have 0, 10 and 15.
 
 **The rule for step 1.** What a mode gives the air can be calculated from its shape. It is 0.7 to 0.8% from 180 to 850
 Hz, most between 850 Hz and 2.4 kHz, 1.2 to 1.5%, and 0.4 to 0.7% above (each face in an endless wall). So step 1
 splits the loss: wood, glue and rim together take 2.5% at every frequency, and each mode's own sound comes on top.
 That is the table's last row: closer to the measurement in all six bands. (Every other number in this text still has
-the 2%. The two sums differ by at most 0.7%.) This settles what ADR-0008 left open (its section 11): the wood's share
-is 2.5%. The plate you chose would give the air 3 to 4% from 600 Hz to 1.5 kHz, about three times as much as this
-grand, so ADR-0008 lets the air see its modes weakened (5.1): its waves are faster than sound there, while ribs keep a
-real board's waves slower. The computed board needs no such correction.
+the 2%, except in section 6 how strong the highs are and how a note begins. The two sums differ by at most 0.7%.) This
+settles what ADR-0008 left open (its section 11): the wood's share is 2.5%. The plate you chose would give the air 3
+to 4% from 600 Hz to 1.5 kHz, about three times as much as this grand, so ADR-0008 lets the air see its modes weakened
+(5.1): its waves are faster than sound there, while ribs keep a real board's waves slower. The computed board needs no
+such correction.
 
 ## 4. Every mode, and none missing
 
@@ -352,13 +359,35 @@ doesn't.
 close over the strings, the sound for a given force falls on a Steinway B by 5 dB at 2.5 kHz, 10 at 3.5 and 14 at 5
 kHz, against the middle (260 to 1,480 Hz); on a Yamaha C5 it stays level within 2 dB up to 6 kHz. (Both read from
 single notes with our strings and hammers, so they also depend on how hard one takes the hammers; ADR-0011 has that
-question.) The computed grand is level within 3 dB up to 8.5 kHz at these places. So it lies between the two. The
-plate falls by 2 dB at 3 kHz and by 5 at 7. Farther away, at 2.5 m, the grand is level within about 4 dB, as is an
+question.) Our two boards are heard here by ADR-0007's exact microphones, with the lid on its long stick, the rim and
+the floor. At those places both stay level up to 8.5 kHz like the Yamaha, the computed grand within 1.5 dB and the
+plate within 2. Two meters from the rim, on the audience's side, the grand still does so within 4 dB, as does an
 upright that was measured at 2 m ([Wogram](https://www.speech.kth.se/music/5_lectures/wogram/inputimp.html), read off
-the drawing).
+the drawing). There the plate is 5 dB too loud around 2.5 kHz and 8 dB too soft around 7.
 
-What differs more is the middle. For the same force the plate gives 5 to 9 dB more sound from 630 Hz to 2.5 kHz than
-the grand, close to the strings. Its waves are faster than sound there, and fast waves are good loudspeakers.
+That the plate does so well close to the strings is the work of ADR-0007 and ADR-0008. From about 500 Hz on its waves
+are faster than sound, and fast waves are good loudspeakers. Left to itself the plate would give 5 to 12 dB more sound
+than the grand from 630 Hz to 2.5 kHz, for the same force. So these two ADRs let the air see its fast modes weakened.
+With that 2 to 4 dB are left close to the strings (8 around 630 Hz), and 2 to 7 at 2 m (11 around 2.5 kHz). The
+computed board needs no such help.
+
+**How a note begins.** A piano's sound takes a few milliseconds to build up, and a note whose highs are there at once
+sounds plucked. ADR-0007's test 14 measures it at the places of the recorded Steinway's microphones: our loud notes
+C4, E4, G4, C5, E5 and C6, and all loud notes from C4 to B6 of the two recorded grands (medians). The plate stands in
+the case of ADR-0007, the computed board in a case along its own outline. In the octaves around 1 and 2 kHz both stay,
+from the first millisecond on, within 2 dB of the range between the two real pianos. The octave around 4 kHz, in dB
+against the loudest 4 ms of the note:
+
+| Milliseconds after the beginning | 0.5 | 1 | 2 | 4 |
+| --- | --- | --- | --- | --- |
+| The Steinway B | −10 | −6 | −1 | +2 |
+| The Yamaha C5 | −9 | −5 | −1 | +2 |
+| Question 6's plate | −2 | +1 | +2 | +3 |
+| **The computed board** | −7 | −3 | 0 | +3 |
+
+On the plate the waves run so fast that all of it sounds almost at once. With ribs, and slower waves between them,
+more than half of its lead is gone. What is left, 2 to 3 dB in the first half millisecond, is still open: the Steinway
+B's own strings and other felts on the hammers change it by only about 1 dB.
 
 **How long notes last.** Every note meets the board's resonances in its own way, so single notes scatter by a factor
 of five and more, on real pianos as here. Even the typical note of an octave says little about one board: move all
@@ -565,28 +594,30 @@ published.
 8. *The shares.* Below 440 Hz the frequencies they predict for 10% more stiffness agree with recomputed ones within
    0.1%. (Higher up two modes that lie close can trade places.)
 
-## 11. Questions for you
+## 11. Questions and answers
 
-The first three are yours by their nature: the order of work, the instrument you will hear, and an accuracy you have
-approved.
+The first three were yours by their nature: the order of work, the instrument you will hear, and an accuracy you had
+approved. You answered them on 24 December 2026, all as recommended.
 
 1. **When does the concert grand come?** DESIGN.md has computed boards in M10. *Choices:* (a) with its computed board
    alone, as the second piano, as soon as the full board plays the first one's table. M3 does not wait for it. You
    then have both grands offline and can compare them in music; live, this one has to wait (section 5). Rim, frame and
    arch follow in M10. (b) Everything together in M10. *I recommend (a).* The prototype is written, the later steps
    build on the same tool, and the board is the largest guess among today's data. It costs one branch, about as large
-   as a step of M3, and a night of computing.
+   as a step of M3, and a night of computing. **Decided: (a).**
 2. **A computed board for the Steinway B too?** *Choices:* (a) a scaled one, right after the concert grand's: its
    bridge from its own strings, what is not published from the concert grand (section 7). You compare it with the
    plate, by ear and beside the recordings, and decide which of the two the B keeps. It should also play live, as the
    concert grand's board doesn't yet. (b) None until somebody has measured a B; it keeps the plate. *I recommend (a)*,
-   under a name that says what it is. If you ever stand before a B with a ruler, its numbers replace the scaled ones.
+   under a name that says what it is. What ribs bring shows in the first millisecond of a note: on the concert grand's
+   board the highs build up almost as on real grands, on the plate they stand 7 dB too high there (section 6). If you
+   ever stand before a B with a ruler, its numbers replace the scaled ones. **Decided: (a).**
 3. **At 96 kHz, may the computed board's modes end at 21.6 kHz, as at 48?** You approved every mode up to 43.2 kHz
    there (ADR-0004, question 5). For the computed grand these would be about 53,000 modes instead of 13,415. Computing
    them would take some 80 hours and more memory than this Mac has, and a render four times as long (all estimates).
    Nobody hears them, and no string has a partial up there. They only make the bridge's give a little more exact, and
    the table's static give carries that. *Choices:* (a) yes, for the computed board; (b) no, compute them all. *I
-   recommend (a).*
+   recommend (a).* **Decided: (a).**
 
 The last two are smaller: they change neither the sound nor the project's dependencies. They were decided as
 recommended on 23 December 2026, under your permission to settle minor changes without asking.
@@ -676,8 +707,8 @@ counts.
 
 ## Appendix B: the sentences that change
 
-Nothing here changes before your answers. L is the line in `docs/DESIGN.md` as it stands on 23 December, with the
-texts of ADR-0006 to 0008 and ADR-0012 in it (b0c9151).
+Carried out on 24 December 2026, with your answers. L is the line in `docs/DESIGN.md` as it stood on 23 December, with
+the texts of ADR-0006 to 0008 and ADR-0012 in it (b0c9151).
 
 | Where | Today | New |
 | --- | --- | --- |
