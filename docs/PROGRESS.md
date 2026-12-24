@@ -1032,6 +1032,35 @@ nothing to measure). S1's affinity-first claiming is a program of its own, for P
   one takes an hour each at 0, 4, 8 and 12, so it can only put the rate of false firings below 6 an hour, not 3.
 - Renders: none.
 
+### Pool tests that failed by chance on CI (2026-12-23) — on `m3/pool-tests`
+
+Tests only. Three CI jobs of the last two days failed in the pools' tests. In the two repaired here the test took for granted what
+only the scheduler decides, and the pool was not at fault. (The third, an ended thread's port in other hands, is repaired in PR #44.)
+
+- **The adaptive cap's case hung** in the AddressSanitizer job until ctest's 900 s limit. It holds a worker on its way back to the block
+  word, and ran one block to bring it there. A worker that had counted itself a sleeper just before, and then lost its core until the
+  block was over, rightly sleeps on; the check failed, and the pool's destructor waited for a worker that the test still held. Blocks now
+  run until the worker is held, and every hold is released however a case ends.
+- **The engine's probe** asked each worker for a park in 48 blocks that follow at once. A worker parks only if it finds no block open,
+  and on Linux it polls 4 us first. Every second block now begins after an idle time in which all workers park.
+- The same weakness stood in the stall detector's and the identity case, and in the cap's three claims that rests, the budget and heavy
+  work do not lower it: they took a machine without a free core for the pool's doing. Each claim is now judged by the blocks in which all
+  workers were in time, on any machine, and as before by all blocks unless a thread beside the pool, woken with it, was late too.
+
+At background priority on a busy Mac, three runs at once:
+
+| Case | Before | After |
+| --- | --- | --- |
+| Adaptive cap | 0 of 460 passed | 200 of 200 |
+| the same, the worker stalled 2 ms at that point | 2 of 40, 23 hung | 200 of 200 |
+| Engine probe, with Linux's poll put into the pool | 17 of 60 | 100 of 100 |
+| Stall detector | 38 of 60 | 200 of 200 |
+| Identity with rests and firings | 57 of 60 | 200 of 200 |
+
+Eleven planted defects are caught, nine in the cap's case 10 times of 10. ctest 971 of 973, one skipped, one failed under a load of
+about 100 ("real-time priority 97", which CI only reports; it passed four times when run again); pytest 904 passed, 5 skipped. Open: a
+machine that gives background work no core for seconds can still outlast a bounded wait; Linux and ThreadSanitizer have run in CI only.
+
 ### P6.6: pmcore's keys on threads, `pmrender --threads`, and forks (ADR-0003 5.7; P6's plan) — merged as 8b2bc17 (PR #36)
 
 P6's step for Python (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.6), cut from P3.6's branch, whose keys it binds.
