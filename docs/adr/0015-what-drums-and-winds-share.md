@@ -163,7 +163,7 @@ that wander.
 **Resonances that move.** ADR-0013 and ADR-0014 give the rule for large systems, whose matrices are dear: a string's
 modes keep their mass, a body's modes keep how far a force moves them, and no matrix changes. A wind voice is small.
 Its three to six ports are solved anew in every sample anyway, so there everything may move: new numbers at ticks,
-straight lines between them. A mode keeps its place and its momentum through a change (ADR-0014 4.6, ADR-0007 5.1),
+straight lines between them. A mode keeps its place and its momentum through a change (ADR-0014 4.6, ADR-0008 5.3),
 and what the change does to the stored energy is booked as work from outside, as for the tuning pin.
 
 **A contact that wanders.** Today the engine adds up from sample to sample how deep a hammer sinks into its string:
@@ -261,7 +261,8 @@ control from 0 to 1. At 1 it is the air; above that a pair could gain energy.
 
 All this is for the modes that move air as a whole. The others radiate far less. The kit's radiation model (M7)
 brings them in under the same rule and the same check, and with them the floor and the hole in a kick drum's head,
-which need balls of their own.
+which need balls of their own. *Amended 2026-12-23 by ADR-0008 (6.3; not built yet):* the hole shares the ball of the head
+that it sits in, because the two sound as one source. With a ball of its own its low tone would lose three times too much.
 
 ## 5. The levels of broad resonances
 
