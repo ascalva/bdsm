@@ -181,6 +181,38 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The nine reference takes on the final data — on `m3/reference-takes` (PR #72)
+
+All changes of the piano's data are on `main` (PRs #57, #60 and #67 to #69), so the takes that it is judged by are rendered once
+more, from ec9e596. They lie in `artifacts/m3/piano/` on the Mac that made them, each as MIDI, WAV (48 kHz, 24 bit, dry: no reverb and
+no filter), spectrogram and numbers, with an `INDEX.md`. The takes of the first data are beside them in `old-data/`.
+
+| Take | LUFS | On the first data, at today's gain | Peak before the limiter, dBFS |
+| --- | --- | --- | --- |
+| `notes_pp` | -48.5 | -49.0 | -31.8 |
+| `notes_mf` | -40.7 | -42.2 | -23.5 |
+| `notes_ff` | -32.5 | -34.8 | -16.4 |
+| `chord_pedal` | -31.0 | -32.1 | -8.8 |
+| `repeated` | -33.5 | -35.4 | -17.5 |
+| `pedals` | -34.6 | -38.2 | -15.0 |
+| `t19_typical` | -29.7 | -33.2 | -14.7 |
+| `t19_dense` | -15.8 | -19.9 | -2.9 |
+| `bach_prelude` | -34.1 | -37.5 | -17.8 |
+
+(The gain is 0.10 per pascal since PR #57, 0.18 before: 5.1 dB less.)
+
+No contact solve failed, and no sample reached the limiter. In the seconds that were audited no step missed its energy balance by more
+than 2.1e-14 of the energy in play, and the books close within 7.4e-14 J where the hammers brought 25.
+
+**Pitch.** Nine of the ten single notes sound within 2.3 cents of their own strings (up to 7.7 on the first data). A2 is 8 cents flat
+(13.6 before): its fundamental, 110.0 Hz, lies on a mode of the simplified board at 109.4 Hz, and the two sound as one. That is this
+board's doing; on the full board other notes will meet other modes.
+
+**Golden renders** (T20): nothing to renew, since no golden features are stored yet.
+
+**Renders to listen to:** `bach_old_then_new.wav` first, 24 seconds of the prelude on the first data and then on the new, at one loudness
+(a gain each, nothing else); then `notes_mf.wav`, `pedals.wav` and `bach_prelude.wav`.
+
 ### Where the copper stops: the wound strings as rods with bare ends (ADR-0006 4.1) — on `m3/bare-ends` (PR #69)
 
 ADR-0006's amendment of 2026-12-23. On a wound string the copper ends 16 to 22 mm before each pin. The bare core left there is
