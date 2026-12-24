@@ -21,11 +21,11 @@
 //            chains); cluster_quiet.hpp (which keys are quiet, the tables' blocks, the caller).
 //
 // Why another pass. On an idle host step the K sub-steps of a string are one linear map of its modes, and
-// substep_idle.hpp computes it once for every string. In a piano at rest that map was most of the work: 39 of
-// the 88 keys are sub-stepped at 48 kHz, with 234 strings of 18 modes each on average (48 keys and 288
-// strings of 27 modes by the table before 2026-12-23's), and their tables, 21 doubles a mode where the damper
-// runs, are read from the second-level cache at every sample. Three things make it smaller without touching a
-// bit:
+// substep_idle.hpp computes it once for every string. In a piano at rest that map was most of the work: a
+// third to a half of the 88 keys are sub-stepped at 48 kHz, as the piano's data have it (31 to 48 keys in
+// December 2026, 186 to 288 strings of 14 to 27 modes on average), and their tables, 21 doubles a mode where
+// the damper runs, are read from the second-level cache at every sample. Three things make it smaller without
+// touching a bit:
 //
 //   twins     The two polarizations of a string have the same modes, so the same tables, bit for bit; only
 //             their states and their efforts differ. One pass steps both and reads the tables once.
