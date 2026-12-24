@@ -432,6 +432,11 @@ The bore of a wind instrument answers a flow of air with a pressure, so it is a 
 drum. The reed or the lips push a flow into it. Tone holes are the plugs of 6.3. ADR-0015 has the rules for the reed
 and for resonances that move from one fingering to the next.
 
+**Amended 2026-12-23 by ADR-0019 (not built yet).** A tone hole has a ball of air of its own, because nothing moves
+round it. No resonance moves from one fingering to the next; the openings do, and their table is made anew in every
+step while a pad moves. A bore's mode carries eight relaxations for the walls. The reed is solved for the drop of
+pressure across its valve, so the lopsided table of 4.2 does not arise.
+
 ## 7. In the engine
 
 The bank of modes does not change. A table says of each bank whether it moves (pushed by a force, answers with a
