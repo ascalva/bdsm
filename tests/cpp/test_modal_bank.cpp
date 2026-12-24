@@ -1,5 +1,5 @@
-// ModalBank: pole matching, T1 accuracy, port contract (Y0, flow_free) for 1 to 16 ports,
-// per-mode energy balance, sleep and wake.
+// ModalBank: pole matching, T1 accuracy, port contract (Y0, flow_free) for 1 to 16 ports and for
+// the wide banks of up to 468, per-mode energy balance, sleep and wake.
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -76,7 +76,7 @@ void check_port_contract(int P, int N, double tol) {
   std::vector<double> ext(static_cast<std::size_t>(P)), eff(static_cast<std::size_t>(P));
   std::vector<double> dv(static_cast<std::size_t>(N)), ref_free(static_cast<std::size_t>(P)),
       ref_end(static_cast<std::size_t>(P));
-  double prev_end[pm::ModalBank<T>::kMaxPorts] = {};
+  std::vector<double> prev_end(static_cast<std::size_t>(P)), pred(static_cast<std::size_t>(P));
   for (int step = 0; step < 24; ++step) {
     // Known efforts on every third port in the first steps, solved efforts on the odd
     // ports and the last one; some steps have neither (the HasE = false kernels).
@@ -104,19 +104,19 @@ void check_port_contract(int P, int N, double tol) {
       }
     }
     ob.bank.free_pass(ext.data());
-    double pred[pm::ModalBank<T>::kMaxPorts];
     for (int p = 0; p < P; ++p) {
-      if (step > 0) CHECK(ob.bank.flow_now(p) == prev_end[p]);
-      CHECK(ob.bank.flow_free(p) == pmtest::within(ref_free[static_cast<std::size_t>(p)], tol));
-      pred[p] = ob.bank.flow_free(p);
-      for (int q = 0; q < P; ++q) pred[p] += ob.bank.Y0(p, q) * eff[static_cast<std::size_t>(q)];
+      const auto pu = static_cast<std::size_t>(p);
+      if (step > 0) CHECK(ob.bank.flow_now(p) == prev_end[pu]);
+      CHECK(ob.bank.flow_free(p) == pmtest::within(ref_free[pu], tol));
+      pred[pu] = ob.bank.flow_free(p);
+      for (int q = 0; q < P; ++q) pred[pu] += ob.bank.Y0(p, q) * eff[static_cast<std::size_t>(q)];
     }
     ob.bank.apply(eff.data());
     for (int p = 0; p < P; ++p) {
       INFO("P=" << P << " N=" << N << " step " << step << " port " << p);
       CHECK(ob.bank.flow_end(p) == pmtest::within(ref_end[static_cast<std::size_t>(p)], tol));
-      CHECK(ob.bank.flow_end(p) == pmtest::within(pred[p], tol));
-      prev_end[p] = ob.bank.flow_end(p);
+      CHECK(ob.bank.flow_end(p) == pmtest::within(pred[static_cast<std::size_t>(p)], tol));
+      prev_end[static_cast<std::size_t>(p)] = ob.bank.flow_end(p);
     }
   }
   // Y0 is symmetric positive semidefinite: positive definite (Cholesky succeeds) when the
@@ -292,9 +292,19 @@ TEST_CASE("port contract for 1 to 16 ports: flows match a reference, f+ = flow_f
   check_port_contract<float>(P, N, 1e-5);
 }
 
-TEST_CASE("bank energy balance is exact per step in double, 1 to 16 ports", "[mode][energy]") {
+// Claim: a wide bank (more than kMaxPorts ports, whose columns the bank finds through views in its arena)
+// keeps the same contract: 33 ports, the least; 64; and 468, a soundboard with a pair for each string.
+// Method: check_port_contract. The flows go up to 57 m/s here; the worst errors measured on 2026-12-23
+// are 1.3e-13 in double and 2.1e-5 in float, both at 468 ports, a few roundings of that flow.
+TEST_CASE("a wide bank keeps the port contract: 33, 64 and 468 ports", "[mode][port][wide]") {
+  const int P = GENERATE(33, 64, 468);
+  check_port_contract<double>(P, 37, 1e-12);
+  check_port_contract<float>(P, 37, 1e-4);
+}
+
+TEST_CASE("bank energy balance is exact per step in double, 1 to 16 ports and 468", "[mode][energy]") {
   const double fs = 48000.0;
-  const int P = GENERATE(1, 2, 3, 4, 5, 8, 13, 16);
+  const int P = GENERATE(1, 2, 3, 4, 5, 8, 13, 16, 468);
   const int N = 20;
   pmtest::OwnedBank<double> ob(N, P, fs);
   for (int n = 0; n < N; ++n) {
@@ -332,7 +342,7 @@ TEST_CASE("bank energy balance is exact per step in double, 1 to 16 ports", "[mo
 
 TEST_CASE("ModalBank::required_bytes is exactly what init uses", "[mode][arena]") {
   for (int n : {1, 7, 16, 40, 97}) {
-    for (int p : {1, 2, 5, 16}) {
+    for (int p : {1, 2, 5, 16, 32, 33, 468}) {
       pm::HeapArena arena(pm::ModalBank<float>::required_bytes(n, p));
       pm::ModalBank<float> bank;
       REQUIRE(bank.init(arena, n, p, 48000.0) == pm::Status::ok);
@@ -1006,7 +1016,7 @@ TEST_CASE("a failed init leaves the bank uninitialized", "[mode][arena]") {
     double fs;
   };
   for (const Bad b :
-       {Bad{0, 2, 48000.0}, Bad{4, 0, 48000.0}, Bad{4, pm::ModalBank<float>::kMaxPorts + 1, 48000.0},
+       {Bad{0, 2, 48000.0}, Bad{4, 0, 48000.0}, Bad{4, pm::ModalBank<float>::kMaxArenaPorts + 1, 48000.0},
         Bad{4, 2, -1.0}, Bad{4, 2, std::nan("")}, Bad{4, 2, std::numeric_limits<double>::infinity()}}) {
     INFO("modes " << b.modes << ", ports " << b.ports << ", fs " << b.fs);
     arena->reset();
@@ -1017,4 +1027,73 @@ TEST_CASE("a failed init leaves the bank uninitialized", "[mode][arena]") {
     CHECK(bank.ports() == 0);
     CHECK(arena->used() == used);
   }
+}
+
+// Claim: a wide bank's storage is its arena's, all of it: whatever the arena lacks, down to nothing, the init
+// fails cleanly; a bank that was wide and is made again with few ports, or the other way round, finds its
+// columns where the last init put them; and caller storage, which has room for kMaxPorts columns, takes no
+// wide bank.
+TEST_CASE("a wide bank takes its storage from the arena, or none", "[mode][arena][wide]") {
+  using Bank = pm::ModalBank<double>;
+  constexpr int kWide = 40, kModes = 3;
+  const std::size_t need = Bank::required_bytes(kModes, kWide);
+  for (std::size_t bytes = 0; bytes < need; bytes += pm::Arena::kAlign) {
+    pm::HeapArena small(bytes);
+    Bank bank;
+    REQUIRE(bank.init(small, kModes, kWide, 48000.0) == pm::Status::out_of_memory);
+    REQUIRE_FALSE(bank.initialized());
+    bank.free_pass(nullptr);
+    bank.apply(nullptr);
+  }
+  Bank bank;
+  for (const int p : {kWide, 2, kWide, Bank::kMaxPorts, kWide}) {
+    pm::HeapArena arena(Bank::required_bytes(kModes, p));
+    REQUIRE(bank.init(arena, kModes, p, 48000.0) == pm::Status::ok);
+    for (int a = 0; a < p; ++a)
+      for (int n = 0; n < kModes; ++n) bank.set_weight(a, n, a + 0.25 * n);
+    bool same = true;
+    for (int a = 0; a < p; ++a)
+      for (int n = 0; n < kModes; ++n) same = same && bank.weight(a, n) == a + 0.25 * n;
+    CHECK(same);
+  }
+  // A bank that was wide and gets few ports looks at nothing in its old arena any more. That arena goes to
+  // another wide bank, whose views then lie where the first one's lay: a weight written through a view left
+  // over would land in the other's columns.
+  pm::HeapArena handed_on(need), own(Bank::required_bytes(kModes, 2));
+  REQUIRE(bank.init(handed_on, kModes, kWide, 48000.0) == pm::Status::ok);
+  REQUIRE(bank.init(own, kModes, 2, 48000.0) == pm::Status::ok);
+  handed_on.reset();
+  Bank next;
+  REQUIRE(next.init(handed_on, kModes, kWide, 48000.0) == pm::Status::ok);
+  next.set_weight(1, 2, 7.0);
+  bank.set_weight(1, 2, 3.0);
+  CHECK(next.weight(1, 2) == 7.0);
+  CHECK(bank.weight(1, 2) == 3.0);
+  OwnedStorage<double> st(kModes, Bank::kMaxPorts, 1);  // a span more in every row than 32 ports need
+  CHECK(bank.init(st.s, kModes, Bank::kMaxPorts + 1, 48000.0) == pm::Status::invalid_argument);
+  CHECK_FALSE(bank.initialized());
+}
+
+// Claim: every port of a wide bank has a quiet threshold and an override mark of its own. A mark that went by
+// the port's number within 32 would take port 5's threshold for port 37's. Method: the override of one port,
+// set and taken back, read at every port each time.
+TEST_CASE("a wide bank's quiet thresholds are overridden port by port", "[mode][sleep][wide]") {
+  const int kPorts = 100;
+  pmtest::OwnedBank<double> ob(4, kPorts, 48000.0);
+  configure_test_bank(ob.bank, 48000.0);
+  REQUIRE(ob.bank.set_sleep(1e-10) == pm::Status::ok);
+  std::vector<double> plain;
+  for (int p = 0; p < kPorts; ++p) plain.push_back(ob.bank.quiet_effort(p));
+  for (const int port : {0, 5, 31, 32, 37, 63, 64, 99}) {
+    INFO("port " << port);
+    REQUIRE(ob.bank.set_quiet_effort(port, 0.125) == pm::Status::ok);
+    REQUIRE(ob.bank.set_sleep(1e-10) == pm::Status::ok);  // the thresholds made anew: the override stays
+    bool alone = true;
+    for (int p = 0; p < kPorts; ++p)
+      alone = alone && ob.bank.quiet_effort(p) == (p == port ? 0.125 : plain[static_cast<std::size_t>(p)]);
+    CHECK(alone);
+    REQUIRE(ob.bank.set_quiet_effort(port, -1.0) == pm::Status::ok);
+    CHECK(ob.bank.quiet_effort(port) == plain[static_cast<std::size_t>(port)]);
+  }
+  CHECK(ob.bank.set_quiet_effort(kPorts, 1.0) == pm::Status::invalid_argument);
 }

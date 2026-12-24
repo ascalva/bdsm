@@ -725,9 +725,9 @@ quotient is called $\epsilon_k$).
 \end{inthecode}
 
 \begin{howchecked}
-The test ``bank energy balance is exact per step in double, 1 to 16 ports'' in
-\file{tests/cpp/test_modal_bank.cpp} steps a bank of 20 modes with 1 to 16 ports 4000 times, under
-known and solved efforts and through a quiet stretch. At every step the residual $(H^+ - H) -
+The test ``bank energy balance is exact per step in double, 1 to 16 ports and 468'' in
+\file{tests/cpp/test_modal_bank.cpp} steps a bank of 20 modes with 1 to 16 ports, and one with 468, 4000
+times, under known and solved efforts and through a quiet stretch. At every step the residual $(H^+ - H) -
 (\text{port\_work} - \text{dissipated})$ must stay below $10^{-12}$ of $\max(H, H^+,
 |\text{port\_work}| + \text{dissipated})$. At the level of a network, the acceptance test T2, which
 follows a lossless network without input, measured a drift of $1.2\cdot10^{-14}$ over 10~s.
@@ -1265,7 +1265,9 @@ and six rows with one entry for every port, namely the flows \code{flow_now}, \c
 \code{flow_end}, the known efforts \code{ext}, the solved efforts \code{eff}, and the quiet
 thresholds that decide when the bank may sleep (Section~\ref{sec:mod-sleep}).
 
-A bank can have at most 32 ports, which is what a bridge of 16 segments with two axes requires. A
+A bank whose storage is the caller's, such as a string's in a layout, can have at most 32 ports. This is
+also what a bridge of 16 segments with two axes requires. A bank from an arena can have up to 1024, since a
+soundboard on which each of the piano's 234 strings has a place of its own needs 468. A
 bank that stands alone can also hold up to 256 one-port elements. They are kept in a separate list
 after the modes, because an element acts on one port only. If they were treated as ordinary modes,
 the work would grow with the number of elements times the number of ports, whereas in the list it

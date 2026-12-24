@@ -561,7 +561,10 @@ struct PlanScene {
 /// modes, 5 ports), 2 the bar (3 modes, 4 ports: off the generic path, so never split), 3 board B (14 modes,
 /// 7 ports). Seven strings, each in an arena of its own (the per-bank path), on rows of A, B and the bar
 /// (kPlaces); the hammer in contact with a string of each board; a spring-damper from A's port 4, a row
-/// with no string, to B's port 1, which carries two. Used as PlanScene is: build() once, then stepped.
+/// with no string, to B's port 1, which carries two. The boards may have more ports than these (set_ports),
+/// also more than ModalBank::kMaxPorts, as a soundboard with a place for each string has: then the strings
+/// and the spring stand on the same ports in proportion, the last of them included. Used as PlanScene is:
+/// build() once, then stepped.
 template <class T>
 struct BoardPair {
   static constexpr int kA = 1;    ///< board A's bank index
@@ -587,19 +590,28 @@ struct BoardPair {
   std::unique_ptr<pmtest::OwnedCluster<T>> oc;  ///< the cluster; after its parts, so it goes first
   std::vector<int> contacts;                    ///< the hammer's: on string 0 (A) and string 3 (B)
   int spring = -1;                              ///< the spring-damper between the boards
+  int ports_a = 5;                              ///< board A's ports, 5 or more (set_ports)
+  int ports_b = 7;                              ///< board B's, 7 or more
 
   /// The cluster.
   pm::Cluster<T>& cl() { return oc->cluster; }
+
+  /// Boards of so many ports, for the next build().
+  void set_ports(int a, int b) { ports_a = a, ports_b = b; }
+  /// Port p of the file comment's bank b on the banks as built.
+  [[nodiscard]] int port_of(int b, int p) const {
+    return b == kA ? p * (ports_a - 1) / 4 : b == kB ? p * (ports_b - 1) / 6 : p;
+  }
 
   /// Build the scene, prepared, with participant bound `bound`, board A's passes split into a.first mode
   /// ranges and a.second port ranges and board B's into b's (1 and 1: that board whole), and `bar`'s asked
   /// of the bar, which stays whole; the capacity's room just what is asked; the hammer flies at its strings.
   void build(int bound, std::pair<int, int> a, std::pair<int, int> b, std::pair<int, int> bar = {1, 1}) {
     // 1. The banks and the strings, each string with one interior port.
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));   // 0: the hammer
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(9, 5, fs));   // 1: board A
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 4, fs));   // 2: the bar
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(14, 7, fs));  // 3: board B
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));         // 0: the hammer
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(9, ports_a, fs));   // 1: board A
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 4, fs));         // 2: the bar
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(14, ports_b, fs));  // 3: board B
     pm::ModeCoeffs hc;
     REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
     banks[0]->bank.set_mode(0, hc);
@@ -621,6 +633,8 @@ struct BoardPair {
     typename pm::Cluster<T>::Capacity c{
         .banks = 4, .strings = 7, .ports = 8, .junctions = 1, .contacts = 2, .terms = 8, .host_ports = 8};
     c.max_participants = bound;
+    for (const int p : {ports_a, ports_b})
+      if (p > pm::ModalBank<T>::kMaxPorts) c.wide_ports += p;
     const auto split = [](std::pair<int, int> x) { return x.first > 1 || x.second > 1; };
     c.mode_ranges = (split(a) ? a.first : 0) + (split(b) ? b.first : 0) + (split(bar) ? bar.first : 0);
     c.port_ranges = (split(a) ? a.second : 0) + (split(b) ? b.second : 0) + (split(bar) ? bar.second : 0);
@@ -628,8 +642,8 @@ struct BoardPair {
     pm::Cluster<T>& cl = oc->cluster;
     for (auto& x : banks) REQUIRE(cl.add_bank(&x->bank) >= 0);
     for (std::size_t s = 0; s < strings.size(); ++s)
-      REQUIRE(cl.add_string(strings[s].get(), kPlaces[s].bank, kPlaces[s].port, kPlaces[s].weight) ==
-              static_cast<int>(s));
+      REQUIRE(cl.add_string(strings[s].get(), kPlaces[s].bank, port_of(kPlaces[s].bank, kPlaces[s].port),
+                            kPlaces[s].weight) == static_cast<int>(s));
     // 3. What joins the boards: one hammer in contact with a string of each, so that one solve couples
     //    them, and a spring-damper from a port of A without strings to a port of B with two.
     const int ph = cl.bank_port(0, 0);
@@ -639,7 +653,8 @@ struct BoardPair {
       contacts.push_back(cl.add_contact(row, felt));
       REQUIRE(contacts.back() >= 0);
     }
-    const pm::Term row[2] = {{cl.bank_port(kA, 4), 1.0}, {cl.bank_port(kB, 1), -1.0}};
+    const pm::Term row[2] = {{cl.bank_port(kA, port_of(kA, 4)), 1.0},
+                             {cl.bank_port(kB, port_of(kB, 1)), -1.0}};
     spring = cl.add_spring_damper(row, 2e4, 1.5);
     REQUIRE(spring >= 0);
     // 4. The splits, then the plan. A split asked of the bar is accepted and has no effect: four ports are

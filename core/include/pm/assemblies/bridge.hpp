@@ -257,12 +257,12 @@ struct HighBandRules {
 }
 
 /// The first field of d that a TwoAxisBridge at sample rate fs refuses ("modes", "segments",
-/// "freq_hz", ...), or nullptr when it takes d: at least one mode, 1 to ModalBank::kMaxPorts / 2
+/// "freq_hz", ...), or nullptr when it takes d: at least one mode, 1 to ModalBank::kMaxArenaPorts / 2
 /// segments, every span of its size, frequencies in (0, 0.45 fs), decays >= 0 and masses > 0,
 /// every value finite.
 [[nodiscard]] inline const char* invalid_board_field(const BoardDescription& d, double fs) noexcept {
   if (d.modes < 1) return "modes";
-  if (d.segments < 1 || 2 * d.segments > ModalBank<double>::kMaxPorts) return "segments";
+  if (d.segments < 1 || d.segments > ModalBank<double>::kMaxArenaPorts / 2) return "segments";
   if (!(fs > 0.0) || !std::isfinite(fs)) return "fs";
   const auto n = static_cast<std::size_t>(d.modes);
   const std::size_t kn = n * static_cast<std::size_t>(d.segments);
@@ -308,6 +308,13 @@ struct HighBandRules {
   return nullptr;
 }
 
+/// The room that a cluster needs for the bank of board d beyond what every bank has (Cluster::Capacity::
+/// wide_ports): its 2 K ports, where they are more than ModalBank::kMaxPorts, as with a place for each
+/// string.
+[[nodiscard]] inline int wide_ports(const BoardDescription& d) noexcept {
+  return d.segments > ModalBank<double>::kMaxPorts / 2 ? 2 * d.segments : 0;
+}
+
 /// The board bank of a two-axis bridge, built from a BoardDescription: N modes, 2K ports
 /// [v_0 .. v_{K-1} | h_0 .. h_{K-1}], pole-matched modes (design_resonant_mode), and the
 /// high-band elements (ADR-0002 section 5) as the bank's one-port elements, element i on the
@@ -330,7 +337,7 @@ class TwoAxisBridge {
   /// invalid_board_field refuses at any rate: counts and span sizes; or an element count out of
   /// range).
   static std::size_t required_bytes(const BoardDescription& d, int elements = 0) noexcept {
-    if (d.modes < 1 || d.segments < 1 || 2 * d.segments > ModalBank<T>::kMaxPorts) return 0;
+    if (d.modes < 1 || d.segments < 1 || d.segments > ModalBank<T>::kMaxArenaPorts / 2) return 0;
     if (elements < 0 || elements > kMaxElements) return 0;
     std::size_t b = ModalBank<T>::required_bytes(d.modes, 2 * d.segments, elements) +
                     Arena::bytes_for<double>(static_cast<std::size_t>(d.modes)) + Arena::kAlign;
