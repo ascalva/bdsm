@@ -462,6 +462,10 @@ identical bits, also with every thread stopped at random for up to a millisecond
 Appendix A.4 says how this fits the engine's two schedules and how a hammer feels this board, A.5 how the pedal, the
 microphones and sleep do.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** The strings' group goes in blocks as well, of 16 samples, and
+meets twice a block; within a sample it meets only while hammers or loud strings are in play. The board's group stays
+as described here, and its blocks of four with it.
+
 ## 7. Time
 
 A sample lasts 20.83 µs at 48 kHz.
@@ -571,6 +575,11 @@ Two things only a quiet Mac can settle: the longest buffer, because other progra
 the two groups keep a cluster each through an hour beside a DAW. The prototype can run for ten minutes on the
 measurement night (`kernel/ten_minutes.sh`).
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** With the strings in blocks the slower of the two groups takes, by
+estimate, 14.2 µs a sample at rest, 11.3 while ten loud notes ring, 15.2 while the pedal moves and 17.6 in ten hard
+blows without the pedal; with damped strings kept by their own partials 11.3, 11.3, 15.2 and 12.3 (ADR-0017, section
+4).
+
 ### 7.3 The full board, live?
 
 *On this Mac: no.* The thick full board needs 2 × 4.35 million multiply-adds per sample for its modes, 418 billion a
@@ -627,6 +636,8 @@ them.
 | 9 | Time, on this Mac with nothing else running, 48 kHz, buffer 128, all 88 keys, four microphones (ADR-0007's, if it is accepted), with P4 and the cheaper strings in place | ten minutes of playing with the pedal: no buffer above 95% of its time; an hour in Live without a dropout. For question 4 the late buffers beside other tracks in Live are counted as well, on the simplified board too | by 7.2's estimate 2 to 3 µs a sample too long |
 | 10 | Your ears | you prefer it to the simplified board, and don't miss the full one while playing | 4.5 |
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** Test 9 is run with the strings in blocks; P4 is not built.
+
 ## 10. What changes in the approved texts
 
 Appendix B has every sentence that changes, with its new text. In short: ADR-0003 2.1 names the live board as the one
@@ -660,6 +671,10 @@ only. It waits until the whole piano at rest, on the simplified board, four thre
 4. **Two groups**: the second pool, the schedule, late workers; test 8, benchmarks.
 5. **The plug-in's setting and the scene key**; the measurements of test 9; then your ears, and your decision on the
    default (question 4).
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** P4 is not built. The second half, steps 3 to 5, follows step 6 of
+ADR-0017's section 8, and the measurement before it is made with the strings in blocks. Steps 1 and 2 do not wait for
+them.
 
 ## 12. Risks
 
@@ -709,7 +724,7 @@ and with it the ADR and all that it does not ask:
 | 2 | Approved: the thick plate, from the full board's own table |
 | 3 | Approved: a string may hang on up to four shared points and on its key's local modes. This changes the port contract of ADR-0001 3.4 |
 | 4 | Approved: a new project starts with the simplified board. Once the live board has passed section 9, you decide with the measurements whether it becomes the default |
-| 5 | Approved: in M3 after P4, steps 3 to 5 only when the strings are fast enough, and M3 complete without them. The table tool (step 1) comes with the full board, whose work has begun |
+| 5 | Approved: in M3 after P4, steps 3 to 5 only when the strings are fast enough, and M3 complete without them. The table tool (step 1) comes with the full board, whose work has begun. *2026-12-23, with ADR-0017: P4 is not built; steps 3 to 5 follow the strings' blocks* |
 | 6 | Approved: both numbers, the plate seven times as stiff in bending at the same weight and a quarter of the strings' own loss. New work uses them from now on; the engine's defaults and references follow in one change of their own |
 
 1. **Add the live board, as an approximation for live playing?** It departs from "accurate model only" (ADR-0003 2.1),
@@ -843,6 +858,10 @@ products, and $E$ and $D$ join only the strings of one key and direction. A key 
 a sample (ADR-0002 6) solves the board again after each of its passes. There only the points of the keys in contact
 are needed, and the full product is done once, after the last pass. ADR-0016 would make all this simpler: a hammer's
 push then stays inside its own string during the sample.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** S2 is not built. The strings' group has one parallel part per
+block of 16 samples. In between the audio thread solves the shared points sample by sample, and a hammer stays inside
+its own string (ADR-0016).
 
 ### A.5 Pedals, notes, microphones, sleep
 

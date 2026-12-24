@@ -165,11 +165,37 @@ and exactly. Question 8's 1 dB tolerance is a parameter, so a tighter one later 
 below): ADR-0016's step comes in M3, before P4; ADR-0013 and ADR-0014 are for M4, ADR-0015 for M7
 and M9.
 
+**ADR-0017 accepted on 2026-12-23, and DESIGN.md amended with its text** (the entry below): the strings go in blocks of 16
+samples, after ADR-0016's step and in place of step P4. Nothing of it is built before the measurement on several cores on the
+morning of 24 December.
+
 **ADR-0007 accepted on 2026-12-23** (its entry below): the microphone stage is for M4, and free places
 for microphones and lid are a new step M4b right after it.
 
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
+
+### ADR-0017 (accepted 2026-12-23): the piano, live
+
+[docs/adr/0017-the-live-piano.md](adr/0017-the-live-piano.md): how the whole piano plays in real time on this Mac. Proposed and
+answered on the same day, "i approve the remaining decisions": questions 1 and 2 as recommended. Question 3, what gives way first in
+milestone 4's live playing, waits until both can be heard. Documents only: no code; ctest and pytest have nothing to say about it.
+Checked by independent readers in two rounds. Evidence: `artifacts/adr0017/` (gitignored), with an `INDEX.md`; the prototype takes over
+the engine's whole piano (`main` f335858 with ADR-0016's patch) and carries on in the new form.
+
+- **Strings in blocks (question 1).** A string that no hammer touches runs 16 samples ahead, and what the bridge does to it meanwhile
+  comes from short sums. One core, us a sample: ringing under the pedal 78 -> 13, at rest 81 -> 35, ten hard blows 109 -> 27. The same sound
+  as today's engine to 3e-13 to 6e-13 of the bridge's largest motion after a second, and nearer to a computation with 32 digits (0.02 to
+  0.35 of the engine's own rounding error while strings ring, are held or rest).
+- **Damped strings by their own partials (question 2),** as the last step: at rest 35 -> 14. It takes 80 MB, and 3 s of one core in the
+  background after each change of tuning.
+- **Four cores, by estimate** (a safe sample takes 17.2 us): 12 at rest, 5 under the pedal, 10 to 16 in hard chords. Milestone 4's strings need
+  all eight cores, and loud playing then reaches the limit.
+- **What goes:** ADR-0003's schedules S2 and S3 and with them P4 and P1.3, the resting hammer's compression followed in every sample, and
+  the full board's kernels one at a time (three answers of 2026-12-07). In place of "bit for bit" stands the accuracy gate against the
+  step as ADR-0016 leaves it; thread counts and buffer sizes are still compared bit for bit.
+- **Order:** the gate itself (P1.2, P1.6), tables and kernels, what moves, struck keys, the gate on the whole piano, the jobs, the damped
+  strings' partials. The live board's second half and A8's budgets follow the jobs.
 
 ### ADR-0008 (accepted 2026-12-23): the instrument's air: what acts back on the board, the drumhead and the bore
 

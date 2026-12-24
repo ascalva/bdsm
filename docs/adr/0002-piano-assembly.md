@@ -4,8 +4,8 @@
   answers; where an answer differs from a proposal, section 11 wins. Amended on 2026-12-08 by
   your A6 review (decisions 2, 3 and 5): 6.4, 6.5, 6.6, 6.8 and 6.10, marked there; and on
   2026-12-23 by ADR-0006: 6.5, 6.6 and 6.7, marked there.
-- Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016: dated notes in 3.6, 3.7, 6.2, 6.5
-  to 6.8, 6.10, 8.3 (B5, B6) and section 11 (3 and 11). What they describe is not built yet.
+- Amended on 2026-12-23 by ADR-0013, ADR-0014, ADR-0016 and ADR-0017: dated notes in 3.4, 3.6, 3.7,
+  6.2, 6.5 to 6.8, 6.10, 8.3 (B5, B6) and section 11 (3 and 11). What they describe is not built yet.
 - Amended on 2026-12-23 by ADR-0009: 4.1 (a third row per segment, along the string).
 - Date: 2026-12-01 (accepted 2026-12-05)
 - Scope: the M3 design that ADR-0001 section 10 assigned to this ADR: string sleep, the
@@ -370,6 +370,9 @@ ports of sleeping strings, wakes forced at arbitrary samples): worst per-step ba
 $1.4\cdot10^{-15}$ (group) and $1.3\cdot10^{-15}$ (independent: 75 host sleeps with the
 absolute-frame reset, 363 W5 wakes, 224 forced wakes); string-sleep discards at least
 $+3\cdot10^{-3}$ of the string's energy; host discards at least $+6.3\cdot10^{-7}$ J.
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** Strings and bridge fall asleep and wake at
+the edges of a block of 16 samples; so does the bridge's gate (3.5).
 
 ### 3.5 Thresholds and the bridge gate
 
@@ -1148,6 +1151,12 @@ estimate), so idle sub-stepped keys cost no more than host-rate ones.
 string's modes and between its two directions, so the "can close" predicate takes the energy of
 the whole string, both directions and the stretch together. The ringing string of a sub-stepped
 key holds the force over the host step, with weights of its own (ADR-0006 2.7 and 2.9).
+
+**Amended 2026-12-23 by ADR-0017 (not built yet).** Blocks of 16 samples take the place of
+this path. For a string that nothing touches, its small steps are one map per sample, whatever
+their number, and sixteen samples go at once. The felt of a resting damper is solved within
+its string by short sums, or, as the last step, folded into the string's own partials
+(ADR-0017, 3.3 and 3.4).
 
 ### 6.7 Selection rule
 
