@@ -500,12 +500,16 @@ place; no small steps for the motion along) · ADR-0006 2.4 (no cap), 6 ($c$ is 
   proposed. A recorded Yamaha C5 speaks against a large share. Its A0 and C1 swing up and down and sideways with two slightly different sets
   of overtones. Inside a string the two sets hardly mix, in the wood they would. Between 0.9 and 3.2 kHz the sums of one overtone from each
   set are 16 to 21 dB weaker than those within a set would make them, so there the wood has less than a tenth of the power.
-- **Too much metal on C2 from 2 to 3 kHz,** by 16 dB against that one recorded note. It may be chance: where a resonance along the string
-  falls between the overtones moves the tones of one note by 8 to 11 dB, and only medians over many keys can judge a model. I have not found
-  another reason. The bridge's own weight, which the simplified board leaves out, moves these tones by 2 dB at most. Greater losses along the
-  strings take the lower tones down as well. A bridge that passes on an eighth of the pull above 2 kHz takes 3 to 10 dB off (`n27_bridge.py`,
-  `n28_losses.py`, `n29_highs.py`). The first computed body makes it no better, and on C3 it is 9 dB too strong where the simplified board is
-  right (`n30_body.py`). So what the table in 6.2 adds to the bass above 2 kHz may be too much, and milestone 10 has to fit it.
+- **Too much metal in the bass?** On the one C2 of section 2 ours has 16 dB more than the recording from 2 to 3 kHz. That may be chance: where
+  a resonance along the string falls between the overtones moves the tones of one note by 8 to 11 dB, and only medians over many keys can
+  judge a model. So I played 24 keys from B flat 0 to C5 with a Steinway B's strings, its felts and losses, on the computed body of a
+  published concert grand, and held them against the medians of all loud notes up to C5 of the two recorded grands (`n32_yardstick.py`;
+  nothing is fitted). Above 1 kHz 11 of 18 medians, six regions by three bands, lie between the two pianos or within 3 dB of one. The other
+  seven are 5 to 9 dB off, six of them too strong. From 0.5 to 1 kHz the bass, A0 to E2, is 7 to 13 dB too strong. With three to five keys in
+  each median 5 dB mean little, but this is so in all three regions. I have not found the reason. The bridge's own weight, which the
+  simplified board leaves out, moves these tones by 2 dB at most. A bridge that passes on an eighth of the pull above 2 kHz takes 3 to 10 dB
+  off, but not there (`n27_bridge.py`, `n28_losses.py`, `n29_highs.py`). So what the table in 6.2 adds to the bass may be too much, and
+  milestone 10 has to fit it.
 - **The bridge's answer along the strings** (6): a placeholder until ADR-0010's table exists. The prototype adds to that: it takes the losses
   of the board and the strings that hold it one by one. Between 1 and 8 kHz that makes the top's give along the strings up to 0.6 dB too
   small, and what is heard of a pull along up to 1.8 dB too loud. So the gains in the table of 6.2 are that much too large at worst. The

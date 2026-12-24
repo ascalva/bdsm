@@ -46,6 +46,10 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
 - pluginval and auval find an AU only through the system's component registry, so CI's
   `plugins` job installs the AU on its runner and runs `auval -v aumu Pmpn Pmen` and
   pluginval on it. Locally only the VST3 is validated.
+- `scripts/validate_threads.sh build/thread-reports vst3 <the VST3>` runs pluginval again with
+  the plugin's threads on: every block is opened for 2 threads, then for 3, and on a Mac once
+  more for 2 real-time ones. After each run it reads the plugin's own report: did the threads do
+  their part of the work? CI does the same, with the AU and auval too.
 - Threads: the plugin can share its work among several threads. How many is your setting, not
   the project's: the `threads` entry of `PM Piano.settings`, which is `auto` (the default: as
   many as this machine should give, and no more than each block needs), `off`, or a number
@@ -154,7 +158,7 @@ listen for and what was measured.
 | `scenes/` | reference JSON scenes; `scenes/schema/` holds a copy of the schema, whose source is `tools/pmtools/render/scene.schema.json` (it ships with the package) |
 | `plugin/` | JUCE plugins: the shared template in `plugin/common` (with `cmake/PmPlugin.cmake`), PM Piano in `plugin/piano` |
 | `tests/cpp`, `tests/python`, `tests/plugin` | Catch2 and pytest suites; the plugin-layer tests |
-| `bench/` | Google Benchmark; `bench/pm_pools` measures the worker pools under a live host on a Mac, for hours if need be (`scripts/measure_pools.sh`) |
+| `bench/` | Google Benchmark; `bench/pm_threads` times the job path on one to eight threads, and `bench/night.sh` runs a night's session of both; `bench/pm_pools` measures the worker pools under a live host on a Mac, for hours if need be (`scripts/measure_pools.sh`) |
 | `docs/` | the design document, the ADRs, the progress log and the field guide (LaTeX and PDF) |
 | `artifacts/` | renders for listening (gitignored) |
 

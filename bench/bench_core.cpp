@@ -322,11 +322,11 @@ BENCHMARK(BM_PianoScaleTwoAxis<pm::sample_t>)
 BENCHMARK(BM_PianoScaleTwoAxisHighBand<pm::sample_t>)->Args({230, 48, 1500})->Unit(benchmark::kMicrosecond);
 
 // The wired two-axis bridge at piano scale (ADR-0002 steps I5 + A1 + I6): the board stand-in
-// (pm/assemblies/standin_board.hpp: 227 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band
+// (pm/assemblies/standin_board.hpp: 81 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band
 // elements and their drive's high-pass on every sample, 230 strings x 2 polarizations as in
 // BM_PianoScaleTwoAxis. Arg 2: 0 drops the drive into a sink (BM_PianoScaleTwoAxisHighBand on
 // the stand-in); 1 runs BridgeKey's output path as well: the 32-line FDN tail (one line per
-// element) and both mics' radiation from the 227 modes. One iteration = one sample. The builder
+// element) and both mics' radiation from the 81 modes. One iteration = one sample. The builder
 // is T21's scene library's (tests/cpp/t21/builders.hpp: PianoScaleWired), whose wired scenes build
 // the same cluster.
 template <class T>
@@ -364,7 +364,7 @@ BENCHMARK(BM_PianoScaleTwoAxisWired<pm::sample_t>)
     ->Args({230, 48, 1})
     ->Unit(benchmark::kMicrosecond);
 
-// The output's board part alone (ADR-0002 B22): TwoAxisBridge::radiate on the stand-in's 227
+// The output's board part alone (ADR-0002 B22): TwoAxisBridge::radiate on the stand-in's 81
 // modes for its two mics (arg 0), or the volume-velocity proxy (arg 1). One iteration = one sample.
 template <class T>
 void BM_BoardRadiate(benchmark::State& state) {
@@ -764,7 +764,7 @@ void BM_StringKey(benchmark::State& state) {
 BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
 
 // One wired key per block (ADR-0002 steps I5 + I6 into A1): C4 unison 3 on the board stand-in
-// (227 modes), its 32 high-band elements and the 32-line FDN tail, the hammer striking every
+// (81 modes), its 32 high-band elements and the 32-line FDN tail, the hammer striking every
 // 0.5 s as BM_StringKey's. Arg: the output, 0 the two mics (the board's radiation plus the
 // calibrated FDN), 1 the volume-velocity proxy, both without telemetry.
 template <class T>

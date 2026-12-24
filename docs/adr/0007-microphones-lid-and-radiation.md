@@ -3,7 +3,8 @@
 - Status: accepted on 2026-12-23, the day it was proposed. The owner approved all five questions as recommended
   (section 12). Nothing of this is in the engine yet: it comes in M4, and free places in a step of their own right
   after it. The numbers come from test programs. The board, the strings and the tuning of the unisons have the data
-  decided on 2026-12-23.
+  decided on 2026-12-23. Later that day 3.2, 3.6 and test 14 were brought up to date with measurements on a second
+  recorded grand and with the computed board of a concert grand (ADR-0010). No decision changed.
 - Scope: what a virtual microphone reads and which kinds the piano offers; how the board's sound reaches it past the
   lid, the rim and the floor; how microphones and lid change while notes ring; the form in which the running program
   computes all this. M4 is the next milestone of DESIGN.md. M10 is a late one, which brings a board computed from its
@@ -237,12 +238,15 @@ it, and it is smooth where a real one has ribs.
 
 So stiff and smooth a plate is too good a loudspeaker. Around 1 kHz it would give the air twice the energy that the
 strings put into it. We therefore let no mode above 500 Hz give the air more than half of the 2 % that a board loses
-(ADR-0008, 5.1). The board with ribs that ADR-0010 computes confirms this within 3 dB from 600 Hz to 7 kHz. At every
-microphone that we tried and under every lid this makes the octave of 500 Hz 2 to 5 dB softer, that of 1 kHz 6 to 7 dB
-and that of 2 kHz 2 to 4 dB. The recordings from which you chose the new data did not have this correction. You can
-hear what it does. `0c_both_pairs.wav` has it, and `0d_both_pairs_uncorrected.wav` is the same without it. When both
-are equally loud, the first has 3 to 4 dB less around 1 kHz and 3 dB more bass and treble. It is a matter of data
-only, so if you prefer the sound without it, nothing else changes.
+(ADR-0008, 5.1). At every microphone that we tried and under every lid this makes the octave of 500 Hz 2 to 5 dB
+softer, that of 1 kHz 6 to 7 dB and that of 2 kHz 2 to 4 dB. ADR-0010 computes the board of a concert grand whose sizes
+have been published, with its ribs. For the same force at the bridge that board is quieter still, by 1 to 4 dB from 500
+Hz to 1.25 kHz and by 3 to 6 dB above. So our correction is rather too small than too large.
+
+The recordings from which you chose the new data did not have this correction. You can hear what it does.
+`0c_both_pairs.wav` has it, and `0d_both_pairs_uncorrected.wav` is the same without it. When both are equally loud, the
+first has 3 to 4 dB less around 1 kHz and 3 dB more bass and treble. It is a matter of data only, so if you prefer the
+sound without it, nothing else changes.
 
 ### 3.3 What the lid does
 
@@ -333,10 +337,43 @@ is within 3 dB of its full level 4.0 ms after its first sound, and one of ours a
 of today's engine hear every part of the board at the same instant. There it takes 0.8 ms, and every stroke sounds
 sharper than it should.
 
+A second recorded grand agrees with the first, a Yamaha C5 with two microphones 12 cm over its strings [12]. The table
+follows a note from the moment at which it is 20 dB below its loudest. It has the medians of the loud notes from C4 to
+B6, and for the microphones of this ADR those of six notes from C4 to C6, struck at 2.2 m/s, the Steinway's median.
+
+| Level after | 0.5 ms | 1 ms | 2 ms | 3 ms | 4 ms |
+| --- | --- | --- | --- | --- | --- |
+| **Octave of 2 kHz:** Steinway B | −12 dB | −6 | −3 | −1 | 0 |
+| Yamaha C5 | −11 | −5 | −2 | −2 | 0 |
+| ours, with the microphones of this ADR | −8 | −6 | −5 | −1 | −1 |
+| the same strings on a concert grand's computed board | −10 | −5 | −2 | 0 | +1 |
+| ours, with those of today's engine | −14 | −1 | +1 | +3 | +3 |
+| **Octave of 4 kHz:** Steinway B | −10 | −6 | −1 | +1 | +2 |
+| Yamaha C5 | −9 | −5 | −1 | +2 | +2 |
+| ours, with the microphones of this ADR | −3 | 0 | +2 | +2 | +3 |
+| the same strings on a concert grand's computed board | −7 | −3 | 0 | +2 | +3 |
+
+In the octave of 1 kHz our notes come up like the recorded ones as well. In that of 4 kHz they do so too quickly,
+whatever the felt, and our board is to blame. Waves of this pitch run through its smooth plate one and a half to two
+times as fast as through the air, so all of it sounds almost at once. ADR-0010 computes the board of a concert grand
+with its ribs and bridges. On that board, in a case of the same outline, the same strings come up as the recorded ones
+do. From the first millisecond on they stay within 2.5 dB of the mean of the two pianos in all three octaves. What is
+left is the first half millisecond, which is still some 2.5 dB too strong at 4 kHz.
+
+Before the note itself both recorded grands have something that ours lacks. A weak sound comes first, on the Steinway 11
+ms ahead of the note in the lowest keys, 6.5 ms around C2 and 3 ms around C3. That is just how much sooner a wave along
+the string reaches the bridge than the wave across it. For a hammer's blow also stretches the string, and the stretch
+travels many times as fast. ADR-0009 gives our strings this motion. A prototype with it begins as the recorded notes do,
+as long before and about as strong, without anything fitted to a recording. Below 700 Hz something remains that must
+come by another way, perhaps through the other end of the string into the iron frame. The knock with which the notes of
+the top two octaves begin may come by it too. It is 5 to 11 dB stronger in the recordings than in our piano, and we have
+no model for it yet.
+
 Then our high partials die too fast. From 40 to 110 ms after the stroke a partial between 3 and 4.2 kHz loses 8 dB in
-our piano and 3 dB in the Steinway. The bridge is the most likely reason. At these frequencies ours gives way too
-easily and, by the decay of the notes, takes two to three times as much from the strings as the real one does. That is
-a matter of the board, and ADR-0010 computes a better one.
+our piano and 3 dB in the Steinway. Two of our numbers are to blame. Our strings lose too much by themselves: on both
+recorded grands most partials of the bass ring longer than ours would on a bridge that took nothing. And above 1.5 kHz
+our bridge gives way about twice as easily as a real one. The first is a matter of the strings' data, the second of the
+board, and ADR-0010 computes a better one.
 
 In the bass single partials decide. The fundamental of C3 happens to meet a tone of our board at 132 Hz and comes out
 14 dB louder than in the recording, that of E3 only 5 dB. In recordings of two grands the fundamentals jump by 10 to
@@ -689,6 +726,7 @@ clearing them would take too long.
 | 11 | the solver of the air | a moving plate within 2 % of an independent solution, with nine elements to a wave; source and receiver exchanged, within 4 % |
 | 12 | energy | the power that leaves through a surface round the piano is the power that the board gives to the air, up to 500 Hz within 3 %, for every state of the lid (the shut one between the tones of its case), and with the push of the air never more than the string puts in |
 | 13 | cost | the table of 4.5 within 15 %, on the reference machine |
+| 14 | the start of loud notes from C4 up, 20 cm over the strings, by the measure of 3.6 | within 3 dB of the mean of the two recorded grands in the octaves of 1 and 2 kHz, after 1, 2, 3 and 4 ms; with a computed board (ADR-0010) in that of 4 kHz as well |
 
 ## 10. Text for DESIGN.md
 
@@ -844,3 +882,5 @@ remember with a project, so it should be settled once.
     over the bass and the treble strings.
 11. K. Wogram, "The strings and the soundboard", in *Five Lectures on the Acoustics of the Piano*, Royal Swedish
     Academy of Music, 1990, speech.kth.se/music/5_lectures/wogram/inputimp.html, figure 5.
+12. A. Holm, *Salamander Grand Piano V3*, a Yamaha C5, sixteen loudness steps, CC BY 3.0, distributed by FreePats,
+    freepats.zenvoid.org.

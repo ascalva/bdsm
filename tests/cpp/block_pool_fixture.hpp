@@ -1,20 +1,21 @@
 #pragma once
 // -- Tests / Block pool fixture: the seams and shared checks of test_block_pool.cpp -------------------------
 // OBJECT:    what test_block_pool.cpp needs beyond the job fixture (job_fixture.hpp, job_check.hpp): hold
-//            points for the pool's Holds parameter (TestHolds) and for a worker's region (HoldPoint); an
-//            observer (Recorder) that counts each worker's parks and regions and the caller's wakes per
-//            block id, checks the block's facts every worker read, can hold a worker as its region opens,
-//            sets T5's allocation watch on each worker, and measures, per worker, the processor time run
-//            between parks that blocked (the rest rule); ParkWait's hooks with a straggler
-//            (StragglerHooks); raw job functions (arrivals with a deadline, a hold inside fn, misuse from
-//            inside a job); a child process with a bound (in_child); the process's context switches
-//            (process_switches); the pools' state for the watchdog; the lifecycle fuzz and the
-//            start-stop cycles.
+//            points for the pool's Holds parameter (TestHolds) and for a worker's region (HoldPoint), and
+//            what releases them where a check fails first (OnExit); an observer (Recorder) that counts each
+//            worker's parks and regions and the caller's wakes per block id, checks the block's facts every
+//            worker read, can hold a worker as its region opens, sets T5's allocation watch on each worker,
+//            and measures, per worker, the processor time run between parks that blocked (the rest rule);
+//            ParkWait's hooks with a straggler (StragglerHooks); raw job functions (arrivals with a
+//            deadline, a hold inside fn, misuse from inside a job); a child process with a bound (in_child);
+//            the process's context switches (process_switches); the pools' state for the watchdog; the
+//            lifecycle fuzz and the start-stop cycles.
 // INVARIANT: the seams add no ordering the pool relies on: every hold, count and record is a relaxed
 //            atomic, written by one thread (a worker for its own row, the caller for the wakes) or by the
 //            test, so ThreadSanitizer sees only the pool's own edges; every wait the tests make is bounded
-//            (wait_until, the watchdog, a child's limit); a hold releases only when the test releases it;
-//            between fork and _exit a child runs no Catch2 assertion.
+//            (wait_until, the watchdog, a child's limit); a hold releases only when the test releases it,
+//            at the latest as it leaves the pool's scope (OnExit); between fork and _exit a child runs no
+//            Catch2 assertion.
 // ENFORCED:  test: test_block_pool.cpp, whose cases fail when a seam misreports (each count is compared
 //            with the pool's own: last_block()'s wakes, worker_counts()); static: the hooks a pool calls
 //            from its nonblocking paths are PM_NONBLOCKING and compile under -Werror=function-effects, and
@@ -39,6 +40,13 @@
 // word's store and the sleeper read), so a test can stop each side of the fence pairing between its
 // steps and replay the orders that the review's planted defects D6a and D6b needed. Every flag is
 // relaxed: a hold delays a thread and orders nothing.
+//
+// Why every test that holds a worker needs an OnExit. A REQUIRE that fails leaves the test by an exception,
+// and the pool's destructor then stops the pool and joins its workers. A worker still held then never
+// returns, and the join hangs until ctest's TIMEOUT (the watchdog, declared after the pool, is gone by
+// then). An OnExit declared after the pool is destroyed before it and releases the hold. For a hold inside a
+// job function, declare it after the job plans too: a plan's destructor quiesces the pool and waits for that
+// worker.
 //
 // The observer (Recorder). Per worker, written by that worker only:
 // - per block id, the regions it opened and the parks it noted (a park is noted once per block it
@@ -325,6 +333,17 @@ struct TestHolds {
   }
 };
 static_assert(pm::pools::PoolHolds<TestHolds>);
+
+/// Runs a function at scope exit, whether the test ends or a REQUIRE of it fails: declared after a pool, and
+/// after the job plans if the hold is inside a job, it releases the holds before a destructor waits for the
+/// workers (the file comment).
+template <class F>
+struct OnExit {
+  F f;  ///< what runs
+  ~OnExit() { f(); }
+};
+template <class F>
+OnExit(F) -> OnExit<F>;
 
 // ===========================================================================================================
 // The observer: Recorder
