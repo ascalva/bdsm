@@ -37,6 +37,10 @@ target_link_libraries(pm_rt_probe PUBLIC Threads::Threads PRIVATE pm_warnings pm
 
 pm_add_test(test_rt test_rt.cpp)
 
+# The small dense solvers (core/include/pm/la/dense.hpp, header-only): the bridge's and the contacts'
+# linear systems.
+pm_add_test(test_dense test_dense.cpp)
+
 # The executor interface and the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
 # threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
@@ -189,6 +193,25 @@ if(TARGET pm_pools_workgroups)
   endif()
   add_test(NAME workgroup_bench_smoke COMMAND pm_workgroup_bench --smoke)
   set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
+endif()
+
+# The pools' lives at full length, for the nightly (the P6 plan, "CI with P6"): the cases above whose length
+# an environment variable sets, with a thousand seeds and more, or for five minutes. Labelled fuzz-full, each
+# alone, since its workers spin; "full_pool" in a name is what puts a test into the nightly's job for the
+# threaded ones (.github/workflows/ci.yml). The nightly's jobs are on Linux, so the workgroups' life runs in
+# CI's macos-pools job, every night too.
+function(pm_add_life name binary spec environment)
+  add_test(NAME ${name} COMMAND ${binary} ${spec})
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" LABELS "fuzz-full" RUN_SERIAL TRUE
+                                          TIMEOUT 3600)
+endfunction()
+pm_add_life(lives_full_pool_block test_block_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+pm_add_life(lives_full_pool_misuse test_block_pool "block pool: the protocol's misuse fuzz*"
+            "PM_PROTOCOL_FUZZ_SEEDS=1000")
+pm_add_life(lives_full_pool_realtime test_realtime_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+pm_add_life(lives_full_pool_instance test_worker_pool "worker pool: a random life" "PM_POOL_FUZZ_S=300")
+if(TARGET pm_pools_workgroups)
+  pm_add_life(lives_full_pool_workgroups test_workgroups "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
 endif()
 
 # The mutant W7 (the P6 plan, P6.2): a real-time pool instantiated with ParkWait, a policy that parks,

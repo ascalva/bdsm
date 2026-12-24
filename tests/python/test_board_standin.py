@@ -194,6 +194,16 @@ def test_layouts_that_leave_a_segment_without_a_key_are_rejected():
         br = dataclasses.replace(bs.BridgeSpec(), first_treble_note=ftn)
         with pytest.raises(ValueError, match="no key"):
             bs.build_board(spec=bs.BoardSpec(bridges=br), lengths=lengths, unisons=unisons)
+    # A bridge with one key or none has no line to cut at all.
+    for ftn in (bs.LOWEST_NOTE, bs.LOWEST_NOTE + 1, bs.HIGHEST_NOTE, bs.HIGHEST_NOTE + 1):
+        br = dataclasses.replace(bs.BridgeSpec(), first_treble_note=ftn, bass_segments=1)
+        with pytest.raises(ValueError, match="fewer than two keys"):
+            bs.build_board(spec=bs.BoardSpec(bridges=br), lengths=lengths, unisons=unisons)
+        spec = pmcore.default_board_standin()
+        spec.bridges.first_treble_note = ftn
+        spec.bridges.bass_segments = 1
+        with pytest.raises(RuntimeError):
+            pmcore.board_standin(spec)
     accepted = rejected = 0
     for bass in (1, 4, 6, 10, 15):
         for ftn in range(bs.LOWEST_NOTE + 2, bs.HIGHEST_NOTE):
@@ -226,28 +236,30 @@ def test_layouts_that_leave_a_segment_without_a_key_are_rejected():
 
 
 def test_mode_count_lowest_mode_and_density(cpp, ref):
-    # ADR-0002 8.3, row B18: 200-300 modes up to about 1.5 kHz (the draft's stand-in had 182).
+    # ADR-0002 8.3, row B18, as amended on 2026-12-23: 81 modes up to 1.5 kHz, an upright's density
+    # (ADR-0012, Appendix D; it was 227 with plain spruce, and 182 in the draft).
     n = len(cpp["freq_hz"])
-    assert 200 <= n <= 300
-    # The crown lifts the lowest mode above A0 (27.5 Hz): measured 36.4 Hz.
+    assert n == 81
+    # The crown lifts the lowest mode above A0 (27.5 Hz): measured 42.7 Hz.
     assert cpp["freq_hz"][0] > 27.5
-    # ADR-0002 9.3.2: n f_N predicts the modes between f_N and 2 f_N within 5% (235 vs 242.6).
+    # ADR-0002 9.3.2: n f_N predicts the modes between f_N and 2 f_N within 5% (89 vs 91.7).
     p = ref.spec.plate
     above = bs.plate_modes(p, 2 * p.max_freq_hz).count - n
     assert above == pmcore.plate_mode_count(pmcore.default_board_standin().plate, 3000.0) - n
     assert abs(above / (cpp["modal_density_per_hz"] * p.max_freq_hz) - 1) <= 0.05
     # The FDN's total delay n fs (ADR-0002 5.7) at 48 kHz.
-    assert 7000 < cpp["modal_density_per_hz"] * 48000 < 8500
+    assert 2900 < cpp["modal_density_per_hz"] * 48000 < 2970
 
 
 def test_mean_point_mobility_is_one_over_r(ref):
     """Skudrzyk's mean: Re Y averaged over the plate and the band is n / (4 M) = 1 / R.
-    Measured 1.00 over the bridge region (margin 0.15 m) and 0.94 over the whole plate, where
-    the edges' missing modes show (B18 asks for 10%)."""
+    Measured 0.99 over the bridge region (margin 0.15 m), where B18 asks for 10%, and 0.83 over
+    the whole plate: a plate has fewer modes than n f, by a share that grows with the wavelength,
+    and they are missing at its edges."""
     rng = np.random.default_rng(1)
     p = ref.spec.plate
     f = np.geomspace(200, 1400, 400)
-    for margin, tol in ((0.15, 0.05), (0.0, 0.10)):
+    for margin, tol in ((0.15, 0.05), (0.0, 0.20)):
         acc = []
         for _ in range(60):
             x = rng.uniform(margin, p.length_x_m - margin)
@@ -257,22 +269,19 @@ def test_mean_point_mobility_is_one_over_r(ref):
         assert np.mean(acc) * ref.resistance_kg_s == pytest.approx(1.0, abs=tol), margin
 
 
-def test_mobility_sanity_against_the_m2_board(cpp, ref):
-    """The segment ports sit at the M2 lumped board's level (m 20 g, R 500 kg/s, k 2e5 N/m)."""
-    m2 = pmcore.default_piano_key(60, 48000.0).board
-    f = np.geomspace(100, 1400, 600)
-    om = 2 * np.pi * f
-    y_m2 = (
-        1.0 / (m2.resistance_kg_s + m2.stiffness_n_m / (1j * om) + 1j * om * m2.mass_kg)
-    ).real.mean()
+def test_the_bridge_is_as_hard_to_move_as_an_uprights(cpp):
+    """On average between 100 Hz and 1 kHz a real upright's bridge meets the strings with about 1000
+    kg/s (Wogram's measurement; ADR-0012, Appendix D). Each of the 16 segments' ports is to do so
+    within a quarter: 1 over the mean conductance is 830 to 1145 kg/s here, the median 982. (With a
+    plate of plain spruce, until 2026-12-23, the median was 452.)"""
+    f = np.geomspace(100, 1000, 600)
     modes = bs.Modes(
         i=cpp["i"], j=cpp["j"], kx=cpp["kx"], ky=cpp["ky"], freq_hz=cpp["freq_hz"],
         omega=2 * np.pi * cpp["freq_hz"], decay_per_s=cpp["decay_per_s"], mass_kg=cpp["mass_kg"],
     )  # fmt: skip
-    seg = np.array([bs.mobility(modes, w, w, f).real.mean() for w in cpp["weights"][:16]])
-    # Measured: median 1.12x, 1.04-1.43x of the M2 board's 1.88e-3 s/kg.
-    assert 0.5 < np.median(seg) / y_m2 < 2.0
-    assert (seg / y_m2 > 0.5).all() and (seg / y_m2 < 2.0).all()
+    z = np.array([1.0 / bs.mobility(modes, w, w, f).real.mean() for w in cpp["weights"][:16]])
+    assert (z > 750.0).all() and (z < 1250.0).all(), z
+    assert np.median(z) == pytest.approx(1000.0, rel=0.1)
 
 
 def test_board_description_is_passive(cpp):
@@ -351,7 +360,7 @@ def test_radiation_weights_match_a_numerical_rayleigh_integral(cpp):
         g = cpp["rad_accel"][m] - 1j * cpp["rad_vel"][m] / om  # G = Re G + i Im G
         level = 20 * np.log10(np.abs(g) / np.abs(g).max())
         sel = level >= -60.0
-        assert sel.sum() >= 200
+        assert sel.sum() >= 70  # of 81: 76 and 79
         near = _rayleigh(cpp, spec.mics[m], 60.0)
         db = 20 * np.log10(np.abs(near[sel]) / np.abs(g[sel]))
         assert np.abs(db).max() <= 1.0, (m, np.abs(db).max())
