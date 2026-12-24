@@ -37,6 +37,10 @@ target_link_libraries(pm_rt_probe PUBLIC Threads::Threads PRIVATE pm_warnings pm
 
 pm_add_test(test_rt test_rt.cpp)
 
+# The small dense solvers (core/include/pm/la/dense.hpp, header-only): the bridge's and the contacts'
+# linear systems.
+pm_add_test(test_dense test_dense.cpp)
+
 # The executor interface and the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
 # threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding

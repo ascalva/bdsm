@@ -1,22 +1,51 @@
-// Board stand-in benchmarks (ADR-0002 step I5).
-//   BM_BoardStandinGenerate   board_standin_generate on the default spec into existing
-//                             storage: what a control-rate regeneration (M4's Tier-B wood
-//                             morph) would cost. tick_share_48k = time / (one 32-sample
-//                             control tick at 48 kHz).
-//   BM_BoardStandinPlateModes plate_modes alone (enumerate and sort).
-//   BM_BoardBank<T>           one sample of the board bank built from the description
-//                             (init_board_bank): every mode, all 32 ports driven.
-//                             core_share_48k = 48000 * time per sample, as in bench_core.cpp.
-//   BM_BoardBankRanges<T>/M/R the same sample made of the generic range form's units (M mode
-//                             ranges, R port ranges) on one thread: the cost of the cut (P3.4).
+// -- Bench / bench_board: the soundboard stand-in, made, built and run --------------------------------------
+// OBJECT:    pm_bench's entries for the soundboard: what its table costs to generate, what a bank of its
+//            modes costs to build from that table, and what the bank costs per sample. All on one thread.
+// INVARIANT: report only: a time is compared with another run's, never with a limit, here; an entry whose
+//            board cannot be made is an error in the output, not a number.
+// ENFORCED:  bench/compare.py against bench/baseline.json (scripts/ci_local.sh, on the baseline's machine);
+//            CI's bench job runs every entry, and only reports.
+// SEE:       pm/assemblies/board_standin.hpp (the table), pm/assemblies/bridge.hpp (the bridge on it),
+//            pm/resonators/mode_design.hpp (a mode's coefficients); ADR-0004 6.8 and ADR-0005 5.6 and 7.1
+//            (the plan-time figures, and what they are for).
+//
+// The soundboard is a sum of many damped modes: a table of their frequencies, decays and masses and of their
+// weights at the bridge's ports, made once (board_standin.hpp) and turned into a bank for one sample rate.
+//
+//   when         entry                      what it times
+//   plan time    BM_BoardStandinGenerate    board_standin_generate on the default spec, into storage that is
+//                                           there: also what a morph of the wood at control rate would cost.
+//                                           tick_share_48k: the time over one 32-sample control tick
+//                BM_BoardStandinPlateModes  its first part, plate_modes: the modes enumerated and sorted
+//                BM_ModeDesigns/M           the coefficients of every mode of the table at 48 kHz, nothing
+//                                           else; time_per_mode: one mode's [s]
+//                BM_BoardBankBuild<T>/M     init_board_bank: the designs, the weights, and Y0, each port's
+//                                           velocity per unit of each port's force within one sample (a sum
+//                                           over every mode, for each pair of ports)
+//                BM_BridgeBuild<T>/M        TwoAxisBridge::init on the same table: the piano's way
+//   per sample   BM_BoardBank<T>            one sample of the bank, every mode, all 32 ports driven.
+//                                           core_share_48k = 48000 * time per sample, as in bench_core.cpp
+//                BM_BoardBankRanges<T>/M/R  the same sample made of the generic range form's units (M mode
+//                                           ranges, R port ranges) on one thread: what the cut costs (P3.4)
+//
+// M of the plan-time entries: 0, the default table, whose modes end at 1.5 kHz; 1, every mode to 0.45 fs, as
+// the full modal board will have them (ADR-0004). They stand here for ADR-0005's order of work (7.1): the
+// modes' anchors, which come next, change the designs and the builds, and need these times as their "before".
+// A build goes into memory that was used before, as a morph's would; a first one pays the system's page
+// faults on top.
+
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 #include <benchmark/benchmark.h>
 
 #include "pm/assemblies/board_standin.hpp"
+#include "pm/assemblies/bridge.hpp"
+#include "pm/assemblies/standin_board.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/orthotropic_plate.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
@@ -58,6 +87,94 @@ void BM_BoardStandinPlateModes(benchmark::State& state) {
   state.counters["modes"] = static_cast<double>(count);
 }
 BENCHMARK(BM_BoardStandinPlateModes)->Unit(benchmark::kMicrosecond);
+
+/// The spec of an entry's M (the overview): the default table, or every mode below 0.45 fs at 48 kHz, the
+/// limit that a board's modes must stay under (invalid_board_field).
+pm::BoardStandinSpec standin_spec(const benchmark::State& state) {
+  pm::BoardStandinSpec spec = pm::default_board_standin();
+  if (state.range(0) != 0) spec.plate.max_freq_hz = 0.45 * 48000.0 - 1e-6;
+  return spec;
+}
+
+// Every mode of the table designed for 48 kHz (design_resonant_mode: the poles matched exactly), as each
+// build does it first. No bank, no weights: what a change of the design rule alone costs.
+void BM_ModeDesigns(benchmark::State& state) {
+  const pm::BoardStandinSpec spec = standin_spec(state);
+  pm::HeapArena arena(pm::board_standin_bytes(spec));
+  pm::BoardStandin d;
+  if (pm::make_board_standin(spec, arena, d) != pm::Status::ok) {
+    state.SkipWithError("make_board_standin failed");
+    return;
+  }
+  for (auto _ : state) {
+    double sum = 0.0;  // of the modes' own admittances: something that needs every design
+    for (int n = 0; n < d.modes; ++n) {
+      const pm::PlateMode& m = d.mode[static_cast<std::size_t>(n)];
+      pm::ModeCoeffs c;
+      if (pm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, 48000.0, c) != pm::Status::ok) {
+        state.SkipWithError("design_resonant_mode failed");
+        return;
+      }
+      sum += c.y0;
+    }
+    benchmark::DoNotOptimize(sum);
+  }
+  state.counters["modes"] = static_cast<double>(d.modes);
+  state.counters["time_per_mode"] =
+      benchmark::Counter(static_cast<double>(state.iterations()) * d.modes,
+                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+}
+BENCHMARK(BM_ModeDesigns)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+
+// The board's bank from its table: designs, weights and Y0, in an arena that is reset for every build.
+template <class T>
+void BM_BoardBankBuild(benchmark::State& state) {
+  const pm::BoardStandinSpec spec = standin_spec(state);
+  pm::HeapArena darena(pm::board_standin_bytes(spec));
+  pm::BoardStandin d;
+  if (pm::make_board_standin(spec, darena, d) != pm::Status::ok) {
+    state.SkipWithError("make_board_standin failed");
+    return;
+  }
+  pm::HeapArena arena(pm::ModalBank<T>::required_bytes(d.modes, d.ports()));
+  for (auto _ : state) {
+    arena.reset();
+    pm::ModalBank<T> bank;
+    if (pm::init_board_bank(bank, arena, d, 48000.0) != pm::Status::ok) {
+      state.SkipWithError("init_board_bank failed");
+      return;
+    }
+    benchmark::DoNotOptimize(bank.Y0(0, 0));
+  }
+  state.counters["modes"] = static_cast<double>(d.modes);
+}
+BENCHMARK(BM_BoardBankBuild<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMillisecond);
+
+// The two-axis bridge on the same table, without the high-band elements that stand for the modes above a
+// table that ends at 1.5 kHz: they are few, and a table to 0.45 fs has none.
+template <class T>
+void BM_BridgeBuild(benchmark::State& state) {
+  const pm::BoardStandinSpec spec = standin_spec(state);
+  pm::HeapArena darena(pm::StandinBoard::required_bytes(spec));
+  pm::StandinBoard board;
+  if (board.init(darena, spec) != pm::Status::ok) {
+    state.SkipWithError("StandinBoard::init failed");
+    return;
+  }
+  const pm::BoardDescription d = board.description();
+  pm::HeapArena arena(pm::TwoAxisBridge<T>::required_bytes(d));
+  for (auto _ : state) {
+    arena.reset();
+    pm::TwoAxisBridge<T> bridge;
+    if (bridge.init(arena, d, 48000.0) != pm::Status::ok) {
+      state.SkipWithError("TwoAxisBridge::init failed");
+      return;
+    }
+    benchmark::DoNotOptimize(bridge.board().Y0(0, 0));
+  }
+  state.counters["modes"] = static_cast<double>(d.modes);
+}
+BENCHMARK(BM_BridgeBuild<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMillisecond);
 
 template <class T>
 void BM_BoardBank(benchmark::State& state) {
