@@ -549,7 +549,7 @@ term; the same bound; the audit's places) and section 15, requirement 10 (the ru
 
 ## 12. In what order to build it
 
-The loss law comes first and by itself, in milestone 3's table of strings. It changes only numbers at plan time.
+The loss law comes first, then the bare ends, each by itself, in milestone 3's table of strings. They change only numbers at plan time.
 
 Then five branches. (1) The table's new fields, the rod's frequencies and the partials without the limit: no new code runs while playing; T6
 and T10 change, T8 and T9 are measured again, T21's frozen reference is taken anew once. (2) The blow's factor, with T7, its new test and the
