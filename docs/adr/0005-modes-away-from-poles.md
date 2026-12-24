@@ -24,9 +24,11 @@
   digests and T20 (7.3, Q1). A check of the acceptance then found 6 issues (all minor), all fixed
   (12.7); among them, Q6's body reads "the T2x row" again, as asked, its answer naming the row T22.
   A second check found one more (minor): two sentences of the physics roadmap's section 6 that the
-  acceptance had made wrong, fixed there (12.8).
+  acceptance had made wrong, fixed there (12.8). On 2026-12-23 ADR-0006 answered what Q5 had left
+  open (section 11).
 - Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0015: 4.1 (the role *together*, for tables
-  whose modes overlap) and 7.5 (retunes and morphs).
+  whose modes overlap) and 7.5 (retunes and morphs); and by ADR-0009: 4.5 and Q3 (the strings'
+  motion along).
 - Date: 2026-12-07; accepted 2026-12-07
 - Scope: what a pole-matched mode gets wrong away from its poles; one exactness anchor per
   physical mode role (resonance, static), the bilinear design for the synthetic role, and the
@@ -897,6 +899,8 @@ C2-C8, computed from `theory/out/p4_bending_tails.json` A. The loss range at 44.
   static compliance and $C_\text{res}$ 0.01-8.9%; the MA-R spring is indefinite there too (16 of
   32), so MA-R+ applies (`engine/out/static_correction.txt`). The segments leave the board's path
   when ADR-0004 Q1's ports land.
+- **Amended 2026-12-23: the live board.** There the spring's share above 10 kHz is carried by the give
+  modes (ADR-0012 3.3).
 
 ### 4.4 The board's in-plane modes and ADR-0004 Q8
 
@@ -1129,6 +1133,13 @@ what it idealizes or leaves:
   alternative G), exact at neither DC nor resonance on the transfer between those ports (4.2);
 - a boundary mass correction, which moves an inertia error to the boundary
   (`engine/migration.txt` 4).
+
+**Amended by ADR-0009 (2026-12-23).** That ADR has chosen, and it is the third option. A partial
+along the string keeps its mass, and each of the two places where it is touched gets a factor of
+its own: the static anchor's where the strain drives it, the resonance anchor's where it meets the
+bridge. The end's own share of the energy then stays positive as long as the partial lies below
+3/8 of the sample rate (ADR-0009, appendix, section 5). Kept are the partials below 12 kHz, and the
+first one below 18.
 
 ### 4.6 Other banks driven below resonance (Q4)
 
@@ -2041,6 +2052,16 @@ and with them the ADR. Recorded as:
 | 5 | The direction approved: the hammer's port stays plain until it is built, after a check under the nonlinear contact |
 | 6 | Approved: the bilinear design for overdamped physical elements from M6 on; the M2 lumped board keeps ADR-0001 2.3's design |
 | 7 | Approved: tests by mobility and the new DESIGN.md test row, T22 |
+
+**Amended by ADR-0009 (2026-12-23), on Q3.** The strings' motion along makes one step a sample in
+the treble too. You decided that there (its Q8): two steps would take the pull along between 4 and
+8 kHz from 1.3 dB off to 0.8, and nothing below 4 kHz would change by more than 0.3 dB.
+
+**Amended by ADR-0006 (2026-12-23), on Q5.** The check under the nonlinear contact is made, on
+all 88 keys against 768 kHz: with the resonance anchor at the hammer's port the partials' levels
+after a hard blow are off by 0.59 dB rms instead of 0.93, and the contact times by 0.13% instead
+of 0.32%. You approved the anchor there; it comes with M4's strings, at the rate of the
+contact's own steps (ADR-0006 7).
 
 Not a question, so not answered: the hybrid (hyb+), which stays Q2's fallback (the unresolved list
 below).

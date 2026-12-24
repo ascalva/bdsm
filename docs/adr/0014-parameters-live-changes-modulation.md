@@ -27,7 +27,7 @@
 - **Change the instrument while it sounds.** Another board, another wood, other strings, one more drum: the new
   version is built in the background and takes over while the strings that stay ring on. A string that is exchanged
   falls silent, and the new one waits for its next blow. A microphone and the lid fade over to their new state
-  (ADR-0007, proposed).
+  (ADR-0007).
 - **Get the same sound again.** The same notes and controllers give the same samples to the last bit, whatever buffer
   size the host uses and however many threads run. (The host's own automation curves reach a plug-in once per buffer,
   so for those the buffer size does matter; section 7.)
@@ -179,6 +179,11 @@ numbers, spread over their 32 samples (estimated from the figures for one core, 
 strings share out evenly). When it rests it takes nothing. DESIGN.md's rule that a change dearer than 10% of a block
 moves to tier C goes: it would have moved the tension of the strings there.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** In blocks strings at rest are much cheaper, and strings that move
+go in blocks of four: with a knob for the whole piano some 25 µs a sample on one core under the pedal and 57 with
+every damper down (estimate). On four threads such a knob asks for 19 µs a sample at rest, more than is safe
+(ADR-0017, 5.3). P8 measures the lines against these figures.
+
 ## 4. A new plan
 
 ### 4.1 The plan and the state
@@ -271,7 +276,7 @@ losses, as of metal or glass, still remembers when the change is over: a single 
 
 *Another board* stands still at first and swings up with its share of the force. Whatever else pushes on the board
 meanwhile, a knock of the case or M5's transducer, is shared by the same arms. Each board is heard by its own
-microphones' weights (or, with ADR-0007, by filters that get the board's share of the force). When the lever has
+microphones' weights (or, with ADR-0007, by filters: both boards' filters get the whole force, and their outputs fade with weights that add up to 1; amended 2026-12-23). When the lever has
 arrived, the old board is neither pushed nor heard, and is dropped; what it still holds is booked. Eight notes and
 chords, two other boards, the engine's own mic: by how much a band is louder than the same note on either board, at
 the most (`board_swap.txt`):
@@ -367,6 +372,10 @@ and reads a floor before it does (`block_pool.hpp`). After `retire()` the plan f
 waits for nobody. The new plan is bound to the pool before it lands, without waiting either.
 
 ### 4.6 Prepared versions
+
+*Amended 2026-12-23 by ADR-0008 (5.3; not built yet):* the states of the lid stay prepared versions of the board, as this
+section says, but they take over in a single step and not on the lever. The board is the same under every lid, so the
+place of its parts and their momentum carry over exactly.
 
 A plan may hold several versions of its board: a material in steps; later the lid closed, half open and open, once
 the air under it acts on the board (ADR-0008). Their matrices are ready, because by section 1's rule nothing that
