@@ -1027,8 +1027,7 @@ rounding mode, where the driver holds the register of the one that computes.
 
 **What it costs.** The eight cases take 10 to 17 s each on one core, about 110 s together; the nightly runs them at full
 length with two seeds. The build compiles the frozen core and the scenes once more, about a minute of one core. Not
-under ThreadSanitizer or RealtimeSanitizer: the test has no threads. CI's AddressSanitizer job is split in four now,
-not three: with P2's tests its third part had reached the limit of 90 minutes on a slow runner.
+under ThreadSanitizer or RealtimeSanitizer: the test has no threads.
 
 - Renders: none.
 

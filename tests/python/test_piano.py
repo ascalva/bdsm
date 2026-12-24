@@ -271,18 +271,39 @@ def test_a_silently_held_key_rings_with_another() -> None:
 
 @pytest.mark.parametrize("note", [48, 84])
 def test_clear_and_reset(note: int) -> None:
-    """clear() stills the piano in place; reset() also takes the clock and the books to zero, so the
-    same events then give the same sound, to rounding (Piano::reset says what is not exact: C3 is at
-    the host rate, C6 sub-stepped)."""
+    """clear() stills the piano in place; reset() also takes the clock and the books to zero, and
+    the same events then give the same sound, bit for bit (C3 is at the host rate, C6
+    sub-stepped)."""
     piano = pmcore.PianoD(small_spec(note))
     events = [(0, on(note)), (600, off(note)), (1800, on(note, 40))]
     first = piano.render(2400, events)["out"]
     assert piano.energy > 0
     piano.clear()
-    assert abs(piano.energy) <= 1e-18 and piano.sample_time == 2400
+    assert piano.energy == 0.0 and piano.sample_time == 2400
     piano.reset()
     assert piano.sample_time == 0 and piano.books["thrown"] == 0.0
-    np.testing.assert_allclose(piano.render(2400, events)["out"], first, rtol=0, atol=1e-7)
+    np.testing.assert_array_equal(piano.render(2400, events)["out"], first)
+
+
+def test_a_piano_that_cannot_be_heard_sleeps_until_the_next_note() -> None:
+    """At rest a piano falls asleep after two looks 50 ms apart, renders zeros, and plays the next
+    note as a piano that does not sleep; the level and the hold are the spec's, and off is off."""
+    spec = small_spec(C4)
+    assert (spec.sleep, spec.sleep_bound_dbfs, spec.sleep_hold_s) == (True, -110.0, 0.05)
+    piano = pmcore.PianoD(spec)
+    assert not piano.asleep
+    assert not piano.render(4800)["out"].any()
+    piano.render(480)
+    assert piano.asleep
+    assert piano.books["slept"] == 0.0  # it held nothing
+    spec.sleep = False
+    awake = pmcore.PianoD(spec)
+    awake.render(4800)
+    awake.render(480)
+    assert not awake.asleep
+    note = [(100, on(C4, 90))]
+    np.testing.assert_array_equal(piano.render(2400, note)["out"], awake.render(2400, note)["out"])
+    assert not piano.asleep
 
 
 def test_two_threads_render_one_piano_one_at_a_time() -> None:

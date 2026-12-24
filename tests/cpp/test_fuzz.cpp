@@ -61,6 +61,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "pm/config.hpp"
@@ -460,9 +461,15 @@ TEST_CASE("T4 stability fuzz, float", "[fuzz][T4]") {
   check_t4(st, n);
 }
 
-TEST_CASE("T4 stability fuzz, double with per-step balance and contact passivity", "[fuzz][T4]") {
-  const int n = scene_count_for<double>();
-  const FuzzStats st = fuzz<double>(n, 0xd0b1e000ULL, 1.0);
+// Four tests, a quarter of the scenes each, so that they run side by side: under the sanitizers the whole
+// took half an hour and more.
+TEMPLATE_TEST_CASE_SIG("T4 stability fuzz, double with per-step balance and contact passivity", "[fuzz][T4]",
+                       ((int Quarter), Quarter), 0, 1, 2, 3) {
+  const int all = scene_count_for<double>();
+  const int first = all * Quarter / 4;
+  const int n = all * (Quarter + 1) / 4 - first;
+  if (n == 0) return;  // fewer than four scenes: another quarter has them
+  const FuzzStats st = fuzz<double>(n, 0xd0b1e000ULL + static_cast<std::uint64_t>(first), 1.0);
   WARN("T4 double: " << st.scenes << " scenes, " << st.rejected << " rejected, worst energy excess "
                      << st.worst_energy_ratio << " of the bound (seed " << st.worst_energy_seed
                      << "), worst per-step balance error (converged steps) " << st.worst_balance_error

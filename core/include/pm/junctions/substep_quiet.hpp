@@ -21,10 +21,11 @@
 //            chains); cluster_quiet.hpp (which keys are quiet, the tables' blocks, the caller).
 //
 // Why another pass. On an idle host step the K sub-steps of a string are one linear map of its modes, and
-// substep_idle.hpp computes it once for every string. In a piano at rest that map was most of the work: 48 of
-// the 88 keys are sub-stepped at 48 kHz, with 288 strings of 27 modes each on average, and their tables, 21
-// doubles a mode where the damper runs, are read from the second-level cache at every sample. Three things
-// make it smaller without touching a bit:
+// substep_idle.hpp computes it once for every string. In a piano at rest that map was most of the work: a
+// third to a half of the 88 keys are sub-stepped at 48 kHz, as the piano's data have it (31 to 48 keys in
+// December 2026, 186 to 288 strings of 14 to 27 modes on average), and their tables, 21 doubles a mode where
+// the damper runs, are read from the second-level cache at every sample. Three things make it smaller without
+// touching a bit:
 //
 //   twins     The two polarizations of a string have the same modes, so the same tables, bit for bit; only
 //             their states and their efforts differ. One pass steps both and reads the tables once.
@@ -73,7 +74,7 @@ namespace pm::substep_detail {
 // ===========================================================================================================
 
 /// K at most of a quiet pass: its efforts' loops are unrolled, one copy of the pass per K. The selection rule
-/// gives the piano's sub-stepped keys 2 to 5 sub-steps at 48 kHz, those with a damper 2 (substep_table.hpp).
+/// gives the piano's sub-stepped keys 2 to 6 sub-steps at 48 kHz, those with a damper 2 (substep_table.hpp).
 inline constexpr int kQuietMaxSteps = 6;
 
 /// The columns of a block, kIdleLanes modes of each before the next column: c_n, A_n^K's four entries, m_n
@@ -134,16 +135,37 @@ struct QuietSums {
 // quiet_idle: the pass
 // ===========================================================================================================
 
+/// a x added to the first lane of a sum, the other lane left as it is: one mode alone (quiet_idle's
+/// `single`).
+template <class D>
+PM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x) noexcept PM_NONBLOCKING {
+  double lane[D::width];
+  simd::store(lane, sum);
+  lane[0] = fmadd(a, x, lane[0]);
+  sum = D::load(lane);
+}
+/// The same with a x, then b y.
+template <class D>
+PM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x, double b, double y) noexcept PM_NONBLOCKING {
+  double lane[D::width];
+  simd::store(lane, sum);
+  lane[0] = fmadd(b, y, fmadd(a, x, lane[0]));
+  sum = D::load(lane);
+}
+
 /// The idle host step of S strings (1, or 2 twins) with KD dashpot efforts each (0: no dashpot runs) from one
 /// set of blocks: the overview's lines, mode by mode. addr: the addressing of q and v (idle_at). Ref: the
 /// scalar reference types for the vectors (the tests' twin). Every array is a restrict-qualified parameter,
-/// as the stores into the states must not alias the blocks. Per sample, for a quiet key; O(S N K).
+/// as the stores into the states must not alias the blocks. Its two passes, `pair` and `single`, are inlined
+/// at every K (flatten): one that a compiler finds too large and leaves out of line has its sums in memory,
+/// chunk after chunk (clang on x86-64 did so to `pair` with two strings and six efforts, and to `single` from
+/// two efforts on: test simd_guard). Per sample, for a quiet key; O(S N K).
 template <int KD, int S, class A, bool Ref = false>
-PM_ALWAYS_INLINE void quiet_idle(std::size_t N, std::size_t stride, const double* PM_RESTRICT b, double h,
-                                 double* PM_RESTRICT qa, double* PM_RESTRICT va, double* PM_RESTRICT qb,
-                                 double* PM_RESTRICT vb, const double* PM_RESTRICT dv,
-                                 const double (*PM_RESTRICT e)[kQuietMaxSteps], QuietSums* PM_RESTRICT out,
-                                 [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+[[gnu::flatten]] PM_ALWAYS_INLINE void quiet_idle(
+    std::size_t N, std::size_t stride, const double* PM_RESTRICT b, double h, double* PM_RESTRICT qa,
+    double* PM_RESTRICT va, double* PM_RESTRICT qb, double* PM_RESTRICT vb, const double* PM_RESTRICT dv,
+    const double (*PM_RESTRICT e)[kQuietMaxSteps], QuietSums* PM_RESTRICT out,
+    [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
   static_assert(KD >= 0 && KD <= kQuietMaxSteps && (S == 1 || S == 2), "a quiet pass's efforts and strings");
   using D = std::conditional_t<Ref, simd::ref<double, 2>, simd::vec<double, 2>>;
   constexpr int L = kIdleLanes;
@@ -244,12 +266,6 @@ PM_ALWAYS_INLINE void quiet_idle(std::size_t N, std::size_t stride, const double
     const auto col = [t](int k) noexcept PM_NONBLOCKING { return t[static_cast<std::size_t>(k * L) + o]; };
     const double fa = col(kQuietMc) * (col(kQuietAvv) - 1.0);
     const double fb = col(kQuietMc) * col(kQuietAvq);
-    const auto on_first = [](D& sum, auto add) noexcept PM_NONBLOCKING {
-      double x[D::width];
-      simd::store(x, sum);
-      x[0] = add(x[0]);
-      sum = D::load(x);
-    };
     PM_SIMD_UNROLL
     for (int s = 0; s < S; ++s) {
       double& q = (s == 0 ? qa : qb)[ib + o];
@@ -267,13 +283,10 @@ PM_ALWAYS_INLINE void quiet_idle(std::size_t N, std::size_t stride, const double
       q = qk;
       v = vk;
       if constexpr (KD > 0) {
-        on_first(ad[s][g], [&](double x) noexcept PM_NONBLOCKING { return fmadd(col(kQuietW), qk - q0, x); });
-        on_first(ax[s][g], [&](double x) noexcept PM_NONBLOCKING { return fmadd(fa, vk, fmadd(fb, qk, x)); });
+        add_on_first(ad[s][g], col(kQuietW), qk - q0);
+        add_on_first(ax[s][g], fb, qk, fa, vk);
         PM_SIMD_UNROLL
-        for (int j = 0; j < KD; ++j)
-          on_first(ap[s][j][g], [&](double x) noexcept PM_NONBLOCKING {
-            return fmadd(col(quiet_phq(j)), qk, fmadd(col(quiet_phv(j)), vk, x));
-          });
+        for (int j = 0; j < KD; ++j) add_on_first(ap[s][j][g], col(quiet_phv(j)), vk, col(quiet_phq(j)), qk);
       } else {
         cx[s] = fmadd(fa, vk, fmadd(fb, qk, cx[s]));
         cd[s] = fmadd(col(kQuietW), qk - q0, cd[s]);

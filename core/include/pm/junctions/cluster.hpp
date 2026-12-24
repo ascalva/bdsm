@@ -373,8 +373,9 @@
 // host-block update kernels and their cost model (host_update.hpp); the sub-stepped path
 // (cluster_substep.hpp, included at the end of this file) and its data (substep.hpp); which hammers the live
 // set leaves out, and why their contacts cannot close (cluster_live.hpp, included there too); the string run
-// kernels (string_layout.hpp); the dense factorizations (la/dense.hpp); string sleep (ADR-0002 3,
-// step A4: not built, and string banks never sleep here); the job path's binding, entry and driver
+// kernels (string_layout.hpp); the dense factorizations (la/dense.hpp); when a piano may sleep, which it
+// does as a whole, from rest() (assemblies/piano.hpp; sleep string by string, ADR-0002 3.3 to 3.9, is not
+// built, and string banks never sleep here); the job path's binding, entry and driver
 // (cluster_job.hpp, included at the end of this file) and its plan (job_plan.hpp); what each assembly
 // builds into its cluster (assemblies/).
 
@@ -1602,6 +1603,47 @@ class Cluster {
         ss.s->set_boundary_state(0.0, 0.0);
       }
     }
+  }
+
+  // -- Rest -------------------------------------------------------------------------------------------------
+
+  /// Everything still, at once: from here the cluster steps, bit for bit, as one with the constants this one
+  /// now has that was never moved. The constants are kept to the bit, the host blocks among them: where a
+  /// damper or a tension has updated one in place, that update's rounding stays, and refresh_hosts() builds
+  /// the block again (Piano::reset() does).
+  ///
+  /// Set to rest: every bank's modes and elements, every string's modes and boundary, the held flows of the
+  /// sub-stepped strings (which outlast a clear of their banks) and what their groups keep of their last
+  /// steps, the springs' extensions, the contacts' forces with their histories, and the known efforts given
+  /// for the next step. Kept: the constants, the clocks (sample_time()), the counters, and the contacts'
+  /// compressions, which are distances the caller has to set (set_contact_compression): one left positive
+  /// presses again. Nothing is booked: a caller that keeps books takes energy() first. Only the groups this
+  /// cluster holds are stilled (sync_boundaries' rule). For a state that may go unheard, or one that must not
+  /// be carried on: a piano that falls asleep, is reset, or holds a number that is not finite. Real-time
+  /// safe, O(modes + strings x ports). Test: test_cluster_rest.cpp.
+  void rest() noexcept PM_NONBLOCKING {
+    // 1. The banks; the groups with their fast clusters' own banks, strings and contacts.
+    for (int b = 0; b < n_banks_; ++b) banks_[static_cast<std::size_t>(b)]->clear();
+    for (int g = 0; g < n_groups_; ++g)
+      if (groups_[static_cast<std::size_t>(g)]->holder_ == this)
+        substep_rest(*groups_[static_cast<std::size_t>(g)]);
+    // 2. The host-rate strings' modes, then every boundary onto its host, which stands still.
+    for (int s = 0; s < n_strings_; ++s)
+      if (const StringSlot& ss = strings_[static_cast<std::size_t>(s)]; ss.sub < 0) ss.s->bank_.clear();
+    sync_boundaries();
+    // 3. The springs and the contacts; and nothing waits for the next step.
+    for (int j = 0; j < n_junctions_; ++j) junctions_[static_cast<std::size_t>(j)].x = 0.0;
+    for (int c = 0; c < n_contacts_; ++c) {
+      ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      cs.F_prev = cs.F_prev2 = 0.0;
+      cs.state = ContactState{};
+      cs.state.compression = cs.d;
+      F_[static_cast<std::size_t>(c)] = 0.0;
+    }
+    for (double& e : bank_ext_) e = 0.0;
+    for (double& e : str_ext_) e = 0.0;
+    bank_ext_pending_ = string_ext_pending_ = false;
+    rates_behind_ = false;
   }
 
   // =========================================================================================================
@@ -5400,6 +5442,8 @@ class Cluster {
   Status substep_retune(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING;
   /// sync_boundaries(): group string k's fast side follows its record's change of v_b.
   void substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept PM_NONBLOCKING;
+  /// A held group at rest (rest()).
+  void substep_rest(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   // The step's start: a state set directly on a fast bank (its edit count), and the known efforts for the
   // group (the host's on its strings, the fast cluster's own), which a run loads into each sub-step.
   /// A fast bank changed through its setters since the group last looked: its state taken now.

@@ -191,8 +191,8 @@
 //
 // Not here: the step, the solver and the records (cluster.hpp); the sub-stepped keys, whose own short path
 // goes by the same sum of the rows' motion (cluster_quiet.hpp); idle tails run by the rows' owners (ADR-0003
-// 4.3's S2, its step P4: live_tails takes a range of keys for it); strings that sleep (ADR-0002 3, its step
-// A4: not built).
+// 4.3's S2, its step P4: live_tails takes a range of keys for it); strings that sleep one by one (ADR-0002
+// 3.3 to 3.9: not built, a piano sleeps as a whole).
 
 #include <bit>
 #include <cmath>
