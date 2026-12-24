@@ -38,6 +38,8 @@
   4.6, 5.3, 6.10, 10, 11 and 12)
 - Amended on 2026-12-23 by ADR-0014 and ADR-0016: dated notes in 6.8 (a wood morph) and 6.10
   (dampers and the host's matrix). What they describe is not built yet.
+- Amended on 2026-12-24 by ADR-0010 (computed boards; not built yet): dated notes in 3.2, 4.6 and
+  section 12's question 5.
 - Scope: the board's modes up to 0.45 fs (plate theory, counts, truncation, wet modes); the
   bridge and the ports through which the strings load the board; the bilinear rule's warping
   at the board's and the strings' sides of that junction; the mics' weights; the board's
@@ -662,6 +664,9 @@ Shortest flexural wavelength among the modes just below each cap (`mindlin_rev.t
    displacement (4.6); the mics' weights from the near-field Rayleigh integral at the mics or
    the output-path ADR's transfers (4.4); the wet modes' mass and radiation loss (3.4); and
    per-mode loss from the strain-energy split.
+
+**Amended 2026-12-24 by ADR-0010 (not built yet).** It uses layered elements of high degree, 17 to
+64 mm large, instead of the shells and solids of 1 to 3, and held them against solid wood up to 8 kHz.
 
 ### 3.3 Truncation at 0.45 fs and the residual compliance
 
@@ -1728,6 +1733,9 @@ of sections 5 and 7. **Amended 2026-12-23:** ADR-0012 has a lighter port model, 
   (`bridge/cost/INDEX.txt`).
 - The along-string axis (ADR-0002 4.1's third direction, M10) would add a third row per string,
   702 in all; not measured.
+- **Amended 2026-12-24 by ADR-0010 (not built yet).** Its elements are 17 to 64 mm large, of fifth or
+  sixth degree in the plane and of third degree through the bridge's height. They were held against
+  solid wood up to 8 kHz. Its table keeps the motion along the string too.
 
 **DESIGN.md.** L221 and L222 described the 16 segments and their 32-row system; L223 coupled the
 modes "to the bridge segments"; L515 named Kirchhoff elements; L590 (L591 at ab035f8) named a
@@ -3109,6 +3117,8 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      the 96 kHz modes lie above every string partial (section 3).
    - **Answer (2026-12-07):** approved: every mode to 0.45 fs at every rate, 96 kHz included,
      with the residual compliance. DESIGN.md L223 took its text at acceptance.
+   - **Amended 2026-12-24 by ADR-0010 (its question 3, your decision):** for its computed boards the
+     modes end at 21.6 kHz at every rate, and the table's static give carries what lies above.
    - **Amended by ADR-0005 Q2:** the residual compliance also carries the kept modes' static
      correction, projected to stay passive (3.3's note).
 
