@@ -4,7 +4,7 @@
   (section 12). Nothing of this is in the engine yet: it comes in M4, and free places in a step of their own right
   after it. The numbers come from test programs. The board, the strings and the tuning of the unisons have the data
   decided on 2026-12-23. Later that day 3.2, 3.6 and test 14 were brought up to date with measurements on a second
-  recorded grand. No decision changed.
+  recorded grand and with the computed board of a concert grand (ADR-0010). No decision changed.
 - Scope: what a virtual microphone reads and which kinds the piano offers; how the board's sound reaches it past the
   lid, the rim and the floor; how microphones and lid change while notes ring; the form in which the running program
   computes all this. M4 is the next milestone of DESIGN.md. M10 is a late one, which brings a board computed from its
@@ -339,22 +339,26 @@ sharper than it should.
 
 A second recorded grand agrees with the first, a Yamaha C5 with two microphones 12 cm over its strings [12]. The table
 follows a note from the moment at which it is 20 dB below its loudest. It has the medians of the loud notes from C4 to
-B6, and for the microphones of this ADR those of six notes from C4 to C6.
+B6, and for the microphones of this ADR those of six notes from C4 to C6, struck at 2.2 m/s, the Steinway's median.
 
 | Level after | 0.5 ms | 1 ms | 2 ms | 3 ms | 4 ms |
 | --- | --- | --- | --- | --- | --- |
 | **Octave of 2 kHz:** Steinway B | −12 dB | −6 | −3 | −1 | 0 |
 | Yamaha C5 | −11 | −5 | −2 | −2 | 0 |
 | ours, with the microphones of this ADR | −8 | −6 | −5 | −1 | −1 |
+| the same strings on a concert grand's computed board | −10 | −5 | −2 | 0 | +1 |
 | ours, with those of today's engine | −14 | −1 | +1 | +3 | +3 |
 | **Octave of 4 kHz:** Steinway B | −10 | −6 | −1 | +1 | +2 |
 | Yamaha C5 | −9 | −5 | −1 | +2 | +2 |
-| ours, with the microphones of this ADR | −2 | +1 | +2 | +2 | +3 |
+| ours, with the microphones of this ADR | −3 | 0 | +2 | +2 | +3 |
+| the same strings on a concert grand's computed board | −7 | −3 | 0 | +2 | +3 |
 
-In the octave of 1 kHz our notes come up like the recorded ones as well. In that of 4 kHz they still do so too quickly,
-whatever the felt. We do not know why. The board is the first suspect. Waves of this pitch run through our smooth plate
-one and a half to two times as fast as through the air, so all of it sounds almost at once. ADR-0010's board with ribs
-can show whether that is to blame.
+In the octave of 1 kHz our notes come up like the recorded ones as well. In that of 4 kHz they do so too quickly,
+whatever the felt, and our board is to blame. Waves of this pitch run through its smooth plate one and a half to two
+times as fast as through the air, so all of it sounds almost at once. ADR-0010 computes the board of a concert grand
+with its ribs and bridges. On that board, in a case of the same outline, the same strings come up as the recorded ones
+do. From the first millisecond on they stay within 2.5 dB of the mean of the two pianos in all three octaves. What is
+left is the first half millisecond, which is still some 2.5 dB too strong at 4 kHz.
 
 Before the note itself both recorded grands have something that ours lacks. A weak sound comes first, on the Steinway 11
 ms ahead of the note in the lowest keys, 6.5 ms around C2 and 3 ms around C3. That is just how much sooner a wave along
@@ -722,7 +726,7 @@ clearing them would take too long.
 | 11 | the solver of the air | a moving plate within 2 % of an independent solution, with nine elements to a wave; source and receiver exchanged, within 4 % |
 | 12 | energy | the power that leaves through a surface round the piano is the power that the board gives to the air, up to 500 Hz within 3 %, for every state of the lid (the shut one between the tones of its case), and with the push of the air never more than the string puts in |
 | 13 | cost | the table of 4.5 within 15 %, on the reference machine |
-| 14 | the start of loud notes from C4 up, 20 cm over the strings, by the measure of 3.6 | within 3 dB of the mean of the two recorded grands in the octaves of 1 and 2 kHz, after 1, 2, 3 and 4 ms |
+| 14 | the start of loud notes from C4 up, 20 cm over the strings, by the measure of 3.6 | within 3 dB of the mean of the two recorded grands in the octaves of 1 and 2 kHz, after 1, 2, 3 and 4 ms; with a computed board (ADR-0010) in that of 4 kHz as well |
 
 ## 10. Text for DESIGN.md
 

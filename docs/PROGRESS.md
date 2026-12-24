@@ -253,7 +253,8 @@ after them, the comparison with recordings (3.6) and the numbers with a grand's 
 - **Beside a recorded Steinway B** (3.6), at the places of its microphones and with its hammers' speed and felt: our notes begin as bright as the
   recorded ones, within 2 dB from 1.5 to 4.2 kHz, and they come up as quickly, within 3 dB of their full level after 3.5 ms where the Steinway's take 4.0. (By M3's microphones it
   is 0.8 ms, which makes a stroke sound sharper than it is.) Then our high partials die too fast, 8 dB between 40 and 110 ms where the Steinway's lose 3 (3 to 4.2 kHz): the
-  bridge probably gives way too easily there.
+  bridge probably gives way too easily there. A loud note's first milliseconds are too quick at 4 kHz on our plate; on the computed board of a concert grand (ADR-0010) they are
+  like those of two recorded grands in the octaves of 1, 2 and 4 kHz.
 - **To listen to** (dry, all equally loud): `artifacts/adr0007/listen/matched/`, 28 files, described in `listen/files.txt`. `0c_both_pairs.wav` is what the
   plug-in would open with; `5_2m_exact.wav` beside `5_2m_modal.wav` is question 1; `3a` to `3d` are the four states of the lid.
 - **Open:** waves that bend round edges above 2 kHz, the real outline and the iron frame (M10), and a second instrument with microphones at measured
