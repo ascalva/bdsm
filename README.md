@@ -1,7 +1,19 @@
-# pm-engine
+# BDSM
 
-A modal physical-modeling engine for a prepared grand piano, drums and winds. Nothing is
-sample playback: every sound is computed from physical parameters.
+**Bounded Dissipative Solver and Modeler:** a physical-modeling engine for a prepared grand
+piano, drums and winds. Nothing is sample playback: every sound is computed from physical
+parameters.
+
+- **Bounded.** Energy comes in only through playing. The tests keep the books, and no step may
+  add any beyond the solver's tolerance.
+- **Dissipative.** What was struck gives its energy away, to friction and to the air, until it
+  is still.
+- **Solver.** Whatever touches is solved together, within the same sample: hammer, strings and
+  soundboard, with no delay between them.
+- **Modeler.** You give it strings, skins, plates and tubes, not recordings.
+
+The project was called pm-engine until December 2026. In the code, `pm` still stands for
+physical modeling.
 
 - Design and decisions: [docs/DESIGN.md](docs/DESIGN.md), [docs/adr/](docs/adr/)
 - Status, test numbers and renders to listen to: [docs/PROGRESS.md](docs/PROGRESS.md)
