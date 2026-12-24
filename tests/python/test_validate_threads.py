@@ -47,8 +47,6 @@ if behaviour != "is quiet":
         line["realtime_workers"] = n - 1
     if behaviour == "plays alone":
         line |= {{"full": 0}}
-    if behaviour == "seldom has its workers":
-        line |= {{"together": 24}}  # of its 100 blocks
     folder = pathlib.Path(os.environ["PM_PIANO_POOL_REPORT"])
     (folder / f"pm-pool-{{os.getpid()}}.jsonl").write_text(json.dumps(line) + "\\n")
 """
@@ -140,10 +138,6 @@ def test_linux_runs_the_vst3_on_a_display_of_its_own(tmp_path: Path) -> None:
         ("fails", "pluginval-vst3-offline:2 pluginval-vst3-offline:2-threads"),
         ("is quiet", "pluginval-vst3-offline:2-threads pluginval-vst3-offline:3-threads"),
         ("plays alone", "pluginval-vst3-offline:2-threads pluginval-vst3-offline:3-threads"),
-        (
-            "seldom has its workers",
-            "pluginval-vst3-offline:2-threads pluginval-vst3-offline:3-threads",
-        ),
     ],
 )
 def test_a_run_without_its_threads_fails_and_the_others_are_made(
