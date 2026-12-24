@@ -178,7 +178,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### One curve for all hammers, and felts that keep more of the blow — on `m3/new-felts` (PR #«NN»)
+### One curve for all hammers, and felts that keep more of the blow — on `m3/new-felts` (PR #68)
 
 Your decision of 2026-12-24 (question 33; ADR-0011's Q1). ADR-0011 has the evidence: how the partials of a
 recorded Steinway B and of a recorded Yamaha C5 grow with the blow, and contact times measured on a third grand.
