@@ -45,7 +45,9 @@
 #include <cstdlib>
 #include <mach/mach_time.h>
 #include <memory>
+#include <objc/runtime.h>
 #include <optional>
+#include <os/object.h>
 #include <os/workgroup.h>
 #include <pthread.h>
 #include <random>
@@ -1695,6 +1697,76 @@ DeviceRun device_changes(int p, int blocks, std::uint64_t seed) {
 
 }  // namespace
 
+/// libmalloc's hook: while set, it is called at every call of the heap in the process; its arguments say
+/// which.
+extern "C" {
+extern void (*malloc_logger)(std::uint32_t, std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t,
+                             std::uint32_t);
+}
+
+namespace {
+
+pthread_t g_heap_thread{};  ///< heap_calls' thread
+int g_heap_calls = 0;       ///< its calls of the heap
+
+/// The calls of the heap that `f` makes on this thread. RealtimeSanitizer is off meanwhile: it would end the
+/// process at the first one it sees.
+template <class F>
+int heap_calls(F&& f) {
+  [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  g_heap_thread = pthread_self();
+  g_heap_calls = 0;
+  malloc_logger = [](std::uint32_t, std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t,
+                     std::uint32_t) {
+    if (pthread_equal(pthread_self(), g_heap_thread) != 0) ++g_heap_calls;
+  };
+  f();
+  malloc_logger = nullptr;
+  return g_heap_calls;
+}
+
+/// Empties the method cache of `g`'s class, as it is when the process starts: a class that gains a method
+/// begins anew.
+void forget_methods(os_workgroup_t g) {
+  static int serial = 0;
+  const std::string name = "pm_test_nothing_" + std::to_string(serial++);
+  REQUIRE(class_addMethod(object_getClass(reinterpret_cast<id>(g)), sel_registerName(name.c_str()),
+                          reinterpret_cast<IMP>(+[](id, SEL) {}), "v@:"));
+}
+
+}  // namespace
+
+// Claim: once the ring has been through a prepare, the audio thread's first reference to a workgroup of any
+// kind takes nothing from the heap (the ring's overview: a retain is a message, and a class's first message
+// allocates). Method: the class's method cache emptied, then the first push() of such a workgroup into a new
+// ring, with every call of the heap on this thread counted: without reopen(), which shows that the count sees
+// it, and with it. A system that needs no such call, or a sanitizer's heap that hides it, gives a warning.
+TEST_CASE("workgroup ring: after a prepare the first reference takes nothing from the heap",
+          "[workgroups][ring][first]") {
+  const os_workgroup_interval_t interval = OsIntervalTraits::create("pm tests: a device");
+  REQUIRE(interval != nullptr);
+  const std::array<os_workgroup_t, 3> kinds{
+      interval, os_workgroup_parallel_create("pm tests: a parallel one", nullptr),
+      os_workgroup_create_with_workgroup("pm tests: one made from another", interval)};
+  for (const os_workgroup_t g : kinds) {
+    REQUIRE(g != nullptr);
+    INFO(object_getClassName(reinterpret_cast<id>(g)));
+    const auto first_push = [g](bool prepared) {
+      WorkgroupRing<OsGroupTraits, MovedCounter> ring{OsGroupTraits{}};
+      forget_methods(g);
+      if (prepared) ring.reopen();
+      MovedCounter::pass(1.0);
+      const int calls = heap_calls([&] { ring.push(g); });
+      CHECK(ring.counts().in_use == 1);
+      CHECK(ring.clear());
+      return calls;
+    };
+    if (first_push(false) == 0) WARN("a first reference takes nothing from the heap here, or none is seen");
+    CHECK(first_push(true) == 0);
+  }
+  for (const os_workgroup_t g : kinds) os_release(g);
+}
+
 // Claim: a real workgroup whose last reference is the ring's is freed by reclaim(), on the thread that calls
 // it, never by the push() that replaces or withdraws it. RealtimeSanitizer reports a free under push(), which
 // is nonblocking: in CI's macos-pools job this case passes on the ring and W15 is reported (mutant_W15_free,
@@ -1703,6 +1775,7 @@ DeviceRun device_changes(int p, int blocks, std::uint64_t seed) {
 TEST_CASE("workgroup ring: a real workgroup is freed by reclaim(), never under push() (W15's free)",
           "[workgroups][ring][devices][W15rt]") {
   WorkgroupRing<OsGroupTraits, MovedCounter> ring{OsGroupTraits{}};
+  ring.reopen();  // as at a prepare: else the first retain goes to the heap, and the report may name that
   for (int i = 0; i < 2; ++i) {
     const os_workgroup_interval_t g = OsIntervalTraits::create("pm tests: a device");
     REQUIRE(g != nullptr);
