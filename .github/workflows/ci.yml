@@ -85,8 +85,8 @@ jobs:
         run: git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror
       - name: ruff
         run: |
-          uv run --only-group dev ruff check tools tests/python bench
-          uv run --only-group dev ruff format --check tools tests/python bench
+          uv run --only-group dev ruff check tools tests/python bench scripts
+          uv run --only-group dev ruff format --check tools tests/python bench scripts
       # From the checkout's root: the mutants W13 and W14 are patched copies of two of these files, under
       # build/dev/tests/cpp/mutants, and this job never makes them.
       - name: clang-tidy (core)
@@ -359,6 +359,17 @@ jobs:
           build/rtsan/tests/cpp/test_engine_jobs
           build/rtsan/tests/cpp/test_worker_pool
           ctest --preset rtsan -R '^mutant_W15_free$'
+      # The pools' random lives at length: on macOS the workers are real time without asking and are in
+      # workgroups, which the nightly's Linux jobs (fuzz-full) cannot have.
+      - name: The pools' lives at length (nightly)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          PM_P6_FUZZ_SEEDS: "2000"
+          PM_POOL_FUZZ_S: "300"
+        run: |
+          build/rtsan/tests/cpp/test_workgroups "[lifecycle][fuzz]"
+          build/rtsan/tests/cpp/test_realtime_pool "[lifecycle][fuzz]"
+          build/rtsan/tests/cpp/test_worker_pool "worker pool: a random life"
       - name: The workgroup calls' cost on this runner (report-only)
         continue-on-error: true
         run: build/rtsan/tests/cpp/pm_workgroup_bench --rounds 1
@@ -554,8 +565,10 @@ jobs:
   #   pool-float-1    (PM_T21_PART)
   #   pool-float-2
   #   pool-rest       the other threaded ones, each alone (RUN_SERIAL): the jobs of several clusters, T4 under
-  #                   threads with 1000 scenes, the configuration fuzz with its hosts in jobs. Its filter takes
-  #                   every full_pool test the four do not, so none that is added falls between the jobs
+  #                   threads with 1000 scenes, the configuration fuzz with its hosts in jobs, and the pools'
+  #                   random lives at length (lives_full_pool_*, about 10 minutes; macos-pools runs them on
+  #                   macOS). Its filter takes every full_pool test the four do not, so none that is added
+  #                   falls between the jobs
   fuzz-full:
     name: fuzz-full (${{ matrix.name }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -625,12 +638,19 @@ jobs:
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a ctest --preset plugins; else ctest --preset plugins; fi
       # ctest shows nothing of a test that passes: here what the real-time probe counted in the first
-      # instance's blocks (page faults above all, which the test prints and does not judge), and how much
-      # of the threads the random life saw.
+      # instance's blocks (its page faults, which the test judges on Linux and only prints on macOS), and
+      # how much of the threads the random life saw.
       - name: The threads' numbers (facts, not checks)
         continue-on-error: true
         run: |
           set -- ctest --preset plugins --verbose -R "T5 every thread|a random life in a host"
+          if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi
+      - name: The plugin's random life in a host at length (nightly)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          PM_POOL_FUZZ_S: "300"
+        run: |
+          set -- build/plugins/tests/plugin/test_plugin "PM Piano's threads: a random life in a host"
           if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi
       # Any status but 0 fails the step: a failed test, and also a pluginval that did not run
       # (a download that failed or did not match its pinned SHA-256). Headless on Linux, under
@@ -666,6 +686,17 @@ jobs:
           done
           auval -v "$type" "$subtype" "$manufacturer"
           scripts/pluginval.sh "$dest/PM Piano.component" --output-dir build/pluginval-logs
+      # The same validators with the plugin's threads on (ADR-0003 9.1's P6 row): in its test mode every
+      # block is opened for exactly N threads, and after each run its own report must show them at work. The
+      # rules that protect the audio thread let it play alone with the same samples, so a validator would
+      # pass a plugin whose threads never started (scripts/validate_threads.sh).
+      - name: The validators with threads on
+        run: |
+          set -- vst3 "$ARTEFACTS/VST3/PM Piano.vst3"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            set -- "$@" au "$HOME/Library/Audio/Plug-Ins/Components/PM Piano.component"
+          fi
+          scripts/validate_threads.sh build/thread-reports "$@"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -676,6 +707,7 @@ jobs:
             ${{ env.ARTEFACTS }}/AU/
             ${{ env.ARTEFACTS }}/Standalone/
             build/pluginval-logs/
+            build/thread-reports/
 
   # The same on a Mac, if the run needs one (changes above).
   plugins-mac:

@@ -195,6 +195,25 @@ if(TARGET pm_pools_workgroups)
   set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
 endif()
 
+# The pools' lives at full length, for the nightly (the P6 plan, "CI with P6"): the cases above whose length
+# an environment variable sets, with a thousand seeds and more, or for five minutes. Labelled fuzz-full, each
+# alone, since its workers spin; "full_pool" in a name is what puts a test into the nightly's job for the
+# threaded ones (.github/workflows/ci.yml). The nightly's jobs are on Linux, so the workgroups' life runs in
+# CI's macos-pools job, every night too.
+function(pm_add_life name binary spec environment)
+  add_test(NAME ${name} COMMAND ${binary} ${spec})
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" LABELS "fuzz-full" RUN_SERIAL TRUE
+                                          TIMEOUT 3600)
+endfunction()
+pm_add_life(lives_full_pool_block test_block_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+pm_add_life(lives_full_pool_misuse test_block_pool "block pool: the protocol's misuse fuzz*"
+            "PM_PROTOCOL_FUZZ_SEEDS=1000")
+pm_add_life(lives_full_pool_realtime test_realtime_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+pm_add_life(lives_full_pool_instance test_worker_pool "worker pool: a random life" "PM_POOL_FUZZ_S=300")
+if(TARGET pm_pools_workgroups)
+  pm_add_life(lives_full_pool_workgroups test_workgroups "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+endif()
+
 # The mutant W7 (the P6 plan, P6.2): a real-time pool instantiated with ParkWait, a policy that parks,
 # must not compile (block_pool.hpp's RealtimePool static_asserts a real-time policy). w7_realtime_parkwait
 # is that instantiation, outside `all`; mutant_W7_compile builds it and passes only on the static_assert's
