@@ -38,6 +38,7 @@ GOOD = {
     "late": 1,
     "stalls": 2,
     "lowered": 0,
+    "lost_lines": 0,
     "joins": [0, 90, 85],
     "jobs": [0, 70, 60],
     "units": [1500, 400, 300],
@@ -160,6 +161,22 @@ def test_threads_that_work_only_at_first_fail_a_long_run(tmp_path: Path) -> None
     # A short run cannot be told from bad luck: its spans are asked together.
     r = run(write(tmp_path, GOOD, *[dead] * 9), "--expect", "VST3=offline:3")
     assert r.returncode == 0, r.stdout
+
+
+def test_a_line_of_another_run_fails_the_folder(tmp_path: Path) -> None:
+    # One instance as asked, and nine that did not see the mode: the one must not speak for them.
+    other = GOOD | {"mode": "none", "asked": 1}
+    r = run(write(tmp_path, GOOD, *[other] * 9), "--expect", "VST3=offline:3")
+    assert r.returncode == 1
+    assert "ok   VST3 offline:3" in r.stdout
+    assert "9 of 10 spans are of a run that nobody expects, the first VST3 none:1" in r.stdout
+    assert "(pm-pool-1.jsonl:2)" in r.stdout
+
+
+def test_a_line_that_was_not_written_fails_the_run(tmp_path: Path) -> None:
+    r = run(write(tmp_path, GOOD, GOOD | {"lost_lines": 4}), "--expect", "VST3=offline:3")
+    assert r.returncode == 1
+    assert "span 2 of 2 (pm-pool-1.jsonl:2): 4 lines before it could not be written" in r.stdout
 
 
 def test_a_floor_for_the_blocks_every_worker_joined(tmp_path: Path) -> None:
