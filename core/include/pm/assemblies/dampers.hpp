@@ -57,7 +57,7 @@ struct DamperKeySpec {
 /// 84 pads for some 40), and no maker says so. If it were one, the widths here would be half, and one would
 /// hear it in the bass after a dry chord: the longest partial of a damped string would ring for 2.9 s instead
 /// of 0.8 (ADR-0002, question 3, amended 2026-12-23). A damper that felt the average alone would let a
-/// partial ring on for more than 10 s on 21 of the 69 damped keys.
+/// partial ring on for more than 10 s on 25 of the 69 damped keys.
 DamperKeySpec default_piano_damper(int midi_note, PianoModel model = PianoModel::grand_211) noexcept;
 
 /// The full damper coefficient c [kg/s] of a string: partial 1's decay rate in the per-mode

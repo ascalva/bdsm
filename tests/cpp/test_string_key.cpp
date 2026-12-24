@@ -777,8 +777,8 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
 
   // The time to fall by 60 dB with the bridge held still, on the strings that ADR-0006 has its tables for:
   // the piano's before it had a Steinway B's. With rigid ends, for a wire by itself and for the lossy end of
-  // what is published, these are its own numbers (3.3); with the default constants they are the law's worked
-  // out in Python (test_m2_string.py), rounded alike.
+  // what is published, these are its own numbers (3.3); with the default constants, those of its amendment of
+  // 2026-12-23, they are the law's worked out in Python (test_m2_string.py), rounded alike.
   struct Row {
     int note, partial;
     double t60_s[3];
@@ -786,7 +786,7 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
   struct Constants {
     double q, bending, winding, ends_m_n;
   };
-  constexpr Constants kDefaults{2.0e4, 3.0e-4, 5.0e-5, 1.0e-8};
+  constexpr Constants kDefaults{2.0e4, 1.5e-4, 5.0e-6, 6.0e-9};
   constexpr Constants kConstants[3] = {kDefaults, {2.0e4, 5.0e-4, 5.0e-5, 0.0}, {5.5e3, 2.0e-3, 7.0e-5, 0.0}};
   const pm::StringPhysics by_default;
   CHECK(by_default.loss_q == kDefaults.q);
@@ -794,8 +794,8 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
   CHECK(by_default.loss_winding == kDefaults.winding);
   CHECK(by_default.loss_ends_m_n == kDefaults.ends_m_n);
   for (const Row& r :
-       {Row{21, 30, {17.5, 18.0, 6.6}}, Row{21, 96, {2.6, 2.2, 0.6}}, Row{60, 1, {52.0, 60.0, 31.0}},
-        Row{60, 10, {7.3, 8.5, 2.8}}, Row{84, 1, {12.0, 21.0, 8.8}}}) {
+       {Row{21, 30, {29.0, 18.0, 6.6}}, Row{21, 96, {4.5, 2.2, 0.6}}, Row{60, 1, {55.0, 60.0, 31.0}},
+        Row{60, 10, {8.5, 8.5, 2.8}}, Row{84, 1, {15.0, 21.0, 8.8}}}) {
     for (int c = 0; c < 3; ++c) {
       pm::StringPhysics s = pmtest::old_piano_key(r.note, 48000.0).strings[0];
       s.loss_q = kConstants[c].q;
@@ -808,10 +808,11 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
     }
   }
   // Short and tight strings lose more at their ends: the wire and the ends together, as one quality factor
-  // for a low partial (ADR-0006 3.2's figures).
-  for (const auto& [note, q] : {std::pair{21, 14700.0}, {60, 13700.0}, {84, 8200.0}, {108, 3100.0}}) {
+  // for a low partial (ADR-0006 3.2's formula with the constants of its amendment).
+  for (const auto& [note, q] : {std::pair{21, 16400.0}, {60, 15700.0}, {84, 10700.0}, {108, 4650.0}}) {
     const pm::StringPhysics s = pmtest::old_piano_key(note, 48000.0).strings[0];
-    CHECK(std::fabs(q * (1.0 / s.loss_q + 2.0 * s.loss_ends_m_n * s.tension_n / s.length_m) - 1.0) < 0.01);
+    const double ends = 2.0 * by_default.loss_ends_m_n * s.tension_n / s.length_m;
+    CHECK(std::fabs(q * (1.0 / by_default.loss_q + ends) - 1.0) < 0.01);
   }
 
   // Constants out of range make the string invalid, but only when the law would read them.

@@ -178,6 +178,77 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### Nearer to two recorded grands: what a string loses, the bridge in the middle, closer unisons — on `m3/checked-numbers` (PR #«NN»)
+
+Your decision of 2026-12-24 (question 33). Every loud and medium note of a Steinway B and thirty keys of a Yamaha C5
+were measured, and the measurements held a second time against programs that did not know the first ones' results. Three
+groups of our numbers came out wrong, and now stand where both pianos have them. (The recordings: Steinway B, University of
+Iowa Musical Instrument Samples; Yamaha C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0.)
+
+| | Before | Now | Where it stands |
+| --- | --- | --- | --- |
+| What a string loses by itself: bending | 3e-4 | 1.5e-4 | `string_modes.hpp`; ADR-0006 3.2 |
+| a winding's turns that rub | 5e-5 | 5e-6 | the same |
+| what holds its ends | 1e-8 m/N | 6e-9 m/N | the same |
+| How hard the bridge is to move above 1.5 kHz | three times a smooth plate everywhere | one and a half times from C3 to B5, three times below and above | `board_standin.hpp`; ADR-0002 5.3 |
+| From the lowest to the highest string of a key | 1.6 cents from F2 to B3, 1.5 from C4 to B4 | 1.2 and 1.4 | `unison_table_data.cpp` |
+
+**A string lost too much by itself.** No partial can die more slowly than its string would with the bridge held still. On both
+pianos most of the bass partials did, by our old numbers. What both allow at most is half of our bending and six tenths of what
+our ends took, and a winding's rubbing cannot be seen in the recordings at all. With the bridge held still C4's first partial
+now takes 53 s to fall by 60 dB (50 before), its tenth 8.6 (7.6) and C8's first 2.2 (1.5).
+
+**Two errors had covered each other.** The bridge had been made three times as hard to move because our highs died away too
+fast from C3 to E5. Part of that was the strings. With their own loss put right the middle of the keyboard rang too long, so
+there the bridge gives way twice as easily again. Medians in dB/s over the partials of loud notes, every third key:
+
+| | A0-B2: 0.5-1.6 | 1.6-3.2 | 3.2-5 kHz | C3-B5: 1.6-3.2 | 3.2-5 | 5-9 kHz |
+| --- | --- | --- | --- | --- | --- | --- |
+| Steinway B | 6.1 | 8.5 | 13.3 | 10.5 | 15.5 | 23.8 |
+| Yamaha C5 | 5.1 | 7.0 | 8.4 | 12.7 | 15.3 | 26.9 |
+| before | 7.6 | 11.7 | 15.9 | 10.7 | 14.9 | 24.5 |
+| now | 6.0 | 8.2 | 12.1 | 10.8 | 15.3 | 24.4 |
+
+So the bass rings longer and stays brighter, and the middle keeps its decay. A real bridge has some 2,000 kg/s up there; ours
+has 1,500 in the middle and 3,000 at the sides, and the full board, which carries its bridge in its modes, takes neither factor.
+
+**Closer unisons in the middle.** On the plain strings of the two grands the partials of a note beat over a band of 0.8 to 1.2
+cents rms from F2 to B4, on ours over 1.4 to 1.9. The offsets of F2 to B3 are now 1.1/1.5 as wide, those of C4 to B4 1.4/1.5. A
+scene's `keys.unison_detuning_cents` counts from the table's own average, 1.39 cents now and not 1.5.
+
+**What it does** (default piano, on the Steinway B's strings, before and now):
+- *Levels*: one loud C4 1.56 and 1.61 Pa at the microphones; longer pieces (`chord_pedal`, `notes_mf`, `pedals`) the same within 0.1 LU;
+  T19's dense file peaks at 6.7 and 6.5 Pa, and no sample reaches the limiter. The output gain stays.
+- *The partials of a loud chord* swing together by 0.9 and 0.6 dB.
+- *T9*: C3's strings, held, take up energy to 11.2 and 11.1 dB below C4's own; damped 26.4 and 26.5 dB less than held, their second
+  partial 25.0 and 25.0.
+- *The late sound*: one string of C4 falls by 60 dB in 10 to 11 s at first, as before, and in 51 s after some ten seconds (49).
+- *A damper* stops every partial below 4 kHz within 0.8 s, as before.
+
+**Still off, measured and named, for later:** the unisons from C5 up are closer than on both grands, whose top octaves are 4 to
+5 times as wide; they wait for the full board. The case bank loses more and more toward the highs, and a real one the other way
+round.
+
+**The sub-step table** is measured again: 36 keys take sub-steps at 48 kHz (31 before). F3, A#3, B3, C4, D#4 and A4 are new, F#5
+needs none any more. At 44.1 kHz it is 36, at 88.2 13 and at 96 10. One of T21's counts of contact samples moves, 1912 to 1913
+in the full `proxy_8`.
+
+**Tests,** release preset: C++ 1006 of 1006 (one of them skipped: it needs a debug build); Python 955 passed, 5 skipped, 1
+deselected (T3's minute and a half). New: the bridge's factor by range, segment by segment, with a board that names no keys and
+the refusals.
+
+**Benchmarks** (CPU time, medians of three rounds, before and after in turns under the lock; before is PR #60). Five more keys
+take sub-steps, and the piano at rest costs 15% more for them:
+
+| | Before | After |
+| --- | --- | --- |
+| one key on the bridge (`BM_BridgeKey`), 48 samples | 70 us (68 to 71) | 69 us (68 to 70) |
+| the piano at rest on the serial step, 32 samples | 1.70 ms (1.68 to 1.85) | 1.96 ms (1.92 to 1.98) |
+| the same with eight keys ringing | 1.82 ms (1.75 to 1.86) | 2.08 ms (2.07 to 2.15) |
+| the same, every step audited | 15.6 ms (15.4 to 15.7) | 13.4 ms (12.5 to 14.4) |
+
+**Renders to listen to:** none; the takes are rendered once, after the last change of the data.
+
 ### ADR-0019 (accepted 2026-12-23): the winds
 
 [docs/adr/0019-the-winds.md](adr/0019-the-winds.md): how the air in a wind instrument is computed, for milestone 9. Approved by the

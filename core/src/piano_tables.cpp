@@ -62,7 +62,7 @@ struct PianoTable {
 // out over the keys: 204 to 381 GPa, more than steel has, because the bare ends of the string raise it
 // (piano_tables.hpp). With the modulus the share of the bending in the string's own loss grows too, which the
 // bare ends do not do: a partial of a wound string dies a little faster than it should, at most 4% among the
-// first ten and 16% at worst (B0, near the 51st). The cores go back to the steel's 202 GPa when ADR-0006's
+// first ten and 16% at worst (B0, near the 49th). The cores go back to the steel's 202 GPa when ADR-0006's
 // law for bare ends is built.
 //
 // The hammers are placeholders (to be calibrated at M10): mass, exponent and force run evenly between the Cs

@@ -37,9 +37,9 @@ namespace pmtest {
 /// a at t = 0, b at t = 1.
 inline double old_lerp(double a, double b, double t) noexcept { return pm::fmadd(b - a, t, a); }
 
-/// default_piano_key as it was: its strings (three alike, in tune by themselves, with ADR-0006's loss) and
-/// its hammer, everything else today's. Lengths run in an even ratio between the Cs and A0, wires and hammers
-/// evenly; F#2 and below are wound, for a tension from 1800 N at A0 to 1000 N at F#2.
+/// default_piano_key as it was: its strings (three alike, in tune by themselves, with ADR-0006's loss and its
+/// first constants) and its hammer, everything else today's. Lengths run in an even ratio between the Cs and
+/// A0, wires and hammers evenly; F#2 and below are wound, for a tension from 1800 N at A0 to 1000 N at F#2.
 [[nodiscard]] inline pm::StringKeySpec old_piano_key(int midi_note, double fs) noexcept {
   constexpr struct {
     int note;
@@ -79,6 +79,10 @@ inline double old_lerp(double a, double b, double t) noexcept { return pm::fmadd
   s.length_m = std::exp(old_lerp(std::log(a.length_m), std::log(b.length_m), t));
   s.core_diameter_m = old_lerp(a.core_diameter_m, b.core_diameter_m, t);
   s.loss_law = true;
+  s.loss_q = 2.0e4;  // ADR-0006's first constants
+  s.loss_bending = 3.0e-4;
+  s.loss_winding = 5.0e-5;
+  s.loss_ends_m_n = 1.0e-8;
   const double f1 = pm::midi_note_hz(note);
   if (note < kFirstPlain) {
     s.tension_n =
@@ -148,8 +152,8 @@ inline void old_string_loss(pm::StringKeySpec& key) noexcept {
   }
 }
 
-/// default_bridge_key with the old keys: their strings and hammers, with ADR-0006's loss, and today's board
-/// rules. The board is the caller's.
+/// default_bridge_key with the old keys: their strings, with the loss they had, their hammers, and today's
+/// board rules. The board is the caller's.
 [[nodiscard]] inline pm::BridgeKeySpec old_bridge_key(int midi_note, double fs) noexcept {
   pm::BridgeKeySpec s = pm::default_bridge_key(midi_note, fs);
   const pm::StringKeySpec today = s.key;
@@ -163,7 +167,7 @@ inline void old_string_loss(pm::StringKeySpec& key) noexcept {
 /// board is the caller's: spruce_standin's description.
 [[nodiscard]] inline pm::BridgeKeySpec spruce_bridge_key(int midi_note, double fs) noexcept {
   pm::BridgeKeySpec s = old_bridge_key(midi_note, fs);
-  s.high_band_rules.resistance_scale = 1.0;
+  s.high_band_rules = {};
   old_string_loss(s.key);
   return s;
 }

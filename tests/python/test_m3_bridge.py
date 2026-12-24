@@ -305,7 +305,7 @@ def test_the_mics_output_has_its_own_gain() -> None:
     """The mics' pressure [Pa] went out through output_gain (4.0, M2's calibration for a board
     velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics output has its own placeholder
     gain, mic_gain_per_pa (full scale per pascal): an ff C4 (velocity 127, unison 3) peaks at
-    -7.5 dBFS, and each channel is that gain times its own mic's radiation plus its FDN part. The
+    -7.3 dBFS, and each channel is that gain times its own mic's radiation plus its FDN part. The
     volume proxy keeps output_gain."""
     spec = pmcore.default_bridge_key(60, FS)
     n = int(0.3 * FS)

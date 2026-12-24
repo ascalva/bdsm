@@ -48,7 +48,7 @@ PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
     key.substeps = substeps >= 2 ? substeps : 0;
   }
   s.board = default_board_standin(model);  // its bridges are the same table's
-  s.high_band_rules.resistance_scale = kStandinHighBandScale;
+  s.high_band_rules = standin_high_band_rules();
   s.case_spec.fs = fs;
   return s;
 }

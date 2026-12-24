@@ -34,7 +34,8 @@
 // density; R_h = R_v / kappa_hb with kappa_hb = s_r^2 l_k^2 k_h(f_N)^2 / 2, k_h the free
 // bending wavenumber along h_k at the modal cap f_N. The element (k_c, m_c, its design) is
 // the bridge's, not the board's. R is the smooth plate's; the piano's bridge takes three times
-// as much (kStandinHighBandScale says why).
+// as much, and one and a half times from C3 to B5 (kStandinHighBandScale and kStandinMiddleScale
+// say why).
 //
 // FDN (5.7, B21): the board's modal density n [1/Hz], loss factor eta and cap f_N set the
 // high-band FDN (total delay n fs, T60(f) = 2.2 / (eta f)).
@@ -72,18 +73,31 @@ inline constexpr int kBoardLowestNote = 21;    ///< A0
 inline constexpr int kBoardHighestNote = 108;  ///< C8
 inline constexpr int kBoardKeys = kBoardHighestNote - kBoardLowestNote + 1;
 
-/// How many times the smooth plate's resistance 4 M / n the bridge has above the board's modes, on every
-/// segment and axis: what default_piano_spec and default_bridge_key put in HighBandRules::resistance_scale.
+/// How many times the smooth plate's resistance 4 M / n the bridge has above the board's modes, on both axes
+/// of the segments of A0 to B2 and of C6 to C8; the segments between have less (kStandinMiddleScale).
+/// standin_high_band_rules (standin_board.hpp) puts it in HighBandRules::resistance_scale.
 ///
-/// With the plate's own (1) the board took two to three times too much from the partials above 1.5 kHz, since
-/// a real bridge gives way less up there than an endless smooth plate: its own stiffness and mass and the
-/// ribs hold it. Three times as much lets them last about as long as in recorded single notes of a grand
-/// (a Steinway B, University of Iowa Musical Instrument Samples). Medians in dB/s over the partials of loud
-/// notes from C3 to E5 that stand out of the recordings' noise: 1.6 to 3.2 kHz 9.7 (the recorded grand 10.4,
-/// with 1 12.3); to 5 kHz 14.2 (15.5, 19.3); to 9 kHz 22.7 (23.8, 30.8). Measured 2026-12-23, and decided by
-/// the owner that day. It stands in for what this board leaves out, so it goes when the full board comes,
-/// whose modes carry the bridge themselves (ADR-0004).
+/// With the plate's own (1) the board takes too much from the partials above 1.5 kHz, since a real bridge
+/// gives way less up there than an endless smooth plate: its own stiffness and mass and the ribs hold it.
+/// Held against two recorded grands (a Steinway B, University of Iowa Musical Instrument Samples; a Yamaha
+/// C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0), medians over the partials of loud notes from A0
+/// to B2 that stand out of both recordings' noise: from 1.6 to 3.2 kHz ours fall by 8.2 dB/s, with the
+/// plate's own by 10.8, the Steinway's by 8.5, the Yamaha's by 7.0; from 3.2 to 5 kHz by 12.1, 14.6, 13.3
+/// and 8.4 (measured 2026-12-23, one key at a time). From C6 up too few partials last long enough to tell the
+/// factors apart. It stands in for what this board leaves out, so it goes when the full board comes, whose
+/// modes carry the bridge themselves (ADR-0004).
 inline constexpr double kStandinHighBandScale = 3.0;
+
+/// What the segments of C3 to B5 have of kStandinHighBandScale: half, so one and a half times the smooth
+/// plate's (HighBandRules::middle_scale; the segments at the two ends of that range carry keys from both
+/// sides and lie between).
+///
+/// Three times as much there, too, had made up for strings that lost too much by themselves. Since a string's
+/// own losses are no larger than real strings allow (string_modes.hpp, 2026-12-23) the middle would ring too
+/// long with it. Measured as above, from C3 to B5: 1.6 to 3.2 kHz 9.7 dB/s with three times, 10.8 with half
+/// of that (the Steinway 10.5, the Yamaha 12.7); to 5 kHz 12.8 and 15.3 (15.5 and 15.3); to 9 kHz 20.1
+/// and 24.4 (23.8 and 26.9).
+inline constexpr double kStandinMiddleScale = 0.5;
 
 struct BridgeLayoutSpec {
   static constexpr int kMaxSegments = ModalBank<double>::kMaxPorts / 2;  ///< two ports each

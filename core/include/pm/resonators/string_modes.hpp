@@ -68,20 +68,22 @@
 //   Q_d       the quality factor of the crystal defects that move with the tension, at every frequency
 //   delta_w   the loss factor of the turns of a winding that rub on each other; wound strings only
 //   e         how much what holds the string's ends (pins, felts) gives and loses [m/N]: the loss factor of
-//             the support over its stiffness, summed over both ends; 1e-8 is, for instance, one end on 5
-//             million N/m with 5%, the other rigid
+//             the support over its stiffness, summed over both ends; 6e-9 is, for instance, one end on 5
+//             million N/m with 3%, the other rigid
 //
 // The ends' term is the bridge's own formula with a spring in the board's place. For each newton on it a
 // support of stiffness k and loss factor eta moves with the velocity omega eta / k = omega e in step with the
 // force, so it takes the power (force)^2 omega e / 2. Partial n pulls on its end with its amplitude times
 // (n pi / L) T (1 + B n^2); over twice the partial's energy that power is the term above. So short and tight
-// strings lose more: T / L is 880 N/m on A0, 1,090 on C4 and 12,800 on C8, where the ends take three quarters
-// of all that is lost. Such a support would also flatten the string, by 0.4 cent on C4 and 4.4 on C8, nearly
+// strings lose more: T / L is 880 N/m on A0, 1,090 on C4 and 12,800 on C8, where the ends take two thirds of
+// all that is lost. Such a support would also flatten the string, by 0.4 cent on C4 and 4.4 on C8, nearly
 // alike for all partials: a tuner takes that out, and it is not in these formulas.
 //
 // It is what a string loses with the board held still: what the board takes, the bridge's model takes. The
-// default constants are ADR-0006's: a wire's by itself, from the literature and held against one piano string
-// measured alone, and the ends' by the decays measured on two pianos.
+// default constants are the largest that two recorded pianos allow (ADR-0006 3.2, amended 2026-12-23): no
+// partial can die more slowly than its string would alone. The wire's 1/20,000 is from the literature and
+// held against one piano string that was measured by itself. A winding's rubbing cannot be seen in the
+// recordings, so its share is small.
 //
 // The modes a bank keeps at a sample rate fs are the n >= 1 with f_n < min(max_freq_hz, 0.45 fs), up to
 // max_modes (string_mode_count): DESIGN.md's everything below 16 kHz and below 0.45 fs (the range the
@@ -161,9 +163,9 @@ struct StringPhysics {
   /// overview's law) with the four constants below, and b1 and b2 are not read.
   bool loss_law = false;
   double loss_q = 2.0e4;          ///< the law's Q_d, of the steel's crystal defects
-  double loss_bending = 3.0e-4;   ///< the law's delta_b, of the steel's bending
-  double loss_winding = 5.0e-5;   ///< the law's delta_w, of a winding's rubbing turns (wound strings only)
-  double loss_ends_m_n = 1.0e-8;  ///< the law's e [m/N], of what holds the string's ends; 0: rigid ends
+  double loss_bending = 1.5e-4;   ///< the law's delta_b, of the steel's bending
+  double loss_winding = 5.0e-6;   ///< the law's delta_w, of a winding's rubbing turns (wound strings only)
+  double loss_ends_m_n = 6.0e-9;  ///< the law's e [m/N], of what holds the string's ends; 0: rigid ends
   /// Modes are kept while f_n < min(max_freq_hz, 0.45 fs), up to max_modes. A string whose
   /// fundamental is not below that limit keeps no mode and cannot be built at that fs.
   double max_freq_hz = 16000.0;
@@ -443,11 +445,11 @@ Status set_loss_span_port(CBString<T>& str, const StringPhysics& s, int port, do
 /// mapped frequency Omega in z as if scaled by 1 / (1 + (T Omega / 2)^2); the factor undoes that
 /// for the diagonal of the loss, as the per-mode loss's Delta Sigma_n (1 + (T Omega_n / 2)^2) does
 /// (ADR-0002 Q3). Damped T60 errors of the placeholder damper table against the exact damped string
-/// fall from up to 163% (partials 1-12 of the top octave) to at most 0.24% (3.2% over every
+/// fall from up to 173% (partials 1-12 of the top octave) to at most 0.24% (3.3% over every
 /// partial; test_dampers.cpp, [decay]). The port's flow then is no physical velocity: use it for a
 /// loss element only. Call prepare() afterwards (the string's prepare() for a CBString).
 ///
-/// The 163% is at C6 (the plain weights' worst, partials 1-12; measured 2026-12-23); the test is "the table
+/// The 173% is at C6 (the plain weights' worst, partials 1-12; measured 2026-12-23); the test is "the table
 /// keys' damped decay against the exact complex eigenvalues", which bounds the compensated errors at 0.25%
 /// and 3.5%. Omega_n is read from the bank's stored mass and mapped stiffness, so the factor follows whatever
 /// the modes were designed with. It is the resonance anchor's weight factor (ADR-0005 5.2: in the lossless

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -351,27 +352,32 @@ py::dict board_dict(const pm::BoardStandinSpec& spec) {
 /// board the stand-in (board="standin", the default: board_standin.hpp, 81 modes) or the ADR
 /// draft's synthetic board (board="synthetic", for the tests that need its geometry), with
 /// rocking scale s_r; the high-band elements of ADR-0002 section 5 (default_high_band) with
-/// every R (and k_c, m_c) scaled by high_band_scale, or none at 0; the FDN tail they drive
+/// every R (and k_c, m_c) as the piano has it (standin_high_band_rules), or 4M/n times
+/// high_band_scale where one is given, or no elements at 0; the FDN tail they drive
 /// (fdn=True); the output "mics" (the two virtual mics: board radiation plus the calibrated
 /// FDN, times mic_gain_per_pa) or "volume" (the volume-velocity proxy, times the spec's
 /// output_gain). Calls are serialized, and its threads shared out, as PyStringKey's.
 template <class T>
 class PyBridgeKey {
  public:
-  PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale, double high_band_scale,
-              const std::string& board, const std::string& output, bool fdn, double mic_gain_per_pa,
-              int threads)
+  PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale,
+              std::optional<double> high_band_scale, const std::string& board, const std::string& output,
+              bool fdn, double mic_gain_per_pa, int threads)
       : pool_(threads) {
     validate_key_spec(key);
     if (!(rocking_scale >= 0.0) || !std::isfinite(rocking_scale))
       throw std::invalid_argument("rocking_scale must be finite and >= 0");
-    if (!(high_band_scale >= 0.0) || !std::isfinite(high_band_scale))
-      throw std::invalid_argument("high_band_scale must be finite and >= 0");
+    if (high_band_scale && (!(*high_band_scale >= 0.0) || !std::isfinite(*high_band_scale)))
+      throw std::invalid_argument("high_band_scale must be None, or finite and >= 0");
     pm::BridgeKeySpec spec;
     spec.key = key;
     spec.segment = segment;
-    spec.high_band = high_band_scale > 0.0;
-    if (spec.high_band) spec.high_band_rules.resistance_scale = high_band_scale;
+    spec.high_band = !high_band_scale || *high_band_scale > 0.0;
+    spec.high_band_rules = pm::standin_high_band_rules();
+    if (high_band_scale && spec.high_band) {
+      spec.high_band_rules.resistance_scale = *high_band_scale;
+      spec.high_band_rules.middle_scale = 1.0;  // the one given holds for every segment
+    }
     spec.fdn = fdn;
     spec.mic_gain_per_pa = mic_gain_per_pa;
     pmcore::set_max_participants(spec, threads);
@@ -576,19 +582,19 @@ void bind_bridge_key(py::module_& m, const char* name) {
       "synthetic draft board), ADR-0002 sections 4 and 5: each polarization on its own\n"
       "row, rocking couples them; the high band rings through the FDN; two mics.\n"
       "Calls from several threads, and in a child of os.fork(), as StringKey's")
-      .def(py::init<const pm::StringKeySpec&, int, double, double, const std::string&, const std::string&,
-                    bool, double, int>(),
+      .def(py::init<const pm::StringKeySpec&, int, double, std::optional<double>, const std::string&,
+                    const std::string&, bool, double, int>(),
            py::arg("spec"), py::arg("segment") = -1, py::arg("rocking_scale") = 1.0,
-           py::arg("high_band_scale") = pm::kStandinHighBandScale, py::arg("board") = "standin",
-           py::arg("output") = "mics", py::arg("fdn") = true,
-           py::arg("mic_gain_per_pa") = pm::kBridgeKeyMicGainPerPa, py::arg("threads") = 1,
-           "Build the key and its board. segment -1: the note's segment. high_band_scale scales the\n"
-           "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n; 3, the default, as the piano has it),\n"
-           "0 removes them. board: \"standin\"\n"
-           "or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\" or \"volume\" (the\n"
-           "proxy; the synthetic board needs it).\n"
+           py::arg("high_band_scale") = py::none(), py::arg("board") = "standin", py::arg("output") = "mics",
+           py::arg("fdn") = true, py::arg("mic_gain_per_pa") = pm::kBridgeKeyMicGainPerPa,
+           py::arg("threads") = 1,
+           "Build the key and its board. segment -1: the note's segment. high_band_scale: the high-band\n"
+           "elements' R (and k_c, m_c) as a multiple of the smooth plate's R_v = 4M/n on every segment;\n"
+           "None, the default, as the piano has it (3, and 1.5 from C3 to B5); 0 removes them.\n"
+           "board: \"standin\" or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\"\n"
+           "or \"volume\" (the proxy; the synthetic board needs it).\n"
            "fdn: the FDN tail the elements drive, or the key without it. mic_gain_per_pa: the mics\n"
-           "output's gain, full scale per pascal (0.22: an ff C4 peaks at -7.5 dBFS; the whole piano has\n"
+           "output's gain, full scale per pascal (0.22: an ff C4 peaks at -7.3 dBFS; the whole piano has\n"
            "a gain of its own); the volume proxy keeps spec.output_gain.\n"
            "threads: as StringKey's, the same output at every count. Raises ValueError naming an\n"
            "out-of-range field or for threads outside 1..64, RuntimeError if init fails or a thread\n"
