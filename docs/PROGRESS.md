@@ -339,9 +339,9 @@ code; ctest and pytest have nothing to say about them.
 - **Bare ends (4.1):** the copper of a wound string stops 16 to 22 mm before each pin (1.4 to 1.6% of the length on the Steinway B). High
   partials lie sharper for it, A0's 40th by 22 cents, and pull less on the bridge, by 5 dB there. The exact law is a phase for each end and
   one root for each partial, at plan time; it agrees with a string of finite elements within 0.0015 cent up to the 40th partial and with
-  transfer matrices through the three parts to rounding, up to 16 kHz. Until M4 builds it, M3's low strings have a stiffer core instead:
-  their partials are right within 13 cents up to the 40th, and notes from A0 to C2 begin 2 to 3 dB too loud between 1 and 2 kHz at a medium
-  blow, 1 to 5 at a hard one.
+  transfer matrices through the three parts to rounding, up to 16 kHz. It goes into M3's table of strings by itself. Until then the low
+  strings have a stiffer core: partials right within 13 cents up to the 40th, and notes from A0 to C2 begin 2 to 3 dB too loud between 1 and
+  2 kHz at a medium blow, 1 to 5 at a hard one.
 - **DESIGN.md amended:** the inputs of a string, two sentences on the rod, T6.
 - **Checked** by a reader who had not written it: the law and its formulas are right; fifteen points around them, all taken in.
 - **To hear:** `artifacts/adr0006/audio/bare_*.wav` (A0, C1, E1, G#1, C2, E2 of a Steinway B: the stiffer core, then bare ends).
