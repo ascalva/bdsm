@@ -91,15 +91,24 @@ def test_scene_substeps_reach_the_key() -> None:
 
 
 # M2's C7, on which the aliasing was first measured: its hammer, a point an eighth of the string
-# from its end, and its string. The key table has given a hammer its width since A3, and each key
-# its own strike point and a Steinway B's strings since 2026-12-23.
+# from its end with that time's felt, and its string, with the first constants of ADR-0006's loss.
+# The key table has given a hammer its width since A3, and since 2026-12-23 each key its own strike
+# point, a felt held against two recorded grands, and a Steinway B's strings, which lose less.
 M2_C7: dict[str, Any] = {
-    "hammer": {"width_m": 0.0, "strike_position": 0.125},
+    "hammer": {
+        "width_m": 0.0,
+        "strike_position": 0.125,
+        "felt_force_1mm_n": 300.0,
+        "felt_alpha": 3.2,
+        "felt_lambda_s_m": 0.1,
+    },
     "string": {
         "length_m": 0.085,
         "core_diameter_m": 0.84e-3,
         "youngs_pa": 2.0e11,
         "tension_n": 544.0752956768133,
+        "loss_bending": 3.0e-4,
+        "loss_ends_m_n": 1.0e-8,
     },
 }
 

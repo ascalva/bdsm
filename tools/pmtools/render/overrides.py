@@ -7,8 +7,9 @@
 #            number with a fraction never becomes an integer field.
 # ENFORCED:  test: tests/python/test_render.py's "test_override_values_must_match_the_field_type",
 #            "test_coupling_overrides_set_only_coupling_fields" (a string_key's overrides);
-#            tests/python/test_piano.py's "test_a_scene_the_engine_refuses_names_the_field" and
-#            "test_a_loss_that_nothing_reads_is_refused".
+#            tests/python/test_piano.py's "test_a_scene_the_engine_refuses_names_the_field",
+#            "test_a_loss_that_nothing_reads_is_refused" and
+#            "test_bare_ends_that_nothing_reads_are_refused".
 # SEE:       engine.py (a string_key's string, hammer, board, coupling); piano.py (a piano's keys).
 """Scene overrides of a pmcore spec object: which fields it has, and setting them safely.
 
@@ -94,9 +95,20 @@ def apply_string_overrides(s: Any, overrides: Any, path: str) -> None:
     loses by the law of what it is made of (loss_law true, the piano's default) or by two fitted
     numbers, b1 and b2, and the constants of the other one change nothing. Turning the law off asks
     for both numbers, since the piano's strings have none of their own. (loss_winding is taken on a
-    plain string too, where it does nothing: one block may set it for all keys.)"""
-    by_law = s.loss_law
+    plain string too, where it does nothing: one block may set it for all keys.)
+
+    In the same way it refuses what only a rod has (its shear modulus, its bare ends, a winding that
+    stiffens it) on a string that is none. A wound string of the piano with rod false has its copper
+    up to the pins and a core that it does not stiffen, which is all that the formula knows."""
+    by_law, by_waves = s.loss_law, s.rod
     apply_overrides(s, overrides, path)
+    for name in ("shear_pa", "bare_near_m", "bare_bridge_m", "winding_stiffens"):
+        if name in overrides and not s.rod:
+            raise SceneError(
+                f"{path}.{name}: not read while the string's rod is false; set rod to true with it"
+            )
+    if by_waves and not s.rod:
+        s.bare_near_m = s.bare_bridge_m = s.winding_stiffens = 0.0
     if by_law and not s.loss_law and not {"b1", "b2"} <= set(overrides):
         raise SceneError(
             f"{path}.loss_law: false needs b1 [1/s] and b2 [s] beside it, the two numbers by which "

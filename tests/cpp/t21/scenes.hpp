@@ -990,8 +990,8 @@ enum class ProxyVariant : std::uint8_t {
 /// 24,000, struck every 2,400 (the review's runs: 1,702 contact samples detuned, 1,648 not, at most
 /// 23 live contacts); TSan 512, struck at 0 and again at 448, after the first throw's last catch (at
 /// 360; the first at 196). The 88-hammer scenes: quick 2,400, struck at 0 and 1,200; full 24,000,
-/// every 2,400; TSan: the chord's as the 8-key ones', the top ten's 256, struck at 0 and 160 (caught
-/// at 115-118). keys8_efforts adds string and board efforts at random samples (effort_events), and
+/// every 2,400; TSan: the chord's as the 8-key ones', the top ten's 256, struck at 0 and 192 (caught
+/// at 145-163). keys8_efforts adds string and board efforts at random samples (effort_events), and
 /// keys8_split is its run with every string split (quick 2,400 samples, struck at 0 and 1,200).
 /// keys8_pedal's strings are sorted by host row, and it has no impedance changes: the pedal is down at each
 /// strike (every damper but the held keys' lifted), comes up over the 16 ticks after it (engagement 1/16 ..
@@ -1024,7 +1024,7 @@ class ProxyScene final : public Scene<T> {
     std::int64_t restrike = 2400;
     if (length == Length::tsan) {
       s->samples_ = v == ProxyVariant::top88 ? 256 : 512;
-      restrike = v == ProxyVariant::top88 ? 160 : 448;
+      restrike = v == ProxyVariant::top88 ? 192 : 448;
     } else if (length == Length::quick) {
       const bool half = all || split || pedal;
       s->samples_ = half ? 2400 : 4800;

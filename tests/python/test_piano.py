@@ -478,8 +478,32 @@ def test_a_loss_that_nothing_reads_is_refused() -> None:
     assert string({"loss_q": 5.0e3}).loss_q == 5.0e3
 
 
+def test_bare_ends_that_nothing_reads_are_refused() -> None:
+    """A wound string is a rod with bare ends, a plain one is not and has no use for them: a scene
+    that sets one on it is refused with a word on what to do. A rod turned into a formula's string
+    loses its bare ends, and the piano still takes it."""
+
+    def strings(block: dict[str, Any]) -> list[Any]:
+        spec = R.build_piano_spec({"type": "piano", "keys": {"string": block}}, FS)
+        return [k.key.strings[0] for k in spec.keys]
+
+    for name, value in (("bare_near_m", 0.02), ("winding_stiffens", 0.5), ("shear_pa", 7.0e10)):
+        with pytest.raises(SceneError, match=rf"keys\.string\.{name}: .* set rod to true with it"):
+            strings({name: value})
+    table = strings({})
+    assert [s.rod for s in table] == [note < 41 for note in range(21, 109)]
+    even = strings({"rod": False})
+    assert all(s.valid and not s.rod and s.bare_bridge_m == 0.0 for s in even)
+    assert even[0].mode_freq(40) == pytest.approx(
+        40 * even[0].f0 * (1.0 + 1600 * even[0].inharmonicity) ** 0.5, rel=1e-12
+    )
+    rods = strings({"rod": True, "shear_pa": 7.0e10})
+    assert all(s.valid and s.rod and s.shear_pa == 7.0e10 for s in rods)
+    assert rods[60 - 21].mode_freq(20) < table[60 - 21].mode_freq(20)
+
+
 def test_the_unisons_can_be_opened_and_closed() -> None:
-    """unison_detuning_cents scales every key's offsets, 1.5 being the table's own: 3 opens the
+    """unison_detuning_cents scales every key's offsets, 1.39 being the table's own: 2.78 opens the
     unisons to twice that, 0 tunes a key's strings to one first partial. A key's own detune_cents is
     taken as it stands."""
 
@@ -492,8 +516,8 @@ def test_the_unisons_can_be_opened_and_closed() -> None:
 
     table = [k.key.detune_cents for k in pmcore.default_piano_spec(float(FS)).keys]
     table[62 - 21] = [-1.0, 1.0, 0.5]
-    assert detunes(1.5) == table
-    for i, (wide, closed, one) in enumerate(zip(detunes(3.0), detunes(0.0), table, strict=True)):
+    assert detunes(1.39) == table
+    for i, (wide, closed, one) in enumerate(zip(detunes(2.78), detunes(0.0), table, strict=True)):
         if 21 + i != 62:
             assert wide == [2.0 * c for c in one] and closed == [0.0, 0.0, 0.0]
         else:

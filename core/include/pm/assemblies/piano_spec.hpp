@@ -35,7 +35,7 @@
 // the same order.
 //
 // Why the strings of a unison are uneven. Each key's two or three strings lie a little apart in pitch, some
-// 1.5 cents from the lowest to the highest, and differ a little in stiffness, every key in its own way
+// 1.4 cents from the lowest to the highest, and differ a little in stiffness, every key in its own way
 // (unison_table.hpp). With the same offsets on every key all partials of all notes would beat together, which
 // sounds like a flanger. A key by itself (StringKey, BridgeKey) keeps piano_tables.hpp's plain 0, +1 and -1.
 //
@@ -65,8 +65,8 @@ namespace pm {
 /// The output's gain from pressure at a mic to digital full scale [1/Pa] (PianoSpec::mic_gain_per_pa's
 /// default): 1 Pa is -20 dBFS. The loudest playing stays below the safety limiter, which bends samples above
 /// -1 dBFS: the densest test file (t19_dense.mid: 20 notes a second and ten-note chords, all fortissimo with
-/// the pedal down) peaks at 6.72 Pa at the default mics, -3.5 dBFS; one fortissimo C4 peaks at 1.56 Pa,
-/// -16.1 dBFS (measured 2026-12-23).
+/// the pedal down) peaks at 7.15 Pa at the default mics, -2.9 dBFS; one fortissimo C4 peaks at 1.59 Pa,
+/// -16.0 dBFS (measured 2026-12-24).
 inline constexpr double kPianoMicGainPerPa = 0.10;
 
 /// One key of the piano (the overview). A value type; plan time.
@@ -114,7 +114,7 @@ struct PianoSpec {
   // -- The board and what lies above its modes --------------------------------------------------------------
   BoardStandinSpec board;         ///< the soundboard's stand-in, its bridges and the virtual mics
   bool high_band = true;          ///< the board's loading above its modes (ADR-0002 section 5)
-  HighBandRules high_band_rules;  ///< how they are sized (default_piano_spec: kStandinHighBandScale)
+  HighBandRules high_band_rules;  ///< how they are sized (default_piano_spec: standin_high_band_rules)
   bool fdn = true;                ///< the feedback delay network they drive (needs high_band)
   FdnTailParams fdn_params = bridge_key_fdn_defaults();  ///< its lines, spreads and seed
   HighBandCalibration fdn_calibration;  ///< its level at the mics; level_scale is the mix level

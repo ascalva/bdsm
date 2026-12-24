@@ -461,7 +461,7 @@ KEY = Block(
 KEYS = Block(
     {
         "unison": Unison(),
-        "unison_detuning_cents": Number(1.5, minimum=0, maximum=3.0),
+        "unison_detuning_cents": Number(1.39, minimum=0, maximum=3.0),  # kUnisonDetuningCents
         "string": Overrides(),
         "hammer": Overrides(),
         "hammer_gap_m": _hammer_gaps((0.0, 0.0, 0.0)),

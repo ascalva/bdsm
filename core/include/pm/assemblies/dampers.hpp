@@ -57,14 +57,14 @@ struct DamperKeySpec {
 /// 84 pads for some 40), and no maker says so. If it were one, the widths here would be half, and one would
 /// hear it in the bass after a dry chord: the longest partial of a damped string would ring for 2.9 s instead
 /// of 0.8 (ADR-0002, question 3, amended 2026-12-23). A damper that felt the average alone would let a
-/// partial ring on for more than 10 s on 21 of the 69 damped keys.
+/// partial ring on for more than 10 s on 25 of the 69 damped keys.
 DamperKeySpec default_piano_damper(int midi_note, PianoModel model = PianoModel::grand_211) noexcept;
 
 /// The full damper coefficient c [kg/s] of a string: partial 1's decay rate in the per-mode
-/// reading, sigma_1 + c w_1^2 / (2 m) with m = mu L / 2 and w_1 the root mean square of mode 1
-/// at `position` over width_m (span_rms_weight), equals ln(1000) / t60_s. 0 when the string's own
-/// decay is already that fast; 0 for a t60_s that is not finite and positive or a span that does
-/// not fit inside the string. (The real damped string's partial 1 decays at another rate: the
+/// reading, sigma_1 + c w_1^2 / (2 m) with m its mass (string_partial) and w_1 the root mean square
+/// of mode 1 at `position` over width_m (span_rms_weight), equals ln(1000) / t60_s. 0 when the string's
+/// own decay is already that fast; 0 for a t60_s that is not finite and positive or a span that does
+/// not fit on the string (string_span_wound). (The real damped string's partial 1 decays at another rate: the
 /// dashpot is not diagonal; ADR-0002 Q3 quotes how far.)
 double damper_c_for_t60(const StringPhysics& s, double position, double width_m, double t60_s) noexcept;
 

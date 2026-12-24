@@ -6,6 +6,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <random>
@@ -336,6 +337,48 @@ TEST_CASE("the board gives R = 4M/n, which predicts its mode count above f_N; th
   bare.plate_mass_kg = 0.0;
   CHECK(pm::default_high_band(bare, 48000.0, el2) == 0);
   CHECK(pm::default_high_band(d, 48000.0, std::span<pm::HighBandElement>(el2, 31)) == 0);
+}
+
+// Claim: the rules may give a range of keys its own share of the bridge's resistance (HighBandRules::
+// middle_scale): the segments whose keys all lie in it have it whole, the two across its ends by the share of
+// their keys, the others nothing of it; on both axes, k_c and m_c with it. Method: the stand-in's sixteen
+// segments with the piano's rules, three times 4M/n and from C3 to B5 half of that. Which keys a segment has
+// is read off the board's map by hand: segment 7 has A#2 to C#3, two of its four in the range, segment 14
+// A#5 to A6, two of twelve. Then a board that names no keys, which has no middle, and the refusals.
+TEST_CASE("the middle keys' segments have their own share of the bridge's resistance", "[high_band][board]") {
+  OwnedBoard ob;
+  pm::BoardDescription d = ob.board.description();
+  REQUIRE(d.segments == 16);
+  const auto segment_of = [&](int note) { return pm::board_segment_of_note(d, note); };
+  REQUIRE((segment_of(45) == 6 && segment_of(46) == 7 && segment_of(49) == 7 && segment_of(50) == 8));
+  REQUIRE((segment_of(81) == 13 && segment_of(82) == 14 && segment_of(93) == 14 && segment_of(94) == 15));
+  const pm::HighBandRules rules = pm::standin_high_band_rules();
+  pm::HighBandElement el[64];
+  REQUIRE(pm::default_high_band(d, 48000.0, el, rules) == 32);
+  const double smooth = 4.0 * d.plate_mass_kg / d.modal_density_per_hz;
+  for (int k = 0; k < 16; ++k) {
+    INFO("segment " << k);
+    const double scale = k == 7    ? 3.0 * std::pow(0.5, 2.0 / 4.0)
+                         : k == 14 ? 3.0 * std::pow(0.5, 2.0 / 12.0)
+                                   : (k >= 8 && k <= 13 ? 1.5 : 3.0);
+    const pm::HighBandElement& v = el[k];
+    const pm::HighBandElement& h = el[16 + k];
+    CHECK(std::fabs(v.resistance_kg_s / (scale * smooth) - 1.0) < 1e-14);
+    CHECK(h.resistance_kg_s == v.resistance_kg_s / d.kappa_hb[static_cast<std::size_t>(k)]);
+    CHECK(v.stiffness_n_m == 2.0 * kPi * kFN * v.resistance_kg_s);
+    CHECK(v.mass_kg == v.resistance_kg_s / pm::warped_omega(16000.0, 48000.0));
+  }
+  // A board that names no keys: every segment as the rest.
+  d.note_segment = {};
+  REQUIRE(pm::default_high_band(d, 48000.0, el, rules) == 32);
+  for (int k = 0; k < 16; ++k) CHECK(el[k].resistance_kg_s == 3.0 * smooth);
+  // Refusals.
+  for (const double wrong :
+       {0.0, -0.5, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    pm::HighBandRules bad = rules;
+    bad.middle_scale = wrong;
+    CHECK(pm::default_high_band(d, 48000.0, el, bad) == 0);
+  }
 }
 
 TEST_CASE(

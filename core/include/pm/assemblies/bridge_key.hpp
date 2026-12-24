@@ -46,7 +46,7 @@
 // Output. Two virtual mics (BridgeKeyOutput::mics, the default): each hears the board's own
 // radiation (the description's far-field weights, TwoAxisBridge::radiate) plus the network's
 // tap calibrated against that radiation (high_band_mic_gain), in pascals, times the mics' own
-// gain mic_gain_per_pa (full scale per pascal: a placeholder with which an ff C4 peaks at -7.5 dBFS;
+// gain mic_gain_per_pa (full scale per pascal: a placeholder with which an ff C4 peaks at -7.3 dBFS;
 // the whole piano has another, piano_spec.hpp); it needs a board with mics (a board without any,
 // such as the synthetic one, is refused: both channels would be silent). The radiation proxy
 // of step A1 stays available (BridgeKeyOutput::volume_velocity): the board's volume velocity,
@@ -147,7 +147,7 @@ inline constexpr double kMinNetworkSamples = 2800.0;
 
 /// The mics output's gain [1/Pa], full scale per pascal at the mics: a placeholder that leaves one
 /// loud key some room. An ff C4 (velocity 127, unison 3, the default stand-in and mics) peaks at
-/// -7.5 dBFS (its 1.91 Pa times 0.22 is 0.42 full scale). The whole piano's is lower, to leave room
+/// -7.3 dBFS (its 1.96 Pa times 0.22 is 0.43 full scale). The whole piano's is lower, to leave room
 /// for chords (kPianoMicGainPerPa). The volume-velocity proxy keeps StringKeySpec::output_gain (M2's
 /// calibration for a board velocity in m/s): the mics' ff C4 would come out of it at +18 dBFS.
 inline constexpr double kBridgeKeyMicGainPerPa = 0.22;
@@ -163,7 +163,7 @@ struct BridgeKeySpec {
   int segment = -1;
   /// The board's high-band elements (ADR-0002 section 5): default_high_band with these rules
   /// on every segment (the description must then give M, n, f_N and kappa_hb), or none. The rules'
-  /// own resistance_scale is 1; default_bridge_key sets the stand-in's (kStandinHighBandScale).
+  /// own scales are 1; default_bridge_key sets the stand-in's (standin_high_band_rules).
   bool high_band = true;
   HighBandRules high_band_rules;
   /// The FDN tail the elements drive (ADR-0002 5.7), with the elements on (none without them):
@@ -213,7 +213,7 @@ struct BridgeKeyTelemetry {
 
 /// default_piano_key with the two-axis defaults of ADR-0002 Q5: polarization_detune_cents 0.0
 /// (the termination-asymmetry control), the signed horizontal_fraction +0.05; and the stand-in
-/// board's resistance above its modes (kStandinHighBandScale), as the piano has it. segment -1: the
+/// board's resistance above its modes (standin_high_band_rules), as the piano has it. segment -1: the
 /// board's own segment for the note.
 inline BridgeKeySpec default_bridge_key(int midi_note, double fs, int segment = -1,
                                         PianoModel model = PianoModel::grand_211) noexcept {
@@ -221,7 +221,7 @@ inline BridgeKeySpec default_bridge_key(int midi_note, double fs, int segment = 
   s.key = default_piano_key(midi_note, fs, model);
   s.key.polarization_detune_cents = 0.0;
   s.key.hammer.horizontal_fraction = 0.05;
-  s.high_band_rules.resistance_scale = kStandinHighBandScale;
+  s.high_band_rules = standin_high_band_rules();
   s.segment = segment;
   return s;
 }
