@@ -28,6 +28,7 @@
 #include "pm/assemblies/piano_strings.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/fp.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/string_modes.hpp"
@@ -331,7 +332,8 @@ TEST_CASE("random rods have partials that rise, alternate and never outweigh the
   CHECK(partials > 10000);
 }
 
-// The plain strings are the formula's until milestone 4, to the bit, whatever the rod does.
+// The plain strings are the formula's until milestone 4, to the bit, whatever the rod does. Written with the
+// engine's own multiply-add, which rounds once or twice as the processor has it (fp.hpp).
 TEST_CASE("the plain strings keep the formula's bits, and only the wound ones are rods",
           "[string][rod][tables]") {
   int plain = 0;
@@ -350,7 +352,7 @@ TEST_CASE("the plain strings keep the formula's bits, and only the wound ones ar
       for (int n = 1; n <= pm::string_mode_count(s, 48000.0); ++n) {
         const pm::StringPartial p = pm::string_partial(s, n);
         const double nn = n;
-        same = same && p.freq_hz == nn * pm::string_f0(s) * std::sqrt(std::fma(B * nn, nn, 1.0));
+        same = same && p.freq_hz == nn * pm::string_f0(s) * std::sqrt(pm::fmadd(B * nn, nn, 1.0));
         same = same && p.mass_kg == 0.5 * mu * s.length_m && p.wave == n * kPi && p.phase == 0.0;
         same = same && p.boundary_kg == mu * s.length_m * (n % 2 == 1 ? 1.0 : -1.0) / (n * kPi);
         same = same && p.decay_per_s == pm::string_mode_decay(s, n);
