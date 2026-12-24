@@ -89,33 +89,43 @@ def test_scene_substeps_reach_the_key() -> None:
     assert not np.array_equal(a, b)
 
 
+# M2's hammer, on which the aliasing was first measured: a point, an eighth of the string from its
+# end. The key table has given a hammer its width since A3 and each key its own strike point since
+# 2026-12-23.
+M2_HAMMER = {"width_m": 0.0, "strike_position": 0.125}
+
+
 def test_contact_aliasing_reproduced_and_fixed() -> None:
     """PROGRESS "Contact aliasing" (M2, velocity 127, one string, the point hammer of M2): C7 at
     48 kHz against 96 kHz decimated was +2.3 dB at 2-4 kHz, +8.2 dB at 8-12 kHz and -5.5 dB at
-    12-16 kHz, contact 1.083 against 1.094 ms. With K = 2 sub-steps at 48 kHz (the 96 kHz
-    contact: test_substep.cpp counts its 105 sub-steps) every band from 250 Hz to 16 kHz is within
-    0.6 dB of the 96 kHz render, and the contact within one host sample."""
-    before = ladders.aliasing_comparison(96, 127, 48000, hammer_width_m=0.0)
+    12-16 kHz (+8.1 and -5.6 since the strings lose by ADR-0006's law), contact 1.083 against
+    1.094 ms. With K = 2 sub-steps at 48 kHz (the 96 kHz contact: test_substep.cpp counts its 105
+    sub-steps) every band from 250 Hz to 16 kHz is within 0.6 dB of the 96 kHz render, and the
+    contact within one host sample."""
+    before = ladders.aliasing_comparison(96, 127, 48000, hammer=M2_HAMMER)
     bands = before["band_level_diff_db"]
     assert bands["2000-4000"] == pytest.approx(2.3, abs=0.05)
-    assert bands["8000-12000"] == pytest.approx(8.2, abs=0.05)
-    assert bands["12000-16000"] == pytest.approx(-5.5, abs=0.05)
+    assert bands["8000-12000"] == pytest.approx(8.1, abs=0.05)
+    assert bands["12000-16000"] == pytest.approx(-5.6, abs=0.05)
     assert before["contact_ms_1x"] == pytest.approx(1.083, abs=1e-3)
-    after = ladders.aliasing_comparison(96, 127, 48000, substeps=2, hammer_width_m=0.0)
+    after = ladders.aliasing_comparison(96, 127, 48000, substeps=2, hammer=M2_HAMMER)
     assert max(abs(v) for v in after["band_level_diff_db"].values()) < 0.6
     assert after["contact_ms_1x"] == pytest.approx(after["contact_ms_2x"], abs=1e3 / 48000)
 
 
 def test_contact_aliasing_against_a_4x_render() -> None:
     """ADR-0002 6.9 against a 192 kHz render (C7, one string, point hammer, the M2 board): the
-    worst band is 9.9 dB at 48 kHz and under 0.8 dB with K = 4 (the ADR's design measured 9.90
-    and 0.68 dB)."""
+    worst band is 9.9 dB at 48 kHz and under 0.8 dB with K = 4 (the ADR's design measured 9.90 and
+    0.68 dB, on strings with the loss of that time). What the lumped board itself gets wrong at
+    each rate is taken out first (ladders.lumped_board_level)."""
     import itertools
 
     from scipy import signal
 
-    def bands(x: np.ndarray) -> np.ndarray:
+    def bands(x: np.ndarray, rate: float = 48000.0) -> np.ndarray:
         f, p = signal.welch(x, fs=48000, nperseg=4096)
+        f, p = f[f < 16000.0], p[f < 16000.0]
+        p = p / ladders.lumped_board_level(f, rate) ** 2
         return np.array(
             [
                 10 * np.log10(p[(f >= lo) & (f < hi)].sum())
@@ -123,9 +133,9 @@ def test_contact_aliasing_against_a_4x_render() -> None:
             ]
         )
 
-    x4, _ = ladders.take(96, 127, 0.5, 192000, hammer_width_m=0.0)
-    ref = bands(signal.resample_poly(x4, 1, 4))
-    host, _ = ladders.take(96, 127, 0.5, 48000, hammer_width_m=0.0)
-    sub, _ = ladders.take(96, 127, 0.5, 48000, substeps=4, hammer_width_m=0.0)
+    x4, _ = ladders.take(96, 127, 0.5, 192000, hammer=M2_HAMMER)
+    ref = bands(signal.resample_poly(x4, 1, 4), 192000.0)
+    host, _ = ladders.take(96, 127, 0.5, 48000, hammer=M2_HAMMER)
+    sub, _ = ladders.take(96, 127, 0.5, 48000, substeps=4, hammer=M2_HAMMER)
     assert np.max(np.abs(bands(host) - ref)) == pytest.approx(9.9, abs=0.1)
     assert np.max(np.abs(bands(sub) - ref)) < 0.8

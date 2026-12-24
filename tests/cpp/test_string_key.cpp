@@ -11,6 +11,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,7 @@
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/junctions/substep.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -109,7 +111,7 @@ struct PartsKey {
         const pm::StringPhysics sp = pm::StringKey<double>::polarized(s, i, pol);
         pm::CBString<double>& str = strings[2 * i + pol];
         REQUIRE(str.init(*arena, pm::string_mode_count(sp, fs), 2, fs) == pm::Status::ok);
-        REQUIRE(pm::configure_cb_string(str, sp, pos) == pm::Status::ok);
+        REQUIRE(pm::configure_cb_string(str, sp, pos, spec.fs) == pm::Status::ok);
         if (s.hammer.width_m > 0.0)  // the hammer's width, as StringKey spans its port (ADR-0002 B7)
           REQUIRE(pm::set_span_port(str, sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
                   pm::Status::ok);
@@ -699,6 +701,157 @@ TEST_CASE("stiff-string tuning helpers put the first partial exactly where asked
   CHECK(pm::string_detuned(s, 0.0).tension_n == s.tension_n);
 }
 
+TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the two fitted numbers",
+          "[string_key][modes]") {
+  // sigma_n = R / (2 mu) + (omega_n / 2) [ (delta_b + delta_t) s_n + 1 / Q_d + delta_w (1 - s_n) ]
+  //           + omega_n e (T / L) (1 + B n^2). Each term is taken out by itself: as the difference that its
+  // constant makes, and the air's as what is left on a string without stiffness. The whole law is held
+  // against the text's formula in Python (test_m2_string.py), and here against decay times from ADR-0006. The
+  // piano's strings follow the law, one that is described by hand does not unless it says so.
+  CHECK_FALSE(pm::StringPhysics{}.loss_law);
+  pm::StringPhysics plain = pm::default_piano_key(60, 48000.0).strings[0];  // C4
+  pm::StringPhysics wound = pm::default_piano_key(21, 48000.0).strings[0];  // A0
+  for (pm::StringPhysics* s : {&plain, &wound}) {
+    CHECK(s->loss_law);
+    s->loss_law = false;
+  }
+  for (const pm::StringPhysics& s : {plain, wound}) {
+    for (const int n : {1, 7, 30}) {
+      INFO("core " << s.core_diameter_m << " m, partial " << n);
+      const double w = 2.0 * pmtest::kPi * pm::string_mode_freq(s, n);
+      const double fitted = pm::string_mode_decay(s, n);
+      CHECK(std::fabs(fitted / (s.b1 + s.b2 * w * w) - 1.0) < 1e-14);
+      pm::StringPhysics x = s;
+      x.loss_q = 1.0;  // the law is off: its constants change nothing
+      x.loss_bending = x.loss_winding = x.loss_ends_m_n = 1.0;
+      CHECK(pm::string_mode_decay(x, n) == fitted);
+
+      x = s;
+      x.loss_law = true;
+      const double all = pm::string_mode_decay(x, n);
+      pm::StringPhysics y = x;
+      y.b1 = 10.0;  // the law is on: the fitted numbers are not read
+      y.b2 = 1.0;
+      CHECK(pm::string_mode_decay(y, n) == all);
+      const double bn = pm::string_inharmonicity(s) * n * n, share = bn / (1.0 + bn);
+      y = x;
+      y.loss_bending = 0.0;
+      CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - 0.5 * w * share * x.loss_bending) < 1e-12 * all);
+      y = x;
+      y.loss_q = 1e300;
+      CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - 0.5 * w / x.loss_q) < 1e-12 * all);
+      y = x;
+      y.loss_winding = 0.0;
+      const double rub = s.winding_mass_kg_m > 0.0 ? 0.5 * w * (1.0 - share) * x.loss_winding : 0.0;
+      CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - rub) < 1e-12 * all);
+      y = x;
+      y.loss_ends_m_n = 0.0;
+      const double ends = w * x.loss_ends_m_n * (s.tension_n / s.length_m) * (1.0 + bn);
+      CHECK(std::fabs((all - pm::string_mode_decay(y, n)) - ends) < 1e-12 * all);
+      // The heat: what the bending's share takes when the constants are out of the way, beside the same
+      // string made limp by a modulus of zero, at the frequency that the stiff one has.
+      y = x;
+      y.loss_bending = y.loss_winding = y.loss_ends_m_n = 0.0;
+      y.loss_q = 1e300;
+      pm::StringPhysics limp = y;
+      limp.youngs_pa = 0.0;
+      limp.tension_n = s.tension_n * (1.0 + bn);
+      const double tau =
+          s.core_diameter_m * s.core_diameter_m / (13.56 * 1.2e-5);  // Zener, a round steel rod
+      const double relax = s.youngs_pa * 11.5e-6 * 11.5e-6 * 293.0 / (7850.0 * 470.0);
+      const double heat = 0.5 * w * share * relax * w * tau / (1.0 + w * w * tau * tau);
+      const double air = pm::string_mode_decay(limp, n);
+      CHECK(std::fabs((pm::string_mode_decay(y, n) - air) - heat) < 1e-10 * all);
+      CHECK(air > 0.0);
+    }
+  }
+  // The air grows as the root of the frequency where its shaken layer is thin (0.13 mm at C4's fundamental).
+  pm::StringPhysics limp = plain;
+  limp.loss_law = true;
+  limp.youngs_pa = limp.loss_bending = limp.loss_winding = limp.loss_ends_m_n = 0.0;
+  limp.loss_q = 1e300;
+  CHECK(std::fabs(pm::string_mode_decay(limp, 40) / pm::string_mode_decay(limp, 10) - 2.0) < 0.05);
+
+  // The time to fall by 60 dB with the bridge held still. With rigid ends, for a wire by itself and for the
+  // lossy end of what is published, these are ADR-0006's own numbers (3.3); with the default constants they
+  // are the law's worked out in Python (test_m2_string.py), rounded alike.
+  struct Row {
+    int note, partial;
+    double t60_s[3];
+  };
+  struct Constants {
+    double q, bending, winding, ends_m_n;
+  };
+  constexpr Constants kDefaults{2.0e4, 3.0e-4, 5.0e-5, 1.0e-8};
+  constexpr Constants kConstants[3] = {kDefaults, {2.0e4, 5.0e-4, 5.0e-5, 0.0}, {5.5e3, 2.0e-3, 7.0e-5, 0.0}};
+  const pm::StringPhysics by_default;
+  CHECK(by_default.loss_q == kDefaults.q);
+  CHECK(by_default.loss_bending == kDefaults.bending);
+  CHECK(by_default.loss_winding == kDefaults.winding);
+  CHECK(by_default.loss_ends_m_n == kDefaults.ends_m_n);
+  for (const Row& r :
+       {Row{21, 30, {17.5, 18.0, 6.6}}, Row{21, 96, {2.6, 2.2, 0.6}}, Row{60, 1, {52.0, 60.0, 31.0}},
+        Row{60, 10, {7.3, 8.5, 2.8}}, Row{84, 1, {12.0, 21.0, 8.8}}}) {
+    for (int c = 0; c < 3; ++c) {
+      pm::StringPhysics s = pm::default_piano_key(r.note, 48000.0).strings[0];
+      s.loss_q = kConstants[c].q;
+      s.loss_bending = kConstants[c].bending;
+      s.loss_winding = kConstants[c].winding;
+      s.loss_ends_m_n = kConstants[c].ends_m_n;
+      const double t60 = pm::t60_from_decay(pm::string_mode_decay(s, r.partial));
+      INFO("MIDI " << r.note << " partial " << r.partial << ": " << t60 << " s, not " << r.t60_s[c]);
+      CHECK(std::fabs(t60 / r.t60_s[c] - 1.0) < 0.05);
+    }
+  }
+  // Short and tight strings lose more at their ends: the wire and the ends together, as one quality factor
+  // for a low partial (ADR-0006 3.2's figures).
+  for (const auto& [note, q] : {std::pair{21, 14700.0}, {60, 13700.0}, {84, 8200.0}, {108, 3100.0}}) {
+    const pm::StringPhysics s = pm::default_piano_key(note, 48000.0).strings[0];
+    CHECK(std::fabs(q * (1.0 / s.loss_q + 2.0 * s.loss_ends_m_n * s.tension_n / s.length_m) - 1.0) < 0.01);
+  }
+
+  // Constants out of range make the string invalid, but only when the law would read them.
+  for (const auto& spoil :
+       {+[](pm::StringPhysics& s) { s.loss_q = 0.0; }, +[](pm::StringPhysics& s) { s.loss_q = std::nan(""); },
+        +[](pm::StringPhysics& s) { s.loss_bending = -1e-3; },
+        +[](pm::StringPhysics& s) { s.loss_winding = std::nan(""); },
+        +[](pm::StringPhysics& s) { s.loss_ends_m_n = -1e-9; }}) {
+    pm::StringPhysics s = wound;
+    spoil(s);
+    CHECK(pm::string_physics_valid(s));
+    s.loss_law = true;
+    CHECK_FALSE(pm::string_physics_valid(s));
+  }
+}
+
+// The strike points of the default keys. A hammer at the fraction x of a string gives partial n the weight
+// sin(n pi x): at 1/8 on every key, as it was until 2026-12-23, partials 8, 16 and 24 are missing on all 88.
+// Here no key is without its 8th, and no partial up to the 24th is missing on more than a few neighbors, but
+// for the 17th: the low bass is struck at about 2/17 of its strings, 1/8.5, as on the grand that was
+// recorded.
+TEST_CASE("the hammers strike each key at its own place, and no low partial is missing on many keys",
+          "[string_key][tables]") {
+  double last = 1.0;
+  int missing[25] = {};
+  for (int note = 21; note <= 108; ++note) {
+    const pm::StringKeySpec s = pm::default_piano_key(note, 48000.0);
+    const double x = s.hammer.strike_position;
+    INFO("MIDI " << note << ": 1/" << 1.0 / x);
+    if (note > 48) CHECK(x < last);  // from C3 up nearer the end, key by key
+    last = x;
+    CHECK(x > 1.0 / 16.5);
+    CHECK(x < 1.0 / 8.2);
+    CHECK(std::fabs(std::sin(8.0 * pmtest::kPi * x)) > 0.08);
+    for (int n = 1; n <= 24; ++n) missing[n] += std::fabs(std::sin(n * pmtest::kPi * x)) < 0.05 ? 1 : 0;
+    // The felt ends a quarter of the way or more before the string does.
+    CHECK(0.5 * s.hammer.width_m <= 0.75 * x * s.strings[0].length_m * (1.0 + 1e-12));
+  }
+  for (int n = 1; n <= 24; ++n) {
+    INFO("partial " << n << " missing on " << missing[n] << " keys");
+    CHECK(missing[n] <= (n == 17 ? 15 : 4));
+  }
+}
+
 // The default table tunes each string as an isolated string (rigid, hinged ends): its
 // first partial f1 = f0 sqrt(1 + B), not the flexible f0, is equal-tempered with A4 =
 // 440 Hz, and unison and polarization detunes are offsets of f1 in cents. This checks the
@@ -966,5 +1119,114 @@ TEST_CASE("the key's board is 2.0-2.2% too mobile to 1 kHz and 0.9% at 3 kHz (AD
       CHECK(r <= e.hi);
     }
     if (e.at_3k > 0.0) CHECK(ratio(3000.0) == pmtest::within(e.at_3k, 0.0005));
+  }
+}
+
+// ===========================================================================================================
+// What a string gives to its bridge
+// ===========================================================================================================
+
+namespace {
+
+/// How fast partial n (from 1) of string p dies away [1/s] with its end on a bridge that is a plain
+/// resistance of r_kg_s and is stepped at fs: the string steps with it (K = 0), or K times as often.
+/// bridge_fs is what configure_cb_string is given.
+///
+/// The string is pushed for one sample and rings. A window of 50 ms on the motion of the mode n, turned back
+/// by the partial's frequency, is a filter 80 Hz to either side: it leaves the partial alone, whose amplitude
+/// is read twice, 0.1 s apart.
+double partial_loss(const pm::StringPhysics& p, int n, double r_kg_s, double fs, int K, double bridge_fs) {
+  const int modes = pm::string_mode_count(p, fs);
+  const double fs_string = K > 0 ? K * fs : fs;
+  // The bridge: a body too light to matter (its inertia is 0.2% of the resistance at 15 kHz) on a dashpot,
+  // by the trapezoidal rule itself, which gives a dashpot its resistance at every frequency.
+  pm::HeapArena bridge_arena(pm::ModalBank<double>::required_bytes(1, 1));
+  pm::ModalBank<double> bridge;
+  REQUIRE(bridge.init(bridge_arena, 1, 1, fs) == pm::Status::ok);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_bilinear_mode(1e-5, r_kg_s, 0.0, fs, c) == pm::Status::ok);
+  bridge.set_mode(0, c);
+  bridge.set_weight(0, 0, 1.0);
+  bridge.prepare();
+  pm::HeapArena string_arena(pm::CBString<double>::required_bytes(modes, 1));
+  pm::CBString<double> str;
+  REQUIRE(str.init(string_arena, modes, 1, fs_string) == pm::Status::ok);
+  const double at[1] = {0.09};  // no node of the partials asked for
+  REQUIRE(pm::configure_cb_string(str, p, at, bridge_fs) == pm::Status::ok);
+
+  pm::Cluster<double>::Capacity cap;
+  cap.banks = 1;
+  cap.strings = 1;
+  cap.ports = cap.junctions = cap.contacts = cap.terms = 0;
+  cap.host_ports = 1;
+  cap.substep_groups = K > 0 ? 1 : 0;
+  pmtest::OwnedCluster<double> host(cap, fs);
+  REQUIRE(host.cluster.add_bank(&bridge) == 0);
+  cap.banks = cap.host_ports = cap.substep_groups = 0;
+  pmtest::OwnedCluster<double> fast(cap, fs_string);
+  pm::HeapArena group_arena(pm::SubstepGroup<double>::required_bytes(modes, K > 0 ? K : 1));
+  pm::SubstepGroup<double> group;
+  if (K > 0) {
+    REQUIRE(group.init(group_arena, &fast.cluster, K, modes) == pm::Status::ok);
+    const int g = host.cluster.add_substep_group(&group);
+    REQUIRE(fast.cluster.add_string(&str) == 0);
+    REQUIRE(host.cluster.add_substep_string(g, 0, 0, 0, 1.0) >= 0);
+  } else {
+    REQUIRE(host.cluster.add_string(&str, 0, 0, 1.0) == 0);
+  }
+  REQUIRE(host.cluster.prepare() == pm::Status::ok);
+
+  const auto width = static_cast<int>(0.05 * fs), apart = static_cast<int>(0.1 * fs);
+  const double turn = 2.0 * pmtest::kPi * pm::string_mode_freq(p, n) / fs;
+  std::complex<double> z[2];
+  (K > 0 ? fast : host).cluster.external_string_effort(0, 0, 1.0);
+  for (int i = 0; i < apart + width; ++i) {
+    host.cluster.step();
+    const std::complex<double> back =
+        str.bank().position(n - 1) * std::polar(1.0, -std::fmod(turn * i, 2.0 * pmtest::kPi));
+    for (int j = 0; j < 2; ++j) {
+      const double x = 2.0 * pmtest::kPi * (i - j * apart + 0.5) / width;
+      if (x > 0.0 && x < 2.0 * pmtest::kPi)  // four cosines (Blackman and Harris): side lobes 92 dB down
+        z[j] += back *
+                (0.35875 - 0.48829 * std::cos(x) + 0.14128 * std::cos(2.0 * x) - 0.01168 * std::cos(3.0 * x));
+    }
+  }
+  return std::log(std::abs(z[0]) / std::abs(z[1])) * fs / apart;
+}
+
+}  // namespace
+
+// Claim: with its weights at their level (bridge_end_level) a string loses to its bridge what the string's
+// equations say, whether it steps with the bridge or in small steps; without them the loss is short by
+// (sin x / x)^2, x = pi f / fs with the *bridge's* rate in both cases (ADR-0004's question 9).
+// Method: a C7 string whose own loss is small and the same for all partials, on a bridge that only resists.
+// Partial n pushes a still end with the force M_qb,n omega_n^2 q, which takes the power (force)^2 / 2 R from
+// it, so it dies away by mu L omega_n^2 / (n^2 pi^2 R) more than by itself. Within 1e-4 of that at
+// partials from 2 to 15 kHz (measured 2e-5; without the level the loss is 28% short at 15 kHz at 48 kHz).
+TEST_CASE("a string gives its bridge what the string's equations say, in small steps too", "[string_key]") {
+  pm::StringPhysics p = pm::default_piano_key(96, 48000.0).strings[0];
+  p.loss_law = false;
+  p.b1 = 0.5;
+  p.b2 = 0.0;
+  constexpr double kResistance = 400.0;
+  struct Case {
+    double fs;
+    int substeps;
+  };
+  for (const Case c : {Case{48000.0, 0}, Case{48000.0, 4}, Case{44100.0, 0}, Case{96000.0, 0}}) {
+    const int modes = pm::string_mode_count(p, c.fs);
+    REQUIRE(modes >= 6);
+    for (const int n : {1, 3, modes}) {
+      const double omega = 2.0 * pmtest::kPi * pm::string_mode_freq(p, n), x = 0.5 * omega / c.fs;
+      const double right =
+          pm::string_mu(p) * p.length_m * omega * omega / (n * n * pmtest::kPi * pmtest::kPi * kResistance);
+      const double level = partial_loss(p, n, kResistance, c.fs, c.substeps, c.fs) - p.b1;
+      const double plain = partial_loss(p, n, kResistance, c.fs, c.substeps, 0.0) - p.b1;
+      INFO(c.fs << " Hz, K " << c.substeps << ", partial " << n << " at " << omega / (2.0 * pmtest::kPi)
+                << " Hz: " << level / right << " and without the level " << plain / right << " of " << right
+                << " 1/s; (sin x / x)^2 = " << std::pow(std::sin(x) / x, 2));
+      CHECK(std::fabs(level / right - 1.0) < 1e-4);
+      CHECK(std::fabs(plain / right / std::pow(std::sin(x) / x, 2) - 1.0) < 1e-4);
+    }
   }
 }

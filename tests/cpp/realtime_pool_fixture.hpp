@@ -30,9 +30,10 @@
 //
 // Judging the windows (run_rt_instances). macOS counts system calls and faults for the whole process, so
 // another thread's can land in a window; one on the measured path recurs in its block in every fresh
-// instance. The first instance in a process is reported, not judged: it takes the faults of the code's first
-// execution. The next one is judged, with up to two more if a window of it had a call or a fault: what counts
-// is a block whose window had one in each of them.
+// instance. The first instance in a process is reported, not judged here: it takes the faults of the code's
+// first execution. (The plug-in's prepare reads the code's pages first, so its test judges them too, where
+// they are counted by thread: tests/plugin/test_plugin_realtime.cpp.) The next one is judged, with up to two
+// more if a window of it had a call or a fault: what counts is a block whose window had one in each of them.
 //
 // Not here: the cases; the pools' own fixture (block_pool_fixture.hpp).
 #include <algorithm>

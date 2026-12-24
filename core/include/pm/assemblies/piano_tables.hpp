@@ -2,7 +2,8 @@
 // Per-key piano defaults (M2 placeholders, replaced by calibration at M10).
 //
 // Anchors at A0, C2, C3, C4, C5, C6, C7, C8, interpolated per key: speaking length
-// log-linearly, everything else linearly. Every string is tuned as an isolated string
+// log-linearly, everything else linearly (the hammer's strike point between keys of its own,
+// from 1/8.7 of the string at A0 to 1/16 at C8). Every string is tuned as an isolated string
 // (rigid, hinged ends): its first partial f1 = f0 sqrt(1 + B) is equal-tempered (A4 =
 // 440 Hz). Plain strings take the tension that does it with their geometry; wound bass
 // strings (F#2 and down) take a target tension and the winding mass that does it. The
