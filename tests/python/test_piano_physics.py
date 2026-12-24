@@ -124,7 +124,7 @@ def rigid_board(spec: Any, by: float = 1.0e8) -> None:
 
 
 def test_t6_every_string_is_tuned_as_its_physics_says() -> None:
-    """T6 for the table: each of the 234 strings' first 20 partials within 0.5 cent of
+    """T6 for the table: each of the 236 strings' first 20 partials within 0.5 cent of
     n f0 sqrt(1 + B n^2), with f0, B and the detune computed here."""
     spec = pmcore.default_piano_spec(float(FS))
     worst = 0.0
@@ -212,11 +212,12 @@ def chord_swing(even_offsets: bool = False, even_steel: bool = False) -> F.Swing
 
 def test_the_partials_of_a_loud_chord_do_not_beat_together() -> None:
     """Every unison has offsets and steel of its own (unison_table.hpp), so each partial beats by
-    itself, by 4.8 dB rms, and all together by 0.9: about what 33 partials that know nothing of
-    one another have in common (4.8 / sqrt(33) is 0.8). With the same unison on every key, as it was
+    itself, by 5.0 dB rms, and all together by 0.9: about what 32 partials that know nothing of
+    one another have in common (5.0 / sqrt(32) is 0.9). With the same unison on every key, as it was
     until 2026-12-23, their dips come together at the same products of frequency and time and sweep
-    down through the sound like a flanger's: 5.2 dB. Both parts of the table work: with its offsets
-    alone it is 1.9 dB, with its steel alone 1.5, so the bound of 1.2 notices if either is gone."""
+    down through the sound like a flanger's: 5.3 dB. Both parts of the table work: with its offsets
+    alone it is 1.4 dB, with its steel alone 1.4 too, so the bound of 1.2 notices if either is
+    gone."""
     both = chord_swing()
     assert both.common_db < 1.2 and both.own_db > 2.5, both
     even = chord_swing(even_offsets=True, even_steel=True)
@@ -253,14 +254,14 @@ def spread_felt(modes: int, position: float, half: float) -> Any:
 
 
 def test_no_partial_rings_on_under_its_damper() -> None:
-    """Below 4 kHz nothing in a damped string rings longer than 1.2 s (T60), on any of the 69 keys
-    that have a damper, and each key's longest time is a spread-out felt's to a twentieth (0.950 to
-    1.002 of it).
+    """Below 4 kHz nothing in a damped string rings longer than 0.9 s (T60), on any of the 69 keys
+    that have a damper, and each key's longest time is a spread-out felt's to a twentieth (0.951 to
+    1.008 of it).
 
     A damper lies at about an eighth of its string, where the 8th partial has a node: that partial
     turns the string about the middle of the felt and hardly lifts it. So it matters that the
     engine's one dashpot takes each partial's root mean square over the felt. With the average
-    instead, which was there until 2026-12-23, a partial rang for more than 10 s on 23 keys."""
+    instead, as it was until 2026-12-23, a partial would ring for more than 10 s on 21 keys."""
     spec = pmcore.default_piano_spec(float(FS))
     ring, felt, average = [], [], []
     for note in range(21, 90):
@@ -274,8 +275,8 @@ def test_no_partial_rings_on_under_its_damper() -> None:
         felt.append(longest_ring(row, per_mass * spread_felt(len(n), key.damper.position, half)))
         average.append(longest_ring(row, per_mass * np.outer(mean, mean)))
     ratio = np.array(ring) / np.array(felt)
-    assert max(ring) < 1.3, (21 + int(np.argmax(ring)), max(ring))
-    assert ratio.min() > 0.945 and ratio.max() < 1.01, (ratio.min(), ratio.max())
+    assert max(ring) < 1.0, (21 + int(np.argmax(ring)), max(ring))
+    assert ratio.min() > 0.945 and ratio.max() < 1.015, (ratio.min(), ratio.max())
     assert sum(t > 5.0 for t in average) > 10  # so the first assertion can tell the two apart
 
 
@@ -324,8 +325,8 @@ def t9_run(cls: Any, velocity: int, hold: bool) -> t9.T9Run:
 @pytest.mark.parametrize("cls", [pmcore.PianoF, pmcore.PianoD], ids=["float", "double"])
 @pytest.mark.parametrize("velocity", [112, 127])
 def test_t9_sympathetic_resonance(cls: Any, velocity: int) -> None:
-    """T9. Held, C3's strings take up energy to 8.4 dB below C4's own (the bound: 40). Damped, they
-    hold 26.4 dB less than held, and their partial 2, C4's fundamental, 26.2 dB less (at least 20
+    """T9. Held, C3's strings take up energy to 11.2 dB below C4's own (the bound: 40). Damped, they
+    hold 26.4 dB less than held, and their partial 2, C4's fundamental, 25.0 dB less (at least 20
     for both; measured on 2026-12-23). Partial 2 was asked for 30 dB until that day, a number found
     with a damper that stops C3 in 0.1 s; the table's takes 0.26 s (ADR-0002, question 4)."""
     held_run, damped_run = t9_run(cls, velocity, True), t9_run(cls, velocity, False)

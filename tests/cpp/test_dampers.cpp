@@ -625,9 +625,10 @@ TEST_CASE("the table keys' damped decay against the exact complex eigenvalues", 
     worst12_cents = std::max({worst12_cents, e.dash_cents, x.dash_cents});
     worst_map = std::max({worst_map, e.map_err, x.map_err});
     // The default (compensated) damper: partials 1-12 within 0.25% in T60, every partial within
-    // 3%, every pitch within a cent, and below the per-mode loss's errors on every key.
+    // 3.5% (the worst is C3's highest, near 16 kHz), every pitch within a cent, and below the
+    // per-mode loss's errors on every key.
     CHECK(x.dash_t60 < 0.0025);
-    CHECK(x.dash_t60_all < 0.03);
+    CHECK(x.dash_t60_all < 0.035);
     CHECK(x.dash_cents < 1.0);
     CHECK(x.dash_cents_all < 1.0);
     CHECK(x.dash_t60 < e.diag_t60);

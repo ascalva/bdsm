@@ -6,7 +6,7 @@ that compare with ADR-0002 4.4's and 5.6's numbers need the draft's geometry: th
 synthetic board (pm/assemblies/synthetic_board.hpp, the corrected stand-in of ADR-0002 4.4: R_v =
 377 kg/s, C4 on segment 9) with the volume-velocity proxy as output, as step A1 measured them,
 with the plain rule for the elements above the modes (high_band_scale 1; the instrument has 3),
-and with the strings' own loss as it was then (draft_key). Decays are measured with
+and with the strings and their own loss as they were then (draft_key). Decays are measured with
 pmtools.analysis.
 
 ADR-0002 4.4's eigenvalues for this key on the corrected stand-in (with the high-band
@@ -34,13 +34,18 @@ F1 = 261.6
 
 
 def draft_key(note: int) -> Any:
-    """The default key with its strings' own loss as ADR-0002's tables have it, two fitted numbers:
-    0.5 per second at C4 and 1.2 at C7, and 1e-9 s."""
+    """C4 or C7 as ADR-0002's tables have them: the default key with the strings of the first
+    placeholder table (620 mm of 1.05 mm wire, 85 mm of 0.84 mm; its hammers are today's) and their
+    own loss as two fitted numbers, 0.5 or 1.2 per second and 1e-9 s."""
+    length_m, wire_m, b1 = {60: (0.620, 1.05e-3, 0.5), 96: (0.085, 0.84e-3, 1.2)}[note]
     spec = pmcore.default_bridge_key(note, FS)
     strings = spec.strings
     for s in strings:
-        s.loss_law = False
-        s.b1, s.b2 = {60: 0.5, 96: 1.2}[note], 1.0e-9
+        s.length_m, s.core_diameter_m, s.youngs_pa = length_m, wire_m, 2.0e11
+        s.loss_law, s.b1, s.b2 = False, b1, 1.0e-9
+        # In tune: f1^2 = T / (4 mu L^2) + pi^3 E d^4 / (256 mu L^4).
+        stiffness_n = math.pi**3 * s.youngs_pa * wire_m**4 / (64.0 * length_m**2)
+        s.tension_n = s.mu * (2.0 * length_m * pmcore.midi_note_hz(note)) ** 2 - stiffness_n
     spec.strings = strings
     return spec
 
@@ -299,8 +304,8 @@ def test_the_default_key_builds_from_16_khz_up() -> None:
 def test_the_mics_output_has_its_own_gain() -> None:
     """The mics' pressure [Pa] went out through output_gain (4.0, M2's calibration for a board
     velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics output has its own placeholder
-    gain, mic_gain_per_pa (full scale per pascal): an ff C4 (velocity 127, unison 3) peaks near
-    -6 dBFS, and each channel is that gain times its own mic's radiation plus its FDN part. The
+    gain, mic_gain_per_pa (full scale per pascal): an ff C4 (velocity 127, unison 3) peaks at
+    -7.5 dBFS, and each channel is that gain times its own mic's radiation plus its FDN part. The
     volume proxy keeps output_gain."""
     spec = pmcore.default_bridge_key(60, FS)
     n = int(0.3 * FS)
@@ -313,7 +318,7 @@ def test_the_mics_output_has_its_own_gain() -> None:
         peak = max(float(np.max(np.abs(r["out"]))), float(np.max(np.abs(r["out1"]))))
         dbfs = 20.0 * math.log10(peak)
         print(f"\n{cls.__name__}: ff C4 through the mics peaks at {dbfs:+.2f} dBFS (gain {g}/Pa)")
-        assert -7.0 < dbfs < -5.0, dbfs
+        assert -8.5 < dbfs < -6.5, dbfs
         for ch, j in (("out", 0), ("out1", 1)):
             want = g * (r[f"radiation{j}"].astype(np.float64) + r[f"fdn{j}"].astype(np.float64))
             assert np.max(np.abs(r[ch] - want)) <= 1e-6 * peak

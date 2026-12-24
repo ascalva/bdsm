@@ -1,16 +1,18 @@
 #pragma once
 // -- Tests / Spruce fixture: the board and the strings as they were until 2026-12-23 ------------------------
-// OBJECT:    the data of the default piano before ADR-0012's question 6 was answered: the board stand-in with
-//            a plate of plain spruce (227 modes up to 1.5 kHz, where today's stiffer one has 81), the smooth
-//            plate's own resistance above them (today's piano has three times that), and strings with the own
-//            loss they had then, b1 0.30 per second at A0 to 1.50 at C8.
-// INVARIANT: every other value is the default's, so a case on this data differs from one on the default
-//            piano in the plate's three moduli, the resistance's factor and the strings' own loss, and in
-//            nothing else (the hammers strike where they do today).
-// ENFORCED:  structural: each function starts from the default and sets those numbers; test:
-//            test_board_standin.cpp's "the spruce fixture is the board that ADR-0002's tables were made on".
-// SEE:       ADR-0012, question 6 and Appendix D (why the data changed); orthotropic_plate.hpp and
-//            piano_tables.cpp (today's values); ADR-0002 4 and 5 (the numbers computed with the old ones).
+// OBJECT:    the data of the default piano before it became a real grand's. The strings and hammers of the
+//            first placeholder table (234 strings, C3 1.02 m long, the bass bridge up to F#2). The board
+//            stand-in of ADR-0002's time: a plate of plain spruce (227 modes up to 1.5 kHz, where today's
+//            stiffer one has 81), landed on by those strings, with the smooth plate's own resistance above
+//            its modes (today's piano has three times that) and the strings' own loss of that time, b1 0.30
+//            per second at A0 to 1.50 at C8.
+// INVARIANT: old_piano_key is default_piano_key as it stood on 2026-12-23, before the Steinway B's strings
+//            came in (at 7e4c12d), number for number.
+// ENFORCED:  test: test_board_standin.cpp's "the spruce fixture is the board that ADR-0002's tables were made
+//            on"; the cases with numbers measured on the old keys.
+// SEE:       ADR-0002 1.1 (why the data changed) and 4 and 5 (the numbers computed with the old ones);
+//            ADR-0012, question 6 and Appendix D (the plate); piano_tables.cpp and orthotropic_plate.hpp
+//            (today's values).
 //
 // Some cases show a mechanism at the keys where it happens to occur: a board mode within a hertz of a
 // string's fundamental, or two motions of one string so alike that either may be the slower. Which keys
@@ -19,12 +21,82 @@
 // instrument itself is asked on the defaults.
 
 #include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <utility>
 
 #include "pm/assemblies/board_standin.hpp"
 #include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/fp.hpp"
+#include "pm/resonators/string_modes.hpp"
 
 namespace pmtest {
+
+/// a at t = 0, b at t = 1.
+inline double old_lerp(double a, double b, double t) noexcept { return pm::fmadd(b - a, t, a); }
+
+/// default_piano_key as it was: its strings (three alike, in tune by themselves, with ADR-0006's loss) and
+/// its hammer, everything else today's. Lengths run in an even ratio between the Cs and A0, wires and hammers
+/// evenly; F#2 and below are wound, for a tension from 1800 N at A0 to 1000 N at F#2.
+[[nodiscard]] inline pm::StringKeySpec old_piano_key(int midi_note, double fs) noexcept {
+  constexpr struct {
+    int note;
+    double length_m, core_diameter_m, hammer_mass_kg, felt_alpha, felt_force_1mm_n, hammer_width_m;
+  } kKeys[] = {
+      {21, 2.000, 1.55e-3, 11.0e-3, 2.2, 40.0, 20.0e-3}, {36, 1.450, 1.35e-3, 10.0e-3, 2.3, 60.0, 18.0e-3},
+      {48, 1.020, 1.15e-3, 9.0e-3, 2.45, 90.0, 16.0e-3}, {60, 0.620, 1.05e-3, 8.0e-3, 2.6, 130.0, 14.0e-3},
+      {72, 0.320, 0.95e-3, 7.0e-3, 2.8, 180.0, 12.0e-3}, {84, 0.165, 0.90e-3, 6.0e-3, 3.0, 240.0, 11.0e-3},
+      {96, 0.085, 0.84e-3, 5.2e-3, 3.2, 300.0, 10.0e-3}, {108, 0.052, 0.79e-3, 4.5e-3, 3.5, 380.0, 9.0e-3},
+  };
+  constexpr struct {
+    int note;
+    double position;
+  } kStrikes[] = {{21, 0.1155}, {26, 0.1175}, {36, 0.1165},  {40, 0.1183}, {45, 0.1197}, {48, 0.1214},
+                  {57, 0.1207}, {60, 0.1160}, {64, 0.1100},  {67, 0.1087}, {72, 0.1047}, {76, 0.1015},
+                  {84, 0.0943}, {92, 0.0847}, {100, 0.0750}, {108, 0.0620}};
+  constexpr int kFirstPlain = 43;  // G2
+  const int note = std::clamp(midi_note, 21, 108);
+  // The pair of tabled keys around the note, and how far between them it lies.
+  const auto between = [note](const auto& table, int n) {
+    int k = 0;
+    while (k + 2 < n && table[k + 1].note < note) ++k;
+    return std::pair<int, double>(k, static_cast<double>(note - table[k].note) /
+                                         static_cast<double>(table[k + 1].note - table[k].note));
+  };
+  const auto [k, t] = between(kKeys, static_cast<int>(std::size(kKeys)));
+  const auto [j, u] = between(kStrikes, static_cast<int>(std::size(kStrikes)));
+  const auto &a = kKeys[k], &b = kKeys[k + 1];
+
+  pm::StringKeySpec spec = pm::default_piano_key(note, fs);
+  spec.unison = note < 29 ? 1 : (note < kFirstPlain ? 2 : 3);
+  spec.detune_cents[0] = 0.0;
+  spec.detune_cents[1] = spec.unison >= 2 ? 1.0 : 0.0;
+  spec.detune_cents[2] = spec.unison >= 3 ? -1.0 : 0.0;
+
+  pm::StringPhysics s;
+  s.length_m = std::exp(old_lerp(std::log(a.length_m), std::log(b.length_m), t));
+  s.core_diameter_m = old_lerp(a.core_diameter_m, b.core_diameter_m, t);
+  s.loss_law = true;
+  const double f1 = pm::midi_note_hz(note);
+  if (note < kFirstPlain) {
+    s.tension_n =
+        old_lerp(1800.0, 1000.0, static_cast<double>(note - 21) / static_cast<double>(kFirstPlain - 21));
+    s.winding_mass_kg_m = std::max(0.0, pm::string_mu_for_f1(s, f1) - pm::string_mu(s));
+  } else {
+    s.tension_n = pm::string_tension_for_f1(s, f1);
+  }
+  for (pm::StringPhysics& x : spec.strings) x = s;
+
+  spec.hammer.mass_kg = old_lerp(a.hammer_mass_kg, b.hammer_mass_kg, t);
+  spec.hammer.felt_alpha = old_lerp(a.felt_alpha, b.felt_alpha, t);
+  spec.hammer.felt_force_1mm_n = old_lerp(a.felt_force_1mm_n, b.felt_force_1mm_n, t);
+  spec.hammer.strike_position = old_lerp(kStrikes[j].position, kStrikes[j + 1].position, u);
+  spec.hammer.width_m = std::min(old_lerp(a.hammer_width_m, b.hammer_width_m, t),
+                                 1.5 * spec.hammer.strike_position * s.length_m);
+  return spec;
+}
 
 /// The plate of plain spruce: 11, 0.8 and 0.7 GPa along the grain, across it and in shear.
 [[nodiscard]] inline pm::OrthotropicPlateSpec spruce_plate() noexcept {
@@ -35,10 +107,21 @@ namespace pmtest {
   return p;
 }
 
+/// The bridges where the old keys' strings end, the bass bridge up to F#2.
+inline void old_bridges(pm::BridgeLayoutSpec& bridges) noexcept {
+  bridges.first_treble_note = 43;
+  for (int k = 0; k < pm::kBoardKeys; ++k) {
+    const pm::StringKeySpec key = old_piano_key(pm::kBoardLowestNote + k, 48000.0);
+    bridges.key_length_m[k] = key.strings[0].length_m;
+    bridges.key_strings[k] = key.unison;
+  }
+}
+
 /// The board stand-in on that plate: 227 modes up to 1.5 kHz, 378.9 kg/s for those above.
 [[nodiscard]] inline pm::BoardStandinSpec spruce_standin() noexcept {
   pm::BoardStandinSpec s = pm::default_board_standin();
   s.plate = spruce_plate();
+  old_bridges(s.bridges);
   return s;
 }
 
@@ -65,10 +148,21 @@ inline void old_string_loss(pm::StringKeySpec& key) noexcept {
   }
 }
 
-/// default_bridge_key with those strings and the plain rule for the resistance above the board's modes. The
+/// default_bridge_key with the old keys: their strings and hammers, with ADR-0006's loss, and today's board
+/// rules. The board is the caller's.
+[[nodiscard]] inline pm::BridgeKeySpec old_bridge_key(int midi_note, double fs) noexcept {
+  pm::BridgeKeySpec s = pm::default_bridge_key(midi_note, fs);
+  const pm::StringKeySpec today = s.key;
+  s.key = old_piano_key(midi_note, fs);
+  s.key.polarization_detune_cents = today.polarization_detune_cents;
+  s.key.hammer.horizontal_fraction = today.hammer.horizontal_fraction;
+  return s;
+}
+
+/// The same with the loss of that time and the plain rule for the resistance above the board's modes. The
 /// board is the caller's: spruce_standin's description.
 [[nodiscard]] inline pm::BridgeKeySpec spruce_bridge_key(int midi_note, double fs) noexcept {
-  pm::BridgeKeySpec s = pm::default_bridge_key(midi_note, fs);
+  pm::BridgeKeySpec s = old_bridge_key(midi_note, fs);
   s.high_band_rules.resistance_scale = 1.0;
   old_string_loss(s.key);
   return s;

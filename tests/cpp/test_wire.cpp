@@ -1547,7 +1547,8 @@ TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output
   CHECK(strike_peak(*k.key, n) > 0.0);
 }
 
-TEST_CASE("the mics output: an ff C4 peaks at about -6 dBFS; the proxy keeps output_gain", "[wire][output]") {
+TEST_CASE("the mics output: an ff C4 peaks at about -7.5 dBFS; the proxy keeps output_gain",
+          "[wire][output]") {
   // The mics' pressure [Pa] went out through StringKey's output_gain (4.0, calibrated for M2's
   // board velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics have their own placeholder
   // gain now (BridgeKeySpec::mic_gain_per_pa, full scale per pascal); the volume-velocity proxy
@@ -1569,8 +1570,8 @@ TEST_CASE("the mics output: an ff C4 peaks at about -6 dBFS; the proxy keeps out
   const double dbfs = ff_peak(float{}), dbfs_d = ff_peak(double{});
   std::printf("[wire] ff C4 (velocity 127, unison 3) through the mics: peak %+.2f dBFS (double key %+.2f)\n",
               dbfs, dbfs_d);
-  CHECK(dbfs > -7.0);
-  CHECK(dbfs < -5.0);
+  CHECK(dbfs > -8.5);
+  CHECK(dbfs < -6.5);
   CHECK(std::fabs(dbfs_d - dbfs) < 0.05);
   // The proxy: output_gain times the volume velocity on both channels.
   pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);

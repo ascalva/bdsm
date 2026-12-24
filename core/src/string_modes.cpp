@@ -61,9 +61,9 @@ double physical_decay(const StringPhysics& s, int n, double f_hz) noexcept {
   const double bn = string_inharmonicity(s) * n * n;
   const double share = bn / (1.0 + bn);
   // Bent wire is warmer where it is pressed, and the heat that crosses it is lost. It needs the time tau
-  // (13.56 for a round rod: Zener), and most is lost at omega tau = 1: at 11 Hz in the thickest core (1.55
-  // mm) and 41 Hz in the thinnest (0.79 mm). Every partial lies above that, where the loss per cycle falls as
-  // 1 / f.
+  // (13.56 for a round rod: Zener), and most is lost at omega tau = 1: at 10 Hz in the thickest core (1.6
+  // mm) and 42 Hz in the thinnest wire (0.79 mm). Every partial lies above that, where the loss per cycle
+  // falls as 1 / f.
   const double tau = s.core_diameter_m * s.core_diameter_m / (13.56 * kSteelHeatDiffusivityM2PerS);
   const double strength = s.youngs_pa * kSteelExpansionPerK * kSteelExpansionPerK * kRoomK /
                           (s.density_kg_m3 * kSteelHeatJPerKgK);

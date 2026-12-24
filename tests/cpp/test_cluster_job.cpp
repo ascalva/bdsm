@@ -113,6 +113,7 @@
 
 #include "cluster_job_fixture.hpp"
 #include "job_fixture.hpp"
+#include "spruce_fixture.hpp"
 #include "t21/records.hpp"
 #include "test_pool.hpp"
 #include "watchdog.hpp"
@@ -486,7 +487,8 @@ inline double draw(std::mt19937& rng) { return static_cast<double>(rng() >> 8U) 
 /// every seventh sample a random key is thrown or let go (throw_or_release), as test_substep_review.cpp's
 /// restrikes_and_releases does with the serial step. So the solved flow departs from the extrapolated one,
 /// groups start at a host solve, and in float some still miss at the P_max-th solve with runs to spare: only
-/// the job's own count of solves (job_judge's last_solve) then stops their next run.
+/// the job's own count of solves (job_judge's last_solve) then stops their next run. A handful of samples do
+/// that, and which ones hangs on the strings, so the keys are those it was found with (spruce_fixture.hpp).
 template <class T>
 struct CapTwin {
   std::unique_ptr<pm::HeapArena> arena;
@@ -502,7 +504,7 @@ struct CapTwin {
     pm::KeyChordSpec cs;
     cs.keys = 8;
     for (int k = 0; k < 8; ++k) {
-      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k] = pmtest::old_piano_key(notes[k], cs.fs);
       cs.key[k].substeps = ks[k];
       cs.key[k].hammer.felt_lambda_s_m = 1.0;
       cs.segment[k] = 14;

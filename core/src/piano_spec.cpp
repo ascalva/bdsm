@@ -1,4 +1,4 @@
-// -- Assemblies / Piano spec (implementation): the placeholder grand, and what no piano can be --------------
+// -- Assemblies / Piano spec (implementation): the default grand, and what no piano can be ------------------
 // OBJECT:    piano_spec.hpp's functions: default_piano_spec, set_unison, set_board_keys,
 //            set_highest_damped_note and invalid_field.
 // INVARIANT: key i of the default is default_bridge_key's key of note 21 + i with default_piano_damper's
@@ -23,7 +23,7 @@
 
 namespace pm {
 
-PianoSpec default_piano_spec(double fs) noexcept {
+PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
   PianoSpec s;
   s.fs = fs;
   for (int i = 0; i < PianoSpec::kKeys; ++i) {
@@ -31,7 +31,7 @@ PianoSpec default_piano_spec(double fs) noexcept {
     StringKeySpec& key = s.keys[i].key;
     // The key a BridgeKey plays alone, so that the two can be compared: no polarization detune, the hammer's
     // tilt +0.05 (ADR-0002 4.3).
-    key = default_bridge_key(note, fs).key;
+    key = default_bridge_key(note, fs, -1, model).key;
     set_unison(s.keys[i], key.unison);
     // No two wires are quite alike. The tuner brings each to its pitch whatever its steel is, so a stiffer
     // one is a little slacker: its first partial stays where the table has it, and the upper ones lie higher.
@@ -41,13 +41,13 @@ PianoSpec default_piano_spec(double fs) noexcept {
       wire.youngs_pa *= 1.0 + unison_row(note).stiffness[j];
       wire.tension_n = string_tension_for_f1(wire, f1_hz);
     }
-    key.damper = default_piano_damper(note);
+    key.damper = default_piano_damper(note, model);
     // One contact step per sample where the table finds that accurate enough: such a key stays at the host
     // rate (0), it is not sub-stepped by 1.
     const int substeps = substep_count(note, fs);
     key.substeps = substeps >= 2 ? substeps : 0;
   }
-  s.board = default_board_standin();  // its key lengths are the same table's
+  s.board = default_board_standin(model);  // its bridges are the same table's
   s.high_band_rules.resistance_scale = kStandinHighBandScale;
   s.case_spec.fs = fs;
   return s;
