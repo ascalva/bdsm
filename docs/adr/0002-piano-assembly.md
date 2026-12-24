@@ -2,7 +2,8 @@
 
 - Status: accepted on 2026-12-05 (question 4 answered the same day). Section 11 records the
   answers; where an answer differs from a proposal, section 11 wins. Amended on 2026-12-08 by
-  your A6 review (decisions 2, 3 and 5): 6.4, 6.5, 6.6, 6.8 and 6.10, marked there.
+  your A6 review (decisions 2, 3 and 5): 6.4, 6.5, 6.6, 6.8 and 6.10, marked there; and on
+  2026-12-23 by ADR-0006: 6.5, 6.6 and 6.7, marked there.
 - Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016: dated notes in 3.6, 3.7, 6.2, 6.5
   to 6.8, 6.10, 8.3 (B5, B6) and section 11 (3 and 11). What they describe is not built yet.
 - Date: 2026-12-01 (accepted 2026-12-05)
@@ -1095,6 +1096,11 @@ negative, at most 3 passes, per-step balance $\le 1.9\cdot10^{-11}$. In variant 
 two passes met the joint tolerance on all 547 contact steps (worst $3.6\cdot10^{-10}$,
 `multirate-B/pss2`).
 
+**Amended by ADR-0006 (2026-12-23).** From M4 on, the sub-steps of a loud string carry the force
+of its stretching, and then no superposition gives the state at the solved $\hat v^*$: the key's
+sub-steps are run again at it, two runs being the least, and the last run is the step (ADR-0006
+2.7). A string too soft for that force (ADR-0006 2.8) steps as written here.
+
 ### 6.6 Idle path
 
 **Amended 2026-12-23 by ADR-0016 (not built yet).** An engaged dashpot then changes the map
@@ -1131,6 +1137,11 @@ estimate), so idle sub-stepped keys cost no more than host-rate ones.
   it. The "can close" predicate adds $\sum_t|\text{coeff}_t|W_t\sqrt{Tc/2}\,|\psi_d\hat v|$:
   an engaged dashpot feeds the modes at most $Tc(\psi_d\hat v)^2/4$ per host step.
 
+**Amended by ADR-0006 (2026-12-23).** With the force of stretching, energy passes between a
+string's modes and between its two directions, so the "can close" predicate takes the energy of
+the whole string, both directions and the stretch together. The ringing string of a sub-stepped
+key holds the force over the host step, with weights of its own (ADR-0006 2.7 and 2.9).
+
 ### 6.7 Selection rule
 
 Offline, per key and supported host rate (44.1, 48, 88.2 and 96 kHz), a table of $e(K)$: the
@@ -1162,6 +1173,11 @@ Measured (`verify-multirate/v6, v6b`, table unison, ff):
 
 Proposal (Q8): $e_\text{tol}$ = 1 dB, $K_\text{max}$ = 8. At 1 dB, C4 at 48 kHz (0.78 dB at
 $K = 1$) counts as resolved, as PROGRESS calls it.
+
+**Amended by ADR-0006 (2026-12-23).** The rule stands; its table is made anew with M4's strings
+and with the corrected weights at the hammer's port. At 48 kHz and 1 dB, read in the force on
+the bridge, it then sub-steps 32 keys, $\sum K$ = 71; read in the same way, M3's strings ask for
+37 keys and 92 (ADR-0006 7).
 
 ### 6.8 Interactions
 
@@ -1710,6 +1726,9 @@ approving this ADR.
      the M2 board, `review/numbers/t9_abs`), so margins of only 2-14 dB over the 20 dB
      threshold (about 2 dB on the plate stand-in, at velocities 112 and 127) and 4-9 dB over
      the 30 dB one (11 dB on the M2 board).
+   - Amended 2026-12-23 (minor, approved under the owner's permission of that day): 20 dB for
+     partial 2 as well. The 30 dB came from a faster damper than the one of B8-B10; measured
+     23.9 dB.
 
 5. **Two-axis bridge model (decision 4).**
    - Proposal: the horizontal degree of freedom couples by rocking through the board modes
@@ -1879,7 +1898,7 @@ everything not listed there.
 | 1 | As proposed: strings sleep at absolute rest (3.3); ADR-0001 §8 item 1 is amended (1.4) |
 | 2 | As proposed: (a) the strict gate is the default; (b) `sleep_tolerance_db`, off, for experiments once an error measure is designed; (c) the piano budgets are revised after step A8 measures the assembled piano, and until then the piano part of T19 reports against them and gates regressions |
 | 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6). Decision (2026-12-06, your answer): physical dampers on every damped key whatever they cost, for accuracy and flexibility, with no idealized assumption; the per-mode loss and the per-register mix are withdrawn, and the work goes into making the dashpot faster. DESIGN.md L213-216, L461 and T9 (question 4) amended. Amended 2026-12-23 by ADR-0016 (your answer): the dashpot acts on its string's modes only and leaves the bridge's matrix alone |
-| 4 | As proposed, after an explanation: T9's damped half becomes "with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's" (amends DESIGN.md L568); the thresholds are re-measured with the damper of Q3 at step A7 |
+| 4 | As proposed, after an explanation: T9's damped half becomes "with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's" (amends DESIGN.md L568); the thresholds are re-measured with the damper of Q3 at step A7 (done, and partial 2's amended: question 4's note of 2026-12-23) |
 | 5 | As proposed: the rocking model, detune 0.0, signed hammer tilt |
 | 6 | As proposed: (a)-(e), every value a parameter. Decision (2026-12-06, your answer): the board's full modal set up to the top of the audio band replaces the high-band elements and the FDN (built in A1, I6 and their wiring), for accuracy, with no statistical stand-in; the design and its cost go into ADR-0003, and DESIGN.md's soundboard text says so |
 | 7 | As proposed: deferred to M10 |
