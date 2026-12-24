@@ -11,8 +11,7 @@ playback: every sound is computed from physical parameters.
   soundboard, with no delay between them.
 - **Modeler.** You give it strings, skins, plates and tubes, not recordings.
 
-The project was called pm-engine until December 2026. In the code, `pm` still stands for
-physical modeling.
+Where to read on:
 
 - Design and decisions: [docs/DESIGN.md](docs/DESIGN.md), [docs/adr/](docs/adr/)
 - Status, test numbers and renders to listen to: [docs/PROGRESS.md](docs/PROGRESS.md)
@@ -175,13 +174,13 @@ listen for and what was measured.
 
 ## License
 
-Copyright (C) 2026 the pm-engine contributors.
+Copyright (C) 2026 the BDSM contributors.
 
-pm-engine is free software: you can redistribute it and/or modify it under the terms of the
+BDSM is free software: you can redistribute it and/or modify it under the terms of the
 GNU Affero General Public License as published by the Free Software Foundation, either
-version 3 of the License, or (at your option) any later version (SPDX
-`AGPL-3.0-or-later`). It is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+version 3 of the License, or (at your option) any later version (SPDX `AGPL-3.0-or-
+later`). It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
 PURPOSE. See [LICENSE](LICENSE) for the full text.
 
 The plugins link JUCE 9.0.6, which they use under its AGPLv3 option.
