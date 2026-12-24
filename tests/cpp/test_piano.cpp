@@ -191,10 +191,14 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
     CHECK(spec->board.bridges.key_length_m[k] == ks.strings[0].length_m);
     CHECK(spec->board.bridges.key_strings[k] == ks.unison);
   }
-  if (fs == 48000.0) CHECK(substepped == 31);  // it was 48 on ADR-0002 6.7's board and strings
+  if (fs == 48000.0) CHECK(substepped == 36);  // it was 48 on ADR-0002 6.7's board and strings
   // Above the board's modes the piano and a key by itself have the same elements (ADR-0002 5.3).
-  CHECK(spec->high_band_rules.resistance_scale == pm::kStandinHighBandScale);
-  CHECK(pm::default_bridge_key(60, fs).high_band_rules.resistance_scale == pm::kStandinHighBandScale);
+  const pm::BridgeKeySpec alone = pm::default_bridge_key(60, fs);
+  for (const pm::HighBandRules& rules : {spec->high_band_rules, alone.high_band_rules}) {
+    CHECK(rules.resistance_scale == pm::kStandinHighBandScale);
+    CHECK(rules.middle_scale == pm::kStandinMiddleScale);
+    CHECK((rules.middle_first_note == 48 && rules.middle_last_note == 83));  // C3 to B5
+  }
 }
 
 // Claim: whatever data the placeholders hold, the whole default piano can be built at the sample rates in
@@ -278,9 +282,9 @@ TEST_CASE("a key given another count of strings takes that count's detunes", "[p
 }
 
 // Claim: every unison is a little different, and none moves its key's pitch (unison_table.hpp). Method: the
-// 88 rows read one by one: a triple's offsets add up to 0, rounded; its outermost lie 0.5 to 2.7 cents apart,
-// 1.5 on average, a pair's 0.5 to 2.7; the steel differs by 1.5% rms and nowhere by more than 5%; no two keys
-// have the same offsets.
+// 88 rows read one by one: a triple's offsets add up to 0, rounded; its outermost lie 0.4 to 2.7 cents apart,
+// kUnisonDetuningCents on average (to the 0.005 it is rounded to), a pair's 0.5 to 2.7; the steel differs by
+// 1.5% rms and nowhere by more than 5%; no two keys have the same offsets.
 TEST_CASE("the strings of a unison are all a little different", "[piano][A5]") {
   double apart = 0.0, square = 0.0;
   for (int note = 21; note <= 108; ++note) {
@@ -288,7 +292,7 @@ TEST_CASE("the strings of a unison are all a little different", "[piano][A5]") {
     INFO("note " << note);
     CHECK(std::fabs(r.triple_cents[0] + r.triple_cents[1] + r.triple_cents[2]) < 0.0101);
     const auto [low, high] = std::minmax_element(r.triple_cents, r.triple_cents + 3);
-    CHECK(*high - *low > 0.5);
+    CHECK(*high - *low > 0.4);
     CHECK(*high - *low < 2.7);
     CHECK(std::fabs(r.pair_cents) > 0.25);
     CHECK(std::fabs(r.pair_cents) < 1.35);
@@ -300,7 +304,7 @@ TEST_CASE("the strings of a unison are all a little different", "[piano][A5]") {
     for (int other = 21; other < note; ++other)
       CHECK_FALSE(std::equal(r.triple_cents, r.triple_cents + 3, pm::unison_row(other).triple_cents));
   }
-  CHECK(std::fabs(apart - 1.5) < 0.05);
+  CHECK(std::fabs(apart - pm::kUnisonDetuningCents) < 0.005);
   CHECK(std::fabs(std::sqrt(square) - 0.015) < 0.002);
 }
 

@@ -136,8 +136,8 @@ def test_the_loss_law_is_adr_0006s(constants: tuple[float, float, float, float] 
     for note in range(21, 109):
         s = pmcore.default_piano_key(note, FS).strings[0]
         assert s.loss_law
-        assert (s.loss_q, s.loss_bending, s.loss_winding) == (2.0e4, 3.0e-4, 5.0e-5)
-        assert s.loss_ends_m_n == 1.0e-8
+        assert (s.loss_q, s.loss_bending, s.loss_winding) == (2.0e4, 1.5e-4, 5.0e-6)
+        assert s.loss_ends_m_n == 6.0e-9
         if constants is not None:
             s.loss_q, s.loss_bending, s.loss_winding, s.loss_ends_m_n = constants
         n = np.arange(1, s.mode_count(FS) + 1)
@@ -179,10 +179,10 @@ def decay_on_a_support(s, n: int, stiffness_n_m: float, loss_factor: float) -> f
 @pytest.mark.parametrize("note", [21, 60, 84, 108])
 def test_the_ends_take_what_a_lossy_support_takes(note: int) -> None:
     """The law's term for the ends, omega e (T / L) (1 + B n^2), is what the exact stiff string
-    loses on a support of 5 million N/m with a loss factor of 5%, whose e is 1e-8 m/N: within 1% for
+    loses on a support of 5 million N/m with a loss factor of 3%, whose e is 6e-9 m/N: within 1% for
     the first ten partials. (The term is of first order in T / (L k), 0.3% at C8.)"""
     s = pmcore.default_piano_key(note, FS).strings[0]
-    stiffness, loss_factor = 5.0e6, 0.05
+    stiffness, loss_factor = 5.0e6, 0.03
     assert s.loss_ends_m_n == pytest.approx(loss_factor / stiffness, rel=1e-12)
     for n in range(1, min(10, s.mode_count(FS)) + 1):
         held = pmcore.default_piano_key(note, FS).strings[0]

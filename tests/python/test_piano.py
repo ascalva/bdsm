@@ -479,7 +479,7 @@ def test_a_loss_that_nothing_reads_is_refused() -> None:
 
 
 def test_the_unisons_can_be_opened_and_closed() -> None:
-    """unison_detuning_cents scales every key's offsets, 1.5 being the table's own: 3 opens the
+    """unison_detuning_cents scales every key's offsets, 1.39 being the table's own: 2.78 opens the
     unisons to twice that, 0 tunes a key's strings to one first partial. A key's own detune_cents is
     taken as it stands."""
 
@@ -492,8 +492,8 @@ def test_the_unisons_can_be_opened_and_closed() -> None:
 
     table = [k.key.detune_cents for k in pmcore.default_piano_spec(float(FS)).keys]
     table[62 - 21] = [-1.0, 1.0, 0.5]
-    assert detunes(1.5) == table
-    for i, (wide, closed, one) in enumerate(zip(detunes(3.0), detunes(0.0), table, strict=True)):
+    assert detunes(1.39) == table
+    for i, (wide, closed, one) in enumerate(zip(detunes(2.78), detunes(0.0), table, strict=True)):
         if 21 + i != 62:
             assert wide == [2.0 * c for c in one] and closed == [0.0, 0.0, 0.0]
         else:

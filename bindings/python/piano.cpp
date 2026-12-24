@@ -423,7 +423,10 @@ void bind_specs(py::module_& m) {
   py::class_<pm::HighBandRules>(m, "HighBandRules")
       .def_readwrite("crossover_hz", &pm::HighBandRules::crossover_hz)
       .def_readwrite("mass_sizing_hz", &pm::HighBandRules::mass_sizing_hz)
-      .def_readwrite("resistance_scale", &pm::HighBandRules::resistance_scale);
+      .def_readwrite("resistance_scale", &pm::HighBandRules::resistance_scale)
+      .def_readwrite("middle_scale", &pm::HighBandRules::middle_scale)
+      .def_readwrite("middle_first_note", &pm::HighBandRules::middle_first_note)
+      .def_readwrite("middle_last_note", &pm::HighBandRules::middle_last_note);
   py::class_<pm::HighBandCalibration>(m, "HighBandCalibration")
       .def_readwrite("band_octaves", &pm::HighBandCalibration::band_octaves)
       .def_readwrite("level_scale", &pm::HighBandCalibration::level_scale);

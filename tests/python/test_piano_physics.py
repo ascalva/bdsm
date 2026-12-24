@@ -212,12 +212,11 @@ def chord_swing(even_offsets: bool = False, even_steel: bool = False) -> F.Swing
 
 def test_the_partials_of_a_loud_chord_do_not_beat_together() -> None:
     """Every unison has offsets and steel of its own (unison_table.hpp), so each partial beats by
-    itself, by 5.0 dB rms, and all together by 0.9: about what 32 partials that know nothing of
-    one another have in common (5.0 / sqrt(32) is 0.9). With the same unison on every key, as it was
+    itself, by 5.0 dB rms, and all together by 0.6: no more than 34 partials that know nothing of
+    one another have in common (5.0 / sqrt(34) is 0.9). With the same unison on every key, as it was
     until 2026-12-23, their dips come together at the same products of frequency and time and sweep
-    down through the sound like a flanger's: 5.3 dB. Both parts of the table work: with its offsets
-    alone it is 1.4 dB, with its steel alone 1.4 too, so the bound of 1.2 notices if either is
-    gone."""
+    down through the sound like a flanger's: 5.5 dB. Both parts of the table work: with its offsets
+    alone it is 1.6 dB, with its steel alone 1.4, so the bound of 1.2 notices if either is gone."""
     both = chord_swing()
     assert both.common_db < 1.2 and both.own_db > 2.5, both
     even = chord_swing(even_offsets=True, even_steel=True)
@@ -261,7 +260,7 @@ def test_no_partial_rings_on_under_its_damper() -> None:
     A damper lies at about an eighth of its string, where the 8th partial has a node: that partial
     turns the string about the middle of the felt and hardly lifts it. So it matters that the
     engine's one dashpot takes each partial's root mean square over the felt. With the average
-    instead, as it was until 2026-12-23, a partial would ring for more than 10 s on 21 keys."""
+    instead, as it was until 2026-12-23, a partial would ring for more than 10 s on 25 keys."""
     spec = pmcore.default_piano_spec(float(FS))
     ring, felt, average = [], [], []
     for note in range(21, 90):
@@ -325,8 +324,8 @@ def t9_run(cls: Any, velocity: int, hold: bool) -> t9.T9Run:
 @pytest.mark.parametrize("cls", [pmcore.PianoF, pmcore.PianoD], ids=["float", "double"])
 @pytest.mark.parametrize("velocity", [112, 127])
 def test_t9_sympathetic_resonance(cls: Any, velocity: int) -> None:
-    """T9. Held, C3's strings take up energy to 11.2 dB below C4's own (the bound: 40). Damped, they
-    hold 26.4 dB less than held, and their partial 2, C4's fundamental, 25.0 dB less (at least 20
+    """T9. Held, C3's strings take up energy to 11.1 dB below C4's own (the bound: 40). Damped, they
+    hold 26.5 dB less than held, and their partial 2, C4's fundamental, 25.0 dB less (at least 20
     for both; measured on 2026-12-23). Partial 2 was asked for 30 dB until that day, a number found
     with a damper that stops C3 in 0.1 s; the table's takes 0.26 s (ADR-0002, question 4)."""
     held_run, damped_run = t9_run(cls, velocity, True), t9_run(cls, velocity, False)
