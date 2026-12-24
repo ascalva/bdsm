@@ -674,7 +674,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### The Steinway B's strings: the piano gets a real grand's strings, key by key — on `m3/model-b-strings` (PR #«NN»)
+### The Steinway B's strings: the piano gets a real grand's strings, key by key — on `m3/model-b-strings` (PR #60)
 
 Your decision of 2026-12-23: the strings of two real grands, a Steinway B's first. A concert grand's come with a soundboard of
 its own (ADR-0010). Two commits: the strings and hammers as a table with one row per key and the values of before, bit for
