@@ -20,6 +20,10 @@
 # macOS one more pass has the real-time pool, though its caller is no real-time thread: so the workers'
 # class, their private workgroup and pluginval's prepares and releases meet once in CI.
 #
+# Every worker must have joined a quarter of the blocks at least. In CI's first runs they joined 59 to
+# 99% of them, the least on macOS: a quarter leaves room for a busy runner, and finds a pool whose workers
+# mostly stay away.
+#
 # Exit status: 0 if every run passed, 1 if one failed, 2 for a bad argument.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
@@ -48,7 +52,8 @@ one() {
     tail -60 "$folder/validator.log"
     failed="$failed $name-$mode"
   fi
-  python3 scripts/check_pool_report.py "$folder" --expect "$format=$mode" || failed="$failed $name-$mode-threads"
+  python3 scripts/check_pool_report.py "$folder" --expect "$format=$mode" --together 0.25 ||
+    failed="$failed $name-$mode-threads"
 }
 
 while [ $# -ge 2 ]; do
