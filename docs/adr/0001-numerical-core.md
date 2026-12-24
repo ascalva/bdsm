@@ -121,7 +121,7 @@ $P_\text{max} = 4$ passes" (ADR-0002 6.10 quotes it as amended): a contact first
 to close at the last solve still runs, and the host is solved once more for all keys so
 found; a key first found closable at that extra solve adds one more.
 
-**Amended 2026-12-23 by ADR-0016 (not built yet).** At a port of a sub-stepped component the
+**Amended 2026-12-23 by ADR-0016 (built in M3).** At a port of a sub-stepped component the
 constraint mode's lever may differ from small step to small step; its mean over the host
 step stays $\psi_i$. A soft contact that lies far enough from the boundary its component
 hangs on is solved once, before the host, with its own component and the junctions that sit
@@ -538,7 +538,7 @@ control rate when tensions change ($H^3 = 4096$ multiply-adds for 16 segments), 
 automation never recompiles. $\mathcal M Y_H$ is symmetric (push-through identity), so all
 derived admittances stay symmetric.
 
-**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (not built yet).** $\mathcal M$
+**Amended 2026-12-23 by ADR-0013, ADR-0014 and ADR-0016 (the last built in M3).** $\mathcal M$
 belongs to the plan. Neither tensions nor dampers change it while the plan runs.
 
 **Energy across the attachment.** The host gains $-T w_s \bar R_s \bar f_h$ and the

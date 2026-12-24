@@ -139,6 +139,10 @@ struct StringKeySpec {
   /// variables (a test of the scheme); the selection table gives K per key (substep_count).
   /// At most SubstepGroup::kMaxSubsteps, and only with attach_to_board.
   int substeps = 0;
+  /// The strings carry the added partial (ADR-0016; cb_string.hpp), so that hammers and dampers touch them
+  /// without the bridge. false builds them without it, and every touch is then solved together with the
+  /// bridge, as a touch close to the bridge always is: for the tests of that step, and to compare the two.
+  bool added_partial = true;
   /// A damper on the key's strings (ADR-0002 Q3; dampers.hpp). With damper.has_damper every
   /// string gets a third interior port, the felt (configure_damper with the spec's position, width
   /// and T60: span weights, the warping compensation at the strings' step, the dashpot at c_full =
@@ -247,7 +251,7 @@ class StringKey {
     std::size_t b = ModalBank<T>::required_bytes(1, 1) * 2;
     for (int i = 0; i < spec.unison; ++i)
       for (int pol = 0; pol < 2; ++pol)
-        b += CBString<T>::required_bytes(string_mode_count(polarized(spec, i, pol), spec.fs), interior(spec));
+        b += CBString<T>::required_bytes(bank_modes(spec, i, pol), interior(spec));
     b += Cluster<T>::required_bytes(capacity(spec));
     const int damped_modes = spec.damper.has_damper ? total_modes(spec) : 0;
     if (spec.substeps > 0)
@@ -313,7 +317,7 @@ class StringKey {
       for (int pol = 0; pol < 2; ++pol) {
         const StringPhysics sp = polarized(spec, i, pol);
         CBString<T>& str = strings_[2 * i + pol];
-        if (Status s = str.init(arena, string_mode_count(sp, fs), pi, fs_fast); s != Status::ok) return s;
+        if (Status s = str.init(arena, bank_modes(spec, i, pol), pi, fs_fast); s != Status::ok) return s;
         const std::span<const double> places(pos, static_cast<std::size_t>(pi));
         if (Status s = configure_cb_string(str, sp, places, fs); s != Status::ok) return s;
         if (spec.hammer.width_m > 0.0)
@@ -540,10 +544,12 @@ class StringKey {
     return cluster_.newton_iterations() + (spec_.substeps > 0 ? fast_.newton_iterations() : 0);
   }
   [[nodiscard]] double max_balance_error() const noexcept { return max_balance_error_; }
-  /// Modes per polarization of unison string i; 0 when i is outside [0, spec().unison) or
-  /// the key is not ready().
+  /// Partials per polarization of unison string i (the added one, which nobody hears, is not counted); 0 when
+  /// i is outside [0, spec().unison) or the key is not ready().
   [[nodiscard]] int string_modes(int i) const noexcept {
-    return (ready_ && in_unison(i)) ? strings_[2 * i].bank().modes() : 0;
+    if (!ready_ || !in_unison(i)) return 0;
+    const CBString<T>& s = strings_[2 * i];
+    return s.bank().modes() - (s.added_steps() > 0 ? 1 : 0);
   }
   /// Precondition: 0 <= unison_index < spec().unison, polarization 0 (vertical) or 1.
   [[nodiscard]] const CBString<T>& string(int unison_index, int polarization) const noexcept {
@@ -596,6 +602,11 @@ class StringKey {
     const StringPhysics sp = tuned(spec, i);
     return pol == 1 ? string_detuned(sp, spec.polarization_detune_cents) : sp;
   }
+  /// The modes of its bank: the partials below the limits and, with spec.added_partial, the added one.
+  static int bank_modes(const StringKeySpec& spec, int i, int pol) noexcept {
+    const StringPhysics sp = polarized(spec, i, pol);
+    return spec.added_partial ? string_bank_modes(sp, spec.fs) : string_mode_count(sp, spec.fs);
+  }
 
  private:
   friend struct ClusterTestAccess;
@@ -641,7 +652,7 @@ class StringKey {
   static int total_modes(const StringKeySpec& spec) noexcept {
     int n = 0;
     for (int i = 0; i < spec.unison; ++i)
-      for (int pol = 0; pol < 2; ++pol) n += string_mode_count(polarized(spec, i, pol), spec.fs);
+      for (int pol = 0; pol < 2; ++pol) n += bank_modes(spec, i, pol);
     return n;
   }
 

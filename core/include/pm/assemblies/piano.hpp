@@ -645,7 +645,7 @@ class Piano {
       std::size_t string_bytes = 0;
       for (int i = 0; i < ks.unison; ++i)
         for (int pol = 0; pol < kPolarizations; ++pol) {
-          const int n = piano_string_modes(strings.at(k, i, pol), spec.fs);
+          const int n = piano_bank_modes(strings.at(k, i, pol), spec.fs);
           modes += n;
           string_bytes += CBString<T>::required_bytes(n, ports.count);
         }
@@ -819,7 +819,7 @@ class Piano {
     if (pm::invalid_field(row) != nullptr) return Status::invalid_argument;
     const StringKeySpec& ks = spec_.keys[k].key;
     const PianoStringPorts ports = PianoStringPorts::of(spec_.pickups, ks.damper.has_damper);
-    const int modes = piano_string_modes(row, spec_.fs);
+    const int modes = piano_bank_modes(row, spec_.fs);
     CBString<T>& str = strings_[keys_[k].string[i][pol]];
     const Status s = ks.substeps > 0 ? str.init(arena, modes, ports.count, ks.substeps * spec_.fs)
                                      : str.init(layout_, modes, ports.count, spec_.fs);

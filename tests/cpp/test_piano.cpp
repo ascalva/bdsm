@@ -191,7 +191,7 @@ TEST_CASE("the default piano is a valid spec with the tables' keys", "[piano][A5
     CHECK(spec->board.bridges.key_length_m[k] == ks.strings[0].length_m);
     CHECK(spec->board.bridges.key_strings[k] == ks.unison);
   }
-  if (fs == 48000.0) CHECK(substepped == 41);  // it was 48 on ADR-0002 6.7's board and strings
+  if (fs == 48000.0) CHECK(substepped == 42);  // it was 48 on ADR-0002 6.7's board and strings
   // Above the board's modes the piano and a key by itself have the same elements (ADR-0002 5.3).
   const pm::BridgeKeySpec alone = pm::default_bridge_key(60, fs);
   for (const pm::HighBandRules& rules : {spec->high_band_rules, alone.high_band_rules}) {
@@ -334,8 +334,8 @@ TEMPLATE_TEST_CASE("a string built from its table row is the formulas' string, b
         const pm::PianoString& row = table.at(k, i, pol);
         REQUIRE(pm::invalid_field(row) == nullptr);
         const pm::StringPhysics sp = pm::StringKey<T>::polarized(ks, i, pol);
-        const int modes = pm::piano_string_modes(row, kFs);
-        REQUIRE(modes == pm::string_mode_count(sp, kFs));
+        const int modes = pm::piano_bank_modes(row, kFs);
+        REQUIRE(modes == pm::string_bank_modes(sp, kFs));
         pm::HeapArena arena(2 * pm::CBString<T>::required_bytes(modes, ports.count));
         pm::CBString<T> a;
         pm::CBString<T> b;
@@ -394,7 +394,10 @@ TEST_CASE("a string without limits of its own has the partials a piano can keep,
   const pm::StringPhysics sp = pm::StringKey<double>::polarized(key, 0, 0);
   for (const double fs : {48000.0, 96000.0, pm::PianoStringTable::kMaxFsHz})
     CHECK(pm::piano_string_modes(row, fs) == pm::string_mode_count(sp, fs));
-  CHECK(row.freq_hz.back() < 0.45 * pm::PianoStringTable::kMaxFsHz);
+  // Its last partial is the first that no piano keeps, for the added one's sake.
+  const double limit = 0.45 * pm::PianoStringTable::kMaxFsHz;
+  CHECK(row.freq_hz[row.freq_hz.size() - 2] < limit);
+  CHECK(row.freq_hz.back() >= limit);
 }
 
 // Claim: a row that is no string is refused, by name, before it reaches a bank. Method: one fault at a time
