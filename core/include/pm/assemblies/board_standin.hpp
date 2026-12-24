@@ -81,11 +81,13 @@ inline constexpr int kBoardKeys = kBoardHighestNote - kBoardLowestNote + 1;
 /// gives way less up there than an endless smooth plate: its own stiffness and mass and the ribs hold it.
 /// Held against two recorded grands (a Steinway B, University of Iowa Musical Instrument Samples; a Yamaha
 /// C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0), medians over the partials of loud notes from A0
-/// to B2 that stand out of both recordings' noise: from 1.6 to 3.2 kHz ours fall by 8.2 dB/s, with the
-/// plate's own by 10.8, the Steinway's by 8.5, the Yamaha's by 7.0; from 3.2 to 5 kHz by 12.1, 14.6, 13.3
-/// and 8.4 (measured 2026-12-23, one key at a time). From C6 up too few partials last long enough to tell the
-/// factors apart. It stands in for what this board leaves out, so it goes when the full board comes, whose
-/// modes carry the bridge themselves (ADR-0004).
+/// to B2 that stand out of both recordings' noise: from 1.6 to 3.2 kHz ours fall by 6.4 dB/s, with the
+/// plate's own by 7.2, the Steinway's by 8.5, the Yamaha's by 7.0; from 3.2 to 5 kHz by 12.2, 13.9, 13.3 and
+/// 8.4 (measured 2026-12-24, one key at a time). The factor matters less there since the wound strings have
+/// their bare ends, which pull less on the bridge: the falling levels of all bands together lie 2.5 dB (rms)
+/// outside the range of the two recordings, with the plate's own 3.5. From C6 up too few partials last long
+/// enough to tell the factors apart. It stands in for what this board leaves out, so it goes when the full
+/// board comes, whose modes carry the bridge themselves (ADR-0004).
 inline constexpr double kStandinHighBandScale = 3.0;
 
 /// What the segments of C3 to B5 have of kStandinHighBandScale: half, so one and a half times the smooth

@@ -226,10 +226,13 @@ class StringKey {
       for (int pol = 0; pol < 2; ++pol) {
         const StringPhysics sp = polarized(spec, i, pol);
         if (!string_physics_valid(sp) || string_mode_count(sp, spec.fs) < 1) return "strings";
+        // Everything that touches the string does so where it is wound (string_modes.hpp's rod), or inside
+        // it.
         const double h = 0.5 * hs.width_m / sp.length_m;  // the hammer's span (set_span_port)
-        if (!(hs.strike_position - h > 0.0) || !(hs.strike_position + h < 1.0)) return "hammer.width_m";
+        if (!string_span_wound(sp, hs.strike_position, h)) return "hammer.width_m";
         const double hd = 0.5 * ds.width_m / sp.length_m;  // the felt's span (configure_damper)
-        if (ds.has_damper && (!(ds.position - hd > 0.0) || !(ds.position + hd < 1.0))) return "damper";
+        if (ds.has_damper && !string_span_wound(sp, ds.position, hd)) return "damper";
+        if (!string_span_wound(sp, spec.pickup_position, 0.0)) return "pickup_position";
       }
     }
     if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)

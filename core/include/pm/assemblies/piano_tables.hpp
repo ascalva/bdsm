@@ -22,17 +22,17 @@
 //   mu_w = rho_c (pi^2 / 4) w (d + w)                                                  [kg/m]
 //
 // (one turn is pi (d + w) long, and there are 1 / w turns to a metre). With the steel's own rho pi d^2 / 4
-// that is the string's mass per length mu, and the tension is the one that brings its first partial,
-// f1 = f0 sqrt(1 + B), to the key's pitch: T = mu (2 L f1)^2 less the wire's own stiffness
-// (string_tension_for_f1). A tuner does the same. The partials above f1 are stretched by the inharmonicity B;
-// tuning by another partial is an M4 option (DESIGN.md "Tuning").
+// that is the string's mass per length mu, and the tension is the one that brings its first partial to the
+// key's pitch (string_tension_for_f1): on a plain string, whose partials follow f0 sqrt(1 + B n^2), T = mu (2
+// L f1)^2 less the wire's own stiffness. A tuner does the same. The partials above f1 are stretched by the
+// inharmonicity B; tuning by another partial is an M4 option (DESIGN.md "Tuning").
 //
-// A wound string is stiffer than its core alone: the copper stops some 20 mm before each end, and a bare end
-// bends less easily than the heavy string beyond it. On a Steinway B that makes B up to 1.9 times what the
-// formula gives for the core. Until the engine has the law of a string with bare ends, the core has the
-// Young's modulus that gives the measured B. That puts the low partials where they belong. The high ones it
-// puts a little too low, the 40th by up to 13 cents, and they pull too hard on the bridge: from A0 to C2 a
-// middling blow is 2 to 3 dB too loud between 1 and 2 kHz for it (by the prototype of ADR-0006's law).
+// The copper stops some 20 mm before each end, and where it lies it stiffens the core. A row has both, the
+// share of the length that is bare at either end and by how much the copper stiffens, and a wound string is
+// solved with them as a rod in three parts (string_modes.hpp). Its low partials are stretched 1.3 to 2.1
+// times as much as the core's stiffness alone would stretch them, its high ones less than those promise, and
+// these pull less on the bridge: on A0 the 20th by 2 dB, the 40th by 5, the 60th by 8. Wound from pin to pin,
+// the B's bass would be 2 to 3 dB too loud between 1 and 2 kHz after a middling blow.
 //
 // The sounding key
 // ----------------

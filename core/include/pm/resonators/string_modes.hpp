@@ -1,30 +1,35 @@
 #pragma once
 // -- Resonators / String modes: a stiff string's partials, losses and constants from its physics ------------
 // OBJECT:    the stiff string with hinged ends, from its physical inputs (StringPhysics: length, core
-//            diameter and density, Young's modulus, tension, winding mass, what it loses energy to) to
-//            numbers: its partials f_n, decay rates sigma_n, mode count at a sample rate and tuning
-//            helpers (string_modes.cpp computes them); and the functions that write a string into a
-//            ModalBank or a CBString (modes, point weights, the beta weights, M_bb, K_bb, psi), put a
-//            port over a span, and compensate a loss port for the bilinear rule's warping.
-// INVARIANT: f_n = n f0 sqrt(1 + B n^2) as written (in double, to rounding); string_mode_count keeps
-//            exactly the n >= 1 with f_n < min(max_freq_hz, 0.45 fs), at most max_modes; the tuning
-//            helpers invert the formulas (f_1 on its target to 1e-13 relative; a detune within 1e-9
-//            cent, K unchanged); configure_string_modes and configure_cb_string write nothing unless
-//            every mode designs; the Craig-Bampton constants are ADR-0001 3.1's expressions, exactly.
+//            diameter and density, Young's modulus, tension, winding mass, how much of its ends the winding
+//            leaves bare, what it loses energy to) to numbers: its partials (StringPartial: f_n, sigma_n,
+//            mass, pull on the bridge, shape), mode count at a sample rate and tuning helpers
+//            (string_modes.cpp computes them); and the functions that write a string into a ModalBank or a
+//            CBString (modes, point weights, the beta weights, M_bb, K_bb, psi), put a port over a span, and
+//            compensate a loss port for the bilinear rule's warping.
+// INVARIANT: f_n = n f0 sqrt(1 + B n^2) as written (in double, to rounding), or with StringPhysics::rod the
+//            partials of ADR-0006's rod, to 1e-9 cent, and never the one where the other was asked for;
+//            string_mode_count keeps exactly the n >= 1 with f_n < min(max_freq_hz, 0.45 fs), at most
+//            max_modes; the tuning helpers invert the formulas (f_1 on its target to 1e-13 relative; a
+//            detune within 1e-9 cent, K unchanged); configure_string_modes and configure_cb_string write
+//            nothing unless every mode designs; the Craig-Bampton constants are ADR-0001 3.1's expressions,
+//            exactly (a rod's, ADR-0006's).
 // ENFORCED:  test: test_string_key.cpp's "stiff-string tuning helpers put the first partial exactly where
 //            asked", "string_mode_count keeps no mode when the fundamental does not fit", "all 88 keys
 //            build at 22.05, 44.1, 48 and 96 kHz with every mode below the limit", "every default key's
-//            isolated first partial is equal-tempered, A4 = 440 Hz"; test_cluster.cpp's "Craig-Bampton
-//            boundary constants are passive and match the residual mass" (M_bb and K_bb compared ==) and
-//            "Craig-Bampton coupling G matches the analytic constraint-mode series" (the beta weights'
-//            signs and psi: its mutants fail it); test_dampers_review_r1.cpp's "Dampers review: the
-//            felt's span weights, psi and c against their definitions"; test_dampers.cpp's "the table
-//            keys' damped decay against the exact complex eigenvalues" (warp_compensate_port); the
-//            all-or-nothing writes by construction (a check pass designs every mode before the write
-//            pass), with no test of their own.
-// SEE:       DESIGN.md "Piano assembly" (Strings); ADR-0001 3.1 (the reduced model); cb_string.hpp (the
-//            component these fill); mode_design.hpp (each mode's coefficients); dampers.hpp (the damper
-//            ports: configure_damper); piano_tables.hpp (the key tables built on the tuning helpers).
+//            isolated first partial is equal-tempered, A4 = 440 Hz"; test_string_rod.cpp and
+//            test_bare_ends.py (the rod, the latter against a solution by another method, T6);
+//            test_cluster.cpp's "Craig-Bampton boundary constants are passive and match the residual mass"
+//            (M_bb and K_bb compared ==) and "Craig-Bampton coupling G matches the analytic constraint-mode
+//            series" (the beta weights' signs and psi: its mutants fail it); test_dampers_review_r1.cpp's
+//            "Dampers review: the felt's span weights, psi and c against their definitions";
+//            test_dampers.cpp's "the table keys' damped decay against the exact complex eigenvalues"
+//            (warp_compensate_port); the all-or-nothing writes by construction (a check pass designs every
+//            mode before the write pass), with no test of their own.
+// SEE:       DESIGN.md "Piano assembly" (Strings); ADR-0001 3.1 (the reduced model); ADR-0006 4 and its
+//            derivations, 12 (the rod) and 13 (the losses); cb_string.hpp (the component these fill);
+//            mode_design.hpp (each mode's coefficients); dampers.hpp (the damper ports: configure_damper);
+//            piano_tables.hpp (the key tables built on the tuning helpers).
 //
 // A piano string is stiff: besides its tension it resists bending, which raises each partial the more
 // the higher it is, so the partials stretch above the harmonic series (inharmonicity). With hinged ends
@@ -85,16 +90,49 @@
 // held against one piano string that was measured by itself. A winding's rubbing cannot be seen in the
 // recordings, so its share is small.
 //
+// The string as a rod. The formula treats the wire as a thread that resists bending. A rod does two things
+// more: it gives a little sideways where a force shears it, and its slices have to turn as the wave passes,
+// in a wound string with the heavy copper round them. And on a wound string the copper stops some 20 mm
+// before each pin. The bare core left there is four to thirteen times as light as the rest, and a wave runs
+// through it two to three and a half times as fast. A slow wave does not notice; for a quick one the string
+// is a little shorter than it looks, so the high partials lie higher (on a Steinway B's A0 the 40th by 22
+// cents), and they pull less on the bridge (the 40th by 5 dB), because the light end hangs almost straight
+// between the pin and the copper. With `rod` on, each partial is one root of Timoshenko's equations,
+//
+//   mu y_tt = (T y' + kGA (y' - theta))',   I_r theta_tt = EI theta'' + kGA (y' - theta),
+//
+// solved in three parts, bare core, wound core, bare core, y and theta even across the joints (ADR-0006 4.1;
+// string_modes.cpp has the solution). y is the string's motion, theta the angle that its slices turn by, and
+//
+//   kGA   what shears the core, 0.9 G pi d^2 / 4 [N], G the steel's shear modulus; the copper adds nothing
+//   I_r   how heavy the slices are to turn, per length [kg m]: mu_c d^2 / 16 of the core, and of copper wire
+//         of diameter w on it mu_w (R^2 / 2 + 3 w^2 / 32), R = (d + w) / 2
+//   EI    the bending stiffness [N m^2], E pi d^4 / 64 of the core; where the copper lies, more by the share
+//         that it stiffens the core by
+//
+// What the engine reads of a partial (StringPartial) is the same as of a sine: a frequency, a mass, a decay,
+// the pull on the bridge's end, and a shape. Where the copper lies the shape is still one sine, sin(k x +
+// phi), but no longer n half waves from pin to pin, and hammers, dampers and pickups must lie there. (What is
+// left out of it dies away within some 10 mm of the copper's end: at a hammer 150 mm on it is 1e-8 of the
+// rest or less.) The mass is the integral of mu y^2 + I_r theta^2, M_qb,n the pull on the bridge's pin over
+// omega_n^2, and M_bb = the integral of mu (x / L)^2 + I_r / L^2, over all three parts. The losses are the
+// law's above with s_n = 1 - T kappa_n / (m_n omega_n^2), kappa_n the integral of y'^2, and the ends take
+// what the partial's own pull gives them, omega_n^3 (e / 2) (the sum of the two pulls squared) / (2 m_n), the
+// pulls per omega_n^2. There is no closed formula for f_n, so B, K and f0 below are the thin wire's in every
+// case, and what asks for a frequency or a tension takes the root, about 1 us each. The piano's wound strings
+// are rods; its plain ones keep the formula until milestone 4 (as rods C4's 40th partial would lie 4 cents
+// lower and F2's 96th 8).
+//
 // The modes a bank keeps at a sample rate fs are the n >= 1 with f_n < min(max_freq_hz, 0.45 fs), up to
 // max_modes (string_mode_count): DESIGN.md's everything below 16 kHz and below 0.45 fs (the range the
 // bank's accuracy test, T1, holds to 0.1 cent and 1% of T60), capped at 96 per polarization in the bass.
 // A string whose fundamental does not fit keeps no mode and cannot be built at that fs.
 //
-// The last two lines are the Craig-Bampton constants (ADR-0001 3.1; cb_string.hpp says what each does):
-// phi_n the fixed-interface modes, each of modal mass m_n; the beta port's weights M_qb,n = the integral
-// of mu phi_n psi over the string [kg], whose signs alternate; the constraint mode's mass M_bb and static
-// stiffness K_bb (bending adds nothing to it: psi'' = 0); and psi_i = x_i / L at interior port i. A point
-// port at x_i takes the weights sin(n pi x_i) (positions are fractions of L here).
+// The formula's last two lines are the Craig-Bampton constants (ADR-0001 3.1; cb_string.hpp says what each
+// does): phi_n the fixed-interface modes, each of modal mass m_n; the beta port's weights M_qb,n = the
+// integral of mu phi_n psi over the string [kg], whose signs alternate; the constraint mode's mass M_bb and
+// static stiffness K_bb (bending adds nothing to it: psi'' = 0); and psi_i = x_i / L at interior port i. A
+// point port at x_i takes the weights sin(n pi x_i) (positions are fractions of L here).
 //
 // f_n, and the tuning helpers below, are the isolated string's: both ends rigid. On a compliant bridge
 // (the Craig-Bampton boundary) the partials move: a spring-like bridge reactance flattens them and a
@@ -146,6 +184,9 @@ namespace pm {
 // The string's physics and its closed forms (string_modes.cpp)
 // ===========================================================================================================
 
+/// The density of a winding's copper [kg/m^3]: its mass per length says with it how thick its wire is.
+inline constexpr double kWindingKgM3 = 8920.0;
+
 /// One string's physical inputs, the whole of what the closed forms read. A value type; plan time (a
 /// key's spec holds one per unison string, and string_key.hpp derives each polarization's, detuned with
 /// string_detuned: StringKey::tuned, polarized). The defaults are a C4-like plain steel string (the
@@ -156,9 +197,10 @@ struct StringPhysics {
   double density_kg_m3 = 7850.0;     ///< core material density
   double youngs_pa = 2.0e11;         ///< core Young's modulus E
   double tension_n = 700.0;          ///< T
-  double winding_mass_kg_m = 0.0;    ///< extra mass per length of a winding (0 for plain strings)
-  double b1 = 0.5;                   ///< frequency-independent loss [1/s]
-  double b2 = 1.0e-9;                ///< frequency-dependent loss [s]
+  /// Extra mass per length of a winding (0 for plain strings): one close layer of round copper wire.
+  double winding_mass_kg_m = 0.0;
+  double b1 = 0.5;     ///< frequency-independent loss [1/s]
+  double b2 = 1.0e-9;  ///< frequency-dependent loss [s]
   /// Where sigma_n comes from: false, the two numbers above; true, what the string is made of (the
   /// overview's law) with the four constants below, and b1 and b2 are not read.
   bool loss_law = false;
@@ -166,10 +208,31 @@ struct StringPhysics {
   double loss_bending = 1.5e-4;   ///< the law's delta_b, of the steel's bending
   double loss_winding = 5.0e-6;   ///< the law's delta_w, of a winding's rubbing turns (wound strings only)
   double loss_ends_m_n = 6.0e-9;  ///< the law's e [m/N], of what holds the string's ends; 0: rigid ends
+  /// How the partials are found: false, the formula f_n = n f0 sqrt(1 + B n^2); true, as a rod's (the
+  /// overview), with the four numbers below. They have no meaning to the formula, so a string that has bare
+  /// ends or a stiffening winding and is no rod is not valid.
+  bool rod = false;
+  double shear_pa = 7.9e10;       ///< the core's shear modulus G
+  double bare_near_m = 0.0;       ///< bare core before the winding begins, at x = 0, where the hammers are
+  double bare_bridge_m = 0.0;     ///< ... and after it ends, at x = L, the bridge
+  double winding_stiffens = 0.0;  ///< the share of its own EI by which the winding makes the core stiffer
   /// Modes are kept while f_n < min(max_freq_hz, 0.45 fs), up to max_modes. A string whose
   /// fundamental is not below that limit keeps no mode and cannot be built at that fs.
   double max_freq_hz = 16000.0;
   int max_modes = 96;  ///< mode cap per polarization
+};
+
+/// One partial of a string whose two ends are held, as a bank or a row of the piano's table takes it. Its
+/// shape has the amplitude 1 (of the sine, where the winding lies) and is positive next to the end x = 0.
+struct StringPartial {
+  double freq_hz = 0.0;      ///< f_n
+  double decay_per_s = 0.0;  ///< sigma_n
+  double mass_kg = 0.0;      ///< m_n
+  double boundary_kg = 0.0;  ///< M_qb,n, its pull on the bridge over omega_n^2; its sign alternates with n
+  /// The shape at the fraction x of the string: sin(wave x + phase). n pi and 0 but on a rod with bare ends,
+  /// where it holds between them (string_span_wound).
+  double wave = 0.0;
+  double phase = 0.0;  ///< ... its phase [rad]
 };
 
 /// Linear density mu [kg/m]: core plus winding.
@@ -178,20 +241,32 @@ struct StringPhysics {
 double string_mu(const StringPhysics& s) noexcept;
 /// Fundamental of the flexible string f0 [Hz].
 ///
-/// sqrt(T / mu) / (2 L): the string without its bending stiffness.
+/// sqrt(T / mu) / (2 L): the string without its bending stiffness, wound from pin to pin.
 double string_f0(const StringPhysics& s) noexcept;
-/// Inharmonicity coefficient B.
+/// Inharmonicity coefficient B of the formula.
 ///
-/// pi^3 E d^4 / (64 T L^2), dimensionless.
+/// pi^3 E d^4 / (64 T L^2), dimensionless: the core's own. A rod's partials follow no single B.
 double string_inharmonicity(const StringPhysics& s) noexcept;
 /// Bending term K = B T = pi^3 E d^4 / (64 L^2) [N]: f_1^2 = (T + K) / (mu (2L)^2).
 double string_bending_term_n(const StringPhysics& s) noexcept;
-/// Frequency of mode n (1-based) [Hz].
+/// Partial n (1-based) of the isolated string, both ends held: all that a bank needs of it. The formula's n
+/// f0 sqrt(1 + B n^2) with the mass mu L / 2 and M_qb,n = mu L (-1)^(n+1) / (n pi), or the rod's (the
+/// overview). A rod's partial that does not exist (above its cut-off, some 100 kHz on a bass string) has
+/// frequency NaN.
 ///
-/// f_n = n f0 sqrt(1 + B n^2), the isolated string's partial (both ends rigid). configure_string_modes
-/// takes it as the pole's frequency (design_resonant_mode's damped frequency).
+/// Tests: "a rod without bare ends has the closed form's partials"; test_bare_ends.py (T6: five strings with
+/// bare ends against transfer matrices, frequencies and pulls).
+StringPartial string_partial(const StringPhysics& s, int n) noexcept;
+/// Frequency of mode n (1-based) [Hz], string_partial's by itself.
+///
+/// The isolated string's partial (both ends rigid). configure_string_modes takes it as the pole's frequency
+/// (design_resonant_mode's damped frequency).
 double string_mode_freq(const StringPhysics& s, int n) noexcept;
-/// Decay rate of mode n [1/s].
+/// The bridge end's mass M_bb [kg], mu L / 3: what the string weighs to a moving bridge when it follows as a
+/// straight line. Of a rod the integral of mu (x / L)^2 + I_r / L^2, which its light end at the bridge makes
+/// 4% less on a piano's wound strings.
+double string_end_mass_kg(const StringPhysics& s) noexcept;
+/// Decay rate of mode n [1/s], string_partial's by itself.
 ///
 /// sigma_n = b1 + b2 omega_n^2, omega_n = 2 pi f_n; with loss_law on, the overview's sum over the air, the
 /// bending, the crystal defects, the winding and the ends.
@@ -212,23 +287,31 @@ int string_mode_count(const StringPhysics& s, double fs) noexcept;
 /// T = mu (2 L f0)^2 [N].
 double string_tension_for_f0(const StringPhysics& s, double f0_hz) noexcept;
 /// Tension that tunes the stiff string's first partial to f1_hz with the given geometry:
-/// T = mu (2 L f1)^2 - K. Not positive when bending alone puts f_1 at or above f1_hz.
+/// T = mu (2 L f1)^2 - K, or the rod's root. Not positive when bending alone puts f_1 at or above f1_hz.
 double string_tension_for_f1(const StringPhysics& s, double f1_hz) noexcept;
 /// Linear density that tunes the stiff string's first partial to f1_hz at its tension
-/// (sizes a bass winding): mu = (T + K) / (2 L f1)^2.
+/// (sizes a bass winding): mu = (T + K) / (2 L f1)^2. By the formula, also for a rod, whose first partial
+/// then lies some cents from f1_hz.
 double string_mu_for_f1(const StringPhysics& s, double f1_hz) noexcept;
 /// The same string retensioned so that its first partial moves by cents:
 /// T' + K = (T + K) 2^(cents / 600). B falls as 1/T; K is unchanged. 0 cents is the identity.
 ///
-/// f_1^2 is proportional to T + K, and a frequency ratio of c cents is 2^(c / 1200), 2^(c / 600) squared.
-/// Test: "stiff-string tuning helpers put the first partial exactly where asked" (within 1e-9 cent).
+/// f_1^2 is proportional to T + K, and a frequency ratio of c cents is 2^(c / 1200), 2^(c / 600) squared. A
+/// rod gets the tension of the moved partial (string_tension_for_f1). Test: "stiff-string tuning helpers put
+/// the first partial exactly where asked" (within 1e-9 cent).
 StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept;
 /// True when every field is finite (max_freq_hz may be +inf) and in its physical range:
 /// L, T, mu and max_freq_hz > 0; d, density, E, winding mass, b1 and b2 >= 0; max_modes >= 1. With loss_law
-/// on also the density and loss_q > 0 and loss_bending, loss_winding and loss_ends_m_n >= 0.
+/// on also the density and loss_q > 0 and loss_bending, loss_winding and loss_ends_m_n >= 0. A rod needs d,
+/// density, E and shear_pa > 0, winding_stiffens and both bare ends >= 0 and some winding left between them;
+/// any other string has no bare ends and nothing that stiffens it.
 ///
 /// The closed forms above do not check it; a key's builder does (string_key.hpp).
 bool string_physics_valid(const StringPhysics& s) noexcept;
+/// Whether the span [x - h, x + h] (fractions of L) lies inside the string and, on a rod, on its winding:
+/// only there is a partial's shape the one sine that StringPartial has. On other strings: 0 < x - h and x + h
+/// < 1.
+bool string_span_wound(const StringPhysics& s, double x, double h) noexcept;
 
 // ===========================================================================================================
 // Filling a bank, or a Craig-Bampton string, from the physics
@@ -240,37 +323,35 @@ bool string_physics_valid(const StringPhysics& s) noexcept;
 /// negative decay or a non-finite position) leaves the bank untouched.
 ///
 /// Mode k (k = 0 .. bank.modes() - 1) is partial n = k + 1, designed by pole matching
-/// (design_resonant_mode) at f_n and sigma_n with the modal mass mu L / 2. Also invalid_argument for more
-/// positions than the bank has ports, or a mass that is not positive. The other ports' weights are not
+/// (design_resonant_mode) at f_n and sigma_n with its modal mass, mu L / 2 by the formula; a point's weight
+/// is the partial's shape there (string_partial). Also invalid_argument for more positions than the bank has
+/// ports, a position on a rod's bare end, or a mass that is not positive. The other ports' weights are not
 /// touched; prepare() is not called (the caller's, or configure_cb_string's through the string's).
 /// Plan time.
 template <class T>
 Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
                               std::span<const double> positions) noexcept {
-  const double mu = string_mu(s);
-  const double m_n = 0.5 * mu * s.length_m;
   const int n_modes = bank.modes();
   // 1. Refuse what the bank cannot take, before anything is written.
   if (static_cast<int>(positions.size()) > bank.ports()) return Status::invalid_argument;
   for (const double x : positions)
-    if (!std::isfinite(x)) return Status::invalid_argument;
+    if (!std::isfinite(x) || (s.rod && !string_span_wound(s, x, 0.0))) return Status::invalid_argument;
   // 2. The check pass: every mode designs, or the first failure's status returns with nothing written.
   for (int k = 0; k < n_modes; ++k) {  // check pass: nothing is written until every mode designs
     ModeCoeffs c;
-    const int n = k + 1;
-    if (const Status st =
-            design_resonant_mode(string_mode_freq(s, n), string_mode_decay(s, n), m_n, bank.fs(), c);
+    const StringPartial p = string_partial(s, k + 1);
+    if (const Status st = design_resonant_mode(p.freq_hz, p.decay_per_s, p.mass_kg, bank.fs(), c);
         st != Status::ok)
       return st;
   }
   // 3. The write pass: the same designs again (they succeed now), and the point weights.
   for (int k = 0; k < n_modes; ++k) {
-    const int n = k + 1;
+    const StringPartial p = string_partial(s, k + 1);
     ModeCoeffs c;
-    (void)design_resonant_mode(string_mode_freq(s, n), string_mode_decay(s, n), m_n, bank.fs(), c);
+    (void)design_resonant_mode(p.freq_hz, p.decay_per_s, p.mass_kg, bank.fs(), c);
     bank.set_mode(k, c);
     for (std::size_t i = 0; i < positions.size(); ++i)
-      bank.set_weight(static_cast<int>(i), k, std::sin(n * std::numbers::pi * positions[i]));
+      bank.set_weight(static_cast<int>(i), k, std::sin(p.wave * positions[i] + p.phase));
   }
   return Status::ok;
 }
@@ -282,8 +363,9 @@ Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
 ///
 /// Beyond 0.3628 of the rate, which is 16 kHz at 44.1 kHz, it stays as it is there. At 44.1 kHz and above no
 /// partial of the piano lies beyond (max_freq_hz); at a lower rate the highest do. A key that is built at
-/// 8 kHz may even have one or two partials close to half the rate, and with all of the factor they would take
-/// more than the mass that the string has at its end (CBString::prepare() refuses that).
+/// 9 kHz may even have one or two partials close to half the rate, and with all of the factor they would take
+/// more than the mass that the string has at its end (CBString::prepare() refuses that, and at 8 kHz refuses
+/// some strings with bare ends as it is).
 inline double bridge_end_level(double freq_hz, double bridge_fs) noexcept {
   if (!(bridge_fs > 0.0)) return 1.0;
   const double x = std::numbers::pi * std::fmin(freq_hz / bridge_fs, 0.3628);
@@ -307,20 +389,17 @@ Status configure_cb_string(CBString<T>& str, const StringPhysics& s, std::span<c
   ModalBank<T>& bank = str.bank();
   // 1. The fixed-interface modes and the interior point weights.
   if (Status st = configure_string_modes(bank, s, positions); st != Status::ok) return st;
-  const double mu = string_mu(s);
-  const double L = s.length_m;
-  // 2. Beta's weights M_qb,n = mu L (-1)^(n+1) / (n pi), signs alternating: the sign pattern decides
-  //    how much of an interior force reaches the bridge within a step ("Craig-Bampton coupling G
+  // 2. Beta's weights M_qb,n = mu L (-1)^(n+1) / (n pi), or a rod's, signs alternating: the sign pattern
+  //    decides how much of an interior force reaches the bridge within a step ("Craig-Bampton coupling G
   //    matches the analytic constraint-mode series" fails on a pattern of one sign). Each at its level for
   //    the bridge's rate.
   for (int k = 0; k < bank.modes(); ++k) {
-    const int n = k + 1;
-    const double sign = (n % 2 == 1) ? 1.0 : -1.0;
-    const double level = bridge_end_level(string_mode_freq(s, n), bridge_fs);
-    bank.set_weight(str.beta_port(), k, mu * L * sign / (n * std::numbers::pi) * level);
+    const StringPartial p = string_partial(s, k + 1);
+    bank.set_weight(str.beta_port(), k, p.boundary_kg * bridge_end_level(p.freq_hz, bridge_fs));
   }
-  // 3. M_bb = mu L / 3, K_bb = T / L, and psi_i = x_i; then the string's prepare(), which checks them.
-  str.set_boundary(mu * L / 3.0, s.tension_n / L);
+  // 3. M_bb = mu L / 3 (or a rod's), K_bb = T / L, and psi_i = x_i; then the string's prepare(), which checks
+  //    them. A straight line has no slope that varies, so what the rod adds leaves K_bb and psi as they are.
+  str.set_boundary(string_end_mass_kg(s), s.tension_n / s.length_m);
   for (std::size_t i = 0; i < positions.size(); ++i) str.set_psi(static_cast<int>(i), positions[i]);
   return str.prepare();
 }
@@ -329,32 +408,40 @@ Status configure_cb_string(CBString<T>& str, const StringPhysics& s, std::span<c
 // Ports over a span, and the warping compensation of a loss port
 // ===========================================================================================================
 
-/// Mode shape sin(n pi x) averaged over the span [x - h, x + h] (fractions of L, h = half the
-/// span): sin(n pi x) sin(n pi h) / (n pi h), or sin(n pi x) for h = 0.
+/// Mode shape sin(a x + phi) averaged over the span [x - h, x + h] (fractions of L, h = half the
+/// span): sin(a x + phi) sin(a h) / (a h), or sin(a x + phi) for h = 0. a and phi are a StringPartial's wave
+/// and phase.
 ///
-/// The mean of sin(n pi u) over the span, in closed form (written !(h > 0), so a NaN h takes the point
+/// The mean of sin(a u + phi) over the span, in closed form (written !(h > 0), so a NaN h takes the point
 /// value). Test: "Dampers review: the felt's span weights, psi and c against their definitions"
 /// (against a midpoint rule, to 1e-9).
+inline double span_averaged_weight(double wave, double phase, double x, double h) noexcept {
+  if (!(h > 0.0)) return std::sin(wave * x + phase);
+  return std::sin(wave * x + phase) * std::sin(wave * h) / (wave * h);
+}
+/// ... of the shape sin(n pi x) of a string that is alike from pin to pin.
 inline double span_averaged_weight(int n, double x, double h) noexcept {
-  const double a = n * std::numbers::pi;
-  if (!(h > 0.0)) return std::sin(a * x);
-  return std::sin(a * x) * std::sin(a * h) / (a * h);
+  return span_averaged_weight(n * std::numbers::pi, 0.0, x, h);
 }
 
-/// Root mean square of the mode shape sin(n pi x) over the span [x - h, x + h] (fractions of L, h = half the
-/// span), with the sign of its average (span_averaged_weight); sin(n pi x) for h = 0.
+/// Root mean square of the mode shape sin(a x + phi) over the span [x - h, x + h] (fractions of L, h = half
+/// the span), with the sign of its average (span_averaged_weight); sin(a x + phi) for h = 0.
 ///
-/// The mean of sin^2(n pi u) over the span is (1 - cos(2 n pi x) sin(2 n pi h) / (2 n pi h)) / 2. It is what
-/// one partial loses to a felt that resists the string along its whole length: c times this square times the
-/// partial's speed squared. The average misses the part that turns the string: at an eighth of the string,
-/// where a piano's dampers lie, the 8th partial's average is zero however long the felt is. (Written !(h >
-/// 0), so a NaN h takes the point value.) Test: "the damper's weights: the root mean square over the felt,
-/// its signs, and what they leave of the push that reaches the bridge".
+/// The mean of sin^2(a u + phi) over the span is (1 - cos(2 a x + 2 phi) sin(2 a h) / (2 a h)) / 2. It is
+/// what one partial loses to a felt that resists the string along its whole length: c times this square times
+/// the partial's speed squared. The average misses the part that turns the string: at an eighth of the
+/// string, where a piano's dampers lie, the 8th partial's average is zero however long the felt is. (Written
+/// !(h > 0), so a NaN h takes the point value.) Test: "the damper's weights: the root mean square over the
+/// felt, its signs, and what they leave of the push that reaches the bridge".
+inline double span_rms_weight(double wave, double phase, double x, double h) noexcept {
+  if (!(h > 0.0)) return std::sin(wave * x + phase);
+  const double turn = 2.0 * wave;
+  const double square = 0.5 * (1.0 - std::cos(turn * x + 2.0 * phase) * std::sin(turn * h) / (turn * h));
+  return std::copysign(std::sqrt(std::fmax(square, 0.0)), span_averaged_weight(wave, phase, x, h));
+}
+/// ... of the shape sin(n pi x) of a string that is alike from pin to pin.
 inline double span_rms_weight(int n, double x, double h) noexcept {
-  const double a = n * std::numbers::pi;
-  if (!(h > 0.0)) return std::sin(a * x);
-  const double square = 0.5 * (1.0 - std::cos(2.0 * a * x) * std::sin(2.0 * a * h) / (2.0 * a * h));
-  return std::copysign(std::sqrt(std::fmax(square, 0.0)), span_averaged_weight(n, x, h));
+  return span_rms_weight(n * std::numbers::pi, 0.0, x, h);
 }
 
 /// The partials whose weight at a felt changes its sign against span_rms_weight's (span_rms_signs).
@@ -378,9 +465,10 @@ struct SpanSigns {
 /// has no sign of its own there, and no decay depends on one: a dashpot takes c (sum w_n v_n)^2, and turning
 /// w_n and v_n together changes nothing. But a push F at the port also reaches the bridge's end, by the share
 ///
-///   G = sum_n w_n u_n - x,   u_n = 2 (-1)^(n+1) / (n pi) x_n / tan x_n,   x_n = pi f_n / fs
+///   G = sum_n w_n u_n - x,   u_n = M_qb,n / m_n x_n / tan x_n,   x_n = pi f_n / fs
 ///
-/// (n over the string's partials; x_n / tan x_n is cos x_n, of the step, times bridge_end_level) within the
+/// (n over the string's partials; M_qb,n / m_n is 2 (-1)^(n+1) / (n pi) by the formula, and x_n / tan x_n is
+/// cos x_n, of the step, times bridge_end_level) within the
 /// same sample. For the shapes at one point the sum is x, to a rest: a string is too slow to carry
 /// a push over that way at once. For a felt's root mean squares it is not: up to 16% of the push is there at
 /// once. So the free signs are turned one after the other, each time the one that brings G nearest to zero,
@@ -396,7 +484,7 @@ SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noex
 /// fraction of L) that pushes the string, a hammer's felt: its modal weights become the
 /// mode shapes averaged over the span (span_averaged_weight) and psi the span's mean of x / L, which is
 /// `position`. Then prepare(). invalid_argument, changing nothing, for a port out of range, or unless
-/// the span lies inside the string (0 < position - h, position + h < 1, h = width_m / (2 L)) with
+/// the span lies inside the string, and on a rod's winding (string_span_wound, h = width_m / (2 L)), with
 /// width_m >= 0 finite.
 ///
 /// Returns prepare()'s status otherwise. A width of 0 gives the point weights (span_averaged_weight's
@@ -411,10 +499,13 @@ Status set_span_port(CBString<T>& str, const StringPhysics& s, int port, double 
       !std::isfinite(width_m))
     return Status::invalid_argument;
   const double h = 0.5 * width_m / s.length_m;
-  if (!(position - h > 0.0) || !(position + h < 1.0)) return Status::invalid_argument;
+  if (!string_span_wound(s, position, h)) return Status::invalid_argument;
   // 2. The span-averaged weights; psi, linear in x, averages to the centre.
   ModalBank<T>& bank = str.bank();
-  for (int k = 0; k < bank.modes(); ++k) bank.set_weight(port, k, span_averaged_weight(k + 1, position, h));
+  for (int k = 0; k < bank.modes(); ++k) {
+    const StringPartial p = string_partial(s, k + 1);
+    bank.set_weight(port, k, span_averaged_weight(p.wave, p.phase, position, h));
+  }
   str.set_psi(port, position);
   return str.prepare();
 }
@@ -434,8 +525,10 @@ Status set_loss_span_port(CBString<T>& str, const StringPhysics& s, int port, do
   const double h = 0.5 * width_m / s.length_m;
   const SpanSigns signs = span_rms_signs(s, position, h);
   ModalBank<T>& bank = str.bank();
-  for (int k = 0; k < bank.modes(); ++k)
-    bank.set_weight(port, k, signs.of(k + 1) * span_rms_weight(k + 1, position, h));
+  for (int k = 0; k < bank.modes(); ++k) {
+    const StringPartial p = string_partial(s, k + 1);
+    bank.set_weight(port, k, signs.of(k + 1) * span_rms_weight(p.wave, p.phase, position, h));
+  }
   return str.prepare();
 }
 

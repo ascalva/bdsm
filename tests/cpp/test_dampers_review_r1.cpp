@@ -339,11 +339,11 @@ TEST_CASE("Dampers review: the felt's span weights, psi and c against their defi
     const pm::DamperKeySpec dk = pm::default_piano_damper(note);
     const double c = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
     // Q3's per-mode reading of partial 1: sigma_1 + c w_1^2 / (2 m) = ln(1000) / T60, with w_1^2
-    // the mean of the shape's square over the felt and m = mu L / 2.
-    const double h = 0.5 * dk.width_m / sp.length_m, a = 2.0 * pmtest::kPi;
-    const double square = 0.5 * (1.0 - std::cos(a * dk.position) * std::sin(a * h) / (a * h));
-    const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
-    const double rate = pm::string_mode_decay(sp, 1) + c * square / (2.0 * m);
+    // the mean of the shape's square over the felt and m its mass, mu L / 2 but for bare ends.
+    const pm::StringPartial p = pm::string_partial(sp, 1);
+    const double h = 0.5 * dk.width_m / sp.length_m, a = 2.0 * p.wave;
+    const double square = 0.5 * (1.0 - std::cos(a * dk.position + 2.0 * p.phase) * std::sin(a * h) / (a * h));
+    const double rate = p.decay_per_s + c * square / (2.0 * p.mass_kg);
     CHECK(std::fabs(rate * dk.t60_s / std::log(1000.0) - 1.0) < 1e-12);
     pmtest::OwnedString<double> os(pm::string_mode_count(sp, kFs), 2, kFs);
     const double pos[2] = {0.125, dk.position};

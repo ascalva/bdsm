@@ -335,9 +335,9 @@ TEST_CASE("Dampers review: the placeholder table and damper_c_for_t60's contract
     const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];
     const pm::DamperKeySpec dk = pm::default_piano_damper(note);
     const double c = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
-    const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
-    const double w1 = pm::span_rms_weight(1, dk.position, 0.5 * dk.width_m / sp.length_m);
-    const double rate = pm::string_mode_decay(sp, 1) + c * w1 * w1 / (2.0 * m);
+    const pm::StringPartial p = pm::string_partial(sp, 1);
+    const double w1 = pm::span_rms_weight(p.wave, p.phase, dk.position, 0.5 * dk.width_m / sp.length_m);
+    const double rate = p.decay_per_s + c * w1 * w1 / (2.0 * p.mass_kg);
     INFO("note " << note);
     CHECK(std::fabs(rate * dk.t60_s / std::log(1000.0) - 1.0) < 1e-12);
   }

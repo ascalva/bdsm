@@ -370,17 +370,17 @@ struct DecayErrors {
 
 using Roots = std::vector<std::complex<double>>;
 
-/// Eigenvalues of the continuous system M = m I, C = diag(cn) + c w w^T, K = diag(kn).
-Roots continuous_roots(double m, double c, const std::vector<double>& w, const std::vector<double>& cn,
-                       const std::vector<double>& kn) {
+/// Eigenvalues of the continuous system M = diag(m), C = diag(cn) + c w w^T, K = diag(kn).
+Roots continuous_roots(const std::vector<double>& m, double c, const std::vector<double>& w,
+                       const std::vector<double>& cn, const std::vector<double>& kn) {
   const auto N = w.size();
   const auto n2 = 2 * N;
   std::vector<double> A(n2 * n2, 0.0);
   for (std::size_t n = 0; n < N; ++n) {
     A[n * n2 + N + n] = 1.0;
-    A[(N + n) * n2 + n] = -kn[n] / m;
+    A[(N + n) * n2 + n] = -kn[n] / m[n];
     for (std::size_t j = 0; j < N; ++j)
-      A[(N + n) * n2 + N + j] = -(c * w[n] * w[j] + (n == j ? cn[n] : 0.0)) / m;
+      A[(N + n) * n2 + N + j] = -(c * w[n] * w[j] + (n == j ? cn[n] : 0.0)) / m[n];
   }
   Roots s;
   REQUIRE(pmtest::eigenvalues(A, static_cast<int>(n2), s));
@@ -395,19 +395,21 @@ DecayErrors damped_decay(int note, int nmax, bool compensate) {
   const int N = pm::string_mode_count(k.sp, kFs);
   const auto Nu = static_cast<std::size_t>(N);
   const double T = 1.0 / kFs;
-  const double m = 0.5 * pm::string_mu(k.sp) * k.sp.length_m;
   const double h = 0.5 * k.dk.width_m / k.sp.length_m;
   const pm::SpanSigns signs = pm::span_rms_signs(k.sp, k.dk.position, h);
-  std::vector<double> w(Nu), sig(Nu), om(Nu), c_exact(Nu), k_exact(Nu), c_map(Nu), k_map(Nu), w_port(Nu);
+  std::vector<double> m(Nu), w(Nu), sig(Nu), om(Nu), c_exact(Nu), k_exact(Nu), c_map(Nu), k_map(Nu),
+      w_port(Nu);
   for (std::size_t n = 0; n < Nu; ++n) {
     const int p = static_cast<int>(n) + 1;
-    w[n] = signs.of(p) * pm::span_rms_weight(p, k.dk.position, h);
-    sig[n] = pm::string_mode_decay(k.sp, p);
-    om[n] = 2.0 * pmtest::kPi * pm::string_mode_freq(k.sp, p);
-    c_exact[n] = 2.0 * m * sig[n];
-    k_exact[n] = m * (om[n] * om[n] + sig[n] * sig[n]);
+    const pm::StringPartial part = pm::string_partial(k.sp, p);
+    m[n] = part.mass_kg;
+    w[n] = signs.of(p) * pm::span_rms_weight(part.wave, part.phase, k.dk.position, h);
+    sig[n] = part.decay_per_s;
+    om[n] = 2.0 * pmtest::kPi * part.freq_hz;
+    c_exact[n] = 2.0 * m[n] * sig[n];
+    k_exact[n] = m[n] * (om[n] * om[n] + sig[n] * sig[n]);
     pm::ModeCoeffs mc;
-    REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(k.sp, p), sig[n], m, kFs, mc) == pm::Status::ok);
+    REQUIRE(pm::design_resonant_mode(part.freq_hz, sig[n], m[n], kFs, mc) == pm::Status::ok);
     c_map[n] = mc.damping;
     k_map[n] = mc.stiffness;
     const double half = 0.5 * T * std::sqrt(mc.stiffness / mc.mass);
@@ -484,7 +486,7 @@ DecayErrors damped_decay(int note, int nmax, bool compensate) {
     std::complex<double> best = upper[0];
     for (const auto& s : upper)
       if (std::fabs(s.imag() - om[n]) < std::fabs(best.imag() - om[n])) best = s;
-    const double sig_d = sig[n] + k.c_full * w[n] * w[n] / (2.0 * m);
+    const double sig_d = sig[n] + k.c_full * w[n] * w[n] / (2.0 * m[n]);
     e.diag_t60 = std::max(e.diag_t60, std::fabs(-best.real() / sig_d - 1.0));
     e.diag_cents = std::max(e.diag_cents, std::fabs(pmtest::cents(best.imag(), om[n])));
   }
@@ -573,12 +575,13 @@ TEST_CASE(
       most = std::max(most, signs.count);
       double g0 = -dk.position, g1 = -dk.position;
       for (int n = 1; n <= pm::string_mode_count(sp, fs); ++n) {
-        const double w = pm::span_rms_weight(n, dk.position, h),
-                     mean = pm::span_averaged_weight(n, dk.position, h);
+        const pm::StringPartial p = pm::string_partial(sp, n);
+        const double w = pm::span_rms_weight(p.wave, p.phase, dk.position, h);
+        const double mean = pm::span_averaged_weight(p.wave, p.phase, dk.position, h);
         if (signs.of(n) < 0.0) CHECK(std::fabs(mean) < 0.5 * std::fabs(w));
-        const double f = pm::string_mode_freq(sp, n);
-        const double u = 2.0 / (n * pmtest::kPi) * (n % 2 == 1 ? 1.0 : -1.0) *
-                         std::cos(pmtest::kPi * f / step_fs) * pm::bridge_end_level(f, fs);
+        // M_qb,n / m_n is 2 (-1)^(n+1) / (n pi) but on a string with bare ends.
+        const double u = p.boundary_kg / p.mass_kg * std::cos(pmtest::kPi * p.freq_hz / step_fs) *
+                         pm::bridge_end_level(p.freq_hz, fs);
         g0 += w * u;
         g1 += signs.of(n) * w * u;
       }

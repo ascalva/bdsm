@@ -178,6 +178,90 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### Where the copper stops: the wound strings as rods with bare ends (ADR-0006 4.1) — on `m3/bare-ends` (PR #«NN»)
+
+ADR-0006's amendment of 2026-12-23. On a wound string the copper ends 16 to 22 mm before each pin. The bare core left there is
+four to thirteen times as light as the rest, and a wave runs through it two to three and a half times as fast. A low partial does
+not notice. For a high one the string is a little shorter than it looks, so it lies higher, and it pulls less on the bridge,
+because the light end hangs almost straight between the pin and the copper.
+
+**What changed.** The 32 strings of A0 to E2 are solved as a thin rod in three parts, bare core, wound core, bare core: a rod
+bends, gives a little where a force shears it, and its slices have to turn as the wave passes, with the copper round them. The
+cores are steel again (202 GPa) instead of having a raised modulus. In its place each wound row of the
+table has two numbers read from a recorded Steinway B (University of Iowa Musical Instrument Samples; derivations, 12): how much
+of the string is bare at either end, 1.39 to 1.58%, and by how much the copper stiffens the core, 0 to 78%. For the last three
+keys, D2 to E2, the recording says a little less than none (-3, -8 and -18%), which no copper does, so they have 0 (minor); the
+40th partial of E2 lies 24 cents higher for it than the recorded one, D#2's 10 and D2's 4. The 204 plain strings keep the
+formula until milestone 4, to the last bit.
+
+| Against the raised modulus | A0 | C1 | E1 | C2 | E2 |
+| --- | --- | --- | --- | --- | --- |
+| 10th partial | 0 cents, -0.7 dB | +1, -0.8 | +2, -0.8 | +1, -0.8 | +3, -0.7 |
+| 20th | -1, -2.2 | +3, -2.5 | +5, -2.7 | +3, -2.4 | +9, -2.3 |
+| 40th | -10, -5.4 | -1, -5.8 | +4, -6.1 | -2, -5.4 | +18, -4.9 |
+| 60th | -27, -7.9 | -15, -8.2 | -6, -8.2 | -17, -6.7 | +21, -5.7 |
+
+(Pitch, and pull on the bridge for the same energy.)
+
+**What it does to the sound** (single notes on the default piano, velocities 64 and 110, against the entry below). The bass
+starts softer in its highs. In the first quarter of a second notes from A0 to F#1 are 1 to 2 dB quieter between 0.5 and 1 kHz, 2
+to 5 between 1 and 2, 5 to 8 between 2 and 4 and up to 12 above; from G#1 to E2 it is 0 to 1, 0 to 2 and 2 to 6. What the bridge
+does not take rings longer: after a second the band from 0.5 to 1 kHz is 2 to 3 dB louder than before on A0 to C1. A note as a
+whole changes by 0.8 dB at most. The densest test file, 20 fortissimo notes a second with the pedal down, peaks at 7.2 Pa
+instead of 6.9, -2.9 dBFS at the piano's gain, 2 dB below the limiter's knee; one fortissimo C4 at 1.59 instead of 1.57. In T9
+the damped C3 keeps 26.7 dB less than the held one (26.4 before; at least 20).
+
+**Still off, measured and named:** the bass now rings a little longer than both recorded grands. Loud notes from A0 to B2 fall
+by 4.4 dB/s between 0.5 and 1.6 kHz and by 6.4 between 1.6 and 3.2 (6.0 and 8.2 before; the Steinway B 6.1 and 8.5, the Yamaha
+C5 5.1 and 7.0). The strings' own losses are the largest that both pianos allow, so the rest is the bridge's and the board's to
+take. An easier bridge does not give it back: with one and a half times the smooth plate's resistance in the bass instead of
+three it is 4.6 and 6.9, and the levels fit both pianos less well. So the factor stays, and the full board, which carries its
+bridge in its modes, has to show it.
+
+**How it is held** (T6): every partial below 16 kHz of A0, C1, E1, C2 and E2, 826 in all, against a solution by another method,
+transfer matrices in 340 digits, started from the maker's numbers alone (`python -m pmtools.analysis.rod`, stored in
+`tests/python/data/bare_ends.json`): within 1e-6 cent and 1e-8 of the pull, the digits stored (asked: 0.5 cent and 0.1%). The
+program behind ADR-0006's derivations, written before the engine's, gives the same: on its own table of these five strings (831
+partials, E2's core softened as the recording says) the two agree within 1e-8 cent, 5e-12 of mass and pull and 2e-8 of what
+bending and the ends take. And by identities that no line of the engine writes down (`tests/cpp/test_string_rod.cpp`): without
+bare ends the partials have a closed form; a limp wire refracts at the joint as two densities do; all partials together weigh on
+the bridge what the string does (A0: 93.3 g, all but 0.05 of it below 16 kHz); a partial follows the tension by its stretch over
+its mass.
+
+**When a tension changes.** Nothing in the engine changes the tension of a sounding string yet (milestone 4). Whatever does it
+before a plan is made (the unison's offsets and steel, a detune, a tension set in a specification) takes the rod's root, never
+the formula, and the new plan has the rod's partials at that tension.
+
+**The bridge's side.** The mass that a string shows a moving bridge is worked out for the three parts too: 4% less than an evenly
+wound string's. Once its kept partials have theirs, a wound string has less left of it than before (0.1% instead of 0.5). That
+stays more than nothing over the whole range in which a plan may be retuned later, two octaves down to one up, also with all
+partials up to 16 kHz (0.01% at worst, at 44.1 kHz). Only at 8 kHz, a rate that one test used, some wound keys can no longer
+be built; from 9 kHz on all can.
+
+**Plan time.** A partial of a rod is one root, 0.7 us. Making the piano ready takes 53 ms of one core instead of 36, 13 of them
+for the table of its strings (3 before).
+
+**The sub-step table** is measured again. No key changes its sub-steps at any of the four rates (41 keys at 48 kHz); only the
+wound keys' own errors move. Three of T21's counts of contact samples do too: 1698 to 1700 in the full `proxy_8`, 1765 to 1785
+in `proxy_8_detuned` and `proxy_88_chord`.
+
+**Tests,** release preset: C++ 1017 of 1017 (one of them skipped: it needs a debug build); Python 969 passed, 5 skipped, 1
+deselected (T3's minute and a half). New: `test_string_rod.cpp` (11 cases) and `test_bare_ends.py` (13), and that the 204 plain
+strings keep every bit. Tests that took a wound string's mass as half its weight, or its shape as a sine from pin to pin, now
+ask the engine for the partial's own.
+
+**Benchmarks** (CPU time, medians of three rounds, before and after in turns under the lock; before is PR #68). Nothing new runs
+per sample: counted, the piano at rest takes 21.2 million instructions for 32 samples before and after, within 0.2%:
+
+| | Before | After |
+| --- | --- | --- |
+| one key on the bridge (`BM_BridgeKey`), 48 samples | 70 us (67 to 73) | 69 us (69 to 70) |
+| the piano at rest on the serial step, 32 samples | 1.90 ms (1.83 to 1.93) | 1.91 ms (1.88 to 1.91) |
+| the same with eight keys ringing | 2.05 ms (1.99 to 2.16) | 2.06 ms (2.05 to 2.29) |
+| the same, every step audited | 10.4 ms (10.3 to 10.7) | 10.3 ms (10.3 to 11.0) |
+
+**Renders to listen to:** none; the takes are rendered once, after the last change of the data.
+
 ### One curve for all hammers, and felts that keep more of the blow — on `m3/new-felts` (PR #68)
 
 Your decision of 2026-12-24 (question 33; ADR-0011's Q1). ADR-0011 has the evidence: how the partials of a

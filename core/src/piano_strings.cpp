@@ -9,14 +9,14 @@
 //            and "a string row that is not a string is refused".
 // SEE:       piano_strings.hpp (what each number is); string_modes.hpp (the formulas).
 //
-// Each expression below stands a second time in string_modes.hpp, where it goes straight into a bank. The
-// test named above holds the two together: a change to one alone fails it.
+// What a partial is comes from string_partial for both; what a row makes of it stands a second time in
+// string_modes.hpp, where it goes straight into a bank. The test named above holds the two together: a change
+// to one alone fails it.
 
 #include "pm/assemblies/piano_strings.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 
 namespace pm {
 namespace {
@@ -127,9 +127,7 @@ Status PianoStringTable::init(Arena& arena, const PianoSpec& spec) noexcept {
 void make_piano_string(const StringKeySpec& key, int unison, int polarization, double damper_strength,
                        PianoString& row) noexcept {
   const StringPhysics s = StringKey<double>::polarized(key, unison, polarization);
-  const double mu = string_mu(s);
   const double length = s.length_m;
-  const double m_n = 0.5 * mu * length;
   // Half of each felt's length as a fraction of the string: a hammer pushes where the string moves on average
   // over it, a damper takes energy wherever it moves (string_modes.hpp has both weights).
   const double hammer_h = 0.5 * key.hammer.width_m / length;
@@ -139,18 +137,18 @@ void make_piano_string(const StringKeySpec& key, int unison, int polarization, d
   for (int k = 0; k < row.modes(); ++k) {
     const auto i = static_cast<std::size_t>(k);
     const int n = k + 1;
-    row.freq_hz[i] = string_mode_freq(s, n);
-    row.decay_per_s[i] = string_mode_decay(s, n);
-    row.mass_kg[i] = m_n;
-    // The bridge end's coupling alternates in sign: odd partials pull it the way they bulge, even ones back.
-    const double sign = (n % 2 == 1) ? 1.0 : -1.0;
-    row.boundary_kg[i] = mu * length * sign / (n * std::numbers::pi);
-    row.hammer[i] = span_averaged_weight(n, key.hammer.strike_position, hammer_h);
-    row.damper[i] =
-        key.damper.has_damper ? signs.of(n) * span_rms_weight(n, key.damper.position, damper_h) : 0.0;
-    row.pickup[i] = std::sin(n * std::numbers::pi * key.pickup_position);
+    const StringPartial p = string_partial(s, n);
+    row.freq_hz[i] = p.freq_hz;
+    row.decay_per_s[i] = p.decay_per_s;
+    row.mass_kg[i] = p.mass_kg;
+    row.boundary_kg[i] = p.boundary_kg;
+    row.hammer[i] = span_averaged_weight(p.wave, p.phase, key.hammer.strike_position, hammer_h);
+    row.damper[i] = key.damper.has_damper
+                        ? signs.of(n) * span_rms_weight(p.wave, p.phase, key.damper.position, damper_h)
+                        : 0.0;
+    row.pickup[i] = std::sin(p.wave * key.pickup_position + p.phase);
   }
-  row.boundary_mass_kg = mu * length / 3.0;
+  row.boundary_mass_kg = string_end_mass_kg(s);
   row.boundary_stiffness_n_m = s.tension_n / length;
   row.hammer_psi = key.hammer.strike_position;
   row.damper_psi = key.damper.has_damper ? key.damper.position : 0.0;
