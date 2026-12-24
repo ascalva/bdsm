@@ -617,37 +617,48 @@ double weak_coupling_t60(const pm::BoardDescription& d, std::span<const pm::High
 }  // namespace
 
 TEST_CASE(
-    "treble partials above f_N decay as the weak-coupling estimate, 3x faster than without the elements",
+    "treble partials above f_N decay as the weak-coupling estimate, far faster than without the elements",
     "[high_band][treble]") {
   constexpr double fs = 48000.0;
   OwnedBoard ob;
   const pm::BoardDescription d = ob.board.description();
-  pm::HighBandElement el[64];
-  const int ne = pm::default_high_band(d, fs, el);
-  REQUIRE(ne == 32);
-  for (const int note : {84, 90, 96, 102, 108}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(note, fs, ob.board.segment_of_note(note));
-    spec.key.unison = 1;
-    spec.key.hammer.horizontal_fraction = 0.0;  // the vertical polarization alone is struck
-    const DecayRun with = run_key(d, spec, 0.6);
-    spec.high_band = false;
-    const DecayRun without = run_key(d, spec, 0.6);
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 0);
-    for (int n = 1; n <= 2; ++n) {
-      const double f = pm::string_mode_freq(sp, n);
-      if (f <= kFN) continue;
-      const double t_with = fit_t60(n == 1 ? with.e1 : with.e2, fs, 0.02);
-      const double t_without = fit_t60(n == 1 ? without.e1 : without.e2, fs, 0.02);
-      const double est =
-          weak_coupling_t60(d, std::span<const pm::HighBandElement>(el, 32), spec.segment, sp, n, fs);
-      const double est0 = weak_coupling_t60(d, {}, spec.segment, sp, n, fs);
-      WARN("note " << note << " n" << n << " " << f << " Hz: T60 " << t_with
-                   << " s with the elements (estimate " << est << "), " << t_without
-                   << " s without (estimate " << est0 << ")");
-      INFO("note " << note << " partial " << n);
-      CHECK(t_with / est <= 2.0);
-      CHECK(t_with / est >= 0.5);
-      CHECK(t_without >= 3.0 * t_with);
+  // The board's elements with the resistance of ADR-0002 5.1, R_v = 4M/n, and with what the piano has, three
+  // times that (kStandinHighBandScale). ADR-0002 9.3 asks for a decay within a factor of 2 of the estimate,
+  // and at least 3 times as fast as without the elements, 2 times with the piano's. Measured: within 0.2% of
+  // it, and 5.3 to 13 and 2.4 to 5.1 times as fast.
+  for (const double scale : {1.0, pm::kStandinHighBandScale}) {
+    pm::HighBandRules rules;
+    rules.resistance_scale = scale;
+    pm::HighBandElement el[64];
+    const int ne = pm::default_high_band(d, fs, el, rules);
+    REQUIRE(ne == 32);
+    for (const int note : {84, 90, 96, 102, 108}) {
+      pm::BridgeKeySpec spec = pm::default_bridge_key(note, fs, ob.board.segment_of_note(note));
+      spec.key.unison = 1;
+      // On ends that take nothing: on the shortest strings their share (ADR-0006 3.1) would hide the
+      // elements'.
+      for (pm::StringPhysics& s : spec.key.strings) s.loss_ends_m_n = 0.0;
+      spec.key.hammer.horizontal_fraction = 0.0;  // the vertical polarization alone is struck
+      spec.high_band_rules = rules;
+      const DecayRun with = run_key(d, spec, 0.6);
+      spec.high_band = false;
+      const DecayRun without = run_key(d, spec, 0.6);
+      const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 0);
+      for (int n = 1; n <= 2; ++n) {
+        const double f = pm::string_mode_freq(sp, n);
+        if (f <= kFN) continue;
+        const double t_with = fit_t60(n == 1 ? with.e1 : with.e2, fs, 0.02);
+        const double t_without = fit_t60(n == 1 ? without.e1 : without.e2, fs, 0.02);
+        const double est =
+            weak_coupling_t60(d, std::span<const pm::HighBandElement>(el, 32), spec.segment, sp, n, fs);
+        const double est0 = weak_coupling_t60(d, {}, spec.segment, sp, n, fs);
+        WARN("R x " << scale << ", note " << note << " n" << n << " " << f << " Hz: T60 " << t_with
+                    << " s with the elements (estimate " << est << "), " << t_without
+                    << " s without (estimate " << est0 << ")");
+        INFO("R x " << scale << ", note " << note << " partial " << n);
+        CHECK(std::fabs(t_with / est - 1.0) <= 0.02);
+        CHECK(t_without >= (scale == 1.0 ? 3.0 : 2.0) * t_with);
+      }
     }
   }
   // Monotone in R: C7's first partial with R (and k_c, m_c) scaled by 0.5, 1 and 2.

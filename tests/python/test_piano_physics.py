@@ -1,7 +1,8 @@
-# -- Tests / The piano's physics: DESIGN.md's T3, T6, T7 and T9 on the whole instrument -----------
+# -- Tests / The piano's physics: DESIGN.md's T3, T6, T7 and T9 on the whole instrument, and more --
 # OBJECT:    the assembled piano (pmcore.Piano) measured as an instrument: its energy over five
-#            seconds of playing, its strings' partials, its hammer's contact time, and a string that
-#            rings because another was struck.
+#            seconds of playing, its strings' partials, its hammer's contact time, how a chord's
+#            partials beat, how long a damped string rings, and a string that rings because another
+#            was struck.
 # INVARIANT: the reference values are computed here from the physical inputs, never read back from
 #            the engine.
 # ENFORCED:  by themselves. T3's five seconds are marked slow (a minute and a half): CI runs the
@@ -14,7 +15,9 @@
 A key that passes them alone could still fail them here: its strings could be built from the wrong
 row of the table, its hammer could meet two strings instead of three, a damper could sit on the
 wrong key. And T9 needs a second key: C3's strings, held without being struck, must take up energy
-from C4 through the bridge, and must not when their damper lies on them.
+from C4 through the bridge, and must not when their damper lies on them. Two more tests hold what
+is only wrong with many keys at once, or on some of them: unisons that all beat to one clock, and a
+partial that its damper does not stop.
 """
 
 from __future__ import annotations
@@ -135,12 +138,14 @@ def test_t6_every_string_is_tuned_as_its_physics_says() -> None:
     assert worst < 0.5
 
 
-@pytest.mark.parametrize("note,seconds", [(21, 6.0), (45, 3.0), (60, 3.0), (84, 1.5), (96, 1.0)])
+@pytest.mark.parametrize("note,seconds", [(21, 6.0), (45, 3.0), (60, 3.0), (84, 0.25), (96, 0.25)])
 def test_t6_an_uncoupled_string_of_the_piano_sounds_its_partials(note: int, seconds: float) -> None:
     """T6 through the piano: with a board 1e8 times as heavy the strings are uncoupled, and the
     struck key's string, measured at its pickup, has its partials within 0.5 cent, at the host rate
-    (A0) and sub-stepped (A2 to C7) alike. Checked are the partials the string has, up to the 20th,
-    but for those at a node of the hammer or the pickup, which nothing excites or shows."""
+    (A0 to C4) and sub-stepped (C6 and C7) alike. Checked are the partials the string has, up to the
+    20th, but for those at a node of the hammer or the pickup, which nothing excites or shows. The
+    time is short enough for the shortest of them: C6's 11th falls by 60 dB in 0.6 s, and over 0.7 s
+    its neighbors drown it (17 cents off there, a millionth of a cent in the 0.25 s used)."""
     spec = pmcore.default_piano_spec(float(FS))
     for i, key in enumerate(spec.keys):
         key.present = 21 + i == note
@@ -179,6 +184,99 @@ def test_t7_c4s_contact_time_on_the_piano() -> None:
     d = np.array(durations)
     assert np.all((d >= 1.5) & (d <= 5.0)), d
     assert np.all(np.diff(d) < 0.0), d
+
+
+# --------------------------------------------------------------------------- the unisons
+
+CHORD = (48, 55, 60, 64, 67, 72, 76, 79)  # C3 G3 C4 E4 G4 C5 E5 G5
+
+
+def chord_swing(even_offsets: bool = False, even_steel: bool = False) -> F.Swing:
+    """How the partials of a loud chord beat between 0.7 and 8 kHz, at the first mic: its eight keys
+    alone on the board, struck together at velocity 110 and held for three seconds. even_offsets:
+    tuned +1, 0 and -1 cent on every key; even_steel: the three strings of a key equally stiff."""
+    spec = pmcore.default_piano_spec(float(FS))
+    for i, key in enumerate(spec.keys):
+        key.present = 21 + i in CHORD
+        if even_steel:
+            key.key.strings = pmcore.default_piano_key(21 + i, float(FS)).strings
+        if even_offsets:
+            key.key.detune_cents = [1.0, 0.0, -1.0]
+    lines = np.sort(np.concatenate([pmcore.piano_string(spec, n, 1)["freq_hz"] for n in CHORD]))
+    apart = np.diff(lines, prepend=-np.inf, append=np.inf)
+    alone = (apart[:-1] > 40.0) & (apart[1:] > 40.0)
+    lines = lines[alone & (lines > 700.0) & (lines < 8000.0)]
+    r = pmcore.PianoD(spec).render(3 * FS, [(0, note_on(n, 110)) for n in CHORD])
+    return F.partial_swing(r["out"][0], FS, lines)
+
+
+def test_the_partials_of_a_loud_chord_do_not_beat_together() -> None:
+    """Every unison has offsets and steel of its own (unison_table.hpp), so each partial beats by
+    itself, by 4.8 dB rms, and all together by 0.9: about what 33 partials that know nothing of
+    one another have in common (4.8 / sqrt(33) is 0.8). With the same unison on every key, as it was
+    until 2026-12-23, their dips come together at the same products of frequency and time and sweep
+    down through the sound like a flanger's: 5.2 dB. Both parts of the table work: with its offsets
+    alone it is 1.9 dB, with its steel alone 1.5, so the bound of 1.2 notices if either is gone."""
+    both = chord_swing()
+    assert both.common_db < 1.2 and both.own_db > 2.5, both
+    even = chord_swing(even_offsets=True, even_steel=True)
+    assert even.common_db > 4.0, even
+    offsets, steel = chord_swing(even_steel=True), chord_swing(even_offsets=True)
+    assert max(offsets.common_db, steel.common_db) < 0.6 * even.common_db, (offsets, steel)
+    print("\ncommon and own swing [dB]:", both, even, offsets, steel)
+
+
+# --------------------------------------------------------------------------- the dampers
+
+
+def longest_ring(row: Any, damping: Any, top_hz: float = 4000.0) -> float:
+    """The T60 [s] of what dies away last in a string with both ends held still and a felt on it:
+    the slowest eigenvalue of q'' + (2 Sigma + D) q' + Omega^2 q = 0, over the partials below
+    top_hz. D is the felt's damping matrix over the modal mass."""
+    keep = row["freq_hz"] < top_hz
+    w = 2.0 * np.pi * row["freq_hz"][keep]
+    loss = np.diag(2.0 * row["decay_per_s"][keep]) + damping[np.ix_(keep, keep)]
+    still = np.zeros_like(loss)
+    slowest = np.linalg.eigvals(np.block([[still, np.diag(w)], [-np.diag(w), -loss]])).real.max()
+    return float(np.log(1000.0) / -slowest)
+
+
+def spread_felt(modes: int, position: float, half: float) -> Any:
+    """A felt that resists the string at every point of its length, over the modal shapes: the mean
+    of sin(n pi u) sin(m pi u) for u within `half` of `position` (fractions of the string)."""
+    n = np.arange(1, modes + 1)
+    minus, plus = n[:, None] - n[None, :], n[:, None] + n[None, :]
+    return 0.5 * (
+        np.cos(np.pi * minus * position) * np.sinc(minus * half)
+        - np.cos(np.pi * plus * position) * np.sinc(plus * half)
+    )
+
+
+def test_no_partial_rings_on_under_its_damper() -> None:
+    """Below 4 kHz nothing in a damped string rings longer than 1.2 s (T60), on any of the 69 keys
+    that have a damper, and each key's longest time is a spread-out felt's to a twentieth (0.950 to
+    1.002 of it).
+
+    A damper lies at about an eighth of its string, where the 8th partial has a node: that partial
+    turns the string about the middle of the felt and hardly lifts it. So it matters that the
+    engine's one dashpot takes each partial's root mean square over the felt. With the average
+    instead, which was there until 2026-12-23, a partial rang for more than 10 s on 23 keys."""
+    spec = pmcore.default_piano_spec(float(FS))
+    ring, felt, average = [], [], []
+    for note in range(21, 90):
+        key = spec.keys[note - 21]
+        row = pmcore.piano_string(spec, note)
+        half = 0.5 * key.damper.width_m / key.key.strings[0].length_m
+        per_mass = row["damper_full_kg_s"] / row["mass_kg"][0]
+        n = np.arange(1, len(row["freq_hz"]) + 1)
+        mean = np.sin(np.pi * n * key.damper.position) * np.sinc(n * half)
+        ring.append(longest_ring(row, per_mass * np.outer(row["damper"], row["damper"])))
+        felt.append(longest_ring(row, per_mass * spread_felt(len(n), key.damper.position, half)))
+        average.append(longest_ring(row, per_mass * np.outer(mean, mean)))
+    ratio = np.array(ring) / np.array(felt)
+    assert max(ring) < 1.3, (21 + int(np.argmax(ring)), max(ring))
+    assert ratio.min() > 0.945 and ratio.max() < 1.01, (ratio.min(), ratio.max())
+    assert sum(t > 5.0 for t in average) > 10  # so the first assertion can tell the two apart
 
 
 # --------------------------------------------------------------------------- T9
@@ -226,11 +324,10 @@ def t9_run(cls: Any, velocity: int, hold: bool) -> t9.T9Run:
 @pytest.mark.parametrize("cls", [pmcore.PianoF, pmcore.PianoD], ids=["float", "double"])
 @pytest.mark.parametrize("velocity", [112, 127])
 def test_t9_sympathetic_resonance(cls: Any, velocity: int) -> None:
-    """T9. Held, C3's strings take up energy to 6.6 dB below C4's own (the bound: 40). Damped, they
-    hold 23.4 dB less than held, and their partial 2, C4's fundamental, 23.9 dB less (at least 20
+    """T9. Held, C3's strings take up energy to 8.4 dB below C4's own (the bound: 40). Damped, they
+    hold 26.4 dB less than held, and their partial 2, C4's fundamental, 26.2 dB less (at least 20
     for both; measured on 2026-12-23). Partial 2 was asked for 30 dB until that day, a number found
-    with a damper that stops C3 in 0.1 s (31.4 dB here); the table's takes 0.26 s (ADR-0002,
-    question 4)."""
+    with a damper that stops C3 in 0.1 s; the table's takes 0.26 s (ADR-0002, question 4)."""
     held_run, damped_run = t9_run(cls, velocity, True), t9_run(cls, velocity, False)
     held = t9.held(held_run)
     damped = t9.damped(held_run, damped_run)

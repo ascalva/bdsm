@@ -36,7 +36,7 @@ from typing import Any
 import numpy as np
 
 from .keyboard import message
-from .overrides import apply_overrides
+from .overrides import apply_overrides, apply_string_overrides
 from .piano_scene import piano_config
 from .scene import SceneError, SceneEvent, frame_index
 
@@ -84,8 +84,8 @@ def _set_board(board: Any, cfg: dict[str, Any], mics: list[dict[str, float]], pm
 
 def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
     """The keys' strings and hammers: the scene's values for every key, then those of one key. A
-    count of strings brings its own detunes, the default piano's for so many; a key's detune_cents
-    then replaces them."""
+    count of strings brings its own detunes, the note's for so many, scaled to the scene's
+    unison_detuning_cents; a key's detune_cents then replaces them, as it stands."""
 
     def apply(key: Any, block: dict[str, Any], path: str) -> None:
         for name in ("v_min_mps", "v_max_mps"):  # a key's own are StringKey's: a piano reads none
@@ -96,22 +96,22 @@ def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
         if block.get("string"):
             strings = key.key.strings
             for s in strings:
-                apply_overrides(s, block["string"], f"{path}.string")
+                apply_string_overrides(s, block["string"], f"{path}.string")
             key.key.strings = strings
         if block.get("hammer"):
             apply_overrides(key.key.hammer, block["hammer"], f"{path}.hammer")
         if block.get("hammer_gap_m") is not None:
             key.hammer_gap_m = block["hammer_gap_m"]
 
+    detuning = cfg["unison_detuning_cents"]
     for i, key in enumerate(spec.keys):
-        if cfg["unison"] != "table":
-            key.set_unison(cfg["unison"])
+        key.set_unison(key.key.unison if cfg["unison"] == "table" else cfg["unison"], detuning)
         apply(key, cfg, "$.assembly.keys")
         one = cfg["overrides"].get(21 + i)
         if one is not None:
             path = f"$.assembly.keys.overrides.{21 + i}"
             if one.get("unison") is not None:
-                key.set_unison(one["unison"])
+                key.set_unison(one["unison"], detuning)
             if one.get("detune_cents") is not None:
                 key.key.detune_cents = one["detune_cents"]
             apply(key, one, path)
@@ -127,8 +127,8 @@ _REFUSED = {
         "out of line with its neighbors', or one length for all keys, leaves some without"
     ),
     "fdn": (
-        "the network behind the soundboard needs a board.plate with a loss_factor above 0 and more "
-        "modes per hertz (a larger or a thinner plate has them); fdn.enabled false leaves it out"
+        "the network behind the soundboard needs a board.plate with a loss_factor above 0; "
+        "fdn.enabled false leaves the network out"
     ),
     "case": (
         "case.max_freq_hz must be below 0.45 of the sample rate, both loss factors below 1, and "

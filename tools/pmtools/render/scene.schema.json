@@ -105,7 +105,14 @@
                       { "type": "integer", "minimum": 1, "maximum": 3 }
                     ],
                     "default": "table",
-                    "description": "Strings per key: \"table\" for the piano table's 1-3 (1 below F1, 2 below G2, 3 above), or one count for every key, detuned as the default piano's keys of so many strings are (detune_cents)."
+                    "description": "Strings per key: \"table\" for the piano table's 1-3 (1 below F1, 2 below G2, 3 above), or one count for every key, with the detunes that each note has for so many (detune_cents)."
+                  },
+                  "unison_detuning_cents": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 3.0,
+                    "default": 1.5,
+                    "description": "How far apart the outermost two of a key's three strings lie, on average over the keys [cents]: it scales the offsets of the table (unison_table.hpp). At 0 the strings of a key have one first partial; each keeps its own stiffness, so their upper partials still lie a little apart. A key's own detune_cents is taken as it stands."
                   },
                   "string": {
                     "type": "object",
@@ -145,7 +152,7 @@
                           "items": { "type": "number" },
                           "minItems": 3,
                           "maxItems": 3,
-                          "description": "First-partial offset of each unison string, left to right [cents] (StringKeySpec::detune_cents). Default: 0 for one string; 0 and 1 for two; 1, 0 and -1 for three."
+                          "description": "First-partial offset of each unison string, left to right [cents] (StringKeySpec::detune_cents). Default: 0 for one string; for two or three the note's own, uneven from key to key and with a mean of 0 (unison_table.hpp)."
                         },
                         "string": {
                           "type": "object",
@@ -379,19 +386,19 @@
                       "youngs_x_pa": {
                         "type": "number",
                         "exclusiveMinimum": 0,
-                        "default": 11000000000.0,
-                        "description": "E_L, along the grain [Pa]."
+                        "default": 77000000000.0,
+                        "description": "E_L, along the grain [Pa]. The three moduli are seven times spruce's, at spruce's weight, until a computed board comes (ADR-0012, question 6)."
                       },
                       "youngs_y_pa": {
                         "type": "number",
                         "exclusiveMinimum": 0,
-                        "default": 800000000.0,
+                        "default": 5600000000.0,
                         "description": "E_R, across the grain [Pa]."
                       },
                       "shear_xy_pa": {
                         "type": "number",
                         "exclusiveMinimum": 0,
-                        "default": 700000000.0,
+                        "default": 4900000000.0,
                         "description": "G_LR [Pa]."
                       },
                       "poisson_xy": {

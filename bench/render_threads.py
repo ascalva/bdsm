@@ -16,12 +16,12 @@ A render through pmcore runs on an offline pool, whose threads spin for a while 
 then park (ParkWait): the cost of a wait that parks, and of a wake, is what a real-time pool never
 pays. One string key has half a microsecond to two of work per sample, about what the joins of a
 sample cost, so its render gets slower with more threads. The table says by how much, and the key on
-the two-axis bridge, with the board's modes beside its own (3 to 5 microseconds), how far a larger
+the two-axis bridge, with the board's modes beside its own (about 2 microseconds), how far a larger
 load gets. A whole piano is measured once pmrender has one (ADR-0002 step A7).
 
 The scenes: the string-key scenes' three keys (A0, C4, C7, one string each as in `scenes/`), a
 three-string C4 at the host rate and with 4 sub-steps, and the same key on the bridge with its board
-of 227 modes. Each is struck once and rendered for --seconds.
+of 81 modes. Each is struck once and rendered for --seconds.
 
 The columns: `us`, a sample's wall time, and `cpu`, the CPU time of every thread for it, spinning
 included; `joins`, the threads beside the caller that came to a block, per block of 1,024 samples;

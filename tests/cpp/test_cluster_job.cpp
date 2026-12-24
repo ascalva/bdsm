@@ -404,7 +404,7 @@ struct ChordTwin {
   pm::ModalBank<T>* hammer = nullptr;  ///< key 84's, the cluster's bank 1
   bool was_asleep = false;             ///< it slept after the last step
   int slept_audited = 0;               ///< audited samples whose tick put it to sleep (coverage)
-  /// The chord, its cluster's participant bound `bound`, the solves of `miss` missing (above), its board (227
+  /// The chord, its cluster's participant bound `bound`, the solves of `miss` missing (above), its board (81
   /// modes, 32 ports, an element on each) split into `ranges` in its jobs, and with `units` key 84's strings
   /// units of them (KeyChordSpec::string_units).
   void build(int bound, Misses miss = Misses::none, pm::BoardRanges ranges = {}, bool units = false) {
