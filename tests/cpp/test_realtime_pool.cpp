@@ -11,8 +11,9 @@
 //            (test_workgroups.cpp).
 // INVARIANT: every job the pool runs gives its serial twin's bits, whoever joins it and whatever cap the
 //            rules choose; every wait these tests make for a thread is bounded (the watchdog, wait_until's
-//            limits), so a defect ends in a failure, never a hang; a timing bound is a margin (reported,
-//            and on CI's runners checks that only full cores change are reported, not failed).
+//            limits), and a worker they hold is released however the test ends (OnExit), so a defect ends in
+//            a failure, never a hang; a timing bound is a margin (reported; a check whose outcome full cores,
+//            as on CI's runners, or a machine seen to be busy can change is then reported, not failed).
 // ENFORCED:  test (these cases); the threaded ones in the tsan label, RUN_SERIAL, with a TIMEOUT
 //            (tests/cpp/CMakeLists.txt), each under the watchdog where anything spins; static: this file
 //            compiles under -Werror=function-effects, so the pool calls it makes from nonblocking functions
@@ -113,6 +114,7 @@ using pmtest::block_pool::kSlow;
 using pmtest::block_pool::kTsan;
 using pmtest::block_pool::max_spin_p;
 using pmtest::block_pool::most_realtime_workers;
+using pmtest::block_pool::OnExit;
 using pmtest::block_pool::realtime_granted;
 using pmtest::block_pool::Recorder;
 using pmtest::block_pool::TestHolds;
@@ -1484,14 +1486,33 @@ TEST_CASE("realtime pool: the stall detector fires on a held unit at either site
     if (!long_wait && s.p0.total_s >= least_total_s) ++kind.quiet;
   };
   constexpr int kQuiet = 3;
-  const TimeBound on(kBoundS * kSlow);
-  for (int k = 0; k < 20 || ((slow.quiet < kQuiet || balanced.quiet < kQuiet) && on.left()); ++k) {
+  // The blocks the workers have joined, over all of them.
+  const auto joins = [&pool, p] {
+    std::uint64_t n = 0;
+    for (int w = 1; w < p; ++w) n += pool.worker_counts(w).joins;
+    return n;
+  };
+  const TimeBound on(kBoundS * kSlow), longest(5.0 * kBoundS * kSlow);
+  for (int k = 0; k < 20 || ((slow.quiet < kQuiet || balanced.quiet < kQuiet) && on.left()) ||
+                  (slow.blocks == 0 && longest.left());
+       ++k) {
     HoldJob::Config c;
     c.sample_hold_s = 100e-6;
     c.hold_samples = kHoldSamples;
     job.set(c);
     const int r0 = job.row_holds();
-    REQUIRE(hold_block(pool, job, id++, p, kHoldSamples) == Status::ok);
+    // Until there has been one slow block, the job begins once a worker is in its block, or after 20 ms (x
+    // kSlow). Participant 0 alone is through it in a few microseconds, so a worker that has to wait for its
+    // core comes too late to hold a unit: at background priority 22 of 60 runs had no slow block at all
+    // (2026-12-23). It waits spinning, to have its own core when the worker comes. After that block the
+    // workers come as they can, so that a machine which starves them still shows as one (`rare`, below).
+    const std::uint64_t before = joins();
+    REQUIRE(pool.begin_block(id++, p) == Status::ok);
+    if (slow.blocks == 0) {
+      for (const TimeBound wait(20e-3 * kSlow); joins() == before && wait.left();) pm::rt::cpu_relax();
+    }
+    REQUIRE(job.run(kHoldSamples, p) == Status::ok);
+    pool.end_block();
     // Only a block in which the worker held in at least a quarter of the samples is a slow one.
     if (job.row_holds() - r0 >= 8) judge(slow, 2.0 * limit);
     c = HoldJob::Config{};
@@ -1519,14 +1540,92 @@ TEST_CASE("realtime pool: the stall detector fires on a held unit at either site
   CHECK(slow.blocks > 0);  // coverage
 }
 
+namespace {
+
+/// The control of the case below: a thread of the test's own, made and classed as the pool's workers are,
+/// asleep on a word of its own and woken in each block (the workers, awake between back-to-back blocks, need
+/// no wake in most). Where it comes late too, the machine keeps such threads waiting for a core, whoever
+/// wakes them.
+class Control {
+ public:
+  /// Starts the thread: real time as start_workers makes the workers (rt_caller's class), or interactive.
+  explicit Control(bool realtime) {
+    const WorkerSetup setup = realtime ? realtime_setup() : WorkerSetup{};
+    REQUIRE(pm::pools::create_thread(setup, &Control::entry, this, thread_) == Status::ok);
+    if (!realtime) return;
+    const CallerClass c = rt_caller();
+#if defined(__linux__)
+    CHECK(pm::pools::set_fifo(thread_, c.policy, c.priority) == Status::ok);
+#else
+    const TimeConstraint tc = pm::pools::clamp_time_constraint(c.constraint);
+    CHECK(pm::pools::declare_time_constraint(thread_, tc) == Status::ok);
+#endif
+  }
+  Control(const Control&) = delete;
+  Control& operator=(const Control&) = delete;
+  /// Ends the thread and joins it.
+  ~Control() {
+    stop_.store(true, std::memory_order_relaxed);
+    wake();
+    pm::pools::join_thread(thread_);
+  }
+
+  /// The test's thread, once a block has begun: wakes the control.
+  void wake() noexcept {
+    woken_ = pm::pools::counter_now();
+    word_.fetch_add(1, std::memory_order_release);
+    word_.notify_one();
+  }
+  /// The test's thread, after the block: whether the control has run since the last wake, within `ticks` of
+  /// the counter.
+  [[nodiscard]] bool in_time(std::uint64_t ticks) const noexcept {
+    return seen_.load(std::memory_order_acquire) == word_.load(std::memory_order_relaxed) &&
+           ran_.load(std::memory_order_relaxed) - woken_ <= ticks;
+  }
+
+ private:
+  /// The thread: for each wake it sees, when it ran.
+  static void* entry(void* self) noexcept {
+    Control& c = *static_cast<Control*>(self);
+    for (std::uint32_t last = 0;;) {
+      c.word_.wait(last, std::memory_order_acquire);
+      last = c.word_.load(std::memory_order_acquire);
+      if (c.stop_.load(std::memory_order_relaxed)) return nullptr;
+      c.ran_.store(pm::pools::counter_now(), std::memory_order_relaxed);
+      c.seen_.store(last, std::memory_order_release);
+    }
+  }
+
+  std::atomic<std::uint32_t> word_{0};  ///< the wakes so far: what the thread sleeps on
+  std::atomic<std::uint32_t> seen_{0};  ///< the last wake it saw
+  std::atomic<std::uint64_t> ran_{0};   ///< the counter when it saw it
+  std::atomic<bool> stop_{false};       ///< the next wake ends it
+  std::uint64_t woken_ = 0;             ///< the counter at the last wake (the test's thread's own)
+  pm::pools::ThreadHandle thread_{};    ///< the thread
+};
+
+}  // namespace
+
 // Claim: the adaptive cap falls by one for an admitted worker that is absent (held through the block, on
 // its way back to the word) or late (held so until 1 ms into the block), 8 such blocks in the window; and
 // does not fall for heavy but balanced blocks, blocks shorter than the late threshold, rests, or workers
 // the budget did not admit. Method: a RealtimePool<TimedSpin, TestHolds> at P = min(4, cores), the tests'
 // hold point before a worker counts itself (before_count) for worker 1, which it passes each time it goes
-// back to the word: a first block brings it there, woken for that block or leaving it, and the block judged
-// begins once it is held. 8 or 20 blocks of each kind, each fed to an AdaptiveCap (period 1 ms: the late
-// threshold 100 us). Where the pool's threads fill the cores, the "not" claims are reported, not failed.
+// back to the word: blocks bring it there, as a rule the first, and the block judged begins once it is held.
+// 8 blocks with an absent worker and 8 with a late one; then 20 heavy ones, 20 short ones (of which those
+// that stayed short count), 20 under the budget and 200 with rests. Each kind is fed to a cap of its own
+// (period 1 ms: the late threshold 100 us).
+//
+// Whose doing a late worker is. A machine with more to run than cores to give keeps a worker waiting for its
+// core, and the cap is then right to fall: at background priority on a busy Mac it did in each of 460 runs
+// (2026-12-23). So each "not" is judged twice:
+// - by the blocks in which every admitted worker was in time or rested, by the joins' own stamps, on any
+//   machine: what lowers that cap is a rest, the budget or the heavy work (it takes 8 such blocks to show:
+//   with fewer, the report says so);
+// - by all its blocks, where a late worker is taken for the pool's doing: not where the pool's threads fill
+//   the cores, and not where the Control, which no pool wakes, was late as well. (On that Mac it was late to
+//   2 of the 240 blocks at most in 100 runs at normal priority, where no cap fell, and to 128 or more in 259
+//   at background priority, where one fell each time.)
 TEST_CASE(
     "realtime pool: the adaptive cap falls for absent and late workers, not for rests, the budget or heavy "
     "work",
@@ -1538,15 +1637,18 @@ TEST_CASE(
   constexpr double kPeriod = 1e-3;
   const double hz = pm::pools::counter_info().hz;
   RtTestPool pool(p, rt_timing());
+  TestHolds& h = pool.holds();
+  OnExit release_held{[&h] { h.before_count_at[1].release(); }};
   bool realtime = false;
   REQUIRE(start_workers(pool, p - 1, realtime));
   pmtest::Watchdog wd = guard("the adaptive cap", pool);
-  TestHolds& h = pool.holds();
   std::uint64_t id = 0;
   const pm::rt::Job nop{[](const pm::rt::JobCall&) noexcept PM_NONBLOCKING {}, nullptr};
+  Control control(realtime);
   // A block of `busy` seconds of the caller's work, one job at P.
   auto block = [&](double busy, int bp) {
     REQUIRE(pool.begin_block(id++, bp) == Status::ok);
+    control.wake();
     REQUIRE(pool.run(nop, bp) == Status::ok);
     busy_counter(busy, hz);
     pool.end_block();
@@ -1556,13 +1658,23 @@ TEST_CASE(
   auto parked_all = [&] {
     return wait_until([&] { return pmtest::block_pool::all_parked(pool, p - 1); }, kBoundS * kSlow);
   };
-  // Worker 1 held on its way back to the word: a block it is woken for, or joins and leaves (it may have
-  // counted itself just before the hold was armed), brings it there.
+  // Worker 1 held on its way back to the word: blocks bring it there, woken for one, or joining and leaving
+  // it. One block may not be enough. The worker may have counted itself as a sleeper just before the hold was
+  // armed; if it then loses its core until the block is over, it finds the word closed and sleeps on, as it
+  // should (there is nothing left to join), and only the next block wakes it. When this case ran one block
+  // and waited, that wait ran out on CI (2026-12-23), and the worker, held at last as the pool stopped, was
+  // never released.
   auto hold_worker = [&] {
     REQUIRE(parked_all());
     h.before_count_at[1].arm();
-    (void)block(500e-6, p);
-    REQUIRE(wait_until([&] { return h.before_count_at[1].is_holding(); }, kBoundS * kSlow));
+    bool held = false;
+    int blocks = 0;
+    for (const TimeBound on(kBoundS * kSlow); !held && (blocks < 5 || on.left()); ++blocks) {
+      (void)block(500e-6, p);
+      held = wait_until([&] { return h.before_count_at[1].is_holding(); }, 20e-3 * kSlow);
+    }
+    INFO("worker 1 is not on its way back to the word after " << blocks << " blocks");
+    REQUIRE(held);
   };
   // 1. Absent: worker 1 held through the block.
   {
@@ -1599,28 +1711,59 @@ TEST_CASE(
     }
     CHECK(a.cap(p) == p - 1);
   }
-  // 3. Not: heavy balanced blocks (every worker on time, 3 ms each), blocks shorter than the late
-  //    threshold, rests (rest_after 1 ms in back-to-back blocks), workers the budget left out.
-  pm::pools::AdaptiveCap heavy, shortb, budgeted;
+  // 3. Not: heavy balanced blocks (3 ms each), blocks shorter than the late threshold, workers left out by
+  //    the budget, rests (rest_after 1 ms in back-to-back blocks).
+  const double late_s = pm::pools::AdaptiveCap{}.late_s(kPeriod);
+  // Every worker the block admitted joined it in time or rested. Counted from the joins, not from the block's
+  // `absent`, so a pool that counts a rest, or a worker the budget left out, as an absence too is caught.
+  // (One that counted a rest as an absence only would show no block with a rest.)
+  auto in_time = [p, late_s](const BlockStats& s) {
+    int there = s.rested;
+    for (int w = 1; w < p; ++w) {
+      const double join_s = s.join_s[static_cast<std::size_t>(w)];
+      if (join_s >= 0.0 && join_s <= late_s) ++there;
+    }
+    return there == s.admitted;
+  };
+  // A kind of block, and the two caps that judge it (the claim's second paragraph).
+  struct Kind {
+    pm::pools::AdaptiveCap all;   ///< fed every block
+    pm::pools::AdaptiveCap fair;  ///< fed those in time
+    int with_rest = 0;            ///< blocks that a worker sat out to rest
+  };
+  int control_late = 0;  // the kinds' blocks that the control came late to
+  auto run = [&](int count, auto&& next) {
+    Kind k;
+    for (int b = 0; b < count; ++b) {
+      const BlockStats s = next();
+      if (!control.in_time(static_cast<std::uint64_t>(late_s * hz))) ++control_late;
+      k.all.after_block(s, kPeriod);
+      if (in_time(s)) k.fair.after_block(s, kPeriod);
+      if (s.rested > 0) ++k.with_rest;
+    }
+    return k;
+  };
   REQUIRE(parked_all());
-  for (int k = 0; k < 20; ++k) heavy.after_block(block(3e-3, p), kPeriod);
+  const Kind heavy = run(20, [&] { return block(3e-3, p); });
+  pm::pools::AdaptiveCap shortb;
   int stayed_short = 0;  // a caller that loses its core makes a long block of a short one: not this claim's
   for (int k = 0; k < 20; ++k) {
     const BlockStats s = block(20e-6, p);
-    if (s.duration_s >= shortb.late_s(kPeriod)) continue;
+    if (s.duration_s >= late_s) continue;
     ++stayed_short;
     CHECK_FALSE(shortb.evidence(s, kPeriod));
     shortb.after_block(s, kPeriod);
   }
-  CHECK(stayed_short > 0);  // coverage
+  CHECK(stayed_short > 0);    // coverage
+  CHECK(shortb.down() == 0);  // no evidence at all, whatever the load
   ProcessBudget budget(1);
   pool.set_budget(&budget);
-  for (int k = 0; k < 20; ++k) {
+  const Kind budgeted = run(20, [&] {
     const BlockStats s = block(500e-6, p);
     CHECK(s.admitted <= 1);
     CHECK(s.wanted == p - 1);
-    budgeted.after_block(s, kPeriod);
-  }
+    return s;
+  });
   pool.set_budget(nullptr);
   CHECK(budget.available() == 1);
   pool.stop();
@@ -1629,27 +1772,36 @@ TEST_CASE(
   resting.rest_min_s = 1e-3;  // longer than a rest here: no sleep between blocks spares a worker its rests
   RtPool rests(p, resting);
   REQUIRE(start_workers(rests, p - 1, realtime));
-  pm::pools::AdaptiveCap rested;
-  int with_rest = 0;
-  for (int k = 0; k < 200; ++k) {
+  const Kind rested = run(200, [&] {
     REQUIRE(rests.begin_block(id++, p) == Status::ok);
+    control.wake();
     REQUIRE(rests.run(nop, p) == Status::ok);
     busy_counter(300e-6, hz);
     rests.end_block();
-    if (rests.last_block().rested > 0) ++with_rest;
-    rested.after_block(rests.last_block(), kPeriod);
-  }
-  WARN("adaptive cap at P = " << p << ": steps down after heavy blocks " << heavy.down() << ", short "
-                              << shortb.down() << ", budget " << budgeted.down() << ", rests "
-                              << rested.down() << " (" << with_rest << " of 200 blocks with a rest)"
-                              << (full ? "; the pool fills the cores: reported" : ""));
-  CHECK(with_rest > 0);       // coverage: the rests happened
-  CHECK(shortb.down() == 0);  // no evidence at all, whatever the load
-  if (!full) {
-    CHECK(heavy.down() == 0);
-    CHECK(budgeted.down() == 0);
-    CHECK(rested.down() == 0);
-  }
+    wd.tick();
+    return rests.last_block();
+  });
+  CHECK(rested.with_rest > 0);  // coverage: the rests happened
+  // The verdicts. The machine kept threads waiting if the control was late in as many blocks as fall to one
+  // of p - 1 threads when 8 lower the cap. It is counted over all three kinds, since 20 blocks are too few
+  // to see a busy machine, and so excuses a kind rather too soon than too late.
+  const bool kept_waiting = control_late >= (8 + p - 2) / (p - 1);
+  const auto judge = [&](const char* what, const Kind& k) {
+    WARN("adaptive cap at P = " << p << ", " << what << ": steps down " << k.all.lowered() << " by all "
+                                << k.all.evidence_blocks() << " blocks, " << k.fair.lowered() << " by the "
+                                << k.fair.evidence_blocks() << " in time"
+                                << (k.fair.evidence_blocks() < 8 ? " (too few to show anything)" : "") << "; "
+                                << k.with_rest << " with a rest; the control was late to " << control_late
+                                << " of 240"
+                                << (kept_waiting ? " (a busy machine: all blocks reported)"
+                                    : full       ? " (the pool fills the cores: all blocks reported)"
+                                                 : ""));
+    CHECK(k.fair.lowered() == 0);
+    if (!kept_waiting && !full) CHECK(k.all.lowered() == 0);
+  };
+  judge("heavy blocks", heavy);
+  judge("workers left out by the budget", budgeted);
+  judge("rests", rested);
 }
 
 // Claim: the budget, shared by three real-time pools on three callers, never has more workers admitted at
@@ -1854,8 +2006,13 @@ struct RtCoverage {
   std::uint64_t rises = 0;    ///< and up again
 };
 
-/// One identity configuration at P = p (the claim below): what its 400 blocks met.
-RtCoverage rt_identity(int p, std::uint64_t seed) {
+/// One identity configuration at P = p (the claim below): what its blocks met. There are 400, and more until
+/// the scheduler has done its part of the coverage: workers together, resting and absent, both ways of the
+/// cap and, if `fire`, a firing of the stall detector. It gives up after 2,000 blocks and 10 s (x kSlow),
+/// both: a starved machine takes longer than that for the 400 alone. (At background priority on a busy Mac 3
+/// of 60 runs had met no rest within the 400 at some P, 2026-12-23: a worker rests after 5 ms without a park
+/// of 1 ms, and there most parks last longer.)
+RtCoverage rt_identity(int p, std::uint64_t seed, bool fire) {
   INFO("P = " << p << ", seed " << seed);
   RtCoverage n;
   auto rec = std::make_unique<Recorder>();
@@ -1866,6 +2023,7 @@ RtCoverage rt_identity(int p, std::uint64_t seed) {
   timing.rest_min_s = 1e-3;
   ProcessBudget budget(p - 1);  // it outlives the pool
   RtTestPool pool(p, timing);
+  OnExit release_held{[&pool] { pool.holds().before_count_at[1].release(); }};
   pool.set_observer(rec.get());
   // Worker 2's class fails (if there is a worker 2): it never joins.
   if (p > 2) pool.holds().fault_at[2].store(true);
@@ -1896,7 +2054,12 @@ RtCoverage rt_identity(int p, std::uint64_t seed) {
   pm::pools::AdaptiveCap adaptive(eager_adaptive());
   const double period = 64.0 / 48000.0;
   bool applied = !realtime;
-  for (int b = 0; b < 400; ++b) {
+  const auto met_all = [&] {
+    return p == 1 || (n.together > 0 && n.rested > 0 && n.absent > 0 && n.lowered > 0 &&
+                      adaptive.lowered() > 0 && adaptive.raised() > 0 && (!fire || stall.firings() > 0));
+  };
+  int b = 0;
+  for (const TimeBound on(5.0 * kBoundS * kSlow); b < 400 || (!met_all() && (b < 2000 || on.left())); ++b) {
     // Pending for the first 30 blocks, then the caller's class (worker 2's call fails again); at P = 1
     // there is no worker to give it to (not_ready).
     if (!applied && b == 30) {
@@ -1960,10 +2123,10 @@ RtCoverage rt_identity(int p, std::uint64_t seed) {
   n.firings = stall.firings();
   n.falls = adaptive.lowered();
   n.rises = adaptive.raised();
-  WARN("real-time identity at P = " << p << (realtime ? "" : " (realtime-normal)")
-                                    << ": of 400 blocks, pending " << n.pending << ", workers together "
-                                    << n.together << ", with a rest " << n.rested << ", an absence "
-                                    << n.absent << ", left out by the budget " << n.left_out
+  WARN("real-time identity at P = " << p << (realtime ? "" : " (realtime-normal)") << ": of " << b
+                                    << " blocks, pending " << n.pending << ", workers together " << n.together
+                                    << ", with a rest " << n.rested << ", an absence " << n.absent
+                                    << ", left out by the budget " << n.left_out
                                     << ", at a cap the rules lowered " << n.lowered << "; stall firings "
                                     << n.firings << ", steps down " << n.falls << ", up " << n.rises);
   if (p > 1) {
@@ -1987,13 +2150,17 @@ RtCoverage rt_identity(int p, std::uint64_t seed) {
 // pool holds a random part of for 100 blocks, random caps per block and per job, and the stall detector and
 // the adaptive cap (with eager values) choosing every third block's cap, on units held on a worker and on
 // workers late or absent. Each of these happened, and blocks with two workers in them, at every P above 1
-// (the stall detector's firings at one P at least). Method: rt_identity at each P, 400 blocks; its counts
-// from the blocks' own statistics, against a model of the ready workers and the budget.
+// (the stall detector's firings at one P at least). Method: rt_identity at each P, 400 blocks or, on a busy
+// machine, as many as that takes; its counts from the blocks' own statistics, against a model of the ready
+// workers and the budget.
 TEST_CASE("realtime pool: the twin's bits at every P with workers failed, pending, late, resting, budgeted",
           "[rt_pool][identity][tsan]") {
   const int top = rt_participants(kTsan ? 4 : 8);
   std::uint64_t firings = 0;
-  for (int p = 1; p <= top; ++p) firings += rt_identity(p, 900U + static_cast<std::uint64_t>(p)).firings;
+  for (int p = 1; p <= top; ++p) {
+    const bool fire = p == top && firings == 0;  // the last P has to show one if none did
+    firings += rt_identity(p, 900U + static_cast<std::uint64_t>(p), fire).firings;
+  }
   if (top > 1) CHECK(firings > 0);
 }
 
