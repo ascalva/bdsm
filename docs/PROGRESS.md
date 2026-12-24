@@ -405,6 +405,26 @@ of M4. Its loss law comes first and by itself, in M3's table of strings.
 move along themselves, at the end of M4, right after ADR-0006's force. Cymbals (M8) and drumheads (M7) take the
 same method.
 
+### ADR-0006 amended (2026-12-23): what a string loses, and the bare ends of wound strings
+
+Two sections of [docs/adr/0006-piano-strings.md](adr/0006-piano-strings.md) after two recorded grands had been measured (Steinway B,
+University of Iowa Musical Instrument Samples; Yamaha C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0). The constants approved
+by the owner on 2026-12-24, together with a Steinway B's strings and ADR-0011's hammers; the bare ends under the owner's permission of
+2026-12-23 for minor changes. Documents only: no code; ctest and pytest have nothing to say about them.
+
+- **The constants of the losses (3.2):** bending 1.5e-4 instead of 3e-4, winding 0.5e-5 instead of 5e-5, the ends 0.6e-8 m/N instead of
+  1e-8; the wire's Q stays 20,000. No partial can die more slowly than its string does by itself, and with the first set most bass partials
+  of both pianos did. M3's table of strings takes them too.
+- **Bare ends (4.1):** the copper of a wound string stops 16 to 22 mm before each pin (1.4 to 1.6% of the length on the Steinway B). High
+  partials lie sharper for it, A0's 40th by 22 cents, and pull less on the bridge, by 5 dB there. The exact law is a phase for each end and
+  one root for each partial, at plan time; it agrees with a string of finite elements within 0.0015 cent up to the 40th partial and with
+  transfer matrices through the three parts to rounding, up to 16 kHz. It goes into M3's table of strings by itself. Until then the low
+  strings have a stiffer core: partials right within 13 cents up to the 40th, and notes from A0 to C2 begin 2 to 3 dB too loud between 1 and
+  2 kHz at a medium blow, 1 to 5 at a hard one.
+- **DESIGN.md amended:** the inputs of a string, two sentences on the rod, T6.
+- **Checked** by a reader who had not written it: the law and its formulas are right; fifteen points around them, all taken in.
+- **To hear:** `artifacts/adr0006/audio/bare_*.wav` (A0, C1, E1, G#1, C2, E2 of a Steinway B: the stiffer core, then bare ends).
+
 ### ADR-0009 (accepted 2026-12-23): one nonlinear core: strings along their length, cymbals, drumheads
 
 [docs/adr/0009-nonlinear-core.md](adr/0009-nonlinear-core.md), with its proofs and derivations in
