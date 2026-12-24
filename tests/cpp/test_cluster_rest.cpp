@@ -17,6 +17,7 @@
 // above all the counts of what each has done so far.
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
@@ -49,12 +50,14 @@ using pm::t21::Word;
 bool ends_in(std::string_view name, std::initializer_list<std::string_view> ends) {
   return std::any_of(ends.begin(), ends.end(), [name](std::string_view e) { return name.ends_with(e); });
 }
-/// A quantity a rest keeps: a count of what the cluster has done since it was built, or when.
+/// A quantity a rest keeps: a count of what the cluster has done since it was built, or when; and whether a
+/// contact's row of admittances, a constant that is formed when the contact could first close, has been
+/// formed yet (row_fresh; the rows' numbers are compared by themselves).
 bool kept(std::string_view name) {
   return name.find(".counter.") != std::string_view::npos ||
          name.find(".host_update.") != std::string_view::npos ||
          ends_in(name, {".edits", ".commits", ".failed_commits", ".runs", ".active_steps", ".idle_steps",
-                        ".failures", ".newton_iterations", ".newton_failures", ".max_runs"});
+                        ".failures", ".newton_iterations", ".newton_failures", ".max_runs", ".row_fresh"});
 }
 /// A quantity of a sub-stepped key that only its runs write, and only they read, after they have written it:
 /// the tables formed when a run first asks for them and their mark, the modes a run starts from, the fast
@@ -217,6 +220,16 @@ void rested_beside_still(std::uint64_t seed, bool keys, Met& met) {
   for (int g = 0; g < a.substep_groups(); ++g)
     copy_distances(*b.substep_group(g).fast(), const_cast<pm::Cluster<T>&>(*a.substep_group(g).fast()));
   CHECK(a.energy() == 0.0);
+  //    The contacts' admittances, some of them stored while the one was played, the other's formed here.
+  int apart = 0;
+  for (int c = 0; c < a.contacts(); ++c)
+    for (int d = 0; d < a.contacts(); ++d) {
+      const double x = pm::ClusterTestAccess::contact_admittance(a, c, d);
+      const double y = pm::ClusterTestAccess::contact_admittance(b, c, d);
+      apart +=
+          same_number(Word::f64, std::bit_cast<std::uint64_t>(x), std::bit_cast<std::uint64_t>(y)) ? 0 : 1;
+    }
+  CHECK(apart == 0);
   const std::vector<std::uint64_t> runs = runs_of(a);
   bool ran = runs.empty();
   std::string first;
