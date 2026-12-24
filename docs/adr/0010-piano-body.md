@@ -573,10 +573,8 @@ approved.
 2. **A computed board for the Steinway B too?** *Choices:* (a) a scaled one, right after the concert grand's: its
    bridge from its own strings, what is not published from the concert grand (section 7). You compare it with the
    plate, by ear and beside the recordings, and decide which of the two the B keeps. It should also play live, as the
-   concert grand's board doesn't yet. If it keeps the scaled board, M3 no longer needs the plate's glue line computed
-   anew (ADR-0004, question 8, approved): a computed board has glue and stretching already. (b) None until somebody
-   has measured a B; it keeps the plate. *I recommend (a)*, under a name that says what it is. If you ever stand
-   before a B with a ruler, its numbers replace the scaled ones.
+   concert grand's board doesn't yet. (b) None until somebody has measured a B; it keeps the plate. *I recommend (a)*,
+   under a name that says what it is. If you ever stand before a B with a ruler, its numbers replace the scaled ones.
 3. **At 96 kHz, may the computed board's modes end at 21.6 kHz, as at 48?** You approved every mode up to 43.2 kHz
    there (ADR-0004, question 5). For the computed grand these would be about 53,000 modes instead of 13,415. Computing
    them would take some 80 hours and more memory than this Mac has, and a render four times as long (all estimates).
@@ -686,6 +684,5 @@ texts of ADR-0006 to 0008 and ADR-0012 in it (b0c9151).
 | ADR-0004 Q5 | "Every mode to 0.45 fs at every rate, 96 kHz included, plus the residual compliance" | a note, with question 3: "For the computed board of ADR-0010 the modes end at 21.6 kHz at every rate." |
 | ADR-0004, "What the bounds mean for M10's FEM tables", 1 to 3 | shell elements of 1.3 to 4.8 mm, or solid ones | a note: "ADR-0010 uses layered elements of high degree, 17 to 64 mm large, instead." |
 | ADR-0004 4.6, "What M10's FEM tables need" | "At most 5-8 mm along the bridge and 3-4 elements through its height" | a note: "ADR-0010's elements are 17 to 64 mm large, of fifth or sixth degree in the plane and of third degree through the bridge's height. They were held against solid wood up to 8 kHz." |
-| ADR-0004, question 8 | "The glue line computed with the board's membrane in M3; until then both bounds rendered and reported" | with question 2 (a), a note: "Not needed any more if the Steinway B keeps the scaled board of ADR-0010: a computed board has the membrane and the glue. Until then the stand-in keeps its bound A." |
 | ADR-0012 7.2 | "ADR-0010's first computed grand has 3,589 modes below 10 kHz, almost a third more than today's table. For four threads that is about 17 µs with the handing out of work, and 20 with four microphones (estimates)" | a note: "Replaced by a grand with published sizes: 3,120 modes; 18 and 21 µs (ADR-0010, section 5)." |
 | ADR-0012, Appendix D, the row of the first computed grand | "1,870", "0.075; 184 Hz", "3.4, 1.3", "5.2, 3.0, 0.7, 1.1 s" | a note: "This grand was drawn after photographs. ADR-0010 replaced it by one with published sizes; its numbers stand there, in section 6." |
