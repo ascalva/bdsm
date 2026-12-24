@@ -390,8 +390,7 @@ differ. When a control moves the tension there is no closed formula, so the plan
 tensions, half an octave apart; cubics between them are right within 0.04 cent over two octaves.
 
 What you hear, against a string whose core is simply made stiffer until its low partials are right: after a medium blow A0 to C2 begin 2 to 3
-dB quieter between 1 and 2 kHz, after a hard one 1 to 5, and up to 7 between 2 and 4 kHz. What is left there lasts longer, as the bridge takes
-less of it.
+dB quieter between 1 and 2 kHz, after a hard one 1 to 5, and up to 7 between 2 and 4 kHz. What is left there rings longer.
 
 ## 5. How many partials
 
@@ -544,7 +543,8 @@ rule for soft strings; T2, T3, T4. (4) The keys with small steps, and dampers. (
 - **How large the glide is on a real piano.** A recorded Steinway B glides too: its loud notes start 0.15 to 1.1 cents sharper than its medium
   ones, as ours do with hammers of about 2.4 m/s (ADR-0011). The bridge's give may take 2 to 5% off, and a wire that slides over its pins 13%
   at C2 and 50% at C7 (roadmap 5.5).
-- **The loss constants** (3.2) are read from two pianos with their bridges in them. No wound string has been measured by itself.
+- **The loss constants** (3.2) are read from two pianos with their bridges in them. No wound string has been measured by itself. Once the full
+  board is right, the top two octaves' loss is the first to be fitted (milestone 10).
 - **Bare ends** (4.1): both ends are taken as equally long. The lowest strings are probably wound twice, with an inner copper that ends
   earlier; what that does is in the stiffness found for them. A0's numbers are carried on from its neighbours.
 - **The price of a blow** on the keys with small steps (9). With ADR-0016 one run a sample looks possible instead of two to three.
