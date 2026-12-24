@@ -437,6 +437,23 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Pools: the first reference to a host's workgroup, off the heap (P6.3's ring; ADR-0003 5.6) — on `m3/p1-2` (PR #50)
+
+When the host's audio device changes, the audio thread takes a reference to the new workgroup and hands it to the
+workers. P6.3 said of that reference: "a retain, no heap". It is true of every one but the first. A retain is a message to
+an Objective-C object, and the first message that a class gets makes the runtime allocate a table for the class: one call of
+the heap, 0.5 us, under a lock, on the audio thread. There is a class for each kind of workgroup.
+
+- **Found** by the engine session, from a test that failed by chance: RealtimeSanitizer is to name the `free` of mutant W15,
+  and named this table's `realloc` instead. It sees that call only now and then, so the ring's own tests had passed.
+- **Now** the message thread does it. At every prepare it makes a workgroup of each kind, retains it and lets it go, a few
+  microseconds in all. The plug-in's ring does the same, through JUCE.
+- **The test** empties the classes' tables, as at a process's start, and counts the heap's calls under the first delivery:
+  one without a prepare, none after it, for all three kinds. W15's test prepares its ring, so that only the `free` is left
+  to name: it was named in 30 of 30 runs, before the change in one of four.
+- **What remains:** code that a program loads later can empty the tables again. Then the next device change takes one such
+  call, unless a prepare came between.
+
 ### P1.2: the frozen reference: today's step beside one that does not change (ADR-0003 7.3, 7.4, 9.1; P1's plan) — on `m3/p1-2`
 
 The plan's `ReferenceCluster` (`artifacts/m3/p1/P1-plan.md`, its P1.2), on top of P2 (PR #42). Test code only: no change in

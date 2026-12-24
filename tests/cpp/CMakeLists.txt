@@ -176,7 +176,7 @@ catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # probe's case, whose counts are the whole process's); every case with a TIMEOUT.
 if(TARGET pm_pools_workgroups)
   pm_pools_test_executable(test_workgroups test_workgroups.cpp)
-  target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe)
+  target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe objc)  # objc: its [first] case
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
@@ -388,7 +388,7 @@ if(PM_PYTHON3)
       pm_add_mutant(${m} test_workgroups.cpp)
     endforeach()
     foreach(m W11 W12 W15 W16)
-      target_link_libraries(mutant_${m} PRIVATE pm::pools_workgroups)
+      target_link_libraries(mutant_${m} PRIVATE pm::pools_workgroups objc)
     endforeach()
     if("realtime" IN_LIST PM_SANITIZE)
       add_test(NAME mutant_W15_free COMMAND mutant_W15 "[W15rt]")

@@ -63,6 +63,8 @@ struct JuceGroupTraits {
 
   /// Drops the slot's reference; the last one frees the workgroup. Off the audio thread.
   static void clear(Stored& slot) noexcept { slot = juce::AudioWorkgroup{}; }
+  /// At a prepare: store()'s first reference made ready. JUCE's workgroups are libdispatch's.
+  static void warm() noexcept { pools::OsGroupTraits::warm(); }
 };
 static_assert(pools::GroupTraits<JuceGroupTraits>);
 
