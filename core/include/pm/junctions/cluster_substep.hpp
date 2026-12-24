@@ -73,6 +73,12 @@
 // groups' begins, runs and commits as units, on any participants, and keeps the rest, the judging
 // included, on its driver.
 //
+// Quiet keys (cluster_quiet.hpp). Nearly all the time nothing touches a key's strings, and a certificate can
+// say so for thousands of steps ahead. A group that has one is quiet: no pass asks the predicate about it,
+// its commit is the idle one with what nobody reads left out, and forms the coming step's relation as well,
+// so that its begin has nothing to do but after an event. The bits are the same. The functions below are the
+// path of every other group, which the overview describes, and of an audited step.
+//
 // The "can close within the step" predicate (substep_can_close; ADR-0002 6.6 left its form to the
 // implementation). The idle map is exact only while every contact's force is zero in every
 // sub-step, and a closure it missed would store the felt's potential V(d) with no work booked; so
@@ -161,7 +167,8 @@
 // efforts into each sub-step, and moves its clock on an idle step (its sample time by K, its
 // control-tick phase modulo kControlPeriod), as K steps of its own would.
 //
-// Not here: the model and the formulas (substep.hpp); the idle passes' kernels (substep_idle.hpp);
+// Not here: the model and the formulas (substep.hpp); the idle passes' kernels (substep_idle.hpp); the short
+// path of a quiet key and its certificate (cluster_quiet.hpp);
 // the contact law and solve, the host elimination and the rest of the step (cluster.hpp,
 // contact.hpp); the add_substep_group and add_substep_string rules (cluster.hpp).
 
@@ -399,6 +406,8 @@ Status Cluster<T>::substep_prepare() noexcept {
     // reads those records for its admittance entries too (committed_dash_), from the end of its
     // prepare(): that builds its contact matrices from the strings' own records, which is what
     // substep_dash_commit below commits for each string, so they are the committed view's.
+    quiet_take_back(g);
+    if (f.rates_behind_) f.settle_released();  // what a quiet step left, from the parts as they are
     f.runs_enabled_ = false;
     f.committed_dash_ = false;
     f.owner_ = nullptr;  // until it is prepared: a failure here leaves it and the group to the client
@@ -488,8 +497,11 @@ Status Cluster<T>::substep_prepare() noexcept {
       fb.u_b = 0.0;
       fb.v_b = fb.v_b_now = st.vhat;
     }
-    // 4. The predicate's constants, and no step in flight.
+    // 4. The predicate's constants, the quiet path's blocks (and no certificate), and no step in flight.
     substep_bounds(g);
+    quiet_tables(g);
+    g.quiet_ = g.behind_ = g.ahead_ = false;
+    g.retry_ = 0;
     g.runs_ = 0;
     g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = false;
     g.ext_ = false;
@@ -602,14 +614,18 @@ Status Cluster<T>::substep_retune(SubstepGroup<T>& g, int k) noexcept PM_NONBLOC
   SubstepString<T>& st = g.str_[k];
   const CBString<T>& str = *g.fast_->strings_[static_cast<std::size_t>(st.fast)].s;
   const ModalBank<T>& b = str.bank_;
-  // 1. The spans were carved for the string's mode and port counts, and its Y0 must be current.
+  // 1. The spans were carved for the string's mode and port counts, and its Y0 must be current. The group is
+  //    not quiet past here: its certificate and its blocks were of the old constants.
   if (!str.initialized() || b.n_ != st.modes || str.pi_ != st.ports || !b.prepared()) return Status::unstable;
+  quiet_take_back(g);
+  quiet_end(g);
   substep_tables(g, k);
   const CBBoundary& sb = st.slow;
   if (!(sb.schur_mass > CBString<T>::kSchurTolerance * sb.m_bb)) return Status::unstable;
   // 2. The predicate reads the new constants and the state's energy under them; the idle path's
   //    cached sums were the old tables'.
   substep_bounds(g);
+  quiet_tables(g);
   st.e_rel = b.energy();
   st.cached = false;
   st.edits = b.edits_;
@@ -713,9 +729,11 @@ void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONB
     st.G[st.dport] = 0.0;
     fs.G = st.G;
   }
-  // 2. The tables built from the old c are void: the active path's wait for the next run.
+  // 2. The tables built from the old c are void: the active path's wait for the next run. (So is a relation
+  //    that a quiet commit formed ahead.)
   st.stale = true;
   st.cached = false;
+  quiet_take_back(g);
   // 3. Engaged: the unit response's efforts (a unit change of vhat: the jump through pij, and 2 psi_d
   //    in each s), their mean flows at d, and x_r with their part; the predicate's term.
   double xr = st.xr0;
@@ -732,6 +750,7 @@ void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONB
       xr = fmadd(fmadd(-tau, st.psid, st.ku[j]), st.er[j], xr);
     }
     st.dterm = std::sqrt(0.5 * T_ * st.dash.c) * std::fabs(st.psid);
+    if (st.dterm > st.drag) g.quiet_wake_ = true;  // more than its certificate, if it has one, allowed for
   }
   // 4. Z^(K) into the slow record, at the host's T; the group's count of engaged strings.
   st.xr = xr;
@@ -844,6 +863,7 @@ double Cluster<T>::substep_string_energy(const SubstepGroup<T>& g, int k) const 
 /// sync_boundaries() after a host moved directly carries the fast modes".
 template <class T>
 void Cluster<T>::substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept PM_NONBLOCKING {
+  quiet_take_back(g);  // the boundary may have moved by a rounding all the same
   if (dvb == 0.0) return;
   SubstepString<T>& st = g.str_[k];
   st.vhat += dvb;
@@ -852,6 +872,48 @@ void Cluster<T>::substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept P
   CBBoundary& fb = *g.fast_->strings_[static_cast<std::size_t>(st.fast)].s->bd_;  // held at vhat
   fb.u_b = 0.0;
   fb.v_b = fb.v_b_now = st.vhat;
+}
+
+/// rest(): group g as prepare() leaves one that was never stepped, its constants kept: its fast cluster at
+/// rest (its rigid bodies, its strings' modes and records, its contacts' forces), its strings' held flows,
+/// slow records and sums, and what the last step left of runs, quiet spells and telemetry. The caller puts
+/// the slow records on their hosts (sync_boundaries). Real-time safe, O(N P).
+template <class T>
+void Cluster<T>::substep_rest(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  // 1. No quiet spell: nothing of it is brought up to date, since nothing of it stays.
+  g.quiet_ = g.behind_ = g.ahead_ = false;
+  g.retry_ = 0;
+  f.rest();
+  // 2. The strings: the held flows, the slow record's state, no sum formed yet, and the bank's count as seen.
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    st.vhat = st.vhat_prev = st.vrun = st.vjudged = 0.0;
+    st.slow.u_b = st.slow.v_b = st.slow.v_b_now = st.slow.R0 = st.r0_was = 0.0;
+    st.cached = st.lanes = false;
+    st.xnext = st.eacc = st.e_rel = 0.0;
+    for (double& p : st.pj) p = 0.0;
+    st.flowb0 = st.drun = st.cross = st.ddrun = st.dcross = 0.0;
+    for (double& e : st.ext) e = 0.0;
+    st.edits = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_.edits_;
+  }
+  // 3. The last step's runs, their warm starts and their telemetry.
+  for (int c = 0; c < g.n_con_; ++c) {
+    SubstepContact& sc = g.con_[c];
+    for (double& x : sc.F) x = 0.0;
+    for (double& x : sc.d) x = 0.0;
+    for (double& x : sc.xs) x = 0.0;
+    for (double& x : sc.xe) x = 0.0;
+    sc.mean_force = sc.d0 = sc.F_prev = sc.F_prev2 = sc.rate0 = 0.0;
+    sc.on_substeps = 0;
+  }
+  g.runs_ = 0;
+  g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = g.ext_ = false;
+  for (auto& row : g.warm_)
+    for (double& x : row) x = 0.0;
+  for (auto& row : g.bank_ext_)
+    for (double& x : row) x = 0.0;
+  g.bank_diss_ = g.gross_ = g.extw_ = 0.0;
 }
 
 /// The start of a host step (substep_begin), per group: a fast bank changed through its setters since
@@ -883,6 +945,7 @@ void Cluster<T>::substep_look(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
     for (int p = 0, np = f.banks_[static_cast<std::size_t>(bi)]->ports(); p < np; ++p)
       banks = banks || e[p] != 0.0;
   }
+  f.bank_ext_pending_ = false;  // looked at (the quiet path goes by the flag)
   if (banks || string_ext_pending_ || f.string_ext_pending_) substep_efforts(g);
 }
 
@@ -995,7 +1058,8 @@ void Cluster<T>::substep_set_r0(SubstepString<T>& st, double x, double e,
 /// R0^(K) with the contact forces zero. X is the beta-flow change of the K sub-steps held at the last
 /// step's flow st.vhat, from the state at the last node with no jump (the jump to the new flow is
 /// x_r's, in the relation). Without an engaged dashpot X = sum_n fa_n v_n + fb_n q_n (2 multiply-adds
-/// per mode, in mode order) and E = 0. With an engaged dashpot the K efforts of those sub-steps,
+/// per mode, in mode order; a quiet commit's pass forms it beside its map) and E = 0. With an engaged dashpot
+/// the K efforts of those sub-steps,
 /// e_j = -g (2 psi_d vhat + p_j + sum_{i<j} ell_(j-1-i) e_i), add kappa_j e_j to X, and E =
 /// psi_d <e_d>; the state's sums (fa . v + fb . q and the p_j) are the last idle commit's (cached),
 /// else formed here in one pass over the modes. Per sample; O(N) (O(N K) without the cache), and
@@ -1009,6 +1073,10 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
     const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
     const auto n = static_cast<std::size_t>(st.modes);
     if (!st.engaged) {
+      if (st.cached) {  // a quiet commit's pass formed it
+        substep_set_r0(st, st.xnext, 0.0, st.vhat);
+        continue;
+      }
       double x = 0.0;  // the beta-flow change of the K free sub-steps held at st.vhat (no jump)
       b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
         for (std::size_t i = 0; i < n; ++i)
@@ -1424,8 +1492,15 @@ void Cluster<T>::substep_begin() noexcept PM_NONBLOCKING {
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  if (g.quiet_ && g.ahead_ && !string_ext_pending_) return;  // its last commit left nothing to do
   g.runs_ = 0;
   g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = false;
+  if (g.quiet_) {  // nothing happened to it, and it cannot close (cluster_quiet.hpp)
+    g.ext_ = false;
+    if (string_ext_pending_) substep_efforts(g);  // none is its own: its rows of them to 0, as substep_look
+    if (!g.ahead_) quiet_relation(g);
+    return;
+  }
   substep_look(g);  // a state set directly since the last step; the known efforts (ext_)
   double v[SubstepGroup<T>::kMaxStrings];  // the extrapolated flow 2 vhat - vhat_prev
   for (int k = 0; k < g.n_str_; ++k) v[k] = fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
@@ -1470,10 +1545,11 @@ void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING
   // if any group ran.
   for (;;) {
     host_deltas();  // the solved host motion: vhat = v_b + delta / 2 per sub-stepped string
+    quiet_admit();  // the quiet groups stay idle, or join the others here
     const bool last_solve = solves >= SubstepGroup<T>::kMaxPasses;
     bool ran = false;
-    for (int gi = 0; gi < n_groups_; ++gi) {
-      SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+    for (int i = 0; i < n_awake_; ++i) {
+      SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(awake_[static_cast<std::size_t>(i)])];
       substep_flows(g, v);
       if (substep_judge(g, v, last_solve)) {
         substep_run<Audit>(g, v);
@@ -1623,7 +1699,7 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
       st.eacc = st.psid * esum;
       st.xnext = sums.x;
       for (int j = 0; j < K; ++j) st.pj[j] = sums.p[j];
-      st.cached = true;
+      st.cached = st.lanes = true;
       continue;
     }
     // A lifted or undamped string: the per-mode map, its sums in mode order (lifted_idle). It caches
@@ -1635,6 +1711,7 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
       substep_detail::lifted_idle_p<T, Audit>(st.ports, row, dv, sums, b.q_.offsets());
     b.touch();
     b.recompute_flows();
+    st.cached = st.lanes = false;
     st.e_rel = 0.5 * sums.e2;
     // Free modes dissipate exactly their energy decrease (ADR-0001 2.3: an identity of the update
     // with no effort, in exact arithmetic; here between the jumped state, in double, and the stored
@@ -1844,6 +1921,14 @@ void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept PM_NONBLOCKING {
+  if constexpr (!Audit) {
+    if (g.quiet_) {
+      quiet_commit(g);
+      quiet_floors(g);
+      ++g.idle_steps_;
+      return;
+    }
+  }
   Cluster<T>& f = *g.fast_;
   double v[SubstepGroup<T>::kMaxStrings];
   for (int k = 0; k < g.n_str_; ++k) {  // the boundary's step-mean flow, as the host moved it
@@ -1876,6 +1961,10 @@ void Cluster<T>::substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) n
     CBBoundary& fb = *f.strings_[static_cast<std::size_t>(st.fast)].s->bd_;
     fb.u_b = 0.0;
     fb.v_b = fb.v_b_now = v[k];
+  }
+  if (g.quiet_) {  // an audited step of a quiet group, by the idle commit: nothing is left behind, or ahead
+    f.rates_behind_ = g.behind_ = g.ahead_ = false;
+    quiet_floors(g);
   }
 }
 

@@ -696,6 +696,10 @@ class ModalBank {
   /// Rounded once to T. Call prepare() afterwards (Y0 and the cached flows depend on it). Indices
   /// not checked. Counts a coefficient change (coeffs_) and an edit.
   void set_weight(int port, int n, double w) noexcept {
+    // The stored flows stay the last step's until prepare(). A quiet key's are still to be formed: with the
+    // weights that step had.
+    if (flows_behind_) [[unlikely]]
+      recompute_flows();
     w_[static_cast<std::size_t>(port)][static_cast<std::size_t>(n)] = static_cast<T>(w);
     prepared_ = false;
     ++coeffs_;
@@ -884,8 +888,11 @@ class ModalBank {
   /// multiply) and P multiply-adds for the flow sums, plus P + 1 with a known effort. On a bank that
   /// is not initialized() it touches no memory.
   void free_pass(const double* ext) noexcept PM_NONBLOCKING {
-    // A free pass a StringLayout precomputed for this bank is void: this one computes its own.
+    // A free pass a StringLayout precomputed for this bank is void: this one computes its own. (And the flows
+    // a quiet key left behind are formed first: Cluster::quiet_leave_behind.)
     touch();
+    if (flows_behind_) [[unlikely]]
+      recompute_flows();
     const auto P = static_cast<std::size_t>(p_);
     bool has_ext = false;
     // 1. The start-of-step flow is the last step's end flow, exactly. Keep the known efforts, and
@@ -1342,11 +1349,15 @@ class ModalBank {
 
   /// Port p's start-of-step flow f [m/s at a point port]: the last step's flow_end, which free_pass
   /// copies, or the state's after a setter (recompute_flows).
-  [[nodiscard]] double flow_now(int p) const noexcept { return flow_now_[static_cast<std::size_t>(p)]; }
+  [[nodiscard]] double flow_now(int p) const noexcept PM_NONBLOCKING {
+    return flows_behind_ ? modal_flow(p) : flow_now_[static_cast<std::size_t>(p)];
+  }
   /// Port p's end-of-step flow if no solved effort acts: this step's free pass, known efforts in.
   [[nodiscard]] double flow_free(int p) const noexcept { return flow_free_[static_cast<std::size_t>(p)]; }
   /// Port p's end-of-step flow f+ (the last apply).
-  [[nodiscard]] double flow_end(int p) const noexcept { return flow_end_[static_cast<std::size_t>(p)]; }
+  [[nodiscard]] double flow_end(int p) const noexcept PM_NONBLOCKING {
+    return flows_behind_ ? modal_flow(p) : flow_end_[static_cast<std::size_t>(p)];
+  }
   /// Port p's known external effort this step (free_pass's ext).
   [[nodiscard]] double external_effort(int p) const noexcept { return ext_[static_cast<std::size_t>(p)]; }
   /// Port p's solved effort of the last apply (apply's e, or keep_efforts').
@@ -1391,12 +1402,21 @@ class ModalBank {
   }
   // Whole port rows (ports() entries each): flow_now, flow_free, flow_end and the external
   // efforts of the current step.
-  /// Every port's flow_now.
-  [[nodiscard]] std::span<const double> flow_now_row() const noexcept { return flow_now_; }
+  /// Every port's flow_now, as of the last step. Ask again after each step: a span kept over one may hold an
+  /// earlier step's flows (a sub-stepped key's quiet step stores none: cluster_quiet.hpp).
+  [[nodiscard]] std::span<const double> flow_now_row() const noexcept PM_NONBLOCKING {
+    if (flows_behind_) [[unlikely]]
+      store_flows();
+    return flow_now_;
+  }
   /// Every port's flow_free.
   [[nodiscard]] std::span<const double> flow_free_row() const noexcept { return flow_free_; }
-  /// Every port's flow_end.
-  [[nodiscard]] std::span<const double> flow_end_row() const noexcept { return flow_end_; }
+  /// Every port's flow_end, as of the last step (flow_now_row says how long the span is good).
+  [[nodiscard]] std::span<const double> flow_end_row() const noexcept PM_NONBLOCKING {
+    if (flows_behind_) [[unlikely]]
+      store_flows();
+    return flow_end_;
+  }
   /// Every port's known external effort.
   [[nodiscard]] std::span<const double> external_effort_row() const noexcept { return ext_; }
   /// The last audited step's record (apply<true>; control_tick adds a sleep discard after it).
@@ -2117,6 +2137,7 @@ class ModalBank {
   /// (set_state, set_element_state, clear, prepare): the cached flows then match the state between
   /// steps, and the next free pass starts from them.
   void recompute_flows() noexcept PM_NONBLOCKING {
+    flows_behind_ = false;
     if (!contiguous_) [[unlikely]] {
       recompute_flows_any();
       return;
@@ -2127,6 +2148,22 @@ class ModalBank {
       flow_now_[a] = f;
     }
     recompute_element_flows();
+  }
+
+  /// Port p's flow of the state as it is, as recompute_flows would store it: what flow_now and flow_end give
+  /// while the stored ones are behind (flows_behind_: a string of a quiet key, whose bank has no elements).
+  /// O(N).
+  [[nodiscard]] PM_NOINLINE double modal_flow(int p) const noexcept PM_NONBLOCKING {
+    const auto a = static_cast<std::size_t>(p);
+    const auto n = static_cast<std::size_t>(n_);
+    return static_cast<double>(contiguous_ ? simd::dot(w_[a].data(), v_.data(), n)
+                                           : column_dot(w_[a], v_, n));
+  }
+  /// Every port's flow into the stored rows, which stay behind: the next quiet step moves the state again
+  /// (flow_now_row, flow_end_row).
+  PM_NOINLINE void store_flows() const noexcept PM_NONBLOCKING {
+    for (int p = 0; p < p_; ++p)
+      flow_end_[static_cast<std::size_t>(p)] = flow_now_[static_cast<std::size_t>(p)] = modal_flow(p);
   }
 
   // -- Change marks (the overview's "Change marks") ---------------------------------------------------------
@@ -2210,6 +2247,7 @@ class ModalBank {
     eport_ = {};
     audit_ = BankStepAudit{};
     fresh_ = nullptr;
+    flows_behind_ = false;
     ++edits_;  // a new bank: neither count restarts, so no value taken before an init recurs
     ++coeffs_;
     quiet_override_ = 0;
@@ -2304,7 +2342,10 @@ class ModalBank {
   // -- The audit and the change marks -----------------------------------------------------------------------
   BankStepAudit audit_;            ///< the last audited step's record (last_audit())
   std::uint8_t* fresh_ = nullptr;  ///< Storage::fresh: the marks, cleared on every change (touch)
-  bool prepared_ = false;          ///< prepare() has run since the last configuration change
+  /// A quiet key moved the modes without forming the ports' flows (cluster_quiet.hpp): flow_now_ and
+  /// flow_end_ are of an earlier step, and the getters form a flow when asked. recompute_flows ends it.
+  bool flows_behind_ = false;
+  bool prepared_ = false;  ///< prepare() has run since the last configuration change
   /// Change counts, never reset (an init counts as a change of both), so that a reader can tell
   /// whether the bank was changed from outside its steps since it last looked (Cluster's
   /// sub-stepped groups: cluster_substep.hpp): edits_, every change through the bank's setters

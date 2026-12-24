@@ -1,7 +1,7 @@
 // -- Benchmarks / Dampers: what the felt dampers cost the strings, per sample and per pedal event -----------
 // OBJECT:    strings on a bridge with their dampers, each damper a dashpot on its string, on one thread. What
 //            a sample of 460 like strings costs without dampers, with lifted ones and with pressed ones
-//            (BM_DamperStrings); what a sample of the piano's own 468 strings costs with the pedal up and
+//            (BM_DamperStrings); what a sample of the piano's own 472 strings costs with the pedal up and
 //            with it down (BM_DamperTypical); what one pedal event costs there (BM_DamperRelease).
 // INVARIANT: every string steps at every sample: none sleeps. The argument of BM_DamperStrings changes the
 //            damper ports, the dashpots and the known forces, never the strings, their modes or the bridge,
@@ -48,7 +48,7 @@
 //   counter           what it says
 //   items_per_second  mode updates per second: every mode of the strings and the board once per sample
 //   modes             how many modes that is: 14,166 in BM_DamperStrings, 18,600 in BM_DamperTypical
-//   strings           the strings of the scene (468); in BM_DamperRelease those an event changes (354)
+//   strings           the strings of the scene (472); in BM_DamperRelease those an event changes (354)
 //   engaged           strings with a pressed damper: counted in BM_DamperTypical, stated in BM_DamperStrings
 //   runs              groups of neighbors in memory with equal ports, each stepped by one kernel call in each
 //                     of a sample's two passes: 2, the damped strings and the undamped ones

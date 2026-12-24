@@ -149,14 +149,15 @@
 // the same values bit for bit, up to the sign of a zero sum (with IEEE subnormals or under
 // flush-to-zero: string_layout.hpp, "Zero signs").
 //
-// Sleep. The bank never sleeps inside a Cluster: Cluster::prepare() locks it (ADR-0001 8). Sleep for
-// Craig-Bampton strings is the piano milestone's work (M3: ADR-0002 3, its plan's step A4), not built.
+// Sleep. The bank never sleeps inside a Cluster: Cluster::prepare() locks it (ADR-0001 8). A piano sleeps
+// as a whole (assemblies/piano.hpp); sleep for each Craig-Bampton string by itself (ADR-0002 3.3 to 3.9)
+// is a design that is not built.
 //
 // The dashpot (ADR-0002 Q3, the dampers; with its gaps B8-B10, the damper's law, tier, position and
 // strength, and B15, the damper as a generic loss element on any resonator port). One interior port d
 // may carry a dashpot, a generic loss element e_d = -c fbar_d (fbar_d the step-mean flow at d,
-// constraint mode included; c >= 0 [kg/s]) whose port weights the caller sets (averaged over a damper
-// felt's span for a piano damper: set_span_port in string_modes.hpp, through configure_damper in
+// constraint mode included; c >= 0 [kg/s]) whose port weights the caller sets (root mean squares over a
+// damper's felt for a piano damper: set_loss_span_port in string_modes.hpp, through configure_damper in
 // dampers.hpp). It is eliminated inside the hybrid relation. With f_d the flow at d at the start of the
 // step and ftilde_d its free end flow (without the dashpot), the raw relation gives f_d+ = ftilde_d +
 // sum_j Y_dj e_j - G_d delta, and the dashpot e_d = -(c/2)(f_d + f_d+) solves to
@@ -199,9 +200,9 @@
 // Not here: how the host solves for delta and loads its ports (cluster.hpp; ADR-0001 3.4); the constants
 // from a string's physics (string_modes.hpp: configure_cb_string, set_span_port); many strings in one
 // store, stepped in one pass per phase (string_layout.hpp); a damper's c from its table and when it
-// changes (dampers.hpp; the commit hook of Cluster::stage_string_update); string sleep (not built); the
-// resonance anchor on the beta weights (ADR-0004 Q9, x_n / sin x_n on M_qb,n: not built, so
-// configure_cb_string's weights are plain; ADR-0005 4.2).
+// changes (dampers.hpp; the commit hook of Cluster::stage_string_update); sleep string by string (not
+// built); the factor x_n / sin x_n that the builders put on M_qb,n so that a string loses to the bridge what
+// it should (bridge_end_level in string_modes.hpp; ADR-0004's question 9, ADR-0005 4.2).
 
 #include <cmath>
 #include <cstddef>

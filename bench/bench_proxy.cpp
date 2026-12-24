@@ -17,9 +17,9 @@
 //            bench/pm_threads (the same scene on several threads); bench_substep.cpp (a chord of the top
 //            keys, whose contacts are too short for the host rate).
 //
-// The scene. The piano's 468 strings (88 keys, one to three strings a key, each in its two directions, with
+// The scene. The piano's 472 strings (88 keys, one to three strings a key, each in its two directions, with
 // the table's small detunings between them) stand on the 32 rows of a two-axis bridge over the soundboard of
-// 227 modes with its high-band elements. The strings lie in memory in the order of their rows, as the piano's
+// 81 modes with its high-band elements. The strings lie in memory in the order of their rows, as the piano's
 // builder lays them out. Every key up to F6 has a damper, which presses unless the key is one of the eight
 // held ones (MIDI 36, 43, 48, 55, 60, 64, 67 and 72). A hammer is a rigid mass; a felt contact, a nonlinear
 // spring with losses, joins it to each string of its key, in both of the string's directions. There is no
@@ -43,16 +43,16 @@
 //
 //   entry               one iteration  what the arguments choose
 //   BM_ProxyIdle/8      one sample     hammers on the 8 held keys only, at rest: 23 contacts
-//   BM_ProxyIdle/88     one sample     hammers on all 88 keys, at rest: 234 contacts
+//   BM_ProxyIdle/88     one sample     hammers on all 88 keys, at rest: 236 contacts
 //   BM_ProxyChord/8/0   one sample     the 8 held keys struck together at velocity 127; no other key has a
 //                                      hammer
 //   BM_ProxyChord/8/1   one sample     the same while the pedal comes up: the other keys' dampers go down a
 //                                      step at every control tick
-//   BM_ProxyChord/88/0  one sample     as /8/0, with a hammer on every key: 234 contacts, at most 23 of them
+//   BM_ProxyChord/88/0  one sample     as /8/0, with a hammer on every key: 236 contacts, at most 23 of them
 //                                      closed; the 80 other hammers rest
 //
 //   counter        what it says
-//   contacts       the felt contacts of the scene, one for each string of a key with a hammer: 23 or 234
+//   contacts       the felt contacts of the scene, one for each string of a key with a hammer: 23 or 236
 //   contact_share  BM_ProxyChord: the share of the timed batches of 32 samples that ended with a hammer on a
 //                  string. The longest contacts, the bass keys', last about as long as the timed samples, so
 //                  it reads 0.96 to 1; a value much lower says that the entry no longer times contact
@@ -111,7 +111,7 @@ bool all_caught(const Proxy& p) {
 
 // -- Every hammer at rest -----------------------------------------------------------------------------------
 
-/// One sample while the strings ring and no hammer moves, with 23 or 234 open contacts (range(0) = 8 or 88
+/// One sample while the strings ring and no hammer moves, with 23 or 236 open contacts (range(0) = 8 or 88
 /// keys with a hammer). The difference between the two is the cost of 80 resting hammers and their 211 open
 /// contacts. Not timed: the building.
 void BM_ProxyIdle(benchmark::State& state) {

@@ -402,6 +402,11 @@ the difference is 59 to 63 dB below the note from 4 to 8 kHz: `../review1b/h_opt
 anything sounds, for then every string is awake: the bridge ties them all together. When nothing sounds it costs
 nothing. A bend on one key of three strings costs a hundredth.
 
+**Amended 2026-12-23 by ADR-0017 (not built yet).** Strings whose numbers rest go in blocks of 16 samples and become
+much cheaper; strings that move go in blocks of four. Under the pedal all strings on straight lines then take some 25
+µs a sample on one core, 2.6 times as much as at rest but less than today's strings take without moving. At rest,
+with every damper down, it is some 57 µs (estimate). TU8 measures the lines against these figures.
+
 ## 7. How far a string can go
 
 **Up,** the wire breaks. The table's strings carry 20% (G2) to 65% (C8) of the least strength that the standard for

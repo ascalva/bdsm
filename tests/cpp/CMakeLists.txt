@@ -195,6 +195,25 @@ if(TARGET pm_pools_workgroups)
   set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
 endif()
 
+# The pools' lives at full length, for the nightly (the P6 plan, "CI with P6"): the cases above whose length
+# an environment variable sets, with a thousand seeds and more, or for five minutes. Labelled fuzz-full, each
+# alone, since its workers spin; "full_pool" in a name is what puts a test into the nightly's job for the
+# threaded ones (.github/workflows/ci.yml). The nightly's jobs are on Linux, so the workgroups' life runs in
+# CI's macos-pools job, every night too.
+function(pm_add_life name binary spec environment)
+  add_test(NAME ${name} COMMAND ${binary} ${spec})
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" LABELS "fuzz-full" RUN_SERIAL TRUE
+                                          TIMEOUT 3600)
+endfunction()
+pm_add_life(lives_full_pool_block test_block_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+pm_add_life(lives_full_pool_misuse test_block_pool "block pool: the protocol's misuse fuzz*"
+            "PM_PROTOCOL_FUZZ_SEEDS=1000")
+pm_add_life(lives_full_pool_realtime test_realtime_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+pm_add_life(lives_full_pool_instance test_worker_pool "worker pool: a random life" "PM_POOL_FUZZ_S=300")
+if(TARGET pm_pools_workgroups)
+  pm_add_life(lives_full_pool_workgroups test_workgroups "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+endif()
+
 # The mutant W7 (the P6 plan, P6.2): a real-time pool instantiated with ParkWait, a policy that parks,
 # must not compile (block_pool.hpp's RealtimePool static_asserts a real-time policy). w7_realtime_parkwait
 # is that instantiation, outside `all`; mutant_W7_compile builds it and passes only on the static_assert's
@@ -314,6 +333,12 @@ if(PM_PYTHON3)
   foreach(m M25a M25b M25c M26)
     pm_add_mutant(${m} test_live_set.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  endforeach()
+  # The quiet keys' (cluster_quiet.hpp): M27a, a certificate that forgets the jumps to come, M27b, a contact's
+  # floor not looked at, and M28, a relation formed ahead that stands over a damper's commit, built from
+  # test_quiet_keys.cpp, whose cases tagged with their names must fail on them (scripts/mutants/run.sh).
+  foreach(m M27a M27b M28)
+    pm_add_mutant(${m} test_quiet_keys.cpp)
   endforeach()
   # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/pm/pools/block_pool.hpp, built
   # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
@@ -563,11 +588,16 @@ if("thread" IN_LIST PM_SANITIZE)
 endif()
 pm_add_test(test_contact test_contact.cpp)
 pm_add_test(test_string_key test_string_key.cpp)
+pm_add_test(test_string_rod test_string_rod.cpp)
 pm_add_test(test_substep test_substep.cpp)
 pm_add_test(test_substep_review test_substep_review.cpp)
 pm_add_test(test_substep_dampers test_substep_dampers.cpp)
 pm_add_test(test_substep_contract test_substep_contract.cpp)
 pm_add_test(test_substep_idle test_substep_idle.cpp)
+# The short path of a sub-stepped key that nothing touches (junctions/cluster_quiet.hpp, substep_quiet.hpp):
+# its pass against the idle passes, one key beside its double, its certificate beside the predicate. (Whole
+# pianos of random keys, on against off, are test_live_set's.)
+pm_add_test(test_quiet_keys test_quiet_keys.cpp)
 # The configuration-sequence fuzz of sub-stepped groups: the discovered tests run 150 sequences and
 # 100 with the fast clusters numbered anew (PM_SUBSTEP_FUZZ_SEQUENCES), the regression seeds, and 100
 # with the hosts stepped in jobs on the test pool's threads (the P3 plan, P3.6: the tsan label, RUN_SERIAL,
@@ -602,6 +632,8 @@ target_link_libraries(test_piano_jobs PRIVATE pm_rt_probe)
 catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
+pm_add_test(test_piano_sleep test_piano_sleep.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)
 pm_add_test(test_dampers test_dampers.cpp)
 pm_add_test(test_dampers_rt test_dampers_rt.cpp)
@@ -645,6 +677,11 @@ pm_test_executable(test_t21_reference t21/test_t21_reference.cpp)
 catch_discover_tests(test_t21_reference DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 3000)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
+# A cluster set to rest (Cluster::rest()) beside one that never moved: T4's random clusters, T21's records.
+pm_test_executable(test_cluster_rest test_cluster_rest.cpp)
+catch_discover_tests(test_cluster_rest DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1200)
+target_include_directories(test_cluster_rest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_cluster_rest PRIVATE pm_rt_probe)
 # The live set (cluster_live.hpp; ADR-0003 4.4 and 7.4's "P2 on/off" and "Active lists"): a step without its
 # resting hammers against one over everything, in lockstep, on T21's library and on random scenes made for it,
 # by the serial step and as jobs; and its certificates' bound on strings shaken as hard as it allows. The

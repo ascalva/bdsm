@@ -1645,7 +1645,7 @@ TEMPLATE_TEST_CASE("set_string_units and set_string_ranges refuse as documented,
 TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound and its board's ranges",
                    "[cluster][plan][assembly]", float, double) {
   const double fs = 48000.0;
-  // The plan splits the assembly's board (the stand-in's 227 modes, 32 ports) into just these ranges.
+  // The plan splits the assembly's board (the stand-in's 81 modes, 32 ports) into just these ranges.
   const auto check_split = [](const pm::ClusterPlan& p, int modes, int ports) {
     CHECK(p.mode_ranges() == modes);
     CHECK(p.port_ranges() == ports);
@@ -1685,11 +1685,11 @@ TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound and
     // The board split: a range per mode and per port, so that the plan fills the room its cluster carved
     // for the job's words (a count of too few units would refuse the prepare()); and the most a spec may
     // ask for, clamped by the plan to the board's own.
-    for (const pm::BoardRanges r : {pm::BoardRanges{4, 5}, pm::BoardRanges{1, 2}, pm::BoardRanges{227, 32},
+    for (const pm::BoardRanges r : {pm::BoardRanges{4, 5}, pm::BoardRanges{1, 2}, pm::BoardRanges{81, 32},
                                     pm::BoardRanges{kMany, kMany}}) {
       spec.board_ranges = r;
       REQUIRE(key->init(arena_of(pm::BridgeKey<TestType>::required_bytes(spec)), spec) == pm::Status::ok);
-      check_split(key->cluster().job_plan(), std::min(r.modes, 227), std::min(r.ports, 32));
+      check_split(key->cluster().job_plan(), std::min(r.modes, 81), std::min(r.ports, 32));
     }
     for (const pm::BoardRanges r : {pm::BoardRanges{0, 1}, pm::BoardRanges{1, 0},
                                     pm::BoardRanges{kMany + 1, 1}, pm::BoardRanges{1, kMany + 1}}) {

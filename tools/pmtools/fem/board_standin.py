@@ -65,13 +65,22 @@ the grain make up for that. Here they are smeared: rib, a factor, multiplies D_y
 mass per area, as if they were spread evenly over the plate, because a closed form needs a uniform
 one.
 
+Seven times as stiff. The three moduli, E_x, E_y and G_xy, are seven times those of spruce, while
+the density stays the wood's. With plain spruce this plate has 227 modes below 1.5 kHz, about three
+times as many per hertz as were counted on an upright's board, and it gives way too easily: the
+bridge meets 410 kg/s on average from 100 Hz to 1 kHz where about 1000 was measured. Two things are
+to blame. A grand's board fills only about two thirds of this rectangle, and its ribs make it some
+90 times stiffer across the grain than the bare panel, where rib says 10. One factor on the moduli
+makes up for both; it was chosen by these measurements and by ear (ADR-0012, question 6,
+2026-12-23), and a computed board replaces it one day (ADR-0010).
+
 The crown. A soundboard is slightly domed, and a dome cannot be pressed in without stretching. For a
 shallow spherical cap of radius R_c [m] that adds the same amount to the omega^2 of every mode,
 
     omega_c^2 = E_c h / (rho h R_c^2)    (E_c the modulus of that stretching [Pa]),
 
 exactly for an isotropic cap, whose modes stay products of sines, and as an estimate here. It
-matters for the lowest modes only: with the default 20 m the first one rises from 9.1 to 36.4 Hz.
+matters for the lowest modes only: with the default 20 m the first one rises from 24.0 to 42.7 Hz.
 
 The modes
 ---------
@@ -82,7 +91,7 @@ On simple supports (no deflection and no bending moment along the edges) the mod
 
 with omega = 2 pi f in rad/s. Each has the modal mass rho h int int phi^2 dx dy = M / 4 [kg] and the
 decay rate sigma = eta omega / 2 [1/s], eta the wood's loss factor. All modes up to max_freq_hz, f_N
-in the formulas (1.5 kHz), are kept, sorted by (frequency, i, j): 227 with the default values.
+in the formulas (1.5 kHz), are kept, sorted by (frequency, i, j): 81 with the default values.
 
 The board's motion is w = sum_n phi_n q_n(t), and every mode is an oscillator of its own, which the
 force e_p [N] at a port p drives through the weight w_pn, the mode's deflection there:
@@ -121,9 +130,12 @@ bridge's cap, a lever arm l_k [m] away from the board's mid-plane, halfway throu
 where the board tilts, the bridge tilts with it and carries its cap sideways. s_r scales the rocking
 (1 by default). Both integrals are exact, one straight piece of the line at a time (piece_averages).
 
-Why an average and not the value at one point. At 1.5 kHz the waves in this board are 0.18 to 0.22 m
-long, and a segment is 0.13 to 0.14 m, more than half a wave: the deflection can change its sign
-under one segment. A segment that moves as one piece takes the mean.
+Why an average and not the value at one point. At 1.5 kHz the waves in this board are 0.30 to 0.36 m
+long. A segment is 0.11 m on the bass bridge and 0.21 m on the treble bridge, more than half a wave:
+the deflection can change its sign under one segment. A segment that moves as one piece takes the
+mean. (The treble bridge is long since it starts at F2, whose strings are nearly as long as A0's.
+Four segments in the bass and twelve in the treble, 0.16 and 0.17 m, would give the treble 5 to 13%
+more of a point's mobility between 0.7 and 1.4 kHz and the bass 10 to 20% less.)
 
 The frame, which fixes the signs. x runs along the strings (agraffe to bridge), y across them from
 A0 toward C8, and z = x cross y is the board's normal. Vertical velocities and the deflection w
@@ -162,7 +174,9 @@ its horizontal axis, where
 k_h is the wavenumber of a free bending wave along h_k (theta_h is the angle of h_k from x), and
 kappa_hb the ratio of the horizontal to the vertical mobility that rocking has on an endless plate
 with waves of that length. Taken at f_N, it lets the element go on where the rocking of the modes
-ends. The element has a spring and a mass too, which core/include/pm/assemblies/bridge.hpp adds;
+ends. (The piano's elements have three times both resistances, since a grand's bridge gives way less
+up there than this plate: kStandinHighBandScale in core/include/pm/assemblies/board_standin.hpp.)
+The element has a spring and a mass too, which core/include/pm/assemblies/bridge.hpp adds;
 element_mobility and element_mass compute with them for the checks.
 
 Radiation
@@ -238,9 +252,9 @@ class PlateSpec:
     width_y_m: float = 1.45  # across
     thickness_m: float = 0.009  # h
     density_kg_m3: float = 430.0  # of the wood, without the ribs
-    youngs_x_pa: float = 11.0e9  # E_L
-    youngs_y_pa: float = 0.8e9  # E_R
-    shear_xy_pa: float = 0.7e9  # G_LR (literature scale; DESIGN.md gives none)
+    youngs_x_pa: float = 77.0e9  # E_L: 7 x spruce's 11 GPa (overview, "Seven times as stiff")
+    youngs_y_pa: float = 5.6e9  # E_R: 7 x 0.8 GPa
+    shear_xy_pa: float = 4.9e9  # G_LR: 7 x 0.7 GPa (literature scale; DESIGN.md gives none)
     poisson_xy: float = 0.37  # nu_LR (literature scale)
     rib_stiffness_factor: float = 10.0  # D_y multiplier
     rib_mass_factor: float = 1.3  # rho h multiplier
@@ -255,7 +269,7 @@ class BridgeSpec:
     """The two bridges: which keys each carries, where they land, and how much the bridge rocks
     (overview, "The bridges and their ports")."""
 
-    first_treble_note: int = 43  # G2: the bass bridge carries A0-F#2
+    first_treble_note: int = 41  # F2: the bass bridge carries A0-E2, the wound strings
     bass_segments: int = 6  # how many equal arcs the bass bridge is cut into
     treble_segments: int = 10  # and the treble bridge
     margin_m: float = 0.15  # no landing point is nearer to the rim than this
@@ -448,36 +462,30 @@ def bending_wavenumber(p: PlateSpec, freq_hz: float, theta: float) -> float:
 # ==================================================================================================
 
 
+# The speaking lengths [mm] of the grand of 211 cm, a Steinway B's (the engine's table in
+# core/src/piano_tables.cpp names the source): A0 to B0, then an octave to a line from C1, then C8.
+_LENGTHS_MM = """
+1506 1491 1473
+1450 1427 1410 1387 1361 1335 1307 1283 1255 1231 1200 1170
+1138 1111 1081 1052 1027 1472 1441 1415 1381 1340 1308 1275
+1215 1161 1111 1060 1001 959 908 862 817 776 735 697
+657 622 589 559 527 498 473 448 427 403 384 365
+337 322 311 298 286 272 256 242 230 219 206 197
+188 178 168 159 151 140 133 126 122 114 108 101
+94 89 84 80 74 71 67 64 60 57 54 51
+49
+"""
+
+
 def default_lengths() -> np.ndarray:
-    """Speaking lengths [m] of A0..C8 from the engine's key table (core/src/piano_tables.cpp): that
-    of eight keys, and between two of them a constant ratio from key to key."""
-    anchors = [
-        (21, 2.000),
-        (36, 1.450),
-        (48, 1.020),
-        (60, 0.620),
-        (72, 0.320),
-        (84, 0.165),
-        (96, 0.085),
-        (108, 0.052),
-    ]
-    out = np.empty(NUM_NOTES)
-    for n in range(LOWEST_NOTE, HIGHEST_NOTE + 1):
-        k = 0
-        while k + 2 < len(anchors) and anchors[k + 1][0] < n:
-            k += 1
-        (na, la), (nb, lb) = anchors[k], anchors[k + 1]
-        t = (n - na) / (nb - na)
-        # Linear in log(length), written as the C++ table writes it: equal to it within 1e-14.
-        out[n - LOWEST_NOTE] = math.exp((math.log(lb) - math.log(la)) * t + math.log(la))
-    return out
+    """Speaking lengths [m] of A0..C8, those of the engine's default piano."""
+    return np.array([float(mm) for mm in _LENGTHS_MM.split()]) / 1000.0
 
 
 def default_unisons() -> np.ndarray:
-    """Strings per key (core/src/piano_tables.cpp): 1 below F1, 2 from F1 to F#2, 3 from G2 up; 234
-    in all."""
+    """Strings per key of the same piano: 1 below F1, 2 from F1 to E2, 3 from F2 up; 236 in all."""
     n = np.arange(LOWEST_NOTE, HIGHEST_NOTE + 1)
-    return np.where(n < 29, 1, np.where(n < 43, 2, 3))
+    return np.where(n < 29, 1, np.where(n < 41, 2, 3))
 
 
 def landing_points(p: PlateSpec, br: BridgeSpec, lengths: np.ndarray) -> np.ndarray:
@@ -713,7 +721,7 @@ def radiation_weights(
 class Board:
     """The finished description: the arrays that the C++ generator gives the engine for its board
     bank, its high band and its mics, and what they were made from. S is the number of segments
-    (16), N that of the modes (227 by default)."""
+    (16), N that of the modes (81 by default)."""
 
     spec: BoardSpec
     rig: Rigidities

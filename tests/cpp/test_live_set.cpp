@@ -67,6 +67,7 @@
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 
+#include "retune_util.hpp"
 #include "t21/builders.hpp"
 #include "t21/candidates.hpp"
 #include "t21/driver.hpp"
@@ -220,15 +221,16 @@ enum class Change : int {
   law,            ///< a contact's law changed
   refresh,        ///< refresh_hosts()
   prepare,        ///< prepare() again
+  retune,         ///< a string's tension changed through the commit hook (new modes, prepared)
   poison,         ///< a NaN in a string's mode, near the end of the run
   bank_effort,    ///< a known effort on a bank's port (EventKind::bank_effort)
   string_effort,  ///< a known effort on a string's interior port (EventKind::string_effort)
 };
-constexpr int kChanges = 16;
+constexpr int kChanges = 17;
 constexpr const char* kChangeNames[kChanges] = {
-    "strike",      "stop",        "creep",       "impedance",    "damper", "string state",
-    "board state", "compression", "synchronize", "bare dashpot", "law",    "refresh",
-    "prepare",     "NaN",         "bank effort", "string effort"};
+    "strike",      "stop",        "creep",       "impedance",    "damper",       "string state",
+    "board state", "compression", "synchronize", "bare dashpot", "law",          "refresh",
+    "prepare",     "retune",      "NaN",         "bank effort",  "string effort"};
 
 /// What a scene's run is: changes of every kind all along; a few strikes and then rest to the end; or changes
 /// all along while the thread's floating-point mode changes too, IEEE or flush to zero, with creeps and
@@ -261,7 +263,13 @@ struct Coverage {
   std::int64_t ineligible = 0;      ///< hammers that may never leave
   std::int64_t disagreements = 0;   ///< the exact test's
   std::int64_t full_pressed = 0;    ///< contacts outside the set to which a full solve gave a force (shadow)
-  std::int64_t past_end = 0;  ///< idle keys whose certificate the rows' motion, or live_least_, had passed
+  std::int64_t past_end = 0;     ///< idle keys whose certificate the rows' motion, or live_least_, had passed
+  std::int64_t fast_keys = 0;    ///< sub-stepped keys, summed over the scenes
+  std::int64_t quiet = 0;        ///< quiet ones, summed over the samples
+  std::int64_t quiet_left = 0;   ///< times one became quiet
+  std::int64_t quiet_ended = 0;  ///< and was so no longer
+  std::int64_t quiet_flying = 0;  ///< quiet steps with the hammer in flight
+  std::int64_t runs = 0;          ///< steps of a sub-stepped key with runs
   /// The least of an idle contact's compression after a step over its certificate's floor: 0.6 or more.
   double nearest = std::numeric_limits<double>::infinity();
   std::array<std::int64_t, kChanges> on_idle{};  ///< changes to an idle key's parts, by kind
@@ -270,7 +278,9 @@ struct Coverage {
 /// A small piano made to try the live set, as a T21 scene: a board of 3 to 24 modes of 0.3 g to 0.5 kg each,
 /// so that the contacts' forces move its rows by anything from nothing to metres per second; 2 to 8 hammers
 /// of one mode with one to three unison strings each, one or two polarizations, detuned, some with a dashpot,
-/// in one string layout. Now and then, parts whose keys may never leave: a hammer on arena strings, one whose
+/// in one string layout. A third of the keys are sub-stepped, at K = 1 to 6, now and then 7, which is never
+/// quiet: a hammer, its contacts and its strings in a fast cluster of their own, most strings' two planes
+/// alike. Now and then, parts whose keys may never leave: a hammer on arena strings, one whose
 /// strings hang on no row, two contacts on one string, a stop under the board, and a chain of two 1 mg bodies
 /// between stiff walls, whose solves fail and take the fallback. The hammers rest at gaps from 0.05 to 10 mm;
 /// a backcheck catches them there after a strike. Everything is drawn from the seed, the run's changes too:
@@ -281,9 +291,11 @@ class HammerScene final : public pm::t21::Scene<T> {
   /// One hammer and what stands on it.
   struct Key {
     std::unique_ptr<pm::ModalBank<T>> hammer;
-    int bank = -1;              ///< its index in the cluster
-    std::vector<int> contacts;  ///< its contacts' indices
-    std::vector<int> strings;   ///< its strings' indices
+    std::unique_ptr<pm::Cluster<T>> fast;        ///< a sub-stepped key's fast cluster, else null
+    std::unique_ptr<pm::SubstepGroup<T>> group;  ///< and its group
+    int bank = -1;              ///< its hammer's index in the cluster that has it (sub-stepped: the fast one)
+    std::vector<int> contacts;  ///< its contacts' indices there
+    std::vector<int> strings;   ///< its strings' indices in the scene's cluster
     double gap = 0.0;           ///< where the backcheck catches it [m]
     bool caught = true;         ///< at rest since the backcheck or the start
     bool was_live = true;       ///< in the live set after the last step (coverage)
@@ -313,6 +325,12 @@ class HammerScene final : public pm::t21::Scene<T> {
     take_mode();
     const Change kind = change_of(e);
     note_event(e, kind);
+    if (e.kind == EventKind::fast_bank_effort) {
+      for (Key& key : keys_)
+        if (key.group && group_of(key) == pm::t21::fast_group(e.a))
+          key.fast->external_bank_effort(0, 0, e.value);
+      return true;
+    }
     if (kind == Change::bank_effort) {
       cluster_.external_bank_effort(e.a, e.b, e.value);
       return true;
@@ -348,7 +366,7 @@ class HammerScene final : public pm::t21::Scene<T> {
     for (Key& key : keys_) {
       if (key.caught || key.hammer->velocity(0) >= 0.0) continue;
       bool away = true;
-      for (const int c : key.contacts) away = away && cluster_.contact_state(c).compression <= -key.gap;
+      for (const int c : key.contacts) away = away && of(key).contact_state(c).compression <= -key.gap;
       if (!away) continue;
       key.hammer->set_state(0, 0.0, 0.0);
       key.caught = true;
@@ -367,8 +385,16 @@ class HammerScene final : public pm::t21::Scene<T> {
     flush_to_zero(((mixed ^ mixed >> 29U) >> 40U & 1U) != 0);
   }
 
+  /// The cluster that has key's hammer and contacts.
+  [[nodiscard]] pm::Cluster<T>& of(const Key& key) noexcept {
+    return key.fast != nullptr ? *key.fast : cluster_;
+  }
+  [[nodiscard]] const pm::Cluster<T>& of(const Key& key) const noexcept {
+    return key.fast != nullptr ? *key.fast : cluster_;
+  }
+
   [[nodiscard]] static Change change_of(const Event& e) noexcept {
-    if (e.kind == EventKind::bank_effort) return Change::bank_effort;
+    if (e.kind == EventKind::bank_effort || e.kind == EventKind::fast_bank_effort) return Change::bank_effort;
     if (e.kind == EventKind::string_effort) return Change::string_effort;
     return static_cast<Change>(e.a / kTargets);
   }
@@ -389,6 +415,7 @@ class HammerScene final : public pm::t21::Scene<T> {
       int unison, pols, ports, modes;
       double f0, strike;
       Hung hung;
+      int substeps;  ///< 0: the hammer steps at the host rate
     };
     const int rows = irand(2, 6);
     const int board_modes = irand(3, 24);
@@ -396,18 +423,28 @@ class HammerScene final : public pm::t21::Scene<T> {
     const double board_mass = log_uni(3e-4, 0.5);
     std::vector<Plan> plan;
     int n_strings = 0;
+    int n_fast = 0;  // sub-stepped keys
     int layout_strings = 0;
     int layout_modes = 0;
     std::size_t bytes = 65536;
     for (int k = 0; k < n_keys; ++k) {
-      Plan q{irand(1, 3),           irand(1, 2),    irand(1, 3), irand(4, 32),
-             log_uni(60.0, 1800.0), uni(0.08, 0.3), Hung::layout};
+      Plan q{irand(1, 3),           irand(1, 2),    irand(1, 3),  irand(4, 32),
+             log_uni(60.0, 1800.0), uni(0.08, 0.3), Hung::layout, 0};
       if (k > 0 && chance(0.12))
         q.hung = chance(0.5) ? Hung::arena : chance(0.5) ? Hung::loose : Hung::shared;
+      else if (chance(0.33))
+        q.substeps = chance(0.05) ? 7 : irand(1, 6);
+      if (q.substeps > 0 && chance(0.6)) q.hung = Hung::arena;  // else in blocks
       plan.push_back(q);
       const int n = q.unison * q.pols;
       n_strings += n;
-      if (q.hung == Hung::arena) {
+      n_fast += q.substeps > 0 ? 1 : 0;
+      if (q.substeps > 0) {
+        bytes += static_cast<std::size_t>(n) * pm::CBString<T>::required_bytes(q.modes, q.ports) +
+                 pm::StringLayout<T>::required_bytes({n, n * q.modes, 4}) +
+                 pm::Cluster<T>::required_bytes(fast_capacity(q.unison, q.pols)) +
+                 pm::SubstepGroup<T>::required_bytes(n * q.modes, q.substeps, n * q.modes);
+      } else if (q.hung == Hung::arena) {
         bytes += static_cast<std::size_t>(n) * pm::CBString<T>::required_bytes(q.modes, q.ports);
       } else {
         layout_strings += n;
@@ -423,14 +460,16 @@ class HammerScene final : public pm::t21::Scene<T> {
                                           .junctions = 0,
                                           .contacts = 4 * n_keys + 1 + links + 1,
                                           .terms = 12 * n_keys + 1 + 2 * links,
-                                          .host_ports = rows};
+                                          .host_ports = rows,
+                                          .substep_groups = n_fast};
     pm::t21::set_participant_bound(cap, pm::t21::kSceneParticipants);
     bytes += pm::ModalBank<T>::required_bytes(board_modes, rows) + pm::StringLayout<T>::required_bytes(lc) +
              pm::Cluster<T>::required_bytes(cap) +
              static_cast<std::size_t>(n_keys + links) * pm::ModalBank<T>::required_bytes(1, 1);
     arena_ = std::make_unique<pm::HeapArena>(bytes);
     if (board_.init(*arena_, board_modes, rows, kFs) != Status::ok ||
-        layout_.init(*arena_, lc) != Status::ok || cluster_.init(*arena_, cap, kFs) != Status::ok)
+        (layout_strings > 0 && layout_.init(*arena_, lc) != Status::ok) ||
+        cluster_.init(*arena_, cap, kFs) != Status::ok)
       return;
     // 2. The board: every mode has board_mass, its ports weights of both signs.
     for (int n = 0; n < board_modes; ++n) {
@@ -445,31 +484,60 @@ class HammerScene final : public pm::t21::Scene<T> {
     //    contacts.
     for (const Plan& q : plan) {
       Key key;
-      key.hammer = rigid_body(log_uni(2e-3, 1.2e-2));
+      const int K = q.substeps;
+      const double fs = kFs * std::max(K, 1);  // the rate of the hammer, its strings' modes and contacts
+      key.hammer = rigid_body(log_uni(2e-3, 1.2e-2), fs);
       if (key.hammer == nullptr) return;
-      key.bank = cluster_.add_bank(key.hammer.get());
+      int gi = -1;
+      if (K > 0) {
+        key.fast = std::make_unique<pm::Cluster<T>>();
+        key.group = std::make_unique<pm::SubstepGroup<T>>();
+        const int n = q.unison * q.pols;
+        if (key.fast->init(*arena_, fast_capacity(q.unison, q.pols), fs) != Status::ok ||
+            key.group->init(*arena_, key.fast.get(), K, n * q.modes, n * q.modes) != Status::ok)
+          return;
+        gi = cluster_.add_substep_group(key.group.get());
+        if (gi < 0) return;
+        if (q.hung != Hung::arena) {
+          fast_layouts_.push_back(std::make_unique<pm::StringLayout<T>>());
+          if (fast_layouts_.back()->init(*arena_, {n, n * q.modes, 4}) != Status::ok) return;
+        }
+        if (cov_ != nullptr) ++cov_->fast_keys;
+      }
+      pm::Cluster<T>& cc = of(key);
+      key.bank = cc.add_bank(key.hammer.get());
       key.gap = log_uni(5e-5, 1e-2);
-      if (q.hung != Hung::layout && cov_ != nullptr) ++cov_->ineligible;
-      const int hammer_port = cluster_.bank_port(key.bank, 0);
+      if (K == 0 && q.hung != Hung::layout && cov_ != nullptr) ++cov_->ineligible;
+      const int hammer_port = cc.bank_port(key.bank, 0);
       const pm::ContactLaw law = pm::ContactLaw::from_reference(log_uni(5.0, 400.0), 1e-3, uni(1.6, 3.4),
                                                                 chance(0.3) ? 0.0 : log_uni(1e-3, 0.3));
       int shared_port = -1;
       for (int u = 0; u < q.unison; ++u) {
         pm::Term row[3] = {{hammer_port, 1.0}, {0, 0.0}, {0, 0.0}};
         const double theta = q.pols == 2 ? uni(0.05, 0.6) : 0.0;
+        const bool alike = K > 0 && chance(0.8);  // the second plane's constants are the first one's
+        pm::StringPhysics sp;
+        double at[3] = {};
         for (int pol = 0; pol < q.pols; ++pol) {
-          pm::StringPhysics sp;
-          sp.length_m = uni(0.1, 1.2);
-          sp.core_diameter_m = uni(0.8e-3, 1.2e-3);
-          sp.max_modes = q.modes;
-          sp.b1 = log_uni(0.1, 4.0);
-          sp.tension_n = pm::string_tension_for_f0(sp, q.f0 * (1.0 + 2e-3 * (u + 0.3 * pol)));
+          if (pol == 0 || !alike) {
+            sp = pm::StringPhysics{};
+            sp.length_m = uni(0.1, 1.2);
+            sp.core_diameter_m = uni(0.8e-3, 1.2e-3);
+            sp.max_modes = q.modes;
+            sp.b1 = log_uni(0.1, 4.0);
+            sp.tension_n = pm::string_tension_for_f0(sp, q.f0 * (1.0 + 2e-3 * (u + 0.3 * pol)));
+            at[0] = q.strike;
+            at[1] = uni(0.05, 0.9);
+            at[2] = uni(0.05, 0.9);
+          }
           const int modes = std::min(q.modes, pm::string_mode_count(sp, kFs));
           auto str = std::make_unique<pm::CBString<T>>();
-          if (modes < 1 || (q.hung == Hung::arena ? str->init(*arena_, modes, q.ports, kFs)
-                                                  : str->init(layout_, modes, q.ports, kFs)) != Status::ok)
+          pm::StringLayout<T>* const layout = q.hung == Hung::arena ? nullptr
+                                              : K > 0               ? fast_layouts_.back().get()
+                                                                    : &layout_;
+          if (modes < 1 || (layout == nullptr ? str->init(*arena_, modes, q.ports, fs)
+                                              : str->init(*layout, modes, q.ports, fs)) != Status::ok)
             return;
-          const double at[3] = {q.strike, uni(0.05, 0.9), uni(0.05, 0.9)};
           if (pm::configure_cb_string(
                   *str, sp, std::span<const double>(at, static_cast<std::size_t>(q.ports))) != Status::ok)
             return;
@@ -479,11 +547,20 @@ class HammerScene final : public pm::t21::Scene<T> {
             return;
           for (int n = 0; n < std::min(modes, 4); ++n)
             str->bank().set_state(n, 0.0, chance(0.6) ? log_uni(1e-4, 1.0) * uni(-1.0, 1.0) : 0.0);
-          const int s = cluster_.add_string(str.get(), q.hung == Hung::loose ? -1 : 0, irand(0, rows - 1),
-                                            chance(0.3) ? uni(-1.0, 1.0) : 1.0);
+          const int at_row = irand(0, rows - 1);
+          const double weight = chance(0.3) ? uni(-1.0, 1.0) : 1.0;
+          int in = -1;  // its index in the hammer's cluster
+          int s = -1;   // and in the scene's
+          if (K > 0) {
+            in = cc.add_string(str.get());
+            s = in < 0 ? -1 : cluster_.add_substep_string(gi, in, 0, at_row, weight);
+          } else {
+            s = in = cluster_.add_string(str.get(), q.hung == Hung::loose ? -1 : 0, at_row, weight);
+          }
           if (s < 0) return;
           key.strings.push_back(s);
-          row[1 + pol] = {cluster_.string_port(s, 0), pol == 0 ? -std::cos(theta) : -std::sin(theta)};
+          tuning_.push_back({sp, {}});
+          row[1 + pol] = {cc.string_port(in, 0), pol == 0 ? -std::cos(theta) : -std::sin(theta)};
           if (u == 0 && pol == 0) shared_port = row[1].port;
           dashed_.push_back(damped);
           strings_.push_back(std::move(str));
@@ -507,7 +584,8 @@ class HammerScene final : public pm::t21::Scene<T> {
     for (int i = 0; i < links; ++i) {
       links_.push_back(rigid_body(1e-6));
       if (links_.back() == nullptr) return;
-      link_ports_.push_back(cluster_.bank_port(cluster_.add_bank(links_.back().get()), 0));
+      link_banks_.push_back(cluster_.add_bank(links_.back().get()));
+      link_ports_.push_back(cluster_.bank_port(link_banks_.back(), 0));
     }
     std::vector<int> chain;
     if (links > 0) {
@@ -527,7 +605,7 @@ class HammerScene final : public pm::t21::Scene<T> {
     c_next_.assign(strings_.size(), 0.0);
     if (cluster_.prepare() != Status::ok) return;
     for (const Key& key : keys_)
-      for (const int c : key.contacts) cluster_.set_contact_compression(c, -key.gap * uni(1.0, 1.5));
+      for (const int c : key.contacts) of(key).set_contact_compression(c, -key.gap * uni(1.0, 1.5));
     if (stop_ >= 0) cluster_.set_contact_compression(stop_, -log_uni(1e-6, 1e-3));
     for (const int c : chain) cluster_.set_contact_compression(c, 1e-5);
     if (links > 0) {
@@ -537,11 +615,21 @@ class HammerScene final : public pm::t21::Scene<T> {
     ok_ = true;
   }
 
-  /// A free body of `mass_kg` on one port, ready to be added (null if it could not be made).
-  std::unique_ptr<pm::ModalBank<T>> rigid_body(double mass_kg) {
+  /// A sub-stepped key's fast cluster: its hammer, its strings unattached, one contact per unison string.
+  static typename pm::Cluster<T>::Capacity fast_capacity(int unison, int pols) {
+    return {.banks = 1,
+            .strings = unison * pols,
+            .ports = 1 + unison * pols,
+            .contacts = unison,
+            .terms = 3 * unison,
+            .host_ports = 0};
+  }
+
+  /// A free body of `mass_kg` on one port at rate fs, ready to be added (null if it could not be made).
+  std::unique_ptr<pm::ModalBank<T>> rigid_body(double mass_kg, double fs = kFs) {
     auto b = std::make_unique<pm::ModalBank<T>>();
     pm::ModeCoeffs c;
-    if (pm::design_rigid_body(mass_kg, kFs, c) != Status::ok || b->init(*arena_, 1, 1, kFs) != Status::ok)
+    if (pm::design_rigid_body(mass_kg, fs, c) != Status::ok || b->init(*arena_, 1, 1, fs) != Status::ok)
       return nullptr;
     b->set_mode(0, c);
     b->set_weight(0, 0, 1.0);
@@ -550,7 +638,7 @@ class HammerScene final : public pm::t21::Scene<T> {
   }
 
   bool add_contact(Key& key, std::span<const pm::Term> row, const pm::ContactLaw& law) {
-    const int c = cluster_.add_contact(row, law);
+    const int c = of(key).add_contact(row, law);
     if (c >= 0) key.contacts.push_back(c);
     return c >= 0;
   }
@@ -565,8 +653,8 @@ class HammerScene final : public pm::t21::Scene<T> {
     const auto irand = [&rng](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
     const auto chance = [&uni](double p) { return uni(0.0, 1.0) < p; };
     const auto sign = [&chance] { return chance(0.5) ? 1.0 : -1.0; };
-    constexpr double kRates[kChanges] = {6e-3, 2e-3, 1e-3, 6e-3, 6e-3, 5e-4, 3e-4, 1e-3,
-                                         2e-4, 5e-4, 5e-4, 2e-4, 1e-4, 0.0,  4e-3, 3e-3};
+    constexpr double kRates[kChanges] = {6e-3, 2e-3, 1e-3, 6e-3, 6e-3, 5e-4, 3e-4, 1e-3, 2e-4,
+                                         5e-4, 5e-4, 2e-4, 1e-4, 3e-4, 0.0,  4e-3, 3e-3};
     const auto n_keys = static_cast<int>(keys_.size());
     const auto n_strings = static_cast<int>(strings_.size());
     const auto tiny = static_cast<double>(std::numeric_limits<T>::min());  // the smallest normal number
@@ -596,6 +684,9 @@ class HammerScene final : public pm::t21::Scene<T> {
           case Change::impedance:
             e.value = uni(0.9, 1.12);
             break;
+          case Change::retune:
+            e.value = uni(0.98, 1.02);
+            break;
           case Change::damper:
           case Change::bare_dashpot:
             e.value = chance(0.3) ? 0.0 : log_uni(1e-2, 100.0);
@@ -619,13 +710,21 @@ class HammerScene final : public pm::t21::Scene<T> {
           case Change::prepare:
           case Change::poison:
             break;
-          case Change::bank_effort:  // a board port, a hammer's, or the chain's
-            e.kind = EventKind::bank_effort;
-            e.a = irand(0, n_keys + static_cast<int>(links_.size()));
-            e.b = e.a == 0 ? irand(0, board_.ports() - 1) : 0;
-            e.value = (e.a == 0 ? log_uni(1e-3, 30.0) : log_uni(1e-6, 200.0)) * sign();
+          case Change::bank_effort: {  // a board port, a hammer's, or the chain's
+            const int on = irand(0, n_keys + static_cast<int>(links_.size()));
+            const Key* const key =
+                on >= 1 && on <= n_keys ? &keys_[static_cast<std::size_t>(on - 1)] : nullptr;
+            const bool fast = key != nullptr && key->fast != nullptr;
+            e.kind = fast ? EventKind::fast_bank_effort : EventKind::bank_effort;
+            e.a = on == 0          ? 0
+                  : fast           ? pm::t21::fast_part(group_of(*key), 0)
+                  : key != nullptr ? key->bank
+                                   : link_banks_[static_cast<std::size_t>(on - n_keys - 1)];
+            e.b = on == 0 ? irand(0, board_.ports() - 1) : 0;
+            e.value = (on == 0 ? log_uni(1e-3, 30.0) : log_uni(1e-6, 200.0)) * sign();
             this->events_.push_back(e);
             continue;
+          }
           case Change::string_effort:
             e.kind = EventKind::string_effort;
             e.a = target;
@@ -653,10 +752,10 @@ class HammerScene final : public pm::t21::Scene<T> {
     switch (kind) {
       case Change::strike: {  // as StringKey::strike throws it: the nearest string two samples away
         double nearest = -std::numeric_limits<double>::infinity();
-        for (const int i : key.contacts) nearest = std::fmax(nearest, cluster_.contact_state(i).compression);
+        pm::Cluster<T>& cc = of(key);
+        for (const int i : key.contacts) nearest = std::fmax(nearest, cc.contact_state(i).compression);
         for (const int i : key.contacts)
-          cluster_.set_contact_compression(i,
-                                           cluster_.contact_state(i).compression - nearest - 2.0 * x / kFs);
+          cc.set_contact_compression(i, cc.contact_state(i).compression - nearest - 2.0 * x / kFs);
         key.hammer->set_state(0, 0.0, x);
         key.caught = false;
         break;
@@ -668,8 +767,12 @@ class HammerScene final : public pm::t21::Scene<T> {
       case Change::creep:
         key.hammer->set_state(0, 1e-3, x);
         break;
-      case Change::impedance:
+      case Change::impedance:  // a sub-stepped string's is its group's (refused)
         (void)cluster_.set_string_impedance(s, str.Z() * x);
+        break;
+      case Change::retune:
+        if (Tuning& t = tuning_[static_cast<std::size_t>(s)]; t.next.design(t.sp, x, str))
+          (void)cluster_.stage_string_update(s);
         break;
       case Change::damper:
         if (!dashed) break;
@@ -684,7 +787,7 @@ class HammerScene final : public pm::t21::Scene<T> {
         if (at % 2 == 0) cluster_.sync_boundaries();
         break;
       case Change::compression:
-        cluster_.set_contact_compression(c, x);
+        of(key).set_contact_compression(c, x);
         break;
       case Change::synchronize:
         cluster_.sync_boundaries();
@@ -695,7 +798,7 @@ class HammerScene final : public pm::t21::Scene<T> {
         (void)cluster_.refresh_hosts();
         break;
       case Change::law:
-        (void)cluster_.set_contact_law(c, pm::ContactLaw::from_reference(x, 1e-3, 2.0, 0.05));
+        (void)of(key).set_contact_law(c, pm::ContactLaw::from_reference(x, 1e-3, 2.0, 0.05));
         break;
       case Change::refresh:
         (void)cluster_.refresh_hosts();
@@ -724,8 +827,14 @@ class HammerScene final : public pm::t21::Scene<T> {
         idle = cluster_.idle_keys() > 0;
         break;
       case Change::bank_effort:
-        idle =
-            e.a == 0 ? cluster_.idle_keys() > 0 : e.a <= static_cast<int>(keys_.size()) && is_idle(e.a - 1);
+        for (std::size_t k = 0; k < keys_.size(); ++k) {
+          const Key& key = keys_[k];
+          const bool its = key.fast != nullptr ? e.kind == EventKind::fast_bank_effort &&
+                                                     pm::t21::fast_group(e.a) == group_of(key)
+                                               : e.kind == EventKind::bank_effort && e.a == key.bank;
+          idle = idle || (its && is_idle(static_cast<int>(k)));
+        }
+        idle = idle || (e.kind == EventKind::bank_effort && e.a == 0 && cluster_.idle_keys() > 0);
         break;
       case Change::string_effort:
         idle = is_idle(key_of_string(e.a));
@@ -734,6 +843,7 @@ class HammerScene final : public pm::t21::Scene<T> {
       case Change::damper:
       case Change::bare_dashpot:
       case Change::string_state:
+      case Change::retune:
       case Change::poison:
         idle = is_idle(key_of_string(e.a % kTargets));
         break;
@@ -753,6 +863,16 @@ class HammerScene final : public pm::t21::Scene<T> {
     for (std::size_t k = 0; k < keys_.size(); ++k) {
       Key& key = keys_[k];
       const bool live = !is_idle(static_cast<int>(k));
+      if (key.fast != nullptr) {  // a sub-stepped key: quiet, or not
+        cov.quiet += live ? 0 : 1;
+        cov.quiet_left += key.was_live && !live ? 1 : 0;
+        cov.quiet_ended += !key.was_live && live ? 1 : 0;
+        cov.quiet_flying += !live && key.hammer->velocity(0) != 0.0 ? 1 : 0;
+        cov.runs += key.group->last_active() ? 1 : 0;
+        key.was_live = live;
+        for (const int c : key.contacts) pressed = pressed || key.fast->contact_state(c).force != 0.0;
+        continue;
+      }
       cov.idle += live ? 0 : 1;
       cov.left += key.was_live && !live ? 1 : 0;
       back += !key.was_live && live ? 1 : 0;
@@ -792,8 +912,16 @@ class HammerScene final : public pm::t21::Scene<T> {
     disagreements_ = cluster_.live_disagreements();
     idle_before_ = cluster_.idle_keys();
   }
+  /// Whether the key is outside the live set, or quiet.
   [[nodiscard]] bool is_idle(int key) const noexcept {
-    return !cluster_.contact_live(keys_[static_cast<std::size_t>(key)].contacts[0]);
+    const Key& k = keys_[static_cast<std::size_t>(key)];
+    return k.fast != nullptr ? k.group->quiet() : !cluster_.contact_live(k.contacts[0]);
+  }
+  /// A sub-stepped key's group in the scene's cluster.
+  [[nodiscard]] int group_of(const Key& key) const noexcept {
+    for (int g = 0; g < cluster_.substep_groups(); ++g)
+      if (&cluster_.substep_group(g) == key.group.get()) return g;
+    return -1;
   }
   [[nodiscard]] int key_of_string(int s) const noexcept {
     for (std::size_t k = 0; k < keys_.size(); ++k)
@@ -803,7 +931,9 @@ class HammerScene final : public pm::t21::Scene<T> {
   }
   static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
     auto& me = *static_cast<HammerScene*>(ctx);
-    (void)me.strings_[static_cast<std::size_t>(s)]->set_dashpot(me.c_next_[static_cast<std::size_t>(s)]);
+    pm::CBString<T>& str = *me.strings_[static_cast<std::size_t>(s)];
+    me.tuning_[static_cast<std::size_t>(s)].next.set(str);
+    (void)str.set_dashpot(me.c_next_[static_cast<std::size_t>(s)]);
   }
 
   bool ok_ = false;
@@ -815,11 +945,19 @@ class HammerScene final : public pm::t21::Scene<T> {
   pm::ModalBank<T> board_;
   pm::StringLayout<T> layout_;
   std::vector<std::unique_ptr<pm::CBString<T>>> strings_;
-  std::vector<bool> dashed_;    ///< per string: it has a dashpot port
+  /// A string's physics, and the tuning that its next commit sets.
+  struct Tuning {
+    pm::StringPhysics sp;
+    pmtest::Retuned next;
+  };
+  std::vector<std::unique_ptr<pm::StringLayout<T>>> fast_layouts_;  ///< of sub-stepped keys in blocks
+  std::vector<Tuning> tuning_;                                      ///< per string
+  std::vector<bool> dashed_;                                        ///< per string: it has a dashpot port
   std::vector<double> c_next_;  ///< per string: the c its commit hook sets [kg/s]
   std::vector<Key> keys_;
   std::vector<std::unique_ptr<pm::ModalBank<T>>> links_;  ///< the chain's bodies, if there is one
-  std::vector<int> link_ports_;                           ///< their solver ports
+  std::vector<int> link_banks_;                           ///< their indices in the cluster ...
+  std::vector<int> link_ports_;                           ///< ... and their solver ports
   int stop_ = -1;                                         ///< the contact under the board, -1: none
   std::uint64_t recalls_ = 0;                             ///< the cluster's counters after the last step
   std::uint64_t failures_ = 0;
@@ -902,7 +1040,13 @@ Coverage random_hammers(int scenes, std::int64_t samples, typename pm::Cluster<T
   for (int k = 0; k < kChanges; ++k)
     std::printf(" %s %lld,", kChangeNames[k],
                 static_cast<long long>(cov.on_idle[static_cast<std::size_t>(k)]));
-  std::printf("\n");
+  std::printf(
+      "\n[live]   %lld sub-stepped keys: quiet %.2f a sample (%lld with a hammer in flight), became so %lld "
+      "times, ended %lld, steps with runs %lld\n",
+      static_cast<long long>(cov.fast_keys),
+      static_cast<double>(cov.quiet) / static_cast<double>(std::max<std::int64_t>(cov.samples, 1)),
+      static_cast<long long>(cov.quiet_flying), static_cast<long long>(cov.quiet_left),
+      static_cast<long long>(cov.quiet_ended), static_cast<long long>(cov.runs));
   std::fflush(stdout);
   return cov;
 }
@@ -1745,18 +1889,23 @@ TEST_CASE("live set: the T21 library, on against off, double", "[live][library]"
 TEST_CASE("live set: the T21 library, on against off, float", "[live][library]") { library_on_off<float>(); }
 
 TEST_CASE("live set: random scenes, on against off, double", "[live][random]") {
-  const Coverage cov = random_hammers<double>(60, 3000, pm::Cluster<double>::LiveSet::on);
+  const Coverage cov = random_hammers<double>(90, 3000, pm::Cluster<double>::LiveSet::on);
   if (std::getenv("PM_LIVE_SCENES") != nullptr) return;
   // Every way out of the set and back was taken, and every kind of change fell on an idle key's parts.
   CHECK(cov.left > 700);
   CHECK(cov.returned > 500);
   CHECK(cov.renewed > 700);
-  CHECK(cov.joined > 300);
-  CHECK(cov.joined_pressed > 100);
+  CHECK(cov.joined > 80);
+  CHECK(cov.joined_pressed > 30);
   CHECK(cov.rest_pressed > 10000);
   CHECK(cov.beside > 10000);
-  CHECK(cov.failed_beside > 100);
+  CHECK(cov.failed_beside > 40);
   CHECK(cov.ineligible > 10);
+  // The sub-stepped keys were quiet, with their hammers at rest and in flight, and came out of it.
+  CHECK(cov.quiet_left > 400);
+  CHECK(cov.quiet_ended > 400);
+  CHECK(cov.quiet_flying > 10000);
+  CHECK(cov.runs > 20000);
   for (int k = 0; k < kChanges; ++k) {
     INFO(kChangeNames[k]);
     CHECK(cov.on_idle[static_cast<std::size_t>(k)] > 0);

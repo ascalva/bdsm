@@ -128,7 +128,7 @@ constexpr std::array kScalingLoads{"typical_rows",      "typical_rows_ranges:idl
                                    "proxy_88_rows",     "top_chord_ff_5",
                                    "top_chord_ff_8",    "top_chord_ff_10",
                                    "wired_key",         "key_beside_key"};
-/// worst's: the chord struck with 23 and with 234 contacts in the solver, during a pedal release, the pedal
+/// worst's: the chord struck with 23 and with 236 contacts in the solver, during a pedal release, the pedal
 /// alone, the top octave's chords.
 constexpr std::array kWorstLoads{"proxy_8_rows",   "proxy_8_pedal",  "proxy_88_rows",  "typical_rows_ranges",
                                  "top_chord_ff_5", "top_chord_ff_8", "top_chord_ff_10"};
