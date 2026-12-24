@@ -1,6 +1,6 @@
 --- a/pools/workgroups/include/pm/pools/workgroup_ring.hpp
 +++ b/pools/workgroups/include/pm/pools/workgroup_ring.hpp
-@@ -514,8 +514,13 @@
+@@ -544,8 +544,13 @@
    void move(std::uint64_t word, std::uint64_t code) noexcept PM_NONBLOCKING {
      word_.store(ring_word::next(word, code), std::memory_order_seq_cst);
      const RingTarget before = ring_word::target(word);

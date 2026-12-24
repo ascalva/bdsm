@@ -35,10 +35,8 @@ from pmtools.render import piano as R
 from pmtools.render import piano_scene as P
 from pmtools.render.midi import CONTROL, NOTE_OFF, NOTE_ON, MidiEvent, write_midi
 from pmtools.render.piano_demo import (
-    HEAVIER,
     TAKES,
     Take,
-    heavy_board,
     measure_take,
     note_numbers,
     render_take,
@@ -242,7 +240,7 @@ def test_the_parts_add_up_to_the_output_before_the_limiter() -> None:
     """out is the sum of board, network and case, times the gains, rounded to float32; the limiter
     then bends what lies above -1 dBFS, and counts it."""
     spec = small_spec(C4)
-    spec.output_gain = 4.0  # loud enough to reach the limiter
+    spec.output_gain = 8.0  # loud enough to reach the limiter
     r = pmcore.PianoD(spec).render(4800, [(0, on(C4, 127))], parts=True, limiter=False)
     parts = r["board"] + r["fdn"] + r["case"]
     gain = spec.mic_gain_per_pa * spec.output_gain
@@ -271,20 +269,41 @@ def test_a_silently_held_key_rings_with_another() -> None:
     assert held.in_flight(48) is False
 
 
-@pytest.mark.parametrize("note", [48, C4])
+@pytest.mark.parametrize("note", [48, 84])
 def test_clear_and_reset(note: int) -> None:
-    """clear() stills the piano in place; reset() also takes the clock and the books to zero, so the
-    same events then give the same sound, to rounding (Piano::reset says what is not exact: C3 is at
-    the host rate, C4 sub-stepped)."""
+    """clear() stills the piano in place; reset() also takes the clock and the books to zero, and
+    the same events then give the same sound, bit for bit (C3 is at the host rate, C6
+    sub-stepped)."""
     piano = pmcore.PianoD(small_spec(note))
     events = [(0, on(note)), (600, off(note)), (1800, on(note, 40))]
     first = piano.render(2400, events)["out"]
     assert piano.energy > 0
     piano.clear()
-    assert abs(piano.energy) <= 1e-18 and piano.sample_time == 2400
+    assert piano.energy == 0.0 and piano.sample_time == 2400
     piano.reset()
     assert piano.sample_time == 0 and piano.books["thrown"] == 0.0
-    np.testing.assert_allclose(piano.render(2400, events)["out"], first, rtol=0, atol=1e-7)
+    np.testing.assert_array_equal(piano.render(2400, events)["out"], first)
+
+
+def test_a_piano_that_cannot_be_heard_sleeps_until_the_next_note() -> None:
+    """At rest a piano falls asleep after two looks 50 ms apart, renders zeros, and plays the next
+    note as a piano that does not sleep; the level and the hold are the spec's, and off is off."""
+    spec = small_spec(C4)
+    assert (spec.sleep, spec.sleep_bound_dbfs, spec.sleep_hold_s) == (True, -110.0, 0.05)
+    piano = pmcore.PianoD(spec)
+    assert not piano.asleep
+    assert not piano.render(4800)["out"].any()
+    piano.render(480)
+    assert piano.asleep
+    assert piano.books["slept"] == 0.0  # it held nothing
+    spec.sleep = False
+    awake = pmcore.PianoD(spec)
+    awake.render(4800)
+    awake.render(480)
+    assert not awake.asleep
+    note = [(100, on(C4, 90))]
+    np.testing.assert_array_equal(piano.render(2400, note)["out"], awake.render(2400, note)["out"])
+    assert not piano.asleep
 
 
 def test_two_threads_render_one_piano_one_at_a_time() -> None:
@@ -339,13 +358,15 @@ def _other(field: P.Field) -> Any:
     raise AssertionError(type(field))
 
 
-# Fields whose changed value needs a hand: an object of overrides, arrays, vectors of length 1.
+# Fields whose changed value needs a hand: an object of overrides, arrays, vectors of length 1, and
+# the piano's name, which has one value so far.
 _BY_HAND: dict[str, Any] = {
+    "model": "grand_211",
     "keys.string": {"tension_n": 700.0},
     "keys.hammer": {"mass_kg": 0.009},
     "keys.hammer_gap_m": [0.0, 1e-4, 2e-4],
     "keys.overrides.60.unison": 1,
-    "keys.overrides.60.detune_cents": [2.0, 0.0, -2.0],  # the default C4 has 1, 0, -1
+    "keys.overrides.60.detune_cents": [2.0, 0.0, -2.0],
     "keys.overrides.60.string": {"tension_n": 700.0},
     "keys.overrides.60.hammer": {"mass_kg": 0.009},
     "keys.overrides.60.hammer_gap_m": [0.0, 1e-4, 2e-4],
@@ -390,7 +411,7 @@ def _assembly(path: str, value: Any) -> dict[str, Any]:
 
 
 def test_the_scenes_fields_are_all_listed() -> None:
-    """The walk finds every field: as many leaves as the table has (72 on 2026-12-23), each once."""
+    """The walk finds every field: as many leaves as the table has (73 on 2026-12-23), each once."""
     names = [name for name, _ in LEAVES]
     assert len(set(names)) == len(names) >= 70
     assert set(_BY_HAND) <= set(names)
@@ -400,10 +421,11 @@ def test_the_scenes_fields_are_all_listed() -> None:
 @pytest.mark.parametrize("path,value", LEAVES, ids=[name for name, _ in LEAVES])
 def test_every_scene_field_reaches_the_spec(path: str, value: Any) -> None:
     """One field changed in the scene changes the spec the piano is built from, or is one of those
-    named as not built yet. precision picks the class instead of a field (a test below)."""
+    named as not built yet. precision picks the class instead of a field (a test below), and model
+    names the only piano there is."""
     default = snapshot(R.build_piano_spec({"type": "piano"}, FS))
     changed = snapshot(R.build_piano_spec(_assembly(path, value), FS))
-    if path in R.NOT_BUILT or path == "precision":
+    if path in R.NOT_BUILT or path in ("precision", "model"):
         assert changed == default
     else:
         assert changed != default, path
@@ -430,9 +452,10 @@ def test_key_overrides_reach_their_key_only() -> None:
 
 
 def test_a_count_of_strings_brings_its_detunes() -> None:
-    """A scene's unison, for every key or for one, detunes the strings as the default piano's keys
-    of so many strings are: a single one, once the left of three, is not left a cent sharp. A key's
-    detune_cents replaces that."""
+    """A scene's unison, for every key or for one, detunes the strings as the table has it for so
+    many (unison_table.hpp): a single one, once the left of three, is not left off the pitch; two
+    lie as far above it as below; three are the default's again. A key's detune_cents replaces
+    that."""
     overrides = {
         "60": {"unison": 2},
         "61": {"unison": 3},
@@ -444,12 +467,82 @@ def test_a_count_of_strings_brings_its_detunes() -> None:
         note: (keys[note - 21].key.unison, keys[note - 21].key.detune_cents)
         for note in range(59, 63)
     }
+    pair = got[60][1]
+    assert pair[0] == -pair[1] != 0.0
     assert got == {
         59: (1, [0.0, 0.0, 0.0]),
-        60: (2, [0.0, 1.0, 0.0]),
-        61: (3, [1.0, 0.0, -1.0]),
+        60: (2, [*pair[:2], 0.0]),
+        61: (3, pmcore.default_piano_spec(float(FS)).keys[61 - 21].key.detune_cents),
         62: (2, [-1.0, 1.0, 0.0]),
     }
+
+
+def test_a_loss_that_nothing_reads_is_refused() -> None:
+    """The piano's strings lose by a law (loss_law), so a scene's b1 alone would change nothing: it
+    is refused with a word on what to do, and taken with loss_law false. That in turn needs both
+    numbers, since there are none to fall back on. The other way round, the law's constants are
+    refused once it is off."""
+
+    def string(block: dict[str, Any], **one: Any) -> Any:
+        keys = {"string": block, "overrides": {"60": {"string": one}} if one else {}}
+        return R.build_piano_spec({"type": "piano", "keys": keys}, FS).keys[60 - 21].key.strings[0]
+
+    with pytest.raises(SceneError, match=r"keys\.string\.b1: not read while the string's loss_law"):
+        string({"b1": 0.5})
+    fitted = string({"loss_law": False, "b1": 0.5, "b2": 1.0e-9}, b1=0.7)
+    assert not fitted.loss_law and (fitted.b1, fitted.b2) == (0.7, 1.0e-9)
+    for half in ({}, {"b1": 0.5}, {"b2": 1.0e-9}):
+        with pytest.raises(SceneError, match=r"keys\.string\.loss_law: false needs b1 .* and b2"):
+            string({"loss_law": False, **half})
+    with pytest.raises(SceneError, match=r"overrides\.60\.string\.loss_q: .* loss_law to true"):
+        string({"loss_law": False, "b1": 0.5, "b2": 1.0e-9}, loss_q=5.0e3)
+    assert string({"loss_q": 5.0e3}).loss_q == 5.0e3
+
+
+def test_bare_ends_that_nothing_reads_are_refused() -> None:
+    """A wound string is a rod with bare ends, a plain one is not and has no use for them: a scene
+    that sets one on it is refused with a word on what to do. A rod turned into a formula's string
+    loses its bare ends, and the piano still takes it."""
+
+    def strings(block: dict[str, Any]) -> list[Any]:
+        spec = R.build_piano_spec({"type": "piano", "keys": {"string": block}}, FS)
+        return [k.key.strings[0] for k in spec.keys]
+
+    for name, value in (("bare_near_m", 0.02), ("winding_stiffens", 0.5), ("shear_pa", 7.0e10)):
+        with pytest.raises(SceneError, match=rf"keys\.string\.{name}: .* set rod to true with it"):
+            strings({name: value})
+    table = strings({})
+    assert [s.rod for s in table] == [note < 41 for note in range(21, 109)]
+    even = strings({"rod": False})
+    assert all(s.valid and not s.rod and s.bare_bridge_m == 0.0 for s in even)
+    assert even[0].mode_freq(40) == pytest.approx(
+        40 * even[0].f0 * (1.0 + 1600 * even[0].inharmonicity) ** 0.5, rel=1e-12
+    )
+    rods = strings({"rod": True, "shear_pa": 7.0e10})
+    assert all(s.valid and s.rod and s.shear_pa == 7.0e10 for s in rods)
+    assert rods[60 - 21].mode_freq(20) < table[60 - 21].mode_freq(20)
+
+
+def test_the_unisons_can_be_opened_and_closed() -> None:
+    """unison_detuning_cents scales every key's offsets, 1.39 being the table's own: 2.78 opens the
+    unisons to twice that, 0 tunes a key's strings to one first partial. A key's own detune_cents is
+    taken as it stands."""
+
+    def detunes(cents: float) -> list[list[float]]:
+        overrides = {"62": {"detune_cents": [-1.0, 1.0, 0.5]}}
+        keys = {"unison_detuning_cents": cents, "overrides": overrides}
+        return [
+            k.key.detune_cents for k in R.build_piano_spec({"type": "piano", "keys": keys}, FS).keys
+        ]
+
+    table = [k.key.detune_cents for k in pmcore.default_piano_spec(float(FS)).keys]
+    table[62 - 21] = [-1.0, 1.0, 0.5]
+    assert detunes(1.39) == table
+    for i, (wide, closed, one) in enumerate(zip(detunes(2.78), detunes(0.0), table, strict=True)):
+        if 21 + i != 62:
+            assert wide == [2.0 * c for c in one] and closed == [0.0, 0.0, 0.0]
+        else:
+            assert wide == closed == one
 
 
 @pytest.mark.parametrize(
@@ -471,7 +564,7 @@ def test_a_count_of_strings_brings_its_detunes() -> None:
         ("keys.overrides.60.string", {"tension_n": -1.0}, r"\$\.assembly: .*note 60"),
         ("board.plate.max_freq_hz", 1.0, r"PianoSpec: board is .*must have modes below"),
         ("keys.string", {"length_m": 0.6}, r"PianoSpec: board is .*one length for all keys"),
-        ("board.plate.thickness_m", 0.03, r"PianoSpec: fdn is .*more modes per hertz"),
+        ("board.plate.loss_factor", 0.0, r"PianoSpec: fdn is .*loss_factor above 0"),
         ("case.max_freq_hz", 22000.0, r"PianoSpec: case is .*below 0\.45 of the sample rate"),
         ("board.sound_speed_m_s", 1e-9, r"PianoSpec: case_delay is .*more than a second late"),
     ],
@@ -496,7 +589,10 @@ EVENTS = [
 @pytest.mark.parametrize("precision,cls", [("double", "PianoD"), ("float", "PianoF")])
 def test_a_render_is_the_piano_played(precision: str, cls: str) -> None:
     """render_piano gives the bits of Piano.render over the same events at their frames, in one call
-    of another length than its own stretches; precision picks the class."""
+    of another length than its own stretches; precision picks the class.
+
+    The solver never misses its tolerance in double. In float a contact may end just above it by the
+    rounding of its own flow, about one running step in 12,000 (test_fuzz.cpp); here at most one."""
     scene = {"assembly": {"type": "piano", "precision": precision, "output_gain_db": -6.0}}
     audio, tel = R.render_piano(scene, EVENTS, FS, 0.125, 2, 1)
     assert audio.shape == (6000, 2) and audio.dtype == np.float64
@@ -513,7 +609,8 @@ def test_a_render_is_the_piano_played(precision: str, cls: str) -> None:
     np.testing.assert_array_equal(audio.T, piano.render(6000, messages)["out"].astype(np.float64))
     assert tel["stretch_end_s"].tolist() == [0.1, 0.125]
     assert tel["energy"][-1] == piano.energy and tel["peak"].shape == (2,)
-    assert tel["solver_failures"] == 0 and tel["limiter_over_knee"] == 0
+    assert tel["solver_failures"] <= (1 if precision == "float" else 0)
+    assert tel["limiter_over_knee"] == 0
     assert tel["limiter_peak_in"] == piano.limiter["peak_in"]
 
 
@@ -750,7 +847,7 @@ def test_a_notes_numbers_are_what_their_columns_say() -> None:
     """note_numbers on a tone made here: 12 cents above the middle of C4's three strings, falling by
     20 dB/s, half as loud on the left."""
     spec = pmcore.default_piano_spec(float(FS))
-    f1 = pmcore.piano_string(spec, C4, 1)["freq_hz"][0]  # the centre string's
+    f1 = np.exp(np.mean([np.log(pmcore.piano_string(spec, C4, i)["freq_hz"][0]) for i in range(3)]))
     t = np.arange(4 * FS) / FS
     tone = 0.5 * 10.0 ** (-t) * np.sin(2 * np.pi * f1 * 2.0 ** (12.0 / 1200.0) * t)
     n = note_numbers(np.stack([0.5 * tone, tone], axis=1), FS, spec, C4, 0.0)
@@ -761,17 +858,6 @@ def test_a_notes_numbers_are_what_their_columns_say() -> None:
     assert n["centroid_hz"] == pytest.approx(f1, rel=0.05)
     noise = np.random.default_rng(1).normal(size=(4 * FS, 1)) * [[1e-3, 1e-3]]
     assert note_numbers(noise, FS, spec, 93, 0.0)["cents"] is None  # no partial, no pitch
-
-
-def test_the_heavy_board_is_the_default_one_times_three() -> None:
-    """HEAVIER times the density and every modulus, so HEAVIER times the mass and the stiffness of
-    every mode; the plate's other fields stay as they are."""
-    default = pmcore.default_piano_spec(float(FS)).board.plate
-    heavy = R.build_piano_spec({"type": "piano", **heavy_board()}, FS).board.plate
-    for name in ("density_kg_m3", "youngs_x_pa", "youngs_y_pa", "shear_xy_pa", "crown_modulus_pa"):
-        assert getattr(heavy, name) == HEAVIER * getattr(default, name)
-    for name in ("length_x_m", "width_y_m", "thickness_m", "poisson_xy", "rib_mass_factor"):
-        assert getattr(heavy, name) == getattr(default, name)
 
 
 @pytest.mark.parametrize("name", sorted(TAKES))

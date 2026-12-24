@@ -20,6 +20,8 @@
 #include "pm/resonators/orthotropic_plate.hpp"
 #include "pm/rt/arena.hpp"
 
+#include "spruce_fixture.hpp"
+
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -56,14 +58,14 @@ TEST_CASE("plate modes: closed form, order, cap and crown", "[board]") {
   pm::PlateRigidities r;
   REQUIRE(pm::plate_rigidities(p, r) == pm::Status::ok);
   const int n = pm::plate_mode_count(p, p.max_freq_hz);
-  // 200-300 modes up to about 1.5 kHz (ADR-0002 8.3, row B18). Measured: 227.
-  CHECK(n >= 200);
-  CHECK(n <= 300);
+  // ADR-0002 8.3, row B18, as amended on 2026-12-23: 81 modes up to 1.5 kHz, 0.054 per Hz, an upright's
+  // density (0.05 to 0.06 below 1 kHz: ADR-0012, Appendix D).
+  CHECK(n == 81);
   std::vector<pm::PlateMode> modes(static_cast<std::size_t>(n));
   int count = 0;
   REQUIRE(pm::plate_modes(p, p.max_freq_hz, modes, count) == pm::Status::ok);
   REQUIRE(count == n);
-  // The crown lifts the lowest mode above A0 (27.5 Hz); measured 36.4 Hz.
+  // The crown lifts the lowest mode above A0 (27.5 Hz); measured 42.7 Hz.
   CHECK(modes[0].freq_hz > 27.5);
   std::set<std::pair<int, int>> seen;
   const double crown_hz = std::sqrt(r.crown_omega2) / (2.0 * kPi);
@@ -104,7 +106,31 @@ TEST_CASE("plate modes: closed form, order, cap and crown", "[board]") {
   REQUIRE(pm::plate_modes(flat, flat.max_freq_hz, modes, count) == pm::Status::ok);
   CHECK(modes[0].i == 1);
   CHECK(modes[0].j == 1);
-  CHECK(modes[0].freq_hz < 10.0);  // 9.08 Hz: below A0 without the crown
+  CHECK(modes[0].freq_hz < 27.5);  // 24.0 Hz: below A0 without the crown
+}
+
+TEST_CASE("the spruce fixture is the board that ADR-0002's tables were made on", "[board]") {
+  // spruce_fixture.hpp: the stand-in as it was until 2026-12-23. PROGRESS.md's entry for step I5 has its
+  // numbers: 227 modes up to 1.5 kHz, the lowest at 36.4 Hz, R 378.9 kg/s; C4's b1 was 0.5 per second.
+  const pm::BoardStandinSpec s = pmtest::spruce_standin();
+  const OwnedBoard ob(s);
+  REQUIRE(ob.status == pm::Status::ok);
+  CHECK(ob.d.modes == 227);
+  CHECK(std::fabs(ob.d.mode[0].freq_hz - 36.45) < 0.01);
+  CHECK(std::fabs(ob.d.resistance_kg_s - 378.9) < 0.05);
+  const pm::BridgeKeySpec c4 = pmtest::spruce_bridge_key(60, 48000.0);
+  for (const pm::StringPhysics& sp : c4.key.strings) CHECK(sp.b1 == 0.5);
+  // Its strings: 234 of them, F#2 the last wound one, C3's 1.02 m long, each in tune as the piano's are.
+  int strings = 0;
+  for (int k = 0; k < pm::kBoardKeys; ++k) {
+    const pm::StringKeySpec key = pmtest::old_piano_key(pm::kBoardLowestNote + k, 48000.0);
+    strings += key.unison;
+    CHECK((key.strings[0].winding_mass_kg_m > 0.0) == (key.midi_note <= 42));
+    CHECK(std::fabs(pm::string_mode_freq(key.strings[0], 1) / pm::midi_note_hz(key.midi_note) - 1.0) < 1e-12);
+    CHECK(s.bridges.key_length_m[k] == key.strings[0].length_m);
+  }
+  CHECK(strings == 234);
+  CHECK(std::fabs(pmtest::old_piano_key(48, 48000.0).strings[0].length_m - 1.02) < 1e-12);
 }
 
 TEST_CASE("plate spec validation", "[board]") {
@@ -254,7 +280,7 @@ TEST_CASE("board description: geometry, segments and keys (B16)", "[board]") {
   }
   CHECK(d.segment_of_note(spec.bridges.first_treble_note) == spec.bridges.bass_segments);
   CHECK(next_note == pm::kBoardHighestNote + 1);
-  CHECK(strings == 234);
+  CHECK(strings == 236);  // a Steinway B's: 8 keys with one, 12 with two, 68 with three
   CHECK(d.segment_of_note(20) == -1);
   CHECK(d.segment_of_note(109) == -1);
   // Every segment lies on the plate, margin_m inside the rim (segment 0 included: in the
@@ -332,13 +358,13 @@ TEST_CASE("board description: line-averaged and rocking weights, resistance (B17
   CHECK(d.segment[0].h_dir_x == 0.0);
   CHECK(d.segment[0].h_dir_y == 1.0);
 
-  // R = 4 M / n (ADR-0002 5.1): 378.9 kg/s on this stand-in; kappa_hb = s_r^2 l^2 k_y(f_N)^2 / 2.
+  // R = 4 M / n (ADR-0002 5.1): 1002.5 kg/s on this stand-in; kappa_hb = s_r^2 l^2 k_y(f_N)^2 / 2.
   pm::PlateRigidities r;
   REQUIRE(pm::plate_rigidities(spec.plate, r) == pm::Status::ok);
   const double R = 4.0 * r.mass_kg / pm::plate_modal_density(spec.plate);
   CHECK(d.resistance_kg_s == R);
-  CHECK(R > 370.0);
-  CHECK(R < 390.0);
+  CHECK(R > 980.0);
+  CHECK(R < 1025.0);
   const double ky =
       std::pow(std::pow(2.0 * kPi * spec.plate.max_freq_hz, 2) * r.rho_h_kg_m2 / r.dy_n_m, 0.25);
   for (int s = 0; s < d.segments; ++s) {
@@ -348,9 +374,10 @@ TEST_CASE("board description: line-averaged and rocking weights, resistance (B17
     CHECK(g.r_v_kg_s == R);
     CHECK(std::fabs(g.r_h_kg_s - R / kap) <= 1e-12 * R / kap);
   }
-  // ADR-0002 5.3 quotes 0.417 (treble) and 1.424 (bass) on the draft's plate.
-  CHECK(std::fabs(d.segment[15].kappa_hb - 0.415) < 0.005);
-  CHECK(std::fabs(d.segment[0].kappa_hb - 1.417) < 0.005);
+  // ADR-0002 5.3 quotes 0.417 (treble) and 1.424 (bass) on the draft's plate. Seven times as stiff, k_y^2 and
+  // so kappa_hb are smaller by sqrt(7).
+  CHECK(std::fabs(d.segment[15].kappa_hb - 0.157) < 0.002);
+  CHECK(std::fabs(d.segment[0].kappa_hb - 0.536) < 0.005);
   // FDN inputs (5.7).
   CHECK(d.modal_density_per_hz == pm::plate_modal_density(spec.plate));
   CHECK(d.loss_factor == spec.plate.loss_factor);
@@ -642,6 +669,6 @@ TEST_CASE("board description: storage, regeneration and validation", "[board]") 
   split.bridges.treble_segments = 12;
   OwnedBoard os(split);
   REQUIRE(os.status == pm::Status::ok);
-  CHECK(os.d.segment_of_note(42) == 3);
-  CHECK(os.d.segment_of_note(43) == 4);
+  CHECK(os.d.segment_of_note(split.bridges.first_treble_note - 1) == 3);
+  CHECK(os.d.segment_of_note(split.bridges.first_treble_note) == 4);
 }

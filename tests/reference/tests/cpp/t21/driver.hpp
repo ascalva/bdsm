@@ -13,13 +13,17 @@
 //     end_sample after the job's last sample, in order. begin_block and
 //     end_block bracket an executor block's jobs. ReferenceStepper is the serial step as today's
 //     API drives it (Scene::step: every cluster's step<Audit>(), every assembly's
-//     process<Audit>(..., 1)); P3.3-P3.5's candidates and P1.2's ReferenceCluster implement the
+//     process<Audit>(..., 1)), over every bank, port and contact (the live set of ADR-0003 4.4 off, and
+//     with it the sub-stepped keys' short path, cluster_quiet.hpp); P3.3-P3.5's candidates implement the
 //     same interface, so they join this driver instead of a second harness.
-//   - Lockstep: for each job the reference steps the job's samples first and its observer keeps
-//     their records in a LockstepBuffer, preallocated for kMaxJob = 32 samples (the records of a
-//     whole run do not fit in memory: 571 KB a sample on the 88-hammer proxy); the candidate
-//     then steps the same job and its observer fills its own record per sample and compares it
-//     with the buffer's, keeping the first difference. Neither observer allocates.
+//   - Reference: the reference's side of a run. It steps the scene and leaves every sample's record.
+//     SteppedReference is a Stepper of this tree, recorded as the candidate is. The other is the frozen
+//     code's step (frozen.hpp; P1.2), whose scene is of other types: it brings its records, no scene.
+//   - Lockstep: for each job the reference steps the job's samples first and leaves their records
+//     in a LockstepBuffer, preallocated for kMaxJob = 32 samples (the records of a whole run do not
+//     fit in memory: 571 KB a sample on the 88-hammer proxy); the candidate then steps the same job
+//     and its observer fills its own record per sample and compares it with the buffer's, keeping
+//     the first difference. Neither side allocates while it steps.
 //   - Segmentation (seeded; the seed is in every report): executor blocks of a fixed length (1, 7,
 //     32, 128, 1024) or drawn per block (1-1024); in a block, jobs of the longest length allowed
 //     or drawn from 1 to it. A job never crosses a tick of any top-level cluster (the cluster's
@@ -30,6 +34,10 @@
 //   - Events are counted inside the threaded part (from RunConfig::threaded_from) and asserted:
 //     the candidate took or refused every scheduled event of the part, kind by kind, took the
 //     same as the reference, and the part holds every kind the run's schedule has.
+//   - The floating-point mode is the run's, IEEE or flush-to-zero, and it is held (RunMode): whoever leaves
+//     the thread in another one fails the run. Both sides step on this thread, so a step that left
+//     flush-to-zero on would change the other side's arithmetic with its own, and the bits would agree.
+//     (A scene that changes the mode itself, the same on both sides, says so: RunConfig::holds_mode.)
 //   - Lanes: a run drives one scene, or several side by side (Lane, run_lanes): each its own reference,
 //     candidate, records and report, every job cut for all of them. A job of several clusters is a
 //     candidate with a lane per cluster (joint.hpp), stepped by its last lane's call.
@@ -51,6 +59,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -150,8 +159,11 @@ std::vector<const Cluster<T>*> top_clusters(const Parts<T>& p) {
 }
 
 /// The reference: the serial step as today's API drives it, one sample at a time (Scene::step),
-/// the events applied through the per-step calls before their sample (Scene::apply). Tests derive
-/// from it to inject changes (before_step, after_step).
+/// the events applied through the per-step calls before their sample (Scene::apply), its loops over every
+/// bank, port and contact, and every sub-stepped key on its whole path (Cluster::set_live_set off: a
+/// candidate keeps the default, so each run also shows that what the live set and the quiet keys leave out
+/// changes no bit; ADR-0003 7.4's "P2 on/off"). Tests derive from it to inject changes (before_step,
+/// after_step).
 template <class T>
 class ReferenceStepper : public Stepper<T> {
  public:
@@ -168,6 +180,8 @@ class ReferenceStepper : public Stepper<T> {
         return;
       }
     clusters_ = top_clusters(scene_->parts());
+    for (const Cluster<T>* c : clusters_)
+      ClusterTestAccess::mutable_cluster(*c).set_live_set(Cluster<T>::LiveSet::off);
   }
 
   [[nodiscard]] const char* policy() const noexcept override { return "reference"; }
@@ -341,7 +355,7 @@ class RecordingObserver final : public Observer<T>, public JobSequence {
 template <class T>
 class ComparingObserver final : public Observer<T>, public JobSequence {
  public:
-  ComparingObserver(const Recorder<T>& reference, const Recorder<T>& rec, const LockstepBuffer& buf,
+  ComparingObserver(const RecordLayouts& reference, const Recorder<T>& rec, const LockstepBuffer& buf,
                     Comparison& c)
       : ref_(reference), rec_(rec), buf_(buf), c_(c), slot_(rec.slot_words(), 0) {}
   void begin_sample(std::int64_t k, bool audited) noexcept override {
@@ -382,13 +396,98 @@ class ComparingObserver final : public Observer<T>, public JobSequence {
                  c_);
   }
 
-  const Recorder<T>& ref_;
+  const RecordLayouts& ref_;
   const Recorder<T>& rec_;
   const LockstepBuffer& buf_;
   Comparison& c_;
   std::vector<std::uint64_t> slot_;
   std::int64_t failing_[kMaxJob] = {};  // deferred: what each sample's first step found
   std::int64_t nans_[kMaxJob] = {};
+};
+
+/// The reference's side of a lane: it steps the scene first, and leaves each sample's record for the
+/// candidate's to be compared with (the file comment).
+template <class T>
+class Reference {
+ public:
+  Reference() = default;
+  Reference(const Reference&) = delete;
+  Reference& operator=(const Reference&) = delete;
+  virtual ~Reference() = default;
+
+  /// Why it cannot run (nullptr if it can).
+  [[nodiscard]] virtual const char* error() const noexcept = 0;
+  /// Its scene: the length, the samples, the schedule.
+  [[nodiscard]] virtual Length length() const noexcept = 0;
+  [[nodiscard]] virtual std::int64_t samples() const noexcept = 0;
+  [[nodiscard]] virtual std::span<const Event> events() const noexcept = 0;
+  /// The next sample, and the longest job that may start there (Stepper's).
+  [[nodiscard]] virtual std::int64_t position() const noexcept = 0;
+  [[nodiscard]] virtual int max_job() const noexcept = 0;
+
+  /// Makes ready to leave its records in `records`, in the places that `candidate`'s layouts give them.
+  /// Called once, before the first job. Empty, or what keeps the two from being compared.
+  [[nodiscard]] virtual std::string open(const RecordLayouts& candidate, LockstepBuffer& records) = 0;
+  /// The layouts of what it leaves, after open(): the candidate's, with a quantity that the reference does
+  /// not have marked as not compared.
+  [[nodiscard]] virtual const RecordLayouts& layouts() const noexcept = 0;
+
+  virtual void begin_block(int /*samples*/) noexcept {}
+  virtual void end_block() noexcept {}
+  /// Steps samples [position(), position() + n) as one job and fills the first n slots. False if it could
+  /// not. Allocates nothing.
+  [[nodiscard]] virtual bool step(int n, bool audit) noexcept = 0;
+  /// The final states' hashes, two words a quantity of layouts().final_layout(). False if they did not fit.
+  [[nodiscard]] virtual bool hash_final(std::span<std::uint64_t> out) noexcept = 0;
+  /// The events applied so far (Stepper's).
+  [[nodiscard]] virtual const EventCounts& taken() const noexcept = 0;
+  [[nodiscard]] virtual const EventCounts& refused() const noexcept = 0;
+};
+
+/// A stepper of this tree as the reference: the serial step (reference_of), or one that a test has changed.
+template <class T>
+class SteppedReference final : public Reference<T> {
+ public:
+  /// `stepper` is not null.
+  explicit SteppedReference(std::unique_ptr<Stepper<T>> stepper) : stepper_(std::move(stepper)) {}
+
+  [[nodiscard]] const char* error() const noexcept override { return stepper_->error(); }
+  [[nodiscard]] Length length() const noexcept override { return stepper_->scene().length(); }
+  [[nodiscard]] std::int64_t samples() const noexcept override { return stepper_->scene().samples(); }
+  [[nodiscard]] std::span<const Event> events() const noexcept override { return stepper_->scene().events(); }
+  [[nodiscard]] std::int64_t position() const noexcept override { return stepper_->position(); }
+  [[nodiscard]] int max_job() const noexcept override { return stepper_->max_job(); }
+
+  /// The same scene built twice has the same layouts, or something is wrong with one of them.
+  [[nodiscard]] std::string open(const RecordLayouts& candidate, LockstepBuffer& records) override {
+    recorder_.emplace(stepper_->scene().parts());
+    if (!recorder_->same_layouts(candidate)) {
+      const Layout& x = recorder_->end_layout(true);
+      const std::size_t q = x.first_difference(candidate.end_layout(true));
+      return "the records' layouts differ, at " +
+             (q < x.quantities.size() ? x.quantities[q].name : std::string("the end of the reference's"));
+    }
+    observer_.emplace(*recorder_, records);
+    return {};
+  }
+  [[nodiscard]] const RecordLayouts& layouts() const noexcept override { return *recorder_; }
+
+  void begin_block(int samples) noexcept override { stepper_->begin_block(samples); }
+  void end_block() noexcept override { stepper_->end_block(); }
+  [[nodiscard]] bool step(int n, bool audit) noexcept override {
+    observer_->start(stepper_->position(), n);
+    return stepper_->step_block(n, audit, *observer_) && observer_->complete();
+  }
+  [[nodiscard]] bool hash_final(std::span<std::uint64_t> out) noexcept override {
+    return recorder_->hash_final(out);
+  }
+  [[nodiscard]] const EventCounts& taken() const noexcept override { return stepper_->taken(); }
+  [[nodiscard]] const EventCounts& refused() const noexcept override { return stepper_->refused(); }
+
+ private:
+  std::unique_ptr<Stepper<T>> stepper_;
+  std::optional<Recorder<T>> recorder_;           // its scene's records, from open() on
+  std::optional<RecordingObserver<T>> observer_;  // which this fills
 };
 
 /// How a run is cut into executor blocks and jobs (the file comment).
@@ -425,6 +524,7 @@ struct RunConfig {
   Length length = Length::quick;
   std::string precision;
   bool ftz = false;
+  bool holds_mode = true;  ///< false: the scene sets the thread's mode itself, sample by sample
   std::uint64_t seed = 1;
   Segmentation segmentation;
   Audits audits = Audits::drawn;
@@ -467,6 +567,9 @@ struct RunReport {
   EventCounts reference_taken;  ///< the reference's, in the threaded part
   EventCounts reference_refused;
   std::size_t slot_words = 0;
+  /// The quantities not compared, by name: those the reference does not have, or that a test left out
+  /// (Reference::layouts).
+  std::vector<std::string> not_compared;
   std::size_t buffer_bytes = 0;
   std::size_t clusters = 0, banks = 0, strings = 0;
   double seconds = 0.0;  ///< the lockstep's wall time (both steppers, the records and the comparison)
@@ -478,12 +581,16 @@ struct RunReport {
         std::to_string(audited_jobs) + " audited, " + std::to_string(shortest_job) + "-" +
         std::to_string(longest_job) + " samples), events " + std::to_string(taken.total()) + " taken " +
         std::to_string(refused.total()) + " refused of " + std::to_string(scheduled.total()) + ", record " +
-        std::to_string(slot_words) + " words, buffer " + std::to_string(buffer_bytes) + " bytes, objects " +
-        std::to_string(clusters) + " clusters " + std::to_string(banks) + " banks " +
-        std::to_string(strings) + " strings, differing samples " + std::to_string(samples.differing_samples) +
-        " (NaN bits only " + std::to_string(samples.nan_samples) + "), final quantities " +
-        std::to_string(final_quantities) + " differing " + std::to_string(final_differences) +
-        " (NaN bits only " + std::to_string(final_nan_differences) + "), " + std::to_string(seconds) + " s";
+        std::to_string(slot_words) + " words" +
+        (not_compared.empty() ? std::string()
+                              : " (" + std::to_string(not_compared.size()) + " quantities not compared, " +
+                                    not_compared.front() + " the first)") +
+        ", buffer " + std::to_string(buffer_bytes) + " bytes, objects " + std::to_string(clusters) +
+        " clusters " + std::to_string(banks) + " banks " + std::to_string(strings) +
+        " strings, differing samples " + std::to_string(samples.differing_samples) + " (NaN bits only " +
+        std::to_string(samples.nan_samples) + "), final quantities " + std::to_string(final_quantities) +
+        " differing " + std::to_string(final_differences) + " (NaN bits only " +
+        std::to_string(final_nan_differences) + "), " + std::to_string(seconds) + " s";
     if (!nan_listing.empty()) s += "; listed apart: " + nan_listing;
     if (!failure.empty()) s += "; " + failure;
     return s;
@@ -529,6 +636,58 @@ namespace detail {
 
 }  // namespace detail
 
+/// The floating-point mode of a run, on the thread that steps it (the file comment says why it is held).
+class RunMode {
+ public:
+  /// Sets the run's mode: IEEE, or that with flush-to-zero.
+  explicit RunMode(bool ftz) noexcept : came_with_(rt::fp_control_copy()) {
+    rt::write_fp_control(kIeee);
+    if (ftz) flushing_.emplace();
+    mode_ = found_ = rt::fp_control_copy();
+  }
+  /// Leaves the thread in IEEE's mode, whatever it came with, so that a later run does not begin with it.
+  ~RunMode() {
+    flushing_.reset();
+    rt::write_fp_control(kIeee);
+  }
+  RunMode(const RunMode&) = delete;
+  RunMode& operator=(const RunMode&) = delete;
+
+  /// Whether the thread came to the run in IEEE's mode, as every thread begins. If not, what it did before,
+  /// building the scenes among it, left another.
+  [[nodiscard]] bool came_clean() const noexcept { return came_with_ == kIeee; }
+  /// Whether the thread still has the run's mode. If not, it is given it again.
+  [[nodiscard]] bool kept() noexcept {
+    found_ = rt::fp_control_copy();
+    if (found_ == mode_) return true;
+    rt::write_fp_control(mode_);
+    return false;
+  }
+  /// For a report: the control register that came_clean() or kept() found wrong, and the right one.
+  [[nodiscard]] std::string wrong() const {
+    const auto hex = [](std::uint64_t v) {
+      char s[24];
+      std::snprintf(s, sizeof s, "0x%llx", static_cast<unsigned long long>(v));
+      return std::string(s);
+    };
+    return came_clean() ? hex(found_) + ", not the run's " + hex(mode_)
+                        : hex(came_with_) + ", not a thread's first " + hex(kIeee);
+  }
+
+ private:
+  /// The control register of a thread that nobody has changed: to nearest, subnormals kept, no exception
+  /// trapped.
+#if defined(PM_DENORMAL_X86)
+  static constexpr std::uint64_t kIeee = 0x1F80;
+#else
+  static constexpr std::uint64_t kIeee = 0;
+#endif
+  std::uint64_t came_with_;                ///< the register before the run
+  std::uint64_t mode_ = 0;                 ///< the run's
+  std::uint64_t found_ = 0;                ///< what kept() saw last
+  std::optional<DenormalGuard> flushing_;  ///< flush-to-zero, if the run has it
+};
+
 /// One scene of a run (a lane) and its two steppers: the reference's records of each job kept in a buffer,
 /// the candidate's compared with them sample by sample, the final states by hash, the events counted, and the
 /// report. run_lanes drives one or several side by side (run_lockstep: one; joint.hpp: one per cluster of a
@@ -537,10 +696,11 @@ namespace detail {
 template <class T>
 class Lane {
  public:
-  /// The lane of these two steppers, from the sample they stand at (position(), the same for both), with
-  /// `config`'s names and threaded part. Steppers that are null, refused (error()) or of two scenes fail the
+  /// The lane of a reference and a candidate, from the sample they stand at (position(), the same for both),
+  /// with `config`'s names and threaded part. Two that are null, refused (error()) or of two scenes fail the
   /// report, and no run starts with such a lane.
-  Lane(const RunConfig& config, std::unique_ptr<Stepper<T>> reference, std::unique_ptr<Stepper<T>> candidate)
+  Lane(const RunConfig& config, std::unique_ptr<Reference<T>> reference,
+       std::unique_ptr<Stepper<T>> candidate)
       : ref_(std::move(reference)), cand_(std::move(candidate)) {
     r_.config = config;
     if (ref_ == nullptr || cand_ == nullptr) {
@@ -554,40 +714,43 @@ class Lane {
            (ref_->error() != nullptr ? ref_->error() : cand_->error()));
       return;
     }
-    // One scene twice: the length, the schedule, the records' layouts, the sample both stand at.
-    const Scene<T>& rs = ref_->scene();
+    // One scene twice: the length, the schedule, the sample both stand at, the records' layouts.
     const Scene<T>& cs = cand_->scene();
-    if (cs.samples() != rs.samples() || !detail::same_events(rs.events(), cs.events()) ||
-        cs.length() != rs.length() || ref_->position() != cand_->position()) {
+    if (cs.samples() != ref_->samples() || !detail::same_events(ref_->events(), cs.events()) ||
+        cs.length() != ref_->length() || ref_->position() != cand_->position()) {
       fail("the reference's and the candidate's scenes differ (length, samples or schedule)");
       return;
     }
     k_ = first_ = ref_->position();
-    if (config.threaded_from < first_ || config.threaded_from > rs.samples()) {
+    if (config.threaded_from < first_ || config.threaded_from > cs.samples()) {
       fail("threaded_from outside the run");
       return;
     }
-    rrec_.emplace(rs.parts());
     crec_.emplace(cs.parts());
-    if (!rrec_->same_layouts(*crec_)) {
-      const Layout& x = rrec_->end_layout(true);
-      const Layout& y = crec_->end_layout(true);
-      const std::size_t q = x.first_difference(y);
-      fail("the records' layouts differ, at " +
-           (q < x.quantities.size() ? x.quantities[q].name : std::string("the end of the reference's")));
+    buf_.emplace(crec_->slot_words());
+    const std::string apart = ref_->open(*crec_, *buf_);
+    if (!apart.empty()) {
+      fail(apart);
       return;
     }
-    r_.slot_words = rrec_->slot_words();
-    r_.clusters = rrec_->plan().clusters();
-    r_.banks = rrec_->plan().banks();
-    r_.strings = rrec_->plan().strings();
-    buf_.emplace(rrec_->slot_words());
+    opened_ = true;
+    r_.slot_words = crec_->slot_words();
+    r_.clusters = crec_->plan().clusters();
+    r_.banks = crec_->plan().banks();
+    r_.strings = crec_->plan().strings();
     r_.buffer_bytes = buf_->bytes();
-    robs_.emplace(*rrec_, *buf_);
-    cobs_.emplace(*rrec_, *crec_, *buf_, r_.samples);
-    final_ref_.assign(rrec_->final_words(), 0);
+    for (const Layout* l : {&ref_->layouts().begin_layout(), &ref_->layouts().end_layout(true)})
+      for (const Quantity& q : l->quantities)
+        if (!q.compared) r_.not_compared.push_back(q.name);
+    cobs_.emplace(ref_->layouts(), *crec_, *buf_, r_.samples);
+    final_ref_.assign(crec_->final_words(), 0);
     final_cand_.assign(crec_->final_words(), 0);
   }
+  /// The same with a stepper of this tree as the reference.
+  Lane(const RunConfig& config, std::unique_ptr<Stepper<T>> reference, std::unique_ptr<Stepper<T>> candidate)
+      : Lane(config,
+             reference == nullptr ? nullptr : std::make_unique<SteppedReference<T>>(std::move(reference)),
+             std::move(candidate)) {}
   Lane(const Lane&) = delete;
   Lane& operator=(const Lane&) = delete;
 
@@ -598,7 +761,7 @@ class Lane {
     if (r_.failure.empty()) r_.failure = r_.config.name() + ": " + why;
   }
   /// The samples from here to the scene's end.
-  [[nodiscard]] std::int64_t samples_left() const noexcept { return ref_->scene().samples() - k_; }
+  [[nodiscard]] std::int64_t samples_left() const noexcept { return cand_->scene().samples() - k_; }
 
   /// A block of `samples` samples opened on both steppers, and closed.
   void begin_block(int samples) noexcept {
@@ -615,7 +778,7 @@ class Lane {
   [[nodiscard]] std::int64_t longest_job(std::int64_t most) {
     if (k_ == r_.config.threaded_from) snap();
     std::int64_t n = std::min<std::int64_t>({most, ref_->max_job(), cand_->max_job()});
-    const std::span<const Event> ev = ref_->scene().events();
+    const std::span<const Event> ev = cand_->scene().events();
     for (; split_ < ev.size() && (ev[split_].sample <= k_ || inside_jobs(ev[split_].kind)); ++split_) {
     }
     if (split_ < ev.size()) n = std::min<std::int64_t>(n, ev[split_].sample - k_);
@@ -624,8 +787,7 @@ class Lane {
   }
   /// The reference's job of n samples from here, recorded.
   void step_reference(int n, bool audit) {
-    robs_->start(k_, n);
-    if (!ref_->step_block(n, audit, *robs_) || !robs_->complete()) fail_job("reference", n);
+    if (!ref_->step(n, audit)) fail_job("reference", n);
   }
   /// The candidate's, compared as it goes: true, or the lane failed. A joint candidate runs its job with its
   /// last lane's call, so check_candidate comes after every lane's.
@@ -654,7 +816,7 @@ class Lane {
     whole_ = whole;
     if (!whole) return;
     if (k_ == r_.config.threaded_from) snap();
-    hashed_ = rrec_->hash_final(final_ref_);
+    hashed_ = ref_->hash_final(final_ref_);
     if (!crec_->hash_final(final_cand_)) hashed_ = false;
   }
   /// The report, written once the steppers have stopped: the samples' differences, the final states', the
@@ -662,7 +824,7 @@ class Lane {
   RunReport report(double seconds) {
     r_.seconds = seconds;
     if (!failed() && !whole_) fail("the run stopped at sample " + std::to_string(k_));
-    if (rrec_.has_value() && crec_.has_value()) {
+    if (opened_) {
       report_samples();
       if (whole_) report_final();
       report_events();
@@ -714,9 +876,10 @@ class Lane {
       fail("a final walk did not match its layout");
       return;
     }
-    const Layout& l = rrec_->final_layout();
-    r_.final_quantities = l.quantities.size();
+    const Layout& l = ref_->layouts().final_layout();
     for (std::size_t q = 0; q < l.quantities.size(); ++q) {
+      if (!l.quantities[q].compared) continue;
+      ++r_.final_quantities;
       if (final_ref_[2 * q] != final_cand_[2 * q]) {
         if (r_.final_differences++ == 0) r_.final_first = l.quantities[q].name;
       } else if (final_ref_[2 * q + 1] != final_cand_[2 * q + 1]) {
@@ -737,7 +900,7 @@ class Lane {
       fail("the threaded part never started");
       return;
     }
-    const std::span<const Event> ev = ref_->scene().events();
+    const std::span<const Event> ev = cand_->scene().events();
     r_.scheduled = count_events(ev, r_.config.threaded_from, k_);
     r_.taken = detail::minus(cand_->taken(), taken0_);
     r_.refused = detail::minus(cand_->refused(), refused0_);
@@ -759,18 +922,18 @@ class Lane {
       fail("the threaded part misses event kinds the run has: it holds " + detail::counts_text(r_.scheduled));
   }
 
-  std::unique_ptr<Stepper<T>> ref_;                            // the reference
+  std::unique_ptr<Reference<T>> ref_;                          // the reference
   std::unique_ptr<Stepper<T>> cand_;                           // the candidate
   RunReport r_;                                                // the lane's report
-  std::optional<Recorder<T>> rrec_, crec_;                     // the reference's records, the candidate's
+  std::optional<Recorder<T>> crec_;                            // the candidate's records
   std::optional<LockstepBuffer> buf_;                          // the reference's of the running job
-  std::optional<RecordingObserver<T>> robs_;                   // which this fills
-  std::optional<ComparingObserver<T>> cobs_;                   // and this compares, into r_.samples
+  std::optional<ComparingObserver<T>> cobs_;                   // which this compares, into r_.samples
   std::vector<std::uint64_t> final_ref_, final_cand_;          // the final states' hashes, two words each
   std::int64_t first_ = 0;                                     // the lane's first sample in its scene
   std::int64_t k_ = 0;                                         // the next
   std::size_t split_ = 0;                                      // the next event that must fall between jobs
   EventCounts ref_taken0_, ref_refused0_, taken0_, refused0_;  // at the threaded part's start
+  bool opened_ = false;                                        // the two can be compared
   bool snapped_ = false;                                       // those were taken
   bool whole_ = false;                                         // the run came to its end
   bool hashed_ = false;                                        // every final walk matched its layout
@@ -793,14 +956,23 @@ std::vector<RunReport> run_lanes(std::span<const std::unique_ptr<Lane<T>>> lanes
   std::int64_t jobs = 0;
   const auto t0 = std::chrono::steady_clock::now();
   if (going()) {
-    std::optional<DenormalGuard> guard;  // FTZ: the stepping, not the build
-    if (config.ftz) guard.emplace();
+    RunMode mode(config.ftz);  // for the stepping; the scenes are built, in whatever mode their caller had
+    if (!mode.came_clean())
+      for (const auto& l : lanes) l->fail("the run began in another floating-point mode: " + mode.wrong());
+    const auto hold = [&](Lane<T>& l, const char* who) {
+      if (config.holds_mode && !mode.kept())
+        l.fail(std::string(who) + " left the thread in another floating-point mode, in the job from sample " +
+               std::to_string(k) + ": " + mode.wrong());
+    };
     while (k < N && going()) {
       const std::int64_t block =
           std::min<std::int64_t>(config.segmentation.block > 0 ? config.segmentation.block
                                                                : 1 + static_cast<std::int64_t>(rng() % 1024),
                                  N - k);
-      for (const auto& l : lanes) l->begin_block(static_cast<int>(block));
+      for (const auto& l : lanes) {
+        l->begin_block(static_cast<int>(block));
+        hold(*l, "a block's beginning");
+      }
       const std::int64_t block_end = k + block;
       while (k < block_end && going()) {
         // The job: as long as every lane allows, or drawn up to that; audited or plain.
@@ -819,17 +991,26 @@ std::vector<RunReport> run_lanes(std::span<const std::unique_ptr<Lane<T>>> lanes
                                                               : jobs % 2 == 1;
         // The references, each alone; then the candidates, whose last call runs a joint job.
         const int jn = static_cast<int>(n);
-        for (const auto& l : lanes) l->step_reference(jn, audit);
+        for (const auto& l : lanes) {
+          l->step_reference(jn, audit);
+          hold(*l, "the reference");
+        }
         if (!going()) break;
-        for (const auto& l : lanes)
-          if (!l->step_candidate(jn, audit)) break;
+        for (const auto& l : lanes) {
+          const bool stepped = l->step_candidate(jn, audit);
+          hold(*l, "the candidate");
+          if (!stepped) break;
+        }
         if (!going()) break;
         for (const auto& l : lanes) l->check_candidate(jn, audit);
         if (!going()) break;
         ++jobs;
         k += n;
       }
-      for (const auto& l : lanes) l->end_block();
+      for (const auto& l : lanes) {
+        l->end_block();
+        hold(*l, "a block's end");
+      }
     }
     for (const auto& l : lanes) l->hash_final(k == N);
   }
@@ -839,15 +1020,21 @@ std::vector<RunReport> run_lanes(std::span<const std::unique_ptr<Lane<T>>> lanes
   return reports;
 }
 
-/// Runs a reference and a candidate in lockstep over the scene's whole length (the file comment)
-/// and reports. Allocates at setup only: the per-sample path (the steppers' observers) does not.
+/// Runs one lane over the scene's whole length (the file comment) and reports. Allocates at setup only: the
+/// per-sample path (the two sides' records) does not.
+template <class T>
+RunReport run_lane(std::unique_ptr<Lane<T>> lane, const RunConfig& config) {
+  std::vector<std::unique_ptr<Lane<T>>> lanes;
+  lanes.push_back(std::move(lane));
+  return run_lanes<T>(lanes, config).front();
+}
+/// Runs a reference and a candidate, both steppers of this tree, in lockstep.
 template <class T>
 RunReport run_lockstep(const StepperFactory<T>& make_reference, const StepperFactory<T>& make_candidate,
                        const RunConfig& config) {
-  std::vector<std::unique_ptr<Lane<T>>> lanes;
-  lanes.push_back(std::make_unique<Lane<T>>(config, make_reference ? make_reference() : nullptr,
-                                            make_candidate ? make_candidate() : nullptr));
-  return run_lanes<T>(lanes, config).front();
+  return run_lane<T>(std::make_unique<Lane<T>>(config, make_reference ? make_reference() : nullptr,
+                                               make_candidate ? make_candidate() : nullptr),
+                     config);
 }
 
 // ---- sizes from the environment ------------------------------------------------------------------

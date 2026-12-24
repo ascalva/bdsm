@@ -297,7 +297,11 @@ TEST_CASE(
           use_layout ? 1 : 0, static_cast<int>(link), worst, worst_pred, worst_t3, updates,
           updates_in_contact, contact_steps);
       CHECK(worst < 1e-9);
-      CHECK(worst_pred < 1e-12);
+      // Rounding, taken relative to a port's own flow, which passes near zero while the felts push. So the
+      // largest ratio of a run hangs on how near it comes, which differs from one machine to the
+      // next: 1.5e-13 on an Apple M2 and 1.4e-11 with gcc on x86-64 for the same strings (2026-12-24). An
+      // outdated factor shows in the check above.
+      CHECK(worst_pred < 1e-9);
       CHECK(worst_t3 < 1e-13);
       CHECK(min_diss >= 0.0);
       if (link == Link::contact) CHECK(updates_in_contact > 0);
@@ -308,8 +312,9 @@ TEST_CASE(
 TEST_CASE("Dampers review: the placeholder table and damper_c_for_t60's contract are pinned",
           "[dampers][A3][probe][table]") {
   // The suite computes every expected c and T60 with these same functions, so a change of the
-  // table or of the c formula passes it. ADR-0002 Q3: position 0.12-0.14 L, width 0.015 m, T60 0.5 s
-  // at A0 to 0.1 s at F6 (geometric, dampers.hpp), no damper from F#6 (B14).
+  // table or of the c formula passes it. ADR-0002 Q3, as amended on 2026-12-23: position 0.12-0.14 L, a felt
+  // of 60 mm on the wound strings, to E2, and 48 to 34 mm above, T60 0.5 s at A0 to 0.1 s at F6 (geometric,
+  // dampers.hpp), no damper from F#6 (B14).
   const pm::DamperKeySpec a0 = pm::default_piano_damper(21), f6 = pm::default_piano_damper(89);
   CHECK(a0.has_damper);
   CHECK(f6.has_damper);
@@ -317,7 +322,11 @@ TEST_CASE("Dampers review: the placeholder table and damper_c_for_t60's contract
   CHECK_FALSE(pm::default_piano_damper(108).has_damper);
   CHECK(std::fabs(a0.position - 0.12) < 1e-15);
   CHECK(std::fabs(f6.position - 0.14) < 1e-15);
-  CHECK(a0.width_m == 0.015);
+  CHECK(a0.width_m == 0.060);
+  CHECK(pm::default_piano_damper(40).width_m == 0.060);
+  CHECK(pm::default_piano_damper(41).width_m == 0.048);
+  CHECK(std::fabs(pm::default_piano_damper(65).width_m - 0.041) < 1e-15);
+  CHECK(std::fabs(f6.width_m - 0.034) < 1e-15);
   CHECK(std::fabs(a0.t60_s - 0.5) < 1e-15);
   CHECK(std::fabs(f6.t60_s - 0.1) < 1e-15);
   const pm::DamperKeySpec c3 = pm::default_piano_damper(48);
@@ -328,9 +337,9 @@ TEST_CASE("Dampers review: the placeholder table and damper_c_for_t60's contract
     const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];
     const pm::DamperKeySpec dk = pm::default_piano_damper(note);
     const double c = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
-    const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
-    const double w1 = pm::span_averaged_weight(1, dk.position, 0.5 * dk.width_m / sp.length_m);
-    const double rate = pm::string_mode_decay(sp, 1) + c * w1 * w1 / (2.0 * m);
+    const pm::StringPartial p = pm::string_partial(sp, 1);
+    const double w1 = pm::span_rms_weight(p.wave, p.phase, dk.position, 0.5 * dk.width_m / sp.length_m);
+    const double rate = p.decay_per_s + c * w1 * w1 / (2.0 * p.mass_kg);
     INFO("note " << note);
     CHECK(std::fabs(rate * dk.t60_s / std::log(1000.0) - 1.0) < 1e-12);
   }

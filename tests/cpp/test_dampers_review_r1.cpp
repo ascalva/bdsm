@@ -304,8 +304,9 @@ TEST_CASE("Dampers review: the placeholder damper table has ADR-0002 Q3's values
     const pm::DamperKeySpec d = pm::default_piano_damper(note);
     INFO("note " << note);
     CHECK(d.has_damper == (note <= 89));  // none from F#6 (90) to C8 (108)
-    CHECK(d.width_m == 0.015);
     if (!d.has_damper) continue;
+    CHECK(d.width_m > 0.0339);  // two felts in line: 60 mm in the bass, 48 to 34 mm above
+    CHECK(d.width_m < 0.0601);
     CHECK(d.position >= 0.12 - 1e-15);
     CHECK(d.position <= 0.14 + 1e-15);
     CHECK(d.t60_s <= 0.5 + 1e-15);
@@ -319,8 +320,9 @@ TEST_CASE("Dampers review: the placeholder damper table has ADR-0002 Q3's values
 
 TEST_CASE("Dampers review: the felt's span weights, psi and c against their definitions",
           "[dampers][A3][probe]") {
-  // The suite computes its expectations with span_averaged_weight and damper_c_for_t60
-  // themselves, so a wrong formula in either is invisible to it.
+  // The suite computes its expectations with the weights' functions and damper_c_for_t60
+  // themselves, so a wrong formula in any of them is invisible to it. (The root mean square's own
+  // definition: test_dampers.cpp, [weights].)
   for (const int n : {1, 2, 5, 13, 40}) {
     for (const double x : {0.12, 0.137, 0.3}) {
       const double h = 0.004;
@@ -336,12 +338,12 @@ TEST_CASE("Dampers review: the felt's span weights, psi and c against their defi
     sp.max_modes = 24;
     const pm::DamperKeySpec dk = pm::default_piano_damper(note);
     const double c = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
-    // Q3's per-mode reading of partial 1: sigma_1 + c w_1^2 / (2 m) = ln(1000) / T60, with w_1
-    // the felt's span average and m = mu L / 2.
-    const double h = 0.5 * dk.width_m / sp.length_m;
-    const double w1 = std::sin(pmtest::kPi * dk.position) * std::sin(pmtest::kPi * h) / (pmtest::kPi * h);
-    const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
-    const double rate = pm::string_mode_decay(sp, 1) + c * w1 * w1 / (2.0 * m);
+    // Q3's per-mode reading of partial 1: sigma_1 + c w_1^2 / (2 m) = ln(1000) / T60, with w_1^2
+    // the mean of the shape's square over the felt and m its mass, mu L / 2 but for bare ends.
+    const pm::StringPartial p = pm::string_partial(sp, 1);
+    const double h = 0.5 * dk.width_m / sp.length_m, a = 2.0 * p.wave;
+    const double square = 0.5 * (1.0 - std::cos(a * dk.position + 2.0 * p.phase) * std::sin(a * h) / (a * h));
+    const double rate = p.decay_per_s + c * square / (2.0 * p.mass_kg);
     CHECK(std::fabs(rate * dk.t60_s / std::log(1000.0) - 1.0) < 1e-12);
     pmtest::OwnedString<double> os(pm::string_mode_count(sp, kFs), 2, kFs);
     const double pos[2] = {0.125, dk.position};

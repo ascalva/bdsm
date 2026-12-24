@@ -4,12 +4,10 @@
 # INVARIANT: the title is drawn as plain text, whatever it holds; a silent signal, or one shorter
 #            than a single analysis window, still gives a file, with a note in place of the picture;
 #            the figure is closed even when drawing or writing it fails.
-# ENFORCED:  test: tests/python/test_render.py's test_a_scene_name_is_a_plain_spectrogram_title (the
-#            title) and test_outputs_have_the_names_their_writers_give_them (image_format; pmrender
-#            names the file itself), both through pmrender on 50 ms of sound: too short for a
-#            window, so they take the note; structural (the finally clause closes the figure). No
-#            test gives it a silent signal, a path without image_format or enough sound to draw the
-#            spectrogram, which is there to be looked at.
+# ENFORCED:  test: tests/python/test_plots.py (a sine's level, silence, too short a signal, a path
+#            without image_format), test_render.py's test_a_scene_name_is_a_plain_spectrogram_title
+#            (the title) and test_outputs_have_the_names_their_writers_give_them (image_format;
+#            pmrender names the file itself); structural (the finally clause closes the figure).
 # SEE:       features.py (the numbers a claim about a sound needs); tools/pmtools/render/cli.py
 #            (pmrender --spectrogram), ladders.py and case_demo.py beside it (the callers);
 #            docs/DESIGN.md, "Testing and acceptance criteria" (renders and spectrograms are for
@@ -64,9 +62,8 @@ def save_spectrogram(
 
     max_freq_hz [Hz] is the top of the frequency axis (default: fs / 2). The colors span the
     dynamic_range_db [dB] below the loudest point, and anything lower takes the darkest one. The
-    numbers at the color bar are the overview's levels, not levels relative to the loudest point,
-    although the bar's label reads "re max". nfft is the window's length in samples. Missing parent
-    directories of path are created.
+    numbers at the color bar are the overview's levels, not levels relative to the loudest point.
+    nfft is the window's length in samples. Missing parent directories of path are created.
 
     The title is plain text: a '$' in it is not read as mathtext (a scene named
     'C4 $\\notacommand$' raised ParseFatalException)."""
@@ -90,7 +87,7 @@ def save_spectrogram(
             mesh = ax.pcolormesh(
                 t, f, sdb, shading="auto", cmap="magma", vmin=top - dynamic_range_db, vmax=top
             )
-            fig.colorbar(mesh, ax=ax, label="dB (re max)")
+            fig.colorbar(mesh, ax=ax, label="level [dB]")
         else:
             ax.text(
                 0.5, 0.5, "silent or too short", ha="center", va="center", transform=ax.transAxes

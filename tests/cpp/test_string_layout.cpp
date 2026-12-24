@@ -2,7 +2,7 @@
 // question 10). Alignment, padding and capacity limits; the run kernels against the
 // per-bank path, bit for bit, on a hand-built mixed scene and on random scenes (float and
 // double, audited steps included); through and after non-finite efforts; under flush-to-zero
-// (equal up to the sign of zero); the segment skip that string sleep will use; and the build's
+// (equal up to the sign of zero); the segment skip that string sleep would use; and the build's
 // floating-point rules that the bit-identity rests on.
 #include <algorithm>
 #include <cmath>

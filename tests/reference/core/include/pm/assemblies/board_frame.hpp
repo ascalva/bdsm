@@ -49,22 +49,28 @@
 //                                                             eigenvalue; the second form to
 //                                                             first order),
 // so the prompt is quieter for the aftersound's louder tilt (at the modes' own frequencies
-// nearly so: on the default stand-in the prompt is louder for it at MIDI 39 and 62, by at most
+// nearly so: on the spruce board, below, the prompt is louder for it at MIDI 39 and 62, by at most
 // 0.06 dB) and the aftersound's level against the prompt moves the aftersound's way.
+//
+// The examples here are the spruce board's: the board stand-in with a plate of plain spruce, and strings
+// with the fitted loss of that time, the defaults until 2026-12-23 (tests/cpp/spruce_fixture.hpp). It has
+// three times as many modes as today's, so more of its strings lie close to one, and test_wire.cpp holds
+// the numbers on it.
+//
 // The horizontal-like mode is the slower while |eps| is small and Re(Y_vv - Y_hh) > 0, not
-// always: with |eps| near 1 the pair is strongly mixed and either can be (the default
-// stand-in's MIDI 63: |eps| = 0.99, the vertical-like mode 7.9 s against 4.2 s; MIDI 74: 2.18 s
+// always: with |eps| near 1 the pair is strongly mixed and either can be (the spruce
+// board's MIDI 63: |eps| = 0.99, the vertical-like mode 7.9 s against 4.2 s; MIDI 74: 2.18 s
 // against 2.15 s, too close for a distinct aftersound). ADR-0002 4.4's table calls the
 // horizontal-like mode the aftersound on every key; its T60 ratios below 1 are keys where that
 // mode is the faster.
 // Y at f_n is not enough where Y moves fast near it, by a board mode within about its
-// bandwidth: the default stand-in's MIDI 35 has board mode 5 at 62.36 Hz (3.92 /s, 0.62 Hz above
+// bandwidth: the spruce board's MIDI 35 has board mode 5 at 62.36 Hz (3.92 /s, 0.62 Hz above
 // f1 = 61.74 Hz), and Re(eps) is +0.0058 at f1 but Re(eps_h) -0.0052 at the horizontal-like
 // mode's own frequency, 0.07 Hz lower: the aftersound is 0.59 dB louder for -0.05 than for
 // +0.05 in the engine and in the pair at its own frequencies (to first order 0.62 dB quieter).
 // Re(eps) has the sign of Re Y_vh Re D + Im Y_vh Im D (D = Y_vv - Y_hh, first order): rho's,
 // rho = Re Y_vh / sqrt(Re Y_vv Re Y_hh) (the modal part), only while the resistive product
-// leads. On the default stand-in at 48 kHz (one string, h_f = +-0.05; the pair at its own
+// leads. On the spruce board at 48 kHz (one string, h_f = +-0.05; the pair at its own
 // frequencies) the aftersound's louder tilt is against rho's sign on 11 of 88 keys, MIDI 35,
 // 40, 43, 64, 75, 78, 81, 83, 84, 104 and 105, by 0.002 dB (105) to 4.95 dB (43). The top keys
 // on that list (gaps below 0.02 dB) depend on the sample rate: at 44.1 kHz 106 and 107 join

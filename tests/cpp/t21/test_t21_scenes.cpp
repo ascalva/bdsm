@@ -3,8 +3,8 @@
 // holds every event kind of its scene's other lengths, and, run serially, every phenomenon its quick
 // run has (contacts, sub-stepped runs, several groups in one host step, re-solves, catches, host
 // updates, parametric work, restrikes, non-finite values), every event taken and no hammer thrown
-// again before its catch; and the scenes' own facts: the proxy's (1,702 contact samples and up to 23
-// live contacts over the review's 24,000 samples: artifacts/m3/p3/p3-1, the re-check), the pedal's
+// again before its catch; and the scenes' own facts: the proxy's (1,941 contact samples and up to 23
+// live contacts over the review's 24,000 samples; 1,702 with the data of the review), the pedal's
 // host updates, the retune's parametric work, the NaN run, the subnormals, the row-ordered strings,
 // the shared host's runs.
 //
@@ -234,7 +234,7 @@ TEST_CASE("T21 library: EventCounts counts a schedule's events by kind over a ra
 
 TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows at every ramp tick",
           "[t21][typical]") {
-  // Every pedal event lands on a tick; the step at that tick commits the 308 strings of the keys not
+  // Every pedal event lands on a tick; the step at that tick commits the 312 strings of the keys not
   // held, on the 26 rows that carry damped strings, with no parametric work (a damper's change).
   for (const Length l : cut_and_quick()) {
     const auto s = make<double>("typical_pedal", l);
@@ -255,7 +255,7 @@ TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows a
         const pm::HostUpdateReport& r = c.last_host_update();
         INFO(pm::t21::length_name(l) << " sample " << k);
         CHECK(r.sample == k);
-        CHECK(r.strings == 308);
+        CHECK(r.strings == 312);
         CHECK(r.rows == 26);
         CHECK(r.parametric_work == 0.0);
         ++updates;
@@ -268,7 +268,7 @@ TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows a
 
 TEST_CASE("T21 library: proxy_8_pedal's release commits its host updates while the chord's contacts are live",
           "[t21][typical]") {
-  // The pedal's events on ticks, each a host update of the 308 strings of the keys not held at the step of
+  // The pedal's events on ticks, each a host update of the 312 strings of the keys not held at the step of
   // its tick; the first release's first ticks between samples in which hammers push their strings.
   for (const Length l : cut_and_quick()) {
     const auto s = make<double>("proxy_8_pedal", l);
@@ -295,7 +295,7 @@ TEST_CASE("T21 library: proxy_8_pedal's release commits its host updates while t
       const pm::HostUpdateReport& r = c.last_host_update();
       INFO(pm::t21::length_name(l) << " sample " << k);
       CHECK(r.sample == k);
-      CHECK(r.strings == 308);
+      CHECK(r.strings == 312);
       CHECK(r.rows == 30);
       ++updates;
       among_contacts += before > 0 && live() > 0 ? 1 : 0;
@@ -340,10 +340,10 @@ TEST_CASE("T21 library: the split scenes' boards are split, large_bank's partiti
     int board;  ///< the board's modes
   };
   for (const Want& w : {Want{"typical_ranges", 1, 4, 4, 300}, Want{"typical_ranges", 2, 4, 4, 300},
-                        Want{"typical_rows_ranges", 1, 4, 4, 300}, Want{"wired_ranges", 1, 5, 7, 227},
+                        Want{"typical_rows_ranges", 1, 4, 4, 300}, Want{"wired_ranges", 1, 5, 7, 81},
                         Want{"large_bank", 1, 8, 8, 3433}, Want{"large_bank", 2, 3, 5, 3433},
                         Want{"large_bank", 3, 32, 1, 3433}, Want{"large_bank", 4, 1, 32, 3433},
-                        Want{"large_bank", 5, 8, 8, 3433}, Want{"shared_keys_ranges", 1, 3, 5, 227},
+                        Want{"large_bank", 5, 8, 8, 3433}, Want{"shared_keys_ranges", 1, 3, 5, 81},
                         Want{"typical", 1, 0, 0, 300}}) {
     INFO(w.scene << ", seed " << w.seed);
     const pm::t21::SceneEntry<double>* e = entry<double>(w.scene);
@@ -375,15 +375,15 @@ TEST_CASE("T21 library: the strings-form scenes' strings are units or split, on 
     bool contiguous;     ///< columns of their own (an arena string), not a layout's blocks
     int ranges_each[2];  ///< mode and port ranges asked for of each string
   };
-  for (const Want& w : {Want{"typical_units", R::unit, 468, 1, 2, 3, false, {0, 0}},
-                        Want{"typical_split", R::split, 468, 1, 2, 3, false, {2, 2}},
-                        Want{"typical_split_banks", R::split, 468, 0, 2, 3, false, {3, 2}},
-                        Want{"split_arena", R::split, 78, 0, 2, 3, true, {3, 3}},
-                        Want{"split_ports4", R::split, 78, 1, 4, 4, false, {3, 3}},
-                        Want{"split_long", R::split, 39, 0, 6, 8, true, {4, 3}},
-                        Want{"proxy_8_split", R::split, 468, 1, 2, 3, false, {2, 2}},
+  for (const Want& w : {Want{"typical_units", R::unit, 472, 1, 2, 3, false, {0, 0}},
+                        Want{"typical_split", R::split, 472, 1, 2, 3, false, {2, 2}},
+                        Want{"typical_split_banks", R::split, 472, 0, 2, 3, false, {3, 2}},
+                        Want{"split_arena", R::split, 79, 0, 2, 3, true, {3, 3}},
+                        Want{"split_ports4", R::split, 79, 1, 4, 4, false, {3, 3}},
+                        Want{"split_long", R::split, 40, 0, 6, 8, true, {4, 3}},
+                        Want{"proxy_8_split", R::split, 472, 1, 2, 3, false, {2, 2}},
                         Want{"subnormal_split", R::split, 10, 1, 2, 3, false, {2, 2}},
-                        Want{"typical", R::row, 468, 1, 2, 3, false, {0, 0}}}) {
+                        Want{"typical", R::row, 472, 1, 2, 3, false, {0, 0}}}) {
     INFO(w.scene);
     const auto s = make<double>(w.scene, Length::tsan);
     REQUIRE(s != nullptr);
@@ -529,16 +529,19 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   // driver's own draws (artifacts/m3/p3/p3-1/b2/facts: every count and Newton iteration count the
   // same). The library's proxy scenes strike the same and change impedances on their own schedule,
   // which moves no contact sample (the review found the same counts at every seed); the 88-hammer
-  // chord's quick run strikes at 0 and 1,200 (335).
+  // chord's quick run strikes at 0 and 1,200 (335). Those are the data of that time. On 2026-12-23 the piano
+  // got a stiffer board, strings that lose less, a strike point for every key and a Steinway B's strings. A
+  // hammer that comes back then meets more of the last blow's motion and touches longer:
+  // 1,785 and 1,700, and 315 and 314 in the quick runs.
   struct Fact {
     const char* scene;
     Length length;
     std::int64_t contact_samples;
   };
-  const Fact facts[] = {{"proxy_8", Length::quick, 318},         {"proxy_8_detuned", Length::quick, 319},
-                        {"proxy_8_efforts", Length::quick, 319}, {"proxy_88_chord", Length::quick, 335},
-                        {"proxy_8", Length::full, 1648},         {"proxy_8_detuned", Length::full, 1702},
-                        {"proxy_88_chord", Length::full, 1702}};
+  const Fact facts[] = {{"proxy_8", Length::quick, 314},         {"proxy_8_detuned", Length::quick, 315},
+                        {"proxy_8_efforts", Length::quick, 315}, {"proxy_88_chord", Length::quick, 316},
+                        {"proxy_8", Length::full, 1700},         {"proxy_8_detuned", Length::full, 1785},
+                        {"proxy_88_chord", Length::full, 1785}};
   const char* size = std::getenv("PM_T21_SIZE");
   const bool all = size != nullptr && std::string_view(size) == "full";
   for (const Fact& f : facts) {

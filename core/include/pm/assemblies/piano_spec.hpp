@@ -31,9 +31,13 @@
 // Which strings the una corda pedal leaves out. The pedal shifts the action to the right, so a hammer misses
 // its leftmost string. The unison index counts from the left, so that is string 0: a triple sounds on strings
 // 1 and 2, a pair on string 1, a single string stays. The felt that then meets the strings is softer
-// (una_corda_felt_scale, on the felt's force at 1 mm). A key's detunes and hammer gaps are listed in the same
-// order. The table of piano_tables.hpp puts a triple's centre string first; default_piano_spec puts it in the
-// middle, between the one a cent sharp and the one a cent flat.
+// (una_corda_felt_scale, on the felt's force at 1 mm). A key's strings, detunes and hammer gaps are listed in
+// the same order.
+//
+// Why the strings of a unison are uneven. Each key's two or three strings lie a little apart in pitch, some
+// 1.4 cents from the lowest to the highest, and differ a little in stiffness, every key in its own way
+// (unison_table.hpp). With the same offsets on every key all partials of all notes would beat together, which
+// sounds like a flanger. A key by itself (StringKey, BridgeKey) keeps piano_tables.hpp's plain 0, +1 and -1.
 //
 // Units are SI, gains are linear factors, and levels in decibels stay outside (the scene and the host's
 // parameters have them). Every number a listener would call the piano's character is a placeholder until it
@@ -51,6 +55,7 @@
 #include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/high_band_tail.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/assemblies/unison_table.hpp"
 #include "pm/config.hpp"
 #include "pm/control/control_spec.hpp"
 #include "pm/resonators/fdn_tail.hpp"
@@ -58,11 +63,11 @@
 namespace pm {
 
 /// The output's gain from pressure at a mic to digital full scale [1/Pa] (PianoSpec::mic_gain_per_pa's
-/// default). Chosen so that the loudest playing stays just below the safety limiter, which bends samples
-/// above -1 dBFS: the densest test file (t19_dense.mid: 20 notes a second and ten-note chords, all fortissimo
-/// with the pedal down) peaks at 4.78 Pa at the default mics, -1.3 dBFS at this gain; one fortissimo C4 peaks
-/// at 1.33 Pa, -12.4 dBFS (measured 2026-12-23).
-inline constexpr double kPianoMicGainPerPa = 0.18;
+/// default): 1 Pa is -20 dBFS. The loudest playing stays below the safety limiter, which bends samples above
+/// -1 dBFS: the densest test file (t19_dense.mid: 20 notes a second and ten-note chords, all fortissimo with
+/// the pedal down) peaks at 7.15 Pa at the default mics, -2.9 dBFS; one fortissimo C4 peaks at 1.59 Pa,
+/// -16.0 dBFS (measured 2026-12-24).
+inline constexpr double kPianoMicGainPerPa = 0.10;
 
 /// One key of the piano (the overview). A value type; plan time.
 struct PianoKeySpec {
@@ -92,6 +97,11 @@ struct PianoSpec {
   static constexpr int kLowestNote = kBoardLowestNote;  ///< key 0's MIDI note
   /// The largest damper_strength: past it a damper is no longer a felt (the host parameter stops at 4).
   static constexpr double kMaxDamperStrength = 1.0e3;
+  /// The shortest sleep_hold_s [s]: what the filter before the network held at one look has died away by the
+  /// next (piano_sleep.hpp, "The filter between them": 300 dB in 10 ms).
+  static constexpr double kMinSleepHoldS = 0.01;
+  /// The longest [s]: a minute, more than anyone waits for silence.
+  static constexpr double kMaxSleepHoldS = 60.0;
 
   double fs = 48000.0;       ///< the sample rate [Hz], every key's too
   PianoKeySpec keys[kKeys];  ///< key i is MIDI note kLowestNote + i
@@ -109,7 +119,7 @@ struct PianoSpec {
   // -- The board and what lies above its modes --------------------------------------------------------------
   BoardStandinSpec board;         ///< the soundboard's stand-in, its bridges and the virtual mics
   bool high_band = true;          ///< the board's loading above its modes (ADR-0002 section 5)
-  HighBandRules high_band_rules;  ///< how those elements are sized
+  HighBandRules high_band_rules;  ///< how they are sized (default_piano_spec: standin_high_band_rules)
   bool fdn = true;                ///< the feedback delay network they drive (needs high_band)
   FdnTailParams fdn_params = bridge_key_fdn_defaults();  ///< its lines, spreads and seed
   HighBandCalibration fdn_calibration;  ///< its level at the mics; level_scale is the mix level
@@ -133,39 +143,53 @@ struct PianoSpec {
   // -- The output -------------------------------------------------------------------------------------------
   double mic_gain_per_pa = kPianoMicGainPerPa;  ///< full scale per pascal at the mics [1/Pa]
   double output_gain = 1.0;                     ///< on top of it: the player's output level, linear
+
+  // -- Sleep ------------------------------------------------------------------------------------------------
+  /// The piano goes to rest, and stops stepping, once nothing it still holds can be heard any more, however
+  /// that may move (piano_sleep.hpp; piano.hpp, "Sleep"). Off: it steps for ever, to compare the two.
+  bool sleep = true;
+  /// What cannot be heard: a channel that stays at or below this level from now on [dB re full scale].
+  double sleep_bound_dbfs = -110.0;
+  /// And for how long that must have been so [s], in whole control ticks (kMinSleepHoldS to kMaxSleepHoldS).
+  double sleep_hold_s = 0.05;
 };
 
-/// The placeholder concert grand at sample rate fs: every key from default_bridge_key (strings, unison,
-/// hammer and its tilt) with set_unison's detunes, its damper from default_piano_damper, its sub-steps from
-/// the selection table (substep_count: 0 where one contact step per sample is accurate enough); the board
-/// stand-in with its bridges from the keys' string lengths; everything else as the fields above default. Plan
-/// time.
-[[nodiscard]] PianoSpec default_piano_spec(double fs) noexcept;
+/// A piano of the engine's tables at sample rate fs: every key from default_bridge_key (strings, unison,
+/// hammer and its tilt) with set_unison's detunes and each string's own stiffness (unison_row), its damper
+/// from default_piano_damper, its sub-steps from the selection table (substep_count: 0 where one contact step
+/// per sample is accurate enough; measured on the grand of 211 cm); the board stand-in with its bridges from
+/// the keys' string lengths; everything else as the fields above default. Plan time.
+[[nodiscard]] PianoSpec default_piano_spec(double fs, PianoModel model = PianoModel::grand_211) noexcept;
 
 /// Give key `key` `unison` strings (1 to StringKeySpec::kMaxUnison; another count is left to invalid_field)
-/// and the detunes the default piano has for so many: from left to right 0; 0 and +1; +1, 0 and -1 cents.
-/// Setting the count alone would keep some of the detunes of another: the one string left of three would be
-/// the sharp one. Call set_board_keys after it, as after any change of a key's strings. Plan time.
-void set_unison(PianoKeySpec& key, int unison) noexcept;
+/// and the detunes that its note has for so many (unison_row), from left to right: 0 for one string, one
+/// above and one as far below the pitch for two, three with a mean of 0. Setting the count alone would keep
+/// some of the detunes of another: the one string left of three would be off the pitch.
+///
+/// `detuning_cents` is the player's control over how wide the unisons are: the distance of the outermost two
+/// of three strings, on average over the keys. It scales the table's offsets; at 0 the strings of a key have
+/// one pitch (their first partials: the stiffness stays each string's own). Call set_board_keys after it, as
+/// after any change of a key's strings. Plan time.
+void set_unison(PianoKeySpec& key, int unison, double detuning_cents = kUnisonDetuningCents) noexcept;
 
 /// Give the board's bridges the keys' speaking lengths and string counts (BridgeLayoutSpec::key_length_m and
 /// key_strings), which place each key's landing point: call it after changing a key's strings. A key left out
 /// keeps the length it has. Plan time.
 void set_board_keys(PianoSpec& spec) noexcept;
 
-/// Give the keys up to MIDI note `note` a damper each (default_piano_damper's, which it holds at its last
-/// value above F6, narrowed where a string is too short for its felt: C8) and take the others' away, in the
-/// keys and in the control layer's map alike. A note below the keyboard leaves no damper. Everything else of
-/// spec.control stays. Plan time.
+/// Give the keys up to MIDI note `note` a damper each (default_piano_damper's, narrowed where a key has a
+/// string too short for its felt) and take the others' away, in the keys and in the control layer's map
+/// alike. A note below the keyboard leaves no damper. Everything else of spec.control stays. Plan time.
 void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 
 /// The first field of spec that has no meaning whatever the board, as a short name ("fs", "keys",
 /// "midi_note", "hammer_gap_m", "damper_strength", "una_corda_felt_scale", "control", "dampers",
-/// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain"), or null;
-/// `key` (nullable) takes the key's index where the field is one of a key's, else -1. "dampers": a key whose
-/// damper no entry of control.damper_key names, or an entry naming a key present without a damper. What
-/// depends on the board or the sample type (a key's strings and hammer, its segment, the high band, the case)
-/// is Piano::invalid_field's to refuse, which asks this first. Plan time.
+/// "fdn", "pedal_travel_m", "pedal_max_speed_mps", "case_gain", "mic_gain_per_pa", "output_gain",
+/// "sleep_bound_dbfs", "sleep_hold_s"), or null; `key` (nullable) takes the key's index where the field is
+/// one of a key's, else -1. "dampers": a key whose damper no entry of control.damper_key names, or an entry
+/// naming a key present without a damper. What depends on the board or the sample type (a key's strings and
+/// hammer, its segment, the high band, the case) is Piano::invalid_field's to refuse, which asks this first.
+/// Plan time.
 [[nodiscard]] const char* invalid_field(const PianoSpec& spec, int* key = nullptr) noexcept;
 
 }  // namespace pm

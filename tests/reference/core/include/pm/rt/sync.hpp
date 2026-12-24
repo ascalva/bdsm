@@ -357,10 +357,10 @@ inline void cpu_relax() noexcept {
 #endif
 }
 
-/// The core's pure spin (5.3). Among the engine's pools only the plugin's real-time pool, still to be
-/// built, is to run it (ADR-0003 5.3); the tests run it too: the probe's regions and RealtimeSanitizer
-/// inside jobs (test_pool.cpp's real-time checks), the test pool (its identity check up to the core
-/// count), SpinHarness, the serial executor at P = 1 and the mutants' runs. No state, no hooks, no
+/// The core's pure spin (5.3). The plug-in's real-time pool runs it with participant 0's waits timed
+/// (TimedSpin: pools/include/pm/pools/timed_spin.hpp); the tests run it as it is: the probe's regions and
+/// RealtimeSanitizer inside jobs (test_pool.cpp's real-time checks), the test pool (its identity check up to
+/// the core count), SpinHarness, the serial executor at P = 1 and the mutants' runs. No state, no hooks, no
 /// system call; it never parks, so above the core count it can stall (ParkWait is for that): under
 /// oversubscription it waits as long as the system deschedules the participant it waits on (5.3).
 struct SpinWait {

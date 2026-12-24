@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 from scipy import signal
 
-from .overrides import apply_overrides
+from .overrides import apply_overrides, apply_string_overrides
 from .piano import render_piano
 from .scene import (
     COUPLING_FIELDS,
@@ -60,7 +60,7 @@ def build_string_key_spec(assembly: dict, fs: int):
     if "string" in assembly:
         strings = spec.strings
         for s in strings:
-            apply_overrides(s, assembly["string"], "$.assembly.string")
+            apply_string_overrides(s, assembly["string"], "$.assembly.string")
         spec.strings = strings
     if "hammer" in assembly:
         hammer = spec.hammer
