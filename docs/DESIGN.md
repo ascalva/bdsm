@@ -425,7 +425,7 @@ Winds reuse the resonator, port and junction code. What is new is an exciter tha
 
 **Brass at ff**
 
-Brassiness comes from wave steepening along the bore, because loud air is not linear: squeezed air pushes back harder, a flow carries more air where it is denser, and moving air gives up pressure for its speed. Once a sample, between the two small steps, the modes are summed into density and speed at some 300 to 800 places along the tube, the three are worked out there and shared out among the modes again, by cosine and sine transforms; the energy is booked exactly (ADR-0019). The tube may grow wider as it likes. That takes the place of the two candidates of the M9 spike.
+Brassiness comes from wave steepening along the bore, because loud air is not linear: a flow carries more air where it is denser, moving air gives up pressure for its speed, and squeezed air is stiffer but heavier. Once a sample, between the two small steps, the modes are summed into density and speed at some 300 to 800 places along the tube, the three are worked out there and shared out among the modes again, by cosine and sine transforms; the energy is booked exactly (ADR-0019). The tube may grow wider as it likes. That takes the place of the two candidates of the M9 spike.
 
 M9 still has to settle, on the French horn: how a shock's energy leaves at the top of the band, the waves that bulge in a wide bell, the mouthpiece's throat, valves in loud air, and the comparison with measured horns; then the trombone's slide (ADR-0019 section 5.5).
 

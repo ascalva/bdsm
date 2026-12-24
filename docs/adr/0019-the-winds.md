@@ -26,13 +26,14 @@ pitch and tone.
 | **The tube** | one set of *modes*, the tones in which a body of air swings, up to 21.6 kHz, made once with every opening shut; a clarinet has about a hundred | the same air for every fingering: its resonances up to 4 kHz within 2 cents of a separate computation, but for one that is 5 cents off |
 | **Holes and bell** | openings that hang on the tube; each hole has a pad that moves at every sample | slurs that pass through the fingerings on the way, as fingers do; half-holes and trills; the soft pop of a key; and the sound itself, for it leaves through the openings |
 | **Reed, lips, jet** | reed and lips: a valve, solved together with the tube in every step; the jet: a real delay from the lips to the edge | the breath at which a note begins, a tone that grows brighter with it, a reed that shuts when one blows too hard |
-| **The blare of brass** | loud air is not straight: where it is squeezed it pushes back harder, and it carries itself along; that is worked out once a sample at some hundred places in the tube | a loud trombone's metal edge, 20 dB and more above what a plain tube gives; a horn's, which needs a louder breath |
+| **The blare of brass** | loud air is not straight: where it is squeezed it is stiffer, but heavier too, and it carries itself along; that is worked out once a sample at a few hundred places in the tube | the metal edge of a loud trombone, 20 dB and more above what a plain tube gives, and of a loud horn |
 | **The player** | breath, tongue, lip, throat, and fingers with their own speed | attacks, vibrato, bends, and notes that speak late or not at all |
 
 **Does it play live?** Yes. A clarinet takes 1.2 to 2.8 µs of a sample's 20.8, if one counts its multiplications; the
 prototype, which nobody has optimized yet, takes 2.7 to 8.7. Eight players need two cores. A loud trombone takes 6.7
 µs, a third of a core, with its slide in and half a core with it far out. A loud French horn takes half a core on its
-B flat side and three quarters of one on its longer F side.
+B flat side and three quarters of one on its longer F side; with all three valves down that side is still too dear.
+(For the brass the loud air is timed, the voice around it only counted.)
 
 **What I asked you** (section 13 has the choices; you answered on 2026-12-23: yes to the first two, and to the third
 with a French horn after the saxophone):
@@ -199,10 +200,11 @@ note swings by a tenth of the air's own and more. Then the crest of a wave runs 
 metres of narrow tube a round wave has a steep front, and a steep front is full of high partials.
 
 **The idea.** The modes are the motion of air that is *straight*: twice the squeeze is twice the push. In loud air
-three things are not straight. Squeezed air pushes back harder than that, and stretched air less. Squeezed air is
-denser, so the same speed carries more of it along. And air that moves gives up some of its pressure for its speed.
+three things are not straight. Where air is denser, the same speed carries more of it along. Air that moves gives up
+some of its pressure for its speed. And squeezed air is stiffer than that, but there is also more of it to be moved,
+which weighs a little more. The first does most of it, the second half as much, and the third takes a little away.
 All three hang only on how dense and how fast the air is at one place at one moment. So once a sample the program
-adds the modes up into density and speed at some hundred places along the tube, works the three out at each place,
+adds the modes up into density and speed at a few hundred places along the tube, works the three out at each place,
 and shares them out among the modes again (A.4). The modes stay what they are.
 
 The energy of such air is known exactly. What the lips give, less what walls, bell and open air take, is what the
@@ -214,43 +216,47 @@ are. And the tube may grow wider as it likes, for its width is in the shapes of 
 ### 5.2 Is it right?
 
 For a pure tone in a long tube without losses there is a formula, by Fubini, of 1935. Up to nine tenths of the way to
-a shock partials 1 to 6 agree with it within 0.4 dB (`blare_fubini.txt`). Then I had pulses of flow go into two tubes
-with a simple bell at the end: 2 m of trombone tube, and 3.7 m that widen like a horn. Compared is what leaves
-through the bell with a second program, which knows no modes and cuts the air into some thousand cells
+a shock partials 1 to 6 agree with it within 0.4 dB (`blare_fubini.txt`). For a weak tone there is theory in a tube
+that grows wider, too: the second partial that loud air gives to a pure tone leaves the horn-shaped tube within 0.1
+dB of it, for tones up to 1.2 kHz (`blare_theory.txt`). Then I had pulses of flow go into two tubes with a simple
+bell at the end: 2 m of trombone tube, and 3.7 m that widen like a horn. Compared is what leaves through the bell
+with a second program, which knows no modes and cuts the air into more than three thousand cells
 (`blare_trombone.txt`, `blare_horn.txt`; mean and largest difference of the partials within 60 dB of the strongest,
 in dB):
 
 | Pressure at the lips | Computation | to 1 kHz | 1-3 | 3-6 | 6-12 kHz |
 | --- | --- | --- | --- | --- | --- |
 | trombone, −5.4 to +6.0 kPa | a plain tube, all straight | −4, 10 | −6, 11 | +1, 7 | |
-| | **loud air: 252 modes, 320 places, one look a sample** | **0.0, 0.1** | **0.0, 0.5** | **−0.1, 0.4** | |
+| | **loud air: 252 modes, 320 places, one look a sample** | **0.0, 0.0** | **−0.1, 0.2** | **−0.1, 0.2** | |
 | trombone, −13 to +19 kPa, as loud as it goes | a plain tube | −5, 15 | −24, 30 | −37, 41 | −48, 53 |
-| | **loud air** | **0.0, 0.1** | **0.0, 0.1** | **+0.1, 0.2** | **+0.6, 1.3** |
+| | **loud air** | **−0.1, 0.1** | **−0.1, 0.1** | **0.0, 0.1** | **+0.5, 1.2** |
 | horn, −3.5 to +6.5 kPa | a plain tube | −2, 5 | +2, 13 | +1, 14 | −1, 1 |
-| | **loud air: 467 modes, 640 places, one look a sample** | **0.0, 0.2** | **−0.1, 0.5** | **−0.1, 0.9** | **−0.2, 0.2** |
+| | **loud air: 467 modes, 640 places, one look a sample** | **0.0, 0.0** | **−0.1, 0.5** | **−0.1, 0.9** | **−0.2, 0.2** |
 | horn, −11 to +20 kPa | a plain tube | −6, 12 | −18, 20 | −18, 20 | −13, 19 |
-| | **loud air** | **0.0, 0.5** | **−0.2, 0.3** | **−0.5, 1.3** | **−1.3, 5.6** |
+| | **loud air** | **−0.1, 0.1** | **−0.2, 0.4** | **−0.5, 1.1** | **−1.1, 5.5** |
 
-At the loudest note the trombone's front is a shock, as measured in trombones. A plain tube is 25 to 60 dB too dull
-there. The new one is right within 1.3 dB up to 12 kHz. Above that both are too bright, because the end of the band
-is no end for a shock (5.5). In the horn the last column says as much about the cells as about the modes: with half
-as many cells single partials there move by more than that.
+At the loudest note the trombone's front is a shock, as measured in trombones. A plain tube is 24 to 48 dB too dull
+there from 1 kHz up. The new one is right within 1.2 dB up to 12 kHz. Above that neither tube is right yet, because
+the end of the band is no end for a shock (5.5): from 12 to 16 kHz the trombone is 3.5 dB too strong and the horn 7
+dB too weak, and from there to 20 kHz both are 9 to 10 dB too weak. In the horn the last column says as much about
+the cells as about the modes: with half as many cells single partials there move by more than that. Between the two
+strengths shown, single partials of the horn from 3 to 6 kHz are up to 1.9 dB off.
 
-*When does one hear it?* In the trombone the bends add 10 dB between 1 and 3 kHz at −5.4 to +6.0 kPa, and nothing
-above. At −8.6 to +10.4 kPa they add 17 to 21 dB in every band from 1 kHz up, and at the loudest note 20 to 46. The
-horn needs more: at −6.1 to +11.1 kPa it gains 8 dB between 1 and 3 kHz and nothing above, at −11 to +20 kPa 14 to 18
-dB in every band above 1 kHz (`blare_strengths.txt`). It is easiest to hear in a swell on one note, from soft to as
-loud as it goes in four seconds: `swell_trombone_plain.wav` and `swell_trombone_bent.wav`, `swell_horn_plain.wav` and
-`swell_horn_bent.wav`. In the plain trombone tube the middle of the spectrum, every partial counted by its amplitude,
-stays at 0.5 kHz all the time; in loud air it leaves there at some 8 kPa at the lips and is at 2.9 kHz at 19. The
-horn's stays at 0.7 kHz until some 12 kPa and has come to 1.0 at 19.
+*When does one hear it?* What counts is less the pressure than how steeply it rises at the lips. Up to 10 MPa a
+second loud air adds 5 to 8 dB between 1 and 3 kHz, in both tubes, and nothing above. At 24 (trombone) and 34 (horn)
+it adds 14 to 21 dB in every band from 1 kHz up, and at the trombone's loudest note 20 to 45 (`blare_strengths.txt`).
+It is easiest to hear in a swell on one note, from soft to as loud as it goes in four seconds:
+`swell_trombone_plain.wav` and `swell_trombone_bent.wav`, `swell_horn_plain.wav` and `swell_horn_bent.wav`. In the
+plain trombone tube the middle of the spectrum, every partial counted by its amplitude, stays at 0.5 kHz all the
+time; in loud air it leaves there at some 8 kPa at the lips and is at 2.9 kHz at 19. The horn's stays at 0.7 kHz
+until some 12 kPa and has come to 1.0 at 19.
 
 ### 5.3 What it costs
 
 One look a sample at the places, and four fast transforms: two that add the modes up, two that bring the corrections
 back. Only the modes below 16 kHz are bent, and they need three places for every two of them. In a plain tube a mode
 is one cosine. In a tube that grows wider it is a few: five neighbours, and thirty-three for the lowest sixteen
-modes, give the horn-shaped tube the same sound within 0.1 dB to 6 kHz and 0.3 to 12 (`blare_few.txt`). A trombone's
+modes, give the horn-shaped tube the same sound within 0.1 dB to 6 kHz and 0.2 to 12 (`blare_few.txt`). A trombone's
 tube takes 3.9 µs that way with its slide in and 6.1 with it far out, a horn's 6.1 in B flat and 10.1 in F, timed in
 one piece on a busy Mac (`blare_cost.txt`). Section 8 adds the voice under it.
 
@@ -261,32 +267,38 @@ but in the microphones' one-way stage (ADR-0007). This is the second exception.
 
 A double horn is two horns in one: 3.7 m of tube in F and 2.7 m in B flat, with a valve that changes between them.
 Some 1.7 and 0.8 m of that are plain tube, 12 mm wide. The rest grows wider, from 8 mm behind the mouthpiece to 31 cm
-at the rim (sizes from the Vienna institute for the sound of music, IWK, and from Yamaha's patent US 5,367,938). My
-stand-in has these sizes. Beside a Yamaha horn that Dell and others measured in 2010, F side, hand in the bell, its
-resonances from the 4th to the 17th lie within 40 cents and 2.2 dB (`horn_air.txt`). So it is a horn, though
-nobody's.
+at the rim. (Lengths and widths are from the Vienna institute for the sound of music, IWK; the 0.8 m from Yamaha's
+patent US 5,367,938. The 1.7 m, by the share that a Viennese horn has, and the rim are my assumptions.) My stand-in
+has these sizes. Beside a Yamaha horn that Dell and others measured in 2010, F side, hand in the bell, its resonances
+from the 4th to the 17th lie within 43 cents and 2.5 dB (`horn_air.txt`). So it is a horn, though nobody's.
 
 - **The hand.** The player's right hand stands in the bell. To the model it is one more opening that moves, like a
-  hole under its pad: the tube is cut where the hand is, and the narrow way past it joins the two pieces. An open
-  hand brings out the high resonances: 26 of them up to 1.2 kHz instead of 23. When it closes to half a square
-  centimetre or less, each resonance from the 4th to the 20th sinks, until it lies 88 to 109 cents above what was the
-  next lower one. That is the stopped horn. A player who holds the pitch slips onto the next resonance above and
-  sounds a semitone higher. Nothing in the model says "semitone". (Ebihara and Yoshikawa found the same by
-  computation in 2011. Where the nasal sound of stopped notes comes from is disputed: from the bell's wall, they
+  hole under its pad: the tube is cut where the hand is, and the narrow way past it joins the two pieces. If an open
+  hand leaves 30 cm² free, the resonances sink by up to 21 cents, as they do on Dell's horn. That the high ones grow
+  stronger then comes out by itself, by 1 to 2 dB from the 11th to the 15th, here as there. When the hand closes to
+  half a square centimetre or less, each resonance from the 5th up sinks until it lies a semitone above what was the
+  next lower one: 88 to 109 cents if one counts from a bell without a hand, 80 to 125 from the open hand. That is the
+  stopped horn. A player who holds the pitch slips onto the next resonance above and sounds a semitone higher.
+  Nothing in the model says "semitone". (Backus measured this on a real horn in 1976, and Ebihara and Yoshikawa
+  computed it in 2011. Where the nasal sound of stopped notes comes from is disputed: from the bell's wall, they
   wrote then; from nonlinear effects, says the title of their paper of 2013, which I could not read.)
 - **The valves.** A valve cuts the tube, too. Its loop is a body of modes of its own, between two openings that widen
   while the straight way narrows. Four such cuts, all valves up, move no resonance below 1.2 kHz by more than a
   hundredth of a cent. They throw back less than a hundredth of the sound up to 6 kHz and a twentieth up to 12. With
   one valve down the resonances are those of a tube that is as much longer. Half-way they are neither the one nor the
-  other; a rotary valve takes 20 to 30 ms to pass through that (IWK).
+  other. On real horns that lasts some 20 to 30 ms, and listeners notice it (IWK).
 - **The player** lives high up, on the 4th to the 16th resonance and beyond. On the F side they lie 44 Hz apart: two
   semitones at the 8th, one at the 15th. There the lips decide which one speaks, and notes crack. So the heights of
   these resonances must be right, not only their pitch, and that hangs on the wide end: how the waves leave the bell,
   and the hand.
-- **Loud.** The pressure in a horn's mouthpiece swings from +2.3 to −6.8 kPa in a forte (a low D on a horn of 4.4 m;
-  Norman and others 2010). A horn turns to metal later than a trombone, because so much of it is wide. How much a
-  tube's shape helps has a measure, which would be 1 for a plain tube: a double horn's B flat side has 0.51,
-  trombones have 0.67 to 0.81 (Myers and others 2012). The two tubes of 5.2 differ the same way.
+- **Loud.** What makes a horn blare has been measured (Norman and others 2010). A player blew the D below middle C
+  twice at the same loudness, once round and once brassy, on 4.4 m of horn. The pressure in the mouthpiece swung
+  between some −7 and +2.5 kPa both times. But the front of the wave rose by more than 15 MPa a second instead of 10.
+  In the mouthpiece nothing was added above 3 kHz, outside 16 dB from 6 to 7 kHz. That is a test for the model (W10).
+  By the metre a horn does less to a wave than a trombone, because so much of it is wide: a measure for it, some 0.9
+  for a plain tube, is 0.51 on a double horn's B flat side and 0.67 to 0.81 on trombones (Myers and others 2012). But
+  a horn has more metres. The two tubes of 5.2 come out alike: with equal fronts at the lips loud air adds about as
+  much in both.
 
 ### 5.5 What is still open
 
@@ -351,7 +363,9 @@ while a pad moves (0.1 to 0.4 µs), the paths from hole to hole (0.1 to 0.3), th
 mouthpiece, noise and microphones. A voice is one piece of work for one thread. Eight clarinets take two threads. Two
 loud trombones share one while their slides are in; a loud horn has one for itself. Of a sample's 20.8 µs 17.2 are
 safe (ADR-0012). So the horn in F with all its valves down does not fit yet when it is loud. Its transforms are
-Apple's, which nobody has fitted to the task.
+Apple's, which nobody has fitted to the task. Two things may still make the brass dearer. The table takes the horn as
+one tube, while the design cuts it at each valve and at the hand. And the counted part, 2.7 to 4.9 µs, supposes the
+engine's best kernels; the clarinet's prototype takes two to three times its count.
 
 ADR-0015 (section 9) left one question to this milestone: what if the thread that has a voice is held up? For a
 woodwind the audio thread then computes the voice itself. That takes it 40 to 90 of the 667 µs that a block of 32
@@ -397,10 +411,10 @@ against breath is held against measurements instead.
 | W7 Breath | pitch, level and brightness against breath and lip force, against a playing machine's published maps |
 | W8 Outside | from reed to microphone, partial by partial, within 0.5 dB of the tools' prediction |
 | W9 Throat | a throat resonance at 705 Hz of the measured strength pulls a note down by 190 ± 30 cents |
-| W10 Blare | at the loudest note against the same air in cells: a trombone's tube within 0.5 dB to 6 kHz and 2 dB to 12, a horn's within 1.5 dB to 6 kHz; the slope of a trombone's spectrum from soft to loud as measured, −15 to −10 dB an octave above 1 kHz; a horn's as Norman and others measured it, in the mouthpiece and outside |
+| W10 Blare | at the loudest note against the same air in cells: a trombone's tube within 0.5 dB to 6 kHz and 2 dB to 12, a horn's within 1.5 dB to 6 kHz; a weak tone's second partial against theory within 0.3 dB; the slope of the spectrum from soft to loud as measured (survey): a trombone's from −15 to −10 dB an octave above 1 kHz, a horn's from −21 to −9 above 800 Hz; the horn's D of 5.4: at one loudness a front half as steep again adds 16 dB outside from 6 to 7 kHz and nothing in the mouthpiece |
 | W11 Same bits | 1 to 8 threads, buffers of 1 to 1,024 samples, any voice on any thread |
 | W12 Live | eight clarinets in buffers of 128 on two cores; one horn at full blow, F side, no valve down, on one; a trombone with its slide far out on one |
-| W13 Horn | the resonances of a horn of known bore against its measured impedance, with the hand and without: 3rd to 16th within 15 cents and 2 dB; stopped, each from the 4th on 100 ± 15 cents above the next lower open one |
+| W13 Horn | the resonances of a horn of known bore against its measured impedance, with the hand and without: 3rd to 16th within 15 cents and 2 dB; stopped, from the 5th on, within 20 cents of what Backus measured in 1976 |
 | W14 Valves | the tube with each valve down as in W1; a valve that turns in 25 ms makes no click and may stop half-way |
 
 ## 11. What will be needed, and asked for then
@@ -411,11 +425,11 @@ saxophones and flutes, without a licence, so one would have to ask. Recordings o
 check the tools, such as OpenWInD (GPL), used beside the engine and not in it. For the horn there is more to ask for.
 Its bore from the mouthpiece to the rim: Norman's thesis (Edinburgh 2013) measured many horns, for research and not
 to be passed on, so one would ask the author. Its impedance with the hand and without: Dell and others (New South
-Wales, 2010) and the Vienna institute show curves, not numbers. What I found nowhere: a measured impedance of a
-stopped horn, the pressure in the mouthpiece beyond a forte, how long a valve's rotor takes to turn, how often notes
-crack. Each of these comes to you by name before anything is downloaded. If you own a wind instrument, or know
-somebody who plays the horn, an afternoon with a ruler, a gauge, one microphone in the room and a small one in the
-mouthpiece is worth more than any of them.
+Wales, 2010) and the Vienna institute show curves, not numbers. The stopped horn's was measured by Backus (J. Acoust.
+Soc. Am. 60, 470, 1976), a paper to ask for. What I found nowhere: the pressure in the mouthpiece beyond a forte, how
+a valve's rotor moves in its 20 to 30 ms, how often notes crack. Each of these comes to you by name before anything
+is downloaded. If you own a wind instrument, or know somebody who plays the horn, an afternoon with a ruler, a gauge,
+one microphone in the room and a small one in the mouthpiece is worth more than any of them.
 
 ## 12. Risks
 
@@ -480,7 +494,7 @@ smoothed over 1 to 2 ms; the two changes to T17; the speed of sound as the tunin
 | DESIGN.md, "Synthesis method" | "a bank of damped second-order modes. No waveguides or finite-difference grids" | stays: the places of a brass tube are points at which the modes' own sum is read, not a grid that moves by itself. Added: a mode may carry relaxations |
 | DESIGN.md, boundary ports | names the "bore input" as a node of the fixed modes | the bore's modes are those with every opening shut, so its openings are antinodes and no boundary mode is needed |
 | DESIGN.md, levels fitted "together"; ADR-0005, ADR-0015 5, S5, T22 | one resistance and one inertance beside the levels | for many ports they are small tables between the ports; the fit is part of step 1 |
-| ADR-0015, rule 6, sections 3, 8, 9 | a wind voice has "three to six ports"; "4 to 8" small steps for a beating reed; 72 to 160 modes for woodwinds, 24 to 48 for brass; "8 to 14 µs" a block | up to some 30 ports; two small steps live; the shut tube's modes, about 100 for a clarinet, 250 to 470 for brass; 40 to 90 µs for 32 samples, a loud brass voice 210 to 480, for which the audio thread cannot step in (section 8) |
+| ADR-0015, rule 6, sections 3, 8, 9 | a wind voice has "three to six ports"; "4 to 8" small steps for a beating reed; 72 to 160 modes for woodwinds, 24 to 48 for brass; "8 to 14 µs" a block; the steepening of brass "is M9's spike" | up to some 30 ports; two small steps live; the shut tube's modes, about 100 for a clarinet, 250 to 470 for brass; 40 to 90 µs for 32 samples, a loud brass voice 210 to 480, for which the audio thread cannot step in (section 8); the steepening as in section 5 |
 | ADR-0008, 4.2, 6.3, 6.5, 7 | "Not a line of the program that moves the modes has to change"; a hole's plug shares the ball of its head; the joint is worked out beforehand; resonances "that move from one fingering to the next" | for the winds: a mode carries relaxations; each tone hole has a ball of its own; the openings' table is made anew in every step while a pad moves; no resonance moves, the openings do |
 | DESIGN.md, tier A and host automation; ADR-0014, 3.1 | "evaluated at ticks"; "sample-accurate automation is not required" | stay for knobs; breath, tongue and pad messages act at their own sample |
 | DESIGN.md, voice pool, and percussion's "use the voice pool ... so nothing is recomputed" | "Retune by scaling a dimensionless mode table" | a table for each note; the pool comes after M9 |
@@ -567,19 +581,24 @@ for $F$.
 
 *The step.* Modes, walls and ends go in two small steps a sample of length $T$. Between them every mode gets one
 kick, $\Delta P_n=2\sin(\tfrac12\omega_nT)F_n$ and $\Delta U_n=-2\sin(\tfrac12\omega_nT)G_n$, with $F$ and $G$ worked
-out half a kick ahead (the last kick, turned by a sample). The small steps answer such a kick too strongly, by
-$H=\mathrm{sinc}(\tfrac12\omega_nT)/\cos^2(\tfrac14\omega_nT)$. The factor $H^{-0.58}$ on the way to the places and
-again on the way back makes up for it. From 14 to 16 kHz the kicks fade out. A loss above 8 kHz, which opens with the
-cube of the loudest pressure in the tube, takes what a steep front hands on upwards.
+out half a kick ahead (the last kick, turned by a sample). Between two small steps the engine's modes stand lower
+than the real ones, by $\cos(\tfrac14\omega_nT)$ (ADR-0005). So the sums over the modes, and the way back, are
+divided by it. With that a kick drives a mode at its own pitch too strongly, by $H=\sin x/(x\cos^2\tfrac x2)$ with
+$x=\tfrac12\omega_nT$, a tenth at 16 kHz. The factor $H^{-1/2}$ on each of the two ways takes that back. From 14 to
+16 kHz the kicks fade out. A loss above 8 kHz, which opens with the cube of the loudest pressure in the tube, takes
+what a steep front hands on upwards.
 
-*The books.* What a kick gives to the modes comes out of a number that stands for $V$, and so does what the walls
-take from $V$. In the middle of each kick that number is set to what the places say. The difference goes to all
-modes, or comes from them, by one factor, at most $3\cdot10^{-4}$ away from one. In a closed tube without losses
-nobody would need it: there the two agree to a millionth, and in a shock to four parts in ten thousand after 20 ms.
+*The books.* The program keeps $V$ as a number of its own and pays each kick out of it, and what the walls take from
+$V$. In the middle of each kick that number is set to what the places say. The difference goes to all modes, or comes
+from them, by one factor, at most $2\cdot10^{-4}$ away from one. In a closed tube without losses it would hardly be
+needed before a shock: a standing wave of 3 kPa is off by a hundred-thousandth after 20 ms. Beyond the shock the end
+of the band swallows energy, 2% in those 20 ms at 10 kPa (`blare_closed.txt`).
 
 *The ends.* A flow at an end brings a mass $q$ a second, over $\rho$. The modes put the effort
-$e=\sum\phi_n(P_n+G_n)$ against it, with the lump's share. That is $\rho h+\tfrac12\rho u^2$ of the air there. So
-lips and bell feel the pressure that belongs to $e-\tfrac12\rho u^2$, and they move the volume $q/(1+s)$.
+$e=\sum_{n\ge0}\phi_n(P_n+G_n)$ against it, with the lump's share. That is $\rho h+\tfrac12\rho u^2$ of the air
+there. (The mode of pitch zero never gets a kick, but its $G_0$ belongs to this sum. The $G_n$ are those of the last
+kick, a quarter or three quarters of a sample old.) So lips and bell feel the pressure that belongs to
+$e-\tfrac12\rho u^2$, and they move the volume $q/(1+s)$.
 
 *A tube that grows wider.* $\sqrt S\,\phi_n$ is nearly one cosine and $\sqrt S\,\nu_n$ nearly one sine, the more so
 the higher the mode. So a narrow band of numbers before and behind each transform does for the horn what one number a
