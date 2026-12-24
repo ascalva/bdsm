@@ -675,7 +675,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P1.5: the measurement night of 23 December 2026: the baseline re-taken, and what the job path costs and gives (ADR-0003 7.5) — on `m3/p1-5-night` (PR #@@pr)
+### P1.5: the measurement night of 23 December 2026: the baseline re-taken, and what the job path costs and gives (ADR-0003 7.5) — on `m3/p1-5-night` (PR #62)
 
 The numbers of record for the engine as P3 and P2 leave it. The script, its tables and how it measures are the entry of PR #43
 below. No code changes here: a new `bench/baseline.json` and this text. (Raw data, tables and the check:
