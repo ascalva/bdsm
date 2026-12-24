@@ -44,10 +44,10 @@ of many spans together, and the others of each.
 And of the whole folder: every line belongs to a run that is expected (an instance that did not see
 the mode it was asked for would write another), and none was lost on its way to the file.
 
-What is printed but not checked: the share of blocks that every worker joined, since on a virtual
-machine a worker's core may be taken away at any time (`--together` sets a floor for it); the spans
-in which a worker ran nothing; and, for the real-time modes, how often the safety rules would have
-lowered the count, had this not been a test (the offline pool has no such rule).
+What is printed but not checked: the share of blocks that every worker joined, unless `--together`
+sets a floor for it (a low one: on a virtual machine a worker's core may be taken away at any time);
+the spans in which a worker ran nothing; and, for the real-time modes, how often the safety rules
+would have lowered the count, had this not been a test (the offline pool has no such rule).
 
 MODE is offline, realtime or realtime-normal (thread_settings.hpp). FORMAT is JUCE's name for the
 plug-in's format: VST3, AU, Standalone. `any=` takes every format as one.
