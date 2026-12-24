@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -669,6 +669,8 @@
+@@ -671,6 +671,8 @@
          return static_cast<int>(JobPhase::advance);
        case JobStep::finish:
          c.template job_finish<Audit>();
@@ -9,7 +9,7 @@
          // G6: a phase for two groups or more; one group's commit runs here.
          c.job_at_ = JobStep::tick;
          if (c.n_groups_ > 1) return static_cast<int>(JobPhase::group_commit);
-@@ -685,7 +687,7 @@
+@@ -687,7 +689,7 @@
          // rewrites), then the sample's outputs and balance, as an assembly's process() runs them after
          // step().
          if constexpr (!std::is_same_v<Hooks, NoJobHooks>) {

@@ -181,6 +181,47 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### Ports as a quantity of the plan: a bank with a place for every string (ADR-0004, question 1; its P-step for the core) — on `m3/port-count`
+
+ADR-0004 gives each of the piano's 236 strings a place of its own on the bridge, up and down and across: 472 ports on the
+soundboard's bank. A bank had at most 32, and the cluster kept every bank's forces in rows of 32.
+
+**What:**
+- *`ModalBank`* from an arena takes up to 1,024 ports. One with more than 32 is *wide*: the views of its weights' columns and
+  its override marks lie in the arena too. Banks in storage of the caller's own still end at 32, and nothing changes for them.
+- *`Cluster::Capacity::wide_ports`*: the ports of all wide banks together. Their rows stand behind the others'; where a
+  bank's row was 32 b it is looked up now (`bank_row`).
+- *A part that is made anew with other ports is refused.* The cluster keeps how much room each bank's row has, and
+  `prepare()`, a refresh of the hosts and a sub-stepped group ask again whether every part still fits.
+- *`TwoAxisBridge`* takes up to 512 places along the bridge; `pm::wide_ports(board)` says what its cluster has to ask for,
+  and `BridgeKey` and `KeyChord` do.
+- *Jobs, live set and sub-stepped keys* go by the same rows, so a wide board can be stepped by several threads as before.
+
+**Level 0**: the bits stay for every board of up to 32 ports. All 168 runs of T21's scenes (double and float, with subnormals and
+without, audited on odd samples) have the digests they had, over this step and the full board's together.
+
+**Tests:** `test_wide_board.cpp`, 9 cases: a place of its own with a shared place's weights gives the shared place's motion; 234
+places, 468 strings, and an energy balance that closes; no bank meets another's forces; ports that nothing stands on change
+no bit; a key and a chord sound as on a narrow board; room is asked for, and checked. In `test_modal_bank.cpp` the port contract,
+the energy balance, the storage and the quiet thresholds of wide banks, up to 468 ports; in `test_cluster_job.cpp` the job path's
+bits with wide boards. 40 planted defects are found.
+
+*An independent check* found the ordinary path right, and bit for bit the old one up to 32 ports, on scenes of its own. It
+found three ways to write or read past a row, all of one kind: a bank, a host or a string that is initialized again with more
+ports after the cluster has taken it. They are refused now. And four planted defects that no test saw; the tests are in.
+
+**Checked** together with the full board, whose entry has the tests' counts and Level 0.
+
+**Benchmarks**, before and after, medians of six rounds in turn on a busy Mac, where the rounds of one benchmark lie up to a
+quarter apart: `BM_JunctionCluster/16/300/48` 3.02 and 2.78 us, `BM_PianoScaleTwoAxis/230/48/1500` 31.8 and 33.3 us,
+`BM_BridgeKey/0` 174 and 168 us, `BM_Piano/0`, `/1` and `/2` 3.48, 3.27, 13.1 and 3.11, 3.57, 12.3 ms. Over all 40 that the change
+could touch 0.96 times: nothing that this measurement could see.
+
+**What it does not do:** a sample of the full board is slow. 10,000 modes times 472 ports are read twice a sample; ADR-0017's blocks
+are to change that, so there is no fast kernel here. A refresh of the hosts' matrix counts on at most 64 rank-one updates before
+it is built anew (`kHostRefreshUpdates`), a number chosen for the simplified board; for 472 rows it has not been measured. The
+piano on the full board comes next.
+
 ### The nine reference takes on the final data — on `m3/reference-takes` (PR #72)
 
 All changes of the piano's data are on `main` (PRs #57, #60 and #67 to #69), so the takes that it is judged by are rendered once

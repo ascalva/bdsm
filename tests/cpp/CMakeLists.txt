@@ -502,6 +502,8 @@ pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
+# A board with more than 32 ports, a place for every string (Cluster::Capacity::wide_ports; ADR-0004 4.6).
+pm_add_test(test_wide_board test_wide_board.cpp)
 # A cluster's job plan, its memory and its binding (junctions/{job_plan,cluster_job}.hpp; the P3 plan,
 # P3.3 to P3.5), the API tier. It reads the groups' parts through T21's ClusterTestAccess (so the t21
 # headers). The binding fuzz with threads runs the test pool (pools/, the probe's shim), in the tsan
