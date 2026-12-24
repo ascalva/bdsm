@@ -437,6 +437,83 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### P1.4: a job's participants one at a time, in chosen orders (ADR-0003 5.3, 7.4, 9.1; P1's plan) — on `m3/p1-4`
+
+The "deterministic interleaving" of ADR-0003 7.4 (`artifacts/m3/p1/P1-plan.md`, its P1.4), on top of P1.2 and the
+quiet keys (PR #50). Test code only; in `core/` and `pools/` some words of comments.
+
+**Why.** On threads that run at once, the machine decides who claims which unit and when, and most of the time it
+decides the same. A mistake that needs one worker to come late, just between two claims of another, may not show for
+months. Nor can a CI machine with 3 or 4 cores run eight threads that spin. Here the order is a choice: the
+participants of a job are threads, as in the plug-in, but one of them runs at a time, and at each place where the job
+code calls its wait policy the test says who goes on. The job code itself is the engine's, unchanged.
+
+**What:**
+- *The turns pool* (`tests/cpp/turns.hpp`): an executor, its wait policy, and two kinds of orders. One goes through
+  every order in which the turn is taken at most a given number of times from somebody who could have kept it, with
+  every set of workers that stay away from the job. The other draws from a seed: evenly, with long turns, in rotation,
+  with one participant always last, with workers that stay away.
+- *Where the turn can pass:* before the caller's first step, before a claim, between a claim and the unit's work,
+  behind every store that somebody may wait for, and at every wait. The plan had only the claims and the waits. But a
+  missing wait shows only if a unit is claimed and unfinished when somebody else goes on.
+- *The protocol under it* (`test_turns.cpp`), on the synthetic job: its small jobs in all of their 124,365 orders with
+  a few turns taken, at 2 and 3 participants; 5,760 large jobs drawn, at 1 to 8.
+- *The cluster under it* (`t21/test_t21_turns.cpp`): three small clusters, which have every kind of unit between them,
+  in the middle of their motion, in 42,562 orders; every scene of T21's library and every joint one in drawn orders,
+  at 2 to 8 participants (84 and 24 runs).
+- *A job that cannot end says so.* If nobody can go on, the pool prints where everybody stands and ends the program,
+  where the test pool's watchdog needs a minute of silence.
+
+**Result.** Every order gives the serial step's bits, and no worker ran a unit of a job that had ended.
+
+**Its teeth.** The mutants that change who may run a unit, or when, run again under the turns, each caught on one
+core, at the same place every time:
+
+| | the mistake | where the turns show it |
+|---|---|---|
+| M6a | a claim does not look whether its ticket is still the job's | a small job: nobody can go on |
+| M7 | the clusters count their finished units in one place | a small job of two clusters: nobody can go on |
+| M8 | a unit that stands for the whole job is claimed once a sample | a small job of two samples: nobody can go on |
+| M9 | `run()` returns before such units are done | a small job of two samples: other bits than its twin |
+| M14 | a job ends by its participants, not by its units | a small job with one worker away: nobody can go on |
+| M22b | a driver that waits claims another cluster's trailing unit | a small job of two clusters: nobody can go on |
+| M1 | the free reaction summed by participant, not by string | `wired_key`, 3 participants: sample 4 |
+| M2 | the audit's sums taken in the order the units ended | `wired_key`, 3 participants: sample 93 |
+| M3 | workers without the caller's floating-point mode | `subnormal`, 2 participants: sample 24 |
+| M4 | the solve begins before the free phase is complete | `wired_key`, 3 participants: sample 3 |
+| M10 | a pass's runs added in the order they ended | `top_chord_ff_5`, 4 participants: sample 2 |
+| M20 | a port range begins before the mode ranges are done | `typical_rows_ranges`, 6 participants: sample 13 |
+
+And the wait after each kind of phase of a cluster's job, taken out one at a time: the small clusters find seven of
+the eleven, and three more with the nightly's second turn; the drawn scenes find all eleven.
+
+**What it cannot see** is what goes wrong between two accesses of memory. A missing acquire or release is
+ThreadSanitizer's to find (M5, a count stored relaxed, passes here as it must). Two atomic accesses in the wrong order
+are no data race, so ThreadSanitizer cannot see them either: P3.2's own hang was one, found by threads that run at
+once with seeded delays. The reviewer put switch points there in a copy of `job.hpp`: that found such mistakes, and
+the real code passed all 228,992 orders.
+
+**Checked by** one adversarial reviewer with some fifty faults of its own. The pool's threads had none. But the tests
+saw less than their text said, in four ways, now mended: the small clusters began at rest, so that almost every state
+was zero whatever the order; one taken turn is too few for a missing wait, which needs two; no order kept a worker
+away; and two places where a pool's threads do hand over were missing, before the caller's first step and behind a
+signal. Since then 23 of the reviewer's 31 faults of the protocol are caught under the turns. Of the other eight,
+three lie between two accesses of memory, three need units passed over in the claim order, which is the test pool's to
+do, and two change nothing that could show.
+
+**What is left of the plan's P1.4.** The sub-stepped keys as units and the kinds of units beyond rows came with P3.4
+and P3.5; they run here as they stand. P1.3, the emulation of schedule S2's order, is left out: ADR-0003 9.1 has the
+line.
+
+**Tests:** on the M2 Pro, ctest release 1030 of 1030 (six new ones of the protocol, ten of the cluster), pytest 938
+passed and 5 skipped, and the twelve mutants above. AppleClang and GCC 16 build both programs without a warning.
+
+**What it costs.** In a release build 16 s of one core for the protocol and 110 s for the cluster, which ctest spreads
+over the cores. The nightly's second turn: 331,496 orders in three minutes. The twelve mutants: nine minutes with
+their builds.
+
+- Renders: none.
+
 ### P1.2: the frozen reference: today's step beside one that does not change (ADR-0003 7.3, 7.4, 9.1; P1's plan) — on `m3/p1-2`
 
 The plan's `ReferenceCluster` (`artifacts/m3/p1/P1-plan.md`, its P1.2), on top of P2 (PR #42). Test code only: no change in

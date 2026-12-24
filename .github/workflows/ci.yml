@@ -401,7 +401,8 @@ jobs:
   # T21's joint scenes at the same P, the claim order, the protocol's mutants' checks on them
   # (test_t21_joint, test_t21_joint_mutants) and the misuse fuzz with threads (test_multi_cluster); the
   # scenes whose strings are units or split, each at every P (test_t21); jobs of two kinds in one block
-  # (test_pool). The pools' (the P6 plan, P6.1), each with a
+  # (test_pool); and the protocol's jobs in chosen orders, a participant at a time (test_turns): whether
+  # handing a turn over orders all that the threads share. The pools' (the P6 plan, P6.1), each with a
   # TIMEOUT: the platform parts' threaded cases, the block pool's cases on both pools (RUN_SERIAL;
   # BlockPool<SpinWait> at P <= 4, OfflinePool in the identity case at P = 2 and 4), the real-time pool's
   # (P6.2: RealtimePool<TimedSpin> at P <= 4, its rules and the budget), the engine facade's with an
@@ -570,7 +571,8 @@ jobs:
   #                   sub-stepped keys 1000 of each; the sub-stepping configuration fuzz with 20 000 sequences;
   #                   T21's scenes at full length against the frozen reference (tests/reference), with 2 seeds;
   #                   T21's Leg A at full length with 8 seeds and its jobs of several clusters with one,
-  #                   through the serial executors. The preset runs four at once (this runner's 4 vCPUs)
+  #                   through the serial executors; and the jobs in chosen orders (the turns pool: one thread
+  #                   at a time). The preset runs four at once (this runner's 4 vCPUs)
   #   pool-double-1   T21's Leg A through the test pool's threads, each scene with its 8 seeds at P = 1-8 (above
   #   pool-double-2   the vCPUs under ParkWait), in double and in float; half the library's 42 scenes a job
   #   pool-float-1    (PM_T21_PART)

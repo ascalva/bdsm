@@ -239,6 +239,17 @@ if("realtime" IN_LIST PM_SANITIZE)
                        PASS_REGULAR_EXPRESSION "RealtimeSanitizer" TIMEOUT 120)
 endif()
 
+# The turns pool (turns.hpp), whose participants run one at a time in an order that a test chooses (ADR-0003
+# 7.4, "Deterministic interleaving"; the P1 plan, P1.4): its own checks, and the job protocol under it on the
+# synthetic job. No two of its threads run at once, so a case takes one core, like a test without threads. In
+# the tsan label too: ThreadSanitizer sees whether handing a turn over orders all that the threads share.
+# fuzz-full draws more orders.
+pm_pools_test_executable(test_turns test_turns.cpp)
+target_link_libraries(test_turns PRIVATE pm_rt_probe)  # test_pool.hpp's shim
+catch_discover_tests(test_turns DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" TIMEOUT 900)
+add_test(NAME turns_full COMMAND test_turns "turns: many jobs in drawn orders\\, their serial bits")
+set_tests_properties(turns_full PROPERTIES ENVIRONMENT "PM_TURNS_SEEDS=400" LABELS "fuzz-full" TIMEOUT 7200)
+
 # The protocol mutants (the P3 plan, P3.2; scripts/mutants). test_mutants.cpp's checks pass on the real
 # headers: the real build runs them, threaded, in the tsan label. Each mutant is a patch, checked as it is
 # applied (scripts/mutants/apply_patch.py: every hunk exactly where it says, no fuzz, or the build stops)
@@ -312,6 +323,16 @@ if(PM_PYTHON3)
   foreach(m M7 M8 M9 M22a M22b)
     pm_add_mutant(${m} t21/test_t21_joint_mutants.cpp SUFFIX _joint)
     target_include_directories(mutant_${m}_joint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  endforeach()
+  # And both the protocol's and the cluster's in chosen orders (P1.4; test_turns.cpp, t21/test_t21_turns.cpp):
+  # those that change who may run a unit, or when. No two threads run at once there, so these fail at the same
+  # place every time, on one core. (M22a passes there: it needs the claim order that its own cases set.)
+  foreach(m M6a M7 M8 M9 M14 M22b)
+    pm_add_mutant(${m} test_turns.cpp SUFFIX _turns)
+  endforeach()
+  foreach(m M1 M2 M3 M4 M10 M20)
+    pm_add_mutant(${m} t21/test_t21_turns.cpp SUFFIX _turns)
+    target_include_directories(mutant_${m}_turns PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
   # P3.3's mutants of the cluster's job path, the protocol's join and R9, and the code both paths call,
   # P3.4's of the board's ranges, the sub-stepped groups' runs and the trailing output unit, and P3.5's of
@@ -793,6 +814,26 @@ catch_discover_tests(test_t21_random DISCOVERY_MODE PRE_TEST
 add_test(NAME T4_threads_full_pool COMMAND test_t21_random "[random]")
 set_tests_properties(T4_threads_full_pool PROPERTIES ENVIRONMENT "PM_T21_RANDOM_SCENES=1000"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+# The cluster's jobs in chosen orders (t21/test_t21_turns.cpp, turns.hpp; the P1 plan, P1.4): small clusters in
+# every order that takes the turn a few times, T21's scenes in orders drawn from seeds, at 2 to 8 participants.
+# One thread runs at a time, so a case takes one core. fuzz-full takes a second turn where the quick run takes
+# one, and draws 8 orders a scene.
+pm_pools_test_executable(test_t21_turns t21/test_t21_turns.cpp)
+target_include_directories(test_t21_turns PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_turns PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21_turns DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1800)
+add_test(NAME T21_turns_full_every COMMAND test_t21_turns "[every]")
+set_tests_properties(T21_turns_full_every PROPERTIES ENVIRONMENT "PM_TURNS_FULL=1" LABELS "fuzz-full" TIMEOUT 7200)
+add_test(NAME T21_turns_full_joint COMMAND test_t21_turns "[joint]")
+set_tests_properties(T21_turns_full_joint PROPERTIES ENVIRONMENT "PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
+foreach(prec double float)
+  foreach(part 1 2)
+    add_test(NAME T21_turns_full_${prec}_${part}
+             COMMAND test_t21_turns "t21 turns: every scene in drawn orders\\, part ${part} of 2\\, ${prec}")
+    set_tests_properties(T21_turns_full_${prec}_${part} PROPERTIES
+                         ENVIRONMENT "PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
+  endforeach()
+endforeach()
 # The checks of P3.3's to P3.5's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's
 # lockstep where each mutant must be caught, every case passing here; the threaded ones in the tsan
 # label, RUN_SERIAL.

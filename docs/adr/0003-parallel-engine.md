@@ -2798,6 +2798,11 @@ is checked against the serial step and TSan, not yet against the frozen referenc
 interleaving executor, so a rare ordering bug could stay hidden until P1.4 lands, which is
 before the piano runs on the parallel step.
 
+**Amended 2026-12-23 (order of work, approved under the owner's permission of that day):** P1.3, the
+serial emulation of S2's order, is left out. P4 is checked on its own job code, under P1.4's turns pool
+and against P1.2's frozen step, and it takes over the two mutants that are left: the external row
+cleared late, and a shared buffer without double buffering.
+
 The switch to double that your decision of 2026-12-07 makes (PROGRESS.md open question 23:
 the default build and presets in double, the float configuration kept compiling and tested as
 a non-default option, the benchmark baseline re-measured in double) is not a step of this

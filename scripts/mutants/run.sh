@@ -11,13 +11,17 @@
 #   one job (P3.5; t21/test_t21_joint_mutants.cpp: the rows NAME_joint, the same patches in binaries of
 #   their own, mutant_NAME_joint). Two of them, M18 and M19, change code that both of Leg A's sides call:
 #   they run again against the frozen reference (P1.2; t21/test_t21_frozen.cpp: the rows NAME_frozen, their
-#   binaries mutant_NAME_frozen), where the other side has not changed. P3.2's run once more under TimedSpin, the
+#   binaries mutant_NAME_frozen), where the other side has not changed. Those that change who may run a unit,
+#   or when, run once more in chosen orders (P1.4; test_turns.cpp and t21/test_t21_turns.cpp under the turns
+#   pool: the rows NAME_turns), where no two threads run at once: caught on one core and at the same place
+#   every time, by wrong bits or by the pool's report that nobody can go on. (M22a is not among them: only
+#   the claim order of its own cases shows it.) P3.2's run once more under TimedSpin, the
 #   real-time pool's policy (the P6 plan's P6.2; the tags with a "t"): caught there as under SpinWait, they
 #   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row
 #   marked "pass" is a control the mutant must pass: M1, M2 and M10 at P = 1, M3 with an IEEE caller, and
 #   M18 and M19 in Leg A, for that reason; Leg B sees them too (scripts/level0/run.sh with the patch applied
-#   to a copy of the tree). A T21 run that fails names its first difference (its "[t21-mut]" or "[t21-frozen]"
-#   report line), which the table keeps;
+#   to a copy of the tree). A T21 run that fails names its first difference (its "[t21-mut]", "[t21-turns]" or
+#   "[t21-frozen]" report line), which the table keeps;
 # - the block pool's, W, change pools/include/pm/pools/block_pool.hpp and are built from
 #   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6]), which
 #   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
@@ -101,6 +105,18 @@ ROWS=(
   "M22a_joint|dev|[M22a][serial]|1|SerialSync; the claim order's clusters, a further trailing unit of each listed first|M22a on real clusters"
   "M22a_joint|dev|[M22a][spin]|min(4, cores)|SpinWait; the same, every worker dropped|(the same)"
   "M22b_joint|dev|[M22b]|3|hooked spin; the claim order's clusters, free workers pass over the trailing units|M22b on real clusters"
+  "M6a_turns|dev|[protocol]|2 to 8|turns: every order with few turns taken, then drawn ones|a claim without its generation (as M6a above)"
+  "M7_turns|dev|[protocol]|2 to 8|turns|completion counts shared across clusters (as M7 above)"
+  "M8_turns|dev|[protocol]|2 to 8|turns|a sub-block claim without its scope (as M8 above)"
+  "M9_turns|dev|[protocol]|2 to 8|turns|run() returning before the sub-block units finish (as M9 above)"
+  "M14_turns|dev|[protocol]|2 to 8|turns, workers staying away from some jobs|a barrier that counts participants (as M14 above)"
+  "M22b_turns|dev|[protocol]|2 to 8|turns|a driver that claims another cluster's trailing unit while it waits (as M22b above)"
+  "M1_turns|dev|[drawn]~[joint]|2 to 8|turns: T21's scenes in drawn orders|M1 below"
+  "M2_turns|dev|[drawn]~[joint]|2 to 8|turns: T21's scenes in drawn orders|M2 below"
+  "M3_turns|dev|[drawn]~[joint]|2 to 8|turns: T21's scenes in drawn orders|M3 below"
+  "M4_turns|dev|[drawn]~[joint]|2 to 8|turns: T21's scenes in drawn orders|M4 below"
+  "M10_turns|dev|[drawn]~[joint]|2 to 8|turns: T21's scenes in drawn orders|M10 below"
+  "M20_turns|dev|[drawn]~[joint]|2 to 8|turns: T21's scenes in drawn orders|M20 below"
   "M5|tsan|[M5t]|2 to min(4, cores)|TimedSpin|a count stored relaxed (as M5 above)"
   "M6a|dev|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|a claim without its generation (as M6a above)"
   "M6a|tsan|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|(the same)"
@@ -190,13 +206,17 @@ how() { # log -> how the run failed, or "nothing"
   local log="$1" what="" reports first t21 expanded
   reports=$(grep -c 'WARNING: ThreadSanitizer' "$log")
   [ "$reports" -gt 0 ] && what="ThreadSanitizer, $reports reports"
+  local stuck='^turns: (nobody can go on|a job goes round)' # the turns pool ended the program (turns.hpp)
+  if grep -qE "$stuck" "$log"; then
+    what="${what:+$what; }$(grep -m1 -E "$stuck" "$log" | sed 's/^turns: /the turns pool: /')"
+  fi
   if grep -q 'PM watchdog: no progress' "$log"; then
     what="${what:+$what; }the watchdog ($(grep -m1 -o 'no progress for [0-9]* s in [^,]*' "$log"))"
   fi
   first=$(grep -m1 -A1 'FAILED:' "$log" | tail -1 | sed -E 's/^ +//')
   # A T21 run's report names its first difference (scene, P, policy, then sample, quantity, index); a joint
   # run's first line, what its candidate saw, where it stopped by itself.
-  t21=$(grep -m1 -E '^\[t21-(mut|frozen)\].*FAILED' "$log")
+  t21=$(grep -m1 -E '^\[t21-(mut|turns|frozen)\].*FAILED' "$log")
   if [ -n "$t21" ]; then
     against="Leg A"
     case "$t21" in "[t21-frozen]"*) against="the frozen reference" ;; esac
@@ -222,12 +242,13 @@ declare -a TABLE=()
 status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
-CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_t21_frozen test_block_pool
-  test_realtime_pool test_engine_jobs test_worker_pool)
+CONTROLS=(test_mutants test_executor test_t21_mutants test_t21_joint_mutants test_t21_frozen test_turns
+  test_t21_turns test_block_pool test_realtime_pool test_engine_jobs test_worker_pool)
 [ "$(uname -s)" = Darwin ] && CONTROLS+=(test_workgroups)
 for b in dev tsan; do # the controls: the real headers' checks pass
   for t in "${CONTROLS[@]}"; do
     [ "$t" = test_t21_frozen ] && [ "$b" = tsan ] && continue # no threads: not built there
+    [ "$t" = test_t21_turns ] && [ "$b" = tsan ] && continue  # no two threads at once: nothing for it to see
     if ! build_target "$b" "$t"; then
       echo "control $t ($b): build failed ($LOGS/build-$t-$b.log)"; status=1; continue
     fi
@@ -259,7 +280,7 @@ for row in "${ROWS[@]}"; do
   else
     start=$(date +%s)
     PM_P3_WATCHDOG_S="${watch:-$WATCH}" TSAN_OPTIONS="$TSAN_OPTS" ASAN_OPTIONS="abort_on_error=0" \
-      run_capped 1800 "$log" "build/$build/tests/cpp/$target" "$spec"
+      run_capped 1800 "$log" "build/$build/tests/cpp/$target" "$spec" --order decl # so the first failure is the same
     rc=$?
     secs=$(($(date +%s) - start))
     caught=$(how "$log")
