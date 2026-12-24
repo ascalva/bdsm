@@ -33,7 +33,9 @@
 // defaults use) on every segment, n the general orthotropic modal
 // density; R_h = R_v / kappa_hb with kappa_hb = s_r^2 l_k^2 k_h(f_N)^2 / 2, k_h the free
 // bending wavenumber along h_k at the modal cap f_N. The element (k_c, m_c, its design) is
-// the bridge's, not the board's.
+// the bridge's, not the board's. R is the smooth plate's; the piano's bridge takes three times
+// as much, and one and a half times from C3 to B5 (kStandinHighBandScale and kStandinMiddleScale
+// say why).
 //
 // FDN (5.7, B21): the board's modal density n [1/Hz], loss factor eta and cap f_N set the
 // high-band FDN (total delay n fs, T60(f) = 2.2 / (eta f)).
@@ -51,13 +53,14 @@
 //
 // Generation allocates nothing: board_standin_alloc sizes the description from an arena at
 // plan time, and board_standin_generate fills it, also off the plan thread for a spec with no
-// more modes than the capacity (BM_BoardStandinGenerate: 176 us on the M2 Pro, a quarter of a
+// more modes than the capacity (BM_BoardStandinGenerate: 0.1 ms on the M2 Pro, a sixth of a
 // 32-sample control tick at 48 kHz, so a control-rate morph must spread it over ticks).
 // tools/pmtools/fem/board_standin.py is its Python reference.
 
 #include <cstddef>
 #include <span>
 
+#include "pm/assemblies/piano_model.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -70,10 +73,38 @@ inline constexpr int kBoardLowestNote = 21;    ///< A0
 inline constexpr int kBoardHighestNote = 108;  ///< C8
 inline constexpr int kBoardKeys = kBoardHighestNote - kBoardLowestNote + 1;
 
+/// How many times the smooth plate's resistance 4 M / n the bridge has above the board's modes, on both axes
+/// of the segments of A0 to B2 and of C6 to C8; the segments between have less (kStandinMiddleScale).
+/// standin_high_band_rules (standin_board.hpp) puts it in HighBandRules::resistance_scale.
+///
+/// With the plate's own (1) the board takes too much from the partials above 1.5 kHz, since a real bridge
+/// gives way less up there than an endless smooth plate: its own stiffness and mass and the ribs hold it.
+/// Held against two recorded grands (a Steinway B, University of Iowa Musical Instrument Samples; a Yamaha
+/// C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0), medians over the partials of loud notes from A0
+/// to B2 that stand out of both recordings' noise: from 1.6 to 3.2 kHz ours fall by 6.4 dB/s, with the
+/// plate's own by 7.2, the Steinway's by 8.5, the Yamaha's by 7.0; from 3.2 to 5 kHz by 12.2, 13.9, 13.3 and
+/// 8.4 (measured 2026-12-24, one key at a time). The factor matters less there since the wound strings have
+/// their bare ends, which pull less on the bridge: the falling levels of all bands together lie 2.5 dB (rms)
+/// outside the range of the two recordings, with the plate's own 3.5. From C6 up too few partials last long
+/// enough to tell the factors apart. It stands in for what this board leaves out, so it goes when the full
+/// board comes, whose modes carry the bridge themselves (ADR-0004).
+inline constexpr double kStandinHighBandScale = 3.0;
+
+/// What the segments of C3 to B5 have of kStandinHighBandScale: half, so one and a half times the smooth
+/// plate's (HighBandRules::middle_scale; the segments at the two ends of that range carry keys from both
+/// sides and lie between).
+///
+/// Three times as much there, too, had made up for strings that lost too much by themselves. Since a string's
+/// own losses are no larger than real strings allow (string_modes.hpp, 2026-12-23) the middle would ring too
+/// long with it. Measured as above, from C3 to B5: 1.6 to 3.2 kHz 9.7 dB/s with three times, 10.8 with half
+/// of that (the Steinway 10.5, the Yamaha 12.7); to 5 kHz 12.8 and 15.3 (15.5 and 15.3); to 9 kHz 20.1
+/// and 24.4 (23.8 and 26.9).
+inline constexpr double kStandinMiddleScale = 0.5;
+
 struct BridgeLayoutSpec {
   static constexpr int kMaxSegments = ModalBank<double>::kMaxPorts / 2;  ///< two ports each
 
-  int first_treble_note = 43;  ///< G2: the bass bridge carries A0-F#2
+  int first_treble_note = 41;  ///< F2: the bass bridge carries A0-E2 (piano_tables.hpp, first_treble_note)
   int bass_segments = 6;
   int treble_segments = 10;
   double margin_m = 0.15;          ///< landing points this far inside the rim
@@ -83,7 +114,8 @@ struct BridgeLayoutSpec {
   double string_dir_x = 1.0;       ///< mean string direction s (agraffe to bridge), unit
   double string_dir_y = 0.0;
   /// Speaking length [m] and string count of each key A0..C8: the bridge curve's shape and the
-  /// segment string counts. default_board_standin() fills them from default_piano_key.
+  /// segment string counts. default_board_standin() fills them, and first_treble_note, from the piano's
+  /// table.
   double key_length_m[kBoardKeys] = {};
   int key_strings[kBoardKeys] = {};
 };
@@ -110,8 +142,9 @@ struct BoardStandinSpec {
   double sound_speed_m_s = 343.0;
 };
 
-/// The default stand-in: the plate and bridge placeholders, keys from default_piano_key.
-BoardStandinSpec default_board_standin() noexcept;
+/// The default stand-in: the plate and bridge placeholders, with the keys of a piano (their lengths and
+/// string counts from default_piano_key, the split between the bridges from first_treble_note).
+BoardStandinSpec default_board_standin(PianoModel model = PianoModel::grand_211) noexcept;
 
 /// invalid_argument unless the plate is valid, 1 <= segments per bridge, at most kMaxSegments
 /// in all, both bridges hold at least two keys, the margin leaves room on the plate, the

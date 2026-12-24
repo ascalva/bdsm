@@ -7,10 +7,11 @@
 //            flushed or kept alike; a factorization returns true only if every pivot passed its test
 //            (Cholesky: above 1e-13 of A's largest diagonal entry; LU: neither 0 nor NaN), and false at the
 //            first that fails.
-// ENFORCED:  test: through its users, for it has no unit test of its own: test_bridge.cpp's "the host block
-//            factor matches LU, with the rows of Z = 0 last in bank-port order" (a cluster's Cholesky
-//            solution against this file's LU) and the contact solver's tests (test_contact.cpp); static:
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
+// ENFORCED:  test: test_dense.cpp (systems whose factors and solutions are known to the last bit; random ones
+//            against the bound that rounding obeys; what each factorization refuses), and through its users:
+//            test_bridge.cpp's "the host block factor matches LU, with the rows of Z = 0 last in bank-port
+//            order" and the contact solver's tests (test_contact.cpp); static: PM_NONBLOCKING, by
+//            -Werror=function-effects in the tests where the compiler has it.
 // SEE:       junctions/cluster.hpp (the systems it solves, and when); assemblies/case_noise.hpp and
 //            core/src/fdn_tail.cpp (its other users); fp.hpp (fmadd: one fused or unfused multiply-add per
 //            build); ADR-0001 5 (the contacts' equations).
