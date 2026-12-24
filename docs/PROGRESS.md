@@ -181,6 +181,146 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
+### The full board, part 1: computed, read, and a treble string on it (ADR-0004; ADR-0005 7.1, steps 1 and 4) — on `m3/full-board`
+
+The simple soundboard has 81 modes up to 1.5 kHz and pushes the strings of a stretch of bridge together. ADR-0004's has
+the two bridges as beams glued to the plate, every mode up to 21.6 kHz, and a place of its own for each of
+the 236 strings. This part computes that board, reads it into the engine, and shows that a treble string on it rings as
+long and at the pitch that the equations give it. The piano does not play on it yet: a bank can have 472 ports since
+`m3/port-count`, on which this branch stands, and the piano's side comes next.
+
+**What:**
+
+| File | What it is |
+| --- | --- |
+| `tools/pmtools/fem/plate_functions.py`, `bridge_beam.py`, `bridged_board.py`, `near_field.py` | the plate, thin or giving in shear; the bridge as a curved beam that bends, twists and shears; both together, their modes and the give at rest of every string's place; what the modes send to the microphones |
+| `tools/pmtools/fem/board_table.py`, `mode_table.py` | `python -m pmtools.fem.board_table DIR` makes the table, which knows no sample rate, and writes it: a `.pmt` file of named arrays in SI units, and beside it a JSON file with what each array means and what it was made from |
+| `core/include/pm/tables/mode_table.hpp` | the engine's view of such a file in memory |
+| `core/include/pm/la/symmetric_eigen.hpp` | the principal directions of a symmetric matrix, for the spring |
+| `core/include/pm/assemblies/full_board.hpp` | `pm::FullBoard`: the table at one sample rate, as the `BoardDescription` that a `TwoAxisBridge` is built from |
+| `core/include/pm/resonators/mode_design.hpp` | `ModeRole`: a mode that is driven far below its resonance has the right give at rest (ADR-0005 7.1, step 1) |
+
+**What the engine works out itself, for its sample rate:** which modes it carries; how strongly each is driven and heard
+(ADR-0004's question 10); and the spring for everything above, taken apart into some 270 modes just below 0.45 fs that
+die away in 10 ms (question 5, with the two corrections of 2026-12-23).
+
+**The treble gate** (question 6; `tests/cpp/test_treble_gate.cpp`). String and board are solved as they stand, at complex
+frequencies, and the engine's side is read from the string's motion: C5, F#5, C6, C7 and C8, partials 1 to 3, along the
+board's normal and across, stepped with the bridge and in four small steps. The gate asks for the loss to the board
+within 5% and the pitch within 0.1 cent.
+
+| Board | Loss, engine over right, along the normal | Pitch |
+| --- | --- | --- |
+| Made-up boards, whole, all modes known (in every CI run) | 1.000 to 1.008 | within 0.012 cent |
+| The same with nothing above the engine's reach, so that the spring can take nothing back (in every CI run) | 0.998 to 1.017 | within 0.078 cent |
+| Computed, all 468 rows, the plate of 2026-12-23, the bridge's foot sliding | 1.000 to 1.046 | within 0.057 cent |
+| The same, the foot held | 1.000 to 1.024 | within 0.043 cent |
+| The table of record of 24 December, with what the next pull requests add (all 472 rows, the foot glued, the pins, the air), at 44.1, 48 and 96 kHz | 0.992 to 1.008 | within 0.039 cent |
+| All 18,300 partials of all strings, computed (the foot sliding) | 98 of 100 in every band 0.83 to 1.09, the least from 14 to 16 kHz | within 0.11 cent |
+
+The vibrations across the strings, which the gate does not judge, are at 0.988 to 1.027 and within 0.087 cent on the two
+computed boards. In all of them the bridge's foot is a line. On the softer plate of before (11 GPa along the grain) the gate
+fails: C8's third partial loses 5.7% too much at 44.1 kHz.
+
+The strings' own side of the coupling is at the engine's level for it (question 9, `bridge_end_level`, in since the piano's new
+data). At rest the worst of the 234 places gives 0.25% more than it should along the board's normal, and 4.3 to 8.4%
+across, at the top octave's places, which hardly give at all.
+
+**The generator against the study's own tables** (`artifacts/m3/full-board/`): the same modes as the live-board session's
+tables, 3,545 on the thin plate, 9,298 on the thick one and 7,835 on the stiffer one; pitch within 0.0003 cent,
+conductance at the bridge within 9e-5 along the normal and 9e-4 across, the microphones within 0.006 dB.
+
+**Decided on the way** (under the owner's permission of 2026-12-23, dated in the ADRs): the spring's two corrections (its
+instantaneous part, and modes instead of a spring that rings); its compliance from the table's own basis, not from the
+complete plate (ADR-0004 3.3).
+*Approved by the owner, 2026-12-23:* the modes above 16 kHz, where no string has a partial, are exact at rest instead of at
+their resonance (ADR-0004, question 10's amendment). With every mode at its level at resonance C8's third partial failed the
+gate, by 12% in loss and 0.114 cent, since the spring may only take back what leaves it passive; at rest its worst place would
+give 0.33% too much along the normal and 8 to 12% across.
+
+**Tests:** 33 in Python (`test_bridged_board.py`, `test_mode_table.py`), 23 cases in C++ (`test_symmetric_eigen.cpp`,
+`test_mode_table.cpp`, `test_full_board.cpp`, `test_treble_gate.cpp`), and T22, the modes' roles
+(`test_mode_roles.cpp`, 10 cases). 139 planted defects are found.
+
+**What came from outside.** On the piano's rows, 468 then, the eigenvalue iteration did not end for a board of few modes; its test
+asks for low rank now, up to 468 rows. Three independent readers went through the engine's side, the generator's maths, and
+the tests with the documents. The first found that a board made for one sample rate could be stepped at another without a
+word, and that a table whose compliance is not that of its modes was accepted. The second found the equations and the code
+right. The third planted defects of its own: eight in what the generator writes into the table went unseen, and five in the
+size checks that keep the engine's reads inside the file. The missing tests are in. One string really was off: G2's first
+one, 0.6 mm past the end of its bridge, was put on the end without a word; a string beside the wood is refused now. And all
+three found sentences and figures that were not true; they are mended. Then the Steinway B's strings came (PR #60), and the
+generator's own tests found one thing more: lengths measured on a piano scatter by 2 to 3 mm, and a bridge told to pass within
+half a millimetre of the strings' ends followed the scatter, to and fro 28 times and with radii down to 6 cm. It passes by them
+now as far as they scatter, which gives it a bridge's shape, and it goes 14 mm past the outermost string.
+
+**Checked** on `main` of 24 December (d4f9d0e: the quiet keys, the piano's final data), for the port count, the roles and this
+together: ctest 1,108 of 1,108, pytest 1,013 passed and 5 skipped. *Level 0:* the 168 runs of T21's scenes and the 17 reference renders have the same
+bits before the port count's step and after this one.
+
+**Benchmarks.** No code of the audio path changes. Before and after, medians of six rounds in turn on a busy Mac:
+`BM_JunctionCluster/16/300/48` 2.78 and 2.95 us, `BM_PianoScaleTwoAxis/230/48/1500` 33.3 and 34.1 us, `BM_Piano/0` 3.11 and 3.15 ms;
+over 40 benchmarks 1.02 times, where the rounds of one of them differ by a quarter.
+
+**What a table costs:** 7 to 13 minutes and 11 to 13 GB of memory for the thick plate; 50 to 59 MB on disk. The engine
+reads it and takes the spring apart in 0.7 s.
+
+**At every sample rate** (ADR-0004 question 5, amended by the owner on 2026-12-24): a computed board's modes end at 21.6 kHz, so
+one table serves 44.1, 48 and 96 kHz. On the table of record, at 96 kHz the strings of C5 to C8 lose 0.999 to 1.002 of what the
+continuous equations say, and their pitch is right within 0.004 cent; at 48 kHz 0.995 to 1.010 and 0.033, at 44.1 kHz 0.992 to
+1.012 and 0.039.
+
+**Open:** the width of the bridge's foot, which is a line in the model (ADR-0004, risks 1 and 17), and the glue line between
+its two bounds, until the board's stretching in its own plane is in the generator (question 8): both come with the next
+branch.
+The simple board's weights have none of question 10's factors, which is worth 1% of its conductance at 1.5 kHz, where its
+modes end.
+
+### ADR-0005 7.1, step 1, the half without the spring: a role and a level for each mode (T22) — on `m3/mode-anchors`
+
+The engine steps every mode with exact poles, so its frequency and its decay are right at any sample rate. How strongly
+it answers is exact at one frequency only, and ADR-0005 lets the mode's place in the instrument say which. This step
+builds that choice and the tests that can see it. No table uses it yet, so no output changes (Level 0).
+
+**What:**
+- *`ModeRole`* (`mode_design.hpp`). `plain`, the default, is what every mode has today: the modal mass as given.
+  `quasistatic` is for a mode driven far below its resonance, as a string's longitudinal modes will be, or a membrane's
+  behind a bridge. Such a mode answers as a spring, and gets the right one: its mass becomes k / Omega^2, so that the
+  compliance at rest is the physical 1/k. `design_resonant_mode` and `design_physical_mode` take a role; the coefficients
+  that hold the poles keep their bits. For a mode at 16 kHz and 48 kHz, plain gives 0.366 of the compliance at rest.
+- *A board's roles*: `BoardDescription::role` (empty: every mode plain), read by `TwoAxisBridge::init`; `init_board_bank`
+  takes the same list; `invalid_board_field` names it.
+- *`pmcore`*: `ModeRole`, and `design_resonant_mode(..., role)`.
+- *The bound that a piano falls asleep by* (`piano_sleep.hpp`) counts a mode with the mass it is stepped with. A mode that is
+  exact at rest has a smaller one than the table says, so the bound would have been too low; its test has such modes now.
+- *The comments that state the rule* (ADR-0005 8.5), in `mode_design.hpp`, `modal_bank.hpp` and `string_modes.hpp`.
+
+The third role of ADR-0005, resonance, is a factor on a port's weights that the dampers have already; it comes to a
+table with its first use there (ADR-0004 Q10).
+
+**Tests: T22** (`tests/cpp/test_mode_roles.cpp`, 10 cases; the limits are DESIGN.md's row T22 and ADR-0005 6). A wrong level
+shifts no pole and breaks no energy balance, so these compare how far a port moves for a given effort:
+
+| What | Limit | Measured |
+| --- | --- | --- |
+| compliance at rest of a quasistatic mode against 1/k | 1e-12 | 5.0e-16 |
+| peak conductance of a port with the resonance factor, against the continuous mode's times sigma T / tanh(sigma T) | 1e-9 | 2.4e-12 |
+| a quasistatic bank's mobility at every pair of ports, as a share of ADR-0005 3.4's bound | 1 | 0.968 |
+| a bank of mixed roles driven by noise, against its closed form | 1e-9 | 7.8e-14 |
+
+Also: an effort held at a port settles at the physical deflection (1e-12), where a plain bank stops short of it; a bank of
+mixed roles closes its energy balance at every step (1e-12); an overdamped element keeps its stiffness; a board without
+roles, or with every role plain, is the board as it was, bit for bit; a byte that is no role is refused. Four planted
+defects of the design, four caught.
+
+**Checked** together with the full board, whose entry has the tests' counts and Level 0.
+
+**Benchmarks**, plan time only, medians of six rounds in turn on a busy Mac: designing a board's modes (`BM_ModeDesigns/1`) 58.5 us
+before and 57.5 after, 68.7 with a role for each; the bridge's whole build (`BM_BridgeBuild/1`) 2.98 and 3.04 ms, 3.06 with roles.
+
+**What is left of step 1** waits for ADR-0004's residual spring: the spring's correction for the modes a table keeps, its
+projection and the eigensolver. ADR-0012, which is with you, corrects that spring's formula; this half has no spring.
+
 ### Ports as a quantity of the plan: a bank with a place for every string (ADR-0004, question 1; its P-step for the core) — on `m3/port-count`
 
 ADR-0004 gives each of the piano's 236 strings a place of its own on the bridge, up and down and across: 472 ports on the
