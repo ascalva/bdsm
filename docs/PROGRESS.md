@@ -437,6 +437,23 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### CI: a pull request of documents alone runs two jobs (2026-12-23, your decision of that day) — on `m3/p1-4`
+
+On 23 December five pull requests of ADRs waited in GitHub's queue with sixteen Linux jobs each, in front of those with
+code: two hours and more for sanitizers, benchmarks and firmware that read no document. You wrote: "you can run less jobs
+for doc prs".
+
+- **The change** (`.github/workflows/ci.yml` only). The job `changes` already decided, for the four Mac jobs, whether a
+  pull request changes more than files under `docs/` and Markdown files at the top. Now the ten other jobs that build or
+  run code ask it too. So a pull request of documents alone runs `lint` and `python (ubuntu-24.04)`, and may be merged
+  when both have passed. Any other file, and any doubt, and everything runs, as on every push to `main` and every night.
+- **The price.** The jobs of a pull request with code begin once `changes` has ended: seconds on a quiet day, a second
+  wait in the queue on a crowded one.
+- **The check.** The decision's script, taken from the workflow, on fourteen made-up repositories: right in all, among
+  them a code file moved into `docs/`, one deleted, and a Markdown file in another folder. The condition is word for word
+  the Mac jobs' own, and GitHub has applied it: on the pull requests #55 and #56, of ADRs alone, it left those four out.
+  actionlint passes. The first pull request of documents after the merge shows the rest.
+
 ### P1.4: a job's participants one at a time, in chosen orders (ADR-0003 5.3, 7.4, 9.1; P1's plan) — on `m3/p1-4`
 
 The "deterministic interleaving" of ADR-0003 7.4 (`artifacts/m3/p1/P1-plan.md`, its P1.4), on top of P1.2 and the
