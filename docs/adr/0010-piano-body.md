@@ -462,23 +462,25 @@ formula. For a computed one its sizes are needed. This is what there is:
 | Number | For the Steinway B |
 | --- | --- |
 | Its 236 strings | published, key by key ([Matthias 1990, as plotted by Bogucki and others 2025](https://doi.org/10.24425/aoa.2025.154818)) |
-| Where they cross the bridge | follows from their lengths, because the hammers stand in one line. On the concert grand that gives every place within 2 cm along the string. The bridge that comes out fits the B's case: it ends 12 to 18 cm before the tail of the board, on the concert grand 29. How far the strings lean to the side: taken from the concert grand |
-| The outline | published are 211 cm of length and 148 of width; the curve has to be read off a photograph from above |
+| Where they cross the bridge | follows from their lengths, because the hammers stand in one line. On the concert grand that gives every place within 2 cm along the string. The strings lean to the side as there, but the bass strings 7 to 8 degrees more: the lowest string of the long bridge is almost as long as the lowest of all, and otherwise the two bridges would collide |
+| The outline | read off [a drawing of its case in plan](https://www.dimensions.com/element/steinway-grand-piano-model-b), less 7.5 cm of rim. The same source's concert grand, treated the same way, is the published soundboard to within 1.5 cm. The B's board has 64% of its area |
 | The panel, and the distance of the ribs | published: [9 mm in the middle, 6 at the rim](https://steinway.co.uk/?p=1821); [12.2 cm on average](https://ar5iv.arxiv.org/html/1210.3948) |
-| Width, height and taper of the ribs, the bridges' section, the angle of the grain, how the rim holds the edge | not published; taken from the concert grand |
+| The bridges' width and height | the concert grand's. The paper just named calculated the impedance of both pianos from their true sizes, and the bridge's part in it differs by only 2% |
+| How stiff the ribs make it | no sizes are published, but two signs agree: that paper's curves (the plate's part in the impedance is 0.72 of the concert grand's, the modes per hertz 0.76), and the resonances that the treble notes of a recorded B have in common (the strongest near 110 and 146 Hz). Both come out about right with ribs half as high as the concert grand's, and wrong with its own. This one number stands for their width, height and taper together |
+| The angle of the grain, how the rim holds the edge | taken from the concert grand |
 
-So its board can be *scaled*: the bridge from the B's own strings, what is not published from the concert grand. Once
-the tool stands, that is half a day's work and a night of computing (estimates). It is honest if it is called what it
-is. How hard such a bridge is to move, how sound runs along it and how long the typical note lasts depend on panel,
-ribs and bridges, and I assume that these are much alike in two grands of one maker. Which single note blooms and
-which one falls fast depends on the exact frequencies, and those would be off by the few percent that the table at the
-end of section 6 shows. The recorded B can say how good it is (173 notes,
-[University of Iowa](https://theremin.music.uiowa.edu/MISpiano.html)): by how fast its partials fall, by how strong
-its highs are at two places over the strings, and by the resonances that the thump of all its treble notes has in
-common. The strongest of these lie near 110 and 146 Hz, though some may belong to the room.
+So its board can be *scaled*: the bridge from the B's own strings, what is not published from the concert grand. The
+file of numbers is written; once the tool stands, a night of computing makes the table (an estimate). It is honest if
+it is called what it is. How hard such a bridge is to move, how sound runs along it and how long the typical note
+lasts depend on panel, ribs and bridges, and for each of these there is a sign now. From F2 to B5 the scaled bridge is
+15 to 20% easier to move than the concert grand's (200 Hz to 1 kHz). Which single note blooms and which one falls fast
+depends on the exact frequencies, and those would be off by the few percent that the table at the end of section 6
+shows. The recorded B can say how good it is (173 notes,
+[University of Iowa](https://theremin.music.uiowa.edu/MISpiano.html)): by how fast its partials fall, and by how
+strong its highs are at two places over the strings.
 
 It should also be the first computed board that plays *live*. It is about a third smaller than the concert grand's and
-has about a third fewer modes. So its live board would need 11 to 14 µs of a sample on four threads, and 14 to 17 with
+has about a third fewer modes. So its live board would need 11 to 13 µs of a sample on four threads, and 14 to 16 with
 four microphones (estimates); ADR-0012 allows 16.2.
 
 To do it properly somebody has to measure one B: the outline and the angle of the grain; the ribs, one by one; the
