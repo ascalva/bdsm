@@ -727,17 +727,17 @@ bool same(const std::vector<double>& a, const std::vector<double>& b) {
 
 using Roots = std::vector<std::complex<double>>;
 
-/// The continuous damped string M q'' + (C + c w w^T) q' + K q = 0, modal mass m (as test_dampers).
-Roots continuous_roots(double m, double c, const std::vector<double>& w, const std::vector<double>& cn,
-                       const std::vector<double>& kn) {
+/// The continuous damped string M q'' + (C + c w w^T) q' + K q = 0, modal masses m (as test_dampers).
+Roots continuous_roots(const std::vector<double>& m, double c, const std::vector<double>& w,
+                       const std::vector<double>& cn, const std::vector<double>& kn) {
   const auto N = w.size();
   const auto n2 = 2 * N;
   std::vector<double> A(n2 * n2, 0.0);
   for (std::size_t n = 0; n < N; ++n) {
     A[n * n2 + N + n] = 1.0;
-    A[(N + n) * n2 + n] = -kn[n] / m;
+    A[(N + n) * n2 + n] = -kn[n] / m[n];
     for (std::size_t j = 0; j < N; ++j)
-      A[(N + n) * n2 + N + j] = -(c * w[n] * w[j] + (n == j ? cn[n] : 0.0)) / m;
+      A[(N + n) * n2 + N + j] = -(c * w[n] * w[j] + (n == j ? cn[n] : 0.0)) / m[n];
   }
   Roots s;
   REQUIRE(pmtest::eigenvalues(A, static_cast<int>(n2), s));
@@ -773,19 +773,20 @@ Decay substep_decay(int note, int K, bool warp_at_host) {
   const auto Nu = static_cast<std::size_t>(N);
   const double T = 1.0 / kFs;
   const double tau = T / K;
-  const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
   const double h = 0.5 * dk.width_m / sp.length_m;
   const pm::SpanSigns signs = pm::span_rms_signs(sp, dk.position, h);
-  std::vector<double> w(Nu), c_exact(Nu), k_exact(Nu), c_map(Nu), k_map(Nu), w_port(Nu);
+  std::vector<double> m(Nu), w(Nu), c_exact(Nu), k_exact(Nu), c_map(Nu), k_map(Nu), w_port(Nu);
   for (std::size_t n = 0; n < Nu; ++n) {
     const int p = static_cast<int>(n) + 1;
-    w[n] = signs.of(p) * pm::span_rms_weight(p, dk.position, h);
-    const double sig = pm::string_mode_decay(sp, p);
-    const double om = 2.0 * pmtest::kPi * pm::string_mode_freq(sp, p);
-    c_exact[n] = 2.0 * m * sig;
-    k_exact[n] = m * (om * om + sig * sig);
+    const pm::StringPartial part = pm::string_partial(sp, p);
+    m[n] = part.mass_kg;
+    w[n] = signs.of(p) * pm::span_rms_weight(part.wave, part.phase, dk.position, h);
+    const double sig = part.decay_per_s;
+    const double om = 2.0 * pmtest::kPi * part.freq_hz;
+    c_exact[n] = 2.0 * m[n] * sig;
+    k_exact[n] = m[n] * (om * om + sig * sig);
     pm::ModeCoeffs mc;  // the mapped mode at the sub-step rate, as the bank holds it
-    REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, p), sig, m, K * kFs, mc) == pm::Status::ok);
+    REQUIRE(pm::design_resonant_mode(part.freq_hz, sig, m[n], K * kFs, mc) == pm::Status::ok);
     c_map[n] = mc.damping;
     k_map[n] = mc.stiffness;
     w_port[n] = b.weight(2, static_cast<int>(n));

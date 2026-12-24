@@ -1547,7 +1547,7 @@ TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output
   CHECK(strike_peak(*k.key, n) > 0.0);
 }
 
-TEST_CASE("the mics output: an ff C4 peaks at about -7.5 dBFS; the proxy keeps output_gain",
+TEST_CASE("the mics output: an ff C4 peaks at about -7.3 dBFS; the proxy keeps output_gain",
           "[wire][output]") {
   // The mics' pressure [Pa] went out through StringKey's output_gain (4.0, calibrated for M2's
   // board velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics have their own placeholder

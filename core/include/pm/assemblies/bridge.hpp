@@ -181,18 +181,43 @@ struct HighBandRules {
   /// Multiplies every default R (and with it k_c and m_c): 1 is R_v = 4M/n, the smooth plate's. The piano on
   /// its simplified board has kStandinHighBandScale (board_standin.hpp).
   double resistance_scale = 1.0;
+  /// Multiplies R once more on the segments that carry the keys middle_first_note to middle_last_note (MIDI;
+  /// BoardDescription::note_segment says which segment a key has): by middle_scale where all of a segment's
+  /// keys lie in that range, by middle_scale^p where a share p of them does, so that a segment across an end
+  /// of the range stands between its neighbours, and by 1 where none does or the board names no keys. 1: the
+  /// same R on every segment. The piano on its simplified board has kStandinMiddleScale (board_standin.hpp).
+  double middle_scale = 1.0;
+  int middle_first_note = 48;  ///< C3
+  int middle_last_note = 83;   ///< B5
 };
 
+/// What rules multiply the smooth plate's R by on segment k of board d: resistance_scale, times middle_scale
+/// to the power of the share of the segment's keys that lie from middle_first_note to middle_last_note.
+[[nodiscard]] inline double high_band_segment_scale(const BoardDescription& d, const HighBandRules& rules,
+                                                    int k) noexcept {
+  int keys = 0, middle = 0;  // the segment's keys, and those of them in the range
+  for (std::size_t i = 0; i < d.note_segment.size(); ++i) {
+    if (d.note_segment[i] != k) continue;
+    const int note = kBoardDescriptionLowNote + static_cast<int>(i);
+    ++keys;
+    if (note >= rules.middle_first_note && note <= rules.middle_last_note) ++middle;
+  }
+  if (middle == 0) return rules.resistance_scale;
+  if (middle == keys) return rules.resistance_scale * rules.middle_scale;
+  return rules.resistance_scale * std::pow(rules.middle_scale, static_cast<double>(middle) / keys);
+}
+
 /// The elements of a two-axis bridge on board d at fs by ADR-0002's defaults: per segment k,
-/// one vertical element with R_v = 4 M / n, then (after every vertical one) one horizontal
-/// element with R_h = R_v / kappa_hb,k (continuity with the rocking at f_N, Q6(d)); k_c and m_c
+/// one vertical element with R_v = 4 M / n (times what the rules have for the segment,
+/// high_band_segment_scale), then (after every vertical one) one horizontal element with
+/// R_h = R_v / kappa_hb,k (continuity with the rocking at f_N, Q6(d)); k_c and m_c
 /// by kelvin_voigt_element. A segment with kappa_hb,k = 0 (no rocking) gets no horizontal
 /// element: R_h would be infinite, Y_E = 0. So with every kappa > 0 element a K + k sits on
 /// axis a of segment k, the FDN drive channel of part 1's interface (fdn_drive.hpp).
 /// Writes at most out.size() elements and returns how many it wrote; 0 when d lacks the
 /// high-band fields (plate_mass_kg, modal_density_per_hz, band_edge_hz > 0, kappa_hb of K
 /// entries), when the rules are out of range (crossover >= 0 and below fs/2, mass sizing > 0,
-/// scale > 0, finite), or when out is too small for all of them.
+/// both scales > 0, finite), or when out is too small for all of them.
 [[nodiscard]] inline int default_high_band(const BoardDescription& d, double fs,
                                            std::span<HighBandElement> out,
                                            const HighBandRules& rules = {}) noexcept {
@@ -205,7 +230,8 @@ struct HighBandRules {
   const double fc = rules.crossover_hz > 0.0 ? rules.crossover_hz : d.band_edge_hz;
   if (!(rules.crossover_hz >= 0.0) || !(fc < 0.5 * fs) || !(rules.mass_sizing_hz > 0.0) ||
       !std::isfinite(rules.mass_sizing_hz) || !(rules.resistance_scale > 0.0) ||
-      !std::isfinite(rules.resistance_scale))
+      !std::isfinite(rules.resistance_scale) || !(rules.middle_scale > 0.0) ||
+      !std::isfinite(rules.middle_scale))
     return 0;
   const double fm = std::fmin(rules.mass_sizing_hz, 0.45 * fs);
   int count = K;
@@ -215,16 +241,17 @@ struct HighBandRules {
     if (kap > 0.0) ++count;
   }
   if (out.size() < static_cast<std::size_t>(count)) return 0;
-  const double rv =
-      rules.resistance_scale * high_band_resistance_kg_s(d.plate_mass_kg, d.modal_density_per_hz);
+  const double smooth = high_band_resistance_kg_s(d.plate_mass_kg, d.modal_density_per_hz);
   int i = 0;
   for (int k = 0; k < K; ++k)
-    out[static_cast<std::size_t>(i++)] = kelvin_voigt_element(k, BridgeAxis::vertical, rv, fc, fm, fs);
+    out[static_cast<std::size_t>(i++)] = kelvin_voigt_element(
+        k, BridgeAxis::vertical, high_band_segment_scale(d, rules, k) * smooth, fc, fm, fs);
   for (int k = 0; k < K; ++k) {
     const double kap = d.kappa_hb[static_cast<std::size_t>(k)];
+    // element k is the same segment's vertical one, so the two axes share its R_v
     if (kap > 0.0)
-      out[static_cast<std::size_t>(i++)] =
-          kelvin_voigt_element(k, BridgeAxis::horizontal, rv / kap, fc, fm, fs);
+      out[static_cast<std::size_t>(i++)] = kelvin_voigt_element(
+          k, BridgeAxis::horizontal, out[static_cast<std::size_t>(k)].resistance_kg_s / kap, fc, fm, fs);
   }
   return i;
 }

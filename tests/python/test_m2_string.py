@@ -2,7 +2,8 @@
 
 T3  energy balance with contacts (double): per-sample error < 1e-9, zero Newton failures
 T6  uncoupled string partials within 0.5 cent of n f0 sqrt(1 + B n^2), n <= 20, with
-    mu, f0 and B computed here from the physical inputs
+    mu, f0 and B computed here from the physical inputs; of a wound string, a rod with bare
+    ends, of the reference in test_bare_ends.py
 T7  C4 contact time 1.5-5 ms, strictly decreasing with velocity
 T8  single string, A0, C4, C7: loudness-normalized velocity 120 vs 20, spectral centroid
     ratio >= 1.3
@@ -10,11 +11,14 @@ T8  single string, A0, C4, C7: loudness-normalized velocity 120 vs 20, spectral 
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
 import pmcore
 from pmtools.analysis import features as F
+from pmtools.analysis import rod
 
 FS = 48000.0
 LADDER = (10, 30, 50, 70, 90, 110, 127)
@@ -66,6 +70,16 @@ def string_reference(s) -> tuple[float, float, float]:
     return float(mu), float(f0), float(b)
 
 
+def even_string(note: int):
+    """The key's string wound from pin to pin, its partials by the formula: what the texts of the
+    loss law are written for. (The rods' losses: test_bare_ends.py.)"""
+    s = pmcore.default_piano_key(note, FS).strings[0]
+    s.rod = False
+    s.bare_near_m = s.bare_bridge_m = s.winding_stiffens = 0.0
+    assert s.valid
+    return s
+
+
 def given_string(winding_mass_kg_m: float = 0.0):
     """Fixed inputs (the C4 geometry at 700 N), independent of the piano table."""
     s = pmcore.StringPhysics()
@@ -115,7 +129,7 @@ def loss_law(s, n: np.ndarray) -> np.ndarray:
     f = n * f0 * np.sqrt(1.0 + b * n * n)
     w = 2.0 * np.pi * f
     d = s.core_diameter_m
-    wire = max(np.roots([1.0, d, -4.0 * s.winding_mass_kg_m / (8930.0 * np.pi**2)]).real)
+    wire = max(np.roots([1.0, d, -4.0 * s.winding_mass_kg_m / (8920.0 * np.pi**2)]).real)
     outer = d + 2.0 * wire
     viscosity, air = 1.81e-5, 1.204
     drag = 2.0 * np.pi * (viscosity + outer * np.sqrt(np.pi * viscosity * air * f))
@@ -130,14 +144,15 @@ def loss_law(s, n: np.ndarray) -> np.ndarray:
 
 @pytest.mark.parametrize("constants", [None, (5.5e3, 2.0e-3, 7.0e-5, 0)], ids=["default", "lossy"])
 def test_the_loss_law_is_adr_0006s(constants: tuple[float, float, float, float] | None) -> None:
-    """Every partial of every default string within 1e-12 of the law's text, with the constants that
-    the strings have and with those of the ADR's lossy end, on rigid ends."""
+    """Every partial of every key's string, wound from pin to pin, within 1e-12 of the law's text,
+    with the constants that the strings have and with those of the ADR's lossy end, on rigid
+    ends."""
     worst = 0.0
     for note in range(21, 109):
-        s = pmcore.default_piano_key(note, FS).strings[0]
+        s = even_string(note)
         assert s.loss_law
-        assert (s.loss_q, s.loss_bending, s.loss_winding) == (2.0e4, 3.0e-4, 5.0e-5)
-        assert s.loss_ends_m_n == 1.0e-8
+        assert (s.loss_q, s.loss_bending, s.loss_winding) == (2.0e4, 1.5e-4, 5.0e-6)
+        assert s.loss_ends_m_n == 6.0e-9
         if constants is not None:
             s.loss_q, s.loss_bending, s.loss_winding, s.loss_ends_m_n = constants
         n = np.arange(1, s.mode_count(FS) + 1)
@@ -179,13 +194,13 @@ def decay_on_a_support(s, n: int, stiffness_n_m: float, loss_factor: float) -> f
 @pytest.mark.parametrize("note", [21, 60, 84, 108])
 def test_the_ends_take_what_a_lossy_support_takes(note: int) -> None:
     """The law's term for the ends, omega e (T / L) (1 + B n^2), is what the exact stiff string
-    loses on a support of 5 million N/m with a loss factor of 5%, whose e is 1e-8 m/N: within 1% for
+    loses on a support of 5 million N/m with a loss factor of 3%, whose e is 6e-9 m/N: within 1% for
     the first ten partials. (The term is of first order in T / (L k), 0.3% at C8.)"""
-    s = pmcore.default_piano_key(note, FS).strings[0]
-    stiffness, loss_factor = 5.0e6, 0.05
+    s = even_string(note)
+    stiffness, loss_factor = 5.0e6, 0.03
     assert s.loss_ends_m_n == pytest.approx(loss_factor / stiffness, rel=1e-12)
     for n in range(1, min(10, s.mode_count(FS)) + 1):
-        held = pmcore.default_piano_key(note, FS).strings[0]
+        held = even_string(note)
         held.loss_ends_m_n = 0.0
         term = s.mode_decay(n) - held.mode_decay(n)
         assert term == pytest.approx(decay_on_a_support(s, n, stiffness, loss_factor), rel=0.01), n
@@ -198,12 +213,12 @@ def test_the_laws_air_is_stokes_cylinder() -> None:
 
     rho, nu = 1.204, 1.81e-5 / 1.204
     for note in (21, 40, 41, 60, 84, 108):
-        s = pmcore.default_piano_key(note, FS).strings[0]
+        s = even_string(note)
         s.loss_law, s.loss_q = True, 1e300
         s.loss_bending = s.loss_winding = s.loss_ends_m_n = 0.0
         s.youngs_pa = 0.0  # no stiffness, so nothing but the air takes energy
         d, wound = s.core_diameter_m, s.winding_mass_kg_m
-        wire = max(np.roots([1.0, d, -4.0 * wound / (8930.0 * np.pi**2)]).real)
+        wire = max(np.roots([1.0, d, -4.0 * wound / (8920.0 * np.pi**2)]).real)
         r = 0.5 * d + wire
         for n in range(1, s.mode_count(FS) + 1):
             w = 2.0 * np.pi * s.mode_freq(n)
@@ -229,8 +244,9 @@ def excited_partials(spec, n_max: int) -> np.ndarray:
 @pytest.mark.parametrize("note,seconds", [(21, 6.0), (60, 3.0), (96, 0.25)])
 def test_t6_uncoupled_string_partials(note: int, seconds: float) -> None:
     """The fixed-bridge string's measured partials within 0.5 cent of n f0 sqrt(1 + B n^2),
-    with mu, f0 and B from string_reference, and the engine's own values equal to them. C7's time is
-    short because its 6th partial falls by 60 dB in 0.43 s: over 2 s its neighbors drown it."""
+    with mu, f0 and B from string_reference, and the engine's own values equal to them; A0's, whose
+    ends are bare, of those by transfer matrices. C7's time is short because its 6th partial falls
+    by 60 dB in 0.43 s: over 2 s its neighbors drown it."""
     spec = pmcore.default_piano_key(note, FS)
     spec.unison = 1
     spec.attach_to_board = False
@@ -242,7 +258,12 @@ def test_t6_uncoupled_string_partials(note: int, seconds: float) -> None:
     mu, f0, b = string_reference(s)
     np.testing.assert_allclose((s.mu, s.f0, s.inharmonicity), (mu, f0, b), rtol=1e-12)
     ks = excited_partials(spec, min(20, key.string_modes(0)))
-    predicted = F.stiff_string_partials(f0, b, int(ks[-1]))[ks - 1]
+    if s.rod:
+        table = json.loads(rod.REFERENCE.read_text())["strings"]
+        partials = next(row["partials"] for row in table if row["note"] == note)
+        predicted = np.array(partials)[ks - 1, 0]
+    else:
+        predicted = F.stiff_string_partials(f0, b, int(ks[-1]))[ks - 1]
     measured = F.partial_frequencies(r["pickup"].astype(np.float64), FS, predicted, t0=0.05)
     err = np.abs(F.cents(measured, predicted))
     assert np.max(err) < 0.5, dict(zip(ks.tolist(), np.round(err, 4).tolist(), strict=True))

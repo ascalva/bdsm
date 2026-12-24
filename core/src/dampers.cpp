@@ -27,12 +27,12 @@ DamperKeySpec default_piano_damper(int midi_note, PianoModel model) noexcept {
 double damper_c_for_t60(const StringPhysics& s, double position, double width_m, double t60_s) noexcept {
   if (!(t60_s > 0.0) || !std::isfinite(t60_s) || !(width_m >= 0.0) || !std::isfinite(width_m)) return 0.0;
   const double h = 0.5 * width_m / s.length_m;
-  if (!(position - h > 0.0) || !(position + h < 1.0)) return 0.0;
-  const double m = 0.5 * string_mu(s) * s.length_m;
-  const double w1 = span_rms_weight(1, position, h);
-  const double extra = decay_from_t60(t60_s) - string_mode_decay(s, 1);
+  if (!string_span_wound(s, position, h)) return 0.0;
+  const StringPartial first = string_partial(s, 1);
+  const double w1 = span_rms_weight(first.wave, first.phase, position, h);
+  const double extra = decay_from_t60(t60_s) - first.decay_per_s;
   if (!(extra > 0.0) || !(w1 != 0.0)) return 0.0;
-  return extra * 2.0 * m / (w1 * w1);
+  return extra * 2.0 * first.mass_kg / (w1 * w1);
 }
 
 }  // namespace pm

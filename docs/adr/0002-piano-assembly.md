@@ -60,13 +60,15 @@ the work stops for review.
     winding, and $10^{-8}$ m/N for what holds the ends. Before, $b_1$ ran from 0.30 per second (A0)
     to 1.50 (C8), with $b_2$ = 1e-9 s. C4's first partial takes 52 s to fall by 60 dB with the board
     held still, not 14, and C8's 1.4 s, not 3.2. The numbers of 4 and 5 were computed with the old
-    values.
+    values. The same day, after two recorded pianos were measured: $1.5\cdot10^{-4}$ for the bending,
+    $5\cdot10^{-6}$ for a winding and $6\cdot10^{-9}$ m/N for the ends (ADR-0006 3.2).
   - Amended 2026-12-23 (your decision, by ear): the strings of a unison are tuned unevenly. Each
     key has offsets of its own from a fixed table, 1.5 cents from the lowest to the highest string
     on average and 0 in the mean, and each string a stiffness of its own (1.5% rms, estimated from
     the tolerance of music wire). With +1, 0 and −1 cent on every key, as it was, all partials of
     all notes had their dips at the same products of frequency and time since the strike, which
-    sounds like a flanger on loud chords.
+    sounds like a flanger on loud chords. The same day, after two recorded pianos were measured, the
+    offsets of F2 to B3 were made 1.1/1.5 as wide and those of C4 to B4 1.4/1.5: 1.39 cents on average.
   - Amended 2026-12-23 (your decision, after our notes were put beside recorded single notes of a
     grand: a Steinway B, University of Iowa Musical Instrument Samples): every key has a strike
     point of its own. It lies at about 1/8.5 of the string in the bass, 1/8.2 at C3, 1/8.6 at C4,
@@ -74,6 +76,13 @@ the work stops for review.
     notes, and above from Conklin's published curves. With 1/8 on every key, as it was, partials 8,
     16 and 24 of all 88 notes were missing. The felt is at most 1.5 times as wide as its place is far
     from the string's end, which narrows it from C#7 up (4.8 mm at C8).
+  - Amended 2026-12-24 (your decision): the hammers' felts follow one smooth curve for the
+    whole hammer, and a key's strings share its force: 50 N at 1 mm of compression at A0, 80 at C2, 100
+    at C3, 175 at C4, 350 at C5, 900 at C6, 2,500 at F#6, 5,000 at C7 and 15,000 at C8, straight lines in
+    the logarithm between them. They lose 0.8 s/m, not 0.1, and have an exponent of 2.5 at least
+    (ADR-0011, Q1, held against a recorded Steinway B and a recorded Yamaha C5). Before, every string got
+    the table's whole force, 40 N at A0 to 380 at C8, so that at F1, where a key gets its second string,
+    the hammer was twice as hard as its neighbor.
   - Amended 2026-12-23 (your decision: the strings of two real grands, a Steinway B first, then a
     concert grand with a soundboard of its own, ADR-0010): the strings are a Steinway B's, key by key.
     Their numbers, lengths, wires and copper are the maker's (M. Matthias, Steinway Service Manual,
@@ -83,9 +92,11 @@ the work stops for review.
     begins at F2, not G2, and the dampers' long felts (section 10, question 3) end with the wound
     strings at E2. All strings pull with 172.9 kN; the maker says 173.7.
     Before, they were a small piano's: C3 was 1.02 m long and is 1.215 m now, and its 20th partial
-    lies 39 cents above a harmonic one, as on the recorded Steinway B, not 92. A wound string's core
-    has the Young's modulus that gives the measured stiffness, until the law for its bare ends is
-    built (ADR-0006); until then its high partials pull a little too hard on the bridge. A scene
+    lies 39 cents above a harmonic one, as on the recorded Steinway B, not 92. The copper of a wound
+    string stops 16 to 22 mm before each pin, and each key has its own share of bare core and its own
+    stiffening by the copper, both read from the same recording (ADR-0006 4.1): its partials and their
+    pull on the bridge are a rod's in three parts. The plain strings keep n f0 sqrt(1 + B n²) until
+    milestone 4. A scene
     names its piano (`assembly.model`), so that the concert grand can stand beside this one. The
     numbers of 2 to 7 were computed with the old strings; tests that repeat them keep those
     (`tests/cpp/spruce_fixture.hpp`). DESIGN.md's counts follow: 236 strings, 472 rows with one pair
@@ -853,7 +864,7 @@ later (decision 5's "flexible"); the default list has one.
 
 | Parameter | Default | Basis |
 | --- | --- | --- |
-| $R_{v,k}$ | $4M/n$ from the board: 377 kg/s for the stand-in. **Amended 2026-12-23 (your decision):** three times $4M/n$ on the default board, see below | 5.1 |
+| $R_{v,k}$ | $4M/n$ from the board: 377 kg/s for the stand-in. **Amended 2026-12-23 (your decision):** three times $4M/n$ on the default board; since 2026-12-24 one and a half times from C3 to B5, see below | 5.1 |
 | $k_c$ | $2\pi f_NR$: crossover at $f_N$ | below |
 | $m_c$ | $R/\omega_w$, $\omega_w = \tfrac2T\tan(\pi\cdot16\,\text{kHz}\cdot T)$ | keeps the discrete element resistive to 16 kHz |
 | $R_{h,k}$ | $R_{v,k}/\kappa_{hb,k}$, $\kappa_{hb} = s_r^2\ell_k^2k_{\hat h}(f_N)^2/2$ | continuity with the rocking modes at $f_N$: $\kappa_{hb}$ = 0.417 (treble), 904 kg/s; 1.424 (bass), 265 kg/s (`adr0002-final/a1`). DESIGN.md's factor 0.1 would give 3770 kg/s |
@@ -883,6 +894,27 @@ network, and 1.6 to 5 dB louder between half a second and a second, since its pa
 energy longer (medians of eight keys from C3 to C6). The factor (`HighBandRules::resistance_scale`,
 `kStandinHighBandScale`) stands in for what this board leaves out. The full board (ADR-0004) carries
 its bridge in its modes and does not take it.
+
+**Half of that from C3 to B5** (amended 2026-12-24, your decision, once a second grand was
+measured beside the first: a Yamaha C5, Salamander Grand Piano V3, Alexander Holm, CC BY 3.0). The
+strings lost too much by themselves (1.1), and the threefold resistance had made up for it in the middle
+of the keyboard, where the table above was taken. With the strings' losses put right the middle rang
+too long. So the segments of the keys C3 to B5 take one and a half times $4M/n$
+(`HighBandRules::middle_scale`, `kStandinMiddleScale` = 0.5; a segment across an end of the range
+$0.5^p$, with $p$ the share of its keys that lie in it), the bass and the keys from C6 up three times as
+before. Medians in dB/s over the partials of loud notes, every third key, that stand out of the noise
+of both recordings for at least 0.6 s, on the Steinway B's strings:
+
+| | A0-B2: 0.5-1.6 | 1.6-3.2 | 3.2-5 kHz | C3-B5: 1.6-3.2 | 3.2-5 | 5-9 kHz |
+| --- | --- | --- | --- | --- | --- | --- |
+| Steinway B | 6.1 | 8.5 | 13.3 | 10.5 | 15.5 | 23.8 |
+| Yamaha C5 | 5.1 | 7.0 | 8.4 | 12.7 | 15.3 | 26.9 |
+| the old losses, three times everywhere | 7.6 | 11.7 | 15.9 | 10.7 | 14.9 | 24.5 |
+| the new losses, three times everywhere | 6.0 | 8.2 | 12.1 | 9.7 | 12.8 | 20.1 |
+| the new losses, half of it from C3 to B5 | 6.0 | 8.2 | 12.1 | 10.8 | 15.3 | 24.4 |
+| the same with the wound strings' bare ends (1.1) | 4.4 | 6.4 | 12.2 | 10.8 | 15.4 | 24.4 |
+
+In the top two octaves only 13 partials last that long, too few to tell the factors apart.
 
 **Crossover.** $f_c = f_N$ rather than the residual rule $\pi f_N/2$ (where
 $k_c = k_\text{res}$): line-averaged segment weights lose part of a landing point's own

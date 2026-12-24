@@ -30,12 +30,11 @@
 // spectrum continues across f_N; the residual step comes from the element and the high-pass
 // near f_N (both below 1/R there) and from the band's mode-to-mode spread.
 //
-// That holds for elements of the plate's own R. The piano's have kStandinHighBandScale = 3 times
-// as much (board_standin.hpp), so for the same force they pass on a third of the power, 4.8 dB
-// less. The rest stays in the strings, whose partials up there ring the longer for it: a loud note
-// is 1.4 to 1.7 dB softer above f_N in its first 50 ms than with the plate's own R, and 2 to 4.5 dB
-// louder half a second later. The rule itself does not change: a joule in the network still sounds
-// like a joule in the board's top modes.
+// That holds for elements of the plate's own R. The piano's have three times as much, and half of
+// that from C3 to B5 (kStandinHighBandScale and kStandinMiddleScale, board_standin.hpp), so for the
+// same force they pass on a third or two thirds of the power, 4.8 or 1.8 dB less. The rest stays in
+// the strings, whose partials up there ring the longer for it. The rule itself does not change: a
+// joule in the network still sounds like a joule in the board's top modes.
 
 #include <cmath>
 #include <cstddef>

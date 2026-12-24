@@ -302,9 +302,9 @@ TEST_CASE("Dampers review: the placeholder damper table at its ends (Q3, B14)",
     if (!d.has_damper) continue;
     const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];
     const double c = pm::damper_c_for_t60(sp, d.position, d.width_m, d.t60_s);
-    const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
-    const double w1 = pm::span_rms_weight(1, d.position, 0.5 * d.width_m / sp.length_m);
-    const double sigma = pm::string_mode_decay(sp, 1) + c * w1 * w1 / (2.0 * m);
+    const pm::StringPartial p = pm::string_partial(sp, 1);
+    const double w1 = pm::span_rms_weight(p.wave, p.phase, d.position, 0.5 * d.width_m / sp.length_m);
+    const double sigma = p.decay_per_s + c * w1 * w1 / (2.0 * p.mass_kg);
     CHECK(std::fabs(sigma * d.t60_s / std::log(1000.0) - 1.0) < 1e-12);
   }
 }

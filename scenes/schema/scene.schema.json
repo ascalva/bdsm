@@ -116,7 +116,7 @@
                     "type": "number",
                     "minimum": 0,
                     "maximum": 3.0,
-                    "default": 1.5,
+                    "default": 1.39,
                     "description": "How far apart the outermost two of a key's three strings lie, on average over the keys [cents]: it scales the offsets of the table (unison_table.hpp). At 0 the strings of a key have one first partial; each keeps its own stiffness, so their upper partials still lie a little apart. A key's own detune_cents is taken as it stands."
                   },
                   "string": {

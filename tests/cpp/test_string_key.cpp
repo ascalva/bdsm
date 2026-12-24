@@ -204,9 +204,10 @@ TEST_CASE("a key whose fundamental is not below 0.45 fs is rejected before anyth
   const pm::StringKeySpec c8 = pm::default_piano_key(108, 8000.0);
   CHECK(pm::string_mode_count(c8.strings[0], 8000.0) == 0);
   check_rejected(c8, "strings");
-  // At 8 kHz a key builds exactly when every string's fundamental is below 3600 Hz:
-  // the top three keys do not (A#7 and up), A7 does.
-  const double fs = 8000.0;
+  // At 9 kHz a key builds exactly when every string's fundamental is below 4050 Hz: the top key does not, B7
+  // does. (Below some 9 kHz a wound string's partials close to half the rate take more than the mass that it
+  // has at its end, bridge_end_level.)
+  const double fs = 9000.0;
   int rejected = 0;
   for (int note = 21; note <= 108; ++note) {
     const pm::StringKeySpec spec = pm::default_piano_key(note, fs);
@@ -223,8 +224,8 @@ TEST_CASE("a key whose fundamental is not below 0.45 fs is rejected before anyth
       CHECK_FALSE(k.key->ready());
     }
   }
-  CHECK(rejected == 3);
-  CHECK(OwnedKey<float>(pm::default_piano_key(105, fs)).status == pm::Status::ok);
+  CHECK(rejected == 1);
+  CHECK(OwnedKey<float>(pm::default_piano_key(107, fs)).status == pm::Status::ok);
 }
 
 TEST_CASE("all 88 keys build at 22.05, 44.1, 48 and 96 kHz with every mode below the limit",
@@ -710,10 +711,12 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
   //           + omega_n e (T / L) (1 + B n^2). Each term is taken out by itself: as the difference that its
   // constant makes, and the air's as what is left on a string without stiffness. The whole law is held
   // against the text's formula in Python (test_m2_string.py), and here against decay times from ADR-0006. The
-  // piano's strings follow the law, one that is described by hand does not unless it says so.
+  // piano's strings follow the law, one that is described by hand does not unless it says so. (Of a rod with
+  // bare ends B is no measure of the bending's share: test_string_rod.cpp has its losses.)
   CHECK_FALSE(pm::StringPhysics{}.loss_law);
+  CHECK(pm::default_piano_key(21, 48000.0).strings[0].loss_law);
   pm::StringPhysics plain = pm::default_piano_key(60, 48000.0).strings[0];  // C4
-  pm::StringPhysics wound = pm::default_piano_key(21, 48000.0).strings[0];  // A0
+  pm::StringPhysics wound = pmtest::old_piano_key(21, 48000.0).strings[0];  // A0 as it was, wound to its pins
   for (pm::StringPhysics* s : {&plain, &wound}) {
     CHECK(s->loss_law);
     s->loss_law = false;
@@ -777,8 +780,8 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
 
   // The time to fall by 60 dB with the bridge held still, on the strings that ADR-0006 has its tables for:
   // the piano's before it had a Steinway B's. With rigid ends, for a wire by itself and for the lossy end of
-  // what is published, these are its own numbers (3.3); with the default constants they are the law's worked
-  // out in Python (test_m2_string.py), rounded alike.
+  // what is published, these are its own numbers (3.3); with the default constants, those of its amendment of
+  // 2026-12-23, they are the law's worked out in Python (test_m2_string.py), rounded alike.
   struct Row {
     int note, partial;
     double t60_s[3];
@@ -786,7 +789,7 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
   struct Constants {
     double q, bending, winding, ends_m_n;
   };
-  constexpr Constants kDefaults{2.0e4, 3.0e-4, 5.0e-5, 1.0e-8};
+  constexpr Constants kDefaults{2.0e4, 1.5e-4, 5.0e-6, 6.0e-9};
   constexpr Constants kConstants[3] = {kDefaults, {2.0e4, 5.0e-4, 5.0e-5, 0.0}, {5.5e3, 2.0e-3, 7.0e-5, 0.0}};
   const pm::StringPhysics by_default;
   CHECK(by_default.loss_q == kDefaults.q);
@@ -794,8 +797,8 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
   CHECK(by_default.loss_winding == kDefaults.winding);
   CHECK(by_default.loss_ends_m_n == kDefaults.ends_m_n);
   for (const Row& r :
-       {Row{21, 30, {17.5, 18.0, 6.6}}, Row{21, 96, {2.6, 2.2, 0.6}}, Row{60, 1, {52.0, 60.0, 31.0}},
-        Row{60, 10, {7.3, 8.5, 2.8}}, Row{84, 1, {12.0, 21.0, 8.8}}}) {
+       {Row{21, 30, {29.0, 18.0, 6.6}}, Row{21, 96, {4.5, 2.2, 0.6}}, Row{60, 1, {55.0, 60.0, 31.0}},
+        Row{60, 10, {8.5, 8.5, 2.8}}, Row{84, 1, {15.0, 21.0, 8.8}}}) {
     for (int c = 0; c < 3; ++c) {
       pm::StringPhysics s = pmtest::old_piano_key(r.note, 48000.0).strings[0];
       s.loss_q = kConstants[c].q;
@@ -808,10 +811,11 @@ TEST_CASE("a string's own loss: ADR-0006's law, mechanism by mechanism, and the 
     }
   }
   // Short and tight strings lose more at their ends: the wire and the ends together, as one quality factor
-  // for a low partial (ADR-0006 3.2's figures).
-  for (const auto& [note, q] : {std::pair{21, 14700.0}, {60, 13700.0}, {84, 8200.0}, {108, 3100.0}}) {
+  // for a low partial (ADR-0006 3.2's formula with the constants of its amendment).
+  for (const auto& [note, q] : {std::pair{21, 16400.0}, {60, 15700.0}, {84, 10700.0}, {108, 4650.0}}) {
     const pm::StringPhysics s = pmtest::old_piano_key(note, 48000.0).strings[0];
-    CHECK(std::fabs(q * (1.0 / s.loss_q + 2.0 * s.loss_ends_m_n * s.tension_n / s.length_m) - 1.0) < 0.01);
+    const double ends = 2.0 * by_default.loss_ends_m_n * s.tension_n / s.length_m;
+    CHECK(std::fabs(q * (1.0 / by_default.loss_q + ends) - 1.0) < 0.01);
   }
 
   // Constants out of range make the string invalid, but only when the law would read them.
@@ -869,12 +873,29 @@ TEST_CASE("the default strings are a Steinway B's: how many, how long, how hard 
   CHECK(std::fabs(pull_n / 173.7e3 - 1.0) < 0.01);
 
   // Lengths as printed (B3's 679 mm is a misprint), and the measured inharmonicity. The plain strings have it
-  // from their wire alone, the wound ones by the modulus of their core. In the top octave the table's strings
-  // are up to a fifth stiffer than the recorded ones: a millimetre counts there, and two or three partials
-  // are all that can be read.
+  // from their wire alone, the wound ones from their wire, their bare ends and the copper that stiffens them:
+  // what a formula says that is laid through their partials 1 to 30. (Of E2 the recording has less than its
+  // bare wire would give, and the table does not follow it there.) In the top octave the table's strings are
+  // up to a fifth stiffer than the recorded ones: a millimetre counts there, and two or three partials are
+  // all that can be read.
   struct Known {
     int note;
     double length_m, inharmonicity;
+  };
+  const auto stiffness = [](const pm::StringPhysics& s) {
+    if (!s.rod) return pm::string_inharmonicity(s);
+    // The straight line through (f_n / n)^2 = f0^2 (1 + B n^2) over n^2, by least squares.
+    double n_points = 0.0, x1 = 0.0, x2 = 0.0, y1 = 0.0, xy = 0.0;
+    for (int n = 1; n <= 30; ++n) {
+      const double x = n * n, f = pm::string_mode_freq(s, n) / n, y = f * f;
+      n_points += 1.0;
+      x1 += x;
+      x2 += x * x;
+      y1 += y;
+      xy += x * y;
+    }
+    const double slope = (n_points * xy - x1 * y1) / (n_points * x2 - x1 * x1);
+    return slope * n_points / (y1 - slope * x1);
   };
   for (const Known& k :
        {Known{22, 1.491, 2.784e-4}, Known{28, 1.361, 1.375e-4}, Known{33, 1.231, 1.148e-4},
@@ -882,9 +903,9 @@ TEST_CASE("the default strings are a Steinway B's: how many, how long, how hard 
         Known{59, 0.697, 2.764e-4}, Known{60, 0.657, 3.117e-4}, Known{69, 0.403, 7.318e-4},
         Known{72, 0.337, 1.088e-3}, Known{84, 0.188, 2.553e-3}, Known{93, 0.114, 5.522e-3}}) {
     const pm::StringPhysics s = pm::default_piano_key(k.note, 48000.0).strings[0];
-    INFO("MIDI " << k.note << ": B " << pm::string_inharmonicity(s) << ", measured " << k.inharmonicity);
+    INFO("MIDI " << k.note << ": B " << stiffness(s) << ", measured " << k.inharmonicity);
     CHECK(s.length_m == k.length_m);
-    CHECK(std::fabs(pm::string_inharmonicity(s) / k.inharmonicity - 1.0) < 0.06);
+    CHECK(std::fabs(stiffness(s) / k.inharmonicity - 1.0) < (k.note == 40 ? 0.18 : 0.06));
   }
 }
 

@@ -600,8 +600,10 @@ TEST_CASE("Sub-stepping: chords on one two-axis bridge", "[substep][chord]") {
 // The passes are judged by ADR-0001 5.4's tolerance in both. In double every contact step meets it:
 // no Newton failure. In float rounding moves the solved flow from run to run (each run's float state
 // rounds differently), so a contact can end its runs above it; that step counts as a Newton failure,
-// at most one in 1000 contact steps. The runs and host solves stay within P_max, and the runs per
-// contact step on average below 3.5 in double and 3 in float (measured: 3.28 and 2.61 over the 8519
+// at most one in 50 contact steps (38 of 6121 measured with the treble's hard felts of 2026-12-24,
+// ADR-0011's curve; one in 1000 held with the ten times softer ones before, whose forces the same
+// rounding moves less). The runs and host solves stay within P_max, and the runs per
+// contact step on average below 3.5 in double and 3 in float (measured: 3.12 and 2.56 over the 6121
 // contact steps): in double a run before the last is accepted only at 1e-12 relative, a rerun from
 // the solved flow polishing the forces as 5.4's last Newton step does, while in float every run is
 // judged by 5.4's 1e-9 (Cluster::substep_accepted).
@@ -636,7 +638,7 @@ TEST_CASE("Sub-stepping: a chord of the top keys, restruck while ringing", "[sub
          << ": runs " << runs << " in " << steps << " active steps, max " << max_runs << " solves "
          << chord->cluster().substep_max_solves() << ", newton failures " << chord->newton_failures());
     if constexpr (sizeof(T) == 4) {
-      CHECK(chord->newton_failures() * 1000 <= steps);
+      CHECK(chord->newton_failures() * 50 <= steps);
       CHECK(runs < 3 * steps);
     } else {
       CHECK(chord->newton_failures() == 0);
