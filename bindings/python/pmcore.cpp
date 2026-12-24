@@ -640,6 +640,18 @@ PYBIND11_MODULE(pmcore, m) {
       "two clusters take about three times as long to join). On Linux, the CPUs the calling thread may\n"
       "use");
 
+  py::class_<pm::StringPartial>(
+      m, "StringPartial",
+      "One partial of a string whose two ends are held. Its shape at the fraction x of\n"
+      "the string is sin(wave x + phase), on a wound string between its bare ends")
+      .def_readonly("freq_hz", &pm::StringPartial::freq_hz)
+      .def_readonly("decay_per_s", &pm::StringPartial::decay_per_s)
+      .def_readonly("mass_kg", &pm::StringPartial::mass_kg)
+      .def_readonly("boundary_kg", &pm::StringPartial::boundary_kg,
+                    "Its pull on the bridge's end over omega^2")
+      .def_readonly("wave", &pm::StringPartial::wave)
+      .def_readonly("phase", &pm::StringPartial::phase);
+
   py::class_<pm::StringPhysics>(m, "StringPhysics")
       .def(py::init<>())
       .def_readwrite("length_m", &pm::StringPhysics::length_m)
@@ -655,15 +667,24 @@ PYBIND11_MODULE(pmcore, m) {
       .def_readwrite("loss_bending", &pm::StringPhysics::loss_bending)
       .def_readwrite("loss_winding", &pm::StringPhysics::loss_winding)
       .def_readwrite("loss_ends_m_n", &pm::StringPhysics::loss_ends_m_n)
+      .def_readwrite("rod", &pm::StringPhysics::rod)
+      .def_readwrite("shear_pa", &pm::StringPhysics::shear_pa)
+      .def_readwrite("bare_near_m", &pm::StringPhysics::bare_near_m)
+      .def_readwrite("bare_bridge_m", &pm::StringPhysics::bare_bridge_m)
+      .def_readwrite("winding_stiffens", &pm::StringPhysics::winding_stiffens)
       .def_readwrite("max_freq_hz", &pm::StringPhysics::max_freq_hz)
       .def_readwrite("max_modes", &pm::StringPhysics::max_modes)
       .def_property_readonly("mu", &pm::string_mu)
       .def_property_readonly("f0", &pm::string_f0)
       .def_property_readonly("inharmonicity", &pm::string_inharmonicity)
+      .def_property_readonly("end_mass_kg", &pm::string_end_mass_kg)
+      .def_property_readonly("valid", &pm::string_physics_valid)
+      .def("partial", &pm::string_partial, py::arg("n"))
       .def("mode_freq", &pm::string_mode_freq, py::arg("n"))
       .def("mode_decay", &pm::string_mode_decay, py::arg("n"))
       .def("mode_count", &pm::string_mode_count, py::arg("fs"))
-      .def("tension_for_f0", &pm::string_tension_for_f0, py::arg("f0_hz"));
+      .def("tension_for_f0", &pm::string_tension_for_f0, py::arg("f0_hz"))
+      .def("tension_for_f1", &pm::string_tension_for_f1, py::arg("f1_hz"));
 
   py::class_<pm::HammerSpec>(m, "HammerSpec")
       .def(py::init<>())

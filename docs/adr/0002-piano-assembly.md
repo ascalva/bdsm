@@ -92,9 +92,11 @@ the work stops for review.
     begins at F2, not G2, and the dampers' long felts (section 10, question 3) end with the wound
     strings at E2. All strings pull with 172.9 kN; the maker says 173.7.
     Before, they were a small piano's: C3 was 1.02 m long and is 1.215 m now, and its 20th partial
-    lies 39 cents above a harmonic one, as on the recorded Steinway B, not 92. A wound string's core
-    has the Young's modulus that gives the measured stiffness, until the law for its bare ends is
-    built (ADR-0006); until then its high partials pull a little too hard on the bridge. A scene
+    lies 39 cents above a harmonic one, as on the recorded Steinway B, not 92. The copper of a wound
+    string stops 16 to 22 mm before each pin, and each key has its own share of bare core and its own
+    stiffening by the copper, both read from the same recording (ADR-0006 4.1): its partials and their
+    pull on the bridge are a rod's in three parts. The plain strings keep n f0 sqrt(1 + B n²) until
+    milestone 4. A scene
     names its piano (`assembly.model`), so that the concert grand can stand beside this one. The
     numbers of 2 to 7 were computed with the old strings; tests that repeat them keep those
     (`tests/cpp/spruce_fixture.hpp`). DESIGN.md's counts follow: 236 strings, 472 rows with one pair
@@ -910,6 +912,7 @@ of both recordings for at least 0.6 s, on the Steinway B's strings:
 | the old losses, three times everywhere | 7.6 | 11.7 | 15.9 | 10.7 | 14.9 | 24.5 |
 | the new losses, three times everywhere | 6.0 | 8.2 | 12.1 | 9.7 | 12.8 | 20.1 |
 | the new losses, half of it from C3 to B5 | 6.0 | 8.2 | 12.1 | 10.8 | 15.3 | 24.4 |
+| the same with the wound strings' bare ends (1.1) | 4.4 | 6.4 | 12.2 | 10.8 | 15.4 | 24.4 |
 
 In the top two octaves only 13 partials last that long, too few to tell the factors apart.
 

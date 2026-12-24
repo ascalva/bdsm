@@ -22,6 +22,7 @@ partial that its damper does not stop.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -29,7 +30,7 @@ import pytest
 
 import pmcore
 from pmtools.analysis import features as F
-from pmtools.analysis import t9
+from pmtools.analysis import rod, t9
 from pmtools.render.t19 import SplitMix64
 
 FS = 48000
@@ -125,15 +126,22 @@ def rigid_board(spec: Any, by: float = 1.0e8) -> None:
 
 def test_t6_every_string_is_tuned_as_its_physics_says() -> None:
     """T6 for the table: each of the 236 strings' first 20 partials within 0.5 cent of
-    n f0 sqrt(1 + B n^2), with f0, B and the detune computed here."""
+    n f0 sqrt(1 + B n^2), with f0, B and the detune computed here. The 32 wound ones are rods with
+    bare ends, which have no such formula: theirs lie the detune away from those of the string in
+    tune, which test_bare_ends.py holds against a solution by another method."""
     spec = pmcore.default_piano_spec(float(FS))
     worst = 0.0
     for i, key in enumerate(spec.keys):
         for u in range(key.key.unison):
-            f0, b = string_reference(key.key.strings[u], key.key.detune_cents[u])
+            s, detune = key.key.strings[u], key.key.detune_cents[u]
+            assert s.rod == (s.winding_mass_kg_m > 0.0)
             for polarization in (0, 1):
                 got = pmcore.piano_string(spec, 21 + i, u, polarization)["freq_hz"][:20]
-                want = F.stiff_string_partials(f0, b, len(got))
+                if s.rod:
+                    want = np.array([s.mode_freq(n) for n in range(1, len(got) + 1)])
+                    want *= 2.0 ** (detune / 1200.0)
+                else:
+                    want = F.stiff_string_partials(*string_reference(s, detune), len(got))
                 worst = max(worst, float(np.max(np.abs(F.cents(got, want)))))
     assert worst < 0.5
 
@@ -159,13 +167,18 @@ def test_t6_an_uncoupled_string_of_the_piano_sounds_its_partials(note: int, seco
     piano = pmcore.PianoD(spec)
     frames = round(seconds * FS)
     x = piano.render(frames, [(0, note_on(note, 80))], watch=note)["pickup"]
-    f0, b = string_reference(key.strings[0], 0.0)
+    s = key.strings[0]
     k = np.arange(1, min(20, pmcore.piano_string(spec, note)["modes_kept"]) + 1)
-    seen = (np.abs(np.sin(k * np.pi * key.hammer.strike_position)) > 0.05) & (
-        np.abs(np.sin(k * np.pi * key.pickup_position)) > 0.05
-    )
-    k = k[seen]
-    want = F.stiff_string_partials(f0, b, int(k[-1]))[k - 1]
+    places = np.array([key.hammer.strike_position, key.pickup_position])
+    shapes = [np.sin(p.wave * places + p.phase) for p in (s.partial(int(n)) for n in k)]
+    seen = np.min(np.abs(shapes), axis=1) > 0.05
+    if s.rod:  # A0, solved as test_bare_ends.py's reference, with the steel that this string has
+        string = next(w for w in rod.STRINGS if w.note == note)
+        string = replace(string, steel_pa=s.youngs_pa)
+        want = np.array([p.freq_hz for p in rod.partials(string, s.tension_n, most=len(k))])
+    else:
+        want = F.stiff_string_partials(*string_reference(s, 0.0), len(k))
+    want = want[seen]
     got = F.partial_frequencies(x, FS, want, t0=0.05)
     assert np.max(np.abs(F.cents(got, want))) < 0.5
 
@@ -241,14 +254,15 @@ def longest_ring(row: Any, damping: Any, top_hz: float = 4000.0) -> float:
     return float(np.log(1000.0) / -slowest)
 
 
-def spread_felt(modes: int, position: float, half: float) -> Any:
-    """A felt that resists the string at every point of its length, over the modal shapes: the mean
-    of sin(n pi u) sin(m pi u) for u within `half` of `position` (fractions of the string)."""
-    n = np.arange(1, modes + 1)
-    minus, plus = n[:, None] - n[None, :], n[:, None] + n[None, :]
+def spread_felt(wave: Any, phase: Any, position: float, half: float) -> Any:
+    """A felt that resists the string at every point of its length, over the modal shapes sin(wave_n
+    u + phase_n), n pi u where a string is alike from pin to pin: the mean of the product of any two
+    of them for u within `half` of `position` (fractions of the string)."""
+    minus, plus = wave[:, None] - wave[None, :], wave[:, None] + wave[None, :]
+    apart, both = phase[:, None] - phase[None, :], phase[:, None] + phase[None, :]
     return 0.5 * (
-        np.cos(np.pi * minus * position) * np.sinc(minus * half)
-        - np.cos(np.pi * plus * position) * np.sinc(plus * half)
+        np.cos(minus * position + apart) * np.sinc(minus * half / np.pi)
+        - np.cos(plus * position + both) * np.sinc(plus * half / np.pi)
     )
 
 
@@ -266,13 +280,18 @@ def test_no_partial_rings_on_under_its_damper() -> None:
     for note in range(21, 90):
         key = spec.keys[note - 21]
         row = pmcore.piano_string(spec, note)
-        half = 0.5 * key.damper.width_m / key.key.strings[0].length_m
-        per_mass = row["damper_full_kg_s"] / row["mass_kg"][0]
-        n = np.arange(1, len(row["freq_hz"]) + 1)
-        mean = np.sin(np.pi * n * key.damper.position) * np.sinc(n * half)
-        ring.append(longest_ring(row, per_mass * np.outer(row["damper"], row["damper"])))
-        felt.append(longest_ring(row, per_mass * spread_felt(len(n), key.damper.position, half)))
-        average.append(longest_ring(row, per_mass * np.outer(mean, mean)))
+        s = key.key.strings[0]
+        place, half = key.damper.position, 0.5 * key.damper.width_m / s.length_m
+        shapes = [s.partial(n) for n in range(1, len(row["freq_hz"]) + 1)]
+        wave, phase = np.array([[p.wave, p.phase] for p in shapes]).T
+        # Both sides of each matrix are over the root of a partial's mass.
+        full, light = row["damper_full_kg_s"], 1.0 / np.sqrt(row["mass_kg"])
+        dashpot, middle = row["damper"] * light, np.sin(wave * place + phase) * light
+        middle = middle * np.sinc(wave * half / np.pi)
+        ring.append(longest_ring(row, full * np.outer(dashpot, dashpot)))
+        spread = spread_felt(wave, phase, place, half) * np.outer(light, light)
+        felt.append(longest_ring(row, full * spread))
+        average.append(longest_ring(row, full * np.outer(middle, middle)))
     ratio = np.array(ring) / np.array(felt)
     assert max(ring) < 1.0, (21 + int(np.argmax(ring)), max(ring))
     assert ratio.min() > 0.945 and ratio.max() < 1.015, (ratio.min(), ratio.max())
@@ -325,7 +344,7 @@ def t9_run(cls: Any, velocity: int, hold: bool) -> t9.T9Run:
 @pytest.mark.parametrize("velocity", [112, 127])
 def test_t9_sympathetic_resonance(cls: Any, velocity: int) -> None:
     """T9. Held, C3's strings take up energy to 11.0 dB below C4's own (the bound: 40). Damped, they
-    hold 26.4 dB less than held, and their partial 2, C4's fundamental, 25.0 dB less (at least 20
+    hold 26.7 dB less than held, and their partial 2, C4's fundamental, 25.1 dB less (at least 20
     for both; measured on 2026-12-24). Partial 2 was asked for 30 dB until 2026-12-23, a number
     found with a damper that stops C3 in 0.1 s; the table's takes 0.26 s (ADR-0002, question 4)."""
     held_run, damped_run = t9_run(cls, velocity, True), t9_run(cls, velocity, False)

@@ -17,25 +17,26 @@
 //            builder, which reads the table).
 //
 // A string reaches the piano as numbers, not as formulas. Today those numbers come from the stiff string with
-// hinged ends (string_modes.hpp): f_n = n f0 sqrt(1 + B n^2), decays by what the wire and the air take, sines
-// at the hammer.
-// Better strings will come from elsewhere: a scaled bass string whose winding stops short of its ends, a loss
-// law fitted to recordings, mode shapes from a finite-element run. They change the table, not the builder. So
-// the table holds what a Craig-Bampton string needs to be stepped (ADR-0001 3), and the formulas are one way
-// to fill it.
+// hinged ends (string_modes.hpp): f_n = n f0 sqrt(1 + B n^2) and sines on the plain strings, a rod whose
+// winding stops short of its pins on the wound ones, decays by what the wire and the air take.
+// Better strings will come from elsewhere: a loss law fitted to recordings, mode shapes from a finite-element
+// run. They change the table, not the builder. So the table holds what a Craig-Bampton string needs to be
+// stepped (ADR-0001 3), and the formulas are one way to fill it.
 //
 // One row, for one polarization of one string (n counts the partials, from 1; row index n - 1):
 //
 //   freq_hz[n]       f_n [Hz], rising with n: the partial with the bridge end held still
 //   decay_per_s[n]   sigma_n [1/s]: the partial's amplitude falls as exp(-sigma_n t)
-//   mass_kg[n]       m_n [kg]: the modal mass its shape is normalized to (mu L / 2 for a sine of height 1)
+//   mass_kg[n]       m_n [kg]: the modal mass its shape is normalized to (mu L / 2 for a sine of height 1
+//                    from pin to pin)
 //   hammer[n]        the shape where the hammer strikes, averaged over the felt's width
 //   damper[n]        the shape under the damper's felt, its root mean square over it: what the felt takes
 //                    from the partial, also where the string only turns under it (string_modes.hpp)
 //   pickup[n]        the shape at a pickup point, for tests that listen to the string
 //   boundary_kg[n]   M_qb,n [kg]: how the mode moves the bridge end by its own inertia
 //
-//   boundary_mass_kg        M_bb [kg]      the string's inertia as its bridge end moves (mu L / 3)
+//   boundary_mass_kg        M_bb [kg]      the string's inertia as its bridge end moves (mu L / 3 of a
+//                                          string that is alike from pin to pin)
 //   boundary_stiffness_n_m  K_bb [N/m]     what holds the bridge end back (tension / L)
 //   hammer_psi, damper_psi, pickup_psi     the share of the bridge end's motion each point takes (x / L)
 //   damper_full_kg_s        c [kg/s]       the damper's coefficient with its felt at rest on the string
@@ -143,9 +144,9 @@ class PianoStringTable {
 
 /// Fill `row` (its spans of the string's length) with the stiff string of unison string `unison` of `key`,
 /// polarization `polarization` (StringKey::polarized's physics: detuned by its tension), by
-/// string_modes.hpp's closed forms: the partials and their decays, sines averaged over the hammer's felt and
-/// their root mean squares over the damper's, a point pickup, M_qb,n = mu L (-1)^(n+1) / (n pi), M_bb =
-/// mu L / 3, K_bb = T / L; and the damper's c from its table's T60 (damper_c_for_t60) times
+/// string_modes.hpp: the partials, their decays, masses and pulls on the bridge (string_partial), their
+/// shapes averaged over the hammer's felt and their root mean squares over the damper's, a point pickup, M_bb
+/// (string_end_mass_kg), K_bb = T / L; and the damper's c from its table's T60 (damper_c_for_t60) times
 /// `damper_strength`. Plan time.
 void make_piano_string(const StringKeySpec& key, int unison, int polarization, double damper_strength,
                        PianoString& row) noexcept;

@@ -532,7 +532,7 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   // chord's quick run strikes at 0 and 1,200 (335). Those are the data of that time. On 2026-12-23 the piano
   // got a stiffer board, strings that lose less, a strike point for every key and a Steinway B's strings. A
   // hammer that comes back then meets more of the last blow's motion and touches longer:
-  // 1,765 and 1,698, and 315 and 314 in the quick runs.
+  // 1,785 and 1,700, and 315 and 314 in the quick runs.
   struct Fact {
     const char* scene;
     Length length;
@@ -540,8 +540,8 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   };
   const Fact facts[] = {{"proxy_8", Length::quick, 314},         {"proxy_8_detuned", Length::quick, 315},
                         {"proxy_8_efforts", Length::quick, 315}, {"proxy_88_chord", Length::quick, 316},
-                        {"proxy_8", Length::full, 1698},         {"proxy_8_detuned", Length::full, 1765},
-                        {"proxy_88_chord", Length::full, 1765}};
+                        {"proxy_8", Length::full, 1700},         {"proxy_8_detuned", Length::full, 1785},
+                        {"proxy_88_chord", Length::full, 1785}};
   const char* size = std::getenv("PM_T21_SIZE");
   const bool all = size != nullptr && std::string_view(size) == "full";
   for (const Fact& f : facts) {
