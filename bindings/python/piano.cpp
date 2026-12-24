@@ -191,6 +191,7 @@ class PyPiano {
     d["thrown"] = b.thrown;
     d["caught"] = b.caught;
     d["cleared"] = b.cleared;
+    d["slept"] = b.slept;
     d["dissipated"] = b.dissipated;
     d["high_band"] = b.high_band;
     d["dampers"] = b.dampers;
@@ -308,10 +309,15 @@ void bind_piano_class(py::module_& m, const char* name) {
            "for a\n"
            "note without a damper")
       .def("clear", &P::clear, "Everything still at once (MIDI's all sound off)")
-      .def("reset", &P::reset, "At rest at sample 0: keys and pedals up, the books empty")
+      .def("reset", &P::reset,
+           "At rest at sample 0: keys and pedals up, the books empty; it then plays as a new piano, bit for "
+           "bit")
+      .def_property_readonly(
+          "asleep", [](const P& p) { return p.query([](const C& x) { return x.asleep(); }); },
+          "At rest and not stepped until the next note (spec.sleep): nothing it held could be heard any more")
       .def_property_readonly(
           "books", &P::books,
-          "Where the energy went [J] since the build or reset: thrown, caught and cleared always;\n"
+          "Where the energy went [J] since the build or reset: thrown, caught, cleared and slept always;\n"
           "the losses, the FDN's terms and max_step_error from audited renders only")
       .def_property_readonly("case_books",
                              [](const P& p) {
@@ -519,6 +525,9 @@ void bind_specs(py::module_& m) {
       .def_readwrite("case_gain", &pm::PianoSpec::case_gain)
       .def_readwrite("mic_gain_per_pa", &pm::PianoSpec::mic_gain_per_pa)
       .def_readwrite("output_gain", &pm::PianoSpec::output_gain)
+      .def_readwrite("sleep", &pm::PianoSpec::sleep)
+      .def_readwrite("sleep_bound_dbfs", &pm::PianoSpec::sleep_bound_dbfs)
+      .def_readwrite("sleep_hold_s", &pm::PianoSpec::sleep_hold_s)
       .def("set_highest_damped_note", &pm::set_highest_damped_note, py::arg("note"),
            "Dampers on the keys up to this MIDI note, none above; below 21: none at all")
       .def("set_board_keys", &pm::set_board_keys,

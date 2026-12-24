@@ -874,6 +874,48 @@ void Cluster<T>::substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept P
   fb.v_b = fb.v_b_now = st.vhat;
 }
 
+/// rest(): group g as prepare() leaves one that was never stepped, its constants kept: its fast cluster at
+/// rest (its rigid bodies, its strings' modes and records, its contacts' forces), its strings' held flows,
+/// slow records and sums, and what the last step left of runs, quiet spells and telemetry. The caller puts
+/// the slow records on their hosts (sync_boundaries). Real-time safe, O(N P).
+template <class T>
+void Cluster<T>::substep_rest(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  // 1. No quiet spell: nothing of it is brought up to date, since nothing of it stays.
+  g.quiet_ = g.behind_ = g.ahead_ = false;
+  g.retry_ = 0;
+  f.rest();
+  // 2. The strings: the held flows, the slow record's state, no sum formed yet, and the bank's count as seen.
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    st.vhat = st.vhat_prev = st.vrun = st.vjudged = 0.0;
+    st.slow.u_b = st.slow.v_b = st.slow.v_b_now = st.slow.R0 = st.r0_was = 0.0;
+    st.cached = st.lanes = false;
+    st.xnext = st.eacc = st.e_rel = 0.0;
+    for (double& p : st.pj) p = 0.0;
+    st.flowb0 = st.drun = st.cross = st.ddrun = st.dcross = 0.0;
+    for (double& e : st.ext) e = 0.0;
+    st.edits = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_.edits_;
+  }
+  // 3. The last step's runs, their warm starts and their telemetry.
+  for (int c = 0; c < g.n_con_; ++c) {
+    SubstepContact& sc = g.con_[c];
+    for (double& x : sc.F) x = 0.0;
+    for (double& x : sc.d) x = 0.0;
+    for (double& x : sc.xs) x = 0.0;
+    for (double& x : sc.xe) x = 0.0;
+    sc.mean_force = sc.d0 = sc.F_prev = sc.F_prev2 = sc.rate0 = 0.0;
+    sc.on_substeps = 0;
+  }
+  g.runs_ = 0;
+  g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = g.ext_ = false;
+  for (auto& row : g.warm_)
+    for (double& x : row) x = 0.0;
+  for (auto& row : g.bank_ext_)
+    for (double& x : row) x = 0.0;
+  g.bank_diss_ = g.gross_ = g.extw_ = 0.0;
+}
+
 /// The start of a host step (substep_begin), per group: a fast bank changed through its setters since
 /// the group last looked (ModalBank's edit count: set_state, clear(), a retune, prepare(); the
 /// group's own steps, its runs' free_pass and apply and its in-place maps, change no count) takes its

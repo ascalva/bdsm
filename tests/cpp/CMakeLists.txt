@@ -623,6 +623,8 @@ pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 pm_add_test(test_piano test_piano.cpp)
+# And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
+pm_add_test(test_piano_sleep test_piano_sleep.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)
 pm_add_test(test_dampers test_dampers.cpp)
 pm_add_test(test_dampers_rt test_dampers_rt.cpp)
@@ -666,6 +668,11 @@ pm_test_executable(test_t21_reference t21/test_t21_reference.cpp)
 catch_discover_tests(test_t21_reference DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 3000)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
+# A cluster set to rest (Cluster::rest()) beside one that never moved: T4's random clusters, T21's records.
+pm_test_executable(test_cluster_rest test_cluster_rest.cpp)
+catch_discover_tests(test_cluster_rest DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1200)
+target_include_directories(test_cluster_rest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_cluster_rest PRIVATE pm_rt_probe)
 # The live set (cluster_live.hpp; ADR-0003 4.4 and 7.4's "P2 on/off" and "Active lists"): a step without its
 # resting hammers against one over everything, in lockstep, on T21's library and on random scenes made for it,
 # by the serial step and as jobs; and its certificates' bound on strings shaken as hard as it allows. The
