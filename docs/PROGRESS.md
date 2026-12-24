@@ -994,7 +994,7 @@ the thread that steps, and the network and the microphones in the job's trailing
 copied. Each is the function that the serial loop calls. `pmrender`, `pmcore`, the scene format and the plug-in do not
 know of it.
 
-**Tests** (`tests/cpp/test_piano_jobs.cpp`, 12 cases). Two pianos play one dense performance (loud chord, both pedals,
+**Tests** (`tests/cpp/test_piano_jobs.cpp`, 13 cases). Two pianos play one dense performance (loud chord, both pedals,
 strikes on a hammer in flight, all sound off, a silent key) in calls of 1 to 97 samples; one has no job path and steps
 serially, the other runs through jobs. After every call their outputs, recordings, states and energy books are the same
 bits: on one thread through four executors, one of 64 participants among them, on 2 to 8 threads with every disturbance
@@ -1024,7 +1024,10 @@ at every tick), `:all` (88 keys at once), and with `--midi FOLDER` T19's two per
 `piano_whole:` leaves the board in one piece. An attack, the block with a strike and the two behind it, has its own
 rows, as a time a sample and as a share of the period. `bench/night.sh` measures them in four parts of its own.
 
-**Measured:** not yet. The measurement night is the one from 23 to 24 December (P1.5); its numbers come with P1.5's entry.
+*Asleep and awake* (with PR #53): the piano falls asleep through jobs at the sample at which it does without them, and the next
+note finds it in jobs again, with the same bits.
+
+**Measured** in the night of 23 December, on the tree of before PR #57: P1.5's entry has the numbers (PR #62 and #70).
 ### P1.5: the measurement night of 23 December 2026: the baseline re-taken, and what the job path costs and gives (ADR-0003 7.5) — on `m3/p1-5-night` (PR #62)
 
 The numbers of record for the engine as P3 and P2 leave it. The script, its tables and how it measures are the entry of PR #43
