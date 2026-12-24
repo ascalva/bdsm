@@ -570,6 +570,8 @@ plate reaches the limit with two microphones, or with four in the cheapest setti
 *A computed board.* ADR-0010's first computed grand has 3,589 modes below 10 kHz, almost a third more than today's
 table. For four threads that is about 17 µs with the handing out of work, and 20 with four microphones (estimates):
 too much, unless the shared points end at 8 kHz.
+**Note of 2026-12-24:** that first grand was replaced by one with published sizes: about 3,120 modes, 18 and 21 µs
+(ADR-0010, section 5).
 
 Two things only a quiet Mac can settle: the longest buffer, because other programs caused some of these, and whether
 the two groups keep a cluster each through an hour beside a DAW. The prototype can run for ten minutes on the
@@ -1046,6 +1048,9 @@ Single notes scatter widely around these medians: the middle 80% of those from C
 seven measured ones by a factor of 5. The quick calculation of the notes agrees with the engine's own renders within 5
 dB over the first second from C2 to C6. Where a curve is flat its times can come out too long, by up to 78%
 (`data/validate.py`).
+
+**Note of 2026-12-24:** the grand of the last row was drawn after photographs. ADR-0010 replaced it by one with
+published sizes; its numbers stand there, in section 6.
 
 Beside the two pianos that were measured note by note (`data/decays88.py`, `data/lehtonen.py`; 1 means like the real
 piano):
