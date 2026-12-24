@@ -9,8 +9,9 @@
 // SEE:       engine_processor.hpp (everything else the plug-in is); pm/engine/stub_piano.hpp;
 //            plugin/identity.cmake (the names and codes hosts know it by).
 //
-// Until the piano's assembly lands (M3 A5) the engine is StubPiano, a quiet sine per key that checks the
-// routing and gives the threads 88 keys to share; swapping it is a change of PianoEngine alone.
+// Until the plug-in takes the piano (pm/assemblies/piano.hpp; ADR-0002's step A9) the engine is StubPiano, a
+// quiet sine per key that checks the routing and gives the threads 88 keys to share; swapping it is a change
+// of PianoEngine alone.
 
 #include <string_view>
 
