@@ -2618,6 +2618,29 @@ c5b41b1 changes tests only.
   cluster type.
 - Renders: none (P3.1 adds no sound).
 
+### The dense solver's own tests, and three repairs in the analysis tools (left by documentation pass 2) — on `m3/p1-5` (PR #43)
+
+`core/include/pm/la/dense.hpp` solves the small linear systems of the engine: the bridge with its strings, rigid joints, several felt contacts at
+once. Until now only the tests of those parts held it. **`tests/cpp/test_dense.cpp`**, 7 cases:
+- *exact*: Cholesky and LU on systems multiplied out from factors of whole numbers and quarters, up to 12 unknowns: every operation is exact, so
+  the factors, the row exchanges and the solutions must come back to the last bit;
+- *random* systems up to 48 unknowns, some of them badly scaled, the Newton step's I + D B among them: the residual against the bound that
+  rounding obeys (Higham, theorems 9.4 and 10.4). Worst measured: 0.10 of the bound for Cholesky, 0.07 for LU;
+- *refusals*: Cholesky's threshold from both sides and in any unit, redundant, indefinite and zero matrices, singular ones for LU, and a NaN in
+  every place; the first of equal pivots; nothing written outside the matrix.
+
+20 mutants of the solver, made by hand, all fail it (one passed at first: a threshold taken from the first diagonal entry instead of the
+largest; the case for it is in).
+
+**The repairs**, all in tools: the spectrogram's color bar said "dB (re max)" over absolute levels, and says "level [dB]" (`test_plots.py` holds
+a sine to its level); `board_standin.py` refuses a bridge with fewer than two keys, as the C++ `validate()` does, where it raised an IndexError or
+gave NaN; `build_board` takes the high band's resistance from `high_band_resistance()`, which nothing called.
+
+**Evidence**: ctest 980 of 980, pytest 911 passed and 5 skipped (507baa3, `main` at f335858 merged in). No code of the core changes, so no benchmark.
+
+**Open**: `Modes.freq_hz` of `board_standin.py` is the undamped frequency where the engine takes it for the damped one (0.087 cent). Mending it
+changes the reference's numbers, so it waits for the full board.
+
 ### Documentation pass 2: the control layer, the parameter tables, the solver, the limiter, the SIMD layer, the plugin's state, and the analysis and FEM tools, to `docs/CODE-DOCS.md` — on `docs/older-files` (PR #39)
 
 The older files that the plan's sessions do not have in hand this week, comments only:
@@ -4605,6 +4628,40 @@ code defect's test failing on its mutants first (`notes-fix-r3.md`, `fix-r3/`):
   release, float, asan and lint jobs, all passed (the tests paragraph).
 
 Renders: none (the range form adds no sound).
+
+### P1.5: P3's measurement night, its script and tables (ADR-0003 7.5; the P1 plan, P3's "After P3") — on `m3/p1-5` (PR #43)
+
+ADR-0003 7.5 takes its numbers of record while the machine has nothing else to do. This step is the session for the engine as P3 leaves it,
+before P4 (P3's plan, question 7); the night itself waits for its date, and its numbers come into this entry with the next PR. Of P1.5's list
+it holds the part P3 needs; section 3's phase table in float beside double and the per-string board stay with P1.5. Tier: validation written
+with the code, one check. No line of the core or the pools changes.
+
+**What** (`bench/night.sh`, `bench/night_tables.py`, `bench/pm_threads/phases.hpp`, `bench/bench_board.cpp`):
+- *The session* runs unattended: every `pm_bench` entry, 5 repetitions, for `bench/baseline.json`; the two commits that P3.3 left to measure,
+  each against its parent; and the threaded runner's parts (scaling at P = 1-8, the worst blocks, the joins, the phases, the plan's estimates,
+  scaling in float), in interleaved rounds. All of it runs twice, so that a drift over the night shows between the halves. Last comes S1's
+  claiming, `scripts/measure_pools.sh claims` (P6.7's second program).
+- *Its conditions*: mains power, or it does not start; nothing else running; Spotlight on (your decision of 2026-12-20); no gate on the load,
+  which every part and every threaded run records, with the programs that made it. A run that fails is named, and the rest go on.
+- *`--dry`* takes one round of every part and says how long the night will be.
+- *The runner's new part, "phases"*: a wait policy of its own times every unit and every wait of every participant, so a sample's time comes
+  apart into each phase's work, the driver's waits and the rest. The work at one participant over that at P is e(P), ADR-0003 3.5's
+  efficiency. The probes add about 1%, and the job path is not patched: the smoke test holds its bits to the serial step's.
+- *The tables*: each number is the median of the night's rounds with their range, marked where the range is 5% or more (7.5's gate) and where
+  the halves disagree. What is missing is named at the top and stands as a dash.
+- *Three new entries for the board's plan-time work*, `BM_ModeDesigns`, `BM_BoardBankBuild` and `BM_BridgeBuild`: ADR-0005 7.1 asks its first
+  commit for them, as the "before" of the modes' anchors, and this night is the quiet machine it wants. Beside a load of 25: 12.4 and 16.6 ns
+  a mode; 0.14 and 2.4 ms for the bank, 0.14 and 2.8 ms for the bridge (227 modes to 1.5 kHz, and 3433 to 0.45 fs).
+
+**The check**, one reviewer before the night (fc87a9a): the session went on after no failure, lacked four of the second pair's 23 entries, and
+its tables gave numbers without their range, load and clock. All mended, and tried on programs that pretend and fail.
+
+**The dry run** (2026-12-23, every part ended well): one round of everything took 13 minutes beside a load of 21 to 31, from which the session's
+length is about 177 minutes, and an hour more for S1's claiming.
+
+**Open questions and what to watch:**
+- Numbers that change ADR-0003's sections 3 or 10 come to you as a question.
+- Renders: none.
 
 ### P3.6: the exit: every scene at every P under every policy, T4 and the configuration fuzz on threads, the threaded runner (ADR-0003 7.3-7.5, 9.1; P3's plan) — merged as 38d15c4 (PR #34)
 
