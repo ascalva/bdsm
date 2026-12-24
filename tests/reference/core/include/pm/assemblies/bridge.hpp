@@ -178,7 +178,8 @@ struct HighBandRules {
   /// m_c = R / omega_w(f_m): the discrete element stays resistive (R Re Y_E >= 0.5) up to
   /// about f_m [Hz]. Capped at 0.45 fs (below 35.6 kHz sample rates).
   double mass_sizing_hz = 16000.0;
-  /// Multiplies every default R (and with it k_c and m_c): 1 is R_v = 4M/n.
+  /// Multiplies every default R (and with it k_c and m_c): 1 is R_v = 4M/n, the smooth plate's. The piano on
+  /// its simplified board has kStandinHighBandScale (board_standin.hpp).
   double resistance_scale = 1.0;
 };
 
