@@ -6,19 +6,20 @@
 //            up. push() on the audio thread, sync_self() on each worker, reclaim() on the message thread.
 //            OsGroupTraits, libdispatch's calls behind it; the concept GroupTraits, which they, the plugin's
 //            JUCE traits (the P6 plan's P6.5) and the tests' fakes meet; RingCounts, what it reports.
-// INVARIANT: the audio thread keeps a reference (a retain, no heap) and never drops one, so it never frees
-//            a workgroup; a slot is released on the message thread only, once another has taken its place
-//            and no worker is in it or between reading the ring and joining; so a worker never joins or
-//            leaves a workgroup whose reference the ring has dropped, and its leave never frees one; a slot
-//            nobody joined never waits for a parked worker; a worker leaves with its own token, on its own
-//            thread; the current workgroup delivered again changes nothing; with no free slot, or more than
-//            kMaxChanges changes in a second, the ring gives up until reopen(): the workers are asked back
-//            into the private interval, and what is delivered meanwhile is dropped.
+// INVARIANT: the audio thread keeps a reference (a retain, no heap once reopen() has run) and never drops
+//            one, so it never frees a workgroup; a slot is released on the message thread only, once another
+//            has taken its place and no worker is in it or between reading the ring and joining; so a worker
+//            never joins or leaves a workgroup whose reference the ring has dropped, and its leave never
+//            frees one; a slot nobody joined never waits for a parked worker; a worker leaves with its own
+//            token, on its own thread; the current workgroup delivered again changes nothing; with no free
+//            slot, or more than kMaxChanges changes in a second, the ring gives up until reopen(): the
+//            workers are asked back into the private interval, and what is delivered meanwhile is dropped.
 // ENFORCED:  test: test_workgroups.cpp's "workgroup ring: ..." and "membership: ..." cases, on fake traits
 //            that record every call with its thread (no release on the audio thread or a worker; no join or
 //            leave of a released workgroup; slots that parked workers never joined reclaimed; the ring full,
 //            and hurried) and on real workgroups with workers running jobs while the "device" changes, with
-//            the ring's reference the last one among them; its stress case under ThreadSanitizer, on a Mac
+//            the ring's reference the last one among them; the first reference's calls of the heap counted,
+//            with and without a prepare; its stress case under ThreadSanitizer, on a Mac
 //            (scripts/ci_local.sh tsan: CI's ThreadSanitizer job is Linux's, which has no workgroups); the
 //            mutants W12 (a slot reclaimed while a worker is in it) and W15 (the audio thread releasing the
 //            workgroup it replaces), checked patches of this file (scripts/mutants) that those cases must
@@ -52,10 +53,17 @@
 //   each worker      sync_self(w, f)   if the word has moved: announce, read it, let f leave the old
 //                                      workgroup and join the new one, take the announcement back
 //   message thread   reclaim()         releases each retired slot that no worker is in or may be joining
-//   message thread   reopen()          at a prepare: a ring that gave up takes workgroups again
+//   message thread   reopen()          at a prepare: a ring that gave up takes workgroups again; and the
+//                                      first reference's work done here (below)
 //
 // A slot's life: free, live (the word names it), retired (another took its place), free again. The audio
 // thread moves it along the first two arrows, the message thread along the last.
+//
+// The first reference. A retain is a message to an Objective-C object, and the first message that a class
+// gets makes the runtime allocate the class's method cache, under a lock: one call of the heap, 0.5 us, on
+// the audio thread if nobody sent one before. libdispatch has a class for each kind of workgroup. So at
+// every prepare the message thread makes one of each, retains it and lets it go: reopen() calls the traits'
+// warm().
 //
 // The word. One 64-bit atomic, (generation << 8) | code: the code says what the workers should be in (0 the
 // private interval, 1 .. kSlots that slot), and the generation counts the changes, so that a worker which
@@ -114,6 +122,7 @@
 // Not here: what a worker does between leaving and joining, and the driver of the private interval
 // (membership.hpp); who calls push() and reclaim(), and how often (P6.5).
 
+#include <AudioToolbox/AudioWorkInterval.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -185,6 +194,25 @@ struct OsGroupTraits {
   static void clear(Stored& slot) noexcept {
     if (slot != nullptr) os_release(slot);
     slot = nullptr;
+  }
+
+  /// At a prepare, on the message thread: a workgroup of each of libdispatch's kinds (an interval, a parallel
+  /// one, one made from another) is made, retained and let go, so that store()'s retain finds the class's
+  /// method cache made (the overview's first reference). At every prepare, since code that a program loads
+  /// can empty the caches: a few microseconds, but for the process's first interval, which the private one
+  /// would cost otherwise (work_interval.hpp).
+  static void warm() noexcept {
+    const os_workgroup_interval_t interval =
+        AudioWorkIntervalCreate("pm warm", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+    const std::array<os_workgroup_t, 3> kinds{
+        interval, os_workgroup_parallel_create("pm warm", nullptr),
+        interval == nullptr ? nullptr : os_workgroup_create_with_workgroup("pm warm", interval)};
+    for (const os_workgroup_t g : kinds) {
+      if (g == nullptr) continue;
+      os_retain(g);
+      os_release(g);
+      os_release(g);
+    }
   }
 };
 static_assert(GroupTraits<OsGroupTraits>);
@@ -399,7 +427,9 @@ class WorkgroupRing {
 
   /// A ring that gave up takes workgroups again, from "none delivered", which its word has said since; one
   /// that did not keeps its current workgroup (the overview: across prepares). At a prepare: no push runs.
+  /// Traits that have a warm() get it called, so that the next push() takes nothing from the heap.
   void reopen() noexcept {
+    if constexpr (requires { Traits::warm(); }) Traits::warm();
     if (out() == RingOut::no) return;
     out_.store(RingOut::no, std::memory_order_relaxed);
     timed_ = 0;
