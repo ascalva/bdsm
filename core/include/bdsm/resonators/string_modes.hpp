@@ -146,7 +146,8 @@
 // StringKey, BridgeKey, KeyChord and the piano). A damper takes energy, and it takes some wherever the string
 // moves under it, also where a partial has a node there and only turns the string about it, one side up and
 // one side down, so that the average is zero: its weights are the root mean square of each shape over the
-// span (span_rms_weight, set_loss_span_port: configure_damper). And a loss coupled through a port moves each
+// span (span_rms_weight, set_loss_span_port: configure_damper), or by two points that share it, the average
+// and what it leaves (set_loss_span_pair). And a loss coupled through a port moves each
 // partial's pole as if its loss were scaled by 1 / (1 + (T Omega_n / 2)^2), Omega_n the mode's mapped
 // frequency (mode_design.hpp), which the pole-matched modes undo for their own loss and nothing undoes for
 // the port's: warp_compensate_port scales the port's weights by the square root of the inverse, so that every
@@ -503,7 +504,22 @@ inline double span_rms_weight(int n, double x, double h) noexcept {
   return span_rms_weight(n * std::numbers::pi, 0.0, x, h);
 }
 
-/// The partials whose weight at a felt changes its sign against span_rms_weight's (span_rms_signs).
+/// What the average leaves of that root mean square: sqrt(<phi^2> - <phi>^2) over the span, 0 for h = 0. With
+/// the sign of the shape's turning about the span's middle, the mean of phi (u - x): for a low partial, which
+/// is a straight line under the felt, this is that turning itself, a cos(a x + phi) h / sqrt 3.
+///
+/// A felt's loss, c times the mean of the squared speed over its length, is then for one partial c times the
+/// sum of the two squares, that of its average and that of this. Test: "a felt's two points: ...".
+inline double span_rest_weight(double wave, double phase, double x, double h) noexcept {
+  if (!(h > 0.0)) return 0.0;
+  const double mean = span_averaged_weight(wave, phase, x, h);
+  const double rms = span_rms_weight(wave, phase, x, h);
+  const double turning = std::cos(wave * x + phase) * (std::sin(wave * h) - wave * h * std::cos(wave * h));
+  return std::copysign(std::sqrt(std::fmax((rms - mean) * (rms + mean), 0.0)), turning);
+}
+
+/// The partials whose weight at a felt changes its sign against span_rms_weight's (span_rms_signs), or
+/// against span_rest_weight's (span_rest_signs).
 struct SpanSigns {
   static constexpr int kMax = 8;  ///< no more are ever changed; the piano's felts need 2
   int partial[kMax] = {};         ///< their numbers, from 1
@@ -538,6 +554,10 @@ struct SpanSigns {
 /// The signs are chosen at 48 kHz, whatever rate the string will be stepped at, so that a string's row of
 /// numbers does not depend on the rate; at 44.1 to 96 kHz they serve as well. Plan time.
 SpanSigns span_rms_signs(const StringPhysics& s, double position, double h) noexcept;
+/// The same choice for what the average leaves (span_rest_weight): a partial's sign is free where its turning
+/// under the felt is below half of its weight there, and the lever that the sum G is held against is the
+/// turning's own, h / sqrt 3 in place of x.
+SpanSigns span_rest_signs(const StringPhysics& s, double position, double h) noexcept;
 
 /// The refusals set_span_port and set_loss_span_port share, and h, half the felt's length as a fraction of L:
 /// invalid_argument for a bad port, a position or width that is not finite, a negative width (each bound
@@ -599,6 +619,36 @@ Status set_loss_span_port(CBString<T>& str, const StringPhysics& s, int port, do
   }
   str.set_psi(port, position);
   return str.prepare();
+}
+
+/// The weights and psi of a damper's felt felt at two points, on interior ports `port` and `port` + 1: the
+/// first moves as the string does on the average over the span (span_averaged_weight, psi = position), the
+/// second as what the average leaves (span_rest_weight with span_rest_signs' signs, psi = h / sqrt 3). The
+/// same refusals as set_loss_span_port's, for either port. Nothing is prepared: scale the weights
+/// (warp_compensate_port), make the two ports a pair (CBString::set_dashpot_port) and call prepare(), which
+/// may turn them.
+///
+/// Why two. A felt resists the string at every point of its length, so it takes from two partials moving
+/// together more, or less, than from each alone, by the mean of the product of their shapes. One dashpot has
+/// the right loss for each partial alone and the largest possible for every two: it holds the string in one
+/// pattern and lets all others go. Two points have the mean of the product right wherever the shapes are
+/// straight lines under the felt, which they are for the partials that one hears a damper miss. Plan time.
+template <class T>
+Status set_loss_span_pair(CBString<T>& str, const StringPhysics& s, int port, double position,
+                          double width_m) noexcept {
+  double h = 0.0;
+  if (const Status st = span_half(str, s, port, position, width_m, h); st != Status::ok) return st;
+  if (port + 1 >= str.interior_ports()) return Status::invalid_argument;
+  const SpanSigns signs = span_rest_signs(s, position, h);
+  ModalBank<T>& bank = str.bank();
+  for (int k = 0; k < bank.modes(); ++k) {
+    const StringPartial p = string_partial(s, k + 1);
+    bank.set_weight(port, k, span_averaged_weight(p.wave, p.phase, position, h));
+    bank.set_weight(port + 1, k, signs.of(k + 1) * span_rest_weight(p.wave, p.phase, position, h));
+  }
+  str.set_psi(port, position);
+  str.set_psi(port + 1, h / std::numbers::sqrt3);
+  return Status::ok;
 }
 
 /// Scale the weights of a loss element's port (a dashpot: CBString's) for the trapezoidal rule:
