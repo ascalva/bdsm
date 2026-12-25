@@ -1,11 +1,11 @@
 // -- Tests / the piano on the full board: every string at a place of its own on the bridge ------------------
-// OBJECT:    the tests of what the piano does with a full board (pm::FullBoard): where each string stands,
+// OBJECT:    the tests of what the piano does with a full board (bdsm::FullBoard): where each string stands,
 //            which board and microphones it is heard through, what it refuses.
 // INVARIANT: a place decides nothing but the weights with which a string meets the board's modes. So a full
 //            board whose places have their segments' weights is the simple board again, and the piano on it
 //            plays the same.
 // ENFORCED:  by construction (each case names its comparison and where its tolerance comes from).
-// SEE:       pm/assemblies/piano.hpp ("Two boards", place_of, Ground); test_piano.cpp (the piano on its own
+// SEE:       bdsm/assemblies/piano.hpp ("Two boards", place_of, Ground); test_piano.cpp (the piano on its own
 //            board); test_full_board.cpp and test_treble_gate.cpp (the full board, and one string on it);
 //            test_wide_board.cpp (a cluster with a place for each string).
 //
@@ -26,15 +26,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/full_board.hpp"
-#include "pm/assemblies/piano.hpp"
-#include "pm/assemblies/piano_spec.hpp"
-#include "pm/assemblies/piano_strings.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/sync.hpp"
-#include "pm/tables/mode_table.hpp"
+#include "bdsm/assemblies/full_board.hpp"
+#include "bdsm/assemblies/piano.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/assemblies/piano_strings.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/sync.hpp"
+#include "bdsm/tables/mode_table.hpp"
 
 #include "job_fixture.hpp"
 #include "made_piano_board.hpp"
@@ -43,46 +43,46 @@
 
 namespace {
 
-using pm::Status;
-using pmtest::Known;
-using Piano = pm::Piano<double>;
+using bdsm::Status;
+using bdsmtest::Known;
+using Piano = bdsm::Piano<double>;
 constexpr double kFs = 48000.0;
-constexpr int kLow = pm::PianoSpec::kLowestNote;
+constexpr int kLow = bdsm::PianoSpec::kLowestNote;
 
 /// A piano with the notes given (all 88 for none), without what a full board stands in for.
-std::unique_ptr<pm::PianoSpec> bare_piano(const std::vector<int>& notes) {
-  auto s = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
+std::unique_ptr<bdsm::PianoSpec> bare_piano(const std::vector<int>& notes) {
+  auto s = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
   s->high_band = s->fdn = false;
-  for (int k = 0; k < pm::PianoSpec::kKeys; ++k)
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
     s->keys[k].present = notes.empty() || std::find(notes.begin(), notes.end(), kLow + k) != notes.end();
   return s;
 }
 
 /// A piano with everything it stands on: the spec's own board, or the full board of a table.
 struct Rig {
-  std::unique_ptr<pm::HeapArena> strings_arena, board_arena, arena;
-  pm::PianoStringTable strings;
+  std::unique_ptr<bdsm::HeapArena> strings_arena, board_arena, arena;
+  bdsm::PianoStringTable strings;
   std::vector<std::byte> file;
-  pm::ModeTable table;
-  std::unique_ptr<pm::FullBoard> board;
+  bdsm::ModeTable table;
+  std::unique_ptr<bdsm::FullBoard> board;
   std::unique_ptr<Piano> piano = std::make_unique<Piano>();
 
-  void own_strings(const pm::PianoSpec& s) {
-    strings_arena = std::make_unique<pm::HeapArena>(pm::PianoStringTable::required_bytes(s));
-    REQUIRE(pm::make_piano_strings(s, *strings_arena, strings) == Status::ok);
+  void own_strings(const bdsm::PianoSpec& s) {
+    strings_arena = std::make_unique<bdsm::HeapArena>(bdsm::PianoStringTable::required_bytes(s));
+    REQUIRE(bdsm::make_piano_strings(s, *strings_arena, strings) == Status::ok);
   }
-  explicit Rig(const pm::PianoSpec& s) {
+  explicit Rig(const bdsm::PianoSpec& s) {
     own_strings(s);
-    arena = std::make_unique<pm::HeapArena>(Piano::required_bytes(s, strings));
+    arena = std::make_unique<bdsm::HeapArena>(Piano::required_bytes(s, strings));
     REQUIRE(piano->init(*arena, s, strings) == Status::ok);
   }
-  Rig(const pm::PianoSpec& s, const pmtest::MadeTable& t) : file(t.file()) {
+  Rig(const bdsm::PianoSpec& s, const bdsmtest::MadeTable& t) : file(t.file()) {
     own_strings(s);
     REQUIRE(table.open(file) == Status::ok);
-    board_arena = std::make_unique<pm::HeapArena>(pm::FullBoard::required_bytes(table, s.fs));
-    board = std::make_unique<pm::FullBoard>();
+    board_arena = std::make_unique<bdsm::HeapArena>(bdsm::FullBoard::required_bytes(table, s.fs));
+    board = std::make_unique<bdsm::FullBoard>();
     REQUIRE(board->init(*board_arena, table, s.fs) == Status::ok);
-    arena = std::make_unique<pm::HeapArena>(Piano::required_bytes(s, strings, *board));
+    arena = std::make_unique<bdsm::HeapArena>(Piano::required_bytes(s, strings, *board));
     REQUIRE(piano->init(*arena, s, strings, *board) == Status::ok);
     // Nothing of the board is needed any more, nor of its table.
     board.reset();
@@ -93,9 +93,9 @@ struct Rig {
   /// Some bars of music in `n` samples: a chord with the pedal, una corda, a repeated note, dampers that
   /// fall. Both channels, one after the other.
   std::vector<double> play(int n, const std::vector<int>& notes) const {
-    std::vector<pm::TimedMidi> e;
+    std::vector<bdsm::TimedMidi> e;
     const auto send = [&](int at, int status, int a, int b) {
-      pm::TimedMidi m;
+      bdsm::TimedMidi m;
       m.offset = at;
       m.size = 3;
       m.bytes[0] = static_cast<std::uint8_t>(status);
@@ -111,7 +111,7 @@ struct Rig {
     for (const int note : notes) send(n / 2, 0x80, note, 64);
     send(3 * n / 4, 0xB0, 64, 0);
     std::vector<double> out(2 * static_cast<std::size_t>(n)), error(static_cast<std::size_t>(n));
-    pm::PianoTelemetry tel;
+    bdsm::PianoTelemetry tel;
     tel.board[0] = out.data();
     tel.board[1] = out.data() + n;
     tel.balance_error = error.data();
@@ -153,13 +153,13 @@ TEST_CASE("full board piano: places with their segments' weights play as the seg
           "[piano][full_board]") {
   const std::vector<int> notes{21, 33, 45, 52, 57, 60, 64, 72, 81, 90, 96, 103, 108};
   const auto spec = bare_piano({});
-  pm::HeapArena simple_arena(pm::StandinBoard::required_bytes(spec->board));
-  pm::StandinBoard simple;
+  bdsm::HeapArena simple_arena(bdsm::StandinBoard::required_bytes(spec->board));
+  bdsm::StandinBoard simple;
   REQUIRE(simple.init(simple_arena, spec->board) == Status::ok);
-  const pm::BoardDescription d = simple.description();
+  const bdsm::BoardDescription d = simple.description();
 
   Known b;
-  pmtest::every_string(b);
+  bdsmtest::every_string(b);
   const std::size_t S = b.strings(), N = static_cast<std::size_t>(d.modes);
   b.weight.assign(2 * S, std::vector<double>(N));
   b.mic_accel.assign(static_cast<std::size_t>(d.mics), std::vector<double>(N));
@@ -169,13 +169,13 @@ TEST_CASE("full board piano: places with their segments' weights play as the seg
     b.freq_hz.push_back(std::hypot(d.freq_hz[n], d.decay_per_s[n] / (2.0 * std::numbers::pi)));  // no loss
     b.decay_per_s.push_back(d.decay_per_s[n]);
     b.mass_kg.push_back(d.mass_kg[n]);
-    pm::ModeCoeffs k;
-    REQUIRE(pm::design_resonant_mode(d.freq_hz[n], d.decay_per_s[n], d.mass_kg[n], kFs, k) == Status::ok);
+    bdsm::ModeCoeffs k;
+    REQUIRE(bdsm::design_resonant_mode(d.freq_hz[n], d.decay_per_s[n], d.mass_kg[n], kFs, k) == Status::ok);
     const double g = std::sqrt(1.0 + 0.25 * k.stiffness / (k.mass * kFs * kFs));
     const double x = std::numbers::pi * d.freq_hz[n] / kFs;
     std::vector<double> row(2 * S);  // the weights as the engine will have them
     for (std::size_t s = 0; s < S; ++s) {
-      const auto seg = static_cast<std::size_t>(pm::board_segment_of_note(d, b.note[s]));
+      const auto seg = static_cast<std::size_t>(bdsm::board_segment_of_note(d, b.note[s]));
       row[s] = d.w_vertical[seg * N + n];
       row[S + s] = d.w_horizontal[seg * N + n];
     }
@@ -188,13 +188,13 @@ TEST_CASE("full board piano: places with their segments' weights play as the seg
       b.mic_vel[j][n] = d.mic_vel[j * N + n] / g;
     }
   }
-  pmtest::MadeTable t = b.table();
+  bdsmtest::MadeTable t = b.table();
   t.numbers("port.compliance", 2 * S, 2 * S, held);
 
   const Rig on_segments(*spec), on_places(*spec, t);
   CHECK(on_segments.piano->cluster().host_ports() == 32);
   CHECK(on_places.piano->cluster().host_ports() == 2 * static_cast<int>(S));
-  for (int k = 0; k < pm::PianoSpec::kKeys; ++k)
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
     for (int i = 0; i < spec->keys[k].key.unison; ++i)
       CHECK(b.note[static_cast<std::size_t>(on_places.piano->segment(k, i))] == kLow + k);
 #ifdef NDEBUG
@@ -217,19 +217,19 @@ TEST_CASE("full board piano: places with their segments' weights play as the seg
 TEST_CASE("full board piano: its energy, and its own microphones", "[piano][full_board][energy]") {
   const std::vector<int> notes{28, 47, 60, 76, 95};
   const auto spec = bare_piano(notes);
-  pmtest::MadeTable t = pmtest::some_piano_board(60).table();
+  bdsmtest::MadeTable t = bdsmtest::some_piano_board(60).table();
   t.numbers("mic.place_m", 2, 3, {0.35, -0.40, 2.5, -1.0, 0.5, 1.5});
   const Rig r(*spec, t);
   CHECK(r.piano->cluster().host_ports() == 2 * (1 + 3 + 3 + 3 + 3));
   CHECK_FALSE(r.piano->standin().ready());
   const std::vector<double> out = r.play(3000, notes);
   CHECK(off_by(std::vector<double>(out.size(), 0.0), out) == 1.0);  // something is heard
-  const pm::PianoBooks& books = r.piano->books();
+  const bdsm::PianoBooks& books = r.piano->books();
   CHECK(std::fabs(r.piano->energy() - books.expected_energy()) < 1e-11 * books.turnover());
 
   const Rig simple(*spec);  // the first microphone stands where the simple board's does
   CHECK(r.piano->case_delay(0) == simple.piano->case_delay(0));
-  const pm::CaseBankSpec& c = spec->case_spec.bank;
+  const bdsm::CaseBankSpec& c = spec->case_spec.bank;
   const double far = std::hypot(-1.0 - c.centre_dx_m, 0.5 - c.centre_dy_m, 1.5 - c.centre_z_m);
   const double late = (far - std::hypot(-1.0, 0.5, 1.5)) / c.sound_speed_m_s * kFs;
   CHECK(r.piano->case_delay(1) == static_cast<int>(std::fmax(std::floor(late + 0.5), 0.0)));
@@ -243,15 +243,15 @@ TEST_CASE("full board piano: through jobs, the serial piano's bits", "[piano][fu
   constexpr int kSamples = 2000;
   const std::vector<int> notes{28, 47, 60, 76, 95};
   const auto serial = bare_piano(notes);
-  const pmtest::MadeTable t = pmtest::some_piano_board(60).table();
+  const bdsmtest::MadeTable t = bdsmtest::some_piano_board(60).table();
   const std::vector<double> want = Rig(*serial, t).play(kSamples, notes);
-  for (const pm::BoardRanges ranges : {pm::BoardRanges{}, pm::BoardRanges{4, 3}}) {
-    auto spec = std::make_unique<pm::PianoSpec>(*serial);
+  for (const bdsm::BoardRanges ranges : {bdsm::BoardRanges{}, bdsm::BoardRanges{4, 3}}) {
+    auto spec = std::make_unique<bdsm::PianoSpec>(*serial);
     spec->max_participants = 4;
     spec->board_ranges = ranges;
-    pmtest::job::LoneExecutor lone(4);
+    bdsmtest::job::LoneExecutor lone(4);
     const Rig r(*spec, t);
-    REQUIRE(r.piano->bind_executor<pm::rt::SpinWait>(lone) == Status::ok);
+    REQUIRE(r.piano->bind_executor<bdsm::rt::SpinWait>(lone) == Status::ok);
     REQUIRE(lone.begin_block(1, 4) == Status::ok);
     const std::vector<double> got = r.play(kSamples, notes);
     lone.end_block();
@@ -265,46 +265,47 @@ TEST_CASE("full board piano: through jobs, the serial piano's bits", "[piano][fu
 // wrong at a time; then the piano built on its own board, on the full one, and on its own again.
 TEST_CASE("full board piano: what it refuses", "[piano][full_board]") {
   const auto good = bare_piano({60, 72});
-  const Known known = pmtest::some_piano_board(12);
+  const Known known = bdsmtest::some_piano_board(12);
   const std::vector<std::byte> file = known.table().file();
-  pm::ModeTable table;
+  bdsm::ModeTable table;
   REQUIRE(table.open(file) == Status::ok);
-  const auto make = [&](const pm::ModeTable& t, double fs, std::unique_ptr<pm::HeapArena>& at) {
-    at = std::make_unique<pm::HeapArena>(pm::FullBoard::required_bytes(t, fs));
-    auto b = std::make_unique<pm::FullBoard>();
+  const auto make = [&](const bdsm::ModeTable& t, double fs, std::unique_ptr<bdsm::HeapArena>& at) {
+    at = std::make_unique<bdsm::HeapArena>(bdsm::FullBoard::required_bytes(t, fs));
+    auto b = std::make_unique<bdsm::FullBoard>();
     REQUIRE(b->init(*at, t, fs) == Status::ok);
     return b;
   };
-  std::unique_ptr<pm::HeapArena> a0, a1, a2, a3;
+  std::unique_ptr<bdsm::HeapArena> a0, a1, a2, a3;
   const auto board = make(table, kFs, a0);
   int key = 7;
   CHECK(Piano::invalid_field(*good, *board, &key) == nullptr);
   CHECK(key == -1);
 
   // Refused by that name, for the key `at` of the piano (-1: for no key).
-  const auto refused = [&](const pm::PianoSpec& s, const pm::FullBoard& b, const char* name, int at = -1) {
+  const auto refused = [&](const bdsm::PianoSpec& s, const bdsm::FullBoard& b, const char* name,
+                           int at = -1) {
     key = 7;
     const char* const f = Piano::invalid_field(s, b, &key);
     REQUIRE(f != nullptr);
     CHECK(std::string(f) == name);
     CHECK(key == at);
-    pm::PianoStringTable strings;
-    pm::HeapArena strings_arena(pm::PianoStringTable::required_bytes(*good));
-    REQUIRE(pm::make_piano_strings(*good, strings_arena, strings) == Status::ok);
+    bdsm::PianoStringTable strings;
+    bdsm::HeapArena strings_arena(bdsm::PianoStringTable::required_bytes(*good));
+    REQUIRE(bdsm::make_piano_strings(*good, strings_arena, strings) == Status::ok);
     CHECK(Piano::required_bytes(s, strings, b) == 0);
-    pm::HeapArena arena(64);
+    bdsm::HeapArena arena(64);
     auto p = std::make_unique<Piano>();
     CHECK(p->init(arena, s, strings, b) == Status::invalid_argument);
     CHECK_FALSE(p->ready());
     CHECK(arena.used() == 0);
   };
-  refused(*good, pm::FullBoard(), "board");
+  refused(*good, bdsm::FullBoard(), "board");
   refused(*good, *make(table, 44100.0, a1), "board");  // made for another sample rate
   const auto stale = make(table, kFs, a3);             // ready once, but its last init() failed
-  pm::HeapArena too_small(64);
+  bdsm::HeapArena too_small(64);
   REQUIRE(stale->init(too_small, table, kFs) == Status::out_of_memory);
   refused(*good, *stale, "board");
-  auto s = std::make_unique<pm::PianoSpec>(*good);
+  auto s = std::make_unique<bdsm::PianoSpec>(*good);
   s->high_band = true;
   refused(*s, *board, "high_band");
   *s = *good;
@@ -320,7 +321,7 @@ TEST_CASE("full board piano: what it refuses", "[piano][full_board]") {
   two.weight.erase(two.weight.begin() + static_cast<std::ptrdiff_t>(known.strings()) + third);
   two.weight.erase(two.weight.begin() + third);
   const std::vector<std::byte> two_file = two.table().file();
-  pm::ModeTable two_table;
+  bdsm::ModeTable two_table;
   REQUIRE(two_table.open(two_file) == Status::ok);
   refused(*good, *make(two_table, kFs, a2), "segment", 72 - kLow);
 
@@ -328,7 +329,7 @@ TEST_CASE("full board piano: what it refuses", "[piano][full_board]") {
   const std::vector<int> notes{60, 72};
   Rig r(*good);
   const std::vector<double> first = r.play(600, notes);
-  pm::HeapArena full_arena(Piano::required_bytes(*good, r.strings, *board));
+  bdsm::HeapArena full_arena(Piano::required_bytes(*good, r.strings, *board));
   REQUIRE(r.piano->init(full_arena, *good, r.strings, *board) == Status::ok);
   CHECK_FALSE(r.piano->standin().ready());
   CHECK(off_by(r.play(600, notes), first) > 0.01);

@@ -1,5 +1,5 @@
 #pragma once
-// -- Bench / pm_threads: what the participants run ----------------------------------------------------------
+// -- Bench / bdsm_threads: what the participants run --------------------------------------------------------
 // OBJECT:    the runner's loads: a scene of T21's library (tests/cpp/t21/scenes.hpp) stepped in jobs of one
 //            control period, as an engine's block steps it, with the notes and the pedal of its schedule and
 //            the work after each sample in the job's hooks; a job of two clusters, a wired key beside a
@@ -11,10 +11,10 @@
 //            cluster, or as several where a performance from a file has a message between two ticks; the
 //            schedule repeats for as long as the run lasts, a scene's events moved to the tick before them; a
 //            refused job ends the run (job() returns false).
-// ENFORCED:  test: ctest's pm_threads_smoke steps a load of each kind; review.
+// ENFORCED:  test: ctest's bdsm_threads_smoke steps a load of each kind; review.
 // SEE:       main.cpp (which loads each measurement runs); t21/scene.hpp (a scene's seams for the job path);
 //            t21/candidates.hpp (JobStepper, which holds the same jobs against the serial step);
-//            pm/assemblies/piano.hpp (the piano's job path); pm/junctions/{cluster_job.hpp,
+//            bdsm/assemblies/piano.hpp (the piano's job path); bdsm/junctions/{cluster_job.hpp,
 //            multi_cluster_job.hpp}; ADR-0003 3.1 (the scenes).
 //
 // The strings' order. A host row is one unit of the job, and its strings are cheap to run together only where
@@ -53,25 +53,25 @@
 #include <utility>
 #include <vector>
 
-#include "pm/assemblies/assembly_process.hpp"
-#include "pm/assemblies/piano.hpp"
-#include "pm/assemblies/piano_spec.hpp"
-#include "pm/config.hpp"
-#include "pm/control/midi.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/multi_cluster_job.hpp"
-#include "pm/junctions/substep.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
+#include "bdsm/assemblies/assembly_process.hpp"
+#include "bdsm/assemblies/piano.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/control/midi.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/multi_cluster_job.hpp"
+#include "bdsm/junctions/substep.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
 
-#include "pm_threads/midi_file.hpp"
-#include "pm_threads/phases.hpp"
+#include "bdsm_threads/midi_file.hpp"
+#include "bdsm_threads/phases.hpp"
 #include "t21/scene.hpp"
 #include "t21/scenes.hpp"
 
-namespace pmbench {
+namespace bdsmbench {
 
 /// The wait policy of a run's jobs: the real-time pool's (TimedSpin), or the same with every unit and wait
 /// timed (PhaseProbe, phases.hpp).
@@ -101,7 +101,7 @@ class Load {
   virtual ~Load() = default;
   /// Every job from now on on `executor`, under `watch`'s policy; null: the serial step, no job. The executor
   /// before is quiesced and let go. False where the binding was refused. Off the audio thread.
-  [[nodiscard]] virtual bool bind(pm::rt::Executor* executor, Watch watch = Watch::plain) = 0;
+  [[nodiscard]] virtual bool bind(bdsm::rt::Executor* executor, Watch watch = Watch::plain) = 0;
   /// The schedule's events that fall in the next 32 samples, applied, or given to job() to apply (the
   /// piano's: MIDI goes in with the samples); whether a key was struck.
   virtual bool events() = 0;
@@ -115,11 +115,11 @@ namespace load_detail {
 
 /// The events of `scene` a load keeps, in order (the file comment).
 template <class T>
-[[nodiscard]] std::vector<pm::t21::Event> played(const pm::t21::Scene<T>& scene) {
-  std::vector<pm::t21::Event> out;
-  for (const pm::t21::Event& e : scene.events())
-    if (e.kind == pm::t21::EventKind::strike || e.kind == pm::t21::EventKind::damper ||
-        e.kind == pm::t21::EventKind::damper_lift || e.kind == pm::t21::EventKind::pedal)
+[[nodiscard]] std::vector<bdsm::t21::Event> played(const bdsm::t21::Scene<T>& scene) {
+  std::vector<bdsm::t21::Event> out;
+  for (const bdsm::t21::Event& e : scene.events())
+    if (e.kind == bdsm::t21::EventKind::strike || e.kind == bdsm::t21::EventKind::damper ||
+        e.kind == bdsm::t21::EventKind::damper_lift || e.kind == bdsm::t21::EventKind::pedal)
       out.push_back(e);
   return out;
 }
@@ -127,13 +127,13 @@ template <class T>
 /// The contacts of host cluster c that pushed a string at its last sample, its sub-stepped groups' included
 /// (a group's: in contact in one of the sample's sub-steps), as T21's census counts them.
 template <class T>
-[[nodiscard]] int live_contacts(const pm::Cluster<T>& c) noexcept {
+[[nodiscard]] int live_contacts(const bdsm::Cluster<T>& c) noexcept {
   int n = 0;
   for (int k = 0; k < c.contacts(); ++k) n += c.contact_state(k).force > 0.0 ? 1 : 0;
   for (int g = 0; g < c.substep_groups(); ++g) {
-    const pm::SubstepGroup<T>& group = c.substep_group(g);
+    const bdsm::SubstepGroup<T>& group = c.substep_group(g);
     const int nc = group.fast() != nullptr ? group.fast()->contacts() : 0;
-    for (int k = 0; k < nc && k < pm::SubstepGroup<T>::kMaxContacts; ++k)
+    for (int k = 0; k < nc && k < bdsm::SubstepGroup<T>::kMaxContacts; ++k)
       n += group.contact_substeps(k) > 0 ? 1 : 0;
   }
   return n;
@@ -143,25 +143,25 @@ template <class T>
 template <class T>
 class Played {
  public:
-  Played(std::unique_ptr<pm::t21::Scene<T>> scene, bool with_events) : scene_(std::move(scene)) {
+  Played(std::unique_ptr<bdsm::t21::Scene<T>> scene, bool with_events) : scene_(std::move(scene)) {
     if (with_events) events_ = played(*scene_);
-    const pm::t21::Parts<T>& p = scene_->parts();
-    const auto add = [this](const pm::Cluster<T>* c) {
+    const bdsm::t21::Parts<T>& p = scene_->parts();
+    const auto add = [this](const bdsm::Cluster<T>* c) {
       if (c != nullptr && !c->owned_by_host()) hosts_.push_back(c);
     };
-    for (const pm::Cluster<T>* c : p.clusters) add(c);
-    for (const pm::KeyChord<T>* c : p.chords) add(&c->cluster());
-    for (const pm::BridgeKey<T>* k : p.bridge_keys) add(&k->cluster());
-    for (const pm::StringKey<T>* k : p.string_keys) add(&k->cluster());
+    for (const bdsm::Cluster<T>* c : p.clusters) add(c);
+    for (const bdsm::KeyChord<T>* c : p.chords) add(&c->cluster());
+    for (const bdsm::BridgeKey<T>* k : p.bridge_keys) add(&k->cluster());
+    for (const bdsm::StringKey<T>* k : p.string_keys) add(&k->cluster());
   }
-  [[nodiscard]] pm::t21::Scene<T>& scene() noexcept { return *scene_; }
+  [[nodiscard]] bdsm::t21::Scene<T>& scene() noexcept { return *scene_; }
   /// Load::events for this scene: the schedule's next 32 samples, which begin again at its end.
   bool events() {
     bool struck = false;
-    at_ += pm::kControlPeriod;
+    at_ += bdsm::kControlPeriod;
     for (; next_ < events_.size() && events_[next_].sample < at_; ++next_) {
       const bool took = scene_->apply(events_[next_]);
-      struck = struck || (took && events_[next_].kind == pm::t21::EventKind::strike);
+      struck = struck || (took && events_[next_].kind == bdsm::t21::EventKind::strike);
     }
     if (at_ >= scene_->samples()) {
       at_ = 0;
@@ -172,66 +172,66 @@ class Played {
   /// Its live contacts (Load::live).
   [[nodiscard]] int live() const noexcept {
     int n = 0;
-    for (const pm::Cluster<T>* c : hosts_) n += live_contacts(*c);
+    for (const bdsm::Cluster<T>* c : hosts_) n += live_contacts(*c);
     return n;
   }
 
  private:
-  std::unique_ptr<pm::t21::Scene<T>> scene_;
-  std::vector<const pm::Cluster<T>*> hosts_;  ///< its clusters, but the fast ones a group owns
-  std::vector<pm::t21::Event> events_;        ///< the schedule kept
-  std::size_t next_ = 0;                      ///< its next event
-  std::int64_t at_ = 0;                       ///< the samples of the schedule begun
+  std::unique_ptr<bdsm::t21::Scene<T>> scene_;
+  std::vector<const bdsm::Cluster<T>*> hosts_;  ///< its clusters, but the fast ones a group owns
+  std::vector<bdsm::t21::Event> events_;        ///< the schedule kept
+  std::size_t next_ = 0;                        ///< its next event
+  std::int64_t at_ = 0;                         ///< the samples of the schedule begun
 };
 
 /// The hooks of a cluster scene's job: the scene's work after each sample (the catch; the FDN and the mics).
 template <class T>
 struct AfterStep {
-  pm::t21::Scene<T>* scene = nullptr;  ///< whose after_step runs
+  bdsm::t21::Scene<T>* scene = nullptr;  ///< whose after_step runs
 
   template <bool Audit>
-  void at_sample_begin(int /*s*/) noexcept PM_NONBLOCKING {}
+  void at_sample_begin(int /*s*/) noexcept BDSM_NONBLOCKING {}
   // after_step is virtual and unannotated: the pools' escape for this body, as T21's own hooks have.
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   template <bool Audit>
-  void after_tail(int /*s*/) noexcept PM_NONBLOCKING {
+  void after_tail(int /*s*/) noexcept BDSM_NONBLOCKING {
     scene->after_step(Audit);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
   template <bool Audit>
-  void at_sample_end(int /*s*/) noexcept PM_NONBLOCKING {}
+  void at_sample_end(int /*s*/) noexcept BDSM_NONBLOCKING {}
 };
 
-/// A string key stepped whole by one participant of a job of several clusters (pm::WholeJobUnit).
+/// A string key stepped whole by one participant of a job of several clusters (bdsm::WholeJobUnit).
 template <class T>
 struct WholeKey {
-  pm::StringKey<T>* key = nullptr;  ///< the key
-  pm::t21::CallBuffers buffers;     ///< where the job's samples go
+  bdsm::StringKey<T>* key = nullptr;  ///< the key
+  bdsm::t21::CallBuffers buffers;     ///< where the job's samples go
 
   template <bool Audit>
-  void run(int samples) noexcept PM_NONBLOCKING {
+  void run(int samples) noexcept BDSM_NONBLOCKING {
     key->template process<Audit>(buffers.out0, samples);
   }
   template <bool Audit>
-  void after_job(int /*samples*/) noexcept PM_NONBLOCKING {}
+  void after_job(int /*samples*/) noexcept BDSM_NONBLOCKING {}
 };
 
 /// `samples` samples of an assembly scene's process(), its buffers the scene's and no telemetry; false where
 /// a job of it was refused.
 template <class T>
-[[nodiscard]] bool process(pm::t21::Scene<T>& scene, int samples) {
-  const pm::t21::AssemblyRef<T> a = scene.assembly();
-  const pm::t21::CallBuffers b = scene.begin_call();
+[[nodiscard]] bool process(bdsm::t21::Scene<T>& scene, int samples) {
+  const bdsm::t21::AssemblyRef<T> a = scene.assembly();
+  const bdsm::t21::CallBuffers b = scene.begin_call();
   if (a.bridge_key != nullptr) {
     a.bridge_key->process(b.out0, b.out1, samples);
-    return !a.bridge_key->executor_bound() || a.bridge_key->last_job_status() == pm::Status::ok;
+    return !a.bridge_key->executor_bound() || a.bridge_key->last_job_status() == bdsm::Status::ok;
   }
   if (a.chord != nullptr) {
     a.chord->process(b.out0, samples);
-    return !a.chord->executor_bound() || a.chord->last_job_status() == pm::Status::ok;
+    return !a.chord->executor_bound() || a.chord->last_job_status() == bdsm::Status::ok;
   }
   a.string_key->process(b.out0, samples);
-  return !a.string_key->executor_bound() || a.string_key->last_job_status() == pm::Status::ok;
+  return !a.string_key->executor_bound() || a.string_key->last_job_status() == bdsm::Status::ok;
 }
 
 }  // namespace load_detail
@@ -244,7 +244,7 @@ template <class T>
 template <class T>
 class SceneLoad final : public Load {
  public:
-  SceneLoad(std::unique_ptr<pm::t21::Scene<T>> scene, bool with_events)
+  SceneLoad(std::unique_ptr<bdsm::t21::Scene<T>> scene, bool with_events)
       : played_(std::move(scene), with_events),
         cluster_(played_.scene().stepped_cluster()),
         assembly_(played_.scene().assembly()) {
@@ -252,24 +252,25 @@ class SceneLoad final : public Load {
   }
   ~SceneLoad() override { (void)bind(nullptr, Watch::plain); }
 
-  [[nodiscard]] bool bind(pm::rt::Executor* ex, Watch watch) override {
-    return watch == Watch::probed ? bind_as<PhaseProbe>(ex) : bind_as<pm::pools::TimedSpin>(ex);
+  [[nodiscard]] bool bind(bdsm::rt::Executor* ex, Watch watch) override {
+    return watch == Watch::probed ? bind_as<PhaseProbe>(ex) : bind_as<bdsm::pools::TimedSpin>(ex);
   }
   bool events() override { return played_.events(); }
   [[nodiscard]] bool job(int participants) override {
-    if (cluster_ == nullptr) return load_detail::process(played_.scene(), pm::kControlPeriod);
-    if (bound_) return cluster_->template run_job<false>(pm::kControlPeriod, participants) == pm::Status::ok;
-    for (int i = 0; i < pm::kControlPeriod; ++i) played_.scene().step(false);
+    if (cluster_ == nullptr) return load_detail::process(played_.scene(), bdsm::kControlPeriod);
+    if (bound_)
+      return cluster_->template run_job<false>(bdsm::kControlPeriod, participants) == bdsm::Status::ok;
+    for (int i = 0; i < bdsm::kControlPeriod; ++i) played_.scene().step(false);
     return true;
   }
   [[nodiscard]] int live() const override { return played_.live(); }
   /// The scene stepped.
-  [[nodiscard]] pm::t21::Scene<T>& scene() noexcept { return played_.scene(); }
+  [[nodiscard]] bdsm::t21::Scene<T>& scene() noexcept { return played_.scene(); }
 
  private:
   /// bind() under policy Wait.
   template <class Wait>
-  bool bind_as(pm::rt::Executor* ex) {
+  bool bind_as(bdsm::rt::Executor* ex) {
     if (cluster_ != nullptr)
       return bind_to(ex, *cluster_, [&] { return cluster_->template bind_executor<Wait>(*ex, &hooks_); });
     if (assembly_.bridge_key != nullptr)
@@ -284,19 +285,19 @@ class SceneLoad final : public Load {
   /// bind() for `part`, the cluster or the assembly: unbound, then bound by `bind` where there is an
   /// executor.
   template <class Part, class Bind>
-  bool bind_to(pm::rt::Executor* ex, Part& part, Bind&& bind) {
+  bool bind_to(bdsm::rt::Executor* ex, Part& part, Bind&& bind) {
     part.unbind_executor();
     bound_ = false;
     if (ex == nullptr) return true;
-    bound_ = bind() == pm::Status::ok;
+    bound_ = bind() == bdsm::Status::ok;
     return bound_;
   }
 
   load_detail::Played<T> played_;
-  pm::Cluster<T>* cluster_;           ///< a cluster scene's, or null
-  pm::t21::AssemblyRef<T> assembly_;  ///< an assembly scene's, or none
-  load_detail::AfterStep<T> hooks_;   ///< a cluster scene's
-  bool bound_ = false;                ///< an executor is bound
+  bdsm::Cluster<T>* cluster_;           ///< a cluster scene's, or null
+  bdsm::t21::AssemblyRef<T> assembly_;  ///< an assembly scene's, or none
+  load_detail::AfterStep<T> hooks_;     ///< a cluster scene's
+  bool bound_ = false;                  ///< an executor is bound
 };
 
 /// Two clusters in one job (ADR-0003 5.2's amendment): a wired key, participant 0's, its FDN and mics in the
@@ -305,31 +306,31 @@ class SceneLoad final : public Load {
 template <class T>
 class PairLoad final : public Load {
  public:
-  PairLoad(std::unique_ptr<pm::t21::Scene<T>> wired, std::unique_ptr<pm::t21::Scene<T>> string)
+  PairLoad(std::unique_ptr<bdsm::t21::Scene<T>> wired, std::unique_ptr<bdsm::t21::Scene<T>> string)
       : wired_(std::move(wired), true), string_(std::move(string), true) {
-    pm::BridgeKey<T>* const main = wired_.scene().assembly().bridge_key;
+    bdsm::BridgeKey<T>* const main = wired_.scene().assembly().bridge_key;
     unit_.key = string_.scene().assembly().string_key;
     if (main == nullptr || unit_.key == nullptr) return;
-    typename pm::MultiClusterJob<T>::Capacity cap;
-    cap.max_participants = pm::t21::kSceneParticipants;
+    typename bdsm::MultiClusterJob<T>::Capacity cap;
+    cap.max_participants = bdsm::t21::kSceneParticipants;
     cap.whole = 1;
-    cap.objects = pm::BridgeKey<T>::kJobObjects;
+    cap.objects = bdsm::BridgeKey<T>::kJobObjects;
     cap.add(main->cluster().capacity());
-    arena_ = std::make_unique<pm::HeapArena>(pm::MultiClusterJob<T>::required_bytes(cap));
-    ready_ = job_.init(*arena_, cap) == pm::Status::ok && main->join(job_) >= 0 &&
-             unit_.key->join_whole(job_, &unit_) && job_.prepare() == pm::Status::ok;
+    arena_ = std::make_unique<bdsm::HeapArena>(bdsm::MultiClusterJob<T>::required_bytes(cap));
+    ready_ = job_.init(*arena_, cap) == bdsm::Status::ok && main->join(job_) >= 0 &&
+             unit_.key->join_whole(job_, &unit_) && job_.prepare() == bdsm::Status::ok;
   }
   ~PairLoad() override { job_.dissolve(); }
   /// Both scenes are there and the job took them.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
 
-  [[nodiscard]] bool bind(pm::rt::Executor* ex, Watch watch) override {
+  [[nodiscard]] bool bind(bdsm::rt::Executor* ex, Watch watch) override {
     job_.unbind_executor();
     bound_ = false;
     if (ex == nullptr) return true;
-    bound_ =
-        (watch == Watch::probed ? job_.template bind_executor<PhaseProbe>(*ex)
-                                : job_.template bind_executor<pm::pools::TimedSpin>(*ex)) == pm::Status::ok;
+    bound_ = (watch == Watch::probed
+                  ? job_.template bind_executor<PhaseProbe>(*ex)
+                  : job_.template bind_executor<bdsm::pools::TimedSpin>(*ex)) == bdsm::Status::ok;
     return bound_;
   }
   bool events() override {
@@ -339,12 +340,12 @@ class PairLoad final : public Load {
   }
   [[nodiscard]] bool job(int participants) override {
     if (!bound_)
-      return load_detail::process(wired_.scene(), pm::kControlPeriod) &&
-             load_detail::process(string_.scene(), pm::kControlPeriod);
-    const pm::t21::CallBuffers b = wired_.scene().begin_call();
+      return load_detail::process(wired_.scene(), bdsm::kControlPeriod) &&
+             load_detail::process(string_.scene(), bdsm::kControlPeriod);
+    const bdsm::t21::CallBuffers b = wired_.scene().begin_call();
     wired_.scene().assembly().bridge_key->open_job(b.out0, b.out1);
     unit_.buffers = string_.scene().begin_call();
-    return job_.template run_job<false>(pm::kControlPeriod, participants) == pm::Status::ok;
+    return job_.template run_job<false>(bdsm::kControlPeriod, participants) == bdsm::Status::ok;
   }
   [[nodiscard]] int live() const override { return wired_.live() + string_.live(); }
 
@@ -352,8 +353,8 @@ class PairLoad final : public Load {
   load_detail::Played<T> wired_;
   load_detail::Played<T> string_;
   load_detail::WholeKey<T> unit_;
-  std::unique_ptr<pm::HeapArena> arena_;  ///< the job's records and plan
-  pm::MultiClusterJob<T> job_;            ///< after the keys: it lets them go before they go
+  std::unique_ptr<bdsm::HeapArena> arena_;  ///< the job's records and plan
+  bdsm::MultiClusterJob<T> job_;            ///< after the keys: it lets them go before they go
   bool ready_ = false;
   bool bound_ = false;
 };
@@ -377,9 +378,9 @@ struct PianoPlay {
 /// at the host rate (substep_count at 48 kHz, the table of 2026-12-24).
 inline constexpr std::array<int, 8> kEightNotes{36, 43, 52, 55, 60, 67, 72, 76};
 /// Every key.
-inline constexpr std::array<int, pm::PianoSpec::kKeys> kEveryNote = [] {
-  std::array<int, pm::PianoSpec::kKeys> all{};
-  for (std::size_t k = 0; k < all.size(); ++k) all[k] = pm::PianoSpec::kLowestNote + static_cast<int>(k);
+inline constexpr std::array<int, bdsm::PianoSpec::kKeys> kEveryNote = [] {
+  std::array<int, bdsm::PianoSpec::kKeys> all{};
+  for (std::size_t k = 0; k < all.size(); ++k) all[k] = bdsm::PianoSpec::kLowestNote + static_cast<int>(k);
   return all;
 }();
 /// A tenth of a second.
@@ -408,25 +409,25 @@ struct PianoFiles {
 template <class T>
 class PianoLoad final : public Load {
  public:
-  PianoLoad(const PianoPlay& play, const pm::BoardRanges& ranges) : play_(play) {
+  PianoLoad(const PianoPlay& play, const bdsm::BoardRanges& ranges) : play_(play) {
     if (play.file != nullptr) {
       file_ = read_midi_file(PianoFiles::folder + "/" + play.file, kFs);
       if (file_.empty()) return;
     }
-    const auto spec = std::make_unique<pm::PianoSpec>(pm::default_piano_spec(kFs));
-    spec->max_participants = pm::t21::kSceneParticipants;
+    const auto spec = std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(kFs));
+    spec->max_participants = bdsm::t21::kSceneParticipants;
     spec->board_ranges = ranges;
-    const std::size_t bytes = pm::Piano<T>::required_bytes(*spec);
+    const std::size_t bytes = bdsm::Piano<T>::required_bytes(*spec);
     if (bytes == 0) return;
-    arena_ = std::make_unique<pm::HeapArena>(bytes);
-    ready_ = piano_->init(*arena_, *spec) == pm::Status::ok;
+    arena_ = std::make_unique<bdsm::HeapArena>(bytes);
+    ready_ = piano_->init(*arena_, *spec) == bdsm::Status::ok;
   }
   ~PianoLoad() override { (void)bind(nullptr, Watch::plain); }
   /// The piano built, and its performance was read.
   [[nodiscard]] bool ready() const noexcept { return ready_; }
 
   /// Also the start of a run: the piano at rest again, and the play from its first sample.
-  [[nodiscard]] bool bind(pm::rt::Executor* ex, Watch watch) override {
+  [[nodiscard]] bool bind(bdsm::rt::Executor* ex, Watch watch) override {
     piano_->unbind_executor();
     piano_->reset();
     at_ = 0;
@@ -434,17 +435,17 @@ class PianoLoad final : public Load {
     if (ex == nullptr) return true;
     return (watch == Watch::probed
                 ? piano_->template bind_executor<PhaseProbe>(*ex)
-                : piano_->template bind_executor<pm::pools::TimedSpin>(*ex)) == pm::Status::ok;
+                : piano_->template bind_executor<bdsm::pools::TimedSpin>(*ex)) == bdsm::Status::ok;
   }
   bool events() override {
     n_events_ = 0;
     const bool struck = play_.file != nullptr ? next_of_file() : next_of_notes();
-    at_ += pm::kControlPeriod;
+    at_ += bdsm::kControlPeriod;
     return struck;
   }
   [[nodiscard]] bool job(int /*participants*/) override {  // as many as the executor has
-    piano_->process(events_.data(), n_events_, out_[0].data(), out_[1].data(), pm::kControlPeriod);
-    return !piano_->executor_bound() || piano_->last_job_status() == pm::Status::ok;
+    piano_->process(events_.data(), n_events_, out_[0].data(), out_[1].data(), bdsm::kControlPeriod);
+    return !piano_->executor_bound() || piano_->last_job_status() == bdsm::Status::ok;
   }
   [[nodiscard]] int live() const override { return load_detail::live_contacts(piano_->cluster()); }
 
@@ -454,13 +455,13 @@ class PianoLoad final : public Load {
   /// (PedalSpec::smoothing_s). Between the values 46 and 81 it then swings from 0.44 to 0.56 of its travel,
   /// the middle of the dampers' rise (LiftCurve), and reaches neither end of it.
   static constexpr int kFlutter = 480;
-  static_assert(kFlutter % pm::kControlPeriod == 0 && kStrikeAgain % pm::kControlPeriod == 0);
+  static_assert(kFlutter % bdsm::kControlPeriod == 0 && kStrikeAgain % bdsm::kControlPeriod == 0);
 
   /// The messages of the next 32 samples: of a chord struck again and again, and of its pedal.
   bool next_of_notes() {
     if (play_.pedal && at_ == 0) add(0, 0xB0, 64, 127);
     if (play_.flutter && at_ > 0 && at_ % kFlutter == 0) add(0, 0xB0, 64, at_ / kFlutter % 2 == 0 ? 81 : 46);
-    const std::int64_t since = at_ - pm::kControlPeriod;  // the notes, a job after the pedal
+    const std::int64_t since = at_ - bdsm::kControlPeriod;  // the notes, a job after the pedal
     const bool strike =
         !play_.notes.empty() && (since == 0 || (play_.every > 0 && since > 0 && since % play_.every == 0));
     if (strike)
@@ -471,7 +472,7 @@ class PianoLoad final : public Load {
   bool next_of_file() {
     if (next_ == file_.size()) at_ = 0, next_ = 0;
     bool strike = false;
-    for (; next_ < file_.size() && file_[next_].sample < at_ + pm::kControlPeriod; ++next_) {
+    for (; next_ < file_.size() && file_[next_].sample < at_ + bdsm::kControlPeriod; ++next_) {
       const TimedMessage& m = file_[next_];
       add(static_cast<int>(m.sample - at_), m.bytes[0], m.bytes[1], m.bytes[2]);
       strike = strike || ((m.bytes[0] & 0xF0U) == 0x90U && m.bytes[2] > 0);
@@ -480,8 +481,8 @@ class PianoLoad final : public Load {
   }
   void add(int offset, int status, int data1, int data2) {
     if (n_events_ == static_cast<int>(events_.size())) return;  // more than a performance has in 32 samples
-    pm::TimedMidi& m = events_[static_cast<std::size_t>(n_events_++)];
-    m = pm::TimedMidi{};
+    bdsm::TimedMidi& m = events_[static_cast<std::size_t>(n_events_++)];
+    m = bdsm::TimedMidi{};
     m.offset = offset;
     m.size = 3;
     m.bytes[0] = static_cast<std::uint8_t>(status);
@@ -489,16 +490,16 @@ class PianoLoad final : public Load {
     m.bytes[2] = static_cast<std::uint8_t>(data2);
   }
 
-  PianoPlay play_;                        ///< what is played
-  std::vector<TimedMessage> file_;        ///< a performance's messages, in order
-  std::unique_ptr<pm::HeapArena> arena_;  ///< the piano's memory
-  std::unique_ptr<pm::Piano<T>> piano_ = std::make_unique<pm::Piano<T>>();
-  std::array<pm::TimedMidi, 2 * pm::PianoSpec::kKeys> events_{};  ///< the next job's messages
-  int n_events_ = 0;                                              ///< how many
-  std::int64_t at_ = 0;                                           ///< the samples of the play begun
-  std::size_t next_ = 0;                                          ///< the file's next message
-  std::array<std::array<float, pm::kControlPeriod>, 2> out_{};    ///< the job's channels
-  bool ready_ = false;                                            ///< ready()
+  PianoPlay play_;                          ///< what is played
+  std::vector<TimedMessage> file_;          ///< a performance's messages, in order
+  std::unique_ptr<bdsm::HeapArena> arena_;  ///< the piano's memory
+  std::unique_ptr<bdsm::Piano<T>> piano_ = std::make_unique<bdsm::Piano<T>>();
+  std::array<bdsm::TimedMidi, 2 * bdsm::PianoSpec::kKeys> events_{};  ///< the next job's messages
+  int n_events_ = 0;                                                  ///< how many
+  std::int64_t at_ = 0;                                               ///< the samples of the play begun
+  std::size_t next_ = 0;                                              ///< the file's next message
+  std::array<std::array<float, bdsm::kControlPeriod>, 2> out_{};      ///< the job's channels
+  bool ready_ = false;                                                ///< ready()
 };
 
 /// The piano playing `play`: its board split in fours ("piano:chord"), or whole ("piano_whole:chord"). Null
@@ -511,8 +512,8 @@ template <class T>
   if (board != "piano" && board != "piano_whole") return nullptr;
   for (const PianoPlay& play : kPianoPlays) {
     if (play.name != name.substr(colon + 1)) continue;
-    auto load =
-        std::make_unique<PianoLoad<T>>(play, board == "piano" ? pm::BoardRanges{4, 4} : pm::BoardRanges{});
+    auto load = std::make_unique<PianoLoad<T>>(
+        play, board == "piano" ? bdsm::BoardRanges{4, 4} : bdsm::BoardRanges{});
     return load->ready() ? std::move(load) : nullptr;
   }
   return nullptr;
@@ -525,18 +526,19 @@ template <class T>
 /// each with its strings in host-row order, and the chord of eight keys between the library's two. Null for
 /// no scene's name, or one that did not build.
 template <class T>
-[[nodiscard]] std::unique_ptr<pm::t21::Scene<T>> make_scene(std::string_view name) {
-  using pm::t21::ProxyVariant;
+[[nodiscard]] std::unique_ptr<bdsm::t21::Scene<T>> make_scene(std::string_view name) {
+  using bdsm::t21::ProxyVariant;
   constexpr std::uint64_t kSeed = 1;
-  constexpr auto kFull = pm::t21::Length::full;
+  constexpr auto kFull = bdsm::t21::Length::full;
   if (name == "proxy_8_rows")
-    return pm::t21::ProxyScene<T>::build(ProxyVariant::keys8_detuned, "proxy_8_rows", kFull, kSeed, true);
+    return bdsm::t21::ProxyScene<T>::build(ProxyVariant::keys8_detuned, "proxy_8_rows", kFull, kSeed, true);
   if (name == "proxy_88_rows")
-    return pm::t21::ProxyScene<T>::build(ProxyVariant::chord88, "proxy_88_rows", kFull, kSeed, true);
+    return bdsm::t21::ProxyScene<T>::build(ProxyVariant::chord88, "proxy_88_rows", kFull, kSeed, true);
   if (name == "wired_rows_ranges")
-    return pm::t21::WiredScene<T>::build(true, "wired_rows_ranges", kFull, kSeed, pm::t21::BoardSplit{4, 4});
-  if (name == "top_chord_ff_8") return pm::t21::ChordScene<T>::template top<8>(kFull, kSeed);
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>())
+    return bdsm::t21::WiredScene<T>::build(true, "wired_rows_ranges", kFull, kSeed,
+                                           bdsm::t21::BoardSplit{4, 4});
+  if (name == "top_chord_ff_8") return bdsm::t21::ChordScene<T>::template top<8>(kFull, kSeed);
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>())
     if (name == e.name) return e.build(kFull, kSeed);
   return nullptr;
 }
@@ -561,4 +563,4 @@ template <class T>
   return std::make_unique<SceneLoad<T>>(std::move(scene), !idle);
 }
 
-}  // namespace pmbench
+}  // namespace bdsmbench

@@ -3,7 +3,7 @@
 //            bending term, partials (by the formula, or a rod's), decay rates, mode count, the tuning helpers
 //            and the validity check.
 // INVARIANT: each function is its header's formula as written, its multiply-adds the ones the source
-//            names (pm::fmadd), so it rounds alike wherever it runs; string_detuned at 0 cents returns
+//            names (bdsm::fmadd), so it rounds alike wherever it runs; string_detuned at 0 cents returns
 //            the string unchanged, bit for bit; a rod's partial is a root of its equations to 1e-14 or NaN,
 //            never the formula's; nothing here allocates.
 // ENFORCED:  test: test_string_key.cpp's "stiff-string tuning helpers put the first partial exactly where
@@ -47,16 +47,16 @@
 // dying wave of one joint at the other, 1e-60 and less on a piano. All integrals over the shape (mass,
 // stretch) are sums of products of the waves and stand below in closed form.
 
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numbers>
 
-#include "pm/fp.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm {
+namespace bdsm {
 namespace {
 constexpr double kPi = std::numbers::pi;  // pi in double, for the closed forms' powers of it
 
@@ -635,4 +635,4 @@ bool string_physics_valid(const StringPhysics& s) noexcept {
            finite_at_least(s.loss_winding, 0.0) && finite_at_least(s.loss_ends_m_n, 0.0)));
 }
 
-}  // namespace pm
+}  // namespace bdsm

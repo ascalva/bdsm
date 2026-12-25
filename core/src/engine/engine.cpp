@@ -14,19 +14,19 @@
 // end; the events past the end; the executor's block closed; the limiter over the whole block. The queue is
 // kept sorted by offset as events come in (enqueue), so the walk takes them from its front.
 
-#include "pm/engine/engine.hpp"
+#include "bdsm/engine/engine.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <utility>
 
-namespace pm::engine {
+namespace bdsm::engine {
 
 namespace {
 
 /// True for a 1-3 byte message the facade queues: a status byte other than SysEx start and
 /// end, then data bytes. Length checks per status belong to the decoder (control layer).
-bool well_formed(const std::uint8_t* bytes, int size) noexcept PM_NONBLOCKING {
+bool well_formed(const std::uint8_t* bytes, int size) noexcept BDSM_NONBLOCKING {
   if (bytes == nullptr || size < 1 || size > 3) return false;
   const std::uint8_t status = bytes[0];
   if ((status & 0x80U) == 0 || status == 0xF0U || status == 0xF7U) return false;
@@ -37,7 +37,7 @@ bool well_formed(const std::uint8_t* bytes, int size) noexcept PM_NONBLOCKING {
 }
 
 /// An event's offset as the queue keeps it: a negative one counts as 0.
-std::uint32_t clamp_offset(int offset) noexcept PM_NONBLOCKING {
+std::uint32_t clamp_offset(int offset) noexcept BDSM_NONBLOCKING {
   return offset > 0 ? static_cast<std::uint32_t>(offset) : 0U;
 }
 
@@ -77,7 +77,7 @@ Status Engine::prepare(double sample_rate_hz, int max_block, rt::Executor* execu
 // Events
 // ===========================================================================================================
 
-bool Engine::set_param(int index, float value, int offset) noexcept PM_NONBLOCKING {
+bool Engine::set_param(int index, float value, int offset) noexcept BDSM_NONBLOCKING {
   if (index < 0 || static_cast<std::size_t>(index) >= params_.size()) return false;
   const auto i = static_cast<std::size_t>(index);
   const float v = sanitize(params_[i], value);
@@ -92,16 +92,16 @@ bool Engine::set_param(int index, float value, int offset) noexcept PM_NONBLOCKI
   return enqueue(ev);
 }
 
-bool Engine::set_param(std::string_view id, float value, int offset) noexcept PM_NONBLOCKING {
+bool Engine::set_param(std::string_view id, float value, int offset) noexcept BDSM_NONBLOCKING {
   return set_param(engine::find_param(params_, id), value, offset);
 }
 
-float Engine::param(int index) const noexcept PM_NONBLOCKING {
+float Engine::param(int index) const noexcept BDSM_NONBLOCKING {
   if (index < 0 || static_cast<std::size_t>(index) >= params_.size()) return 0.0F;
   return values_[static_cast<std::size_t>(index)];
 }
 
-bool Engine::push_midi(const std::uint8_t* bytes, int size, int offset) noexcept PM_NONBLOCKING {
+bool Engine::push_midi(const std::uint8_t* bytes, int size, int offset) noexcept BDSM_NONBLOCKING {
   if (!prepared_ || !well_formed(bytes, size)) return false;
   Event ev;
   ev.offset = clamp_offset(offset);
@@ -110,7 +110,7 @@ bool Engine::push_midi(const std::uint8_t* bytes, int size, int offset) noexcept
   return enqueue(ev);
 }
 
-bool Engine::enqueue(const Event& ev) noexcept PM_NONBLOCKING {
+bool Engine::enqueue(const Event& ev) noexcept BDSM_NONBLOCKING {
   if (queued_ >= kMaxEventsPerBlock) {
     ++dropped_events_;
     return false;
@@ -135,7 +135,7 @@ bool Engine::enqueue(const Event& ev) noexcept PM_NONBLOCKING {
   return true;
 }
 
-void Engine::dispatch(const Event& ev) noexcept PM_NONBLOCKING {
+void Engine::dispatch(const Event& ev) noexcept BDSM_NONBLOCKING {
   if (ev.param >= 0) {
     on_param(ev.param, ev.value);
     return;
@@ -151,7 +151,7 @@ void Engine::dispatch(const Event& ev) noexcept PM_NONBLOCKING {
 // A block
 // ===========================================================================================================
 
-bool Engine::open_block(int n) noexcept PM_NONBLOCKING {
+bool Engine::open_block(int n) noexcept BDSM_NONBLOCKING {
   block_participants_ = 1;
   if (executor_ == nullptr || n <= 0 || !has_jobs()) return false;   // nothing to share: wake nobody
   const int choice = participants_.load(std::memory_order_relaxed);  // negative: Count::exactly
@@ -167,7 +167,7 @@ bool Engine::open_block(int n) noexcept PM_NONBLOCKING {
 }
 
 void Engine::process(const float* in_l, const float* in_r, float* out_l, float* out_r,
-                     int n) noexcept PM_NONBLOCKING {
+                     int n) noexcept BDSM_NONBLOCKING {
   if (n < 0) n = 0;
   if (!prepared_) {
     if (out_l != nullptr) std::fill(out_l, out_l + n, 0.0F);
@@ -220,7 +220,7 @@ void Engine::process(const float* in_l, const float* in_r, float* out_l, float* 
   queued_ = 0;
 }
 
-void Engine::reset() noexcept PM_NONBLOCKING {
+void Engine::reset() noexcept BDSM_NONBLOCKING {
   sample_time_ = 0;
   limiter_.reset_stats();
   if (prepared_) {
@@ -234,4 +234,4 @@ void Engine::reset() noexcept PM_NONBLOCKING {
   queued_ = 0;
 }
 
-}  // namespace pm::engine
+}  // namespace bdsm::engine

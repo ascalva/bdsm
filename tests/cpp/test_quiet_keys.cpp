@@ -1,6 +1,6 @@
-// The quiet path of the sub-stepped keys (core/include/pm/junctions/cluster_quiet.hpp and substep_quiet.hpp;
-// ADR-0003 4.4, the serial path made smaller exactly): a key whose contacts provably cannot close takes a
-// shorter host step and gives the same bits.
+// The quiet path of the sub-stepped keys (core/include/bdsm/junctions/cluster_quiet.hpp and
+// substep_quiet.hpp; ADR-0003 4.4, the serial path made smaller exactly): a key whose contacts provably
+// cannot close takes a shorter host step and gives the same bits.
 //
 // The path in whole pianos of random keys, on against off, is test_live_set.cpp's, whose scenes hold keys of
 // both kinds, and T21's, whose reference has it off. Here is what those cannot show by themselves:
@@ -43,21 +43,21 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/substep.hpp"
-#include "pm/junctions/substep_idle.hpp"
-#include "pm/junctions/substep_quiet.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/substep.hpp"
+#include "bdsm/junctions/substep_idle.hpp"
+#include "bdsm/junctions/substep_quiet.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "retune_util.hpp"
 
-namespace pm {
+namespace bdsm {
 /// What the certificate's test reads of it: the compression each contact must stay below ...
 struct SubstepTestAccess {
   /// Contact c's floor in group g [m].
@@ -67,12 +67,12 @@ struct SubstepTestAccess {
 struct ClusterTestAccess {
   static constexpr double kMargin = Cluster<double>::kLiveMargin;
 };
-}  // namespace pm
+}  // namespace bdsm
 
 namespace {
 
-namespace sd = pm::substep_detail;
-using pm::Status;
+namespace sd = bdsm::substep_detail;
+using bdsm::Status;
 
 constexpr double kFs = 48000.0;
 
@@ -218,7 +218,8 @@ After by_idle_pass(const Twins& t, int s) {
     sd::lifted_idle_p<double, false>(1, r, t.dv[s], sums);
     a.dy = sums.dy[0];
     a.e2 = sums.e2;
-    for (std::size_t i = 0; i < t.n; ++i) a.x = pm::fmadd(t.fa[i], a.v[i], pm::fmadd(t.fb[i], a.q[i], a.x));
+    for (std::size_t i = 0; i < t.n; ++i)
+      a.x = bdsm::fmadd(t.fa[i], a.v[i], bdsm::fmadd(t.fb[i], a.q[i], a.x));
   }
   return a;
 }
@@ -242,7 +243,7 @@ void ref_pass(int strings, int K, const sd::QuietRow& r, sd::QuietSums* out, A a
 /// sentinel is still there.
 std::array<After, 2> by_quiet_pass(const Twins& t, int first, int strings, std::size_t chunk, std::size_t gap,
                                    bool ref, bool& wrote_only_modes) {
-  const pm::ModeOffsets at{gap, chunk == 8 ? 3U : 2U};
+  const bdsm::ModeOffsets at{gap, chunk == 8 ? 3U : 2U};
   const auto offset = [&](std::size_t i) { return gap == 0 ? i : at(i); };
   const std::size_t room = offset(t.n + chunk) + chunk;
   const auto sentinel = [](std::size_t i) { return -1e300 - 1e285 * static_cast<double>(i); };
@@ -267,7 +268,7 @@ std::array<After, 2> by_quiet_pass(const Twins& t, int first, int strings, std::
   }
   sd::QuietSums sums[2];
   if (gap == 0)
-    ref ? ref_pass<0>(strings, t.K, row, sums, pm::kernels::Contig{})
+    ref ? ref_pass<0>(strings, t.K, row, sums, bdsm::kernels::Contig{})
         : sd::quiet_idle_k(strings, t.K, row, sums);
   else
     ref ? ref_pass<0>(strings, t.K, row, sums, at) : sd::quiet_idle_k(strings, t.K, row, sums, at);
@@ -309,8 +310,8 @@ TEST_CASE("quiet pass: the idle passes' bits, one string or two", "[quiet][pass]
   int cases = 0;
   int wrong = 0;
   for (const bool ftz : {false, true}) {
-    std::unique_ptr<pm::DenormalGuard> guard;
-    if (ftz) guard = std::make_unique<pm::DenormalGuard>();
+    std::unique_ptr<bdsm::DenormalGuard> guard;
+    if (ftz) guard = std::make_unique<bdsm::DenormalGuard>();
     Gen g(ftz ? 7 : 3);
     for (const Kind kind : kKinds)
       for (int K = 0; K <= sd::kQuietMaxSteps; ++K)
@@ -359,7 +360,7 @@ struct KeySpec {
   double board_kg = 0.05;     ///< the board's one mode
   double plane_detune = 0.0;  ///< the second plane's tension over the first's, less 1
   /// Changes the fast strings before they are prepared (and the contact rows' ports are fixed).
-  std::function<void(int, pm::CBString<double>&)> edit;
+  std::function<void(int, bdsm::CBString<double>&)> edit;
   int contact_port = 0;  ///< the port of every string that its contact is on
   /// One contact more, between the hammer and this port of the first string's planes, whose others are on
   /// port 0 (0: none).
@@ -374,13 +375,13 @@ class OneKey {
     const double fs = s.K * kFs;
     const int n = 2 * s.unison;
     if (s.blocks && layout.init(arena, {n, n * s.modes, 4}) != Status::ok) return;
-    pm::ModeCoeffs c;
+    bdsm::ModeCoeffs c;
     if (board.init(arena, 1, 1, kFs) != Status::ok || hammer.init(arena, 1, 1, fs) != Status::ok) return;
-    if (pm::design_resonant_mode(120.0, 20.0, s.board_kg, kFs, c) != Status::ok) return;
+    if (bdsm::design_resonant_mode(120.0, 20.0, s.board_kg, kFs, c) != Status::ok) return;
     board.set_mode(0, c);
     board.set_weight(0, 0, 1.0);
     board.prepare();
-    if (pm::design_rigid_body(4e-3, fs, c) != Status::ok) return;
+    if (bdsm::design_rigid_body(4e-3, fs, c) != Status::ok) return;
     hammer.set_mode(0, c);
     hammer.set_weight(0, 0, 1.0);
     hammer.prepare();
@@ -407,16 +408,16 @@ class OneKey {
     const int g = cl.add_substep_group(&group);
     const int ham = fast.add_bank(&hammer);
     for (int u = 0; u < s.unison; ++u) {
-      pm::Term row[3] = {{fast.bank_port(ham, 0), 1.0}, {0, 0.0}, {0, 0.0}};
+      bdsm::Term row[3] = {{fast.bank_port(ham, 0), 1.0}, {0, 0.0}, {0, 0.0}};
       for (int pol = 0; pol < 2; ++pol) {
-        pm::CBString<double>& str = strings[static_cast<std::size_t>(2 * u + pol)];
-        pm::StringPhysics& sp = physics[static_cast<std::size_t>(2 * u + pol)];
+        bdsm::CBString<double>& str = strings[static_cast<std::size_t>(2 * u + pol)];
+        bdsm::StringPhysics& sp = physics[static_cast<std::size_t>(2 * u + pol)];
         sp.length_m = 0.4;
         sp.max_modes = s.modes;
-        sp.tension_n = pm::string_tension_for_f0(sp, s.f0 * (1.0 + 1e-3 * u));
+        sp.tension_n = bdsm::string_tension_for_f0(sp, s.f0 * (1.0 + 1e-3 * u));
         if (pol == 1) sp.tension_n *= 1.0 + s.plane_detune;
         if ((s.blocks ? str.init(layout, s.modes, 3, fs) : str.init(arena, s.modes, 3, fs)) != Status::ok ||
-            pm::configure_cb_string(str, sp, at) != Status::ok || str.set_dashpot_port(1) != Status::ok)
+            bdsm::configure_cb_string(str, sp, at) != Status::ok || str.set_dashpot_port(1) != Status::ok)
           return;
         if (s.edit) s.edit(2 * u + pol, str);
         if (str.prepare() != Status::ok || str.set_dashpot(s.c) != Status::ok) return;
@@ -425,13 +426,13 @@ class OneKey {
         if (f < 0 || out < 0) return;
         row[1 + pol] = {fast.string_port(f, s.contact_port), pol == 0 ? -0.95 : -0.3};
       }
-      if (fast.add_contact(row, pm::ContactLaw::from_reference(80.0, 1e-3, 2.5, 0.01)) != u) return;
+      if (fast.add_contact(row, bdsm::ContactLaw::from_reference(80.0, 1e-3, 2.5, 0.01)) != u) return;
     }
     if (s.other_port > 0) {
-      const pm::Term row[3] = {{fast.bank_port(ham, 0), 1.0},
-                               {fast.string_port(0, s.other_port), -0.95},
-                               {fast.string_port(1, s.other_port), -0.3}};
-      if (fast.add_contact(row, pm::ContactLaw::from_reference(80.0, 1e-3, 2.5, 0.01)) != s.unison) return;
+      const bdsm::Term row[3] = {{fast.bank_port(ham, 0), 1.0},
+                                 {fast.string_port(0, s.other_port), -0.95},
+                                 {fast.string_port(1, s.other_port), -0.3}};
+      if (fast.add_contact(row, bdsm::ContactLaw::from_reference(80.0, 1e-3, 2.5, 0.01)) != s.unison) return;
     }
     cl.set_string_commit_hook(&OneKey::commit, this);
     if (cl.prepare() != Status::ok) return;
@@ -452,7 +453,7 @@ class OneKey {
     REQUIRE(tunings[i].design(physics[i], by, strings[i]));
     (void)cl.stage_string_update(s);
   }
-  static void commit(void* me, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* me, int s) noexcept BDSM_NONBLOCKING {
     auto& k = *static_cast<OneKey*>(me);
     const auto i = static_cast<std::size_t>(s);
     k.tunings[i].set(k.strings[i]);
@@ -462,26 +463,26 @@ class OneKey {
   static constexpr double at[3] = {0.12, 0.31, 0.44};  ///< the ports' places on every string
   KeySpec spec;
   double next_c = 0.0;
-  std::array<pm::StringPhysics, 6> physics;
-  std::array<pmtest::Retuned, 6> tunings;  ///< what the next commits set
+  std::array<bdsm::StringPhysics, 6> physics;
+  std::array<bdsmtest::Retuned, 6> tunings;  ///< what the next commits set
   bool ok = false;
-  pm::HeapArena arena;
-  pm::ModalBank<double> board, hammer;
-  pm::StringLayout<double> layout;
-  std::array<pm::CBString<double>, 6> strings;
-  pm::Cluster<double> fast;
-  pm::SubstepGroup<double> group;
-  pm::Cluster<double> cl;  // after its parts: it goes first
+  bdsm::HeapArena arena;
+  bdsm::ModalBank<double> board, hammer;
+  bdsm::StringLayout<double> layout;
+  std::array<bdsm::CBString<double>, 6> strings;
+  bdsm::Cluster<double> fast;
+  bdsm::SubstepGroup<double> group;
+  bdsm::Cluster<double> cl;  // after its parts: it goes first
 };
 
 /// The calling thread's subnormals flushed to zero, or kept.
 void flush_to_zero(bool on) noexcept {
-  static const std::uint64_t kept = pm::rt::read_fp_control();
+  static const std::uint64_t kept = bdsm::rt::read_fp_control();
   static const std::uint64_t flushed = [] {
-    const pm::DenormalGuard guard;
-    return pm::rt::read_fp_control();
+    const bdsm::DenormalGuard guard;
+    return bdsm::rt::read_fp_control();
   }();
-  pm::rt::write_fp_control(on ? flushed : kept);
+  bdsm::rt::write_fp_control(on ? flushed : kept);
 }
 
 /// Everything a client can read of a key between two steps, in one row of numbers.
@@ -496,8 +497,8 @@ std::vector<double> read_all(const OneKey& k) {
                         static_cast<double>(k.group.idle_steps()),
                         static_cast<double>(k.fast.sample_time())};
   for (int s = 0; s < 2 * k.spec.unison; ++s) {
-    const pm::CBString<double>& str = k.strings[static_cast<std::size_t>(s)];
-    const pm::SubstepString<double>& st = k.group.string(s);
+    const bdsm::CBString<double>& str = k.strings[static_cast<std::size_t>(s)];
+    const bdsm::SubstepString<double>& st = k.group.string(s);
     for (int p = 0; p <= str.interior_ports(); ++p) {
       x.push_back(str.bank().flow_end(p));
       x.push_back(str.bank().flow_now(p));
@@ -513,7 +514,7 @@ std::vector<double> read_all(const OneKey& k) {
                        st.slow.v_b, k.group.relation(s), st.eacc});
   }
   for (int c = 0; c < k.spec.unison; ++c) {
-    const pm::ContactState& cs = k.fast.contact_state(c);
+    const bdsm::ContactState& cs = k.fast.contact_state(c);
     x.insert(x.end(),
              {cs.compression, cs.rate, cs.force, cs.start_compression, cs.free_increment, cs.half_T_b,
               cs.warm_start, k.group.mean_force(c), static_cast<double>(k.group.contact_substeps(c)),
@@ -535,9 +536,9 @@ struct Doubled {
   explicit Doubled(const KeySpec& spec)
       : on(std::make_unique<OneKey>(spec)), off(std::make_unique<OneKey>(spec)) {
     REQUIRE((on->ok && off->ok));
-    on->cl.set_live_set(pm::Cluster<double>::LiveSet::on);
-    on->cl.set_live_check(pm::Cluster<double>::LiveCheck::off);  // it would settle the key at every solve
-    off->cl.set_live_set(pm::Cluster<double>::LiveSet::off);
+    on->cl.set_live_set(bdsm::Cluster<double>::LiveSet::on);
+    on->cl.set_live_check(bdsm::Cluster<double>::LiveCheck::off);  // it would settle the key at every solve
+    off->cl.set_live_set(bdsm::Cluster<double>::LiveSet::off);
   }
   /// Both of them through f.
   template <class F>
@@ -617,7 +618,7 @@ TEST_CASE("quiet keys: a call between two steps leaves the last step's numbers",
     std::function<void(OneKey&)> make;
   };
   const auto heavier = [](OneKey& k, int string) {
-    pm::ModalBank<double>& bank = k.strings[static_cast<std::size_t>(string)].bank();
+    bdsm::ModalBank<double>& bank = k.strings[static_cast<std::size_t>(string)].bank();
     for (const int port : {0, 3}) bank.set_weight(port, 2, 1.01 * bank.weight(port, 2));
   };
   const Call calls[] = {
@@ -694,7 +695,7 @@ TEST_CASE("quiet keys: a contact can be read after its string was initialized ag
     k->cl.sync_boundaries();
     for (int i = 0; i < 400; ++i) k->cl.step<false>();
     REQUIRE(k->group.quiet());
-    pm::HeapArena memory(ports == 0 ? std::size_t{64} : std::size_t{1} << 16);
+    bdsm::HeapArena memory(ports == 0 ? std::size_t{64} : std::size_t{1} << 16);
     const Status st = k->strings[0].init(memory, s.modes, ports == 0 ? 3 : ports, 2.0 * kFs);
     CHECK((st == Status::ok) == (ports > 0));
     CHECK(std::isfinite(k->fast.contact_state(0).rate));
@@ -762,25 +763,25 @@ TEST_CASE("quiet keys: a string that these tests retune is the one its new tensi
           "[quiet][retune]") {
   // retune_util.hpp designs the modes before the commit that sets them, where configure_cb_string does both.
   const double at[3] = {0.12, 0.31, 0.44};
-  pm::HeapArena arena(std::size_t{1} << 16);
-  pm::StringPhysics sp;
+  bdsm::HeapArena arena(std::size_t{1} << 16);
+  bdsm::StringPhysics sp;
   sp.max_modes = 24;
   for (const double by : {1.001, 0.8, 1.7}) {
-    std::array<pm::CBString<double>, 2> s;
-    for (pm::CBString<double>& str : s) {
+    std::array<bdsm::CBString<double>, 2> s;
+    for (bdsm::CBString<double>& str : s) {
       REQUIRE(str.init(arena, 24, 3, kFs) == Status::ok);
-      REQUIRE(pm::configure_cb_string(str, sp, at) == Status::ok);
+      REQUIRE(bdsm::configure_cb_string(str, sp, at) == Status::ok);
     }
-    pmtest::Retuned next;
-    pm::StringPhysics retuned = sp, built = sp;
+    bdsmtest::Retuned next;
+    bdsm::StringPhysics retuned = sp, built = sp;
     REQUIRE(next.design(retuned, by, s[0]));
     next.set(s[0]);
     built.tension_n *= by;
-    REQUIRE(pm::configure_cb_string(s[1], built, at) == Status::ok);
+    REQUIRE(bdsm::configure_cb_string(s[1], built, at) == Status::ok);
     CHECK(retuned.tension_n == built.tension_n);
     REQUIRE(s[0].prepared());
     for (int n = 0; n < 24; ++n) {
-      const pm::ModalBank<double>&a = s[0].bank(), &b = s[1].bank();
+      const bdsm::ModalBank<double>&a = s[0].bank(), &b = s[1].bank();
       CHECK((a.c_q(n) == b.c_q(n) && a.delta(n) == b.delta(n) && a.y0(n) == b.y0(n) &&
              a.mass(n) == b.mass(n) && a.stiffness(n) == b.stiffness(n)));
     }
@@ -804,7 +805,7 @@ TEST_CASE("quiet keys: a string that these tests retune is the one its new tensi
 bool gets_quiet(const KeySpec& spec, const std::function<void(OneKey&)>& change = {}) {
   OneKey k(spec);
   REQUIRE(k.ok);
-  k.cl.set_live_set(pm::Cluster<double>::LiveSet::on);
+  k.cl.set_live_set(bdsm::Cluster<double>::LiveSet::on);
   if (change) change(k);
   for (int i = 0; i < 300; ++i) k.cl.step<false>();
   return k.group.quiet();
@@ -822,20 +823,20 @@ TEST_CASE("quiet keys: what keeps a key from being quiet", "[quiet][refusals]") 
   CHECK_FALSE(gets_quiet(with(&KeySpec::gap, 1e-10)));     // no room
   CHECK_FALSE(gets_quiet(with(&KeySpec::other_port, 2)));  // sound: contacts on two ports of one string
   CHECK_FALSE(gets_quiet({}, [](OneKey& k) { k.group.set_explicit_reference(true); }));
-  CHECK_FALSE(gets_quiet({}, [](OneKey& k) { k.cl.set_live_set(pm::Cluster<double>::LiveSet::off); }));
+  CHECK_FALSE(gets_quiet({}, [](OneKey& k) { k.cl.set_live_set(bdsm::Cluster<double>::LiveSet::off); }));
   // A number of the tables near a double's ends: a product of it might lose digits, or be flushed.
   for (const auto& [weight, may] : {std::pair{0.0, true}, {1e-90, true}, {1e-110, false}, {1e110, false}}) {
     INFO("a mode's weight of " << weight);
     KeySpec s;
-    s.edit = [w = weight](int, pm::CBString<double>& str) { str.bank().set_weight(0, 3, w); };
+    s.edit = [w = weight](int, bdsm::CBString<double>& str) { str.bank().set_weight(0, 3, w); };
     CHECK(gets_quiet(s) == may);
   }
   // A mode that gains energy by itself, or one whose energy is not what its mass and stiffness say.
   for (const auto& [c_q, delta] : {std::pair{1.0, -1e-9}, {1.07, 0.0}}) {
     KeySpec s;
-    s.edit = [c_q, delta](int, pm::CBString<double>& str) {
-      pm::ModeCoeffs c;
-      REQUIRE(pm::design_resonant_mode(2000.0, 0.0, 1e-3, 2.0 * kFs, c) == Status::ok);
+    s.edit = [c_q, delta](int, bdsm::CBString<double>& str) {
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_resonant_mode(2000.0, 0.0, 1e-3, 2.0 * kFs, c) == Status::ok);
       c.c_q *= c_q;
       c.delta += delta;
       str.bank().set_mode(5, c);
@@ -854,7 +855,7 @@ TEST_CASE("quiet keys: a fast cluster given back in a quiet spell goes on by its
     const auto a = std::make_unique<OneKey>(s);
     const auto b = std::make_unique<OneKey>(s);
     REQUIRE((a->ok && b->ok));
-    b->cl.set_live_set(pm::Cluster<double>::LiveSet::off);
+    b->cl.set_live_set(bdsm::Cluster<double>::LiveSet::off);
     int quiet = 0;
     for (OneKey* k : {a.get(), b.get()}) {
       k->strings[0].bank().set_state(1, 0.0, 0.3);
@@ -862,7 +863,7 @@ TEST_CASE("quiet keys: a fast cluster given back in a quiet spell goes on by its
         k->cl.step<false>();
         quiet += k->group.quiet() ? 1 : 0;
       }
-      pm::HeapArena other(std::size_t{1} << 16);
+      bdsm::HeapArena other(std::size_t{1} << 16);
       REQUIRE(k->cl.init(other, {.banks = 1, .strings = 1, .host_ports = 1}, kFs) == Status::ok);
       if (prepare_first) REQUIRE(k->fast.prepare() == Status::ok);
       k->strike(2.0);
@@ -873,8 +874,8 @@ TEST_CASE("quiet keys: a fast cluster given back in a quiet spell goes on by its
       a->fast.step<false>();
       b->fast.step<false>();
       for (int c = 0; c < s.unison; ++c) {
-        const pm::ContactState& x = a->fast.contact_state(c);
-        const pm::ContactState& y = b->fast.contact_state(c);
+        const bdsm::ContactState& x = a->fast.contact_state(c);
+        const bdsm::ContactState& y = b->fast.contact_state(c);
         wrong += same(x.compression, y.compression) && same(x.rate, y.rate) && same(x.force, y.force) ? 0 : 1;
       }
       for (int j = 0; j < 4; ++j)
@@ -893,7 +894,7 @@ TEST_CASE("quiet keys: a string left out of its group for a while keeps its last
   // A key's host and fast cluster are made again over the key's first two strings only, stepped, and made
   // again over all four: relation() of every string is then its own last step's, though the last commits
   // before either change had formed the coming steps' relations. Beside a double with the path off.
-  const auto rebuild = [](OneKey& k, pm::HeapArena& memory, int strings) {
+  const auto rebuild = [](OneKey& k, bdsm::HeapArena& memory, int strings) {
     REQUIRE(
         k.cl.init(memory,
                   {.banks = 1, .strings = 4, .ports = 1, .terms = 1, .host_ports = 1, .substep_groups = 1},
@@ -909,10 +910,10 @@ TEST_CASE("quiet keys: a string left out of its group for a while keeps its last
       REQUIRE(k.cl.add_substep_string(g, f, host, 0, 1.0) == s);
     }
     for (int u = 0; u < strings / 2; ++u) {
-      const pm::Term row[3] = {{k.fast.bank_port(hammer, 0), 1.0},
-                               {k.fast.string_port(2 * u, 0), -0.95},
-                               {k.fast.string_port(2 * u + 1, 0), -0.3}};
-      REQUIRE(k.fast.add_contact(row, pm::ContactLaw::from_reference(80.0, 1e-3, 2.5, 0.01)) == u);
+      const bdsm::Term row[3] = {{k.fast.bank_port(hammer, 0), 1.0},
+                                 {k.fast.string_port(2 * u, 0), -0.95},
+                                 {k.fast.string_port(2 * u + 1, 0), -0.3}};
+      REQUIRE(k.fast.add_contact(row, bdsm::ContactLaw::from_reference(80.0, 1e-3, 2.5, 0.01)) == u);
     }
     REQUIRE(k.cl.prepare() == Status::ok);
     for (int c = 0; c < k.fast.contacts(); ++c) k.fast.set_contact_compression(c, -k.spec.gap);
@@ -929,7 +930,7 @@ TEST_CASE("quiet keys: a string left out of its group for a while keeps its last
       const auto note = [&](int strings) {
         for (int i = 0; i < strings; ++i) mine.push_back(k->group.relation(i));
       };
-      pm::HeapArena half(std::size_t{1} << 18), whole(std::size_t{1} << 18), none(std::size_t{1} << 16);
+      bdsm::HeapArena half(std::size_t{1} << 18), whole(std::size_t{1} << 18), none(std::size_t{1} << 16);
       k->board.set_state(0, 0.0, 0.05);
       k->cl.sync_boundaries();
       for (int i = 0; i < 400; ++i) k->cl.step<false>();
@@ -976,12 +977,12 @@ struct Asked {
   /// The largest of contact c's rates in the predicate, at the step's begin and at the solve that led to k's
   /// state, over the rate its certificate allows for, keep / (2 T kMargin).
   [[nodiscard]] double share(const OneKey& k, int c) const {
-    const pm::SubstepContact& sc = k.group.run_contact(c);
+    const bdsm::SubstepContact& sc = k.group.run_contact(c);
     double begin = hammer;
     double solve = hammer;
     for (int t = 0; t < sc.n_str; ++t) {
       const int j = sc.str[t];
-      const pm::SubstepString<double>& st = k.group.string(j);
+      const bdsm::SubstepString<double>& st = k.group.string(j);
       const auto rate = [&](double u) {
         return sc.w_abs[t] * (y[j] + (st.engaged ? st.dterm * std::fabs(u) : 0.0)) +
                sc.w_jump[t] * std::fabs(u - held[j]) + sc.c_psi[t] * u;
@@ -990,7 +991,7 @@ struct Asked {
       solve += rate(st.vhat);
     }
     const double allowed =
-        -pm::SubstepTestAccess::floor(k.group, c) * kFs / (2.0 * pm::ClusterTestAccess::kMargin);
+        -bdsm::SubstepTestAccess::floor(k.group, c) * kFs / (2.0 * bdsm::ClusterTestAccess::kMargin);
     return std::fmax(begin, solve) / allowed;
   }
 };
@@ -1020,8 +1021,8 @@ TEST_CASE("quiet keys: the certificate beside the predicate, on a shaken row", "
     s.c = uni(0.0, 1.0) < 0.5 ? 0.0 : 0.01 * std::pow(1e4, uni(0.0, 1.0));
     OneKey k(s);
     REQUIRE(k.ok);
-    k.cl.set_live_set(pm::Cluster<double>::LiveSet::on);
-    k.cl.set_live_check(pm::Cluster<double>::LiveCheck::count);
+    k.cl.set_live_set(bdsm::Cluster<double>::LiveSet::on);
+    k.cl.set_live_check(bdsm::Cluster<double>::LiveCheck::count);
     const double top = std::pow(10.0, manner == 4 ? uni(-1.0, 0.0) : uni(-3.0, 0.1));  // [m/s]; the cap is 1
     const double push = top * std::pow(10.0, uni(-2.0, 0.0));
     double speed = 0.0;

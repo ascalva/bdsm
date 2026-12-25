@@ -16,14 +16,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano.hpp"
-#include "pm/assemblies/piano_spec.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
 #include "t21/records.hpp"
 
@@ -31,10 +31,10 @@ namespace {
 
 /// What is left of a unit push at interior port i that the end feels in the same sample, on the sample's
 /// mean: the string's own number for one step a sample, the mean of the levers less psi for more.
-double share_left(const pm::CBString<double>& s, int i) {
+double share_left(const bdsm::CBString<double>& s, int i) {
   const int K = s.added_steps();
   if (K == 1) return std::fabs(s.bank().Y0(s.beta_port(), i) / s.bank().step() - s.psi(i));
-  double lever[pm::CBString<double>::kMaxSteps];
+  double lever[bdsm::CBString<double>::kMaxSteps];
   s.levers(i, K, lever);
   double mean = 0.0;
   for (int j = 0; j < K; ++j) mean += lever[j] / K;
@@ -42,15 +42,15 @@ double share_left(const pm::CBString<double>& s, int i) {
 }
 
 /// The factor a damper's weights carry for the trapezoidal rule, at the added partial.
-double loss_factor(const pm::CBString<double>& s) {
+double loss_factor(const bdsm::CBString<double>& s) {
   const int last = s.bank().modes() - 1;
   const double x = 0.5 * s.bank().step() * std::sqrt(s.bank().stiffness(last) / s.bank().mass(last));
   return std::sqrt(1.0 + x * x);
 }
 
 /// The piano's default keys at rate fs.
-std::unique_ptr<pm::PianoSpec> keys_at(double fs) {
-  return std::make_unique<pm::PianoSpec>(pm::default_piano_spec(fs));
+std::unique_ptr<bdsm::PianoSpec> keys_at(double fs) {
+  return std::make_unique<bdsm::PianoSpec>(bdsm::default_piano_spec(fs));
 }
 
 }  // namespace
@@ -62,18 +62,18 @@ TEST_CASE("the added partial lies above the string's own and dies within two mil
           "[strings][local]") {
   for (const double fs : {44100.0, 48000.0, 88200.0, 96000.0}) {
     const auto spec = keys_at(fs);
-    for (const pm::PianoKeySpec& key : spec->keys) {
-      const pm::StringPhysics s = pm::StringKey<double>::polarized(key.key, 0, 0);
-      const int n = pm::string_mode_count(s, fs);
-      REQUIRE(pm::string_bank_modes(s, fs) == n + 1);
-      const pm::StringPole p =
-          pm::string_added_pole(pm::string_mode_freq(s, n + 1), pm::string_mode_decay(s, n + 1), fs);
-      CHECK(p.freq_hz > pm::string_mode_freq(s, n));
+    for (const bdsm::PianoKeySpec& key : spec->keys) {
+      const bdsm::StringPhysics s = bdsm::StringKey<double>::polarized(key.key, 0, 0);
+      const int n = bdsm::string_mode_count(s, fs);
+      REQUIRE(bdsm::string_bank_modes(s, fs) == n + 1);
+      const bdsm::StringPole p =
+          bdsm::string_added_pole(bdsm::string_mode_freq(s, n + 1), bdsm::string_mode_decay(s, n + 1), fs);
+      CHECK(p.freq_hz > bdsm::string_mode_freq(s, n));
       CHECK(p.freq_hz <= 0.42 * fs);
       CHECK(std::fabs(std::exp(-0.002 * p.decay_per_s) - 1e-3) < 1e-12);
     }
   }
-  CHECK(pm::string_added_pole(1000.0, 0.0, 48000.0).decay_per_s == 0.0);
+  CHECK(bdsm::string_added_pole(1000.0, 0.0, 48000.0).decay_per_s == 0.0);
 }
 
 // Claim (ADR-0016 L1): no hammer and no damper of the piano reaches the bridge in the sample in which it
@@ -86,24 +86,26 @@ TEST_CASE("no touch of the piano reaches the bridge in its own sample", "[string
   int strings = 0;
   for (const double fs : {44100.0, 48000.0, 88200.0, 96000.0}) {
     const auto spec = keys_at(fs);
-    for (int k = 0; k < pm::PianoSpec::kKeys; ++k) {
-      const pm::StringKeySpec& key = spec->keys[k].key;
+    for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) {
+      const bdsm::StringKeySpec& key = spec->keys[k].key;
       const int steps = std::max(key.substeps, 1);
       for (const double cents : {-300.0, 0.0, 300.0}) {
-        const pm::StringPhysics s = pm::string_detuned(pm::StringKey<double>::polarized(key, 0, 0), cents);
-        const int modes = pm::string_bank_modes(s, fs);
+        const bdsm::StringPhysics s =
+            bdsm::string_detuned(bdsm::StringKey<double>::polarized(key, 0, 0), cents);
+        const int modes = bdsm::string_bank_modes(s, fs);
         const int ports = key.damper.has_damper ? 2 : 1;
-        pm::HeapArena arena(pm::CBString<double>::required_bytes(modes, ports));
-        pm::CBString<double> str;
-        REQUIRE(str.init(arena, modes, ports, steps * fs) == pm::Status::ok);
+        bdsm::HeapArena arena(bdsm::CBString<double>::required_bytes(modes, ports));
+        bdsm::CBString<double> str;
+        REQUIRE(str.init(arena, modes, ports, steps * fs) == bdsm::Status::ok);
         const double at[2] = {key.hammer.strike_position, key.damper.position};
-        INFO("key " << k + pm::PianoSpec::kLowestNote << " at " << fs << " Hz, " << cents << " cents, "
+        INFO("key " << k + bdsm::PianoSpec::kLowestNote << " at " << fs << " Hz, " << cents << " cents, "
                     << steps << " steps");
-        REQUIRE(pm::configure_cb_string(str, s, std::span<const double>(at, static_cast<std::size_t>(ports)),
-                                        fs) == pm::Status::ok);
-        REQUIRE(pm::set_span_port(str, s, 0, key.hammer.strike_position, key.hammer.width_m) ==
-                pm::Status::ok);
-        if (ports == 2) REQUIRE(pm::configure_damper(str, s, 1, key.damper, 10.0) == pm::Status::ok);
+        REQUIRE(bdsm::configure_cb_string(str, s,
+                                          std::span<const double>(at, static_cast<std::size_t>(ports)),
+                                          fs) == bdsm::Status::ok);
+        REQUIRE(bdsm::set_span_port(str, s, 0, key.hammer.strike_position, key.hammer.width_m) ==
+                bdsm::Status::ok);
+        if (ports == 2) REQUIRE(bdsm::configure_damper(str, s, 1, key.damper, 10.0) == bdsm::Status::ok);
         CHECK(str.added_steps() == steps);
         CHECK(str.keeps(0));
         if (ports == 2) CHECK(str.keeps(1));
@@ -112,7 +114,7 @@ TEST_CASE("no touch of the piano reaches the bridge in its own sample", "[string
         if (ports == 2)
           worst_loss = std::max(worst_loss, std::fabs(str.bank().weight(1, modes - 1)) / loss_factor(str));
         const double h = 0.5 * key.hammer.width_m / s.length_m;
-        worst_give = std::max(worst_give, str.give(0) / pm::string_give(s, key.hammer.strike_position, h));
+        worst_give = std::max(worst_give, str.give(0) / bdsm::string_give(s, key.hammer.strike_position, h));
         ++strings;
       }
     }
@@ -135,16 +137,16 @@ TEST_CASE("a touch close to the bridge is solved with it, as before", "[strings]
   const auto spec = keys_at(fs);
   for (const int note : {21, 60, 108}) {
     INFO("note " << note);
-    const pm::StringPhysics s =
-        pm::StringKey<double>::polarized(spec->keys[note - pm::PianoSpec::kLowestNote].key, 0, 0);
+    const bdsm::StringPhysics s =
+        bdsm::StringKey<double>::polarized(spec->keys[note - bdsm::PianoSpec::kLowestNote].key, 0, 0);
     const double at[2] = {1.0 - (s.bare_bridge_m + 0.005) / s.length_m, 0.125};
-    const int modes = pm::string_bank_modes(s, fs);
-    pm::HeapArena arena(2 * pm::CBString<double>::required_bytes(modes, 2));
-    pm::CBString<double> with, without;
-    REQUIRE(with.init(arena, modes, 2, fs) == pm::Status::ok);
-    REQUIRE(without.init(arena, modes - 1, 2, fs) == pm::Status::ok);
-    REQUIRE(pm::configure_cb_string(with, s, at, fs) == pm::Status::ok);
-    REQUIRE(pm::configure_cb_string(without, s, at, fs) == pm::Status::ok);
+    const int modes = bdsm::string_bank_modes(s, fs);
+    bdsm::HeapArena arena(2 * bdsm::CBString<double>::required_bytes(modes, 2));
+    bdsm::CBString<double> with, without;
+    REQUIRE(with.init(arena, modes, 2, fs) == bdsm::Status::ok);
+    REQUIRE(without.init(arena, modes - 1, 2, fs) == bdsm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(with, s, at, fs) == bdsm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(without, s, at, fs) == bdsm::Status::ok);
     CHECK(without.added_steps() == 0);
     CHECK_FALSE(with.keeps(0));
     CHECK(with.keeps(1));
@@ -161,20 +163,20 @@ TEST_CASE("a touch close to the bridge is solved with it, as before", "[strings]
 TEST_CASE("a damper leaves what the bridge feels of its string as it is", "[strings][local][L5]") {
   const double fs = 48000.0;
   const auto spec = keys_at(fs);
-  const pm::StringKeySpec& key = spec->keys[60 - pm::PianoSpec::kLowestNote].key;
-  const pm::StringPhysics s = pm::StringKey<double>::polarized(key, 0, 0);
+  const bdsm::StringKeySpec& key = spec->keys[60 - bdsm::PianoSpec::kLowestNote].key;
+  const bdsm::StringPhysics s = bdsm::StringKey<double>::polarized(key, 0, 0);
   for (const bool added : {true, false}) {
-    const int modes = added ? pm::string_bank_modes(s, fs) : pm::string_mode_count(s, fs);
-    pm::HeapArena arena(pm::CBString<double>::required_bytes(modes, 2));
-    pm::CBString<double> str;
-    REQUIRE(str.init(arena, modes, 2, fs) == pm::Status::ok);
+    const int modes = added ? bdsm::string_bank_modes(s, fs) : bdsm::string_mode_count(s, fs);
+    bdsm::HeapArena arena(bdsm::CBString<double>::required_bytes(modes, 2));
+    bdsm::CBString<double> str;
+    REQUIRE(str.init(arena, modes, 2, fs) == bdsm::Status::ok);
     const double at[2] = {key.hammer.strike_position, key.damper.position};
-    REQUIRE(pm::configure_cb_string(str, s, at, fs) == pm::Status::ok);
-    REQUIRE(pm::configure_damper(str, s, 1, key.damper, 0.0) == pm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(str, s, at, fs) == bdsm::Status::ok);
+    REQUIRE(bdsm::configure_damper(str, s, 1, key.damper, 0.0) == bdsm::Status::ok);
     const double lifted = str.Z();
     int same = 0;
     for (const double c : {40.0, 7.5, 1e4, 0.0}) {
-      REQUIRE(str.set_dashpot(c) == pm::Status::ok);
+      REQUIRE(str.set_dashpot(c) == bdsm::Status::ok);
       same += str.Z() == lifted ? 1 : 0;
       if (added) CHECK(str.G(0) == 0.0);
     }
@@ -187,12 +189,12 @@ TEST_CASE("a damper leaves what the bridge feels of its string as it is", "[stri
 // host's rows' impedances and its solved matrix after every tick against those at the start, bit for bit.
 TEST_CASE("the bridge's matrix stands still while the dampers move", "[piano][local][L5]") {
   const auto spec = keys_at(48000.0);
-  for (int k = 0; k < pm::PianoSpec::kKeys; ++k) spec->keys[k].present = k % 9 == 3;
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k) spec->keys[k].present = k % 9 == 3;
   spec->sleep = false;
-  pm::HeapArena arena(pm::Piano<double>::required_bytes(*spec));
-  auto piano = std::make_unique<pm::Piano<double>>();
-  REQUIRE(piano->init(arena, *spec) == pm::Status::ok);
-  const pm::Cluster<double>& c = piano->cluster();
+  bdsm::HeapArena arena(bdsm::Piano<double>::required_bytes(*spec));
+  auto piano = std::make_unique<bdsm::Piano<double>>();
+  REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
+  const bdsm::Cluster<double>& c = piano->cluster();
   const auto matrix = [&c] {
     std::vector<double> m;
     for (int a = 0; a < c.host_ports(); ++a) {
@@ -206,7 +208,7 @@ TEST_CASE("the bridge's matrix stands still while the dampers move", "[piano][lo
   float out[2][32];
   int moved = 0;
   for (int tick = 0; tick < 600; ++tick) {
-    pm::TimedMidi m;
+    bdsm::TimedMidi m;
     m.size = 3;
     const int value = tick < 300 ? tick * 127 / 300 : (600 - tick) * 127 / 300;
     m.bytes[0] = 0xB0;
@@ -230,20 +232,20 @@ TEST_CASE("the bridge's matrix stands still while the dampers move", "[piano][lo
 TEST_CASE("a second pass with the bridge's true motion changes no force", "[strings][local][L2]") {
   for (const int note : {60, 84, 108}) {
     INFO("note " << note);
-    pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+    bdsm::StringKeySpec spec = bdsm::default_piano_key(note, 48000.0);
     spec.unison = 3;
-    spec.substeps = pm::substep_count(note, 48000.0) > 1 ? pm::substep_count(note, 48000.0) : 2;
-    if (note == 60) spec.damper = pm::default_piano_damper(note);
-    std::unique_ptr<pm::HeapArena> arena[2];
-    std::unique_ptr<pm::StringKey<double>> key[2];
+    spec.substeps = bdsm::substep_count(note, 48000.0) > 1 ? bdsm::substep_count(note, 48000.0) : 2;
+    if (note == 60) spec.damper = bdsm::default_piano_damper(note);
+    std::unique_ptr<bdsm::HeapArena> arena[2];
+    std::unique_ptr<bdsm::StringKey<double>> key[2];
     for (int i = 0; i < 2; ++i) {
-      arena[i] = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
-      key[i] = std::make_unique<pm::StringKey<double>>();
-      REQUIRE(key[i]->init(*arena[i], spec) == pm::Status::ok);
+      arena[i] = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<double>::required_bytes(spec));
+      key[i] = std::make_unique<bdsm::StringKey<double>>();
+      REQUIRE(key[i]->init(*arena[i], spec) == bdsm::Status::ok);
     }
     key[1]->substep_group().set_explicit_reference(true);
-    const pm::SubstepGroup<double>* g[2] = {&key[0]->cluster().substep_group(0),
-                                            &key[1]->cluster().substep_group(0)};
+    const bdsm::SubstepGroup<double>* g[2] = {&key[0]->cluster().substep_group(0),
+                                              &key[1]->cluster().substep_group(0)};
     CHECK(g[0]->one_pass());
     CHECK_FALSE(g[1]->one_pass());
     double peak = 0.0, worst = 0.0;
@@ -277,16 +279,16 @@ TEST_CASE("a second pass with the bridge's true motion changes no force", "[stri
 TEST_CASE("a key is solved by itself, in one run", "[piano][local][L2]") {
   const auto spec = keys_at(48000.0);
   const std::vector<int> notes = {24, 36, 48, 59, 60, 72, 84, 96, 102, 104, 107};
-  for (int k = 0; k < pm::PianoSpec::kKeys; ++k)
+  for (int k = 0; k < bdsm::PianoSpec::kKeys; ++k)
     spec->keys[k].present =
-        std::find(notes.begin(), notes.end(), k + pm::PianoSpec::kLowestNote) != notes.end();
+        std::find(notes.begin(), notes.end(), k + bdsm::PianoSpec::kLowestNote) != notes.end();
   spec->sleep = false;
-  pm::HeapArena arena(pm::Piano<double>::required_bytes(*spec));
-  auto piano = std::make_unique<pm::Piano<double>>();
-  REQUIRE(piano->init(arena, *spec) == pm::Status::ok);
-  std::vector<pm::TimedMidi> chord;
+  bdsm::HeapArena arena(bdsm::Piano<double>::required_bytes(*spec));
+  auto piano = std::make_unique<bdsm::Piano<double>>();
+  REQUIRE(piano->init(arena, *spec) == bdsm::Status::ok);
+  std::vector<bdsm::TimedMidi> chord;
   const auto add = [&chord](int offset, int status, int data, int value) {
-    pm::TimedMidi m;
+    bdsm::TimedMidi m;
     m.offset = offset;
     m.size = 3;
     m.bytes[0] = static_cast<std::uint8_t>(status);
@@ -300,7 +302,7 @@ TEST_CASE("a key is solved by itself, in one run", "[piano][local][L2]") {
   add(2600, 0xB0, 64, 0);
   std::vector<float> out[2] = {std::vector<float>(4800), std::vector<float>(4800)};
   piano->process(chord.data(), static_cast<int>(chord.size()), out[0].data(), out[1].data(), 4800);
-  const pm::Cluster<double>& c = piano->cluster();
+  const bdsm::Cluster<double>& c = piano->cluster();
   int groups = 0;
   for (int g = 0; g < c.substep_groups(); ++g) {
     CHECK(c.substep_group(g).active_steps() > 20);
@@ -312,14 +314,14 @@ TEST_CASE("a key is solved by itself, in one run", "[piano][local][L2]") {
   // The host-rate keys' contacts, in key order, a hammer's strings together.
   std::vector<int> hammer;
   for (const int n : notes) {
-    const pm::StringKeySpec& key = spec->keys[n - pm::PianoSpec::kLowestNote].key;
+    const bdsm::StringKeySpec& key = spec->keys[n - bdsm::PianoSpec::kLowestNote].key;
     if (key.substeps == 0) hammer.insert(hammer.end(), static_cast<std::size_t>(key.unison), n);
   }
   REQUIRE(static_cast<int>(hammer.size()) == c.contacts());
   int apart = 0;
   for (int i = 0; i < c.contacts(); ++i)
     for (int j = 0; j < c.contacts(); ++j) {
-      const double b = pm::ClusterTestAccess::contact_admittance(c, i, j);
+      const double b = bdsm::ClusterTestAccess::contact_admittance(c, i, j);
       if (hammer[static_cast<std::size_t>(i)] == hammer[static_cast<std::size_t>(j)]) continue;
       ++apart;
       CHECK(b == 0.0);
@@ -338,17 +340,17 @@ TEST_CASE("each hammer is solved by itself", "[strings][local][L2]") {
   std::uint64_t iterations[2] = {};
   for (const bool added : {true, false}) {
     INFO("added partial " << added);
-    pm::KeyChordSpec cs;
+    bdsm::KeyChordSpec cs;
     cs.keys = 8;
     for (int k = 0; k < cs.keys; ++k) {
-      cs.key[k] = pm::default_piano_key(21 + 4 * k + (k == 7 ? 3 : 0), cs.fs);
+      cs.key[k] = bdsm::default_piano_key(21 + 4 * k + (k == 7 ? 3 : 0), cs.fs);
       cs.key[k].added_partial = added;
       cs.segment[k] = 3;
     }
-    pm::HeapArena arena(pm::KeyChord<double>::required_bytes(cs));
-    auto chord = std::make_unique<pm::KeyChord<double>>();
-    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
-    const pm::Cluster<double>& c = chord->cluster();
+    bdsm::HeapArena arena(bdsm::KeyChord<double>::required_bytes(cs));
+    auto chord = std::make_unique<bdsm::KeyChord<double>>();
+    REQUIRE(chord->init(arena, cs) == bdsm::Status::ok);
+    const bdsm::Cluster<double>& c = chord->cluster();
     int pressed = 0, most = 0;
     double worst = 0.0;
     float y = 0.0F;
@@ -358,7 +360,7 @@ TEST_CASE("each hammer is solved by itself", "[strings][local][L2]") {
       chord->process<true>(&y, 1);
       int now = 0;
       for (int i = 0; i < c.contacts(); ++i) {
-        const pm::ContactState& s = c.contact_state(i);
+        const bdsm::ContactState& s = c.contact_state(i);
         if (!s.active) continue;
         ++now;
         const double end = s.start_compression + s.free_increment - s.half_T_b * s.force;

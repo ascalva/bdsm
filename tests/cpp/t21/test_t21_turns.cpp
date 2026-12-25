@@ -23,9 +23,9 @@
 // of the motion: from rest, almost every state would be 0 before it and after it, whatever the order. A
 // sample's intermediates are not looked at here; the scenes' records hold them.
 //
-// Sizes: PM_TURNS_FULL=1 takes a second turn in three more of the small clusters' jobs (the nightly);
-// PM_T21_SEEDS seeds a scene (1; 8 in the nightly), PM_T21_SCENE one scene alone, PM_T21_SIZE its length (the
-// TSan cut unless it is set).
+// Sizes: BDSM_TURNS_FULL=1 takes a second turn in three more of the small clusters' jobs (the nightly);
+// BDSM_T21_SEEDS seeds a scene (1; 8 in the nightly), BDSM_T21_SCENE one scene alone, BDSM_T21_SIZE its
+// length (the TSan cut unless it is set).
 
 #include <algorithm>
 #include <bit>
@@ -54,24 +54,24 @@
 
 namespace {
 
-using pm::Status;
-using pm::t21::Audits;
-using pm::t21::CandidateSpec;
-using pm::t21::JobCoverage;
-using pm::t21::kSanitized;
-using pm::t21::Length;
-using pm::t21::Policy;
-using pm::t21::RandomScene;
-using pm::t21::RandomSpec;
-using pm::t21::Recorder;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::Scene;
-using pm::t21::SceneEntry;
-using pm::t21::Segmentation;
-using pmtest::turns::EveryOrder;
-using pmtest::turns::TurnPool;
-using pmtest::turns::TurnWait;
+using bdsm::Status;
+using bdsm::t21::Audits;
+using bdsm::t21::CandidateSpec;
+using bdsm::t21::JobCoverage;
+using bdsm::t21::kSanitized;
+using bdsm::t21::Length;
+using bdsm::t21::Policy;
+using bdsm::t21::RandomScene;
+using bdsm::t21::RandomSpec;
+using bdsm::t21::Recorder;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::Scene;
+using bdsm::t21::SceneEntry;
+using bdsm::t21::Segmentation;
+using bdsmtest::turns::EveryOrder;
+using bdsmtest::turns::TurnPool;
+using bdsmtest::turns::TurnWait;
 
 // ===========================================================================================================
 // Small clusters in every order
@@ -89,7 +89,7 @@ class Moment {
   Moment(const Moment&) = delete;
   Moment& operator=(const Moment&) = delete;
   virtual ~Moment() = default;
-  [[nodiscard]] virtual pm::Cluster<T>& cluster() = 0;
+  [[nodiscard]] virtual bdsm::Cluster<T>& cluster() = 0;
   /// Everything that a step changes, as it stands.
   [[nodiscard]] virtual std::vector<double> state() = 0;
 };
@@ -109,11 +109,11 @@ class PlanMoment final : public Moment<T> {
     for (int i = 0; i < kMoving; ++i) scene_.cl().template step<false>();
     scene_.strike(0.7);
   }
-  [[nodiscard]] pm::Cluster<T>& cluster() override { return scene_.cl(); }
+  [[nodiscard]] bdsm::Cluster<T>& cluster() override { return scene_.cl(); }
   [[nodiscard]] std::vector<double> state() override { return scene_.snapshot(); }
 
  private:
-  pmtest::plan::PlanScene<T> scene_;
+  bdsmtest::plan::PlanScene<T> scene_;
 };
 
 /// Two boards, both split, the hammer struck again: on a string of each from the job's first sample on.
@@ -125,10 +125,10 @@ class PairMoment final : public Moment<T> {
     for (int i = 0; i < kMoving; ++i) pair_.cl().template step<false>();
     pair_.strike(2.5);
   }
-  [[nodiscard]] pm::Cluster<T>& cluster() override { return pair_.cl(); }
+  [[nodiscard]] bdsm::Cluster<T>& cluster() override { return pair_.cl(); }
   [[nodiscard]] std::vector<double> state() override {
     std::vector<double> x;
-    const auto bank = [&x](const pm::ModalBank<T>& b) {
+    const auto bank = [&x](const bdsm::ModalBank<T>& b) {
       for (int n = 0; n < b.modes(); ++n) x.insert(x.end(), {b.position(n), b.velocity(n)});
       for (int p = 0; p < b.ports(); ++p)
         x.insert(x.end(), {b.flow_now(p), b.flow_free(p), b.flow_end(p), b.external_effort(p)});
@@ -138,17 +138,17 @@ class PairMoment final : public Moment<T> {
       bank(s->bank());
       x.insert(x.end(), {s->u_b(), s->v_b(), s->R0()});
     }
-    const pm::Cluster<T>& c = pair_.cl();
+    const bdsm::Cluster<T>& c = pair_.cl();
     for (int k = 0; k < c.contacts(); ++k)
       x.insert(x.end(), {c.contact_state(k).force, c.contact_state(k).compression});
-    const pm::ClusterAudit& a = c.last_audit();
+    const bdsm::ClusterAudit& a = c.last_audit();
     x.insert(x.end(),
              {c.energy(), a.dissipated, a.ext_work, a.constraint_work, a.gross_work, a.prediction_error});
     return x;
   }
 
  private:
-  pmtest::plan::BoardPair<T> pair_;
+  bdsmtest::plan::BoardPair<T> pair_;
 };
 
 /// One of T4's random clusters with sub-stepped keys (random_scene.hpp), stepped serially to a sample in
@@ -165,7 +165,7 @@ class KeysMoment final : public Moment<T> {
     spec.asks.forms = true;
     scene_ = RandomScene<T>::build(spec, nullptr);
     if (scene_ == nullptr) return;
-    const std::span<const pm::t21::Event> events = scene_->events();
+    const std::span<const bdsm::t21::Event> events = scene_->events();
     std::size_t next = 0;
     for (std::int64_t k = 0; k <= at; ++k) {
       for (; next < events.size() && events[next].sample == k; ++next) (void)scene_->apply(events[next]);
@@ -182,21 +182,21 @@ class KeysMoment final : public Moment<T> {
       spec.keys = true;
       const std::unique_ptr<Scene<T>> s = RandomScene<T>::build(spec, nullptr);
       if (s == nullptr) continue;
-      const std::span<const pm::t21::Event> events = s->events();
+      const std::span<const bdsm::t21::Event> events = s->events();
       std::size_t next = 0;
       for (std::int64_t k = 0; k < kSamples; ++k) {
         for (; next < events.size() && events[next].sample == k; ++next) (void)s->apply(events[next]);
         s->step(false);
-        pm::Cluster<T>& c = *s->stepped_cluster();
+        bdsm::Cluster<T>& c = *s->stepped_cluster();
         int running = 0;
         for (int g = 0; g < c.substep_groups(); ++g) running += c.substep_group(g).last_active() ? 1 : 0;
-        const std::int64_t in_period = c.sample_time() % pm::kControlPeriod;
-        if (running >= 2 && in_period != 0 && in_period < pm::kControlPeriod - 2) return {seed, k};
+        const std::int64_t in_period = c.sample_time() % bdsm::kControlPeriod;
+        if (running >= 2 && in_period != 0 && in_period < bdsm::kControlPeriod - 2) return {seed, k};
       }
     }
   }
   [[nodiscard]] bool built() const noexcept { return scene_ != nullptr; }
-  [[nodiscard]] pm::Cluster<T>& cluster() override { return *scene_->stepped_cluster(); }
+  [[nodiscard]] bdsm::Cluster<T>& cluster() override { return *scene_->stepped_cluster(); }
   /// The records' states of the scene's every part (records.hpp), as hashes.
   [[nodiscard]] std::vector<double> state() override {
     Recorder<T> recorder(scene_->parts());
@@ -215,11 +215,11 @@ class KeysMoment final : public Moment<T> {
 /// Hooks with a trailing output unit: cluster_job_fixture.hpp's TrailLog, which counts its calls and those
 /// out of their order, and here those too that come before the driver has ended their sample. (TrailLog
 /// cannot look at that: where threads run at once, the driver counts on meanwhile.)
-struct Trailing : pmtest::plan::TrailLog {
+struct Trailing : bdsmtest::plan::TrailLog {
   template <bool Audit>
-  void trail(int sample) noexcept PM_NONBLOCKING {
+  void trail(int sample) noexcept BDSM_NONBLOCKING {
     misplaced += ends > sample ? 0 : 1;
-    pmtest::plan::TrailLog::template trail<Audit>(sample);
+    bdsmtest::plan::TrailLog::template trail<Audit>(sample);
   }
 };
 
@@ -253,7 +253,7 @@ std::uint64_t every_order(const char* what, const std::function<std::unique_ptr<
   do {
     Hooks hooks;
     const std::unique_ptr<Moment<T>> m = build();
-    pm::Cluster<T>& c = m->cluster();
+    bdsm::Cluster<T>& c = m->cluster();
     REQUIRE(c.template bind_executor<TurnWait, Hooks>(pool, &hooks) == Status::ok);
     REQUIRE(pool.begin_block(1, participants) == Status::ok);
     const Status ran = audit ? c.template run_job<true>(samples, participants)
@@ -261,7 +261,7 @@ std::uint64_t every_order(const char* what, const std::function<std::unique_ptr<
     pool.end_block();
     REQUIRE(ran == Status::ok);
     REQUIRE(c.last_job_fault() == Status::ok);
-    wrong += pmtest::plan::same_bits(m->state(), want) ? 0 : 1;
+    wrong += bdsmtest::plan::same_bits(m->state(), want) ? 0 : 1;
     if constexpr (std::is_same_v<Hooks, Trailing>)
       wrong += hooks.misplaced == 0 && hooks.trails == samples && hooks.jobs == 1 ? 0 : 1;
     // The cluster's end quiesces the pool: whoever is still in the job leaves it, touching nothing.
@@ -276,7 +276,7 @@ std::uint64_t every_order(const char* what, const std::function<std::unique_ptr<
   std::printf(
       "[t21-turns] every order: %s, %s, %d samples%s, P = %d, at most %d taken: %llu orders, %llu units on "
       "workers\n",
-      what, pm::t21::precision_name<T>(), samples, audit ? " audited" : "", participants, most_taken,
+      what, bdsm::t21::precision_name<T>(), samples, audit ? " audited" : "", participants, most_taken,
       static_cast<unsigned long long>(order.orders()), static_cast<unsigned long long>(by_workers));
   return order.orders();
 }
@@ -284,13 +284,13 @@ std::uint64_t every_order(const char* what, const std::function<std::unique_ptr<
 /// Two turns, which a missing wait needs to show: one under a sanitizer, where a run takes longer.
 constexpr int kTwo = kSanitized ? 1 : 2;
 /// One turn, where two make some ten thousand orders of a longer job: two in the nightly.
-int one() { return pmtest::pool::env_int("PM_TURNS_FULL", 0) != 0 ? kTwo : 1; }
+int one() { return bdsmtest::pool::env_int("BDSM_TURNS_FULL", 0) != 0 ? kTwo : 1; }
 
 // Claim: the small clusters are what the cases below say: the hammer of the first flies free in the job's
 // first sample and is on its strings in the second; the pair's is on its strings in the first. Method: the
 // serial step.
 TEST_CASE("t21 turns: the hammer meets its strings inside the job", "[t21][turns][every]") {
-  const auto closed = [](pm::Cluster<double>& c) {
+  const auto closed = [](bdsm::Cluster<double>& c) {
     int n = 0;
     for (int k = 0; k < c.contacts(); ++k) n += c.contact_state(k).active ? 1 : 0;
     return n;
@@ -327,8 +327,8 @@ TEST_CASE("t21 turns: a small cluster's job in every order, two split boards", "
   const std::function<std::unique_ptr<Moment<double>>()> pair = [] {
     return std::make_unique<PairMoment<double>>(4);
   };
-  every_order<double, pm::NoJobHooks>("two split boards", pair, 1, false, 2, kTwo);
-  every_order<double, pm::NoJobHooks>("two split boards", pair, 1, true, 3, one());
+  every_order<double, bdsm::NoJobHooks>("two split boards", pair, 1, false, 2, kTwo);
+  every_order<double, bdsm::NoJobHooks>("two split boards", pair, 1, true, 3, one());
 }
 TEST_CASE("t21 turns: a small cluster's job in every order, two sub-stepped keys", "[t21][turns][every]") {
   const std::pair<std::uint64_t, std::int64_t> found = KeysMoment<double>::find(0x6a0d0000ULL);
@@ -339,8 +339,8 @@ TEST_CASE("t21 turns: a small cluster's job in every order, two sub-stepped keys
   };
   std::printf("[t21-turns] the keys: seed %llu, sample %lld\n", static_cast<unsigned long long>(found.first),
               static_cast<long long>(found.second));
-  every_order<double, pm::NoJobHooks>("two keys that run", keys, 1, false, 2, one());
-  every_order<double, pm::NoJobHooks>("two keys that run", keys, 1, true, 3, 1);
+  every_order<double, bdsm::NoJobHooks>("two keys that run", keys, 1, false, 2, one());
+  every_order<double, bdsm::NoJobHooks>("two keys that run", keys, 1, true, 3, 1);
 }
 
 // ===========================================================================================================
@@ -349,16 +349,16 @@ TEST_CASE("t21 turns: a small cluster's job in every order, two sub-stepped keys
 
 /// The sizes of the drawn runs: the TSan cut and one seed a scene, unless the environment says otherwise. The
 /// one scene that it may ask for is in the library or is one of several clusters.
-pm::t21::Sizes drawn_sizes() {
-  pm::t21::Sizes z = pm::t21::sizes_from_env(kSanitized, false);
-  if (std::getenv("PM_T21_SIZE") == nullptr) z.length = Length::tsan;
-  if (std::getenv("PM_T21_SEEDS") == nullptr) z.seeds = 1;
+bdsm::t21::Sizes drawn_sizes() {
+  bdsm::t21::Sizes z = bdsm::t21::sizes_from_env(kSanitized, false);
+  if (std::getenv("BDSM_T21_SIZE") == nullptr) z.length = Length::tsan;
+  if (std::getenv("BDSM_T21_SEEDS") == nullptr) z.seeds = 1;
   INFO(z.error);
   REQUIRE(z.error.empty());
   const auto is_it = [&z](const auto& scene) { return z.scene == scene.name; };
-  INFO("PM_T21_SCENE=" << z.scene << " names no scene of the library and no joint one");
-  REQUIRE((z.scene.empty() || std::ranges::any_of(pm::t21::library<double>(), is_it) ||
-           std::ranges::any_of(pm::t21::joint_scenes(), is_it)));
+  INFO("BDSM_T21_SCENE=" << z.scene << " names no scene of the library and no joint one");
+  REQUIRE((z.scene.empty() || std::ranges::any_of(bdsm::t21::library<double>(), is_it) ||
+           std::ranges::any_of(bdsm::t21::joint_scenes(), is_it)));
   return z;
 }
 /// Run r's candidate, of 2, 3, 4, 6 or 8 participants by turns, and its configuration, under flush-to-zero
@@ -372,7 +372,7 @@ std::pair<CandidateSpec, RunConfig> drawn_run(std::uint64_t r, std::uint64_t see
   c.seed = seed * 131 + r;
   RunConfig cfg;
   cfg.length = length;
-  cfg.precision = pm::t21::precision_name<T>();
+  cfg.precision = bdsm::t21::precision_name<T>();
   cfg.seed = seed;
   cfg.ftz = (r / 5 + r) % 2 == 0;
   cfg.segmentation = Segmentation{0, true};
@@ -383,8 +383,8 @@ std::pair<CandidateSpec, RunConfig> drawn_run(std::uint64_t r, std::uint64_t see
 /// The library's scenes with index i % 2 == part through the turns pool, against the serial step.
 template <class T>
 void drawn_orders(std::size_t part) {
-  const pm::t21::Sizes z = drawn_sizes();
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const bdsm::t21::Sizes z = drawn_sizes();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   JobCoverage cov;
   int runs = 0;
   for (std::size_t i = 0; i < lib.size(); ++i) {
@@ -393,9 +393,9 @@ void drawn_orders(std::size_t part) {
       const std::uint64_t r = i / 2 + seed + (std::is_same_v<T, float> ? 2 : 0);
       auto [c, cfg] = drawn_run<T>(r, seed, z.length);
       cfg.scene = lib[i].name;
-      pm::t21::check_run(
-          "t21-turns", pm::t21::run_lockstep<T>(pm::t21::reference_of(lib[i], z.length, seed),
-                                                pm::t21::candidate_of(lib[i], z.length, seed, c, &cov), cfg));
+      bdsm::t21::check_run("t21-turns", bdsm::t21::run_lockstep<T>(
+                                            bdsm::t21::reference_of(lib[i], z.length, seed),
+                                            bdsm::t21::candidate_of(lib[i], z.length, seed, c, &cov), cfg));
       ++runs;
     }
   }
@@ -410,7 +410,7 @@ void drawn_orders(std::size_t part) {
   std::printf(
       "[t21-turns] drawn orders, part %zu, %s: %d runs, %lld jobs, %lld samples, %lld units on workers, %lld "
       "workers inside at a job's end\n",
-      part, pm::t21::precision_name<T>(), runs, static_cast<long long>(cov.jobs),
+      part, bdsm::t21::precision_name<T>(), runs, static_cast<long long>(cov.jobs),
       static_cast<long long>(cov.samples), static_cast<long long>(cov.worker_units),
       static_cast<long long>(cov.straggles));
 }
@@ -434,18 +434,18 @@ TEST_CASE("t21 turns: every scene in drawn orders, part 2 of 2, float", "[t21][t
 /// further trailing unit in every third run.
 template <class T>
 void joint_orders() {
-  const pm::t21::Sizes z = drawn_sizes();
-  pm::t21::JointCoverage cov;
+  const bdsm::t21::Sizes z = drawn_sizes();
+  bdsm::t21::JointCoverage cov;
   int runs = 0;
   std::uint64_t r = std::is_same_v<T, float> ? 2 : 0;
-  for (const pm::t21::JointScene& scene : pm::t21::joint_scenes()) {
+  for (const bdsm::t21::JointScene& scene : bdsm::t21::joint_scenes()) {
     if (!z.scene.empty() && z.scene != scene.name) continue;
     for (std::uint64_t seed = 1; seed <= 2 * static_cast<std::uint64_t>(z.seeds); ++seed, ++r) {
       auto [c, cfg] = drawn_run<T>(r, seed, z.length);
-      c.echo = r % 3 == 0 ? pm::t21::Echo::behind : pm::t21::Echo::none;
-      const pm::t21::JointReport report = pm::t21::run_joint<T>(scene, cfg.length, seed, c, cfg, &cov);
+      c.echo = r % 3 == 0 ? bdsm::t21::Echo::behind : bdsm::t21::Echo::none;
+      const bdsm::t21::JointReport report = bdsm::t21::run_joint<T>(scene, cfg.length, seed, c, cfg, &cov);
       INFO(scene.name << ": " << report.summary());
-      for (const RunReport& l : report.lanes) pm::t21::check_run("t21-turns", l);
+      for (const RunReport& l : report.lanes) bdsm::t21::check_run("t21-turns", l);
       CHECK(report.ok);
       ++runs;
     }
@@ -462,7 +462,7 @@ void joint_orders() {
   std::printf(
       "[t21-turns] drawn orders, several clusters in a job, %s: %d runs, %lld jobs, %lld units on "
       "workers\n",
-      pm::t21::precision_name<T>(), runs, static_cast<long long>(cov.jobs.jobs),
+      bdsm::t21::precision_name<T>(), runs, static_cast<long long>(cov.jobs.jobs),
       static_cast<long long>(cov.jobs.worker_units));
 }
 

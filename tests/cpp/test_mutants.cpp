@@ -20,7 +20,7 @@
 //   SpinWait with every worker dropped ([M22a][serial], [M22a][spin]);
 // - M22b, a driver that claims another cluster's trailing unit while it waits (R8a broken): the watchdog,
 //   the drivers steered onto two workers through the hooked spin policy's switch points ([M22b]).
-// Each configuration runs under TimedSpin too (pools/include/pm/pools/timed_spin.hpp, the real-time pool's
+// Each configuration runs under TimedSpin too (pools/include/bdsm/pools/timed_spin.hpp, the real-time pool's
 // policy; the P6 plan's P6.2), hooked where the mutant needs the hooks, under the mutant's tag with a "t"
 // ([M5t], [M6t], [M7t], [M8t], [M9t], [M14t], [M22at], [M22bt]): every mutant caught under SpinWait must be
 // caught there as well, so participant 0's timing (its counter reads and its records) orders nothing and
@@ -29,7 +29,7 @@
 // the lazy checks, they would run SpinWait's loop alone and show nothing. In the others it seldom waits past
 // them (it runs every job alone, or finishes last) unless a mutant hangs it, in such a wait. M22a's serial
 // half and M6b (JobSlots alone) run no such policy.
-// PM_P3_JOBS sets the jobs per configuration, PM_P3_WATCHDOG_S the watchdog (the runner lowers it).
+// BDSM_P3_JOBS sets the jobs per configuration, BDSM_P3_WATCHDOG_S the watchdog (the runner lowers it).
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -41,11 +41,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/pools/park_wait.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/park_wait.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "coverage_loop.hpp"
 #include "job_check.hpp"
@@ -55,25 +55,25 @@
 
 namespace {
 
-using pm::Status;
-using pm::rt::SerialExecutor;
-using pm::rt::SerialSync;
-using pm::rt::SpinWait;
-using pmtest::job::Shape;
-using pmtest::job::SynthJob;
-using pmtest::job::Twin;
-using pmtest::pool::Controls;
-using pmtest::pool::Counts;
-using pmtest::pool::env_int;
-using pmtest::pool::HookedSpinWait;
-using pmtest::pool::HookedTimedSpin;
-using pmtest::pool::kTsan;
-using pmtest::pool::max_spin_p;
-using pmtest::pool::PoolTimedSpin;
-using pmtest::pool::Serialize;
-using pmtest::pool::TestPool;
-using pmtest::pool::timed_waits;
-using pmtest::pool::Watchdog;
+using bdsm::Status;
+using bdsm::rt::SerialExecutor;
+using bdsm::rt::SerialSync;
+using bdsm::rt::SpinWait;
+using bdsmtest::job::Shape;
+using bdsmtest::job::SynthJob;
+using bdsmtest::job::Twin;
+using bdsmtest::pool::Controls;
+using bdsmtest::pool::Counts;
+using bdsmtest::pool::env_int;
+using bdsmtest::pool::HookedSpinWait;
+using bdsmtest::pool::HookedTimedSpin;
+using bdsmtest::pool::kTsan;
+using bdsmtest::pool::max_spin_p;
+using bdsmtest::pool::PoolTimedSpin;
+using bdsmtest::pool::Serialize;
+using bdsmtest::pool::TestPool;
+using bdsmtest::pool::timed_waits;
+using bdsmtest::pool::Watchdog;
 
 /// A watchdog that outlives the pool it reports on: declared before the pool, it also ends a hang in
 /// the pool's or the plan's teardown (a mutant can leave a worker inside fn for ever).
@@ -105,11 +105,11 @@ struct Run {
 bool leg_a(const SynthJob& job, const Twin& twin) { return job.digest() == twin.job.digest(); }
 
 /// The synthetic job's sub-block units with cluster 1's trailing unit moved before its driver.
-std::vector<pm::rt::SubBlockSpec> trailing_first(const SynthJob& job) {
-  std::vector<pm::rt::SubBlockSpec> order(job.spec().subblocks.begin(), job.spec().subblocks.end());
+std::vector<bdsm::rt::SubBlockSpec> trailing_first(const SynthJob& job) {
+  std::vector<bdsm::rt::SubBlockSpec> order(job.spec().subblocks.begin(), job.spec().subblocks.end());
   REQUIRE(order.size() >= 2);
-  REQUIRE(order[0].kind == pm::rt::SubBlockKind::driver);
-  REQUIRE(order[1].kind == pm::rt::SubBlockKind::trailing);
+  REQUIRE(order[0].kind == bdsm::rt::SubBlockKind::driver);
+  REQUIRE(order[1].kind == bdsm::rt::SubBlockKind::trailing);
   std::swap(order[0], order[1]);
   return order;
 }
@@ -142,7 +142,7 @@ bool run_pool(const char* what, const Run& run, const Controls& controls, Covere
   std::mt19937_64 rng(run.seed);
   auto draw = [&rng](int n) { return 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
   int k = 0;
-  const pmtest::CoverageLoop loop(run.jobs);
+  const bdsmtest::CoverageLoop loop(run.jobs);
   auto more = [&] { return loop.more(k, [&] { return covered(pool, job); }); };
   for (std::uint64_t block = 0; more(); ++block) {
     REQUIRE(pool.begin_block(block, run.participants) == Status::ok);
@@ -180,7 +180,7 @@ void workers_drive_and_trail(const char* what) {
   for (int p = 2; p <= top; ++p) {
     Run run;
     run.participants = p;
-    run.jobs = env_int("PM_P3_JOBS", kTsan ? 60 : 150);
+    run.jobs = env_int("BDSM_P3_JOBS", kTsan ? 60 : 150);
     run.seed = 500U + static_cast<unsigned>(p);
     // Workers drove a claimed cluster beside participant 0's (two drivers' counts at once: M7) and ran
     // trailing or plain units (the sub-block path: M8, M9); under TimedSpin a wait was timed too, but at P =
@@ -209,7 +209,7 @@ void straggle_everywhere(const char* what) {
     c.straggle = 1.0;  // every worker at every job: participant 0 runs each job alone
     Run run;
     run.participants = p;
-    run.jobs = env_int("PM_P3_JOBS", 100);
+    run.jobs = env_int("BDSM_P3_JOBS", 100);
     run.seed = 610U + static_cast<unsigned>(p);
     run.random_caps = false;
     run_pool<Wait>(
@@ -229,7 +229,7 @@ void dropped_then_caller_first(const char* what_dropped, const char* what_first)
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   Run run;
   run.participants = p;
-  run.jobs = env_int("PM_P3_JOBS", 100);
+  run.jobs = env_int("BDSM_P3_JOBS", 100);
   run.seed = 1400;
   Controls dropped;
   dropped.skip_job = 1.0;
@@ -250,7 +250,7 @@ void trailing_first_dropped(const char* what_order, const char* what_trailing) {
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   Run run;
   run.participants = p;
-  run.jobs = env_int("PM_P3_JOBS", 100);
+  run.jobs = env_int("BDSM_P3_JOBS", 100);
   run.seed = 2200;
   Controls dropped;
   dropped.skip_job = 1.0;  // participant 0 alone takes every sub-block unit, in its claim order
@@ -272,13 +272,14 @@ void drivers_on_workers(const char* what) {
     const SynthJob probe_job(Shape{3, true, true, 3});
     const auto& subblocks = probe_job.spec().subblocks;
     for (std::size_t j = 0; j < subblocks.size() && j < 64; ++j) {
-      if (subblocks[j].kind == pm::rt::SubBlockKind::trailing) c.pass_over_subblocks |= std::uint64_t{1} << j;
+      if (subblocks[j].kind == bdsm::rt::SubBlockKind::trailing)
+        c.pass_over_subblocks |= std::uint64_t{1} << j;
     }
   }
   REQUIRE(c.pass_over_subblocks != 0);
   Run run;
   run.participants = 3;
-  run.jobs = env_int("PM_P3_JOBS", 100);
+  run.jobs = env_int("BDSM_P3_JOBS", 100);
   run.seed = 2310;
   run.random_caps = false;
   run_pool<Wait>(
@@ -338,7 +339,7 @@ TEST_CASE(
     "order anyway gives its serial twin's bits under SerialSync at P = 1",
     "[mutants][order][M22a][serial][tsan]") {
   const Shape shape{3, true, true, 4};
-  const int jobs = env_int("PM_P3_JOBS", 100);
+  const int jobs = env_int("BDSM_P3_JOBS", 100);
   // The serial executor with SerialSync, `order` the plan's sub-block units, against the twin.
   auto serial = [&](bool swapped) {
     SerialExecutor ex;  // before the job: the plan quiesces it when it goes

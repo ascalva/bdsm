@@ -153,7 +153,7 @@ is bit-identical only to itself.
 
 \begin{inthecode}
 The serial step is \code{Cluster::step<false>()}, and the copy of it that is to be frozen for the tests is
-to be called \code{ReferenceCluster}. The multiply-add is \code{pm::fmadd} in \file{core/include/pm/fp.hpp},
+to be called \code{ReferenceCluster}. The multiply-add is \code{bdsm::fmadd} in \file{core/include/bdsm/fp.hpp},
 where the constant \code{kFastFma<T>} says whether it is fused for the type \code{T}. The functions named
 above come from the system's \code{libm}. In the experiment with partial sums the comparison named the element
 \code{cluster0.R0H[3]}.
@@ -438,11 +438,11 @@ active contacts, and in the warm start), and there $x$ can be $-0$. No compiler 
 If one does, a \code{max_num} beside \code{min_num} would settle the matter in the same way.
 
 \begin{inthecode}
-The note ``Zero signs'' in \file{core/include/pm/resonators/string_layout.hpp} follows a zero through the
-kernels, \file{core/include/pm/junctions/job_plan.hpp} states the rule on paths under ``Pieces'', and
-\file{core/include/pm/simd/simd.hpp} explains the folding of negations under ``Bits''. The audited value is
-\code{contact_actual_dissipated_min}. \code{min_num} is in \file{core/include/pm/fp.hpp}, and the clamps are
-in \file{core/include/pm/junctions/cluster.hpp}.
+The note ``Zero signs'' in \file{core/include/bdsm/resonators/string_layout.hpp} follows a zero through the
+kernels, \file{core/include/bdsm/junctions/job_plan.hpp} states the rule on paths under ``Pieces'', and
+\file{core/include/bdsm/simd/simd.hpp} explains the folding of negations under ``Bits''. The audited value is
+\code{contact_actual_dissipated_min}. \code{min_num} is in \file{core/include/bdsm/fp.hpp}, and the clamps are
+in \file{core/include/bdsm/junctions/cluster.hpp}.
 \end{inthecode}
 
 % ---------------------------------------------------------------------------------------------------
@@ -703,7 +703,7 @@ complement is block diagonal by key, apart from a coupling of low rank through t
 
 \begin{inthecode}
 The code stores the product $\mathcal M Y_H$ and never $\mathcal M$ itself. The product is the member \code{MY_}
-of the class \code{Cluster} in \file{core/include/pm/junctions/cluster.hpp}, where $g_e$ has the name \code{ge_}.
+of the class \code{Cluster} in \file{core/include/bdsm/junctions/cluster.hpp}, where $g_e$ has the name \code{ge_}.
 \end{inthecode}
 
 \subsection{Dependencies within a sample}
@@ -1035,7 +1035,7 @@ that did so at the same moment would race. A cluster to which an executor is bou
 when it is prepared, and refuses a topology in which one occurs twice. Without an executor the serial step accepts it as before.
 
 \begin{inthecode}
-The cluster plan is the class \code{ClusterPlan} in \file{core/include/pm/junctions/job_plan.hpp}. \code{build()} forms the units
+The cluster plan is the class \code{ClusterPlan} in \file{core/include/bdsm/junctions/job_plan.hpp}. \code{build()} forms the units
 (\code{PlanUnit}) and their pieces (\code{PlanPiece}), \code{add_bank_units()} adds the host banks, \code{lpt()} distributes the
 units, \code{spec()} describes the result to the protocol, and \code{repeats()} finds the parts that occur twice.
 \code{Cluster::set_job_preference} replaces a distribution. The plan of the protocol, \code{rt::JobPlan}, is built again at every
@@ -1143,7 +1143,7 @@ Let us follow one of the reductions from the serial step into a unit. In the ser
 sum of its row as soon as its own free pass is done:
 \begin{lstlisting}
   /// A string's free reaction loads its host row: R0H += w R0, in string order.
-  void add_free_reaction(const StringSlot& ss) noexcept PM_NONBLOCKING {
+  void add_free_reaction(const StringSlot& ss) noexcept BDSM_NONBLOCKING {
     if (ss.hidx >= 0)
       R0H_[static_cast<std::size_t>(ss.hidx)] =
           fmadd(ss.w, ss.bd->R0, R0H_[static_cast<std::size_t>(ss.hidx)]);
@@ -1220,7 +1220,7 @@ this when it is prepared, initialized or destroyed, and so does its assembly whe
 initializing the cluster also dissolves the binding. None of this happens on the audio thread.
 
 \begin{inthecode}
-The job path is defined in \file{core/include/pm/junctions/cluster_job.hpp}. \code{Cluster::bind_executor()} binds an executor, off the audio
+The job path is defined in \file{core/include/bdsm/junctions/cluster_job.hpp}. \code{Cluster::bind_executor()} binds an executor, off the audio
 thread, and \code{build_job_plan()} builds the plan. The audio thread enters inputs (\code{JobInput}) in the log with \code{stage_bank_effort},
 \code{stage_string_effort} and two further calls for the fast cluster of a sub-stepped group, which is reached through its host. It then calls
 \code{run_job<Audit>(n, P)} for a job of \code{n} samples and at most \code{P} participants. The driver \code{job_drive()} consists of
@@ -1229,9 +1229,9 @@ thread, and \code{build_job_plan()} builds the plan. The audio thread enters inp
 \code{unit_advance()}. The 32 samples of a control period are the constant \code{kControlPeriod}. The hooks are
 \code{at_sample_begin}, \code{after_tail} and \code{at_sample_end}, and \code{NoJobHooks} takes their place where there are none. The boundary
 terms of an audit are formed by \code{boundary_audit}, the \code{process()} of an assembly forms its jobs in \code{run_jobs}
-(\file{core/include/pm/assemblies/assembly_process.hpp}), and the wait for the executor is its \code{quiesce()}. The protocol is in
-\file{core/include/pm/rt/job.hpp}, and the serial reference, \code{Cluster::step()} with \code{add_free_reaction}, in
-\file{core/include/pm/junctions/cluster.hpp}.
+(\file{core/include/bdsm/assemblies/assembly_process.hpp}), and the wait for the executor is its \code{quiesce()}. The protocol is in
+\file{core/include/bdsm/rt/job.hpp}, and the serial reference, \code{Cluster::step()} with \code{add_free_reaction}, in
+\file{core/include/bdsm/junctions/cluster.hpp}.
 \end{inthecode}
 
 \subsection{Exactness of the job path}
@@ -1364,7 +1364,7 @@ as well. In double precision each of 4 participants has a share of about 382~KiB
 sample, and even with all 8 performance cores no share would fit in the 128~KiB of a core's L1 cache.
 
 \begin{inthecode}
-The layer, with its vector types and about 15 operations on them, is \file{core/include/pm/simd/simd.hpp}. The trial version of the
+The layer, with its vector types and about 15 operations on them, is \file{core/include/bdsm/simd/simd.hpp}. The trial version of the
 string step that gave the factors 1.69 to 1.70 of Section~\ref{sec:exa-budget} came before it and used the NEON type
 \code{float64x2} directly. The radiation of the board is formed by \code{TwoAxisBridge::radiate}.
 \end{inthecode}
@@ -1568,7 +1568,7 @@ reserved \\
 11 & per-string internal rates & the sub-stepped keys; the rates of other strings in milestone M8 \\
 12 & scaling beyond one cluster of 4 cores & nothing that assumes one cluster of cores or 4 participants; more
 than one cluster of cores by default later \planned \\
-13 & offline rendering & a pool for \code{pmrender} without a real-time cap, and the same bits \\
+13 & offline rendering & a pool for \code{bdsmrender} without a real-time cap, and the same bits \\
 \end{longtable*}
 }
 
@@ -1606,9 +1606,9 @@ P3.5's range kernels merged; P3.4 in progress; P3.5 and P3.6 designed \\
 P4 & S2 with the per-key placement, the board overlapped, the output trailing, A6's passes placed,
 the quiet-machine choices (S1 or S2, claiming, ownership, S3) & designed \\
 P5 & the SIMD layer, double precision first, and the changes of the kernels' data layout & P5a, P5b, P5b's follow-up merged \\
-P6 & the pools: the plugin's real-time pool, pmrender's and pmcore's, threads on demand & P6.0, P6.1
+P6 & the pools: the plugin's real-time pool, bdsmrender's and bdsmcore's, threads on demand & P6.0, P6.1
 merged; P6.2 in progress; P6.3--P6.8 designed \\
-A4, A5, A7--A9 & sleep, the piano builder, bindings and pmrender, budgets and golden digests, the
+A4, A5, A7--A9 & sleep, the piano builder, bindings and bdsmrender, budgets and golden digests, the
 plugin in Live & designed \\
 \bottomrule
 \end{tabularx}
@@ -1714,7 +1714,7 @@ shortened before more threads can help. How the threads are woken, how they clai
 \begin{notes}
 The chapter follows ADR-0003, ``Parallel engine: multi-core and SIMD from the math up'', accepted on 7 December 2026, through its sections 1 to 4, 6, 9, 10, 12 and 15.
 The rule that a cluster contains no unit delay is DESIGN.md's and is worked out in ADR-0001. The code described is that of \code{main} at commit 328b571, of 21 December
-2026 \cite{pmengine}, and the work belongs to milestone M3, ``Piano v0''.
+2026 \cite{bdsm}, and the work belongs to milestone M3, ``Piano v0''.
 
 \emph{The need for several cores} (Section~\ref{sec:exa-budget}). The targets of 25\% and 70\% are in the budget table of DESIGN.md, which asks for their revision after the
 benchmarks of M3. The period, the machine and the measured costs are in the header and in sections 1.1 and 3 of ADR-0003; PROGRESS.md also describes the machine. The
@@ -1740,7 +1740,7 @@ board's blocks of efforts, its elements and its audited dissipation, the chains 
 backcheck. The ADR's table leaves them out as well, and it lists the terms of the cluster's energy with the strings before the banks
 and without the sub-stepped groups. Ours gives the order of the code (\code{Cluster::energy()}), which is the order that Level~0
 preserves. A note that brings the ADR to the code's orders was approved on 18 December 2026 as question 4(c) of the plan for P3 and is
-to be added with step P3.4. That each operation of the kernels rounds once is stated in \file{core/include/pm/simd/simd.hpp} under
+to be added with step P3.4. That each operation of the kernels rounds once is stated in \file{core/include/bdsm/simd/simd.hpp} under
 ``Bits''.
 
 \emph{The sign of a zero} (Section~\ref{sec:exa-zeros}). The port-range unit that skips the padding is the mutant M23 of the plan for P3. The four-slot padding and the negated coefficients
@@ -1767,7 +1767,7 @@ section 3.4.
 \emph{The first schedule as built} (Section~\ref{sec:exa-s1}). The job path is step P3.3, merged as 224bb9d (pull request 19), in the vocabulary of ADR-0003, section 5.2. The two refinements that it
 leaves out are question 4(f) of the plan for P3, approved on 18 December 2026; the first belongs to step P4 and the second needs step P2. The trailing output units come with step P3.4. That workers take
 over the caller's floating-point control is rule R9 of the protocol, and that the arithmetic does not depend on the wait policy is item 7 of ADR-0003, section 2.4. The results of Leg~A, the mutants and
-the reviews are in the entry on P3.3 in PROGRESS.md, and \file{core/include/pm/junctions/cluster_job.hpp} gives the reasons why the bits agree under ``Why the bits are step()'s''. The ranges of
+the reviews are in the entry on P3.3 in PROGRESS.md, and \file{core/include/bdsm/junctions/cluster_job.hpp} gives the reasons why the bits agree under ``Why the bits are step()'s''. The ranges of
 Section~\ref{sec:exa-ranges} answer requirements 1 and 4 of section 15. The range kernels belong to step P3.5 and were merged as 86f4814 (pull request 18), with an entry of their own in PROGRESS.md; the
 units of the board are step P3.4.
 

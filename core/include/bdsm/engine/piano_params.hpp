@@ -1,13 +1,13 @@
 #pragma once
-// -- Engine / PM Piano's parameters: the table, version 1 ---------------------------------------------------
-// OBJECT:    kParams, every parameter of the PM Piano plugin: 14 that a host sees and 6 IDs kept for later;
+// -- Engine / BDSM Piano's parameters: the table, version 1 -------------------------------------------------
+// OBJECT:    kParams, every parameter of the BDSM Piano plugin: 14 that a host sees and 6 IDs kept for later;
 //            param, their places in it by name; the choices of the one parameter that is a menu.
 // INVARIANT: the exposed entries never change (params.hpp's rules: a host's automation and a saved project
 //            depend on every number here); the enum's order is the table's; the defaults are the control
 //            layer's own (TouchCurve, ReleaseRamp, LiftCurve, SostenutoMode).
-// ENFORCED:  static: the static_assert at the end (valid_table); test: test_engine.cpp's "B26 the PM Piano
+// ENFORCED:  static: the static_assert at the end (valid_table); test: test_engine.cpp's "B26 the BDSM Piano
 //            parameter table is pinned" (the exposed entries' IDs, places, ranges, defaults, steps and
-//            skews; of the reserved ones the IDs and places), test_plugin.cpp's "PM Piano: the host
+//            skews; of the reserved ones the IDs and places), test_plugin.cpp's "BDSM Piano: the host
 //            parameters are the table's exposed entries, by stable ID", and test_piano_scene.py's
 //            test_piano_defaults_are_the_control_layers_and_the_host_parameters, which reads the numbers
 //            from the text of this file and of the control layer's.
@@ -45,9 +45,9 @@
 #include <array>
 #include <string_view>
 
-#include "pm/engine/params.hpp"
+#include "bdsm/engine/params.hpp"
 
-namespace pm::engine::piano {
+namespace bdsm::engine::piano {
 
 // ===========================================================================================================
 // The entries' places
@@ -92,7 +92,7 @@ inline constexpr std::array<std::string_view, 2> kSostenutoModes{"Mechanical", "
 // The table
 // ===========================================================================================================
 
-/// PM Piano's parameters, in the enum's order. Two lines an entry, so that they read as a table.
+/// BDSM Piano's parameters, in the enum's order. Two lines an entry, so that they read as a table.
 // clang-format off
 inline constexpr std::array<ParamSpec, param::count> kParams{{
   {.id = "output_gain_db", .name = "Output Gain", .unit = "dB",
@@ -141,4 +141,4 @@ inline constexpr std::array<ParamSpec, param::count> kParams{{
 
 static_assert(valid_table(kParams), "every ID unique and snake_case, every default in range");
 
-}  // namespace pm::engine::piano
+}  // namespace bdsm::engine::piano

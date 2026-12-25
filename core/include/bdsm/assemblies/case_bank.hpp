@@ -49,13 +49,13 @@
 #include <cstdint>
 #include <span>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/config.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 struct CaseBankSpec {
   static constexpr int kMaxModes = 256;
@@ -204,4 +204,4 @@ Status init_case_bank(ModalBank<T>& bank, Arena& arena, const CaseDescription& d
 double case_sleep_energy(const CaseDescription& d, double fs, double output_scale,
                          double bound_dbfs) noexcept;
 
-}  // namespace pm
+}  // namespace bdsm

@@ -13,7 +13,7 @@ int main(int argc, char* argv[]) {
   const bool for_the_checker = std::any_of(
       argv, argv + argc, [](const char* arg) { return std::strstr(arg, "pool-report") != nullptr; });
   if (!for_the_checker) {
-    for (const char* name : {"PM_PIANO_THREADS", "PM_PIANO_TEST_POOL", "PM_PIANO_POOL_REPORT"})
+    for (const char* name : {"BDSM_PIANO_THREADS", "BDSM_PIANO_TEST_POOL", "BDSM_PIANO_POOL_REPORT"})
       unsetenv(name);
   }
   const juce::ScopedJuceInitialiser_GUI juce_init;

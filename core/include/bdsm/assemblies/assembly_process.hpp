@@ -48,7 +48,7 @@
 // optional observer, a template parameter, and hands it each sample's outputs in double, before the
 // cast. The default, NoSampleObserver, does nothing, and its calls compile away: process() without an
 // observer is the same code as before the observer existed. An observer's member functions must be
-// nonblocking (PM_NONBLOCKING), since process() is, and must not call into the assembly.
+// nonblocking (BDSM_NONBLOCKING), since process() is, and must not call into the assembly.
 //
 // An observer's interface (NoSampleObserver shows it):
 //
@@ -131,14 +131,14 @@
 #include <span>
 #include <type_traits>
 
-#include "pm/config.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The observer
@@ -149,17 +149,17 @@ namespace pm {
 /// comment); stateless.
 struct NoSampleObserver {
   /// Before sample k's step: nothing.
-  void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept BDSM_NONBLOCKING {}
   /// After sample k's step and catch, before its outputs (optional): nothing.
-  void stepped(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
+  void stepped(int /*k*/, bool /*audited*/) noexcept BDSM_NONBLOCKING {}
   /// After sample k, with its outputs y in double before their cast: nothing.
-  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept PM_NONBLOCKING {}
+  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept BDSM_NONBLOCKING {}
 };
 
 /// Whether process() hands obs anything: false for NoSampleObserver (at compile time) and for a null
 /// pointer, else true. process() computes an output it does not write only when observed.
 template <class Observer>
-[[nodiscard]] constexpr bool observing(const Observer* obs) noexcept PM_NONBLOCKING {
+[[nodiscard]] constexpr bool observing(const Observer* obs) noexcept BDSM_NONBLOCKING {
   if constexpr (std::is_same_v<Observer, NoSampleObserver>) {
     return false;
   } else {
@@ -169,7 +169,7 @@ template <class Observer>
 
 /// obs->begin_sample(k, audited), when observing(obs).
 template <class Observer>
-void observe_begin(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+void observe_begin(Observer* obs, int k, bool audited) noexcept BDSM_NONBLOCKING {
   if (observing(obs)) obs->begin_sample(k, audited);
 }
 
@@ -202,7 +202,7 @@ concept StepsAsDocumented = ObservesSteps<Observer> || !NamesSteps<Observer>;
 
 /// obs->stepped(k, audited), when observing(obs) an observer that has it.
 template <class Observer>
-void observe_stepped(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+void observe_stepped(Observer* obs, int k, bool audited) noexcept BDSM_NONBLOCKING {
   static_assert(StepsAsDocumented<Observer>, "an observer's stepped is stepped(int, bool) noexcept");
   if constexpr (ObservesSteps<Observer>) {
     if (observing(obs)) obs->stepped(k, audited);
@@ -217,13 +217,13 @@ void observe_stepped(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING
 class SampleObserverRef {
  public:
   /// begin_sample's and stepped's pointer type: (observer, k, audited).
-  using BeginFn = void (*)(void* obs, int k, bool audited) noexcept PM_NONBLOCKING;
+  using BeginFn = void (*)(void* obs, int k, bool audited) noexcept BDSM_NONBLOCKING;
   /// end_sample's pointer type: (observer, k, audited, y).
-  using EndFn = void (*)(void* obs, int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING;
+  using EndFn = void (*)(void* obs, int k, bool audited, std::span<const double> y) noexcept BDSM_NONBLOCKING;
 
   /// The reference to obs (an observer that observing() calls, else an empty one).
   template <class Observer>
-  [[nodiscard]] static SampleObserverRef of(Observer* obs) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static SampleObserverRef of(Observer* obs) noexcept BDSM_NONBLOCKING {
     static_assert(StepsAsDocumented<Observer>, "an observer's stepped is stepped(int, bool) noexcept");
     SampleObserverRef r;
     if (observing(obs)) {
@@ -235,31 +235,31 @@ class SampleObserverRef {
     return r;
   }
   /// The observer's begin_sample, if any.
-  void begin_sample(int k, bool audited) const noexcept PM_NONBLOCKING {
+  void begin_sample(int k, bool audited) const noexcept BDSM_NONBLOCKING {
     if (begin_ != nullptr) begin_(obs_, k, audited);
   }
   /// The observer's stepped, if it has one.
-  void stepped(int k, bool audited) const noexcept PM_NONBLOCKING {
+  void stepped(int k, bool audited) const noexcept BDSM_NONBLOCKING {
     if (stepped_ != nullptr) stepped_(obs_, k, audited);
   }
   /// The observer's end_sample, if any.
-  void end_sample(int k, bool audited, std::span<const double> y) const noexcept PM_NONBLOCKING {
+  void end_sample(int k, bool audited, std::span<const double> y) const noexcept BDSM_NONBLOCKING {
     if (end_ != nullptr) end_(obs_, k, audited, y);
   }
   /// It refers to an observer.
-  [[nodiscard]] bool active() const noexcept PM_NONBLOCKING { return end_ != nullptr; }
+  [[nodiscard]] bool active() const noexcept BDSM_NONBLOCKING { return end_ != nullptr; }
 
  private:
   template <class Observer>
-  static void begin_thunk(void* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+  static void begin_thunk(void* obs, int k, bool audited) noexcept BDSM_NONBLOCKING {
     static_cast<Observer*>(obs)->begin_sample(k, audited);
   }
   template <class Observer>
-  static void stepped_thunk(void* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+  static void stepped_thunk(void* obs, int k, bool audited) noexcept BDSM_NONBLOCKING {
     static_cast<Observer*>(obs)->stepped(k, audited);
   }
   template <class Observer>
-  static void end_thunk(void* obs, int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
+  static void end_thunk(void* obs, int k, bool audited, std::span<const double> y) noexcept BDSM_NONBLOCKING {
     static_cast<Observer*>(obs)->end_sample(k, audited, y);
   }
 
@@ -271,7 +271,7 @@ class SampleObserverRef {
 
 /// observing() of a reference: whether it refers to an observer (a non-template overload, so it is
 /// chosen over the template for a SampleObserverRef).
-[[nodiscard]] inline bool observing(const SampleObserverRef* r) noexcept PM_NONBLOCKING {
+[[nodiscard]] inline bool observing(const SampleObserverRef* r) noexcept BDSM_NONBLOCKING {
   return r != nullptr && r->active();
 }
 
@@ -283,7 +283,7 @@ class SampleObserverRef {
 /// next multiple of kControlPeriod; a job starting on one runs kControlPeriod), as Cluster::run_job
 /// checks it (rt::JobPlan::run's R10, which reads a negative clock as an unsigned one: 2^64 is a
 /// multiple of kControlPeriod, so its place in the period is kept).
-[[nodiscard]] constexpr int samples_to_tick(std::int64_t sample_time) noexcept PM_NONBLOCKING {
+[[nodiscard]] constexpr int samples_to_tick(std::int64_t sample_time) noexcept BDSM_NONBLOCKING {
   return kControlPeriod - static_cast<int>(static_cast<std::uint64_t>(sample_time) % kControlPeriod);
 }
 
@@ -352,7 +352,7 @@ struct JobRows {
     values = arena.alloc<U>(static_cast<std::size_t>(kControlPeriod) * stride);
   }
   /// Sample s's row, 0 <= s < kControlPeriod.
-  [[nodiscard]] std::span<U> row(int s) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] std::span<U> row(int s) const noexcept BDSM_NONBLOCKING {
     return {values.data() + static_cast<std::size_t>(s) * stride, size};
   }
 };
@@ -385,7 +385,7 @@ Status bind_assembly(C& cluster, rt::Executor& executor, Hooks* hooks, AssemblyJ
 /// not_ready if `bound` is false (no executor: nothing to cap). Between process() calls; real-time
 /// safe.
 [[nodiscard]] inline Status set_assembly_participants(AssemblyJobs& jobs, bool bound,
-                                                      int p) noexcept PM_NONBLOCKING {
+                                                      int p) noexcept BDSM_NONBLOCKING {
   if (!bound) return Status::not_ready;
   if (p < 1 || p > jobs.max) return Status::invalid_argument;
   jobs.participants = p;
@@ -399,7 +399,7 @@ Status bind_assembly(C& cluster, rt::Executor& executor, Hooks* hooks, AssemblyJ
 /// fewer when a job was refused (it ran nothing), whose status goes to jobs.status (ok otherwise); the
 /// caller steps the rest serially. On the audio thread, inside the executor's block; real-time safe.
 template <bool Audit, class C, class Hooks>
-int run_jobs(C& c, Hooks& hooks, int n, AssemblyJobs& jobs) noexcept PM_NONBLOCKING {
+int run_jobs(C& c, Hooks& hooks, int n, AssemblyJobs& jobs) noexcept BDSM_NONBLOCKING {
   jobs.status = Status::ok;
   int s = 0;
   while (s < n) {
@@ -418,4 +418,4 @@ int run_jobs(C& c, Hooks& hooks, int n, AssemblyJobs& jobs) noexcept PM_NONBLOCK
   return s;
 }
 
-}  // namespace pm
+}  // namespace bdsm

@@ -24,7 +24,7 @@
 //            mutants W12 (a slot reclaimed while a worker is in it) and W15 (the audio thread releasing the
 //            workgroup it replaces), checked patches of this file (scripts/mutants) that those cases must
 //            fail, W15 under RealtimeSanitizer too, which reports the free; static: push, target, changed,
-//            sync_self, join_self and leave_self are PM_NONBLOCKING, compiled from a nonblocking function
+//            sync_self, join_self and leave_self are BDSM_NONBLOCKING, compiled from a nonblocking function
 //            (pools/workgroups/header_check.cpp), and the word's encoding is checked below; review: the
 //            handshake's order (the overview; ThreadSanitizer checks the races, not the argument).
 // SEE:       ADR-0003 5.6 (macOS, AU and Standalone: the ring), 5.2's P6 note, its item (d) (retired
@@ -131,13 +131,13 @@
 #include <cstdint>
 #include <os/workgroup.h>
 
-#include "pm/config.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // The calls behind the ring, and what stands in for them in tests
@@ -168,27 +168,27 @@ struct OsGroupTraits {
   using Token = os_workgroup_join_token_s;  ///< 40 bytes, no heap
 
   /// No workgroup.
-  [[nodiscard]] static bool null(Group g) noexcept PM_NONBLOCKING { return g == nullptr; }
+  [[nodiscard]] static bool null(Group g) noexcept BDSM_NONBLOCKING { return g == nullptr; }
   /// The slot holds this workgroup. Its reference keeps the address from being another's.
-  [[nodiscard]] static bool same(Stored s, Group g) noexcept PM_NONBLOCKING { return s == g; }
+  [[nodiscard]] static bool same(Stored s, Group g) noexcept BDSM_NONBLOCKING { return s == g; }
 
   // Calls that do not block but carry no annotation, so that -Wfunction-effects needs the marks (their second
   // use in escape.hpp): the retain (ADR-0003 5.6: "a retain, no heap"), and the join and the leave,
   // documented as real-time safe (5.2's P6 note, item (e)). RealtimeSanitizer stays on in all three: it would
   // report a free or a lock.
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// Into an empty slot: one more reference to `g`.
-  static void store(Stored& slot, Group g) noexcept PM_NONBLOCKING {
+  static void store(Stored& slot, Group g) noexcept BDSM_NONBLOCKING {
     os_retain(g);
     slot = g;
   }
   /// The calling thread joins; `token` is its proof. 0, or an errno (work_interval.hpp's table).
-  [[nodiscard]] static int join(Stored g, Token& token) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static int join(Stored g, Token& token) noexcept BDSM_NONBLOCKING {
     return os_workgroup_join(g, &token);
   }
   /// The calling thread, a member by `token`, leaves. Anything else ends the process.
-  static void leave(Stored g, Token& token) noexcept PM_NONBLOCKING { os_workgroup_leave(g, &token); }
-  PM_POOLS_ESCAPE_END
+  static void leave(Stored g, Token& token) noexcept BDSM_NONBLOCKING { os_workgroup_leave(g, &token); }
+  BDSM_POOLS_ESCAPE_END
 
   /// Drops the slot's reference (the last one frees the workgroup) and empties it. On the message thread.
   static void clear(Stored& slot) noexcept {
@@ -203,10 +203,10 @@ struct OsGroupTraits {
   /// would cost otherwise (work_interval.hpp).
   static void warm() noexcept {
     const os_workgroup_interval_t interval =
-        AudioWorkIntervalCreate("pm warm", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+        AudioWorkIntervalCreate("bdsm warm", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
     const std::array<os_workgroup_t, 3> kinds{
-        interval, os_workgroup_parallel_create("pm warm", nullptr),
-        interval == nullptr ? nullptr : os_workgroup_create_with_workgroup("pm warm", interval)};
+        interval, os_workgroup_parallel_create("bdsm warm", nullptr),
+        interval == nullptr ? nullptr : os_workgroup_create_with_workgroup("bdsm warm", interval)};
     for (const os_workgroup_t g : kinds) {
       if (g == nullptr) continue;
       os_retain(g);
@@ -319,7 +319,7 @@ class WorkgroupRing {
   /// The host delivered `group`, or null (no workgroup): the workers follow at their next wake. No change if
   /// it is the current one. Otherwise into the next free slot, the word moved, the slot before it retired;
   /// or the ring gives up (the overview). Never frees, blocks or waits.
-  void push(const Group& group) noexcept PM_NONBLOCKING {
+  void push(const Group& group) noexcept BDSM_NONBLOCKING {
     // It gave up, and no prepare has come since.
     if (out() != RingOut::no) {
       bump(dropped_);
@@ -355,7 +355,7 @@ class WorkgroupRing {
 
   /// The ring has moved since worker w last followed it. Relaxed: a move seen late is followed one wake
   /// later.
-  [[nodiscard]] bool changed(int w) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool changed(int w) const noexcept BDSM_NONBLOCKING {
     return word_.load(std::memory_order_relaxed) != workers_[at(w)].followed;
   }
 
@@ -363,7 +363,7 @@ class WorkgroupRing {
   /// `change(target)`, which leaves whatever workgroup w is in and joins the target's (leave_self,
   /// join_self); the slot in the target cannot be released until it returns.
   template <class Change>
-  void sync_self(int w, Change&& change) noexcept PM_NONBLOCKING {
+  void sync_self(int w, Change&& change) noexcept BDSM_NONBLOCKING {
     Worker& me = workers_[at(w)];
     me.syncing.store(true, std::memory_order_seq_cst);
     const std::uint64_t word = word_.load(std::memory_order_seq_cst);
@@ -375,7 +375,7 @@ class WorkgroupRing {
 
   /// Worker w joins slot `slot`'s workgroup, from inside sync_self, in no workgroup before. 0, or the
   /// error, counted: w is then in none.
-  [[nodiscard]] int join_self(int w, int slot) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int join_self(int w, int slot) noexcept BDSM_NONBLOCKING {
     Worker& me = workers_[at(w)];
     const int error = traits_.join(slots_[at(slot)].group, me.token);
     if (error != 0) {
@@ -390,7 +390,7 @@ class WorkgroupRing {
   }
 
   /// Worker w leaves the slot's workgroup it is in, with its own token; nothing if it is in none.
-  void leave_self(int w) noexcept PM_NONBLOCKING {
+  void leave_self(int w) noexcept BDSM_NONBLOCKING {
     Worker& me = workers_[at(w)];
     const int slot = me.held.load(std::memory_order_relaxed);
     if (slot < 0) return;
@@ -457,11 +457,11 @@ class WorkgroupRing {
   // -- Reports (any thread: relaxed reads) ------------------------------------------------------------------
 
   /// What the workers should be in now.
-  [[nodiscard]] RingTarget target() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] RingTarget target() const noexcept BDSM_NONBLOCKING {
     return ring_word::target(word_.load(std::memory_order_relaxed));
   }
   /// Why the ring gave up (no: it has not, since the last reopen()).
-  [[nodiscard]] RingOut out() const noexcept PM_NONBLOCKING { return out_.load(std::memory_order_relaxed); }
+  [[nodiscard]] RingOut out() const noexcept BDSM_NONBLOCKING { return out_.load(std::memory_order_relaxed); }
   /// The slot worker w is in now; -1: none.
   [[nodiscard]] int held(int w) const noexcept {
     return workers_[at(w)].held.load(std::memory_order_acquire);
@@ -509,17 +509,17 @@ class WorkgroupRing {
   };
 
   /// An index as the arrays take it. Workers are 1 .. kMaxParticipants - 1, slots 0 .. kSlots - 1.
-  [[nodiscard]] static std::size_t at(int i) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static std::size_t at(int i) noexcept BDSM_NONBLOCKING {
     return static_cast<std::size_t>(std::clamp(i, 0, kMaxParticipants - 1));
   }
   /// One more in a count that one thread writes (no read-modify-write).
-  static void bump(std::atomic<std::uint64_t>& n) noexcept PM_NONBLOCKING {
+  static void bump(std::atomic<std::uint64_t>& n) noexcept BDSM_NONBLOCKING {
     n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   }
 
   /// The audio thread: the next free slot after the last one filled, or -1. Acquire: the message thread's
   /// release of the slot is over.
-  [[nodiscard]] int free_slot() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int free_slot() const noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < kSlots; ++i) {
       const int k = (next_ + i) % kSlots;
       if (slots_[at(k)].state.load(std::memory_order_acquire) == SlotState::free) return k;
@@ -529,7 +529,7 @@ class WorkgroupRing {
 
   /// The audio thread: a change now would be more than the kMaxChanges-th within a second. Otherwise its time
   /// is kept, over the oldest. The counter measures a duration here, as it always does.
-  [[nodiscard]] bool hurried() noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool hurried() noexcept BDSM_NONBLOCKING {
     const std::uint64_t now = Counter::now();
     std::uint64_t& oldest = times_[static_cast<std::size_t>(timed_ % kMaxChanges)];
     if (timed_ >= kMaxChanges && ticks_between(oldest, now) < second_) return true;
@@ -541,7 +541,7 @@ class WorkgroupRing {
   /// The audio thread: the word moves on from `word` to `code`, then the slot `word` named is retired.
   /// Release, after the word: a reclaim() that sees the slot retired reads the workers' announcements after
   /// the move (the overview's handshake).
-  void move(std::uint64_t word, std::uint64_t code) noexcept PM_NONBLOCKING {
+  void move(std::uint64_t word, std::uint64_t code) noexcept BDSM_NONBLOCKING {
     word_.store(ring_word::next(word, code), std::memory_order_seq_cst);
     const RingTarget before = ring_word::target(word);
     if (before.ask == RingAsk::group)
@@ -549,7 +549,7 @@ class WorkgroupRing {
   }
   /// The audio thread: the ring gives up (the overview), and the workers follow it into the private interval
   /// as they would a null.
-  void give_up(std::uint64_t word, RingOut why) noexcept PM_NONBLOCKING {
+  void give_up(std::uint64_t word, RingOut why) noexcept BDSM_NONBLOCKING {
     out_.store(why, std::memory_order_relaxed);
     bump(gave_up_);
     bump(dropped_);
@@ -586,4 +586,4 @@ class WorkgroupRing {
   std::array<Worker, kMaxParticipants> workers_{};                    ///< worker w's place in workers_[w]
 };
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

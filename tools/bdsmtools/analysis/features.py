@@ -14,7 +14,7 @@
 #            gate, -43.0 LUFS (within 0.1) at an amplitude of 0.01.
 # SEE:       docs/DESIGN.md, "Testing and acceptance criteria" (what the tests ask of these
 #            numbers); plots.py (pictures, for listening reviews); t9.py (the strings' energies);
-#            tools/pmtools/render/ladders.py (a set of renders and its table of features).
+#            tools/bdsmtools/render/ladders.py (a set of renders and its table of features).
 """Feature extractors for tests and reviews.
 
 A test cannot listen. So a claim about a sound (its pitch, its decay time, its brightness, its
@@ -84,7 +84,7 @@ The contact
 A hammer's felt pushes and never pulls: the contact force is positive while it presses on a string
 and zero when it does not. A contact is therefore a run of samples with a positive force, and its
 length is counted at the sample rate of the force's own record, which is twice the sound's in a
-render made with pmrender --hq.
+render made with bdsmrender --hq.
 
 Brightness and loudness
 -----------------------
@@ -104,7 +104,7 @@ Not here
 --------
 - Spectrograms (plots.py): no claim rests on a picture.
 - Levels per frequency band. The table of sub-stepped keys and the comparison of two sample rates
-  measure their own (substep_table.py; aliasing_comparison in tools/pmtools/render/ladders.py).
+  measure their own (substep_table.py; aliasing_comparison in tools/bdsmtools/render/ladders.py).
 - The energies of the strings (t9.py), which come from telemetry and not from the sound.
 - The pitch glide that docs/DESIGN.md names among these tools: not written yet.
 """
@@ -323,7 +323,7 @@ def partial_swing(
     with the rate f eps. If eps is the same for every key, all partials of all notes have their dips
     at the same products f t of frequency and time since the strike, wherever they lie in the
     spectrum: a comb that sweeps down through the sound, as a flanger makes it
-    (core/include/pm/assemblies/unison_table.hpp). So the levels are compared at equal f t.
+    (core/include/bdsm/assemblies/unison_table.hpp). So the levels are compared at equal f t.
 
     x is a mono signal at fs [Hz]; freqs_hz the partials to look at, which should stand 40 Hz or
     more from any other. The level of each is read every 256 samples through a Hann window of 4096

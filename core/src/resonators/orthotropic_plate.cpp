@@ -10,12 +10,12 @@
 //            tests/python/test_board_standin.py's test_cpp_matches_the_python_reference; test_realtime.cpp's
 //            "T5 no allocation in board_standin_generate (a control-rate regeneration)").
 // SEE:       orthotropic_plate.hpp (the plate, the formulas, the units and each function's contract);
-//            tools/pmtools/fem/board_standin.py (the Python reference).
+//            tools/bdsmtools/fem/board_standin.py (the Python reference).
 //
 // The plate, its symbols and units are orthotropic_plate.hpp's overview. Each definition below says how
 // it computes, and why where the form matters.
 
-#include "pm/resonators/orthotropic_plate.hpp"
+#include "bdsm/resonators/orthotropic_plate.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -23,14 +23,14 @@
 #include <utility>
 
 // Plan-time and control-rate code, not the audio path (a regeneration of the board allocates nothing).
-// The arithmetic mirrors tools/pmtools/fem/board_standin.py operation by operation, with no fused
+// The arithmetic mirrors tools/bdsmtools/fem/board_standin.py operation by operation, with no fused
 // multiply-adds, so the rigidities and the modes agree with it to rounding (within 1e-15 and 1e-14:
 // tests/python/test_board_standin.py's test_cpp_matches_the_python_reference). Two functions take
 // another method: plate_modal_density a periodic trapezoid rule where the reference takes adaptive
 // quadrature, and plate_bending_wavenumber two square roots where it takes a 0.25 power; there the two
 // agree within 1e-12 (the density) and 1e-13 (kappa_hb, which the wavenumber sets).
 
-namespace pm {
+namespace bdsm {
 namespace {
 
 constexpr double kPi = std::numbers::pi;  // pi in double
@@ -267,4 +267,4 @@ void plate_far_field_1d(int m, double length_m, double gamma, double& re, double
   }
 }
 
-}  // namespace pm
+}  // namespace bdsm

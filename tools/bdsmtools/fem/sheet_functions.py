@@ -98,7 +98,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.linalg import eigh, svd
 
-from pmtools.fem.board_standin import PlateSpec, rigidities
+from bdsmtools.fem.board_standin import PlateSpec, rigidities
 
 # ==================================================================================================
 # What the sheet is made of

@@ -22,7 +22,7 @@
 //            test_realtime.cpp's "T5 no allocation in board_standin_generate (a control-rate
 //            regeneration)".
 // SEE:       ADR-0002 B18 (the stand-in), 5.1 (the density's use: the high band's R = 4M/n);
-//            board_standin.hpp (the board description built on it); tools/pmtools/fem/board_standin.py
+//            board_standin.hpp (the board description built on it); tools/bdsmtools/fem/board_standin.py
 //            (the Python reference); ADR-0004 (the full modal board that follows).
 //
 // A simply supported orthotropic plate in closed form: modes, line averages of the mode shapes and their
@@ -75,7 +75,7 @@
 // vertical axis takes a point resistance R = 4 M / n, its horizontal one R / kappa_hb, with kappa_hb
 // from k at f_N (board_standin.hpp).
 //
-// tools/pmtools/fem/board_standin.py is the Python reference of everything here.
+// tools/bdsmtools/fem/board_standin.py is the Python reference of everything here.
 //
 // Not here: the board description (bridge geometry, the segments' and the mics' weights, the elements'
 // resistance: board_standin.hpp); the board bank and its mode design (bridge.hpp, standin_board.hpp);
@@ -83,9 +83,9 @@
 
 #include <span>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The spec and what it derives
@@ -234,4 +234,4 @@ ShapeAverage plate_piece_average(const PlateMode& m, double x0, double y0, doubl
 /// factor is real or imaginary.
 void plate_far_field_1d(int m, double length_m, double gamma_rad_m, double& re, double& im) noexcept;
 
-}  // namespace pm
+}  // namespace bdsm

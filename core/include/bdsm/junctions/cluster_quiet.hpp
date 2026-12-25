@@ -9,7 +9,7 @@
 //            (Level 0, ADR-0003 2.1); a quiet group is one the predicate, evaluated on its exact energies,
 //            finds unable to close at every host solve; whatever a quiet step leaves behind reads after it as
 //            if it had not (a contact's rate: until a part is changed by hand, contact_state()); the
-//            per-sample functions never allocate, lock or call the system (PM_NONBLOCKING).
+//            per-sample functions never allocate, lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_live_set.cpp's random pianos, whose keys are of both kinds, on against off (every
 //            recorded quantity bit for bit: strikes of ringing keys, dampers and pedals, retunes, efforts,
 //            states and compressions set by hand, audited steps in between); test_quiet_keys.cpp's "quiet
@@ -21,8 +21,8 @@
 //            path off (the job path at 1 to 8 participants); debug builds: the exact predicate beside the
 //            certificate at every host solve, which stops the program on a disagreement; the mutants M27a and
 //            M27b (a certificate that forgets the jumps, a floor not looked at) and M28 (a relation formed
-//            ahead stands over a damper's commit); static: PM_NONBLOCKING, by -Werror=function-effects in the
-//            tests (clang 20+).
+//            ahead stands over a damper's commit); static: BDSM_NONBLOCKING, by -Werror=function-effects in
+//            the tests (clang 20+).
 // SEE:       ADR-0002 6.6 (the idle path and the predicate); ADR-0003 4.4, 2.1; cluster_substep.hpp (the
 //            groups' step, whose idle path this one repeats: the relation, the predicate, the commit);
 //            cluster_live.hpp (the hammers' live set: the same sum of the rows' motion, the same constants,
@@ -155,12 +155,12 @@
 #include <limits>
 #include <type_traits>
 
-#include "pm/fp.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/substep_quiet.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/substep_quiet.hpp"
+#include "bdsm/rt/denormal.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // Plan time and commits: the tables' blocks
@@ -170,7 +170,7 @@ namespace pm {
 /// strings are twins, and whether the group may be quiet (quiet_able_). Whatever certificate it had is void.
 /// prepare(), and a retuning commit; O(N K) per string, no allocation (init() carved the memory).
 template <class T>
-void Cluster<T>::quiet_tables(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_tables(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   namespace d = substep_detail;
   g.quiet_able_ = false;
   g.quiet_wake_ = true;
@@ -300,7 +300,7 @@ void Cluster<T>::quiet_tables(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// and no renewal that ends sooner); else nothing changes. A NaN fails every comparison. Per sample, for at
 /// most one group; one energy() per string.
 template <class T>
-bool Cluster<T>::quiet_certify(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+bool Cluster<T>::quiet_certify(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   if ((rt::read_fp_control() & rt::kFpRounding) != g.quiet_rounding_) return false;  // no pass of its blocks
   // 1. Per string: y now and after the first jump; how much it may grow per unit of the sum; and the largest
@@ -383,7 +383,7 @@ bool Cluster<T>::quiet_certify(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// no compression set, no known effort waiting on one of them, and not the explicit reference. Per sample;
 /// O(strings + bodies).
 template <class T>
-bool Cluster<T>::quiet_untouched(const SubstepGroup<T>& g) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::quiet_untouched(const SubstepGroup<T>& g) const noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   if (g.explicit_ || f.contact_set_ || f.bank_ext_pending_ || f.string_ext_pending_) return false;
   bool same = true;
@@ -407,7 +407,7 @@ bool Cluster<T>::quiet_untouched(const SubstepGroup<T>& g) const noexcept PM_NON
 /// left every contact as an idle step would leave it again, but for its compression, its rate and its clock:
 /// open, with a force and a force history of +0. Per sample.
 template <class T>
-bool Cluster<T>::quiet_ready(const SubstepGroup<T>& g) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::quiet_ready(const SubstepGroup<T>& g) const noexcept BDSM_NONBLOCKING {
   if (!g.quiet_able_ || g.active_ || g.failed_ || g.fallback_) return false;
   const Cluster<T>& f = *g.fast_;
   // By its bits: neither -0 nor a subnormal, which a thread that flushes them reads as zero.
@@ -428,7 +428,7 @@ bool Cluster<T>::quiet_ready(const SubstepGroup<T>& g) const noexcept PM_NONBLOC
 /// dashpot) are left to that begin: a commit between two steps may end the spell, and the next step run in
 /// another floating-point mode. Per sample, on an event.
 template <class T>
-void Cluster<T>::quiet_end(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_end(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   quiet_settle(g);
   for (int k = 0; g.quiet_ && k < g.n_str_; ++k)
     if (!g.str_[k].engaged) g.str_[k].cached = false;
@@ -441,7 +441,7 @@ void Cluster<T>::quiet_end(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// the new mode. No group stays quiet past this step's look. Per sample, on an event; O(modes of the quiet
 /// groups).
 template <class T>
-void Cluster<T>::quiet_new_mode() noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_new_mode() noexcept BDSM_NONBLOCKING {
   const std::uint64_t mode = rt::read_fp_control();
   rt::write_fp_control(live_fp_mode_);
   for (int gi = 0; gi < n_groups_; ++gi) quiet_settle(*groups_[static_cast<std::size_t>(gi)]);
@@ -459,7 +459,7 @@ void Cluster<T>::quiet_new_mode() noexcept PM_NONBLOCKING {
 /// directly, or the floating-point mode (or the path is off). Per sample, on the driver; O(groups x their
 /// parts).
 template <class T>
-void Cluster<T>::quiet_look(bool all_back) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_look(bool all_back) noexcept BDSM_NONBLOCKING {
   const double soon = live_motion_ + 2.0 * live_last_;
   int must = -1;            // the first quiet group whose certificate ends here
   int ready[2] = {-1, -1};  // the first at rest without one, from the cursor on and before it
@@ -499,7 +499,7 @@ void Cluster<T>::quiet_look(bool all_back) noexcept PM_NONBLOCKING {
 /// group order (awake_), the least of the quiet ones' ends, and how many groups have something to do at their
 /// begin (substep_begin_group). Per sample, on the driver.
 template <class T>
-void Cluster<T>::quiet_renew() noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_renew() noexcept BDSM_NONBLOCKING {
   if (quiet_next_ >= 0) {
     SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(quiet_next_)];
     quiet_cursor_ = quiet_next_ + 1 < n_groups_ ? quiet_next_ + 1 : 0;
@@ -535,7 +535,7 @@ void Cluster<T>::quiet_renew() noexcept PM_NONBLOCKING {
 /// the certificates, where it is asked for. Per host solve, on the driver; O(host rows), O(groups) on an
 /// event.
 template <class T>
-void Cluster<T>::quiet_admit() noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_admit() noexcept BDSM_NONBLOCKING {
   if (n_quiet_ == 0) return;
   double change = 0.0;
   double sum = live_speed_;
@@ -570,7 +570,7 @@ void Cluster<T>::quiet_admit() noexcept PM_NONBLOCKING {
 /// step's begin, at the predicted ones: a quiet group it finds able to close is counted, and stops a debug
 /// build. O(modes of the quiet groups).
 template <class T>
-void Cluster<T>::quiet_check(bool predicted) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_check(bool predicted) noexcept BDSM_NONBLOCKING {
   double v[SubstepGroup<T>::kMaxStrings];
   for (int gi = 0; gi < n_groups_; ++gi) {
     SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
@@ -583,7 +583,7 @@ void Cluster<T>::quiet_check(bool predicted) noexcept PM_NONBLOCKING {
       substep_flows(g, v);
     if (!substep_can_close(g, v)) continue;
     ++live_disagreements_;
-#if !defined(PM_EMBEDDED)
+#if !defined(BDSM_EMBEDDED)
     if (live_check_ == LiveCheck::trap) __builtin_trap();
 #endif
   }
@@ -600,7 +600,7 @@ void Cluster<T>::quiet_check(bool predicted) noexcept PM_NONBLOCKING {
 template <class T>
 template <class Projection>
 double Cluster<T>::quiet_efforts(const SubstepString<T>& st, const double* head, int K, double v,
-                                 Projection&& projection, double* e) noexcept PM_NONBLOCKING {
+                                 Projection&& projection, double* e) noexcept BDSM_NONBLOCKING {
   const double g = st.dash.g;
   double work = 0.0;
   for (int j = 0; j < K; ++j) {
@@ -617,7 +617,7 @@ double Cluster<T>::quiet_efforts(const SubstepString<T>& st, const double* head,
 /// ends the group's quiet before its next step reads it (quiet_untouched). Per sample, on an event;
 /// O(strings).
 template <class T>
-void Cluster<T>::quiet_arm(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_arm(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
@@ -638,7 +638,7 @@ void Cluster<T>::quiet_arm(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// sums the last pass left (cached). It reads the boundary as the host's apply left it and the committed
 /// dashpot. Per sample, for a quiet group; O(K^2).
 template <class T>
-void Cluster<T>::quiet_string_relation(SubstepString<T>& st, int K) const noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_string_relation(SubstepString<T>& st, int K) const noexcept BDSM_NONBLOCKING {
   if (!st.engaged) {
     substep_set_r0(st, st.xnext, 0.0, st.vhat);
     return;
@@ -646,7 +646,7 @@ void Cluster<T>::quiet_string_relation(SubstepString<T>& st, int K) const noexce
   const double* const head = st.quiet;
   double e[substep_detail::kQuietMaxSteps];
   const double work =
-      quiet_efforts(st, head, K, st.vhat, [&st](int j) noexcept PM_NONBLOCKING { return st.pj[j]; }, e);
+      quiet_efforts(st, head, K, st.vhat, [&st](int j) noexcept BDSM_NONBLOCKING { return st.pj[j]; }, e);
   double x = st.xnext;
   for (int j = 0; j < K; ++j) x = fmadd(head[QuietHead::kKu + j], e[j], x);
   substep_set_r0(st, x, work / K, st.vhat);
@@ -657,7 +657,7 @@ void Cluster<T>::quiet_string_relation(SubstepString<T>& st, int K) const noexce
 /// pass's, or, void since a damper's commit, substep_idle_relation's own. Per sample, on an event; the
 /// group's own unit.
 template <class T>
-void Cluster<T>::quiet_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_relation(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   bool cached = true;
   for (int k = 0; k < g.n_str_; ++k) cached = cached && g.str_[k].cached;
   if (!cached) {
@@ -673,7 +673,7 @@ void Cluster<T>::quiet_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// behind (the overview). (Whether a contact has come above its floor, its caller asks: quiet_floors.) Per
 /// sample; the group's own unit; O(N K).
 template <class T>
-void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   if constexpr (std::is_same_v<T, double>) {
     namespace d = substep_detail;
     Cluster<T>& f = *g.fast_;
@@ -707,7 +707,7 @@ void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
         if (engaged)
           work[s] = quiet_efforts(
               st, head, K, flow[s],
-              [&](int j) noexcept PM_NONBLOCKING { return fmadd(dv, head[QuietHead::kPij + j], st.pj[j]); },
+              [&](int j) noexcept BDSM_NONBLOCKING { return fmadd(dv, head[QuietHead::kPij + j], st.pj[j]); },
               row.e[s]);
       }
       d::QuietSums sums[2];
@@ -763,7 +763,7 @@ void Cluster<T>::quiet_commit(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// Whether a contact of quiet group g has come above its floor: the next step then looks for a certificate
 /// for the gap that is left. After every commit of a quiet group. O(contacts).
 template <class T>
-void Cluster<T>::quiet_floors(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_floors(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   for (int c = 0; c < g.n_con_; ++c)
     if (!(f.contacts_[static_cast<std::size_t>(c)].d <= g.floor_[c])) g.quiet_wake_ = true;
@@ -776,7 +776,7 @@ void Cluster<T>::quiet_floors(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// The first quiet commit after a settling: the strings' stored flows are of an earlier step from here on
 /// (their banks form one when asked), and a layout's marks of them are void, as after any step of a bank.
 template <class T>
-void Cluster<T>::quiet_leave_behind(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_leave_behind(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   g.behind_ = true;
   for (int k = 0; k < g.n_str_; ++k) {
     ModalBank<T>& b = g.fast_->strings_[static_cast<std::size_t>(g.str_[k].fast)].s->bank_;
@@ -795,7 +795,7 @@ void Cluster<T>::quiet_leave_behind(SubstepGroup<T>& g) noexcept PM_NONBLOCKING 
 /// idle commit would have (SubstepString::lanes), the strings' stored flows and the contacts' rates. The
 /// group may stay quiet: its next commit leaves them behind again. Per sample, on an event; O(N P).
 template <class T>
-void Cluster<T>::quiet_settle(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::quiet_settle(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   if constexpr (std::is_same_v<T, double>) {
     if (!g.behind_) return;
     g.behind_ = false;
@@ -820,7 +820,7 @@ void Cluster<T>::quiet_settle(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// On a fast cluster behind a quiet step: every contact's rate, as contact_state() would form it. Per sample,
 /// on an event; O(contacts x strings' modes).
 template <class T>
-void Cluster<T>::store_rates() noexcept PM_NONBLOCKING {
+void Cluster<T>::store_rates() noexcept BDSM_NONBLOCKING {
   for (int c = 0; c < n_contacts_; ++c)
     if (end_rate_at_hand(c)) contacts_[static_cast<std::size_t>(c)].state.rate = end_rate(c);
   rates_behind_ = false;
@@ -830,7 +830,7 @@ void Cluster<T>::store_rates() noexcept PM_NONBLOCKING {
 /// quiet step (init(), which touches no part: release_groups): its contacts' rates and its strings' flows
 /// from the parts as they are. Not per sample.
 template <class T>
-void Cluster<T>::settle_released() noexcept PM_NONBLOCKING {
+void Cluster<T>::settle_released() noexcept BDSM_NONBLOCKING {
   store_rates();
   for (int s = 0; s < n_strings_; ++s) {
     ModalBank<T>& b = strings_[static_cast<std::size_t>(s)].s->bank_;
@@ -838,4 +838,4 @@ void Cluster<T>::settle_released() noexcept PM_NONBLOCKING {
   }
 }
 
-}  // namespace pm
+}  // namespace bdsm

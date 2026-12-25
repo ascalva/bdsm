@@ -174,14 +174,14 @@ damper. With the placeholder dampers of the key table the $T_{60}$ of a damped s
 keys that were compared. With the plain averages the error reached 187\% at C6.
 
 \begin{inthecode}
-The functions of this section are declared in \file{core/include/pm/resonators/string_modes.hpp} and
-defined in \file{core/src/string_modes.cpp}. A \code{StringPhysics} record holds the length of a string,
+The functions of this section are declared in \file{core/include/bdsm/resonators/string_modes.hpp} and
+defined in \file{core/src/resonators/string_modes.cpp}. A \code{StringPhysics} record holds the length of a string,
 the diameter, density and Young's modulus of its core, its tension, the mass of the winding, $b_1$ and
 $b_2$, and the limits of 16~kHz and 96 modes. The closed forms are \code{string_mu}, \code{string_f0},
 \code{string_inharmonicity}, \code{string_bending_term_n} for $K_B$, \code{string_mode_freq},
 \code{string_mode_decay} and \code{string_mode_count}. Strings are tuned with
 \code{string_tension_for_f0}, \code{string_tension_for_f1}, \code{string_mu_for_f1} and
-\code{string_detuned}. Every multiply-add in these functions is an explicit \code{pm::fmadd}, so that
+\code{string_detuned}. Every multiply-add in these functions is an explicit \code{bdsm::fmadd}, so that
 they round alike wherever they run.
 
 \code{configure_string_modes} writes a string into a \code{ModalBank}. It designs every mode before it
@@ -189,7 +189,7 @@ writes any, so that a failure (a mode at or above Nyquist, a negative decay, a p
 finite) leaves the bank untouched. \code{configure_cb_string} does the same for a string with a moving
 end (Section~\ref{sec:str-beta}). A port over a span is made by \code{set_span_port} from
 \code{span_averaged_weight}, and \code{warp_compensate_port} applies the correction for a damper. The
-key table is \code{default_piano_key} in \file{core/src/piano_tables.cpp}.
+key table is \code{default_piano_key} in \file{core/src/assemblies/piano_tables.cpp}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -429,7 +429,7 @@ the bank is. (For a mode with the static anchor of Section~\ref{sec:mod-anchors}
 adjusted mass $m_n'$ and the physical $k_n$.)
 
 In the code, a string is filled in from its physical data by \code{configure_cb_string}
-(\file{core/include/pm/resonators/string_modes.hpp}). Its last steps write the weights of the $\beta$
+(\file{core/include/bdsm/resonators/string_modes.hpp}). Its last steps write the weights of the $\beta$
 port, with their alternating signs, and the boundary constants as \eqref{eq:str-cb-constants} gives
 them:
 \begin{lstlisting}
@@ -526,7 +526,7 @@ work of a short function,
 \begin{lstlisting}
   static void hybrid_terms(CBBoundary& bd, int pi, const double* psi, const double* ext,
                            const double* flow_free, const double* flow_now,
-                           double* ftilde) noexcept PM_NONBLOCKING {
+                           double* ftilde) noexcept BDSM_NONBLOCKING {
     // The step starts from the last step's end velocity.
     bd.v_b_now = bd.v_b;
     double ext_psi = 0.0;
@@ -627,7 +627,7 @@ mechanism that drives them are described in Section~\ref{sec:jun-dampers} and in
 Chapter~\ref{chap:piano}.
 
 \begin{inthecode}
-The class \code{CBString}, in \file{core/include/pm/resonators/cb_string.hpp}, wraps a \code{ModalBank}
+The class \code{CBString}, in \file{core/include/bdsm/resonators/cb_string.hpp}, wraps a \code{ModalBank}
 that holds the fixed-end modes, with the interior ports first and $\beta$ last. Beside the bank it keeps
 a \code{CBBoundary} record, which contains $T$, $M_{bb}$, $K_{bb}$, the Schur mass $S$, the residual
 mass, $Z$, $R_0$, $u_b$, $v_b$ and the velocity \code{v_b_now} at the start of the step. A string with a
@@ -829,7 +829,7 @@ belong to the contacts that can close, and leaves the others alone. How it finds
 subject of Chapter~\ref{chap:junctions}.
 
 \begin{inthecode}
-The last two sections are realized in \file{core/include/pm/junctions/cluster.hpp}. A string is attached
+The last two sections are realized in \file{core/include/bdsm/junctions/cluster.hpp}. A string is attached
 with \code{add_string}, which takes the string, its host bank, the host port and the weight.
 \code{prepare()} builds $\mathcal MY_H$ (\code{MY_}) and $Z_H$ (\code{ZH_}) and puts every boundary on
 its host. It refuses a solver port on the port of a dashpot. After a host has been moved directly,
@@ -842,7 +842,7 @@ in \code{apply_phase} the reaction of each string loads its host port with $-w\b
 $\mathcal Y$ is computed on demand by \code{Yc}, which is public as
 \code{Cluster::effective_admittance()}; the matrices of the contacts store the rows of those contacts
 that can close. The updates of $Z_H$ and $\mathcal MY_H$ at control rate are in
-\file{core/include/pm/junctions/host_update.hpp}.
+\file{core/include/bdsm/junctions/host_update.hpp}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -951,14 +951,14 @@ principle. It is to be built only after a check of its effect under the nonlinea
 
 \begin{inthecode}
 A key of the project's first kind, on its lumped board, is described by a \code{StringKeySpec} in
-\file{core/include/pm/assemblies/string_key.hpp}. Its fields \code{unison}, \code{strings},
+\file{core/include/bdsm/assemblies/string_key.hpp}. Its fields \code{unison}, \code{strings},
 \code{detune_cents}, \code{polarization_detune_cents} and \code{horizontal_admittance_factor} hold the
 quantities of this section, and the functions \code{tuned} and \code{polarized} of \code{StringKey}
 return the physics of a string after its unison detuning, applied by \code{string_detuned}, and after
 that of its polarization. The key on a segment of the two-axis bridge is \code{BridgeKey} in
-\file{core/include/pm/assemblies/bridge_key.hpp}. Its defaults come from \code{default_bridge_key},
+\file{core/include/bdsm/assemblies/bridge_key.hpp}. Its defaults come from \code{default_bridge_key},
 which sets the offset between the polarizations to zero, while the first key keeps its 0.3~cent. The
-unison counts and the default detunings are in \file{core/src/piano_tables.cpp}. A piano of 88 keys on
+unison counts and the default detunings are in \file{core/src/assemblies/piano_tables.cpp}. A piano of 88 keys on
 one board has not been built yet (Chapter~\ref{chap:piano}).
 \end{inthecode}
 
@@ -1102,11 +1102,11 @@ These functions exist, but no part of the core calls them yet. Their use, by whi
 will be able to share a single string among several threads, is planned in detail \designed.
 
 \begin{inthecode}
-The common store is \code{StringLayout} in \file{core/include/pm/resonators/string_layout.hpp}. Its
+The common store is \code{StringLayout} in \file{core/include/bdsm/resonators/string_layout.hpp}. Its
 \code{Capacity}, \code{block_modes}, \code{block_stride} and the \code{Column} order describe the
 arrangement in memory, and \code{kFused} says which port counts use the fused pass. A segment is
 allotted by \code{CBString::init} when it is given a layout. The run kernels are \code{free_run} and
-\code{apply_run}. In \file{core/include/pm/junctions/cluster.hpp}, \code{build_runs} forms the runs and
+\code{apply_run}. In \file{core/include/bdsm/junctions/cluster.hpp}, \code{build_runs} forms the runs and
 \code{run_free} and \code{run_apply} call the kernels; \code{set_string_runs(false)} forms no runs, for
 comparison.
 
@@ -1115,7 +1115,7 @@ The segment units of the range form are \code{segment_free_modes}, \code{segment
 \code{segment_apply_ports}. For a string that is stepped as a bank of its own, \code{ModalBank} has
 \code{free_modes_range}, \code{free_ports_range}, \code{apply_modes_range} and \code{apply_ports_range}
 (\file{modal_bank.hpp}, ``The range form''), with \code{CBString::keep_efforts} for the row of efforts.
-All of them rest on \file{core/include/pm/resonators/mode_kernels.hpp}, which holds the whole kernels
+All of them rest on \file{core/include/bdsm/resonators/mode_kernels.hpp}, which holds the whole kernels
 \code{free_modes}, \code{apply_modes} and \code{step_modes} and their counterparts
 \code{free_mode_range}, \code{free_port_range}, \code{apply_mode_range}, \code{apply_port_range},
 \code{step_mode_range} and \code{step_port_range}.
@@ -1321,11 +1321,11 @@ piano, 25\% of a core for typical playing and 70\% for dense playing, will be re
 instrument has been measured.
 
 \begin{inthecode}
-The sleep of a bank is in \file{core/include/pm/resonators/modal_bank.hpp}, with \code{set_sleep},
+The sleep of a bank is in \file{core/include/bdsm/resonators/modal_bank.hpp}, with \code{set_sleep},
 \code{set_quiet_effort}, \code{set_sleep_locked}, \code{control_tick} and the limit \code{kMaxHoldS} on
 the hold time. \code{Cluster::build_sleep_locks} in \file{cluster.hpp} decides which banks must not
 sleep, and \code{sleep_allowed} reports the decision. The only caller of \code{set_sleep} is
-\file{core/include/pm/assemblies/case_noise.hpp}, for the bank of the piano's case. For the strings
+\file{core/include/bdsm/assemblies/case_noise.hpp}, for the bank of the piano's case. For the strings
 there is only the \code{asleep} mask in \file{string_layout.hpp}. The constants of the rest model, the
 gate, the sums over the sleeping strings of a row, the triggers and the two policies of the design,
 which let a host and its strings sleep as a group or independently, are not built. In the design of the
@@ -1816,7 +1816,7 @@ damped strings already have. In a trial it was 2 to 2.6 times faster than the pa
 changes the order of the additions and has to wait for the accuracy gate.
 
 \begin{inthecode}
-The records of sub-stepping are declared in \file{core/include/pm/junctions/substep.hpp}. A
+The records of sub-stepping are declared in \file{core/include/bdsm/junctions/substep.hpp}. A
 \code{SubstepGroup} is one key, with its fast cluster, $K$, the limit \code{kMaxPasses} of 4, and at
 most 6 strings and 3 contacts. A \code{SubstepString} holds the slow side of a string as a
 \code{CBBoundary} at the host rate (\code{slow}), the sum $\sum_nm_nc_n^2$, the number $x_r = -T\Gamma$,
@@ -1826,7 +1826,7 @@ and of the unit response, and the committed record \code{dash} of its dashpot. \
 describes a contact. The matrix $A_n$ is a \code{ModeMap}, made by \code{mode_step_map} and raised to
 its power by \code{mode_map_power}.
 
-The step itself is in \file{core/include/pm/junctions/cluster_substep.hpp}, as members of
+The step itself is in \file{core/include/bdsm/junctions/cluster_substep.hpp}, as members of
 \code{Cluster}. \code{substep_prepare} works at plan time. In phase 3 of the cluster's step
 \code{substep_begin} forms the idle relation or makes the first run, in phase 7 \code{substep_passes}
 iterates, and in phase 9 \code{substep_commit} ends the step by \code{substep_idle_commit} or
@@ -1834,7 +1834,7 @@ iterates, and in phase 9 \code{substep_commit} ends the step by \code{substep_id
 superposed step \code{substep_accepted}, and \code{substep_check} examines the configuration. Groups are
 added with \code{add_substep_group} and \code{add_substep_string} (\file{cluster.hpp}).
 
-The idle passes are in \file{core/include/pm/junctions/substep_idle.hpp}.
+The idle passes are in \file{core/include/bdsm/junctions/substep_idle.hpp}.
 \code{substep_detail::fused_idle} makes the jump, applies the map, rounded once to the sample type, and
 forms the energy, the displacements of the ports and the sums of the next step in one sweep over the
 modes, on four SIMD lanes; \code{lifted_idle} is the pass for strings without an engaged damper. The
@@ -1844,9 +1844,9 @@ as a value, its hook is not called, and if the port of a dashpot is moved outsid
 dashpot of the group stays lifted until the next \code{prepare()}.
 
 The selection is made by \code{substep_count}, \code{substep_error_db} and \code{substep_table_rate} in
-\file{core/include/pm/assemblies/substep_table.hpp} and \file{core/src/substep_table.cpp}. The data in
-\file{core/src/substep_table_data.cpp} are generated by \file{tools/pmtools/analysis/substep_table.py},
-with \code{uv run python -m pmtools.analysis.substep_table}. A key asks for sub-stepping through
+\file{core/include/bdsm/assemblies/substep_table.hpp} and \file{core/src/assemblies/substep_table.cpp}. The data in
+\file{core/src/assemblies/data/substep_table_data.cpp} are generated by \file{tools/bdsmtools/analysis/substep_table.py},
+with \code{uv run python -m bdsmtools.analysis.substep_table}. A key asks for sub-stepping through
 \code{StringKeySpec::substeps}, where 0 means the host rate.
 \end{inthecode}
 
@@ -1952,7 +1952,7 @@ Tension modulation of piano strings & \planned & DESIGN.md, M4 \\
 \end{table}
 
 \begin{notes}
-The code described in this chapter is that of \texttt{main} at commit 328b571~\cite{pmengine}. The
+The code described in this chapter is that of \texttt{main} at commit 328b571~\cite{bdsm}. The
 string model, its loss law, the limits on the partials and the counts of strings and modes are in
 DESIGN.md, under ``Strings'', and the counts were made exact in ADR-0002, section~1.1. The cap of 96
 modes in the bass was settled as gap~B1 in section~8.3 of the same record. The tests T1 to T6, with
@@ -1960,7 +1960,7 @@ their tolerances, are among the acceptance tests of DESIGN.md. The key table
 (Section~\ref{sec:str-stiff}) dates from milestone M2, ``Contact and first string'', and its constants
 are to be calibrated in milestone M10, ``Materials and calibration''. In the code the line of the wound
 strings' tensions ends with 1000~N at G2, which is a plain string and does not use it. The pitch of A0
-and C4 on the lumped board is recorded in \file{core/include/pm/assemblies/piano_tables.hpp}. Tuning and
+and C4 on the lumped board is recorded in \file{core/include/bdsm/assemblies/piano_tables.hpp}. Tuning and
 tension modulation belong to milestone M4, ``Control'', and the rule that $B$ falls as $1/T_s$ is part
 of DESIGN.md's tension control. The convention that the partials are taken as damped frequencies is
 question~8 in section~9 of ADR-0001. That record puts the error below $10^{-6}$~cent, which is too small
@@ -1968,7 +1968,7 @@ a figure for the losses of the key table. The value given here was computed from
 averaging over the hammer's width was decided as question Q8 of ADR-0002, and the correction of the
 damper's port as an addendum of 6 December 2026 to its question Q3. It is the resonance anchor of
 ADR-0005. The errors with and without it are listed in
-\file{core/include/pm/resonators/string_modes.hpp}. The results of T6 are in the entry on M2 in
+\file{core/include/bdsm/resonators/string_modes.hpp}. The results of T6 are in the entry on M2 in
 PROGRESS.md.
 
 The Craig-Bampton string is derived in section~3 of ADR-0001. The reduced model of
@@ -1984,7 +1984,7 @@ velocity in section~3.3 and for the stored decay coefficient of a mode in sectio
 $c_n$ for the damping coefficient that we call $d_n$ with ADR-0002, section~6.2, where $c_n$ is the
 ratio $M_{qb,n}/m_n$. The bending term that we call $K_B$ is $K$ in the code. The dashpot of a damper is
 question Q3 of ADR-0002, decided on 5 December 2026. It was built as step A3, and its elimination is
-derived at the head of \file{core/include/pm/resonators/cb_string.hpp}. That every damped key should
+derived at the head of \file{core/include/bdsm/resonators/cb_string.hpp}. That every damped key should
 have physical dampers was decided on 6 December 2026.
 
 The attachment and the elimination of Section~\ref{sec:str-hosts} are in section~3.4 of ADR-0001, and
@@ -2059,7 +2059,7 @@ step P1. The trial of this pass was made with the work on the coupled map, and t
 was compared has been made faster since (38ca162). The tolerance of 1~dB is question Q8 of 5 December
 2026. The selection table was last generated on 7 December 2026 (3db8953), after 7 of its 352 rows had
 been found to be out of date by 0.010 to 0.031~dB, and the statistics of the keys with $K = 2$ are in
-the overview of \file{core/include/pm/junctions/substep.hpp}. The number of keys that the design had
+the overview of \file{core/include/bdsm/junctions/substep.hpp}. The number of keys that the design had
 expected, 24, is in section~6.7. The defects found in the review and in the rounds that followed it, and
 the results of the tests, are in the entries on A6 in PROGRESS.md.
 

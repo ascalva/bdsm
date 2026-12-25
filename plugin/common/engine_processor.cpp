@@ -17,13 +17,13 @@
 #include <memory>
 #include <utility>
 
-#include "pm/rt/denormal.hpp"
+#include "bdsm/rt/denormal.hpp"
 
-namespace pm::plugin {
+namespace bdsm::plugin {
 namespace {
 
-using pm::engine::ParamKind;
-using pm::engine::ParamSpec;
+using bdsm::engine::ParamKind;
+using bdsm::engine::ParamSpec;
 
 template <class T>
 T* offset(T* p, int k) noexcept {
@@ -35,7 +35,7 @@ T* offset(T* p, int k) noexcept {
 float state_value(const juce::var& v, const ParamSpec& spec) {
   if (v.isInt() || v.isInt64() || v.isDouble() || v.isBool()) {
     const auto d = static_cast<double>(v);
-    if (std::isfinite(d)) return pm::engine::sanitize(spec, static_cast<float>(d));
+    if (std::isfinite(d)) return bdsm::engine::sanitize(spec, static_cast<float>(d));
   }
   return spec.def;
 }
@@ -138,7 +138,7 @@ juce::AudioProcessor::BusesProperties EngineProcessor::buses_for(const PluginInf
   return buses;
 }
 
-EngineProcessor::EngineProcessor(pm::engine::Engine& engine_ref, PluginPool& pool_ref,
+EngineProcessor::EngineProcessor(bdsm::engine::Engine& engine_ref, PluginPool& pool_ref,
                                  const PluginInfo& plugin_info)
     : juce::AudioProcessor(buses_for(plugin_info)),
       engine_(engine_ref),
@@ -150,7 +150,7 @@ EngineProcessor::EngineProcessor(pm::engine::Engine& engine_ref, PluginPool& poo
   host_params_.reserve(table.size());
   for (std::size_t i = 0; i < table.size(); ++i) {
     const ParamSpec& spec = table[i];
-    if (!pm::engine::exposed(spec)) continue;  // reserved: no host parameter yet
+    if (!bdsm::engine::exposed(spec)) continue;  // reserved: no host parameter yet
     HostParam h;
     h.spec = &spec;
     h.index = static_cast<int>(i);
@@ -400,7 +400,7 @@ void EngineProcessor::render(const Channels& io, int from, int to) noexcept {
 void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
   const int n = buffer.getNumSamples();
   pool_.begin_block(n, isNonRealtime());  // first: it takes the time the host called
-  const pm::DenormalGuard denormals;
+  const bdsm::DenormalGuard denormals;
   const int channels = buffer.getNumChannels();
   // Input bus 0 is the sidechain, the only input bus; output bus 0 is the stereo output. The
   // buffer is in place: the sidechain's channels are the output's.
@@ -419,7 +419,7 @@ void EngineProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
   int start = 0;
   for (const juce::MidiMessageMetadata m : midi) {
     const int pos = std::clamp(m.samplePosition, 0, n);
-    if (engine_.queued_events() >= pm::engine::Engine::kMaxEventsPerBlock) {
+    if (engine_.queued_events() >= bdsm::engine::Engine::kMaxEventsPerBlock) {
       render(io, start, pos);
       start = pos;
     }
@@ -506,4 +506,4 @@ juce::RangedAudioParameter* EngineProcessor::host_param(std::string_view id) con
   return nullptr;
 }
 
-}  // namespace pm::plugin
+}  // namespace bdsm::plugin

@@ -1,4 +1,4 @@
-// pmcore: Python bindings for the core. The plugin layer and these bindings only
+// bdsmcore: Python bindings for the core. The plugin layer and these bindings only
 // translate; all DSP lives in core/.
 #include <algorithm>
 #include <cmath>
@@ -15,22 +15,22 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/assemblies/synthetic_board.hpp"
-#include "pm/config.hpp"
-#include "pm/pools/fork_guard.hpp"
-#include "pm/pools/topology.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/orthotropic_plate.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/version.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/assemblies/synthetic_board.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/fork_guard.hpp"
+#include "bdsm/pools/topology.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/orthotropic_plate.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/version.hpp"
 
 #include "fork_lock.hpp"
 #include "key_pool.hpp"
@@ -42,15 +42,15 @@ void bind_piano(py::module_& m);       // piano.cpp
 
 namespace {
 
-void check(pm::Status s, const char* what) {
-  if (s != pm::Status::ok) throw std::runtime_error(std::string(what) + ": " + pm::to_string(s));
+void check(bdsm::Status s, const char* what) {
+  if (s != bdsm::Status::ok) throw std::runtime_error(std::string(what) + ": " + bdsm::to_string(s));
 }
 
 /// Reject a spec before StringKey<T>::required_bytes reads it: required_bytes runs before
 /// init() checks the spec, and it reads spec.strings[i] and spec.detune_cents[i] for every
 /// i < unison (fixed arrays of kMaxUnison), so a bad unison is an out-of-bounds read.
-void validate_key_spec(const pm::StringKeySpec& spec) {
-  constexpr int kMax = pm::StringKeySpec::kMaxUnison;
+void validate_key_spec(const bdsm::StringKeySpec& spec) {
+  constexpr int kMax = bdsm::StringKeySpec::kMaxUnison;
   if (spec.unison < 1 || spec.unison > kMax)
     throw std::invalid_argument("StringKeySpec.unison must be 1.." + std::to_string(kMax) + ", got " +
                                 std::to_string(spec.unison));
@@ -59,7 +59,7 @@ void validate_key_spec(const pm::StringKeySpec& spec) {
 }
 
 /// What a key's pool has done, as Python's dict (the pool_stats properties' docstring). With the GIL held.
-py::dict stats_dict(const pmcore::PoolStats& s) {
+py::dict stats_dict(const bdsmcore::PoolStats& s) {
   py::list units;
   for (int p = 0; p < s.threads; ++p) units.append(s.units[static_cast<std::size_t>(p)]);
   py::dict d;
@@ -79,15 +79,15 @@ py::dict stats_dict(const pmcore::PoolStats& s) {
 template <class T>
 class PyStringKey {
  public:
-  PyStringKey(const pm::StringKeySpec& asked, int threads) : pool_(threads) {
+  PyStringKey(const bdsm::StringKeySpec& asked, int threads) : pool_(threads) {
     validate_key_spec(asked);
-    pm::StringKeySpec spec = asked;
-    pmcore::set_max_participants(spec, threads);
+    bdsm::StringKeySpec spec = asked;
+    bdsmcore::set_max_participants(spec, threads);
     // Name the first out-of-range field instead of a bare 'init: invalid_argument'.
-    if (const char* field = pm::StringKey<T>::invalid_field(spec))
+    if (const char* field = bdsm::StringKey<T>::invalid_field(spec))
       throw std::invalid_argument(std::string("StringKeySpec.") + field + " is out of range");
-    arena_ = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(spec));
-    key_ = std::make_unique<pm::StringKey<T>>();
+    arena_ = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<T>::required_bytes(spec));
+    key_ = std::make_unique<bdsm::StringKey<T>>();
     check(key_->init(*arena_, spec), "StringKey.init");
     unison_ = spec.unison;
     pool_.start(*key_);
@@ -96,17 +96,17 @@ class PyStringKey {
   /// The core's result: false when it ignored the strike (a speed that is not finite and in
   /// (0, HammerSpec::kMaxSpeedMps] = (0, 100] m/s).
   bool strike(double speed_mps) {
-    return locked([speed_mps](pm::StringKey<T>& k) { return k.strike(speed_mps); });
+    return locked([speed_mps](bdsm::StringKey<T>& k) { return k.strike(speed_mps); });
   }
   bool strike_velocity(double midi_velocity) {
-    return locked([midi_velocity](pm::StringKey<T>& k) { return k.strike_velocity(midi_velocity); });
+    return locked([midi_velocity](bdsm::StringKey<T>& k) { return k.strike_velocity(midi_velocity); });
   }
 
   /// Render n samples. Returns {"out": float32[n]} plus telemetry arrays when asked.
   py::dict render(int n, bool telemetry, bool audit) {
     if (n < 0) throw std::invalid_argument("n must be >= 0");
     py::array_t<float> out(n);
-    pm::KeyTelemetry tel;
+    bdsm::KeyTelemetry tel;
     py::dict result;
     if (telemetry) {
       const char* names[] = {"force",          "compression",  "hammer_velocity", "iterations",
@@ -133,11 +133,11 @@ class PyStringKey {
       // Release the GIL first, then lock: the hold is destroyed (unlocked) before
       // `release` re-acquires the GIL at the end of this scope.
       py::gil_scoped_release release;
-      const pmcore::ForkHold hold(lock_, "key");
-      pm::DenormalGuard guard;
+      const bdsmcore::ForkHold hold(lock_, "key");
+      bdsm::DenormalGuard guard;
       pool_.render(n, [&](int first, int count) {
-        const pm::KeyTelemetry t = pmcore::from_sample(tel, first);
-        const pm::KeyTelemetry* const tp = observed ? &t : nullptr;
+        const bdsm::KeyTelemetry t = bdsmcore::from_sample(tel, first);
+        const bdsm::KeyTelemetry* const tp = observed ? &t : nullptr;
         if (audit)
           key_->template process<true>(out_data + first, count, tp);
         else
@@ -150,35 +150,35 @@ class PyStringKey {
   }
 
   [[nodiscard]] double energy() const {
-    return locked([](const pm::StringKey<T>& k) { return k.energy(); });
+    return locked([](const bdsm::StringKey<T>& k) { return k.energy(); });
   }
   [[nodiscard]] std::uint64_t newton_failures() const {
-    return locked([](const pm::StringKey<T>& k) { return k.newton_failures(); });
+    return locked([](const bdsm::StringKey<T>& k) { return k.newton_failures(); });
   }
   [[nodiscard]] std::uint64_t newton_iterations() const {
-    return locked([](const pm::StringKey<T>& k) { return k.newton_iterations(); });
+    return locked([](const bdsm::StringKey<T>& k) { return k.newton_iterations(); });
   }
   [[nodiscard]] double max_balance_error() const {
-    return locked([](const pm::StringKey<T>& k) { return k.max_balance_error(); });
+    return locked([](const bdsm::StringKey<T>& k) { return k.max_balance_error(); });
   }
   [[nodiscard]] int string_modes(int i) const {
     if (i < 0 || i >= unison_)
       throw std::out_of_range("unison_index must be 0.." + std::to_string(unison_ - 1) + ", got " +
                               std::to_string(i));
-    return locked([i](const pm::StringKey<T>& k) { return k.string_modes(i); });
+    return locked([i](const bdsm::StringKey<T>& k) { return k.string_modes(i); });
   }
   /// A copy of the spec the key was built from. The key never re-reads a changed spec:
   /// returning the internal one by reference let Python write into it (unison, gains,
   /// hammer mass) behind the state init() built from it.
-  [[nodiscard]] pm::StringKeySpec spec() const {
-    return locked([](const pm::StringKey<T>& k) { return k.spec(); });
+  [[nodiscard]] bdsm::StringKeySpec spec() const {
+    return locked([](const bdsm::StringKey<T>& k) { return k.spec(); });
   }
   /// The threads a render uses (KeyPool::threads).
   [[nodiscard]] int threads() const {
-    return locked([this](const pm::StringKey<T>&) { return pool_.threads(); });
+    return locked([this](const bdsm::StringKey<T>&) { return pool_.threads(); });
   }
   [[nodiscard]] py::dict pool_stats() const {
-    return stats_dict(locked([this](const pm::StringKey<T>&) { return pool_.stats(); }));
+    return stats_dict(locked([this](const bdsm::StringKey<T>&) { return pool_.stats(); }));
   }
 
  private:
@@ -187,21 +187,21 @@ class PyStringKey {
   template <class F>
   auto locked(F&& f) {
     py::gil_scoped_release release;
-    const pmcore::ForkHold hold(lock_, "key");
+    const bdsmcore::ForkHold hold(lock_, "key");
     return std::forward<F>(f)(*key_);
   }
   template <class F>
   auto locked(F&& f) const {
     py::gil_scoped_release release;
-    const pmcore::ForkHold hold(lock_, "key");
+    const bdsmcore::ForkHold hold(lock_, "key");
     return std::forward<F>(f)(std::as_const(*key_));
   }
 
-  pmcore::KeyPool pool_;  ///< before the key, which is bound to it: the key goes first
-  std::unique_ptr<pm::HeapArena> arena_;
-  std::unique_ptr<pm::StringKey<T>> key_;
+  bdsmcore::KeyPool pool_;  ///< before the key, which is bound to it: the key goes first
+  std::unique_ptr<bdsm::HeapArena> arena_;
+  std::unique_ptr<bdsm::StringKey<T>> key_;
   int unison_ = 0;
-  mutable pmcore::ForkLock lock_;
+  mutable bdsmcore::ForkLock lock_;
 };
 
 /// The docstrings of both kinds of key's threads and pool_stats.
@@ -215,7 +215,7 @@ constexpr const char* kPoolStatsDoc =
     "one's first. A key of one thread counts none";
 
 // The strike docstrings below state this bound as a number.
-static_assert(pm::HammerSpec::kMaxSpeedMps == 100.0, "update the strike and strike_velocity docstrings");
+static_assert(bdsm::HammerSpec::kMaxSpeedMps == 100.0, "update the strike and strike_velocity docstrings");
 
 template <class T>
 void bind_key(py::module_& m, const char* name) {
@@ -227,7 +227,7 @@ void bind_key(py::module_& m, const char* name) {
       "os.fork(), a key that another thread was using at the fork raises RuntimeError on\n"
       "every call that reads or steps it; any other goes on, on one thread, with the same\n"
       "output.")
-      .def(py::init<const pm::StringKeySpec&, int>(), py::arg("spec"), py::arg("threads") = 1,
+      .def(py::init<const bdsm::StringKeySpec&, int>(), py::arg("spec"), py::arg("threads") = 1,
            "Build the key. threads, 1..64: the threads a render of it runs on, the calling one among\n"
            "them (the others are the key's own, and sleep between renders); the output is the same to\n"
            "the bit at every count. Raises ValueError for threads outside that range or naming the\n"
@@ -256,17 +256,17 @@ void bind_key(py::module_& m, const char* name) {
 }
 
 /// The board description as a dict of numpy arrays and lists (tests and tools).
-py::dict board_dict(const pm::BoardStandinSpec& spec) {
-  check(pm::validate(spec), "board_standin");
-  pm::HeapArena arena(pm::board_standin_bytes(spec));
-  pm::BoardStandin d;
-  check(pm::make_board_standin(spec, arena, d), "board_standin");
+py::dict board_dict(const bdsm::BoardStandinSpec& spec) {
+  check(bdsm::validate(spec), "board_standin");
+  bdsm::HeapArena arena(bdsm::board_standin_bytes(spec));
+  bdsm::BoardStandin d;
+  check(bdsm::make_board_standin(spec, arena, d), "board_standin");
   const auto N = static_cast<py::ssize_t>(d.modes);
   py::dict out;
   py::array_t<long long> mi(N), mj(N);
   py::array_t<double> kx(N), ky(N), f(N), sig(N), mass(N);
   for (py::ssize_t n = 0; n < N; ++n) {
-    const pm::PlateMode& m = d.mode[static_cast<std::size_t>(n)];
+    const bdsm::PlateMode& m = d.mode[static_cast<std::size_t>(n)];
     mi.mutable_at(n) = m.i;
     mj.mutable_at(n) = m.j;
     kx.mutable_at(n) = m.kx_rad_m;
@@ -300,9 +300,9 @@ py::dict board_dict(const pm::BoardStandinSpec& spec) {
   out["rad_accel"] = ra;
   out["rad_vel"] = rv;
   out["mic_distance_m"] = dist;
-  py::array_t<long long> ns(pm::kBoardKeys);
-  py::array_t<double> lx(pm::kBoardKeys), ly(pm::kBoardKeys);
-  for (int k = 0; k < pm::kBoardKeys; ++k) {
+  py::array_t<long long> ns(bdsm::kBoardKeys);
+  py::array_t<double> lx(bdsm::kBoardKeys), ly(bdsm::kBoardKeys);
+  for (int k = 0; k < bdsm::kBoardKeys; ++k) {
     ns.mutable_at(k) = d.note_segment[k];
     lx.mutable_at(k) = d.landing_x_m[k];
     ly.mutable_at(k) = d.landing_y_m[k];
@@ -312,7 +312,7 @@ py::dict board_dict(const pm::BoardStandinSpec& spec) {
   out["landing_y_m"] = ly;
   py::list segs;
   for (int k = 0; k < d.segments; ++k) {
-    const pm::BoardSegment& g = d.segment[k];
+    const bdsm::BoardSegment& g = d.segment[k];
     py::dict sd;
     sd["bridge"] = g.bridge == 0 ? "bass" : "treble";
     sd["first_note"] = g.first_note;
@@ -360,7 +360,7 @@ py::dict board_dict(const pm::BoardStandinSpec& spec) {
 template <class T>
 class PyBridgeKey {
  public:
-  PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale,
+  PyBridgeKey(const bdsm::StringKeySpec& key, int segment, double rocking_scale,
               std::optional<double> high_band_scale, const std::string& board, const std::string& output,
               bool fdn, double mic_gain_per_pa, int threads)
       : pool_(threads) {
@@ -369,65 +369,65 @@ class PyBridgeKey {
       throw std::invalid_argument("rocking_scale must be finite and >= 0");
     if (high_band_scale && (!(*high_band_scale >= 0.0) || !std::isfinite(*high_band_scale)))
       throw std::invalid_argument("high_band_scale must be None, or finite and >= 0");
-    pm::BridgeKeySpec spec;
+    bdsm::BridgeKeySpec spec;
     spec.key = key;
     spec.segment = segment;
     spec.high_band = !high_band_scale || *high_band_scale > 0.0;
-    spec.high_band_rules = pm::standin_high_band_rules();
+    spec.high_band_rules = bdsm::standin_high_band_rules();
     if (high_band_scale && spec.high_band) {
       spec.high_band_rules.resistance_scale = *high_band_scale;
       spec.high_band_rules.middle_scale = 1.0;  // the one given holds for every segment
     }
     spec.fdn = fdn;
     spec.mic_gain_per_pa = mic_gain_per_pa;
-    pmcore::set_max_participants(spec, threads);
+    bdsmcore::set_max_participants(spec, threads);
     if (output == "mics")
-      spec.output = pm::BridgeKeyOutput::mics;
+      spec.output = bdsm::BridgeKeyOutput::mics;
     else if (output == "volume")
-      spec.output = pm::BridgeKeyOutput::volume_velocity;
+      spec.output = bdsm::BridgeKeyOutput::volume_velocity;
     else
       throw std::invalid_argument("output must be \"mics\" or \"volume\"");
     if (board == "standin") {
-      pm::BoardStandinSpec bs = pm::default_board_standin();
+      bdsm::BoardStandinSpec bs = bdsm::default_board_standin();
       bs.bridges.rocking_scale = rocking_scale;
-      const std::size_t board_bytes = pm::StandinBoard::required_bytes(bs);
+      const std::size_t board_bytes = bdsm::StandinBoard::required_bytes(bs);
       if (board_bytes == 0) throw std::invalid_argument("the board stand-in's spec is out of range");
-      board_arena_ = std::make_unique<pm::HeapArena>(board_bytes);
-      standin_ = std::make_unique<pm::StandinBoard>();
+      board_arena_ = std::make_unique<bdsm::HeapArena>(board_bytes);
+      standin_ = std::make_unique<bdsm::StandinBoard>();
       check(standin_->init(*board_arena_, bs), "StandinBoard.init");
       description_ = standin_->description();
     } else if (board == "synthetic") {
-      pm::SyntheticBoardSpec bs;
+      bdsm::SyntheticBoardSpec bs;
       bs.rocking_scale = rocking_scale;
-      const std::size_t board_bytes = pm::SyntheticBoard::required_bytes(bs);
+      const std::size_t board_bytes = bdsm::SyntheticBoard::required_bytes(bs);
       if (board_bytes == 0) throw std::invalid_argument("rocking_scale must be finite and >= 0");
-      board_arena_ = std::make_unique<pm::HeapArena>(board_bytes);
-      synthetic_ = std::make_unique<pm::SyntheticBoard>();
+      board_arena_ = std::make_unique<bdsm::HeapArena>(board_bytes);
+      synthetic_ = std::make_unique<bdsm::SyntheticBoard>();
       check(synthetic_->init(*board_arena_, bs), "SyntheticBoard.init");
       description_ = synthetic_->description();
     } else {
       throw std::invalid_argument("board must be \"standin\" or \"synthetic\"");
     }
-    const pm::BoardDescription& d = description_;
-    if (const char* field = pm::BridgeKey<T>::invalid_field(spec, d)) {
+    const bdsm::BoardDescription& d = description_;
+    if (const char* field = bdsm::BridgeKey<T>::invalid_field(spec, d)) {
       // "output" past the string check above: the mics on a board without mics.
       if (std::string(field) == "output")
         throw std::invalid_argument("BridgeKey: output \"mics\" needs a board with mics; board=\"" + board +
                                     "\" has none (use output=\"volume\")");
       throw std::invalid_argument(std::string("BridgeKey: ") + field + " is out of range");
     }
-    arena_ = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec, d));
-    key_ = std::make_unique<pm::BridgeKey<T>>();
+    arena_ = std::make_unique<bdsm::HeapArena>(bdsm::BridgeKey<T>::required_bytes(spec, d));
+    key_ = std::make_unique<bdsm::BridgeKey<T>>();
     check(key_->init(*arena_, spec, d), "BridgeKey.init");
     segment_ = key_->segment();
     pool_.start(*key_);
   }
 
   bool strike(double speed_mps) {
-    return locked([speed_mps](pm::BridgeKey<T>& k) { return k.strike(speed_mps); });
+    return locked([speed_mps](bdsm::BridgeKey<T>& k) { return k.strike(speed_mps); });
   }
   bool strike_velocity(double midi_velocity) {
-    return locked([midi_velocity](pm::BridgeKey<T>& k) { return k.strike_velocity(midi_velocity); });
+    return locked([midi_velocity](bdsm::BridgeKey<T>& k) { return k.strike_velocity(midi_velocity); });
   }
 
   /// Render n samples: {"out" and "out1": the two output channels (mic 0 and mic 1 x
@@ -442,7 +442,7 @@ class PyBridgeKey {
     py::dict result;
     py::array_t<float> out(n), out1(n), vertical(n), horizontal(n), volume(n), force(n);
     py::array_t<float> rad0(n), rad1(n), fdn0(n), fdn1(n);
-    pm::BridgeKeyTelemetry tel;
+    bdsm::BridgeKeyTelemetry tel;
     tel.radiation[0] = rad0.mutable_data();
     tel.radiation[1] = rad1.mutable_data();
     tel.fdn[0] = fdn0.mutable_data();
@@ -461,10 +461,10 @@ class PyBridgeKey {
       result["fdn_energy"] = fdn_energy;
     }
     const int channels = high_band_elements();
-    std::unique_ptr<pm::HeapArena> drive_arena;
-    pm::FdnDriveBuffer buffer;
+    std::unique_ptr<bdsm::HeapArena> drive_arena;
+    bdsm::FdnDriveBuffer buffer;
     if (drive && channels > 0 && n > 0) {
-      drive_arena = std::make_unique<pm::HeapArena>(pm::FdnDriveBuffer::required_bytes(channels, n));
+      drive_arena = std::make_unique<bdsm::HeapArena>(bdsm::FdnDriveBuffer::required_bytes(channels, n));
       check(buffer.init(*drive_arena, channels, n), "FdnDriveBuffer.init");
       tel.drive = &buffer;
     }
@@ -472,10 +472,10 @@ class PyBridgeKey {
     float* const out1_data = out1.mutable_data();
     {
       py::gil_scoped_release release;
-      const pmcore::ForkHold hold(lock_, "key");
-      pm::DenormalGuard guard;
+      const bdsmcore::ForkHold hold(lock_, "key");
+      bdsm::DenormalGuard guard;
       pool_.render(n, [&](int first, int count) {
-        const pm::BridgeKeyTelemetry t = pmcore::from_sample(tel, first);
+        const bdsm::BridgeKeyTelemetry t = bdsmcore::from_sample(tel, first);
         if (audit)
           key_->template process<true>(out_data + first, out1_data + first, count, &t);
         else
@@ -506,45 +506,45 @@ class PyBridgeKey {
   }
 
   [[nodiscard]] double max_balance_error() const {
-    return locked([](const pm::BridgeKey<T>& k) { return k.max_balance_error(); });
+    return locked([](const bdsm::BridgeKey<T>& k) { return k.max_balance_error(); });
   }
   [[nodiscard]] double energy() const {
-    return locked([](const pm::BridgeKey<T>& k) { return k.energy(); });
+    return locked([](const bdsm::BridgeKey<T>& k) { return k.energy(); });
   }
   [[nodiscard]] int segment() const { return segment_; }
   [[nodiscard]] int board_modes() const {
-    return locked([](const pm::BridgeKey<T>& k) { return k.bridge().board().modes(); });
+    return locked([](const bdsm::BridgeKey<T>& k) { return k.bridge().board().modes(); });
   }
   [[nodiscard]] int high_band_elements() const {
-    return locked([](const pm::BridgeKey<T>& k) { return k.bridge().high_band_elements(); });
+    return locked([](const bdsm::BridgeKey<T>& k) { return k.bridge().high_band_elements(); });
   }
   [[nodiscard]] int fdn_lines() const {
     return locked(
-        [](const pm::BridgeKey<T>& k) { return k.tail().ready() ? k.tail().network().lines() : 0; });
+        [](const bdsm::BridgeKey<T>& k) { return k.tail().ready() ? k.tail().network().lines() : 0; });
   }
   [[nodiscard]] double fdn_energy() const {
-    return locked([](const pm::BridgeKey<T>& k) { return k.fdn_energy(); });
+    return locked([](const bdsm::BridgeKey<T>& k) { return k.fdn_energy(); });
   }
   [[nodiscard]] double fdn_length_spread() const {
-    return locked([](const pm::BridgeKey<T>& k) {
+    return locked([](const bdsm::BridgeKey<T>& k) {
       return k.tail().ready() ? k.tail().network().length_spread() : 0.0;
     });
   }
   [[nodiscard]] double mic_gain_per_pa() const {
-    return locked([](const pm::BridgeKey<T>& k) { return k.spec().mic_gain_per_pa; });
+    return locked([](const bdsm::BridgeKey<T>& k) { return k.spec().mic_gain_per_pa; });
   }
   [[nodiscard]] py::tuple fdn_gain() const {
     // Read under the lock (GIL released), build the Python tuple after, with the GIL held.
     const std::pair<double, double> g = locked(
-        [](const pm::BridgeKey<T>& k) { return std::pair<double, double>(k.fdn_gain(0), k.fdn_gain(1)); });
+        [](const bdsm::BridgeKey<T>& k) { return std::pair<double, double>(k.fdn_gain(0), k.fdn_gain(1)); });
     return py::make_tuple(g.first, g.second);
   }
   /// The threads a render uses (KeyPool::threads).
   [[nodiscard]] int threads() const {
-    return locked([this](const pm::BridgeKey<T>&) { return pool_.threads(); });
+    return locked([this](const bdsm::BridgeKey<T>&) { return pool_.threads(); });
   }
   [[nodiscard]] py::dict pool_stats() const {
-    return stats_dict(locked([this](const pm::BridgeKey<T>&) { return pool_.stats(); }));
+    return stats_dict(locked([this](const bdsm::BridgeKey<T>&) { return pool_.stats(); }));
   }
 
  private:
@@ -553,25 +553,25 @@ class PyBridgeKey {
   template <class F>
   auto locked(F&& f) {
     py::gil_scoped_release release;
-    const pmcore::ForkHold hold(lock_, "key");
+    const bdsmcore::ForkHold hold(lock_, "key");
     return std::forward<F>(f)(*key_);
   }
   template <class F>
   auto locked(F&& f) const {
     py::gil_scoped_release release;
-    const pmcore::ForkHold hold(lock_, "key");
+    const bdsmcore::ForkHold hold(lock_, "key");
     return std::forward<F>(f)(std::as_const(*key_));
   }
 
-  pmcore::KeyPool pool_;  ///< before the key, which is bound to it: the key goes first
-  std::unique_ptr<pm::HeapArena> board_arena_;
-  std::unique_ptr<pm::StandinBoard> standin_;
-  std::unique_ptr<pm::SyntheticBoard> synthetic_;
-  pm::BoardDescription description_;
-  std::unique_ptr<pm::HeapArena> arena_;
-  std::unique_ptr<pm::BridgeKey<T>> key_;
+  bdsmcore::KeyPool pool_;  ///< before the key, which is bound to it: the key goes first
+  std::unique_ptr<bdsm::HeapArena> board_arena_;
+  std::unique_ptr<bdsm::StandinBoard> standin_;
+  std::unique_ptr<bdsm::SyntheticBoard> synthetic_;
+  bdsm::BoardDescription description_;
+  std::unique_ptr<bdsm::HeapArena> arena_;
+  std::unique_ptr<bdsm::BridgeKey<T>> key_;
   int segment_ = 0;
-  mutable pmcore::ForkLock lock_;
+  mutable bdsmcore::ForkLock lock_;
 };
 
 template <class T>
@@ -582,11 +582,11 @@ void bind_bridge_key(py::module_& m, const char* name) {
       "synthetic draft board), ADR-0002 sections 4 and 5: each polarization on its own\n"
       "row, rocking couples them; the high band rings through the FDN; two mics.\n"
       "Calls from several threads, and in a child of os.fork(), as StringKey's")
-      .def(py::init<const pm::StringKeySpec&, int, double, std::optional<double>, const std::string&,
+      .def(py::init<const bdsm::StringKeySpec&, int, double, std::optional<double>, const std::string&,
                     const std::string&, bool, double, int>(),
            py::arg("spec"), py::arg("segment") = -1, py::arg("rocking_scale") = 1.0,
            py::arg("high_band_scale") = py::none(), py::arg("board") = "standin", py::arg("output") = "mics",
-           py::arg("fdn") = true, py::arg("mic_gain_per_pa") = pm::kBridgeKeyMicGainPerPa,
+           py::arg("fdn") = true, py::arg("mic_gain_per_pa") = bdsm::kBridgeKeyMicGainPerPa,
            py::arg("threads") = 1,
            "Build the key and its board. segment -1: the note's segment. high_band_scale: the high-band\n"
            "elements' R (and k_c, m_c) as a multiple of the smooth plate's R_v = 4M/n on every segment;\n"
@@ -622,178 +622,178 @@ void bind_bridge_key(py::module_& m, const char* name) {
 
 }  // namespace
 
-PYBIND11_MODULE(pmcore, m) {
-  m.doc() = "Physical-modeling engine core (pm) bindings";
+PYBIND11_MODULE(bdsmcore, m) {
+  m.doc() = "Physical-modeling engine core (bdsm) bindings";
   // Before any key or pool: from here a child of fork() knows that it is one, and refuses the objects that
   // were in use at the fork instead of waiting for them; and no object's lock changes hands during the copy
   // (fork_lock.hpp).
-  check(pm::pools::install_fork_guard(), "pmcore cannot register its fork handler");
-  if (!pmcore::ForkGate::install()) throw std::runtime_error("pmcore cannot register its fork gate");
-  m.def("version", &pm::version, "Engine version string");
-  m.def("sample_type", &pm::sample_type_name, "Audio-path sample type of this build");
-  m.attr("CONTROL_PERIOD") = pm::kControlPeriod;
-  m.attr("MAX_THREADS") = pmcore::KeyPool::Pool::kMaxParticipants;  // the keys' threads=
+  check(bdsm::pools::install_fork_guard(), "bdsmcore cannot register its fork handler");
+  if (!bdsmcore::ForkGate::install()) throw std::runtime_error("bdsmcore cannot register its fork gate");
+  m.def("version", &bdsm::version, "Engine version string");
+  m.def("sample_type", &bdsm::sample_type_name, "Audio-path sample type of this build");
+  m.attr("CONTROL_PERIOD") = bdsm::kControlPeriod;
+  m.attr("MAX_THREADS") = bdsmcore::KeyPool::Pool::kMaxParticipants;  // the keys' threads=
   m.def(
-      "performance_cluster_cores", [] { return pm::pools::read_topology().cluster_cores; },
+      "performance_cluster_cores", [] { return bdsm::pools::read_topology().cluster_cores; },
       "The cores of one performance cluster of this machine, those that share an L2 cache: a sensible\n"
       "most for the threads of a render with enough work to share, a whole piano's (threads that span\n"
       "two clusters take about three times as long to join). On Linux, the CPUs the calling thread may\n"
       "use");
 
-  py::class_<pm::StringPartial>(
+  py::class_<bdsm::StringPartial>(
       m, "StringPartial",
       "One partial of a string whose two ends are held. Its shape at the fraction x of\n"
       "the string is sin(wave x + phase), on a wound string between its bare ends")
-      .def_readonly("freq_hz", &pm::StringPartial::freq_hz)
-      .def_readonly("decay_per_s", &pm::StringPartial::decay_per_s)
-      .def_readonly("mass_kg", &pm::StringPartial::mass_kg)
-      .def_readonly("boundary_kg", &pm::StringPartial::boundary_kg,
+      .def_readonly("freq_hz", &bdsm::StringPartial::freq_hz)
+      .def_readonly("decay_per_s", &bdsm::StringPartial::decay_per_s)
+      .def_readonly("mass_kg", &bdsm::StringPartial::mass_kg)
+      .def_readonly("boundary_kg", &bdsm::StringPartial::boundary_kg,
                     "Its pull on the bridge's end over omega^2")
-      .def_readonly("wave", &pm::StringPartial::wave)
-      .def_readonly("phase", &pm::StringPartial::phase);
+      .def_readonly("wave", &bdsm::StringPartial::wave)
+      .def_readonly("phase", &bdsm::StringPartial::phase);
 
-  py::class_<pm::StringPhysics>(m, "StringPhysics")
+  py::class_<bdsm::StringPhysics>(m, "StringPhysics")
       .def(py::init<>())
-      .def_readwrite("length_m", &pm::StringPhysics::length_m)
-      .def_readwrite("core_diameter_m", &pm::StringPhysics::core_diameter_m)
-      .def_readwrite("density_kg_m3", &pm::StringPhysics::density_kg_m3)
-      .def_readwrite("youngs_pa", &pm::StringPhysics::youngs_pa)
-      .def_readwrite("tension_n", &pm::StringPhysics::tension_n)
-      .def_readwrite("winding_mass_kg_m", &pm::StringPhysics::winding_mass_kg_m)
-      .def_readwrite("b1", &pm::StringPhysics::b1)
-      .def_readwrite("b2", &pm::StringPhysics::b2)
-      .def_readwrite("loss_law", &pm::StringPhysics::loss_law)
-      .def_readwrite("loss_q", &pm::StringPhysics::loss_q)
-      .def_readwrite("loss_bending", &pm::StringPhysics::loss_bending)
-      .def_readwrite("loss_winding", &pm::StringPhysics::loss_winding)
-      .def_readwrite("loss_ends_m_n", &pm::StringPhysics::loss_ends_m_n)
-      .def_readwrite("rod", &pm::StringPhysics::rod)
-      .def_readwrite("shear_pa", &pm::StringPhysics::shear_pa)
-      .def_readwrite("bare_near_m", &pm::StringPhysics::bare_near_m)
-      .def_readwrite("bare_bridge_m", &pm::StringPhysics::bare_bridge_m)
-      .def_readwrite("winding_stiffens", &pm::StringPhysics::winding_stiffens)
-      .def_readwrite("max_freq_hz", &pm::StringPhysics::max_freq_hz)
-      .def_readwrite("max_modes", &pm::StringPhysics::max_modes)
-      .def_property_readonly("mu", &pm::string_mu)
-      .def_property_readonly("f0", &pm::string_f0)
-      .def_property_readonly("inharmonicity", &pm::string_inharmonicity)
-      .def_property_readonly("end_mass_kg", &pm::string_end_mass_kg)
-      .def_property_readonly("valid", &pm::string_physics_valid)
-      .def("partial", &pm::string_partial, py::arg("n"))
-      .def("mode_freq", &pm::string_mode_freq, py::arg("n"))
-      .def("mode_decay", &pm::string_mode_decay, py::arg("n"))
-      .def("mode_count", &pm::string_mode_count, py::arg("fs"))
-      .def("tension_for_f0", &pm::string_tension_for_f0, py::arg("f0_hz"))
-      .def("tension_for_f1", &pm::string_tension_for_f1, py::arg("f1_hz"));
+      .def_readwrite("length_m", &bdsm::StringPhysics::length_m)
+      .def_readwrite("core_diameter_m", &bdsm::StringPhysics::core_diameter_m)
+      .def_readwrite("density_kg_m3", &bdsm::StringPhysics::density_kg_m3)
+      .def_readwrite("youngs_pa", &bdsm::StringPhysics::youngs_pa)
+      .def_readwrite("tension_n", &bdsm::StringPhysics::tension_n)
+      .def_readwrite("winding_mass_kg_m", &bdsm::StringPhysics::winding_mass_kg_m)
+      .def_readwrite("b1", &bdsm::StringPhysics::b1)
+      .def_readwrite("b2", &bdsm::StringPhysics::b2)
+      .def_readwrite("loss_law", &bdsm::StringPhysics::loss_law)
+      .def_readwrite("loss_q", &bdsm::StringPhysics::loss_q)
+      .def_readwrite("loss_bending", &bdsm::StringPhysics::loss_bending)
+      .def_readwrite("loss_winding", &bdsm::StringPhysics::loss_winding)
+      .def_readwrite("loss_ends_m_n", &bdsm::StringPhysics::loss_ends_m_n)
+      .def_readwrite("rod", &bdsm::StringPhysics::rod)
+      .def_readwrite("shear_pa", &bdsm::StringPhysics::shear_pa)
+      .def_readwrite("bare_near_m", &bdsm::StringPhysics::bare_near_m)
+      .def_readwrite("bare_bridge_m", &bdsm::StringPhysics::bare_bridge_m)
+      .def_readwrite("winding_stiffens", &bdsm::StringPhysics::winding_stiffens)
+      .def_readwrite("max_freq_hz", &bdsm::StringPhysics::max_freq_hz)
+      .def_readwrite("max_modes", &bdsm::StringPhysics::max_modes)
+      .def_property_readonly("mu", &bdsm::string_mu)
+      .def_property_readonly("f0", &bdsm::string_f0)
+      .def_property_readonly("inharmonicity", &bdsm::string_inharmonicity)
+      .def_property_readonly("end_mass_kg", &bdsm::string_end_mass_kg)
+      .def_property_readonly("valid", &bdsm::string_physics_valid)
+      .def("partial", &bdsm::string_partial, py::arg("n"))
+      .def("mode_freq", &bdsm::string_mode_freq, py::arg("n"))
+      .def("mode_decay", &bdsm::string_mode_decay, py::arg("n"))
+      .def("mode_count", &bdsm::string_mode_count, py::arg("fs"))
+      .def("tension_for_f0", &bdsm::string_tension_for_f0, py::arg("f0_hz"))
+      .def("tension_for_f1", &bdsm::string_tension_for_f1, py::arg("f1_hz"));
 
-  py::class_<pm::HammerSpec>(m, "HammerSpec")
+  py::class_<bdsm::HammerSpec>(m, "HammerSpec")
       .def(py::init<>())
-      .def_readwrite("mass_kg", &pm::HammerSpec::mass_kg)
-      .def_readwrite("felt_force_1mm_n", &pm::HammerSpec::felt_force_1mm_n)
-      .def_readwrite("felt_alpha", &pm::HammerSpec::felt_alpha)
-      .def_readwrite("felt_lambda_s_m", &pm::HammerSpec::felt_lambda_s_m)
-      .def_readwrite("strike_position", &pm::HammerSpec::strike_position)
-      .def_readwrite("horizontal_fraction", &pm::HammerSpec::horizontal_fraction)
-      .def_readwrite("v_min_mps", &pm::HammerSpec::v_min_mps)
-      .def_readwrite("v_max_mps", &pm::HammerSpec::v_max_mps)
-      .def_readwrite("catch_distance_m", &pm::HammerSpec::catch_distance_m)
-      .def_readwrite("width_m", &pm::HammerSpec::width_m)
-      .def("speed_for_velocity", &pm::HammerSpec::speed_for_velocity, py::arg("midi_velocity"));
+      .def_readwrite("mass_kg", &bdsm::HammerSpec::mass_kg)
+      .def_readwrite("felt_force_1mm_n", &bdsm::HammerSpec::felt_force_1mm_n)
+      .def_readwrite("felt_alpha", &bdsm::HammerSpec::felt_alpha)
+      .def_readwrite("felt_lambda_s_m", &bdsm::HammerSpec::felt_lambda_s_m)
+      .def_readwrite("strike_position", &bdsm::HammerSpec::strike_position)
+      .def_readwrite("horizontal_fraction", &bdsm::HammerSpec::horizontal_fraction)
+      .def_readwrite("v_min_mps", &bdsm::HammerSpec::v_min_mps)
+      .def_readwrite("v_max_mps", &bdsm::HammerSpec::v_max_mps)
+      .def_readwrite("catch_distance_m", &bdsm::HammerSpec::catch_distance_m)
+      .def_readwrite("width_m", &bdsm::HammerSpec::width_m)
+      .def("speed_for_velocity", &bdsm::HammerSpec::speed_for_velocity, py::arg("midi_velocity"));
 
-  py::class_<pm::LumpedBoardSpec>(m, "LumpedBoardSpec")
+  py::class_<bdsm::LumpedBoardSpec>(m, "LumpedBoardSpec")
       .def(py::init<>())
-      .def_readwrite("mass_kg", &pm::LumpedBoardSpec::mass_kg)
-      .def_readwrite("resistance_kg_s", &pm::LumpedBoardSpec::resistance_kg_s)
-      .def_readwrite("stiffness_n_m", &pm::LumpedBoardSpec::stiffness_n_m);
+      .def_readwrite("mass_kg", &bdsm::LumpedBoardSpec::mass_kg)
+      .def_readwrite("resistance_kg_s", &bdsm::LumpedBoardSpec::resistance_kg_s)
+      .def_readwrite("stiffness_n_m", &bdsm::LumpedBoardSpec::stiffness_n_m);
 
-  py::class_<pm::StringKeySpec>(m, "StringKeySpec")
+  py::class_<bdsm::StringKeySpec>(m, "StringKeySpec")
       .def(py::init<>())
-      .def_readwrite("midi_note", &pm::StringKeySpec::midi_note)
-      .def_readwrite("unison", &pm::StringKeySpec::unison)
-      .def_readwrite("hammer", &pm::StringKeySpec::hammer)
-      .def_readwrite("board", &pm::StringKeySpec::board)
-      .def_readwrite("horizontal_admittance_factor", &pm::StringKeySpec::horizontal_admittance_factor)
-      .def_readwrite("polarization_detune_cents", &pm::StringKeySpec::polarization_detune_cents)
-      .def_readwrite("pickup_position", &pm::StringKeySpec::pickup_position)
-      .def_readwrite("output_gain", &pm::StringKeySpec::output_gain)
-      .def_readwrite("attach_to_board", &pm::StringKeySpec::attach_to_board)
-      .def_readwrite("fs", &pm::StringKeySpec::fs)
-      .def_readwrite("substeps", &pm::StringKeySpec::substeps)
-      .def_readwrite("added_partial", &pm::StringKeySpec::added_partial)
+      .def_readwrite("midi_note", &bdsm::StringKeySpec::midi_note)
+      .def_readwrite("unison", &bdsm::StringKeySpec::unison)
+      .def_readwrite("hammer", &bdsm::StringKeySpec::hammer)
+      .def_readwrite("board", &bdsm::StringKeySpec::board)
+      .def_readwrite("horizontal_admittance_factor", &bdsm::StringKeySpec::horizontal_admittance_factor)
+      .def_readwrite("polarization_detune_cents", &bdsm::StringKeySpec::polarization_detune_cents)
+      .def_readwrite("pickup_position", &bdsm::StringKeySpec::pickup_position)
+      .def_readwrite("output_gain", &bdsm::StringKeySpec::output_gain)
+      .def_readwrite("attach_to_board", &bdsm::StringKeySpec::attach_to_board)
+      .def_readwrite("fs", &bdsm::StringKeySpec::fs)
+      .def_readwrite("substeps", &bdsm::StringKeySpec::substeps)
+      .def_readwrite("added_partial", &bdsm::StringKeySpec::added_partial)
       .def_property(
           "strings",
-          [](const pm::StringKeySpec& s) {
-            return std::vector<pm::StringPhysics>(s.strings, s.strings + pm::StringKeySpec::kMaxUnison);
+          [](const bdsm::StringKeySpec& s) {
+            return std::vector<bdsm::StringPhysics>(s.strings, s.strings + bdsm::StringKeySpec::kMaxUnison);
           },
-          [](pm::StringKeySpec& s, const std::vector<pm::StringPhysics>& v) {
-            if (v.size() != pm::StringKeySpec::kMaxUnison)
+          [](bdsm::StringKeySpec& s, const std::vector<bdsm::StringPhysics>& v) {
+            if (v.size() != bdsm::StringKeySpec::kMaxUnison)
               throw std::invalid_argument("need 3 StringPhysics");
-            for (int i = 0; i < pm::StringKeySpec::kMaxUnison; ++i)
+            for (int i = 0; i < bdsm::StringKeySpec::kMaxUnison; ++i)
               s.strings[i] = v[static_cast<std::size_t>(i)];
           })
       .def_property(
           "detune_cents",
-          [](const pm::StringKeySpec& s) {
-            return std::vector<double>(s.detune_cents, s.detune_cents + pm::StringKeySpec::kMaxUnison);
+          [](const bdsm::StringKeySpec& s) {
+            return std::vector<double>(s.detune_cents, s.detune_cents + bdsm::StringKeySpec::kMaxUnison);
           },
-          [](pm::StringKeySpec& s, const std::vector<double>& v) {
-            if (v.size() != pm::StringKeySpec::kMaxUnison) throw std::invalid_argument("need 3 values");
-            for (int i = 0; i < pm::StringKeySpec::kMaxUnison; ++i)
+          [](bdsm::StringKeySpec& s, const std::vector<double>& v) {
+            if (v.size() != bdsm::StringKeySpec::kMaxUnison) throw std::invalid_argument("need 3 values");
+            for (int i = 0; i < bdsm::StringKeySpec::kMaxUnison; ++i)
               s.detune_cents[i] = v[static_cast<std::size_t>(i)];
           })
-      .def("set_string", [](pm::StringKeySpec& s, int i, const pm::StringPhysics& p) {
-        if (i < 0 || i >= pm::StringKeySpec::kMaxUnison) throw std::out_of_range("unison index");
+      .def("set_string", [](bdsm::StringKeySpec& s, int i, const bdsm::StringPhysics& p) {
+        if (i < 0 || i >= bdsm::StringKeySpec::kMaxUnison) throw std::out_of_range("unison index");
         s.strings[i] = p;
       });
 
-  py::enum_<pm::PianoModel>(m, "PianoModel", "The pianos whose strings and hammers the engine knows")
-      .value("grand_211", pm::PianoModel::grand_211, "A grand of 211 cm, with the strings of a Steinway B");
-  m.def("first_treble_note", &pm::first_treble_note, py::arg("model") = pm::PianoModel::grand_211,
+  py::enum_<bdsm::PianoModel>(m, "PianoModel", "The pianos whose strings and hammers the engine knows")
+      .value("grand_211", bdsm::PianoModel::grand_211, "A grand of 211 cm, with the strings of a Steinway B");
+  m.def("first_treble_note", &bdsm::first_treble_note, py::arg("model") = bdsm::PianoModel::grand_211,
         "The lowest MIDI note on the long bridge of a piano");
-  m.def("default_piano_key", &pm::default_piano_key, py::arg("midi_note"), py::arg("fs") = 48000.0,
-        py::arg("model") = pm::PianoModel::grand_211,
+  m.def("default_piano_key", &bdsm::default_piano_key, py::arg("midi_note"), py::arg("fs") = 48000.0,
+        py::arg("model") = bdsm::PianoModel::grand_211,
         "One key of a piano (strings, hammer), with the lumped board for a key alone");
-  m.def("midi_note_hz", &pm::midi_note_hz, py::arg("midi_note"), py::arg("a4_hz") = 440.0);
+  m.def("midi_note_hz", &bdsm::midi_note_hz, py::arg("midi_note"), py::arg("a4_hz") = 440.0);
   m.def(
       "default_bridge_key",
-      [](int midi_note, double fs, pm::PianoModel model) {
-        return pm::default_bridge_key(midi_note, fs, -1, model).key;
+      [](int midi_note, double fs, bdsm::PianoModel model) {
+        return bdsm::default_bridge_key(midi_note, fs, -1, model).key;
       },
-      py::arg("midi_note"), py::arg("fs") = 48000.0, py::arg("model") = pm::PianoModel::grand_211,
+      py::arg("midi_note"), py::arg("fs") = 48000.0, py::arg("model") = bdsm::PianoModel::grand_211,
       "default_piano_key with the two-axis defaults (ADR-0002 Q5): polarization detune 0.0, signed\n"
       "horizontal_fraction +0.05");
-  m.def("hammer_tilt_rad", &pm::hammer_tilt_rad, py::arg("horizontal_fraction"),
+  m.def("hammer_tilt_rad", &bdsm::hammer_tilt_rad, py::arg("horizontal_fraction"),
         "The hammer's tilt sign(h) atan2(|h|, 1 - |h|) [rad] (ADR-0002 4.3)");
 
   // Every build has the float and the double keys, StringKeyF and StringKeyD (BridgeKeyF and
-  // BridgeKeyD). StringKey and BridgeKey are the audio path's (pm::sample_t): the double ones,
-  // or the float ones in the float configuration (PM_FLOAT). pybind11 registers a C++ type
+  // BridgeKeyD). StringKey and BridgeKey are the audio path's (bdsm::sample_t): the double ones,
+  // or the float ones in the float configuration (BDSM_FLOAT). pybind11 registers a C++ type
   // once, so each is a second name of one class, not a class of its own.
   bind_key<float>(m, "StringKeyF");
   bind_key<double>(m, "StringKeyD");
   bind_bridge_key<float>(m, "BridgeKeyF");
   bind_bridge_key<double>(m, "BridgeKeyD");
-  static_assert(std::is_same_v<pm::sample_t, float> || std::is_same_v<pm::sample_t, double>);
-  constexpr bool kDouble = std::is_same_v<pm::sample_t, double>;
+  static_assert(std::is_same_v<bdsm::sample_t, float> || std::is_same_v<bdsm::sample_t, double>);
+  constexpr bool kDouble = std::is_same_v<bdsm::sample_t, double>;
   m.attr("StringKey") = m.attr(kDouble ? "StringKeyD" : "StringKeyF");
   m.attr("BridgeKey") = m.attr(kDouble ? "BridgeKeyD" : "BridgeKeyF");
 
-  m.def("substep_count", &pm::substep_count, py::arg("midi_note"), py::arg("fs"),
-        py::arg("e_tol_db") = pm::kSubstepDefaultTolDb, py::arg("k_max") = pm::kSubstepTableKMax,
+  m.def("substep_count", &bdsm::substep_count, py::arg("midi_note"), py::arg("fs"),
+        py::arg("e_tol_db") = bdsm::kSubstepDefaultTolDb, py::arg("k_max") = bdsm::kSubstepTableKMax,
         "Sub-steps of a key's hammer contact at host rate fs (ADR-0002 6.7): the least K <= k_max\n"
         "whose measured error e(K) is at most e_tol_db, from the selection table (1: the host rate)");
-  m.def("substep_error_db", &pm::substep_error_db, py::arg("midi_note"), py::arg("fs"), py::arg("substeps"),
+  m.def("substep_error_db", &bdsm::substep_error_db, py::arg("midi_note"), py::arg("fs"), py::arg("substeps"),
         "The selection table's e(K) [dB] of a key at a table rate (44.1, 48, 88.2, 96 kHz), K in\n"
         "[1, 8]: the worst octave band of an ff strike against K = 16; NaN where not measured");
-  py::enum_<pm::ModeRole>(m, "ModeRole", "Where a pole-matched mode's level is exact (ADR-0005)")
-      .value("plain", pm::ModeRole::plain, "the modal mass as given")
-      .value("quasistatic", pm::ModeRole::quasistatic,
+  py::enum_<bdsm::ModeRole>(m, "ModeRole", "Where a pole-matched mode's level is exact (ADR-0005)")
+      .value("plain", bdsm::ModeRole::plain, "the modal mass as given")
+      .value("quasistatic", bdsm::ModeRole::quasistatic,
              "driven far below its resonance: the compliance at rest is the physical one");
   m.def(
       "design_resonant_mode",
-      [](double f, double decay, double mass, double fs, pm::ModeRole role) {
-        pm::ModeCoeffs c;
-        check(pm::design_resonant_mode(f, decay, mass, fs, role, c), "design_resonant_mode");
+      [](double f, double decay, double mass, double fs, bdsm::ModeRole role) {
+        bdsm::ModeCoeffs c;
+        check(bdsm::design_resonant_mode(f, decay, mass, fs, role, c), "design_resonant_mode");
         py::dict d;
         d["c_q"] = c.c_q;
         d["delta"] = c.delta;
@@ -804,88 +804,88 @@ PYBIND11_MODULE(pmcore, m) {
         return d;
       },
       py::arg("freq_hz"), py::arg("decay_per_s"), py::arg("mass_kg"), py::arg("fs"),
-      py::arg("role") = pm::ModeRole::plain,
+      py::arg("role") = bdsm::ModeRole::plain,
       "One mode's discrete coefficients at fs, its poles matched (mode_design.hpp): c_q, delta, y0 and the\n"
       "mass, stiffness and damping its energy uses. Every role gives the same c_q and delta.");
-  py::class_<pm::OrthotropicPlateSpec>(m, "OrthotropicPlateSpec")
+  py::class_<bdsm::OrthotropicPlateSpec>(m, "OrthotropicPlateSpec")
       .def(py::init<>())
-      .def_readwrite("length_x_m", &pm::OrthotropicPlateSpec::length_x_m)
-      .def_readwrite("width_y_m", &pm::OrthotropicPlateSpec::width_y_m)
-      .def_readwrite("thickness_m", &pm::OrthotropicPlateSpec::thickness_m)
-      .def_readwrite("density_kg_m3", &pm::OrthotropicPlateSpec::density_kg_m3)
-      .def_readwrite("youngs_x_pa", &pm::OrthotropicPlateSpec::youngs_x_pa)
-      .def_readwrite("youngs_y_pa", &pm::OrthotropicPlateSpec::youngs_y_pa)
-      .def_readwrite("shear_xy_pa", &pm::OrthotropicPlateSpec::shear_xy_pa)
-      .def_readwrite("poisson_xy", &pm::OrthotropicPlateSpec::poisson_xy)
-      .def_readwrite("rib_stiffness_factor", &pm::OrthotropicPlateSpec::rib_stiffness_factor)
-      .def_readwrite("rib_mass_factor", &pm::OrthotropicPlateSpec::rib_mass_factor)
-      .def_readwrite("crown_radius_m", &pm::OrthotropicPlateSpec::crown_radius_m)
-      .def_readwrite("crown_modulus_pa", &pm::OrthotropicPlateSpec::crown_modulus_pa)
-      .def_readwrite("loss_factor", &pm::OrthotropicPlateSpec::loss_factor)
-      .def_readwrite("max_freq_hz", &pm::OrthotropicPlateSpec::max_freq_hz);
+      .def_readwrite("length_x_m", &bdsm::OrthotropicPlateSpec::length_x_m)
+      .def_readwrite("width_y_m", &bdsm::OrthotropicPlateSpec::width_y_m)
+      .def_readwrite("thickness_m", &bdsm::OrthotropicPlateSpec::thickness_m)
+      .def_readwrite("density_kg_m3", &bdsm::OrthotropicPlateSpec::density_kg_m3)
+      .def_readwrite("youngs_x_pa", &bdsm::OrthotropicPlateSpec::youngs_x_pa)
+      .def_readwrite("youngs_y_pa", &bdsm::OrthotropicPlateSpec::youngs_y_pa)
+      .def_readwrite("shear_xy_pa", &bdsm::OrthotropicPlateSpec::shear_xy_pa)
+      .def_readwrite("poisson_xy", &bdsm::OrthotropicPlateSpec::poisson_xy)
+      .def_readwrite("rib_stiffness_factor", &bdsm::OrthotropicPlateSpec::rib_stiffness_factor)
+      .def_readwrite("rib_mass_factor", &bdsm::OrthotropicPlateSpec::rib_mass_factor)
+      .def_readwrite("crown_radius_m", &bdsm::OrthotropicPlateSpec::crown_radius_m)
+      .def_readwrite("crown_modulus_pa", &bdsm::OrthotropicPlateSpec::crown_modulus_pa)
+      .def_readwrite("loss_factor", &bdsm::OrthotropicPlateSpec::loss_factor)
+      .def_readwrite("max_freq_hz", &bdsm::OrthotropicPlateSpec::max_freq_hz);
 
-  py::class_<pm::BridgeLayoutSpec>(m, "BridgeLayoutSpec")
+  py::class_<bdsm::BridgeLayoutSpec>(m, "BridgeLayoutSpec")
       .def(py::init<>())
-      .def_readwrite("first_treble_note", &pm::BridgeLayoutSpec::first_treble_note)
-      .def_readwrite("bass_segments", &pm::BridgeLayoutSpec::bass_segments)
-      .def_readwrite("treble_segments", &pm::BridgeLayoutSpec::treble_segments)
-      .def_readwrite("margin_m", &pm::BridgeLayoutSpec::margin_m)
-      .def_readwrite("bass_lever_m", &pm::BridgeLayoutSpec::bass_lever_m)
-      .def_readwrite("treble_lever_m", &pm::BridgeLayoutSpec::treble_lever_m)
-      .def_readwrite("rocking_scale", &pm::BridgeLayoutSpec::rocking_scale)
-      .def_readwrite("string_dir_x", &pm::BridgeLayoutSpec::string_dir_x)
-      .def_readwrite("string_dir_y", &pm::BridgeLayoutSpec::string_dir_y)
+      .def_readwrite("first_treble_note", &bdsm::BridgeLayoutSpec::first_treble_note)
+      .def_readwrite("bass_segments", &bdsm::BridgeLayoutSpec::bass_segments)
+      .def_readwrite("treble_segments", &bdsm::BridgeLayoutSpec::treble_segments)
+      .def_readwrite("margin_m", &bdsm::BridgeLayoutSpec::margin_m)
+      .def_readwrite("bass_lever_m", &bdsm::BridgeLayoutSpec::bass_lever_m)
+      .def_readwrite("treble_lever_m", &bdsm::BridgeLayoutSpec::treble_lever_m)
+      .def_readwrite("rocking_scale", &bdsm::BridgeLayoutSpec::rocking_scale)
+      .def_readwrite("string_dir_x", &bdsm::BridgeLayoutSpec::string_dir_x)
+      .def_readwrite("string_dir_y", &bdsm::BridgeLayoutSpec::string_dir_y)
       .def_property(
           "key_length_m",
-          [](const pm::BridgeLayoutSpec& s) {
-            return std::vector<double>(s.key_length_m, s.key_length_m + pm::kBoardKeys);
+          [](const bdsm::BridgeLayoutSpec& s) {
+            return std::vector<double>(s.key_length_m, s.key_length_m + bdsm::kBoardKeys);
           },
-          [](pm::BridgeLayoutSpec& s, const std::vector<double>& v) {
-            if (v.size() != static_cast<std::size_t>(pm::kBoardKeys))
+          [](bdsm::BridgeLayoutSpec& s, const std::vector<double>& v) {
+            if (v.size() != static_cast<std::size_t>(bdsm::kBoardKeys))
               throw std::invalid_argument("need 88 lengths");
-            for (int k = 0; k < pm::kBoardKeys; ++k) s.key_length_m[k] = v[static_cast<std::size_t>(k)];
+            for (int k = 0; k < bdsm::kBoardKeys; ++k) s.key_length_m[k] = v[static_cast<std::size_t>(k)];
           })
       .def_property(
           "key_strings",
-          [](const pm::BridgeLayoutSpec& s) {
-            return std::vector<int>(s.key_strings, s.key_strings + pm::kBoardKeys);
+          [](const bdsm::BridgeLayoutSpec& s) {
+            return std::vector<int>(s.key_strings, s.key_strings + bdsm::kBoardKeys);
           },
-          [](pm::BridgeLayoutSpec& s, const std::vector<int>& v) {
-            if (v.size() != static_cast<std::size_t>(pm::kBoardKeys))
+          [](bdsm::BridgeLayoutSpec& s, const std::vector<int>& v) {
+            if (v.size() != static_cast<std::size_t>(bdsm::kBoardKeys))
               throw std::invalid_argument("need 88 counts");
-            for (int k = 0; k < pm::kBoardKeys; ++k) s.key_strings[k] = v[static_cast<std::size_t>(k)];
+            for (int k = 0; k < bdsm::kBoardKeys; ++k) s.key_strings[k] = v[static_cast<std::size_t>(k)];
           });
 
-  py::class_<pm::VirtualMicSpec>(m, "VirtualMicSpec")
+  py::class_<bdsm::VirtualMicSpec>(m, "VirtualMicSpec")
       .def(py::init<>())
-      .def(py::init([](double dx, double dy, double z) { return pm::VirtualMicSpec{dx, dy, z}; }),
+      .def(py::init([](double dx, double dy, double z) { return bdsm::VirtualMicSpec{dx, dy, z}; }),
            py::arg("dx_m"), py::arg("dy_m"), py::arg("z_m"))
-      .def_readwrite("dx_m", &pm::VirtualMicSpec::dx_m)
-      .def_readwrite("dy_m", &pm::VirtualMicSpec::dy_m)
-      .def_readwrite("z_m", &pm::VirtualMicSpec::z_m);
+      .def_readwrite("dx_m", &bdsm::VirtualMicSpec::dx_m)
+      .def_readwrite("dy_m", &bdsm::VirtualMicSpec::dy_m)
+      .def_readwrite("z_m", &bdsm::VirtualMicSpec::z_m);
 
-  py::class_<pm::BoardStandinSpec>(m, "BoardStandinSpec")
+  py::class_<bdsm::BoardStandinSpec>(m, "BoardStandinSpec")
       .def(py::init<>())
-      .def_readwrite("plate", &pm::BoardStandinSpec::plate)
-      .def_readwrite("bridges", &pm::BoardStandinSpec::bridges)
-      .def_readwrite("mic_count", &pm::BoardStandinSpec::mic_count)
-      .def_readwrite("air_density_kg_m3", &pm::BoardStandinSpec::air_density_kg_m3)
-      .def_readwrite("sound_speed_m_s", &pm::BoardStandinSpec::sound_speed_m_s)
+      .def_readwrite("plate", &bdsm::BoardStandinSpec::plate)
+      .def_readwrite("bridges", &bdsm::BoardStandinSpec::bridges)
+      .def_readwrite("mic_count", &bdsm::BoardStandinSpec::mic_count)
+      .def_readwrite("air_density_kg_m3", &bdsm::BoardStandinSpec::air_density_kg_m3)
+      .def_readwrite("sound_speed_m_s", &bdsm::BoardStandinSpec::sound_speed_m_s)
       .def_property(
           "mics",
           // The mic_count mics in use, each a view of its slot in the spec (and keeping the spec
           // alive), so that spec.mics[0].z_m = -2.5 changes the spec; a tuple, so that an item
           // assignment or an append raises instead of changing a copy.
           [](const py::object& self) {
-            auto& s = self.cast<pm::BoardStandinSpec&>();
-            const int n = std::clamp(s.mic_count, 0, pm::BoardStandinSpec::kMaxMics);
+            auto& s = self.cast<bdsm::BoardStandinSpec&>();
+            const int n = std::clamp(s.mic_count, 0, bdsm::BoardStandinSpec::kMaxMics);
             py::list views;
             for (int k = 0; k < n; ++k)
               views.append(py::cast(&s.mics[k], py::return_value_policy::reference_internal, self));
             return py::tuple(views);
           },
-          [](pm::BoardStandinSpec& s, const std::vector<pm::VirtualMicSpec>& v) {
-            if (v.empty() || v.size() > static_cast<std::size_t>(pm::BoardStandinSpec::kMaxMics))
+          [](bdsm::BoardStandinSpec& s, const std::vector<bdsm::VirtualMicSpec>& v) {
+            if (v.empty() || v.size() > static_cast<std::size_t>(bdsm::BoardStandinSpec::kMaxMics))
               throw std::invalid_argument("need 1-4 mics");
             for (std::size_t k = 0; k < v.size(); ++k) s.mics[k] = v[k];
             s.mic_count = static_cast<int>(v.size());
@@ -893,12 +893,12 @@ PYBIND11_MODULE(pmcore, m) {
           "The mic_count mics in use (views: edit them in place); assign a list of 1-4 mics to set "
           "them and mic_count");
 
-  m.def("default_board_standin", &pm::default_board_standin, py::arg("model") = pm::PianoModel::grand_211,
+  m.def("default_board_standin", &bdsm::default_board_standin, py::arg("model") = bdsm::PianoModel::grand_211,
         "Board stand-in spec: plate and bridge placeholders, with the keys of a piano");
   m.def("board_standin", &board_dict, py::arg("spec"),
         "Generate the board description (ADR-0002 I5) as a dict of numpy arrays");
-  m.def("plate_mode_count", &pm::plate_mode_count, py::arg("plate"), py::arg("max_freq_hz"));
-  m.def("plate_modal_density", &pm::plate_modal_density, py::arg("plate"));
+  m.def("plate_mode_count", &bdsm::plate_mode_count, py::arg("plate"), py::arg("max_freq_hz"));
+  m.def("plate_modal_density", &bdsm::plate_modal_density, py::arg("plate"));
 
   bind_case_noise(m);
   bind_piano(m);  // after the specs it shares with the keys and the board

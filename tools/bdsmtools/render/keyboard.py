@@ -1,5 +1,5 @@
 """How a piano's keyboard reads a scene's events: the rules of the control layer's MIDI
-decoder and key state (core/include/pm/control/midi.hpp, control_layer.hpp), mirrored on the
+decoder and key state (core/include/bdsm/control/midi.hpp, control_layer.hpp), mirrored on the
 render path for its reports and tests (ADR-0002 B4, B11, B25).
 
 - Omni: every channel plays the one keyboard.
@@ -52,7 +52,7 @@ def velocity14(velocity7: int, prefix7: int = 0) -> int:
 
 
 def velocity_fraction(v14: int) -> float:
-    """u = min(1, v14 / (127 x 128)), the touch curve's input (pm/control/curves.hpp)."""
+    """u = min(1, v14 / (127 x 128)), the touch curve's input (bdsm/control/curves.hpp)."""
     return min(1.0, v14 / VELOCITY14_FULL)
 
 

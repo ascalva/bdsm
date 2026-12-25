@@ -1,6 +1,6 @@
 """Render the reference scenes into a directory (CI uploads them as build artifacts).
 
-python -m pmtools.render.reference --out artifacts/reference [--scenes scenes]
+python -m bdsmtools.render.reference --out artifacts/reference [--scenes scenes]
 
 The scenes are read from --scenes, by default the scenes/ directory of the source checkout
 this module runs from. Installed from a wheel, the module has no checkout around it, so
@@ -28,7 +28,7 @@ REFERENCE_SCENES: dict[str, str] = {
 
 def repository_scenes() -> Path | None:
     """The scenes/ directory of the source checkout this module runs from (it sits at
-    tools/pmtools/render/ there), or None when there is none: installed from a wheel, the
+    tools/bdsmtools/render/ there), or None when there is none: installed from a wheel, the
     path three levels up is <venv>/lib/pythonX.Y, and reading scenes from it raised
     FileNotFoundError."""
     parents = Path(__file__).resolve().parents

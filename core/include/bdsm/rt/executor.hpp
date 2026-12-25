@@ -16,7 +16,7 @@
 //            while its slot is published over rejects every read (the positive control)" and
 //            "JobSlots under a publisher at full rate: no torn tuple accepted" (no ThreadSanitizer
 //            report either); the mutant M6b, JobSlots::read without its re-check, accepts torn reads
-//            (scripts/mutants/M6b.patch); static: the audio thread's calls are PM_NONBLOCKING, which
+//            (scripts/mutants/M6b.patch); static: the audio thread's calls are BDSM_NONBLOCKING, which
 //            test_executor.cpp's audio_block checks under -Werror=function-effects. One caller per
 //            executor (R11) and quiesce() off the audio thread are conventions: nothing checks them.
 // SEE:       ADR-0003 5.1 (who owns the threads), 5.2 (the executor interface and the job protocol,
@@ -31,7 +31,7 @@
 // results never depend on how many run it, who runs which unit, or when they arrive.
 //
 // The pools that implement this interface are the front ends': pools/'s RealtimePool, for the plugin, and
-// OfflinePool, for pmrender and pmcore (block_pool.hpp; bindings/python/key_pool.hpp gives each key one),
+// OfflinePool, for bdsmrender and bdsmcore (block_pool.hpp; bindings/python/key_pool.hpp gives each key one),
 // and the tests' own (tests/cpp/test_pool.hpp; tests/cpp/job_fixture.hpp's SpinHarness). The executor's
 // part is small: hand each participant the job, and know when no worker can still be inside it. Its life
 // cycle, per block of audio:
@@ -82,16 +82,16 @@
 // fn never calls run (R12). quiesce() runs off the audio thread, never while run() runs.
 //
 // Not here: the job function and its protocol (job.hpp); the words and wait policies (sync.hpp);
-// parking (pools/include/pm/pools/park_wait.hpp); the pools' threads, real-time policy and workgroups
+// parking (pools/include/bdsm/pools/park_wait.hpp); the pools' threads, real-time policy and workgroups
 // (ADR-0003 5.6).
 
 #include <atomic>
 #include <cstdint>
 
-#include "pm/config.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pm::rt {
+namespace bdsm::rt {
 
 // ===========================================================================================================
 // A job, and what each participant is handed
@@ -122,7 +122,7 @@ struct JobCall {
 };
 
 /// A job function: nonblocking, as every job body is (5.8, 7.2); one instantiation per wait policy.
-using JobFn = void (*)(const JobCall& call) noexcept PM_NONBLOCKING;
+using JobFn = void (*)(const JobCall& call) noexcept BDSM_NONBLOCKING;
 
 /// What the caller hands run(): the function every participant calls, its context, its kind, and the
 /// caller's floating-point control, read per job, which each worker loads at its first claim
@@ -141,7 +141,7 @@ struct Job {
 /// The executor interface. Every executor refuses misuse as documented here (BlockGate holds the
 /// checks): a refused call returns its Status, runs nothing and changes nothing.
 /// A pool owns its threads and is owned by its concrete type (the plugin, a binding, a test). Its
-/// audio-thread functions are PM_NONBLOCKING and are called from one thread (R11).
+/// audio-thread functions are BDSM_NONBLOCKING and are called from one thread (R11).
 class Executor {
  public:
   /// Not copyable: an executor owns threads and their state.
@@ -149,7 +149,7 @@ class Executor {
   Executor& operator=(const Executor&) = delete;
 
   /// At least 1; 1 is serial. Fixed for the executor's lifetime.
-  [[nodiscard]] virtual int max_participants() const noexcept PM_NONBLOCKING = 0;
+  [[nodiscard]] virtual int max_participants() const noexcept BDSM_NONBLOCKING = 0;
   /// Opens a block for up to `participants` participants (the caller among them); block_id names it
   /// for the per-block counts (5.8). It may wake parked workers, once per block and only when
   /// participants > 1 and a worker sleeps: the one escape on the real-time path, its notifying body
@@ -161,10 +161,10 @@ class Executor {
   /// then reads the sleeper count; a worker counts itself, makes a seq_cst fence, reloads the block
   /// word and waits only on the value it loaded (the test pool's begin_block does so).
   [[nodiscard]] virtual Status begin_block(std::uint64_t block_id,
-                                           int participants) noexcept PM_NONBLOCKING = 0;
+                                           int participants) noexcept BDSM_NONBLOCKING = 0;
   /// Closes the open block; workers may park after it. Outside a block, or from inside a job, it
   /// does nothing.
-  virtual void end_block() noexcept PM_NONBLOCKING = 0;
+  virtual void end_block() noexcept BDSM_NONBLOCKING = 0;
   /// Publishes the job as the next generation and runs fn on the caller as participant 0 and on up
   /// to participants - 1 workers. Returns when the job's units are complete (the job code's rule:
   /// participant 0's fn returns only once every unit is complete, JobPlan's end-of-job rule); never
@@ -176,7 +176,7 @@ class Executor {
   /// Refused, in this order: no block open (not_ready); participants outside 1 ..
   /// max_participants(), or no fn (invalid_argument); a call from inside a job, R12, where the
   /// executor can tell (not_ready); the generations spent, kMaxGeneration (not_ready).
-  [[nodiscard]] virtual Status run(const Job& job, int participants) noexcept PM_NONBLOCKING = 0;
+  [[nodiscard]] virtual Status run(const Job& job, int participants) noexcept BDSM_NONBLOCKING = 0;
   /// Blocking, off the audio thread, never concurrently with run: on return no worker is inside any
   /// fn (5.2's protocol note, 1(c)). A job plan calls it before it re-zeroes its words or is
   /// destroyed: a straggler still inside fn would meet re-zeroed claim words or freed memory.
@@ -246,19 +246,19 @@ class SerialExecutor final : public Executor {
   explicit SerialExecutor(std::uint64_t last_generation = 0) noexcept : generation_(last_generation) {}
 
   /// 1: the caller alone.
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return 1; }
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return 1; }
   /// BlockGate's checks with a maximum of 1; no worker to wake.
   [[nodiscard]] Status begin_block(std::uint64_t /*block_id*/,
-                                   int participants) noexcept PM_NONBLOCKING override {
+                                   int participants) noexcept BDSM_NONBLOCKING override {
     return gate_.begin(participants, 1);
   }
   /// Closes the block, except from inside a job (fn calling it), where it does nothing.
-  void end_block() noexcept PM_NONBLOCKING override {
+  void end_block() noexcept BDSM_NONBLOCKING override {
     if (!running_) gate_.end();
   }
   /// Refused as Executor::run documents; otherwise the next generation, and fn on the caller as
   /// participant 0 of 1 (no wait policy state: wait_ctx null).
-  [[nodiscard]] Status run(const Job& job, int participants) noexcept PM_NONBLOCKING override {
+  [[nodiscard]] Status run(const Job& job, int participants) noexcept BDSM_NONBLOCKING override {
     const Status s = gate_.admit(job, participants, 1);
     if (s != Status::ok) return s;
     if (running_) return Status::not_ready;  // R12: fn called run
@@ -283,7 +283,7 @@ class SerialExecutor final : public Executor {
   bool running_ = false;      ///< inside fn: R12's check, and end_block's
 };
 
-#if !defined(PM_EMBEDDED)
+#if !defined(BDSM_EMBEDDED)
 // ===========================================================================================================
 // JobSlots: the descriptor's publication (not on the Cortex-M7)
 // ===========================================================================================================
@@ -339,7 +339,7 @@ class JobSlots {
   /// The caller: publishes the job for `participants` with the policy state `wait_ctx`, and returns
   /// its generation; 0, publishing nothing, once kMaxGeneration has been published.
   [[nodiscard]] std::uint64_t publish(const Job& job, int participants,
-                                      void* wait_ctx) noexcept PM_NONBLOCKING {
+                                      void* wait_ctx) noexcept BDSM_NONBLOCKING {
     if (last_ >= kMaxGeneration) return 0;
     const std::uint64_t g = last_ + 1;
     Slot& s = slots_[g & 1U];
@@ -367,7 +367,7 @@ class JobSlots {
   /// has been published or the read was torn by a later publish (retry). `hook(generation)` runs
   /// between the field loads; the default does nothing.
   template <class Hook = NoReadHook>
-  [[nodiscard]] bool read(PublishedJob& out, Hook&& hook = Hook{}) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool read(PublishedJob& out, Hook&& hook = Hook{}) const noexcept BDSM_NONBLOCKING {
     // 1. The generation, acquired: the fields of its publish are visible from here.
     const std::uint64_t g = generation_.load(std::memory_order_acquire);
     if (g == first_) return false;
@@ -415,6 +415,6 @@ class JobSlots {
   std::uint64_t last_;         ///< the caller's copy of generation_ (only the caller stores it)
   Slot slots_[2];              ///< generation g's descriptor in slots_[g & 1]
 };
-#endif  // !PM_EMBEDDED
+#endif  // !BDSM_EMBEDDED
 
-}  // namespace pm::rt
+}  // namespace bdsm::rt

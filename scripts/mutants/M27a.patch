@@ -1,5 +1,5 @@
---- a/core/include/pm/junctions/cluster_quiet.hpp
-+++ b/core/include/pm/junctions/cluster_quiet.hpp
+--- a/core/include/bdsm/junctions/cluster_quiet.hpp
++++ b/core/include/bdsm/junctions/cluster_quiet.hpp
 @@ -328,7 +328,7 @@
      flow[k] = std::fmax(std::fmax(3.0 * most, std::fabs(2.0 * st.vhat - st.vhat_prev)),
                          2.0 * most + std::fabs(st.vhat));

@@ -10,7 +10,7 @@
 // ENFORCED:  test: test_piano_sleep.cpp's "the board's loudest state stays below its bound", "the drive that
 //            fills the network best stays below its bound", "the filter before the network gives back at
 //            most what it was given", "a piano that may sleep is never heard again" and "what is not a number
-//            is not silent"; static: PM_NONBLOCKING (config.hpp).
+//            is not silent"; static: BDSM_NONBLOCKING (config.hpp).
 // SEE:       piano.hpp ("Sleep": when it asks, and what falling asleep is); bridge.hpp (radiate(): the mics'
 //            sum); fdn_tail.hpp (the network, its floor on the losses); fdn_drive.hpp (the high-pass between
 //            them); ADR-0002 3.1, the note of 2026-12-23 (the piano sleeps as a whole).
@@ -101,12 +101,12 @@
 #include <limits>
 #include <numbers>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/config.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/resonators/mode_design.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/resonators/mode_design.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// The most each channel can give per square root of the energy left, and what counts as silence (the
 /// overview). A value type: piano_loudness() fills it at plan time, the audio thread asks silent().
@@ -122,11 +122,11 @@ struct PianoLoudness {
 
   /// The loudest any later sample of channel j can be [fraction of full scale], from the energies stored now
   /// [J]. NaN for an energy that is not a number, or for none at all under an infinite bound.
-  [[nodiscard]] double loudest(int j, double coupled_j, double network_j) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double loudest(int j, double coupled_j, double network_j) const noexcept BDSM_NONBLOCKING {
     return coupled[j] * std::sqrt(coupled_j) + network[j] * std::sqrt(network_j);
   }
   /// Whether nothing the piano still holds can be heard on any channel, now or later.
-  [[nodiscard]] bool silent(double coupled_j, double network_j) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool silent(double coupled_j, double network_j) const noexcept BDSM_NONBLOCKING {
     for (int j = 0; j < kChannels; ++j)
       if (!(loudest(j, coupled_j, network_j) <= silence)) return false;  // so written that a NaN is loud
     return true;
@@ -195,4 +195,4 @@ template <class T>
   return l;
 }
 
-}  // namespace pm
+}  // namespace bdsm

@@ -1,6 +1,6 @@
-"""``pmrender``: render a scene (plus optional MIDI) to a WAV file.
+"""``bdsmrender``: render a scene (plus optional MIDI) to a WAV file.
 
-    pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]
+    bdsmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]
 
 A piano scene plays the file on all 88 keys with its pedals, slower than real time: a minute of
 music takes about four on one core (piano.py). ``--threads N`` lets the engine share the render's
@@ -60,7 +60,7 @@ LATE_FRAMES = 2
 
 _F32_MAX = float(np.finfo(np.float32).max)  # the largest sample a float32 WAV can hold
 
-MAX_THREADS = 64  # the most threads a render may use: pmcore.MAX_THREADS (a test compares them)
+MAX_THREADS = 64  # the most threads a render may use: bdsmcore.MAX_THREADS (a test compares them)
 
 
 class NonFiniteRenderError(RuntimeError):
@@ -104,7 +104,7 @@ def _threads(text: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="pmrender", description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(prog="bdsmrender", description=__doc__.splitlines()[0])
     p.add_argument("scene", type=Path, help="scene JSON file")
     p.add_argument(
         "--midi",
@@ -230,7 +230,7 @@ def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) 
     late = [e for e in events if frame_index(e.time_s, fs) >= frames - LATE_FRAMES]
     if late:
         print(
-            f"pmrender: warning: {len(late)} event(s) in the last {LATE_FRAMES} samples or "
+            f"bdsmrender: warning: {len(late)} event(s) in the last {LATE_FRAMES} samples or "
             f"later are dropped (the render ends at {duration_s:.3f} s, the last event is at "
             f"{late[-1].time_s:.3f} s); raise render.duration_s or --duration",
             file=sys.stderr,
@@ -239,7 +239,7 @@ def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) 
 
 def _warn_unplayed_notes(scene: dict, events: Sequence[SceneEvent]) -> None:
     """Report the strikes and note-ons for other keys than the scene's: a string_key scene
-    plays only its assembly.note, and pmrender --midi dropped every other note of
+    plays only its assembly.note, and bdsmrender --midi dropped every other note of
     a file without a word. A piano ignores the notes outside its keys, 21-108 (B25)."""
     from . import engine
 
@@ -247,14 +247,14 @@ def _warn_unplayed_notes(scene: dict, events: Sequence[SceneEvent]) -> None:
     if dropped and scene["assembly"]["type"] == "piano":
         notes = ", ".join(str(n) for n in sorted({e.note for e in dropped}))
         print(
-            f"pmrender: warning: {len(dropped)} note(s) outside the keyboard are ignored "
+            f"bdsmrender: warning: {len(dropped)} note(s) outside the keyboard are ignored "
             f"(notes {notes}): a piano plays notes {NOTE_RANGE[0]}-{NOTE_RANGE[1]}",
             file=sys.stderr,
         )
     elif dropped:
         notes = ", ".join(str(n) for n in sorted({e.note for e in dropped}))
         print(
-            f"pmrender: warning: {len(dropped)} note(s) for keys other than note "
+            f"bdsmrender: warning: {len(dropped)} note(s) for keys other than note "
             f"{scene['assembly']['note']} are dropped (notes {notes}): a string_key scene "
             "plays only its assembly.note",
             file=sys.stderr,
@@ -266,7 +266,7 @@ def _warn_unplayed_notes(scene: dict, events: Sequence[SceneEvent]) -> None:
 
 @dataclass(frozen=True)
 class Output:
-    """A file pmrender writes."""
+    """A file bdsmrender writes."""
 
     option: str  # the option that names it
     path: Path  # the file as named, with the .npz or .png its writer adds
@@ -286,7 +286,7 @@ def _spectrogram_file(path: Path) -> Path:
 
 
 def _destination(path: Path) -> tuple[Path, bool] | str:
-    """Where pmrender writes the file path and whether it writes it in place, or why it
+    """Where bdsmrender writes the file path and whether it writes it in place, or why it
     cannot write it.
 
     A file is written as a new file in its destination's directory and renamed over the
@@ -340,7 +340,7 @@ _NEEDS_A_PROGRAM = {"pgf": "a TeX installation"}
 
 
 def _spectrogram_format_error(path: Path) -> str | None:
-    """Why pmrender cannot save a figure as path: an extension matplotlib has no writer
+    """Why bdsmrender cannot save a figure as path: an extension matplotlib has no writer
     for, or one whose writer needs an outside program (pgf runs xelatex, which stock CI
     runners lack: it failed after the WAV was written)."""
     from matplotlib.backend_bases import FigureCanvasBase
@@ -350,8 +350,8 @@ def _spectrogram_format_error(path: Path) -> str | None:
     if ext in formats:
         return None
     if ext in _NEEDS_A_PROGRAM:
-        return f"'.{ext}' needs {_NEEDS_A_PROGRAM[ext]} (pmrender writes {', '.join(formats)})"
-    return f"no image format '.{ext}' (pmrender writes {', '.join(formats)})"
+        return f"'.{ext}' needs {_NEEDS_A_PROGRAM[ext]} (bdsmrender writes {', '.join(formats)})"
+    return f"no image format '.{ext}' (bdsmrender writes {', '.join(formats)})"
 
 
 def _check_outputs(parser: argparse.ArgumentParser, args: argparse.Namespace) -> list[Output]:
@@ -359,7 +359,7 @@ def _check_outputs(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
     (exit 2) here, before the render: an --out that named a directory, or a --telemetry in
     a read-only directory, used to end in a traceback after the render, with the WAV
     already written. So are two outputs that are one file (--out x.npz --telemetry x): the
-    second replaced the first, and pmrender named the telemetry as its WAV."""
+    second replaced the first, and bdsmrender named the telemetry as its WAV."""
     named = [("--out", args.out)]
     if args.telemetry is not None:
         named.append(("--telemetry", _telemetry_file(args.telemetry)))
@@ -400,7 +400,7 @@ def _new_temp(dest: Path, temps: list[Path], made: list[Path]) -> Path:
     are appended to made. Both are this run's own, the only paths it may remove."""
     _make_dirs(dest.parent, made)
     for _ in range(100):
-        temp = dest.parent / f".{dest.name[:32]}.{secrets.token_hex(6)}.pmrender-tmp"
+        temp = dest.parent / f".{dest.name[:32]}.{secrets.token_hex(6)}.bdsmrender-tmp"
         try:
             os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
         except FileExistsError:
@@ -439,7 +439,7 @@ def _write(
         with open(target, "wb") as f:  # a file object: numpy appends .npz to a name
             np.savez_compressed(f, **telemetry)
     else:
-        from pmtools.analysis.plots import save_spectrogram
+        from bdsmtools.analysis.plots import save_spectrogram
 
         image_format = os.path.splitext(out.path)[1][1:].lower()
         save_spectrogram(
@@ -463,7 +463,7 @@ def _write_outputs(
     written in place after those; then, once every destination is checked again, the
     temporary files are renamed over their destinations. If a write fails (a full disk, a
     path changed since the check), or the spectrogram writer raises anything at all, the
-    temporary files and the directories this run made are removed and pmrender exits 2.
+    temporary files and the directories this run made are removed and bdsmrender exits 2.
     Only a rename that fails after that last check can leave the outputs renamed before it
     in place, and a temporary file in a directory that turned read-only cannot be removed;
     the message names both. The old backstop unlinked every output already written
@@ -532,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     peak = float(np.max(np.abs(audio))) if audio.size else 0.0
     peak_db = 20 * np.log10(peak) if peak > 0 else float("-inf")
     print(
-        f"pmrender: {args.out} ({audio.shape[0] / fs:.2f} s, {audio.shape[1]} ch, "
+        f"bdsmrender: {args.out} ({audio.shape[0] / fs:.2f} s, {audio.shape[1]} ch, "
         f"{fs} Hz, peak {peak_db:.1f} dBFS)"
     )
     return 0

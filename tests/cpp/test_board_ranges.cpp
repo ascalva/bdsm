@@ -53,11 +53,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "range_partitions.hpp"
 
@@ -94,8 +94,8 @@ struct Config {
 /// A bank on its own arena (the generic path's: more than four ports, contiguous columns).
 template <class T>
 struct Bank {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::ModalBank<T> bank;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::ModalBank<T> bank;
 };
 
 /// Builds b for c: designed modes (every fifth a rigid body, every seventh left at init's zero
@@ -106,20 +106,21 @@ struct Bank {
 template <class T>
 void build(Bank<T>& b, const Config& c, std::uint64_t state_seed) {
   const double fs = 48000.0;
-  b.arena = std::make_unique<pm::HeapArena>(pm::ModalBank<T>::required_bytes(c.modes, c.ports, c.elements));
-  REQUIRE(b.bank.init(*b.arena, c.modes, c.ports, fs, c.elements) == pm::Status::ok);
+  b.arena =
+      std::make_unique<bdsm::HeapArena>(bdsm::ModalBank<T>::required_bytes(c.modes, c.ports, c.elements));
+  REQUIRE(b.bank.init(*b.arena, c.modes, c.ports, fs, c.elements) == bdsm::Status::ok);
   std::mt19937_64 rng(c.seed);
   const auto uni = [&rng](double lo, double hi) {
     return lo + (hi - lo) * (static_cast<double>(rng() >> 11U) * 0x1.0p-53);
   };
   for (int n = 0; n < c.modes; ++n) {
-    pm::ModeCoeffs mc;
+    bdsm::ModeCoeffs mc;
     if (n % 7 == 6) continue;  // left at init's zero coefficients: increments of -0
     if (n % 5 == 4) {
-      REQUIRE(pm::design_rigid_body(uni(0.01, 1.0), fs, mc) == pm::Status::ok);
+      REQUIRE(bdsm::design_rigid_body(uni(0.01, 1.0), fs, mc) == bdsm::Status::ok);
     } else {
-      REQUIRE(pm::design_resonant_mode(uni(20.0, 20000.0), uni(0.5, 50.0), uni(0.01, 1.0), fs, mc) ==
-              pm::Status::ok);
+      REQUIRE(bdsm::design_resonant_mode(uni(20.0, 20000.0), uni(0.5, 50.0), uni(0.01, 1.0), fs, mc) ==
+              bdsm::Status::ok);
     }
     b.bank.set_mode(n, mc);
   }
@@ -129,13 +130,13 @@ void build(Bank<T>& b, const Config& c, std::uint64_t state_seed) {
       b.bank.set_weight(p, n, r == 0 ? 0.0 : r == 1 ? -0.0 : uni(-1.0, 1.0));
     }
   for (int i = 0; i < c.elements; ++i) {
-    pm::ModeCoeffs ec;
+    bdsm::ModeCoeffs ec;
     // Element 1 is soft (c_q far below 1/6 per second), so that its spring's increment underflows (its state
     // below).
-    REQUIRE(pm::design_bilinear_mode(uni(1e-4, 1e-2), uni(0.0, 50.0), i == 1 ? 1e-3 : uni(0.0, 1e5), fs,
-                                     ec) == pm::Status::ok);
+    REQUIRE(bdsm::design_bilinear_mode(uni(1e-4, 1e-2), uni(0.0, 50.0), i == 1 ? 1e-3 : uni(0.0, 1e5), fs,
+                                       ec) == bdsm::Status::ok);
     const int port = i == c.elements - 1 ? 0 : i % c.ports;  // the last on port 0 too: two elements share it
-    REQUIRE(b.bank.set_element(i, port, ec) == pm::Status::ok);
+    REQUIRE(b.bank.set_element(i, port, ec) == bdsm::Status::ok);
   }
   b.bank.prepare();
   std::mt19937_64 st(state_seed);
@@ -222,7 +223,7 @@ std::vector<Step> scenario(int ports, std::uint64_t seed) {
 /// The first difference between two banks' states (empty when none): every mode's q, v and dv, the port
 /// rows and the elements' q, v and drive.
 template <class T>
-std::string differ(const pm::ModalBank<T>& a, const pm::ModalBank<T>& b) {
+std::string differ(const bdsm::ModalBank<T>& a, const bdsm::ModalBank<T>& b) {
   for (int n = 0; n < a.modes(); ++n) {
     if (!same(a.position(n), b.position(n))) return "q of mode " + std::to_string(n);
     if (!same(a.velocity(n), b.velocity(n))) return "v of mode " + std::to_string(n);
@@ -242,8 +243,8 @@ std::string differ(const pm::ModalBank<T>& a, const pm::ModalBank<T>& b) {
     if (!same(a.element_velocity(i), b.element_velocity(i))) return "v of element " + std::to_string(i);
     if (!same(a.element_drive(i), b.element_drive(i))) return "the drive of element " + std::to_string(i);
   }
-  const pm::BankStepAudit& x = a.last_audit();  // the last audited step's, which plain ones leave
-  const pm::BankStepAudit& y = b.last_audit();
+  const bdsm::BankStepAudit& x = a.last_audit();  // the last audited step's, which plain ones leave
+  const bdsm::BankStepAudit& y = b.last_audit();
   if (!same(x.dissipated, y.dissipated) || !same(x.port_work, y.port_work) || !same(x.ext_work, y.ext_work) ||
       !same(x.gross_work, y.gross_work) || !same(x.element_dissipated, y.element_dissipated))
     return "the last audit";
@@ -344,15 +345,15 @@ void check_every(const Config& c, Tally& tally) {
   const auto M = static_cast<std::size_t>(c.modes);
   const auto P = static_cast<std::size_t>(c.ports);
   for (const std::uint64_t mm : every_mask(M))
-    for (const std::uint64_t pm_ : every_mask(P))
-      check_partition<T>(c, partition(M, 1, mm), partition(P, 1, pm_), tally);
+    for (const std::uint64_t bdsm_ : every_mask(P))
+      check_partition<T>(c, partition(M, 1, mm), partition(P, 1, bdsm_), tally);
   const std::uint64_t all_m = (std::uint64_t{1} << (M - 1)) - 1;
   const std::uint64_t all_p = (std::uint64_t{1} << (P - 1)) - 1;
   for (int where = 0; where < 3; ++where)
     for (const std::uint64_t mm : {std::uint64_t{0}, all_m})
-      for (const std::uint64_t pm_ : {std::uint64_t{0}, all_p}) {
-        check_partition<T>(c, with_empty(partition(M, 1, mm), M, where), partition(P, 1, pm_), tally);
-        check_partition<T>(c, partition(M, 1, mm), with_empty(partition(P, 1, pm_), P, where), tally);
+      for (const std::uint64_t bdsm_ : {std::uint64_t{0}, all_p}) {
+        check_partition<T>(c, with_empty(partition(M, 1, mm), M, where), partition(P, 1, bdsm_), tally);
+        check_partition<T>(c, partition(M, 1, mm), with_empty(partition(P, 1, bdsm_), P, where), tally);
       }
 }
 
@@ -413,7 +414,7 @@ TEST_CASE("a board's step in units gives the whole step's bits in every partitio
     CHECK(tf.negative_zero_increments > 0);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     Tally td;
     Tally tf;
     check_all<double>(td);
@@ -437,11 +438,11 @@ TEST_CASE("a board's step in units makes the quiet test as apply makes it", "[ra
     build(cut, c, 3);
     for (Bank<double>* b : {&ref, &cut}) {
       REQUIRE(b->bank.set_sleep(1e12, 0.0) ==
-              pm::Status::ok);  // every energy below: quiet unless an effort is
-      REQUIRE(b->bank.set_quiet_effort(2, 1e-3) == pm::Status::ok);
+              bdsm::Status::ok);  // every energy below: quiet unless an effort is
+      REQUIRE(b->bank.set_quiet_effort(2, 1e-3) == bdsm::Status::ok);
     }
     std::vector<double> e(static_cast<std::size_t>(c.ports), 0.0);
-    for (int k = 0; k < pm::kControlPeriod; ++k) {
+    for (int k = 0; k < bdsm::kControlPeriod; ++k) {
       e[2] = loud && k == 5 ? 0.5 : 1e-4;
       ref.bank.free_pass(nullptr);
       ref.bank.apply<false>(e.data());

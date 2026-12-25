@@ -1,7 +1,7 @@
-# The x86-64 targets of a build at AVX2 with FMA: PM_SIMD_LEVEL=avx2 (core/CMakeLists.txt) and
+# The x86-64 targets of a build at AVX2 with FMA: BDSM_SIMD_LEVEL=avx2 (core/CMakeLists.txt) and
 # test_simd_avx2 (tests/cpp). tests/cpp/check_simd_level.cmake checks it (ctest simd_level_flags).
 #
-# pm_avx2_flags(<out> <apple> <system_processor> <osx_architectures> [<flag>...]) sets <out> to
+# bdsm_avx2_flags(<out> <apple> <system_processor> <osx_architectures> [<flag>...]) sets <out> to
 # the options that compile the build's x86-64 targets with -mavx2 -mfma and the flags:
 #   - empty when the build has no x86-64 target;
 #   - -mavx2 -mfma <flag>... when every target is x86-64;
@@ -10,7 +10,7 @@
 #     options: a repeated -Xarch_x86_64 would go, and the other slices would get the rest.
 # The targets: an Apple build's CMAKE_OSX_ARCHITECTURES when it is set, else the processor
 # CMake builds for (CMAKE_SYSTEM_PROCESSOR: the host's, or a cross toolchain's).
-function(pm_avx2_flags out apple system_processor osx_architectures)
+function(bdsm_avx2_flags out apple system_processor osx_architectures)
   if(apple AND NOT osx_architectures STREQUAL "")
     set(archs ${osx_architectures})
   else()

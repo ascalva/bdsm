@@ -1,5 +1,5 @@
-// -- Bench / pm_threads: the job path on several cores, report only -----------------------------------------
-// OBJECT:    pm_threads, a tool that measures the engine's jobs on a real-time pool as a plug-in runs them
+// -- Bench / bdsm_threads: the job path on several cores, report only ---------------------------------------
+// OBJECT:    bdsm_threads, a tool that measures the engine's jobs on a real-time pool as a plug-in runs them
 //            (ADR-0003 7.5; the P3 plan, P3.6), in five parts: "scaling", a sample's time at 1 to 8
 //            participants and on the serial step, for the loads of T21's library; "worst", the longest of
 //            many blocks as a share of their period, at 4 and 8; "joins", a job with next to no work, the
@@ -12,9 +12,10 @@
 //            out, and the rounds go on; every round prints its 1-minute load, every part but "costs", which
 //            has one thread, where its threads ran, and each run's line in the JSON file, written out once a
 //            round, holds both and the clock of the caller's core.
-// ENFORCED:  test: ctest's pm_threads_smoke runs "--smoke" on every platform, so the tool keeps building and
+// ENFORCED:  test: ctest's bdsm_threads_smoke runs "--smoke" on every platform, so the tool keeps building
+// and
 //            running; review: its numbers are report only, so check_counters.py and bench/compare.py never
-//            see them (pm_bench holds the single-threaded entries they check).
+//            see them (bdsm_bench holds the single-threaded entries they check).
 // SEE:       crew.hpp (the participants: the pool, the caller, the workgroups), loads.hpp (what they run),
 //            joins.hpp, unit_costs.hpp, phases.hpp, machine.hpp; ADR-0003 3.6 and 3.7 (the prototypes'
 //            numbers these replace), 8 (deadline and CPU); PROGRESS.md's P3.6 entry (the numbers, with their
@@ -36,7 +37,7 @@
 // events are in it. The CPU a sample costs in every thread, spinning included, is given in cores: at 48 kHz,
 // how many cores the load keeps busy (ADR-0003 8's second number). "contact" is the median of jobs that get
 // cheaper as a contact ends, so it says how two configurations compare; what a contact sample costs on the
-// average, as ADR-0003 3.2 gives it, is BM_ProxyChord's in pm_bench, or the means in the JSON lines.
+// average, as ADR-0003 3.2 gives it, is BM_ProxyChord's in bdsm_bench, or the means in the JSON lines.
 //
 // The clock. A core slows down as more cores around it work, so times at different participants are not at
 // one clock (machine.hpp). Every run reads the caller's after each of its blocks, and the tables give it.
@@ -75,24 +76,24 @@
 #include <utility>
 #include <vector>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-#include "pm_threads/crew.hpp"
-#include "pm_threads/joins.hpp"
-#include "pm_threads/loads.hpp"
-#include "pm_threads/machine.hpp"
-#include "pm_threads/phases.hpp"
-#include "pm_threads/unit_costs.hpp"
+#include "bdsm_threads/crew.hpp"
+#include "bdsm_threads/joins.hpp"
+#include "bdsm_threads/loads.hpp"
+#include "bdsm_threads/machine.hpp"
+#include "bdsm_threads/phases.hpp"
+#include "bdsm_threads/unit_costs.hpp"
 #include "t21/records.hpp"
 
 namespace {
 
-using namespace pmbench;
+using namespace bdsmbench;
 
-constexpr double kFs = 48000.0;                             ///< the loads' sample rate
-constexpr int kBlock = 128;                                 ///< a block's samples
-constexpr int kJobsPerBlock = kBlock / pm::kControlPeriod;  ///< its jobs
-constexpr double kPeriodS = kBlock / kFs;                   ///< its period: 2.67 ms
+constexpr double kFs = 48000.0;                               ///< the loads' sample rate
+constexpr int kBlock = 128;                                   ///< a block's samples
+constexpr int kJobsPerBlock = kBlock / bdsm::kControlPeriod;  ///< its jobs
+constexpr double kPeriodS = kBlock / kFs;                     ///< its period: 2.67 ms
 constexpr int kAttackBlocks = 3;  ///< an attack: the block with a strike and the two behind it
 
 // ===========================================================================================================
@@ -260,12 +261,12 @@ std::vector<Config> configurations(const std::vector<std::string>& loads,
 
 /// Names the run of `c` that `crew` could not make or end.
 void complain(const Config& c, const Crew& crew) {
-  std::fprintf(stderr, "pm_threads: %s at %d participants (%s): %s\n", c.load.c_str(), c.participants,
+  std::fprintf(stderr, "bdsm_threads: %s at %d participants (%s): %s\n", c.load.c_str(), c.participants,
                arm_name(c.arm), *crew.fault() != '\0' ? crew.fault() : "the load refused the pool");
 }
 /// The end of a part whose runs were refused `refused` times: whether none was, with a message.
 bool ended(const char* part, int refused) {
-  if (refused > 0) std::fprintf(stderr, "pm_threads: %s: %d runs refused, in no number\n", part, refused);
+  if (refused > 0) std::fprintf(stderr, "bdsm_threads: %s: %d runs refused, in no number\n", part, refused);
   return refused == 0;
 }
 
@@ -281,30 +282,31 @@ bool run_load(Load& l, const Config& c, int blocks, BlockLog& log, JobTimes& job
   int before = l.live();
   int since_strike = kAttackBlocks;  // blocks since the last one with a strike in it
   std::vector<char> attack(static_cast<std::size_t>(blocks), 0);
-  ok = ok && crew.run(
-                 blocks,
-                 [&](int block) {
-                   PhaseProbe::keep.store(block >= 0, std::memory_order_relaxed);
-                   ++since_strike;
-                   for (int j = 0; j < kJobsPerBlock; ++j) {
-                     const bool struck = l.events();
-                     if (struck) since_strike = 0;
-                     const std::uint64_t t0 = watch.now();
-                     if (!l.job(c.participants)) return false;
-                     const std::uint64_t t1 = watch.now();
-                     const int after = l.live();
-                     const JobKind kind = struck                      ? JobKind::strike
-                                          : before > 0 && after > 0   ? JobKind::contact
-                                          : before == 0 && after == 0 ? JobKind::steady
-                                                                      : JobKind::edge;
-                     before = after;
-                     if (block < 0) continue;  // the warm-up: in no number, and there is no room for it
-                     jobs.us[static_cast<std::size_t>(kind)].push_back(watch.us(t0, t1) / pm::kControlPeriod);
-                   }
-                   if (block >= 0) attack[static_cast<std::size_t>(block)] = since_strike < kAttackBlocks;
-                   return true;
-                 },
-                 log);
+  ok = ok &&
+       crew.run(
+           blocks,
+           [&](int block) {
+             PhaseProbe::keep.store(block >= 0, std::memory_order_relaxed);
+             ++since_strike;
+             for (int j = 0; j < kJobsPerBlock; ++j) {
+               const bool struck = l.events();
+               if (struck) since_strike = 0;
+               const std::uint64_t t0 = watch.now();
+               if (!l.job(c.participants)) return false;
+               const std::uint64_t t1 = watch.now();
+               const int after = l.live();
+               const JobKind kind = struck                      ? JobKind::strike
+                                    : before > 0 && after > 0   ? JobKind::contact
+                                    : before == 0 && after == 0 ? JobKind::steady
+                                                                : JobKind::edge;
+               before = after;
+               if (block < 0) continue;  // the warm-up: in no number, and there is no room for it
+               jobs.us[static_cast<std::size_t>(kind)].push_back(watch.us(t0, t1) / bdsm::kControlPeriod);
+             }
+             if (block >= 0) attack[static_cast<std::size_t>(block)] = since_strike < kAttackBlocks;
+             return true;
+           },
+           log);
   for (std::size_t b = 0; b < log.block_us.size(); ++b)
     if (attack[b] != 0) jobs.attack_us.push_back(log.block_us[b]);
   ok = l.bind(nullptr) && ok;  // before the crew goes
@@ -321,7 +323,7 @@ class Loads {
   Load* get(const std::string& name) {
     std::unique_ptr<Load>& l = loads_[name];
     if (l == nullptr) l = single_ ? make_load<float>(name) : make_load<double>(name);
-    if (l == nullptr) std::fprintf(stderr, "pm_threads: no load \"%s\"\n", name.c_str());
+    if (l == nullptr) std::fprintf(stderr, "bdsm_threads: no load \"%s\"\n", name.c_str());
     return l.get();
   }
 
@@ -512,7 +514,7 @@ template <class T>
 bool joins(const Settings& s) {
   JoinLoad<T> l;
   if (!l.ready()) {
-    std::fprintf(stderr, "pm_threads: the nearly empty cluster did not build\n");
+    std::fprintf(stderr, "bdsm_threads: the nearly empty cluster did not build\n");
     return false;
   }
   std::vector<int> participants;
@@ -534,7 +536,7 @@ bool joins(const Settings& s) {
       BlockLog log;
       const double load = load_1m();
       l.stamps().reserve(static_cast<std::size_t>(s.blocks) *
-                         static_cast<std::size_t>(JoinLoad<T>::kJobs * pm::kControlPeriod));
+                         static_cast<std::size_t>(JoinLoad<T>::kJobs * bdsm::kControlPeriod));
       Crew crew(c.participants, kPeriodS, c.arm);
       bool ok = crew.ready() && l.bind(&crew.pool());
       ok = ok && crew.run(s.blocks, [&](int block) { return l.block(c.participants, block >= 0); }, log);
@@ -600,15 +602,16 @@ bool probes_keep_the_bits(const std::string& name, int participants) {
   const Config c{name, participants, Arm::none};
   bool ok = run_load(probed, c, kBlocks, log, jobs, realtime, Watch::probed);
   PhaseProbe::into = nullptr;
-  const pm::DenormalGuard guard;  // as the crew's caller steps
+  const bdsm::DenormalGuard guard;  // as the crew's caller steps
   for (int j = 0; ok && j < (Crew::kWarmBlocks + kBlocks) * kJobsPerBlock; ++j) {
     (void)plain.events();
     ok = plain.job(0);
   }
-  const pm::t21::Recorder<T> x(probed.scene().parts()), y(plain.scene().parts());
+  const bdsm::t21::Recorder<T> x(probed.scene().parts()), y(plain.scene().parts());
   std::vector<std::uint64_t> hx(x.final_words()), hy(y.final_words());
   ok = ok && x.same_layouts(y) && x.hash_final(hx) && y.hash_final(hy) && hx == hy;
-  if (!ok) std::fprintf(stderr, "pm_threads: %s: the probed job and the serial step differ\n", name.c_str());
+  if (!ok)
+    std::fprintf(stderr, "bdsm_threads: %s: the probed job and the serial step differ\n", name.c_str());
   return ok;
 }
 
@@ -622,7 +625,7 @@ bool phases(const Settings& s, Loads& loads) {
   for (const int p : s.participants)
     if (p > 0) participants.push_back(p);
   if (participants.empty()) {  // the serial step has no phases: --participants 0 alone leaves nothing to time
-    std::fprintf(stderr, "pm_threads: phases needs a number of participants above 0\n");
+    std::fprintf(stderr, "bdsm_threads: phases needs a number of participants above 0\n");
     return false;
   }
   const int most = std::min(participants.back(), cores().topology().usable_cpus);
@@ -656,7 +659,7 @@ bool phases(const Settings& s, Loads& loads) {
       }
       double job_us = 0.0;
       for (const std::vector<double>& v : jobs.us)
-        for (const double x : v) job_us += x * pm::kControlPeriod;
+        for (const double x : v) job_us += x * bdsm::kControlPeriod;
       const PhaseSums sums(*times, c.participants, static_cast<double>(log.blocks) * kBlock, job_us);
       rows[c].push_back(sums);
       clocks[c].push_back(log.mhz());
@@ -668,7 +671,7 @@ bool phases(const Settings& s, Loads& loads) {
       const char* comma = "";
       for (std::size_t k = 0; k < sums.work.size(); ++k) {
         if (sums.work[k] == 0.0) continue;
-        std::fprintf(s.json, "%s\"%s\":[%.6g,%.6g,%.6g]", comma, phase_name(static_cast<pm::JobPhase>(k)),
+        std::fprintf(s.json, "%s\"%s\":[%.6g,%.6g,%.6g]", comma, phase_name(static_cast<bdsm::JobPhase>(k)),
                      sums.work[k], sums.driver[k], sums.wait[k]);
         comma = ",";
       }
@@ -711,12 +714,12 @@ bool phases(const Settings& s, Loads& loads) {
         }
       };
       std::printf("\n%-16s %s", "phase", "the work of all / the driver's wait for the others");
-      for (std::size_t k = 0; k < static_cast<std::size_t>(pm::kJobPhases); ++k) {
+      for (std::size_t k = 0; k < static_cast<std::size_t>(bdsm::kJobPhases); ++k) {
         bool runs = false;
         for (const std::vector<PhaseSums>* v : at)
           runs = runs || (v != nullptr && mid(*v, [k](const PhaseSums& p) { return p.work[k]; }) > 0.0);
         if (!runs) continue;
-        line(phase_name(static_cast<pm::JobPhase>(k)), [&](const std::vector<PhaseSums>& v) {
+        line(phase_name(static_cast<bdsm::JobPhase>(k)), [&](const std::vector<PhaseSums>& v) {
           std::printf(" %8.3f/%6.3f", mid(v, [k](const PhaseSums& p) { return p.work[k]; }),
                       mid(v, [k](const PhaseSums& p) { return p.wait[k]; }));
         });
@@ -750,10 +753,10 @@ bool costs(const Settings& s) {
       !s.cost_scenes.empty() ? s.cost_scenes
                              : std::vector<std::string>(kCostScenes.begin(), kCostScenes.end());
   std::printf("\ncosts: %d jobs of %d samples per scene (1-minute load %.2f)\n", s.cost_jobs,
-              pm::kControlPeriod, load_1m());
+              bdsm::kControlPeriod, load_1m());
   for (const std::string& n : names) {
     if (unit_costs<T>(n, s.cost_jobs, s.json)) continue;
-    std::fprintf(stderr, "pm_threads: no cluster scene \"%s\", or a job of it was refused\n", n.c_str());
+    std::fprintf(stderr, "bdsm_threads: no cluster scene \"%s\", or a job of it was refused\n", n.c_str());
     return false;
   }
   return true;
@@ -766,7 +769,7 @@ bool costs(const Settings& s) {
 void usage() {
   std::fprintf(
       stderr,
-      "usage: pm_threads [--smoke] [--parts scaling,worst,joins,costs,phases] [--loads NAME,...]\n"
+      "usage: bdsm_threads [--smoke] [--parts scaling,worst,joins,costs,phases] [--loads NAME,...]\n"
       "                  [--participants 0,1,...] [--worst-participants 4,8] [--arms own,none,host]\n"
       "                  [--rounds N] [--blocks N] [--worst-rounds N] [--worst-blocks N]\n"
       "                  [--cost-scenes NAME,...] [--cost-jobs N] [--seed N] [--float] [--json FILE]\n"
@@ -874,8 +877,9 @@ int main(int argc, char** argv) {
     usage();
     return 1;
   }
-  std::printf("pm_threads: the job path on several cores, report only; %s; %s; the counter's step %.3f us\n",
-              s.single ? "float" : "double", cores().text().c_str(), stopwatch().resolution_us());
+  std::printf(
+      "bdsm_threads: the job path on several cores, report only; %s; %s; the counter's step %.3f us\n",
+      s.single ? "float" : "double", cores().text().c_str(), stopwatch().resolution_us());
   if (s.json != nullptr)
     std::fprintf(s.json, "{\"what\":\"machine\",\"cores\":\"%s\",\"precision\":\"%s\",\"load_1m\":%.2f}\n",
                  cores().text().c_str(), s.single ? "float" : "double", load_1m());

@@ -1,4 +1,4 @@
-// The string kernels' range form (core/include/pm/resonators/mode_kernels.hpp, "The range form"):
+// The string kernels' range form (core/include/bdsm/resonators/mode_kernels.hpp, "The range form"):
 // one string's pass split into mode-range units (the per-mode work over slots [m0, m1)) and
 // port-range units (the sums of ports [a0, a1) over every slot), so that several threads may share a
 // one- to four-port string's step.
@@ -29,7 +29,7 @@
 //     scalar tail), counted, where the multiply-add fuses; and lanes that flush-to-zero turns -0 from
 //     a sum of two products, fused or not, so that under flush-to-zero the whole kernels' sums are -0
 //     on every sum path on every target, those without fast FMA included (x86-64's SSE2 floor, and
-//     clang's AVX2 builds on Linux: pm/fp.hpp), counted too (RangeValues);
+//     clang's AVX2 builds on Linux: bdsm/fp.hpp), counted too (RangeValues);
 //   - each range kernel against its width-1 instantiation, the scalar reference (the twins: NEON on
 //     arm64; on x86-64 this file is also built at AVX2 and FMA as test_mode_ranges_avx2, as
 //     test_simd.cpp is; and the scalar backend's build, where the backend's width is 1);
@@ -62,19 +62,19 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/resonators/mode_kernels.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/simd/simd.hpp"
 
 #include "kernel_fixtures.hpp"
 #include "range_partitions.hpp"
 
 namespace {
 
-namespace simd = pm::simd;
-namespace kernels = pm::kernels;
+namespace simd = bdsm::simd;
+namespace kernels = bdsm::kernels;
 
 }  // namespace
 
@@ -154,7 +154,7 @@ Cols<T> cols(BlockedModes<T, P>& b) {
 /// The first element where two stores differ (every column, the padding, a gap; dv), or empty. Out
 /// of line, as every helper the many variants share: this file's compile time.
 template <class T>
-PM_NOINLINE std::string store_difference(const Modes<T>& a, const Modes<T>& b, Compare how) {
+BDSM_NOINLINE std::string store_difference(const Modes<T>& a, const Modes<T>& b, Compare how) {
   const std::vector<T> Modes<T>::* columns[] = {&Modes<T>::q,   &Modes<T>::v,  &Modes<T>::dv, &Modes<T>::ndk,
                                                 &Modes<T>::ncq, &Modes<T>::y0, &Modes<T>::dsp};
   const char* names[] = {"q", "v", "dv", "ndk", "ncq", "y0", "dsp"};
@@ -168,8 +168,8 @@ PM_NOINLINE std::string store_difference(const Modes<T>& a, const Modes<T>& b, C
   return {};
 }
 template <class T, int P>
-PM_NOINLINE std::string store_difference(const BlockedModes<T, P>& a, const BlockedModes<T, P>& b,
-                                         Compare how) {
+BDSM_NOINLINE std::string store_difference(const BlockedModes<T, P>& a, const BlockedModes<T, P>& b,
+                                           Compare how) {
   for (std::size_t k = 0; k < a.blocks.size(); ++k)
     if (!matches(a.blocks[k], b.blocks[k], how)) return "blocks[" + std::to_string(k) + "]";
   for (std::size_t k = 0; k < a.dv.size(); ++k)
@@ -182,8 +182,8 @@ constexpr double kRowSentinel = -4321.5;
 /// The first entry where a port-range unit's rows (out, and out2 when expect2 is not null) differ
 /// from the whole kernel's sums at its ports [a0, a1), or hold anything but the sentinel at the other
 /// ports; empty if none.
-PM_NOINLINE std::string row_difference(const double* out, const double* out2, const double* expect,
-                                       const double* expect2, int P, int a0, int a1, Compare how) {
+BDSM_NOINLINE std::string row_difference(const double* out, const double* out2, const double* expect,
+                                         const double* expect2, int P, int a0, int a1, Compare how) {
   for (int a = 0; a < P; ++a) {
     const bool mine = a >= a0 && a < a1;
     if (mine && !matches(out[a], expect[a], how)) return "out[" + std::to_string(a) + "]";
@@ -215,7 +215,7 @@ struct RangeWhere {
   int a1 = -1;
 };
 
-PM_NOINLINE std::string describe(const RangeWhere& w) {
+BDSM_NOINLINE std::string describe(const RangeWhere& w) {
   std::string r;
   if (w.ranges != nullptr)
     for (const Span& x : *w.ranges) r += "[" + std::to_string(x.begin) + "," + std::to_string(x.end) + ")";
@@ -402,30 +402,30 @@ struct WholeTrace {
 // The kernels behind out-of-line calls, so that each instantiation compiles once, not once per
 // variant that inlines it (the port-range units do not depend on the effort kinds).
 template <class T, int P, bool HasE, bool Tail, int W, class A>
-PM_NOINLINE void free_whole(std::size_t N, const Cols<T>& c, const T* e, T h, double* out, A addr) {
+BDSM_NOINLINE void free_whole(std::size_t N, const Cols<T>& c, const T* e, T h, double* out, A addr) {
   kernels::free_modes<T, P, HasE, Tail, W, A>(N, c.dv, c.q, c.v, c.ndk, c.ncq, c.y0, c.w, e, h, out, addr);
 }
 template <class T, int P, bool HasE, bool Tail, int W, class A>
-PM_NOINLINE void apply_whole(std::size_t N, const Cols<T>& c, const T* e, T h, double* out, A addr) {
+BDSM_NOINLINE void apply_whole(std::size_t N, const Cols<T>& c, const T* e, T h, double* out, A addr) {
   kernels::apply_modes<T, P, HasE, false, Tail, W, A>(N, c.q, c.v, c.dv, c.y0, c.dsp, c.w, e, h, out, addr);
 }
 template <class T, int P, bool HasX, bool HasE, bool Tail, int W, class A>
-PM_NOINLINE void step_whole(std::size_t N, const Cols<T>& c, const T* x, const T* e, T h, double* out_end,
-                            double* out_next, A addr) {
+BDSM_NOINLINE void step_whole(std::size_t N, const Cols<T>& c, const T* x, const T* e, T h, double* out_end,
+                              double* out_next, A addr) {
   kernels::step_modes<T, P, HasX, HasE, Tail, W, A>(N, c.q, c.v, c.ndk, c.ncq, c.y0, c.w, x, e, h, out_end,
                                                     out_next, addr);
 }
 template <class T, int P, bool HasE, bool Tail, int W, class A>
-PM_NOINLINE void free_modes_unit(const Span& r, const Cols<T>& c, const T* e, T h, A addr) {
+BDSM_NOINLINE void free_modes_unit(const Span& r, const Cols<T>& c, const T* e, T h, A addr) {
   kernels::free_mode_range<T, P, HasE, Tail, W, A>(r.begin, r.end, c.dv, c.q, c.v, c.ndk, c.ncq, c.y0, c.w, e,
                                                    h, addr);
 }
 template <class T, int P, bool HasE, bool Tail, int W, class A>
-PM_NOINLINE void apply_modes_unit(const Span& r, const Cols<T>& c, const T* e, T h, A addr) {
+BDSM_NOINLINE void apply_modes_unit(const Span& r, const Cols<T>& c, const T* e, T h, A addr) {
   kernels::apply_mode_range<T, P, HasE, Tail, W, A>(r.begin, r.end, c.q, c.v, c.dv, c.y0, c.w, e, h, addr);
 }
 template <class T, int P, bool HasX, bool HasE, bool Tail, int W, class A>
-PM_NOINLINE void step_modes_unit(const Span& r, const Cols<T>& c, const T* x, const T* e, T h, A addr) {
+BDSM_NOINLINE void step_modes_unit(const Span& r, const Cols<T>& c, const T* x, const T* e, T h, A addr) {
   kernels::step_mode_range<T, P, HasX, HasE, Tail, W, A>(r.begin, r.end, c.q, c.v, c.ndk, c.ncq, c.y0, c.w, x,
                                                          e, h, addr);
 }
@@ -436,8 +436,8 @@ enum class PortPass { free, apply, fused };
 /// One port-range unit of the given pass: the ports [a0, a1) into out (and the fused apply's next
 /// free sums into out2).
 template <class T, int P, PortPass K, bool Tail, int W, class A>
-PM_NOINLINE void port_unit(std::size_t N, int a0, int a1, const Cols<T>& c, T h, double* out, double* out2,
-                           A addr) {
+BDSM_NOINLINE void port_unit(std::size_t N, int a0, int a1, const Cols<T>& c, T h, double* out, double* out2,
+                             A addr) {
   if constexpr (K == PortPass::free) {
     kernels::free_port_range<T, P, Tail, W, A>(N, a0, a1, c.dv, c.w, out, addr);
   } else if constexpr (K == PortPass::apply) {
@@ -450,8 +450,8 @@ PM_NOINLINE void port_unit(std::size_t N, int a0, int a1, const Cols<T>& c, T h,
 /// Every port partition of one pass: each unit run on its own into rows of sentinels, which it must
 /// fill at its own ports with the whole kernel's bits and leave alone elsewhere.
 template <class T, int P, PortPass K, bool Tail, int W, class A>
-PM_NOINLINE void check_port_units(std::size_t N, const Cols<T>& c, T h, A addr, const double* expect,
-                                  const double* expect2, RangeWhere where, RangeTally& t) {
+BDSM_NOINLINE void check_port_units(std::size_t N, const Cols<T>& c, T h, A addr, const double* expect,
+                                    const double* expect2, RangeWhere where, RangeTally& t) {
   for (std::uint64_t mask = 0; mask < (std::uint64_t{1} << (P - 1)); ++mask) {
     for (const Span& r : partition(static_cast<std::size_t>(P), 1, mask)) {
       double out[P];
@@ -482,9 +482,9 @@ PM_NOINLINE void check_port_units(std::size_t N, const Cols<T>& c, T h, A addr, 
 /// starting store, each pass's mode-range units back to front, then every port partition of its
 /// sums; after every pass the store and the sums against the whole kernels' (the trace).
 template <class T, int P, bool Fused, bool HasX, bool HasE, bool Tail, int W, class A, class Store>
-PM_NOINLINE void run_partition(Store st, std::size_t N, const std::vector<Span>& ranges,
-                               const std::vector<Efforts<T>>& ef, A addr, const WholeTrace<Store>& whole,
-                               RangeWhere where, RangeTally& t) {
+BDSM_NOINLINE void run_partition(Store st, std::size_t N, const std::vector<Span>& ranges,
+                                 const std::vector<Efforts<T>>& ef, A addr, const WholeTrace<Store>& whole,
+                                 RangeWhere where, RangeTally& t) {
   const T h = T(0.5);
   where.width = W;
   for (int s = 0; s < kRangeSteps; ++s) {
@@ -523,8 +523,8 @@ PM_NOINLINE void run_partition(Store st, std::size_t N, const std::vector<Span>&
 /// HasE), kRangeSteps steps by the whole kernels at the backend's width (the reference), then by the
 /// range form for every mode partition in masks; with twin, each partition again at width 1.
 template <class T, int P, bool Fused, bool HasX, bool HasE, Shape S>
-PM_NOINLINE void check_range_variant(std::size_t n, std::uint64_t seed, RangeValues kind, bool nonfinite,
-                                     const std::vector<std::uint64_t>& masks, bool twin, RangeTally& t) {
+BDSM_NOINLINE void check_range_variant(std::size_t n, std::uint64_t seed, RangeValues kind, bool nonfinite,
+                                       const std::vector<std::uint64_t>& masks, bool twin, RangeTally& t) {
   using Sh = ShapeOf<T, P, S>;
   using Store = typename Sh::Store;
   using A = typename Sh::Addr;
@@ -735,10 +735,10 @@ void check_range_set(RangeSet set, const char* section) {
   // flush-to-zero, fused or not, and none with IEEE subnormals, where their sums are subnormal
   // (RangeValues). So a sum path that lost a -0 is caught on every target, under flush-to-zero.
   if (set == RangeSet::every) {
-    const bool flush = pm::DenormalGuard::active();
+    const bool flush = bdsm::DenormalGuard::active();
     for (int tail = 0; tail < 2; ++tail)
       for (int kind = 0; kind < 4; ++kind) {
-        CHECK((pm::kFastFma<T> ? t.negative[tail][kind] > 0 : t.negative[tail][kind] == 0));
+        CHECK((bdsm::kFastFma<T> ? t.negative[tail][kind] > 0 : t.negative[tail][kind] == 0));
         CHECK((flush ? t.flushed[tail][kind] > 0 : t.flushed[tail][kind] == 0));
       }
   }
@@ -761,7 +761,7 @@ TEST_CASE("the range form gives the whole kernels' bits in every partition of a 
     check_range_set<float>(RangeSet::every, "IEEE subnormals");
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_range_set<double>(RangeSet::every, "flush-to-zero");
     check_range_set<float>(RangeSet::every, "flush-to-zero");
   }
@@ -778,7 +778,7 @@ TEST_CASE("the range form gives the whole kernels' bits in random partitions of 
     check_range_set<float>(RangeSet::random, "IEEE subnormals");
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_range_set<double>(RangeSet::random, "flush-to-zero");
     check_range_set<float>(RangeSet::random, "flush-to-zero");
   }
@@ -793,7 +793,7 @@ TEST_CASE("the range kernels equal their width-1 instantiation, bit for bit", "[
   constexpr int wf1 = kernels::kWidthFor<float, 1>, wf3 = kernels::kWidthFor<float, 3>;
   INFO("backend " << simd::to_string(simd::kBackend) << ", widths double " << wd1 << "/" << wd3 << ", float "
                   << wf1 << "/" << wf3);
-#if defined(PM_TEST_SIMD_EXPECT_AVX2)
+#if defined(BDSM_TEST_SIMD_EXPECT_AVX2)
   // test_mode_ranges_avx2: the twins at AVX2's widths (four doubles, eight floats).
   STATIC_REQUIRE(simd::kBackend == simd::Backend::avx2);
 #endif
@@ -802,7 +802,7 @@ TEST_CASE("the range kernels equal their width-1 instantiation, bit for bit", "[
     check_range_set<float>(RangeSet::twins, "IEEE subnormals");
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_range_set<double>(RangeSet::twins, "flush-to-zero");
     check_range_set<float>(RangeSet::twins, "flush-to-zero");
   }
@@ -860,7 +860,7 @@ void check_padding_lanes(RangeTally& t, long& sums, long& shown) {
       t.note(where, [&](Compare how) {
         if (!zero_of_sign(whole[a], false)) return std::string("the padded sum is not +0");
         if (!matches(range[a], whole[a], how)) return std::string("the range form's sum");
-        if (!zero_of_sign(skip[a], pm::kFastFma<T>)) return std::string("the sum without the padding");
+        if (!zero_of_sign(skip[a], bdsm::kFastFma<T>)) return std::string("the sum without the padding");
         return std::string();
       });
       ++sums;
@@ -929,7 +929,7 @@ void check_padding_lanes_all() {
   // 2 sums per port for the two passes (4 port counts: 20) and 1 per port for the fused apply (one
   // to three ports: 6); all of them show the padding's +0 where the multiply-add is fused.
   CHECK(sums == 26);
-  CHECK(shown == (pm::kFastFma<T> ? 26 : 0));
+  CHECK(shown == (bdsm::kFastFma<T> ? 26 : 0));
 }
 
 /// Lanes of -0 that flush-to-zero forms whether the multiply-add fuses or not (RangeValues'
@@ -965,7 +965,7 @@ void check_flushed_lanes(RangeTally& t, long& sums, long& shown) {
   constexpr std::size_t L = Sh::kL;
   const std::size_t n = 2 * L + L / 2;
   const std::size_t N = Sh::slots(n);
-  const bool flush = pm::DenormalGuard::active();
+  const bool flush = bdsm::DenormalGuard::active();
   const RangeCase<T> ends(n, L, 4343 + P, RangeValues::flushed_end, false);
   const RangeCase<T> frees(n, L, 4353 + P, RangeValues::flushed_free, false);
   const T none[4] = {};
@@ -1068,7 +1068,7 @@ void check_flushed_lanes_all() {
   check_flushed_lanes<T, 2>(t, sums, shown);
   check_flushed_lanes<T, 3>(t, sums, shown);
   check_flushed_lanes<T, 4>(t, sums, shown);
-  const bool flush = pm::DenormalGuard::active();
+  const bool flush = bdsm::DenormalGuard::active();
   INFO(type_name<T>() << (flush ? ", flushing" : ", IEEE subnormals") << ": " << t.checks << " checks, "
                       << t.differences << " differ in value"
                       << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
@@ -1097,7 +1097,7 @@ void check_flushed_lanes_all() {
 TEST_CASE("a port-range unit sums the padding: constructed lanes of -0 show the inert slots' +0",
           "[simd][kernels][ranges][padding]") {
   INFO("backend " << simd::to_string(simd::kBackend) << "; fast FMA: float "
-                  << pm::kFastFma<float> << ", double " << pm::kFastFma<double>);
+                  << bdsm::kFastFma<float> << ", double " << bdsm::kFastFma<double>);
   SECTION("IEEE subnormals") {
     check_padding_lanes_all<double>();
     check_padding_lanes_all<float>();
@@ -1105,7 +1105,7 @@ TEST_CASE("a port-range unit sums the padding: constructed lanes of -0 show the 
     check_flushed_lanes_all<float>();
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_padding_lanes_all<double>();
     check_padding_lanes_all<float>();
     check_flushed_lanes_all<double>();

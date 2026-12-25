@@ -1,5 +1,5 @@
-// The SIMD layer (core/include/pm/simd/simd.hpp; ADR-0003 6.2) and the string kernels written
-// with it (core/include/pm/resonators/mode_kernels.hpp):
+// The SIMD layer (core/include/bdsm/simd/simd.hpp; ADR-0003 6.2) and the string kernels written
+// with it (core/include/bdsm/resonators/mode_kernels.hpp):
 //   - every native operation against the scalar reference (simd::ref), bit for bit, on random
 //     and special values (signed zeros, subnormals, infinities, NaN), with IEEE subnormals and
 //     under flush-to-zero;
@@ -14,7 +14,7 @@
 //     without flush-to-zero, in every build (the negated columns leave no sign of zero to the
 //     compiler: "Signs" below).
 // On x86-64 this file is also built as test_simd_avx2, at AVX2 and FMA (ADR-0003 6.2: AVX2
-// written and checked bit-identical to scalar in CI's x86 jobs); PM_TEST_SIMD_EXPECT_AVX2 says so.
+// written and checked bit-identical to scalar in CI's x86 jobs); BDSM_TEST_SIMD_EXPECT_AVX2 says so.
 // The kernels' range form has its own file, test_mode_ranges.cpp (built as test_mode_ranges_avx2
 // too); the bank columns and value generators both use are in kernel_fixtures.hpp.
 
@@ -29,10 +29,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/fp.hpp"
-#include "pm/resonators/mode_kernels.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/simd/simd.hpp"
 
 #include "kernel_fixtures.hpp"
 #include "legacy_dot_block.hpp"
@@ -41,10 +41,10 @@
 
 namespace {
 
-namespace simd = pm::simd;
-namespace kernels = pm::kernels;
-namespace legacy = pm::legacy_kernels;
-namespace negated = pm::negated_kernels;
+namespace simd = bdsm::simd;
+namespace kernels = bdsm::kernels;
+namespace legacy = bdsm::legacy_kernels;
+namespace negated = bdsm::negated_kernels;
 
 template <class V>
 std::vector<typename V::value_type> lanes_of(V x) {
@@ -174,7 +174,7 @@ void check_fmadd_rule() {
   const T fused = std::fma(a, a, c);
   const T unfused = a * a + c;
   REQUIRE(fused != unfused);  // the probe tells the two apart
-  const T expect = pm::kFastFma<T> ? fused : unfused;
+  const T expect = bdsm::kFastFma<T> ? fused : unfused;
   for (const T x : lanes_of(simd::fmadd(N::broadcast(a), N::broadcast(a), N::broadcast(c))))
     CHECK(x == expect);
   // the layer's fused instruction is std::fma, and fmadd's other form is a rounded product then sum
@@ -182,13 +182,13 @@ void check_fmadd_rule() {
     CHECK(x == fused);
   for (const T x : lanes_of(simd::add(simd::mul(N::broadcast(a), N::broadcast(a)), N::broadcast(c))))
     CHECK(x == unfused);
-  // the reference is pm::fmadd lane by lane, and its fused form std::fma
+  // the reference is bdsm::fmadd lane by lane, and its fused form std::fma
   using R = simd::ref<T, W>;
   for (const T x : lanes_of(simd::fmadd(R::broadcast(a), R::broadcast(a), R::broadcast(c))))
     CHECK(x == expect);
   for (const T x : lanes_of(simd::detail::fused(R::broadcast(a), R::broadcast(a), R::broadcast(c))))
     CHECK(x == fused);
-  CHECK(pm::fmadd(a, a, c) == expect);
+  CHECK(bdsm::fmadd(a, a, c) == expect);
 }
 
 template <class T, int W>
@@ -219,8 +219,8 @@ void check_all_types(bool ftz) {
 
 TEST_CASE("the SIMD backend is the build's instruction-set level", "[simd]") {
   INFO("backend " << simd::to_string(simd::kBackend) << "; fast FMA: float "
-                  << pm::kFastFma<float> << ", double " << pm::kFastFma<double>);
-#if defined(PM_SIMD_SCALAR) && PM_SIMD_SCALAR
+                  << bdsm::kFastFma<float> << ", double " << bdsm::kFastFma<double>);
+#if defined(BDSM_SIMD_SCALAR) && BDSM_SIMD_SCALAR
   CHECK(simd::kBackend == simd::Backend::scalar);
 #elif defined(__aarch64__)
   CHECK(simd::kBackend == simd::Backend::neon);
@@ -237,7 +237,7 @@ TEST_CASE("the SIMD backend is the build's instruction-set level", "[simd]") {
 #else
   CHECK(simd::kBackend == simd::Backend::scalar);
 #endif
-#if defined(PM_TEST_SIMD_EXPECT_AVX2)
+#if defined(BDSM_TEST_SIMD_EXPECT_AVX2)
   STATIC_REQUIRE(simd::kBackend == simd::Backend::avx2);
 #endif
   // The kernels' widths: a chunk of L lanes is L / W whole vectors.
@@ -257,7 +257,7 @@ TEST_CASE("the SIMD backend is the build's instruction-set level", "[simd]") {
   CHECK(2 * 1 * kernels::step_pass_vectors<double, 1, true, true>() + 2 <= kernels::kStepPassLiveDouble);
   CHECK(2 * 2 * kernels::step_pass_vectors<double, 2, true, true>() + 4 <= kernels::kStepPassLiveDouble);
   CHECK(2 * 2 * kernels::step_pass_vectors<double, 2, false, true>() + 2 <= kernels::kStepPassLiveDouble);
-#if defined(__aarch64__) && !(defined(PM_SIMD_SCALAR) && PM_SIMD_SCALAR)
+#if defined(__aarch64__) && !(defined(BDSM_SIMD_SCALAR) && BDSM_SIMD_SCALAR)
   // NEON: double takes its chunks' 4, 4 and 2 vectors (one, two, three ports) in passes of 2, 2
   // and 1, the two-port step with both effort kinds in passes of 1; float its 2, 2 and 1 in one
   // pass.
@@ -282,7 +282,7 @@ TEST_CASE("every native operation equals the scalar reference bit for bit", "[si
     check_all_types<float>(false);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_all_types<double>(true);
     check_all_types<float>(true);
   }
@@ -363,7 +363,7 @@ namespace {
 // negated columns and plain four-slot padding"). negated_mode_kernels.hpp is the legacy kernels
 // with that increment, no result negated: no compiler can change a sign of theirs, so the layer's
 // kernels, at the backend's width and at width 1, must give its bits, signed zeros included, in
-// every build (tests/cpp/CMakeLists.txt's PM_TEST_EXACT_SIGNS, which had named the builds where the
+// every build (tests/cpp/CMakeLists.txt's BDSM_TEST_EXACT_SIGNS, which had named the builds where the
 // legacy kernels fold as the layer's, is gone with that).
 // (Compare and matches, the two ways a run is compared: kernel_fixtures.hpp.)
 
@@ -612,7 +612,7 @@ TEST_CASE(
     check_kernels<float>(true);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_kernels<double>(true);
     check_kernels<float>(true);
   }
@@ -774,7 +774,7 @@ TEST_CASE("the kernels on blocked columns equal the kernels on contiguous column
     check_kernels_blocked<float>(true);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_kernels_blocked<double>(true);
     check_kernels_blocked<float>(true);
   }
@@ -891,7 +891,7 @@ void check_dot_blocks(bool specials) {
   CHECK(t.sign_only == 0);
   if (specials) {  // zero sums of both signs (-0 needs a fused multiply-add: run_dot)
     CHECK(zeros[0] > 0);
-    if (pm::kFastFma<T>) CHECK(zeros[1] > 0);
+    if (bdsm::kFastFma<T>) CHECK(zeros[1] > 0);
   }
 }
 
@@ -910,7 +910,7 @@ TEST_CASE("the board's dot blocks equal the four-port blocks they replaced, bit 
     check_dot_blocks<float>(true);
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_dot_blocks<double>(true);
     check_dot_blocks<float>(true);
   }
@@ -1086,20 +1086,20 @@ TEST_CASE("a padded run one inert chunk short gives the full padding's values", 
     check_padding<float>(PadValues::moderate, false);
     check_padding<double>(PadValues::specials, false);
     check_padding<float>(PadValues::specials, false);
-    check_padding<double>(PadValues::underflow, pm::kFastFma<double>);
-    check_padding<float>(PadValues::underflow, pm::kFastFma<float>);
+    check_padding<double>(PadValues::underflow, bdsm::kFastFma<double>);
+    check_padding<float>(PadValues::underflow, bdsm::kFastFma<float>);
   }
   // The value sets reach sums of -0 (the test's own check) where the multiply-add is fused: unfused
   // (x86-64 without FMA), a product flushed or underflowed to -0 is added to a lane of +0, which
   // stays +0.
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_padding<double>(PadValues::specials, false);
     check_padding<float>(PadValues::specials, false);
-    check_padding<double>(PadValues::flushed, pm::kFastFma<double>);
-    check_padding<float>(PadValues::flushed, pm::kFastFma<float>);
-    check_padding<double>(PadValues::underflow, pm::kFastFma<double>);
-    check_padding<float>(PadValues::underflow, pm::kFastFma<float>);
+    check_padding<double>(PadValues::flushed, bdsm::kFastFma<double>);
+    check_padding<float>(PadValues::flushed, bdsm::kFastFma<float>);
+    check_padding<double>(PadValues::underflow, bdsm::kFastFma<double>);
+    check_padding<float>(PadValues::underflow, bdsm::kFastFma<float>);
   }
 }
 
@@ -1162,7 +1162,7 @@ TEST_CASE("the sign of an exactly zero free increment follows its terms on every
 }
 
 // ---------------------------------------------------------------------------------------------------
-// pm::min_num (fp.hpp): a minimum whose sign for two zeros the source decides
+// bdsm::min_num (fp.hpp): a minimum whose sign for two zeros the source decides
 // ---------------------------------------------------------------------------------------------------
 
 namespace {
@@ -1180,8 +1180,8 @@ void check_min_num() {
   for (const T a : values) {
     for (const T b : values) {
       INFO("a " << a << " (sign " << std::signbit(a) << "), b " << b << " (sign " << std::signbit(b) << ")");
-      const T ab = pm::min_num(a, b);
-      const T ba = pm::min_num(b, a);
+      const T ab = bdsm::min_num(a, b);
+      const T ba = bdsm::min_num(b, a);
       if (std::isnan(a) && std::isnan(b)) {  // both NaN: a NaN (its payload is not the claim)
         CHECK(std::isnan(ab));
         CHECK(std::isnan(ba));
@@ -1204,7 +1204,7 @@ void check_min_num() {
 
 }  // namespace
 
-// Claim: pm::min_num(a, b) is IEEE 754-2019's minimumNumber, bit for bit and in either order: -0 for
+// Claim: bdsm::min_num(a, b) is IEEE 754-2019's minimumNumber, bit for bit and in either order: -0 for
 // two zeros of either sign, the number of a number and a NaN, else the smaller; so two copies of one
 // minimum agree whatever order a compiler hands its operands in (std::fmin(-0, +0) may return either
 // zero, and on x86-64's GCC two copies of one fmin gave different zeros: fp.hpp). Method: every pair

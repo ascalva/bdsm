@@ -18,11 +18,11 @@
 //            Catch2 assertion.
 // ENFORCED:  test: test_block_pool.cpp, whose cases fail when a seam misreports (each count is compared
 //            with the pool's own: last_block()'s wakes, worker_counts()); static: the hooks a pool calls
-//            from its nonblocking paths are PM_NONBLOCKING and compile under -Werror=function-effects, and
-//            the two that read clocks are named escapes (PM_POOLS_ESCAPE_BEGIN/END, RealtimeOff), as
+//            from its nonblocking paths are BDSM_NONBLOCKING and compile under -Werror=function-effects, and
+//            the two that read clocks are named escapes (BDSM_POOLS_ESCAPE_BEGIN/END, RealtimeOff), as
 //            block_pool.hpp's PoolObserver asks of an adapter; convention: Recorder's per-block counts
 //            hold block ids below kBlocks (the tests stay below it).
-// SEE:       pools/include/pm/pools/block_pool.hpp (PoolObserver, PoolHolds, the pool under test);
+// SEE:       pools/include/bdsm/pools/block_pool.hpp (PoolObserver, PoolHolds, the pool under test);
 //            tests/cpp/test_block_pool.cpp (the cases); tests/cpp/job_fixture.hpp, job_check.hpp (the
 //            synthetic job and its twin); tests/cpp/rt_probe.hpp (T5's hook: g_watch, g_allocs);
 //            tests/cpp/watchdog.hpp; the P6 plan's P6.1 "Tests" (artifacts/m3/p6/P6-plan.md, gitignored).
@@ -107,14 +107,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/park_wait.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/park_wait.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "job_check.hpp"
 #include "job_fixture.hpp"
@@ -123,31 +123,31 @@
 
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
-#define PMTEST_BLOCK_POOL_TSAN 1
+#define BDSMTEST_BLOCK_POOL_TSAN 1
 #endif
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(realtime_sanitizer)
-#define PMTEST_BLOCK_POOL_SANITIZED 1
+#define BDSMTEST_BLOCK_POOL_SANITIZED 1
 #endif
 #endif
-#if defined(__SANITIZE_THREAD__) && !defined(PMTEST_BLOCK_POOL_TSAN)
-#define PMTEST_BLOCK_POOL_TSAN 1
+#if defined(__SANITIZE_THREAD__) && !defined(BDSMTEST_BLOCK_POOL_TSAN)
+#define BDSMTEST_BLOCK_POOL_TSAN 1
 #endif
-#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(PMTEST_BLOCK_POOL_SANITIZED)
-#define PMTEST_BLOCK_POOL_SANITIZED 1
+#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(BDSMTEST_BLOCK_POOL_SANITIZED)
+#define BDSMTEST_BLOCK_POOL_SANITIZED 1
 #endif
 
-namespace pmtest::block_pool {
+namespace bdsmtest::block_pool {
 
 // ===========================================================================================================
 // The run's settings
 // ===========================================================================================================
 
-#if defined(PMTEST_BLOCK_POOL_TSAN)
+#if defined(BDSMTEST_BLOCK_POOL_TSAN)
 inline constexpr bool kTsan = true;  ///< ThreadSanitizer is on: fewer jobs, the plan's TSan cuts
 #else
 inline constexpr bool kTsan = false;  ///< ThreadSanitizer is off
 #endif
-#if defined(PMTEST_BLOCK_POOL_SANITIZED) || !defined(NDEBUG)
+#if defined(BDSMTEST_BLOCK_POOL_SANITIZED) || !defined(NDEBUG)
 /// A sanitizer or a debug build: everything runs several times slower, so bounds and settles stretch by
 /// kSlow (margins only: no result depends on them).
 inline constexpr double kSlow = 5.0;
@@ -165,9 +165,9 @@ inline int cores() {
   const unsigned n = std::thread::hardware_concurrency();
   return n == 0 ? 1 : static_cast<int>(n);
 }
-/// The largest P the threaded checks run: PM_P3_MAX_P, else 4 under ThreadSanitizer (CI's runner has 4
+/// The largest P the threaded checks run: BDSM_P3_MAX_P, else 4 under ThreadSanitizer (CI's runner has 4
 /// vCPUs) and 8 elsewhere; 1 to 16 (the participants Recorder keeps, as the test pool's probe does).
-inline int max_p() { return std::clamp(env_int("PM_P3_MAX_P", kTsan ? 4 : 8), 1, 16); }
+inline int max_p() { return std::clamp(env_int("BDSM_P3_MAX_P", kTsan ? 4 : 8), 1, 16); }
 /// The largest P a spin pool runs: never above the cores, where a pure spin can stall.
 inline int max_spin_p() { return std::min(max_p(), cores()); }
 
@@ -252,16 +252,16 @@ class TimeBound {
 /// sleeps, so that blocks stay back to back).
 inline void busy_for(double seconds) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
-  while (std::chrono::steady_clock::now() < until) pm::rt::cpu_relax();
+  while (std::chrono::steady_clock::now() < until) bdsm::rt::cpu_relax();
 }
 
 /// One more in a count its owner alone writes (a relaxed load and store: no read-modify-write).
 template <class T>
-void bump(std::atomic<T>& n) noexcept PM_NONBLOCKING {
+void bump(std::atomic<T>& n) noexcept BDSM_NONBLOCKING {
   n.store(static_cast<T>(n.load(std::memory_order_relaxed) + 1), std::memory_order_relaxed);
 }
 /// `n` raised to `v` if `v` is larger (its owner alone writes it).
-inline void raise_to(std::atomic<std::int64_t>& n, std::int64_t v) noexcept PM_NONBLOCKING {
+inline void raise_to(std::atomic<std::int64_t>& n, std::int64_t v) noexcept BDSM_NONBLOCKING {
   if (v > n.load(std::memory_order_relaxed)) n.store(v, std::memory_order_relaxed);
 }
 
@@ -272,7 +272,7 @@ inline void raise_to(std::atomic<std::int64_t>& n, std::int64_t v) noexcept PM_N
 /// One hold point: while the test has it armed, a thread that reaches it is held there, spinning on the
 /// flag, until the test releases it. Relaxed throughout: a hold delays a thread and orders nothing. The
 /// thread's call is nonblocking (a pool calls hold points from begin_block and from job code).
-struct alignas(pm::rt::kSharingGranule) HoldPoint {
+struct alignas(bdsm::rt::kSharingGranule) HoldPoint {
   std::atomic<bool> armed{false};      ///< the test's: threads that reach the point are held while set
   std::atomic<bool> holding{false};    ///< a thread is held there now
   std::atomic<std::uint32_t> held{0};  ///< times a thread was held there
@@ -285,12 +285,12 @@ struct alignas(pm::rt::kSharingGranule) HoldPoint {
   /// A thread is held there now.
   [[nodiscard]] bool is_holding() const noexcept { return holding.load(std::memory_order_relaxed); }
   /// The thread that reaches the point: held while armed.
-  void pass() noexcept PM_NONBLOCKING {
+  void pass() noexcept BDSM_NONBLOCKING {
     hits.fetch_add(1, std::memory_order_relaxed);
     if (!armed.load(std::memory_order_relaxed)) return;
     held.fetch_add(1, std::memory_order_relaxed);
     holding.store(true, std::memory_order_relaxed);
-    while (armed.load(std::memory_order_relaxed)) pm::rt::cpu_relax();
+    while (armed.load(std::memory_order_relaxed)) bdsm::rt::cpu_relax();
     holding.store(false, std::memory_order_relaxed);
   }
 };
@@ -302,21 +302,21 @@ struct alignas(pm::rt::kSharingGranule) HoldPoint {
 /// pool with these calls in place of NoHolds' empty ones.
 struct TestHolds {
   /// Worker w's point before it counts itself (before_count(w)), by participant index.
-  std::array<HoldPoint, pm::rt::JobPlan::kMaxParticipants> before_count_at{};
+  std::array<HoldPoint, bdsm::rt::JobPlan::kMaxParticipants> before_count_at{};
   /// Worker w's point after it counted itself, before its fence (after_count(w)).
-  std::array<HoldPoint, pm::rt::JobPlan::kMaxParticipants> after_count_at{};
+  std::array<HoldPoint, bdsm::rt::JobPlan::kMaxParticipants> after_count_at{};
   /// The caller's point in begin_block, after the word's store and before the sleeper read.
   HoldPoint sleeper_read{};
   /// Worker w's class calls fail while set (class_fault(w)): read at its start and by
   /// apply_caller_class, off the audio thread. The test's, relaxed.
-  std::array<std::atomic<bool>, pm::rt::JobPlan::kMaxParticipants> fault_at{};
+  std::array<std::atomic<bool>, bdsm::rt::JobPlan::kMaxParticipants> fault_at{};
 
   /// A worker before it counts itself as a sleeper.
-  void before_count(int w) noexcept PM_NONBLOCKING { before_count_at[index(w)].pass(); }
+  void before_count(int w) noexcept BDSM_NONBLOCKING { before_count_at[index(w)].pass(); }
   /// A worker after it counted itself, before its seq_cst fence.
-  void after_count(int w) noexcept PM_NONBLOCKING { after_count_at[index(w)].pass(); }
+  void after_count(int w) noexcept BDSM_NONBLOCKING { after_count_at[index(w)].pass(); }
   /// The caller in begin_block, between the word's store and its fence and sleeper read.
-  void before_sleeper_read(std::uint64_t /*block_id*/) noexcept PM_NONBLOCKING { sleeper_read.pass(); }
+  void before_sleeper_read(std::uint64_t /*block_id*/) noexcept BDSM_NONBLOCKING { sleeper_read.pass(); }
   /// Worker w's class call fails (the pool gives it a value the kernel refuses).
   [[nodiscard]] bool class_fault(int w) noexcept {
     return fault_at[index(w)].load(std::memory_order_relaxed);
@@ -328,11 +328,11 @@ struct TestHolds {
 
  private:
   /// The slot of participant w (clamped: a pool never passes one outside its maximum).
-  static std::size_t index(int w) noexcept PM_NONBLOCKING {
-    return static_cast<std::size_t>(std::clamp(w, 0, pm::rt::JobPlan::kMaxParticipants - 1));
+  static std::size_t index(int w) noexcept BDSM_NONBLOCKING {
+    return static_cast<std::size_t>(std::clamp(w, 0, bdsm::rt::JobPlan::kMaxParticipants - 1));
   }
 };
-static_assert(pm::pools::PoolHolds<TestHolds>);
+static_assert(bdsm::pools::PoolHolds<TestHolds>);
 
 /// Runs a function at scope exit, whether the test ends or a REQUIRE of it fails: declared after a pool, and
 /// after the job plans if the hold is inside a job, it releases the holds before a destructor waits for the
@@ -353,17 +353,17 @@ OnExit(F) -> OnExit<F>;
 /// compares). Written by the test before begin_block of that block, never again: the worker reads it
 /// after acquiring the block's word, so the word's release orders it.
 struct ExpectedFacts {
-  bool set = false;                 ///< the test filled this block's entry
-  int participants = 1;             ///< begin_block's participants
-  int admitted = 0;                 ///< min(participants - 1, workers started)
-  std::uint64_t base = 0;           ///< the pool's last published generation before begin_block
-  std::uint32_t seq = 0;            ///< the block's seq on the word (the pool's count of P > 1 blocks)
-  pm::pools::BlockTiming timing{};  ///< set_block_timing's stamps for it, or none (0, 0)
+  bool set = false;                   ///< the test filled this block's entry
+  int participants = 1;               ///< begin_block's participants
+  int admitted = 0;                   ///< min(participants - 1, workers started)
+  std::uint64_t base = 0;             ///< the pool's last published generation before begin_block
+  std::uint32_t seq = 0;              ///< the block's seq on the word (the pool's count of P > 1 blocks)
+  bdsm::pools::BlockTiming timing{};  ///< set_block_timing's stamps for it, or none (0, 0)
 };
 
 /// The rest rule's measurement for one worker (the file comment): its own fields first, written and read
 /// only on its thread, then its results, relaxed atomics the test reads once the window has closed.
-struct alignas(pm::rt::kSharingGranule) RestTrack {
+struct alignas(bdsm::rt::kSharingGranule) RestTrack {
   int state = 0;                   ///< 0 before the window, 1 in it, 2 closed (the worker's own)
   std::int64_t pending_wall = -1;  ///< a noted park's start, steady ns; -1: no park pending
   std::int64_t pending_cpu = 0;    ///< the worker's processor time at that park's start, ns
@@ -387,15 +387,15 @@ struct alignas(pm::rt::kSharingGranule) RestTrack {
 /// its region opens, T5's allocation watch, and the rest rule's measurement. Owned by the test, declared
 /// before the pool (it outlives the workers), set with set_observer before start(). Its per-block counts
 /// hold block ids below kBlocks (ids are reduced modulo kBlocks); workers 1 .. kWorkers - 1.
-class Recorder final : public pm::pools::PoolObserver {
+class Recorder final : public bdsm::pools::PoolObserver {
  public:
   static constexpr int kWorkers = 16;           ///< participants recorded (0 is the caller)
   static constexpr std::size_t kBlocks = 4096;  ///< per-block counts kept for ids below this
 
   /// What it does beyond counting.
   struct Options {
-    bool watch_allocations = false;            ///< each worker sets T5's g_watch at its start (rt_probe.hpp)
-    double rest_min_s = pm::pools::kRestMinS;  ///< a park that lasted this long blocked (the rest rule)
+    bool watch_allocations = false;  ///< each worker sets T5's g_watch at its start (rt_probe.hpp)
+    double rest_min_s = bdsm::pools::kRestMinS;  ///< a park that lasted this long blocked (the rest rule)
   };
 
   /// A recorder that only counts (the default options).
@@ -473,20 +473,20 @@ class Recorder final : public pm::pools::PoolObserver {
   /// On worker w, at its start: attached; with watch_allocations, T5's watch on for the rest of the
   /// thread's life (every operator new it makes from here is counted: rt_probe.hpp's g_allocs).
   void attach(int participant) noexcept override {
-    if (watch_) pmtest::rt::g_watch = true;
+    if (watch_) bdsmtest::rt::g_watch = true;
     attached_[slot(participant)].store(true, std::memory_order_relaxed);
   }
 
   /// On worker w, as it enters a block's loop: the rest rule's event (before the region, in the escape),
   /// the region's counts, the facts checked against the test's, then the hold if the test armed it.
-  void region_open(int participant, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+  void region_open(int participant, const bdsm::pools::BlockInfo& b) noexcept BDSM_NONBLOCKING override {
     const std::size_t w = slot(participant);
     if (window_.load(std::memory_order_relaxed) != 0) rest_event(w, false);
     Totals& t = totals_[w];
     bump(t.regions);
     bump8(regions_[w][block(b.id)]);
     in_region_[w].store(true, std::memory_order_relaxed);
-    if (b.kind != pm::pools::BlockKind::step) bump(t.not_step);
+    if (b.kind != bdsm::pools::BlockKind::step) bump(t.not_step);
     if (b.timing.start_abs != 0 || b.timing.deadline_abs != 0) {
       bump(t.stamped);
     } else {
@@ -504,13 +504,14 @@ class Recorder final : public pm::pools::PoolObserver {
   }
 
   /// On worker w, as it leaves the block's loop: its region closes.
-  void region_close(int participant, const pm::pools::BlockInfo& /*block*/) noexcept PM_NONBLOCKING override {
+  void region_close(int participant,
+                    const bdsm::pools::BlockInfo& /*block*/) noexcept BDSM_NONBLOCKING override {
     in_region_[slot(participant)].store(false, std::memory_order_relaxed);
   }
 
   /// On worker w, before its first wait after a block it handled: the block's park, counted (and
   /// counted again if its region is open, which must never be), then the rest rule's event.
-  void note_park(int participant, std::uint64_t block_id) noexcept PM_NONBLOCKING override {
+  void note_park(int participant, std::uint64_t block_id) noexcept BDSM_NONBLOCKING override {
     const std::size_t w = slot(participant);
     Totals& t = totals_[w];
     bump(t.parks);
@@ -520,14 +521,14 @@ class Recorder final : public pm::pools::PoolObserver {
   }
 
   /// On the caller, inside a wake's escape, before the notify: the block's wake, counted.
-  void note_wake(std::uint64_t block_id) noexcept PM_NONBLOCKING override {
+  void note_wake(std::uint64_t block_id) noexcept BDSM_NONBLOCKING override {
     bump8(wakes_[block(block_id)]);
     bump(total_wakes_);
   }
 
  private:
   /// A worker's running totals (its own relaxed stores).
-  struct alignas(pm::rt::kSharingGranule) Totals {
+  struct alignas(bdsm::rt::kSharingGranule) Totals {
     std::atomic<long> regions{0};          ///< regions opened
     std::atomic<long> parks{0};            ///< parks noted
     std::atomic<long> parks_in_region{0};  ///< parks noted while its region was open
@@ -538,26 +539,26 @@ class Recorder final : public pm::pools::PoolObserver {
   };
 
   /// The row of participant w (clamped into the rows kept).
-  static std::size_t slot(int w) noexcept PM_NONBLOCKING {
+  static std::size_t slot(int w) noexcept BDSM_NONBLOCKING {
     return static_cast<std::size_t>(std::clamp(w, 0, kWorkers - 1));
   }
   /// The per-block column of block id.
-  static std::size_t block(std::uint64_t id) noexcept PM_NONBLOCKING {
+  static std::size_t block(std::uint64_t id) noexcept BDSM_NONBLOCKING {
     return static_cast<std::size_t>(id % kBlocks);
   }
   /// One more in a per-block count, saturating at 255 (its owner alone writes it).
-  static void bump8(std::atomic<std::uint8_t>& n) noexcept PM_NONBLOCKING {
+  static void bump8(std::atomic<std::uint8_t>& n) noexcept BDSM_NONBLOCKING {
     const std::uint8_t v = n.load(std::memory_order_relaxed);
     if (v != 255) n.store(static_cast<std::uint8_t>(v + 1), std::memory_order_relaxed);
   }
 
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The rest rule's event on worker w (the file comment): a park pending since its note ends here, and
   /// blocked if it lasted rest_min; the stretch since the last park that blocked is measured in the
   /// worker's processor time. A named escape of the tests: it reads two clocks (and on Linux its
   /// voluntary switches), system calls, outside the in-block loop and with RealtimeSanitizer off.
-  void rest_event(std::size_t w, bool park) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  void rest_event(std::size_t w, bool park) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     RestTrack& r = rest_[w];
     if (r.state == 2) return;
     const int window = window_.load(std::memory_order_relaxed);
@@ -627,7 +628,7 @@ class Recorder final : public pm::pools::PoolObserver {
       bump(r.noted_parks);
     }
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   const bool watch_;                         ///< Options::watch_allocations
   const std::int64_t rest_min_ns_;           ///< Options::rest_min_s in ns
@@ -671,7 +672,8 @@ class StragglerHooks {
   /// The participant's record (UnitCount counts its units there).
   explicit StragglerHooks(void* wait_ctx) noexcept : units_(wait_ctx) {}
   /// The first claim attempt of the control's worker holds it (once per job); then UnitCount's advice.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept
+      BDSM_NONBLOCKING {
     if (first_) {
       first_ = false;
       StragglerControl& c = g_straggler;
@@ -684,24 +686,26 @@ class StragglerHooks {
     }
     return units_.before_claim(at);
   }
-  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     units_.unit_boundary(at);
   }  ///< UnitCount's
-  void wait_begin(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void wait_begin(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     units_.wait_begin(at);
   }  ///< nothing
-  void wait_park(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void wait_park(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     units_.wait_park(at);
   }  ///< nothing
-  void wait_end(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING { units_.wait_end(at); }  ///< nothing
+  void wait_end(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
+    units_.wait_end(at);
+  }  ///< nothing
 
  private:
-  pm::pools::UnitCount units_;  ///< the units, as the offline pool counts them
-  bool first_ = true;           ///< this participant's first claim attempt in this job is still to come
+  bdsm::pools::UnitCount units_;  ///< the units, as the offline pool counts them
+  bool first_ = true;             ///< this participant's first claim attempt in this job is still to come
 };
-static_assert(pm::pools::WaitHooks<StragglerHooks>);
+static_assert(bdsm::pools::WaitHooks<StragglerHooks>);
 /// ParkWait with the straggler: a parking policy (kRealtime false), so its pool parks between jobs too.
-using StragglerWait = pm::pools::ParkWait<StragglerHooks>;
+using StragglerWait = bdsm::pools::ParkWait<StragglerHooks>;
 
 // ===========================================================================================================
 // Raw jobs
@@ -730,7 +734,7 @@ class Deadline {
     return epoch;
   }
   /// The deadline `epoch` has passed (a relaxed load: nonblocking, for job functions).
-  [[nodiscard]] bool expired(std::uint32_t epoch) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool expired(std::uint32_t epoch) const noexcept BDSM_NONBLOCKING {
     return expired_.load(std::memory_order_relaxed) == epoch;
   }
 
@@ -764,9 +768,10 @@ class Deadline {
 /// deadline passes (atomic loads only: the job function is nonblocking). The G1 check's job, and the
 /// rejoin's.
 struct ArrivalProbe {
-  std::array<std::atomic<int>, pm::rt::JobPlan::kMaxParticipants> cap{};  ///< each one's JobCall cap
-  std::array<std::atomic<std::uint64_t>, pm::rt::JobPlan::kMaxParticipants> generation{};  ///< and generation
-  std::array<std::atomic<void*>, pm::rt::JobPlan::kMaxParticipants> wait_ctx{};            ///< and wait_ctx
+  std::array<std::atomic<int>, bdsm::rt::JobPlan::kMaxParticipants> cap{};  ///< each one's JobCall cap
+  std::array<std::atomic<std::uint64_t>, bdsm::rt::JobPlan::kMaxParticipants>
+      generation{};                                                                ///< and generation
+  std::array<std::atomic<void*>, bdsm::rt::JobPlan::kMaxParticipants> wait_ctx{};  ///< and wait_ctx
   std::atomic<int> arrived{0};         ///< workers that entered the job
   const Deadline* deadline = nullptr;  ///< read by participant 0 (the test's thread) only
   std::uint32_t epoch = 0;             ///< the job's deadline (set by the test before run())
@@ -783,7 +788,7 @@ struct ArrivalProbe {
   }
 };
 /// ArrivalProbe's job function.
-inline void arrival_job(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+inline void arrival_job(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
   auto* g = static_cast<ArrivalProbe*>(call.ctx);
   const auto p = static_cast<std::size_t>(call.participant);
   g->cap[p].store(call.participants, std::memory_order_relaxed);
@@ -796,7 +801,7 @@ inline void arrival_job(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
   if (!g->wait_for_workers) return;
   while (g->arrived.load(std::memory_order_acquire) < call.participants - 1 &&
          !g->deadline->expired(g->epoch)) {
-    pm::rt::cpu_relax();
+    bdsm::rt::cpu_relax();
   }
 }
 
@@ -808,7 +813,7 @@ struct HoldInFn {
   std::atomic<int> left{0};     ///< workers that left it
 };
 /// HoldInFn's job function.
-inline void hold_job(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+inline void hold_job(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
   auto* h = static_cast<HoldInFn*>(call.ctx);
   if (call.participant == 0) return;
   h->entered.fetch_add(1, std::memory_order_relaxed);
@@ -819,19 +824,19 @@ inline void hold_job(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
 /// Misuse from inside a job, on participant 0: end_block (from inside a job it does nothing), begin_block
 /// (refused: a block is open) and run (refused: R12), each result recorded.
 struct MisuseInJob {
-  pm::rt::Executor* executor = nullptr;  ///< the pool the job runs on
-  pm::Status begin = pm::Status::ok;     ///< what begin_block returned inside the job
-  pm::Status run = pm::Status::ok;       ///< what run returned inside the job
-  int calls = 0;                         ///< jobs that made the calls
+  bdsm::rt::Executor* executor = nullptr;  ///< the pool the job runs on
+  bdsm::Status begin = bdsm::Status::ok;   ///< what begin_block returned inside the job
+  bdsm::Status run = bdsm::Status::ok;     ///< what run returned inside the job
+  int calls = 0;                           ///< jobs that made the calls
 };
 /// MisuseInJob's job function.
-inline void misuse_job(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+inline void misuse_job(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
   auto* m = static_cast<MisuseInJob*>(call.ctx);
   if (call.participant != 0) return;
   ++m->calls;
   m->executor->end_block();
   m->begin = m->executor->begin_block(1U << 30U, 1);
-  m->run = m->executor->run(pm::rt::Job{&misuse_job, m}, 1);
+  m->run = m->executor->run(bdsm::rt::Job{&misuse_job, m}, 1);
 }
 
 // ===========================================================================================================
@@ -846,13 +851,14 @@ void dump(const Pool& pool, std::FILE* f) {
   std::fprintf(f,
                "block pool: %d workers; word seq %u %s%s; sleepers %u; early parked %u; published %llu; "
                "retired %llu; dead %d\n",
-               pool.workers(), static_cast<unsigned>(pm::pools::block_word::seq(word)),
-               pm::pools::block_word::is_open(word) ? "open" : "closed",
-               pm::pools::block_word::rejoin(word) ? " (rejoin)" : "", static_cast<unsigned>(pool.sleepers()),
-               static_cast<unsigned>(pool.early_parked()), static_cast<unsigned long long>(pool.published()),
+               pool.workers(), static_cast<unsigned>(bdsm::pools::block_word::seq(word)),
+               bdsm::pools::block_word::is_open(word) ? "open" : "closed",
+               bdsm::pools::block_word::rejoin(word) ? " (rejoin)" : "",
+               static_cast<unsigned>(pool.sleepers()), static_cast<unsigned>(pool.early_parked()),
+               static_cast<unsigned long long>(pool.published()),
                static_cast<unsigned long long>(pool.retired()), pool.dead() ? 1 : 0);
   for (int w = 1; w < pool.max_participants() && w < 16; ++w) {
-    const pm::pools::WorkerCounts c = pool.worker_counts(w);
+    const bdsm::pools::WorkerCounts c = pool.worker_counts(w);
     std::fprintf(
         f,
         "  worker %d: phase %d, inside %llu, joins %llu, rejoins %llu, declines %llu, parks %llu, early "
@@ -868,8 +874,8 @@ void dump(const Pool& pool, std::FILE* f) {
 
 /// A watchdog on `pool`, and on the job's protocol words when given.
 template <class Pool>
-pmtest::Watchdog guard(const char* what, const Pool& pool, const pmtest::job::SynthJob* job = nullptr) {
-  return pmtest::Watchdog(what, [&pool, job](std::FILE* f) {
+bdsmtest::Watchdog guard(const char* what, const Pool& pool, const bdsmtest::job::SynthJob* job = nullptr) {
+  return bdsmtest::Watchdog(what, [&pool, job](std::FILE* f) {
     dump(pool, f);
     if (job != nullptr) job->dump(f);
   });
@@ -877,9 +883,9 @@ pmtest::Watchdog guard(const char* what, const Pool& pool, const pmtest::job::Sy
 
 /// The twin's job of n samples, without Catch2's assertions (for threads other than the test's, and for
 /// a forked child): false if any call was refused.
-inline bool twin_run(pmtest::job::Twin& twin, int n) noexcept {
-  const bool begun = twin.ex.begin_block(1, 1) == pm::Status::ok;
-  const bool ran = twin.job.run(n, 1) == pm::Status::ok;
+inline bool twin_run(bdsmtest::job::Twin& twin, int n) noexcept {
+  const bool begun = twin.ex.begin_block(1, 1) == bdsm::Status::ok;
+  const bool ran = twin.job.run(n, 1) == bdsm::Status::ok;
   twin.ex.end_block();
   return begun && ran;
 }
@@ -888,7 +894,7 @@ inline bool twin_run(pmtest::job::Twin& twin, int n) noexcept {
 template <class Pool>
 bool all_parked(const Pool& pool, int workers) {
   for (int w = 1; w <= workers; ++w) {
-    if (pool.phase(w) != pm::pools::WorkerPhase::parked) return false;
+    if (pool.phase(w) != bdsm::pools::WorkerPhase::parked) return false;
   }
   return pool.sleepers() >= static_cast<std::uint32_t>(workers);
 }
@@ -945,9 +951,9 @@ struct FuzzCounts {
 /// less two, so that one CPU stays free of the pool's SCHED_FIFO threads; no limit of its own elsewhere.
 inline int most_realtime_workers() {
 #if defined(__linux__)
-  return std::max(pm::pools::read_topology().usable_cpus - 2, 0);
+  return std::max(bdsm::pools::read_topology().usable_cpus - 2, 0);
 #else
-  return pm::rt::JobPlan::kMaxParticipants;
+  return bdsm::rt::JobPlan::kMaxParticipants;
 #endif
 }
 
@@ -955,13 +961,13 @@ inline int most_realtime_workers() {
 /// thread (EPERM) unless its real-time limit is raised. Asked once, by making a thread in the class.
 inline bool realtime_granted() {
   static const bool granted = [] {
-    pm::pools::WorkerSetup setup;
-    setup.cls = pm::pools::ThreadClass::realtime;
-    pm::pools::ThreadHandle thread{};
-    const pm::Status made =
-        pm::pools::create_thread(setup, [](void*) -> void* { return nullptr; }, nullptr, thread);
-    if (made == pm::Status::ok) pm::pools::join_thread(thread);
-    return made == pm::Status::ok;
+    bdsm::pools::WorkerSetup setup;
+    setup.cls = bdsm::pools::ThreadClass::realtime;
+    bdsm::pools::ThreadHandle thread{};
+    const bdsm::Status made =
+        bdsm::pools::create_thread(setup, [](void*) -> void* { return nullptr; }, nullptr, thread);
+    if (made == bdsm::Status::ok) bdsm::pools::join_thread(thread);
+    return made == bdsm::Status::ok;
   }();
   return granted;
 }
@@ -970,14 +976,14 @@ inline bool realtime_granted() {
 /// a random pending period of 0 .. 8,192 samples at 48 kHz if `realtime`, else the interactive class),
 /// else one of the setups start() refuses, or the real-time class, which only a parking pool refuses
 /// (`parking`); `refused` says whether start() must refuse it.
-inline pm::pools::WorkerSetup fuzz_setup(unsigned kind, bool realtime, bool parking, std::uint64_t draw,
-                                         bool& refused) {
-  pm::pools::WorkerSetup s{};
+inline bdsm::pools::WorkerSetup fuzz_setup(unsigned kind, bool realtime, bool parking, std::uint64_t draw,
+                                           bool& refused) {
+  bdsm::pools::WorkerSetup s{};
   refused = true;
   const double period_s = static_cast<double>(draw % 8193) / 48000.0;
   switch (kind % 10) {
     case 6:
-      s.cls = pm::pools::ThreadClass::realtime;  // a parking pool's own refusal
+      s.cls = bdsm::pools::ThreadClass::realtime;  // a parking pool's own refusal
       s.period_s = period_s;
       refused = parking;
       return s;
@@ -988,12 +994,12 @@ inline pm::pools::WorkerSetup fuzz_setup(unsigned kind, bool realtime, bool park
       s.touch_bytes = s.stack_bytes / 2 + 1;  // more than half the stack
       return s;
     case 9:
-      s.stack_bytes = pm::pools::kMaxStackBytes + 1;  // above kMaxStackBytes
+      s.stack_bytes = bdsm::pools::kMaxStackBytes + 1;  // above kMaxStackBytes
       return s;
     default:
       refused = parking && realtime;
       if (realtime) {
-        s.cls = pm::pools::ThreadClass::realtime;
+        s.cls = bdsm::pools::ThreadClass::realtime;
         s.period_s = period_s;
       }
       return s;
@@ -1002,11 +1008,11 @@ inline pm::pools::WorkerSetup fuzz_setup(unsigned kind, bool realtime, bool park
 
 /// A real-time caller's class, as the front end's monitor would read it (the lifecycle fuzz's
 /// apply_caller_class): macOS, a time constraint of `period_s`; Linux, SCHED_FIFO at `priority`.
-inline pm::pools::CallerClass realtime_caller(double period_s, int priority) {
-  pm::pools::CallerClass c;
-  c.cls = pm::pools::ThreadClass::realtime;
-  const std::uint32_t ticks = pm::pools::mach_ticks(period_s, pm::pools::mach_timebase());
-  c.constraint = pm::pools::TimeConstraint{ticks, ticks / 2, ticks};
+inline bdsm::pools::CallerClass realtime_caller(double period_s, int priority) {
+  bdsm::pools::CallerClass c;
+  c.cls = bdsm::pools::ThreadClass::realtime;
+  const std::uint32_t ticks = bdsm::pools::mach_ticks(period_s, bdsm::pools::mach_timebase());
+  c.constraint = bdsm::pools::TimeConstraint{ticks, ticks / 2, ticks};
 #if defined(__linux__)
   c.policy = SCHED_FIFO;
 #endif
@@ -1028,11 +1034,11 @@ inline pm::pools::CallerClass realtime_caller(double period_s, int priority) {
 /// end_block the block's statistics are consistent with the model. Under its own watchdog (`what`).
 template <class Pool>
 FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int max_participants,
-                          const pm::pools::PoolTiming& timing, bool realtime = false, bool faults = false) {
-  using pm::Status;
-  using pmtest::job::Shape;
-  using pmtest::job::SynthJob;
-  using pmtest::job::Twin;
+                          const bdsm::pools::PoolTiming& timing, bool realtime = false, bool faults = false) {
+  using bdsm::Status;
+  using bdsmtest::job::Shape;
+  using bdsmtest::job::SynthJob;
+  using bdsmtest::job::Twin;
   const int max = std::clamp(max_participants, 1, 4);
   Pool pool(max, timing);
   const Shape shape{3, true, true, 4};
@@ -1040,8 +1046,8 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);
   Twin twin(shape);
-  pmtest::Watchdog wd = guard(what, pool, &job);
-  pmtest::job::NestedRun nest;
+  bdsmtest::Watchdog wd = guard(what, pool, &job);
+  bdsmtest::job::NestedRun nest;
   nest.attach(job);
   MisuseInJob misuse;
   misuse.executor = &pool;
@@ -1084,7 +1090,7 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
   // class_unmatched: none is ready, and the workers sleep on.
   auto apply = [&] {
     const double period_s = static_cast<double>(1 + rng() % 4096) / 48000.0;
-    const pm::pools::CallerClass caller = realtime_caller(period_s, 1 + static_cast<int>(rng() % 3));
+    const bdsm::pools::CallerClass caller = realtime_caller(period_s, 1 + static_cast<int>(rng() % 3));
     Status want = running == 0        ? Status::not_ready
                   : !realtime_workers ? Status::invalid_argument
                                       : Status::ok;
@@ -1118,9 +1124,9 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
       // call failed), not_ready with class_unmatched and no worker.
       const int want_workers = static_cast<int>(rng() % static_cast<std::uint64_t>(max + 2)) - 1;
       bool bad_setup = false;
-      const pm::pools::WorkerSetup setup =
+      const bdsm::pools::WorkerSetup setup =
           fuzz_setup(static_cast<unsigned>(rng() % 10), realtime, Pool::kParking, rng(), bad_setup);
-      const bool rt = setup.cls == pm::pools::ThreadClass::realtime;
+      const bool rt = setup.cls == bdsm::pools::ThreadClass::realtime;
       Status want = Status::ok;
       if (running > 0 || open) {
         want = Status::not_ready;
@@ -1163,7 +1169,7 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
     } else if (op < 32) {
       const int p = pick_cap();
       if (rng() % 3 == 0) {
-        pool.set_block_timing(pm::pools::BlockTiming{rng() | 1U, rng() | 1U});
+        pool.set_block_timing(bdsm::pools::BlockTiming{rng() | 1U, rng() | 1U});
         ++n.stamps;
       }
       const Status want = p < 1 || p > max ? Status::invalid_argument : open ? Status::not_ready : Status::ok;
@@ -1186,9 +1192,9 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
       pool.end_block();
       if (open) {
         // The block's statistics, against the model: its facts as begun, its records consistent.
-        const pm::pools::BlockStats& s = pool.last_block();
+        const bdsm::pools::BlockStats& s = pool.last_block();
         REQUIRE(s.participants == block_p);
-        REQUIRE(s.kind == pm::pools::BlockKind::step);
+        REQUIRE(s.kind == bdsm::pools::BlockKind::step);
         REQUIRE(s.admitted == block_admitted);
         REQUIRE(s.wanted == block_admitted);  // no budget attached: every wanted worker is admitted
         REQUIRE((s.seq != 0) == (block_admitted > 0));
@@ -1254,14 +1260,14 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
       // invalid_argument; nothing runs.
       const int p = pick_cap();
       Status want = !open ? Status::not_ready : Status::invalid_argument;
-      REQUIRE(pool.run(pm::rt::Job{nullptr, nullptr}, p) == want);
+      REQUIRE(pool.run(bdsm::rt::Job{nullptr, nullptr}, p) == want);
       ++n.raw_refused;
     } else if (op < 87) {
       // Misuse from inside a job: refused inside, and the block still open after.
       const int p = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(max));
       const int calls = misuse.calls;
       const Status want = open ? Status::ok : Status::not_ready;
-      REQUIRE(pool.run(pm::rt::Job{&misuse_job, &misuse}, p) == want);
+      REQUIRE(pool.run(bdsm::rt::Job{&misuse_job, &misuse}, p) == want);
       if (want == Status::ok) {
         REQUIRE(misuse.calls == calls + 1);
         REQUIRE(misuse.begin == Status::not_ready);
@@ -1295,4 +1301,4 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
   return n;
 }
 
-}  // namespace pmtest::block_pool
+}  // namespace bdsmtest::block_pool

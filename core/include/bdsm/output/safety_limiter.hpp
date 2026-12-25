@@ -12,7 +12,7 @@
 //            and odd, never louder than its input, and reaches the ceiling" (every float from the knee to
 //            +48 dBFS) and the four after it; test_engine.cpp's "I8 B24 with the safety limiter engaged the
 //            output still does not depend on the block split"; test_realtime.cpp (no allocation); static:
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
 // SEE:       engine.hpp (the facade runs one limiter over both outputs, after the instrument); DESIGN.md,
 //            "Conditioning and safety"; ADR-0002, question 9 (why it was built early); fp.hpp (fmadd).
 //
@@ -58,10 +58,10 @@
 #include <cstdint>
 #include <limits>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm::output {
+namespace bdsm::output {
 
 // ===========================================================================================================
 // What it is told, and what it reports
@@ -138,13 +138,13 @@ class SafetyLimiter {
   // -- Per sample and per block, on the audio thread --------------------------------------------------------
 
   /// One sample through the limiter, without statistics.
-  [[nodiscard]] float limit(float x) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] float limit(float x) const noexcept BDSM_NONBLOCKING {
     return std::fabs(x) <= knee_ ? x : over(x);  // NaN fails the comparison
   }
 
   /// The curve before it is rounded to float, for the magnitude a >= 0 of a finite float: a itself at or
   /// below the knee. (Past about 1e154 a double's v^2 overflows and the result drops to the knee.)
-  [[nodiscard]] double curve(double a) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double curve(double a) const noexcept BDSM_NONBLOCKING {
     if (!(a > k_)) return a;
     const double v = a - k_;
     // k + w s(v / w) = k + w v / sqrt(v^2 + w^2); v^2 stays far from overflow for any float.
@@ -153,7 +153,7 @@ class SafetyLimiter {
 
   /// n samples of one channel in place (nothing for a null x or n <= 0); the statistics accumulate. A block
   /// with nothing over the knee costs one pass over its samples and is not written.
-  void process(float* x, int n) noexcept PM_NONBLOCKING {
+  void process(float* x, int n) noexcept BDSM_NONBLOCKING {
     if (x == nullptr || n <= 0) return;
     // 1. Count the samples above the knee (NaN counts: it fails the comparison). Nothing but the count goes
     // from one pass of the loop to the next, so it can vectorize, and an ordinary block ends here, untouched.
@@ -181,11 +181,11 @@ class SafetyLimiter {
   /// What it has seen since construction or reset_stats().
   [[nodiscard]] const LimiterStats& stats() const noexcept { return stats_; }
   /// Start counting again.
-  void reset_stats() noexcept PM_NONBLOCKING { stats_ = LimiterStats{}; }
+  void reset_stats() noexcept BDSM_NONBLOCKING { stats_ = LimiterStats{}; }
 
  private:
   /// The output for a sample above the knee, or for NaN.
-  [[nodiscard]] float over(float x) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] float over(float x) const noexcept BDSM_NONBLOCKING {
     if (std::isnan(x)) return 0.0F;
     if (std::isinf(x)) return std::copysign(ceiling_, x);
     const auto y = static_cast<float>(curve(static_cast<double>(std::fabs(x))));
@@ -202,4 +202,4 @@ class SafetyLimiter {
   LimiterStats stats_{};  ///< what process() has seen
 };
 
-}  // namespace pm::output
+}  // namespace bdsm::output

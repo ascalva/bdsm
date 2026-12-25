@@ -1,4 +1,4 @@
-// PM Piano's processor (plugin/common, plugin/piano) through JUCE's AudioProcessor API, with
+// BDSM Piano's processor (plugin/common, plugin/piano) through JUCE's AudioProcessor API, with
 // no host: the host parameters against the engine's table (spec map B26), the identity
 // placeholders (B30), the buses (B28), MIDI and parameters reaching the engine facade at
 // their samples (B24), sample rates (B31) and the JSON state with its migrations (B27).
@@ -17,22 +17,22 @@
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_processors/juce_audio_processors.h>
 
-#include "pm/engine/piano_params.hpp"
+#include "bdsm/engine/piano_params.hpp"
 
 #include "plugin_test_util.hpp"
 
 namespace {
 
-namespace pp = pm::engine::piano::param;
+namespace pp = bdsm::engine::piano::param;
+using bdsm::engine::ParamKind;
+using bdsm::plugin::EngineProcessor;
+using bdsm::plugin::to_juce;
+using bdsm::plugin::test::make_piano;
+using bdsm::plugin::test::param;
+using bdsm::plugin::test::peak;
+using bdsm::plugin::test::plain;
+using bdsm::plugin::test::set_plain;
 using Catch::Approx;
-using pm::engine::ParamKind;
-using pm::plugin::EngineProcessor;
-using pm::plugin::to_juce;
-using pm::plugin::test::make_piano;
-using pm::plugin::test::param;
-using pm::plugin::test::peak;
-using pm::plugin::test::plain;
-using pm::plugin::test::set_plain;
 
 constexpr double kRate = 48000.0;
 constexpr int kBlock = 256;
@@ -51,8 +51,8 @@ constexpr std::uint32_t fourcc(const char (&c)[5]) {
          static_cast<std::uint32_t>(static_cast<unsigned char>(c[3]));
 }
 
-#define PM_TEST_STRINGIFY_IMPL(x) #x
-#define PM_TEST_STRINGIFY(x) PM_TEST_STRINGIFY_IMPL(x)
+#define BDSM_TEST_STRINGIFY_IMPL(x) #x
+#define BDSM_TEST_STRINGIFY(x) BDSM_TEST_STRINGIFY_IMPL(x)
 
 void fill(juce::AudioBuffer<float>& b, float v) {
   for (int ch = 0; ch < b.getNumChannels(); ++ch) {
@@ -62,16 +62,16 @@ void fill(juce::AudioBuffer<float>& b, float v) {
 
 }  // namespace
 
-TEST_CASE("PM Piano: the host parameters are the table's exposed entries, by stable ID", "[plugin][B26]") {
+TEST_CASE("BDSM Piano: the host parameters are the table's exposed entries, by stable ID", "[plugin][B26]") {
   const auto proc = make_piano();
   const juce::Array<juce::AudioProcessorParameter*>& host = proc->getParameters();
   REQUIRE(host.size() == static_cast<int>(kHostIds.size()));
 
   const auto table = proc->engine().params();
   std::size_t next = 0;
-  for (const pm::engine::ParamSpec& spec : table) {
+  for (const bdsm::engine::ParamSpec& spec : table) {
     INFO(std::string(spec.id));
-    if (!pm::engine::exposed(spec)) {
+    if (!bdsm::engine::exposed(spec)) {
       CHECK(proc->host_param(spec.id) == nullptr);  // reserved for M4: no host parameter
       continue;
     }
@@ -81,7 +81,7 @@ TEST_CASE("PM Piano: the host parameters are the table's exposed entries, by sta
     CHECK(spec.id == kHostIds[next]);
     CHECK(p->getParameterID() == to_juce(kHostIds[next]));
     CHECK(p == proc->host_param(spec.id));
-    CHECK(p->getVersionHint() == pm::engine::piano::kTableVersion);
+    CHECK(p->getVersionHint() == bdsm::engine::piano::kTableVersion);
     CHECK(p->getName(64) == to_juce(spec.name));
     CHECK(p->getLabel() == to_juce(spec.unit));
     const juce::NormalisableRange<float>& range = p->getNormalisableRange();
@@ -113,22 +113,23 @@ TEST_CASE("PM Piano: the host parameters are the table's exposed entries, by sta
   CHECK(next == kHostIds.size());
 }
 
-TEST_CASE("PM Piano: the identity placeholders are pinned", "[plugin][B30]") {
+TEST_CASE("BDSM Piano: the identity placeholders are pinned", "[plugin][B30]") {
   // PLACEHOLDERS from plugin/identity.cmake. Change them there and here together, and only
   // before the first release: hosts find the plugin and its saved projects by them.
-  CHECK(std::string_view(JucePlugin_Name) == "PM Piano");
-  CHECK(std::string_view(JucePlugin_Manufacturer) == "PM Engine");
-  CHECK(static_cast<std::uint32_t>(JucePlugin_ManufacturerCode) == fourcc("Pmen"));
-  CHECK(static_cast<std::uint32_t>(JucePlugin_PluginCode) == fourcc("Pmpn"));
-  CHECK(std::string_view(PM_TEST_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "org.example.pmengine.pmpiano");
+  CHECK(std::string_view(JucePlugin_Name) == "BDSM Piano");
+  CHECK(std::string_view(JucePlugin_Manufacturer) == "BDSM");
+  CHECK(static_cast<std::uint32_t>(JucePlugin_ManufacturerCode) == fourcc("Bdsm"));
+  CHECK(static_cast<std::uint32_t>(JucePlugin_PluginCode) == fourcc("Bdpn"));
+  CHECK(std::string_view(BDSM_TEST_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "org.example.bdsm.pmpiano");
   CHECK(JucePlugin_IsSynth == 1);
   CHECK(JucePlugin_WantsMidiInput == 1);
   CHECK(JucePlugin_ProducesMidiOutput == 0);
   CHECK(JucePlugin_IsMidiEffect == 0);
-  CHECK(make_piano()->getName() == "PM Piano");
+  CHECK(make_piano()->getName() == "BDSM Piano");
 }
 
-TEST_CASE("PM Piano: stereo output and an optional stereo sidechain, disabled by default", "[plugin][B28]") {
+TEST_CASE("BDSM Piano: stereo output and an optional stereo sidechain, disabled by default",
+          "[plugin][B28]") {
   const auto proc = make_piano();
   REQUIRE(proc->getBusCount(false) == 1);
   REQUIRE(proc->getBusCount(true) == 1);
@@ -163,7 +164,7 @@ TEST_CASE("PM Piano: stereo output and an optional stereo sidechain, disabled by
   CHECK_FALSE(vst3->getPluginHasMainInput());
 }
 
-TEST_CASE("PM Piano: MIDI and host parameters reach the engine", "[plugin][B24]") {
+TEST_CASE("BDSM Piano: MIDI and host parameters reach the engine", "[plugin][B24]") {
   const auto proc = make_piano();
   proc->prepareToPlay(kRate, kBlock);
   juce::AudioBuffer<float> buffer(2, kBlock);
@@ -201,7 +202,7 @@ TEST_CASE("PM Piano: MIDI and host parameters reach the engine", "[plugin][B24]"
   CHECK(peak(buffer) == 0.0F);
 }
 
-TEST_CASE("PM Piano: host values set before prepareToPlay apply from the first sample", "[plugin][B27]") {
+TEST_CASE("BDSM Piano: host values set before prepareToPlay apply from the first sample", "[plugin][B27]") {
   const auto proc = make_piano();
   set_plain(param(*proc, "output_gain_db"), -60.0F);
   set_plain(param(*proc, "sidechain_monitor"), 1.0F);
@@ -210,7 +211,7 @@ TEST_CASE("PM Piano: host values set before prepareToPlay apply from the first s
   CHECK(proc->engine().param(pp::sidechain_monitor) == 1.0F);
 }
 
-TEST_CASE("PM Piano: sidechain_monitor routes the sidechain to the output, through the engine",
+TEST_CASE("BDSM Piano: sidechain_monitor routes the sidechain to the output, through the engine",
           "[plugin][B28]") {
   const auto proc = make_piano();
   REQUIRE(proc->getBus(true, 0)->enable(true));
@@ -262,7 +263,7 @@ TEST_CASE("PM Piano: sidechain_monitor routes the sidechain to the output, throu
   CHECK(peak(buffer) == 0.0F);
 }
 
-TEST_CASE("PM Piano: bypassed, it is silent but still follows MIDI", "[plugin]") {
+TEST_CASE("BDSM Piano: bypassed, it is silent but still follows MIDI", "[plugin]") {
   const auto proc = make_piano();
   proc->prepareToPlay(kRate, kBlock);
   juce::AudioBuffer<float> buffer(2, kBlock);
@@ -275,13 +276,13 @@ TEST_CASE("PM Piano: bypassed, it is silent but still follows MIDI", "[plugin]")
   CHECK(peak(buffer) > 0.0F);  // the note-on of the bypassed block is sounding
 }
 
-TEST_CASE("PM Piano: a block with more MIDI than the engine's queue holds loses nothing", "[plugin][B24]") {
+TEST_CASE("BDSM Piano: a block with more MIDI than the engine's queue holds loses nothing", "[plugin][B24]") {
   const auto proc = make_piano();
   constexpr int kN = 512;
   proc->prepareToPlay(kRate, kN);
   juce::AudioBuffer<float> buffer(2, kN);
   juce::MidiBuffer midi;
-  constexpr int kEvents = 3 * pm::engine::Engine::kMaxEventsPerBlock;
+  constexpr int kEvents = 3 * bdsm::engine::Engine::kMaxEventsPerBlock;
   for (int i = 0; i < kEvents; ++i) {
     const int pos = (i * kN) / kEvents;
     if (i % 3 == 0) {
@@ -304,7 +305,7 @@ TEST_CASE("PM Piano: a block with more MIDI than the engine's queue holds loses 
 // Claim: a block with more events than the queue holds is rendered in parts, and each event still acts at its
 // own sample. Method: 3,000 notes in one block of 512 samples, against the same notes at the same samples in
 // eight blocks of 64.
-TEST_CASE("PM Piano: a flooded block's events act at their samples", "[plugin][B24]") {
+TEST_CASE("BDSM Piano: a flooded block's events act at their samples", "[plugin][B24]") {
   constexpr int kN = 512;
   constexpr int kPart = 64;
   constexpr int kEvents = 3000;
@@ -335,7 +336,7 @@ TEST_CASE("PM Piano: a flooded block's events act at their samples", "[plugin][B
 }
 
 // Claim: a reset silences what sounds. Method: a note, a reset, a block.
-TEST_CASE("PM Piano: a reset silences what sounds", "[plugin][B24]") {
+TEST_CASE("BDSM Piano: a reset silences what sounds", "[plugin][B24]") {
   const auto proc = make_piano();
   proc->prepareToPlay(kRate, kBlock);
   juce::AudioBuffer<float> buffer(2, kBlock);
@@ -350,13 +351,13 @@ TEST_CASE("PM Piano: a reset silences what sounds", "[plugin][B24]") {
 }
 
 // Claim: a host that prepares with a block length below zero gets an instance that plays. Method: -1.
-TEST_CASE("PM Piano: a prepare with no block length", "[plugin][B31]") {
+TEST_CASE("BDSM Piano: a prepare with no block length", "[plugin][B31]") {
   const auto proc = make_piano();
   proc->prepareToPlay(kRate, -1);
   CHECK(proc->engine().prepared());
 }
 
-TEST_CASE("PM Piano: plays at 44.1 to 192 kHz; a failed prepare renders silence", "[plugin][B31]") {
+TEST_CASE("BDSM Piano: plays at 44.1 to 192 kHz; a failed prepare renders silence", "[plugin][B31]") {
   for (const double rate : {44100.0, 48000.0, 88200.0, 96000.0, 192000.0}) {
     INFO(rate);
     const auto proc = make_piano();
@@ -379,7 +380,7 @@ TEST_CASE("PM Piano: plays at 44.1 to 192 kHz; a failed prepare renders silence"
   CHECK(peak(buffer) == 0.0F);
 }
 
-TEST_CASE("PM Piano: the state is JSON schema 1 and restores every host parameter", "[plugin][B27]") {
+TEST_CASE("BDSM Piano: the state is JSON schema 1 and restores every host parameter", "[plugin][B27]") {
   const auto a = make_piano();
   set_plain(param(*a, "output_gain_db"), -12.5F);
   set_plain(param(*a, "touch_gamma"), 2.0F);
@@ -391,7 +392,7 @@ TEST_CASE("PM Piano: the state is JSON schema 1 and restores every host paramete
 
   const juce::var json = juce::JSON::parse(block.toString());
   REQUIRE(json.isObject());
-  CHECK(json["schema"].toString() == "pm-piano-state/1");
+  CHECK(json["schema"].toString() == "bdsm-piano-state/1");
   CHECK(json["scene"].toString() == "builtin:grand-placeholder/1");
   CHECK(json["meta"].isObject());
   const juce::var params = json["params"];
@@ -409,11 +410,11 @@ TEST_CASE("PM Piano: the state is JSON schema 1 and restores every host paramete
   }
 }
 
-TEST_CASE("PM Piano: a state without a parameter gives it its default; unknown IDs and meta",
+TEST_CASE("BDSM Piano: a state without a parameter gives it its default; unknown IDs and meta",
           "[plugin][B27]") {
   const auto p = make_piano();
   set_plain(param(*p, "touch_gamma"), 3.0F);
-  const juce::String older = R"({"schema": "pm-piano-state/1", "scene": "builtin:grand-placeholder/1",
+  const juce::String older = R"({"schema": "bdsm-piano-state/1", "scene": "builtin:grand-placeholder/1",
       "params": {"output_gain_db": -3.0, "no_such_param": 5, "sidechain_monitor": true},
       "meta": {"name": "Soft", "tags": ["a", "b"]}})";
   REQUIRE(p->load_state_json(older));
@@ -427,7 +428,7 @@ TEST_CASE("PM Piano: a state without a parameter gives it its default; unknown I
 
   // Out-of-range and non-numeric values: sanitized like the engine does, or the default.
   REQUIRE(p->load_state_json(
-      R"({"schema": "pm-piano-state/1", "params": {"output_gain_db": 1e9, "touch_gamma": "loud"}})"));
+      R"({"schema": "bdsm-piano-state/1", "params": {"output_gain_db": 1e9, "touch_gamma": "loud"}})"));
   CHECK(plain(param(*p, "output_gain_db")) == Approx(12.0));
   CHECK(plain(param(*p, "touch_gamma")) == Approx(1.0));
 }
@@ -485,7 +486,7 @@ std::vector<float> render_notes(EngineProcessor& p) {
 
 }  // namespace
 
-TEST_CASE("PM Piano: a saved state loads back exactly, and loading it again changes nothing",
+TEST_CASE("BDSM Piano: a saved state loads back exactly, and loading it again changes nothing",
           "[plugin][B27]") {
   // Into a new instance and into one holding other values; each load twice. A state that
   // moved by a bit would break the null tests across a save and reopen (B24, B35).
@@ -518,21 +519,21 @@ TEST_CASE("PM Piano: a saved state loads back exactly, and loading it again chan
   CHECK(differing(host_values(*p), start) == 0);
 }
 
-TEST_CASE("PM Piano: a value on a parameter's grid, a default and a missing value load exactly",
+TEST_CASE("BDSM Piano: a value on a parameter's grid, a default and a missing value load exactly",
           "[plugin][B27]") {
   const auto fresh = make_piano();
   const Values defaults = host_values(*fresh);
   for (std::size_t i = 0; i < kHostIds.size(); ++i) {
     INFO(std::string(kHostIds[i]));
-    const int index = pm::engine::find_param(pm::engine::piano::kParams, kHostIds[i]);
+    const int index = bdsm::engine::find_param(bdsm::engine::piano::kParams, kHostIds[i]);
     REQUIRE(index >= 0);
-    CHECK(defaults[i] == pm::engine::piano::kParams[static_cast<std::size_t>(index)].def);
+    CHECK(defaults[i] == bdsm::engine::piano::kParams[static_cast<std::size_t>(index)].def);
   }
 
   juce::Random rng(88);
   const auto p = make_piano();
   randomize(*p, rng);  // away from the defaults
-  REQUIRE(p->load_state_json(R"({"schema": "pm-piano-state/1", "params": {
+  REQUIRE(p->load_state_json(R"({"schema": "bdsm-piano-state/1", "params": {
       "output_gain_db": -9.0, "case_noise_level_db": -12.3, "half_pedal_width": 0.3,
       "hammer_speed_max_mps": 7.25}})"));
   CHECK(plain(param(*p, "output_gain_db")) == -9.0F);
@@ -562,7 +563,8 @@ TEST_CASE("PM Piano: a value on a parameter's grid, a default and a missing valu
   CHECK(differing(host_values(*p), defaults) == 0);
 }
 
-TEST_CASE("PM Piano: an instance that loads another's state renders the same samples", "[plugin][B27][B24]") {
+TEST_CASE("BDSM Piano: an instance that loads another's state renders the same samples",
+          "[plugin][B27][B24]") {
   // A new instance's own state, and a state with other values, into a new instance and into
   // one that held other values: every sample bit for bit.
   juce::Random rng(5);
@@ -585,7 +587,7 @@ TEST_CASE("PM Piano: an instance that loads another's state renders the same sam
   }
 }
 
-TEST_CASE("PM Piano: a state it cannot read changes nothing", "[plugin][B27]") {
+TEST_CASE("BDSM Piano: a state it cannot read changes nothing", "[plugin][B27]") {
   const auto p = make_piano();
   juce::RangedAudioParameter& gain = param(*p, "output_gain_db");
   set_plain(gain, -7.0F);
@@ -595,8 +597,8 @@ TEST_CASE("PM Piano: a state it cannot read changes nothing", "[plugin][B27]") {
       "[1, 2]",
       R"({"params": {"output_gain_db": 0}})",
       R"({"schema": 1, "params": {"output_gain_db": 0}})",
-      R"({"schema": "pm-piano-state/2", "params": {"output_gain_db": 0}})",
-      R"({"schema": "pm-piano-state/1", "params": [0]})",
+      R"({"schema": "bdsm-piano-state/2", "params": {"output_gain_db": 0}})",
+      R"({"schema": "bdsm-piano-state/1", "params": [0]})",
   };
   for (const char* text : bad) {
     INFO(text);
@@ -623,37 +625,37 @@ bool rename_gain(juce::DynamicObject& state) {
 bool reject(juce::DynamicObject& /*state*/) { return false; }
 bool accept(juce::DynamicObject& /*state*/) { return true; }
 
-constexpr std::array<pm::plugin::StateMigration, 2> kTestMigrations{{
-    {.from = "pm-test-state/1", .to = "pm-test-state/2", .apply = rename_gain},
-    {.from = "pm-test-state/0", .to = "pm-test-state/1", .apply = reject},
+constexpr std::array<bdsm::plugin::StateMigration, 2> kTestMigrations{{
+    {.from = "bdsm-test-state/1", .to = "bdsm-test-state/2", .apply = rename_gain},
+    {.from = "bdsm-test-state/0", .to = "bdsm-test-state/1", .apply = reject},
 }};
-constexpr pm::plugin::PluginInfo kTestInfo{.state_schema = "pm-test-state/2",
-                                           .scene = "builtin:test/1",
-                                           .sidechain = false,
-                                           .migrations = kTestMigrations};
+constexpr bdsm::plugin::PluginInfo kTestInfo{.state_schema = "bdsm-test-state/2",
+                                             .scene = "builtin:test/1",
+                                             .sidechain = false,
+                                             .migrations = kTestMigrations};
 
 }  // namespace
 
 TEST_CASE("Plugin state: migrations bring an older schema to the current one", "[plugin][B27]") {
-  pm::plugin::piano::PianoProcessor p(kTestInfo);
+  bdsm::plugin::piano::PianoProcessor p(kTestInfo);
   CHECK(p.getBusCount(true) == 0);  // no sidechain declared
-  REQUIRE(p.load_state_json(R"({"schema": "pm-test-state/1", "params": {"gain": -9.0}})"));
+  REQUIRE(p.load_state_json(R"({"schema": "bdsm-test-state/1", "params": {"gain": -9.0}})"));
   CHECK(plain(param(p, "output_gain_db")) == Approx(-9.0));
-  CHECK(juce::JSON::parse(p.state_json())["schema"].toString() == "pm-test-state/2");
+  CHECK(juce::JSON::parse(p.state_json())["schema"].toString() == "bdsm-test-state/2");
   CHECK(juce::JSON::parse(p.state_json())["scene"].toString() == "builtin:test/1");
 
-  CHECK_FALSE(p.load_state_json(R"({"schema": "pm-test-state/0", "params": {"gain": 0}})"));
-  CHECK_FALSE(p.load_state_json(R"({"schema": "pm-test-state/7", "params": {}})"));
+  CHECK_FALSE(p.load_state_json(R"({"schema": "bdsm-test-state/0", "params": {"gain": 0}})"));
+  CHECK_FALSE(p.load_state_json(R"({"schema": "bdsm-test-state/7", "params": {}})"));
   CHECK(plain(param(p, "output_gain_db")) == Approx(-9.0));
 
-  constexpr std::array<pm::plugin::StateMigration, 2> kLoop{{
+  constexpr std::array<bdsm::plugin::StateMigration, 2> kLoop{{
       {.from = "a", .to = "b", .apply = accept},
       {.from = "b", .to = "a", .apply = accept},
   }};
   juce::DynamicObject state;
   state.setProperty("schema", "a");
-  CHECK_FALSE(pm::plugin::migrate_state(state, "c", kLoop));
+  CHECK_FALSE(bdsm::plugin::migrate_state(state, "c", kLoop));
   state.setProperty("schema", "a");
-  CHECK(pm::plugin::migrate_state(state, "b", kLoop));
+  CHECK(bdsm::plugin::migrate_state(state, "b", kLoop));
   CHECK(state.getProperty("schema").toString() == "b");
 }

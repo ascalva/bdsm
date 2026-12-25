@@ -9,8 +9,8 @@
 #            masses, right to 1e-5.
 # ENFORCED:  test: tests/python/test_bare_ends.py (the stored table is what this file computes, the
 #            closed form of a string without bare ends, and the engine against the table).
-# SEE:       docs/adr/0006-derivations.md, 12 (the equations); core/src/string_modes.cpp (the
-#            engine's way: waves and phases); docs/DESIGN.md, test T6.
+# SEE:       docs/adr/0006-derivations.md, 12 (the equations); core/src/resonators/string_modes.cpp
+#            (the engine's way: waves and phases); docs/DESIGN.md, test T6.
 """The partials of a wound string with bare ends, by transfer matrices.
 
 The motion of a rod under tension, y across it and theta the angle of its slices, obeys
@@ -29,8 +29,9 @@ The engine finds the same partials from the waves that travel and die away on ea
 are no waves, and nothing is left out. The price is that the dying waves grow by up to exp(450)
 along the string and must cancel at its end, so everything is worked out in 340 decimal digits.
 
-`python -m pmtools.analysis.rod` writes the table anew, in some five minutes. It is needed only when
-a number of one of the five strings changes in core/src/piano_tables.cpp: change it in STRINGS too.
+`python -m bdsmtools.analysis.rod` writes the table anew, in some five minutes. It is needed only
+when a number of one of the five strings changes in core/src/assemblies/piano_tables.cpp: change it
+in STRINGS too.
 """
 
 from __future__ import annotations
@@ -76,7 +77,8 @@ class Wound:
     """The Young's modulus of the core."""
 
 
-# A0, C1, E1, C2 and E2 of the Steinway B (core/src/piano_tables.cpp): the strings that T6 names.
+# A0, C1, E1, C2 and E2 of the Steinway B (core/src/assemblies/piano_tables.cpp): the strings that
+# T6 names.
 STRINGS = (
     Wound(21, 1.506, 1.600e-3, 2.15e-3, 0.0139, 0.38),
     Wound(24, 1.450, 1.400e-3, 1.85e-3, 0.0149, 0.52),
@@ -312,7 +314,7 @@ def table() -> dict:
         print(f"note {string.note}: {len(found)} partials, {tension_n:.3f} N", flush=True)
     return {
         "about": "T6: five wound strings with bare ends, by transfer matrices in 340 digits. "
-        "Written by python -m pmtools.analysis.rod, whose file says what each number is. Of each "
+        "Written by python -m bdsmtools.analysis.rod, whose file says what each number is. Of each "
         "partial: freq_hz, pull_kg, mass_kg.",
         "strings": rows,
     }

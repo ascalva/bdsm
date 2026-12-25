@@ -73,12 +73,12 @@
 #include <utility>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pmtest::turns {
+namespace bdsmtest::turns {
 
 /// The most participants a pool takes.
 inline constexpr int kMost = 16;
@@ -244,17 +244,17 @@ class TurnPool;
 
 // Handing a turn over blocks, which an executor's audio-thread functions and the job functions may not: the
 // pools' escape (escape.hpp), for a pool that is no real-time one.
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 
 /// One participant. Whoever has the turn reads and writes every seat; `turns` hands it over.
-struct alignas(pm::rt::kSharingGranule) Seat {
+struct alignas(bdsm::rt::kSharingGranule) Seat {
   std::atomic<std::uint32_t> turns{0};  ///< the turns it has been given; it waits for the next
   TurnPool* pool = nullptr;             ///< whose it is
   int number = 0;                       ///< the participant
   Stands stands = Stands::outside;      ///< where it is
   bool (*done)(const void*) = nullptr;  ///< waiting: whether it can go on, asked of `condition`
   const void* condition = nullptr;      ///< the job code's condition, on the participant's own stack
-  pm::rt::SwitchPoint at{};             ///< its last switch point, for the report
+  bdsm::rt::SwitchPoint at{};           ///< its last switch point, for the report
   std::uint64_t job = 0;                ///< the last job it took (its generation)
   std::uint64_t jobs = 0;               ///< the jobs it has taken
   std::uint64_t units = 0;              ///< the units it has run, over all jobs
@@ -263,7 +263,7 @@ struct alignas(pm::rt::kSharingGranule) Seat {
 /// The executor (the overview). One thread calls run(), begin_block(), end_block(), quiesce() and the
 /// destructor, and is participant 0. It has the turn whenever it is outside a job. The threads are made at
 /// construction and sleep while they have no turn.
-class TurnPool final : public pm::rt::Executor {
+class TurnPool final : public bdsm::rt::Executor {
  public:
   /// A pool of `participants` (1 to kMost, or the program ends) whose turns `order` hands out; it outlives
   /// the pool.
@@ -295,22 +295,23 @@ class TurnPool final : public pm::rt::Executor {
   TurnPool& operator=(const TurnPool&) = delete;
 
   // Executor's members (rt/executor.hpp documents each).
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return participants_; }
-  [[nodiscard]] pm::Status begin_block(std::uint64_t /*block_id*/,
-                                       int participants) noexcept PM_NONBLOCKING override {
-    const pm::Status s = gate_.begin(participants, participants_);
-    if (s == pm::Status::ok) in_block_ = participants;
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return participants_; }
+  [[nodiscard]] bdsm::Status begin_block(std::uint64_t /*block_id*/,
+                                         int participants) noexcept BDSM_NONBLOCKING override {
+    const bdsm::Status s = gate_.begin(participants, participants_);
+    if (s == bdsm::Status::ok) in_block_ = participants;
     return s;
   }
-  void end_block() noexcept PM_NONBLOCKING override {
+  void end_block() noexcept BDSM_NONBLOCKING override {
     if (running_) return;
     gate_.end();
     in_block_ = 1;
   }
-  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
-    const pm::Status s = gate_.admit(job, participants, participants_);
-    if (s != pm::Status::ok) return s;
-    if (running_ || generation_ == pm::rt::kMaxGeneration) return pm::Status::not_ready;
+  [[nodiscard]] bdsm::Status run(const bdsm::rt::Job& job,
+                                 int participants) noexcept BDSM_NONBLOCKING override {
+    const bdsm::Status s = gate_.admit(job, participants, participants_);
+    if (s != bdsm::Status::ok) return s;
+    if (running_ || generation_ == bdsm::rt::kMaxGeneration) return bdsm::Status::not_ready;
     job_ = job;
     cap_ = participants;
     ++generation_;
@@ -321,7 +322,7 @@ class TurnPool final : public pm::rt::Executor {
     enter(seat(0));
     running_ = false;
     stragglers_ += static_cast<std::uint64_t>(inside());
-    return pm::Status::ok;
+    return bdsm::Status::ok;
   }
   /// Whoever is still inside a job goes on until they have left it.
   void quiesce() noexcept override {
@@ -373,20 +374,20 @@ class TurnPool final : public pm::rt::Executor {
   // -- For the policy (TurnWait), on the participant that has the turn --------------------------------------
 
   /// `me` could go on at once: the turn may go to another first.
-  void offer(Seat& me, const pm::rt::SwitchPoint& at) noexcept {
+  void offer(Seat& me, const bdsm::rt::SwitchPoint& at) noexcept {
     me.stands = Stands::ready;
     me.at = at;
     pass(me, true);
   }
   /// `me` has claimed a unit and is about to run it: a straggler's, if run() has returned by then.
-  void unit(Seat& me, const pm::rt::SwitchPoint& at) noexcept {
+  void unit(Seat& me, const bdsm::rt::SwitchPoint& at) noexcept {
     ++me.units;
     offer(me, at);
     if (!running_ || me.job != generation_) ++straggler_units_;
   }
   /// `me` can go on only once done() holds: the turn goes round until it does.
   template <class Done>
-  void wait(Seat& me, const pm::rt::SwitchPoint& at, Done&& done) noexcept {
+  void wait(Seat& me, const bdsm::rt::SwitchPoint& at, Done&& done) noexcept {
     me.at = at;
     me.condition = &done;
     me.done = [](const void* c) {
@@ -442,16 +443,16 @@ class TurnPool final : public pm::rt::Executor {
   }
   /// The turn is s's: everything this thread wrote is there for it (release, acquire).
   static void give(Seat& s) noexcept {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     s.turns.fetch_add(1, std::memory_order_release);
     s.turns.notify_one();
   }
   /// Waits for a turn after the `before`th: a short look, then asleep.
   static void take(Seat& me, std::uint32_t before) noexcept {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     for (int i = 0; i < kLooks; ++i) {
       if (me.turns.load(std::memory_order_acquire) != before) return;
-      pm::rt::cpu_relax();
+      bdsm::rt::cpu_relax();
     }
     while (me.turns.load(std::memory_order_acquire) == before)
       me.turns.wait(before, std::memory_order_acquire);
@@ -462,7 +463,7 @@ class TurnPool final : public pm::rt::Executor {
     me.job = generation_;
     ++me.jobs;
     me.stands = Stands::ready;
-    job_.fn(pm::rt::JobCall{job_.ctx, &me, generation_, job_.fp_control, me.number, cap_, job_.kind});
+    job_.fn(bdsm::rt::JobCall{job_.ctx, &me, generation_, job_.fp_control, me.number, cap_, job_.kind});
     me.stands = Stands::outside;
   }
   /// A worker's thread: a job for each first turn it gets outside one; it leaves the job by handing the turn
@@ -482,7 +483,7 @@ class TurnPool final : public pm::rt::Executor {
   /// that the watchdog (watchdog.hpp) ends a hang with. There is no way back from here: the job code has
   /// none.
   [[noreturn]] void stop(const char* why) const noexcept {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     std::fprintf(stderr, "turns: %s\n", why);
     dump(stderr);
     std::fflush(nullptr);  // the test's own report so far too
@@ -496,9 +497,9 @@ class TurnPool final : public pm::rt::Executor {
   std::unique_ptr<Order> own_;                               ///< order_, if it is the pool's own
   std::array<Seat, kMost> seats_{};                          ///< the participants, 0 the caller
   std::vector<std::thread> threads_;                         ///< the workers
-  pm::rt::BlockGate gate_;                                   ///< the executor contract's refusals
+  bdsm::rt::BlockGate gate_;                                 ///< the executor contract's refusals
   // The last published job, and what the workers may do with it: written and read by whoever has the turn.
-  pm::rt::Job job_{};                            ///< it
+  bdsm::rt::Job job_{};                          ///< it
   int cap_ = 1;                                  ///< its participants at most
   int in_block_ = 1;                             ///< the open block's
   std::uint32_t absent_ = 0;                     ///< the workers that stay away from it, a bit each
@@ -511,7 +512,7 @@ class TurnPool final : public pm::rt::Executor {
   std::uint64_t trace_ = 0xCBF29CE484222325ULL;  ///< trace() (FNV-1a over the turns)
 };
 
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 
 // ===========================================================================================================
 // The wait policy
@@ -526,33 +527,34 @@ class TurnWait {
   /// `wait_ctx` is the participant's Seat (TurnPool::enter).
   explicit TurnWait(void* wait_ctx) noexcept : me_(static_cast<Seat*>(wait_ctx)) {}
   // The pool's escape again, for these bodies alone.
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The turn may go to another before the claim, which is then made.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept
+      BDSM_NONBLOCKING {
     me_->pool->offer(*me_, at);
-    return pm::rt::ClaimAdvice::claim;
+    return bdsm::rt::ClaimAdvice::claim;
   }
   /// The turn may go to another before a claimed unit runs; not after it, since the next switch point is the
   /// next claim or wait.
-  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
-    if (at.what == pm::rt::Switch::unit_begin) me_->pool->unit(*me_, at);
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
+    if (at.what == bdsm::rt::Switch::unit_begin) me_->pool->unit(*me_, at);
   }
   /// The turn goes round until done() holds.
   template <class Done>
-  void wait_for(const pm::rt::SwitchPoint& at, Done&& done,
-                pm::rt::Progress& /*progress*/) noexcept PM_NONBLOCKING {
+  void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done,
+                bdsm::rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING {
     me_->pool->wait(*me_, at, done);
   }
   /// The turn may go to another behind a store that somebody may wait for. (Nobody needs a wake: who waits is
   /// asked again at every switch point.)
-  void signal(pm::rt::Progress& /*progress*/) noexcept PM_NONBLOCKING { me_->pool->offer(*me_, me_->at); }
-  PM_POOLS_ESCAPE_END
+  void signal(bdsm::rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING { me_->pool->offer(*me_, me_->at); }
+  BDSM_POOLS_ESCAPE_END
   /// Nothing: no loop of the job code waits by itself.
   void relax() noexcept {}
 
  private:
   Seat* me_;  ///< the participant
 };
-static_assert(pm::rt::WaitPolicy<TurnWait>);
+static_assert(bdsm::rt::WaitPolicy<TurnWait>);
 
-}  // namespace pmtest::turns
+}  // namespace bdsmtest::turns

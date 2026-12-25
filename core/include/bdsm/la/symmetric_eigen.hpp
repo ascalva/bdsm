@@ -48,9 +48,9 @@
 #include <cmath>
 #include <limits>
 
-#include "pm/fp.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm::la {
+namespace bdsm::la {
 
 /// Every eigenvalue and eigenvector of the symmetric n x n matrix a (row-major; the lower triangle and the
 /// diagonal are read). On return d (n entries) holds the eigenvalues, ascending, and row k of a the unit
@@ -201,4 +201,4 @@ namespace pm::la {
   return true;
 }
 
-}  // namespace pm::la
+}  // namespace bdsm::la

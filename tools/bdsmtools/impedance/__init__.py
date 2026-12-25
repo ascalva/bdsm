@@ -22,5 +22,5 @@ bore's shape and to put it into a form the core can run:
 Every pair of poles is then a mode, so the core can load the bore as it loads any vibrating body,
 through a port that gives pressure for flow.
 
-Neighbors: pmtools.fem, the same task for solid bodies.
+Neighbors: bdsmtools.fem, the same task for solid bodies.
 """

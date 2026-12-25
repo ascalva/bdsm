@@ -4,7 +4,7 @@
 The preceding chapters looked at the engine from the inside. In this one we use it. We build it and run
 its tests, render a scene to a sound file, drive the core from Python, measure what comes out, and load
 the plugin into a plugin host. The chapter is written as a manual, and its commands can be typed as they
-stand at the root of a copy of the repository~\cite{pmengine}.
+stand at the root of a copy of the repository~\cite{bdsm}.
 
 How far do the tools take us today? All of them exist and are tested, but the instrument for which they
 are made, the piano, has not been assembled yet. At the time of writing the renderer and the
@@ -19,8 +19,8 @@ further ahead.
 \label{sec:use-today}
 
 The core is a library, and we never meet it directly. It is reached through one of four \emph{front
-ends}. The offline renderer \code{pmrender} turns a scene file into a sound file, the module
-\code{pmcore} opens the core to Python, and PM Piano is a plugin for music software. The fourth is a
+ends}. The offline renderer \code{bdsmrender} turns a scene file into a sound file, the module
+\code{bdsmcore} opens the core to Python, and BDSM Piano is a plugin for music software. The fourth is a
 build for the Cortex-M7, a small embedded processor, which at present only shows that the core can be
 compiled for it. Table~\ref{tab:use-today} gives the state of each, together with that of the analysis
 tools.
@@ -34,13 +34,13 @@ tools.
 \toprule
 Front end & What it does today & Status \\
 \midrule
-\texttt{pmrender} & renders a silence scene or a \texttt{string\_key} scene (one key on the M2 lumped
+\texttt{bdsmrender} & renders a silence scene or a \texttt{string\_key} scene (one key on the M2 lumped
 board) to WAV, with telemetry and a spectrogram; validates piano scenes and refuses to render them
 & \built; the piano \designed{} (steps A5, A7) \\
-\texttt{pmcore} & Python bindings of single keys (one board segment, or the board stand-in with its
+\texttt{bdsmcore} & Python bindings of single keys (one board segment, or the board stand-in with its
 bridge, FDN and mics), their specs, the board stand-in's generator, the case noise & \built \\
 analysis tools & the feature extractors every audio claim uses; T9's helpers; spectrograms & \built \\
-PM Piano & a VST3, AU and Standalone plugin with stable parameters and state, over
+BDSM Piano & a VST3, AU and Standalone plugin with stable parameters and state, over
 \texttt{StubPiano}, a quiet sine per key that checks the routing & \built; on the piano \designed{}
 (step A9) \\
 Cortex-M7 build & the core cross-compiled for a Cortex-M7, with a size report and a symbol check
@@ -77,7 +77,7 @@ JUCE, which the \code{plugins} job in \file{.github/workflows/ci.yml} installs b
 
 The third-party code in C++ does not have to be installed. CMake downloads it and compares it with a
 recorded SHA-256. It consists of Catch2 3.16.1 for the tests, Google Benchmark 1.10.0 for the benchmarks
-and, for the plugins only, JUCE 9.0.6. The Python package, whose name is \code{pm-engine}, depends on
+and, for the plugins only, JUCE 9.0.6. The Python package, whose name is \code{bdsm}, depends on
 numpy, scipy, pyloudnorm and matplotlib, and its development group adds pytest, ruff, jsonschema and a
 pinned version of clang-format; \code{uv} installs them all.
 
@@ -87,8 +87,8 @@ together with their source.
 
 \begin{inthecode}
 The version of macOS is set by \code{CMAKE_OSX_DEPLOYMENT_TARGET} in \file{CMakeLists.txt} and repeated
-in \file{pyproject.toml}, so that the wheel of \code{pmcore} is tagged \texttt{macosx\_11\_0\_arm64}.
-The versions and digests of the third-party code are in \file{cmake/PmDependencies.cmake}, the
+in \file{pyproject.toml}, so that the wheel of \code{bdsmcore} is tagged \texttt{macosx\_11\_0\_arm64}.
+The versions and digests of the third-party code are in \file{cmake/BdsmDependencies.cmake}, the
 requirements of the Python package in \file{pyproject.toml}, and the license, AGPL-3.0-or-later, in
 \file{LICENSE}.
 \end{inthecode}
@@ -105,7 +105,7 @@ uv sync && uv run pytest
 \end{lstlisting}
 The first line configures and builds the tree for development, \file{build/dev}. The second runs the
 suite of the C++ core. The third sets up the Python environment, in the course of which the extension
-module \code{pmcore} is compiled, and runs the suite of the Python tools. Whoever changes the code
+module \code{bdsmcore} is compiled, and runs the suite of the Python tools. Whoever changes the code
 should run both suites before every commit, as the project's own rules require. As a guide to what to
 expect, the C++ suite had 693 tests at the time of writing, of which 692 passed and 1 was skipped by
 design, and it took about 140~s on an M2 Pro. Of the Python tests 659 passed and 2 were skipped.
@@ -129,13 +129,13 @@ Preset & Build type & What it is for \\
 \midrule
 dev & RelWithDebInfo & tests and benchmarks; the everyday build \\
 release & Release (-O3) & tests and benchmarks; benchmark numbers; CI's macOS job \\
-float & RelWithDebInfo & the float configuration (\texttt{PM\_FLOAT}): float in the audio path,
+float & RelWithDebInfo & the float configuration (\texttt{BDSM\_FLOAT}): float in the audio path,
 kept compiling and tested; double is the default \\
 asan & Debug & AddressSanitizer and UndefinedBehaviorSanitizer; T4 at 300 scenes \\
 rtsan & RelWithDebInfo & RealtimeSanitizer; upstream clang 20 or newer (set \texttt{CXX}) \\
 tsan & RelWithDebInfo & ThreadSanitizer, the \texttt{tsan} label only; built with upstream
 clang by the scripts \\
-plugins & RelWithDebInfo & PM Piano (VST3, AU, Standalone) and the plugin-layer tests; fetches
+plugins & RelWithDebInfo & BDSM Piano (VST3, AU, Standalone) and the plugin-layer tests; fetches
 JUCE \\
 plugins-rtsan & RelWithDebInfo & the plugin-layer tests under RealtimeSanitizer, no plugin
 binaries; upstream clang 20 or newer for C and C++ \\
@@ -162,15 +162,15 @@ program runs, so the same kernels run wherever the program does.
 \toprule
 Option & Default & What it does \\
 \midrule
-\texttt{PM\_BUILD\_TESTS}, \texttt{PM\_BUILD\_BENCH} & on & builds the tests and the benchmarks \\
-\texttt{PM\_BUILD\_PYTHON} & off & builds the Python module; the Python build turns it on \\
-\texttt{PM\_BUILD\_PLUGINS} & off & builds the plugins \\
-\texttt{PM\_FLOAT} & off & puts the audio path in single precision; by default it is double \\
-\texttt{PM\_EMBEDDED} & off & builds for the Cortex-M7 \\
-\texttt{PM\_WERROR} & off & treats warnings as errors; most of CI's build jobs turn it on \\
-\texttt{PM\_SANITIZE} & empty & selects sanitizers: \texttt{address;undefined}, \texttt{realtime} or
+\texttt{BDSM\_BUILD\_TESTS}, \texttt{BDSM\_BUILD\_BENCH} & on & builds the tests and the benchmarks \\
+\texttt{BDSM\_BUILD\_PYTHON} & off & builds the Python module; the Python build turns it on \\
+\texttt{BDSM\_BUILD\_PLUGINS} & off & builds the plugins \\
+\texttt{BDSM\_FLOAT} & off & puts the audio path in single precision; by default it is double \\
+\texttt{BDSM\_EMBEDDED} & off & builds for the Cortex-M7 \\
+\texttt{BDSM\_WERROR} & off & treats warnings as errors; most of CI's build jobs turn it on \\
+\texttt{BDSM\_SANITIZE} & empty & selects sanitizers: \texttt{address;undefined}, \texttt{realtime} or
 \texttt{thread} \\
-\texttt{PM\_SIMD\_LEVEL} & \texttt{native} & \texttt{native} (NEON on arm64, SSE2 on x86-64),
+\texttt{BDSM\_SIMD\_LEVEL} & \texttt{native} & \texttt{native} (NEON on arm64, SSE2 on x86-64),
 \texttt{scalar} (the reference backend) or \texttt{avx2} \\
 \bottomrule
 \end{tabularx}
@@ -181,13 +181,13 @@ variables \code{FETCHCONTENT_SOURCE_DIR_CATCH2}, \code{FETCHCONTENT_SOURCE_DIR_B
 \code{FETCHCONTENT_SOURCE_DIR_JUCE} tell CMake where they are. It then uses them without downloading
 anything, but also without checking their digests.
 
-The long tests take their sizes from environment variables. \code{PM_FUZZ_SCENES} sets the number of
-random scenes in test T4, which is 1000 by default. The variables \code{PM_T21_SIZE},
-\code{PM_T21_SEEDS} and \code{PM_T21_MAX_P} set the size of T21's comparison within one build
-(Section~\ref{sec:prv-lega}), and \code{PM_T21_SCENE} restricts it to one scene when a failure has to be
+The long tests take their sizes from environment variables. \code{BDSM_FUZZ_SCENES} sets the number of
+random scenes in test T4, which is 1000 by default. The variables \code{BDSM_T21_SIZE},
+\code{BDSM_T21_SEEDS} and \code{BDSM_T21_MAX_P} set the size of T21's comparison within one build
+(Section~\ref{sec:prv-lega}), and \code{BDSM_T21_SCENE} restricts it to one scene when a failure has to be
 localized; a value that cannot be parsed is reported as an error and never replaced silently.
-\code{PM_P3_MAX_P} limits the number of participants in the tests of the job protocol and of the pools,
-by default to 4 under ThreadSanitizer and to 8 elsewhere, and \code{PM_P3_WATCHDOG_S} sets the time
+\code{BDSM_P3_MAX_P} limits the number of participants in the tests of the job protocol and of the pools,
+by default to 4 under ThreadSanitizer and to 8 elsewhere, and \code{BDSM_P3_WATCHDOG_S} sets the time
 after which a hanging threaded test is ended. A group of tests can be selected by its ctest label. The
 labels are \code{tsan} for the threaded tests, \code{fuzz} and \code{fuzz-full} for the random ones, and
 \code{timing-dependent}, \code{level0}, \code{bench} and \code{plugin}.
@@ -196,23 +196,23 @@ labels are \code{tsan} for the threaded tests, \code{fuzz} and \code{fuzz-full} 
 \section{Offline rendering}
 \label{sec:use-render}
 
-The quickest way to hear the engine is to let it render a sound file. The program \code{pmrender} reads
+The quickest way to hear the engine is to let it render a sound file. The program \code{bdsmrender} reads
 a scene file, which describes an instrument and what is played on it, and if desired a MIDI file with
 further notes. It writes a WAV file and, on request, a spectrogram and the \emph{telemetry} of the
 render, a record of internal quantities such as the force of a contact (Figure~\ref{fig:use-render}). In
 the repository it is run through \code{uv}, and its general form is
 \begin{lstlisting}[language=bash]
-uv run pmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
+uv run bdsmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
 \end{lstlisting}
 The folder \file{artifacts/} is the usual place for the output. Two examples work at the time of writing.
 The first renders a single C4 and stores its telemetry beside the sound:
 \begin{lstlisting}[language=bash]
-uv run pmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry artifacts/c4.npz
+uv run bdsmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry artifacts/c4.npz
 \end{lstlisting}
 The second takes a MIDI file of our own, here called \file{notes.mid}, and plays its C4s on the same key
 in the high-quality mode:
 \begin{lstlisting}[language=bash]
-uv run pmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/c4_midi.wav --hq
+uv run bdsmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/c4_midi.wav --hq
 \end{lstlisting}
 
 \begin{figure}[ht]
@@ -228,7 +228,7 @@ uv run pmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/
 \node[box] (read) at (3.5, -1.9) {\texttt{read\_midi}:\\ notes, control changes, tempo map};
 \node[box] (events) at (7.0, -0.95) {\texttt{scene\_events}:\\ one list in time order};
 \node[box] (render) at (10.5, -0.95) {\texttt{engine.render}:\\ a renderer per assembly type};
-\node[box] (core) at (10.5, -3.4) {a \texttt{pmcore} key, then the C++ core};
+\node[box] (core) at (10.5, -3.4) {a \texttt{bdsmcore} key, then the C++ core};
 \node[box] (checks) at (7.0, -3.4) {audio and telemetry at the internal rate; not finite: exit 1;
   \texttt{-{}-hq}: decimated};
 \node[io] (out) at (7.0, -5.9) {WAV, telemetry \texttt{.npz}, spectrogram image};
@@ -243,8 +243,8 @@ uv run pmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/
 \draw[arr] (checks) -- (out);
 \draw[arr] (out) -- (meas);
 \end{tikzpicture}
-\caption{The render path. \texttt{pmrender} validates the scene, merges its events with the MIDI
-file's, hands them to the renderer of the scene's assembly, which drives a \texttt{pmcore} key, and
+\caption{The render path. \texttt{bdsmrender} validates the scene, merges its events with the MIDI
+file's, hands them to the renderer of the scene's assembly, which drives a \texttt{bdsmcore} key, and
 writes the outputs only once all of them are ready.}
 \label{fig:use-render}
 \end{figure}
@@ -260,7 +260,7 @@ notes that the scene does not play.
 \begin{table}[ht]
 \centering
 \small
-\caption{The options of \texttt{pmrender}.}
+\caption{The options of \texttt{bdsmrender}.}
 \label{tab:use-cli}
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}X@{}}
 \toprule
@@ -283,7 +283,7 @@ Option & Meaning \\
 A render either succeeds as a whole or leaves the disk as it was. Each output is first written to a new
 temporary file beside its destination, and the files are renamed into place only when all of them are
 complete. If a symbolic link is named as an output it is followed, and \texttt{-{}-out /dev/null} serves
-when only the telemetry or the spectrogram is wanted. On success \code{pmrender} prints one line with
+when only the telemetry or the spectrogram is wanted. On success \code{bdsmrender} prints one line with
 the length, the number of channels, the sample rate and the peak in dBFS, and its exit status is 0.
 Status 2 stands for an error in its use: a wrong argument, an output that cannot be written, a scene or
 MIDI file that cannot be read or is not valid, or a value in the scene that the engine rejects, in which
@@ -306,7 +306,7 @@ energy of the key. For the run as a whole it holds the number of Newton failures
 \subsection{The structure of the renderer}
 \label{sec:use-render-modules}
 
-Within \code{pmrender}, the work of rendering is done by a function that is chosen according to the type
+Within \code{bdsmrender}, the work of rendering is done by a function that is chosen according to the type
 of the assembly. There are two of them at present, one for silence and one for a single key, and a scene
 with a piano is refused. The choice is made by the function \code{render} in \file{engine.py}, given here
 in full:
@@ -317,7 +317,7 @@ def render(
     kind = scene["assembly"]["type"]
     if kind == "piano" and kind not in RENDERERS:
         raise SceneError(
-            "$.assembly.type: pmrender cannot render a piano yet: the engine's piano and its "
+            "$.assembly.type: bdsmrender cannot render a piano yet: the engine's piano and its "
             "bindings come with ADR-0002 steps A5 and A7"
         )
     try:
@@ -339,8 +339,8 @@ Having neither dampers nor pedals, it ignores note-offs and control changes, and
 output to every channel.
 
 \begin{inthecode}
-The renderer is the package \file{tools/pmtools/render/}, installed by \file{pyproject.toml} as the
-console script \texttt{pmrender = "pmtools.render.cli:main"}. Its module \file{cli.py} holds the command
+The renderer is the package \file{tools/bdsmtools/render/}, installed by \file{pyproject.toml} as the
+console script \texttt{bdsmrender = "bdsmtools.render.cli:main"}. Its module \file{cli.py} holds the command
 line, the rules for the length, the reports on late and unplayed events and the atomic writing of the
 outputs. \file{scene.py} loads and validates scenes, and its function \code{scene_events} merges the
 events of a scene with those of a MIDI file in the order of their times. Events at the same time keep
@@ -349,9 +349,9 @@ a sample in the order in which they were pushed. \file{piano_scene.py} contains 
 defaults of the piano, \file{midi.py} the reader and writer of MIDI files, and \file{wav.py} a small
 reader and writer of WAV files (IEEE float32 and PCM of 16 and 24 bits), written because the \code{wave}
 module of the standard library cannot write floating-point samples and the design document names no
-library for audio files. \file{engine.py} is the bridge to \code{pmcore}. Its table \code{RENDERERS} has
+library for audio files. \file{engine.py} is the bridge to \code{bdsmcore}. Its table \code{RENDERERS} has
 the two entries \texttt{silence} and \texttt{string\_key}, the defaults of a key come from
-\code{pmcore.default_piano_key}, and \code{decimate_by_two} is the filter of the high-quality mode, made
+\code{bdsmcore.default_piano_key}, and \code{decimate_by_two} is the filter of the high-quality mode, made
 with \code{scipy.signal.firwin} and applied with \code{filtfilt}. In the \texttt{.npz} file the arrays
 of the telemetry are called \code{force}, \code{compression}, \code{hammer_velocity}, \code{iterations},
 \code{board_velocity}, \code{bridge_force}, \code{pickup} and \code{energy}, and the values for the
@@ -370,7 +370,7 @@ common with them. The file \file{scenes/string_key_c4.json}, which describes a s
 a few lines:
 \begin{lstlisting}[language={}]
 {
-  "schema": "pm-scene/1",
+  "schema": "bdsm-scene/1",
   "name": "string_key_c4",
   "description": "M2: C4, single string (two polarizations) with hammer on one bridge segment of the lumped board, struck at MIDI velocity 100.",
   "assembly": { "type": "string_key", "note": 60, "unison": 1 },
@@ -379,10 +379,10 @@ a few lines:
 }
 \end{lstlisting}
 
-The first entry names the version of the format. Version \texttt{pm-scene/1}, used here, offers silence
+The first entry names the version of the format. Version \texttt{bdsm-scene/1}, used here, offers silence
 and the single key as assemblies and three kinds of events, namely note-on, note-off and strike. This
 version is frozen, and a scene written in it validates and renders as it always has. Version
-\texttt{pm-scene/2} adds the piano as an assembly, \texttt{control} events for MIDI control changes (the
+\texttt{bdsm-scene/2} adds the piano as an assembly, \texttt{control} events for MIDI control changes (the
 pedals, the prefix CC88 for velocities of high resolution~\cite{ca031}, CC120 to CC127, and any other
 controller), and a \texttt{channel} on events. Table~\ref{tab:use-scene} gives the fields of a scene
 with a single key.
@@ -406,7 +406,7 @@ scene, and the assembly with its parameters \\
 \texttt{note} & the MIDI note, 21 to 108 \\
 \texttt{unison} & the number of strings, 1 to 3; 1 by default \\
 \texttt{precision} & \texttt{float} or \texttt{double}; by default the type of the audio path in
-\texttt{pmcore} \\
+\texttt{bdsmcore} \\
 \texttt{output\_gain} & the gain of the output \\
 \texttt{substeps} & the number of sub-steps per sample for the hammer, the strings and their contacts \\
 \texttt{string}, \texttt{hammer}, \texttt{board} & overrides of single values in the specification of the
@@ -422,11 +422,11 @@ least 1 may be given \\
 \end{tabularx}
 \end{table}
 
-An override has to name a field that exists in the corresponding specification of \code{pmcore}, with a
+An override has to name a field that exists in the corresponding specification of \code{bdsmcore}, with a
 value of the right type. Otherwise the render stops with exit status 2, and the message gives the path
 of the field.
 
-A scene can already describe a whole piano, and \code{pmrender} validates the description, although it
+A scene can already describe a whole piano, and \code{bdsmrender} validates the description, although it
 cannot yet render it. \designed{} Every block of the description is optional. One block concerns the
 keys. It takes their unisons from the piano's table or sets them to 1 to 3 strings, and it can override
 values of the strings and hammers, for all notes or for single ones. The other blocks concern the touch,
@@ -438,7 +438,7 @@ defaults are those of the C++ specifications. From this table follow the validat
 fragment that the JSON Schema has to contain, and a function that fills in every default and checks the
 constraints between fields that a JSON Schema cannot express. The scene \file{scenes/piano.json}
 describes a placeholder grand with every default. Until the piano has been built and bound to Python,
-\code{pmrender} validates it and exits with status 2.
+\code{bdsmrender} validates it and exits with status 2.
 
 Before anything is rendered, a scene is validated. The JSON is parsed strictly, so that \texttt{NaN},
 \texttt{Infinity} and numbers too large for a \code{double} are refused. The scene is then checked
@@ -450,13 +450,13 @@ The folder \file{scenes/} holds the scenes of the repository. Four of them are \
 namely one second of stereo silence and the keys A0, C4 and C7, each struck at velocity 100 after 10~ms
 and rendered for 6, 4 and 2.5~s. The command
 \begin{lstlisting}[language=bash]
-uv run python -m pmtools.render.reference --out artifacts/reference
+uv run python -m bdsmtools.render.reference --out artifacts/reference
 \end{lstlisting}
 renders these four, as the Python job of CI does on every run before it uploads the results. The other
 two are a C4 without a strike of its own, for renders with \texttt{-{}-midi}, and the placeholder grand.
 
 \begin{inthecode}
-Scenes are loaded by \code{load_scene}. The schema, \file{tools/pmtools/render/scene.schema.json}, is
+Scenes are loaded by \code{load_scene}. The schema, \file{tools/bdsmtools/render/scene.schema.json}, is
 written in the draft 2020-12 of JSON Schema, and the validation by hand is \code{validate_scene_basic}.
 A copy of the schema for people and editors is kept in \file{scenes/schema/scene.schema.json};
 \file{tests/python/test_scene.py} checks that the two files are identical and runs both validators on
@@ -496,23 +496,23 @@ the committed copies byte for byte.
 
 \begin{inthecode}
 The reader is \file{midi.py}, the model of the keyboard \file{keyboard.py} and the generator of the two
-files \file{t19.py}, all in \file{tools/pmtools/render/}. The committed copies are in
+files \file{t19.py}, all in \file{tools/bdsmtools/render/}. The committed copies are in
 \file{tests/python/data/}.
 \end{inthecode}
 
 % ===================================================================================================
 \section{The Python bindings}
-\label{sec:use-pmcore}
+\label{sec:use-bdsmcore}
 
-The module \code{pmcore} makes parts of the core available to Python. It is compiled when \texttt{uv
-sync} installs the Python package. Table~\ref{tab:use-pmcore} lists what it offers, which is single keys
+The module \code{bdsmcore} makes parts of the core available to Python. It is compiled when \texttt{uv
+sync} installs the Python package. Table~\ref{tab:use-bdsmcore} lists what it offers, which is single keys
 and the specifications they are built from, the stand-in for the soundboard, and the noise of the case.
 
 \begin{table}[ht]
 \centering
 \small
-\caption{What \texttt{pmcore} exposes.}
-\label{tab:use-pmcore}
+\caption{What \texttt{bdsmcore} exposes.}
+\label{tab:use-bdsmcore}
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}X@{}}
 \toprule
 Names & What they are \\
@@ -542,7 +542,7 @@ impacts, heard by the stand-in's two mics (step I7) \\
 
 Every build of the module contains the keys in both precisions, as \code{StringKeyF} and
 \code{StringKeyD}. The plain name \code{StringKey} stands for the type of the audio path, which is
-double unless the module was built with \code{PM_FLOAT}, and \code{pmcore.sample_type()} tells which it
+double unless the module was built with \code{BDSM_FLOAT}, and \code{bdsmcore.sample_type()} tells which it
 is. A key that is built from an invalid specification raises a \code{ValueError} that names the first
 field out of range, and \code{strike} returns \code{False} and changes nothing when the speed lies
 outside $(0, 100]$~m/s. The call \code{render(n)} releases Python's global interpreter lock and takes a
@@ -550,9 +550,9 @@ mutex that belongs to the key. Calls on one key are thus carried out one after a
 keys can be rendered by parallel threads.
 
 \begin{inthecode}
-The bindings are written with pybind11, in \file{bindings/python/pmcore.cpp} and \file{case_noise.cpp},
+The bindings are written with pybind11, in \file{bindings/python/bdsmcore.cpp} and \file{case_noise.cpp},
 and are built in Release by scikit-build-core, under \file{build/python/}. The Python jobs of CI check
-\code{pmcore.sample_type()}, and \file{tests/python/test_pmcore_bindings.py} checks the behavior
+\code{bdsmcore.sample_type()}, and \file{tests/python/test_bdsmcore_bindings.py} checks the behavior
 described here: copies of specifications, the validation of inputs, the results of strikes, and the lock
 of each key.
 \end{inthecode}
@@ -568,7 +568,7 @@ render, for the tests as well as for the review of a milestone.
 \begin{table}[ht]
 \centering
 \small
-\caption{The feature extractors (\texttt{tools/pmtools/analysis/features.py}).}
+\caption{The feature extractors (\texttt{tools/bdsmtools/analysis/features.py}).}
 \label{tab:use-features}
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}X@{}}
 \toprule
@@ -606,11 +606,11 @@ computes the bores of wind instruments with transfer matrices and vector fitting
 have not been written. \planned{}
 
 \begin{inthecode}
-The functions of Table~\ref{tab:use-features} are in \file{tools/pmtools/analysis/features.py}. Beside
+The functions of Table~\ref{tab:use-features} are in \file{tools/bdsmtools/analysis/features.py}. Beside
 it are \file{t9.py}, \file{plots.py} with \code{save_spectrogram}, and \file{substep_table.py}, which
-writes \file{core/src/substep_table_data.cpp}. The scripts of the render package, in
-\file{tools/pmtools/render/}, are \file{ladders.py}, \file{case_demo.py}, whose file of numbers is in
-JSON, and \file{reference.py}. In \file{tools/pmtools/fem/}, \file{board_standin.py} is the reference
+writes \file{core/src/assemblies/data/substep_table_data.cpp}. The scripts of the render package, in
+\file{tools/bdsmtools/render/}, are \file{ladders.py}, \file{case_demo.py}, whose file of numbers is in
+JSON, and \file{reference.py}. In \file{tools/bdsmtools/fem/}, \file{board_standin.py} is the reference
 checked by \file{test_board_standin.py}, and \file{standin_tables.py} recomputes the tables of ADR-0002.
 The packages \file{calibrate/} (tracking partials and fitting them to recordings) and \file{impedance/}
 (bores) contain no more than the note ``Not implemented yet''; \file{fem/} is to use the library
@@ -621,7 +621,7 @@ scikit-fem.
 \section{The plugin}
 \label{sec:use-plugin}
 
-PM Piano is the first of four plugins that the design provides for. It is built with JUCE 9.0.6 as a
+BDSM Piano is the first of four plugins that the design provides for. It is built with JUCE 9.0.6 as a
 VST3, on macOS as an Audio Unit (AU) as well, and as a standalone application, and it uses JUCE's
 generic editor for its interface. It has a stereo output, a MIDI input and an optional stereo sidechain
 input, which is disabled by default. The engine inside it is at present a stub, \code{StubPiano},
@@ -632,10 +632,10 @@ strictness 8:
 \begin{lstlisting}[language=bash]
 cmake --preset plugins && cmake --build --preset plugins
 ctest --preset plugins          # the plugin-layer tests (tests/plugin)
-scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3"
+scripts/pluginval.sh "build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3"
 \end{lstlisting}
 The finished bundles remain in the build tree \file{build/plugins/}, in the folders \file{VST3/},
-\file{AU/} and \file{Standalone/} of \file{plugin/piano/PmPiano_artefacts/RelWithDebInfo/}. The build
+\file{AU/} and \file{Standalone/} of \file{plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/}. The build
 never copies a plugin into a folder of the system. To try one in a plugin host, we add its folder to the
 search paths of that program. Audio Units are a special case, because pluginval and auval
 find them only through the system's registry of components. On a local machine, therefore, only the VST3
@@ -645,14 +645,14 @@ JUCE is downloaded only for the two presets that build the plugins and their tes
 build is configured. A copy of JUCE that happens to be installed on the system is never used in its place.
 
 All four plugins are to share one template, so that each of them keeps a stable list of parameters for
-automation. The other three, PM Kit, PM Winds and PM Resonator FX, are still to come. \planned{} One
+automation. The other three, BDSM Kit, BDSM Winds and BDSM Resonator FX, are still to come. \planned{} One
 half of the template is written in CMake. It determines the formats and the configuration of JUCE, which
 leaves out WebKit, curl and VST2, applies the project's warnings to the project's own sources only, and
 in a sanitized build compiles the shared code and the tests without the plugin binaries. The other half
 is written in C++. It consists of a processor that drives the core through the interface of
 \code{Engine} (Chapter~\ref{chap:engine}) and of a class template that adds the engine of a particular
-plugin. What remains for PM Piano itself is a CMake file and two small C++ files, in which one line,
-\texttt{using PianoEngine = pm::engine::StubPiano;}, names the engine. When the piano takes the place of
+plugin. What remains for BDSM Piano itself is a CMake file and two small C++ files, in which one line,
+\texttt{using PianoEngine = bdsm::engine::StubPiano;}, names the engine. When the piano takes the place of
 the stub, this is the line that will change. The names of the plugin, its AU codes and its bundle
 identifier are placeholders and become permanent with the first release.
 
@@ -664,7 +664,7 @@ the controls for the dampers, the pedals, the case and the sidechain. Another 6 
 
 The state that a plugin host saves with its session is a JSON object with four members.
 \begin{itemize}
-  \item \texttt{schema} is the version of the format, at present \texttt{pm-piano-state/1}. An older state
+  \item \texttt{schema} is the version of the format, at present \texttt{bdsm-piano-state/1}. An older state
     passes through the plugin's migrations, one step for each version, and is refused if no migration
     reaches it.
   \item \texttt{scene} names the built-in scene, \texttt{builtin:grand-placeholder/1}.
@@ -677,14 +677,14 @@ nothing. A state that cannot be parsed changes nothing either. Since loading onl
 plugin host may load and save states from any thread while the audio is running.
 
 \begin{inthecode}
-JUCE is fetched by \code{pm_fetch_juce()} in \file{cmake/PmDependencies.cmake}. The declarations of the
+JUCE is fetched by \code{bdsm_fetch_juce()} in \file{cmake/BdsmDependencies.cmake}. The declarations of the
 dependencies never call \code{find_package}, and JUCE's extras and examples are turned off, as is its
-own step that copies plugins after a build. Only the plugins presets set \code{PM_BUILD_PLUGINS}, and
+own step that copies plugins after a build. Only the plugins presets set \code{BDSM_BUILD_PLUGINS}, and
 only \file{plugin/} and \file{tests/plugin/} link to JUCE. The CMake half of the template is
-\code{pm_add_plugin()} in \file{cmake/PmPlugin.cmake}. Its C++ half is in \file{plugin/common/}, with
-\code{EngineProcessor}, a \code{juce::AudioProcessor}, and \code{Processor<EngineT>}. The files of PM
+\code{bdsm_add_plugin()} in \file{cmake/BdsmPlugin.cmake}. Its C++ half is in \file{plugin/common/}, with
+\code{EngineProcessor}, a \code{juce::AudioProcessor}, and \code{Processor<EngineT>}. The files of BDSM
 Piano are in \file{plugin/piano/}, and its placeholders are in \file{plugin/identity.cmake}. The table
-of parameters is \file{core/include/pm/engine/piano_params.hpp}, whose first entries are
+of parameters is \file{core/include/bdsm/engine/piano_params.hpp}, whose first entries are
 \texttt{output\_gain\_db} and \texttt{touch\_gamma}; the version of an entry becomes the version hint of
 its JUCE parameter.
 \end{inthecode}
@@ -711,7 +711,7 @@ The last three steps read as follows in \file{plugin/common/engine_processor.cpp
   int start = 0;
   for (const juce::MidiMessageMetadata m : midi) {
     const int pos = std::clamp(m.samplePosition, 0, n);
-    if (engine_.queued_events() >= pm::engine::Engine::kMaxEventsPerBlock) {
+    if (engine_.queued_events() >= bdsm::engine::Engine::kMaxEventsPerBlock) {
       render(io, start, pos);
       start = pos;
     }
@@ -762,7 +762,7 @@ precision and rounds each output sample once.
     label={[font=\small]above:core: \texttt{Engine::process()}}] {};
 \end{scope}
 \end{tikzpicture}
-\caption{PM Piano's audio callback. The plugin layer only translates: parameters and MIDI become
+\caption{BDSM Piano's audio callback. The plugin layer only translates: parameters and MIDI become
 events in the engine's queue, and the core's \texttt{Engine::process()} renders and limits the
 block.}
 \label{fig:use-callback}
@@ -782,21 +782,21 @@ inside a nonblocking callback under RealtimeSanitizer, where a canary has to be 
 (Section~\ref{sec:prv-sanitizers}).
 
 \begin{inthecode}
-Flush-to-zero is set by \code{pm::DenormalGuard}. The facade is declared in
-\file{core/include/pm/engine/engine.hpp} and implemented in \file{core/src/engine.cpp}; the 32 samples
+Flush-to-zero is set by \code{bdsm::DenormalGuard}. The facade is declared in
+\file{core/include/bdsm/engine/engine.hpp} and implemented in \file{core/src/engine/engine.cpp}; the 32 samples
 between two ticks are its constant \code{kControlPeriod}. The stub is
-\file{core/include/pm/engine/stub_piano.hpp}.
+\file{core/include/bdsm/engine/stub_piano.hpp}.
 \end{inthecode}
 
 \begin{howchecked}
-The contract of the plugin is fixed by tests in \file{tests/plugin/test_plugin.cpp}, among them ``PM
-Piano: the host parameters are the table's exposed entries, by stable ID'', ``PM Piano: the identity
-placeholders are pinned'', ``PM Piano: stereo output and an optional stereo sidechain, disabled by
-default'', ``PM Piano: MIDI and host parameters reach the engine'', ``PM Piano: a block with more MIDI
-than the engine's queue holds loses nothing'', ``PM Piano: plays at 44.1 to 192 kHz; a failed prepare
-renders silence'', ``PM Piano: a saved state loads back exactly, and loading it again changes nothing'',
-``PM Piano: an instance that loads another's state renders the same samples'' and ``Plugin state:
-migrations bring an older schema to the current one''. The case ``T5 PM Piano's processBlock allocates
+The contract of the plugin is fixed by tests in \file{tests/plugin/test_plugin.cpp}, among them ``BDSM
+Piano: the host parameters are the table's exposed entries, by stable ID'', ``BDSM Piano: the identity
+placeholders are pinned'', ``BDSM Piano: stereo output and an optional stereo sidechain, disabled by
+default'', ``BDSM Piano: MIDI and host parameters reach the engine'', ``BDSM Piano: a block with more MIDI
+than the engine's queue holds loses nothing'', ``BDSM Piano: plays at 44.1 to 192 kHz; a failed prepare
+renders silence'', ``BDSM Piano: a saved state loads back exactly, and loading it again changes nothing'',
+``BDSM Piano: an instance that loads another's state renders the same samples'' and ``Plugin state:
+migrations bring an older schema to the current one''. The case ``T5 BDSM Piano's processBlock allocates
 nothing'' is in \file{tests/plugin/test_plugin_realtime.cpp}. CI runs pluginval at strictness 8 on macOS
 and Linux and auval on macOS, which is the acceptance test T18 (Section~\ref{sec:prv-m3tests}).
 \end{howchecked}
@@ -829,7 +829,7 @@ subfolder of its own, such as \file{artifacts/m2/}, \file{artifacts/m3-case/} or
 
 The listening set of milestone M2 shows the pattern. The command
 \begin{lstlisting}[language=bash]
-uv run python -m pmtools.render.ladders --out artifacts/m2
+uv run python -m bdsmtools.render.ladders --out artifacts/m2
 \end{lstlisting}
 writes \emph{velocity ladders} for the notes A0, C4 and C7, in which one note is heard at the velocities
 10, 30, 50, 70, 90, 110 and 127, each time played by a fresh key and at the level at which it was
@@ -844,7 +844,7 @@ peak force of 47.9~N and a centroid of 1079~Hz.
 The ladders are the files \file{ladder_C4.wav} and its counterparts for the other notes, and the
 normalized one is \file{ladder_C4_normalized.wav}. The single takes are in \file{takes/}, the images in
 \file{spectrograms/}, and the table is written both as \file{features.md} and as \file{features.json}.
-The script is \file{tools/pmtools/render/ladders.py}.
+The script is \file{tools/bdsmtools/render/ladders.py}.
 \end{inthecode}
 
 To measure a render we proceed in three steps.
@@ -860,7 +860,7 @@ To measure a render we proceed in three steps.
   \item Listen to the render last, with the numbers at hand.
 \end{enumerate}
 The tests in \file{tests/python/test_m2_string.py} can serve as worked examples. They render keys
-through \code{pmcore} and check the acceptance tests T6, T7 and T8 with these functions, and T3 with the
+through \code{bdsmcore} and check the acceptance tests T6, T7 and T8 with these functions, and T3 with the
 audit of the key itself.
 
 % ===================================================================================================
@@ -869,22 +869,22 @@ audit of the key itself.
 
 The tools of this chapter will change when the piano arrives, and the order of the steps is laid down.
 \designed{} The piano will first be built in the core, with its 88 keys, the dampers, the pedals, the
-una corda and the case. It will then be bound to \code{pmcore} and \code{pmrender}, and test T9 and a
+una corda and the case. It will then be bound to \code{bdsmcore} and \code{bdsmrender}, and test T9 and a
 set of renders for listening will come with this step. Finally it will replace the stub in the
 plugin, which will then have to pass pluginval, auval and a list of checks in Ableton Live.
 
 The worker threads of Chapter~\ref{chap:pools} are to become available in the front ends as well. The
-keys of \code{pmcore} will take a number of threads, and \code{pmrender} will have an option
+keys of \code{bdsmcore} will take a number of threads, and \code{bdsmrender} will have an option
 \texttt{-{}-threads}, whose default will be 1 until the piano has been bound. The number must not affect
 the result. A WAV file and its telemetry are required to be the same with 1, 2, 4 and 8 threads, at
 Level~0 in the sense of Chapter~\ref{chap:exact}. The plugin will have a pool of its own, with a number
-of threads that is set by a preference or by the environment variable \code{PM_PIANO_THREADS}. This
+of threads that is set by a preference or by the environment variable \code{BDSM_PIANO_THREADS}. This
 number will be a ceiling, which the stall detector and the adaptive cap may lower.
 
 Several milestones after the piano concern the front ends, too. \planned{} M4 is to bring the tiers of
 control, the compiler that turns a scene into a plan and the exchange of plans while the engine runs,
-the modulation matrix, the reserved parameters and the tuning. M5 adds the plugin PM Resonator FX, M7 PM
-Kit and M9 PM Winds. M11 is to provide a graphical interface of the project's own, made with JUCE's
+the modulation matrix, the reserved parameters and the tuning. M5 adds the plugin BDSM Resonator FX, M7 BDSM
+Kit and M9 BDSM Winds. M11 is to provide a graphical interface of the project's own, made with JUCE's
 WebView, as well as presets, signed and notarized releases, and threads on more than one cluster of
 cores. Support for the plugin format CLAP is planned for later. Chapter~\ref{chap:beyond} describes the
 instruments behind these plugins.
@@ -896,9 +896,9 @@ instruments behind these plugins.
 The engine is used through its front ends. Two commands build and test the core, a third does the same
 for the Python tools, and the presets give access to the special builds for sanitizers, plugins and the
 embedded processor. A render starts from a scene, a JSON file that names an instrument and the events
-played on it. \code{pmrender} validates the scene, renders it with the core, and writes audio and
+played on it. \code{bdsmrender} validates the scene, renders it with the core, and writes audio and
 telemetry, from which the analysis tools compute the numbers that describe the sound. The same core can
-be driven from Python through \code{pmcore}, and in a plugin host through PM Piano, whose own code does
+be driven from Python through \code{bdsmcore}, and in a plugin host through BDSM Piano, whose own code does
 no more than turn parameters and MIDI into events for the engine.
 
 What can be heard today is a single key of the piano, rendered offline, and in the plugin a stub in its
@@ -925,18 +925,18 @@ The Python side of the piano's scenes, with version 2 of the scene format, the m
 the files of T19, is step I4; its entry in PROGRESS.md records the source of the defaults and the open
 question of a test against the C++ decoder. The board stand-in is step I5 and the noise of the case step
 I7, and the table of sub-steps belongs to step A6. The piano itself will be built in step A5, bound to
-\code{pmcore} and \code{pmrender} in step A7, and put into the plugin in step A9. The high-quality mode
+\code{bdsmcore} and \code{bdsmrender} in step A7, and put into the plugin in step A9. The high-quality mode
 and the scene graph are described in DESIGN.md.
 
 Of the tool packages in Section~\ref{sec:use-analysis}, the finite-element analysis and the calibration
 are planned for milestone M10 and the impedances of bores for M9. The shell model that the
-finite-element analysis of the board is to use is already designed, in ADR-0004. Among the plugins, PM
-Resonator FX is planned for M5, PM Kit for M7 and PM Winds for M9, and a graphical interface for M11.
+finite-element analysis of the board is to use is already designed, in ADR-0004. Among the plugins, BDSM
+Resonator FX is planned for M5, BDSM Kit for M7 and BDSM Winds for M9, and a graphical interface for M11.
 The target for the Cortex-M7 is stated among the goals of DESIGN.md. The table of features quoted in
 Section~\ref{sec:use-listen} is part of the entry of M2 in PROGRESS.md.
 
 The threads in the front ends (Section~\ref{sec:use-next}) belong to step P6 of ADR-0003, whose plan was
 approved on 20 December 2026 (open question 30) and which is divided into P6.0 to P6.8. The pool of the
-plugin is step P6.5, and the threads of \code{pmrender} and \code{pmcore} are step P6.6. The renders of
+plugin is step P6.5, and the threads of \code{bdsmrender} and \code{bdsmcore} are step P6.6. The renders of
 the piano will be kept in \file{artifacts/m3}.
 \end{notes}

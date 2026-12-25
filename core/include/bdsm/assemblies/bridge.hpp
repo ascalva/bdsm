@@ -39,17 +39,17 @@
 #include <numbers>
 #include <span>
 
-#include "pm/assemblies/board_frame.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/board_frame.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// A board for the two-axis bridge (ADR-0002 4.1-4.2, 8.3 B16-B17): what the board stand-in
 /// (step I5), and at M10 the FEM tables, fill. Non-owning views; the producer keeps the storage
@@ -494,7 +494,7 @@ class TwoAxisBridge {
   /// sink.end_drive_sample(). Nothing without elements. Call it on every sample once started:
   /// the high-pass keeps state.
   template <FdnDriveSink S>
-  void drive_fdn(S& sink) noexcept PM_NONBLOCKING {
+  void drive_fdn(S& sink) noexcept BDSM_NONBLOCKING {
     drive_fdn(board_.element_drive_row(), sink);
   }
   /// drive_fdn from given drives instead of the board's: u the elements' u_i of the sample
@@ -502,7 +502,7 @@ class TwoAxisBridge {
   /// output unit runs it on a copy taken when the sample ended, while the board steps on (BridgeKey); it
   /// reads and writes the high-pass's state alone, so the samples' order is the caller's to keep.
   template <FdnDriveSink S>
-  void drive_fdn(std::span<const double> u, S& sink) noexcept PM_NONBLOCKING {
+  void drive_fdn(std::span<const double> u, S& sink) noexcept BDSM_NONBLOCKING {
     if (elements_.empty()) return;
     drive_.push(u, sink);
   }
@@ -541,9 +541,9 @@ class TwoAxisBridge {
 
   /// The board's volume velocity sum_n V_n v_n [m^3/s] from its end-of-step mode velocities
   /// (0 without volume weights): a radiation proxy. O(N), accumulated in double.
-  [[nodiscard]] double volume_velocity() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double volume_velocity() const noexcept BDSM_NONBLOCKING {
     double u = 0.0;
-    board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+    board_.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
       for (std::size_t n = 0; n < volume_.size(); ++n)
         u = fmadd(volume_[n], board_.velocity(static_cast<int>(n), m), u);
     });
@@ -558,41 +558,42 @@ class TwoAxisBridge {
   /// trapezoidal step's own mean flows. Call it once per sample, every sample, after the
   /// cluster's step: it carries the previous end-of-step velocities' sum. Writes mics() values;
   /// O(mics N), accumulated in double.
-  void radiate(double* p) noexcept PM_NONBLOCKING {
-    board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+  void radiate(double* p) noexcept BDSM_NONBLOCKING {
+    board_.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
       radiate_from(
-          [&](std::size_t i) noexcept PM_NONBLOCKING { return board_.velocity(static_cast<int>(i), m); }, p);
+          [&](std::size_t i) noexcept BDSM_NONBLOCKING { return board_.velocity(static_cast<int>(i), m); },
+          p);
     });
   }
   /// radiate from given velocities instead of the board's: v the end-of-step mode velocities of the
   /// sample (board().modes() of them, as the board stores them; copy_velocities). A trailing output unit
   /// runs it on a copy taken when the sample ended, while the board steps on (BridgeKey); it reads and
   /// writes the mics' carry alone, so it takes every sample, in order, as radiate(p) does.
-  void radiate(std::span<const T> v, double* p) noexcept PM_NONBLOCKING {
-    radiate_from([v](std::size_t i) noexcept PM_NONBLOCKING { return static_cast<double>(v[i]); }, p);
+  void radiate(std::span<const T> v, double* p) noexcept BDSM_NONBLOCKING {
+    radiate_from([v](std::size_t i) noexcept BDSM_NONBLOCKING { return static_cast<double>(v[i]); }, p);
   }
   /// The board's end-of-step mode velocities into v (at least board().modes() entries): the copy
   /// radiate(v, p) takes. Through velocity()'s double and back to T: exact, or (float, flush-to-zero) the
   /// zero that radiate(p)'s own widening gives a subnormal, so both radiate alike.
-  void copy_velocities(std::span<T> v) const noexcept PM_NONBLOCKING {
+  void copy_velocities(std::span<T> v) const noexcept BDSM_NONBLOCKING {
     const auto n = static_cast<std::size_t>(board_.modes());
-    board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+    board_.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
       for (std::size_t i = 0; i < n; ++i) v[i] = static_cast<T>(board_.velocity(static_cast<int>(i), m));
     });
   }
   /// Forget the previous velocities radiate() carries (with the board's state cleared).
-  void reset_radiation() noexcept PM_NONBLOCKING {
+  void reset_radiation() noexcept BDSM_NONBLOCKING {
     for (double& b : mic_carry_) b = 0.0;
   }
   /// Set the carry radiate() would hold had it run on the step just taken: the same sum over
   /// the current end-of-step velocities, to the bit. For a caller that skipped radiate() on
   /// some samples and resumes it; O(mics N).
-  void prime_radiation() noexcept PM_NONBLOCKING {
+  void prime_radiation() noexcept BDSM_NONBLOCKING {
     const auto n = static_cast<std::size_t>(board_.modes());
     for (int j = 0; j < mics_; ++j) {
       const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
       double b = 0.0;
-      board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      board_.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
         for (std::size_t i = 0; i < n; ++i) {
           const double v = board_.velocity(static_cast<int>(i), m);
           b = fmadd(prev[i], v, b);
@@ -613,7 +614,7 @@ class TwoAxisBridge {
   /// radiate's sums over velocity(i), the i-th mode's end-of-step velocity in double, for every mic in
   /// turn: each mic's two sums run over the modes in mode order, whole, wherever the velocities come from.
   template <class V>
-  void radiate_from(V&& velocity, double* p) noexcept PM_NONBLOCKING {
+  void radiate_from(V&& velocity, double* p) noexcept BDSM_NONBLOCKING {
     const auto n = static_cast<std::size_t>(board_.modes());
     for (int j = 0; j < mics_; ++j) {
       const double* now = mic_now_.data() + static_cast<std::size_t>(j) * n;
@@ -645,4 +646,4 @@ class TwoAxisBridge {
   bool ready_ = false;
 };
 
-}  // namespace pm
+}  // namespace bdsm

@@ -9,11 +9,11 @@
 #            events in order, on the keyboard, no key struck while it is down, every key released)
 #            and "test_a_take_is_measured_from_its_files"; structural: INDEX.md is written from the
 #            .json files alone.
-# SEE:       piano.py (render_piano); t19.py (the two seeded files); pmtools/analysis/features.py
+# SEE:       piano.py (render_piano); t19.py (the two seeded files); bdsmtools/analysis/features.py
 #            (the measurements).
 """Listening renders of the whole piano: MIDI takes, their WAVs, spectrograms and numbers.
 
-    uv run python -m pmtools.render.piano_demo --out artifacts/m3/piano [--only NAME] [--jobs 4]
+    uv run python -m bdsmtools.render.piano_demo --out artifacts/m3/piano [--only NAME] [--jobs 4]
 
 A sound is judged by ear, but never by ear alone: each take's first AUDIT_S seconds are rendered
 with the energy balance checked at every step, and its index entry says how loud it is, how hard the
@@ -46,8 +46,8 @@ from typing import Any
 
 import numpy as np
 
-from pmtools.analysis import features as F
-from pmtools.analysis.plots import save_spectrogram
+from bdsmtools.analysis import features as F
+from bdsmtools.analysis.plots import save_spectrogram
 
 from . import t19
 from .midi import CONTROL, NOTE_OFF, NOTE_ON, MidiEvent, read_midi, write_midi
@@ -338,11 +338,11 @@ def note_numbers(
     falls early and late [dB/s], and how far its strongest partial (of the first six) sounds from
     its strings' own modes, the middle of the unison [cents]: None when none of them is found, as
     where the hammer's knock covers a soft treble note (FOUND_DB)."""
-    import pmcore
+    import bdsmcore
 
     x = audio.mean(axis=1)
     unison = spec.keys[note - 21].key.unison
-    modes = [pmcore.piano_string(spec, note, u)["freq_hz"] for u in range(unison)]
+    modes = [bdsmcore.piano_string(spec, note, u)["freq_hz"] for u in range(unison)]
     count = min(6, *(len(m) for m in modes))
     own = np.exp(np.mean([np.log(m[:count]) for m in modes], axis=0))
     own = own[own < 0.4 * fs]
@@ -378,9 +378,9 @@ def render_take(
     the .json holds. audit_s: how many of its seconds have their energy balance checked, > 0."""
     take = TAKES[name]
     write_midi(out / f"{name}.mid", take.events())
-    midi = read_midi(out / f"{name}.mid")  # what pmrender --midi would play
+    midi = read_midi(out / f"{name}.mid")  # what bdsmrender --midi would play
     assembly = {"type": "piano", "output_gain_db": level_db}
-    scene = {"schema": "pm-scene/2", "name": name, "assembly": assembly}
+    scene = {"schema": "bdsm-scene/2", "name": name, "assembly": assembly}
     seconds = midi.duration_s + take.tail_s
     started = time.perf_counter()
     audio, tel = render_piano(scene, scene_events(scene, midi), fs, seconds, 2, 1, audit_s=audit_s)
@@ -455,7 +455,7 @@ def write_index(out: Path, names: Iterable[str]) -> Path:
     text = [
         "# The whole piano: listening renders",
         "",
-        "Written by `uv run python -m pmtools.render.piano_demo`. Each take has a `.mid` (what is",
+        "Written by `uv run python -m bdsmtools.render.piano_demo`. Each take has a `.mid` (what is",
         "played), a `.wav` (48 kHz, 24 bit, stereo: the two virtual mics), a `.png` (its",
         "spectrogram) and a `.json` (its numbers). Levels compare between takes of the same gain,",
         "the scene's `output_gain_db`.",
@@ -495,7 +495,7 @@ def write_index(out: Path, names: Iterable[str]) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
-        prog="python -m pmtools.render.piano_demo", description=__doc__.splitlines()[0]
+        prog="python -m bdsmtools.render.piano_demo", description=__doc__.splitlines()[0]
     )
     p.add_argument("--out", type=Path, default=Path("artifacts/m3/piano"))
     p.add_argument("--only", action="append", choices=sorted(TAKES), help="default: every take")

@@ -9,7 +9,7 @@
 //            differ); after a failed init the capacity is 0, and push and pop touch no memory.
 // ENFORCED:  test: test_rt.cpp's "spsc queue preserves order and reports full and empty" and "a
 //            failed spsc queue init leaves an empty queue" (one thread); static: push and pop are
-//            PM_NONBLOCKING, checked by -Werror=function-effects where the tests instantiate them;
+//            BDSM_NONBLOCKING, checked by -Werror=function-effects where the tests instantiate them;
 //            the order between the two threads is argued below, not tested: no test runs a
 //            producer and a consumer at once (a convention until one does).
 // SEE:       DESIGN.md's source tree (rt/: "arena, SPSC queue, denormal guard") and "Rules";
@@ -40,10 +40,10 @@
 #include <span>
 #include <type_traits>
 
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // SpscQueue
@@ -92,7 +92,7 @@ class SpscQueue {
   /// Producer side. False if full.
   /// Copies v into the next slot and publishes it (the overview's release on tail); false, writing
   /// nothing, when the queue is full or not initialized. Wait-free, real-time safe.
-  bool push(const T& v) noexcept PM_NONBLOCKING {
+  bool push(const T& v) noexcept BDSM_NONBLOCKING {
     const std::size_t t = tail_.load(std::memory_order_relaxed);  // its own index
     const std::size_t next = (t + 1) & mask_;
     // Full: the slot after tail is the one the consumer reads next. The acquire pairs with pop's
@@ -107,7 +107,7 @@ class SpscQueue {
   /// Consumer side. False if empty.
   /// Copies the oldest message into out and frees its slot; false, leaving out alone, when the queue
   /// is empty (or not initialized). Wait-free, real-time safe.
-  bool pop(T& out) noexcept PM_NONBLOCKING {
+  bool pop(T& out) noexcept BDSM_NONBLOCKING {
     const std::size_t h = head_.load(std::memory_order_relaxed);  // its own index
     // The acquire pairs with push's release on tail: the slot holds the whole message.
     if (h == tail_.load(std::memory_order_acquire)) return false;
@@ -131,4 +131,4 @@ class SpscQueue {
   alignas(kCacheLine) std::atomic<std::size_t> tail_{0};  ///< the next slot the producer writes
 };
 
-}  // namespace pm
+}  // namespace bdsm

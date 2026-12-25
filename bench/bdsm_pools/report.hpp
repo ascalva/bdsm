@@ -7,7 +7,8 @@
 // INVARIANT: no value is dropped or averaged before it is written; each carries its round and the 1-minute
 //            load at its configuration's start; a run that stops half way leaves what it had in the file.
 // ENFORCED:  test: ctest's smoke runs of the programs; review: the numbers are report-only.
-// SEE:       pm_pools_live.cpp and live_host.hpp; ADR-0003 7.5 (what a number of record carries: interleaved
+// SEE:       bdsm_pools_live.cpp and live_host.hpp; ADR-0003 7.5 (what a number of record carries:
+// interleaved
 //            rounds, the load, minimum and median).
 
 #include <algorithm>
@@ -23,7 +24,7 @@
 
 #include "live_host.hpp"
 
-namespace pmbench {
+namespace bdsmbench {
 
 /// The machine's 1-minute load now; -1 if the system does not say.
 inline double load_now() {
@@ -135,4 +136,4 @@ inline std::vector<int> numbers(const char* text) {
   return out;
 }
 
-}  // namespace pmbench
+}  // namespace bdsmbench

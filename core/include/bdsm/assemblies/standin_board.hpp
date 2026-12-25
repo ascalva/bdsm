@@ -16,12 +16,12 @@
 #include <numbers>
 #include <span>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// How the piano's bridge on the simplified board sizes its elements above the board's modes (ADR-0002 5.3):
 /// kStandinHighBandScale times the smooth plate's resistance, and from C3 to B5 kStandinMiddleScale of that.
@@ -131,4 +131,4 @@ class StandinBoard {
   bool ready_ = false;
 };
 
-}  // namespace pm
+}  // namespace bdsm

@@ -259,14 +259,14 @@
 #include <cstdint>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/contact.hpp"
-#include "pm/junctions/substep_quiet.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/contact.hpp"
+#include "bdsm/junctions/substep_quiet.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // The host cluster, which runs a group (a friend of SubstepGroup) and stamps the entries it makes.
 template <class T>
@@ -591,7 +591,7 @@ struct SubstepTestAccess;
 /// contacts (SubstepContact), the arena blocks of their tables, the current host step's state, and
 /// telemetry. The overview at the top of this file has the model; cluster_substep.hpp runs it.
 ///
-/// T is the type of the fast banks' columns (sample_t: double, or float in the PM_FLOAT build); every
+/// T is the type of the fast banks' columns (sample_t: double, or float in the BDSM_FLOAT build); every
 /// table and sum here is double. Life cycle: init() on a fast cluster at K fs; then the host's
 /// Cluster::add_substep_group and add_substep_string; the host's prepare() checks the group and
 /// builds the tables; the host's step() runs it each host step. The group owns no memory: its tables
@@ -917,4 +917,4 @@ class SubstepGroup {
   SubstepGroup* next_held_ = nullptr;   ///< the next group its holder holds
 };
 
-}  // namespace pm
+}  // namespace bdsm

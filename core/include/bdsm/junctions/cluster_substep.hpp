@@ -14,7 +14,7 @@
 //            one per group first found closable at the P_max-th solve or later; it counts at most one
 //            Newton failure; prepare() refuses, before it changes anything, a group whose fast side it
 //            could not step (substep_check); the per-sample functions never allocate, lock or call the
-//            system (PM_NONBLOCKING).
+//            system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_substep.cpp's "Sub-stepping: the T3 matrix", "Sub-stepping: the slow equation
 //            holds at the committed motion" and "Sub-stepping: the idle path runs nothing";
 //            test_substep_dampers.cpp's "Damped sub-stepping: T3 across engagement changes, in
@@ -27,7 +27,7 @@
 //            sync_boundaries(), known efforts, retunes, the held state); property: test_fuzz.cpp's
 //            "T4 stability fuzz with sub-stepped keys in double" and test_substep_fuzz.cpp's
 //            configuration fuzz; test_realtime.cpp's "T5 and ADR-0002 6.10: sub-stepped steps
-//            allocate nothing and keep the law-evaluation bound"; static: PM_NONBLOCKING, by
+//            allocate nothing and keep the law-evaluation bound"; static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it (clang 20+); and at
 //            run time CI's rtsan job (RealtimeSanitizer).
 // SEE:       ADR-0002 6.2-6.10 (the scheme, its energy, the hybrid relation, the passes, the idle
@@ -188,9 +188,9 @@
 #include <limits>
 #include <utility>
 
-#include "pm/junctions/substep_idle.hpp"
+#include "bdsm/junctions/substep_idle.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // The idle passes keep their own limits (substep_idle.hpp stands alone, for simd_guard.cpp): they
 // must be a group string's.
@@ -531,7 +531,7 @@ Status Cluster<T>::substep_prepare() noexcept {
 /// sets them (substep_dash_commit). Called by prepare(), and by a commit that retuned the string
 /// (substep_retune), on the spans prepare() carved. O(N K): A_n^K by K products per mode.
 template <class T>
-void Cluster<T>::substep_tables(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_tables(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   SubstepString<T>& st = g.str_[k];
   const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
@@ -596,7 +596,7 @@ void Cluster<T>::substep_tables(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKI
 /// (SubstepGroup::one_pass): every contact's string ports and every dashpot's port keep their touches, on
 /// strings whose added partial was placed for K steps. prepare() and a retune; O(contacts x terms).
 template <class T>
-void Cluster<T>::substep_bounds(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_bounds(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   g.keeps_ = true;
   for (int k = 0; k < g.n_str_; ++k) {
@@ -624,7 +624,7 @@ void Cluster<T>::substep_bounds(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// one. O(ports). Tests: test_substep_contract.cpp's "Sub-stepping contract: a retune at a commit is
 /// the host-rate key's at K = 1" (M_bb or psi alone, each found only here).
 template <class T>
-bool Cluster<T>::substep_retuned(const SubstepGroup<T>& g, int k) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::substep_retuned(const SubstepGroup<T>& g, int k) const noexcept BDSM_NONBLOCKING {
   const SubstepString<T>& st = g.str_[k];
   const CBString<T>& str = *g.fast_->strings_[static_cast<std::size_t>(st.fast)].s;
   if (str.bank_.coeffs_ != st.coeffs || str.bd_->m_bb != st.slow.m_bb || str.bd_->k_bb != st.slow.k_bb)
@@ -644,7 +644,7 @@ bool Cluster<T>::substep_retuned(const SubstepGroup<T>& g, int k) const noexcept
 /// contract: a retune's tables are prepare()'s, through the hook or a value commit" and "... a
 /// retuning hook that leaves the string unprepared fails the update".
 template <class T>
-Status Cluster<T>::substep_retune(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING {
+Status Cluster<T>::substep_retune(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING {
   SubstepString<T>& st = g.str_[k];
   const CBString<T>& str = *g.fast_->strings_[static_cast<std::size_t>(st.fast)].s;
   const ModalBank<T>& b = str.bank_;
@@ -675,7 +675,7 @@ Status Cluster<T>::substep_retune(SubstepGroup<T>& g, int k) noexcept PM_NONBLOC
 /// G row without the dashpot, G0_i = Y_beta,i / tau - psi_i (the committed G' row starts from it).
 /// substep_tables calls it (prepare(), and a retuning commit). O(N K): K applications of A per mode.
 template <class T>
-void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   SubstepString<T>& st = g.str_[k];
   const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
@@ -746,7 +746,7 @@ void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept PM_N
 /// step at its commit", "... the fast cluster's admittance and G' follow the committed record" and
 /// "... a dashpot moved outside prepare() and engaged runs lifted until prepare()".
 template <class T>
-void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   SubstepString<T>& st = g.str_[k];
   const CBDashpot& live = *f.strings_[static_cast<std::size_t>(st.fast)].s->dash_;
@@ -812,7 +812,7 @@ void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONB
 /// without one the per-mode response, in the undamped sub-stepping's arithmetic (step A6), bit for
 /// bit. O(N K P).
 template <class T>
-void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   SubstepString<T>& st = g.str_[k];
   st.stale = false;
@@ -886,7 +886,7 @@ void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept PM_NONBLOC
 /// work: 0 for a damper's c, which is no stored-energy constant; a retune's new masses, stiffnesses,
 /// M_bb or K_bb move it. O(N).
 template <class T>
-double Cluster<T>::substep_string_energy(const SubstepGroup<T>& g, int k) const noexcept PM_NONBLOCKING {
+double Cluster<T>::substep_string_energy(const SubstepGroup<T>& g, int k) const noexcept BDSM_NONBLOCKING {
   const SubstepString<T>& st = g.str_[k];
   const CBString<T>& str = *g.fast_->strings_[static_cast<std::size_t>(st.fast)].s;
   const CBBoundary& sb = st.slow;
@@ -910,7 +910,7 @@ double Cluster<T>::substep_string_energy(const SubstepGroup<T>& g, int k) const 
 /// "Sub-stepping contract: sync_boundaries() with nothing changed changes nothing" and "...
 /// sync_boundaries() after a host moved directly carries the fast modes".
 template <class T>
-void Cluster<T>::substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept BDSM_NONBLOCKING {
   quiet_take_back(g);  // the boundary may have moved by a rounding all the same
   if (dvb == 0.0) return;
   SubstepString<T>& st = g.str_[k];
@@ -927,7 +927,7 @@ void Cluster<T>::substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept P
 /// slow records and sums, and what the last step left of runs, quiet spells and telemetry. The caller puts
 /// the slow records on their hosts (sync_boundaries). Real-time safe, O(N P).
 template <class T>
-void Cluster<T>::substep_rest(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_rest(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   // 1. No quiet spell: nothing of it is brought up to date, since nothing of it stays.
   g.quiet_ = g.behind_ = g.ahead_ = false;
@@ -974,7 +974,7 @@ void Cluster<T>::substep_rest(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// "Sub-stepping contract: a fast bank's state set directly is the next step's state" and "... no
 /// closure is missed after a state set directly".
 template <class T>
-void Cluster<T>::substep_look(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_look(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   // 1. A state set directly: the predicate's energy from it now, the idle sums to be formed again.
   for (int k = 0; k < g.n_str_; ++k) {
@@ -1007,7 +1007,7 @@ void Cluster<T>::substep_look(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// known efforts on a sub-stepped key are the host-rate key's at K = 1" and "... known efforts are
 /// audited and agree with explicit sub-steps".
 template <class T>
-void Cluster<T>::substep_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_efforts(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   bool any = false;
   for (int k = 0; k < g.n_str_; ++k) {
@@ -1036,7 +1036,7 @@ void Cluster<T>::substep_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// fast cluster's step applies them and clears its rows, as for any step), so that an effort acts
 /// in every sub-step of the host step, as a host-rate string's acts over its step. Per sample.
 template <class T>
-void Cluster<T>::substep_load_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_load_efforts(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   for (int k = 0; k < g.n_str_; ++k) {
     const SubstepString<T>& st = g.str_[k];
@@ -1085,7 +1085,7 @@ double Cluster<T>::substep_energy(const SubstepGroup<T>& g) const noexcept {
 }
 
 // ===========================================================================================================
-// Per sample: the relations, the predicate, the runs and the passes (no allocation, PM_NONBLOCKING)
+// Per sample: the relations, the predicate, the runs and the passes (no allocation, BDSM_NONBLOCKING)
 // ===========================================================================================================
 
 // -- The host relation R0^(K) -------------------------------------------------------------------------------
@@ -1097,7 +1097,7 @@ double Cluster<T>::substep_energy(const SubstepGroup<T>& g) const noexcept {
 /// vhat = v_b + delta / 2. Per sample, O(1).
 template <class T>
 void Cluster<T>::substep_set_r0(SubstepString<T>& st, double x, double e,
-                                double vref) const noexcept PM_NONBLOCKING {
+                                double vref) const noexcept BDSM_NONBLOCKING {
   CBBoundary& sb = st.slow;
   sb.R0 = fmadd(sb.k_bb, fmadd(0.5 * T_, sb.v_b, sb.u_b), fmadd(st.xr / T_, sb.v_b - vref, x / T_ - e));
 }
@@ -1113,7 +1113,7 @@ void Cluster<T>::substep_set_r0(SubstepString<T>& st, double x, double e,
 /// else formed here in one pass over the modes. Per sample; O(N) (O(N K) without the cache), and
 /// O(K^2) for the efforts.
 template <class T>
-void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   const int K = g.K_;
   for (int k = 0; k < g.n_str_; ++k) {
@@ -1126,7 +1126,7 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
         continue;
       }
       double x = 0.0;  // the beta-flow change of the K free sub-steps held at st.vhat (no jump)
-      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
         for (std::size_t i = 0; i < n; ++i)
           x = fmadd(st.fa[i], static_cast<double>(m(b.v_, i)),
                     fmadd(st.fb[i], static_cast<double>(m(b.q_, i)), x));
@@ -1141,7 +1141,7 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
     double x = st.xnext;
     if (!st.cached) {
       x = 0.0;
-      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
         for (std::size_t i = 0; i < n; ++i)
           x = fmadd(st.fa[i], static_cast<double>(m(b.v_, i)),
                     fmadd(st.fb[i], static_cast<double>(m(b.q_, i)), x));
@@ -1175,7 +1175,7 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
 /// (delta_, by host_deltas()) and w the attachment weight; v_b on an unattached string. Per sample,
 /// O(strings).
 template <class T>
-void Cluster<T>::substep_flows(const SubstepGroup<T>& g, double* v) const noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_flows(const SubstepGroup<T>& g, double* v) const noexcept BDSM_NONBLOCKING {
   for (int k = 0; k < g.n_str_; ++k) {
     const SubstepString<T>& st = g.str_[k];
     const StringSlot& ss = strings_[static_cast<std::size_t>(st.outer)];
@@ -1191,7 +1191,7 @@ void Cluster<T>::substep_flows(const SubstepGroup<T>& g, double* v) const noexce
 /// force) and w_abs sqrt(2 E) per string term (E the string's e_rel). Once per step, at its start
 /// (substep_begin), so each host solve's evaluation adds only the flow's terms. O(contacts x terms).
 template <class T>
-void Cluster<T>::substep_bound_base(SubstepGroup<T>& g) const noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_bound_base(SubstepGroup<T>& g) const noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   double s2e[SubstepGroup<T>::kMaxStrings];
   for (int k = 0; k < g.n_str_; ++k) s2e[k] = std::sqrt(2.0 * g.str_[k].e_rel);
@@ -1220,7 +1220,8 @@ void Cluster<T>::substep_bound_base(SubstepGroup<T>& g) const noexcept PM_NONBLO
 /// dashpot engaged" and "... a scene needs the can-close bound's dashpot term"; test_substep_contract.cpp's
 /// "Sub-stepping contract: the predicate's dashpot term with mixed engagement".
 template <class T>
-bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g,
+                                   const double* v) const noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   const bool dash = g.engaged_ > 0;
   for (int c = 0; c < g.n_con_; ++c) {
@@ -1260,7 +1261,7 @@ bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) co
 /// fallback step is committed once vhat has converged".
 template <class T>
 bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v,
-                                  bool final_run) const noexcept PM_NONBLOCKING {
+                                  bool final_run) const noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   double dv[SubstepGroup<T>::kMaxStrings];
   for (int k = 0; k < g.n_str_; ++k) dv[k] = v[k] - g.str_[k].vrun;
@@ -1311,12 +1312,12 @@ bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v,
 /// it (substep_restore), so that every run starts the host step from the same state and its
 /// failures and clock count from the same values. Per sample, O(N).
 template <class T>
-void Cluster<T>::substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_snapshot(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-    b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+    b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
       for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
         st.q0[i] = m(b.q_, i);
         st.v0[i] = m(b.v_, i);
@@ -1344,12 +1345,12 @@ void Cluster<T>::substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// count, sample time and control-tick phase. The values return bit for bit (the rigid bodies'
 /// through double, which holds T exactly). Per sample, O(N).
 template <class T>
-void Cluster<T>::substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_restore(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-    b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+    b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
       for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
         m(b.q_, i) = st.q0[i];
         m(b.v_, i) = st.v0[i];
@@ -1387,7 +1388,7 @@ void Cluster<T>::substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
 /// solves at the previous run's forces".
 template <class T>
 template <bool Audit>
-void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   // 1. Every run starts from the step's start: snapshot it once, restore it for a rerun. (A group that runs
   //    in one pass has no rerun.)
@@ -1414,7 +1415,7 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
     st.vrun = vrun[k];
     const double dv = vrun[k] - st.vhat;  // the jump keeps v_n + c_n vhat continuous
     if (dv != 0.0) {
-      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
         for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i)
           m(b.v_, i) = static_cast<T>(fmadd(-st.c[i], dv, static_cast<double>(m(b.v_, i))));
       });
@@ -1451,7 +1452,7 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
       for (int k = 0; k < g.n_str_; ++k) {
         SubstepString<T>& st = g.str_[k];
         const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-        b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
           for (std::size_t n = 0; n < static_cast<std::size_t>(st.modes); ++n)
             st.vscr[n] = static_cast<double>(m(b.v_, n));
         });
@@ -1490,7 +1491,7 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
         const auto n = static_cast<std::size_t>(st.modes);
         const double* rho = &st.rho[static_cast<std::size_t>(i) * n];
         double x = st.cross;
-        b.with_modes([&](auto mm) noexcept PM_NONBLOCKING {
+        b.with_modes([&](auto mm) noexcept BDSM_NONBLOCKING {
           for (std::size_t m = 0; m < n; ++m)
             x = fmadd(rho[m], 0.5 * (st.vscr[m] + static_cast<double>(mm(b.v_, m))), x);
         });
@@ -1543,7 +1544,7 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
 /// "Sub-stepping review: host solves per step at most P_max".
 template <class T>
 template <bool Audit>
-void Cluster<T>::substep_begin() noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_begin() noexcept BDSM_NONBLOCKING {
   for (int gi = 0; gi < n_groups_; ++gi) substep_begin_group<Audit>(*groups_[static_cast<std::size_t>(gi)]);
 }
 
@@ -1553,7 +1554,7 @@ void Cluster<T>::substep_begin() noexcept PM_NONBLOCKING {
 /// job runs each group's on any participant (cluster_job.hpp's G0).
 template <class T>
 template <bool Audit>
-void Cluster<T>::substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_begin_group(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
   if (g.quiet_ && g.ahead_ && !string_ext_pending_) return;  // its last commit left nothing to do
   g.runs_ = 0;
   g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = false;
@@ -1582,7 +1583,7 @@ void Cluster<T>::substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING
 /// (as the free phase sums them), after runs changed their groups' R0^(K): the next host solve's
 /// right-hand side. Per sample, O(strings).
 template <class T>
-void Cluster<T>::recompute_r0h() noexcept PM_NONBLOCKING {
+void Cluster<T>::recompute_r0h() noexcept BDSM_NONBLOCKING {
   for (int a = 0; a < n_hport_; ++a) R0H_[static_cast<std::size_t>(a)] = 0.0;
   for (int s = 0; s < n_strings_; ++s) add_free_reaction(strings_[static_cast<std::size_t>(s)]);
 }
@@ -1601,7 +1602,7 @@ void Cluster<T>::recompute_r0h() noexcept PM_NONBLOCKING {
 /// last host solve or later" (steps of P_max + 1 and P_max + 2 solves).
 template <class T>
 template <bool Audit>
-void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept BDSM_NONBLOCKING {
   int solves = 1;
   double v[SubstepGroup<T>::kMaxStrings];
   // Each pass: the latest solve's flows; every group judged or started there; the host solved again
@@ -1636,7 +1637,8 @@ void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING
 /// cluster: so a pass's decisions may all come before its runs, for the same decisions and counts, as a job
 /// makes them (cluster_job.hpp's job_judge). Per sample.
 template <class T>
-bool Cluster<T>::substep_judge(SubstepGroup<T>& g, const double* v, bool last_solve) noexcept PM_NONBLOCKING {
+bool Cluster<T>::substep_judge(SubstepGroup<T>& g, const double* v,
+                               bool last_solve) noexcept BDSM_NONBLOCKING {
   // An idle group: the predicate at this solve's flow; closable, it starts here.
   if (!g.active_) {
     double last[SubstepGroup<T>::kMaxStrings];
@@ -1664,7 +1666,7 @@ bool Cluster<T>::substep_judge(SubstepGroup<T>& g, const double* v, bool last_so
 /// step's first solve (failures0), so that only the last solve's outcome counts for the host-rate
 /// contacts. Per sample.
 template <class T>
-void Cluster<T>::substep_resolve(std::uint64_t failures0) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_resolve(std::uint64_t failures0) noexcept BDSM_NONBLOCKING {
   recompute_r0h();
   newton_failures_ = failures0;
   host_free_phase();
@@ -1674,14 +1676,14 @@ void Cluster<T>::substep_resolve(std::uint64_t failures0) noexcept PM_NONBLOCKIN
 /// The passes are over after `solves` host solves: the last one's host deltas stand for the apply
 /// phase, and the counts of solves are kept (substep_last_solves, substep_max_solves). Per sample.
 template <class T>
-void Cluster<T>::substep_passes_end(int solves) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_passes_end(int solves) noexcept BDSM_NONBLOCKING {
   deltas_fresh_ = true;  // apply_phase uses the last solve's deltas as host_deltas formed them
   last_solves_ = solves;
   if (solves > max_solves_) max_solves_ = solves;
 }
 
 // ===========================================================================================================
-// Per sample: the commit and its audit (no allocation, PM_NONBLOCKING)
+// Per sample: the commit and its audit (no allocation, BDSM_NONBLOCKING)
 // ===========================================================================================================
 
 /// The idle commit of group g at the held flows v (the boundary's step-mean flows): its K sub-steps
@@ -1701,7 +1703,7 @@ void Cluster<T>::substep_passes_end(int solves) noexcept PM_NONBLOCKING {
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
-                                     [[maybe_unused]] SubstepBooks& books) noexcept PM_NONBLOCKING {
+                                     [[maybe_unused]] SubstepBooks& books) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   const int K = g.K_;
   double dy[SubstepGroup<T>::kMaxStrings][SubstepString<T>::kMaxPorts] = {};
@@ -1862,7 +1864,7 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
-                                       [[maybe_unused]] SubstepBooks& books) noexcept PM_NONBLOCKING {
+                                       [[maybe_unused]] SubstepBooks& books) noexcept BDSM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   const int K = g.K_;
   double dv[SubstepGroup<T>::kMaxStrings];
@@ -1875,7 +1877,7 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
     ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
     dv[k] = v[k] - st.vrun;
     if (dv[k] != 0.0) {
-      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
         for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
           m(b.q_, i) = static_cast<T>(fmadd(dv[k], st.rq[i], static_cast<double>(m(b.q_, i))));
           m(b.v_, i) = static_cast<T>(fmadd(dv[k], st.rv[i], static_cast<double>(m(b.v_, i))));
@@ -1979,7 +1981,7 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
 /// Per sample.
 template <class T>
 template <bool Audit>
-void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept BDSM_NONBLOCKING {
   bool failed = false;
   bool booked = n_contacts_ > 0;  // apply_phase booked the host-rate contacts' least work
   for (int gi = 0; gi < n_groups_; ++gi) {
@@ -1998,7 +2000,7 @@ void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING
 /// crosses groups, the audit's sums and the step's one failure, is the caller's, in group order.
 template <class T>
 template <bool Audit>
-void Cluster<T>::substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept BDSM_NONBLOCKING {
   if constexpr (!Audit) {
     if (g.quiet_) {
       quiet_commit(g);
@@ -2052,7 +2054,7 @@ void Cluster<T>::substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) n
 /// step, the host-rate ones (apply_phase) and each group's; booked says whether it already holds one
 /// (min_num: two zeros' sign by the source, as the host's, fp.hpp). Per sample.
 template <class T>
-void Cluster<T>::substep_book(const SubstepBooks& books, bool& booked) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_book(const SubstepBooks& books, bool& booked) noexcept BDSM_NONBLOCKING {
   if (books.ext) audit_.ext_work += books.ext_work;
   audit_.dissipated += books.dissipated;
   audit_.damper_dissipated += books.damper;
@@ -2068,4 +2070,4 @@ void Cluster<T>::substep_book(const SubstepBooks& books, bool& booked) noexcept 
   }
 }
 
-}  // namespace pm
+}  // namespace bdsm

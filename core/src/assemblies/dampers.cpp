@@ -1,11 +1,11 @@
-#include "pm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/dampers.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "pm/resonators/mode_design.hpp"
+#include "bdsm/resonators/mode_design.hpp"
 
-namespace pm {
+namespace bdsm {
 
 DamperKeySpec default_piano_damper(int midi_note, PianoModel model) noexcept {
   const int note = std::clamp(midi_note, 21, 108);
@@ -35,4 +35,4 @@ double damper_c_for_t60(const StringPhysics& s, double position, double width_m,
   return extra * 2.0 * first.mass_kg / (w1 * w1);
 }
 
-}  // namespace pm
+}  // namespace bdsm

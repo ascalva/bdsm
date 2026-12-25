@@ -480,13 +480,13 @@ each note's frequency.
 
 **Order, in M4** (code sessions follow after your answers; the drums' part waits for M7):
 
-1. `core/include/pm/control/tuning.hpp` and its source: key pitches from every source, the two file readers, the
+1. `core/include/bdsm/control/tuning.hpp` and its source: key pitches from every source, the two file readers, the
    stretch curve, the law and its limits. No allocation, fuzz-tested readers.
-2. The table of pulls (4.3), in the plan compiler and in `pmtools`.
+2. The table of pulls (4.3), in the plan compiler and in `bdsmtools`.
 3. The live retune (6.2, 6.3) in the string kernels, with the plan's room for an octave and the wider table of small
    steps (6.2). A string that does not move runs today's code. (The added mass and the new numbers of small steps
    change today's output a little, at rest too, once.)
-4. `pmrender`: a `tuning` block in the scene file. The plug-in: settings, project state, MTS-ESP.
+4. `bdsmrender`: a `tuning` block in the scene file. The plug-in: settings, project state, MTS-ESP.
 
 **Energy.** The pin's work is the one new term. It goes where a host update's parametric work goes already (ADR-0003,
 requirement 9), per string, in plan order. Between two changes every step is that of a passive string: no mode gains

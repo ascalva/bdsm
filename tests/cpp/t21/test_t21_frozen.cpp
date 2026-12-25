@@ -41,7 +41,7 @@
 // name it in kRecordedOtherwise, with the reason. What stands there is compared with nothing until the next
 // freeze, in a pull request of its own (scripts/freeze_reference.py says why), which empties the three lists.
 //
-// Sizes: PM_T21_SIZE, PM_T21_SEEDS and PM_T21_SCENE (driver.hpp); under a sanitizer the TSan cut.
+// Sizes: BDSM_T21_SIZE, BDSM_T21_SEEDS and BDSM_T21_SCENE (driver.hpp); under a sanitizer the TSan cut.
 
 #include <algorithm>
 #include <cmath>
@@ -67,22 +67,22 @@
 
 namespace {
 
-using pm::ClusterTestAccess;
-using pm::t21::Audits;
-using pm::t21::FrozenReference;
-using pm::t21::kSanitized;
-using pm::t21::Lane;
-using pm::t21::Length;
-using pm::t21::ReferenceStepper;
-using pm::t21::Rename;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::Scene;
-using pm::t21::SceneEntry;
-using pm::t21::Segmentation;
+using bdsm::ClusterTestAccess;
+using bdsm::t21::Audits;
+using bdsm::t21::FrozenReference;
+using bdsm::t21::kSanitized;
+using bdsm::t21::Lane;
+using bdsm::t21::Length;
+using bdsm::t21::ReferenceStepper;
+using bdsm::t21::Rename;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::Scene;
+using bdsm::t21::SceneEntry;
+using bdsm::t21::Segmentation;
 
-const pm::t21::Sizes& sizes() {
-  static const pm::t21::Sizes z = pm::t21::sizes_from_env(kSanitized, false);
+const bdsm::t21::Sizes& sizes() {
+  static const bdsm::t21::Sizes z = bdsm::t21::sizes_from_env(kSanitized, false);
   return z;
 }
 
@@ -109,7 +109,7 @@ bool ends_as_one_of(std::string_view quantity, const std::vector<std::string_vie
 
 template <class T>
 const SceneEntry<T>& entry(std::string_view name) {
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   const auto found = std::find_if(lib.begin(), lib.end(), [&](const auto& e) { return name == e.name; });
   INFO("the library has no scene " << name);
   REQUIRE(found != lib.end());
@@ -121,7 +121,7 @@ RunConfig config_of(const char* scene, Length length, std::uint64_t seed, bool f
   RunConfig c;
   c.scene = scene;
   c.length = length;
-  c.precision = pm::t21::precision_name<T>();
+  c.precision = bdsm::t21::precision_name<T>();
   c.seed = seed;
   c.ftz = ftz;
   c.segmentation = Segmentation{0, true};
@@ -135,8 +135,8 @@ class TodayStepper : public ReferenceStepper<T> {
  public:
   explicit TodayStepper(std::unique_ptr<Scene<T>> scene) : ReferenceStepper<T>(std::move(scene)) {
     if (this->error() != nullptr) return;
-    for (const pm::Cluster<T>* c : pm::t21::top_clusters(this->scene().parts()))
-      ClusterTestAccess::mutable_cluster(*c).set_live_set(pm::Cluster<T>::LiveSet::on);
+    for (const bdsm::Cluster<T>* c : bdsm::t21::top_clusters(this->scene().parts()))
+      ClusterTestAccess::mutable_cluster(*c).set_live_set(bdsm::Cluster<T>::LiveSet::on);
   }
   [[nodiscard]] const char* policy() const noexcept override { return "serial-step"; }
 };
@@ -147,8 +147,8 @@ RunReport against_frozen(const SceneEntry<T>& e, const std::string& frozen_name,
                          const Rename& rename = {}, Extra... extra) {
   auto reference = std::make_unique<FrozenReference<T>>(frozen_name, config.length, config.seed, rename);
   auto today = std::make_unique<Live>(e.build(config.length, config.seed), extra...);
-  return pm::t21::run_lane<T>(std::make_unique<Lane<T>>(config, std::move(reference), std::move(today)),
-                              config);
+  return bdsm::t21::run_lane<T>(std::make_unique<Lane<T>>(config, std::move(reference), std::move(today)),
+                                config);
 }
 /// The report's line in the test's output, for the runs that check_run does not print.
 void print(const RunReport& r) { std::printf("[t21-frozen] %s\n", r.summary().c_str()); }
@@ -157,15 +157,15 @@ void print(const RunReport& r) { std::printf("[t21-frozen] %s\n", r.summary().c_
 // Every scene
 // ===========================================================================================================
 
-/// The library's scenes with index i % 4 == part, each seed under flush-to-zero, as the plug-in and pmcore
+/// The library's scenes with index i % 4 == part, each seed under flush-to-zero, as the plug-in and bdsmcore
 /// step, and under IEEE.
 template <class T>
 void every_scene(std::size_t part) {
-  const pm::t21::Sizes& z = sizes();
+  const bdsm::t21::Sizes& z = sizes();
   INFO(z.error);
   REQUIRE(z.error.empty());
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
-  if (!z.scene.empty()) (void)entry<T>(z.scene);  // PM_T21_SCENE must name one
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
+  if (!z.scene.empty()) (void)entry<T>(z.scene);  // BDSM_T21_SCENE must name one
   int runs = 0;
   std::int64_t audited = 0;
   std::int64_t jobs = 0;
@@ -175,7 +175,7 @@ void every_scene(std::size_t part) {
   };
   const auto run = [&](const SceneEntry<T>& e, Length length, std::uint64_t seed, bool ftz) {
     const RunReport r = against_frozen<T>(e, e.name, config_of<T>(e.name, length, seed, ftz), same_meaning);
-    pm::t21::check_run("t21-frozen", r);
+    bdsm::t21::check_run("t21-frozen", r);
     for (const std::string& name : r.not_compared) {
       INFO(name << " has no frozen twin: see \"If you add a scene\" in this file");
       CHECK((ends_as_one_of(name, kNotRecordedYet) || ends_as_one_of(name, kRecordedOtherwise)));
@@ -239,7 +239,7 @@ TEST_CASE("t21 frozen: every scene against the frozen step, part 4 of 4, float",
 // lists of names. (A scene dropped from the library may stay in the frozen one.)
 TEST_CASE("t21 frozen: every scene of the library is a frozen one", "[t21][frozen]") {
   const std::vector<std::string> frozen_ones = frozen::scenes();
-  const std::span<const SceneEntry<double>> lib = pm::t21::library<double>();
+  const std::span<const SceneEntry<double>> lib = bdsm::t21::library<double>();
   for (const SceneEntry<double>& e : lib) {
     INFO("the scene " << e.name << " is new since the freeze: see \"If you add a scene\" in this file");
     CHECK((not_frozen_yet(e.name) ||
@@ -272,7 +272,7 @@ TEST_CASE("t21 frozen: strings in another order, the same bits", "[t21][frozen][
     const Length length = kSanitized ? Length::tsan : Length::quick;
     // Where each of typical's strings stands in typical_rows: sorted by row, stably.
     const std::unique_ptr<Scene<T>> source = entry<T>("typical").build(length, 1);
-    const pm::Cluster<T>& c = *source->parts().clusters.front();
+    const bdsm::Cluster<T>& c = *source->parts().clusters.front();
     std::vector<int> order(source->parts().strings.size());
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(),
@@ -306,7 +306,7 @@ TEST_CASE("t21 frozen: strings in another order, the same bits", "[t21][frozen][
     RunConfig config = config_of<T>("typical_rows", length, 1, true);
     config.audits = Audits::plain;
     const RunReport r = against_frozen<T>(entry<T>("typical_rows"), "typical", config, moved);
-    pm::t21::check_run("t21-frozen", r);
+    bdsm::t21::check_run("t21-frozen", r);
     CHECK(renamed > 0);
     CHECK(r.not_compared.size() == std::size(kLists));
   };
@@ -339,7 +339,7 @@ class ChangedStepper final : public TodayStepper<T> {
 
 /// The wired key's cluster.
 template <class T>
-pm::Cluster<T>& wired_cluster(Scene<T>& s) {
+bdsm::Cluster<T>& wired_cluster(Scene<T>& s) {
   return s.parts().bridge_keys.front()->cluster();
 }
 
@@ -369,7 +369,7 @@ TEST_CASE("t21 frozen: one changed bit is found at its sample and place", "[t21]
          "bridge_key0.cluster.f_end", 0},
         {"a string's mode", 100,
          [](Scene<T>& s) {
-           const pm::ModalBank<T>& b = ClusterTestAccess::string(wired_cluster(s), 0)->bank();
+           const bdsm::ModalBank<T>& b = ClusterTestAccess::string(wired_cluster(s), 0)->bank();
            T* q = nullptr;
            (void)b.position(b.modes() - 1, [&q](const auto& column, std::size_t i) noexcept -> T {
              q = &column[i];
@@ -433,7 +433,7 @@ TEST_CASE("t21 frozen: records that do not meet are refused by name", "[t21][fro
   says(against_frozen<double>(e, "typical", config), "the reference's and the candidate's scenes differ");
 
   const RunReport left_out = with("bridge_key0.cluster.f_end", "");
-  pm::t21::check_run("t21-frozen", left_out);
+  bdsm::t21::check_run("t21-frozen", left_out);
   CHECK(left_out.not_compared == std::vector<std::string>{"bridge_key0.cluster.f_end"});
 }
 

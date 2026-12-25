@@ -217,13 +217,13 @@
 #include <span>
 #include <type_traits>
 
-#include "pm/config.hpp"
-#include "pm/junctions/substep.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/substep.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The plan's vocabulary: phase kinds, tables, pieces, units, banks, inputs
@@ -452,13 +452,13 @@ struct JobInput {
 struct NoJobHooks {
   /// Before the sample: nothing.
   template <bool Audit>
-  void at_sample_begin(int /*sample*/) noexcept PM_NONBLOCKING {}
+  void at_sample_begin(int /*sample*/) noexcept BDSM_NONBLOCKING {}
   /// After the sample's tail and tick: nothing.
   template <bool Audit>
-  void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {}
+  void after_tail(int /*sample*/) noexcept BDSM_NONBLOCKING {}
   /// At the sample's end: nothing.
   template <bool Audit>
-  void at_sample_end(int /*sample*/) noexcept PM_NONBLOCKING {}
+  void at_sample_end(int /*sample*/) noexcept BDSM_NONBLOCKING {}
 };
 
 /// A hooks type whose cluster's jobs run a trailing output unit (the overview's "The trailing output
@@ -468,7 +468,7 @@ struct NoJobHooks {
 ///       (at_sample_end); it reads what the hooks captured, never the cluster, which steps on;
 ///   template <bool Audit> void after_job(int samples)  once, on participant 0, after every sample's
 ///       trail, before the job's end;
-/// both noexcept and nonblocking (PM_NONBLOCKING).
+/// both noexcept and nonblocking (BDSM_NONBLOCKING).
 template <class Hooks>
 concept TrailingJobHooks = requires(Hooks& h, int k) {
   { h.template trail<true>(k) } noexcept;
@@ -775,7 +775,7 @@ class ClusterPlan {
   /// The spans are this plan's scratch (order(), starts()), which rt::JobPlan::set_preference copies.
   /// cap within 1 .. the bound. Plan time, or at a tick (Cluster::set_job_preference's caller):
   /// O(units log units + units cap), no allocation.
-  void lpt(JobTable t, int cap) noexcept PM_NONBLOCKING {
+  void lpt(JobTable t, int cap) noexcept BDSM_NONBLOCKING {
     const auto n = static_cast<std::size_t>(table_units(t));
     lpt_units_ = static_cast<int>(n);
     const auto c = static_cast<std::size_t>(cap);
@@ -785,7 +785,7 @@ class ClusterPlan {
     const double* cost = cost_.data() + static_cast<std::size_t>(t) * max_units_;
     // 1. The units, longest first: a heap sort on the index array, by (cost desc, index asc).
     for (std::size_t i = 0; i < n; ++i) sorted_[i] = static_cast<std::uint32_t>(i);
-    const auto before = [cost](std::uint32_t a, std::uint32_t b) noexcept PM_NONBLOCKING {
+    const auto before = [cost](std::uint32_t a, std::uint32_t b) noexcept BDSM_NONBLOCKING {
       return cost[a] > cost[b] || (cost[a] == cost[b] && a < b);
     };
     heap_sort(sorted_.data(), n, before);
@@ -855,7 +855,7 @@ class ClusterPlan {
   [[nodiscard]] bool repeats(std::size_t n) noexcept {
     if (n > parts_.size()) return false;
     heap_sort(parts_.data(), n,
-              [](std::uintptr_t a, std::uintptr_t b) noexcept PM_NONBLOCKING { return a < b; });
+              [](std::uintptr_t a, std::uintptr_t b) noexcept BDSM_NONBLOCKING { return a < b; });
     for (std::size_t i = 1; i < n; ++i)
       if (parts_[i] == parts_[i - 1]) return true;
     return false;
@@ -916,7 +916,7 @@ class ClusterPlan {
   /// The trailing output units of the plan: Capacity::trailing_units (0 with no job path).
   [[nodiscard]] int trailing_units() const noexcept { return static_cast<int>(trailing_spec_.size()); }
   /// Group g's place, to write: the driver's mark between phases, its commit unit's books in G6.
-  [[nodiscard]] PlanGroup& group(int g) noexcept PM_NONBLOCKING {
+  [[nodiscard]] PlanGroup& group(int g) noexcept BDSM_NONBLOCKING {
     return groups_[static_cast<std::size_t>(g)];
   }
   /// Bank b's place: the split asked for and the built plan's role (banks past the cluster's banks:
@@ -976,13 +976,13 @@ class ClusterPlan {
   /// The staged inputs, in the order they were staged (their samples never decrease).
   [[nodiscard]] std::span<const JobInput> inputs() const noexcept { return {log_.data(), log_used_}; }
   /// Append one input; false (nothing staged) when the log is full. Real-time safe, O(1).
-  bool push_input(const JobInput& in) noexcept PM_NONBLOCKING {
+  bool push_input(const JobInput& in) noexcept BDSM_NONBLOCKING {
     if (log_used_ >= log_.size()) return false;
     log_[log_used_++] = in;
     return true;
   }
   /// Drop every staged input (a job has consumed them, or the caller withdraws them). O(1).
-  void clear_inputs() noexcept PM_NONBLOCKING { log_used_ = 0; }
+  void clear_inputs() noexcept BDSM_NONBLOCKING { log_used_ = 0; }
 
  private:
   // -- The build's steps (build()) --------------------------------------------------------------------------
@@ -1295,9 +1295,9 @@ class ClusterPlan {
   /// An in-place heap sort of a[0 .. n) by `before` (a strict weak order; a total order makes it
   /// deterministic), with no allocation.
   template <class U, class Before>
-  static void heap_sort(U* a, std::size_t n, Before before) noexcept PM_NONBLOCKING {
+  static void heap_sort(U* a, std::size_t n, Before before) noexcept BDSM_NONBLOCKING {
     // Sift a[i] down in the heap a[0 .. m), whose root holds the element that sorts last.
-    const auto sift = [&](std::size_t i, std::size_t m) noexcept PM_NONBLOCKING {
+    const auto sift = [&](std::size_t i, std::size_t m) noexcept BDSM_NONBLOCKING {
       for (;;) {
         std::size_t top = i;
         const std::size_t l = 2 * i + 1;
@@ -1372,4 +1372,4 @@ class ClusterPlan {
   std::size_t log_used_ = 0;         ///< the input log's staged entries (inputs())
 };
 
-}  // namespace pm
+}  // namespace bdsm

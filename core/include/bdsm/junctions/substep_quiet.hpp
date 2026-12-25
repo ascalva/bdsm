@@ -8,12 +8,12 @@
 //            (substep_idle.hpp: fused_idle with K efforts, lifted_idle without), in double: the same
 //            operations in the same order, whether a string runs alone or beside its twin, on contiguous
 //            columns or on a StringLayout's blocks; a pass writes q and v of its N modes and nothing else; it
-//            never allocates, locks or calls the system (PM_NONBLOCKING).
+//            never allocates, locks or calls the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_quiet_keys.cpp's "quiet pass: the idle passes' bits, one string or two" (every K,
 //            N = 1 to 25, both addressings, random, signed-zero, subnormal and non-finite values, IEEE and
 //            flush-to-zero, the scalar reference types, and the energy in the idle passes' order); the
 //            simd_guard test (simd_guard.cpp): the pass's vector instructions per chunk; static:
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it (clang
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it (clang
 //            20+).
 // SEE:       ADR-0002 6.6 (the idle path); ADR-0003 2.1 (Level 0: bit for bit), 4.4 (the serial path made
 //            smaller exactly), 6.2 (the SIMD layer); substep.hpp (the model and the tables);
@@ -60,14 +60,14 @@
 #include <cstddef>
 #include <type_traits>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/substep_idle.hpp"
-#include "pm/resonators/mode_column.hpp"
-#include "pm/resonators/mode_kernels.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/substep_idle.hpp"
+#include "bdsm/resonators/mode_column.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
+#include "bdsm/simd/simd.hpp"
 
-namespace pm::substep_detail {
+namespace bdsm::substep_detail {
 
 // ===========================================================================================================
 // The tables' block
@@ -138,7 +138,7 @@ struct QuietSums {
 /// a x added to the first lane of a sum, the other lane left as it is: one mode alone (quiet_idle's
 /// `single`).
 template <class D>
-PM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x) noexcept BDSM_NONBLOCKING {
   double lane[D::width];
   simd::store(lane, sum);
   lane[0] = fmadd(a, x, lane[0]);
@@ -146,7 +146,8 @@ PM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x) noexcept PM_NONBL
 }
 /// The same with a x, then b y.
 template <class D>
-PM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x, double b, double y) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x, double b,
+                                     double y) noexcept BDSM_NONBLOCKING {
   double lane[D::width];
   simd::store(lane, sum);
   lane[0] = fmadd(b, y, fmadd(a, x, lane[0]));
@@ -161,11 +162,11 @@ PM_ALWAYS_INLINE void add_on_first(D& sum, double a, double x, double b, double 
 /// chunk after chunk (clang on x86-64 did so to `pair` with two strings and six efforts, and to `single` from
 /// two efforts on: test simd_guard). Per sample, for a quiet key; O(S N K).
 template <int KD, int S, class A, bool Ref = false>
-[[gnu::flatten]] PM_ALWAYS_INLINE void quiet_idle(
-    std::size_t N, std::size_t stride, const double* PM_RESTRICT b, double h, double* PM_RESTRICT qa,
-    double* PM_RESTRICT va, double* PM_RESTRICT qb, double* PM_RESTRICT vb, const double* PM_RESTRICT dv,
-    const double (*PM_RESTRICT e)[kQuietMaxSteps], QuietSums* PM_RESTRICT out,
-    [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+[[gnu::flatten]] BDSM_ALWAYS_INLINE void quiet_idle(
+    std::size_t N, std::size_t stride, const double* BDSM_RESTRICT b, double h, double* BDSM_RESTRICT qa,
+    double* BDSM_RESTRICT va, double* BDSM_RESTRICT qb, double* BDSM_RESTRICT vb,
+    const double* BDSM_RESTRICT dv, const double (*BDSM_RESTRICT e)[kQuietMaxSteps],
+    QuietSums* BDSM_RESTRICT out, [[maybe_unused]] A addr) noexcept BDSM_NONBLOCKING {
   static_assert(KD >= 0 && KD <= kQuietMaxSteps && (S == 1 || S == 2), "a quiet pass's efforts and strings");
   using D = std::conditional_t<Ref, simd::ref<double, 2>, simd::vec<double, 2>>;
   constexpr int L = kIdleLanes;
@@ -178,26 +179,26 @@ template <int KD, int S, class A, bool Ref = false>
   double cx[S], cd[S];
   const D hb = D::broadcast(h);
   const D one = D::broadcast(1.0);
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int s = 0; s < S; ++s) {
     dvb[s] = D::broadcast(dv[s]);
     cx[s] = cd[s] = 0.0;
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < KM; ++j) eb[s][j] = D::broadcast(KD > 0 ? e[s][j] : 0.0);
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int g = 0; g < J; ++g) {
       ax[s][g] = ad[s][g] = D::zero();
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < KM; ++j) ap[s][j][g] = D::zero();
     }
   }
   // 2. Two modes of a chunk, lanes 2 g and 2 g + 1 of block t, their states at the chunk's place ib; the sums
   //    into the vectors g.
-  const auto pair = [&](const double* PM_RESTRICT t, std::size_t ib, auto lane) noexcept PM_NONBLOCKING {
+  const auto pair = [&](const double* BDSM_RESTRICT t, std::size_t ib, auto lane) noexcept BDSM_NONBLOCKING {
     constexpr int g = decltype(lane)::value;
     constexpr auto o = static_cast<std::size_t>(g * D::width);
     // 2a. The tables of these two modes, once for both strings.
-    const auto col = [t](int k) noexcept PM_NONBLOCKING {
+    const auto col = [t](int k) noexcept BDSM_NONBLOCKING {
       return D::load(t + static_cast<std::size_t>(k * L) + o);
     };
     const D c = simd::neg(col(kQuietC));
@@ -211,7 +212,7 @@ template <int KD, int S, class A, bool Ref = false>
     const D fb = simd::mul(mc, avq);
     [[maybe_unused]] D uq[KM], uv[KM], pq[KM], pv[KM];
     if constexpr (KD > 0) {
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < KD; ++j) {
         uv[j] = col(quiet_uv(KD, j));
         uq[j] = j + 1 < KD ? col(quiet_uq(KD, j)) : simd::mul(uv[j], hb);
@@ -220,7 +221,7 @@ template <int KD, int S, class A, bool Ref = false>
       }
     }
     // 2b. Each string: the jump, the map, its efforts, the new state stored, and its sums.
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int s = 0; s < S; ++s) {
       double* const q = (s == 0 ? qa : qb) + ib + o;
       double* const v = (s == 0 ? va : vb) + ib + o;
@@ -228,7 +229,7 @@ template <int KD, int S, class A, bool Ref = false>
       const D vj = simd::fmadd(c, dvb[s], D::load(v));
       D qk = simd::fmadd(aqq, q0, simd::mul(aqv, vj));
       D vk = simd::fmadd(avq, q0, simd::mul(avv, vj));
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < KD; ++j) {
         qk = simd::fmadd(uq[j], eb[s][j], qk);
         vk = simd::fmadd(uv[j], eb[s][j], vk);
@@ -239,7 +240,7 @@ template <int KD, int S, class A, bool Ref = false>
       if constexpr (KD > 0) {
         ad[s][g] = simd::fmadd(w, dq, ad[s][g]);
         ax[s][g] = simd::fmadd(fa, vk, simd::fmadd(fb, qk, ax[s][g]));
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int j = 0; j < KD; ++j)
           ap[s][j][g] = simd::fmadd(pq[j], qk, simd::fmadd(pv[j], vk, ap[s][j][g]));
       } else {
@@ -251,7 +252,7 @@ template <int KD, int S, class A, bool Ref = false>
         simd::store(tq, qk);
         simd::store(tv, vk);
         simd::store(td, dq);
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int l = 0; l < D::width; ++l) {
           cx[s] = fmadd(tfa[l], tv[l], fmadd(tfb[l], tq[l], cx[s]));
           cd[s] = fmadd(tw[l], td[l], cd[s]);
@@ -260,13 +261,14 @@ template <int KD, int S, class A, bool Ref = false>
     }
   };
   // 3. One mode alone, on the first lane of the vectors g, the lines of 2 in scalars: the last of an odd N.
-  const auto single = [&](const double* PM_RESTRICT t, std::size_t ib, auto lane) noexcept PM_NONBLOCKING {
+  const auto single = [&](const double* BDSM_RESTRICT t, std::size_t ib,
+                          auto lane) noexcept BDSM_NONBLOCKING {
     constexpr int g = decltype(lane)::value;
     constexpr auto o = static_cast<std::size_t>(g * D::width);
-    const auto col = [t](int k) noexcept PM_NONBLOCKING { return t[static_cast<std::size_t>(k * L) + o]; };
+    const auto col = [t](int k) noexcept BDSM_NONBLOCKING { return t[static_cast<std::size_t>(k * L) + o]; };
     const double fa = col(kQuietMc) * (col(kQuietAvv) - 1.0);
     const double fb = col(kQuietMc) * col(kQuietAvq);
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int s = 0; s < S; ++s) {
       double& q = (s == 0 ? qa : qb)[ib + o];
       double& v = (s == 0 ? va : vb)[ib + o];
@@ -274,7 +276,7 @@ template <int KD, int S, class A, bool Ref = false>
       const double vj = fmadd(-col(kQuietC), dv[s], v);
       double qk = fmadd(col(kQuietAqq), q0, col(kQuietAqv) * vj);
       double vk = fmadd(col(kQuietAvq), q0, col(kQuietAvv) * vj);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < KD; ++j) {
         const double uv = col(quiet_uv(KD, j));
         qk = fmadd(j + 1 < KD ? col(quiet_uq(KD, j)) : uv * h, e[s][j], qk);
@@ -285,7 +287,7 @@ template <int KD, int S, class A, bool Ref = false>
       if constexpr (KD > 0) {
         add_on_first(ad[s][g], col(kQuietW), qk - q0);
         add_on_first(ax[s][g], fb, qk, fa, vk);
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int j = 0; j < KD; ++j) add_on_first(ap[s][j][g], col(quiet_phv(j)), vk, col(quiet_phq(j)), qk);
       } else {
         cx[s] = fmadd(fa, vk, fmadd(fb, qk, cx[s]));
@@ -313,12 +315,12 @@ template <int KD, int S, class A, bool Ref = false>
     }
   }
   // 5. The lanes joined, (a0 + a1) + (a2 + a3); the chains are whole.
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int s = 0; s < S; ++s) {
     if constexpr (KD > 0) {
       out[s].x = simd::reduce_tree(ax[s]);
       out[s].dy = simd::reduce_tree(ad[s]);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < KD; ++j) out[s].p[j] = simd::reduce_tree(ap[s][j]);
     } else {
       out[s].x = cx[s];
@@ -331,7 +333,7 @@ template <int KD, int S, class A, bool Ref = false>
 
 /// quiet_idle on row r, out of line: one copy per KD, S and addressing.
 template <int KD, int S, class A>
-PM_NOINLINE void quiet_idle_row(const QuietRow& r, QuietSums* out, A addr) noexcept PM_NONBLOCKING {
+BDSM_NOINLINE void quiet_idle_row(const QuietRow& r, QuietSums* out, A addr) noexcept BDSM_NONBLOCKING {
   // One string has no second: null, not the first one's arrays again, which would alias restrict pointers.
   double* const qb = S == 2 ? r.q[1] : nullptr;
   double* const vb = S == 2 ? r.v[1] : nullptr;
@@ -342,9 +344,9 @@ PM_NOINLINE void quiet_idle_row(const QuietRow& r, QuietSums* out, A addr) noexc
 /// kQuietMaxSteps), the sums into out[0, strings). addr: kernels::Contig on an arena bank's columns, the
 /// columns' ModeOffsets on a StringLayout string's. Per sample, for a quiet key.
 template <class A = kernels::Contig>
-PM_ALWAYS_INLINE void quiet_idle_k(int strings, int K, const QuietRow& r, QuietSums* out,
-                                   A addr = A{}) noexcept PM_NONBLOCKING {
-  const auto run = [&](auto kd) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void quiet_idle_k(int strings, int K, const QuietRow& r, QuietSums* out,
+                                     A addr = A{}) noexcept BDSM_NONBLOCKING {
+  const auto run = [&](auto kd) noexcept BDSM_NONBLOCKING {
     if (strings == 2)
       quiet_idle_row<decltype(kd)::value, 2, A>(r, out, addr);
     else
@@ -386,7 +388,7 @@ PM_ALWAYS_INLINE void quiet_idle_k(int strings, int K, const QuietRow& r, QuietS
 template <class A = kernels::Contig>
 [[nodiscard]] inline double quiet_energy2(bool lanes, std::size_t N, const double* q, const double* v,
                                           const double* mass, const double* stiff,
-                                          [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+                                          [[maybe_unused]] A addr = A{}) noexcept BDSM_NONBLOCKING {
   double chain = 0.0;
   double lane[kIdleLanes] = {};
   for (std::size_t i = 0; i < N; ++i) {
@@ -397,4 +399,4 @@ template <class A = kernels::Contig>
   return lanes ? simd::detail::tree<double, kIdleLanes>(lane) : chain;
 }
 
-}  // namespace pm::substep_detail
+}  // namespace bdsm::substep_detail

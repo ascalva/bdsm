@@ -1,4 +1,4 @@
-# -- FEM / Mode table: the .pmt file, in which the engine finds the modes of a body ----------------
+# -- FEM / Mode table: the .bdsmt file, in which the engine finds the modes of a body --------------
 # OBJECT:    a file of named arrays that describe one vibrating body, and beside it a JSON file that
 #            says what each array means and what the body was computed from.
 # INVARIANT: numbers are float64, in SI units and independent of any sample rate; what is read is
@@ -7,7 +7,7 @@
 # ENFORCED:  test: tests/python/test_mode_table.py.
 # SEE:       docs/DESIGN.md, "Offline Python toolchain and data formats" (what it asks of a table);
 #            ADR-0005 (the role that a mode carries); board_table.py (which writes a board's).
-"""Reading and writing mode tables: NAME.pmt, the numbers, and NAME.json, what they mean.
+"""Reading and writing mode tables: NAME.bdsmt, the numbers, and NAME.json, what they mean.
 
 Some bodies take minutes to compute: a soundboard with its bridges, and one day a whole piano's case
 by finite elements. That is done once, away from the engine, and the result is kept in a file that
@@ -18,7 +18,7 @@ The binary file
 All integers are unsigned and little-endian.
 
     offset  bytes       what
-    0       8           "PMTABLE" and a zero byte
+    0       8           "BDSMTAB" and a zero byte
     8       4           the version of this layout, 1
     12      4           A, how many arrays there are
     16      8           the length of the whole file in bytes
@@ -55,7 +55,7 @@ from typing import Any
 
 import numpy as np
 
-MAGIC = b"PMTABLE\0"
+MAGIC = b"BDSMTAB\0"
 VERSION = 1
 ALIGNMENT = 64  # bytes: a cache line of most processors, and the widest vector register
 
@@ -156,9 +156,9 @@ def from_bytes(raw: bytes) -> dict[str, np.ndarray]:
 
 
 def write(path: Path, table: ModeTable) -> str:
-    """Writes path (NAME.pmt) and NAME.json beside it; returns the binary file's SHA-256.
+    """Writes path (NAME.bdsmt) and NAME.json beside it; returns the binary file's SHA-256.
 
-    Neither name shows a file that is not whole, and NAME.pmt comes last: a table that took ten
+    Neither name shows a file that is not whole, and NAME.bdsmt comes last: a table that took ten
     minutes is asked for by its name alone, so half of one, left by a run that was stopped, would
     stand in the way for good. Two runs that write the same table do not meet either.
 
@@ -169,7 +169,7 @@ def write(path: Path, table: ModeTable) -> str:
     raw = to_bytes(table.arrays)
     digest = hashlib.sha256(raw).hexdigest()
     about = {
-        "format": "pmt",
+        "format": "bdsmt",
         "version": VERSION,
         "sha256": digest,
         "arrays": {
@@ -197,7 +197,7 @@ def write(path: Path, table: ModeTable) -> str:
 
 
 def read(path: Path) -> ModeTable:
-    """The table at path (NAME.pmt) with its description, NAME.json.
+    """The table at path (NAME.bdsmt) with its description, NAME.json.
 
     Raises TableError when either is broken or the description is another table's, and OSError when
     one of them is not there."""

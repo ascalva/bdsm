@@ -21,7 +21,7 @@
 //            heavy blocks) and test_realtime_pool.cpp's cases that drive both from a real pool's blocks (a
 //            held unit fires the detector, a slow but progressing one does not; absent and late workers
 //            lower the cap, rests and budget exclusions do not; the twin's bits while they move the
-//            cap); static: every member PM_NONBLOCKING, compiled inside a nonblocking function by
+//            cap); static: every member BDSM_NONBLOCKING, compiled inside a nonblocking function by
 //            pools/header_check.cpp under -Werror=function-effects (clang 20+).
 // SEE:       ADR-0003 5.2 (the stall detector), 5.4 (late and absent workers, the adaptation) and 5.2's P6
 //            note of 2026-12-20, item (k) (the measure, the evidence, the backoff); the P6 plan's question
@@ -36,7 +36,7 @@
 // pool so tests drive them with synthetic statistics and with a real pool's blocks; the front end (P6.5)
 // calls after_block after each end_block and takes cap() as the ceiling of the next block's P. They act
 // on the real-time pool only: the offline pool has no deadline and runs every block at its count, as
-// pmrender does (5.7), and the test mode counts but never acts (the P6 plan's question 5). Every value
+// bdsmrender does (5.7), and the test mode counts but never acts (the P6 plan's question 5). Every value
 // here is provisional (question 11(b)): every firing is reported, and they are re-tuned from the
 // measurements of record and at A9 in Live. They never change the bits.
 //
@@ -103,10 +103,10 @@
 #include <bit>
 #include <cstdint>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // The provisional values
@@ -159,14 +159,14 @@ class StallDetector {
       : rules_(rules), hold_(std::max<std::uint32_t>(rules.hold, 1)) {}
 
   /// The threshold for a block of `period_s` seconds: max(share x period, floor).
-  [[nodiscard]] double threshold_s(double period_s) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double threshold_s(double period_s) const noexcept BDSM_NONBLOCKING {
     return std::max(rules_.share * period_s, rules_.floor_s);
   }
 
   /// The block just ended (its statistics `s`, its period `period_s`): counts down a hold, or, at the
   /// restored cap, fires on an evidence block whose participant 0 waited past the threshold. Returns
   /// whether it fired.
-  bool after_block(const BlockStats& s, double period_s) noexcept PM_NONBLOCKING {
+  bool after_block(const BlockStats& s, double period_s) noexcept BDSM_NONBLOCKING {
     ++blocks_;
     // 1. Held: the cap is 1 until the hold runs out (every block counts: the hold is time, not evidence).
     if (left_ > 0) {
@@ -196,20 +196,20 @@ class StallDetector {
   }
 
   /// The cap for the next block: 1 while held, `ceiling` otherwise (at least 1).
-  [[nodiscard]] int cap(int ceiling) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int cap(int ceiling) const noexcept BDSM_NONBLOCKING {
     return left_ > 0 ? 1 : std::max(ceiling, 1);
   }
 
   /// The detector holds the cap at 1 now.
-  [[nodiscard]] bool held() const noexcept PM_NONBLOCKING { return left_ > 0; }
+  [[nodiscard]] bool held() const noexcept BDSM_NONBLOCKING { return left_ > 0; }
   /// The hold a firing gives now (doubled by repeats, reset by clean blocks).
-  [[nodiscard]] std::uint32_t hold() const noexcept PM_NONBLOCKING { return hold_; }
+  [[nodiscard]] std::uint32_t hold() const noexcept BDSM_NONBLOCKING { return hold_; }
   /// Blocks left in the current hold (0: restored).
-  [[nodiscard]] std::uint32_t left() const noexcept PM_NONBLOCKING { return left_; }
+  [[nodiscard]] std::uint32_t left() const noexcept BDSM_NONBLOCKING { return left_; }
   /// Firings so far (each reported by the front end).
-  [[nodiscard]] std::uint64_t firings() const noexcept PM_NONBLOCKING { return firings_; }
+  [[nodiscard]] std::uint64_t firings() const noexcept BDSM_NONBLOCKING { return firings_; }
   /// Blocks seen so far.
-  [[nodiscard]] std::uint64_t blocks() const noexcept PM_NONBLOCKING { return blocks_; }
+  [[nodiscard]] std::uint64_t blocks() const noexcept BDSM_NONBLOCKING { return blocks_; }
 
  private:
   StallRules rules_;           ///< the values
@@ -236,26 +236,26 @@ class AdaptiveCap {
   }
 
   /// The late threshold for a block of `period_s` seconds: max(late share x period, floor).
-  [[nodiscard]] double late_s(double period_s) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double late_s(double period_s) const noexcept BDSM_NONBLOCKING {
     return std::max(rules_.late_share * period_s, rules_.late_floor_s);
   }
 
   /// A bad block: an admitted worker absent, or one that joined later than the late threshold. False for
   /// a block that is no evidence (admitted none, too short, or without the counter's stamps).
-  [[nodiscard]] bool bad(const BlockStats& s, double period_s) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool bad(const BlockStats& s, double period_s) const noexcept BDSM_NONBLOCKING {
     if (!evidence(s, period_s)) return false;
     return s.absent > 0 || s.last_join_s > late_s(period_s);
   }
 
   /// An evidence block: it admitted a worker, carries the counter's stamps, and lasted the late threshold.
-  [[nodiscard]] bool evidence(const BlockStats& s, double period_s) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool evidence(const BlockStats& s, double period_s) const noexcept BDSM_NONBLOCKING {
     return admitted_workers(s) && s.timed && s.duration_s >= late_s(period_s);
   }
 
   /// The block just ended: an evidence block goes into the window, and 8 bad ones in it lower the cap; an
   /// evidence block or a block of one counts toward the wait, after which a step up is tried (the
   /// overview). Returns -1 if it lowered the cap, +1 if it raised it, 0 otherwise.
-  int after_block(const BlockStats& s, double period_s) noexcept PM_NONBLOCKING {
+  int after_block(const BlockStats& s, double period_s) noexcept BDSM_NONBLOCKING {
     const bool is_evidence = evidence(s, period_s);
     if (is_evidence) {
       ++evidence_;
@@ -299,21 +299,21 @@ class AdaptiveCap {
   }
 
   /// The cap for the next block: `ceiling` less the steps down, at least 1.
-  [[nodiscard]] int cap(int ceiling) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int cap(int ceiling) const noexcept BDSM_NONBLOCKING {
     return std::max(1, ceiling - static_cast<int>(std::min<std::uint32_t>(down_, 64)));
   }
 
   /// Steps below the ceiling now.
-  [[nodiscard]] std::uint32_t down() const noexcept PM_NONBLOCKING { return down_; }
+  [[nodiscard]] std::uint32_t down() const noexcept BDSM_NONBLOCKING { return down_; }
   /// The wait after a fall before a step up, now: evidence blocks and blocks of one.
-  [[nodiscard]] std::uint32_t retry() const noexcept PM_NONBLOCKING { return retry_; }
+  [[nodiscard]] std::uint32_t retry() const noexcept BDSM_NONBLOCKING { return retry_; }
   /// Bad blocks in the window now.
-  [[nodiscard]] int bad_in_window() const noexcept PM_NONBLOCKING { return std::popcount(window_); }
+  [[nodiscard]] int bad_in_window() const noexcept BDSM_NONBLOCKING { return std::popcount(window_); }
   /// Times it lowered and raised the cap (each reported by the front end).
-  [[nodiscard]] std::uint64_t lowered() const noexcept PM_NONBLOCKING { return lowered_; }
-  [[nodiscard]] std::uint64_t raised() const noexcept PM_NONBLOCKING { return raised_; }
+  [[nodiscard]] std::uint64_t lowered() const noexcept BDSM_NONBLOCKING { return lowered_; }
+  [[nodiscard]] std::uint64_t raised() const noexcept BDSM_NONBLOCKING { return raised_; }
   /// Evidence blocks so far.
-  [[nodiscard]] std::uint64_t evidence_blocks() const noexcept PM_NONBLOCKING { return evidence_; }
+  [[nodiscard]] std::uint64_t evidence_blocks() const noexcept BDSM_NONBLOCKING { return evidence_; }
 
  private:
   AdaptiveRules rules_;         ///< the values (window clamped)
@@ -329,4 +329,4 @@ class AdaptiveCap {
   std::uint64_t evidence_ = 0;  ///< evidence blocks so far
 };
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

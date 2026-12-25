@@ -1,4 +1,4 @@
-"""python -m pmtools.render.reference: the reference renders CI uploads."""
+"""python -m bdsmtools.render.reference: the reference renders CI uploads."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import pmtools
-from pmtools.render import reference, wav
+import bdsmtools
+from bdsmtools.render import reference, wav
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -44,21 +44,21 @@ def test_reference_scenes_missing_from_the_directory_is_a_usage_error(
 
 def test_reference_outside_a_checkout_asks_for_scenes(tmp_path: Path) -> None:
     """Installed from the wheel, the module looked for scenes/ three directories up, in
-    <venv>/lib/python3.12, and stopped with a FileNotFoundError traceback. Only the pmtools
+    <venv>/lib/python3.12, and stopped with a FileNotFoundError traceback. Only the bdsmtools
     package is here (what the wheel ships): without --scenes it is a usage error that
     names the option, and with it the renders work."""
     site = tmp_path / "site"
-    src = Path(pmtools.__file__).resolve().parent
-    shutil.copytree(src, site / "pmtools", ignore=shutil.ignore_patterns("__pycache__"))
+    src = Path(bdsmtools.__file__).resolve().parent
+    shutil.copytree(src, site / "bdsmtools", ignore=shutil.ignore_patterns("__pycache__"))
     paths = sysconfig.get_paths()
     code = "\n".join(
         [
             "import sys",
             f"sys.path.insert(0, {str(site)!r})",
             # -S: no site module, so the editable install's path hook is not loaded;
-            # site-packages goes last for numpy, scipy and pmcore only.
+            # site-packages goes last for numpy, scipy and bdsmcore only.
             f"sys.path += [{paths['purelib']!r}, {paths['platlib']!r}]",
-            "from pmtools.render import reference",
+            "from bdsmtools.render import reference",
             f"assert reference.__file__.startswith({str(site)!r}), reference.__file__",
             "assert reference.repository_scenes() is None",
             "reference.REFERENCE_SCENES = {'silence.json': 'silence'}",

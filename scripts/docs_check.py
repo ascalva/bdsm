@@ -27,8 +27,8 @@ two:
 
     docs_check.py [--base REF] [--staged] [--exclude PATH] ... [PATH ...]
 
-    OK       core/include/pm/fp.hpp
-    DIFF     core/src/engine.cpp: code token 812: main:40 '= a + b ;' | tree:41 '= a - b ;'
+    OK       core/include/bdsm/fp.hpp
+    DIFF     core/src/engine/engine.cpp: code token 812: main:40 '= a + b ;' | tree:41 '= a - b ;'
     ADDED    scripts/new_tool.py: main has no such file; --exclude it if the change adds it
     PROSE    docs/CODE-DOCS.md: modified
     EXCLUDED scripts/docs_check.py: added
@@ -132,7 +132,7 @@ falls, any spaces or hyphens, then through or thru, in any case), which takes in
 default level 3 accepts.
 
 Comments the compiler may warn about count too, since CI builds with clang and with GCC, warnings
-as errors (-DPM_WERROR=ON). Clang warns about a /* inside a block comment (-Wcomment, in -Wall);
+as errors (-DBDSM_WERROR=ON). Clang warns about a /* inside a block comment (-Wcomment, in -Wall);
 about a // comment continued onto the next line by a backslash, unless that line is a // comment
 too (-Wcomment); and about spaces between a backslash and its newline, in code and in // comments
 but not in block comments (-Wbackslash-newline-escape, on by default). GCC was not checked, so

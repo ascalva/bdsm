@@ -101,9 +101,9 @@ the loudest note of a valid specification.
 
 \begin{inthecode}
 The simple form is \code{HammerSpec::speed_for_velocity} in
-\file{core/include/pm/assemblies/string_key.hpp}, which a key uses when it is struck through
+\file{core/include/bdsm/assemblies/string_key.hpp}, which a key uses when it is struck through
 \code{strike_velocity}. The general one is \code{TouchCurve} in
-\file{core/include/pm/control/curves.hpp}. The document that defines the prefix is CA-031 of the MMA
+\file{core/include/bdsm/control/curves.hpp}. The document that defines the prefix is CA-031 of the MMA
 and the AMEI, and the tests refer to it by this number.
 \end{inthecode}
 
@@ -229,7 +229,7 @@ green is built; the dashed blue link is the piano builder's.}
 \end{figure}
 
 \begin{inthecode}
-The control layer is in \file{core/include/pm/control/} and consists of four files. Messages are
+The control layer is in \file{core/include/bdsm/control/} and consists of four files. Messages are
 decoded in \file{midi.hpp}, the curves for touch, release and half pedal are in \file{curves.hpp}, the
 data that describe an instrument are in \file{control_spec.hpp}, and the state machine that joins them
 is the class \code{ControlLayer} in \file{control_layer.hpp}.
@@ -407,8 +407,8 @@ between two actions by \code{render(offset, count)} and told of the actions by \
 \code{on_release}, \code{on_sound_off} and \code{on_tick}. A sink derives from \code{ControlSink} and
 hides the functions that it uses. The calls are resolved by a template when the code is compiled, and
 none of them is virtual. The storage is fixed at about 14~kB. The function \code{process()}, those that
-handle events and ticks, and the setters are marked \code{PM_NONBLOCKING}, which is clang's attribute
-\texttt{[[clang::nonblocking]]} \cite{clangeffects} (\file{core/include/pm/config.hpp}). It promises that
+handle events and ticks, and the setters are marked \code{BDSM_NONBLOCKING}, which is clang's attribute
+\texttt{[[clang::nonblocking]]} \cite{clangeffects} (\file{core/include/bdsm/config.hpp}). It promises that
 they neither allocate nor lock nor call the system. The compiler checks the promise, and the CI job with
 RealtimeSanitizer \cite{clangrtsan} checks it again at run time.
 \end{inthecode}
@@ -490,7 +490,7 @@ removed once a build that exposes it has been released. Entries are only appende
 and an exposed entry keeps its kind, its range, its step and its skew. Every value that arrives is
 clamped to the range, toggles and choices are rounded, and a NaN is replaced by the default.
 
-Table~\ref{tab:ctl-pianoparams} is version 1 of the table of PM Piano. It exposes fourteen entries,
+Table~\ref{tab:ctl-pianoparams} is version 1 of the table of BDSM Piano. It exposes fourteen entries,
 which are those that the present milestone can apply without the machinery of the next one, and reserves
 six more with placeholder ranges. A plugin is allowed at most 128 parameters that a plugin host can see.
 Everything beyond them is to be reached through the modulation matrix.
@@ -516,7 +516,7 @@ ID & Range, default & Exposed \\
 \texttt{board\_material}, \texttt{segment\_resistance\_kg\_s} & placeholders & reserved for M4 \\
 \bottomrule
 \end{tabularx}
-\caption{The parameters of PM Piano, version 1 of the table.}
+\caption{The parameters of BDSM Piano, version 1 of the table.}
 \label{tab:ctl-pianoparams}
 \end{table}
 
@@ -525,12 +525,12 @@ StubPiano applies two of these parameters and stores the others, which the real 
 replace: the level \code{high_band_level_db} and the reserved \code{segment_resistance_kg_s}.
 
 \begin{inthecode}
-The tables are defined in \file{core/include/pm/engine/params.hpp}. An entry is a \code{ParamSpec}, whose
+The tables are defined in \file{core/include/bdsm/engine/params.hpp}. An entry is a \code{ParamSpec}, whose
 field \code{version} holds the version. The function \code{valid_table} checks every built-in table
-when the code is compiled, and \code{sanitize} clamps and rounds a value. The table of PM Piano is in
-\file{piano_params.hpp}, and the case ``B26 the PM Piano parameter table is pinned'' of
+when the code is compiled, and \code{sanitize} clamps and rounds a value. The table of BDSM Piano is in
+\file{piano_params.hpp}, and the case ``B26 the BDSM Piano parameter table is pinned'' of
 \code{test_engine.cpp} holds it fixed. The limit of 128 is \code{kMaxHostParams}, and the tick is
-\code{kControlPeriod} = 32 in \file{core/include/pm/config.hpp}.
+\code{kControlPeriod} = 32 in \file{core/include/bdsm/config.hpp}.
 \end{inthecode}
 
 \subsection{Automation, state and modulation}
@@ -581,8 +581,8 @@ being decoded, so that the decoder of the control layer can take them over later
 the plugin.
 
 \begin{inthecode}
-The facade is the class \code{Engine} in \file{core/include/pm/engine/engine.hpp} and
-\file{core/src/engine.cpp}. It is prepared by \code{prepare(sample_rate_hz, max_block)}. For each block
+The facade is the class \code{Engine} in \file{core/include/bdsm/engine/engine.hpp} and
+\file{core/src/engine/engine.cpp}. It is prepared by \code{prepare(sample_rate_hz, max_block)}. For each block
 there are \code{set_param(index or ID, value, offset)}, \code{push_midi(bytes, size, offset)} and
 \code{process([in_l, in_r,] out_l, out_r, n)}. In addition \code{reset()} silences the instrument and
 restarts the count, \code{sample_time()} gives the absolute index of the next sample,
@@ -601,7 +601,7 @@ the queue is full, the event is refused and counted. The caller can then render 
 offset of that event and push it again as the first event of the rest, which is what the plugin does.
 
 To process a block, the facade walks through it from one action to the next. The loop that decides how
-far it can go is quoted here from \file{core/src/engine.cpp}.
+far it can go is quoted here from \file{core/src/engine/engine.cpp}.
 
 \begin{lstlisting}
   for (;;) {
@@ -695,12 +695,12 @@ explains these terms.) The queue exists, but nothing uses it yet, and its tests 
 That the order between two threads is right is argued in the header and has not been tested.
 
 \begin{inthecode}
-The type of the core's banks is \code{pm::sample_t}, which is \code{double} by default; StubPiano always
+The type of the core's banks is \code{bdsm::sample_t}, which is \code{double} by default; StubPiano always
 computes in \code{double}. The plugin processes its blocks in
 \code{EngineProcessor::processBlock()}, which also sets the guard against denormal numbers. That it
-allocates nothing is checked by the case ``T5 PM Piano's processBlock allocates nothing'' in
+allocates nothing is checked by the case ``T5 BDSM Piano's processBlock allocates nothing'' in
 \file{tests/plugin}, and once more by the build \code{plugins-rtsan} under RealtimeSanitizer. The queue
-is \code{SpscQueue<T>} in \file{core/include/pm/rt/spsc_queue.hpp}, for messages that can be copied
+is \code{SpscQueue<T>} in \file{core/include/bdsm/rt/spsc_queue.hpp}, for messages that can be copied
 trivially, in memory from an arena. Its tests are ``spsc queue preserves order and reports full and
 empty'' and ``a failed spsc queue init leaves an empty queue'' in \code{test_rt.cpp}.
 \end{inthecode}
@@ -728,7 +728,7 @@ energy that raises the damping of the whole instrument instead of clipping its o
 later milestone \planned.
 
 \begin{inthecode}
-The limiter is in \file{core/include/pm/output/safety_limiter.hpp}, and its knee and ceiling are set by
+The limiter is in \file{core/include/bdsm/output/safety_limiter.hpp}, and its knee and ceiling are set by
 \code{Engine::configure_limiter}.
 \end{inthecode}
 
@@ -798,7 +798,7 @@ and without a table.
 
 \subsection{The solution in code}
 
-Three short functions in \file{core/src/string_modes.cpp} carry this out.
+Three short functions in \file{core/src/resonators/string_modes.cpp} carry this out.
 
 \begin{lstlisting}
 /// T = mu (2 L f1)^2 - K [N]: the flexible string's tension for f1_hz, less the bending's share, so
@@ -836,7 +836,7 @@ temperament, by the tension if the string is plain and by the mass of the windin
 the detunings of the unison and of the polarization are applied by the third function.
 
 \begin{inthecode}
-The formulas for the partials are in \file{core/include/pm/resonators/string_modes.hpp}, and the
+The formulas for the partials are in \file{core/include/bdsm/resonators/string_modes.hpp}, and the
 tension is the field \code{tension_n} of the string. The key table is \code{default_piano_key}, and the
 detunings are applied by \code{StringKey::tuned} and \code{polarized}, both through
 \code{string_detuned}.
@@ -972,7 +972,7 @@ Velocity to hammer speed; 14-bit velocity; touch exponent & \built \\
 Felt nonlinearity as the piano's dynamics (T7, T8 on single strings) & \built \\
 MIDI decoder; control layer with curves, pedal map, sostenuto, una corda latch, pre-roll option & \built \\
 Damper engagement to dashpots (damper driver, host update service) & \built \\
-Parameter tables, PM Piano's table v1, JUCE host parameters, JSON state & \built \\
+Parameter tables, BDSM Piano's table v1, JUCE host parameters, JSON state & \built \\
 Engine facade: one queue, ticks, sub-blocks, block-split invariance & \built \\
 Safety limiter on every output & \built \\
 SPSC queue (built and tested on one thread, used by nothing) & \built \\
@@ -991,9 +991,9 @@ Second touch control (struck or pressed) & \research \\
 \end{table}
 
 \begin{notes}
-The state described in this chapter is that of the repository at commit 328b571~\cite{pmengine}. Two
+The state described in this chapter is that of the repository at commit 328b571~\cite{bdsm}. Two
 milestones meet in it. M3, ``Piano v0'', built the control layer as its step I2 (merged as 8dba018) and
-the facade with the PM Piano plugin as its step I1 (cab701f), ahead of the piano itself. The single key
+the facade with the BDSM Piano plugin as its step I1 (cab701f), ahead of the piano itself. The single key
 whose measurements are quoted comes from M2, ``Contact and first string''. What the chapter calls the
 next milestone is M4, ``Control''. Its definition in DESIGN.md comprises the tiers of the parameters,
 recomputation at control rate, the plan compiler and its exchange of plans, the modulation matrix, host
@@ -1021,7 +1021,7 @@ short pre-roll was corrected in 479e06d, and the figures for the cost are in the
 
 \emph{Parameters} (Section~\ref{sec:ctl-params}). The three tiers, the limit of 128 parameters, the
 statement that ``sample-accurate automation is not required'' and the modulation matrix are in
-DESIGN.md, under ``Control: parameters, modulation, MIDI''. The table of PM Piano is gap B26 and the state
+DESIGN.md, under ``Control: parameters, modulation, MIDI''. The table of BDSM Piano is gap B26 and the state
 of the plugin gap B27. The real engine is to apply the parameters in steps A5 and A9. The two entries for
 the high band refer to the board of ADR-0002, which ADR-0004 replaces.
 

@@ -16,8 +16,8 @@
       "displayName": "Dev: RelWithDebInfo, tests and benchmarks",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "PM_BUILD_TESTS": "ON",
-        "PM_BUILD_BENCH": "ON"
+        "BDSM_BUILD_TESTS": "ON",
+        "BDSM_BUILD_BENCH": "ON"
       }
     },
     {
@@ -26,8 +26,8 @@
       "displayName": "Release: tests and benchmarks, -O3",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "PM_BUILD_TESTS": "ON",
-        "PM_BUILD_BENCH": "ON"
+        "BDSM_BUILD_TESTS": "ON",
+        "BDSM_BUILD_BENCH": "ON"
       }
     },
     {
@@ -35,8 +35,8 @@
       "inherits": "dev",
       "displayName": "Float configuration: float in the audio path (the default is double)",
       "cacheVariables": {
-        "PM_FLOAT": "ON",
-        "PM_BUILD_BENCH": "OFF"
+        "BDSM_FLOAT": "ON",
+        "BDSM_BUILD_BENCH": "OFF"
       }
     },
     {
@@ -45,8 +45,8 @@
       "displayName": "AddressSanitizer and UndefinedBehaviorSanitizer",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "PM_SANITIZE": "address;undefined",
-        "PM_BUILD_BENCH": "OFF"
+        "BDSM_SANITIZE": "address;undefined",
+        "BDSM_BUILD_BENCH": "OFF"
       }
     },
     {
@@ -54,8 +54,8 @@
       "inherits": "dev",
       "displayName": "RealtimeSanitizer (needs upstream clang >= 20: set CXX)",
       "cacheVariables": {
-        "PM_SANITIZE": "realtime",
-        "PM_BUILD_BENCH": "OFF"
+        "BDSM_SANITIZE": "realtime",
+        "BDSM_BUILD_BENCH": "OFF"
       }
     },
     {
@@ -63,17 +63,17 @@
       "inherits": "dev",
       "displayName": "ThreadSanitizer, the tsan label (needs upstream clang: set CXX; Linux: vm.mmap_rnd_bits <= 28)",
       "cacheVariables": {
-        "PM_SANITIZE": "thread",
-        "PM_BUILD_BENCH": "OFF"
+        "BDSM_SANITIZE": "thread",
+        "BDSM_BUILD_BENCH": "OFF"
       }
     },
     {
       "name": "plugins",
       "inherits": "dev",
-      "displayName": "Plugins: PM Piano (VST3, AU, Standalone) with JUCE 9, and the plugin tests",
+      "displayName": "Plugins: BDSM Piano (VST3, AU, Standalone) with JUCE 9, and the plugin tests",
       "cacheVariables": {
-        "PM_BUILD_PLUGINS": "ON",
-        "PM_BUILD_BENCH": "OFF"
+        "BDSM_BUILD_PLUGINS": "ON",
+        "BDSM_BUILD_BENCH": "OFF"
       }
     },
     {
@@ -81,7 +81,7 @@
       "inherits": "rtsan",
       "displayName": "Plugin tests under RealtimeSanitizer (no plugin binaries; upstream clang >= 20: set CC and CXX)",
       "cacheVariables": {
-        "PM_BUILD_PLUGINS": "ON"
+        "BDSM_BUILD_PLUGINS": "ON"
       }
     },
     {
@@ -91,9 +91,9 @@
       "toolchainFile": "${sourceDir}/cmake/toolchains/arm-none-eabi-cortex-m7.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "PM_EMBEDDED": "ON",
-        "PM_BUILD_TESTS": "OFF",
-        "PM_BUILD_BENCH": "OFF"
+        "BDSM_EMBEDDED": "ON",
+        "BDSM_BUILD_TESTS": "OFF",
+        "BDSM_BUILD_BENCH": "OFF"
       }
     }
   ],
@@ -125,7 +125,7 @@
       "configurePreset": "asan",
       "configuration": "Debug",
       "description": "T4 runs 300 scenes here, in double (the audio path), and 30 in float, and with sub-stepped keys 30 and 3: about 16 minutes under Debug ASan; the full 1000 would take about three times that",
-      "environment": { "PM_FUZZ_SCENES": "300" }
+      "environment": { "BDSM_FUZZ_SCENES": "300" }
     },
     { "name": "rtsan", "inherits": "base-test", "configurePreset": "rtsan", "configuration": "RelWithDebInfo" },
     {

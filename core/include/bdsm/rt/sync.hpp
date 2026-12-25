@@ -22,7 +22,7 @@
 // SEE:       ADR-0003 5.2 (the protocol) with its protocol note of 2026-12-19 (the 64-bit tickets),
 //            5.3 (wait policies), 3.7 (what a shared line and a shared counter cost), 5.7 (the
 //            Cortex-M7); job.hpp (the job code that uses all of this); executor.hpp (who hands out the
-//            generations); pools/include/pm/pools/park_wait.hpp (the policy that parks).
+//            generations); pools/include/bdsm/pools/park_wait.hpp (the policy that parks).
 //
 // The job protocol lets 1 to P threads (participants) run one job, a sub-block of the engine's
 // work, and get the serial order's bits whoever runs which unit (job.hpp). They synchronize only
@@ -112,22 +112,22 @@
 //   HookedSpinWait   false    false      spinning, the tests' controls  the test pool (tests/cpp)
 //   TurnWait         false    false      giving the turn to another     the tests' turns pool (tests/cpp)
 //
-// The Cortex-M7 (PM_EMBEDDED) runs SerialSync only: none of the 64-bit words here is carved or
+// The Cortex-M7 (BDSM_EMBEDDED) runs SerialSync only: none of the 64-bit words here is carved or
 // touched there (an instantiated 64-bit atomic needs a library call newlib lacks, ADR-0003 5.7).
 // ARMv7E-M has no 64-bit exclusive load and store, so a 64-bit atomic compiles to calls such as
 // __atomic_compare_exchange_8, and the link fails (PROGRESS.md, P3.2).
 //
 // Not here: who does what with the words (job.hpp); the descriptor's publication (executor.hpp,
-// JobSlots); parking (pools/include/pm/pools/park_wait.hpp).
+// JobSlots); parking (pools/include/bdsm/pools/park_wait.hpp).
 
 #include <atomic>
 #include <concepts>
 #include <cstdint>
 #include <type_traits>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm::rt {
+namespace bdsm::rt {
 
 // ===========================================================================================================
 // Claim tickets
@@ -329,7 +329,7 @@ struct AlwaysDone {
 /// - wait_for(at, done, progress): returns once done() holds; may park on progress.word.
 /// - signal(progress): after a store someone may wait on (a count, a release, a capture).
 /// - relax(): the spin hint.
-/// Every member is noexcept and called only from job code, which is PM_NONBLOCKING: a policy's
+/// Every member is noexcept and called only from job code, which is BDSM_NONBLOCKING: a policy's
 /// members must be nonblocking too, or the job's instantiation fails -Werror=function-effects,
 /// except the parks of the non-real-time policies, each a named escape (5.2's protocol note).
 template <class W>
@@ -358,7 +358,7 @@ inline void cpu_relax() noexcept {
 }
 
 /// The core's pure spin (5.3). The plug-in's real-time pool runs it with participant 0's waits timed
-/// (TimedSpin: pools/include/pm/pools/timed_spin.hpp); the tests run it as it is: the probe's regions and
+/// (TimedSpin: pools/include/bdsm/pools/timed_spin.hpp); the tests run it as it is: the probe's regions and
 /// RealtimeSanitizer inside jobs (test_pool.cpp's real-time checks), the test pool (its identity check up to
 /// the core count), SpinHarness, the serial executor at P = 1 and the mutants' runs. No state, no hooks, no
 /// system call; it never parks, so above the core count it can stall (ParkWait is for that): under
@@ -408,4 +408,4 @@ struct SerialSync {
 
 static_assert(WaitPolicy<SpinWait> && WaitPolicy<SerialSync>);
 
-}  // namespace pm::rt
+}  // namespace bdsm::rt

@@ -1,14 +1,15 @@
 #pragma once
-// -- Bench / pm_threads: the machine a number was measured on -----------------------------------------------
+// -- Bench / bdsm_threads: the machine a number was measured on ---------------------------------------------
 // OBJECT:    what the threaded runner reads of the machine beside its numbers: a counter for durations, the
 //            clock a core runs at, the 1-minute load, the process's CPU time, the CPU a thread runs on and
 //            the group of cores that CPU is in; and an audio thread as a host makes one: its class, and a
 //            sleep until its next block.
 // INVARIANT: nothing here judges or adapts: every value is read and reported. A value the system does not
 //            give reads as absent (a CPU of -1, a load of -1), never as a guess.
-// ENFORCED:  test: ctest's pm_threads_smoke builds and runs it on every CI platform; review: its numbers are
+// ENFORCED:  test: ctest's bdsm_threads_smoke builds and runs it on every CI platform; review: its numbers
+// are
 //            report only.
-// SEE:       crew.hpp (the participants), main.cpp (the runs); pools/include/pm/pools/{thread_class.hpp,
+// SEE:       crew.hpp (the participants), main.cpp (the runs); pools/include/bdsm/pools/{thread_class.hpp,
 //            topology.hpp, timed_spin.hpp} (the classes, the core counts and the counter read here);
 //            ADR-0003 3.7 (what placement and class do to these numbers).
 //
@@ -40,13 +41,13 @@
 #include <sched.h>
 #endif
 
-#include "pm/config.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/topology.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/topology.hpp"
 
-namespace pmbench {
+namespace bdsmbench {
 
 // ===========================================================================================================
 // Time, load, CPU time
@@ -57,30 +58,30 @@ namespace pmbench {
 class Stopwatch {
  public:
   Stopwatch() noexcept {
-    const pm::pools::CounterInfo c = pm::pools::counter_info();
-    counter_ = c.source != pm::pools::CounterSource::none;
+    const bdsm::pools::CounterInfo c = bdsm::pools::counter_info();
+    counter_ = c.source != bdsm::pools::CounterSource::none;
     us_per_tick_ = counter_ ? 1e6 / c.hz : 1e-3;
   }
   /// The counter now, in its ticks.
-  [[nodiscard]] std::uint64_t now() const noexcept PM_NONBLOCKING {
-    return counter_ ? pm::pools::counter_now() : clock_ns();
+  [[nodiscard]] std::uint64_t now() const noexcept BDSM_NONBLOCKING {
+    return counter_ ? bdsm::pools::counter_now() : clock_ns();
   }
   /// The microseconds from tick a to tick b (0 if b is not after a: two cores' reads may cross).
-  [[nodiscard]] double us(std::uint64_t a, std::uint64_t b) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double us(std::uint64_t a, std::uint64_t b) const noexcept BDSM_NONBLOCKING {
     return b > a ? static_cast<double>(b - a) * us_per_tick_ : 0.0;
   }
   /// One tick, in microseconds: the shortest duration it can tell from none.
   [[nodiscard]] double resolution_us() const noexcept { return us_per_tick_; }
 
  private:
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// steady_clock's nanoseconds: a vDSO read, no lock, though the library does not say so.
-  static std::uint64_t clock_ns() noexcept PM_NONBLOCKING {
+  static std::uint64_t clock_ns() noexcept BDSM_NONBLOCKING {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                           std::chrono::steady_clock::now().time_since_epoch())
                                           .count());
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   bool counter_ = false;      ///< the pools' counter serves (else steady_clock)
   double us_per_tick_ = 0.0;  ///< microseconds per tick of whichever serves
@@ -98,7 +99,7 @@ inline constexpr int kClockChain = 8192;
 /// How long the calling thread's core takes over kClockChain cycles, in microseconds (2.5 at 3.3 GHz), so
 /// that kClockChain over it is the core's clock in MHz (the overview). 0 where no such instruction is known
 /// here.
-[[nodiscard]] inline double core_clock_us(const Stopwatch& watch) noexcept PM_NONBLOCKING {
+[[nodiscard]] inline double core_clock_us(const Stopwatch& watch) noexcept BDSM_NONBLOCKING {
 #if defined(__aarch64__) || defined(__x86_64__)
   std::uint64_t x = 1;
   const std::uint64_t y = 0x5bd1e995;
@@ -150,10 +151,10 @@ inline constexpr int kCpus = 256;
 /// The most groups of cores told apart: the efficiency cores and seven groups of performance cores.
 inline constexpr int kGroups = 8;
 
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 /// The CPU the calling thread runs on now (0 .. kCpus - 1), or -1 where the system does not say. A register
 /// read on Apple silicon, the vDSO on Linux.
-[[nodiscard]] inline int cpu_now() noexcept PM_NONBLOCKING {
+[[nodiscard]] inline int cpu_now() noexcept BDSM_NONBLOCKING {
   int cpu = -1;
 #if defined(__APPLE__)
   std::size_t n = 0;
@@ -163,13 +164,13 @@ PM_POOLS_ESCAPE_BEGIN
 #endif
   return cpu >= 0 && cpu < kCpus ? cpu : -1;
 }
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 
 /// The machine's cores in groups that share a cache: group 0 the efficiency cores (none on a machine of one
 /// tier), then the performance groups in index order.
 class Cores {
  public:
-  Cores() noexcept : topology_(pm::pools::read_topology()) {
+  Cores() noexcept : topology_(bdsm::pools::read_topology()) {
     efficiency_ = topology_.levels > 1 ? topology_.usable_cpus - topology_.performance_cores : 0;
   }
   /// CPU `cpu`'s group: 0 for an efficiency core, 1 .. for the performance groups; -1 for an unknown CPU.
@@ -187,11 +188,11 @@ class Cores {
            std::to_string(topology_.cluster_cores);
     return s;
   }
-  [[nodiscard]] const pm::pools::Topology& topology() const noexcept { return topology_; }
+  [[nodiscard]] const bdsm::pools::Topology& topology() const noexcept { return topology_; }
 
  private:
-  pm::pools::Topology topology_;  ///< the counts the system gives
-  int efficiency_ = 0;            ///< the CPUs below the performance cores' indices
+  bdsm::pools::Topology topology_;  ///< the counts the system gives
+  int efficiency_ = 0;              ///< the CPUs below the performance cores' indices
 };
 
 /// This machine's.
@@ -206,11 +207,11 @@ class Cores {
 
 /// The class of a host's audio thread whose blocks come every `period_s` seconds: on macOS a time constraint
 /// of the period, half of it computation; on Linux SCHED_FIFO at priority 1 (as tests/cpp/pool_bench.cpp).
-[[nodiscard]] inline pm::pools::CallerClass audio_class(double period_s) noexcept {
-  pm::pools::CallerClass c;
-  c.cls = pm::pools::ThreadClass::realtime;
-  const std::uint32_t t = pm::pools::mach_ticks(period_s, pm::pools::mach_timebase());
-  c.constraint = pm::pools::TimeConstraint{t, t / 2, t};
+[[nodiscard]] inline bdsm::pools::CallerClass audio_class(double period_s) noexcept {
+  bdsm::pools::CallerClass c;
+  c.cls = bdsm::pools::ThreadClass::realtime;
+  const std::uint32_t t = bdsm::pools::mach_ticks(period_s, bdsm::pools::mach_timebase());
+  c.constraint = bdsm::pools::TimeConstraint{t, t / 2, t};
 #if defined(__linux__)
   c.policy = SCHED_FIFO;
 #endif
@@ -219,12 +220,12 @@ class Cores {
 }
 
 /// Gives the calling thread class `c`; false where the system refused it (Linux without the privilege).
-[[nodiscard]] inline bool take_class(const pm::pools::CallerClass& c) noexcept {
+[[nodiscard]] inline bool take_class(const bdsm::pools::CallerClass& c) noexcept {
 #if defined(__APPLE__)
-  return pm::pools::declare_own_time_constraint(pm::pools::clamp_time_constraint(c.constraint)) ==
-         pm::Status::ok;
+  return bdsm::pools::declare_own_time_constraint(bdsm::pools::clamp_time_constraint(c.constraint)) ==
+         bdsm::Status::ok;
 #else
-  return pm::pools::set_fifo(pthread_self(), c.policy, c.priority) == pm::Status::ok;
+  return bdsm::pools::set_fifo(pthread_self(), c.policy, c.priority) == bdsm::Status::ok;
 #endif
 }
 
@@ -241,7 +242,7 @@ class Cores {
 /// `seconds` in due_now()'s ticks.
 [[nodiscard]] inline std::uint64_t due_ticks(double seconds) noexcept {
 #if defined(__APPLE__)
-  return pm::pools::mach_ticks(seconds, pm::pools::mach_timebase());
+  return bdsm::pools::mach_ticks(seconds, bdsm::pools::mach_timebase());
 #else
   return static_cast<std::uint64_t>(seconds * 1e9);
 #endif
@@ -257,4 +258,4 @@ inline void sleep_until(std::uint64_t due) noexcept {
 #endif
 }
 
-}  // namespace pmbench
+}  // namespace bdsmbench

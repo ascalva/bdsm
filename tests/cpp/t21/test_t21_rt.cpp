@@ -51,12 +51,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/multi_cluster_job.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/multi_cluster_job.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "cluster_job_fixture.hpp"
 #include "coverage_loop.hpp"
@@ -72,23 +72,23 @@
 
 namespace {
 
-using pm::Status;
-using pm::rt::SpinWait;
-using pm::t21::CandidateSpec;
-using pm::t21::JobCoverage;
-using pm::t21::Length;
-using pm::t21::Policy;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::Scene;
-using pm::t21::SceneEntry;
-using pm::t21::Segmentation;
-using pmtest::pool::Controls;
-using pmtest::pool::PoolTimedSpin;
-using pmtest::pool::TestPool;
-using pmtest::rt::Probe;
-using pmtest::rt::ThreadCounts;
-using pmtest::rt::WindowCounts;
+using bdsm::Status;
+using bdsm::rt::SpinWait;
+using bdsm::t21::CandidateSpec;
+using bdsm::t21::JobCoverage;
+using bdsm::t21::Length;
+using bdsm::t21::Policy;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::Scene;
+using bdsm::t21::SceneEntry;
+using bdsm::t21::Segmentation;
+using bdsmtest::pool::Controls;
+using bdsmtest::pool::PoolTimedSpin;
+using bdsmtest::pool::TestPool;
+using bdsmtest::rt::Probe;
+using bdsmtest::rt::ThreadCounts;
+using bdsmtest::rt::WindowCounts;
 
 /// AddressSanitizer's Debug build (the asan preset): the elastic and RealtimeSanitizer cases run fewer
 /// participant counts and blocks there. ctest runs every threaded case alone (RUN_SERIAL), and in that
@@ -117,18 +117,18 @@ constexpr const char* wait_name() noexcept {
 /// The library's scene called `name` (the test fails if there is none).
 template <class T>
 const SceneEntry<T>& entry(std::string_view name) {
-  for (const SceneEntry<T>& e : pm::t21::library<T>())
+  for (const SceneEntry<T>& e : bdsm::t21::library<T>())
     if (name == e.name) return e;
   FAIL("no scene " << name);
-  return pm::t21::library<T>().front();
+  return bdsm::t21::library<T>().front();
 }
 
 /// The records of a and b (every state and per-sample vector T21 records) as of sample k, compared
 /// on bit patterns: empty when equal, else the first difference named in full.
 template <class T>
 std::string compare_now(const Scene<T>& a, const Scene<T>& b, std::int64_t k, bool audited) {
-  const pm::t21::Recorder<T> ra(a.parts());
-  const pm::t21::Recorder<T> rb(b.parts());
+  const bdsm::t21::Recorder<T> ra(a.parts());
+  const bdsm::t21::Recorder<T> rb(b.parts());
   if (!ra.same_layouts(rb)) return "the records' layouts differ";
   std::vector<std::uint64_t> sa(ra.slot_words(), 0);
   std::vector<std::uint64_t> sb(rb.slot_words(), 0);
@@ -136,10 +136,10 @@ std::string compare_now(const Scene<T>& a, const Scene<T>& b, std::int64_t k, bo
   ra.fill_end(sa, k, audited);
   rb.fill_begin(sb, k, audited);
   rb.fill_end(sb, k, audited);
-  pm::t21::Comparison c;
-  pm::t21::compare_slot(ra, sa, sb, c);
+  bdsm::t21::Comparison c;
+  bdsm::t21::compare_slot(ra, sa, sb, c);
   if (c.structure_errors > 0) return std::string("records that do not line up: ") + c.structure;
-  if (c.differing_words > 0) return pm::t21::describe(c.first);
+  if (c.differing_words > 0) return bdsm::t21::describe(c.first);
   return {};
 }
 
@@ -149,24 +149,24 @@ template <class T>
 struct ShowVirtual {
   Scene<T>* scene = nullptr;  ///< the scene whose call this observes
   /// Nothing at a sample's begin: the records are read once, at the end of the run.
-  void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
-  PM_POOLS_ESCAPE_BEGIN
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept BDSM_NONBLOCKING {}
+  BDSM_POOLS_ESCAPE_BEGIN
   /// Sample k of the call shown where Parts reads it, with y, its doubles (Scene::show is virtual,
   /// hence the escape; it copies into the scene's own buffers, no allocation).
-  void end_sample(int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
+  void end_sample(int k, bool audited, std::span<const double> y) noexcept BDSM_NONBLOCKING {
     scene->show(k, audited, y);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 };
 
 /// n samples of an assembly scene by one process() call, each shown where Parts reads it.
 template <class T, bool Audit>
-void scene_process(Scene<T>& s, int n) noexcept PM_NONBLOCKING {
+void scene_process(Scene<T>& s, int n) noexcept BDSM_NONBLOCKING {
   // The scene's seams are virtual (unannotated): the escape, as the candidates' hooks have it. None
   // allocates or blocks; RealtimeSanitizer still checks what they call.
-  PM_POOLS_ESCAPE_BEGIN
-  const pm::t21::AssemblyRef<T> a = s.assembly();
-  const pm::t21::CallBuffers b = s.begin_call();
+  BDSM_POOLS_ESCAPE_BEGIN
+  const bdsm::t21::AssemblyRef<T> a = s.assembly();
+  const bdsm::t21::CallBuffers b = s.begin_call();
   ShowVirtual<T> obs{&s};
   if (a.chord != nullptr)
     a.chord->template process<Audit>(b.out0, n, &obs);
@@ -174,7 +174,7 @@ void scene_process(Scene<T>& s, int n) noexcept PM_NONBLOCKING {
     a.string_key->template process<Audit>(b.out0, n, b.key_telemetry, &obs);
   else if (a.bridge_key != nullptr)
     a.bridge_key->template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &obs);
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 }
 
 /// One job of a scene's: n samples through its bound cluster (a cluster scene; its hooks: none, so a
@@ -182,10 +182,10 @@ void scene_process(Scene<T>& s, int n) noexcept PM_NONBLOCKING {
 /// (an assembly scene), with at most p participants. Nonblocking: the real-time checks call it inside
 /// regions and from the nonblocking block function.
 template <class T, bool Audit>
-Status scene_job(Scene<T>& s, int n, int p) noexcept PM_NONBLOCKING {
-  PM_POOLS_ESCAPE_BEGIN  // the scene's virtual seams (scene_process)
-      if (pm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c->template run_job<Audit>(n, p);
-  const pm::t21::AssemblyRef<T> a = s.assembly();
+Status scene_job(Scene<T>& s, int n, int p) noexcept BDSM_NONBLOCKING {
+  BDSM_POOLS_ESCAPE_BEGIN  // the scene's virtual seams (scene_process)
+      if (bdsm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c->template run_job<Audit>(n, p);
+  const bdsm::t21::AssemblyRef<T> a = s.assembly();
   const auto through = [&s, n, p](auto& key) noexcept {
     if (key.set_job_participants(p) != Status::ok) return Status::invalid_argument;
     scene_process<T, Audit>(s, n);
@@ -194,14 +194,14 @@ Status scene_job(Scene<T>& s, int n, int p) noexcept PM_NONBLOCKING {
   if (a.chord != nullptr) return through(*a.chord);
   if (a.string_key != nullptr) return through(*a.string_key);
   return a.bridge_key != nullptr ? through(*a.bridge_key) : Status::invalid_argument;
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 }
 
 /// The cluster whose clock bounds a scene's jobs: a cluster scene's, or its assembly's.
 template <class T>
-const pm::Cluster<T>* clock_of(Scene<T>& s) {
-  if (const pm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c;
-  const pm::t21::AssemblyRef<T> a = s.assembly();
+const bdsm::Cluster<T>* clock_of(Scene<T>& s) {
+  if (const bdsm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c;
+  const bdsm::t21::AssemblyRef<T> a = s.assembly();
   if (a.bridge_key != nullptr) return &std::as_const(*a.bridge_key).cluster();
   if (a.chord != nullptr) return &std::as_const(*a.chord).cluster();
   return a.string_key != nullptr ? &std::as_const(*a.string_key).cluster() : nullptr;
@@ -215,16 +215,16 @@ void twin_step(Scene<T>& s, bool audit) {
 
 /// Binds a scene's cluster (a cluster scene, no hooks) or its assembly to executor ex with Wait.
 template <class T, class Wait>
-Status bind_scene(Scene<T>& s, pm::rt::Executor& ex) {
-  if (pm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c->template bind_executor<Wait>(ex);
-  const pm::t21::AssemblyRef<T> a = s.assembly();
+Status bind_scene(Scene<T>& s, bdsm::rt::Executor& ex) {
+  if (bdsm::Cluster<T>* c = s.stepped_cluster(); c != nullptr) return c->template bind_executor<Wait>(ex);
+  const bdsm::t21::AssemblyRef<T> a = s.assembly();
   if (a.chord != nullptr) return a.chord->template bind_executor<Wait>(ex);
   if (a.string_key != nullptr) return a.string_key->template bind_executor<Wait>(ex);
   return a.bridge_key != nullptr ? a.bridge_key->template bind_executor<Wait>(ex) : Status::invalid_argument;
 }
 
 /// What a real-time check steps: a scene of the library through its own jobs (scene_job), or several, each an
-/// assembly's, as one job of several clusters (pm::MultiClusterJob), all but the last per sample, the last
+/// assembly's, as one job of several clusters (bdsm::MultiClusterJob), all but the last per sample, the last
 /// stepped whole. Built at the TSan cut's length; an unbound one is the serial twin (step()).
 template <class T>
 class Subject {
@@ -242,22 +242,22 @@ class Subject {
   }
   /// Bound to ex with Wait: the one scene's cluster or assembly, or the job of all of them.
   template <class Wait>
-  Status bind(pm::rt::Executor& ex) {
+  Status bind(bdsm::rt::Executor& ex) {
     if (members_.size() == 1) return bind_scene<T, Wait>(scene(0), ex);
-    typename pm::MultiClusterJob<T>::Capacity cap;
+    typename bdsm::MultiClusterJob<T>::Capacity cap;
     cap.max_participants = ex.max_participants();
     cap.whole = 1;
     for (std::size_t i = 0; i < members_.size(); ++i) {
-      cap.objects += pm::BridgeKey<T>::kJobObjects;  // the most an assembly declares
+      cap.objects += bdsm::BridgeKey<T>::kJobObjects;  // the most an assembly declares
       if (!whole(i)) cap.add(clock_of(scene(i))->capacity());
     }
-    arena_ = std::make_unique<pm::HeapArena>(pm::MultiClusterJob<T>::required_bytes(cap));
+    arena_ = std::make_unique<bdsm::HeapArena>(bdsm::MultiClusterJob<T>::required_bytes(cap));
     if (const Status st = job_.init(*arena_, cap); st != Status::ok) return st;
     for (std::size_t i = 0; i < members_.size(); ++i) {
       const auto list = [this, i](auto& key) {
         return whole(i) ? key.join_whole(job_, members_[i].get()) : key.join(job_) >= 0;
       };
-      const pm::t21::AssemblyRef<T> a = scene(i).assembly();
+      const bdsm::t21::AssemblyRef<T> a = scene(i).assembly();
       if (!(a.chord != nullptr        ? list(*a.chord)
             : a.string_key != nullptr ? list(*a.string_key)
                                       : a.bridge_key != nullptr && list(*a.bridge_key)))
@@ -269,26 +269,26 @@ class Subject {
   /// Every scene's events at sample 0, applied.
   void start() {
     for (const auto& m : members_)
-      for (const pm::t21::Event& ev : m->scene->events())
+      for (const bdsm::t21::Event& ev : m->scene->events())
         if (ev.sample == 0) REQUIRE(m->scene->apply(ev));
   }
   /// The longest next job: to the next control tick of any cluster whose clock bounds one. Allocates nothing.
   [[nodiscard]] int to_tick() const noexcept {
-    int n = pm::kControlPeriod;
+    int n = bdsm::kControlPeriod;
     for (std::size_t i = 0; i < members_.size(); ++i)
-      if (!whole(i)) n = std::min(n, pm::samples_to_tick(clock_of(scene(i))->sample_time()));
+      if (!whole(i)) n = std::min(n, bdsm::samples_to_tick(clock_of(scene(i))->sample_time()));
     return n;
   }
   /// One job of n samples with at most p participants.
   template <bool Audit>
-  Status job(int n, int p) noexcept PM_NONBLOCKING {
-    PM_POOLS_ESCAPE_BEGIN  // the scenes' virtual seams (scene_process)
+  Status job(int n, int p) noexcept BDSM_NONBLOCKING {
+    BDSM_POOLS_ESCAPE_BEGIN  // the scenes' virtual seams (scene_process)
         if (members_.size() == 1) return scene_job<T, Audit>(scene(0), n, p);
     for (std::size_t i = 0; i < members_.size(); ++i) {
       if (whole(i)) continue;
       ShowVirtual<T>* const show = &members_[i]->show;
-      const pm::t21::AssemblyRef<T> a = scene(i).assembly();
-      const pm::t21::CallBuffers b = scene(i).begin_call();
+      const bdsm::t21::AssemblyRef<T> a = scene(i).assembly();
+      const bdsm::t21::CallBuffers b = scene(i).begin_call();
       if (a.chord != nullptr)
         a.chord->open_job(b.out0, show);
       else if (a.string_key != nullptr)
@@ -297,7 +297,7 @@ class Subject {
         a.bridge_key->open_job(b.out0, b.out1, b.bridge_telemetry, show);
     }
     return job_.template run_job<Audit>(n, p);
-    PM_POOLS_ESCAPE_END
+    BDSM_POOLS_ESCAPE_END
   }
   /// A sample of every scene's serial step.
   void step(bool audit) {
@@ -311,28 +311,28 @@ class Subject {
   }
 
  private:
-  /// A scene, its observer, and, for the last of several, the unit that steps it whole (pm::WholeJobUnit).
+  /// A scene, its observer, and, for the last of several, the unit that steps it whole (bdsm::WholeJobUnit).
   struct Member {
     std::unique_ptr<Scene<T>> scene;  ///< the scene
     ShowVirtual<T> show;              ///< what a joined assembly's hooks call
     /// The job's samples by the assembly's process().
     template <bool Audit>
-    void run(int samples) noexcept PM_NONBLOCKING {
+    void run(int samples) noexcept BDSM_NONBLOCKING {
       scene_process<T, Audit>(*scene, samples);
     }
     /// Nothing to mix.
     template <bool Audit>
-    void after_job(int /*samples*/) noexcept PM_NONBLOCKING {}
+    void after_job(int /*samples*/) noexcept BDSM_NONBLOCKING {}
   };
   /// Scene i, and whether the job of several steps it whole: its last.
-  [[nodiscard]] Scene<T>& scene(std::size_t i) const noexcept PM_NONBLOCKING { return *members_[i]->scene; }
-  [[nodiscard]] bool whole(std::size_t i) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] Scene<T>& scene(std::size_t i) const noexcept BDSM_NONBLOCKING { return *members_[i]->scene; }
+  [[nodiscard]] bool whole(std::size_t i) const noexcept BDSM_NONBLOCKING {
     return members_.size() > 1 && i + 1 == members_.size();
   }
 
   std::vector<std::unique_ptr<Member>> members_;  ///< the scenes, in list order
-  std::unique_ptr<pm::HeapArena> arena_;          ///< the job's memory
-  pm::MultiClusterJob<T> job_;                    ///< the job of several; empty for one scene
+  std::unique_ptr<bdsm::HeapArena> arena_;        ///< the job's memory
+  bdsm::MultiClusterJob<T> job_;                  ///< the job of several; empty for one scene
 };
 
 // ===========================================================================================================
@@ -412,7 +412,7 @@ RtRun run_rt_instance(const char* scene, int p) {
     int late = 0;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the workers park before block one
     REQUIRE(probe.spawn(0, [&] {
-      pmtest::pool::Rng rng;
+      bdsmtest::pool::Rng rng;
       rng.state = 0x7215EED0U + static_cast<std::uint64_t>(p);
       auto entered_all = [&] {
         for (int w = 1; w < p; ++w)
@@ -424,7 +424,7 @@ RtRun run_rt_instance(const char* scene, int p) {
         for (int w = 1; w < p; ++w)
           while (pool.blocks_joined(w) < static_cast<std::uint64_t>(b) + 1) {
             if (std::chrono::steady_clock::now() > until) return false;
-            pm::rt::cpu_relax();
+            bdsm::rt::cpu_relax();
           }
         return true;
       };
@@ -474,7 +474,7 @@ RtRun run_rt_instance(const char* scene, int p) {
 /// faults judged by P1.1a's recurrence rule (up to two fresh instances more). Wait is the jobs' policy.
 template <class T, class Wait>
 void probe_check(const char* scene) {
-  const int top = std::min(4, pmtest::pool::max_spin_p());
+  const int top = std::min(4, bdsmtest::pool::max_spin_p());
   if (top < 2) SKIP("one core: no worker can run beside the caller");
   warm_probe();
   std::vector<int> ps{2};
@@ -601,10 +601,10 @@ namespace {
 
 #if defined(__has_feature)
 #if __has_feature(realtime_sanitizer)
-#define PMTEST_T21_RTSAN 1
+#define BDSMTEST_T21_RTSAN 1
 #endif
 #endif
-#if defined(PMTEST_T21_RTSAN)
+#if defined(BDSMTEST_T21_RTSAN)
 constexpr bool kRtsan = true;
 #else
 constexpr bool kRtsan = false;
@@ -614,17 +614,17 @@ constexpr bool kRtsan = false;
 /// and ends it, as processBlock will (test_pool.cpp's BlockCall, with the Subject's jobs).
 template <class T>
 struct SceneBlock {
-  pm::rt::Executor* executor = nullptr;  ///< the pool, bound to the subject
-  Subject<T>* subject = nullptr;         ///< whose jobs the block runs
-  const int* lengths = nullptr;          ///< each job's samples (within its tick)
-  const char* audits = nullptr;          ///< each job's Audit (1: audited)
-  int jobs = 0;                          ///< jobs in the block
-  int participants = 1;                  ///< P, the block's and every job's
+  bdsm::rt::Executor* executor = nullptr;  ///< the pool, bound to the subject
+  Subject<T>* subject = nullptr;           ///< whose jobs the block runs
+  const int* lengths = nullptr;            ///< each job's samples (within its tick)
+  const char* audits = nullptr;            ///< each job's Audit (1: audited)
+  int jobs = 0;                            ///< jobs in the block
+  int participants = 1;                    ///< P, the block's and every job's
 };
 /// One block as the plugin will run it, from one nonblocking function: begin_block, the jobs, end_block.
 /// Returns the first refusal (ok if none).
 template <class T>
-Status scene_block(const SceneBlock<T>& b, std::uint64_t id) noexcept PM_NONBLOCKING {
+Status scene_block(const SceneBlock<T>& b, std::uint64_t id) noexcept BDSM_NONBLOCKING {
   const Status s = b.executor->begin_block(id, b.participants);
   if (s != Status::ok) return s;
   Status r = Status::ok;
@@ -636,15 +636,15 @@ Status scene_block(const SceneBlock<T>& b, std::uint64_t id) noexcept PM_NONBLOC
 }
 
 /// RealtimeSanitizer's check of one Subject (the case's claim): at P = 1, 2 and 4 (at most the cores),
-/// PM_P3_JOBS blocks (120 by default; 24 under AddressSanitizer) of 1-4 jobs from scene_block, more
+/// BDSM_P3_JOBS blocks (120 by default; 24 under AddressSanitizer) of 1-4 jobs from scene_block, more
 /// until every worker has entered a job; the serial twin steps the same samples, and the records are
 /// compared at the end. Wait is the jobs' policy.
 template <class T, class Wait>
 void rtsan_check(const char* scene) {
   std::vector<int> ps;
   for (const int p : {1, 2, 4})
-    if (p <= pmtest::pool::max_spin_p()) ps.push_back(p);
-  const int blocks = pmtest::pool::env_int("PM_P3_JOBS", kAddressSanitizer ? 24 : 120);
+    if (p <= bdsmtest::pool::max_spin_p()) ps.push_back(p);
+  const int blocks = bdsmtest::pool::env_int("BDSM_P3_JOBS", kAddressSanitizer ? 24 : 120);
   for (const int p : ps) {
     INFO(scene << ", P = " << p << ", " << wait_name<Wait>());
     TestPool<Wait> pool({p - 1});
@@ -664,8 +664,8 @@ void rtsan_check(const char* scene) {
       return true;
     };
     {
-      pmtest::Watchdog wd("T21's RealtimeSanitizer check", [&pool](std::FILE* f) { pool.dump(f); });
-      const pmtest::CoverageLoop loop(blocks);
+      bdsmtest::Watchdog wd("T21's RealtimeSanitizer check", [&pool](std::FILE* f) { pool.dump(f); });
+      const bdsmtest::CoverageLoop loop(blocks);
       for (; loop.more(b, workers_ran); ++b) {
         // The block's jobs, planned outside the block function: each within the samples left in its tick.
         const int jobs = 1 + static_cast<int>(rng() % 4U);
@@ -674,7 +674,7 @@ void rtsan_check(const char* scene) {
           lengths[static_cast<std::size_t>(j)] = 1 + static_cast<int>(rng() % static_cast<unsigned>(left));
           audits[static_cast<std::size_t>(j)] = static_cast<char>(rng() & 1U);
           left -= lengths[static_cast<std::size_t>(j)];
-          if (left == 0) left = pm::kControlPeriod;
+          if (left == 0) left = bdsm::kControlPeriod;
         }
         const SceneBlock<T> call{&pool, &s, lengths.data(), audits.data(), jobs, p};
         REQUIRE(scene_block(call, static_cast<std::uint64_t>(b)) == Status::ok);
@@ -696,7 +696,7 @@ void rtsan_check(const char* scene) {
     // hooked policies' runs count them: the Leg A and elastic cases).
     std::printf("[t21-rt] RealtimeSanitizer %s, %s, %s, P = %d: %d blocks, %lld samples, worker jobs %llu\n",
                 kRtsan ? "on" : "off", scene, wait_name<Wait>(), p, b, static_cast<long long>(k),
-                static_cast<unsigned long long>(pool.workers_sum(&pmtest::pool::Counts::jobs)));
+                static_cast<unsigned long long>(pool.workers_sum(&bdsmtest::pool::Counts::jobs)));
   }
 }
 
@@ -707,7 +707,7 @@ void rtsan_check(const char* scene) {
 // test; the pool's canary shows the workers' jobs are checked) at P = 1, 2 and 4, on the typical cut under
 // SpinWait and under the real-time pool's TimedSpin and on the wired key under the latter, and its bits are
 // the serial twin's. Method: test_pool.cpp's
-// RealtimeSanitizer check with the scenes' jobs (PM_P3_JOBS blocks, 120 by default and 24 under
+// RealtimeSanitizer check with the scenes' jobs (BDSM_P3_JOBS blocks, 120 by default and 24 under
 // AddressSanitizer, of 1-4 jobs; more until every worker entered a job: [timing-dependent]).
 TEST_CASE(
     "t21 real time: RealtimeSanitizer, the typical cut and the wired key from a nonblocking block "
@@ -755,20 +755,20 @@ namespace {
 /// hold, workers entered late and sat jobs out.
 template <class T>
 void elastic_check() {
-  const int top = pmtest::pool::max_spin_p();
+  const int top = bdsmtest::pool::max_spin_p();
   if (top < 2) SKIP("one core: no worker to run beside the caller");
   const SceneEntry<T>& e = entry<T>("typical");
   JobCoverage cov;
   int runs = 0;
   struct Variant {
-    pmtest::pool::Serialize serialize;
+    bdsmtest::pool::Serialize serialize;
     double straggle;  // < 0: all_controls'
     const char* name;
   };
-  const Variant variants[] = {{pmtest::pool::Serialize::none, -1.0, "every control"},
-                              {pmtest::pool::Serialize::workers, -1.0, "serialized workers"},
-                              {pmtest::pool::Serialize::caller_first, -1.0, "the caller first"},
-                              {pmtest::pool::Serialize::none, 1.0, "every worker a straggler"}};
+  const Variant variants[] = {{bdsmtest::pool::Serialize::none, -1.0, "every control"},
+                              {bdsmtest::pool::Serialize::workers, -1.0, "serialized workers"},
+                              {bdsmtest::pool::Serialize::caller_first, -1.0, "the caller first"},
+                              {bdsmtest::pool::Serialize::none, 1.0, "every worker a straggler"}};
   for (const Variant& v : variants)
     for (int p = 2; p <= top; p = kAddressSanitizer && p < top ? top : p + 1) {  // ASan: 2 and the top
       CandidateSpec c;
@@ -784,8 +784,9 @@ void elastic_check() {
       cfg.seed = static_cast<std::uint64_t>(runs) + 1;
       cfg.ftz = p % 2 == 1;
       cfg.segmentation = Segmentation{0, true};
-      const RunReport r = pm::t21::run_lockstep<T>(pm::t21::reference_of(e, Length::tsan, 1),
-                                                   pm::t21::candidate_of(e, Length::tsan, 1, c, &cov), cfg);
+      const RunReport r =
+          bdsm::t21::run_lockstep<T>(bdsm::t21::reference_of(e, Length::tsan, 1),
+                                     bdsm::t21::candidate_of(e, Length::tsan, 1, c, &cov), cfg);
       std::printf("[t21-rt] elastic (%s): %s\n", v.name, r.summary().c_str());
       INFO(v.name << ": " << r.summary());
       CHECK(r.ok);
@@ -828,15 +829,16 @@ namespace {
 /// test_host_updates_review.cpp's failing hook), so apply_host_updates leaves the cluster unprepared.
 template <class T>
 struct FailingHook {
-  pm::Cluster<T>* cluster = nullptr;  ///< the cluster whose updates it fails
-  int commits = 0;                    ///< the updates it failed
+  bdsm::Cluster<T>* cluster = nullptr;  ///< the cluster whose updates it fails
+  int commits = 0;                      ///< the updates it failed
   /// The commit hook (Cluster::set_string_commit_hook's signature): string s's boundary made
   /// impossible, so the update that called it fails.
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<FailingHook*>(ctx);
     ++self->commits;
     // The cluster's own string, by its accessor (the scene's strings are the cluster's).
-    pm::CBString<T>& st = const_cast<pm::CBString<T>&>(*pm::ClusterTestAccess::string(*self->cluster, s));
+    bdsm::CBString<T>& st =
+        const_cast<bdsm::CBString<T>&>(*bdsm::ClusterTestAccess::string(*self->cluster, s));
     st.set_boundary(1e-9 * st.boundary_mass(), st.boundary_stiffness());
     (void)st.prepare();
   }
@@ -845,11 +847,11 @@ struct FailingHook {
 /// A scene whose cluster's first host update fails (the retune scene with its commit hook replaced by
 /// FailingHook and string 0 staged): from that tick on, the cluster is unprepared.
 template <class T>
-pm::t21::SceneFactory<T> failing_retune(std::vector<std::unique_ptr<FailingHook<T>>>& hooks) {
+bdsm::t21::SceneFactory<T> failing_retune(std::vector<std::unique_ptr<FailingHook<T>>>& hooks) {
   return [&hooks]() -> std::unique_ptr<Scene<T>> {
     std::unique_ptr<Scene<T>> s = entry<T>("retune").build(Length::tsan, 1);
     if (s == nullptr) return nullptr;
-    pm::Cluster<T>& c = *s->stepped_cluster();
+    bdsm::Cluster<T>& c = *s->stepped_cluster();
     hooks.push_back(std::make_unique<FailingHook<T>>());
     hooks.back()->cluster = &c;
     c.set_string_commit_hook(&FailingHook<T>::commit, hooks.back().get());
@@ -870,18 +872,18 @@ TEST_CASE(
     "fast clusters, a part twice, a failing host update",
     "[t21][misuse][tsan]") {
   using T = double;
-  using Cl = pm::Cluster<T>;
+  using Cl = bdsm::Cluster<T>;
   const SceneEntry<T>& typical = entry<T>("typical");
-  pm::rt::SerialExecutor serial;
-  TestPool<pm::rt::SpinWait> pool_a({1});
-  TestPool<pm::rt::SpinWait> pool_b({2});
+  bdsm::rt::SerialExecutor serial;
+  TestPool<bdsm::rt::SpinWait> pool_a({1});
+  TestPool<bdsm::rt::SpinWait> pool_b({2});
   std::unique_ptr<Scene<T>> ref = typical.build(Length::tsan, 1);
   std::unique_ptr<Scene<T>> cand = typical.build(Length::tsan, 1);
   REQUIRE((ref != nullptr && cand != nullptr));
   Cl& rc = *ref->stepped_cluster();
   Cl& cc = *cand->stepped_cluster();
   std::uint64_t block = 0;
-  const auto job = [&](pm::rt::Executor& ex, int n, int cap, bool audit) {
+  const auto job = [&](bdsm::rt::Executor& ex, int n, int cap, bool audit) {
     REQUIRE(ex.begin_block(++block, ex.max_participants()) == Status::ok);
     const Status st = audit ? cc.template run_job<true>(n, cap) : cc.template run_job<false>(n, cap);
     ex.end_block();
@@ -900,45 +902,45 @@ TEST_CASE(
   // 1. A full input log: Capacity::input_log entries (the default, (banks + strings) x 32), one more
   //    refused (out_of_memory, nothing staged); the job then adds every one at its sample, as the
   //    per-step calls add them before each step.
-  REQUIRE(cc.template bind_executor<pm::rt::SerialSync>(serial) == Status::ok);
-  REQUIRE(cc.sample_time() % pm::kControlPeriod == 0);
+  REQUIRE(cc.template bind_executor<bdsm::rt::SerialSync>(serial) == Status::ok);
+  REQUIRE(cc.sample_time() % bdsm::kControlPeriod == 0);
   const auto cap = static_cast<int>(cc.input_log_capacity());
-  REQUIRE(cap >= pm::kControlPeriod);
-  const int per = cap / pm::kControlPeriod;
-  for (int s = 0; s < pm::kControlPeriod; ++s)
+  REQUIRE(cap >= bdsm::kControlPeriod);
+  const int per = cap / bdsm::kControlPeriod;
+  for (int s = 0; s < bdsm::kControlPeriod; ++s)
     for (int j = 0; j < per; ++j)
       REQUIRE(cc.stage_bank_effort(s, 0, (s + j) % 32, 1e-4 * (j + 1)) == Status::ok);
-  for (int s = 0; s < cap - per * pm::kControlPeriod; ++s)
-    REQUIRE(cc.stage_bank_effort(pm::kControlPeriod - 1, 0, s % 32, -2e-4) == Status::ok);
+  for (int s = 0; s < cap - per * bdsm::kControlPeriod; ++s)
+    REQUIRE(cc.stage_bank_effort(bdsm::kControlPeriod - 1, 0, s % 32, -2e-4) == Status::ok);
   CHECK(cc.staged_inputs() == static_cast<std::size_t>(cap));
-  CHECK(cc.stage_bank_effort(pm::kControlPeriod - 1, 0, 0, 1.0) == Status::out_of_memory);
+  CHECK(cc.stage_bank_effort(bdsm::kControlPeriod - 1, 0, 0, 1.0) == Status::out_of_memory);
   CHECK(cc.staged_inputs() == static_cast<std::size_t>(cap));
   // 2. A job across a tick: refused (invalid_argument), nothing run, the log kept.
   const std::int64_t t0 = cc.sample_time();
-  CHECK(job(serial, pm::kControlPeriod + 1, 1, false) == Status::invalid_argument);
+  CHECK(job(serial, bdsm::kControlPeriod + 1, 1, false) == Status::invalid_argument);
   CHECK(cc.sample_time() == t0);
   CHECK(cc.staged_inputs() == static_cast<std::size_t>(cap));
-  for (int s = 0; s < pm::kControlPeriod; ++s) {
+  for (int s = 0; s < bdsm::kControlPeriod; ++s) {
     for (int j = 0; j < per; ++j) rc.external_bank_effort(0, (s + j) % 32, 1e-4 * (j + 1));
-    if (s == pm::kControlPeriod - 1)
-      for (int x = 0; x < cap - per * pm::kControlPeriod; ++x) rc.external_bank_effort(0, x % 32, -2e-4);
+    if (s == bdsm::kControlPeriod - 1)
+      for (int x = 0; x < cap - per * bdsm::kControlPeriod; ++x) rc.external_bank_effort(0, x % 32, -2e-4);
     ref->step(true);
   }
-  REQUIRE(job(serial, pm::kControlPeriod, 1, true) == Status::ok);
+  REQUIRE(job(serial, bdsm::kControlPeriod, 1, true) == Status::ok);
   CHECK(cc.staged_inputs() == 0);
   same(true);
 
   // 3. Binding twice: the same executor again, then another (pool_a: 2 participants), then a third
   //    (pool_b: 3); each job after it gives the twin's bits.
-  REQUIRE(cc.template bind_executor<pm::rt::SerialSync>(serial) == Status::ok);
+  REQUIRE(cc.template bind_executor<bdsm::rt::SerialSync>(serial) == Status::ok);
   REQUIRE(job(serial, 7, 1, false) == Status::ok);
   serial_steps(7, false);
   same(false);
-  REQUIRE(cc.template bind_executor<pm::rt::SpinWait>(pool_a) == Status::ok);
+  REQUIRE(cc.template bind_executor<bdsm::rt::SpinWait>(pool_a) == Status::ok);
   REQUIRE(job(pool_a, 9, 2, true) == Status::ok);
   serial_steps(9, true);
   same(true);
-  REQUIRE(cc.template bind_executor<pm::rt::SpinWait>(pool_b) == Status::ok);
+  REQUIRE(cc.template bind_executor<bdsm::rt::SpinWait>(pool_b) == Status::ok);
   REQUIRE(job(pool_b, 16, 3, false) == Status::ok);
   serial_steps(16, false);
   same(false);
@@ -952,7 +954,7 @@ TEST_CASE(
   CHECK(pool_b.quiesced());
   REQUIRE(rc.prepare() == Status::ok);
   CHECK(cc.executor_bound());
-  REQUIRE(job(pool_b, pm::samples_to_tick(cc.sample_time()), 3, true) == Status::ok);
+  REQUIRE(job(pool_b, bdsm::samples_to_tick(cc.sample_time()), 3, true) == Status::ok);
   serial_steps(static_cast<int>(cc.sample_time() - rc.sample_time()), true);
   same(true);
 
@@ -965,7 +967,7 @@ TEST_CASE(
     for (const Cl* c : sk->parts().clusters) {
       if (!c->owned_by_host()) continue;
       Cl& f = const_cast<Cl&>(*c);  // the scene holds its clusters itself; Parts shows them const
-      CHECK(f.template bind_executor<pm::rt::SerialSync>(serial) == Status::invalid_argument);
+      CHECK(f.template bind_executor<bdsm::rt::SerialSync>(serial) == Status::invalid_argument);
       CHECK_FALSE(f.executor_bound());
       CHECK(f.stage_bank_effort(0, 0, 0, 1.0) == Status::invalid_argument);
       REQUIRE(serial.begin_block(++block, 1) == Status::ok);
@@ -981,21 +983,21 @@ TEST_CASE(
   //    and leaves the cluster unprepared, its jobs moving the clock alone.
   {
     const double fs = 48000.0;
-    pmtest::OwnedBank<T> board(4, 2, fs);
-    pmtest::plan::fill_bank(board.bank, 60.0, 10.0, 0.3, fs, 0.1);
+    bdsmtest::OwnedBank<T> board(4, 2, fs);
+    bdsmtest::plan::fill_bank(board.bank, 60.0, 10.0, 0.3, fs, 0.1);
     typename Cl::Capacity dc{.banks = 2, .strings = 0, .ports = 0, .host_ports = 0};
     dc.max_participants = 2;
-    pmtest::OwnedCluster<T> twice(dc, fs);
+    bdsmtest::OwnedCluster<T> twice(dc, fs);
     REQUIRE(twice.cluster.add_bank(&board.bank) == 0);
     REQUIRE(twice.cluster.add_bank(&board.bank) == 1);
     CHECK(twice.cluster.prepare() == Status::ok);
     twice.cluster.template step<true>();
-    CHECK(twice.cluster.template bind_executor<pm::rt::SerialSync>(serial) == Status::invalid_argument);
+    CHECK(twice.cluster.template bind_executor<bdsm::rt::SerialSync>(serial) == Status::invalid_argument);
     CHECK_FALSE(twice.cluster.executor_bound());
-    pmtest::OwnedCluster<T> later(dc, fs);
+    bdsmtest::OwnedCluster<T> later(dc, fs);
     REQUIRE(later.cluster.add_bank(&board.bank) == 0);
     REQUIRE(later.cluster.prepare() == Status::ok);
-    REQUIRE(later.cluster.template bind_executor<pm::rt::SerialSync>(serial) == Status::ok);
+    REQUIRE(later.cluster.template bind_executor<bdsm::rt::SerialSync>(serial) == Status::ok);
     REQUIRE(later.cluster.add_bank(&board.bank) == 1);
     CHECK(later.cluster.prepare() == Status::invalid_argument);
     CHECK_FALSE(later.cluster.prepared());
@@ -1013,24 +1015,24 @@ TEST_CASE(
   //    quiesces and forgets the binding, the destructor quiesces; no straggler starts a unit after its
   //    hold, nothing hangs or races (ThreadSanitizer).
   {
-    using W = pmtest::pool::HookedSpinWait;
+    using W = bdsmtest::pool::HookedSpinWait;
     Controls c;
     c.seed = 7;
     c.straggle = 1.0;
     TestPool<W> held({3, c});
-    pmtest::Watchdog wd("T21 misuse: stragglers", [&held](std::FILE* f) { held.dump(f); });
+    bdsmtest::Watchdog wd("T21 misuse: stragglers", [&held](std::FILE* f) { held.dump(f); });
     {
       // The memory init() carves again, declared first: it outlives the scene whose cluster it holds.
       typename Cl::Capacity small{.banks = 1, .strings = 0, .ports = 0, .host_ports = 0};
       small.max_participants = 4;
-      pm::HeapArena arena(Cl::required_bytes(small));
+      bdsm::HeapArena arena(Cl::required_bytes(small));
       std::unique_ptr<Scene<T>> a = typical.build(Length::tsan, 1);
       REQUIRE(a != nullptr);
       Cl& ac = *a->stepped_cluster();
       REQUIRE(ac.template bind_executor<W>(held) == Status::ok);
       for (int j = 0; j < 4; ++j) {
         REQUIRE(held.begin_block(++block, 4) == Status::ok);
-        REQUIRE(ac.template run_job<true>(pm::samples_to_tick(ac.sample_time()), 4) == Status::ok);
+        REQUIRE(ac.template run_job<true>(bdsm::samples_to_tick(ac.sample_time()), 4) == Status::ok);
         held.end_block();
         wd.tick();
       }
@@ -1053,8 +1055,8 @@ TEST_CASE(
       ac.unbind_executor();
     }  // a's cluster goes before the arena it was carved from
     held.quiesce();
-    CHECK(held.workers_sum(&pmtest::pool::Counts::straggles) > 0);
-    CHECK(held.workers_sum(&pmtest::pool::Counts::straggler_units) == 0);
+    CHECK(held.workers_sum(&bdsmtest::pool::Counts::straggles) > 0);
+    CHECK(held.workers_sum(&bdsmtest::pool::Counts::straggler_units) == 0);
   }
 
   // 8. A host update that fails inside a job (the retune scene's first tick): the cluster unprepared
@@ -1066,7 +1068,7 @@ TEST_CASE(
     for (const Policy pol : {Policy::serial_sync, Policy::spin}) {
       CandidateSpec c;
       c.policy = pol;
-      c.participants = pol == Policy::spin ? std::min(3, pmtest::pool::max_spin_p()) : 1;
+      c.participants = pol == Policy::spin ? std::min(3, bdsmtest::pool::max_spin_p()) : 1;
       RunConfig cfg;
       cfg.scene = "retune";
       cfg.length = Length::tsan;
@@ -1074,12 +1076,12 @@ TEST_CASE(
       cfg.seed = 1;
       cfg.segmentation = Segmentation{0, true};
       JobCoverage cov;
-      const pm::t21::SceneFactory<T> build = failing_retune<T>(hooks);
-      const RunReport r = pm::t21::run_lockstep<T>(
-          [&build]() -> std::unique_ptr<pm::t21::Stepper<T>> {
-            return std::make_unique<pm::t21::ReferenceStepper<T>>(build());
+      const bdsm::t21::SceneFactory<T> build = failing_retune<T>(hooks);
+      const RunReport r = bdsm::t21::run_lockstep<T>(
+          [&build]() -> std::unique_ptr<bdsm::t21::Stepper<T>> {
+            return std::make_unique<bdsm::t21::ReferenceStepper<T>>(build());
           },
-          pm::t21::candidate_of<T>(build, c, &cov), cfg);
+          bdsm::t21::candidate_of<T>(build, c, &cov), cfg);
       std::printf("[t21-rt] misuse, a failing host update: %s\n", r.summary().c_str());
       INFO(r.summary());
       CHECK(r.ok);

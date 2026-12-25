@@ -55,19 +55,19 @@
 // plan time, and board_standin_generate fills it, also off the plan thread for a spec with no
 // more modes than the capacity (BM_BoardStandinGenerate: 0.1 ms on the M2 Pro, a sixth of a
 // 32-sample control tick at 48 kHz, so a control-rate morph must spread it over ticks).
-// tools/pmtools/fem/board_standin.py is its Python reference.
+// tools/bdsmtools/fem/board_standin.py is its Python reference.
 
 #include <cstddef>
 #include <span>
 
-#include "pm/assemblies/piano_model.hpp"
-#include "pm/config.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/orthotropic_plate.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/orthotropic_plate.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 inline constexpr int kBoardLowestNote = 21;    ///< A0
 inline constexpr int kBoardHighestNote = 108;  ///< C8
@@ -270,4 +270,4 @@ Status init_board_bank(ModalBank<T>& bank, Arena& arena, const BoardStandin& d, 
   return Status::ok;
 }
 
-}  // namespace pm
+}  // namespace bdsm

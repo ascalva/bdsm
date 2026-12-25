@@ -13,9 +13,9 @@
 
 #include <algorithm>
 
-#include "pm/assemblies/unison_table.hpp"
+#include "bdsm/assemblies/unison_table.hpp"
 
-namespace pm {
+namespace bdsm {
 namespace {
 
 constexpr int kFirst = 21, kLast = 108;  // A0, C8
@@ -118,4 +118,4 @@ const UnisonRow& unison_row(int midi_note) noexcept {
   return kRows[std::clamp(midi_note, kFirst, kLast) - kFirst];
 }
 
-}  // namespace pm
+}  // namespace bdsm

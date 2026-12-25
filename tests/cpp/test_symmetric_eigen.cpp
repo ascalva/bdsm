@@ -1,9 +1,10 @@
 // -- Tests / symmetric_eigen: the principal directions of a symmetric matrix --------------------------------
-// OBJECT:    the tests of pm/la/symmetric_eigen.hpp: every eigenvalue and eigenvector of a symmetric matrix.
-// INVARIANT: a result is held against closed forms where there are any, and otherwise against the matrix it
+// OBJECT:    the tests of bdsm/la/symmetric_eigen.hpp: every eigenvalue and eigenvector of a symmetric
+// matrix. INVARIANT: a result is held against closed forms where there are any, and otherwise against the
+// matrix it
 //            came from: rebuilt from its directions, which must be at right angles to each other.
 // ENFORCED:  by construction (each case below names what it compares with).
-// SEE:       pm/la/symmetric_eigen.hpp (the method); assemblies/full_board.hpp (what it is for); N. J.
+// SEE:       bdsm/la/symmetric_eigen.hpp (the method); assemblies/full_board.hpp (what it is for); N. J.
 //            Higham, Accuracy and Stability of Numerical Algorithms (why the errors go with the largest
 //            eigenvalue).
 //
@@ -26,7 +27,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/la/symmetric_eigen.hpp"
+#include "bdsm/la/symmetric_eigen.hpp"
 
 namespace {
 
@@ -45,7 +46,7 @@ Result eigen(const std::vector<double>& a, int n) {
   std::vector<double> z(m * m + 2, kMark), d(m + 2, kMark), e(m + 2, kMark);
   std::copy(a.begin(), a.end(), z.begin() + 1);
   Result r;
-  r.ok = pm::la::symmetric_eigen(z.data() + 1, n, d.data() + 1, e.data() + 1);
+  r.ok = bdsm::la::symmetric_eigen(z.data() + 1, n, d.data() + 1, e.data() + 1);
   for (const std::vector<double>* v : {&z, &d, &e}) {
     CHECK(v->front() == kMark);
     CHECK(v->back() == kMark);
@@ -273,6 +274,6 @@ TEST_CASE("symmetric eigen: refuses what is not finite") {
         CHECK_FALSE(eigen(b, n).ok);
       }
   double none = 0.0;
-  CHECK(pm::la::symmetric_eigen(&none, 0, &none, &none));
-  CHECK_FALSE(pm::la::symmetric_eigen(&none, -1, &none, &none));
+  CHECK(bdsm::la::symmetric_eigen(&none, 0, &none, &none));
+  CHECK_FALSE(bdsm::la::symmetric_eigen(&none, -1, &none, &none));
 }

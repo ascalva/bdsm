@@ -80,7 +80,7 @@
   while playing is computed offline and whatever reacts to the player runs live, the body's
   coupling at the bridge included; and performance stays a priority: the optimization work
   goes on alongside the physics and is never deferred, the accurate model is not simplified
-  to fit, and a part that does not fit in real time yet renders offline (pmrender) while that
+  to fit, and a part that does not fit in real time yet renders offline (bdsmrender) while that
   work continues (5.7, 8, 9).
 - Source of truth: docs/DESIGN.md ("Numerical core contract", "Performance budget and
   real-time rules", "Testing and acceptance criteria", "Milestones"), ADR-0001 and ADR-0002
@@ -243,7 +243,7 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   computed offline; everything that reacts to the player runs live, the body's coupling at
   the bridge included. The live parts are built to run in real time and the optimization
   work is never deferred: it is M3 work (section 9), not M11's. A part that does not fit yet
-  renders offline in pmrender with the bits a live run would give (5.7) while that work
+  renders offline in bdsmrender with the bits a live run would give (5.7) while that work
   continues. Nothing is simplified upfront. **Amended 2026-12-23:** the live board of ADR-0012
   is an addition for live playing. The full board stays the reference and is built all the same.
 
@@ -356,7 +356,7 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
 - **The plan (accepted).** A6 merged, then the serial path (exact); then a row-partitioned
   parallel step that is bit-identical to the serial step at every thread count, with a job
   protocol that never lets a late worker touch a newer job; SIMD layout work in parallel with
-  it, double first; the thread pools in the plugin (real-time) and in pmrender and pmcore,
+  it, double first; the thread pools in the plugin (real-time) and in bdsmrender and bdsmcore,
   never in the core; the full board's L0 as items of the same jobs (ADR-0004). The core stays
   dependency-free and single-threaded on the Cortex-M7. Section 10 gives what to expect; most
   of it is estimated and the deciding numbers need a quiet machine.
@@ -399,10 +399,10 @@ ADR" means it needed no answer of its own and was settled when the ADR was accep
 | DESIGN.md L546 | The piano's cluster may run its per-sample step on several threads, partitioned by host rows, with no delay and bit-identical results, and a large bank by ranges of its modes and of its ports (the full board's L0, M3 work whatever Q12's answer, 4.4 item 3); the kit sentence leaves L546 (kit threading is decided in M7 under this ADR's standard; L146's cross-cluster rule is untouched). With Q12 (accepted), one string's work is split by ranges of its modes where it needs it | 9.4, Q2, Q12 |
 | DESIGN.md L541, L542, L723; CLAUDE.md "Audio path" | One wake of parked workers per block on the audio thread, from one reviewed function, as the only system call; workers at most one park per block. CLAUDE.md's matching text was yours to apply (9.4), and the acceptance left CLAUDE.md unchanged; with your OK of 2026-12-07 (13) its "Audio path" line and DESIGN.md L723, the brief's copy of it, take that text and allow the per-block wake and park. Amended again on 2026-12-20, with T5, by 5.2's P6 note (item (e); L547, L570 and L731 as DESIGN.md numbers them now): at most one park per block on each worker, the workers' workgroup calls on macOS that 5.8 names, and, in L547, parks and wakes within a block in pools that are not real time | 5.8, Q3; 5.2 |
 | DESIGN.md L525, L545 | Determinism for any thread count and block size, "platform" defined; flush-to-zero on every thread that runs audio work | 2.6, 9.4 |
-| DESIGN.md L544 | The SIMD layer in M3, compile-time backends, pm::fmadd's fusing rule | 6.2, 9.4 |
+| DESIGN.md L544 | The SIMD layer in M3, compile-time backends, bdsm::fmadd's fusing rule | 6.2, 9.4 |
 | DESIGN.md L529-536 | Budgets as a deadline share and a CPU total, values from step A8; 9.4's row gives the form, not the table's text, so the table is not rewritten yet (9.4). L537, the working-set row, is not amended here: ADR-0004 asks what it becomes (its Q7) | 8, Q4 |
 | DESIGN.md L564 (T5), new T21, L590 (M3), L598 (M11), L642 (CI) | Per-thread system-call criteria in T5; a thread-count invariance test; M3's scope and definition of done; M11's remainder; a ThreadSanitizer job | 7, 9.4 |
-| DESIGN.md L77, L543, L633, L724; L523 | The audio path in double, your decision of 2026-12-07 (PROGRESS.md open question 23): the settled precision, the layout, the conventions and the brief's copy of CLAUDE.md's rule, with a float configuration kept compiling and tested as a non-default option. These rows were written after your answer to Q12, and you approved them on 2026-12-07 (13): L77 and L633 also keep the Cortex-M7 build's precision a per-target choice until that target is measured, double preferred for consistency (2.1), and L523, the `.pmt` tables' stored arrays, reads "float64 arrays" | 2.1, 9.4, 13 |
+| DESIGN.md L77, L543, L633, L724; L523 | The audio path in double, your decision of 2026-12-07 (PROGRESS.md open question 23): the settled precision, the layout, the conventions and the brief's copy of CLAUDE.md's rule, with a float configuration kept compiling and tested as a non-default option. These rows were written after your answer to Q12, and you approved them on 2026-12-07 (13): L77 and L633 also keep the Cortex-M7 build's precision a per-target choice until that target is measured, double preferred for consistency (2.1), and L523, the `.bdsmt` tables' stored arrays, reads "float64 arrays" | 2.1, 9.4, 13 |
 | ADR-0001 §6, §7 | The same schedule on 1 to P participants; audited sums and energy folded in plan order on one thread | 4.3, 7.1 |
 | ADR-0001 3.4 (Q7: once a quiet machine confirms the gain and the gate passes) | The board's row efforts from the row identity; the attachment balances to rounding, not by construction | 4.3, Q7 |
 | ADR-0001 5.4 (Q10: if A5's measurement chooses it and the gate passes) | A bordered linear step inside the same joint Newton. Q11 was answered as proposed: an idle contact's compression stays integrated, as 5.4 has it | 4.5 |
@@ -518,7 +518,7 @@ written after your answer and settled when your answer to Q12 accepted the ADR o
 
 | Part | Rule |
 | --- | --- |
-| Reference | The Level-0 step on the same plan and inputs in higher precision: the double build for float results (the non-default float configuration's, and those of any target that keeps float: the embedded build's precision is a per-target choice, the precision report's 6); for double results, the audio path's since your decision of 2026-12-07, a test build in double-double arithmetic in which every function the step evaluates per sample runs in double-double too, the contact law included: an in-house double-double `pow` (with the `exp` and `log` it needs, which the contact Newton's log step also uses) and square root, and the law's series branch with its switch threshold or its order chosen so that its truncation stays below double-double rounding (today's switch at $10^{-4}$ of the mean compression and its $O((h/m)^4)$ series are sized for double: `core/include/pm/junctions/contact.hpp`, `elastic()`). A double `pow` there would leave the reference's contact forces about as uncertain as the double build's own (the cancellation in $w_1 - w_0$ near the switch turns `pow`'s rounding into about $2.2\cdot10^{-12}/(\alpha+1)$ relative, derived), so on contact scenes it would not be higher precision. Before the first gate runs, P1 measures the reference's own error on the contact scenes (7.3). A change that only re-associates sums may use instead the reference step with compensated sums in the reductions it re-associates; a change that takes a quantity from an identity instead of a sum (S3's row identity; ADR-0004's B, B' and O) uses the double-double build (7.3). Iterations keep their stopping rules, in the reference as in the builds it judges (below) |
+| Reference | The Level-0 step on the same plan and inputs in higher precision: the double build for float results (the non-default float configuration's, and those of any target that keeps float: the embedded build's precision is a per-target choice, the precision report's 6); for double results, the audio path's since your decision of 2026-12-07, a test build in double-double arithmetic in which every function the step evaluates per sample runs in double-double too, the contact law included: an in-house double-double `pow` (with the `exp` and `log` it needs, which the contact Newton's log step also uses) and square root, and the law's series branch with its switch threshold or its order chosen so that its truncation stays below double-double rounding (today's switch at $10^{-4}$ of the mean compression and its $O((h/m)^4)$ series are sized for double: `core/include/bdsm/junctions/contact.hpp`, `elastic()`). A double `pow` there would leave the reference's contact forces about as uncertain as the double build's own (the cancellation in $w_1 - w_0$ near the switch turns `pow`'s rounding into about $2.2\cdot10^{-12}/(\alpha+1)$ relative, derived), so on contact scenes it would not be higher precision. Before the first gate runs, P1 measures the reference's own error on the contact scenes (7.3). A change that only re-associates sums may use instead the reference step with compensated sums in the reductions it re-associates; a change that takes a quantity from an identity instead of a sum (S3's row identity; ADR-0004's B, B' and O) uses the double-double build (7.3). Iterations keep their stopping rules, in the reference as in the builds it judges (below) |
 | Scenes | Every scene that exercises the change, contact scenes included: for this ADR's options at least the 8-key chord with dampers and detuned strings and the top ten keys struck ff (2.1's table), plus T21's scenes that run the changed code; for the board's forms also ADR-0004's closed-loop scenes |
 | Quantities | The outputs, the board's end flows, the contact forces and the final state (values of what 7.3 hashes), and T3's energy balance; a change may add quantities of its own (ADR-0004 5.3 adds the board's), never drop these. Every one is judged on every scene, contact scenes included |
 | Measure | Per scene and quantity, the largest and the RMS difference from the reference over the whole run (the final state at the run's end), for the replaced computation and for the change; for T3's balance, the largest and the RMS per-sample residual of each. On a contact scene the whole run includes every sample after an iteration count or branch first differs from the reference's |
@@ -680,8 +680,8 @@ Each is checked by a test of 7.4; the studies and the review found each one by b
 
 - Every kernel's lane order is written in the source (today's kernels fix 8 or 4 lanes and a
   pairwise combine), so scalar, NEON and AVX2 backends compute the same bits when their
-  multiply-add follows `pm::fmadd`: fused exactly where `kFastFma<T>` holds
-  (`core/include/pm/fp.hpp`).
+  multiply-add follows `bdsm::fmadd`: fused exactly where `kFastFma<T>` holds
+  (`core/include/bdsm/fp.hpp`).
 - A change of lanes that keeps every summation order is Level 0 (6.3). One that changes an
   order is Level 1 (6.4, 6.5, Q8).
 - A vectorized transcendental (the contact law's `pow`, Tier B's sin, cos and exp, DESIGN.md
@@ -1049,7 +1049,7 @@ gang: part $p$ always runs on participant $p$. On the typical scene, interleaved
   efforts, $\Delta$). Scene: dampers engaged; no hammers, contacts or external efforts.
 
 **S2 from the math** (`math/proto/par_proto.cpp`, at d86da9d): a row-owned engine on the
-schedule of 4.3, compared with `pm::Cluster` compiled from the same headers in the same
+schedule of 4.3, compared with `bdsm::Cluster` compiled from the same headers in the same
 binary.
 
 - Bit-identical: on the wired scene (460 strings, board 227 modes and 32 elements), partitions
@@ -1411,7 +1411,7 @@ Names are settled in code review; R1, R1b, R3, B4a, B4b, R5, G0 and G6 name the 
   first, then the strings, the held groups, the junctions and the contacts, not "the strings, then the
   banks". Reductions 2.2 leaves out, each kept as one chain in this order:
   - the groups: their energies in group order; their commit audits in group order, the least contact
-    work by `min_num` with `booked` (after the host's contacts). (`min_num` is `pm/fp.hpp`'s minimum,
+    work by `min_num` with `booked` (after the host's contacts). (`min_num` is `bdsm/fp.hpp`'s minimum,
     here and below: the approved text said `fmin`, whose sign of two zeros depends on the compiler;
     PR #19 replaced it in the code);
   - the tick's discarded energy: the banks in bank order, then the strings' banks in string order;
@@ -1672,7 +1672,7 @@ fixes).
 ### 4.8 Control ticks, events and external efforts
 
 - Events and ticks run on the audio thread between the facade's sub-blocks
-  (`core/include/pm/engine/engine.hpp`: `render()` is called per 1-32 samples), while the
+  (`core/include/bdsm/engine/engine.hpp`: `render()` is called per 1-32 samples), while the
   workers spin (5.3). They stay serial and Level 0.
 - A job ends with its last sample's tail and starts with its first sample's free terms: on a
   job's last sample S2 runs no early free pass (step 5) and the deferred tail runs before the
@@ -1788,7 +1788,7 @@ The core describes parallel work; the front ends own the threads.
   2026-12-19), templated on a wait policy (5.3). The core itself provides only the pure-spin
   policy: no threads, no atomic wait or notify, no OS clocks, no system calls, no allocation.
 - **Plugin** (`plugin/common/worker_pool`): real-time workers per platform (5.6).
-- **pmrender and pmcore** (`bindings/`): a non-real-time pool with the same job code and a
+- **bdsmrender and bdsmcore** (`bindings/`): a non-real-time pool with the same job code and a
   spin-then-park wait policy. The policy itself lives in a small header-only target outside
   `core/` (working name `pools/`), which the test pools and the plugin's offline bounces use
   too: a departure from this section's placement, recorded in 5.2's protocol note of
@@ -1804,11 +1804,11 @@ Called once per job and once per block, never per sample, so DESIGN.md's rule ag
 calls in per-sample loops holds. A sketch (names to be settled in code review):
 
 ```cpp
-namespace pm::rt {
+namespace bdsm::rt {
 // A job: fn runs on 1 to max_participants() threads at once, the caller among them. The
 // results never depend on how many run it, which thread runs which unit, or when they arrive.
 struct Job {
-  void (*fn)(void* ctx, int participant) noexcept PM_NONBLOCKING;  // one instantiation per wait policy
+  void (*fn)(void* ctx, int participant) noexcept BDSM_NONBLOCKING;  // one instantiation per wait policy
   void* ctx = nullptr;
   std::uint64_t fp_control = 0;  // the caller's floating-point control register
 };
@@ -1819,18 +1819,18 @@ class Executor {
   // Block boundaries. begin_block may wake parked workers: the one system call of 5.8, made
   // at most once per block id. After end_block, workers may park.
   virtual void begin_block(std::uint64_t block_id) noexcept = 0;
-  virtual void end_block() noexcept PM_NONBLOCKING = 0;
+  virtual void end_block() noexcept BDSM_NONBLOCKING = 0;
   // Publishes job as a new generation and runs it on the caller and on up to
   // `participants - 1` workers. Returns when every unit of the job's last sample is complete;
   // never waits for a worker that has not claimed a unit.
-  virtual void run(const Job& job, int participants) noexcept PM_NONBLOCKING = 0;
+  virtual void run(const Job& job, int participants) noexcept BDSM_NONBLOCKING = 0;
 
  protected:
   ~Executor() = default;
 };
 
 class SerialExecutor final : public Executor { /* fn(ctx, 0) on the caller */ };
-}  // namespace pm::rt
+}  // namespace bdsm::rt
 ```
 
 **The job protocol.** The review's ThreadSanitizer run showed the prototype executor letting a
@@ -1939,7 +1939,7 @@ plan.
   that is published before it, which would leave the audio thread alone while the sound
   runs; `retire` lets a plan be taken down under it.
 - **`begin_block(block_id, participants)`** (1(d)), so that a block run at $P = 1$ (5.5's light
-  blocks) wakes nobody. With follow-up A it is declared `PM_NONBLOCKING`, so that a nonblocking
+  blocks) wakes nobody. With follow-up A it is declared `BDSM_NONBLOCKING`, so that a nonblocking
   block function can call it, and its wake is 5.8's one annotated escape: the body that notifies
   is exempt from `-Wfunction-effects` and runs under `__rtsan::ScopedDisabler`. This replaces the
   sketch's `begin_block` and, in the bullet on function effects above, "`begin_block` is the one
@@ -2012,10 +2012,10 @@ the note supersedes it, and 1.4, 5.1, 5.3, 5.6, 5.8 and 9.4 point here. Names ar
 review.
 
 - **Placement** (4(a)). The JUCE-free pool machinery lives in `pools/` beside `ParkWait`, in two
-  interface targets: `pm::pools` (the block pool, the thread classes, the timed spin, the
-  participation logic, the fork guard) and `pm::pools_workgroups` (macOS: the private interval, the
-  ring and the membership logic, with AudioToolbox), so pmcore never loads CoreAudio. This extends
-  the departure from 5.1 you approved for `ParkWait` (2(c) above). The plugin, pmcore and the tests
+  interface targets: `bdsm::pools` (the block pool, the thread classes, the timed spin, the
+  participation logic, the fork guard) and `bdsm::pools_workgroups` (macOS: the private interval, the
+  ring and the membership logic, with AudioToolbox), so bdsmcore never loads CoreAudio. This extends
+  the departure from 5.1 you approved for `ParkWait` (2(c) above). The plugin, bdsmcore and the tests
   then share one copy, and a Homebrew-LLVM CI job can check the macOS code without JUCE. The
   alternative kept 5.1's placement (`plugin/common/worker_pool`, `bindings/`) and would write the
   block-word logic twice.
@@ -2053,7 +2053,7 @@ review.
 
   | Line | Before | After |
   | --- | --- | --- |
-  | L547 | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except one wake of parked workers per block on the audio thread, from one reviewed function outside the per-sample loop, and one park per block on each worker (ADR-0003). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread." | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except, outside the per-sample loop: one wake of parked workers per block on the audio thread, from one reviewed function; at most one park per block on each worker; and on macOS the workers' workgroup calls that ADR-0003 5.8 names (the private interval's start and finish by its driver, once each per block, and a workgroup join and leave at a worker's start, at a workgroup change and at its stop). Pools that are not real time (the offline bounce, pmrender, pmcore) may also park and wake within a block (ADR-0003 5.2). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread." |
+  | L547 | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except one wake of parked workers per block on the audio thread, from one reviewed function outside the per-sample loop, and one park per block on each worker (ADR-0003). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread." | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except, outside the per-sample loop: one wake of parked workers per block on the audio thread, from one reviewed function; at most one park per block on each worker; and on macOS the workers' workgroup calls that ADR-0003 5.8 names (the private interval's start and finish by its driver, once each per block, and a workgroup join and leave at a worker's start, at a workgroup change and at its stop). Pools that are not real time (the offline bounce, bdsmrender, bdsmcore) may also park and wake within a block (ADR-0003 5.2). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread." |
   | L570 (T5) | "... per thread, no system call in a per-sample region, at most one wake per block on the audio thread and one park per block on each worker" | "... per thread, no system call in a per-sample region, at most one wake per block on the audio thread, at most one park per block on each worker, and on macOS only the workgroup calls ADR-0003 5.8 names" |
   | L731 | the brief's copy of CLAUDE.md's "Audio path" line | CLAUDE.md's line as you approved it (below), verbatim, as 9.4 keeps the two in step |
 
@@ -2121,7 +2121,7 @@ once more per block id (item (j)).
 
 - **Wait policies.** The job function is a template on its wait policy, so every pool runs
   the same arithmetic: pure spin for the plugin's real-time pool (the core's policy), spin
-  then park (`std::atomic<uint32_t>::wait`) for pmrender, pmcore and the test pools, and a
+  then park (`std::atomic<uint32_t>::wait`) for bdsmrender, bdsmcore and the test pools, and a
   deterministic interleaving policy for tests (7.4). A pure spin has no escape: under
   oversubscription it waits as long as the OS deschedules a participant, which is why only
   real-time pools use it.
@@ -2182,7 +2182,7 @@ that has not claimed work**, implemented by the protocol of 5.2.
 double, on the typical scene with the board split, the affinity-first form costs 0.2 µs a sample
 more than a static gang that claims nothing at 4 threads (13.9 against 13.7), and 0.45 at 3 (17.9
 against 17.4). Units given out anew in every phase cost another 0.6 at 4, round by round
-(`bench/pm_pools/pm_pools_claims.cpp`, twelve rounds; PROGRESS.md, P6's closing entry). So no fast
+(`bench/bdsm_pools/bdsm_pools_claims.cpp`, twelve rounds; PROGRESS.md, P6's closing entry). So no fast
 path without claims is needed. P4's half falls away with S2 (ADR-0017).
 
 ### 5.5 How many threads, and where
@@ -2197,12 +2197,12 @@ path without claims is needed. P4's half falls away with S2 (ADR-0017).
   against about 3× that across clusters and 5-8 threads were slower than 4 (3.6); at least
   one performance core left to the host (3 on a chip with 4); the workgroup's
   `os_workgroup_max_parallel_threads`, which is a per-client recommendation that ignores load
-  and other clients (`os/workgroup_object.h`); and a process-wide budget shared by every PM
+  and other clients (`os/workgroup_object.h`); and a process-wide budget shared by every BDSM
   instance. None of these sees the host's other tracks: Live 11.3.43 imports
   `os_workgroup_max_parallel_threads` and joins its own engine threads to the same workgroup,
   so the cap does not prevent oversubscription. At 4 participants the typical scene costs
   about 1.8 cores for 1.06 cores of work (section 8), and every worker also spins through each
-  serial contact solve; the adaptation sees only PM's own blocks, not the delay it causes
+  serial contact solve; the adaptation sees only BDSM's own blocks, not the delay it causes
   other tracks sharing the deadline. Section 13 (Q5) presents these costs, with "Off" as the
   conservative default; you approved Auto on macOS and Off on Windows on 2026-12-07.
   **Amended 2026-12-23:** the caps hold per group: the live board (ADR-0012) has two, each on a
@@ -2246,7 +2246,7 @@ contract: real time unless the host says otherwise through `isNonRealtime()`, an
 render or a validator's flag), and checked at job publish. If workers cannot match (Linux's
 `EPERM`, an MMCSS failure, rejected time-constraint parameters on macOS), the pool runs with
 one participant and reports it. Non-real-time callers (`isNonRealtime()`, pluginval's and
-auval's render threads, Live's offline export, pmrender) get the spin-then-park policy of 5.3
+auval's render threads, Live's offline export, bdsmrender) get the spin-then-park policy of 5.3
 and workers of their own class. P6 runs the validators with threads on in a 3-vCPU virtual
 machine before A9.
 
@@ -2298,8 +2298,8 @@ machine before A9.
   libc++'s atomic wait need macOS 11 (Q6; you approved macOS 11 as the minimum).
   - **Amended 2026-12-20:** P6.0 (PR #16, merged as 5a48ae3) sets it. `CMAKE_OSX_DEPLOYMENT_TARGET`
     is 11.0, a cache entry set before `project()` (a value given with `-D` is kept), and
-    `pyproject.toml` repeats it, so pmcore's wheel is tagged `macosx_11_0_arm64`. The core, the
-    tests, pmcore and the plugins record macOS 11.0 as their minimum, and a call to a newer API
+    `pyproject.toml` repeats it, so bdsmcore's wheel is tagged `macosx_11_0_arm64`. The core, the
+    tests, bdsmcore and the plugins record macOS 11.0 as their minimum, and a call to a newer API
     without an availability check now warns (an error under `-Werror`).
 
 **Windows** (no hardware here; CI only):
@@ -2321,7 +2321,7 @@ machine before A9.
   `WaitOnAddress`. The real-time work queue ("Pro Audio" RTWQ items) is evaluated on Windows
   hardware in M11.
 
-**Linux** (CI and pmrender only; plugin distribution is a non-goal): try `SCHED_FIFO` at the
+**Linux** (CI and bdsmrender only; plugin distribution is a non-goal): try `SCHED_FIFO` at the
 caller's priority; on `EPERM`, one participant (never normal-priority workers under a
 `SCHED_FIFO` caller, which would run only in the real-time throttling slack); futex parking;
 no rtkit (priority at most 20, 25 threads per user, a canary that demotes every real-time
@@ -2343,12 +2343,12 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   the air's modes, port and mic weights, transfers), by the offline tools, never in the audio
   path. Whatever reacts to the player runs live: strings, hammers, dampers, contacts, pedals
   and the body's coupling at the bridge. A performance whose live part does not fit in real
-  time yet is not simplified: it renders offline in pmrender, on the same plan and the same
+  time yet is not simplified: it renders offline in bdsmrender, on the same plan and the same
   jobs, with the bits a live run would give, while the optimization work continues; the
   plugin's offline bounce gives the same bits. By section 10's estimates that covers, today,
   passages with ff chords on the full board (their contact samples need 126-146% of the
   period at 4 participants with L0), typical playing with L0 toward the high end of S2's range
-  (82-102%) and, if ADR-0004's per-string ports are approved, every M3 scene. So pmrender
+  (82-102%) and, if ADR-0004's per-string ports are approved, every M3 scene. So bdsmrender
   runs every job kind with no real-time cap, tick work that takes longer
   than its tick included (section 15, requirements 2, 6 and 13). Offline is where such a
   scene runs while the work goes on, not where it stops: the live parts are built for real
@@ -2357,20 +2357,20 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
 - **The plugin's offline bounces** (`isNonRealtime()`) use the spin-then-park policy with
   non-real-time workers (5.6); workers park every block (5.3), and the output is identical to
   a real-time render.
-- **pmrender:** the same jobs on a non-real-time pool created when the engine is prepared;
-  `pmrender --threads N`, by default the cores of one performance cluster at the
+- **bdsmrender:** the same jobs on a non-real-time pool created when the engine is prepared;
+  `bdsmrender --threads N`, by default the cores of one performance cluster at the
   user-interactive QoS with the spin-then-park policy (default-QoS threads touched efficiency
   cores in 90 of 136 runs). Batch renders in several processes should pass `--threads 1`.
-  With no deadline, pmrender may use more than one cluster where a scene gains from it
+  With no deadline, bdsmrender may use more than one cluster where a scene gains from it
   (requirement 12; the per-string board measured fastest at 8 participants, section 15); the
   bits do not depend on the count. Single-threaded the full board's typical scene runs at
   about 1.6-2.1 times real time on 32 rows (3.2); with per-string ports at about 22 times with
   L0 and 12-13 times with A or O (estimates from measured parts, ADR-0004 1.4 and 6.10).
-- **pmcore:** one thread by default; `threads=` opts in. Pool threads never touch Python;
-  `pmcore` already releases the GIL around `render`. A `pthread_atfork` child handler marks
+- **bdsmcore:** one thread by default; `threads=` opts in. Pool threads never touch Python;
+  `bdsmcore` already releases the GIL around `render`. A `pthread_atfork` child handler marks
   the pool dead, so a forked child (multiprocessing) renders serially instead of waiting on
   threads it does not have.
-- **Cortex-M7:** the serial executor only. With `PM_EMBEDDED` the participant count is 1 at
+- **Cortex-M7:** the serial executor only. With `BDSM_EMBEDDED` the participant count is 1 at
   compile time and the synchronization points compile to nothing; no `std::thread`, no
   atomic wait or notify. It runs the same algorithm in the same order as the desktop and is
   bit-identical only to itself (2.6).
@@ -2465,7 +2465,7 @@ DESIGN.md L544's thin in-house layer is kept; no library is worth a dependency
 
 - Highway 1.4.0 (Apache-2.0 or BSD-3-Clause, AGPL-compatible) gave a bit-identical 3-port
   step with the same 35-instruction loop, but its `MulAdd` is unfused on SSE4 and its emulated
-  and scalar targets, where `pm::fmadd` fuses on the Cortex-M7; xsimd's generic fma is
+  and scalar targets, where `bdsm::fmadd` fuses on the Cortex-M7; xsimd's generic fma is
   `x*y+z`, the same mismatch; `std::experimental::simd` is unusable in Apple libc++ (no
   operators, no fma); C++26 `std::simd` is enabled only on x86 in GCC 16.
 
@@ -2475,12 +2475,12 @@ Shape:
   `f32x8`/`f64x4`. About 15 operations: load, store, broadcast, add, sub, mul, neg, fmadd,
   widen, narrow (widen's inverse, added 2026-12-14 with your OK), bit-clear and a fixed
   reduction tree.
-- Its `fmadd` is `pm::fmadd`'s rule exactly, derived from one definition: fused if and only
+- Its `fmadd` is `bdsm::fmadd`'s rule exactly, derived from one definition: fused if and only
   if `kFastFma<T>`.
 - The backend is chosen at compile time, one instruction-set level per build (2.5).
 - Kernels written with the layer cannot be silently turned scalar by the compiler's lane-loop
   heuristics, which happened twice: the eight-port board dot block compiled to scalar code,
-  3× slower; four-lane chunks needed `PM_LANES_AS_LOOP`. That robustness is the main reason
+  3× slower; four-lane chunks needed `BDSM_LANES_AS_LOOP`. That robustness is the main reason
   for explicit kernels; a benchmark or an instruction-count check guards every one.
 
 In M3: scalar and NEON, measured on the M2 Pro; AVX2 written and checked bit-identical to
@@ -2883,11 +2883,11 @@ any DSP change (CLAUDE.md).
 | P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; with your decision of 2026-12-14, the job keyed by solver cluster, sub-block units for a cluster that synchronizes with no other, and a synthetic two-cluster scene in P3's check (5.2's amendment of 2026-12-14); with your decisions of 2026-12-18 and 2026-12-19, 64-bit claim tickets, `JobCall`, `quiesce()`, `begin_block` with the participant count, rows claimed per sample and phase under S1, the claim order of drivers and trailing units, and the spin-then-park policy in a header-only target outside `core/` (5.2's protocol note of 2026-12-19); schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
 | P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7). *Amended 2026-12-23: ADR-0016's step comes first. It takes out the passes and the joint solve; their loop stays.* *Amended 2026-12-23 by ADR-0017 (your answer to its question 1): P4 is not built. The strings go in blocks of 16 samples instead, in the seven steps of its section 8, after ADR-0016's step; the piano's budgets (A8) are measured after the sixth* | P3, ADR-0016 | 0; the blocks 1 |
 | P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the kernel changes of 6.3 (Level 0, but for the negated columns and four-slot padding: Level 1, signed zeros only, approved on 2026-12-13), each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double from the start (6.2); the full board's L0 kernels with ADR-0004 | G3, alongside P3-P4 | 0; 6.3's two signed-zero changes 1 |
-| P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), pmrender and pmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; pmrender with no real-time cap and the same bits (5.7); exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with the real-time pool (`SpinWait` inside jobs, parking only between blocks: decision 2(a) of 5.2's protocol note) | P3 | 0 |
+| P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), bdsmrender and bdsmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; bdsmrender with no real-time cap and the same bits (5.7); exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with the real-time pool (`SpinWait` inside jobs, parking only between blocks: decision 2(a) of 5.2's protocol note) | P3 | 0 |
 | ADR-0004 | The full modal board, in ADR-0004's own steps once it is accepted: its L0 as items of P3's jobs (S1) and P4's events (S2), with P5's kernels; the elements and the FDN leave the board's path when its tests pass; its Level-1 forms only as ADR-0004 decides, each through the gate | P3, P4, P5 | 0 (L0) |
 | A4 | String sleep on the parallel step (4.7); extends T21 | P3 | — |
 | A5 | The piano builder: strings in row order, the live set (P2), the catch as a per-sample hook; `BM_PianoChordFF`; the sub-stepped keys with the dampers A6's integration adds (4.6); Q10 decided by measurement (approved), the bordered step through the gate if chosen; extends T21 | A4, P2 | — |
-| A7 | Bindings and pmrender (`--threads`); T9; T3, T5, T6, T7; T21; block-size × thread-count invariance; renders | A5, P6 | — |
+| A7 | Bindings and bdsmrender (`--threads`); T9; T3, T5, T6, T7; T21; block-size × thread-count invariance; renders | A5, P6 | — |
 | A8 | T19 in the budget form of section 8, with the full board, every scenario reported, those that do not fit yet with what they miss by; scaling and worst-block benchmarks; the strict gate; the reference retired into golden hashes | A7, P4, ADR-0004's board | — |
 | A9 | The plugin on the engine with its pool; pluginval and auval with threads on; your Live checklist with the multicore items of 9.2 | A7, P6 | — |
 | L-steps | Only as approved, each its own step: the accuracy gate first (2.1), then made in the serial step too, with one digest re-baseline. The row identity (Q7, once a quiet machine confirms its gain); strings across lanes and the radiation sums (Q8); the bordered step (Q10, if A5's measurement chooses it); x86's floor and fusing rule (Q9, in CI's x86 jobs); the board's Level-1 forms only if ADR-0004 allows their kind. (Q11 was answered as proposed: no compression resync, no step) | as stated | 1 |
@@ -2931,7 +2931,7 @@ set's scans, warm starts, the law's `pow`, split law evaluations if P4 finds the
 and Q10's bordered step if A5 chooses it). With the full board they are needed in M3: on 32
 rows at 4 participants the 8-key ff chord's contact samples need 126-146% of the period with
 L0 and 104-127% with A or B (section 10). A scene that does not fit in real time yet renders
-offline in pmrender with the same bits while that work continues (5.7), in M3 and after it,
+offline in bdsmrender with the same bits while that work continues (5.7), in M3 and after it,
 until the scene fits. Nothing in the model is simplified to fit. **Amended 2026-12-23:** the live
 board of ADR-0012 is your exception, beside the full model and not instead of it.
 
@@ -2946,7 +2946,7 @@ board of ADR-0012 is your exception, beside the full model and not instead of it
 - **A6:** integrated, with physical dampers on its sub-stepped keys (4.6), and merged before
   P1 (9.1); its passes join the parallel step in P4 (4.6): P3 builds its group units and P4
   places them (4.3's schedule note of 2026-12-21, item (a)).
-- **A7:** every engine test also runs at several thread counts; pmrender gets `--threads`.
+- **A7:** every engine test also runs at several thread counts; bdsmrender gets `--threads`.
 - **A8:** T19 reports the deadline and CPU numbers of section 8, the scaling curves and the
   worst blocks, at 44.1, 48 and 96 kHz, with the full board; a scenario that does not fit yet
   is reported with what it misses by, as a target for the optimization work (section 8).
@@ -2956,12 +2956,12 @@ board of ADR-0012 is your exception, beside the full model and not instead of it
   samples; an offline bounce with threads Off and with Auto that must null exactly (the
   output does not depend on the thread count); whether the AU receives Live's workgroup, and
   where the VST3's private interval places the workers relative to Live's audio thread (5.6);
-  a dense set with several CPU-heavy tracks and 2-4 PM instances, threads Off against Auto,
+  a dense set with several CPU-heavy tracks and 2-4 BDSM instances, threads Off against Auto,
   recording Live's CPU meter and dropouts; Live's CPU meter against the benchmarks. Under
   open question 22, the passages that A8 finds over the period (with the full board, by
   section 10's estimates, ff chords, and typical playing with L0 toward the high end of S2's
   range; with ADR-0004's per-string ports, every M3 scene) are checked offline instead, in
-  pmrender and as Live's offline bounce, which must null against each other, and are
+  bdsmrender and as Live's offline bounce, which must null against each other, and are
   reported with their shortfall until the optimization work brings them under the period.
 
 ### 9.3 What stays in M11
@@ -3023,7 +3023,7 @@ content hash per table in every build.
 | L529-536 | Budgets as shares of one core | Two numbers per scenario: the worst block's wall time as a share of the period, and the total CPU in cores, with the default thread policy on the reference machine; values from step A8 (Q4). L537, the working-set row, is not part of this replacement (Q4's heading names L529-537): ADR-0004 asks what it becomes, as its Q7 |
 | L541 | "No allocation, locks, syscalls, logging or file I/O on the audio thread. All memory comes from an arena sized when the plan compiles." | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except one wake of parked workers per block on the audio thread, from one reviewed function outside the per-sample loop, and one park per block on each worker (ADR-0003). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread." (Q3) |
 | L542 | "Mark process functions `[[clang::nonblocking]]`; CI runs RealtimeSanitizer." | adds: "and the job functions workers run; CI runs them under RealtimeSanitizer with parking workers, the wake exempted by name, and checks system calls per thread." |
-| L544 | SIMD layer with scalar, NEON and AVX2 backends | adds: "chosen at compile time, one instruction-set level per build; its multiply-add follows `pm::fmadd`; lane order written in the source (ADR-0003)." |
+| L544 | SIMD layer with scalar, NEON and AVX2 backends | adds: "chosen at compile time, one instruction-set level per build; its multiply-add follows `bdsm::fmadd`; lane order written in the source (ADR-0003)." |
 | L545 | "Flush denormals to zero on every platform (MXCSR, FPCR, FPSCR)." | "... on every platform and on every thread that runs audio work: participants load the audio thread's control register at each job and restore their own at its end." |
 | L546 | "Threading: the piano runs single-threaded, because its coupling is per sample. The kit may split drums across threads with the kit air lagged one block, only while the energy audit passes." | "Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, a large bank by ranges of its modes and of its ports, and one string's work by ranges of its modes where it needs it, every cross-string sum runs whole on one thread in plan order, and the threads synchronize within each sample, so the coupling stays per sample with no delay and the output is bit-identical for any thread count, one included (ADR-0003). The Cortex-M7 build runs one thread." Q2's text (the kit's threading is decided in M7 under ADR-0003's standard, and L146's rule for cross-cluster terms is unchanged), in which "The work is partitioned by host rows" was extended at acceptance by the clause on large banks (4.4 item 3: the full board's L0) and by Q12's clause on one string's modes |
 | L564 (T5) | "zero allocations in process (operator new hook); RealtimeSanitizer clean" | adds: "workers included; per thread, no system call in a per-sample region, at most one wake per block on the audio thread and one park per block on each worker" |
@@ -3034,7 +3034,7 @@ content hash per table in every build.
 | L77 (Precision) | "float32 in the audio path; double for coefficient math and tests" | "double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option; the Cortex-M7 build's precision is chosen for that target when it is measured, double preferred for consistency (decided 2026-12-07, ADR-0003)" (approved 2026-12-07, 13) |
 | L523 (mode tables) | "... physical units independent of sample rate; float32 arrays) ..." | "... physical units independent of sample rate; float64 arrays) ..." (approved 2026-12-07, 13): one format in every build, because a float32 table that fed the board's coupling weights would bring into the double path the reduced precision 2.1 excludes (the precision report's 5). (The acceptance commit applied "... arrays in the audio path's precision) ...", which ties a table's format and content hash to the build; the acceptance's first check took it out again: section 14) |
 | L543 | "Struct-of-arrays layout, float32, contiguous mode coefficients; skip sleeping resonators." | "Struct-of-arrays layout, double, contiguous mode coefficients; skip sleeping resonators." (approved 2026-12-07, 13) |
-| L633 (conventions) | "float in the audio path, double for coefficient math and tests, and a `PM_DOUBLE` build for energy audits." | "double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option; the Cortex-M7 build's precision is chosen for that target when it is measured, double preferred for consistency." (approved 2026-12-07, 13) |
+| L633 (conventions) | "float in the audio path, double for coefficient math and tests, and a `BDSM_DOUBLE` build for energy audits." | "double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option; the Cortex-M7 build's precision is chosen for that target when it is measured, double preferred for consistency." (approved 2026-12-07, 13) |
 | L724 | "SI units with suffixes (freq_hz, mass_kg). float in the audio path, double for coefficients." (the brief's copy of CLAUDE.md's rule) | CLAUDE.md's rule as fbf823b set it, verbatim, so that the copy reads as the file does: the two lines below the table (approved 2026-12-07, 13) |
 
 The two lines of L724's row, as CLAUDE.md has them since fbf823b:
@@ -3178,9 +3178,9 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
    real-time thread call raises the host process's priority class; no Windows hardware to
    measure on (Off by default there, Q5).
 9. **Oversubscription:** the host's own threads (Live runs its tracks on all performance
-   cores and joins them to the workgroup whose recommended width PM reads), other plug-ins
-   with pools, several PM instances. The process-wide budget limits only our own binary, and
-   PM cannot see the delay its workers cause other tracks. Measured: other real-time threads
+   cores and joins them to the workgroup whose recommended width BDSM reads), other plug-ins
+   with pools, several BDSM instances. The process-wide budget limits only our own binary, and
+   BDSM cannot see the delay its workers cause other tracks. Measured: other real-time threads
    at 50% duty cost 20-40%. Threads on demand and one performance core left to the host
    reduce it; A9's dense set measures it.
 10. **CPU and power go up,** and laptops throttle under sustained load.
@@ -3414,25 +3414,25 @@ you approved the same day (after the answers below).
      light blocks run on the audio thread alone, with no wake and no spinning; at most the cores
      of one performance cluster (4 on the M2 Pro, the audio thread included), one performance
      core left to the host, capped by the workgroup's recommended width and by a budget shared
-     across PM instances; lowered when workers are absent or late, never because the work is
+     across BDSM instances; lowered when workers are absent or late, never because the work is
      heavy. Workers are created at prepare; lowering the preference applies at the next block,
      raising it beyond the created count at the host's next re-prepare. macOS: Auto by default.
      Windows: Off by default until measured on Windows hardware (M11); when on, one
      process-wide pool with 2 MMCSS registrations.
    - Decision: approve; or Off by default everywhere (the conservative choice, as Diva and
      Kontakt ship); or other defaults.
-   - Why it matters: one PM Piano on one Live track gets one Live thread, and the typical scene
-     alone misses every 128-sample block on one thread (3.7), so Off means PM Piano cannot play
+   - Why it matters: one BDSM Piano on one Live track gets one Live thread, and the typical scene
+     alone misses every 128-sample block on one thread (3.7), so Off means BDSM Piano cannot play
      typical scenes at 128 samples. Auto's costs: at 4 threads the typical scene used about
      1.8 cores for 1.06 cores of work, and workers spin through each serial contact solve; the
      workgroup's recommended width ignores the host's own threads, which Live joins to the same
-     workgroup, so caps do not prevent oversubscription; PM measures only its own blocks and
+     workgroup, so caps do not prevent oversubscription; BDSM measures only its own blocks and
      cannot see the delay its workers cause the host's other tracks under the same deadline.
      On demand, those costs are paid only by heavy blocks. u-he Diva ships its multicore option
      off on Apple silicon and Kontakt its plug-in multiprocessing off, because workers on
      efficiency cores or fighting the host's pool made things worse; Pianoteq's manual says to
      enable it. The workgroup removed the efficiency-core failure on macOS in every measured
-     run (0 of 294). A9's dense Live set (2-4 PM instances among CPU-heavy tracks, Off against
+     run (0 of 294). A9's dense Live set (2-4 BDSM instances among CPU-heavy tracks, Off against
      Auto) measures the rest.
    - **Answer (2026-12-07):** approved as proposed.
 
@@ -3554,7 +3554,7 @@ you approved the same day (after the answers below).
       - M3 work whatever the answer, which Q12 does not change: the full board's L0 split with
         its second completion count (4.4 item 3, 5.2); A6's runs (4.6); the trailing output
         units for the full board's mics (4.9); the idle contacts' tails as per-contact items
-        (4.3); LPT assignment on measured costs, re-balanced at ticks (4.2); pmrender's pool
+        (4.3); LPT assignment on measured costs, re-balanced at ticks (4.2); bdsmrender's pool
         with no real-time cap and the same bits (5.7, P6); the arena sized at plan compile, as
         DESIGN.md L541 already requires; and each participant's share of the working set
         reported per scene (section 8, A8).
@@ -3660,7 +3660,7 @@ your recommendations". The recommendations put to you that day, settled item by 
   it is measured, double preferred for consistency". L543 and L724 need no change: like the
   lines they replaced, neither names an exception, not even the float configuration's (and
   L724 copies CLAUDE.md, your file).
-- L523, the `.pmt` mode tables' arrays, is about stored inputs, not the audio path (the
+- L523, the `.bdsmt` mode tables' arrays, is about stored inputs, not the audio path (the
   precision report's 5), so your decision did not settle it. Three texts were put to you:
   "float64 arrays" (proposed); "float32 arrays", as it was, which would bring float32's
   reduced precision into the double path through a table that feeds the board's coupling
@@ -3671,7 +3671,7 @@ your recommendations". The recommendations put to you that day, settled item by 
   build, and no float32 values reaching the board's coupling weights in the double path,
   which the precision report warns against once tables feed them (M10's FEM board); tables
   take twice the bytes on disk, and the float configuration reads the same files. No code
-  reads or writes `.pmt` yet, so nothing built changes.
+  reads or writes `.bdsmt` yet, so nothing built changes.
 - CLAUDE.md's "Audio path" line, your file, and its copy in DESIGN.md, L723 (Q3, 9.4).
   Settled: both read as 9.4 gives the line, "Audio path: no locks, syscalls, logging or I/O,
   except the one per-block worker wake on the audio thread and the workers' one park per
@@ -3750,7 +3750,7 @@ as your answers and the full board require. The joint review below then checked 
   `free_run`, `hybrid_terms`, `free_pass`, `TwoAxisBridge::hammer_row`, `joint_residual`,
   `contact_increment`, `solve_contacts`, `joint_step`, `column_update`, `host_free_phase`,
   `row_dot`, `apply_run`, `run_apply`, `apply_phase`, `kCacheLine`, `DenormalGuard`,
-  `PM_LANES_AS_LOOP`, `fp.hpp`'s comment on `fpv5-sp-d16`, the M7 toolchain's
+  `BDSM_LANES_AS_LOOP`, `fp.hpp`'s comment on `fpv5-sp-d16`, the M7 toolchain's
   `-mfpu=fpv5-d16`, `engine.hpp`'s `render()`, `BM_DamperTypical/0`, `BM_DamperRelease`) is
   where it was. The dampers' cleanup at bd14aaf changed `cluster.hpp`, `cb_string.hpp`,
   `string_layout.hpp`, `dampers.hpp` and `bench_dampers.cpp` with the same bits; the facts
@@ -3826,7 +3826,7 @@ and its 4.8 in M3 (1.4's last row, Q12, 15.4; ADR-0004 1.5). Tests at this revis
 third time (`artifacts/m3-parallel/JOINT_REVIEW_R3.json`; its issue numbers below). Seven
 issues concerned this ADR (1 major, 6 minor), and all are fixed. Nothing new was measured: the
 fixes re-read `apply-review/out/level1.txt` and `s3contact.txt`,
-`core/include/pm/junctions/contact.hpp` at bd14aaf, `artifacts/physics-roadmap/fix-r2/g4_costs.txt`
+`core/include/bdsm/junctions/contact.hpp` at bd14aaf, `artifacts/physics-roadmap/fix-r2/g4_costs.txt`
 §1 and `full-board/finish/out/derived.txt` 3.; `joint-r3/jr3_numbers.txt` derives the rest from
 the files it names.
 
@@ -3837,7 +3837,7 @@ the files it names.
 | 6 | minor | 1.2 gave the board's medians unlabelled, where other places quote the minima | Min / median: 13.5 / 14.6 µs single-threaded and 5.9 / 6.0 µs at 4 participants with L0, A 4.7 / 5.0 and B 4.3 / 4.4 µs; the increments with the strings' traffic labelled medians | 1.2 |
 | 9 | major | The double-double reference said nothing of the contact law: with libm's double `pow`, near the series switch its contact forces would carry about $2.2\cdot10^{-12}/(\alpha+1)$ relative error, and the series' truncation is sized for double, so on contact scenes it would not be higher precision | Every function the double-double build evaluates per sample runs in double-double: an in-house `pow` with the `exp` and `log` it needs, square roots, and the series branch's threshold or order chosen so its truncation stays below double-double rounding. Before the first gate, P1 measures the reference's own error on the contact scenes: a tighter threshold and a higher order must agree with it at least a hundred times below the smallest difference the gate judges there | 2.1 (Reference row), 7.3, 9.1 (P1), 13 (unresolved) |
 | 10 | minor | 2.1 and risk 22 put the contact-scene differences down to the Newton's stopping tolerance ("tolerance-sized"; "the stopping rule can decide it"), which the whole-run data do not show | They say what the runs show: rounding-level changes moved the contact forces by up to about $10^{-10}$ relative over a run, about as much with a change of iteration count as without one; which part the stopping rule adds would take per-sample data. The gate's whole-run judgement is unchanged | 2.1 (Level 1, Iterations), risk 22 |
-| 11 | minor | Q12 counted pmrender's uncapped pool and the plan-compile arena among what accepting it adds, though M3 builds both whatever the answer | Q12's proposal now lists M3's work whatever the answer (those two, the board's L0 split, A6's runs, the mics' trailing units, the idle tails as items, LPT on measured costs and the shares reported per scene) apart from what accepting Q12 adds, which is 15.4's list | Q12, 15.4 |
+| 11 | minor | Q12 counted bdsmrender's uncapped pool and the plan-compile arena among what accepting it adds, though M3 builds both whatever the answer | Q12's proposal now lists M3's work whatever the answer (those two, the board's L0 split, A6's runs, the mics' trailing units, the idle tails as items, LPT on measured costs and the shares reported per scene) apart from what accepting Q12 adds, which is 15.4's list | Q12, 15.4 |
 | 15 | minor | Section 8's "9.0-9.2 MB with per-string ports" cited files that give only 9.00 MB | 9.0 MB on the bare stand-in, 9.1-9.2 MB with the bridge's table (`full-board/finish/out/derived.txt` 3.) | 8 |
 
 Also in this revision, beyond the review's issues:
@@ -3877,7 +3877,7 @@ this ADR (all minor; two of them one issue), and all are fixed. Nothing new was 
 fixes compare the roadmap's revision 9 with its revision 8 (8.5, 8.7, 8.9) and re-read the
 precision study's `cost/profile/out/estimates_fd.txt`, `estimates_fd_doublex.txt`,
 `cost/board/out/memory_fd.txt` and `fix1/out/board/board_tables.txt`, `m3/substep`'s
-PROGRESS.md at 2401d3d and `core/include/pm/junctions/cluster.hpp` at bd14aaf
+PROGRESS.md at 2401d3d and `core/include/bdsm/junctions/cluster.hpp` at bd14aaf
 (`ClusterAudit::parametric_work`).
 
 | # | Severity | Issue | Fix | Where |
@@ -3968,7 +3968,7 @@ went in word for word.
 | 2 | minor | The other four precision rows (L77, L543, L633, L724) went into DESIGN.md with text the ADR you accepted did not hold. They restate your decision (L724 copies CLAUDE.md word for word), but 9.4 said every row went in "as written" without saying that their wording still needed your OK, and PROGRESS.md listed them among 9.4's texts | 9.4, section 13 and PROGRESS.md list the five rows as waiting for your OK, beside the budget table's text; the four stay applied, and a change you make goes into DESIGN.md as you approve it | header, 1.4, 9.4, 13; PROGRESS.md |
 | 3 | minor | 1.4 listed CLAUDE.md's "Audio path" rule as amended, but its text is yours to apply (9.4, Q3, 13) and the acceptance left CLAUDE.md unchanged, so CLAUDE.md's line and DESIGN.md L723 still say "no ... syscalls", which L541 now qualifies; and G3 said DESIGN.md took 9.4's texts with no exception, though L529-536's was not applied | 1.4's row says CLAUDE.md's text is yours to apply and was unchanged at acceptance; G3 names the rows not applied; 9.4 notes the gap until you apply that text | 1.4, 9.1 (G3), 9.4 |
 | 4 | minor | 9.4 said a row's "adds" words were inserted where they continue the line; in L542 they also replace "; CI runs RealtimeSanitizer." | 9.4 says so | 9.4 |
-| 5 | minor | The switch to double (the default build and presets, the float configuration kept as a non-default option, the benchmark baseline re-measured) was filed under P1, whose row does not hold it, while `m3/double` makes it now without waiting for A6 (d79230c, 41713ad); and 2.1, section 3 and risk 20 described it as done, though at 2cdbcc4 `core/include/pm/config.hpp` still makes `sample_t` float unless `PM_DOUBLE` is set | The switch named as `m3/double`'s work, landing before P1 (9.1, 13, PROGRESS.md's Next); 1.2, 2.1, section 3 and risk 20 word it as decided: the float build the plugin's until the switch lands, non-default after it | 1.2, 2.1, 3, 9.1, risk 20, 13; PROGRESS.md |
+| 5 | minor | The switch to double (the default build and presets, the float configuration kept as a non-default option, the benchmark baseline re-measured) was filed under P1, whose row does not hold it, while `m3/double` makes it now without waiting for A6 (d79230c, 41713ad); and 2.1, section 3 and risk 20 described it as done, though at 2cdbcc4 `core/include/bdsm/config.hpp` still makes `sample_t` float unless `BDSM_DOUBLE` is set | The switch named as `m3/double`'s work, landing before P1 (9.1, 13, PROGRESS.md's Next); 1.2, 2.1, section 3 and risk 20 word it as decided: the float build the plugin's until the switch lands, non-default after it | 1.2, 2.1, 3, 9.1, risk 20, 13; PROGRESS.md |
 | 6 | minor | P5 gained "A6 for the string kernels", a change to the order Q2 approved ("G3, alongside P3-P4") that neither your decision nor open question 23 makes; 6.2 credited it to the precision study, whose 4, item 2, says "Write the kernels for double from the start"; and this section's record of the acceptance said it changed no proposal beyond what the precision decision requires | The dependency dropped: P5 on G3, alongside P3-P4, as approved, with the string kernels written for double from the start (6.2); the acceptance's record corrected | 1.2, 6.2, 9.1 (P5), risk 20, 13, 14; PROGRESS.md |
 
 Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
@@ -4086,7 +4086,7 @@ How to read the requirements:
 | 10 | Sleep | output delay lines ringing 2-3 s; a gate at $V_\text{nl}$ below $10^{-9}$ of the string's energy | A4's sleep per row | the output stage's sleep; nonlinear active sets |
 | 11 | Per-string internal rates | — | A6's sub-stepped keys | other strings' rates (M8) |
 | 12 | Scaling beyond one 4-core cluster | M3's ff-chord contact samples 126-146% of the period at 4 on 32 rows with L0 (104-127% with A or B); with per-string ports 5.9-23.6 periods with L0 (2.9-15.3 with the Level-1 forms); M10 up to about 24.5-64.5 periods with L0 (12.8-42.0 with the Level-1 forms) in typical playing | no assumption of one cluster or 4 participants; 5-8 measured | more than one cluster by default |
-| 13 | Offline | — | pmrender's pool, no cap, the same bits | tick work that overruns its tick, per kind as built |
+| 13 | Offline | — | bdsmrender's pool, no cap, the same bits | tick work that overruns its tick, per kind as built |
 
 ### 15.3 Each requirement
 
@@ -4147,7 +4147,7 @@ How to read the requirements:
 - *M3 builds:* the row count from the plan in the executor, the row partition, the masks and
   the host solve's loops; under S2 each row owner computes its own rows' $\delta_0$, as S2
   already does at 32 rows. The core's own limits (`ModalBank::kMaxPorts` = 32,
-  `core/include/pm/resonators/modal_bank.hpp:67`, and the cluster's per-port arrays) become
+  `core/include/bdsm/resonators/modal_bank.hpp:67`, and the cluster's per-port arrays) become
   plan-sized only with ADR-0004's per-string ports: that core step is ADR-0004's.
 - *Kept possible:* the split tick updates and their offline overrun (M3 work if ADR-0004's
   per-string ports are approved); the table rebuilds as multi-tick jobs. A blocked refactor or
@@ -4292,7 +4292,7 @@ How to read the requirements:
 
 **8. Kernels in the SIMD layer's plan.**
 
-- *What:* an in-house real FFT with a fixed operation order per build under `pm::fmadd`'s
+- *What:* an in-house real FFT with a fixed operation order per build under `bdsm::fmadd`'s
   fusing rule; shifted dot products and correlations over contiguous mode arrays; double
   accumulation available per bank.
 - *Size:* FFTs of 64-512 points for the longitudinal model's condensed term, 256-16,384 for
@@ -4382,17 +4382,17 @@ How to read the requirements:
   comes from the front end (5.5), LPT works for any count, claim words and counters are
   padded to 128 bytes. P1 and P4 measure 5-8 participants with the full board on a quiet
   machine.
-- *Kept possible:* more than one cluster by default (the plugin in M11; pmrender may use it
+- *Kept possible:* more than one cluster by default (the plugin in M11; bdsmrender may use it
   before, 5.7). **Amended 2026-12-23:** ADR-0012's live board uses two.
 
 **13. Offline.**
 
-- *What:* pmrender runs the same plan and the same jobs on its non-real-time pool, with no
+- *What:* bdsmrender runs the same plan and the same jobs on its non-real-time pool, with no
   real-time cap and the bits a live run would give: for HQ renders and, under open question
   22, for any part that does not fit in real time yet. So every job kind must also run with
   no real-time cap, tick work that takes longer than its tick included. GPU wave solvers stay
   outside the core, as reference tools.
-- *M3 builds:* pmrender's pool with the same jobs and no deadline (5.7, P6); the plugin's
+- *M3 builds:* bdsmrender's pool with the same jobs and no deadline (5.7, P6); the plugin's
   offline bounce on the same jobs.
 - *Kept possible:* tick work that overruns its tick, built with the first job kind that needs
   it (per-string ports, if approved).
@@ -4407,7 +4407,7 @@ How to read the requirements:
   count; the board's split thereby becomes a large-bank job any bank can use (requirement 1).
   The claim word, the generation tag and the rule that nobody waits for a participant stay as
   they are. Also M3 work whatever the answer, so not listed here: LPT on measured costs
-  (4.2), pmrender's pool with no real-time cap (5.7, P6), the arena sized at plan compile
+  (4.2), bdsmrender's pool with no real-time cap (5.7, P6), the arena sized at plan compile
   (DESIGN.md L541) and each participant's share reported per scene (section 8).
 - 5.2: the job descriptor carries a kind. The per-sample step is the kind built in M3.
   Multi-tick and multi-block units are reserved with requirement 6's unclaimed protocol, in
@@ -4456,10 +4456,10 @@ its two checks ran nothing either (their rows below, the checks' last).
 | 6 | `simd/MANIFEST.txt`, `simd/results/` (`LOADS.txt`, `peak.txt`, `seg_bench_*`, `across_*`, `aosoa_*`, `board_*`, `radiate_r1.txt`, `perstring_r2.txt`, `padding.txt`, `ref1/`, `neonab1/`), `simd/prototypes/`, `simd/asm/`, `simd/x86/`, `simd/libs/`, `simd/profile/sample_typical.txt`; `apply-review/out/padding_rows.txt`, `across_rows.txt`, `level1.txt` |
 | 1.2, 3, 4.3, 4.4, 4.9, 6.7, 8, 10, 11 (the full board, ADR-0004) | `full-board/study/out/modes_summary.json`, `study/out/cost/engine_48000.txt`, `prof_48000.txt`; `full-board/revise/out/cost_main_48000.txt`, `cost_stream_48000.txt`, `cost_mindlin_48000_9265.txt`, `radiate.txt`, `radiate_r2.txt`, `closed_key_48000.txt`, `closed_wired_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `scenes.txt`, `ticks.txt`, `memory.txt`; `full-board/fix2/out/derived2.txt`; `full-board/finish/out/derived.txt`; `full-board/check4/FINAL_CHECK.json`; `full-board/adr0004/out/derived_adr0004.txt` (L0 at 468 rows and its scenes); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` (3.5's model with the full board); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (the per-string scenes with L0, the residual, Mindlin's scaled count and the in-plane modes); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` |
 | 15 | `artifacts/physics-roadmap/physics-roadmap.md` (revision 12: 8.1-8.9, and section 13 for what revisions 5-12 changed; revision 11 is `physics-roadmap_v11.md`, revision 10 `physics-roadmap_v10.md`, revision 9 `physics-roadmap_v9.md`, revision 8 `physics-roadmap_v8.md`, revision 7 `physics-roadmap_pre-r4.md`, revision 6 `physics-roadmap_v6.md`, revision 5 `physics-roadmap_v5.md`); `joint-r3/jr3_numbers.txt` §2 (requirement 6's `radiate` at Mindlin's counts); `artifacts/physics-roadmap/fix-r1/f5_costs.txt` §3 (a loud bass string's cost in the full and low-k models); `full-board/finish/out/derived.txt` 3. (the working set on the bare stand-in and the bridge's tables); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (§1 the per-string M3 scenes, §3 M10, §5 working sets); `artifacts/physics-roadmap/fix-r3/h1_ports.txt`, `h2_string_work.txt`, `h4_lid_projection.txt`; `artifacts/physics-roadmap/fix-r2/g4_costs.txt`; `artifacts/physics-roadmap/fix-r1/f4_output_path.txt`; `artifacts/physics-roadmap/review-adversarial-r4/FINAL_CHECK.json`, `r4_checks.txt` (S7, the landing windows); `full-board/adr0004/out/derived_adr0004.txt`; `full-board/fix2/out/derived2.txt`; `full-board/study/out/cost/prof_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `ticks.txt`, `raw/checks/host_bit_identity.txt`, `raw/checks/thread_invariance.txt`; DESIGN.md L283 at bd14aaf |
-| The joint review's third round (2.1, 3, 3.4, 4.6, 4.9, 6.7, 7.3, 8, 11, 13, 14) | `artifacts/m3-parallel/JOINT_REVIEW_R3.json` (the review); `joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `apply-review/out/level1.txt`, `s3contact.txt` (2.1's table, each value's scene); `core/include/pm/junctions/contact.hpp` at bd14aaf (`elastic()`: the series switch at $10^{-4}$ of the mean compression, its $O((h/m)^4)$ truncation, `std::pow`; the Newton's log step, `std::log` and `std::exp`); `artifacts/precision/precision-report.md` (1, 2.3, 3, 4 and 5: the precision study and what double would change), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt` (one cluster's L2: 262-272 GB/s to 4 participants), `check2/out/board/board_tables.txt` (A in float and double); `full-board/finish/out/derived.txt` 3. and 8., `full-board/bridge/cost/out/memory.txt`, `tables.txt`; `m3/substep`'s PROGRESS.md at 2401d3d (A6's open item 3, dampers on sub-stepped keys) and PROGRESS.md at bd14aaf (your decision of 2026-12-06, physical dampers on every damped key) |
-| The joint review's fourth round (header, 1.2, 2.1, 3, 3.4, 6.7, 8, 10, 11, 13, 14, 15) | `artifacts/m3-parallel/JOINT_REVIEW_R4.json` (the review); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` (in section 8 revision 9 changed only 8.5, 8.7 and 8.9 item 9) and `physics-roadmap_v10.md` (revision 10, which leaves 8.1-8.5, 8.7, 8.8 and 8.9 as revision 9 has them); `artifacts/precision/cost/profile/out/estimates_fd.txt` and `estimates_fd_doublex.txt` (the chord after P2 on the workgroup, no-workgroup and calibrated sets), `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double, per string 16.04 MiB on the bare stand-in and 16.45 with the bridge's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants, by sub-block sizing, with and without the string-like stream); `m3/substep`'s PROGRESS.md at 2401d3d (the three options' table: runs per contact step in float and in double); `core/include/pm/junctions/cluster.hpp` at bd14aaf (`ClusterAudit::parametric_work`, booked by a tick's commit in string order) |
+| The joint review's third round (2.1, 3, 3.4, 4.6, 4.9, 6.7, 7.3, 8, 11, 13, 14) | `artifacts/m3-parallel/JOINT_REVIEW_R3.json` (the review); `joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `apply-review/out/level1.txt`, `s3contact.txt` (2.1's table, each value's scene); `core/include/bdsm/junctions/contact.hpp` at bd14aaf (`elastic()`: the series switch at $10^{-4}$ of the mean compression, its $O((h/m)^4)$ truncation, `std::pow`; the Newton's log step, `std::log` and `std::exp`); `artifacts/precision/precision-report.md` (1, 2.3, 3, 4 and 5: the precision study and what double would change), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt` (one cluster's L2: 262-272 GB/s to 4 participants), `check2/out/board/board_tables.txt` (A in float and double); `full-board/finish/out/derived.txt` 3. and 8., `full-board/bridge/cost/out/memory.txt`, `tables.txt`; `m3/substep`'s PROGRESS.md at 2401d3d (A6's open item 3, dampers on sub-stepped keys) and PROGRESS.md at bd14aaf (your decision of 2026-12-06, physical dampers on every damped key) |
+| The joint review's fourth round (header, 1.2, 2.1, 3, 3.4, 6.7, 8, 10, 11, 13, 14, 15) | `artifacts/m3-parallel/JOINT_REVIEW_R4.json` (the review); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` (in section 8 revision 9 changed only 8.5, 8.7 and 8.9 item 9) and `physics-roadmap_v10.md` (revision 10, which leaves 8.1-8.5, 8.7, 8.8 and 8.9 as revision 9 has them); `artifacts/precision/cost/profile/out/estimates_fd.txt` and `estimates_fd_doublex.txt` (the chord after P2 on the workgroup, no-workgroup and calibrated sets), `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double, per string 16.04 MiB on the bare stand-in and 16.45 with the bridge's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants, by sub-block sizing, with and without the string-like stream); `m3/substep`'s PROGRESS.md at 2401d3d (the three options' table: runs per contact step in float and in double); `core/include/bdsm/junctions/cluster.hpp` at bd14aaf (`ClusterAudit::parametric_work`, booked by a tick's commit in string order) |
 | The fourth round's fixes, checked again (header, 1.2, 3, 6.7, 8, 10, 13, 14, 15) | `artifacts/physics-roadmap/physics-roadmap_v11.md` (revision 11) against `physics-roadmap_v10.md` (revision 10: in 8.9 revision 11 changes only requirement 7's unit and its introduction's citation; 8.7 and 7.4 give the morph's convention as Q16(b)'s, pending); `full-board/bridge/cost/out/memory.txt` and `full-board/finish/out/derived.txt` 3. ("MB = 2^20 bytes") and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, the host matrix 1.67 MiB, with the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB", "12670 KiB = 13.0 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes) |
 | The fourth round's fixes, checked a third time (header, 3.1, 6.1, 6.7, 8, 10, 13 (Q12), 14, 15) | `simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `full-board/bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `joint-r3/jr3_numbers.txt` §3 (184 bytes per mode at 32 rows: 154 KiB per participant at 3,433 modes and 4 participants); ADR-0004 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); the roadmap's 8.9 in `artifacts/physics-roadmap/physics-roadmap_v6.md` (citing d53ed75), `physics-roadmap_pre-r4.md` (0d77ff0), `physics-roadmap_v8.md`, `physics-roadmap_v9.md` and `physics-roadmap_v10.md` (adc4f93), `physics-roadmap_v11.md` (999a7db) and `physics-roadmap.md` (revision 12: this revision), each diffed against the one before |
 | The acceptance (header, 1.2, 1.3, 1.4, 2.1, 3, 3.4, 6.1-6.4, 6.7, 8, 9.1, 9.4, 10, risk 20, 13, 14, 15.2, 15.3 item 8, 15.4) | `artifacts/precision/precision-report.md` (1 and 2.3: the factors of section 3; 4, items 1, 2 and 5: the whole path in double, the kernels written for double, A6 in double; 5: what a double decision changes, the three-port kernel's 40 vector FP instructions per 4 modes and 1523 KiB per sample, strings across lanes not measured in double, each share about 382 KiB at 4 participants, and L523's tables); PROGRESS.md open question 23 at fbf823b (your decision, "the whole path in double", and the DESIGN.md lines it names); CLAUDE.md at fbf823b (the precision rule L724 copies); DESIGN.md at fbf823b, the same as at bd14aaf (every line 9.4 amends, checked before it was changed) |
-| The acceptance checked (header, 1.2, 1.4, 2.1, 3, 6.2, 9.1, 9.4, risk 20, 13, 14) | This ADR at 6d17f32, the text you accepted (9.1's P5 on "G3, alongside P3-P4"; no rows for L77, L523, L543, L633 or L724), against 2cdbcc4; DESIGN.md at fbf823b and at 2cdbcc4 (L523, L542); `artifacts/precision/precision-report.md` (4, item 2: "Write the kernels for double from the start"; 5: L523 is about stored inputs, not the audio path); PROGRESS.md open question 23 at fbf823b (the switch); `core/include/pm/config.hpp` and the top-level `CMakeLists.txt` at 2cdbcc4 (`sample_t` float unless `PM_DOUBLE`, which is off by default); `m3/double` at 6ded160 (d79230c and 41713ad: the switch, with double the default and `PM_FLOAT` selecting the float configuration); a search of `core/`, `bindings/`, `tools/`, `tests/`, `bench/`, `scripts/` and `plugin/` for `.pmt` (no code reads or writes it) |
-| The acceptance checked again (header, 1.4, 2.1, 6.2, 9.1, 9.4, risk 20, 13, 14, 15.2 row 8, 15.3 item 8) | This ADR at 6d17f32 (2.1 and risk 20: the float rows apply only to a target that keeps float, the embedded build's precision a per-target choice; added by the fix of the fourth round's issue 13, b3db5ee) against 2cdbcc4 and 02493d1; `artifacts/precision/precision-report.md` 6 (the Cortex-M7 build not measured; its preset names a double-precision FPU; "The core is a template, so the embedded build could keep float; that is a per-target choice"); `cmake/toolchains/arm-none-eabi-cortex-m7.cmake` (`-mfpu=fpv5-d16`); `tests/embedded/firmware_smoke.cpp` at fbf823b and on `m3/double` at 0c49039 (`pm::StringKey<float>`); `m3/double`'s PROGRESS.md at 0c49039 ("What is left": the embedded target's precision "a per-target choice that the study left open (its section 6), not decided here"); DESIGN.md at 02493d1 (L77 and L633 with no embedded exception; L551-552, the embedded build and its target); PROGRESS.md open question 17 (the M7 to be measured on hardware) and open question 23 at fbf823b |
+| The acceptance checked (header, 1.2, 1.4, 2.1, 3, 6.2, 9.1, 9.4, risk 20, 13, 14) | This ADR at 6d17f32, the text you accepted (9.1's P5 on "G3, alongside P3-P4"; no rows for L77, L523, L543, L633 or L724), against 2cdbcc4; DESIGN.md at fbf823b and at 2cdbcc4 (L523, L542); `artifacts/precision/precision-report.md` (4, item 2: "Write the kernels for double from the start"; 5: L523 is about stored inputs, not the audio path); PROGRESS.md open question 23 at fbf823b (the switch); `core/include/bdsm/config.hpp` and the top-level `CMakeLists.txt` at 2cdbcc4 (`sample_t` float unless `BDSM_DOUBLE`, which is off by default); `m3/double` at 6ded160 (d79230c and 41713ad: the switch, with double the default and `BDSM_FLOAT` selecting the float configuration); a search of `core/`, `bindings/`, `tools/`, `tests/`, `bench/`, `scripts/` and `plugin/` for `.bdsmt` (no code reads or writes it) |
+| The acceptance checked again (header, 1.4, 2.1, 6.2, 9.1, 9.4, risk 20, 13, 14, 15.2 row 8, 15.3 item 8) | This ADR at 6d17f32 (2.1 and risk 20: the float rows apply only to a target that keeps float, the embedded build's precision a per-target choice; added by the fix of the fourth round's issue 13, b3db5ee) against 2cdbcc4 and 02493d1; `artifacts/precision/precision-report.md` 6 (the Cortex-M7 build not measured; its preset names a double-precision FPU; "The core is a template, so the embedded build could keep float; that is a per-target choice"); `cmake/toolchains/arm-none-eabi-cortex-m7.cmake` (`-mfpu=fpv5-d16`); `tests/embedded/firmware_smoke.cpp` at fbf823b and on `m3/double` at 0c49039 (`bdsm::StringKey<float>`); `m3/double`'s PROGRESS.md at 0c49039 ("What is left": the embedded target's precision "a per-target choice that the study left open (its section 6), not decided here"); DESIGN.md at 02493d1 (L77 and L633 with no embedded exception; L551-552, the embedded build and its target); PROGRESS.md open question 17 (the M7 to be measured on hardware) and open question 23 at fbf823b |

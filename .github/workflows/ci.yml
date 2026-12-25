@@ -98,8 +98,8 @@ jobs:
       # build/dev/tests/cpp/mutants, and this job never makes them.
       - name: clang-tidy (core)
         run: |
-          CXX=clang++-18 cmake --preset dev -DPM_BUILD_BENCH=OFF
-          run-clang-tidy-18 -p build/dev -quiet "^$PWD/core/src/.*" 'build/dev/core/pm_all_headers.cpp'
+          CXX=clang++-18 cmake --preset dev -DBDSM_BUILD_BENCH=OFF
+          run-clang-tidy-18 -p build/dev -quiet "^$PWD/core/src/.*" 'build/dev/core/bdsm_all_headers.cpp'
 
   build-test:
     name: build-test (${{ matrix.name }})
@@ -129,7 +129,7 @@ jobs:
       - name: Configure
         run: |
           if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
-          cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
+          cmake --preset ${{ matrix.preset }} -DBDSM_WERROR=ON
       # Four compile jobs, not the build preset's eight, as in the sanitizers' job and for its reason. GCC takes
       # 2.4 to 3.1 GB for each of T21's large tests (GCC 16, 2026-12-24), and on this 16 GB runner a build of
       # eight at once was ended in the middle of them (exit code 143, PR #75).
@@ -141,13 +141,13 @@ jobs:
       - name: Pool facts
         continue-on-error: true
         run: |
-          build/${{ matrix.preset }}/tests/cpp/pm_pool_facts
+          build/${{ matrix.preset }}/tests/cpp/bdsm_pool_facts
           if [ "${{ runner.os }}" = "Linux" ]; then echo "shell: nproc $(nproc), ulimit -r $(ulimit -r)"; fi
           if [ "${{ runner.os }}" = "macOS" ]; then
             for app in /Applications/Xcode_26*.app; do
               [ -d "$app" ] || continue
               echo "== $app"
-              out="$RUNNER_TEMP/pm_pool_facts_$(basename "$app" .app)"
+              out="$RUNNER_TEMP/bdsm_pool_facts_$(basename "$app" .app)"
               if DEVELOPER_DIR="$app/Contents/Developer" xcrun clang++ -std=c++20 -Icore/include -Ipools/include \
                    tests/cpp/pool_facts.cpp -o "$out"; then
                 "$out" --compiler
@@ -168,7 +168,7 @@ jobs:
       # through the runner's passwordless sudo, for this step alone, and the test inherits it: the caller
       # makes itself SCHED_FIFO at priority 10, the workers start pending at priority 1, are given the
       # caller's class through their handles, and run blocks at P = 2 and 3 (of 4 vCPUs: one stays free of
-      # the pool's FIFO threads). With PM_P6_EXPECT_FIFO a refusal fails the step. The two tags take the
+      # the pool's FIFO threads). With BDSM_P6_EXPECT_FIFO a refusal fails the step. The two tags take the
       # cases that make real-time workers: a worker's class call failing, the class and the budget changed
       # from another thread while blocks run, a caller whose policy carries SCHED_RESET_ON_FORK, and the
       # lifecycle fuzz with random class failures. Then a plug-in instance's threads the same way (P6.5): a
@@ -177,7 +177,7 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 5
         env:
-          PM_P6_EXPECT_FIFO: "1"
+          BDSM_P6_EXPECT_FIFO: "1"
         run: |
           sudo prlimit --pid $$ --rtprio=10:10
           echo "ulimit -r: $(ulimit -r)"
@@ -245,7 +245,7 @@ jobs:
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         if: matrix.shard == 1
         continue-on-error: true
-        run: build/asan/tests/cpp/pm_pool_facts
+        run: build/asan/tests/cpp/bdsm_pool_facts
       - name: Test (shard ${{ matrix.shard }} of 4)
         run: |
           # The shard holds every fourth test of the filtered list from the k-th, or the step fails:
@@ -284,12 +284,12 @@ jobs:
             sudo tee /etc/apt/sources.list.d/llvm-20.list
           sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update
           sudo apt-get install -y ninja-build clang-20 libclang-rt-20-dev
-      # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
-      - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
+      # -Werror: clang 20 runs -Wfunction-effects, so a BDSM_NONBLOCKING violation fails here.
+      - run: CXX=clang++-20 cmake --preset rtsan -DBDSM_WERROR=ON
       - run: cmake --build --preset rtsan
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
-        run: build/rtsan/tests/cpp/pm_pool_facts
+        run: build/rtsan/tests/cpp/bdsm_pool_facts
       # The whole suite under RealtimeSanitizer. The job protocol (the P3 plan, P3.2): the synthetic job
       # from a nonblocking block function at P = 1, 2 and 4 with SpinWait (this runner's 4 vCPUs; test_pool
       # "[rtsan]"), and rtsan_pool_canary, which passes only if a worker's allocation inside a job function
@@ -363,13 +363,13 @@ jobs:
       - name: Configure
         run: |
           "$CXX" --version
-          cmake --preset rtsan -DPM_WERROR=ON
-          grep "PM_HAS_WFUNCTION_EFFECTS:INTERNAL=1" build/rtsan/CMakeCache.txt
+          cmake --preset rtsan -DBDSM_WERROR=ON
+          grep "BDSM_HAS_WFUNCTION_EFFECTS:INTERNAL=1" build/rtsan/CMakeCache.txt
       - name: Build
-        run: cmake --build --preset rtsan --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs test_worker_pool mutant_W15 pm_workgroup_bench pm_pool_facts
+        run: cmake --build --preset rtsan --target bdsm_pools_header_check bdsm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs test_worker_pool mutant_W15 bdsm_workgroup_bench bdsm_pool_facts
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
-        run: build/rtsan/tests/cpp/pm_pool_facts
+        run: build/rtsan/tests/cpp/bdsm_pool_facts
       - name: Test (the real-time pool at P = 1, 2 and 3)
         run: |
           echo "cores: $(sysctl -n hw.ncpu)"
@@ -385,25 +385,25 @@ jobs:
       - name: The pools' lives at length (nightly)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
-          PM_P6_FUZZ_SEEDS: "2000"
-          PM_POOL_FUZZ_S: "300"
+          BDSM_P6_FUZZ_SEEDS: "2000"
+          BDSM_POOL_FUZZ_S: "300"
         run: |
           build/rtsan/tests/cpp/test_workgroups "[lifecycle][fuzz]"
           build/rtsan/tests/cpp/test_realtime_pool "[lifecycle][fuzz]"
           build/rtsan/tests/cpp/test_worker_pool "worker pool: a random life"
       - name: The workgroup calls' cost on this runner (report-only)
         continue-on-error: true
-        run: build/rtsan/tests/cpp/pm_workgroup_bench --rounds 1
+        run: build/rtsan/tests/cpp/bdsm_workgroup_bench --rounds 1
 
   # ThreadSanitizer (ADR-0003 7.4): the tsan preset runs the tsan label only: the threaded tests (the
   # region probe's participants, P1.1a), the planted race as an expected failure (ctest passes it on
   # TSan's report) and T4 with 300 scenes, as under ASan. The job protocol's (the P3 plan, P3.2):
   # JobSlots at full rate, the synthetic job's threaded checks, ParkWait, the test pool (identity, the
   # elastic controls and the straggler, the real-time probe) and the mutants' checks, each RUN_SERIAL
-  # with a TIMEOUT, at P <= 4 (PM_P3_MAX_P: this runner's 4 vCPUs; scripts/ci_local.sh tsan runs 1-8);
+  # with a TIMEOUT, at P <= 4 (BDSM_P3_MAX_P: this runner's 4 vCPUs; scripts/ci_local.sh tsan runs 1-8);
   # and mutant M6a (a claim without its generation, the straggler at every job) as an expected failure
   # (WILL_FAIL). P3.3's, the cluster's job path on physics: T21's Leg A on the TSan cuts in the test
-  # pool at every P up to PM_P3_MAX_P under SpinWait, the hooked spin policy and TimedSpin (each scene in
+  # pool at every P up to BDSM_P3_MAX_P under SpinWait, the hooked spin policy and TimedSpin (each scene in
   # one precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
   # the elastic controls and the straggler, the misuse list, and the threaded checks P3.3's to P3.5's
   # mutants must fail (test_t21, test_t21_rt, test_t21_mutants). P3.6's: T4's random scenes in jobs on the
@@ -439,19 +439,19 @@ jobs:
           bits=$(sudo sysctl -n vm.mmap_rnd_bits)
           echo "vm.mmap_rnd_bits=$bits"
           if [ "$bits" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
-      - run: CXX=clang++-18 cmake --preset tsan -DPM_WERROR=ON
+      - run: CXX=clang++-18 cmake --preset tsan -DBDSM_WERROR=ON
       - run: cmake --build --preset tsan
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
-        run: build/tsan/tests/cpp/pm_pool_facts
+        run: build/tsan/tests/cpp/bdsm_pool_facts
       - name: Test (nproc printed)
         env:
-          PM_P3_MAX_P: "4"
+          BDSM_P3_MAX_P: "4"
         run: |
           echo "nproc: $(nproc)"
           ctest --preset tsan -j "$(nproc)"
 
-  # The float configuration (PM_FLOAT, the float preset): float in the audio path. Double is the
+  # The float configuration (BDSM_FLOAT, the float preset): float in the audio path. Double is the
   # default (decided 2026-12-07), so every other job builds double; this one keeps float compiling
   # and passing the whole ctest suite.
   float:
@@ -494,8 +494,8 @@ jobs:
       - name: nm check (no pthread, std::thread, atomic wait or 64-bit atomic)
         run: |
           grep "none of pthread, std::thread, atomic wait or a 64-bit atomic" embedded-size.txt
-          grep -q "pm_firmware_job.elf: .* none of pthread" embedded-size.txt
-          grep -q "pm_firmware_multi.elf: .* none of pthread" embedded-size.txt
+          grep -q "bdsm_firmware_job.elf: .* none of pthread" embedded-size.txt
+          grep -q "bdsm_firmware_multi.elf: .* none of pthread" embedded-size.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: embedded-size
@@ -517,13 +517,13 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: uv sync
-      - name: Check that pmcore is the default build (double)
-        run: uv run python -c "import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)"
+      - name: Check that bdsmcore is the default build (double)
+        run: uv run python -c "import bdsmcore; t = bdsmcore.sample_type(); assert t == 'double', t; print('bdsmcore sample type:', t)"
       - run: uv run pytest -m "not slow"
       - name: Reference renders
         run: |
-          uv run pmrender scenes/silence.json --out artifacts/silence.wav
-          uv run python -m pmtools.render.reference --out artifacts/reference
+          uv run bdsmrender scenes/silence.json --out artifacts/silence.wav
+          uv run python -m bdsmtools.render.reference --out artifacts/reference
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: renders-${{ matrix.os }}
@@ -541,7 +541,7 @@ jobs:
     timeout-minutes: 20
     steps: *python_steps
 
-  # pmcore built as the float configuration (PM_FLOAT), in its own environment and build tree,
+  # bdsmcore built as the float configuration (BDSM_FLOAT), in its own environment and build tree,
   # and the fast pytest suite against it. Linux only; the python job covers the default (double)
   # build on both OSes.
   python-float:
@@ -556,11 +556,11 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja
         run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: Build pmcore with PM_FLOAT
-        run: uv sync -C cmake.define.PM_FLOAT=ON -C build-dir=build/python-float --reinstall-package pm-engine
-      # --no-sync from here on: a syncing 'uv run' reinstalls pm-engine without PM_FLOAT.
-      - name: Check that pmcore is the float build
-        run: uv run --no-sync python -c "import pmcore; t = pmcore.sample_type(); assert t == 'float', t; print('pmcore sample type:', t)"
+      - name: Build bdsmcore with BDSM_FLOAT
+        run: uv sync -C cmake.define.BDSM_FLOAT=ON -C build-dir=build/python-float --reinstall-package bdsm
+      # --no-sync from here on: a syncing 'uv run' reinstalls bdsm without BDSM_FLOAT.
+      - name: Check that bdsmcore is the float build
+        run: uv run --no-sync python -c "import bdsmcore; t = bdsmcore.sample_type(); assert t == 'float', t; print('bdsmcore sample type:', t)"
       - run: uv run --no-sync pytest -m "not slow"
 
   bench:
@@ -571,14 +571,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
-      - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_TESTS=OFF
-      - run: cmake --build --preset release --target pm_bench
+      - run: CXX=clang++-18 cmake --preset release -DBDSM_BUILD_TESTS=OFF
+      - run: cmake --build --preset release --target bdsm_bench
       - name: Run benchmarks
-        run: ./build/release/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=bench.json --benchmark_out_format=json
-      - name: Compare with baseline (report-only on hosted runners; strict with PM_BENCH_STRICT=1)
+        run: ./build/release/bench/bdsm_bench --benchmark_min_time=0.2s --benchmark_out=bench.json --benchmark_out_format=json
+      - name: Compare with baseline (report-only on hosted runners; strict with BDSM_BENCH_STRICT=1)
         # Hosted runners are noisy, so this step only reports. It warns when it compares
         # nothing, as now: no bench/baseline.json is committed yet. On a dedicated runner,
-        # PM_BENCH_STRICT=1 fails it on a regression above 15% or on an empty comparison.
+        # BDSM_BENCH_STRICT=1 fails it on a regression above 15% or on an empty comparison.
         run: uv run --no-project python bench/compare.py bench/baseline.json bench.json --threshold 0.15
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -595,7 +595,7 @@ jobs:
   #                   through the serial executors. The preset runs four at once (this runner's 4 vCPUs)
   #   pool-double-1   T21's Leg A through the test pool's threads, each scene with its 8 seeds at P = 1-8 (above
   #   pool-double-2   the vCPUs under ParkWait), in double and in float; half the library's 42 scenes a job
-  #   pool-float-1    (PM_T21_PART). In each also half the scenes in 8 drawn orders (the turns pool)
+  #   pool-float-1    (BDSM_T21_PART). In each also half the scenes in 8 drawn orders (the turns pool)
   #   pool-float-2
   #   pool-rest       the other threaded ones, each alone (RUN_SERIAL): the jobs of several clusters, T4 under
   #                   threads with 1000 scenes, the configuration fuzz with its hosts in jobs, small jobs in
@@ -621,11 +621,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
-      - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_BENCH=OFF
+      - run: CXX=clang++-18 cmake --preset release -DBDSM_BUILD_BENCH=OFF
       - run: cmake --build --preset release
       - run: ctest --preset fuzz-full ${{ matrix.tests }}
 
-  # T18 (spec map B34): PM Piano with JUCE (plugins preset, -Werror on first-party code), its
+  # T18 (spec map B34): BDSM Piano with JUCE (plugins preset, -Werror on first-party code), its
   # plugin-layer tests, then pluginval at strictness 8 through scripts/pluginval.sh, which
   # fetches a pinned release and checks its SHA-256 before running it: the VST3 on every OS,
   # and on macOS the AU too, with auval. The plugin binaries are uploaded: JUCE is used under
@@ -644,7 +644,7 @@ jobs:
     env: &plugins_env
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
-      ARTEFACTS: build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo
+      ARTEFACTS: build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo
     steps: &plugins_steps # the Mac's too, in the next job
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
@@ -666,7 +666,7 @@ jobs:
       - name: Configure
         run: |
           if [ -n "${{ matrix.cc }}" ]; then export CC="${{ matrix.cc }}" CXX="${{ matrix.cxx }}"; fi
-          cmake --preset plugins -DPM_WERROR=ON
+          cmake --preset plugins -DBDSM_WERROR=ON
       # Four compile jobs, as in build-test and for its reason: this job builds the same tests, on Linux with the same
       # GCC. At the preset's eight at once it did not get through them in its hour (PR #74, 2026-12-24).
       - name: Build
@@ -686,16 +686,16 @@ jobs:
       - name: The plugin's random life in a host at length (nightly)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
-          PM_POOL_FUZZ_S: "300"
+          BDSM_POOL_FUZZ_S: "300"
         run: |
-          set -- build/plugins/tests/plugin/test_plugin "PM Piano's threads: a random life in a host"
+          set -- build/plugins/tests/plugin/test_plugin "BDSM Piano's threads: a random life in a host"
           if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi
       # Any status but 0 fails the step: a failed test, and also a pluginval that did not run
       # (a download that failed or did not match its pinned SHA-256). Headless on Linux, under
       # Xvfb, for the editor tests.
       - name: pluginval, strictness 8 (VST3)
         run: |
-          vst3="$ARTEFACTS/VST3/PM Piano.vst3"
+          vst3="$ARTEFACTS/VST3/BDSM Piano.vst3"
           if [ "${{ runner.os }}" = "Linux" ]; then
             xvfb-run -a scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs
           else
@@ -707,7 +707,7 @@ jobs:
       - name: auval and pluginval, strictness 8 (AU, macOS)
         if: runner.os == 'macOS'
         run: |
-          src="$ARTEFACTS/AU/PM Piano.component"
+          src="$ARTEFACTS/AU/BDSM Piano.component"
           plist="$src/Contents/Info.plist"
           type=$(plutil -extract AudioComponents.0.type raw -o - "$plist")
           subtype=$(plutil -extract AudioComponents.0.subtype raw -o - "$plist")
@@ -723,22 +723,22 @@ jobs:
             echo "AU not registered yet (attempt $attempt)"; sleep 5
           done
           auval -v "$type" "$subtype" "$manufacturer"
-          scripts/pluginval.sh "$dest/PM Piano.component" --output-dir build/pluginval-logs
+          scripts/pluginval.sh "$dest/BDSM Piano.component" --output-dir build/pluginval-logs
       # The same validators with the plugin's threads on (ADR-0003 9.1's P6 row): in its test mode every
       # block is opened for exactly N threads, and after each run its own report must show them at work. The
       # rules that protect the audio thread let it play alone with the same samples, so a validator would
       # pass a plugin whose threads never started (scripts/validate_threads.sh).
       - name: The validators with threads on
         run: |
-          set -- vst3 "$ARTEFACTS/VST3/PM Piano.vst3"
+          set -- vst3 "$ARTEFACTS/VST3/BDSM Piano.vst3"
           if [ "${{ runner.os }}" = "macOS" ]; then
-            set -- "$@" au "$HOME/Library/Audio/Plug-Ins/Components/PM Piano.component"
+            set -- "$@" au "$HOME/Library/Audio/Plug-Ins/Components/BDSM Piano.component"
           fi
           scripts/validate_threads.sh build/thread-reports "$@"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: pm-piano-${{ matrix.name }}
+          name: bdsm-piano-${{ matrix.name }}
           if-no-files-found: ignore
           path: |
             ${{ env.ARTEFACTS }}/VST3/
@@ -764,7 +764,7 @@ jobs:
   # The plugin-layer tests (tests/plugin, T5 for processBlock) under RealtimeSanitizer with
   # clang 20, as in the rtsan job: processBlock runs inside a [[clang::nonblocking]] host
   # callback, and rtsan_canary checks that a violation there is reported. Sanitized builds
-  # never build the plugin binaries (cmake/PmPlugin.cmake).
+  # never build the plugin binaries (cmake/BdsmPlugin.cmake).
   plugins-rtsan:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -792,6 +792,6 @@ jobs:
           sudo apt-get install -y ninja-build clang-20 libclang-rt-20-dev libasound2-dev \
             libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
             libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev xvfb
-      - run: CC=clang-20 CXX=clang++-20 cmake --preset plugins-rtsan -DPM_WERROR=ON
+      - run: CC=clang-20 CXX=clang++-20 cmake --preset plugins-rtsan -DBDSM_WERROR=ON
       - run: cmake --build --preset plugins-rtsan
       - run: xvfb-run -a ctest --preset plugins-rtsan

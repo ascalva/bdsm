@@ -61,7 +61,7 @@
 // horizontal polarization's offset (StringKeySpec::polarization_detune_cents); how an offset becomes a
 // tension (string_detuned, string_modes.hpp).
 
-namespace pm {
+namespace bdsm {
 
 /// How far apart the outermost two of a key's three strings lie in the table, on average over the keys
 /// [cent].
@@ -78,4 +78,4 @@ struct UnisonRow {
 /// The row of a MIDI note, 21 (A0) to 108 (C8); a note beyond takes the last one's.
 [[nodiscard]] const UnisonRow& unison_row(int midi_note) noexcept;
 
-}  // namespace pm
+}  // namespace bdsm

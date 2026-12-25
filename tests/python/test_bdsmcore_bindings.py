@@ -1,8 +1,8 @@
-"""pmcore binding contract: spec copies, input validation, strike results, per-key locking, the
+"""bdsmcore binding contract: spec copies, input validation, strike results, per-key locking, the
 threads a key renders on, and what a fork leaves of it.
 
 The threaded tests run their scenario in a child process: run this file as a script with
-a scenario name (python tests/python/test_pmcore_bindings.py two_threads).
+a scenario name (python tests/python/test_bdsmcore_bindings.py two_threads).
 """
 
 from __future__ import annotations
@@ -26,14 +26,14 @@ from typing import Any
 import numpy as np
 import pytest
 
-import pmcore
+import bdsmcore
 
 FS = 48000.0
-KEYS = (pmcore.StringKeyF, pmcore.StringKeyD)
+KEYS = (bdsmcore.StringKeyF, bdsmcore.StringKeyD)
 
 
 def c4_spec(unison: int = 1):
-    spec = pmcore.default_piano_key(60, FS)
+    spec = bdsmcore.default_piano_key(60, FS)
     spec.unison = unison
     return spec
 
@@ -88,10 +88,10 @@ def test_huge_unison_is_rejected_before_any_read(unison: int) -> None:
     spec.strings[i] far past the 3-element array. Run in a subprocess with a timeout so a
     regression fails instead of taking the test run down."""
     code = (
-        "import pmcore\n"
-        "s = pmcore.default_piano_key(60, 48000.0)\n"
+        "import bdsmcore\n"
+        "s = bdsmcore.default_piano_key(60, 48000.0)\n"
         f"s.unison = {unison}\n"
-        "for cls in (pmcore.StringKeyF, pmcore.StringKeyD):\n"
+        "for cls in (bdsmcore.StringKeyF, bdsmcore.StringKeyD):\n"
         "    try:\n"
         "        cls(s)\n"
         "    except ValueError as e:\n"
@@ -109,20 +109,20 @@ def test_bad_fs_raises_value_error(fs: float) -> None:
     spec = c4_spec()
     spec.fs = fs
     with pytest.raises(ValueError, match="fs"):
-        pmcore.StringKey(spec)
+        bdsmcore.StringKey(spec)
 
 
 def test_out_of_range_field_is_named_in_the_value_error() -> None:
     spec = c4_spec()
     spec.pickup_position = 1.5
     with pytest.raises(ValueError, match="pickup_position"):
-        pmcore.StringKey(spec)
+        bdsmcore.StringKey(spec)
     spec = c4_spec()
     hammer = spec.hammer
     hammer.felt_alpha = 0.8  # below 1: not a valid Hunt-Crossley exponent
     spec.hammer = hammer
     with pytest.raises(ValueError, match=r"hammer\.felt"):
-        pmcore.StringKey(spec)
+        bdsmcore.StringKey(spec)
 
 
 @pytest.mark.parametrize("key_cls", KEYS)
@@ -145,9 +145,9 @@ def test_a_modes_role_sets_its_level_and_not_its_poles() -> None:
     """design_resonant_mode's role (ADR-0005, T22): the same c_q and delta whatever it is, and for a
     quasistatic mode the physical compliance at rest, which a plain one near 0.2 fs misses."""
     mode = 9000.0, 40.0, 0.02, FS  # Hz, 1/s, kg
-    plain = pmcore.design_resonant_mode(*mode)
-    assert plain == pmcore.design_resonant_mode(*mode, role=pmcore.ModeRole.plain)
-    quasi = pmcore.design_resonant_mode(*mode, role=pmcore.ModeRole.quasistatic)
+    plain = bdsmcore.design_resonant_mode(*mode)
+    assert plain == bdsmcore.design_resonant_mode(*mode, role=bdsmcore.ModeRole.plain)
+    quasi = bdsmcore.design_resonant_mode(*mode, role=bdsmcore.ModeRole.quasistatic)
     assert (quasi["c_q"], quasi["delta"]) == (plain["c_q"], plain["delta"])
     compliance = 1.0 / (mode[2] * ((2.0 * math.pi * mode[0]) ** 2 + mode[1] ** 2))
     assert quasi["y0"] / quasi["c_q"] == pytest.approx(compliance, rel=1e-12)
@@ -218,7 +218,7 @@ def test_every_velocity_maps_between_v_min_and_v_max() -> None:
     """speed_for_velocity is v_min exactly at velocity 0 and v_max exactly at 127, and never
     outside the two in between: just below 127, rounding put the speed one ulp past v_max
     (or below it, on a falling curve) for hundreds of v_min values."""
-    hammer = pmcore.HammerSpec()
+    hammer = bdsmcore.HammerSpec()
     velocities = [0.0, JUST_ABOVE_0, *map(float, range(1, 127)), JUST_BELOW_127, 127.0]
     for v_max in (100.0, 6.0, 0.5):
         for i in range(1, 1000):  # v_min from 0.1 to 99.9 m/s, rising and falling curves
@@ -244,13 +244,13 @@ THREAD_COUNTS = (2, 4, 8)
 # Renders around the pool's blocks of 1024 samples, struck before the second and the fifth.
 RENDER_LENGTHS = (0, 1, 1023, 1024, 1025, 1500)
 STRUCK_BEFORE = {1: 110, 4: 60}
-ALL_KEYS = (pmcore.StringKeyF, pmcore.StringKeyD, pmcore.BridgeKeyF, pmcore.BridgeKeyD)
+ALL_KEYS = (bdsmcore.StringKeyF, bdsmcore.StringKeyD, bdsmcore.BridgeKeyF, bdsmcore.BridgeKeyD)
 
 
 def _key(key_cls, threads: int = 1, substeps: int = 0) -> Any:
     """A three-string C4 of either kind on `threads` threads; substeps: its contact's sub-steps."""
-    bridge = key_cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD)
-    spec = pmcore.default_bridge_key(60, FS) if bridge else c4_spec(unison=3)
+    bridge = key_cls in (bdsmcore.BridgeKeyF, bdsmcore.BridgeKeyD)
+    spec = bdsmcore.default_bridge_key(60, FS) if bridge else c4_spec(unison=3)
     spec.substeps = substeps
     return key_cls(spec, threads=threads)
 
@@ -262,7 +262,7 @@ def _bits(arrays: dict[str, np.ndarray]) -> dict[str, bytes]:
 
 def _play(key: Any, audit: bool) -> list[dict[str, bytes]]:
     """The bits of RENDER_LENGTHS' renders, with every array a key of its kind can give."""
-    bridge = isinstance(key, pmcore.BridgeKeyF | pmcore.BridgeKeyD)
+    bridge = isinstance(key, bdsmcore.BridgeKeyF | bdsmcore.BridgeKeyD)
     options = {"audit": audit, "drive": True} if bridge else {"audit": audit, "telemetry": True}
     renders = []
     for i, n in enumerate(RENDER_LENGTHS):
@@ -301,12 +301,12 @@ def test_a_key_gives_the_same_bits_on_any_number_of_threads(key_cls, substeps: i
     assert joins > 0, "no thread but the caller ever came to a block"
     # Only the key on the bridge has enough to do for another thread to get a piece of it whatever
     # else the machine does.
-    if key_cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):
+    if key_cls in (bdsmcore.BridgeKeyF, bdsmcore.BridgeKeyD):
         assert shared > 0, "the caller did all of the work"
     assert len(work) == 1 and work != {0}, f"the units of work differ with the threads: {work}"
 
 
-@pytest.mark.parametrize("threads", [0, -1, pmcore.MAX_THREADS + 1])
+@pytest.mark.parametrize("threads", [0, -1, bdsmcore.MAX_THREADS + 1])
 @pytest.mark.parametrize("key_cls", ALL_KEYS)
 def test_threads_outside_the_range_raise(key_cls, threads: int) -> None:
     with pytest.raises(ValueError, match=rf"threads must be 1\.\.64, got {threads}"):
@@ -354,7 +354,7 @@ def test_a_threaded_render_raises_its_callers_quality_of_service() -> None:
 
 
 def test_the_performance_cluster_has_cores() -> None:
-    cores = pmcore.performance_cluster_cores()
+    cores = bdsmcore.performance_cluster_cores()
     assert isinstance(cores, int) and 1 <= cores <= (multiprocessing.cpu_count() or 1)
 
 
@@ -387,7 +387,7 @@ def _run_in_child(scenario: str) -> None:
 
 
 def _struck_key(unison: int = 3, threads: int = 1):
-    key = pmcore.StringKey(c4_spec(unison=unison), threads=threads)
+    key = bdsmcore.StringKey(c4_spec(unison=unison), threads=threads)
     key.strike_velocity(100)
     return key
 
@@ -635,7 +635,7 @@ def _fork_idle() -> None:
         counts = [k.threads for k in keys]
         renders = [_bits(k.render(n)) for k in keys]
         # A key made here has threads of its own: given half a second of audio, one of them comes.
-        fresh = _key(pmcore.StringKeyD, 2)
+        fresh = _key(bdsmcore.StringKeyD, 2)
         fresh.strike_velocity(100)
         fresh.render(n)
         bits = _bits(fresh.render(n))
@@ -648,7 +648,7 @@ def _fork_idle() -> None:
     counts, renders, made_here = _in_a_fork(child)
     assert counts == [1] * len(kinds), "the child has the caller alone"
     assert renders == expected, "the child's bits"
-    assert made_here == (2, True, expected[kinds.index((pmcore.StringKeyD, 0))])
+    assert made_here == (2, True, expected[kinds.index((bdsmcore.StringKeyD, 0))])
     # The parent's keys go on with their threads.
     joins = [k.pool_stats["joins"] for k in keys]
     assert [_bits(k.render(n)) for k in keys] == expected, "the parent's bits"
@@ -663,14 +663,14 @@ def test_a_forked_child_renders_idle_keys_alone_with_the_same_bits() -> None:
 
 def _knocked_case(knocks: int) -> Any:
     """The case, knocked on every 2.5 s and never quiet enough to sleep."""
-    case = pmcore.CaseNoise(sleep_bound_dbfs=-1000.0)
+    case = bdsmcore.CaseNoise(sleep_bound_dbfs=-1000.0)
     for i in range(knocks):
         assert case.key_bottom(60, 2.0, offset=int(2.5 * i * FS))
     return case
 
 
 def _struck_bridge_key(threads: int = 1) -> Any:
-    key = _key(pmcore.BridgeKeyD, threads)
+    key = _key(bdsmcore.BridgeKeyD, threads)
     key.strike_velocity(100)
     return key
 

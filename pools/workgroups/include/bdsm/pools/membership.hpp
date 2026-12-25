@@ -20,7 +20,7 @@
 //            random life with random failures, no rule of libdispatch broken in any of them, by the fake
 //            traits' record), "workgroups: the twin's bits ..." (Level 0 with the membership moving under the
 //            jobs) and "workgroups: the probe ..." (nothing in a region; the named calls outside it); static:
-//            block_entry, block_exit, push and wants_stamps are PM_NONBLOCKING, compiled from a nonblocking
+//            block_entry, block_exit, push and wants_stamps are BDSM_NONBLOCKING, compiled from a nonblocking
 //            function (pools/workgroups/header_check.cpp), and RealtimeSanitizer watches them run in CI's
 //            macos-pools job; convention: declared before the pool it is given to, so that it outlives the
 //            workers.
@@ -107,15 +107,15 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/work_interval.hpp"
-#include "pm/pools/workgroup_ring.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/work_interval.hpp"
+#include "bdsm/pools/workgroup_ring.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // Where a worker is, and what a front end reports
@@ -208,11 +208,11 @@ class Membership final : public WorkerGroups {
   // -- On the audio thread ----------------------------------------------------------------------------------
 
   /// The host delivered `group`, or null (WorkgroupRing::push). The workers follow from the next block on.
-  void push(const Group& group) noexcept PM_NONBLOCKING { ring_.push(group); }
+  void push(const Group& group) noexcept BDSM_NONBLOCKING { ring_.push(group); }
 
   /// The next block's stamps are of use: its workers belong in the private interval, and it has a driver.
   /// The front end then gives the pool the block's start and deadline (BlockPool::set_block_timing).
-  [[nodiscard]] bool wants_stamps() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool wants_stamps() const noexcept BDSM_NONBLOCKING {
     return ring_.target().ask == RingAsk::interval && drivable();
   }
 
@@ -236,7 +236,7 @@ class Membership final : public WorkerGroups {
 
   /// Worker w woke for `block`: it follows the ring, whether it joins the block or not; the driver, in the
   /// private interval, then starts it for a block it joins.
-  void block_entry(int w, const BlockInfo& block, bool joins) noexcept PM_NONBLOCKING override {
+  void block_entry(int w, const BlockInfo& block, bool joins) noexcept BDSM_NONBLOCKING override {
     Worker& me = workers_[index(w)];
     if (!me.realtime) return;
     follow(w, me);
@@ -244,7 +244,7 @@ class Membership final : public WorkerGroups {
   }
 
   /// Worker w left `block`'s loop: the driver finishes what it started.
-  void block_exit(int w, const BlockInfo& /*block*/) noexcept PM_NONBLOCKING override {
+  void block_exit(int w, const BlockInfo& /*block*/) noexcept BDSM_NONBLOCKING override {
     Worker& me = workers_[index(w)];
     if (!me.driving) return;
     me.driving = false;
@@ -309,26 +309,26 @@ class Membership final : public WorkerGroups {
   };
 
   /// Worker w's row (a pool's workers are 1 .. kMaxParticipants - 1).
-  [[nodiscard]] static std::size_t index(int w) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static std::size_t index(int w) noexcept BDSM_NONBLOCKING {
     return static_cast<std::size_t>(std::clamp(w, 0, kMaxParticipants - 1));
   }
   /// One more in a count that one thread writes at a time.
-  static void add(std::atomic<std::uint64_t>& n, std::uint64_t k) noexcept PM_NONBLOCKING {
+  static void add(std::atomic<std::uint64_t>& n, std::uint64_t k) noexcept BDSM_NONBLOCKING {
     n.store(n.load(std::memory_order_relaxed) + k, std::memory_order_relaxed);
   }
 
   /// The private interval has a driver and was not given up: it is worth being in.
-  [[nodiscard]] bool drivable() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool drivable() const noexcept BDSM_NONBLOCKING {
     return interval_.driver() != 0 && !interval_.out();
   }
   /// Worker w into the private interval, from none; it stays in none if there is no interval or the join
   /// fails.
-  void join_interval(int w, Worker& me) noexcept PM_NONBLOCKING {
+  void join_interval(int w, Worker& me) noexcept BDSM_NONBLOCKING {
     if (interval_.join_self(w) != 0) return;
     me.place.store(Workgroup::interval, std::memory_order_release);
   }
   /// Worker w out of whichever workgroup it is in.
-  void leave(int w, Worker& me) noexcept PM_NONBLOCKING {
+  void leave(int w, Worker& me) noexcept BDSM_NONBLOCKING {
     switch (me.place.load(std::memory_order_relaxed)) {
       case Workgroup::none:
         return;
@@ -344,13 +344,13 @@ class Membership final : public WorkerGroups {
 
   /// Worker w goes where it should be (the overview's table). Without news, one load of the ring's word and
   /// one of the interval's flag.
-  void follow(int w, Worker& me) noexcept PM_NONBLOCKING {
+  void follow(int w, Worker& me) noexcept BDSM_NONBLOCKING {
     if (!ring_.changed(w)) {
       // The interval given up is the one other reason to move: everyone leaves it (ADR-0003 5.6).
       if (interval_.out() && me.place.load(std::memory_order_relaxed) == Workgroup::interval) leave(w, me);
       return;
     }
-    ring_.sync_self(w, [this, w, &me](const RingTarget& to) noexcept PM_NONBLOCKING {
+    ring_.sync_self(w, [this, w, &me](const RingTarget& to) noexcept BDSM_NONBLOCKING {
       const bool interval = to.ask == RingAsk::interval && drivable();
       // Still in the interval, and wanted there: the ring came and went while it slept.
       if (interval && me.place.load(std::memory_order_relaxed) == Workgroup::interval) return;
@@ -368,7 +368,7 @@ class Membership final : public WorkerGroups {
 
   /// The driver, at block `block`: starts the interval if it is in it and joins the block (the overview), or
   /// counts why not.
-  void drive(int w, Worker& me, const BlockInfo& block, bool joins) noexcept PM_NONBLOCKING {
+  void drive(int w, Worker& me, const BlockInfo& block, bool joins) noexcept BDSM_NONBLOCKING {
     if (me.place.load(std::memory_order_relaxed) != Workgroup::interval) {
       me.last_seq = 0;  // the host's cycles, or none: no block to count
       return;
@@ -395,4 +395,4 @@ class Membership final : public WorkerGroups {
   std::array<Worker, kMaxParticipants> workers_{};  ///< worker w's place in workers_[w]
 };
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

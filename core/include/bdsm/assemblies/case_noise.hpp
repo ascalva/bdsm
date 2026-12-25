@@ -56,23 +56,23 @@
 // impact in flight and the bank asleep, process() writes zeros and does nothing else.
 //
 // Real time: init() takes everything from the arena; the events, process() and reset() are
-// PM_NONBLOCKING and allocate nothing.
+// BDSM_NONBLOCKING and allocate nothing.
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/case_bank.hpp"
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/contact.hpp"
-#include "pm/la/dense.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/case_bank.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/contact.hpp"
+#include "bdsm/la/dense.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// A Hunt-Crossley felt from its force at 1 mm (ContactLaw::from_reference).
 struct FeltSpec {
@@ -275,14 +275,14 @@ class CaseNoise {
   /// Key bottoming of a key (MIDI 21-108) at key speed key_speed_mps (in (0, kMaxSpeedMps]),
   /// before sample `offset` of the next process() block. False (nothing queued) for a key or
   /// speed out of range, before init(), or with the queue full (counted in dropped_events()).
-  bool key_bottom(int midi_note, double key_speed_mps, int offset = 0) noexcept PM_NONBLOCKING {
+  bool key_bottom(int midi_note, double key_speed_mps, int offset = 0) noexcept BDSM_NONBLOCKING {
     if (!note_ok(midi_note) || !speed_ok(key_speed_mps)) return false;
     return push(offset, CaseImpactKind::key_bottom, midi_note, key_speed_mps, spec_.key.mass_kg);
   }
   /// Hammer return of a key: a hammer of hammer_mass_kg landing at hammer_speed_mps (the speed
   /// StringKey's backcheck catches it at, as a magnitude) on the rail's felt.
   bool hammer_return(int midi_note, double hammer_mass_kg, double hammer_speed_mps,
-                     int offset = 0) noexcept PM_NONBLOCKING {
+                     int offset = 0) noexcept BDSM_NONBLOCKING {
     if (!note_ok(midi_note) || !speed_ok(hammer_speed_mps) ||
         !(hammer_mass_kg > 0.0 && hammer_mass_kg <= CaseNoiseSpec::kMaxMassKg))
       return false;
@@ -290,7 +290,7 @@ class CaseNoise {
   }
   /// A pedal (0 <= pedal < pedal_count) landing on its down stop (press) or up stop (release)
   /// at speed_mps, taken from the controller's rate by the caller.
-  bool pedal_impact(int pedal, bool press, double speed_mps, int offset = 0) noexcept PM_NONBLOCKING {
+  bool pedal_impact(int pedal, bool press, double speed_mps, int offset = 0) noexcept BDSM_NONBLOCKING {
     if (!ready_ || pedal < 0 || pedal >= spec_.pedal_count || !speed_ok(speed_mps)) return false;
     return push(offset, press ? CaseImpactKind::pedal_press : CaseImpactKind::pedal_release, pedal, speed_mps,
                 spec_.pedals[pedal].impactor.mass_kg);
@@ -302,7 +302,7 @@ class CaseNoise {
   /// nullable). A CaseNoise that is not ready() has no mics and writes nothing. Audit keeps the
   /// energy books. n <= 0 writes nothing and leaves the queued events to the next block's start.
   template <bool Audit = false>
-  void process(float* const* mics, int n, const CaseTelemetry* tel = nullptr) noexcept PM_NONBLOCKING {
+  void process(float* const* mics, int n, const CaseTelemetry* tel = nullptr) noexcept BDSM_NONBLOCKING {
     if (n <= 0) {  // no sample: every queued event is past the block
       if (ready_) carry_over(0);
       return;
@@ -349,7 +349,7 @@ class CaseNoise {
   /// Silence: the case at rest, no impact in flight, no event queued, the clock and the books
   /// at zero; the counts go on (only init() begins them again). The bank stays awake (at rest) until its
   /// sleep hold has passed.
-  void reset() noexcept PM_NONBLOCKING {
+  void reset() noexcept BDSM_NONBLOCKING {
     if (!ready_) return;
     bank_.clear();
     for (Slot& s : slots_) s = Slot{};
@@ -372,7 +372,7 @@ class CaseNoise {
   [[nodiscard]] int mics() const noexcept { return ready_ ? desc_.mics : 0; }
   /// Stored energy: the case modes, plus each impact in flight's kinetic energy and felt potential; 0 before
   /// init() and after drop().
-  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING {
     if (!ready_) return 0.0;
     double e = bank_.energy();
     for (const Slot& s : slots_)
@@ -454,14 +454,14 @@ class CaseNoise {
   static bool impactor_ok(const ImpactorSpec& s) noexcept {
     return s.mass_kg > 0.0 && s.mass_kg <= CaseNoiseSpec::kMaxMassKg && s.felt.law().valid();
   }
-  [[nodiscard]] bool note_ok(int note) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool note_ok(int note) const noexcept BDSM_NONBLOCKING {
     return ready_ && note >= kBoardLowestNote && note <= kBoardHighestNote;
   }
-  static bool speed_ok(double v) noexcept PM_NONBLOCKING {
+  static bool speed_ok(double v) noexcept BDSM_NONBLOCKING {
     return v > 0.0 && v <= CaseNoiseSpec::kMaxSpeedMps;
   }
 
-  bool push(int offset, CaseImpactKind kind, int index, double speed, double mass) noexcept PM_NONBLOCKING {
+  bool push(int offset, CaseImpactKind kind, int index, double speed, double mass) noexcept BDSM_NONBLOCKING {
     if (n_events_ >= spec_.event_capacity) {
       ++dropped_;
       return false;
@@ -485,7 +485,7 @@ class CaseNoise {
   /// The end of a block: the queued events from `next` on are past it, so they take effect at
   /// the start of the next block, before its own; they move to the queue's front, in order, at
   /// offset 0 (push() files a new event at offset 0 after them).
-  void carry_over(int next) noexcept PM_NONBLOCKING {
+  void carry_over(int next) noexcept BDSM_NONBLOCKING {
     const int left = n_events_ - next;
     for (int i = 0; i < left; ++i) {
       events_[static_cast<std::size_t>(i)] = events_[static_cast<std::size_t>(next + i)];
@@ -494,7 +494,8 @@ class CaseNoise {
     n_events_ = left;
   }
 
-  void silence(float* const* mics, const CaseTelemetry* tel, int from, int to) const noexcept PM_NONBLOCKING {
+  void silence(float* const* mics, const CaseTelemetry* tel, int from,
+               int to) const noexcept BDSM_NONBLOCKING {
     if (mics != nullptr)
       for (int m = 0; m < desc_.mics; ++m)
         if (mics[m] != nullptr)
@@ -508,7 +509,7 @@ class CaseNoise {
   }
 
   /// The point between ports first .. first + count - 1 at keyboard coordinate y in [0, 1].
-  static void place(Slot& s, int first, int count, double y, double sign) noexcept PM_NONBLOCKING {
+  static void place(Slot& s, int first, int count, double y, double sign) noexcept BDSM_NONBLOCKING {
     if (count == 1) {
       s.pa = first;
       s.ca = sign;
@@ -527,7 +528,7 @@ class CaseNoise {
     s.cb = sign * t;
   }
 
-  void start(const Event& ev, StepBooks& sb) noexcept PM_NONBLOCKING {
+  void start(const Event& ev, StepBooks& sb) noexcept BDSM_NONBLOCKING {
     int s = -1;
     for (int i = 0; i < n_slots_ && s < 0; ++i)
       if (!slots_[static_cast<std::size_t>(i)].active) s = i;
@@ -573,14 +574,14 @@ class CaseNoise {
     sb.injected = fmadd(0.5 * ev.mass, ev.speed * ev.speed, sb.injected);
   }
 
-  [[nodiscard]] static double point(std::span<const double> row, const Slot& s) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static double point(std::span<const double> row, const Slot& s) noexcept BDSM_NONBLOCKING {
     double v = s.ca * row[static_cast<std::size_t>(s.pa)];
     if (s.pb >= 0) v = fmadd(s.cb, row[static_cast<std::size_t>(s.pb)], v);
     return v;
   }
 
   /// B_ij = delta_ij T / m_i + c_i^T Y0 c_j.
-  [[nodiscard]] double coupling(const Slot& a, const Slot& b, bool same) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double coupling(const Slot& a, const Slot& b, bool same) const noexcept BDSM_NONBLOCKING {
     double v = same ? T_ * a.inv_mass : 0.0;
     v = fmadd(a.ca * b.ca, bank_.Y0(a.pa, b.pa), v);
     if (b.pb >= 0) v = fmadd(a.ca * b.cb, bank_.Y0(a.pa, b.pb), v);
@@ -591,15 +592,15 @@ class CaseNoise {
     return v;
   }
 
-  [[nodiscard]] Slot& part(int i) noexcept PM_NONBLOCKING {
+  [[nodiscard]] Slot& part(int i) noexcept BDSM_NONBLOCKING {
     return slots_[static_cast<std::size_t>(part_[static_cast<std::size_t>(i)])];
   }
-  [[nodiscard]] double& Bm(int i, int j, int A) noexcept PM_NONBLOCKING {
+  [[nodiscard]] double& Bm(int i, int j, int A) noexcept BDSM_NONBLOCKING {
     return B_[static_cast<std::size_t>(i) * static_cast<std::size_t>(A) + static_cast<std::size_t>(j)];
   }
 
   template <bool Audit>
-  void step(double* p, StepBooks& sb) noexcept PM_NONBLOCKING {
+  void step(double* p, StepBooks& sb) noexcept BDSM_NONBLOCKING {
     const double dt = T_;
     const double h = 0.5 * dt;
     bank_.free_pass(nullptr);
@@ -678,7 +679,7 @@ class CaseNoise {
   }
 
   /// Books one step and returns its relative balance error.
-  double book(double e0, const StepBooks& sb) noexcept PM_NONBLOCKING {
+  double book(double e0, const StepBooks& sb) noexcept BDSM_NONBLOCKING {
     const double e1 = energy();
     const double out = sb.case_dissipated + sb.contact_dissipated + sb.caught + sb.stolen + sb.slept;
     const double err = (e1 - e0) - (sb.injected - out);
@@ -699,7 +700,7 @@ class CaseNoise {
 
   // ---- the contact solve
 
-  void count(const ContactSolve& s, int iterations) noexcept PM_NONBLOCKING {
+  void count(const ContactSolve& s, int iterations) noexcept BDSM_NONBLOCKING {
     iterations_ += static_cast<std::uint64_t>(iterations);
     evaluations_ += static_cast<std::uint64_t>(s.evaluations);
   }
@@ -707,7 +708,7 @@ class CaseNoise {
   /// The scalar solve with the other forces held (ddf includes them), retried when it misses:
   /// it continues from its bracket for kRetryIterations more, then starts afresh from the
   /// passive end (Cluster::contact_update_retried).
-  ContactSolve scalar(const Slot& c, double ddf, double half_T_b, double warm) noexcept PM_NONBLOCKING {
+  ContactSolve scalar(const Slot& c, double ddf, double half_T_b, double warm) noexcept BDSM_NONBLOCKING {
     if (c.d <= 0.0 && c.d + ddf <= 0.0) return ContactSolve{};  // open and cannot close: F = 0
     ContactResume where;
     const ContactSolve s =
@@ -724,7 +725,7 @@ class CaseNoise {
   }
 
   /// Gauss-Seidel update of participant i in the joint problem (the others held).
-  bool update(int i, int A) noexcept PM_NONBLOCKING {
+  bool update(int i, int A) noexcept BDSM_NONBLOCKING {
     const double h = 0.5 * T_;
     double ddf = part(i).ddf;
     for (int j = 0; j < A; ++j)
@@ -739,7 +740,7 @@ class CaseNoise {
   /// clamped by its damping by its own force whose residual misses gets the law's linear
   /// extension past the clamp boundary for the Newton step, as there.
   JointResidual residual(int A, std::span<const double> F, std::span<double> G,
-                         std::span<double> dphi) noexcept PM_NONBLOCKING {
+                         std::span<double> dphi) noexcept BDSM_NONBLOCKING {
     const double h = 0.5 * T_;
     JointResidual jr;
     for (int c = 0; c < A; ++c) {
@@ -782,7 +783,7 @@ class CaseNoise {
 
   /// One Newton step on the live contacts with backtracking on sum G^2: true if it lowered the
   /// merit (F_, G_ and dphi_ then hold the new point and its residual).
-  bool newton(int A, double merit) noexcept PM_NONBLOCKING {
+  bool newton(int A, double merit) noexcept BDSM_NONBLOCKING {
     const double h = 0.5 * T_;
     int m = 0;
     for (int c = 0; c < A; ++c)
@@ -825,7 +826,7 @@ class CaseNoise {
 
   /// Several participants: true when the joint residual meets its tolerance (or one live
   /// contact's scalar solve converged with the others dead).
-  bool solve_joint(int A) noexcept PM_NONBLOCKING {
+  bool solve_joint(int A) noexcept BDSM_NONBLOCKING {
     ++joint_solves_;
     for (int i = 0; i < A; ++i)
       for (int j = 0; j < A; ++j) Bm(i, j, A) = coupling(part(i), part(j), i == j);
@@ -858,7 +859,7 @@ class CaseNoise {
 
   /// Forces of the participants part_[0, A); an impact in flight whose free motion cannot close
   /// joins when the others' forces would close it, and the solve repeats.
-  void solve(int A) noexcept PM_NONBLOCKING {
+  void solve(int A) noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < A; ++i) {
       const Slot& c = part(i);
       const double extrap = (c.f_prev > 0.0 && c.f_prev2 > 0.0) ? fmadd(2.0, c.f_prev, -c.f_prev2) : 0.0;
@@ -930,4 +931,4 @@ class CaseNoise {
   bool ready_ = false;
 };
 
-}  // namespace pm
+}  // namespace bdsm

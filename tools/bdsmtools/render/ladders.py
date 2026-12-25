@@ -1,7 +1,7 @@
 """M2 listening renders: velocity ladders on A0, C4 and C7, the loudness-normalized C4
 ladder, spectrograms, a feature table and the 1x/2x contact-aliasing comparison.
 
-    python -m pmtools.render.ladders --out artifacts/m2
+    python -m bdsmtools.render.ladders --out artifacts/m2
 
 Every take is a fresh key (single string, two polarizations, hammer, one bridge segment
 on the lumped board) struck once; there are no dampers before M3, so takes are rendered
@@ -20,8 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
-from pmtools.analysis import features as F
-from pmtools.analysis.plots import save_spectrogram
+from bdsmtools.analysis import features as F
+from bdsmtools.analysis.plots import save_spectrogram
 
 from .cli import render_scene
 from .wav import write_wav
@@ -52,7 +52,7 @@ def take(
     if string is not None:
         assembly["string"] = dict(string)
     scene = {
-        "schema": "pm-scene/1",
+        "schema": "bdsm-scene/1",
         "name": f"note{note}_v{velocity}",
         "assembly": assembly,
         "events": [{"time_s": STRIKE_AT_S, "type": "strike", "velocity": velocity}],

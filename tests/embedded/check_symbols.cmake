@@ -1,6 +1,6 @@
 # The Cortex-M7's symbol check (the P3 plan, P3.2; ADR-0003 5.7): a binary built for the M7 holds no
 # pthread, std::thread, atomic-wait or 64-bit atomic library symbol, defined or undefined. Under
-# PM_EMBEDDED the job protocol instantiates SerialSync only: no JobSlots, no 64-bit atomic (ARMv7E-M has
+# BDSM_EMBEDDED the job protocol instantiates SerialSync only: no JobSlots, no 64-bit atomic (ARMv7E-M has
 # no 64-bit exclusive pair, and newlib no libatomic), no thread and no atomic wait.
 #
 #   cmake -DNM=<nm> -DFILE=<binary> -P check_symbols.cmake

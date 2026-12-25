@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from pmtools.render import keyboard, midi, t19
-from pmtools.render.scene import scene_events
+from bdsmtools.render import keyboard, midi, t19
+from bdsmtools.render.scene import scene_events
 
 DATA = Path(__file__).resolve().parent / "data"
-PIANO = {"schema": "pm-scene/2", "name": "p", "assembly": {"type": "piano"}}
+PIANO = {"schema": "bdsm-scene/2", "name": "p", "assembly": {"type": "piano"}}
 
 
 def test_splitmix64_is_the_reference_generator() -> None:

@@ -9,7 +9,7 @@
 //            not close at any point of the solve, whatever forces the solver tried; its compression, rate
 //            and start compression are the full step's at every sample; what is not computed for it is
 //            listed below and reads as the last solve that posed it left it; the per-sample functions
-//            never allocate, lock or call the system (PM_NONBLOCKING).
+//            never allocate, lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_live_set.cpp's "live set: random scenes, on against off, double" and "live set: the
 //            T21 library, on against off, double" (in lockstep, every recorded quantity bit for bit:
 //            restrikes of ringing detuned keys, catches, impedance changes at ticks, efforts from outside,
@@ -20,7 +20,7 @@
 //            off (the job path at 1 to 8 participants); debug builds: the exact test beside the bound at
 //            every solve of every scene, which stops the program on a disagreement; the mutants M25a, M25b
 //            and M25c (a contact that can close stays out: its gap's floor, the rows' motion or the solve's
-//            forces not looked at) and M26 (an idle contact's compression frozen); static: PM_NONBLOCKING,
+//            forces not looked at) and M26 (an idle contact's compression frozen); static: BDSM_NONBLOCKING,
 //            by -Werror=function-effects in the tests (clang 20+).
 // SEE:       ADR-0003 4.4 (what may be skipped and what may not), 3.4 (why the compression is never frozen),
 //            2.1 (Level 0), 7.4 (the tests); ADR-0002 6.6 (the sub-stepped keys' bound, which this one is
@@ -202,11 +202,11 @@
 #include <span>
 #include <type_traits>
 
-#include "pm/fp.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/rt/denormal.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // Plan time: which keys may leave
@@ -353,8 +353,9 @@ void Cluster<T>::build_live_set() noexcept {
 /// The live set's banks, solver ports and contacts, each in increasing order, from which keys are idle. Per
 /// sample when a key has left or returned; O(banks + ports + contacts).
 template <class T>
-void Cluster<T>::live_lists() noexcept PM_NONBLOCKING {
-  const auto keep = [this](std::span<const int> key_of, int n, std::span<int> list) noexcept PM_NONBLOCKING {
+void Cluster<T>::live_lists() noexcept BDSM_NONBLOCKING {
+  const auto keep = [this](std::span<const int> key_of, int n,
+                           std::span<int> list) noexcept BDSM_NONBLOCKING {
     std::size_t m = 0;
     for (int i = 0; i < n; ++i) {
       const int k = key_of[static_cast<std::size_t>(i)];
@@ -389,7 +390,7 @@ void Cluster<T>::live_lists() noexcept PM_NONBLOCKING {
 /// with their own signs.
 template <class T>
 bool Cluster<T>::live_mode_passive(double mass, double k, double c_q, double delta, double y0,
-                                   double step_s) noexcept PM_NONBLOCKING {
+                                   double step_s) noexcept BDSM_NONBLOCKING {
   constexpr double kLeastA = 8.0 * static_cast<double>(std::numeric_limits<T>::epsilon());
   const double a = 1.0 - 0.5 * delta - 0.25 * step_s * c_q;
   const double a_T = a * step_s;
@@ -414,7 +415,7 @@ bool Cluster<T>::live_mode_passive(double mass, double k, double c_q, double del
 ///
 /// Per certificate, after the string's bank was edited or the floating-point mode changed; O(modes).
 template <class T>
-void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noexcept PM_NONBLOCKING {
+void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noexcept BDSM_NONBLOCKING {
   const StringSlot& ss = strings_[static_cast<std::size_t>(term.string)];
   const ModalBank<T>& b = ss.s->bank_;
   const auto port = static_cast<std::size_t>(ports_[static_cast<std::size_t>(term.port)].port);
@@ -435,7 +436,7 @@ void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noex
   double least = std::numeric_limits<double>::infinity();
   double whole = 0.0;
   bool passive = b.prepared_ && b.T_ == T_;
-  b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+  b.with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
     for (std::size_t n = 0; n < static_cast<std::size_t>(b.n_); ++n) {
       const auto mass = static_cast<double>(m(b.mass_, n));
       for (int i = 0; i < 3; ++i) {
@@ -484,7 +485,7 @@ void Cluster<T>::live_measure(const LiveTerm& term, LiveReach& reach) const noex
 /// written so that a NaN fails it. Per sample, at most once per step; one energy() per string port, O(modes
 /// of the key's strings).
 template <class T>
-bool Cluster<T>::live_certify(LiveKey& key) noexcept PM_NONBLOCKING {
+bool Cluster<T>::live_certify(LiveKey& key) noexcept BDSM_NONBLOCKING {
   double least = std::numeric_limits<double>::infinity();
   for (int i = key.first; i < key.first + key.count; ++i) {
     LiveContact& lc = live_contacts_[static_cast<std::size_t>(i)];
@@ -550,7 +551,7 @@ bool Cluster<T>::live_certify(LiveKey& key) noexcept PM_NONBLOCKING {
 /// Whether every string under key `key`'s contacts is as its last apply left it (StringLayout::untouched).
 /// Per sample, only where some string of a run was touched.
 template <class T>
-bool Cluster<T>::live_strings_untouched(const LiveKey& key) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::live_strings_untouched(const LiveKey& key) const noexcept BDSM_NONBLOCKING {
   for (int i = key.first; i < key.first + key.count; ++i) {
     const LiveContact& lc = live_contacts_[static_cast<std::size_t>(i)];
     for (int t = lc.first; t < lc.first + lc.count; ++t) {
@@ -566,7 +567,7 @@ bool Cluster<T>::live_strings_untouched(const LiveKey& key) const noexcept PM_NO
 /// Whether a known effort for the coming step is on key `key`'s hammer or on any interior port of its strings
 /// (external_bank_effort, external_string_effort). Per sample, only where an effort waits somewhere.
 template <class T>
-bool Cluster<T>::live_effort_waits(const LiveKey& key) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::live_effort_waits(const LiveKey& key) const noexcept BDSM_NONBLOCKING {
   // By its bits: a thread that flushes subnormals reads one as zero, and the bank records its effort.
   const auto some = [](double e) noexcept { return std::bit_cast<std::uint64_t>(e) != 0; };
   if (some(bank_ext_[bank_row(key.bank)])) return true;
@@ -589,7 +590,7 @@ bool Cluster<T>::live_effort_waits(const LiveKey& key) const noexcept PM_NONBLOC
 /// open with a force, a force history and a warm start of +0 and no iterations, so that nothing of it is due
 /// to change. Per sample.
 template <class T>
-bool Cluster<T>::live_ready(const LiveKey& key) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::live_ready(const LiveKey& key) const noexcept BDSM_NONBLOCKING {
   if (!key.still || key.hammer->sleep_enabled()) return false;
   // By its bits: neither -0 nor a subnormal, which a thread that flushes them reads as zero.
   const auto plus_zero = [](double x) noexcept { return std::bit_cast<std::uint64_t>(x) == 0; };
@@ -608,7 +609,7 @@ bool Cluster<T>::live_ready(const LiveKey& key) const noexcept PM_NONBLOCKING {
 /// (they change places every step, start_flows, and no loop writes it again), its ports' efforts to +0, where
 /// the last step left them. The caller rebuilds the lists. Per sample.
 template <class T>
-void Cluster<T>::live_leave(LiveKey& key) noexcept PM_NONBLOCKING {
+void Cluster<T>::live_leave(LiveKey& key) noexcept BDSM_NONBLOCKING {
   key.idle = true;
   ++n_idle_keys_;
   bank_eff_[bank_row(key.bank)] = 0.0;
@@ -628,7 +629,7 @@ void Cluster<T>::live_leave(LiveKey& key) noexcept PM_NONBLOCKING {
 /// diagonals (refresh_solver_blocks), and their places in the rows stored meanwhile (kColumnSkipped). The
 /// caller rebuilds the lists. Per sample.
 template <class T>
-void Cluster<T>::live_return(LiveKey& key) noexcept PM_NONBLOCKING {
+void Cluster<T>::live_return(LiveKey& key) noexcept BDSM_NONBLOCKING {
   key.idle = false;
   key.wake = false;
   key.still = false;
@@ -657,7 +658,7 @@ void Cluster<T>::live_return(LiveKey& key) noexcept PM_NONBLOCKING {
 /// live-once flags). In a step whose loops go over everything they have been there all along, and only the
 /// set changes. Per sample, inside the solve.
 template <class T>
-void Cluster<T>::live_join(double motion, bool every) noexcept PM_NONBLOCKING {
+void Cluster<T>::live_join(double motion, bool every) noexcept BDSM_NONBLOCKING {
   const bool in_loops = lists_.contacts.data() == every_.data();
   bool joined = false;
   live_least_ = std::numeric_limits<double>::infinity();
@@ -705,7 +706,7 @@ void Cluster<T>::live_join(double motion, bool every) noexcept PM_NONBLOCKING {
 /// host blocks looks like one too): the strings' boundaries may then disagree with their rows, which the
 /// bound does not allow for. Per sample, O(host banks).
 template <class T>
-bool Cluster<T>::live_hosts_edited() noexcept PM_NONBLOCKING {
+bool Cluster<T>::live_hosts_edited() noexcept BDSM_NONBLOCKING {
   bool edited = false;
   for (int h = 0; h < n_hosts_; ++h) {
     HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
@@ -720,7 +721,7 @@ bool Cluster<T>::live_hosts_edited() noexcept PM_NONBLOCKING {
 /// end rounded once: by 2^-53 of itself, against spans of at least kLiveLeastSpan). Per sample, once in a
 /// great many; O(keys + groups).
 template <class T>
-void Cluster<T>::live_restart_sum() noexcept PM_NONBLOCKING {
+void Cluster<T>::live_restart_sum() noexcept BDSM_NONBLOCKING {
   for (int k = 0; k < n_live_keys_; ++k) {
     LiveKey& key = live_keys_[static_cast<std::size_t>(k)];
     if (!key.idle) continue;
@@ -745,7 +746,7 @@ void Cluster<T>::live_restart_sum() noexcept PM_NONBLOCKING {
 /// them), a few cache lines beside the hammers'.
 template <class T>
 template <bool Audit>
-void Cluster<T>::live_begin() noexcept PM_NONBLOCKING {
+void Cluster<T>::live_begin() noexcept BDSM_NONBLOCKING {
   ++live_steps_;
   // 1. What may have happened to the keys' parts since the last step. In another floating-point mode nothing
   //    seen in the last one holds: a hammer that rested may creep, a string's constants may round otherwise.
@@ -839,7 +840,7 @@ void Cluster<T>::live_begin() noexcept PM_NONBLOCKING {
 /// contacts' forces may press on the rows in this solve before the next key would have to. Per sample,
 /// O(host rows + keys); O(rows^2) after M Y_H changed.
 template <class T>
-void Cluster<T>::live_admit_motion() noexcept PM_NONBLOCKING {
+void Cluster<T>::live_admit_motion() noexcept BDSM_NONBLOCKING {
   // 1. The rows' greatest speed at the step's start (also for live_end), and their greatest free change. The
   //    plain sum catches what a maximum lets pass: a NaN.
   double speed = 0.0;
@@ -884,7 +885,7 @@ void Cluster<T>::live_admit_motion() noexcept PM_NONBLOCKING {
 /// Then the exact test, where it is asked for. Per sample, inside the contact solve; O(live contacts x
 /// terms).
 template <class T>
-void Cluster<T>::live_admit_forces(std::span<const double> F) noexcept PM_NONBLOCKING {
+void Cluster<T>::live_admit_forces(std::span<const double> F) noexcept BDSM_NONBLOCKING {
   double push = 0.0;
   for (const int c : live_set_.contacts) {
     const double f = std::fabs(F[static_cast<std::size_t>(c)]);
@@ -913,7 +914,7 @@ void Cluster<T>::live_admit_forces(std::span<const double> F) noexcept PM_NONBLO
 /// (the tail takes one for the other). A disagreement is counted, and stops a debug build. Not in a release
 /// build's step; O(idle contacts x (terms + live contacts)).
 template <class T>
-void Cluster<T>::live_check_open(std::span<const double> F) noexcept PM_NONBLOCKING {
+void Cluster<T>::live_check_open(std::span<const double> F) noexcept BDSM_NONBLOCKING {
   if (n_idle_keys_ == 0) return;
   for (int k = 0; k < n_live_keys_; ++k) {
     const LiveKey& key = live_keys_[static_cast<std::size_t>(k)];
@@ -938,7 +939,7 @@ void Cluster<T>::live_check_open(std::span<const double> F) noexcept PM_NONBLOCK
       const bool same_rate = rate0 == cs.state.rate && std::signbit(rate0) == std::signbit(cs.state.rate);
       if (open && same_rate) continue;
       ++live_disagreements_;
-#if !defined(PM_EMBEDDED)
+#if !defined(BDSM_EMBEDDED)
       if (live_check_ == LiveCheck::trap) __builtin_trap();
 #endif
     }
@@ -952,7 +953,7 @@ void Cluster<T>::live_check_open(std::span<const double> F) noexcept PM_NONBLOCK
 /// floors are looked at. Per sample, after every boundary has advanced; writes nothing of another key's, so
 /// ranges of keys may run anywhere (P4).
 template <class T>
-void Cluster<T>::live_tails(int k0, int k1) noexcept PM_NONBLOCKING {
+void Cluster<T>::live_tails(int k0, int k1) noexcept BDSM_NONBLOCKING {
   const bool in_loops = lists_.contacts.data() == every_.data();
   for (int k = k0; k < k1; ++k) {
     LiveKey& key = live_keys_[static_cast<std::size_t>(k)];
@@ -990,7 +991,7 @@ void Cluster<T>::live_tails(int k0, int k1) noexcept PM_NONBLOCKING {
 /// the bits it began with, with no effort on it. Per sample, apply_phase's step 9 and the job path's X6;
 /// O(host rows + keys + idle contacts x terms).
 template <class T>
-void Cluster<T>::live_end() noexcept PM_NONBLOCKING {
+void Cluster<T>::live_end() noexcept BDSM_NONBLOCKING {
   double change = 0.0;
   for (int a = 0; a < n_hport_; ++a) {
     const double d = std::fabs(delta_[static_cast<std::size_t>(a)]);
@@ -1022,7 +1023,7 @@ void Cluster<T>::live_end() noexcept PM_NONBLOCKING {
 // ===========================================================================================================
 
 template <class T>
-void Cluster<T>::complete_idle_contacts() noexcept PM_NONBLOCKING {
+void Cluster<T>::complete_idle_contacts() noexcept BDSM_NONBLOCKING {
   // The quiet groups' part: their energies, flows and rates, in the floating-point mode of the step that left
   // them (they stay quiet).
   if (n_quiet_ > 0 && rt::fp_control_copy() != live_fp_mode_) quiet_new_mode();
@@ -1054,4 +1055,4 @@ void Cluster<T>::complete_idle_contacts() noexcept PM_NONBLOCKING {
   }
 }
 
-}  // namespace pm
+}  // namespace bdsm

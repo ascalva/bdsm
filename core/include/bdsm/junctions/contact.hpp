@@ -11,7 +11,7 @@
 //            [0, Phi(x(0))], and one that missed the tolerance is the passive end of its bracket or the
 //            no-work force inside it, so a single contact creates no energy when its solve misses, and
 //            none beyond the tolerance when it converges; nothing here allocates, locks or calls the
-//            system (PM_NONBLOCKING).
+//            system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_contact.cpp's "discrete-gradient force conserves the potential exactly" (to
 //            1e-10 relative), "damping dissipates and never creates energy, clamped or not",
 //            "solve_contact converges and returns a passive force when capped", "hammer bouncing off a
@@ -19,7 +19,7 @@
 //            property: its "solve_contact on random problems over the fuzz law ranges matches
 //            bisection" (120 000 problems in four families: no false convergence, no capped force that
 //            does negative work) and test_fuzz.cpp's "T4 stability fuzz, double with per-step balance
-//            and contact passivity"; static: PM_NONBLOCKING, by -Werror=function-effects in the tests
+//            and contact passivity"; static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests
 //            wherever the compiler has it (clang 20+); and at run time CI's rtsan job.
 // SEE:       ADR-0001 5.3 (the law), 5.4 (the solve, and the amendment each safeguard came with);
 //            cluster.hpp (who builds the scalar problem: Cluster::contact_update, its retries, and the
@@ -179,10 +179,10 @@
 
 #include <cmath>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The law: ContactLaw
@@ -203,7 +203,7 @@ struct ContactLaw {
   /// Finite k > 0, finite alpha >= 1 and finite c >= 0. Cluster::add_contact and
   /// Cluster::set_contact_law refuse anything else. Test: "contact law validation: from_reference and
   /// valid() refuse bad or non-finite input".
-  [[nodiscard]] bool valid() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool valid() const noexcept BDSM_NONBLOCKING {
     return std::isfinite(k) && k > 0.0 && std::isfinite(alpha) && alpha >= 1.0 && std::isfinite(c) &&
            c >= 0.0;
   }
@@ -236,7 +236,7 @@ struct ContactLaw {
   /// The stored potential V(d) = k [d]+^(alpha+1) / (alpha+1) [J] at compression d [m] (0 for a gap,
   /// d <= 0). elastic() is its discrete gradient; the stored energies add it (Cluster::energy, the case
   /// noise's energy).
-  [[nodiscard]] double potential(double d) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double potential(double d) const noexcept BDSM_NONBLOCKING {
     return d > 0.0 ? k * std::pow(d, alpha + 1.0) / (alpha + 1.0) : 0.0;
   }
 
@@ -247,7 +247,7 @@ struct ContactLaw {
   /// secant slope of the convex V rises with its end point). Three forms, each where it is accurate
   /// (ADR-0001 5.3, "Numerics of F_el"): both open, the series for nearly equal compressions, the
   /// quotient otherwise. Real-time safe; at most three pow calls.
-  void elastic(double d0, double d1, double& f, double& df) const noexcept PM_NONBLOCKING {
+  void elastic(double d0, double d1, double& f, double& df) const noexcept BDSM_NONBLOCKING {
     // 1. Both compressions open (<= 0): no potential at either end, so no force and no slope.
     if (d0 <= 0.0 && d1 <= 0.0) {
       f = 0.0;
@@ -301,7 +301,7 @@ struct ContactLaw {
   /// Clamped, it returns phi = dphi = dphi_el = 0 with fe set: where the damping factor
   /// 1 + lambda (d1 - d0) / T is <= 0 (a release fast enough to pull: no adhesion), or where F_el <= 0
   /// (open at both ends). Real-time safe.
-  [[nodiscard]] Eval eval(double d0, double d1, double T) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] Eval eval(double d0, double d1, double T) const noexcept BDSM_NONBLOCKING {
     Eval e;
     double dfe = 0.0;
     elastic(d0, d1, e.fe, dfe);
@@ -320,7 +320,7 @@ struct ContactLaw {
   /// Phi(d0, d1) and dPhi/dd1.
   ///
   /// eval's phi and dphi [N, N/m], for callers that need only those (solve_contact's setup).
-  void force(double d0, double d1, double T, double& f, double& df) const noexcept PM_NONBLOCKING {
+  void force(double d0, double d1, double T, double& f, double& df) const noexcept BDSM_NONBLOCKING {
     const Eval e = eval(d0, d1, T);
     f = e.phi;
     df = e.dphi;
@@ -334,7 +334,7 @@ struct ContactLaw {
   /// the law absorbs beyond the potential's change. The case noise books it per impact
   /// (case_noise.hpp); the Cluster forms the same product from its own eval at the actual motion
   /// (ClusterAudit). Test: "damping dissipates and never creates energy, clamped or not".
-  [[nodiscard]] double step_dissipation(double d0, double d1, double T) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double step_dissipation(double d0, double d1, double T) const noexcept BDSM_NONBLOCKING {
     double fe = 0.0;
     double dfe = 0.0;
     elastic(d0, d1, fe, dfe);
@@ -409,7 +409,7 @@ inline constexpr double kContactEps = 2.220446049250313e-16;
 /// and its confirmation (conf11, conf13)"): the slope gate and the root-side test keep every
 /// solve_contact input away from them.
 [[nodiscard]] inline bool solve_contact_step_converged(double f, double f_new, double r, double kappa,
-                                                       double rel_tol) noexcept PM_NONBLOCKING {
+                                                       double rel_tol) noexcept BDSM_NONBLOCKING {
   const double step_scale = std::fmax(std::fabs(f_new), kContactTinyForce);
   return std::isfinite(f_new) && std::fabs(f_new - f) <= rel_tol * step_scale &&
          std::fabs(r) <= 2.0 * (1.0 + kappa) * rel_tol * std::fmax(f, kContactTinyForce);
@@ -424,7 +424,7 @@ inline constexpr double kContactEps = 2.220446049250313e-16;
 /// N/m, x_scale in m. Same test: "solve_contact: the step-convergence predicate and its confirmation
 /// (conf11, conf13)".
 [[nodiscard]] inline bool solve_contact_confirmed(double f, double r, double dphi, double x_scale,
-                                                  double rel_tol) noexcept PM_NONBLOCKING {
+                                                  double rel_tol) noexcept BDSM_NONBLOCKING {
   return std::fabs(r) <= fmadd(rel_tol, std::fmax(f, kContactTinyForce), 8.0 * kContactEps * dphi * x_scale);
 }
 
@@ -446,7 +446,7 @@ namespace detail {
 inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf, double half_T_b, double T,
                                     double lo, double hi, double f, bool log_ok, bool confirm, int first,
                                     int max_iter, double rel_tol,
-                                    ContactResume* resume) noexcept PM_NONBLOCKING {
+                                    ContactResume* resume) noexcept BDSM_NONBLOCKING {
   const double c = d0 + ddf;  // end compression with F = 0
   ContactSolve out;
   out.iterations = first;
@@ -628,7 +628,7 @@ inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf
 /// within their bound").
 inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, double half_T_b, double T,
                                   double f_warm, int max_iter = 6, double rel_tol = 1e-9,
-                                  ContactResume* resume = nullptr) noexcept PM_NONBLOCKING {
+                                  ContactResume* resume = nullptr) noexcept BDSM_NONBLOCKING {
   ContactSolve out;
   // 1. The trivial steps (overview, step 1).
   const double c = d0 + ddf;              // end compression with F = 0
@@ -703,9 +703,9 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
 inline ContactSolve solve_contact_resume(const ContactLaw& law, double d0, double ddf, double half_T_b,
                                          double T, const ContactResume& from, int max_iter,
                                          double rel_tol = 1e-9,
-                                         ContactResume* resume = nullptr) noexcept PM_NONBLOCKING {
+                                         ContactResume* resume = nullptr) noexcept BDSM_NONBLOCKING {
   return detail::contact_iterate(law, d0, ddf, half_T_b, T, from.lo, from.hi, from.next, from.log_ok,
                                  from.confirm, from.iterations, max_iter, rel_tol, resume);
 }
 
-}  // namespace pm
+}  // namespace bdsm

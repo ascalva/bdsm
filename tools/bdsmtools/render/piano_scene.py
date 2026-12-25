@@ -1,4 +1,4 @@
-"""The piano assembly of a scene (pm-scene/2; ADR-0002 step I4): its fields, their limits and
+"""The piano assembly of a scene (bdsm-scene/2; ADR-0002 step I4): its fields, their limits and
 defaults, in one table.
 
 The table drives three things, so they cannot drift apart:
@@ -13,7 +13,7 @@ The table drives three things, so they cannot drift apart:
 Every block is optional. The defaults are those of the C++ specs the piano is built from:
 ``BoardStandinSpec`` and ``OrthotropicPlateSpec`` (board, mics), ``piano_control_spec``,
 ``ControlParams``, ``TouchCurve``, ``ReleaseRamp`` and ``LiftCurve`` (dampers, pedals,
-touch), the host parameter table ``pm/engine/piano_params.hpp`` (levels, una corda felt),
+touch), the host parameter table ``bdsm/engine/piano_params.hpp`` (levels, una corda felt),
 and ADR-0002's placeholders (case B20, FDN B21). Ranges are the C++ validity checks where
 one exists. The engine checks again when it builds the piano (piano.py), which is also where
 each field here is written into the C++ spec: a field added to this table must be added there.
@@ -159,7 +159,7 @@ class Choice(Field):
 
 @dataclass(frozen=True)
 class Overrides(Field):
-    """Free-form overrides of a pmcore spec (StringSpec, HammerSpec), as string_key scenes
+    """Free-form overrides of a bdsmcore spec (StringSpec, HammerSpec), as string_key scenes
     have them: the engine checks the names and types when it builds the keys."""
 
     def schema(self) -> dict[str, Any]:
@@ -551,8 +551,8 @@ FDN = Block(
 
 SLEEP = Block({"enabled": Boolean(True)})
 
-# The pianos whose strings and hammers the engine has (pmcore.PianoModel's names). Every other field
-# of a scene is written over the one that it names.
+# The pianos whose strings and hammers the engine has (bdsmcore.PianoModel's names). Every other
+# field of a scene is written over the one that it names.
 MODELS = ("grand_211",)
 
 PIANO = Block(

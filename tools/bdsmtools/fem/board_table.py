@@ -12,15 +12,15 @@
 #            place).
 """Computes the soundboard with its bridges and writes the engine's table of it.
 
-    uv run python -m pmtools.fem.board_table DIR [--plate thick|thin]
+    uv run python -m bdsmtools.fem.board_table DIR [--plate thick|thin]
                                              [--foot glued|held|sliding]
                                              [--strings FILE] [--treble-from NOTE]
                                              [--bridges BASS TREBLE]
                                              [--cap-hz HZ] [--basis X] [--along] [--again]
 
-DIR/board-<plate>-<foot>-<kHz>k-<hash>.pmt is the table, and the .json beside it says what is in it
-and what it was computed from. For the thick board up to 21.6 kHz, what a sample rate of 48 kHz can
-carry, that takes about ten minutes, 13 GB of memory and all of the processor.
+DIR/board-<plate>-<foot>-<kHz>k-<hash>.bdsmt is the table, and the .json beside it says what is in
+it and what it was computed from. For the thick board up to 21.6 kHz, what a sample rate of 48 kHz
+can carry, that takes about ten minutes, 13 GB of memory and all of the processor.
 
 Where the strings land
 ----------------------
@@ -72,8 +72,8 @@ from typing import Any
 import numpy as np
 from numpy.polynomial.legendre import leggauss
 
-from pmtools.fem import mode_table
-from pmtools.fem.board_standin import (
+from bdsmtools.fem import mode_table
+from bdsmtools.fem.board_standin import (
     AIR_DENSITY_KG_M3,
     DEFAULT_MICS,
     LOWEST_NOTE,
@@ -85,11 +85,13 @@ from pmtools.fem.board_standin import (
     landing_points,
     segments,
 )
-from pmtools.fem.bridge_beam import BridgeCurve, Section
-from pmtools.fem.bridged_board import BridgedBoard, BridgedBoardSpec, Pins, bridge_curves
-from pmtools.fem.near_field import mic_weights
+from bdsmtools.fem.bridge_beam import BridgeCurve, Section
+from bdsmtools.fem.bridged_board import BridgedBoard, BridgedBoardSpec, Pins, bridge_curves
+from bdsmtools.fem.near_field import mic_weights
 
-GENERATOR = "pmtools.fem.board_table 1"  # raise the number when the same recipe gives other numbers
+GENERATOR = (
+    "bdsmtools.fem.board_table 1"  # raise the number when the same recipe gives other numbers
+)
 
 
 @dataclass(frozen=True)
@@ -113,7 +115,7 @@ class BoardTableSpec:
         """The table's name: what it is, for people, and the start of its recipe's hash."""
         plate = "thin" if self.board.shear is None else "thick"
         digest = mode_table.recipe_hash(self.recipe())[:12]
-        return f"board-{plate}-{self.board.foot}-{self.board.cap_hz / 1000.0:g}k-{digest}.pmt"
+        return f"board-{plate}-{self.board.foot}-{self.board.cap_hz / 1000.0:g}k-{digest}.bdsmt"
 
 
 @dataclass(frozen=True)

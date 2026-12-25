@@ -6,7 +6,7 @@
 // INVARIANT: publish() makes no system call, takes no lock and never waits; read() touches nothing of a
 //            thread that has ended, and gives no class (nullopt) for it, joined or not, whoever has its name
 //            by then; nor when no thread has published yet.
-// ENFORCED:  static: publish() is PM_NONBLOCKING, compiled inside a nonblocking function by
+// ENFORCED:  static: publish() is BDSM_NONBLOCKING, compiled inside a nonblocking function by
 //            pools/header_check.cpp under -Werror=function-effects; test: test_worker_pool.cpp's "caller
 //            class" cases (an ordinary and a real-time caller; one that has ended and was joined or not, its
 //            name given to another thread, or its port's to another port; no port reference kept; the
@@ -67,11 +67,11 @@
 #include <time.h>
 #endif
 
-#include "pm/config.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/thread_class.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/thread_class.hpp"
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 /// The same class, with the same values: nothing to give the workers anew. Pure.
 [[nodiscard]] constexpr bool same_class(const CallerClass& a, const CallerClass& b) noexcept {
@@ -79,16 +79,16 @@ namespace pm::pools {
 }
 
 #if defined(__linux__)
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 /// The calling thread's id, as gettid() gives it, without a system call (the overview); 0 if it cannot be
 /// had. Marked because pthread_getcpuclockid carries no annotation that says it does not block (escape.hpp,
 /// the marks' second use).
-[[nodiscard]] inline pid_t own_thread_id() noexcept PM_NONBLOCKING {
+[[nodiscard]] inline pid_t own_thread_id() noexcept BDSM_NONBLOCKING {
   clockid_t clock = 0;
   if (pthread_getcpuclockid(pthread_self(), &clock) != 0) return 0;
   return static_cast<pid_t>(~(clock >> 3));
 }
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 #endif
 
 /// The caller of a pool's blocks, as it names itself (the overview). One per front end, written by one
@@ -97,7 +97,7 @@ class CallerSlot {
  public:
   /// On the thread that runs the blocks, at each block's start. A reader that meets the parts of two threads
   /// (macOS) finds that they do not match, and has no class until it reads again.
-  void publish() noexcept PM_NONBLOCKING {
+  void publish() noexcept BDSM_NONBLOCKING {
 #if defined(__APPLE__)
     number_.store(own_number(), std::memory_order_relaxed);
 #endif
@@ -158,10 +158,10 @@ class CallerSlot {
   }
 #endif
 
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The calling thread's name. Marked because pthread_self, a register read, carries no annotation that says
   /// it does not block (escape.hpp, the marks' second use).
-  [[nodiscard]] static Name own_name() noexcept PM_NONBLOCKING {
+  [[nodiscard]] static Name own_name() noexcept BDSM_NONBLOCKING {
 #if defined(__APPLE__)
     return pthread_self();
 #elif defined(__linux__)
@@ -173,13 +173,13 @@ class CallerSlot {
 #if defined(__APPLE__)
   /// The calling thread's number, which the C library keeps in the thread's own memory: no system call, no
   /// lock. Marked as own_name() is.
-  [[nodiscard]] static std::uint64_t own_number() noexcept PM_NONBLOCKING {
+  [[nodiscard]] static std::uint64_t own_number() noexcept BDSM_NONBLOCKING {
     std::uint64_t number = 0;
     (void)pthread_threadid_np(nullptr, &number);
     return number;
   }
 #endif
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   std::atomic<Name> name_{};  ///< the thread that ran the last block
 #if defined(__APPLE__)
@@ -187,4 +187,4 @@ class CallerSlot {
 #endif
 };
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

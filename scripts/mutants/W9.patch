@@ -1,12 +1,12 @@
---- a/pools/include/pm/pools/block_pool.hpp
-+++ b/pools/include/pm/pools/block_pool.hpp
-@@ -1091,7 +1091,11 @@
+--- a/pools/include/bdsm/pools/block_pool.hpp
++++ b/pools/include/bdsm/pools/block_pool.hpp
+@@ -1092,7 +1092,11 @@
      if (participants == 1 || forked_since(born_)) return Status::ok;
      // 3. Who is admitted (the overview): the ready workers this block's cap has a share for, as many as
      //    the budget grants. None: the same as a block of one.
 -    const std::uint64_t ready = ready_mask_.load(std::memory_order_relaxed) & workers_below(participants);
 +    // W9: a worker whose class call failed still admitted (every running worker, once not pending)
-+    const int w9_running = workers_.load(std::memory_order_relaxed);  // W9
++    const int w9_running = workers_.load(std::memory_order_relaxed);      // W9
 +    const std::uint64_t ready = pending_.load(std::memory_order_relaxed)  // W9
 +                                    ? 0
 +                                    : workers_below(std::min(participants, w9_running + 1));

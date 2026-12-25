@@ -19,7 +19,7 @@
 //            contact stays above -1e-9 of the step's scale over the stability fuzz's scenes (T4), not
 //            everywhere (ADR-0001 5.4 records extreme scenes below it, and what escapes the check); the
 //            host blocks M Y_H are symmetric to the bit; step() never allocates, locks or calls the
-//            system (PM_NONBLOCKING); a step that leaves the hammers at rest out of its loops (the live
+//            system (BDSM_NONBLOCKING); a step that leaves the hammers at rest out of its loops (the live
 //            set) gives the bits of one over every part; a job (run_job) of n samples gives the bits of n
 //            steps at every participant count, and a cluster bound to an executor steps no part twice.
 // ENFORCED:  structural (the efforts a step solves are the ones its apply hands the parts; the boundary
@@ -45,7 +45,7 @@
 //            places, 468 strings, and an energy balance that closes" and "wide board: every bank meets its
 //            own efforts only" (a bank with more ports than ModalBank::kMaxPorts); property:
 //            test_fuzz.cpp's "T4 stability fuzz, double with per-step balance and contact passivity";
-//            static: PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
+//            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
 //            (clang 20+); and at run time CI's rtsan job (RealtimeSanitizer).
 // SEE:       ADR-0001 1, 3-8 (the port contract, the string's hybrid relation and its elimination,
 //            junctions, contacts, the schedule, audits, sleep); ADR-0002 3.6, 3.7 (parametric work,
@@ -309,7 +309,7 @@
 // and capacity_fits() says whether a capacity can be counted at all. The cluster owns no part: its
 // banks, strings, groups and their fast clusters must outlive its use of them. Configuration (add_*,
 // prepare()) runs off the audio thread or at control rate and allocates nothing; step() and the
-// per-sample functions never allocate, lock or call the system (PM_NONBLOCKING). There is no
+// per-sample functions never allocate, lock or call the system (BDSM_NONBLOCKING). There is no
 // synchronization: one thread at a time calls a cluster, and only a job (below) shares the work of
 // its samples out. The step is serial: the threaded step must match it bit for bit (ADR-0003 7.3).
 //
@@ -352,7 +352,7 @@
 // independent accumulator (column_update). A column whose c_j is zero would add exactly zero (up to
 // the sign of a zero row), so host_deltas skips it: a step whose solver efforts reach no host row
 // costs no product, and one with a struck key's string on the bridge only its rows' columns. Each
-// term is one pm::fmadd, rounded alike vectorized or not, so a row's result does not depend on which
+// term is one bdsm::fmadd, rounded alike vectorized or not, so a row's result does not depend on which
 // rows a compiler vectorizes ("the host elimination adds each row's terms in the documented order
 // and rounding").
 //
@@ -390,24 +390,24 @@
 #include <limits>
 #include <span>
 #include <utility>
-#if !defined(PM_EMBEDDED)
+#if !defined(BDSM_EMBEDDED)
 #include <string>
 #endif
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/contact.hpp"
-#include "pm/junctions/host_update.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/junctions/substep.hpp"
-#include "pm/la/dense.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/contact.hpp"
+#include "bdsm/junctions/host_update.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/junctions/substep.hpp"
+#include "bdsm/la/dense.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // What the step reports: the rows, the audit and a contact's telemetry
@@ -521,7 +521,7 @@ struct ContactState {
 inline constexpr int kLcpRecentBases = 16;
 
 /// A 64-bit key of index i for hashing a basis (the XOR of its members' keys): splitmix64.
-[[nodiscard]] inline std::uint64_t lcp_basis_key(int i) noexcept PM_NONBLOCKING {
+[[nodiscard]] inline std::uint64_t lcp_basis_key(int i) noexcept BDSM_NONBLOCKING {
   std::uint64_t x = static_cast<std::uint64_t>(i) + 0x9E3779B97F4A7C15ULL;
   x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
   x = (x ^ (x >> 27U)) * 0x94D049BB133111EBULL;
@@ -554,7 +554,7 @@ inline constexpr int kLcpRecentBases = 16;
 /// (contact-freeze D0)".
 inline int lcp_least_index(int n, const double* M, const double* reg, const double* q, double tol,
                            int max_pivots, double* z, int* basic, int* idx, int& m, double* L,
-                           double* r) noexcept PM_NONBLOCKING {
+                           double* r) noexcept BDSM_NONBLOCKING {
   for (int i = 0; i < n; ++i) basic[i] = 0;
   std::uint64_t seen[kLcpRecentBases] = {};  // hashes of the last bases; seen[0] = 0, the empty basis
   int n_seen = 1;
@@ -627,7 +627,7 @@ class MultiClusterJob;  // several clusters in one job (multi_cluster_job.hpp)
 /// sub-stepped groups, solved together every sample with no unit delay. The model, the solve and the
 /// phases of a step are the overview at the top of this file.
 ///
-/// T is the type of the banks' per-mode columns (sample_t: double, or float in the PM_FLOAT build);
+/// T is the type of the banks' per-mode columns (sample_t: double, or float in the BDSM_FLOAT build);
 /// every solver quantity is double. Life cycle: init (from an arena); add_bank, add_string, the port,
 /// junction, contact and sub-stepping calls; prepare(); then per sample the known efforts and step(),
 /// with host updates staged at control rate (prepare() again after any topology change). The cluster
@@ -1195,7 +1195,7 @@ class Cluster {
   /// Change a contact's law (control rate, real-time safe; no prepare() needed: the solve's matrices do
   /// not depend on the law). invalid_argument, with nothing changed, for a bad index or a law that is not
   /// valid().
-  Status set_contact_law(int c, const ContactLaw& law) noexcept PM_NONBLOCKING {
+  Status set_contact_law(int c, const ContactLaw& law) noexcept BDSM_NONBLOCKING {
     if (c < 0 || c >= n_contacts_ || !law.valid()) return Status::invalid_argument;
     contacts_[static_cast<std::size_t>(c)].law = law;
     return Status::ok;
@@ -1204,7 +1204,7 @@ class Cluster {
   /// contact starts a new contact: its force history (the warm start's extrapolation) is cleared, so its
   /// next closing step starts cold, as at onset. Ignores a bad index. Real-time safe. Test:
   /// "set_contact_compression starts a new contact: the next warm start is cold".
-  void set_contact_compression(int c, double d_m) noexcept PM_NONBLOCKING {
+  void set_contact_compression(int c, double d_m) noexcept BDSM_NONBLOCKING {
     if (c < 0 || c >= n_contacts_) return;
     ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
     cs.d = d_m;
@@ -1364,7 +1364,7 @@ class Cluster {
   /// the string's constants (its dashpot's c, modes, boundary constants) and re-prepares it
   /// (CBString::prepare); it must not allocate, and must not call the cluster (which is mid-update:
   /// staging would refuse). ctx is the context set with it; `string` is this cluster's string index.
-  using StringCommitFn = void (*)(void* ctx, int string) noexcept PM_NONBLOCKING;
+  using StringCommitFn = void (*)(void* ctx, int string) noexcept BDSM_NONBLOCKING;
 
   /// Stage a new port impedance Z_s = z_kg_s [kg/s] (finite, > 0) for string s: at the next host update
   /// (the next control tick, or apply_host_updates) it becomes the Z of the string's step relation (its
@@ -1385,7 +1385,7 @@ class Cluster {
   /// sub-stepped string (add_substep_string), whose Z is its group's Z^(K) (stage_string_update or
   /// update_string_impedances commit it), and on a sub-stepped group's fast cluster, whose strings its
   /// host commits (add_substep_group). Real-time safe, O(1).
-  Status set_string_impedance(int s, double z_kg_s) noexcept PM_NONBLOCKING {
+  Status set_string_impedance(int s, double z_kg_s) noexcept BDSM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     if (owner_ != nullptr) return Status::invalid_argument;  // a group's fast cluster: its host commits
     if (s < 0 || s >= n_strings_ || !(z_kg_s > 0.0) || !std::isfinite(z_kg_s) ||
@@ -1419,7 +1419,7 @@ class Cluster {
   /// group's fast cluster, whose strings its host commits (add_substep_group). Real-time safe, O(1).
   /// Test: "Sub-stepping contract: a retune's tables are prepare()'s, through the hook or a value
   /// commit".
-  Status stage_string_update(int s) noexcept PM_NONBLOCKING {
+  Status stage_string_update(int s) noexcept BDSM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     if (owner_ != nullptr) return Status::invalid_argument;  // a group's fast cluster: its host commits
     if (s < 0 || s >= n_strings_) return Status::invalid_argument;
@@ -1470,7 +1470,7 @@ class Cluster {
   /// updates agree with a full rebuild after long random sequences"; "the incremental contact refresh
   /// equals an eager one, bit for bit"; "Host updates review: a failed update and the recovery".
   template <bool Audit = false>
-  Status apply_host_updates() noexcept PM_NONBLOCKING {
+  Status apply_host_updates() noexcept BDSM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     if (n_pend_ == 0) return Status::ok;
     // What the quiet keys' steps left behind is brought up to date in the floating-point mode of those steps,
@@ -1517,7 +1517,7 @@ class Cluster {
   /// set_string_impedance refuses it). Returns not_ready unless prepared(), invalid_argument (changing
   /// nothing) for an index out of range and on a sub-stepped group's fast cluster, whose strings its host
   /// commits (add_substep_group), otherwise as apply_host_updates.
-  Status update_string_impedances(std::span<const int> strings) noexcept PM_NONBLOCKING {
+  Status update_string_impedances(std::span<const int> strings) noexcept BDSM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     if (owner_ != nullptr) return Status::invalid_argument;  // a group's fast cluster: its host commits
     for (const int s : strings)
@@ -1635,7 +1635,7 @@ class Cluster {
   /// (substep_begin). Real-time safe, O(host modes) per string. Tests:
   /// "sync_boundaries puts string boundaries on a host moved directly"; "Sub-stepping contract:
   /// sync_boundaries() with nothing changed changes nothing".
-  void sync_boundaries() noexcept PM_NONBLOCKING {
+  void sync_boundaries() noexcept BDSM_NONBLOCKING {
     for (int s = 0; s < n_strings_; ++s) {
       StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       if (ss.sub >= 0) {  // its host-rate record; the group's fast side follows its change
@@ -1672,7 +1672,7 @@ class Cluster {
   /// cluster holds are stilled (sync_boundaries' rule). For a state that may go unheard, or one that must not
   /// be carried on: a piano that falls asleep, is reset, or holds a number that is not finite. Real-time
   /// safe, O(modes + strings x ports). Test: test_cluster_rest.cpp.
-  void rest() noexcept PM_NONBLOCKING {
+  void rest() noexcept BDSM_NONBLOCKING {
     // 1. The banks; the groups with their fast clusters' own banks, strings and contacts.
     for (int b = 0; b < n_banks_; ++b) banks_[static_cast<std::size_t>(b)]->clear();
     for (int g = 0; g < n_groups_; ++g)
@@ -1698,7 +1698,7 @@ class Cluster {
   }
 
   // =========================================================================================================
-  // Per sample: the audio path (no allocation, no locks, PM_NONBLOCKING)
+  // Per sample: the audio path (no allocation, no locks, BDSM_NONBLOCKING)
   // =========================================================================================================
 
   /// Known effort e [N at a point port] for the next step on a bank port (summed if called twice): the
@@ -1706,7 +1706,7 @@ class Cluster {
   /// phase clears it. On a sub-stepped group's fast cluster (its rigid bodies: add_substep_group) it acts
   /// in every sub-step of the host's next step, as external_string_effort's does. Indices are not checked
   /// (0 <= port < the bank's ports(); a bank initialized anew with more ports needs a prepare() first).
-  void external_bank_effort(int bank, int port, double e) noexcept PM_NONBLOCKING {
+  void external_bank_effort(int bank, int port, double e) noexcept BDSM_NONBLOCKING {
     bank_ext_[bank_row(bank) + static_cast<std::size_t>(port)] += e;
     bank_ext_pending_ = true;  // the live set looks whether it is on a resting hammer
   }
@@ -1717,7 +1717,7 @@ class Cluster {
   /// as a host-rate string takes it over its step: its group runs its fast side that step (the idle map
   /// takes no effort), the slow equation's sum_i psi_i <e_i> holds it, and the audit books its work
   /// (ext_work). Indices are not checked (0 <= port < the string's interior ports).
-  void external_string_effort(int string, int port, double e) noexcept PM_NONBLOCKING {
+  void external_string_effort(int string, int port, double e) noexcept BDSM_NONBLOCKING {
     str_ext_[static_cast<std::size_t>(string) * kMaxBankPorts + static_cast<std::size_t>(port)] += e;
     string_ext_pending_ = true;
   }
@@ -1727,11 +1727,11 @@ class Cluster {
   /// configuration change. A step whose sample_time() is a multiple of kControlPeriod first applies the
   /// staged host updates (apply_host_updates; with Audit, the audit books their parametric work); if that
   /// fails, the cluster is unprepared and the step does nothing more. Every step advances sample_time().
-  /// Real-time safe: no allocation, lock or system call (PM_NONBLOCKING). Its cost is the phases': the
+  /// Real-time safe: no allocation, lock or system call (BDSM_NONBLOCKING). Its cost is the phases': the
   /// banks' and strings' passes over their modes, the host products, and the contact solve while a
   /// contact can close.
   template <bool Audit = false>
-  void step() noexcept PM_NONBLOCKING {
+  void step() noexcept BDSM_NONBLOCKING {
     // 1. A control tick of the host update service: commit the staged strings before anything reads
     //    their Z (ADR-0002 3.7). Only a tick's update is this step's parametric work.
     if (prepared_ && n_pend_ > 0 && sample_time_ % kControlPeriod == 0) {
@@ -1849,7 +1849,7 @@ class Cluster {
   /// Samples left before the cluster's next control tick, 1 .. kControlPeriod: the most one of its jobs may
   /// run (sample_time() may be negative: 2^64 is a multiple of kControlPeriod, so the unsigned clock keeps
   /// its place in the period).
-  [[nodiscard]] int samples_to_tick() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int samples_to_tick() const noexcept BDSM_NONBLOCKING {
     return kControlPeriod - static_cast<int>(static_cast<std::uint64_t>(sample_time_) % kControlPeriod);
   }
   /// Capacity::max_participants: the most participants a job of this cluster may run with.
@@ -1871,10 +1871,10 @@ class Cluster {
   /// runs it), from inside one of its own jobs (a hook), and whatever the executor refuses (a call outside a
   /// block). On an unprepared cluster each sample does what step()
   /// does there (only the clock, the inputs into their rows and, with Audit, a zeroed audit) with the
-  /// hooks around it. Real-time safe (PM_NONBLOCKING). Tests: test_cluster_plan.cpp's "a job gives the
+  /// hooks around it. Real-time safe (BDSM_NONBLOCKING). Tests: test_cluster_plan.cpp's "a job gives the
   /// serial step's bits at every participant count and audit pattern"; test_cluster_job.cpp.
   template <bool Audit = false>
-  Status run_job(int samples, int participants) noexcept PM_NONBLOCKING;
+  Status run_job(int samples, int participants) noexcept BDSM_NONBLOCKING;
   /// The last job's fault: invalid_argument if its driver broke the plan's bounds (rt::JobPlan's
   /// last_fault: never, for a plan prepare() built), else ok.
   [[nodiscard]] Status last_job_fault() const noexcept { return job_.last_fault(); }
@@ -1893,7 +1893,7 @@ class Cluster {
   /// outside 1 .. the bound, a unit missing or repeated, shares out of order, or no plan
   /// (rt::JobPlan::set_preference). A re-prepare() resets every map to LPT's.
   Status set_job_preference(JobTable t, int cap, std::span<const std::uint32_t> order,
-                            std::span<const std::uint32_t> starts) noexcept PM_NONBLOCKING {
+                            std::span<const std::uint32_t> starts) noexcept BDSM_NONBLOCKING {
     return job_.set_preference(0, static_cast<std::uint32_t>(t), cap, order, starts);
   }
   /// Ask for bank `bank`'s passes, in this cluster's jobs, to be split into `mode_ranges` mode ranges and
@@ -1991,23 +1991,24 @@ class Cluster {
 
   /// Stage known effort e [N at a point port] on bank `bank`'s port `port` for sample `sample` of the
   /// next job: there it is added as external_bank_effort(bank, port, e) adds it (the section comment).
-  Status stage_bank_effort(int sample, int bank, int port, double e) noexcept PM_NONBLOCKING;
+  Status stage_bank_effort(int sample, int bank, int port, double e) noexcept BDSM_NONBLOCKING;
   /// Stage known effort e on string `string`'s interior port `port` for sample `sample` of the next job:
   /// there it is added as external_string_effort(string, port, e) adds it (the section comment).
-  Status stage_string_effort(int sample, int string, int port, double e) noexcept PM_NONBLOCKING;
+  Status stage_string_effort(int sample, int string, int port, double e) noexcept BDSM_NONBLOCKING;
   /// Stage known effort e on bank `bank`'s port `port` of group `group`'s fast cluster (its own bank
   /// index), for sample `sample` of the next job: added there as the fast cluster's
   /// external_bank_effort adds it, so it acts in every sub-step of that host step.
-  Status stage_fast_bank_effort(int group, int sample, int bank, int port, double e) noexcept PM_NONBLOCKING;
+  Status stage_fast_bank_effort(int group, int sample, int bank, int port,
+                                double e) noexcept BDSM_NONBLOCKING;
   /// Stage known effort e on string `string`'s interior port `port` of group `group`'s fast cluster (its
   /// own string index), for sample `sample` of the next job: added there as the fast cluster's
   /// external_string_effort adds it.
   Status stage_fast_string_effort(int group, int sample, int string, int port,
-                                  double e) noexcept PM_NONBLOCKING;
+                                  double e) noexcept BDSM_NONBLOCKING;
   /// Inputs staged for the next job.
   [[nodiscard]] std::size_t staged_inputs() const noexcept { return plan_.inputs().size(); }
   /// Withdraw every staged input. not_ready from inside a job (a hook), else ok.
-  Status drop_staged_inputs() noexcept PM_NONBLOCKING {
+  Status drop_staged_inputs() noexcept BDSM_NONBLOCKING {
     if (job_running_) return Status::not_ready;
     plan_.clear_inputs();
     return Status::ok;
@@ -2035,7 +2036,7 @@ class Cluster {
   /// string as it then is (cluster_quiet.hpp, "What is left behind", lists what changes it). A string must
   /// not be gone; one that was initialized again without memory, or without the contact's port, leaves the
   /// rate of an earlier step. (It writes what it forms: like every call here, from one thread at a time.)
-  [[nodiscard]] const ContactState& contact_state(int c) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] const ContactState& contact_state(int c) const noexcept BDSM_NONBLOCKING {
     ContactState& state = contacts_[static_cast<std::size_t>(c)].state;
     if (rates_behind_ && end_rate_at_hand(c)) [[unlikely]]
       state.rate = end_rate(c);
@@ -2120,11 +2121,11 @@ class Cluster {
   };
   /// Testing aid: whether contacts that provably cannot close leave the step's loops. Takes effect at the
   /// next step. Not reset by init. Real-time safe. Test: test_live_set.cpp ("on" against "off", bit for bit).
-  void set_live_set(LiveSet m) noexcept PM_NONBLOCKING { live_mode_ = m; }
+  void set_live_set(LiveSet m) noexcept BDSM_NONBLOCKING { live_mode_ = m; }
   /// Testing aid: whether every solve also runs the exact can-close test on every contact outside the live
   /// set (ADR-0003 7.4's "Active lists"). By default `trap` in a debug build (NDEBUG not defined) and `off`
   /// otherwise. Not reset by init. Real-time safe but for the trap.
-  void set_live_check(LiveCheck c) noexcept PM_NONBLOCKING { live_check_ = c; }
+  void set_live_check(LiveCheck c) noexcept BDSM_NONBLOCKING { live_check_ = c; }
   /// Whether contact c is in the live set. False: it cannot close, and its key's hammer rests; then its
   /// telemetry's free_increment and half_T_b are of the last step that posed its scalar problem, an older
   /// one. (So they are just after a prepare() too, which takes every contact back but computes nothing.)
@@ -2150,7 +2151,7 @@ class Cluster {
   /// over every contact leave it, from the terms the step still holds; and what the quiet groups' steps left
   /// behind (quiet_settle). So a comparison with a step that has no live set needs no exceptions. Changes
   /// nothing a step reads.
-  void complete_idle_contacts() noexcept PM_NONBLOCKING;
+  void complete_idle_contacts() noexcept BDSM_NONBLOCKING;
 
   // -- Junctions, solver ports and strings ------------------------------------------------------------------
 
@@ -2242,8 +2243,8 @@ class Cluster {
     return {rhs_h_[i], R0H_[i], ge_[i], delta0_[i], delta_[i]};
   }
 
-#if !defined(PM_EMBEDDED)
-  /// Human-readable topology (debugging only; allocates; not in PM_EMBEDDED builds).
+#if !defined(BDSM_EMBEDDED)
+  /// Human-readable topology (debugging only; allocates; not in BDSM_EMBEDDED builds).
   [[nodiscard]] std::string describe() const {
     std::string out;
     for (int s = 0; s < n_strings_; ++s) {
@@ -2730,7 +2731,7 @@ class Cluster {
   /// so it is symmetric to the bit. Always inlined: its callers sum it in double loops (row_y_row), and
   /// out of line (it grew past clang's inlining threshold with string_y) a host update's contact refresh
   /// cost 8-24% more.
-  [[nodiscard]] PM_ALWAYS_INLINE double Yc(int p, int q) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] BDSM_ALWAYS_INLINE double Yc(int p, int q) const noexcept BDSM_NONBLOCKING {
     const PortSlot& a = ports_[static_cast<std::size_t>(p < q ? p : q)];
     const PortSlot& b = ports_[static_cast<std::size_t>(p < q ? q : p)];
     double y = 0.0;
@@ -2760,7 +2761,7 @@ class Cluster {
   /// there Y0_ij - g Y0_di Y0_dj with the DashSlot's record and Y0 row while dash_port names the port,
   /// else Y0_ij. Y0 is symmetric to the bit and both forms round alike, so the two agree to the bit while
   /// the record holds the string's own port and g.
-  [[nodiscard]] PM_ALWAYS_INLINE double string_y(int s, int i, int j) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] BDSM_ALWAYS_INLINE double string_y(int s, int i, int j) const noexcept BDSM_NONBLOCKING {
     const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     if (!committed_dash_) return ss.s->Y(i, j);
     const double y = ss.s->bank().Y0(i, j);
@@ -2773,7 +2774,7 @@ class Cluster {
   /// effort rows, build_hosts' scratch, the strings' own passes) would then run past an end: a bank's ports
   /// must fit the room of its row; a string's bank must have one port for each of the string's interior ones
   /// and beta's; and the port on which a string or a solver port stands must still be there.
-  [[nodiscard]] bool parts_fit() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool parts_fit() const noexcept BDSM_NONBLOCKING {
     for (int b = 0; b < n_banks_; ++b)
       if (banks_[static_cast<std::size_t>(b)]->ports() > bank_room_[static_cast<std::size_t>(b)])
         return false;
@@ -2791,7 +2792,7 @@ class Cluster {
     return true;
   }
   /// Where bank b's row starts in bank_ext_ and in bank_eff_ (add_bank).
-  [[nodiscard]] std::size_t bank_row(int b) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] std::size_t bank_row(int b) const noexcept BDSM_NONBLOCKING {
     return static_cast<std::size_t>(bank_row_[static_cast<std::size_t>(b)]);
   }
   /// The index of entry (a, b) of a host-row matrix (YH_, MY_): row-major, leading dimension
@@ -2867,7 +2868,7 @@ class Cluster {
   /// (parts_fit: the last two callers come here without a prepare()); out_of_memory for more rows than
   /// Capacity::host_ports; unstable for a block whose factor fails or whose pivot check refuses.
   /// Allocation-free, O(rows^3) per block.
-  Status build_hosts() noexcept PM_NONBLOCKING {
+  Status build_hosts() noexcept BDSM_NONBLOCKING {
     if (!parts_fit()) return Status::invalid_argument;
     n_hosts_ = 0;
     host_min_pivot_ = 0.0;  // no factor until the build succeeds (or a refused pivot: factor_host)
@@ -2953,7 +2954,7 @@ class Cluster {
   /// count. unstable, with no factor, if S does not factor or a pivot is below 1 (Y_H not positive
   /// semidefinite). Scratch: scratch_ (the factor), hu_ (Z^1/2 of the loaded rows), rhs_h_ (one column).
   /// O(n^3) for a block of n rows.
-  Status factor_host(HostSlot& hs, double& min_pivot) noexcept PM_NONBLOCKING {
+  Status factor_host(HostSlot& hs, double& min_pivot) noexcept BDSM_NONBLOCKING {
     const int f = hs.first;
     const int n = hs.count;
     const int ns = hs.loaded;
@@ -3025,14 +3026,14 @@ class Cluster {
   // =========================================================================================================
   // Staging marks strings; apply_host_updates commits them (commit_staged), updates the host blocks
   // (update_host_blocks) and refreshes the solver blocks once (refresh_solver_blocks). All of it is
-  // allocation-free and PM_NONBLOCKING, so a control tick can run it inside step().
+  // allocation-free and BDSM_NONBLOCKING, so a control tick can run it inside step().
 
   // -- Staging ----------------------------------------------------------------------------------------------
 
   /// Stage string s: list it in request order (pend_list_) unless it is staged already, and mark it
   /// (pend_kind_). A value keeps a pending hook and becomes the Z source; a hook makes the string's own
   /// Z the source again (the hook-then-value semantics settled with the dampers, ADR-0002 step A3).
-  void stage(int s, std::uint8_t kind) noexcept PM_NONBLOCKING {
+  void stage(int s, std::uint8_t kind) noexcept BDSM_NONBLOCKING {
     std::uint8_t& k = pend_kind_[static_cast<std::size_t>(s)];
     if (k == 0) pend_list_[static_cast<std::size_t>(n_pend_++)] = s;
     k = kind == kStagedValue ? (has(k, kStagedHook) ? kStagedBoth : kStagedValue) : kStagedHook;
@@ -3048,7 +3049,7 @@ class Cluster {
     n_committed_ = 0;
   }
   /// The end of an update: forget which strings it committed (their marks back to 0).
-  void clear_committed() noexcept PM_NONBLOCKING {
+  void clear_committed() noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < n_committed_; ++i) {
       std::uint8_t& k = pend_kind_[static_cast<std::size_t>(pend_list_[static_cast<std::size_t>(i)])];
       if (k == kCommitted) k = 0;
@@ -3060,7 +3061,7 @@ class Cluster {
   static constexpr int kSortedStaging = 32;
   /// Put the staged list in string order, so that hooks run and rows sum in one fixed order whatever the
   /// order of the requests: O(n^2) for n <= kSortedStaging, else O(strings).
-  void order_staged() noexcept PM_NONBLOCKING {
+  void order_staged() noexcept BDSM_NONBLOCKING {
     int* const list = pend_list_.data();
     const int n = n_pend_;
     if (n <= kSortedStaging) {
@@ -3085,7 +3086,7 @@ class Cluster {
   /// Member lists: the strings of each host row in string order (a counting sort on hidx: hmem_, row a's
   /// at [hfirst_[a], hfirst_[a + 1])), so that a row's Z_H is summed without scanning every string.
   /// Scratch: wrow_. build_hosts calls it.
-  void build_members() noexcept PM_NONBLOCKING {
+  void build_members() noexcept BDSM_NONBLOCKING {
     for (int a = 0; a <= n_hport_; ++a) hfirst_[static_cast<std::size_t>(a)] = 0;
     for (int s = 0; s < n_strings_; ++s) {
       const int a = strings_[static_cast<std::size_t>(s)].hidx;
@@ -3103,7 +3104,7 @@ class Cluster {
 
   /// Z_H of row a from its member list, in string order: the sum build_hosts forms, bit for bit (test:
   /// "host row member lists equal a scan in string order").
-  [[nodiscard]] double row_impedance(int a) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double row_impedance(int a) const noexcept BDSM_NONBLOCKING {
     double z = 0.0;
     const int last = hfirst_[static_cast<std::size_t>(a) + 1];
     for (int m = hfirst_[static_cast<std::size_t>(a)]; m < last; ++m) {
@@ -3126,7 +3127,7 @@ class Cluster {
   /// constant, as a retune does: Z enters no stored energy). unstable, dropping the strings not yet
   /// committed, for a Z not positive and finite or a failed retune.
   template <bool Audit>
-  Status commit_staged(HostUpdateReport& rep) noexcept PM_NONBLOCKING {
+  Status commit_staged(HostUpdateReport& rep) noexcept BDSM_NONBLOCKING {
     // 1. No row touched yet; the staged list in string order.
     for (int a = 0; a < n_hport_; ++a) row_dirty_[static_cast<std::size_t>(a)] = 0;
     double work = 0.0;
@@ -3208,7 +3209,7 @@ class Cluster {
   /// block with a committed string is marked changed for the solver blocks even where no Z_H changed
   /// (HostSlot::changed). Scratch: wb_ (U, V, G, L, h: H^2 each; c, neg, dZ, the new Z: H each) and
   /// wrow_. Returns a failed refactor's or build's status (unstable).
-  Status update_host_blocks(HostUpdateReport& rep, bool& rebuild_all) noexcept PM_NONBLOCKING {
+  Status update_host_blocks(HostUpdateReport& rep, bool& rebuild_all) noexcept BDSM_NONBLOCKING {
     const auto H = static_cast<std::size_t>(cap_.host_ports);
     double* const U = wb_.data();
     double* const V = U + H * H;
@@ -3316,7 +3317,7 @@ class Cluster {
   }
 
   /// host_min_pivot_ from the blocks' own minima (1 with no loaded rows).
-  void update_min_pivot() noexcept PM_NONBLOCKING {
+  void update_min_pivot() noexcept BDSM_NONBLOCKING {
     double m = std::numeric_limits<double>::infinity();
     int loaded = 0;
     for (int h = 0; h < n_hosts_; ++h) {
@@ -3329,7 +3330,7 @@ class Cluster {
   }
 
   /// Whether host row a's block changed at the current update (HostSlot::changed).
-  [[nodiscard]] bool row_changed(int a) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool row_changed(int a) const noexcept BDSM_NONBLOCKING {
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
       if (a >= hs.first && a < hs.first + hs.count) return hs.changed;
@@ -3342,7 +3343,7 @@ class Cluster {
   /// M Y_H changes only within a block, which is then changed; a committed string's G and Y0 enter only
   /// its entries with its block's ports (the block is then changed too) or, unattached, its entries with
   /// its own ports.
-  [[nodiscard]] bool port_affected(int p) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool port_affected(int p) const noexcept BDSM_NONBLOCKING {
     const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
     if (ps.kind == 0) return ps.hidx >= 0 && row_changed(ps.hidx);
     if (pend_kind_[static_cast<std::size_t>(ps.owner)] == kCommitted) return true;
@@ -3368,7 +3369,7 @@ class Cluster {
   /// entry computed, its diagonal included: contact_b evaluates one that a step over every contact asks for
   /// (an audited one), and its key's return stores them. Nothing here is O(contacts^2) unless every contact
   /// is active. Test: "the incremental contact refresh equals an eager one, bit for bit".
-  Status refresh_solver_blocks(HostUpdateReport& rep, bool rebuild_all) noexcept PM_NONBLOCKING {
+  Status refresh_solver_blocks(HostUpdateReport& rep, bool rebuild_all) noexcept BDSM_NONBLOCKING {
     // 1. A junction on an affected port (or a full build): A, W and K again, and every contact affected.
     bool junctions = false;
     for (int j = 0; j < n_junctions_ && !junctions; ++j) {
@@ -3404,7 +3405,7 @@ class Cluster {
 
   /// Contact Schur entry B(c, d) = C_c Yc C_d^T - sum_j W_cj K_dj [m/(N s)], with the arithmetic
   /// build_contact_matrices uses for entry (c, d), so a stored entry and an evaluated one are equal.
-  [[nodiscard]] double contact_b_eval(int c, int d) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double contact_b_eval(int c, int d) const noexcept BDSM_NONBLOCKING {
     const ContactSlot& ci = contacts_[static_cast<std::size_t>(c)];
     const ContactSlot& cd = contacts_[static_cast<std::size_t>(d)];
     const auto J = static_cast<std::size_t>(n_junctions_);
@@ -3416,7 +3417,7 @@ class Cluster {
   /// Store contact c's row and column of B up to date: its entries with the live set's contacts, which are
   /// all that a loop reads. The contacts outside it are marked, so that their entries with c are evaluated if
   /// one is asked for, and stored when their key comes back (kColumnSkipped, live_return).
-  void refresh_contact_row(int c) noexcept PM_NONBLOCKING {
+  void refresh_contact_row(int c) noexcept BDSM_NONBLOCKING {
     const auto cu = static_cast<std::size_t>(c);
     store_contact_pair(c, c);
     for (const int d : live_set_.contacts)
@@ -3428,7 +3429,7 @@ class Cluster {
     cvalid_[cu] = static_cast<std::uint8_t>((cvalid_[cu] & kColumnSkipped) | kRowValid | kDiagValid);
   }
   /// Store the entries B(c, d) and B(d, c) up to date.
-  void store_contact_pair(int c, int d) noexcept PM_NONBLOCKING {
+  void store_contact_pair(int c, int d) noexcept BDSM_NONBLOCKING {
     const auto C = static_cast<std::size_t>(n_contacts_);
     const auto cu = static_cast<std::size_t>(c);
     const auto du = static_cast<std::size_t>(d);
@@ -3436,13 +3437,13 @@ class Cluster {
     if (d != c) Bc_[du * C + cu] = contact_b_eval(d, c);
   }
   /// Mark that some stored row lacks its entry with contact d (kColumnSkipped).
-  void skip_contact_column(int d) noexcept PM_NONBLOCKING {
+  void skip_contact_column(int d) noexcept BDSM_NONBLOCKING {
     std::uint8_t& v = cvalid_[static_cast<std::size_t>(d)];
     if ((v & kColumnSkipped) == 0) ++n_skipped_columns_;
     v = static_cast<std::uint8_t>(v | kColumnSkipped);
   }
   /// Store contact c's diagonal entry of B up to date (its row may stay stale).
-  void refresh_contact_diag(int c) noexcept PM_NONBLOCKING {
+  void refresh_contact_diag(int c) noexcept BDSM_NONBLOCKING {
     const auto cu = static_cast<std::size_t>(c);
     Bc_[cu * static_cast<std::size_t>(n_contacts_) + cu] = contact_b_eval(c, c);
     cvalid_[cu] = static_cast<std::uint8_t>(cvalid_[cu] | kDiagValid);
@@ -3520,7 +3521,7 @@ class Cluster {
 
   /// C_a v for a constraint row (its first term and count): sum_t coeff_t v[port_t], in term order.
   [[nodiscard]] double row_dot(int first, int count,
-                               std::span<const double> v) const noexcept PM_NONBLOCKING {
+                               std::span<const double> v) const noexcept BDSM_NONBLOCKING {
     double s = 0.0;
     for (int t = 0; t < count; ++t) {
       const Term& tm = terms_[static_cast<std::size_t>(first) + static_cast<std::size_t>(t)];
@@ -3531,7 +3532,7 @@ class Cluster {
 
   /// C_a Yc C_b^T for two constraint rows (first term and count each) [m/(N s)]: one fmadd per pair of
   /// terms, in term order.
-  [[nodiscard]] double row_y_row(int fa, int ca, int fb, int cb) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double row_y_row(int fa, int ca, int fb, int cb) const noexcept BDSM_NONBLOCKING {
     double s = 0.0;
     for (int i = 0; i < ca; ++i) {
       const Term& ti = terms_[static_cast<std::size_t>(fa) + static_cast<std::size_t>(i)];
@@ -3546,7 +3547,7 @@ class Cluster {
   /// The junction factor (ADR-0001 4): g per spring-damper, A = C_L Yc C_L^T + S (S_jj = 1/g on a
   /// spring-damper's diagonal), factored in place (Cholesky, A_). invalid_argument for a redundant rigid
   /// set: A is then singular. O(J^2 terms^2 + J^3).
-  Status factor_junctions() noexcept PM_NONBLOCKING {
+  Status factor_junctions() noexcept BDSM_NONBLOCKING {
     const int J = n_junctions_;
     // 1. g = k T / 4 + c / 2 per spring-damper (0 for a rigid join).
     for (int j = 0; j < J; ++j) {
@@ -3572,7 +3573,7 @@ class Cluster {
   /// Every contact matrix from the current junction factor: W and K (build_contact_wk), then the whole
   /// Schur complement B = C_C Yc C_C^T - W K (Bc_), every row and diagonal valid. prepare(), refresh_hosts()
   /// and refresh_contact_blocks() call it; O(C^2 terms^2 + C^2 J).
-  void build_contact_matrices() noexcept PM_NONBLOCKING {
+  void build_contact_matrices() noexcept BDSM_NONBLOCKING {
     const int J = n_junctions_;
     const int C = n_contacts_;
     build_contact_wk();
@@ -3638,7 +3639,7 @@ class Cluster {
   /// Whether what contact c does in this sample stays with its hammer and its strings: it is one of a
   /// hammer's (solo_), and each of its strings hangs on no host here, or has G = 0 at the contact's port. B
   /// then has a zero at c and every contact of another hammer.
-  [[nodiscard]] bool stays_put(int c) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool stays_put(int c) const noexcept BDSM_NONBLOCKING {
     if (solo_[static_cast<std::size_t>(c)] < 0) return false;
     const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
     for (int i = 0; i < cs.count; ++i) {
@@ -3654,14 +3655,14 @@ class Cluster {
   /// solo_all_: whether every contact stays with its hammer, those outside the live set too, so that the
   /// answer does not depend on who is in it. A string's G changes at a commit only: prepare(), every update
   /// of the hosts and the refreshes ask again. O(contacts x terms).
-  void judge_solos() noexcept PM_NONBLOCKING {
+  void judge_solos() noexcept BDSM_NONBLOCKING {
     solo_all_ = true;
     for (int c = 0; c < n_contacts_ && solo_all_; ++c) solo_all_ = stays_put(c);
   }
 
   /// W = C_C Yc C_L^T (C x J); K = A^-1 C_L Yc C_C^T (J x C, stored row-major as C x J transposed):
   /// O(C J) entries, each O(terms^2), and one solve with the junction factor per contact.
-  void build_contact_wk() noexcept PM_NONBLOCKING {
+  void build_contact_wk() noexcept BDSM_NONBLOCKING {
     const int J = n_junctions_;
     const int C = n_contacts_;
     for (int c = 0; c < C; ++c) {
@@ -3680,26 +3681,26 @@ class Cluster {
   }
 
   // =========================================================================================================
-  // Per sample: the step's phases (PM_NONBLOCKING)
+  // Per sample: the step's phases (BDSM_NONBLOCKING)
   // =========================================================================================================
 
   // -- Helpers: a column update, the dashpot views, a string's terms ----------------------------------------
 
   /// One column of a host block's matrix-vector products: d[i] += a[i] r for every row i.
-  /// Restrict-qualified so the rows vectorize. Each statement is one multiply-add, pm::fmadd (pm/fp.hpp):
+  /// Restrict-qualified so the rows vectorize. Each statement is one multiply-add, bdsm::fmadd (bdsm/fp.hpp):
   /// rounded once where the target has fast FMA (arm64, or x86-64 built for FMA), as a rounded product and
   /// then a rounded sum where it does not, on every compiler. The vector and the scalar forms of a
   /// statement round alike, so a row's result does not depend on which rows the compiler vectorizes
   /// ("the host elimination adds each row's terms in the documented order and rounding").
-  static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a,
-                            double r) noexcept PM_NONBLOCKING {
+  static void column_update(int n, double* BDSM_RESTRICT d, const double* BDSM_RESTRICT a,
+                            double r) noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < n; ++i) d[i] = fmadd(a[i], r, d[i]);
   }
 
   /// String s's dashpot as the step sees it (StringSlot::dash_port and the DashSlot), and its run's count
   /// of strings whose step runs their dashpot. Not per sample: prepare() (build_runs) and each commit of
   /// the string (commit_staged) call it.
-  void sync_dashpot(int s) noexcept PM_NONBLOCKING {
+  void sync_dashpot(int s) noexcept BDSM_NONBLOCKING {
     StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     const int d = ss.s->dashpot_engaged() ? ss.s->dash_->port : -1;
     if (ss.run >= 0 && (d >= 0) != (ss.dash_port >= 0))
@@ -3715,7 +3716,7 @@ class Cluster {
   /// string's commits and prepare(), as do the string's admittance entries (string_y reads the DashSlot)
   /// and its reaction's G' row (substep_dash_commit). The fast cluster forms no string runs
   /// (substep_prepare), whose kernels would read the string's record.
-  void sync_dashpot_record(int s, CBDashpot& rec) noexcept PM_NONBLOCKING {
+  void sync_dashpot_record(int s, CBDashpot& rec) noexcept BDSM_NONBLOCKING {
     StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     const int d = rec.port >= 0 && rec.c > 0.0 ? rec.port : -1;
     ss.dash_port = d;
@@ -3723,7 +3724,7 @@ class Cluster {
   }
 
   /// A string's free reaction loads its host row: R0H += w R0, in string order.
-  void add_free_reaction(const StringSlot& ss) noexcept PM_NONBLOCKING {
+  void add_free_reaction(const StringSlot& ss) noexcept BDSM_NONBLOCKING {
     if (ss.hidx >= 0)
       R0H_[static_cast<std::size_t>(ss.hidx)] =
           fmadd(ss.w, ss.bd->R0, R0H_[static_cast<std::size_t>(ss.hidx)]);
@@ -3733,7 +3734,7 @@ class Cluster {
   /// plain stores: written as a loop of n stores it compiled to a call of memset per string, about 1 us
   /// per sample on the piano's 468 strings. The slots from n on are never read (each row has
   /// kMaxBankPorts >= 4 slots; a string's efforts are read for its interior ports only).
-  static void clear_interior(double* e, int n) noexcept PM_NONBLOCKING {
+  static void clear_interior(double* e, int n) noexcept BDSM_NONBLOCKING {
     static_assert(kMaxBankPorts >= 4, "rows of at least four slots");
     e[0] = 0.0;
     e[1] = 0.0;
@@ -3743,14 +3744,14 @@ class Cluster {
   }
 
   /// String s's boundary velocity change this step, delta = w delta_ of its host row [m/s] (0 unattached).
-  double string_delta(const StringSlot& ss) const noexcept PM_NONBLOCKING {
+  double string_delta(const StringSlot& ss) const noexcept BDSM_NONBLOCKING {
     return ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
   }
   /// String s's engaged dashpot's effort into its interior efforts, before its reaction (the eliminated
   /// port: G' is 0 there, so the reaction takes it through Z', R0' and G' alone). It reads the string's
   /// own terms, the solver efforts and delta, which no other string's apply changes, so a run computes it
   /// for all its strings first (run_apply). Nothing while dash_port is -1.
-  void dashpot_effort(int s, const StringSlot& ss, double delta) noexcept PM_NONBLOCKING {
+  void dashpot_effort(int s, const StringSlot& ss, double delta) noexcept BDSM_NONBLOCKING {
     const int d = ss.dash_port;
     if (d < 0) return;
     const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
@@ -3763,7 +3764,7 @@ class Cluster {
   /// boundary velocity (vb0). Returns the change delta. With Dash (a string that may have an engaged
   /// dashpot), the dashpot's effort first.
   template <bool Dash = true>
-  double string_reaction_step(int s) noexcept PM_NONBLOCKING {
+  double string_reaction_step(int s) noexcept BDSM_NONBLOCKING {
     StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     const double delta = string_delta(ss);
     double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
@@ -3787,15 +3788,15 @@ class Cluster {
   /// dash_port, run_apply), and its reaction is computed right before its modes move: the per-bank path's
   /// order.
   template <bool Audit>
-  void run_free(const RunSlot& r) noexcept PM_NONBLOCKING {
+  void run_free(const RunSlot& r) noexcept BDSM_NONBLOCKING {
     // Without a pending string effort every interior row of str_ext_ is zero: pass none.
     const double* ext =
         string_ext_pending_ ? &str_ext_[static_cast<std::size_t>(r.first_string) * kMaxBankPorts] : nullptr;
     const StringSlot* const slots = &strings_[static_cast<std::size_t>(r.first_string)];
-    auto done = [this, slots](int i, const CBBoundary&) noexcept PM_NONBLOCKING {
+    auto done = [this, slots](int i, const CBBoundary&) noexcept BDSM_NONBLOCKING {
       add_free_reaction(slots[i]);
     };
-    auto dash_of = [slots](int i) noexcept PM_NONBLOCKING { return slots[i].dash_port; };
+    auto dash_of = [slots](int i) noexcept BDSM_NONBLOCKING { return slots[i].dash_port; };
     if (r.engaged > 0)
       run_free_with<Audit, true>(r, ext, done, dash_of);
     else
@@ -3805,7 +3806,7 @@ class Cluster {
   /// interior port, so no dashpot); Dash: some string of the run runs its dashpot.
   template <bool Audit, bool Dash, class Done, class DashOf>
   void run_free_with(const RunSlot& r, const double* ext, Done& done,
-                     DashOf& dash_of) noexcept PM_NONBLOCKING {
+                     DashOf& dash_of) noexcept BDSM_NONBLOCKING {
     constexpr auto stride = static_cast<std::size_t>(kMaxBankPorts);
     switch (r.ports) {
       case 1:
@@ -3830,7 +3831,7 @@ class Cluster {
   /// string's reaction (string_reaction_step) right before its modes move. The boundaries are advanced
   /// after the banks' apply (apply_phase), as on the per-bank path.
   template <bool Audit>
-  void run_apply(const RunSlot& r) noexcept PM_NONBLOCKING {
+  void run_apply(const RunSlot& r) noexcept BDSM_NONBLOCKING {
     const int s0 = r.first_string;
     // The engaged dashpots' efforts of the whole run first (dashpot_effort says why that is the
     // same), so that each string's kernel starts on efforts at hand instead of waiting on them.
@@ -3840,11 +3841,11 @@ class Cluster {
         if (ss.dash_port >= 0) dashpot_effort(s, ss, string_delta(ss));
       }
     run_apply_with<Audit>(
-        r, [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step<false>(s0 + i); });
+        r, [this, s0](int i) noexcept BDSM_NONBLOCKING { return string_reaction_step<false>(s0 + i); });
   }
   /// run_apply's dispatch on the run's port count, 1 to 4.
   template <bool Audit, class Delta>
-  void run_apply_with(const RunSlot& r, Delta&& delta_of) noexcept PM_NONBLOCKING {
+  void run_apply_with(const RunSlot& r, Delta&& delta_of) noexcept BDSM_NONBLOCKING {
     const double* eff = &str_eff_[static_cast<std::size_t>(r.first_string) * kMaxBankPorts];
     constexpr auto stride = static_cast<std::size_t>(kMaxBankPorts);
     switch (r.ports) {
@@ -3870,7 +3871,7 @@ class Cluster {
   /// by substep_begin), each string's free reaction added to its host row as soon as it is known
   /// (R0H_, in string order on every path); then each solver port's start-of-step flow (f_start_).
   template <bool Audit>
-  void free_phase() noexcept PM_NONBLOCKING {
+  void free_phase() noexcept BDSM_NONBLOCKING {
     // 1. The banks' free passes, their known efforts folded in (not a resting hammer's outside the live set:
     //    the pass would write again what its rows hold).
     for (const int b : lists_.banks) banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[bank_row(b)]);
@@ -3910,12 +3911,12 @@ class Cluster {
   /// its flow, bit for bit, unless its part was changed between the steps; the ports of the loops read their
   /// parts, and a part outside the live set was not changed (ADR-0003 4.4, "The start flows reused").
   /// f_end_ holds nothing until the apply writes it.
-  void start_flows() noexcept PM_NONBLOCKING {
+  void start_flows() noexcept BDSM_NONBLOCKING {
     std::swap(f_start_, f_end_);
     for (const int p : lists_.ports) f_start_[static_cast<std::size_t>(p)] = start_flow(p);
   }
   /// Solver port p's start-of-step flow, from its part.
-  [[nodiscard]] double start_flow(int p) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double start_flow(int p) const noexcept BDSM_NONBLOCKING {
     const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
     return ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_now(ps.port)
                         : strings_[static_cast<std::size_t>(ps.owner)].s->flow_now(ps.port);
@@ -3925,7 +3926,7 @@ class Cluster {
   /// rhs_h_ = flow_free - flow_now and delta0_ = rhs - MY (Z_H rhs + R0H), the rows' velocity change with
   /// no solver effort; then the free solver-port flows phi_ (e_S = 0). O(rows x loaded rows) per host
   /// block, plus the solver ports.
-  void host_free_phase() noexcept PM_NONBLOCKING {
+  void host_free_phase() noexcept BDSM_NONBLOCKING {
     // 1. The rows' free velocity change. R0H, the strings' free reactions on their host rows, was summed
     //    in string order by free_phase.
     for (int h = 0; h < n_hosts_; ++h) {
@@ -3965,7 +3966,7 @@ class Cluster {
   /// Solver port p's free end flow phi, after the host elimination: flow_now + delta0 at a bank port on a
   /// host row, flow_free at another bank port, ftilde - G w delta0 at an attached string's port (ftilde
   /// unattached).
-  [[nodiscard]] double free_flow(int p) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double free_flow(int p) const noexcept BDSM_NONBLOCKING {
     const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
     if (ps.kind == 0) {
       const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(ps.owner)];
@@ -3983,7 +3984,7 @@ class Cluster {
   /// solver-port efforts e_S = -C_L^T lambda - C_C^T F. Reads phi_ and f_start_; writes frel_, lambda_,
   /// F_, the contacts' telemetry and e_S_. O(J^2 + C J + terms) when no contact can close; with one, the
   /// contact solve's iterations.
-  void solve_phase() noexcept PM_NONBLOCKING {
+  void solve_phase() noexcept BDSM_NONBLOCKING {
     const int J = n_junctions_;
     // 1. Linear junctions with contact forces zero: A lambda0 = C phi - r, r = -(k x / g + frel) for a
     //    spring-damper and 0 for a rigid join (frel_ = C f_start, kept for the junctions' update).
@@ -4112,14 +4113,14 @@ class Cluster {
   /// diagonal, and neither's column was left out of a row), else evaluated on demand
   /// (refresh_solver_blocks): the same number either way. With no stale row (n_stale_rows_ 0) and none left
   /// out (n_skipped_columns_ 0) every stored entry is read directly, inline: the solver's loops ask for it.
-  [[nodiscard]] PM_ALWAYS_INLINE double contact_b(int c, int d) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] BDSM_ALWAYS_INLINE double contact_b(int c, int d) const noexcept BDSM_NONBLOCKING {
     if ((n_stale_rows_ | n_skipped_columns_) == 0) [[likely]]
       return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
                  static_cast<std::size_t>(d)];
     return contact_b_checked(c, d);
   }
   /// contact_b with some row stale or some entry left out.
-  [[nodiscard]] PM_NOINLINE double contact_b_checked(int c, int d) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] BDSM_NOINLINE double contact_b_checked(int c, int d) const noexcept BDSM_NONBLOCKING {
     const unsigned vc = cvalid_[static_cast<std::size_t>(c)];
     const unsigned vd = cvalid_[static_cast<std::size_t>(d)];
     const bool stored = c == d ? (vc & (unsigned{kRowValid} | kDiagValid)) != 0
@@ -4131,7 +4132,7 @@ class Cluster {
 
   /// Free compression increment of contact c with every other contact's force in F held:
   /// dd_free_c - (T/2) sum_{d != c} B_cd F_d [m].
-  [[nodiscard]] double contact_increment(int c, std::span<const double> F) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double contact_increment(int c, std::span<const double> F) const noexcept BDSM_NONBLOCKING {
     double ddf = ddf_[static_cast<std::size_t>(c)];
     // A zero force adds nothing (up to the sign of a zero sum), and its entry is not read: the
     // contacts that cannot close cost nothing here, and those outside the live set are not looked at.
@@ -4143,7 +4144,7 @@ class Cluster {
   }
 
   /// max_iter, or the testing aid's smaller cap (set_scalar_iteration_limit).
-  [[nodiscard]] int iteration_cap(int max_iter) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int iteration_cap(int max_iter) const noexcept BDSM_NONBLOCKING {
     return scalar_iteration_limit_ > 0 && scalar_iteration_limit_ < max_iter ? scalar_iteration_limit_
                                                                              : max_iter;
   }
@@ -4153,7 +4154,7 @@ class Cluster {
   /// step's outcome replaces it). A missed solve writes where it stopped into *resume, when
   /// given. Returns whether the solve converged.
   bool contact_update(int c, int max_iter = kScalarIterations,
-                      ContactResume* resume = nullptr) noexcept PM_NONBLOCKING {
+                      ContactResume* resume = nullptr) noexcept BDSM_NONBLOCKING {
     ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
     const double ddf = contact_increment(c, F_);
     double& F = F_[static_cast<std::size_t>(c)];
@@ -4174,7 +4175,7 @@ class Cluster {
 
   /// Continue contact c's missed scalar solve from where it stopped (`from`; the other
   /// forces unchanged since) for at most max_iter more iterations.
-  void contact_resume(int c, const ContactResume& from, int max_iter) noexcept PM_NONBLOCKING {
+  void contact_resume(int c, const ContactResume& from, int max_iter) noexcept BDSM_NONBLOCKING {
     ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
     const ContactSolve sol =
         solve_contact_resume(cs.law, cs.d, contact_increment(c, F_), 0.5 * T_ * contact_b(c, c), T_, from,
@@ -4196,7 +4197,7 @@ class Cluster {
   /// 1e-11 m of x = 0 at the end of the step, where Newton steps leave the bracket and the iterates bisect
   /// toward a root that lies within rounding of the passive bracket end. Leaves the outcome in
   /// state.converged. A converged first solve costs nothing more.
-  void contact_update_retried(int c) noexcept PM_NONBLOCKING {
+  void contact_update_retried(int c) noexcept BDSM_NONBLOCKING {
     ContactResume where;
     if (contact_update(c, kScalarIterations, &where)) return;
     contact_resume(c, where, kRetryIterations);
@@ -4229,7 +4230,7 @@ class Cluster {
   /// if it had not (a force of 1e-17 N that the LU's rounding left beside two of 3.8 N: they overshot by 1.3%
   /// and the line search used up the evaluations).
   JointResidual joint_residual(std::span<const double> F, std::span<double> G,
-                               std::span<double> dphi) const noexcept PM_NONBLOCKING {
+                               std::span<double> dphi) const noexcept BDSM_NONBLOCKING {
     JointResidual jr;
     for (const int c : lists_.contacts) {
       const auto cu = static_cast<std::size_t>(c);
@@ -4284,7 +4285,7 @@ class Cluster {
   /// dphi, as in the loops over every contact. (The forces of a hammer solved by itself reach nobody else's
   /// strings; solve_contacts asks for all of them together at the end.)
   JointResidual joint_residual_at(std::span<const double> F, std::span<double> G,
-                                  std::span<double> dphi) noexcept PM_NONBLOCKING {
+                                  std::span<double> dphi) noexcept BDSM_NONBLOCKING {
     if (n_idle_keys_ > 0 && !solo_solve_) live_admit_forces(F);
     return joint_residual(F, G, dphi);
   }
@@ -4297,7 +4298,7 @@ class Cluster {
   /// boundary would otherwise leave and rejoin the set from one evaluation to the next. Live
   /// indices go to cidx_, the step to cstep_. Returns the number of live contacts, or -1 if
   /// the step is not finite.
-  int joint_step() noexcept PM_NONBLOCKING {
+  int joint_step() noexcept BDSM_NONBLOCKING {
     // 1. The live set: F > 0, or a residual that asks for force (G < 0: Phi > F, or a clamped contact's
     //    extension), or live at an earlier evaluation of this step (clive_).
     int m = 0;
@@ -4335,7 +4336,7 @@ class Cluster {
   /// One more Newton step from forces that met the joint tolerance, from that evaluated
   /// point (cg_, cdphi_ at F_), as the scalar solve's last step does, so the residual left
   /// in the energy balance is second order. None if the step is not finite.
-  void joint_polish() noexcept PM_NONBLOCKING {
+  void joint_polish() noexcept BDSM_NONBLOCKING {
     // The step, projected onto F >= 0 as every Newton step is.
     const int m = joint_step();
     for (int i = 0; i < m; ++i) {
@@ -4359,7 +4360,7 @@ class Cluster {
   /// F = Phi = 0, so does no work), and failed if the scalar solve claims a root that the joint residual
   /// does not confirm. Failed also when the evaluations run out or a Newton step is not finite: the forces
   /// are then not passive, and the caller replaces them (contact_fallback).
-  JointOutcome joint_newton(JointResidual jr) noexcept PM_NONBLOCKING {
+  JointOutcome joint_newton(JointResidual jr) noexcept BDSM_NONBLOCKING {
     int evals = 0;
     for (;;) {
       // 1. Met: polish once (as the scalar solve's last step), converged.
@@ -4464,7 +4465,7 @@ class Cluster {
   /// bound of the audit's step scale: the contacts' stored energy before (v_start) and after,
   /// and the gross work at the bank ports whose effort is the solver's alone
   /// (gross_lower_bound). -inf if anything is not finite.
-  [[nodiscard]] double passivity_margin(double v_start) noexcept PM_NONBLOCKING {
+  [[nodiscard]] double passivity_margin(double v_start) noexcept BDSM_NONBLOCKING {
     const int C = n_contacts_;
     const double h = 0.5 * T_;
     double w_min = 0.0;
@@ -4498,7 +4499,7 @@ class Cluster {
   /// the forces in F_: the solver efforts e = -C_L^T lambda - C_C^T F, lambda = lambda0 - K F,
   /// summed at each bank port that is not a host port (whose effort is the solver's alone),
   /// times max(|f_now|, |f_free|) there.
-  [[nodiscard]] double gross_lower_bound() noexcept PM_NONBLOCKING {
+  [[nodiscard]] double gross_lower_bound() noexcept BDSM_NONBLOCKING {
     const int P = n_ports_;
     const int J = n_junctions_;
     const int C = n_contacts_;
@@ -4541,7 +4542,7 @@ class Cluster {
 
   /// The scaled freeze matrix M = S (T/2)(B + E) S over the n free contacts in cidx_, into
   /// fz_M_ (leading dimension n): a unit diagonal plus each row's regularization fz_reg_.
-  void freeze_matrix(int n) noexcept PM_NONBLOCKING {
+  void freeze_matrix(int n) noexcept BDSM_NONBLOCKING {
     const double h = 0.5 * T_;
     const auto nu = static_cast<std::size_t>(n);
     for (std::size_t i = 0; i < nu; ++i) {
@@ -4564,7 +4565,7 @@ class Cluster {
   /// rounding). If the matrix does not factor, every reg goes up by 1e3, at most 3 times.
   /// Returns the number n of free contacts, or -1 if it never factors (B not positive
   /// semidefinite even to 1e-3 of its scaled diagonal: only from non-finite state).
-  int freeze_setup() noexcept PM_NONBLOCKING {
+  int freeze_setup() noexcept BDSM_NONBLOCKING {
     const int C = n_contacts_;
     const double h = 0.5 * T_;
     int n = 0;
@@ -4611,7 +4612,7 @@ class Cluster {
   /// freeze); without, forces keep any sign (the glue). A step that is not finite is not
   /// taken.
   void freeze_refine(int n, int m, const int* idx, std::span<const double> rhs,
-                     bool project) noexcept PM_NONBLOCKING {
+                     bool project) noexcept BDSM_NONBLOCKING {
     const auto nu = static_cast<std::size_t>(n);
     const auto mu = static_cast<std::size_t>(m);
     for (int it = 0; it < kFreezeRefinements; ++it) {
@@ -4646,7 +4647,7 @@ class Cluster {
   }
 
   /// Every rigid row (freeze_setup) keeps its law: a scalar solve with the others' forces.
-  void freeze_rigid_rows() noexcept PM_NONBLOCKING {
+  void freeze_rigid_rows() noexcept BDSM_NONBLOCKING {
     for (int c = 0; c < n_contacts_; ++c)
       if (fz_rigid_[static_cast<std::size_t>(c)] != 0) contact_update(c);
   }
@@ -4657,7 +4658,7 @@ class Cluster {
   /// unspecified, if the LCP fails: the pivot budget runs out, a basis repeats (a cycle that
   /// only rounding makes), or a basic block does not factor. Leaves lcp_least_index's result
   /// (the pivots, or the reason it failed) in `pivots`.
-  bool freeze_lcp(int n, int& pivots) noexcept PM_NONBLOCKING {
+  bool freeze_lcp(int n, int& pivots) noexcept BDSM_NONBLOCKING {
     const auto nu = static_cast<std::size_t>(n);
     // The pivot budget: 2 n^2 + 8, or the testing aid's (set_freeze_pivot_limit). L of the basic block
     // lands in cjac_, its indices in cpiv_.
@@ -4683,7 +4684,7 @@ class Cluster {
   /// on the free contacts, so every dd is about 0 and every contact's work about 0 whatever
   /// the sign of F (a glued contact may pull), refined without projection; the rigid rows
   /// keep their laws.
-  void freeze_glue(int n) noexcept PM_NONBLOCKING {
+  void freeze_glue(int n) noexcept BDSM_NONBLOCKING {
     const auto nu = static_cast<std::size_t>(n);
     for (int c = 0; c < n_contacts_; ++c) F_[static_cast<std::size_t>(c)] = 0.0;
     for (std::size_t i = 0; i < nu * nu; ++i) cjac_[i] = fz_M_[i];
@@ -4707,7 +4708,7 @@ class Cluster {
   }
 
   /// Keep the forces in F_ as the best candidate so far if their margin beats `best`.
-  void fallback_keep(double margin, double& best) noexcept PM_NONBLOCKING {
+  void fallback_keep(double margin, double& best) noexcept BDSM_NONBLOCKING {
     if (!(margin > best)) return;
     best = margin;
     for (int c = 0; c < n_contacts_; ++c)
@@ -4718,7 +4719,7 @@ class Cluster {
   /// Gauss-Seidel sweeps met the joint tolerance after all (the step converged). Every contact takes part, so
   /// every key joins the solve first (live_join_all): the predicted works and the freeze are over all of
   /// them.
-  bool contact_fallback() noexcept PM_NONBLOCKING {
+  bool contact_fallback() noexcept BDSM_NONBLOCKING {
     const int C = n_contacts_;
     live_join_all();
     double v_start = 0.0;  // the contacts' stored energy before the step
@@ -4779,7 +4780,7 @@ class Cluster {
   /// force, or, once one solve has failed, a candidate for all contacts chosen by its predicted work
   /// (contact_fallback), passive within the check when one passes it. Test: test_local_touch.cpp's "each
   /// hammer is solved by itself".
-  bool solve_coupled_contacts() noexcept PM_NONBLOCKING {
+  bool solve_coupled_contacts() noexcept BDSM_NONBLOCKING {
     const std::span<const int> all = lists_.contacts;
     for (const int c : all) clive_[static_cast<std::size_t>(c)] = 0;
     JointOutcome worst = JointOutcome::converged;
@@ -4812,7 +4813,7 @@ class Cluster {
   /// get a scalar solve with the other forces held (retried), whose bracket, root-side test
   /// and log-x variable put them in the right region; F-space joint Newton would crawl
   /// there. Then the joint Newton, judged on the joint residual.
-  JointOutcome solve_together() noexcept PM_NONBLOCKING {
+  JointOutcome solve_together() noexcept BDSM_NONBLOCKING {
     // 1. The gate: at the warm start, a scalar solve (retried) for each contact whose residual is above
     //    kContactWarmTol of its force or Phi (onset, release, a clamp).
     JointResidual jr = joint_residual_at(F_, cg_, cdphi_);
@@ -4840,7 +4841,7 @@ class Cluster {
   /// once in newton_failures. Last, each contact's telemetry from the final forces. Nothing but the setup
   /// runs unless a contact can close. Every loop is over the live set: a contact outside it cannot close, its
   /// force is +0 and its telemetry stays as live_leave and the idle tail keep it (cluster_live.hpp).
-  void solve_contacts() noexcept PM_NONBLOCKING {
+  void solve_contacts() noexcept BDSM_NONBLOCKING {
     const int C = n_contacts_;
     const int J = n_junctions_;
     if (C == 0) return;
@@ -4922,7 +4923,7 @@ class Cluster {
   /// The host deltas of the solved efforts (the overview's step 7): ge = e_S at a host-row bank port and
   /// -w G e_S at an attached string's port, then delta = delta0 + M Y_H ge per host block (apply_phase;
   /// the sub-stepped path reads them after each host solve, substep_passes).
-  void host_deltas() noexcept PM_NONBLOCKING {
+  void host_deltas() noexcept BDSM_NONBLOCKING {
     // 1. The solver efforts that reach each host row (none from a port outside the live set: its e_S is +0).
     for (int g = 0; g < n_hport_; ++g) ge_[static_cast<std::size_t>(g)] = 0.0;
     for (const int p : lists_.ports) {
@@ -4964,7 +4965,7 @@ class Cluster {
   /// part uses, then e_S added at its port in port order (several solver ports may share a slot), so that a
   /// row's board effort, onto which the strings' reactions are chained next, starts from the scattered e_S. A
   /// bank or a port outside the live set keeps its +0.
-  void scatter_efforts() noexcept PM_NONBLOCKING {
+  void scatter_efforts() noexcept BDSM_NONBLOCKING {
     for (const int b : lists_.banks) {
       double* e = &bank_eff_[bank_row(b)];
       for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
@@ -4982,14 +4983,14 @@ class Cluster {
     }
   }
   /// Solver port p's actual end-of-step flow, from its part (a string port's with its advanced v_b).
-  [[nodiscard]] double end_flow(int p) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double end_flow(int p) const noexcept BDSM_NONBLOCKING {
     const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
     return ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port)
                         : strings_[static_cast<std::size_t>(ps.owner)].s->flow_end(ps.port);
   }
   /// The known efforts are spent: their rows cleared for the next step (apply_phase's step 10; the job path's
   /// X6). A bank outside the live set has none: an effort brings its key back at the step's start.
-  void clear_known_efforts() noexcept PM_NONBLOCKING {
+  void clear_known_efforts() noexcept BDSM_NONBLOCKING {
     for (const int b : lists_.banks) {
       double* e = &bank_ext_[bank_row(b)];
       for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
@@ -5016,7 +5017,7 @@ class Cluster {
   /// job path's audited fold, the P3 plan's F5): the sums are chains, and their order is the audit's
   /// (ADR-0003 2.2). Per sample, audited steps only; O(interior ports).
   void boundary_audit(int s, double& dissipated, double& damper, double& gross,
-                      double& ext_work) const noexcept PM_NONBLOCKING {
+                      double& ext_work) const noexcept BDSM_NONBLOCKING {
     const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     const double vb1 = ss.bd->v_b;  // v_b+, as the advance assigned it
     if (ss.dash_port >= 0) {        // the dashpot's T c fbar_d^2, its end flow with psi_d v_b+
@@ -5038,7 +5039,7 @@ class Cluster {
   /// solver-port end flows, the junctions' extensions and the contacts' compressions, which advance with
   /// the actual flows; the known efforts cleared; and, with Audit, the step's audit (ClusterAudit).
   template <bool Audit>
-  void apply_phase() noexcept PM_NONBLOCKING {
+  void apply_phase() noexcept BDSM_NONBLOCKING {
     // 1. Host deltas with the solved efforts (already formed by substep_passes after its last solve).
     if (!deltas_fresh_) host_deltas();
     deltas_fresh_ = false;
@@ -5491,7 +5492,7 @@ class Cluster {
 
   /// A job's driver for one value of Audit and the bound hooks (cluster_job.hpp): the sample's stage
   /// `stage`, returning the next phase kind or rt::kSampleEnd, as rt::DriverStepFn does.
-  using JobDriveFn = int (*)(Cluster& c, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+  using JobDriveFn = int (*)(Cluster& c, int sample, int stage, int participant) noexcept BDSM_NONBLOCKING;
   /// Where a job's driver is in its sample: the serial work its next stage starts with (cluster_job.hpp's
   /// table). The phases a sample opens depend on the plan (no unit, nothing split, no row in the strings
   /// form, fewer than two groups), on the job's Audit and on the groups' passes, so each stage leaves the
@@ -5524,7 +5525,7 @@ class Cluster {
   void* job_hooks_ = nullptr;               ///< the bound hooks (bind_executor), or null
   /// The bound hooks' trailing output unit (TrailingJobHooks), as the driver above: a member per Audit.
   /// job_trail_ runs a sample's trail, job_after_ the job's after_job; null when the hooks have none.
-  using JobTrailFn = void (*)(void* hooks, int n) noexcept PM_NONBLOCKING;
+  using JobTrailFn = void (*)(void* hooks, int n) noexcept BDSM_NONBLOCKING;
   JobTrailFn job_trail_ = nullptr;          ///< trail<false>, set by binding
   JobTrailFn job_trail_audited_ = nullptr;  ///< trail<true>
   JobTrailFn job_after_ = nullptr;          ///< after_job<false>
@@ -5556,7 +5557,7 @@ class Cluster {
 
   /// A string slot's Z for its host row: the string's own, or a sub-stepped string's Z^(K) from its
   /// host-rate record (build_hosts, row_impedance).
-  [[nodiscard]] double slot_z(const StringSlot& ss) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double slot_z(const StringSlot& ss) const noexcept BDSM_NONBLOCKING {
     return ss.sub >= 0 ? ss.sbd->Z : ss.s->Z();
   }
   /// init(): the groups this cluster holds and their fast clusters (owner_) take configuration calls
@@ -5611,159 +5612,162 @@ class Cluster {
   // do and the fast cluster's view (prepare() and each commit), the active path's tables (at the first
   // run after either), and the string's stored energy (a commit's parametric work).
   /// Group string k's dashpot tables that do not depend on c (prepare()).
-  void substep_dash_constants(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING;
+  void substep_dash_constants(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING;
   /// Group string k's dashpot as the step now takes it (prepare() and each commit): the committed record,
   /// the fast cluster's view, the c-dependent tables, x_r and Z^(K) into the slow record.
-  void substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING;
+  void substep_dash_commit(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING;
   /// Group string k's active-path tables (prepare(), and the first run after a commit).
-  void substep_response(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING;
+  void substep_response(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING;
   /// Group string k's part of substep_energy: a commit's parametric work.
-  [[nodiscard]] double substep_string_energy(const SubstepGroup<T>& g, int k) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] double substep_string_energy(const SubstepGroup<T>& g, int k) const noexcept BDSM_NONBLOCKING;
   // A group string's tables from the string's constants (prepare(), and a commit that retuned it), the
   // predicate's constants of the group's contacts, whether a commit's hook changed the constants the
   // tables were built from, and the rebuild then.
   /// Group string k's tables from its fast string's constants, in double (ADR-0002 6.6).
-  void substep_tables(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING;
+  void substep_tables(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING;
   /// The "can close" predicate's constants per string term of each contact of group g.
-  void substep_bounds(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_bounds(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// Whether group string k's constants differ from those its tables were built from (a retune).
-  [[nodiscard]] bool substep_retuned(const SubstepGroup<T>& g, int k) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool substep_retuned(const SubstepGroup<T>& g, int k) const noexcept BDSM_NONBLOCKING;
   /// A retuned group string's tables rebuilt as prepare() builds them; unstable if refused.
-  Status substep_retune(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING;
+  Status substep_retune(SubstepGroup<T>& g, int k) noexcept BDSM_NONBLOCKING;
   /// sync_boundaries(): group string k's fast side follows its record's change of v_b.
-  void substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept PM_NONBLOCKING;
+  void substep_carry(SubstepGroup<T>& g, int k, double dvb) noexcept BDSM_NONBLOCKING;
   /// A held group at rest (rest()).
-  void substep_rest(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_rest(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   // The step's start: a state set directly on a fast bank (its edit count), and the known efforts for the
   // group (the host's on its strings, the fast cluster's own), which a run loads into each sub-step.
   /// A fast bank changed through its setters since the group last looked: its state taken now.
-  void substep_look(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_look(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// The known efforts for group g this host step, taken out of the rows into the group's.
-  void substep_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_efforts(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// The group's known efforts into its fast cluster's rows for its next sub-step.
-  void substep_load_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_load_efforts(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// H_s at the host node of each group string, plus the rigid bodies and the contacts' potentials.
   [[nodiscard]] double substep_energy(const SubstepGroup<T>& g) const noexcept;
   // The step's phases, each with one group's body (and one pass's parts) as functions of their own: a
   // group's body writes that group alone. step() runs the groups in order; a job runs them as units.
   /// Phase 3: each group's relation for this step, idle or from a run at the predicted flow.
   template <bool Audit>
-  void substep_begin() noexcept PM_NONBLOCKING;
+  void substep_begin() noexcept BDSM_NONBLOCKING;
   /// Phase 3 for one group.
   template <bool Audit>
-  void substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_begin_group(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// Phase 7: the passes, at most P_max host solves (plus one per group found closable late).
   template <bool Audit>
-  void substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  void substep_passes(std::uint64_t failures0) noexcept BDSM_NONBLOCKING;
   /// One pass's decision for one group at the latest solve's flows v: whether it must run from them.
   [[nodiscard]] bool substep_judge(SubstepGroup<T>& g, const double* v,
-                                   bool last_solve) noexcept PM_NONBLOCKING;
+                                   bool last_solve) noexcept BDSM_NONBLOCKING;
   /// The host solved again after a pass's runs, from the failure count failures0.
-  void substep_resolve(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  void substep_resolve(std::uint64_t failures0) noexcept BDSM_NONBLOCKING;
   /// The end of the passes: the last solve's deltas stand, the counts of solves are kept.
-  void substep_passes_end(int solves) noexcept PM_NONBLOCKING;
+  void substep_passes_end(int solves) noexcept BDSM_NONBLOCKING;
   /// Phase 9: each group's commit onto its boundaries' solved step-mean flows; one failure per step.
   template <bool Audit>
-  void substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  void substep_commit(std::uint64_t failures0) noexcept BDSM_NONBLOCKING;
   /// Phase 9 for one group: its state committed, its audit terms and its failure into `books`.
   template <bool Audit>
-  void substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept PM_NONBLOCKING;
+  void substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept BDSM_NONBLOCKING;
   /// One group's books added to the step's audit, in group order (booked: its least contact work
   /// already holds a contact of the step).
-  void substep_book(const SubstepBooks& books, bool& booked) noexcept PM_NONBLOCKING;
+  void substep_book(const SubstepBooks& books, bool& booked) noexcept BDSM_NONBLOCKING;
   /// One run: the group's K sub-steps of its fast cluster at the held flows vrun (the jump first), from
   /// the step's snapshot; its R0^(K) into the slow records.
   template <bool Audit>
-  void substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM_NONBLOCKING;
+  void substep_run(SubstepGroup<T>& g, const double* vrun) noexcept BDSM_NONBLOCKING;
   /// An idle group's relation: R0^(K) from the collapsed map, every contact force zero.
-  void substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_idle_relation(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// A slow record's R0^(K) from a beta-flow change x, a mean effort term e and a held flow vref.
-  void substep_set_r0(SubstepString<T>& st, double x, double e, double vref) const noexcept PM_NONBLOCKING;
+  void substep_set_r0(SubstepString<T>& st, double x, double e, double vref) const noexcept BDSM_NONBLOCKING;
   /// Each group string's held flow at the current host solve, vhat = v_b + w delta / 2.
-  void substep_flows(const SubstepGroup<T>& g, double* v) const noexcept PM_NONBLOCKING;
+  void substep_flows(const SubstepGroup<T>& g, double* v) const noexcept BDSM_NONBLOCKING;
   /// The part of each contact's rate bound that holds whatever the held flow.
-  void substep_bound_base(SubstepGroup<T>& g) const noexcept PM_NONBLOCKING;
+  void substep_bound_base(SubstepGroup<T>& g) const noexcept BDSM_NONBLOCKING;
   /// The conservative "can close within the step" predicate at held flows v.
   [[nodiscard]] bool substep_can_close(const SubstepGroup<T>& g,
-                                       const double* v) const noexcept PM_NONBLOCKING;
+                                       const double* v) const noexcept BDSM_NONBLOCKING;
   /// Whether a run's superposed motion at flows v meets the joint tolerance in every sub-step; final_run:
   /// no rerun can follow (P_max runs, or the last host solve).
   [[nodiscard]] bool substep_accepted(const SubstepGroup<T>& g, const double* v,
-                                      bool final_run) const noexcept PM_NONBLOCKING;
+                                      bool final_run) const noexcept BDSM_NONBLOCKING;
   /// The fast state at the step's start, taken before the first run of the step.
-  void substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_snapshot(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// The fast state put back to the step's start before each rerun.
-  void substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void substep_restore(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// An idle group's commit onto the solved flow v: the jump and the K-step map; its audit terms into
   /// `books`.
   template <bool Audit>
-  void substep_idle_commit(SubstepGroup<T>& g, const double* v, SubstepBooks& books) noexcept PM_NONBLOCKING;
+  void substep_idle_commit(SubstepGroup<T>& g, const double* v,
+                           SubstepBooks& books) noexcept BDSM_NONBLOCKING;
   /// A running group's commit: its state superposed onto the solved flow v (books as above).
   template <bool Audit>
   void substep_active_commit(SubstepGroup<T>& g, const double* v,
-                             SubstepBooks& books) noexcept PM_NONBLOCKING;
+                             SubstepBooks& books) noexcept BDSM_NONBLOCKING;
   /// R0H_ again from every string's free reaction: before each of the passes' host solves, after the runs
   /// moved their R0^(K).
-  void recompute_r0h() noexcept PM_NONBLOCKING;
+  void recompute_r0h() noexcept BDSM_NONBLOCKING;
 
   // -- Declarations (cluster_quiet.hpp) ---------------------------------------------------------------------
 
   /// Whether the step follows its host rows' motion: for the keys the live set may leave out, or for the
   /// sub-stepped groups that may be quiet.
-  [[nodiscard]] bool watches_rows() const noexcept PM_NONBLOCKING { return (n_live_keys_ | n_groups_) != 0; }
+  [[nodiscard]] bool watches_rows() const noexcept BDSM_NONBLOCKING {
+    return (n_live_keys_ | n_groups_) != 0;
+  }
   /// The blocks of group g's strings, its twins, its contacts' rows, and whether it may be quiet.
-  void quiet_tables(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void quiet_tables(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// Where a quiet step of group g finds its parts' states and records.
-  void quiet_arm(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void quiet_arm(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// A certificate for group g from its state now: true, and its bounds set, if its contacts can stay open
   /// for a while.
-  bool quiet_certify(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  bool quiet_certify(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// Whether nobody changed group g's parts, or gave them an effort, since its last step.
-  [[nodiscard]] bool quiet_untouched(const SubstepGroup<T>& g) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool quiet_untouched(const SubstepGroup<T>& g) const noexcept BDSM_NONBLOCKING;
   /// Whether group g may become quiet, its certificate apart.
-  [[nodiscard]] bool quiet_ready(const SubstepGroup<T>& g) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool quiet_ready(const SubstepGroup<T>& g) const noexcept BDSM_NONBLOCKING;
   /// Group g quiet no longer.
-  void quiet_end(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void quiet_end(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// Who stays quiet at this step's start, and who gets the step's certificate ...
-  void quiet_look(bool all_back) noexcept PM_NONBLOCKING;
+  void quiet_look(bool all_back) noexcept BDSM_NONBLOCKING;
   /// ... and that certificate, then awake_.
-  void quiet_renew() noexcept PM_NONBLOCKING;
+  void quiet_renew() noexcept BDSM_NONBLOCKING;
   /// What the quiet groups' steps left behind, before a step in another floating-point mode.
-  void quiet_new_mode() noexcept PM_NONBLOCKING;
+  void quiet_new_mode() noexcept BDSM_NONBLOCKING;
   /// After a host solve: the quiet groups against the rows' motion.
-  void quiet_admit() noexcept PM_NONBLOCKING;
+  void quiet_admit() noexcept BDSM_NONBLOCKING;
   /// The exact predicate beside every certificate (set_live_check).
-  void quiet_check(bool predicted) noexcept PM_NONBLOCKING;
+  void quiet_check(bool predicted) noexcept BDSM_NONBLOCKING;
   /// A quiet string's K dashpot efforts at held flow v into e; their sum.
   template <class Projection>
   static double quiet_efforts(const SubstepString<T>& st, const double* head, int K, double v,
-                              Projection&& projection, double* e) noexcept PM_NONBLOCKING;
+                              Projection&& projection, double* e) noexcept BDSM_NONBLOCKING;
   /// A quiet string's relation R0^(K) for the coming step, from the sums its last pass left.
-  void quiet_string_relation(SubstepString<T>& st, int K) const noexcept PM_NONBLOCKING;
+  void quiet_string_relation(SubstepString<T>& st, int K) const noexcept BDSM_NONBLOCKING;
   /// A quiet group's begin (where its last commit did not see to it), commit, and look at its floors.
-  void quiet_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
-  void quiet_commit(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
-  void quiet_floors(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void quiet_relation(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
+  void quiet_commit(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
+  void quiet_floors(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// What its quiet steps leave behind: marked, and brought up to date.
-  void quiet_leave_behind(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
-  void quiet_settle(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  void quiet_leave_behind(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
+  void quiet_settle(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING;
   /// The relations its last commit formed ahead are void: the slow records hold the last host step's again
   /// (SubstepGroup::relation).
-  void quiet_take_back(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  void quiet_take_back(SubstepGroup<T>& g) noexcept BDSM_NONBLOCKING {
     if (!g.ahead_) return;
     g.ahead_ = false;
     for (int k = 0; k < g.n_str_; ++k) g.str_[k].slow.R0 = g.str_[k].r0_was;
   }
   /// A fast cluster behind a quiet step: its contacts' rates, stored again.
-  void store_rates() noexcept PM_NONBLOCKING;
+  void store_rates() noexcept BDSM_NONBLOCKING;
   /// A fast cluster whose host gave it back after a quiet step, at its own first step: its contacts' rates
   /// and its strings' flows, from the parts.
-  void settle_released() noexcept PM_NONBLOCKING;
+  void settle_released() noexcept BDSM_NONBLOCKING;
   /// On a fast cluster behind a quiet step: contact c's rate at that step's end [m/s], in the arithmetic of
   /// the idle commit: a rigid body's flow as it was then (quiet_flow_), whatever was done to the body since;
   /// a string's formed from its modes, weights and boundary as they are, which is that step's until one of
   /// them is changed by hand.
-  [[nodiscard]] double end_rate(int c) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double end_rate(int c) const noexcept BDSM_NONBLOCKING {
     const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
     double rate = 0.0;
     for (int t = 0; t < cs.count; ++t) {
@@ -5775,7 +5779,7 @@ class Cluster {
   }
   /// Whether contact c's strings still have what end_rate reads: none is without memory, or without the port,
   /// after an init() of its own.
-  [[nodiscard]] bool end_rate_at_hand(int c) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool end_rate_at_hand(int c) const noexcept BDSM_NONBLOCKING {
     const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
     for (int t = 0; t < cs.count; ++t) {
       const PortSlot& ps =
@@ -5797,54 +5801,54 @@ class Cluster {
   /// and -2 for several or a junction.
   [[nodiscard]] bool live_contact_ok(int c, std::span<const int> users) const noexcept;
   /// live_set_'s three lists again, from which keys are idle.
-  void live_lists() noexcept PM_NONBLOCKING;
+  void live_lists() noexcept BDSM_NONBLOCKING;
   /// The set for the step that starts: events, one certificate, the lists.
   template <bool Audit>
-  void live_begin() noexcept PM_NONBLOCKING;
+  void live_begin() noexcept BDSM_NONBLOCKING;
   /// Whether some host bank's state was set directly since the last step.
-  [[nodiscard]] bool live_hosts_edited() noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool live_hosts_edited() noexcept BDSM_NONBLOCKING;
   /// Whether every string of key k is as its last apply left it.
-  [[nodiscard]] bool live_strings_untouched(const LiveKey& key) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool live_strings_untouched(const LiveKey& key) const noexcept BDSM_NONBLOCKING;
   /// Whether a known effort waits on key k's hammer or strings.
-  [[nodiscard]] bool live_effort_waits(const LiveKey& key) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool live_effort_waits(const LiveKey& key) const noexcept BDSM_NONBLOCKING;
   /// Whether live key k may leave the set at this step's start, its certificate apart.
-  [[nodiscard]] bool live_ready(const LiveKey& key) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool live_ready(const LiveKey& key) const noexcept BDSM_NONBLOCKING;
   /// A certificate for key k from its strings' energies now: true, and the key's bounds set, if its contacts
   /// can stay open for a while.
-  bool live_certify(LiveKey& key) noexcept PM_NONBLOCKING;
+  bool live_certify(LiveKey& key) noexcept BDSM_NONBLOCKING;
   /// The constants of a string term's bound, from the string's modes.
-  void live_measure(const LiveTerm& term, LiveReach& reach) const noexcept PM_NONBLOCKING;
+  void live_measure(const LiveTerm& term, LiveReach& reach) const noexcept BDSM_NONBLOCKING;
   /// Whether a mode's stored update can only lose energy, and is the one whose energy its stored mass and
   /// stiffness give (live_measure's doc; the quiet keys ask it too).
   [[nodiscard]] static bool live_mode_passive(double mass, double k, double c_q, double delta, double y0,
-                                              double step_s) noexcept PM_NONBLOCKING;
+                                              double step_s) noexcept BDSM_NONBLOCKING;
   /// Key k out of the live set (certified) ...
-  void live_leave(LiveKey& key) noexcept PM_NONBLOCKING;
+  void live_leave(LiveKey& key) noexcept BDSM_NONBLOCKING;
   /// ... and back into it.
-  void live_return(LiveKey& key) noexcept PM_NONBLOCKING;
+  void live_return(LiveKey& key) noexcept BDSM_NONBLOCKING;
   /// A solve in progress takes in the idle keys whose certificate ends below `motion`, or every one.
-  void live_join(double motion, bool every) noexcept PM_NONBLOCKING;
+  void live_join(double motion, bool every) noexcept BDSM_NONBLOCKING;
   /// Every idle key joins the solve.
-  void live_join_all() noexcept PM_NONBLOCKING {
+  void live_join_all() noexcept BDSM_NONBLOCKING {
     if (n_idle_keys_ > 0) live_join(0.0, true);
   }
   /// One step's part of live_motion_ for rows that move by at most `change` from at most `speed`.
-  [[nodiscard]] static double live_step_motion(double change, double speed) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static double live_step_motion(double change, double speed) noexcept BDSM_NONBLOCKING {
     return change + kLiveFlowShare * (speed + 0.5 * change);
   }
   /// live_motion_ from 0 again, the idle keys' certificates with it.
-  void live_restart_sum() noexcept PM_NONBLOCKING;
+  void live_restart_sum() noexcept BDSM_NONBLOCKING;
   /// After a host elimination: the idle keys against the rows' motion with no solver effort.
-  void live_admit_motion() noexcept PM_NONBLOCKING;
+  void live_admit_motion() noexcept BDSM_NONBLOCKING;
   /// Before the solver judges the forces F: the idle keys against what those add to it.
-  void live_admit_forces(std::span<const double> F) noexcept PM_NONBLOCKING;
+  void live_admit_forces(std::span<const double> F) noexcept BDSM_NONBLOCKING;
   /// The exact can-close test of every idle contact at the forces F (set_live_check).
-  void live_check_open(std::span<const double> F) noexcept PM_NONBLOCKING;
+  void live_check_open(std::span<const double> F) noexcept BDSM_NONBLOCKING;
   /// The end of a step's contact work: the rows' motion counted, the idle keys' tails, the live hammers
   /// looked at.
-  void live_end() noexcept PM_NONBLOCKING;
+  void live_end() noexcept BDSM_NONBLOCKING;
   /// The tails of the idle keys among [k0, k1): their contacts' compressions advanced.
-  void live_tails(int k0, int k1) noexcept PM_NONBLOCKING;
+  void live_tails(int k0, int k1) noexcept BDSM_NONBLOCKING;
 
   // The live set's constants (cluster_live.hpp's "The certificate").
   /// The part of its gap a certified contact keeps: past it, its key goes live again.
@@ -5924,157 +5928,157 @@ class Cluster {
   }
   /// Before a job's executor publishes it, on the caller: what the driver and the units read after their
   /// claims (the job's Audit, the input log's start), and the mark that refuses calls from its hooks.
-  void job_opens(bool audit) noexcept PM_NONBLOCKING {
+  void job_opens(bool audit) noexcept BDSM_NONBLOCKING {
     job_audit_ = audit;
     job_input_next_ = 0;
     job_running_ = true;
   }
   /// After it, on the caller: a job that ran has added every staged input at its sample, or dropped it there
   /// (replay_input); a refused one ran nothing and keeps them.
-  void job_closes(bool ran) noexcept PM_NONBLOCKING {
+  void job_closes(bool ran) noexcept BDSM_NONBLOCKING {
     job_running_ = false;
     if (ran) plan_.clear_inputs();
   }
   /// The protocol's driver step (rt::DriverStepFn) for this cluster: the bound driver of the job's Audit.
-  static int job_step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+  static int job_step(void* ctx, int sample, int stage, int participant) noexcept BDSM_NONBLOCKING;
   /// The trailing output unit (rt::TrailFn): the bound hooks' trail of the job's Audit for its sample
   /// `sample`; nothing when they have none.
-  static void job_trail(void* ctx, int sample, int participant) noexcept PM_NONBLOCKING;
+  static void job_trail(void* ctx, int sample, int participant) noexcept BDSM_NONBLOCKING;
   /// The unit's end on participant 0 (rt::SubBlockFn, its mix): the hooks' after_job of the job's Audit.
-  static void job_mix(void* ctx, int samples, int participant) noexcept PM_NONBLOCKING;
+  static void job_mix(void* ctx, int samples, int participant) noexcept BDSM_NONBLOCKING;
   /// JobTrailFn for hooks of type Hooks: hooks->trail<Audit>(sample), and hooks->after_job<Audit>(samples).
   template <class Hooks, bool Audit>
-  static void hooks_trail(void* hooks, int sample) noexcept PM_NONBLOCKING;
+  static void hooks_trail(void* hooks, int sample) noexcept BDSM_NONBLOCKING;
   template <class Hooks, bool Audit>
-  static void hooks_after(void* hooks, int samples) noexcept PM_NONBLOCKING;
+  static void hooks_after(void* hooks, int samples) noexcept BDSM_NONBLOCKING;
   /// The driver of a job with hooks Hooks and audit Audit: sample `sample`'s stage `stage`.
   template <class Hooks, bool Audit>
-  static int job_drive(Cluster& c, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+  static int job_drive(Cluster& c, int sample, int stage, int participant) noexcept BDSM_NONBLOCKING;
   /// A unit of phase K (rt::UnitFn): unit `unit` of the plan, on participant `participant`.
   template <JobPhase K>
-  static void job_unit(void* ctx, std::uint32_t unit, int participant) noexcept PM_NONBLOCKING;
+  static void job_unit(void* ctx, std::uint32_t unit, int participant) noexcept BDSM_NONBLOCKING;
   // The driver's serial stages and the units' work (cluster_job.hpp's table).
   /// X0: the host updates at a tick, the clock, the sample's staged inputs; unprepared, a zeroed audit.
   template <bool Audit>
-  void job_start(int sample) noexcept PM_NONBLOCKING;
+  void job_start(int sample) noexcept BDSM_NONBLOCKING;
   /// X2: the other banks' free passes, the start flows, the host elimination, the first solve.
-  void job_solve() noexcept PM_NONBLOCKING;
+  void job_solve() noexcept BDSM_NONBLOCKING;
   /// One pass of the groups at the latest solve: every group's decision in group order, its run marked
   /// in its place; the groups marked.
-  int job_judge() noexcept PM_NONBLOCKING;
+  int job_judge() noexcept BDSM_NONBLOCKING;
   /// X3: the host deltas, the effort rows cleared, the solver efforts scattered.
-  void job_scatter() noexcept PM_NONBLOCKING;
+  void job_scatter() noexcept BDSM_NONBLOCKING;
   /// B4's driver part, in bank order: every bank's apply, but in a plain job a split bank's
   /// apply_ranges_begin, whose ranges B4a and B4b run.
   template <bool Audit>
-  void job_banks() noexcept PM_NONBLOCKING;
+  void job_banks() noexcept BDSM_NONBLOCKING;
   /// The audited folds (F3, B4's, F5) and X6 (the end flows, the junctions, the contacts' tails, the
   /// clears, the audit).
   template <bool Audit>
-  void job_finish() noexcept PM_NONBLOCKING;
+  void job_finish() noexcept BDSM_NONBLOCKING;
   /// The groups' commits folded in group order: their books into the audit, one failure per step.
   template <bool Audit>
-  void job_fold_groups() noexcept PM_NONBLOCKING;
+  void job_fold_groups() noexcept BDSM_NONBLOCKING;
   /// X7: the sleep tick.
   template <bool Audit>
-  void job_tick() noexcept PM_NONBLOCKING;
+  void job_tick() noexcept BDSM_NONBLOCKING;
   /// The driver, before R1: beta's slot of the known efforts' row of every split string on the generic path
   /// zeroed, as free_phase zeroes it, since each of its mode ranges reads the whole row.
-  void clear_split_betas() noexcept PM_NONBLOCKING;
+  void clear_split_betas() noexcept BDSM_NONBLOCKING;
   /// R1's unit u, by what its task names: a row's or rowless unit's free terms (row_free), a whole host
   /// bank's free pass or a split bank's mode range of it, a string's free pass and hybrid terms, or a split
   /// string's mode range of its free pass.
   template <bool Audit>
-  void unit_free(int u) noexcept PM_NONBLOCKING;
+  void unit_free(int u) noexcept BDSM_NONBLOCKING;
   /// Row unit u in the row form: its strings' free terms, in string order, and its row's R0H chain.
   template <bool Audit>
-  void row_free(int u) noexcept PM_NONBLOCKING;
+  void row_free(int u) noexcept BDSM_NONBLOCKING;
   /// R1b's unit u: a port range of a split bank's, or of a split string's, free pass.
   template <bool Audit>
-  void unit_free_ports(int u) noexcept PM_NONBLOCKING;
+  void unit_free_ports(int u) noexcept BDSM_NONBLOCKING;
   /// R1c's unit u: a row in the strings form: its split strings' hybrid terms and its row's R0H chain.
-  void unit_free_folds(int u) noexcept PM_NONBLOCKING;
+  void unit_free_folds(int u) noexcept BDSM_NONBLOCKING;
   /// B4a's unit u: a split bank's mode range u of its apply (a plain job's).
-  void unit_apply_modes(int u) noexcept PM_NONBLOCKING;
+  void unit_apply_modes(int u) noexcept BDSM_NONBLOCKING;
   /// B4b's unit u: a split bank's port range u of its apply (a plain job's).
-  void unit_apply_ports(int u) noexcept PM_NONBLOCKING;
+  void unit_apply_ports(int u) noexcept BDSM_NONBLOCKING;
   /// G0's unit u: group u's begin.
   template <bool Audit>
-  void unit_group_begin(int u) noexcept PM_NONBLOCKING;
+  void unit_group_begin(int u) noexcept BDSM_NONBLOCKING;
   /// A pass's unit u: group u's run at the latest solve's flows if the pass marked it, else nothing.
   template <bool Audit>
-  void unit_group_run(int u) noexcept PM_NONBLOCKING;
+  void unit_group_run(int u) noexcept BDSM_NONBLOCKING;
   /// G6's unit u: group u's commit, its books into its place.
   template <bool Audit>
-  void unit_group_commit(int u) noexcept PM_NONBLOCKING;
+  void unit_group_commit(int u) noexcept BDSM_NONBLOCKING;
   /// R3's unit u, a row unit: its strings' dashpot efforts and reactions and, in the row form, their modal
   /// passes; in the strings form, its split strings' efforts rows for R4s's units.
   template <bool Audit>
-  void unit_apply(int u) noexcept PM_NONBLOCKING;
+  void unit_apply(int u) noexcept BDSM_NONBLOCKING;
   /// R4s's unit u: a string's modal pass, or a split string's mode range of it (audited: the whole pass, by
   /// its first range's unit).
   template <bool Audit>
-  void unit_apply_strings(int u) noexcept PM_NONBLOCKING;
+  void unit_apply_strings(int u) noexcept BDSM_NONBLOCKING;
   /// R5's unit u: a row unit's strings' boundaries advanced onto their hosts, or a split string's port range
   /// of its modal pass (audited: nothing, R4s's first unit made it).
   template <bool Audit>
-  void unit_advance(int u) noexcept PM_NONBLOCKING;
+  void unit_advance(int u) noexcept BDSM_NONBLOCKING;
   // What those units run of the strings: a run's or a per-bank string's free terms (R1), and the six parts of
   // a split string's step, each in the range form of the path the string takes (string_layout.hpp's, or
   // modal_bank.hpp's fused or generic one).
   /// The free passes and hybrid terms of run slot r's strings, chaining nothing (run_free without its R0H).
   template <bool Audit>
-  void run_terms(const RunSlot& r) noexcept PM_NONBLOCKING;
+  void run_terms(const RunSlot& r) noexcept BDSM_NONBLOCKING;
   /// A per-bank string's free pass, with its known efforts, and its hybrid terms (free_phase's step 2).
-  void string_terms(int s) noexcept PM_NONBLOCKING;
+  void string_terms(int s) noexcept BDSM_NONBLOCKING;
   /// R1: the free pass of a split string's mode range r.
   template <bool Audit>
-  void split_free_modes(const PlanRange& r) noexcept PM_NONBLOCKING;
+  void split_free_modes(const PlanRange& r) noexcept BDSM_NONBLOCKING;
   /// R1b: the free pass of a split string's port range r.
   template <bool Audit>
-  void split_free_ports(const PlanRange& r) noexcept PM_NONBLOCKING;
+  void split_free_ports(const PlanRange& r) noexcept BDSM_NONBLOCKING;
   /// R1c: split string s's hybrid terms.
-  void split_free_terms(int s) noexcept PM_NONBLOCKING;
+  void split_free_terms(int s) noexcept BDSM_NONBLOCKING;
   /// R3: split string s's efforts, kept for its apply's units; delta is its boundary's velocity change.
-  void split_keep_efforts(int s, double delta) noexcept PM_NONBLOCKING;
+  void split_keep_efforts(int s, double delta) noexcept BDSM_NONBLOCKING;
   /// R4s: the modal pass of a split string's mode range r.
   template <bool Audit>
-  void split_apply_modes(const PlanRange& r) noexcept PM_NONBLOCKING;
+  void split_apply_modes(const PlanRange& r) noexcept BDSM_NONBLOCKING;
   /// R5: the modal pass of a split string's port range r.
   template <bool Audit>
-  void split_apply_ports(const PlanRange& r) noexcept PM_NONBLOCKING;
+  void split_apply_ports(const PlanRange& r) noexcept BDSM_NONBLOCKING;
   /// Calls f with a constant P, a string bank's ports, 1 to 4 (std::integral_constant, so that f fixes its
   /// kernels' port count at compile time; `ports` past 4 is the generic path's, and never comes here).
   template <class F>
-  static void with_ports(int ports, F&& f) noexcept PM_NONBLOCKING;
+  static void with_ports(int ports, F&& f) noexcept BDSM_NONBLOCKING;
   /// Run string s's segment in its run's layout.
-  [[nodiscard]] int segment_of(const StringSlot& ss, int s) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int segment_of(const StringSlot& ss, int s) const noexcept BDSM_NONBLOCKING {
     const RunSlot& r = runs_[static_cast<std::size_t>(ss.run)];
     return r.first_segment + (s - r.first_string);
   }
   /// The known efforts' row of string s as a run's kernels take it (run_free): none while no string has one.
-  [[nodiscard]] const double* run_efforts(int s) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] const double* run_efforts(int s) const noexcept BDSM_NONBLOCKING {
     return string_ext_pending_ ? &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts] : nullptr;
   }
   /// The slot of `count` strings of run `run` alone from string `first` on (a sub-range of its segments): a
   /// run piece's, or one string's.
-  [[nodiscard]] RunSlot sub_run(int run, int first, int count) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] RunSlot sub_run(int run, int first, int count) const noexcept BDSM_NONBLOCKING;
   /// Whether this cluster has bank `bank` with port `port`, and string `string` with interior port `port`: a
   /// staged input's target (the staging calls' check, and the replay's: on a fast cluster too).
-  [[nodiscard]] bool has_bank_row(int bank, int port) const noexcept PM_NONBLOCKING;
-  [[nodiscard]] bool has_string_row(int string, int port) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] bool has_bank_row(int bank, int port) const noexcept BDSM_NONBLOCKING;
+  [[nodiscard]] bool has_string_row(int string, int port) const noexcept BDSM_NONBLOCKING;
   /// One staging call's common part, after the target's checks: the cluster's, the sample's (in.sample
   /// set from it), the order's and the room's, then the input into the log.
-  Status stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING;
+  Status stage_input(int sample, JobInput in) noexcept BDSM_NONBLOCKING;
   /// One staged input added to its row by the per-step call it names, or dropped where its row is gone or its
   /// group given back since it was staged (the job's inputs' section comment).
-  void replay_input(const JobInput& in) noexcept PM_NONBLOCKING;
+  void replay_input(const JobInput& in) noexcept BDSM_NONBLOCKING;
 };
 
-}  // namespace pm
+}  // namespace bdsm
 
-#include "pm/junctions/cluster_job.hpp"        // IWYU pragma: keep
-#include "pm/junctions/cluster_live.hpp"       // IWYU pragma: keep
-#include "pm/junctions/cluster_quiet.hpp"      // IWYU pragma: keep
-#include "pm/junctions/cluster_substep.hpp"    // IWYU pragma: keep
-#include "pm/junctions/multi_cluster_job.hpp"  // IWYU pragma: keep
+#include "bdsm/junctions/cluster_job.hpp"        // IWYU pragma: keep
+#include "bdsm/junctions/cluster_live.hpp"       // IWYU pragma: keep
+#include "bdsm/junctions/cluster_quiet.hpp"      // IWYU pragma: keep
+#include "bdsm/junctions/cluster_substep.hpp"    // IWYU pragma: keep
+#include "bdsm/junctions/multi_cluster_job.hpp"  // IWYU pragma: keep

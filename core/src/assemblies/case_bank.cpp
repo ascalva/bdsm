@@ -1,14 +1,14 @@
 // Case bank description: placeholder modes, port weights and mic radiation weights
 // (case_bank.hpp has the model).
-#include "pm/assemblies/case_bank.hpp"
+#include "bdsm/assemblies/case_bank.hpp"
 
 #include <cmath>
 #include <cstdint>
 #include <numbers>
 
-#include "pm/fp.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm {
+namespace bdsm {
 namespace {
 
 constexpr double kPi = std::numbers::pi;
@@ -192,4 +192,4 @@ double case_sleep_energy(const CaseDescription& d, double fs, double output_scal
   return level * level;
 }
 
-}  // namespace pm
+}  // namespace bdsm

@@ -67,9 +67,9 @@
 #include <span>
 #include <type_traits>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // Arena: the interface every init() takes
@@ -228,11 +228,11 @@ class SubArena final : public Arena {
   explicit SubArena(std::span<std::byte> block) noexcept : Arena(block.data(), block.size()) {}
 };
 
-#if !defined(PM_EMBEDDED)
+#if !defined(BDSM_EMBEDDED)
 /// Arena owning one heap block, 128-aligned, allocated at construction (off the audio thread).
 /// A block that cannot be allocated leaves an arena with no storage (capacity 0), so the init that
 /// carves from it returns out_of_memory. The block is freed when the arena is destroyed. Not on the
-/// Cortex-M7 (PM_EMBEDDED), which has no heap arena.
+/// Cortex-M7 (BDSM_EMBEDDED), which has no heap arena.
 class HeapArena final : public Arena {
  public:
   /// Allocates `bytes` bytes, aligned to kMaxAlign, without throwing; 0 bytes allocates nothing.
@@ -257,4 +257,4 @@ class HeapArena final : public Arena {
 };
 #endif
 
-}  // namespace pm
+}  // namespace bdsm

@@ -1,5 +1,5 @@
-// -- Bench / pm_pools_live: the real-time pool under a live host, over minutes and hours --------------------
-// OBJECT:    pm_pools_live, the program behind the pools' numbers of record on macOS (the P6 plan's P6.7;
+// -- Bench / bdsm_pools_live: the real-time pool under a live host, over minutes and hours ------------------
+// OBJECT:    bdsm_pools_live, the program behind the pools' numbers of record on macOS (the P6 plan's P6.7;
 //            ADR-0003 7.5), report-only. Its four measurements, each on a live host's thread (live_host.hpp):
 //              wake       what a block pays for its workers: begin_block's wake, the time until the first and
 //                         the last worker are in, the block's length, every participant's processor time,
@@ -15,7 +15,7 @@
 //            refuses; every configuration of a round runs once, in the same order; every line of the report
 //            carries its rounds' range and the 1-minute load as each began; what is measured is in the CSV
 //            file as soon as its configuration is done.
-// ENFORCED:  test: ctest's pm_pools_live_smoke ("--smoke": a moment of each measurement); review: the
+// ENFORCED:  test: ctest's bdsm_pools_live_smoke ("--smoke": a moment of each measurement); review: the
 //            numbers.
 // SEE:       live_host.hpp (the host, the load, the workgroups); scripts/measure_pools.sh (the night's runs,
 //            their lengths and order); tests/cpp/pool_bench.cpp (the cost of TimedSpin's waits and of the
@@ -62,27 +62,27 @@
 #include <thread>
 #include <vector>
 
-#include "pm/pools/participation.hpp"
+#include "bdsm/pools/participation.hpp"
 
 #include "live_host.hpp"
 #include "report.hpp"
 
 namespace {
 
-using pmbench::Ask;
-using pmbench::Block;
-using pmbench::blocks_in;
-using pmbench::fits;
-using pmbench::Hogs;
-using pmbench::kRateHz;
-using pmbench::LiveHost;
-using pmbench::Load;
-using pmbench::numbers;
-using pmbench::Report;
-using pmbench::Samples;
-using pmbench::Setup;
-using pmbench::StubKeys;
-using pmbench::Where;
+using bdsmbench::Ask;
+using bdsmbench::Block;
+using bdsmbench::blocks_in;
+using bdsmbench::fits;
+using bdsmbench::Hogs;
+using bdsmbench::kRateHz;
+using bdsmbench::LiveHost;
+using bdsmbench::Load;
+using bdsmbench::numbers;
+using bdsmbench::Report;
+using bdsmbench::Samples;
+using bdsmbench::Setup;
+using bdsmbench::StubKeys;
+using bdsmbench::Where;
 
 /// The command line.
 struct Options {
@@ -100,7 +100,7 @@ struct Options {
 /// A configuration's name in the tables.
 std::string name_of(const Setup& s) {
   return std::to_string(s.samples) + " samples, " + std::to_string(s.workers) + " w, " +
-         pmbench::name_of(s.where) + (s.paced ? "" : ", back to back");
+         bdsmbench::name_of(s.where) + (s.paced ? "" : ", back to back");
 }
 
 // ===========================================================================================================
@@ -116,7 +116,7 @@ double percent(std::uint64_t part, double of) {
 }
 
 /// Where the workers' blocks began: two lines of the report for configuration `c`.
-void add_places(const std::string& c, const pmbench::Placement::Counts& at, Report& report) {
+void add_places(const std::string& c, const bdsmbench::Placement::Counts& at, Report& report) {
   report.add(c, "workers on E cores [%]", percent(at.efficiency, static_cast<double>(at.blocks)));
   report.add(c, "workers in another cluster [%]", percent(at.apart, static_cast<double>(at.blocks)));
 }
@@ -155,8 +155,8 @@ bool wake(const Setup& s, double seconds, double per_us, Report& report) {
   };
   if (!host.run(n, all, on_block, kSettleS)) return false;
   for (Samples* x : {&begin, &first, &last, &whole, &speed}) x->sort();
-  const pmbench::Span& used = host.span();
-  const pmbench::Placement::Counts at = host.placement().counts();
+  const bdsmbench::Span& used = host.span();
+  const bdsmbench::Placement::Counts at = host.placement().counts();
   const std::string c = name_of(s);
   const auto each = static_cast<double>(n) * static_cast<double>(s.workers);
   report.add(c, "begin_block, median [us]", begin.at(0.5));
@@ -174,7 +174,7 @@ bool wake(const Setup& s, double seconds, double per_us, Report& report) {
   add_places(c, at, report);
   report.add(c, "workers absent [%]", percent(absent, each));
   report.add(c, "a worker's way out [us]",
-             at.blocks == 0 ? 0.0 : pmbench::us(at.out_ticks) / static_cast<double>(at.blocks));
+             at.blocks == 0 ? 0.0 : bdsmbench::us(at.out_ticks) / static_cast<double>(at.blocks));
   report.add(c, "wakes per block", static_cast<double>(wakes) / static_cast<double>(n));
   report.add(c, "blocks begun late [%]", percent(late_start, static_cast<double>(n)));
   report.add(c, "workers in their place", host.in_place());
@@ -193,7 +193,7 @@ bool run_wake(const Options& o, double per_us, Report& report) {
         }
       }
     }
-    std::printf("wake: round %d of %d done, load %.2f\n", r + 1, o.rounds, pmbench::load_now());
+    std::printf("wake: round %d of %d done, load %.2f\n", r + 1, o.rounds, bdsmbench::load_now());
     std::fflush(stdout);
   }
   return true;
@@ -213,8 +213,8 @@ bool stall(const Setup& s, int hogs, double seconds, double per_us, Report& repo
   const auto all = [p](std::uint64_t) { return Ask{p}; };
   const std::uint64_t n = blocks_in(seconds, s.samples);
   const double period_s = host.period_s();
-  pm::pools::StallDetector detector;
-  pm::pools::AdaptiveCap adaptive;
+  bdsm::pools::StallDetector detector;
+  bdsm::pools::AdaptiveCap adaptive;
   Samples beyond(n);
   Samples waits(n);
   Samples last(n);
@@ -231,7 +231,7 @@ bool stall(const Setup& s, int hogs, double seconds, double per_us, Report& repo
       [&](std::uint64_t b, const Block& x) {
         if (detector.after_block(x.stats, period_s)) {
           ++firings;
-          detector = pm::pools::StallDetector{};  // no hold: the next block is judged too
+          detector = bdsm::pools::StallDetector{};  // no hold: the next block is judged too
           if (fired.size() < fired.capacity()) fired.push_back(static_cast<double>(b) * period_s);
         }
         if (adaptive.bad(x.stats, period_s)) ++bad;
@@ -249,7 +249,7 @@ bool stall(const Setup& s, int hogs, double seconds, double per_us, Report& repo
         next_line += std::chrono::minutes(1);
         std::printf("  %s: %.0f s, load %.2f\n", c.c_str(),
                     static_cast<double>(done.load(std::memory_order_relaxed)) * period_s,
-                    pmbench::load_now());
+                    bdsmbench::load_now());
         std::fflush(stdout);
       });
   if (!ok) return false;
@@ -315,7 +315,7 @@ bool priority(const Setup& s, double seconds, double per_us, Report& report) {
     const std::uint64_t t0 = mach_absolute_time();
     const std::uint64_t probe = blocks_in(0.25, s.samples);
     if (!host.run(probe, all, [](std::uint64_t, const Block&) {})) return false;
-    const double each = 1e-6 * pmbench::us(mach_absolute_time() - t0) / static_cast<double>(probe);
+    const double each = 1e-6 * bdsmbench::us(mach_absolute_time() - t0) / static_cast<double>(probe);
     n = std::max<std::uint64_t>(1, static_cast<std::uint64_t>(seconds / each));
   }
   std::uint64_t asked = 0;
@@ -328,7 +328,7 @@ bool priority(const Setup& s, double seconds, double per_us, Report& report) {
       [&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         for (int w = 1; w <= s.workers; ++w) {
-          const int now = pm::pools::current_priority(host.pool().handle(w));
+          const int now = bdsm::pools::current_priority(host.pool().handle(w));
           if (now < 0) continue;
           ++asked;
           low += now < kRealTime ? 1U : 0U;
@@ -347,7 +347,7 @@ bool priority(const Setup& s, double seconds, double per_us, Report& report) {
   report.add(c, "workers in their place", host.in_place());
   std::printf("priority: %s: least %d, %llu of %llu samples below %d, load %.2f\n", c.c_str(), least,
               static_cast<unsigned long long>(low), static_cast<unsigned long long>(asked), kRealTime,
-              pmbench::load_now());
+              bdsmbench::load_now());
   std::fflush(stdout);
   return report.save();
 }
@@ -447,7 +447,7 @@ bool cooldown(const char* what, const Setup& s, bool warm, bool moment, Report& 
           [&](std::uint64_t, const Block& x) { wakes += static_cast<std::uint64_t>(x.wakes); })) {
     return false;
   }
-  const pmbench::Span& used = host.span();
+  const bdsmbench::Span& used = host.span();
   const std::string c = std::string(what) + ", light blocks, " + (warm ? "kept warm" : "left to cool");
   report.add(c, "the host's thread [us per s]", 1e6 * used.host_cpu_s / used.seconds);
   report.add(c, "the workers [us per s]", 1e6 * used.workers_cpu_s / used.seconds);
@@ -477,7 +477,7 @@ bool run_cooldown(const Options& o, double per_us, Report& report) {
         return false;
       }
     }
-    std::printf("cooldown: round %d of %d done, load %.2f\n", r + 1, o.rounds, pmbench::load_now());
+    std::printf("cooldown: round %d of %d done, load %.2f\n", r + 1, o.rounds, bdsmbench::load_now());
     std::fflush(stdout);
   }
   return true;
@@ -491,9 +491,9 @@ bool run_cooldown(const Options& o, double per_us, Report& report) {
 int usage() {
   std::fprintf(
       stderr,
-      "usage: pm_pools_live wake|stall|priority|cooldown [--rounds N] [--seconds S] [--blocks N,N,...]\n"
+      "usage: bdsm_pools_live wake|stall|priority|cooldown [--rounds N] [--seconds S] [--blocks N,N,...]\n"
       "                [--workers W,W,...] [--hogs N,N,...] [--works load,heavy,keys] [--csv FILE]\n"
-      "       pm_pools_live --smoke\n");
+      "       bdsm_pools_live --smoke\n");
   return 1;
 }
 
@@ -545,7 +545,7 @@ int run(const Options& o, double per_us) {
   report.print();
   std::fflush(stdout);
   if (ok) return 0;
-  std::fprintf(stderr, "pm_pools_live %s: ended early: the pool, the system or the file refused\n",
+  std::fprintf(stderr, "bdsm_pools_live %s: ended early: the pool, the system or the file refused\n",
                o.what.c_str());
   return 2;
 }
@@ -555,12 +555,13 @@ int run(const Options& o, double per_us) {
 int main(int argc, char** argv) {
   const double per_us = Load::calibrate();
   if (!std::isfinite(per_us)) {
-    std::fprintf(stderr, "pm_pools_live: the work could not be timed\n");
+    std::fprintf(stderr, "bdsm_pools_live: the work could not be timed\n");
     return 2;
   }
   std::printf(
-      "pm_pools_live: report-only; %.0f multiply-adds per us on a performance core; efficiency cores 0-%d\n",
-      per_us, pmbench::efficiency_cores() - 1);
+      "bdsm_pools_live: report-only; %.0f multiply-adds per us on a performance core; efficiency cores "
+      "0-%d\n",
+      per_us, bdsmbench::efficiency_cores() - 1);
   if (argc == 2 && std::strcmp(argv[1], "--smoke") == 0) {
     for (const char* what : {"wake", "stall", "priority", "cooldown"}) {
       Options o;

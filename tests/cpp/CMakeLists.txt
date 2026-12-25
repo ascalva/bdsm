@@ -1,5 +1,5 @@
-include(PmDependencies)
-pm_fetch_catch2()
+include(BdsmDependencies)
+bdsm_fetch_catch2()
 include(Catch)
 find_package(Threads REQUIRED)
 # The tests read the environment (std::getenv), which MSVC deprecates (C4996: an error
@@ -10,40 +10,40 @@ endif()
 
 # One executable per area keeps rebuilds small; every test is registered with ctest.
 #
-# The sinks, hooks and callbacks a test hands to PM_NONBLOCKING code (ControlLayer::process,
+# The sinks, hooks and callbacks a test hands to BDSM_NONBLOCKING code (ControlLayer::process,
 # the cluster's commit hooks) are checked where that code instantiates them, in the test's own
 # translation unit, and an allocation there fails CI's rtsan job (-Werror). So in the tests
-# -Wfunction-effects is an error wherever the compiler has it, not only under PM_WERROR: the
+# -Wfunction-effects is an error wherever the compiler has it, not only under BDSM_WERROR: the
 # dev preset stops at such a violation too.
-function(pm_test_executable name)
+function(bdsm_test_executable name)
   add_executable(${name} ${ARGN})
-  target_link_libraries(${name} PRIVATE pm::core pm_warnings Catch2::Catch2WithMain)
-  if(PM_HAS_WFUNCTION_EFFECTS)
+  target_link_libraries(${name} PRIVATE bdsm::core bdsm_warnings Catch2::Catch2WithMain)
+  if(BDSM_HAS_WFUNCTION_EFFECTS)
     target_compile_options(${name} PRIVATE -Werror=function-effects)
   endif()
 endfunction()
 
-function(pm_add_test name)
-  pm_test_executable(${name} ${ARGN})
+function(bdsm_add_test name)
+  bdsm_test_executable(${name} ${ARGN})
   catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST)
 endfunction()
 
 # The per-sample region probe (ADR-0003 5.8 and 7.2; P1 step P1.1a) with T5's operator new hook:
 # its object holds a test binary's only replaceable allocation functions, so every test that links
 # it shares the one hook, which counts per thread, on every participant.
-add_library(pm_rt_probe OBJECT rt_probe.cpp)
-target_include_directories(pm_rt_probe PRIVATE ${PROJECT_SOURCE_DIR}/core/include)  # pm/config.hpp
-target_link_libraries(pm_rt_probe PUBLIC Threads::Threads PRIVATE pm_warnings pm_sanitizers)
+add_library(bdsm_rt_probe OBJECT rt_probe.cpp)
+target_include_directories(bdsm_rt_probe PRIVATE ${PROJECT_SOURCE_DIR}/core/include)  # bdsm/config.hpp
+target_link_libraries(bdsm_rt_probe PUBLIC Threads::Threads PRIVATE bdsm_warnings bdsm_sanitizers)
 
-pm_add_test(test_rt test_rt.cpp)
+bdsm_add_test(test_rt test_rt.cpp)
 
-# The small dense solvers (core/include/pm/la/dense.hpp, header-only): the bridge's and the contacts'
+# The small dense solvers (core/include/bdsm/la/dense.hpp, header-only): the bridge's and the contacts'
 # linear systems.
-pm_add_test(test_dense test_dense.cpp)
+bdsm_add_test(test_dense test_dense.cpp)
 # The principal directions of a symmetric matrix (la/symmetric_eigen.hpp, header-only): the full board's spring.
-pm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
+bdsm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
 
-# The executor interface and the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; ADR-0003
+# The executor interface and the job protocol (core/include/bdsm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
 # threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
 # refusal and the misuse fuzz through job_fixture.hpp's SpinHarness): in the tsan label, RUN_SERIAL
@@ -51,79 +51,79 @@ pm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
 # too (SpinWait at P = 1 spins as well): ctest sets none by default, and a hang would otherwise run
 # into CI's job limit. A case whose jobs can spin also runs under the watchdog (watchdog.hpp), which
 # reports a hang with the executor's state well before the TIMEOUT.
-function(pm_add_threaded_test name)
-  pm_test_executable(${name} ${ARGN})
+function(bdsm_add_threaded_test name)
+  bdsm_test_executable(${name} ${ARGN})
   target_link_libraries(${name} PRIVATE Threads::Threads)
   catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
   catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 endfunction()
-pm_add_threaded_test(test_executor test_executor.cpp)
-pm_add_threaded_test(test_protocol test_protocol.cpp)
+bdsm_add_threaded_test(test_executor test_executor.cpp)
+bdsm_add_threaded_test(test_protocol test_protocol.cpp)
 
-# Tests of pools/ (pm::pools, header-only, outside the core). pm_test_executable's settings, with the
-# core linked once, through pm::pools: given directly as well, libpm_core.a lands twice on the link
+# Tests of pools/ (bdsm::pools, header-only, outside the core). bdsm_test_executable's settings, with the
+# core linked once, through bdsm::pools: given directly as well, libbdsm_core.a lands twice on the link
 # line, which Apple's linker warns about.
-function(pm_pools_test_executable name)
+function(bdsm_pools_test_executable name)
   add_executable(${name} ${ARGN})
-  target_link_libraries(${name} PRIVATE pm::pools pm_warnings Catch2::Catch2WithMain Threads::Threads)
-  if(PM_HAS_WFUNCTION_EFFECTS)
+  target_link_libraries(${name} PRIVATE bdsm::pools bdsm_warnings Catch2::Catch2WithMain Threads::Threads)
+  if(BDSM_HAS_WFUNCTION_EFFECTS)
     target_compile_options(${name} PRIVATE -Werror=function-effects)
   endif()
 endfunction()
 
-# ParkWait alone (pools/include/pm/pools/park_wait.hpp): its facts and hooks, and waiters that park on
+# ParkWait alone (pools/include/bdsm/pools/park_wait.hpp): its facts and hooks, and waiters that park on
 # every round of a signaler. The threaded case is in the tsan label, RUN_SERIAL; a lost wake hangs it
 # into the TIMEOUT. The other cases have one too.
-pm_pools_test_executable(test_park_wait test_park_wait.cpp)
+bdsm_pools_test_executable(test_park_wait test_park_wait.cpp)
 catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
 catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600)
 
-# The pools' platform parts (pools/include/pm/pools/{topology,thread_class,fork_guard}.hpp; the P6 plan,
+# The pools' platform parts (pools/include/bdsm/pools/{topology,thread_class,fork_guard}.hpp; the P6 plan,
 # P6.1): the topology's rules and fallbacks, the interactive class read back on the worker, the stack
 # touch, the scoped QoS, and the fork guard's epoch in forked children. The cases that create threads or
 # fork are in the tsan label, RUN_SERIAL; every case has a TIMEOUT. None spins, so none needs a watchdog.
-pm_pools_test_executable(test_pool_platform test_pool_platform.cpp)
+bdsm_pools_test_executable(test_pool_platform test_pool_platform.cpp)
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
-# pmcore's lock (bindings/python/fork_lock.hpp, which needs no Python; P6.6) among threads and under forks, in
+# bdsmcore's lock (bindings/python/fork_lock.hpp, which needs no Python; P6.6) among threads and under forks, in
 # the tsan label, RUN_SERIAL; a waiter that is never woken hangs a case into its TIMEOUT.
-pm_pools_test_executable(test_fork_lock test_fork_lock.cpp)
+bdsm_pools_test_executable(test_fork_lock test_fork_lock.cpp)
 target_include_directories(test_fork_lock PRIVATE ${PROJECT_SOURCE_DIR}/bindings/python)
 catch_discover_tests(test_fork_lock DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
-# pm_pool_facts (pool_facts.cpp): the platform facts the P6 plan reads from CI's logs, printed by CI's
+# bdsm_pool_facts (pool_facts.cpp): the platform facts the P6 plan reads from CI's logs, printed by CI's
 # pool jobs and scripts/ci_local.sh. A tool, not a test: pool_facts_smoke only runs it, so that it keeps
 # building and running in every configuration (in the tsan label too: it makes a thread and forks).
-add_executable(pm_pool_facts pool_facts.cpp)
-target_link_libraries(pm_pool_facts PRIVATE pm::pools pm_warnings)
-add_test(NAME pool_facts_smoke COMMAND pm_pool_facts)
+add_executable(bdsm_pool_facts pool_facts.cpp)
+target_link_libraries(bdsm_pool_facts PRIVATE bdsm::pools bdsm_warnings)
+add_test(NAME pool_facts_smoke COMMAND bdsm_pool_facts)
 set_tests_properties(pool_facts_smoke PROPERTIES LABELS "tsan" TIMEOUT 120)
 
-# pm_pool_bench (pool_bench.cpp): the block pool's report-only numbers (the P6 plan, P6.1), in interleaved
+# bdsm_pool_bench (pool_bench.cpp): the block pool's report-only numbers (the P6 plan, P6.1), in interleaved
 # rounds, run by hand. A tool, not a test: pool_bench_smoke runs its one tiny round (--smoke), so that it
 # keeps building and running in every configuration; in the tsan label and RUN_SERIAL (its workers spin),
 # with a TIMEOUT. Its job functions are nonblocking: -Wfunction-effects is an error here, as in the tests.
-add_executable(pm_pool_bench pool_bench.cpp)
-target_link_libraries(pm_pool_bench PRIVATE pm::pools pm_warnings)
-if(PM_HAS_WFUNCTION_EFFECTS)
-  target_compile_options(pm_pool_bench PRIVATE -Werror=function-effects)
+add_executable(bdsm_pool_bench pool_bench.cpp)
+target_link_libraries(bdsm_pool_bench PRIVATE bdsm::pools bdsm_warnings)
+if(BDSM_HAS_WFUNCTION_EFFECTS)
+  target_compile_options(bdsm_pool_bench PRIVATE -Werror=function-effects)
 endif()
-add_test(NAME pool_bench_smoke COMMAND pm_pool_bench --smoke)
+add_test(NAME pool_bench_smoke COMMAND bdsm_pool_bench --smoke)
 set_tests_properties(pool_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
-# The block pool (pools/include/pm/pools/block_pool.hpp: BlockPool<Wait, Holds> and OfflinePool; the P6
+# The block pool (pools/include/bdsm/pools/block_pool.hpp: BlockPool<Wait, Holds> and OfflinePool; the P6
 # plan, P6.1) on the synthetic job, with its seams (block_pool_fixture.hpp): the serial twin's bits
 # through both pools, the published cap, the fence pairing under hold points, the rest rule, the parks
 # and wakes per block, quiesce with a straggler, the lifecycle, forks, the block's statistics and facts,
 # and no allocation after start (T5's hook: the probe's object, linked for its operator new). The cases
 # that run threads are in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
 # also under the watchdog, which reports a hang well before the TIMEOUT; the other cases have a TIMEOUT too.
-pm_pools_test_executable(test_block_pool test_block_pool.cpp)
-target_link_libraries(test_block_pool PRIVATE pm_rt_probe)
+bdsm_pools_test_executable(test_block_pool test_block_pool.cpp)
+target_link_libraries(test_block_pool PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
@@ -137,12 +137,12 @@ catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # synthetic statistics (test_participation.cpp). As the block pool's: the threaded cases in the tsan label,
 # RUN_SERIAL, under the watchdog; every case with a TIMEOUT. "[fifo]" and "[class]" run again in CI's Linux
 # step that raises the real-time limit (the P6 plan's question 8(b)).
-pm_pools_test_executable(test_realtime_pool test_realtime_pool.cpp)
-target_link_libraries(test_realtime_pool PRIVATE pm_rt_probe)
+bdsm_pools_test_executable(test_realtime_pool test_realtime_pool.cpp)
+target_link_libraries(test_realtime_pool PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_realtime_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_realtime_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-pm_pools_test_executable(test_participation test_participation.cpp)
+bdsm_pools_test_executable(test_participation test_participation.cpp)
 catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
@@ -152,8 +152,8 @@ catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan
 # wake per block at a fixed count, none where there is nothing to share; the pools that come and go; and the
 # probe over the facade's blocks. As the pools' own tests: in the tsan label, RUN_SERIAL, under the watchdog
 # but for the probe's case, every case with a TIMEOUT. (The facade on one thread: test_engine, below.)
-pm_pools_test_executable(test_engine_jobs test_engine_jobs.cpp)
-target_link_libraries(test_engine_jobs PRIVATE pm_rt_probe)
+bdsm_pools_test_executable(test_engine_jobs test_engine_jobs.cpp)
+target_link_libraries(test_engine_jobs PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 
 # A plug-in instance's threads, without a plug-in (plugin/common/{worker_pool,thread_settings}.hpp, which use
@@ -163,11 +163,11 @@ catch_discover_tests(test_engine_jobs DISCOVERY_MODE PRE_TEST PROPERTIES LABELS 
 # ThreadSanitizer's and RealtimeSanitizer's too; the plug-in's own tests (tests/plugin) need JUCE. The cases
 # with threads in the tsan label, RUN_SERIAL, under the watchdog where a pool runs; every case with a
 # TIMEOUT. "[fifo]" runs again in CI's Linux step that raises the real-time limit.
-pm_pools_test_executable(test_worker_pool test_worker_pool.cpp)
+bdsm_pools_test_executable(test_worker_pool test_worker_pool.cpp)
 target_include_directories(test_worker_pool PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)
-target_link_libraries(test_worker_pool PRIVATE pm_rt_probe)
-if(TARGET pm_pools_workgroups)
-  target_link_libraries(test_worker_pool PRIVATE pm::pools_workgroups)
+target_link_libraries(test_worker_pool PRIVATE bdsm_rt_probe)
+if(TARGET bdsm_pools_workgroups)
+  target_link_libraries(test_worker_pool PRIVATE bdsm::pools_workgroups)
 endif()
 catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
@@ -180,20 +180,20 @@ catch_discover_tests(test_worker_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # workgroups, the twin's bits and the probe with the workers in them, and a random life. As the other pool
 # tests: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog where a pool runs (but for the
 # probe's case, whose counts are the whole process's); every case with a TIMEOUT.
-if(TARGET pm_pools_workgroups)
-  pm_pools_test_executable(test_workgroups test_workgroups.cpp)
-  target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe objc)  # objc: its [first] case
+if(TARGET bdsm_pools_workgroups)
+  bdsm_pools_test_executable(test_workgroups test_workgroups.cpp)
+  target_link_libraries(test_workgroups PRIVATE bdsm::pools_workgroups bdsm_rt_probe objc)  # objc: its [first] case
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
   catch_discover_tests(test_workgroups DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-  # pm_workgroup_bench (workgroup_bench.cpp): what the workers' workgroup calls cost, report-only, run by
+  # bdsm_workgroup_bench (workgroup_bench.cpp): what the workers' workgroup calls cost, report-only, run by
   # hand; workgroup_bench_smoke runs one tiny round, so that it keeps building and running.
-  add_executable(pm_workgroup_bench workgroup_bench.cpp)
-  target_link_libraries(pm_workgroup_bench PRIVATE pm::pools_workgroups pm_warnings)
-  if(PM_HAS_WFUNCTION_EFFECTS)
-    target_compile_options(pm_workgroup_bench PRIVATE -Werror=function-effects)
+  add_executable(bdsm_workgroup_bench workgroup_bench.cpp)
+  target_link_libraries(bdsm_workgroup_bench PRIVATE bdsm::pools_workgroups bdsm_warnings)
+  if(BDSM_HAS_WFUNCTION_EFFECTS)
+    target_compile_options(bdsm_workgroup_bench PRIVATE -Werror=function-effects)
   endif()
-  add_test(NAME workgroup_bench_smoke COMMAND pm_workgroup_bench --smoke)
+  add_test(NAME workgroup_bench_smoke COMMAND bdsm_workgroup_bench --smoke)
   set_tests_properties(workgroup_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 120)
 endif()
 
@@ -202,18 +202,18 @@ endif()
 # alone, since its workers spin; "full_pool" in a name is what puts a test into the nightly's job for the
 # threaded ones (.github/workflows/ci.yml). The nightly's jobs are on Linux, so the workgroups' life runs in
 # CI's macos-pools job, every night too.
-function(pm_add_life name binary spec environment)
+function(bdsm_add_life name binary spec environment)
   add_test(NAME ${name} COMMAND ${binary} ${spec})
   set_tests_properties(${name} PROPERTIES ENVIRONMENT "${environment}" LABELS "fuzz-full" RUN_SERIAL TRUE
                                           TIMEOUT 3600)
 endfunction()
-pm_add_life(lives_full_pool_block test_block_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
-pm_add_life(lives_full_pool_misuse test_block_pool "block pool: the protocol's misuse fuzz*"
-            "PM_PROTOCOL_FUZZ_SEEDS=1000")
-pm_add_life(lives_full_pool_realtime test_realtime_pool "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
-pm_add_life(lives_full_pool_instance test_worker_pool "worker pool: a random life" "PM_POOL_FUZZ_S=300")
-if(TARGET pm_pools_workgroups)
-  pm_add_life(lives_full_pool_workgroups test_workgroups "[lifecycle][fuzz]" "PM_P6_FUZZ_SEEDS=2000")
+bdsm_add_life(lives_full_pool_block test_block_pool "[lifecycle][fuzz]" "BDSM_P6_FUZZ_SEEDS=2000")
+bdsm_add_life(lives_full_pool_misuse test_block_pool "block pool: the protocol's misuse fuzz*"
+            "BDSM_PROTOCOL_FUZZ_SEEDS=1000")
+bdsm_add_life(lives_full_pool_realtime test_realtime_pool "[lifecycle][fuzz]" "BDSM_P6_FUZZ_SEEDS=2000")
+bdsm_add_life(lives_full_pool_instance test_worker_pool "worker pool: a random life" "BDSM_POOL_FUZZ_S=300")
+if(TARGET bdsm_pools_workgroups)
+  bdsm_add_life(lives_full_pool_workgroups test_workgroups "[lifecycle][fuzz]" "BDSM_P6_FUZZ_SEEDS=2000")
 endif()
 
 # The mutant W7 (the P6 plan, P6.2): a real-time pool instantiated with ParkWait, a policy that parks,
@@ -221,7 +221,7 @@ endif()
 # is that instantiation, outside `all`; mutant_W7_compile builds it and passes only on the static_assert's
 # message (a build that fails for any other reason fails the test).
 add_library(w7_realtime_parkwait OBJECT EXCLUDE_FROM_ALL w7_realtime_parkwait.cpp)
-target_link_libraries(w7_realtime_parkwait PRIVATE pm::pools pm_warnings)
+target_link_libraries(w7_realtime_parkwait PRIVATE bdsm::pools bdsm_warnings)
 add_test(NAME mutant_W7_compile
          COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target w7_realtime_parkwait)
 set_tests_properties(mutant_W7_compile PROPERTIES
@@ -231,15 +231,15 @@ set_tests_properties(mutant_W7_compile PROPERTIES
 # straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
 # synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
 # case is in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), and a hang
-# ends in the watchdog's report well before the TIMEOUT. The range of participants is PM_P3_MAX_P:
+# ends in the watchdog's report well before the TIMEOUT. The range of participants is BDSM_P3_MAX_P:
 # by default 4 under ThreadSanitizer (CI's tsan runner has 4 vCPUs) and 8 elsewhere, never above the
 # cores for the spinning policies; scripts/ci_local.sh tsan sets 8.
-pm_pools_test_executable(test_pool test_pool.cpp)
-target_link_libraries(test_pool PRIVATE pm_rt_probe)
+bdsm_pools_test_executable(test_pool test_pool.cpp)
+target_link_libraries(test_pool PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_pool DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
 # In a RealtimeSanitizer build the pool's canary must be reported (a worker's allocation inside a job
 # function), or the checks do not reach the workers' jobs (test_pool.cpp, "[.rtsan-canary]").
-if("realtime" IN_LIST PM_SANITIZE)
+if("realtime" IN_LIST BDSM_SANITIZE)
   add_test(NAME rtsan_pool_canary COMMAND test_pool "[.rtsan-canary]")
   set_tests_properties(rtsan_pool_canary PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
                        PASS_REGULAR_EXPRESSION "RealtimeSanitizer" TIMEOUT 120)
@@ -253,12 +253,12 @@ endif()
 # of a case became 8 minutes that way, and under RealtimeSanitizer more than its 15 (2026-12-24). In the tsan
 # label too: ThreadSanitizer sees whether handing a turn over orders all that the threads share. fuzz-full
 # draws more orders, in the nightly's job for the threaded tests ("full_pool" in the name).
-pm_pools_test_executable(test_turns test_turns.cpp)
-target_link_libraries(test_turns PRIVATE pm_rt_probe)  # test_pool.hpp's shim
+bdsm_pools_test_executable(test_turns test_turns.cpp)
+target_link_libraries(test_turns PRIVATE bdsm_rt_probe)  # test_pool.hpp's shim
 catch_discover_tests(test_turns DISCOVERY_MODE PRE_TEST
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 add_test(NAME turns_full_pool COMMAND test_turns "turns: many jobs in drawn orders\\, their serial bits")
-set_tests_properties(turns_full_pool PROPERTIES ENVIRONMENT "PM_TURNS_SEEDS=400"
+set_tests_properties(turns_full_pool PROPERTIES ENVIRONMENT "BDSM_TURNS_SEEDS=400"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 
 # The protocol mutants (the P3 plan, P3.2; scripts/mutants). test_mutants.cpp's checks pass on the real
@@ -270,24 +270,24 @@ set_tests_properties(turns_full_pool PROPERTIES ENVIRONMENT "PM_TURNS_SEEDS=400"
 # failure (WILL_FAIL): the straggler injection makes it fail on every run (its watchdog lowered to 5 s,
 # and the sanitizers told not to abort, so that a report ends in an exit status, which WILL_FAIL inverts).
 # The block pool's mutants (W1-W6, the P6 plan, P6.1) are patches of the same kind to
-# pools/include/pm/pools/block_pool.hpp, built from test_block_pool.cpp, and only by the table.
-pm_pools_test_executable(test_mutants test_mutants.cpp)
-target_link_libraries(test_mutants PRIVATE pm_rt_probe)  # test_pool.hpp's shim
+# pools/include/bdsm/pools/block_pool.hpp, built from test_block_pool.cpp, and only by the table.
+bdsm_pools_test_executable(test_mutants test_mutants.cpp)
+target_link_libraries(test_mutants PRIVATE bdsm_rt_probe)  # test_pool.hpp's shim
 catch_discover_tests(test_mutants DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-find_program(PM_PYTHON3 NAMES python3)
-if(PM_PYTHON3)
-  set(PM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
-  # pm_add_mutant(NAME SOURCE [ALL] [SUFFIX S]): mutant_NAMES, SOURCE built against NAME.patch's files. A
+find_program(BDSM_PYTHON3 NAMES python3)
+if(BDSM_PYTHON3)
+  set(BDSM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
+  # bdsm_add_mutant(NAME SOURCE [ALL] [SUFFIX S]): mutant_NAMES, SOURCE built against NAME.patch's files. A
   # patch changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include and
   # pools/workgroups/include, P6's W mutants): each patched copy's include root goes first on the binary's
   # include path. Or a header of the plug-ins' (plugin/common, P6.5's W17), the same way. Or a source of the
   # core (core/src/*.cpp, P6.4's W13 and W14): the patched copy is compiled into the binary, and since it
-  # defines all the original does, the linker takes nothing of that name from libpm_core.a. SUFFIX: another
+  # defines all the original does, the linker takes nothing of that name from libbdsm_core.a. SUFFIX: another
   # binary of the same patch, from another source (a copy of its own).
-  function(pm_add_mutant name source)
+  function(bdsm_add_mutant name source)
     cmake_parse_arguments(PARSE_ARGV 2 arg "ALL" "SUFFIX" "")
     set(target mutant_${name}${arg_SUFFIX})
-    set(patch ${PM_MUTANTS_DIR}/${name}.patch)
+    set(patch ${BDSM_MUTANTS_DIR}/${name}.patch)
     set(out ${CMAKE_CURRENT_BINARY_DIR}/mutants/${name}${arg_SUFFIX})
     file(STRINGS ${patch} heads REGEX "^\\+\\+\\+ b/")
     set(generated "")
@@ -309,40 +309,40 @@ if(PM_PYTHON3)
     list(REMOVE_DUPLICATES roots)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patch})
     add_custom_command(OUTPUT ${generated}
-                       COMMAND ${PM_PYTHON3} ${PM_MUTANTS_DIR}/apply_patch.py --tree ${PROJECT_SOURCE_DIR}
+                       COMMAND ${BDSM_PYTHON3} ${BDSM_MUTANTS_DIR}/apply_patch.py --tree ${PROJECT_SOURCE_DIR}
                                --out ${out} ${patch}
-                       DEPENDS ${patch} ${originals} ${PM_MUTANTS_DIR}/apply_patch.py
+                       DEPENDS ${patch} ${originals} ${BDSM_MUTANTS_DIR}/apply_patch.py
                        COMMENT "Mutant ${name}: ${name}.patch on a copy of the files it changes" VERBATIM)
-    pm_pools_test_executable(${target} ${source} ${generated})
-    target_link_libraries(${target} PRIVATE pm_rt_probe)
+    bdsm_pools_test_executable(${target} ${source} ${generated})
+    target_link_libraries(${target} PRIVATE bdsm_rt_probe)
     target_include_directories(${target} BEFORE PRIVATE ${roots})
     if(NOT arg_ALL)
       set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
   endfunction()
-  pm_add_mutant(M6a test_mutants.cpp ALL)
+  bdsm_add_mutant(M6a test_mutants.cpp ALL)
   # Its TSAN_OPTIONS replace the tsan preset's, so they repeat that one's option (CMakePresets.json).
   add_test(NAME mutant_M6a_straggler COMMAND mutant_M6a "[M6]")
   set_tests_properties(mutant_M6a_straggler PROPERTIES
                        WILL_FAIL TRUE LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600
-                       ENVIRONMENT "PM_P3_WATCHDOG_S=5;TSAN_OPTIONS=abort_on_error=0:ignore_interceptors_accesses=0;ASAN_OPTIONS=abort_on_error=0")
+                       ENVIRONMENT "BDSM_P3_WATCHDOG_S=5;TSAN_OPTIONS=abort_on_error=0:ignore_interceptors_accesses=0;ASAN_OPTIONS=abort_on_error=0")
   foreach(m M5 M7 M8 M9 M14 M22a M22b)
-    pm_add_mutant(${m} test_mutants.cpp)
+    bdsm_add_mutant(${m} test_mutants.cpp)
   endforeach()
-  pm_add_mutant(M6b test_executor.cpp)
+  bdsm_add_mutant(M6b test_executor.cpp)
   # The protocol's again, on real clusters: several in one job (P3.5; t21/test_t21_joint_mutants.cpp).
   foreach(m M7 M8 M9 M22a M22b)
-    pm_add_mutant(${m} t21/test_t21_joint_mutants.cpp SUFFIX _joint)
+    bdsm_add_mutant(${m} t21/test_t21_joint_mutants.cpp SUFFIX _joint)
     target_include_directories(mutant_${m}_joint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
   # And both the protocol's and the cluster's in chosen orders (P1.4; test_turns.cpp, t21/test_t21_turns.cpp):
   # those that change who may run a unit, or when. No two threads run at once there, so these fail at the same
   # place every time, on one core. (M22a passes there: it needs the claim order that its own cases set.)
   foreach(m M6a M7 M8 M9 M14 M22b)
-    pm_add_mutant(${m} test_turns.cpp SUFFIX _turns)
+    bdsm_add_mutant(${m} test_turns.cpp SUFFIX _turns)
   endforeach()
   foreach(m M1 M2 M3 M4 M10 M20)
-    pm_add_mutant(${m} t21/test_t21_turns.cpp SUFFIX _turns)
+    bdsm_add_mutant(${m} t21/test_t21_turns.cpp SUFFIX _turns)
     target_include_directories(mutant_${m}_turns PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
   # P3.3's mutants of the cluster's job path, the protocol's join and R9, and the code both paths call,
@@ -351,7 +351,7 @@ if(PM_PYTHON3)
   # pass on the real headers (test_t21_mutants below) and must fail for its mutant (M18 and M19 must pass:
   # the frozen reference below and Leg B, scripts/level0, catch those). scripts/mutants/run.sh runs them.
   foreach(m M1 M2 M3 M4 M10 M11 M12a M12b M13 M15 M16 M17 M18 M19 M20 M21 M23 M24)
-    pm_add_mutant(${m} t21/test_t21_mutants.cpp)
+    bdsm_add_mutant(${m} t21/test_t21_mutants.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
   # P2's mutants of the live set (cluster_live.hpp; ADR-0003 7.4): M25a, M25b and M25c, a contact that can
@@ -359,50 +359,50 @@ if(PM_PYTHON3)
   # M26, an idle contact's compression frozen, built from test_live_set.cpp, whose cases tagged with their
   # names must fail on them (scripts/mutants/run.sh).
   foreach(m M25a M25b M25c M26)
-    pm_add_mutant(${m} test_live_set.cpp)
+    bdsm_add_mutant(${m} test_live_set.cpp)
     target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
   # The quiet keys' (cluster_quiet.hpp): M27a, a certificate that forgets the jumps to come, M27b, a contact's
   # floor not looked at, and M28, a relation formed ahead that stands over a damper's commit, built from
   # test_quiet_keys.cpp, whose cases tagged with their names must fail on them (scripts/mutants/run.sh).
   foreach(m M27a M27b M28)
-    pm_add_mutant(${m} test_quiet_keys.cpp)
+    bdsm_add_mutant(${m} test_quiet_keys.cpp)
   endforeach()
-  # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/pm/pools/block_pool.hpp, built
+  # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/bdsm/pools/block_pool.hpp, built
   # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
   foreach(m W1 W2 W3a W3b W4 W5 W6a W6b)
-    pm_add_mutant(${m} test_block_pool.cpp)
+    bdsm_add_mutant(${m} test_block_pool.cpp)
   endforeach()
   # The real-time pool's (P6.2): W9 (a worker whose class failed admitted) of block_pool.hpp, W10 and W10b
   # (the clamp without its 50 ms ceiling, without its 50 us floor) of thread_class.hpp, built from
   # test_realtime_pool.cpp, whose cases tagged [W9] and [W10] must fail on them (scripts/mutants/run.sh).
   foreach(m W9 W10 W10b)
-    pm_add_mutant(${m} test_realtime_pool.cpp)
+    bdsm_add_mutant(${m} test_realtime_pool.cpp)
   endforeach()
   # W8, begin_block's wake outside RealtimeOff: RealtimeSanitizer reports its futex call on Linux, where it
   # intercepts syscall (on macOS it does not intercept __ulock_wake). So in a Linux rtsan build W8 is built
   # with the real build, and ctest runs its case, which passes only if the sanitizer reports (the report is
   # the pass condition; the sanitizer is told not to abort, so that the case runs to its end).
-  if("realtime" IN_LIST PM_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    pm_add_mutant(W8 test_realtime_pool.cpp ALL)
+  if("realtime" IN_LIST BDSM_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    bdsm_add_mutant(W8 test_realtime_pool.cpp ALL)
     add_test(NAME mutant_W8_wake COMMAND mutant_W8 "[W8]")
     set_tests_properties(mutant_W8_wake PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
                          PASS_REGULAR_EXPRESSION "RealtimeSanitizer" LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
   endif()
   # The facade's and the stub piano's job's (P6.4), patches of the core's sources: W13 (the keys mixed in the
-  # order their units finished) of core/src/stub_piano.cpp and W14 (the executor's block left open) of
-  # core/src/engine.cpp, built from test_engine_jobs.cpp, whose cases tagged [W13] and [W14] must fail on them
+  # order their units finished) of core/src/engine/stub_piano.cpp and W14 (the executor's block left open) of
+  # core/src/engine/engine.cpp, built from test_engine_jobs.cpp, whose cases tagged [W13] and [W14] must fail on them
   # (scripts/mutants/run.sh).
   foreach(m W13 W14)
-    pm_add_mutant(${m} test_engine_jobs.cpp)
+    bdsm_add_mutant(${m} test_engine_jobs.cpp)
   endforeach()
   # The plug-ins' pool's (P6.5): W17 (the render-thread rule decided by who called the last block, not by the
   # preparing thread's class) of plugin/common/worker_pool.hpp, built from test_worker_pool.cpp, whose case
   # tagged [W17] must fail on it (scripts/mutants/run.sh).
-  pm_add_mutant(W17 test_worker_pool.cpp)
+  bdsm_add_mutant(W17 test_worker_pool.cpp)
   target_include_directories(mutant_W17 PRIVATE ${PROJECT_SOURCE_DIR}/plugin/common)
-  if(TARGET pm_pools_workgroups)
-    target_link_libraries(mutant_W17 PRIVATE pm::pools_workgroups)
+  if(TARGET bdsm_pools_workgroups)
+    target_link_libraries(mutant_W17 PRIVATE bdsm::pools_workgroups)
   endif()
   # The workgroups' (P6.3, macOS only): W11 (a join's failure ignored) and W16 (the start stamped with the
   # counter) of work_interval.hpp, W12 (a slot released while a worker is in it) and W15 (the replaced
@@ -410,19 +410,19 @@ if(PM_PYTHON3)
   # tagged with each name must fail on it (scripts/mutants/run.sh). In a macOS rtsan build W15 is built with
   # the real build too, and ctest runs it on real workgroups ("[W15rt]"), where the ring's reference is the
   # last one: that test passes only if RealtimeSanitizer reports the free, libdispatch's, by name.
-  if(TARGET pm_pools_workgroups)
+  if(TARGET bdsm_pools_workgroups)
     set(w15_with_all "")
-    if("realtime" IN_LIST PM_SANITIZE)
+    if("realtime" IN_LIST BDSM_SANITIZE)
       set(w15_with_all ALL)
     endif()
-    pm_add_mutant(W15 test_workgroups.cpp ${w15_with_all})
+    bdsm_add_mutant(W15 test_workgroups.cpp ${w15_with_all})
     foreach(m W11 W12 W16)
-      pm_add_mutant(${m} test_workgroups.cpp)
+      bdsm_add_mutant(${m} test_workgroups.cpp)
     endforeach()
     foreach(m W11 W12 W15 W16)
-      target_link_libraries(mutant_${m} PRIVATE pm::pools_workgroups objc)
+      target_link_libraries(mutant_${m} PRIVATE bdsm::pools_workgroups objc)
     endforeach()
-    if("realtime" IN_LIST PM_SANITIZE)
+    if("realtime" IN_LIST BDSM_SANITIZE)
       add_test(NAME mutant_W15_free COMMAND mutant_W15 "[W15rt]")
       set_tests_properties(mutant_W15_free PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
                            PASS_REGULAR_EXPRESSION "real-time unsafe function .free" LABELS "tsan"
@@ -434,7 +434,7 @@ else()
 endif()
 
 # The Cortex-M7's job smoke (tests/embedded/firmware_job.cpp: a synthetic job through SerialExecutor with
-# SerialSync, the only policy PM_EMBEDDED instantiates) built on the host with PM_EMBEDDED defined for its
+# SerialSync, the only policy BDSM_EMBEDDED instantiates) built on the host with BDSM_EMBEDDED defined for its
 # own translation unit, as the M7 build defines it for the core; header-only code, so no core object is
 # linked. It runs: the job's bits are its units run directly in SerialSync's order (exit status 0). And
 # its symbols get the M7's check (check_symbols.cmake): no pthread, std::thread, atomic wait or 64-bit
@@ -443,14 +443,14 @@ endif()
 # ThreadSanitizer build's every atomic is a call, so a 64-bit one (__tsan_atomic64_*) would show.
 add_executable(embedded_job_host ${PROJECT_SOURCE_DIR}/tests/embedded/firmware_job.cpp)
 target_include_directories(embedded_job_host PRIVATE ${PROJECT_SOURCE_DIR}/core/include)
-target_compile_definitions(embedded_job_host PRIVATE PM_EMBEDDED=1 $<$<BOOL:${PM_FLOAT}>:PM_FLOAT=1>)
-target_link_libraries(embedded_job_host PRIVATE pm_warnings pm_core_rules pm_fp_rules pm_sanitizers)
-if(PM_HAS_WFUNCTION_EFFECTS)
+target_compile_definitions(embedded_job_host PRIVATE BDSM_EMBEDDED=1 $<$<BOOL:${BDSM_FLOAT}>:BDSM_FLOAT=1>)
+target_link_libraries(embedded_job_host PRIVATE bdsm_warnings bdsm_core_rules bdsm_fp_rules bdsm_sanitizers)
+if(BDSM_HAS_WFUNCTION_EFFECTS)
   target_compile_options(embedded_job_host PRIVATE -Werror=function-effects)
 endif()
 add_test(NAME embedded_job_host COMMAND embedded_job_host)
 set_tests_properties(embedded_job_host PROPERTIES TIMEOUT 300)
-if(CMAKE_NM AND (NOT PM_SANITIZE OR APPLE))
+if(CMAKE_NM AND (NOT BDSM_SANITIZE OR APPLE))
   add_test(NAME embedded_job_host_symbols
            COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DFILE=$<TARGET_FILE:embedded_job_host>
                    -P ${PROJECT_SOURCE_DIR}/tests/embedded/check_symbols.cmake)
@@ -459,8 +459,8 @@ endif()
 # The M7's three keys in one job (tests/embedded/firmware_multi.cpp; the P3 plan, P3.5), run on the host with
 # the host's core: the three keys' outputs are a lone twin's bits (exit status 0).
 add_executable(firmware_multi_host ${PROJECT_SOURCE_DIR}/tests/embedded/firmware_multi.cpp)
-target_link_libraries(firmware_multi_host PRIVATE pm::core pm_warnings)
-if(PM_HAS_WFUNCTION_EFFECTS)
+target_link_libraries(firmware_multi_host PRIVATE bdsm::core bdsm_warnings)
+if(BDSM_HAS_WFUNCTION_EFFECTS)
   target_compile_options(firmware_multi_host PRIVATE -Werror=function-effects)
 endif()
 add_test(NAME firmware_multi_host COMMAND firmware_multi_host)
@@ -470,45 +470,45 @@ set_tests_properties(firmware_multi_host PROPERTIES TIMEOUT 120)
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
 # tests build again at AVX2 and FMA (test_simd_avx2, header-only code: no core object is linked
 # in), so CI's x86 jobs check the AVX2 backend against the scalar reference whatever level the
-# build itself uses (with PM_SIMD_LEVEL=avx2, test_simd does; with scalar, neither is the
+# build itself uses (with BDSM_SIMD_LEVEL=avx2, test_simd does; with scalar, neither is the
 # backend's test). It needs a CPU with AVX2 and FMA.
-pm_add_test(test_simd test_simd.cpp)
-set(_pm_avx2_test_flags "")
-if(NOT MSVC AND PM_SIMD_LEVEL STREQUAL "native")
-  # The build's x86-64 targets, as PM_SIMD_LEVEL=avx2 finds them (cmake/PmSimdLevel.cmake): in a
+bdsm_add_test(test_simd test_simd.cpp)
+set(_bdsm_avx2_test_flags "")
+if(NOT MSVC AND BDSM_SIMD_LEVEL STREQUAL "native")
+  # The build's x86-64 targets, as BDSM_SIMD_LEVEL=avx2 finds them (cmake/BdsmSimdLevel.cmake): in a
   # universal build, option groups for the x86_64 slice only.
-  pm_avx2_flags(_pm_avx2_test_flags "${APPLE}" "${CMAKE_SYSTEM_PROCESSOR}" "${CMAKE_OSX_ARCHITECTURES}"
-                -DPM_TEST_SIMD_EXPECT_AVX2)
+  bdsm_avx2_flags(_bdsm_avx2_test_flags "${APPLE}" "${CMAKE_SYSTEM_PROCESSOR}" "${CMAKE_OSX_ARCHITECTURES}"
+                -DBDSM_TEST_SIMD_EXPECT_AVX2)
 endif()
-if(_pm_avx2_test_flags)
-  pm_add_test(test_simd_avx2 test_simd.cpp)
-  target_compile_options(test_simd_avx2 PRIVATE ${_pm_avx2_test_flags})
+if(_bdsm_avx2_test_flags)
+  bdsm_add_test(test_simd_avx2 test_simd.cpp)
+  target_compile_options(test_simd_avx2 PRIVATE ${_bdsm_avx2_test_flags})
 endif()
 # The kernels' range form (mode_kernels.hpp, "The range form": mode-range and port-range units)
 # against the whole kernels and against its width-1 instantiation, in its own file so that it
 # compiles beside test_simd.cpp; at AVX2 and FMA too, as test_simd is (header-only code as well).
-pm_add_test(test_mode_ranges test_mode_ranges.cpp)
-if(_pm_avx2_test_flags)
-  pm_add_test(test_mode_ranges_avx2 test_mode_ranges.cpp)
-  target_compile_options(test_mode_ranges_avx2 PRIVATE ${_pm_avx2_test_flags})
+bdsm_add_test(test_mode_ranges test_mode_ranges.cpp)
+if(_bdsm_avx2_test_flags)
+  bdsm_add_test(test_mode_ranges_avx2 test_mode_ranges.cpp)
+  target_compile_options(test_mode_ranges_avx2 PRIVATE ${_bdsm_avx2_test_flags})
 endif()
 # The range form at the string level (string_layout.hpp's and modal_bank.hpp's "The range form": a
 # string's step in units, with the decisions and the rows) against the whole step; at AVX2 and FMA too.
 # Its bank, string and layout code is header-only, instantiated in this file alone (the core objects
 # it links are plain functions: the mode design).
-pm_add_test(test_string_ranges test_string_ranges.cpp)
-if(_pm_avx2_test_flags)
-  pm_add_test(test_string_ranges_avx2 test_string_ranges.cpp)
-  target_compile_options(test_string_ranges_avx2 PRIVATE ${_pm_avx2_test_flags})
+bdsm_add_test(test_string_ranges test_string_ranges.cpp)
+if(_bdsm_avx2_test_flags)
+  bdsm_add_test(test_string_ranges_avx2 test_string_ranges.cpp)
+  target_compile_options(test_string_ranges_avx2 PRIVATE ${_bdsm_avx2_test_flags})
 endif()
 # The generic range form (modal_bank.hpp, "The generic range form": a board's step in units for its host
 # cluster's job, the P3 plan's P3.4) against free_pass and apply<false>, every partition of a short bank
 # and random ones of long banks.
-pm_add_test(test_board_ranges test_board_ranges.cpp)
+bdsm_add_test(test_board_ranges test_board_ranges.cpp)
 # Exact zero signs: test_simd holds the kernels to the frozen negated kernels bit for bit, signed
 # zeros included, in every build and configuration (test_simd.cpp, "Signs"; the negated columns
 # left the compiler no sign of zero to choose), so no build needs a definition here.
-# pm_avx2_flags itself, for the configurations it meets (an arm64 Mac with no architectures set
+# bdsm_avx2_flags itself, for the configurations it meets (an arm64 Mac with no architectures set
 # among them, which once reached the compiler with -mavx2).
 add_test(NAME simd_level_flags COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_simd_level.cmake")
 
@@ -516,33 +516,33 @@ add_test(NAME simd_level_flags COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SO
 # instructions counted in the build's own machine code (simd_guard.cpp, check_simd_guard.py).
 # Optimized builds only (a Debug build inlines nothing), where CMake found objdump and nm and a
 # Python 3 interpreter is on the path.
-find_program(PM_PYTHON3 NAMES python3)
-if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_OBJDUMP AND CMAKE_NM AND PM_PYTHON3)
+find_program(BDSM_PYTHON3 NAMES python3)
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_OBJDUMP AND CMAKE_NM AND BDSM_PYTHON3)
   add_executable(simd_guard simd_guard.cpp)
-  target_link_libraries(simd_guard PRIVATE pm::core pm_warnings)
-  add_test(NAME simd_guard COMMAND "${PM_PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/check_simd_guard.py"
+  target_link_libraries(simd_guard PRIVATE bdsm::core bdsm_warnings)
+  add_test(NAME simd_guard COMMAND "${BDSM_PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/check_simd_guard.py"
                                    $<TARGET_FILE:simd_guard> "${CMAKE_OBJDUMP}" "${CMAKE_NM}")
 else()
   message(STATUS "simd_guard: not registered (Debug build, or no objdump, nm or python3)")
 endif()
 
-pm_add_test(test_modal_bank test_modal_bank.cpp)
-pm_add_test(test_local_touch test_local_touch.cpp)
+bdsm_add_test(test_modal_bank test_modal_bank.cpp)
+bdsm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.
-pm_add_test(test_mode_roles test_mode_roles.cpp)
-pm_add_test(test_mode_column test_mode_column.cpp)
-pm_add_test(test_fdn_tail test_fdn_tail.cpp)
-pm_add_test(test_cluster test_cluster.cpp)
+bdsm_add_test(test_mode_roles test_mode_roles.cpp)
+bdsm_add_test(test_mode_column test_mode_column.cpp)
+bdsm_add_test(test_fdn_tail test_fdn_tail.cpp)
+bdsm_add_test(test_cluster test_cluster.cpp)
 # A board with more than 32 ports, a place for every string (Cluster::Capacity::wide_ports; ADR-0004 4.6).
-pm_add_test(test_wide_board test_wide_board.cpp)
+bdsm_add_test(test_wide_board test_wide_board.cpp)
 # A cluster's job plan, its memory and its binding (junctions/{job_plan,cluster_job}.hpp; the P3 plan,
 # P3.3 to P3.5), the API tier. It reads the groups' parts through T21's ClusterTestAccess (so the t21
 # headers). The binding fuzz with threads runs the test pool (pools/, the probe's shim), in the tsan
 # label, RUN_SERIAL; every case has a TIMEOUT, and the threaded one a watchdog.
-pm_pools_test_executable(test_cluster_plan test_cluster_plan.cpp)
+bdsm_pools_test_executable(test_cluster_plan test_cluster_plan.cpp)
 target_include_directories(test_cluster_plan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_cluster_plan PRIVATE pm_rt_probe)
+target_link_libraries(test_cluster_plan PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
 catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]~[timing-dependent]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
@@ -559,9 +559,9 @@ catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]
 # every job (so the t21 headers), through the serial executor and, in the tsan label (RUN_SERIAL,
 # under the watchdog), the test pool's threads; the input log's API; the hooks' places; the
 # unprepared cluster.
-pm_pools_test_executable(test_cluster_job test_cluster_job.cpp)
+bdsm_pools_test_executable(test_cluster_job test_cluster_job.cpp)
 target_include_directories(test_cluster_job PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_cluster_job PRIVATE pm_rt_probe)
+target_link_libraries(test_cluster_job PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
@@ -570,9 +570,9 @@ catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 # members against serial twins, the assemblies in it, and the misuse fuzz, with threads too (the test pool, the
 # probe's shim: in the tsan label, RUN_SERIAL, under the watchdog, its work timing-dependent as
 # test_cluster_plan's). Every case has a TIMEOUT.
-pm_pools_test_executable(test_multi_cluster test_multi_cluster.cpp)
+bdsm_pools_test_executable(test_multi_cluster test_multi_cluster.cpp)
 target_include_directories(test_multi_cluster PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_multi_cluster PRIVATE pm_rt_probe)
+target_link_libraries(test_multi_cluster PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_multi_cluster DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
 catch_discover_tests(test_multi_cluster DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan][timing-dependent]"
                      ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 900)
@@ -580,36 +580,36 @@ catch_discover_tests(test_multi_cluster DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan
 # functions, the observer of each sample's outputs in double, and process() through the cluster's jobs,
 # against twins compared by T21's records (so the t21 headers). The threaded case runs the test pool
 # (pools/, the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
-pm_pools_test_executable(test_assembly_process test_assembly_process.cpp)
+bdsm_pools_test_executable(test_assembly_process test_assembly_process.cpp)
 target_include_directories(test_assembly_process PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_assembly_process PRIVATE pm_rt_probe)
+target_link_libraries(test_assembly_process PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_assembly_process DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_assembly_process DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
-pm_add_test(test_string_layout test_string_layout.cpp)
-pm_add_test(test_realtime test_realtime.cpp)
-target_link_libraries(test_realtime PRIVATE pm_rt_probe)
+bdsm_add_test(test_string_layout test_string_layout.cpp)
+bdsm_add_test(test_realtime test_realtime.cpp)
+target_link_libraries(test_realtime PRIVATE bdsm_rt_probe)
 # The probe's checks and positive controls (P1.1a): threaded, so in the tsan label.
-pm_test_executable(test_rt_probe test_rt_probe.cpp)
-target_link_libraries(test_rt_probe PRIVATE pm_rt_probe)
+bdsm_test_executable(test_rt_probe test_rt_probe.cpp)
+target_link_libraries(test_rt_probe PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_rt_probe DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan")
 
 # T4: the discovered tests run 1000 scenes; fuzz-full runs the 10000 DESIGN.md asks for.
-# T4_fuzz_quick runs PM_FUZZ_SCENES's short local count, 10 (1 in the other type), so a count
+# T4_fuzz_quick runs BDSM_FUZZ_SCENES's short local count, 10 (1 in the other type), so a count
 # that small stays a valid run. T4 with sub-stepped keys (ADR-0002 9.4) runs a tenth of each type's
 # count: 100 double and 10 float scenes here, 1000 of each in fuzz-full, 1 in T4_fuzz_quick.
-pm_test_executable(test_fuzz test_fuzz.cpp)
+bdsm_test_executable(test_fuzz test_fuzz.cpp)
 catch_discover_tests(test_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
 add_test(NAME T4_fuzz_quick COMMAND test_fuzz "[T4]")
-set_tests_properties(T4_fuzz_quick PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=10" LABELS "fuzz")
+set_tests_properties(T4_fuzz_quick PROPERTIES ENVIRONMENT "BDSM_FUZZ_SCENES=10" LABELS "fuzz")
 add_test(NAME T4_fuzz_full_10k COMMAND test_fuzz "[T4]")
-set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=10000" LABELS "fuzz-full")
+set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "BDSM_FUZZ_SCENES=10000" LABELS "fuzz-full")
 # ThreadSanitizer (the tsan preset runs only the tsan label, ADR-0003 7.4): the planted race must be
 # flagged (an expected failure: ctest passes it on TSan's report), and T4 runs shortened as under
 # ASan (300 scenes in double; the test's own tenths in float and with sub-stepped keys).
-if("thread" IN_LIST PM_SANITIZE)
+if("thread" IN_LIST BDSM_SANITIZE)
   add_executable(tsan_planted_race tsan_planted_race.cpp)
-  target_link_libraries(tsan_planted_race PRIVATE pm_warnings pm_sanitizers Threads::Threads)
+  target_link_libraries(tsan_planted_race PRIVATE bdsm_warnings bdsm_sanitizers Threads::Threads)
   add_test(NAME tsan_planted_race COMMAND tsan_planted_race)
   # abort_on_error=0: on macOS the sanitizers abort after a report by default (ctest's "Subprocess
   # aborted"), so the test would fail whatever it printed; TSan's exit status 66 instead. The other
@@ -618,82 +618,82 @@ if("thread" IN_LIST PM_SANITIZE)
                        ENVIRONMENT "TSAN_OPTIONS=abort_on_error=0:ignore_interceptors_accesses=0"
                        PASS_REGULAR_EXPRESSION "WARNING: ThreadSanitizer: data race")
   add_test(NAME T4_fuzz_tsan COMMAND test_fuzz "[T4]")
-  set_tests_properties(T4_fuzz_tsan PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=300" LABELS "tsan")
+  set_tests_properties(T4_fuzz_tsan PROPERTIES ENVIRONMENT "BDSM_FUZZ_SCENES=300" LABELS "tsan")
 endif()
-pm_add_test(test_contact test_contact.cpp)
-pm_add_test(test_string_key test_string_key.cpp)
-pm_add_test(test_string_rod test_string_rod.cpp)
-pm_add_test(test_substep test_substep.cpp)
-pm_add_test(test_substep_review test_substep_review.cpp)
-pm_add_test(test_substep_dampers test_substep_dampers.cpp)
-pm_add_test(test_substep_contract test_substep_contract.cpp)
-pm_add_test(test_substep_idle test_substep_idle.cpp)
+bdsm_add_test(test_contact test_contact.cpp)
+bdsm_add_test(test_string_key test_string_key.cpp)
+bdsm_add_test(test_string_rod test_string_rod.cpp)
+bdsm_add_test(test_substep test_substep.cpp)
+bdsm_add_test(test_substep_review test_substep_review.cpp)
+bdsm_add_test(test_substep_dampers test_substep_dampers.cpp)
+bdsm_add_test(test_substep_contract test_substep_contract.cpp)
+bdsm_add_test(test_substep_idle test_substep_idle.cpp)
 # The short path of a sub-stepped key that nothing touches (junctions/cluster_quiet.hpp, substep_quiet.hpp):
 # its pass against the idle passes, one key beside its double, its certificate beside the predicate. (Whole
 # pianos of random keys, on against off, are test_live_set's.)
-pm_add_test(test_quiet_keys test_quiet_keys.cpp)
+bdsm_add_test(test_quiet_keys test_quiet_keys.cpp)
 # The configuration-sequence fuzz of sub-stepped groups: the discovered tests run 150 sequences and
-# 100 with the fast clusters numbered anew (PM_SUBSTEP_FUZZ_SEQUENCES), the regression seeds, and 100
+# 100 with the fast clusters numbered anew (BDSM_SUBSTEP_FUZZ_SEQUENCES), the regression seeds, and 100
 # with the hosts stepped in jobs on the test pool's threads (the P3 plan, P3.6: the tsan label, RUN_SERIAL,
 # under the watchdog); fuzz-full runs 20000 of the first two and 5000 of the last.
-pm_pools_test_executable(test_substep_fuzz test_substep_fuzz.cpp)
-target_link_libraries(test_substep_fuzz PRIVATE pm_rt_probe)
+bdsm_pools_test_executable(test_substep_fuzz test_substep_fuzz.cpp)
+target_link_libraries(test_substep_fuzz PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES LABELS "fuzz")
 catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 add_test(NAME substep_config_fuzz_full COMMAND test_substep_fuzz "[config]~[tsan]")
-set_tests_properties(substep_config_fuzz_full PROPERTIES ENVIRONMENT "PM_SUBSTEP_FUZZ_SEQUENCES=20000" LABELS "fuzz-full")
+set_tests_properties(substep_config_fuzz_full PROPERTIES ENVIRONMENT "BDSM_SUBSTEP_FUZZ_SEQUENCES=20000" LABELS "fuzz-full")
 add_test(NAME substep_config_fuzz_full_pool COMMAND test_substep_fuzz "[config][tsan]")
-set_tests_properties(substep_config_fuzz_full_pool PROPERTIES ENVIRONMENT "PM_SUBSTEP_FUZZ_SEQUENCES=5000"
+set_tests_properties(substep_config_fuzz_full_pool PROPERTIES ENVIRONMENT "BDSM_SUBSTEP_FUZZ_SEQUENCES=5000"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
-pm_add_test(test_control test_control.cpp)
-pm_add_test(test_control_layer test_control_layer.cpp)
-pm_add_test(test_engine test_engine.cpp)
-pm_add_test(test_board_standin test_board_standin.cpp)
-pm_add_test(test_safety_limiter test_safety_limiter.cpp)
-pm_add_test(test_bridge test_bridge.cpp)
+bdsm_add_test(test_control test_control.cpp)
+bdsm_add_test(test_control_layer test_control_layer.cpp)
+bdsm_add_test(test_engine test_engine.cpp)
+bdsm_add_test(test_board_standin test_board_standin.cpp)
+bdsm_add_test(test_safety_limiter test_safety_limiter.cpp)
+bdsm_add_test(test_bridge test_bridge.cpp)
 # The full board (ADR-0004): the reader of the generator's tables, on a small one that the Python writer made
-# (data/mode_table_sample.pmt), and the board that the engine makes of a table.
-pm_add_test(test_mode_table test_mode_table.cpp)
-target_compile_definitions(test_mode_table PRIVATE PM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
-pm_add_test(test_full_board test_full_board.cpp)
+# (data/mode_table_sample.bdsmt), and the board that the engine makes of a table.
+bdsm_add_test(test_mode_table test_mode_table.cpp)
+target_compile_definitions(test_mode_table PRIVATE BDSM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+bdsm_add_test(test_full_board test_full_board.cpp)
 # One string on the full board against the continuous equations: ADR-0004's treble gate.
-pm_add_test(test_treble_gate test_treble_gate.cpp)
-pm_add_test(test_high_band test_high_band.cpp)
-pm_add_test(test_wire test_wire.cpp)
-pm_add_test(test_case_noise test_case_noise.cpp)
+bdsm_add_test(test_treble_gate test_treble_gate.cpp)
+bdsm_add_test(test_high_band test_high_band.cpp)
+bdsm_add_test(test_wire test_wire.cpp)
+bdsm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
-pm_add_test(test_piano test_piano.cpp)
+bdsm_add_test(test_piano test_piano.cpp)
 # The piano on the full board: every string at a place of its own, held against the segments.
-pm_add_test(test_piano_full_board test_piano_full_board.cpp)
+bdsm_add_test(test_piano_full_board test_piano_full_board.cpp)
 # The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
 # compared by T21's records (so the t21 headers), and the binding. The threaded cases run the test pool (pools/,
 # the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
-pm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
+bdsm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
 target_include_directories(test_piano_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_piano_jobs PRIVATE pm_rt_probe)
+target_link_libraries(test_piano_jobs PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
-pm_add_test(test_piano_sleep test_piano_sleep.cpp)
-pm_add_test(test_host_updates test_host_updates.cpp)
-pm_add_test(test_dampers test_dampers.cpp)
-pm_add_test(test_dampers_rt test_dampers_rt.cpp)
-target_link_libraries(test_dampers_rt PRIVATE pm_rt_probe)
-pm_add_test(test_dampers_layout test_dampers_layout.cpp)
-pm_add_test(test_dampers_review_r1 test_dampers_review_r1.cpp)
-pm_add_test(test_dampers_review_r2 test_dampers_review_r2.cpp)
-pm_add_test(test_dampers_review_r3 test_dampers_review_r3.cpp)
-pm_add_test(test_dampers_review_r4 test_dampers_review_r4.cpp)
-pm_add_test(test_host_updates_review test_host_updates_review.cpp)
-pm_add_test(test_host_updates_rt test_host_updates_rt.cpp)
-target_link_libraries(test_host_updates_rt PRIVATE pm_rt_probe)
+bdsm_add_test(test_piano_sleep test_piano_sleep.cpp)
+bdsm_add_test(test_host_updates test_host_updates.cpp)
+bdsm_add_test(test_dampers test_dampers.cpp)
+bdsm_add_test(test_dampers_rt test_dampers_rt.cpp)
+target_link_libraries(test_dampers_rt PRIVATE bdsm_rt_probe)
+bdsm_add_test(test_dampers_layout test_dampers_layout.cpp)
+bdsm_add_test(test_dampers_review_r1 test_dampers_review_r1.cpp)
+bdsm_add_test(test_dampers_review_r2 test_dampers_review_r2.cpp)
+bdsm_add_test(test_dampers_review_r3 test_dampers_review_r3.cpp)
+bdsm_add_test(test_dampers_review_r4 test_dampers_review_r4.cpp)
+bdsm_add_test(test_host_updates_review test_host_updates_review.cpp)
+bdsm_add_test(test_host_updates_rt test_host_updates_rt.cpp)
+target_link_libraries(test_host_updates_rt PRIVATE bdsm_rt_probe)
 
 # Level 0's tools (scripts/level0; ADR-0003 2.1, the P3 plan, P3.1). The digest hook: its atomic
 # accumulators (threads fold the serial digest; under TSan the hook adds no race: the tsan label),
 # and its words (signs alone tell, two in one pass too).
-pm_test_executable(test_kernel_digest test_kernel_digest.cpp)
+bdsm_test_executable(test_kernel_digest test_kernel_digest.cpp)
 target_include_directories(test_kernel_digest PRIVATE ${PROJECT_SOURCE_DIR}/scripts/level0)
 target_link_libraries(test_kernel_digest PRIVATE Threads::Threads)
 catch_discover_tests(test_kernel_digest DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan")
@@ -705,66 +705,66 @@ catch_discover_tests(test_kernel_digest DISCOVERY_MODE PRE_TEST PROPERTIES LABEL
 # AddressSanitizer on one of CI's runners, 2026-12-24, and they differ by half in their speed.)
 add_executable(scene_digest ${PROJECT_SOURCE_DIR}/scripts/level0/scene_digest.cpp)
 target_include_directories(scene_digest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(scene_digest PRIVATE pm::core pm_warnings)
+target_link_libraries(scene_digest PRIVATE bdsm::core bdsm_warnings)
 add_test(NAME scene_digest_self_test COMMAND scene_digest --self-test)
 set_tests_properties(scene_digest_self_test PROPERTIES LABELS "level0" TIMEOUT 3000)
 # T21's scene library, its own test (t21/test_t21_scenes.cpp): every scene at every length, each TSan
 # cut's event kinds and phenomena against its scene's quick run, and the scenes' own facts.
-pm_add_test(test_t21_scenes t21/test_t21_scenes.cpp)
+bdsm_add_test(test_t21_scenes t21/test_t21_scenes.cpp)
 target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
 # the comparator on bit patterns, a slot's parts in record order, records filled without allocating
-# (T5's hook), the reference driven twice on every scene (PM_T21_SIZE, PM_T21_SEEDS, PM_T21_SCENE),
+# (T5's hook), the reference driven twice on every scene (BDSM_T21_SIZE, BDSM_T21_SEEDS, BDSM_T21_SCENE),
 # changes injected mid-run caught at their sample, and the driver's rules. Their TIMEOUT: under
 # RealtimeSanitizer half the library driven twice took 1,025 s on a slow CI runner (2026-12-22).
-pm_test_executable(test_t21_reference t21/test_t21_reference.cpp)
+bdsm_test_executable(test_t21_reference t21/test_t21_reference.cpp)
 catch_discover_tests(test_t21_reference DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 3000)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
+target_link_libraries(test_t21_reference PRIVATE bdsm_rt_probe)
 # A cluster set to rest (Cluster::rest()) beside one that never moved: T4's random clusters, T21's records.
-pm_test_executable(test_cluster_rest test_cluster_rest.cpp)
+bdsm_test_executable(test_cluster_rest test_cluster_rest.cpp)
 catch_discover_tests(test_cluster_rest DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1200)
 target_include_directories(test_cluster_rest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_cluster_rest PRIVATE pm_rt_probe)
+target_link_libraries(test_cluster_rest PRIVATE bdsm_rt_probe)
 # The live set (cluster_live.hpp; ADR-0003 4.4 and 7.4's "P2 on/off" and "Active lists"): a step without its
 # resting hammers against one over everything, in lockstep, on T21's library and on random scenes made for it,
 # by the serial step and as jobs; and its certificates' bound on strings shaken as hard as it allows. The
 # threaded case in the tsan label, RUN_SERIAL, under the watchdog. (The others' TIMEOUT: T21's library took 892 s
 # under AddressSanitizer on one of CI's runners, 2026-12-24.) fuzz-full runs 3000 of the random scenes of
-# each kind (PM_LIVE_SCENES). The scenes that rest for longer than a certificate lasts have 80 000 samples, where
+# each kind (BDSM_LIVE_SCENES). The scenes that rest for longer than a certificate lasts have 80 000 samples, where
 # the others have 3000, and take three quarters of the time: they are three tests, a thousand scenes each
-# (PM_LIVE_SEED, the first). In one test it all took 1 h 58 min of the two hours that its TIMEOUT gives (the
+# (BDSM_LIVE_SEED, the first). In one test it all took 1 h 58 min of the two hours that its TIMEOUT gives (the
 # nightly of 2026-12-24).
-pm_pools_test_executable(test_live_set test_live_set.cpp)
+bdsm_pools_test_executable(test_live_set test_live_set.cpp)
 target_include_directories(test_live_set PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_live_set PRIVATE pm_rt_probe)
+target_link_libraries(test_live_set PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 2400)
 catch_discover_tests(test_live_set DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 add_test(NAME live_set_full COMMAND test_live_set "[random]~[rest]~[tsan]")
-set_tests_properties(live_set_full PROPERTIES ENVIRONMENT "PM_LIVE_SCENES=3000" LABELS "fuzz-full" TIMEOUT 7200)
+set_tests_properties(live_set_full PROPERTIES ENVIRONMENT "BDSM_LIVE_SCENES=3000" LABELS "fuzz-full" TIMEOUT 7200)
 foreach(first 1 1001 2001)
   add_test(NAME live_set_full_rest_${first} COMMAND test_live_set "[rest]")
   set_tests_properties(live_set_full_rest_${first} PROPERTIES
-                       ENVIRONMENT "PM_LIVE_SCENES=1000;PM_LIVE_SEED=${first}" LABELS "fuzz-full" TIMEOUT 7200)
+                       ENVIRONMENT "BDSM_LIVE_SCENES=1000;BDSM_LIVE_SEED=${first}" LABELS "fuzz-full" TIMEOUT 7200)
 endforeach()
 # T21 against the frozen reference (t21/test_t21_frozen.cpp, t21/frozen.hpp; tests/reference; the P1 plan,
 # P1.2): today's serial step and the frozen code's on every scene, sample by sample. Not under ThreadSanitizer
 # or RealtimeSanitizer: it has no threads, and the frozen code would be compiled there for nothing. fuzz-full
 # runs it at full length with two seeds.
-if(NOT PM_SANITIZE MATCHES "thread|realtime")
+if(NOT BDSM_SANITIZE MATCHES "thread|realtime")
   add_subdirectory(${PROJECT_SOURCE_DIR}/tests/reference ${PROJECT_BINARY_DIR}/tests/reference)
-  pm_test_executable(test_t21_frozen t21/test_t21_frozen.cpp)
+  bdsm_test_executable(test_t21_frozen t21/test_t21_frozen.cpp)
   target_include_directories(test_t21_frozen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(test_t21_frozen PRIVATE pm_frozen)
+  target_link_libraries(test_t21_frozen PRIVATE bdsm_frozen)
   catch_discover_tests(test_t21_frozen DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1200)
   # M18 and M19 change code that the serial step and the job path both call, so Leg A passes them. Here today's
   # side has the mutant and the frozen side has not: the scenes must fail (scripts/mutants/run.sh).
-  if(PM_PYTHON3)
+  if(BDSM_PYTHON3)
     foreach(m M18 M19)
-      pm_add_mutant(${m} t21/test_t21_frozen.cpp SUFFIX _frozen)
+      bdsm_add_mutant(${m} t21/test_t21_frozen.cpp SUFFIX _frozen)
       target_include_directories(mutant_${m}_frozen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-      target_link_libraries(mutant_${m}_frozen PRIVATE pm_frozen)
+      target_link_libraries(mutant_${m}_frozen PRIVATE bdsm_frozen)
     endforeach()
   endif()
   foreach(prec double float)
@@ -772,26 +772,26 @@ if(NOT PM_SANITIZE MATCHES "thread|realtime")
       add_test(NAME T21_frozen_full_${prec}_${part} COMMAND test_t21_frozen
                "t21 frozen: every scene against the frozen step\\, part ${part} of 4\\, ${prec}")
       set_tests_properties(T21_frozen_full_${prec}_${part} PROPERTIES
-                           ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=2" LABELS "fuzz-full" TIMEOUT 7200)
+                           ENVIRONMENT "BDSM_T21_SIZE=full;BDSM_T21_SEEDS=2" LABELS "fuzz-full" TIMEOUT 7200)
     endforeach()
   endforeach()
 endif()
 # T21, Leg A (t21/test_t21.cpp; the P3 plan, P3.3): the cluster's job path (t21/candidates.hpp) against
 # the serial step on every scene of the library, every sample and at the end. The serial executors'
 # cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..
-# PM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
+# BDSM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
 # candidate under the watchdog. fuzz-full runs the library at full length with 8 seeds (T21_leg_a_full_*): the
 # serial executors' eight parts beside the other fuzz-full tests (the fuzz-full preset runs four at once), the
-# pool's four alone (PM_T21_PART: a precision's scenes in two halves), each in a job of its own in CI's nightly,
+# pool's four alone (BDSM_T21_PART: a precision's scenes in two halves), each in a job of its own in CI's nightly,
 # as the other tests named *_full_pool* are in one of theirs. (The wired key's own threaded cases, and those of
 # the scenes whose strings are units or split, are in the default suite only.) At one seed the serial eight took
 # 385 s here and the pool's 430 s (2026-12-21, 31 scenes, the machine shared); P3.5's nine scenes add 68 s to
 # the eight and, at P = 1, 73 s to the pool's (2026-12-22). In CI's nightly, with 42 scenes, each of the pool's
 # four takes 35 to 48 minutes, and took 74 on a slow runner, of the 120 its TIMEOUT gives (2026-12-22).
 # The serial parts' TIMEOUT: under RealtimeSanitizer one took 496 s on a slow CI runner (2026-12-22).
-pm_pools_test_executable(test_t21 t21/test_t21.cpp)
+bdsm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_t21 PRIVATE pm_rt_probe)
+target_link_libraries(test_t21 PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 1200)
 catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
@@ -800,14 +800,14 @@ foreach(prec double float)
     add_test(NAME T21_leg_a_full_serial_${prec}_${part}
              COMMAND test_t21 "t21 leg A: the serial executors\\, part ${part} of 4\\, ${prec}")
     set_tests_properties(T21_leg_a_full_serial_${prec}_${part} PROPERTIES
-                         ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
+                         ENVIRONMENT "BDSM_T21_SIZE=full;BDSM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
   endforeach()
   # The pool's runs, one scene in two a part.
   foreach(part 1 2)
     add_test(NAME T21_leg_a_full_pool_${prec}_${part}
              COMMAND test_t21 "t21 leg A: the test pool's threads\\, every P and policy\\, ${prec}")
     set_tests_properties(T21_leg_a_full_pool_${prec}_${part} PROPERTIES
-                         ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8;PM_T21_PART=${part}/2"
+                         ENVIRONMENT "BDSM_T21_SIZE=full;BDSM_T21_SEEDS=8;BDSM_T21_PART=${part}/2"
                          LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
   endforeach()
   # P3's exit (P3.6): every scene's TSan cut at every P, policy and FP mode, in four parts a precision; only
@@ -815,7 +815,7 @@ foreach(prec double float)
   foreach(part 1 2 3 4)
     add_test(NAME T21_exit_${prec}_${part}
              COMMAND test_t21 "t21 exit: every scene\\, P\\, policy and FP mode\\, ${prec}")
-    set_tests_properties(T21_exit_${prec}_${part} PROPERTIES ENVIRONMENT "PM_T21_PART=${part}/4"
+    set_tests_properties(T21_exit_${prec}_${part} PROPERTIES ENVIRONMENT "BDSM_T21_PART=${part}/4"
                          LABELS "exit-matrix" RUN_SERIAL TRUE TIMEOUT 7200)
   endforeach()
 endforeach()
@@ -823,9 +823,9 @@ endforeach()
 # nonblocking block function), the elastic controls and the straggler, and the misuse list
 # (t21/test_t21_rt.cpp; the P3 plan, P3.3, "Tests"). Every case runs threads: the tsan label,
 # RUN_SERIAL, a TIMEOUT, the watchdog.
-pm_pools_test_executable(test_t21_rt t21/test_t21_rt.cpp)
+bdsm_pools_test_executable(test_t21_rt t21/test_t21_rt.cpp)
 target_include_directories(test_t21_rt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_t21_rt PRIVATE pm_rt_probe)
+target_link_libraries(test_t21_rt PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "~[timing-dependent]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
 # Its real-time cases run more blocks until every worker has entered a job (Catch2's
@@ -835,13 +835,13 @@ catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "[timing-depe
                      ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
 # Leg A for a job of several clusters (t21/test_t21_joint.cpp, t21/joint.hpp; the P3 plan, P3.5): each
 # cluster of a joint scene against its own serial step, through the serial executors, then the test pool at
-# P = 1 .. PM_T21_MAX_P, and the claim order; the threaded cases in the tsan label, RUN_SERIAL, under the
+# P = 1 .. BDSM_T21_MAX_P, and the claim order; the threaded cases in the tsan label, RUN_SERIAL, under the
 # watchdog. And the checks of the protocol's mutants on such jobs (t21/test_t21_joint_mutants.cpp), every
 # case passing on the real headers. fuzz-full runs the joint scenes at full length too, at one seed.
 foreach(t test_t21_joint test_t21_joint_mutants)
-  pm_pools_test_executable(${t} t21/${t}.cpp)
+  bdsm_pools_test_executable(${t} t21/${t}.cpp)
   target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(${t} PRIVATE pm_rt_probe)
+  target_link_libraries(${t} PRIVATE bdsm_rt_probe)
   catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
   catch_discover_tests(${t} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
@@ -852,20 +852,20 @@ foreach(prec double float)
   add_test(NAME T21_joint_full_pool_${prec}
            COMMAND test_t21_joint "t21 joint: several clusters in one job\\, the test pool's threads\\, ${prec}")
   set_tests_properties(T21_joint_full_serial_${prec} T21_joint_full_pool_${prec} PROPERTIES
-                       ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=1" LABELS "fuzz-full" TIMEOUT 7200)
+                       ENVIRONMENT "BDSM_T21_SIZE=full;BDSM_T21_SEEDS=1" LABELS "fuzz-full" TIMEOUT 7200)
   set_tests_properties(T21_joint_full_pool_${prec} PROPERTIES RUN_SERIAL TRUE)
 endforeach()
 # T4 under threads (t21/test_t21_random.cpp, t21/random_scene.hpp; the P3 plan, P3.6): T4's random clusters
 # (t4_scenes.hpp) through the job path on the test pool, each at a P of its own, against their serial step:
-# 100 scenes, 30 under a sanitizer, 1000 longer ones in fuzz-full (PM_T21_RANDOM_SCENES). The tsan label,
+# 100 scenes, 30 under a sanitizer, 1000 longer ones in fuzz-full (BDSM_T21_RANDOM_SCENES). The tsan label,
 # RUN_SERIAL, under the watchdog.
-pm_pools_test_executable(test_t21_random t21/test_t21_random.cpp)
+bdsm_pools_test_executable(test_t21_random t21/test_t21_random.cpp)
 target_include_directories(test_t21_random PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_t21_random PRIVATE pm_rt_probe)
+target_link_libraries(test_t21_random PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_t21_random DISCOVERY_MODE PRE_TEST
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 add_test(NAME T4_threads_full_pool COMMAND test_t21_random "[random]")
-set_tests_properties(T4_threads_full_pool PROPERTIES ENVIRONMENT "PM_T21_RANDOM_SCENES=1000"
+set_tests_properties(T4_threads_full_pool PROPERTIES ENVIRONMENT "BDSM_T21_RANDOM_SCENES=1000"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 # The cluster's jobs in chosen orders (t21/test_t21_turns.cpp, turns.hpp; the P1 plan, P1.4): small clusters in
 # every order that takes the turn a few times, T21's scenes in orders drawn from seeds, at 2 to 8 participants.
@@ -873,30 +873,30 @@ set_tests_properties(T4_threads_full_pool PROPERTIES ENVIRONMENT "PM_T21_RANDOM_
 # 1.9 million turns a case, 30 to 110 s on CI's runners, 15 minutes if every turn had to wait for a time slice
 # (test_turns above). fuzz-full takes a second turn where the quick run takes one, and draws 8 orders a scene:
 # each of those alone, the drawn scenes in the nightly's four jobs of Leg A's pool parts, by their names.
-pm_pools_test_executable(test_t21_turns t21/test_t21_turns.cpp)
+bdsm_pools_test_executable(test_t21_turns t21/test_t21_turns.cpp)
 target_include_directories(test_t21_turns PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_t21_turns PRIVATE pm_rt_probe)
+target_link_libraries(test_t21_turns PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_t21_turns DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 1800)
 add_test(NAME T21_turns_full_pool_every COMMAND test_t21_turns "[every]")
-set_tests_properties(T21_turns_full_pool_every PROPERTIES ENVIRONMENT "PM_TURNS_FULL=1"
+set_tests_properties(T21_turns_full_pool_every PROPERTIES ENVIRONMENT "BDSM_TURNS_FULL=1"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 add_test(NAME T21_turns_full_pool_joint COMMAND test_t21_turns "[joint]")
-set_tests_properties(T21_turns_full_pool_joint PROPERTIES ENVIRONMENT "PM_T21_SEEDS=8"
+set_tests_properties(T21_turns_full_pool_joint PROPERTIES ENVIRONMENT "BDSM_T21_SEEDS=8"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
 foreach(prec double float)
   foreach(part 1 2)
     add_test(NAME T21_turns_full_pool_${prec}_${part}
              COMMAND test_t21_turns "t21 turns: every scene in drawn orders\\, part ${part} of 2\\, ${prec}")
     set_tests_properties(T21_turns_full_pool_${prec}_${part} PROPERTIES
-                         ENVIRONMENT "PM_T21_SEEDS=8" LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+                         ENVIRONMENT "BDSM_T21_SEEDS=8" LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
   endforeach()
 endforeach()
 # The checks of P3.3's to P3.5's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's
 # lockstep where each mutant must be caught, every case passing here; the threaded ones in the tsan
 # label, RUN_SERIAL.
-pm_pools_test_executable(test_t21_mutants t21/test_t21_mutants.cpp)
+bdsm_pools_test_executable(test_t21_mutants t21/test_t21_mutants.cpp)
 target_include_directories(test_t21_mutants PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(test_t21_mutants PRIVATE pm_rt_probe)
+target_link_libraries(test_t21_mutants PRIVATE bdsm_rt_probe)
 catch_discover_tests(test_t21_mutants DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_t21_mutants DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)

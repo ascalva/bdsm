@@ -13,12 +13,12 @@
 // string_modes.hpp, where it goes straight into a bank. The test named above holds the two together: a change
 // to one alone fails it.
 
-#include "pm/assemblies/piano_strings.hpp"
+#include "bdsm/assemblies/piano_strings.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-namespace pm {
+namespace bdsm {
 namespace {
 
 /// Arrays of a row (freq_hz to pickup), each as long as the string has partials.
@@ -177,4 +177,4 @@ Status make_piano_strings(const PianoSpec& spec, Arena& arena, PianoStringTable&
   return Status::ok;
 }
 
-}  // namespace pm
+}  // namespace bdsm

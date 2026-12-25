@@ -1,5 +1,5 @@
---- a/core/src/engine.cpp
-+++ b/core/src/engine.cpp
+--- a/core/src/engine/engine.cpp
++++ b/core/src/engine/engine.cpp
 @@ -212,7 +212,7 @@
      sample_time_ += static_cast<std::uint64_t>(len);
      pos = end;

@@ -12,7 +12,8 @@
 //            ports' order, what a damaged table does); test_mode_roles.cpp (the energy balance of a bank with
 //            such modes); structural (one weight for the push and the answer; the description carries its
 //            sample rate, and the bridge refuses another).
-// SEE:       tools/pmtools/fem/board_table.py (the table: what each array means); tables/mode_table.hpp (the
+// SEE:       tools/bdsmtools/fem/board_table.py (the table: what each array means); tables/mode_table.hpp
+// (the
 //            file); bridge.hpp (BoardDescription, TwoAxisBridge); mode_design.hpp (a mode's level, and
 //            roles); ADR-0004 3.3 and 4.2 and its questions 1, 4, 5 and 10; ADR-0005 5.4.
 //
@@ -102,15 +103,15 @@
 #include <numbers>
 #include <span>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/la/symmetric_eigen.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/tables/mode_table.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/la/symmetric_eigen.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/tables/mode_table.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// The full soundboard at one sample rate (the overview). Plan time throughout: made in an arena, read once
 /// by TwoAxisBridge::init, and then no longer needed. One thread at a time.
@@ -480,4 +481,4 @@ class FullBoard {
   bool ready_ = false;                                ///< the last init() succeeded
 };
 
-}  // namespace pm
+}  // namespace bdsm

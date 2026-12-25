@@ -20,7 +20,7 @@
 //            driver never a worker whose join failed; a finish after a failed start; the teardown orders,
 //            1,000 times each; a clock 10 s behind the counter); the mutants W11 (a join's failure ignored)
 //            and W16 (the start stamped with the counter), checked patches of this file (scripts/mutants)
-//            that those cases must fail; static: join_self, leave_self, start and finish are PM_NONBLOCKING
+//            that those cases must fail; static: join_self, leave_self, start and finish are BDSM_NONBLOCKING
 //            and compiled from a nonblocking function (pools/workgroups/header_check.cpp), and
 //            RealtimeSanitizer watches them run (CI's macos-pools job); convention: create() and release()
 //            on the message thread with no worker running (Membership refuses them otherwise).
@@ -57,7 +57,7 @@
 //   message thread     release()                  after the pool's stop()
 //
 // These are the calls ADR-0003 5.8 allows a worker besides its park. They are system calls, documented as
-// real-time safe. At the median on an M2 Pro with macOS 27 (pm_workgroup_bench, 2026-12-22) a start takes
+// real-time safe. At the median on an M2 Pro with macOS 27 (bdsm_workgroup_bench, 2026-12-22) a start takes
 // about 3 us, a finish 2.5, a join 1-2 and a leave 0.8; in a pool's block the driver's start takes 1.5-2 us
 // and its finish, after its last unit, 6-8. create() takes 70-125 ms the first time in a process, a few
 // microseconds after that.
@@ -148,13 +148,13 @@
 #include <os/clock.h>
 #include <os/workgroup.h>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // The system's calls behind an interval, and what stands in for them in tests
@@ -198,25 +198,25 @@ struct OsIntervalTraits {
   // The four calls a worker makes (ADR-0003 5.2's P6 note, item (e)), documented as real-time safe but not
   // annotated, so that -Wfunction-effects needs the marks: their second use in escape.hpp, without
   // RealtimeOff, so that RealtimeSanitizer stays on and would report a free or a lock inside one.
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The calling thread joins; `token` is its proof. 0, or an errno (the overview's table).
-  [[nodiscard]] static int join(Handle h, Token& token) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static int join(Handle h, Token& token) noexcept BDSM_NONBLOCKING {
     return os_workgroup_join(h, &token);
   }
   /// The calling thread, a member by `token`, leaves. Anything else ends the process.
-  static void leave(Handle h, Token& token) noexcept PM_NONBLOCKING { os_workgroup_leave(h, &token); }
+  static void leave(Handle h, Token& token) noexcept BDSM_NONBLOCKING { os_workgroup_leave(h, &token); }
   /// A cycle began at `start_abs` and is due at `deadline_abs`, in mach_absolute_time ticks. From a member.
   /// Where the kernel itself refuses, the system returns -1 and leaves the reason in errno: the reason here.
   [[nodiscard]] static int start(Handle h, std::uint64_t start_abs,
-                                 std::uint64_t deadline_abs) noexcept PM_NONBLOCKING {
+                                 std::uint64_t deadline_abs) noexcept BDSM_NONBLOCKING {
     const int error = os_workgroup_interval_start(h, start_abs, deadline_abs, nullptr);
     return error == -1 ? errno : error;
   }
   /// The cycle is done. From a member.
-  [[nodiscard]] static int finish(Handle h) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static int finish(Handle h) noexcept BDSM_NONBLOCKING {
     return os_workgroup_interval_finish(h, nullptr);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   /// Drops this side's reference; the last one frees the interval. On the message thread.
   static void release(Handle h) noexcept { os_release(h); }
@@ -325,7 +325,7 @@ class PrivateInterval {
 
   /// Worker w joins, in no workgroup before. 0, or the error (the overview's table), counted; ENOENT
   /// without an interval. Its thread is real time already (the overview: which threads may join).
-  [[nodiscard]] int join_self(int w) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int join_self(int w) noexcept BDSM_NONBLOCKING {
     if (handle_ == Handle{}) return ENOENT;
     Member& me = members_[index(w)];
     const int error = traits_.join(handle_, me.token);
@@ -341,7 +341,7 @@ class PrivateInterval {
 
   /// Worker w leaves with its own token; nothing if it is not a member. The driver, if its last finish
   /// failed, tries once more first: once it has gone no one finishes the interval.
-  void leave_self(int w) noexcept PM_NONBLOCKING {
+  void leave_self(int w) noexcept BDSM_NONBLOCKING {
     Member& me = members_[index(w)];
     if (!me.in.load(std::memory_order_relaxed)) return;
     if (open_mine(w) && traits_.finish(handle_) == 0) open_ = false;
@@ -354,7 +354,7 @@ class PrivateInterval {
   /// stamps, mach_absolute_time ticks). True if it is started; finish() then ends it. False, and the block
   /// runs without it, on an error (counted; then the finish that closes what may be open: the overview) or
   /// for any worker that is not the driver and a member.
-  bool start(int w, const BlockTiming& timing) noexcept PM_NONBLOCKING {
+  bool start(int w, const BlockTiming& timing) noexcept BDSM_NONBLOCKING {
     if (w != driver() || !member(w)) return false;
     const int error = traits_.start(handle_, timing.start_abs, timing.deadline_abs);
     if (error == 0) {
@@ -379,7 +379,7 @@ class PrivateInterval {
   /// The driver finishes the block it started (start() returned true); nothing for any other worker, or
   /// with nothing started. An error, whichever it is, is counted and leaves the interval open (the
   /// overview): the next start finds it so, fails, and closes it.
-  void finish(int w) noexcept PM_NONBLOCKING {
+  void finish(int w) noexcept BDSM_NONBLOCKING {
     if (!open_mine(w)) return;
     const int error = traits_.finish(handle_);
     if (error == 0) {
@@ -396,7 +396,7 @@ class PrivateInterval {
   /// Nobody can drive the interval any more (Membership: its driver could not come back to it), so every
   /// worker leaves it until the next create(), as after kMaxFailures failed blocks: undriven it is worse
   /// than none (the overview).
-  void give_up() noexcept PM_NONBLOCKING { out_.store(true, std::memory_order_relaxed); }
+  void give_up() noexcept BDSM_NONBLOCKING { out_.store(true, std::memory_order_relaxed); }
 
   // -- Reports (any thread: relaxed reads) ------------------------------------------------------------------
 
@@ -405,11 +405,13 @@ class PrivateInterval {
   /// How many threads the system recommends for the interval's work (max_parallel_threads), read by
   /// create(); 0 without an interval. The front end's cap takes it into account (P6.5). The message
   /// thread's.
-  [[nodiscard]] int width() const noexcept PM_NONBLOCKING { return width_.load(std::memory_order_relaxed); }
+  [[nodiscard]] int width() const noexcept BDSM_NONBLOCKING { return width_.load(std::memory_order_relaxed); }
   /// The driver's participant index (choose_driver); 0: none.
-  [[nodiscard]] int driver() const noexcept PM_NONBLOCKING { return driver_.load(std::memory_order_acquire); }
+  [[nodiscard]] int driver() const noexcept BDSM_NONBLOCKING {
+    return driver_.load(std::memory_order_acquire);
+  }
   /// Worker w is a member now.
-  [[nodiscard]] bool member(int w) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool member(int w) const noexcept BDSM_NONBLOCKING {
     return members_[index(w)].in.load(std::memory_order_acquire);
   }
   /// The members now.
@@ -420,7 +422,7 @@ class PrivateInterval {
   }
   /// It was given up, after kMaxFailures failed blocks in a row or by give_up(): every worker leaves, until
   /// the next create().
-  [[nodiscard]] bool out() const noexcept PM_NONBLOCKING { return out_.load(std::memory_order_relaxed); }
+  [[nodiscard]] bool out() const noexcept BDSM_NONBLOCKING { return out_.load(std::memory_order_relaxed); }
   /// The counts since create().
   [[nodiscard]] IntervalCounts counts() const noexcept {
     IntervalCounts c;
@@ -452,25 +454,25 @@ class PrivateInterval {
   };
 
   /// Worker w's row (a pool's workers are 1 .. kMaxParticipants - 1).
-  [[nodiscard]] static std::size_t index(int w) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static std::size_t index(int w) noexcept BDSM_NONBLOCKING {
     return static_cast<std::size_t>(std::clamp(w, 0, kMaxParticipants - 1));
   }
   /// One more in a count that one thread writes at a time (no read-modify-write).
-  static void bump(std::atomic<std::uint64_t>& n) noexcept PM_NONBLOCKING {
+  static void bump(std::atomic<std::uint64_t>& n) noexcept BDSM_NONBLOCKING {
     n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   }
   /// The interval is started and worker w is the member that must finish it. The driver is asked first:
   /// open_ is that worker's alone.
-  [[nodiscard]] bool open_mine(int w) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool open_mine(int w) const noexcept BDSM_NONBLOCKING {
     return w == driver() && open_ && member(w);
   }
   /// A failed start's or finish's error, by kind.
-  void count(int error) noexcept PM_NONBLOCKING {
+  void count(int error) noexcept BDSM_NONBLOCKING {
     bump(error == EINVAL ? einval_ : error == EBUSY ? ebusy_ : other_);
     last_error_.store(error, std::memory_order_relaxed);
   }
   /// The driver's block failed: after kMaxFailures in a row, everyone out.
-  void block_failed() noexcept PM_NONBLOCKING {
+  void block_failed() noexcept BDSM_NONBLOCKING {
     if (++failed_in_a_row_ >= kMaxFailures) out_.store(true, std::memory_order_relaxed);
   }
 
@@ -497,4 +499,4 @@ class PrivateInterval {
   std::array<Member, kMaxParticipants> members_{};  ///< worker w's membership in members_[w]
 };
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

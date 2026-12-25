@@ -9,7 +9,7 @@
 //            bit through every path; an update whose denominator (or pivot) falls below the caller's
 //            floor returns false and leaves the block as it was; the path host_update_method picks is a
 //            pure function of the block's size n and its changed rows k, never of timing; every
-//            kernel here is allocation-free and PM_NONBLOCKING, its scratch the caller's (the cost
+//            kernel here is allocation-free and BDSM_NONBLOCKING, its scratch the caller's (the cost
 //            model is constexpr arithmetic).
 // ENFORCED:  test: test_host_updates.cpp's "host updates agree with a full rebuild after long random
 //            sequences" (1000 updates within 1e-13; 10^4 toggles within 3e-14 on random strings and
@@ -19,7 +19,7 @@
 //            updates review: Woodbury refactors below the smallest pivot" and "Host updates review:
 //            extreme toggles near the denominator threshold"; test_realtime.cpp's "T5 no allocation in
 //            the host update service" (every path); static: the static_asserts at the end of this file
-//            (the path at the engine's block sizes), PM_NONBLOCKING by -Werror=function-effects in the
+//            (the path at the engine's block sizes), BDSM_NONBLOCKING by -Werror=function-effects in the
 //            tests wherever the compiler has it (clang 20+); and at run time CI's rtsan job.
 // SEE:       ADR-0002 3.7 (the service, built as ADR-0002's step A2, and its first measurements);
 //            ADR-0001 3.4 (the strings eliminated onto their host's rows: M, Y_H, Z_H); cluster.hpp
@@ -83,7 +83,7 @@
 // (the update budget, a small denominator, a row that changes class, a changed host table). The other
 // paths stay selectable, for the tests and for a machine whose timings would fit otherwise.
 //
-// Real time: every kernel here is allocation-free and PM_NONBLOCKING, its scratch from the caller (the
+// Real time: every kernel here is allocation-free and BDSM_NONBLOCKING, its scratch from the caller (the
 // Cluster's arena); the cost model (host_update_costs, host_update_method) is constexpr arithmetic,
 // which allocates nothing either.
 //
@@ -95,10 +95,10 @@
 #include <cmath>
 #include <cstdint>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // What an update did: the path and the report
@@ -145,7 +145,7 @@ struct HostUpdateReport {
 };
 
 // ===========================================================================================================
-// The kernels: one block, row-major with leading dimension ld (allocation-free, PM_NONBLOCKING)
+// The kernels: one block, row-major with leading dimension ld (allocation-free, BDSM_NONBLOCKING)
 // ===========================================================================================================
 
 /// The block's symmetric rank-k downdate a[i][j] += sum_t neg_t v_t[i] v_t[j] (t = 0 .. k-1 in
@@ -156,12 +156,12 @@ struct HostUpdateReport {
 ///
 /// The bit-symmetry needs neg_t = +-1 exactly (so f = neg_t v_t[i] is exact) and a symmetric block
 /// on entry. Cost n^2 k multiply-adds, one pass over the block.
-inline void host_block_downdate(double* PM_RESTRICT a, int ld, int n, const double* PM_RESTRICT v,
-                                const double* PM_RESTRICT neg, int k) noexcept PM_NONBLOCKING {
+inline void host_block_downdate(double* BDSM_RESTRICT a, int ld, int n, const double* BDSM_RESTRICT v,
+                                const double* BDSM_RESTRICT neg, int k) noexcept BDSM_NONBLOCKING {
   for (int i = 0; i < n; ++i) {
-    double* PM_RESTRICT row = a + static_cast<std::size_t>(i) * static_cast<std::size_t>(ld);
+    double* BDSM_RESTRICT row = a + static_cast<std::size_t>(i) * static_cast<std::size_t>(ld);
     for (int t = 0; t < k; ++t) {
-      const double* PM_RESTRICT vt = v + static_cast<std::size_t>(t) * static_cast<std::size_t>(n);
+      const double* BDSM_RESTRICT vt = v + static_cast<std::size_t>(t) * static_cast<std::size_t>(n);
       // Entry (i, j) takes fmadd(+-v_t[i], v_t[j], a_ij) and entry (j, i) fmadd(+-v_t[j], v_t[i], a_ji):
       // the same exact product, rounded alike, fused or not.
       const double f = neg[t] * vt[i];
@@ -177,8 +177,8 @@ inline void host_block_downdate(double* PM_RESTRICT a, int ld, int n, const doub
 /// dz [kg/s] is the row's change of Z_H; the block a holds M Y_H [m/(N s)]. Writes (M Y_H)' =
 /// M Y_H - c u u^T, c = dz / den, as host_block_downdate's one term v = sqrt|c| u with neg = -sign(c).
 /// Cost: one pass over the block (n^2 multiply-adds).
-inline bool host_rank_one_update(double* PM_RESTRICT a, int ld, int n, int r, double dz, double min_den,
-                                 double* PM_RESTRICT u, double& den) noexcept PM_NONBLOCKING {
+inline bool host_rank_one_update(double* BDSM_RESTRICT a, int ld, int n, int r, double dz, double min_den,
+                                 double* BDSM_RESTRICT u, double& den) noexcept BDSM_NONBLOCKING {
   // 1. u = column r of M Y_H, copied from row r (the block is symmetric to the bit), and the
   //    denominator; refuse, before anything is written, below min_den or for a NaN.
   const double* row = a + static_cast<std::size_t>(r) * static_cast<std::size_t>(ld);
@@ -204,11 +204,11 @@ inline bool host_rank_one_update(double* PM_RESTRICT a, int ld, int n, int r, do
 /// it as it was (the scratch is overwritten either way). Cost: n^2 k multiply-adds for the downdate,
 /// plus O(n k^2 + k^3) for the factor and the columns. Test: "Woodbury and the refactor agree with the
 /// rank-one path".
-inline bool host_woodbury_update(double* PM_RESTRICT a, int ld, int n, const int* rows, const double* dz,
-                                 int k, double min_den, double* PM_RESTRICT U, double* PM_RESTRICT V,
-                                 double* PM_RESTRICT G, double* PM_RESTRICT L, double* PM_RESTRICT h,
-                                 double* PM_RESTRICT c, double* PM_RESTRICT neg,
-                                 double& min_pivot) noexcept PM_NONBLOCKING {
+inline bool host_woodbury_update(double* BDSM_RESTRICT a, int ld, int n, const int* rows, const double* dz,
+                                 int k, double min_den, double* BDSM_RESTRICT U, double* BDSM_RESTRICT V,
+                                 double* BDSM_RESTRICT G, double* BDSM_RESTRICT L, double* BDSM_RESTRICT h,
+                                 double* BDSM_RESTRICT c, double* BDSM_RESTRICT neg,
+                                 double& min_pivot) noexcept BDSM_NONBLOCKING {
   const auto N = static_cast<std::size_t>(n);
   const auto K = static_cast<std::size_t>(k);
   min_pivot = 1.0;
@@ -318,4 +318,4 @@ static_assert(host_update_method(16, 1) == HostUpdateMethod::rank_one);
 static_assert(host_update_method(32, 8) == HostUpdateMethod::rank_one);
 static_assert(host_update_method(35, 35) == HostUpdateMethod::rank_one);
 
-}  // namespace pm
+}  // namespace bdsm

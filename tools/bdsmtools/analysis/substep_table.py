@@ -1,23 +1,25 @@
 # -- Analysis / Sub-step table: how wrong a strike is, computed with K steps per sample ------------
-# OBJECT:    the generator of core/src/substep_table_data.cpp: for each of the 88 keys and four
-#            sample rates it measures e(K) [dB], the error in a loud strike's spectrum when the key
-#            takes K steps per sample (K = 1 to 8), and writes the numbers as a C++ table.
+# OBJECT:    the generator of core/src/assemblies/data/substep_table_data.cpp: for each of the 88
+#            keys and four sample rates it measures e(K) [dB], the error in a loud strike's spectrum
+#            when the key takes K steps per sample (K = 1 to 8), and writes the numbers as a C++
+#            table.
 # INVARIANT: e(K) compares two renders of the same key at the same sample rate, at K steps and at
 #            16; an entry that was not measured is written as such (N, a NaN), never as a number;
 #            the file is formatted by the repository's style wherever it is written, if the
 #            project's clang-format is installed; select() chooses as the core does.
 # ENFORCED:  test: tests/python/test_substep.py: test_the_table_is_current (the stored table, the
 #            top octave measured again at every rate, within 0.01 dB),
-#            test_select_matches_pmcore_at_every_key_and_rate,
+#            test_select_matches_bdsmcore_at_every_key_and_rate,
 #            test_band_error_uses_bands_within_40_db_of_the_loudest and
 #            test_the_generated_table_is_formatted_wherever_it_is_written (byte for byte).
 # SEE:       ADR-0002 6 (why and how a key is sub-stepped), 6.7 (this table and the rule) and
-#            section 10, question 8 (the tolerance); core/include/pm/assemblies/substep_table.hpp
+#            section 10, question 8 (the tolerance); core/include/bdsm/assemblies/substep_table.hpp
 #            (the table as the core reads it: substep_error_db, substep_count);
-#            core/include/pm/junctions/substep.hpp (sub-stepping itself).
+#            core/include/bdsm/junctions/substep.hpp (sub-stepping itself).
 """The selection table of top-octave sub-stepping: measure each key's error e(K), write it.
 
-    uv run python -m pmtools.analysis.substep_table --out core/src/substep_table_data.cpp
+    uv run python -m bdsmtools.analysis.substep_table --out
+    core/src/assemblies/data/substep_table_data.cpp
 
 Why there is a table
 --------------------
@@ -53,7 +55,7 @@ it cannot decide K. From the stored e(K) the core's substep_count() gives, for a
 
 and a smaller tolerance needs no new measurement, down to the floor below (0.05 dB). No key asks for
 its K by itself: a key takes the steps its spec names (StringKeySpec::substeps), and 0, the default,
-is the host rate. The piano's default spec asks for every key (core/src/piano_spec.cpp).
+is the host rate. The piano's default spec asks for every key (core/src/assemblies/piano_spec.cpp).
 
 Why the reference is the same key at K = 16, at the same sample rate. Another sample rate would also
 change everything else that is computed at it, the soundboard above all. With only K changed, the
@@ -69,7 +71,7 @@ that one of them decides its level, and the blow's spectrum has gaps, where a sm
 blow's length changes a partial by a lot. ADR-0002 6.7 rejected a rule from a few keys, which missed
 A7 and B7, and one with a reference at K = 4, which understated the error up to twofold.
 
-The key that is measured is the piano's own, as far as it is built: pmcore.BridgeKey, with the
+The key that is measured is the piano's own, as far as it is built: bdsmcore.BridgeKey, with the
 tables' strings, unison, hammer and hammer width, on a bridge that moves in two axes, vertical and
 horizontal, on the board stand-in (an analytic plate in the soundboard's place, 81 modes below 1.5
 kHz). Above 1.5 kHz the board is a resistance at each piece of the bridge (the high-band elements),
@@ -94,10 +96,10 @@ test_the_table_is_current notices one only where it measures again, from C7 to C
 table takes about two minutes in six processes on the project's M2 Pro. The measurement does not
 read the stored table, so an old one cannot spoil a new one.
 
-Not here: the choice of K for a key (substep_count, core/src/substep_table.cpp), which also serves
-sample rates other than the four; the sub-stepping itself (core/include/pm/junctions/substep.hpp);
-the comparison of a render with one at twice the sample rate, which first showed the error
-(aliasing_comparison in tools/pmtools/render/ladders.py).
+Not here: the choice of K for a key (substep_count, core/src/assemblies/substep_table.cpp), which
+also serves sample rates other than the four; the sub-stepping itself
+(core/include/bdsm/junctions/substep.hpp); the comparison of a render with one at twice the sample
+rate, which first showed the error (aliasing_comparison in tools/bdsmtools/render/ladders.py).
 """
 
 from __future__ import annotations
@@ -122,7 +124,7 @@ VELOCITY = 127  # MIDI velocity of the strike: the loudest, a hammer at 6 m/s
 SECONDS = 0.5  # of sound per render, from the strike on
 WITHIN_DB = 40.0  # bands further than this below the loudest do not count
 FLOOR_DB = 0.05  # e(1) at or below it: the key is not measured further
-REPO = Path(__file__).resolve().parents[3]  # the repository, from tools/pmtools/analysis/
+REPO = Path(__file__).resolve().parents[3]  # the repository, from tools/bdsmtools/analysis/
 
 # ==================================================================================================
 # The measurement: one render, its band levels, a key's e(K)
@@ -137,13 +139,13 @@ def render(note: int, fs: int, k: int, seconds: float = SECONDS) -> np.ndarray:
     polarizations 0.3 cent apart included (default_bridge_key would put them together). RuntimeError
     when the key refuses the strike."""
     # Imported here: the rest of the module, select() above all, works without the compiled engine.
-    import pmcore
+    import bdsmcore
 
-    spec = pmcore.default_piano_key(int(note), float(fs))
+    spec = bdsmcore.default_piano_key(int(note), float(fs))
     # 0 steps the key at the host rate. 1 would be legal: the same step computed by the sub-stepped
     # code, which the tests use to compare the two.
     spec.substeps = int(k) if k >= 2 else 0
-    key = pmcore.BridgeKey(spec)
+    key = bdsmcore.BridgeKey(spec)
     if not key.strike_velocity(float(VELOCITY)):
         raise RuntimeError(f"note {note}: the key refused the strike")
     return np.asarray(key.render(round(seconds * fs))["out"], dtype=np.float64)
@@ -209,7 +211,7 @@ def measure(
 
 
 def select(errors: list[float | None], e_tol_db: float, k_max: int = K_MAX) -> int:
-    """The selection rule of pm::substep_count on one key's stored e(K).
+    """The selection rule of bdsm::substep_count on one key's stored e(K).
 
     errors: e(1) .. e(K_MAX) [dB], None where not measured; e_tol_db: the tolerance [dB]. The
     smallest K whose e(K) is within it, or k_max. A key measured at K = 1 alone (below the floor)
@@ -236,7 +238,7 @@ def cpp_source(table: dict[int, dict[int, list[float | None]]], floor_db: float)
     table: measure()'s rows. The file is always whole, 4 rates by 88 keys by 8 values, whatever the
     table holds: what is missing is written as N, a NaN, which the core reads as not measured.
     Values are rounded to 0.0001 dB."""
-    head = "// Generated by tools/pmtools/analysis/substep_table.py (ADR-0002 6.7): do not edit."
+    head = "// Generated by tools/bdsmtools/analysis/substep_table.py (ADR-0002 6.7): do not edit."
     bands = f"bands {BANDS_HZ[0]} Hz-{BANDS_HZ[-1]} Hz within {WITHIN_DB:g} dB of the loudest"
     lines = [
         head,
@@ -244,9 +246,9 @@ def cpp_source(table: dict[int, dict[int, list[float | None]]], floor_db: float)
         f"// floor {floor_db:g} dB; N: not measured.",
         "#include <limits>",
         "",
-        '#include "pm/assemblies/substep_table.hpp"',
+        '#include "bdsm/assemblies/substep_table.hpp"',
         "",
-        "namespace pm {",
+        "namespace bdsm {",
         "",
         "namespace {",
         "constexpr float N = std::numeric_limits<float>::quiet_NaN();",
@@ -264,7 +266,7 @@ def cpp_source(table: dict[int, dict[int, list[float | None]]], floor_db: float)
             cells = ", ".join("N" if e is None else f"{e:.4f}f" for e in row)
             lines.append(f"        {{{cells}}},  // {note}")
         lines.append("    },")
-    lines += ["};", "", "}  // namespace pm", ""]
+    lines += ["};", "", "}  // namespace bdsm", ""]
     return "\n".join(lines)
 
 
@@ -306,7 +308,9 @@ def main(argv: list[str] | None = None) -> int:
     stored table. --bootstrap writes a file of N alone. The core does not compile without the file,
     and measuring needs the compiled core: that is the way in when there is no table yet."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--out", type=Path, default=REPO / "core/src/substep_table_data.cpp")
+    ap.add_argument(
+        "--out", type=Path, default=REPO / "core/src/assemblies/data/substep_table_data.cpp"
+    )
     ap.add_argument("--rates", default=",".join(str(r) for r in RATES))
     ap.add_argument("--notes", default="21-108", help="first-last MIDI note")
     ap.add_argument("--floor-db", type=float, default=FLOOR_DB)

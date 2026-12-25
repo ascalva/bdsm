@@ -1,5 +1,5 @@
 #pragma once
-// -- Bench / pm_threads: the participants of one run, as a plug-in and its host make them -------------------
+// -- Bench / bdsm_threads: the participants of one run, as a plug-in and its host make them -----------------
 // OBJECT:    Crew, one run's participants: a new real-time pool of P - 1 workers in their class, on macOS in
 //            a workgroup or in none (Arm), and the caller, a thread with a host audio thread's class that
 //            sleeps between blocks; run() paces blocks of audio over them and fills a BlockLog: each block's
@@ -10,10 +10,10 @@
 //            return, the caller's sleep and the clock's reading never inside; the caller sleeps before every
 //            block, a late one too, as a real-time thread must; a crew the system refuses says so (ready()),
 //            and a run that did not end as it is labelled, a worker outside its workgroup, fails (run()).
-// ENFORCED:  test: ctest's pm_threads_smoke; review: the numbers are report only.
+// ENFORCED:  test: ctest's bdsm_threads_smoke; review: the numbers are report only.
 // SEE:       machine.hpp (the clocks, the classes, the cores); main.cpp (which runs are made);
 //            tests/cpp/workgroup_bench.cpp and pool_bench.cpp (the pools' own numbers, whose protocol this
-//            follows); pools/include/pm/pools/block_pool.hpp (the pool); pools/workgroups (the workgroups);
+//            follows); pools/include/bdsm/pools/block_pool.hpp (the pool); pools/workgroups (the workgroups);
 //            ADR-0003 3.7, 5.6 and 5.8.
 //
 // What a run stands for. The numbers are to say what the engine's jobs cost inside a host, so the threads are
@@ -42,25 +42,25 @@
 #include <thread>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/job.hpp"
 
 #if defined(__APPLE__)
-#include "pm/pools/membership.hpp"
-#include "pm/pools/work_interval.hpp"
+#include "bdsm/pools/membership.hpp"
+#include "bdsm/pools/work_interval.hpp"
 #endif
 
-#include "pm_threads/machine.hpp"
+#include "bdsm_threads/machine.hpp"
 
-namespace pmbench {
+namespace bdsmbench {
 
 /// The most participants a run has.
-inline constexpr int kMaxParticipants = pm::rt::JobPlan::kMaxParticipants;
+inline constexpr int kMaxParticipants = bdsm::rt::JobPlan::kMaxParticipants;
 
 /// What the workers are in (the overview's table).
 enum class Arm : std::uint8_t { own, none, host };
@@ -100,13 +100,13 @@ class Track {
   /// The group of block b (0 <= b < n): machine.hpp's Cores::group, or kAbsent.
   [[nodiscard]] int group(int b) const noexcept { return groups_[b]; }
 
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// Block b ran on CPU `cpu`; a block of the warm-up (b < 0) is not kept. The groups are a table made off
   /// the audio thread (cores()).
-  void note(int b, int cpu) noexcept PM_NONBLOCKING {
+  void note(int b, int cpu) noexcept BDSM_NONBLOCKING {
     if (b >= 0 && b < blocks_) groups_[b] = static_cast<std::int8_t>(cores().group(cpu));
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
  private:
   std::vector<std::int8_t> room_;  ///< the notes, one per block
@@ -193,7 +193,7 @@ struct BlockLog {
 /// Not copyable. Destroy it once nothing is bound to its pool: it stops the workers.
 class Crew {
  public:
-  using Pool = pm::pools::RealtimePool<pm::pools::TimedSpin>;  ///< the plug-in's pool
+  using Pool = bdsm::pools::RealtimePool<bdsm::pools::TimedSpin>;  ///< the plug-in's pool
 
   /// `participants` of them (1: the caller alone), blocks every period_s seconds, the workers in `arm`.
   Crew(int participants, double period_s, Arm arm)
@@ -202,19 +202,19 @@ class Crew {
         arm_(arm),
         spotter_(tracks_),
         pool_(std::make_unique<Pool>(participants)) {
-    ready_ = start(pm::pools::ThreadClass::realtime);
+    ready_ = start(bdsm::pools::ThreadClass::realtime);
     if (ready_ || !kMayBeOrdinary) return;
     // Refused: Linux without the privilege. Ordinary threads, workers and caller alike, on a fresh pool.
     pool_ = std::make_unique<Pool>(participants);
     realtime_ = false;
     fault_ = "";
-    ready_ = start(pm::pools::ThreadClass::interactive);
+    ready_ = start(bdsm::pools::ThreadClass::interactive);
   }
   ~Crew() {
     pool_->stop();
 #if defined(__APPLE__)
     (void)groups_.release();
-    if (host_ != nullptr) pm::pools::OsIntervalTraits::release(host_);
+    if (host_ != nullptr) bdsm::pools::OsIntervalTraits::release(host_);
 #endif
   }
   Crew(const Crew&) = delete;
@@ -265,7 +265,7 @@ class Crew {
   [[nodiscard]] bool grouped() const noexcept {
 #if defined(__APPLE__)
     if (arm_ == Arm::none) return true;
-    const pm::pools::GroupsReport r = groups_.report();
+    const bdsm::pools::GroupsReport r = groups_.report();
     return (arm_ == Arm::own ? r.in_interval : r.in_host) == participants_ - 1;
 #else
     return true;
@@ -273,51 +273,52 @@ class Crew {
   }
 
   /// The pool's observer: on each worker, at each block's start, the core it runs on.
-  class Spotter final : public pm::pools::PoolObserver {
+  class Spotter final : public bdsm::pools::PoolObserver {
    public:
     explicit Spotter(Tracks& tracks) noexcept : tracks_(tracks) {}
     void attach(int /*participant*/) noexcept override {}
-    void region_open(int participant, const pm::pools::BlockInfo& block) noexcept PM_NONBLOCKING override {
+    void region_open(int participant,
+                     const bdsm::pools::BlockInfo& block) noexcept BDSM_NONBLOCKING override {
       tracks_[static_cast<std::size_t>(participant)].note(logged(block.id), cpu_now());
     }
     void region_close(int /*participant*/,
-                      const pm::pools::BlockInfo& /*block*/) noexcept PM_NONBLOCKING override {}
-    void note_park(int /*participant*/, std::uint64_t /*block_id*/) noexcept PM_NONBLOCKING override {}
-    void note_wake(std::uint64_t /*block_id*/) noexcept PM_NONBLOCKING override {}
+                      const bdsm::pools::BlockInfo& /*block*/) noexcept BDSM_NONBLOCKING override {}
+    void note_park(int /*participant*/, std::uint64_t /*block_id*/) noexcept BDSM_NONBLOCKING override {}
+    void note_wake(std::uint64_t /*block_id*/) noexcept BDSM_NONBLOCKING override {}
 
    private:
     Tracks& tracks_;  ///< each worker writes its own
   };
   /// The logged block of the pool's block `id` (paced() gives them ids from 1): below 0 in the warm-up.
-  [[nodiscard]] static int logged(std::uint64_t id) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static int logged(std::uint64_t id) noexcept BDSM_NONBLOCKING {
     return static_cast<int>(id) - 1 - kWarmBlocks;
   }
 
   /// The pool started in class `cls`, its workers given the caller's class and the arm's workgroup.
-  bool start(pm::pools::ThreadClass cls) {
+  bool start(bdsm::pools::ThreadClass cls) {
     const bool ok = try_start(cls);
     if (!ok) fault_ = "the system refused the workers, their class or their workgroup";
     return ok;
   }
-  bool try_start(pm::pools::ThreadClass cls) {
+  bool try_start(bdsm::pools::ThreadClass cls) {
     const int workers = participants_ - 1;
     pool_->set_observer(&spotter_);
 #if defined(__APPLE__)
-    if (host_ == nullptr) host_ = pm::pools::OsIntervalTraits::create("pm_threads: the host");
+    if (host_ == nullptr) host_ = bdsm::pools::OsIntervalTraits::create("bdsm_threads: the host");
     if (host_ == nullptr) return false;
     if (arm_ != Arm::none && workers > 0) {
-      if (groups_.prepare("pm_threads: the workers") != pm::Status::ok) return false;
-      if (pool_->set_groups(&groups_) != pm::Status::ok) return false;
+      if (groups_.prepare("bdsm_threads: the workers") != bdsm::Status::ok) return false;
+      if (pool_->set_groups(&groups_) != bdsm::Status::ok) return false;
       if (arm_ == Arm::host) groups_.push(host_);
     }
 #endif
-    pm::pools::WorkerSetup setup;
+    bdsm::pools::WorkerSetup setup;
     setup.cls = cls;
     setup.period_s = period_s_;
-    if (pool_->start(setup, workers) != pm::Status::ok) return false;
-    if (cls != pm::pools::ThreadClass::realtime) return true;
+    if (pool_->start(setup, workers) != bdsm::Status::ok) return false;
+    if (cls != bdsm::pools::ThreadClass::realtime) return true;
     if (workers == 0) return true;
-    return pool_->apply_caller_class(audio_class(period_s_)) == pm::Status::ok &&
+    return pool_->apply_caller_class(audio_class(period_s_)) == bdsm::Status::ok &&
            pool_->ready_workers() == workers;
   }
 
@@ -331,9 +332,9 @@ class Crew {
     }
 #if defined(__APPLE__)
     os_workgroup_join_token_s token{};
-    if (pm::pools::OsIntervalTraits::join(host_, token) != 0) return false;
+    if (bdsm::pools::OsIntervalTraits::join(host_, token) != 0) return false;
 #endif
-    const pm::DenormalGuard guard;  // the audio thread's floating-point mode, which the jobs carry
+    const bdsm::DenormalGuard guard;  // the audio thread's floating-point mode, which the jobs carry
     const Stopwatch& watch = stopwatch();
     const std::uint64_t period = due_ticks(period_s_);
     const std::uint64_t rest = due_ticks(kRestS);
@@ -357,26 +358,26 @@ class Crew {
       const std::uint64_t entry = due_now();
       due += period;
 #if defined(__APPLE__)
-      const bool cycle = pm::pools::OsIntervalTraits::start(host_, entry, entry + period) == 0;
-      if (groups_.wants_stamps()) pool_->set_block_timing(pm::pools::BlockTiming{entry, entry + period});
+      const bool cycle = bdsm::pools::OsIntervalTraits::start(host_, entry, entry + period) == 0;
+      if (groups_.wants_stamps()) pool_->set_block_timing(bdsm::pools::BlockTiming{entry, entry + period});
 #else
       (void)entry;
 #endif
       tracks_[0].note(b, cpu_now());
       // 2. The block.
       const std::uint64_t t0 = watch.now();
-      ok = pool_->begin_block(++block_, participants_) == pm::Status::ok;
+      ok = pool_->begin_block(++block_, participants_) == bdsm::Status::ok;
       const std::uint64_t t1 = watch.now();
       ok = ok && work(b);
       pool_->end_block();
       const std::uint64_t t2 = watch.now();
 #if defined(__APPLE__)
-      if (cycle) (void)pm::pools::OsIntervalTraits::finish(host_);
+      if (cycle) (void)bdsm::pools::OsIntervalTraits::finish(host_);
 #endif
       // 3. Its record, and the clock its core still runs at.
       if (b < 0) continue;
       log.chain_us.push_back(core_clock_us(watch));
-      const pm::pools::BlockStats& s = pool_->last_block();
+      const bdsm::pools::BlockStats& s = pool_->last_block();
       log.block_us.push_back(watch.us(t0, t2));
       log.begin_us.push_back(watch.us(t0, t1));
       log.wait_us.push_back(1e6 * s.p0.total_s);
@@ -391,7 +392,7 @@ class Crew {
     log.wall_s = 1e-6 * watch.us(t_start, watch.now());
     log.cpu_s = process_cpu_s() - cpu;
 #if defined(__APPLE__)
-    pm::pools::OsIntervalTraits::leave(host_, token);
+    bdsm::pools::OsIntervalTraits::leave(host_, token);
 #endif
     fault_ = ok ? "" : "the pool refused a block, or the load a job";
     return ok;
@@ -410,10 +411,10 @@ class Crew {
   Tracks tracks_;            ///< each participant's own, written on its thread
   Spotter spotter_;          ///< writes the workers' tracks
 #if defined(__APPLE__)
-  pm::pools::Membership<> groups_;          ///< the workers' workgroups; outlives the pool's threads
+  bdsm::pools::Membership<> groups_;        ///< the workers' workgroups; outlives the pool's threads
   os_workgroup_interval_t host_ = nullptr;  ///< the caller's own interval
 #endif
   std::unique_ptr<Pool> pool_;  ///< last, so it goes first
 };
 
-}  // namespace pmbench
+}  // namespace bdsmbench

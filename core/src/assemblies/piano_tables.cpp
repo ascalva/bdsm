@@ -9,15 +9,15 @@
 //            of the lengths with the Python reference's.
 // SEE:       piano_tables.hpp (how a key follows from its row); ADR-0002 1.1 (the decisions of 2026-12-23).
 
-#include "pm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 
-#include "pm/assemblies/piano_model.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
 
-namespace pm {
+namespace bdsm {
 namespace {
 
 constexpr int kLowestNote = 21;  ///< A0, the first row
@@ -271,4 +271,4 @@ StringKeySpec default_piano_key(int midi_note, double fs, PianoModel model) noex
   return spec;
 }
 
-}  // namespace pm
+}  // namespace bdsm

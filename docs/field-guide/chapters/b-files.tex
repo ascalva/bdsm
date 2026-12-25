@@ -32,14 +32,14 @@ File & What it is \\
 \midrule
 \endhead
 \file{CMakeLists.txt} & the build: macOS~11.0 as the oldest target, C++20, the options
-\code{PM_BUILD_TESTS}, \code{PM_BUILD_BENCH}, \code{PM_BUILD_PYTHON}, \code{PM_FLOAT},
-\code{PM_EMBEDDED}, \code{PM_WERROR} and \code{PM_BUILD_PLUGINS}, the sanitizer list
-\code{PM_SANITIZE}, and the SIMD level \code{PM_SIMD_LEVEL} (native, scalar or avx2) \\
+\code{BDSM_BUILD_TESTS}, \code{BDSM_BUILD_BENCH}, \code{BDSM_BUILD_PYTHON}, \code{BDSM_FLOAT},
+\code{BDSM_EMBEDDED}, \code{BDSM_WERROR} and \code{BDSM_BUILD_PLUGINS}, the sanitizer list
+\code{BDSM_SANITIZE}, and the SIMD level \code{BDSM_SIMD_LEVEL} (native, scalar or avx2) \\
 \file{CMakePresets.json} & the configure presets \code{dev}, \code{release}, \code{float},
 \code{asan}, \code{rtsan}, \code{tsan}, \code{plugins}, \code{plugins-rtsan} and
 \code{embedded-m7}, and the extra test preset \code{fuzz-full} \\
-\file{pyproject.toml}, \file{uv.lock} & the Python package \code{pm-engine}: \code{pmcore}, built
-by scikit-build-core with pybind11; \code{pmtools}; the \code{pmrender} command; NumPy, SciPy,
+\file{pyproject.toml}, \file{uv.lock} & the Python package \code{bdsm}: \code{bdsmcore}, built
+by scikit-build-core with pybind11; \code{bdsmtools}; the \code{bdsmrender} command; NumPy, SciPy,
 pyloudnorm and Matplotlib \\
 \file{.python-version} & 3.12 (\file{pyproject.toml} asks for 3.12 or later) \\
 \file{.clang-format}, \file{.clang-tidy} & the C++ format (based on Google's) and the core's
@@ -52,12 +52,12 @@ AGPL-3.0-or-later \\
 documentation, evidence, commands \\
 \file{.github/workflows/ci.yml} & GitHub Actions: lint, build-test, sanitizers (two shards),
 rtsan, tsan, float, embedded-m7, python, python-float, bench, fuzz-full, plugins, plugins-rtsan \\
-\file{cmake/PmCompilerOptions.cmake} & the warning set, the core's rules (no exceptions, no RTTI)
+\file{cmake/BdsmCompilerOptions.cmake} & the warning set, the core's rules (no exceptions, no RTTI)
 and the sanitizer flags \\
-\file{cmake/PmDependencies.cmake} & Catch2 3.16.1, Google Benchmark 1.10.0 and JUCE 9.0.6, each
+\file{cmake/BdsmDependencies.cmake} & Catch2 3.16.1, Google Benchmark 1.10.0 and JUCE 9.0.6, each
 pinned by version and SHA-256; the core links none of them \\
-\file{cmake/PmPlugin.cmake} & \code{pm_add_plugin()}, the CMake half of the plugin template \\
-\file{cmake/PmSimdLevel.cmake} & \code{pm_avx2_flags()}: the flags that build a build's x86-64
+\file{cmake/BdsmPlugin.cmake} & \code{bdsm_add_plugin()}, the CMake half of the plugin template \\
+\file{cmake/BdsmSimdLevel.cmake} & \code{bdsm_avx2_flags()}: the flags that build a build's x86-64
 targets at AVX2 with FMA \\
 \file{cmake/toolchains/arm-none-eabi-cortex-m7.cmake} & the Cortex-M7 cross toolchain:
 hard float on the double-precision FPv5-D16 unit, no exceptions, no RTTI \\
@@ -70,11 +70,11 @@ hard float on the double-precision FPv5-D16 unit, no exceptions, no RTTI \\
 
 The folder \file{core/} contains the engine itself, written in C++20 without dependencies, without JUCE,
 and without exceptions or run-time type information (RTTI). \file{core/CMakeLists.txt} builds it as the
-static library \code{pm_core}. The headers are in \file{core/include/pm/}, in one folder for each area,
+static library \code{bdsm_core}. The headers are in \file{core/include/bdsm/}, in one folder for each area,
 and most of the code is in them. \file{core/src/} holds the rest, most of which runs when a plan is made
 and not while the engine plays.
 
-\subsection{Base: \texttt{core/include/pm/}}
+\subsection{Base: \texttt{core/include/bdsm/}}
 \label{sec:fil-base}
 
 \begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
@@ -83,15 +83,15 @@ File & What it is \\
 \midrule
 \endhead
 \file{config.hpp} & what every core file includes first: the audio path's sample type (double;
-float under \code{PM_FLOAT}), the control period of 32 samples, the cache line (64 bytes) and the
-sharing granule (128 bytes), \code{Status}, and marks such as \code{PM_NONBLOCKING} \\
-\file{fp.hpp} & \code{pm::fmadd}, the one way the core writes a multiply-add that may fuse, and
-\code{pm::min_num} \\
+float under \code{BDSM_FLOAT}), the control period of 32 samples, the cache line (64 bytes) and the
+sharing granule (128 bytes), \code{Status}, and marks such as \code{BDSM_NONBLOCKING} \\
+\file{fp.hpp} & \code{bdsm::fmadd}, the one way the core writes a multiply-add that may fuse, and
+\code{bdsm::min_num} \\
 \file{version.hpp} & the engine's version and the build's sample type, by name \\
 \bottomrule
 \end{longtable*}
 
-\subsection{Resonators: \texttt{core/include/pm/resonators/}}
+\subsection{Resonators: \texttt{core/include/bdsm/resonators/}}
 \label{sec:fil-resonators}
 
 \begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
@@ -120,7 +120,7 @@ constraint mode $x/L$, its interior ports, its dashpot and its hybrid relation \
 \bottomrule
 \end{longtable*}
 
-\subsection{Junctions: \texttt{core/include/pm/junctions/}}
+\subsection{Junctions: \texttt{core/include/bdsm/junctions/}}
 \label{sec:fil-junctions}
 
 \begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
@@ -145,7 +145,7 @@ strings' impedances change (step A2) \\
 \bottomrule
 \end{longtable*}
 
-\subsection{Assemblies: \texttt{core/include/pm/assemblies/}}
+\subsection{Assemblies: \texttt{core/include/bdsm/assemblies/}}
 \label{sec:fil-assemblies}
 
 \begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
@@ -224,8 +224,8 @@ which damper, the pedal map, the Tier-B parameters \\
 \file{control/midi.hpp} & MIDI~1.0 decoding for the control layer \\
 \file{engine/engine.hpp} & the engine facade that the plugin layer drives \\
 \file{engine/params.hpp} & parameter tables: stable IDs, names, units, ranges, defaults \\
-\file{engine/piano_params.hpp} & PM Piano's parameter table, version~1 \\
-\file{engine/stub_piano.hpp} & \code{StubPiano}: a quiet sine per key, the routing check behind PM
+\file{engine/piano_params.hpp} & BDSM Piano's parameter table, version~1 \\
+\file{engine/stub_piano.hpp} & \code{StubPiano}: a quiet sine per key, the routing check behind BDSM
 Piano until the piano assembly replaces it \\
 \bottomrule
 \end{longtable*}
@@ -248,7 +248,7 @@ time; \file{board_standin.cpp} mirrors the Python reference operation by operati
 \file{case_bank.cpp}, \file{dampers.cpp}, \file{piano_tables.cpp} & the placeholder data: the case's
 modes and weights, the damper per key, the piano anchors from A0 to C8 \\
 \file{substep_table.cpp}, \file{substep_table_data.cpp} & the sub-stepping selection rule, and its
-table, generated by \file{tools/pmtools/analysis/substep_table.py} \\
+table, generated by \file{tools/bdsmtools/analysis/substep_table.py} \\
 \file{engine.cpp}, \file{stub_piano.cpp}, \file{version.cpp} & the facade, the stub engine, the
 version \\
 \bottomrule
@@ -259,7 +259,7 @@ version \\
 \label{sec:fil-pools}
 
 The folder \file{pools/} contains what is kept out of the core, namely threads, the atomic wait and
-notify, and system calls. It consists of headers, which form the target \code{pm_pools}
+notify, and system calls. It consists of headers, which form the target \code{bdsm_pools}
 (\file{pools/CMakeLists.txt}), and it is not built for the Cortex-M7.
 
 \begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
@@ -267,15 +267,15 @@ notify, and system calls. It consists of headers, which form the target \code{pm
 File & What it is \\
 \midrule
 \endhead
-\file{include/pm/pools/block_pool.hpp} & \texttt{BlockPool<Wait, Holds>} and \code{OfflinePool}:
+\file{include/bdsm/pools/block_pool.hpp} & \texttt{BlockPool<Wait, Holds>} and \code{OfflinePool}:
 workers that park between blocks and take the jobs within them (step P6.1) \\
-\file{include/pm/pools/park_wait.hpp} & \code{ParkWait}: the wait policy that spins, then parks \\
-\file{include/pm/pools/thread_class.hpp} & a worker's scheduling class, set when it is created and
+\file{include/bdsm/pools/park_wait.hpp} & \code{ParkWait}: the wait policy that spins, then parks \\
+\file{include/bdsm/pools/thread_class.hpp} & a worker's scheduling class, set when it is created and
 read back on it \\
-\file{include/pm/pools/topology.hpp} & the machine's core tiers, L2 clusters and usable CPUs \\
-\file{include/pm/pools/fork_guard.hpp} & the fork epoch, by which a pool made before a \code{fork()}
+\file{include/bdsm/pools/topology.hpp} & the machine's core tiers, L2 clusters and usable CPUs \\
+\file{include/bdsm/pools/fork_guard.hpp} & the fork epoch, by which a pool made before a \code{fork()}
 finds out that it is dead \\
-\file{include/pm/pools/escape.hpp} & the marks of a named escape: a nonblocking function allowed
+\file{include/bdsm/pools/escape.hpp} & the marks of a named escape: a nonblocking function allowed
 one blocking call \\
 \file{header_check.cpp} & the pools' headers compiled with the core's rules, never run \\
 \bottomrule
@@ -286,19 +286,19 @@ one blocking call \\
 \label{sec:fil-plugin}
 
 The folder \file{plugin/} contains the layer between JUCE and the engine facade of the core. What all the
-plugins are to share is in \file{common/}, and PM Piano is in \file{piano/}.
+plugins are to share is in \file{common/}, and BDSM Piano is in \file{piano/}.
 
 \begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
 \toprule
 File & What it is \\
 \midrule
 \endhead
-\file{CMakeLists.txt} & the JUCE plugins, built only with \code{PM_BUILD_PLUGINS} \\
+\file{CMakeLists.txt} & the JUCE plugins, built only with \code{BDSM_BUILD_PLUGINS} \\
 \file{identity.cmake} & the plugin identity: names, AU codes, bundle IDs; all placeholders \\
 \file{common/engine_processor.hpp}, \file{.cpp} & \code{EngineProcessor}, the C++ half of the plugin
 template: the plugin host's parameters and MIDI go to the facade; no plugin code touches a sample \\
 \file{common/state.hpp}, \file{.cpp} & the plugin state: JSON, schema-versioned, with migrations \\
-\file{piano/piano_plugin.hpp}, \file{.cpp}, \file{CMakeLists.txt} & PM Piano, over
+\file{piano/piano_plugin.hpp}, \file{.cpp}, \file{CMakeLists.txt} & BDSM Piano, over
 \code{StubPiano} until the piano exists: step A5 builds it, and step A9 puts the plugin on it \\
 \bottomrule
 \end{longtable*}
@@ -307,7 +307,7 @@ template: the plugin host's parameters and MIDI go to the facade; no plugin code
 \section{The Python side: \texttt{bindings/} and \texttt{tools/}}
 \label{sec:fil-python}
 
-The module \code{pmcore} is compiled from the files in \file{bindings/}. The package \code{pmtools}, with
+The module \code{bdsmcore} is compiled from the files in \file{bindings/}. The package \code{bdsmtools}, with
 the renderer and the analysis tools, is in \file{tools/}.
 
 \begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
@@ -315,33 +315,33 @@ the renderer and the analysis tools, is in \file{tools/}.
 File & What it is \\
 \midrule
 \endhead
-\file{bindings/python/pmcore.cpp} & \code{pmcore}: \code{StringKey}, \code{BridgeKey}, their spec
+\file{bindings/python/bdsmcore.cpp} & \code{bdsmcore}: \code{StringKey}, \code{BridgeKey}, their spec
 structs and the stand-in's functions; it only translates \\
 \file{bindings/python/case_noise.cpp} & \code{CaseNoise} for the tests and the listening renders \\
-\file{tools/pmtools/render/cli.py} & \code{pmrender}: a scene and optional MIDI to a WAV, with
+\file{tools/bdsmtools/render/cli.py} & \code{bdsmrender}: a scene and optional MIDI to a WAV, with
 telemetry, a spectrogram and HQ on request \\
-\file{tools/pmtools/render/engine.py} & from scenes to the \code{pmcore} bindings: one render
+\file{tools/bdsmtools/render/engine.py} & from scenes to the \code{bdsmcore} bindings: one render
 function per assembly type \\
-\file{tools/pmtools/render/scene.py}, \file{scene.schema.json} & scene files: load, validate
+\file{tools/bdsmtools/render/scene.py}, \file{scene.schema.json} & scene files: load, validate
 against the schema, merge events; the schema \\
-\file{tools/pmtools/render/piano_scene.py} & the piano assembly of a \code{pm-scene/2} scene \\
-\file{tools/pmtools/render/keyboard.py} & how a piano's keyboard reads a scene's events \\
-\file{tools/pmtools/render/midi.py}, \file{wav.py} & a Standard MIDI File reader and writer; a WAV
+\file{tools/bdsmtools/render/piano_scene.py} & the piano assembly of a \code{bdsm-scene/2} scene \\
+\file{tools/bdsmtools/render/keyboard.py} & how a piano's keyboard reads a scene's events \\
+\file{tools/bdsmtools/render/midi.py}, \file{wav.py} & a Standard MIDI File reader and writer; a WAV
 writer and reader \\
-\file{tools/pmtools/render/reference.py} & the reference renders CI uploads \\
-\file{tools/pmtools/render/ladders.py} & M2's listening set: velocity ladders, spectrograms, a
+\file{tools/bdsmtools/render/reference.py} & the reference renders CI uploads \\
+\file{tools/bdsmtools/render/ladders.py} & M2's listening set: velocity ladders, spectrograms, a
 feature table \\
-\file{tools/pmtools/render/case_demo.py}, \file{t19.py} & a listening render of the case noise; the
+\file{tools/bdsmtools/render/case_demo.py}, \file{t19.py} & a listening render of the case noise; the
 seeded synthetic MIDI files of T19 \\
-\file{tools/pmtools/analysis/features.py} & the feature extractors behind every sound claim:
+\file{tools/bdsmtools/analysis/features.py} & the feature extractors behind every sound claim:
 partials and their decays, the centroid, loudness, contact times \\
-\file{tools/pmtools/analysis/plots.py} & spectrograms for listening reviews \\
-\file{tools/pmtools/analysis/t9.py} & T9, sympathetic resonance, from telemetry \\
-\file{tools/pmtools/analysis/substep_table.py} & measures the sub-stepping table $e(K)$ and writes
+\file{tools/bdsmtools/analysis/plots.py} & spectrograms for listening reviews \\
+\file{tools/bdsmtools/analysis/t9.py} & T9, sympathetic resonance, from telemetry \\
+\file{tools/bdsmtools/analysis/substep_table.py} & measures the sub-stepping table $e(K)$ and writes
 it \\
-\file{tools/pmtools/fem/board_standin.py}, \file{standin_tables.py} & the board stand-in's Python
+\file{tools/bdsmtools/fem/board_standin.py}, \file{standin_tables.py} & the board stand-in's Python
 reference, and ADR-0002's stand-in tables recomputed \\
-\file{tools/pmtools/fem/}, \file{impedance/}, \file{calibrate/} & the FEM itself (M10), bore
+\file{tools/bdsmtools/fem/}, \file{impedance/}, \file{calibrate/} & the FEM itself (M10), bore
 impedance and vector fitting (M9), calibration (M10): each package's own docstring says ``Not
 implemented yet'' \\
 \bottomrule
@@ -390,8 +390,8 @@ protocol's words; the job plan on the synthetic job; the protocol mutants' check
 \code{ParkWait} \\
 \file{test_block_pool.cpp}, \file{test_pool_platform.cpp} & the block pools, and their platform
 parts \\
-\file{pool_facts.cpp}, \file{pool_bench.cpp} & \code{pm_pool_facts}, the platform facts the pools
-rely on, and \code{pm_pool_bench}, the pools' report-only numbers \\
+\file{pool_facts.cpp}, \file{pool_bench.cpp} & \code{bdsm_pool_facts}, the platform facts the pools
+rely on, and \code{bdsm_pool_bench}, the pools' report-only numbers \\
 \file{test_cluster_plan.cpp}, \file{test_cluster_job.cpp}, \file{test_assembly_process.cpp} & the
 cluster's job plan and binding; its job path (Leg A's smoke test); the assemblies through jobs \\
 \file{test_kernel_digest.cpp}, \file{tsan_planted_race.cpp} & Level~0's digest hook; the race that
@@ -429,10 +429,10 @@ Other test folders & What they hold \\
 \endhead
 \file{tests/python/} & pytest: the milestones' checks (\file{test_m0_scaffold.py},
 \file{test_m2_string.py}, \file{test_m3_bridge.py}); the bindings, the stand-in and the case noise
-from Python; \code{pmrender}, scenes, the piano scene and the render path's MIDI; features, ladders,
+from Python; \code{bdsmrender}, scenes, the piano scene and the render path's MIDI; features, ladders,
 reference renders, T9 and T19 (T19's two MIDI files in \file{data/}); sub-stepping; Level~0's
 comparison; the mutants' patches; \code{docs_check}; clang-format; pluginval in CI (T18) \\
-\file{tests/plugin/} & PM Piano through JUCE's processor API with no plugin host; its T5 test; the
+\file{tests/plugin/} & BDSM Piano through JUCE's processor API with no plugin host; its T5 test; the
 built VST3's buses as a plugin host sees them \\
 \file{tests/embedded/} & bare-metal smoke programs for the Cortex-M7 compile job (a 40-mode string
 with its hammer, the control layer, the job protocol) and the symbol check: no thread or 64-bit
@@ -466,7 +466,7 @@ the string kernels' call sites, and the patches that add it \\
 \file{scripts/mutants/run.sh}, \file{apply_patch.py}, \file{M*.patch}, \file{W*.patch} & the
 mutants' table: each patch a planted defect (M: the job protocol and the cluster's job path; W: the
 block pool) that a named check must catch \\
-\file{bench/bench_*.cpp}, \file{bench_main.cpp} & \code{pm_bench} (Google Benchmark), one file
+\file{bench/bench_*.cpp}, \file{bench_main.cpp} & \code{bdsm_bench} (Google Benchmark), one file
 per area: the core's banks, cluster and contacts; the board; the case; control; dampers; the
 facade; the FDN; host updates; the job path; the limiter; the SIMD dot; sub-stepping \\
 \file{bench/baseline.json} & the recorded numbers \file{compare.py} reads (2026-12-19, the double
@@ -493,7 +493,7 @@ File & What it is \\
 \file{scenes/string_key_a0.json}, \file{string_key_c4.json}, \file{string_key_c7.json} & M2's
 single keys (one string, two polarizations), struck at velocity 100 at 10~ms \\
 \file{scenes/string_key_c4_midi.json} & the C4 key with no scripted events, for MIDI renders \\
-\file{scenes/piano.json} & the placeholder grand (\code{pm-scene/2}); \code{pmrender} renders it
+\file{scenes/piano.json} & the placeholder grand (\code{bdsm-scene/2}); \code{bdsmrender} renders it
 once steps A5 and A7 have built and bound the piano \\
 \file{scenes/schema/scene.schema.json} & a byte-identical copy of the package's scene schema, for
 people and editors \\

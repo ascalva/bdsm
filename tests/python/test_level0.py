@@ -30,8 +30,8 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "level0" / "digests.py"
 GENERATOR = REPO / "scripts" / "level0" / "make_patch.py"
 HOOKED = (
-    "core/include/pm/resonators/modal_bank.hpp",
-    "core/include/pm/resonators/string_layout.hpp",
+    "core/include/bdsm/resonators/modal_bank.hpp",
+    "core/include/bdsm/resonators/string_layout.hpp",
 )
 
 
@@ -271,10 +271,11 @@ def fake_ctest(
 ) -> tuple[Path, dict]:
     """A build directory, and an environment whose `ctest` lists the tests of stand-in binaries:
     `binaries` maps each binary's path in the build to its tests, each test's name to the exit
-    status it returns and the digest it writes to PM_KERNEL_DIGEST_FILE; `properties` maps a test's
-    name to more of its listed properties (ctest's json-v1 form: LABELS, WILL_FAIL, RUN_SERIAL).
-    Each stand-in runs for `sleep_s` seconds and, given `spans`, appends "<name> <start> <end>"
-    (wall-clock seconds) to that file, so that a test can see which runs overlapped."""
+    status it returns and the digest it writes to BDSM_KERNEL_DIGEST_FILE; `properties` maps a
+    test's name to more of its listed properties (ctest's json-v1 form: LABELS, WILL_FAIL,
+    RUN_SERIAL). Each stand-in runs for `sleep_s` seconds and, given `spans`, appends "<name>
+    <start> <end>" (wall-clock seconds) to that file, so that a test can see which runs
+    overlapped."""
     build = tmp_path / "build"
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -294,7 +295,7 @@ def fake_ctest(
             f"rc, digest = {cases!r}[sys.argv[1]]\n"
             "start = time.time()\n"
             f"time.sleep({sleep_s!r})\n"
-            "with open(os.environ['PM_KERNEL_DIGEST_FILE'], 'w') as f:\n"
+            "with open(os.environ['BDSM_KERNEL_DIGEST_FILE'], 'w') as f:\n"
             "    f.write(digest + '\\n')\n" + record + "sys.exit(rc)\n"
         )
         exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
@@ -450,14 +451,14 @@ def test_the_generator_places_each_hook_once_or_stops(tmp_path: Path) -> None:
     # A patch that applies but writes another hook is not the generator's.
     other = tmp_path / "other.patch"
     other.write_text(
-        one.read_text().replace("PM_KERNEL_DIGEST_FOLD(6,", "PM_KERNEL_DIGEST_FOLD(9,")
+        one.read_text().replace("BDSM_KERNEL_DIGEST_FOLD(6,", "BDSM_KERNEL_DIGEST_FOLD(9,")
     )
     r = generator("--check", "--tree", str(tree), "--patch", str(other))
     assert r.returncode == 1 and HOOKED[0] in r.stdout, r.stdout + r.stderr
     bank = tree / HOOKED[0]
     text = bank.read_text()
     # A patch made before one of its context lines changed does not apply with no fuzz.
-    include = '#include "pm/resonators/mode_kernels.hpp"\n'
+    include = '#include "bdsm/resonators/mode_kernels.hpp"\n'
     assert text.count(include) == 1
     bank.write_text(text.replace(include, include[:-1] + "  // moved\n"))
     r = generator("--check", "--tree", str(tree), "--patch", str(one))
@@ -496,7 +497,7 @@ def test_whole_comment_lines_between_a_hooks_anchors_leave_its_site(tmp_path: Pa
     out = tmp_path / "c.patch"
     r = generator("--tree", str(tree), "--out", str(out))
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "PM_KERNEL_DIGEST_FOLD(6," in out.read_text()
+    assert "BDSM_KERNEL_DIGEST_FOLD(6," in out.read_text()
     assert generator("--check", "--tree", str(tree), "--patch", str(out)).returncode == 0
 
 
@@ -744,7 +745,7 @@ def test_the_scene_digest_project_configures_against_a_tree_or_names_what_is_mis
     ok = configure("ok", REPO, library)
     assert ok.returncode == 0, ok.stdout[-2000:] + ok.stderr[-2000:]
     cache = (tmp_path / "ok" / "CMakeCache.txt").read_text()
-    assert "PM_BUILD_TESTS" not in cache or "PM_BUILD_TESTS:BOOL=ON" not in cache
+    assert "BDSM_BUILD_TESTS" not in cache or "BDSM_BUILD_TESTS:BOOL=ON" not in cache
     no_library = configure("no-library", REPO, tmp_path)
     assert no_library.returncode != 0
     assert "LEVEL0_LIBRARY must name a directory holding t21/scenes.hpp" in no_library.stderr

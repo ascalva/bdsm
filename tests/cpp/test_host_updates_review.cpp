@@ -15,64 +15,64 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
 #include "test_util.hpp"
 
 namespace {
 
 constexpr double kFs = 48000.0;
-using Cl = pm::Cluster<double>;
-using Method = pm::HostUpdateMethod;
+using Cl = bdsm::Cluster<double>;
+using Method = bdsm::HostUpdateMethod;
 
-void fill_board(pm::ModalBank<double>& b, int seed) {
+void fill_board(bdsm::ModalBank<double>& b, int seed) {
   std::mt19937 rng(static_cast<unsigned>(seed));
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int n = 0; n < b.modes(); ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
-            pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
+            bdsm::Status::ok);
     b.set_mode(n, c);
     for (int p = 0; p < b.ports(); ++p) b.set_weight(p, n, u(rng));
   }
   b.prepare();
 }
 
-pm::StringPhysics phys_of(int i, int max_modes) {
-  pm::StringPhysics sp;
+bdsm::StringPhysics phys_of(int i, int max_modes) {
+  bdsm::StringPhysics sp;
   sp.length_m = 1.1 - 0.01 * i;
   sp.core_diameter_m = 1.0e-3;
   sp.max_modes = max_modes;
-  sp.tension_n = pm::string_tension_for_f0(sp, 65.0 * std::pow(2.0, i / 16.0));
+  sp.tension_n = bdsm::string_tension_for_f0(sp, 65.0 * std::pow(2.0, i / 16.0));
   return sp;
 }
 
 // Hooks: a strike-point move (G and Y0 only) and a loss damper (Z, G, Y0), per string.
 struct Hooks {
-  std::vector<pm::CBString<double>*> str;
+  std::vector<bdsm::CBString<double>*> str;
   std::vector<std::vector<double>> w;  // strike weights
   std::vector<double> x;
-  std::vector<std::vector<pm::ModeCoeffs>> free, damped;
+  std::vector<std::vector<bdsm::ModeCoeffs>> free, damped;
   std::vector<int> target;  // damper state
   std::vector<int> mode;    // 0: strike move, 1: damper, 2: invalid boundary (Z < 0)
   std::vector<double> mbb0;
   int commits = 0;
-  void add(pm::CBString<double>& s, const pm::StringPhysics& sp) {
+  void add(bdsm::CBString<double>& s, const bdsm::StringPhysics& sp) {
     str.push_back(&s);
     w.emplace_back(static_cast<std::size_t>(s.bank().modes()), 0.0);
     x.push_back(0.12);
-    const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
-    std::vector<pm::ModeCoeffs> f, d;
+    const double m = 0.5 * bdsm::string_mu(sp) * sp.length_m;
+    std::vector<bdsm::ModeCoeffs> f, d;
     for (int k = 0; k < s.bank().modes(); ++k) {
       const int n = k + 1;
-      pm::ModeCoeffs c0, c1;
-      REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n), pm::string_mode_decay(sp, n), m, kFs,
-                                       c0) == pm::Status::ok);
+      bdsm::ModeCoeffs c0, c1;
+      REQUIRE(bdsm::design_resonant_mode(bdsm::string_mode_freq(sp, n), bdsm::string_mode_decay(sp, n), m,
+                                         kFs, c0) == bdsm::Status::ok);
       const double sn = std::sin(n * std::numbers::pi * 0.13);
-      REQUIRE(pm::design_bilinear_mode(c0.mass, c0.damping + 2.0 * c0.mass * 60.0 * sn * sn, c0.stiffness,
-                                       kFs, c1) == pm::Status::ok);
+      REQUIRE(bdsm::design_bilinear_mode(c0.mass, c0.damping + 2.0 * c0.mass * 60.0 * sn * sn, c0.stiffness,
+                                         kFs, c1) == bdsm::Status::ok);
       f.push_back(c0);
       d.push_back(c1);
     }
@@ -89,17 +89,17 @@ struct Hooks {
     x[i] = xn;
     mode[i] = 0;
   }
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<Hooks*>(ctx);
     const auto i = static_cast<std::size_t>(s);
-    pm::CBString<double>& st = *self->str.data()[i];
+    bdsm::CBString<double>& st = *self->str.data()[i];
     const int md = self->mode.data()[i];
     if (md == 0) {
       const double* wi = self->w.data()[i].data();
       for (int k = 0; k < st.bank().modes(); ++k) st.bank().set_weight(0, k, wi[k]);
       st.set_psi(0, self->x.data()[i]);
     } else if (md == 1) {
-      const pm::ModeCoeffs* c =
+      const bdsm::ModeCoeffs* c =
           self->target.data()[i] != 0 ? self->damped.data()[i].data() : self->free.data()[i].data();
       for (int k = 0; k < st.bank().modes(); ++k) st.bank().set_mode(k, c[k]);
     } else {
@@ -114,7 +114,7 @@ double audited(Cl& c, double& prev_gross) {
   const double e0 = c.energy();
   c.step<true>();
   const double e1 = c.energy();
-  const pm::ClusterAudit& au = c.last_audit();
+  const bdsm::ClusterAudit& au = c.last_audit();
   const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
   const double denom =
       std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
@@ -141,7 +141,7 @@ std::vector<double> my_copy(const Cl& c) {
   return m;
 }
 
-bool same_state(const pm::ContactState& x, const pm::ContactState& y) {
+bool same_state(const bdsm::ContactState& x, const bdsm::ContactState& y) {
   return x.force == y.force && x.compression == y.compression && x.rate == y.rate &&
          x.iterations == y.iterations && x.active == y.active && x.converged == y.converged &&
          x.start_compression == y.start_compression && x.free_increment == y.free_increment &&
@@ -155,17 +155,17 @@ bool same_state(const pm::ContactState& x, const pm::ContactState& y) {
 struct Rig {
   int H, S, U, keys;
   bool plate_on, plate_hammer, ujunction;
-  std::unique_ptr<pmtest::OwnedBank<double>> board, plate;
-  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
-  std::vector<std::unique_ptr<pmtest::OwnedBank<double>>> hammers;
-  std::unique_ptr<pmtest::OwnedCluster<double>> oc;
+  std::unique_ptr<bdsmtest::OwnedBank<double>> board, plate;
+  std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> strings;
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<double>>> hammers;
+  std::unique_ptr<bdsmtest::OwnedCluster<double>> oc;
   std::vector<int> contact_string;  // string of contact k (-1: the plate)
   Hooks hooks;
   int plate_bank = -1;
 
   Rig(int h, int s, int u, int keys_, bool plate_, bool plate_hammer_, bool ujunc, int max_modes = 16)
       : H(h), S(s), U(u), keys(keys_), plate_on(plate_), plate_hammer(plate_hammer_), ujunction(ujunc) {
-    board = std::make_unique<pmtest::OwnedBank<double>>(60, H, kFs);
+    board = std::make_unique<bdsmtest::OwnedBank<double>>(60, H, kFs);
     fill_board(board->bank, 7);
     const int nh = keys + (plate_hammer ? 1 : 0);
     const int ncontacts = keys + (plate_hammer ? 1 : 0);
@@ -177,15 +177,15 @@ struct Rig {
                      .contacts = ncontacts,
                      .terms = 2 * ncontacts + 2 * njunc,
                      .host_ports = H};
-    oc = std::make_unique<pmtest::OwnedCluster<double>>(cap, kFs);
+    oc = std::make_unique<bdsmtest::OwnedCluster<double>>(cap, kFs);
     Cl& c = oc->cluster;
     REQUIRE(c.add_bank(&board->bank) == 0);
     for (int i = 0; i < S + U; ++i) {
-      const pm::StringPhysics sp = phys_of(i, max_modes);
+      const bdsm::StringPhysics sp = phys_of(i, max_modes);
       strings.push_back(
-          std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
+          std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_mode_count(sp, kFs), 1, kFs));
       const double pos[1] = {0.12};
-      REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(strings.back()->str, sp, pos) == bdsm::Status::ok);
       if (i < S) {
         REQUIRE(c.add_string(&strings.back()->str, 0, i % H, i % 5 == 4 ? 0.3 : 1.0) == i);
       } else {
@@ -193,23 +193,23 @@ struct Rig {
       }
       hooks.add(strings.back()->str, sp);
     }
-    pm::ModeCoeffs hc;
-    REQUIRE(pm::design_rigid_body(0.008, kFs, hc) == pm::Status::ok);
+    bdsm::ModeCoeffs hc;
+    REQUIRE(bdsm::design_rigid_body(0.008, kFs, hc) == bdsm::Status::ok);
     if (plate_on) {
-      plate = std::make_unique<pmtest::OwnedBank<double>>(6, 1, kFs);
+      plate = std::make_unique<bdsmtest::OwnedBank<double>>(6, 1, kFs);
       for (int n = 0; n < 6; ++n) {
-        pm::ModeCoeffs pc;
-        REQUIRE(pm::design_resonant_mode(300.0 * (n + 1), 10.0, 0.05, kFs, pc) == pm::Status::ok);
+        bdsm::ModeCoeffs pc;
+        REQUIRE(bdsm::design_resonant_mode(300.0 * (n + 1), 10.0, 0.05, kFs, pc) == bdsm::Status::ok);
         plate->bank.set_mode(n, pc);
         plate->bank.set_weight(0, n, 1.0);
       }
       plate->bank.prepare();
       plate_bank = c.add_bank(&plate->bank);
-      const pm::Term spring[2] = {{c.bank_port(0, H - 1), 1.0}, {c.bank_port(plate_bank, 0), -1.0}};
+      const bdsm::Term spring[2] = {{c.bank_port(0, H - 1), 1.0}, {c.bank_port(plate_bank, 0), -1.0}};
       REQUIRE(c.add_spring_damper(spring, 2.0e4, 5.0) >= 0);
     }
     for (int k = 0; k < nh; ++k) {
-      hammers.push_back(std::make_unique<pmtest::OwnedBank<double>>(1, 1, kFs));
+      hammers.push_back(std::make_unique<bdsmtest::OwnedBank<double>>(1, 1, kFs));
       hammers.back()->bank.set_mode(0, hc);
       hammers.back()->bank.set_weight(0, 0, 1.0);
       hammers.back()->bank.prepare();
@@ -217,23 +217,23 @@ struct Rig {
       const int ph = c.bank_port(hb, 0);
       if (k < keys) {
         const int target = k == 0 && U > 0 ? S : 2 * k;  // hammer 0 on the first unattached string
-        const pm::Term row[2] = {{ph, 1.0}, {c.string_port(target, 0), -1.0}};
-        REQUIRE(c.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == k);
+        const bdsm::Term row[2] = {{ph, 1.0}, {c.string_port(target, 0), -1.0}};
+        REQUIRE(c.add_contact(row, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == k);
         contact_string.push_back(target);
       } else {
         REQUIRE(plate_on);
-        const pm::Term row[2] = {{ph, 1.0}, {c.bank_port(plate_bank, 0), -1.0}};
-        REQUIRE(c.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == k);
+        const bdsm::Term row[2] = {{ph, 1.0}, {c.bank_port(plate_bank, 0), -1.0}};
+        REQUIRE(c.add_contact(row, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == k);
         contact_string.push_back(-1);
       }
     }
     if (ujunction) {
       REQUIRE(U > 0);
       REQUIRE(plate_on);
-      const pm::Term j2[2] = {{c.string_port(S, 0), 1.0}, {c.bank_port(plate_bank, 0), -1.0}};
+      const bdsm::Term j2[2] = {{c.string_port(S, 0), 1.0}, {c.bank_port(plate_bank, 0), -1.0}};
       REQUIRE(c.add_spring_damper(j2, 5.0e3, 2.0) >= 0);
     }
-    REQUIRE(c.prepare() == pm::Status::ok);
+    REQUIRE(c.prepare() == bdsm::Status::ok);
     for (int ct = 0; ct < c.contacts(); ++ct) c.set_contact_compression(ct, -4e-4);
     c.set_string_commit_hook(&Hooks::commit, &hooks);
   }
@@ -267,7 +267,7 @@ TEST_CASE("Host updates review: extreme toggles near the denominator threshold",
     Rig r(16, 32, 0, 0, false, false, false);
     Cl& c = r.cl();
     for (int s = 0; s < r.S; ++s) r.strings[static_cast<std::size_t>(s)]->str.bank().set_state(0, 0.0, 1e-3);
-    REQUIRE(c.prepare() == pm::Status::ok);
+    REQUIRE(c.prepare() == bdsm::Status::ok);
     c.set_host_refresh_updates(1 << 30);
     const int s5 = 5;
     const int a = c.string_host_row(s5);
@@ -281,12 +281,12 @@ TEST_CASE("Host updates review: extreme toggles near the denominator threshold",
     int rebuilt = 0;
     double worst_drift = 0.0;
     for (int cyc = 0; cyc < 32; ++cyc) {
-      REQUIRE(c.set_string_impedance(s5, z5_hi) == pm::Status::ok);
-      REQUIRE(c.apply_host_updates() == pm::Status::ok);
+      REQUIRE(c.set_string_impedance(s5, z5_hi) == bdsm::Status::ok);
+      REQUIRE(c.apply_host_updates() == bdsm::Status::ok);
       min_den = std::min(min_den, c.last_host_update().min_denominator);
       rebuilt += c.last_host_update().rebuilt_blocks;
-      REQUIRE(c.set_string_impedance(s5, z5) == pm::Status::ok);
-      REQUIRE(c.apply_host_updates() == pm::Status::ok);
+      REQUIRE(c.set_string_impedance(s5, z5) == bdsm::Status::ok);
+      REQUIRE(c.apply_host_updates() == bdsm::Status::ok);
       min_den = std::min(min_den, c.last_host_update().min_denominator);
       rebuilt += c.last_host_update().rebuilt_blocks;
     }
@@ -294,7 +294,7 @@ TEST_CASE("Host updates review: extreme toggles near the denominator threshold",
     // T3 with the drifted block (the physical system is back to its start: Z_s = z5 bit for bit).
     double g = 0.0, worst = 0.0;
     for (int n = 0; n < 3000; ++n) worst = std::max(worst, audited(c, g));
-    REQUIRE(c.refresh_hosts() == pm::Status::ok);
+    REQUIRE(c.refresh_hosts() == bdsm::Status::ok);
     worst_drift = my_rel(c, my);
     double g2 = 0.0, worst2 = 0.0;
     for (int n = 0; n < 3000; ++n) worst2 = std::max(worst2, audited(c, g2));
@@ -315,10 +315,10 @@ TEST_CASE("Host updates review: an unattached string's G-only change equals prep
   Rig a(6, 12, 1, 2, ujunc, false, ujunc), p(6, 12, 1, 2, ujunc, false, ujunc);
   const int s = 12;  // the unattached string, hammer 0's
   for (Rig* r : {&a, &p}) r->hooks.set_strike(s, 0.37);
-  REQUIRE(a.cl().stage_string_update(s) == pm::Status::ok);
-  REQUIRE(a.cl().apply_host_updates() == pm::Status::ok);
+  REQUIRE(a.cl().stage_string_update(s) == bdsm::Status::ok);
+  REQUIRE(a.cl().apply_host_updates() == bdsm::Status::ok);
   Hooks::commit(&p.hooks, s);
-  REQUIRE(p.cl().prepare() == pm::Status::ok);
+  REQUIRE(p.cl().prepare() == bdsm::Status::ok);
   for (Rig* r : {&a, &p}) {
     for (int ct = 0; ct < r->cl().contacts(); ++ct) r->cl().set_contact_compression(ct, -4e-4);
     r->strike(0, 4.0);
@@ -356,8 +356,8 @@ TEST_CASE("Host updates review: a contact coupled through a junction refreshes w
       const int s = pick(rng);
       for (Rig* r : {&a, &b}) {
         r->hooks.target[static_cast<std::size_t>(s)] ^= 1;
-        REQUIRE(r->cl().stage_string_update(s) == pm::Status::ok);
-        REQUIRE(r->cl().apply_host_updates() == pm::Status::ok);
+        REQUIRE(r->cl().stage_string_update(s) == bdsm::Status::ok);
+        REQUIRE(r->cl().apply_host_updates() == bdsm::Status::ok);
       }
       b.cl().refresh_contact_blocks();
       ++updates;
@@ -402,10 +402,10 @@ TEST_CASE("Host updates review: a whole-keyboard hook event", "[host-updates][re
       for (Rig* r : {&a, &b})
         for (int s = 0; s < r->S; ++s) {
           r->hooks.target[static_cast<std::size_t>(s)] = on;
-          REQUIRE(r->cl().stage_string_update(s) == pm::Status::ok);
+          REQUIRE(r->cl().stage_string_update(s) == bdsm::Status::ok);
         }
       // a: at the next tick inside step(); b: at once, then eagerly
-      REQUIRE(b.cl().apply_host_updates() == pm::Status::ok);
+      REQUIRE(b.cl().apply_host_updates() == bdsm::Status::ok);
       b.cl().refresh_contact_blocks();
       ++lifted;
     }
@@ -433,16 +433,16 @@ TEST_CASE("Host updates review: Woodbury refactors below the smallest pivot",
   Cl& c = r.cl();
   c.set_host_update_method(Method::woodbury);
   const double z5 = r.strings[5]->str.Z(), z6 = r.strings[6]->str.Z();
-  REQUIRE(c.set_string_impedance(5, 1e7) == pm::Status::ok);
-  REQUIRE(c.set_string_impedance(6, 1e7) == pm::Status::ok);
-  REQUIRE(c.apply_host_updates() == pm::Status::ok);
+  REQUIRE(c.set_string_impedance(5, 1e7) == bdsm::Status::ok);
+  REQUIRE(c.set_string_impedance(6, 1e7) == bdsm::Status::ok);
+  REQUIRE(c.apply_host_updates() == bdsm::Status::ok);
   CHECK(c.last_host_update().woodbury_rows == 2);
-  REQUIRE(c.set_string_impedance(5, z5) == pm::Status::ok);
-  REQUIRE(c.set_string_impedance(6, z6) == pm::Status::ok);
-  REQUIRE(c.apply_host_updates() == pm::Status::ok);
-  const pm::HostUpdateReport rep = c.last_host_update();
+  REQUIRE(c.set_string_impedance(5, z5) == bdsm::Status::ok);
+  REQUIRE(c.set_string_impedance(6, z6) == bdsm::Status::ok);
+  REQUIRE(c.apply_host_updates() == bdsm::Status::ok);
+  const bdsm::HostUpdateReport rep = c.last_host_update();
   const std::vector<double> my = my_copy(c);
-  REQUIRE(c.refresh_hosts() == pm::Status::ok);
+  REQUIRE(c.refresh_hosts() == bdsm::Status::ok);
   const double d = my_rel(c, my);
   std::printf(
       "[host-updates][review] forced Woodbury, Z 1e7 back down on 2 rows: min pivot %.2e, rebuilt %d, "
@@ -459,24 +459,24 @@ TEST_CASE("Host updates review: a failed update and the recovery", "[host-update
   Rig r(6, 12, 0, 1, false, false, false);
   Cl& c = r.cl();
   r.hooks.mode[3] = 2;
-  REQUIRE(c.stage_string_update(1) == pm::Status::ok);
-  REQUIRE(c.stage_string_update(3) == pm::Status::ok);
-  REQUIRE(c.stage_string_update(7) == pm::Status::ok);
-  const pm::Status st = c.apply_host_updates();
+  REQUIRE(c.stage_string_update(1) == bdsm::Status::ok);
+  REQUIRE(c.stage_string_update(3) == bdsm::Status::ok);
+  REQUIRE(c.stage_string_update(7) == bdsm::Status::ok);
+  const bdsm::Status st = c.apply_host_updates();
   std::printf("[host-updates][review] failed update: status %d, prepared %d, staged %d, Z3 %.3g\n",
               static_cast<int>(st), c.prepared() ? 1 : 0, c.staged_strings(), r.strings[3]->str.Z());
-  CHECK(st != pm::Status::ok);
+  CHECK(st != bdsm::Status::ok);
   CHECK_FALSE(c.prepared());
-  CHECK(c.set_string_impedance(0, 1.0) == pm::Status::not_ready);
+  CHECK(c.set_string_impedance(0, 1.0) == bdsm::Status::not_ready);
   // fix the string, prepare, and the service works again
   r.strings[3]->str.set_boundary(r.hooks.mbb0[3], r.strings[3]->str.boundary_stiffness());
   r.hooks.mode[3] = 1;
-  REQUIRE(c.prepare() == pm::Status::ok);
+  REQUIRE(c.prepare() == bdsm::Status::ok);
   CHECK(c.staged_strings() == 0);
-  REQUIRE(c.stage_string_update(3) == pm::Status::ok);
-  REQUIRE(c.stage_string_update(7) == pm::Status::ok);
+  REQUIRE(c.stage_string_update(3) == bdsm::Status::ok);
+  REQUIRE(c.stage_string_update(7) == bdsm::Status::ok);
   const int before = r.hooks.commits;
-  REQUIRE(c.apply_host_updates() == pm::Status::ok);
+  REQUIRE(c.apply_host_updates() == bdsm::Status::ok);
   CHECK(r.hooks.commits - before == 2);
   CHECK(c.last_host_update().strings == 2);
   double g = 0, w = 0;
@@ -504,13 +504,13 @@ TEST_CASE("Host updates review: a damper move during contact", "[host-updates][r
       const int s = 3 + (n / 7) % 3;
       for (Rig* r : {&a, &b}) {
         r->hooks.target[static_cast<std::size_t>(s)] ^= 1;
-        REQUIRE(r->cl().stage_string_update(s) == pm::Status::ok);
+        REQUIRE(r->cl().stage_string_update(s) == bdsm::Status::ok);
       }
     }
     const std::int64_t before = a.cl().last_host_update().sample;
     wa = std::max(wa, audited(a.cl(), ga));
-    if (b.cl().staged_strings() > 0 && b.cl().sample_time() % pm::kControlPeriod == 0) {
-      REQUIRE(b.cl().apply_host_updates() == pm::Status::ok);
+    if (b.cl().staged_strings() > 0 && b.cl().sample_time() % bdsm::kControlPeriod == 0) {
+      REQUIRE(b.cl().apply_host_updates() == bdsm::Status::ok);
       b.cl().refresh_contact_blocks();
     }
     b.cl().step();

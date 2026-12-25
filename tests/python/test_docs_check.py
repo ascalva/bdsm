@@ -68,10 +68,10 @@ def test_cpp_comment_only_edit_is_the_same_code() -> None:
     base = (
         "#pragma once\n"
         "#include <cstddef>  // size_t\n"
-        "namespace pm {\n"
+        "namespace bdsm {\n"
         "// The gain.\n"
         "inline double gain(double x) { return 2.0 * x; }\n"
-        "}  // namespace pm\n"
+        "}  // namespace bdsm\n"
     )
     tree = (
         "#pragma once\n"
@@ -79,14 +79,14 @@ def test_cpp_comment_only_edit_is_the_same_code() -> None:
         "// OBJECT:    a gain stage.\n"
         "/* a block comment\n   on two lines */\n"
         "#include <cstddef>  /* size_t */\n"
-        "namespace pm {\n"
+        "namespace bdsm {\n"
         "// ========================================================================\n"
         "/// Twice x: the stage's gain, in the units of x.\n"
         "inline double gain(double x) {\n"
         "  // Why 2: the stage doubles.\n"
         "  return 2.0 * x;  // exact in binary floating point\n"
         "}\n"
-        "}  // namespace pm\n"
+        "}  // namespace bdsm\n"
     )
     assert dc.compare_cpp(base, tree) is None
 
@@ -117,7 +117,7 @@ def test_a_backslash_ending_a_line_comment_swallows_the_next_line() -> None:
         assert found is not None
         assert (found.what, found.tree_context) == ("code token 6", "(end of file)")
     # When the swallowed line is itself a comment, no code changes, but -Wcomment (an error
-    # under CI's -DPM_WERROR=ON) may fire: the continued comment is reported too.
+    # under CI's -DBDSM_WERROR=ON) may fire: the continued comment is reported too.
     found = dc.compare_cpp("// one\n// two\nint x;\n", "// one \\\n// two\nint x;\n")
     assert found is not None and "(-Wcomment) added" in found.what
 
@@ -260,7 +260,7 @@ def test_comments_the_compiler_warns_about_count_as_code() -> None:
 
 
 def test_a_gcc_fallthrough_comment_counts_as_code() -> None:
-    # Claim: GCC's -Wimplicit-fallthrough (in the warning set; an error under CI's -DPM_WERROR=ON)
+    # Claim: GCC's -Wimplicit-fallthrough (in the warning set; an error under CI's -DBDSM_WERROR=ON)
     # takes a comment such as // fall through, right before a case label, as the mark of an
     # intended fallthrough, so rewording or moving one changes the build. Method: the comment
     # reworded, and moved above the statement, fail. Control: a doc comment between it and the

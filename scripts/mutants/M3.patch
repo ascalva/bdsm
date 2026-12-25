@@ -1,5 +1,5 @@
---- a/core/include/pm/rt/job.hpp
-+++ b/core/include/pm/rt/job.hpp
+--- a/core/include/bdsm/rt/job.hpp
++++ b/core/include/bdsm/rt/job.hpp
 @@ -1735,11 +1735,7 @@
    void enter_fp() noexcept {
      if (p_ == 0 || fp_entered_) return;

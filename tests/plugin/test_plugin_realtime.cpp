@@ -1,4 +1,4 @@
-// -- Tests / Plug-in, real time: what a block of PM Piano's may do, on the host's thread and on its own -----
+// -- Tests / Plug-in, real time: what a block of BDSM Piano's may do, on the host's thread and on its own ---
 // OBJECT:    the real-time checks of processBlock(), JUCE's part of it included: no allocation, whatever the
 //            events and the thread settings; and, with workers on the block, per thread and per block: no
 //            allocation, no system call but the wakes on the host's thread, no page fault, and one park
@@ -36,8 +36,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <juce_audio_processors/juce_audio_processors.h>
 
-#include "pm/config.hpp"
-#include "pm/engine/engine.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/engine.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "piano_plugin.hpp"
@@ -48,20 +48,20 @@
 
 namespace {
 
-using pm::plugin::EngineProcessor;
-using pm::plugin::PoolReport;
-using pm::plugin::piano::PianoProcessor;
-using pm::plugin::test::make_piano;
-using pm::plugin::test::param;
-using pm::plugin::test::set_plain;
-using pm::plugin::test::SettingsFile;
-using pmtest::block_pool::kSlow;
-using pmtest::block_pool::realtime_granted;
-using pmtest::block_pool::TimeBound;
-using pmtest::rt::g_allocs;
-using pmtest::rt::g_watch;
-using pmtest::rt::Probe;
-using pmtest::rt::ThreadCounts;
+using bdsm::plugin::EngineProcessor;
+using bdsm::plugin::PoolReport;
+using bdsm::plugin::piano::PianoProcessor;
+using bdsm::plugin::test::make_piano;
+using bdsm::plugin::test::param;
+using bdsm::plugin::test::set_plain;
+using bdsm::plugin::test::SettingsFile;
+using bdsmtest::block_pool::kSlow;
+using bdsmtest::block_pool::realtime_granted;
+using bdsmtest::block_pool::TimeBound;
+using bdsmtest::rt::g_allocs;
+using bdsmtest::rt::g_watch;
+using bdsmtest::rt::Probe;
+using bdsmtest::rt::ThreadCounts;
 
 // The host's audio callback, as RealtimeSanitizer sees it: everything processBlock() calls, JUCE included,
 // runs in a real-time context. The calls themselves are not nonblocking-typed (JUCE's virtual API), so the
@@ -70,12 +70,12 @@ using pmtest::rt::ThreadCounts;
 #if __has_warning("-Wfunction-effects")
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfunction-effects"
-#define PM_TEST_EFFECTS_OFF 1
+#define BDSM_TEST_EFFECTS_OFF 1
 #endif
 #endif
 /// One block of the host's, as its audio thread calls it.
 void host_callback(juce::AudioProcessor& p, juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi,
-                   bool bypassed) noexcept PM_NONBLOCKING {
+                   bool bypassed) noexcept BDSM_NONBLOCKING {
   if (bypassed) {
     p.processBlockBypassed(buffer, midi);
   } else {
@@ -90,8 +90,8 @@ void allocate_once() {
   ::operator delete(g_sink);
 }
 /// `f`, called from a real-time context.
-void realtime_call(void (*f)()) noexcept PM_NONBLOCKING { f(); }
-#if defined(PM_TEST_EFFECTS_OFF)
+void realtime_call(void (*f)()) noexcept BDSM_NONBLOCKING { f(); }
+#if defined(BDSM_TEST_EFFECTS_OFF)
 #pragma clang diagnostic pop
 #endif
 
@@ -115,7 +115,7 @@ class Scenes {
     for (int i = 0; i < 24; ++i) offs.addEvent(juce::MidiMessage::noteOff(1 + (i % 16), 21 + 3 * i), i);
     offs.addEvent(juce::MidiMessage::allNotesOff(1), 300);
     juce::MidiBuffer flood;
-    for (int i = 0; i < 2 * pm::engine::Engine::kMaxEventsPerBlock + 5; ++i) {
+    for (int i = 0; i < 2 * bdsm::engine::Engine::kMaxEventsPerBlock + 5; ++i) {
       flood.addEvent(juce::MidiMessage::controllerEvent(1, 64, i % 128), (i * kMax) / 2053);
     }
     const juce::MidiBuffer none;
@@ -184,7 +184,7 @@ TEST_CASE("T5 the allocation hook sees allocations in this binary", "[plugin][rt
 // Claim: processBlock() allocates nothing on the thread that calls it, for every kind of block, without
 // threads, at the automatic setting, and with one, two or four participants. Method: the allocation hook
 // around each call; parameters moved in between, so that every block has some to push.
-TEST_CASE("T5 PM Piano's processBlock allocates nothing", "[plugin][pool][rt][T5]") {
+TEST_CASE("T5 BDSM Piano's processBlock allocates nothing", "[plugin][pool][rt][T5]") {
   Scenes scenes;
   SettingsFile file;
   struct Setting {
@@ -214,7 +214,7 @@ TEST_CASE("T5 PM Piano's processBlock allocates nothing", "[plugin][pool][rt][T5
 
 namespace {
 
-using pmtest::rt_pool::RtRun;
+using bdsmtest::rt_pool::RtRun;
 
 /// A fresh instance in the test mode `mode`, its blocks called by the probe's thread from the first one on,
 /// each within a region of its own: what each thread did, and in `report` what the pool counted. `windows`:
@@ -229,7 +229,7 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
   if (Probe::exact_syscalls()) REQUIRE(probe.supervisor_running());
 #endif
   {
-    pmtest::rt_pool::ProbeObserver obs(probe);
+    bdsmtest::rt_pool::ProbeObserver obs(probe);
     const auto proc = instance(file);  // after the probe: its workers are gone before it is
     auto* const piano = dynamic_cast<PianoProcessor*>(proc.get());
     REQUIRE(piano != nullptr);
@@ -288,18 +288,18 @@ RtRun count_threads(const std::string& mode, int participants, bool windows, Poo
 // first instance of all, whose code has run nowhere in this process yet, takes no fault either, since its
 // prepare has read the binary's pages: checked where faults are counted by thread, and printed on macOS,
 // where another thread's could be among them (none so far, here and in CI).
-TEST_CASE("T5 every thread of PM Piano's blocks", "[plugin][pool][rt][T5]") {
+TEST_CASE("T5 every thread of BDSM Piano's blocks", "[plugin][pool][rt][T5]") {
   std::vector<std::string> modes{"realtime-normal"};
   if (realtime_granted()) modes.push_back("realtime");
-  const int top = pmtest::rt_pool::rt_participants(4);
+  const int top = bdsmtest::rt_pool::rt_participants(4);
   for (const std::string& mode : modes) {
     for (int p = 1; p <= top; p = p == 2 && top > 2 ? top : p + 1) {
       const std::string text = mode + ":" + std::to_string(p);
       INFO(text);
       PoolReport report;
-      const pmtest::rt_pool::RtRuns all = pmtest::rt_pool::run_rt_instances([&] {
+      const bdsmtest::rt_pool::RtRuns all = bdsmtest::rt_pool::run_rt_instances([&] {
         const RtRun run = count_threads(text, p, p == 1, report);
-        INFO(pm::plugin::json_line(report));
+        INFO(bdsm::plugin::json_line(report));
         CHECK(run.refused == 0);
         CHECK(report.full == report.blocks);
         CHECK(report.blocks > static_cast<std::uint64_t>(run.blocks));  // the flooded blocks have parts

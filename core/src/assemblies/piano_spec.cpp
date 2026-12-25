@@ -14,15 +14,15 @@
 // The checks here are those that need neither the board nor the sample type, so they are not a template.
 // Bounds are written !(x > lo && x <= hi), so that a NaN fails them.
 
-#include "pm/assemblies/piano_spec.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
 
 #include <cmath>
 
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/assemblies/unison_table.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/assemblies/unison_table.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm {
+namespace bdsm {
 
 PianoSpec default_piano_spec(double fs, PianoModel model) noexcept {
   PianoSpec s;
@@ -158,4 +158,4 @@ const char* invalid_field(const PianoSpec& spec, int* key) noexcept {
   return nullptr;
 }
 
-}  // namespace pm
+}  // namespace bdsm

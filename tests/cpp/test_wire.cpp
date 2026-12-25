@@ -20,18 +20,18 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "pm/assemblies/board_frame.hpp"
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/high_band_tail.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/synthetic_board.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/board_frame.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/high_band_tail.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/synthetic_board.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "spruce_fixture.hpp"
 
@@ -41,25 +41,25 @@ constexpr double kFs = 48000.0;
 constexpr double kPi = std::numbers::pi;
 
 struct OwnedStandin {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::StandinBoard board;
-  explicit OwnedStandin(const pm::BoardStandinSpec& spec = pm::default_board_standin()) {
-    arena = std::make_unique<pm::HeapArena>(pm::StandinBoard::required_bytes(spec));
-    REQUIRE(board.init(*arena, spec) == pm::Status::ok);
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::StandinBoard board;
+  explicit OwnedStandin(const bdsm::BoardStandinSpec& spec = bdsm::default_board_standin()) {
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::StandinBoard::required_bytes(spec));
+    REQUIRE(board.init(*arena, spec) == bdsm::Status::ok);
   }
 };
 
 template <class T>
 struct OwnedKey {
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::BridgeKey<T>> key = std::make_unique<pm::BridgeKey<T>>();
-  explicit OwnedKey(const pm::BridgeKeySpec& spec) {  // on the default stand-in
-    arena = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec));
-    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::BridgeKey<T>> key = std::make_unique<bdsm::BridgeKey<T>>();
+  explicit OwnedKey(const bdsm::BridgeKeySpec& spec) {  // on the default stand-in
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::BridgeKey<T>::required_bytes(spec));
+    REQUIRE(key->init(*arena, spec) == bdsm::Status::ok);
   }
-  OwnedKey(const pm::BridgeKeySpec& spec, const pm::BoardDescription& d) {
-    arena = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec, d));
-    REQUIRE(key->init(*arena, spec, d) == pm::Status::ok);
+  OwnedKey(const bdsm::BridgeKeySpec& spec, const bdsm::BoardDescription& d) {
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::BridgeKey<T>::required_bytes(spec, d));
+    REQUIRE(key->init(*arena, spec, d) == bdsm::Status::ok);
   }
 };
 
@@ -150,12 +150,12 @@ TEST_CASE("the stand-in through the bridge: its ports move as the cap does by Ki
   // = s_r times the line average of -zeta dw/dh (central differences, Gauss-Legendre on 1 cm
   // pieces of the segment's polyline).
   OwnedStandin ob;
-  const pm::BoardStandin& s = ob.board.standin();
-  const pm::BoardDescription d = ob.board.description();
-  REQUIRE(pm::invalid_board_field(d, kFs) == nullptr);
-  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d));
-  pm::TwoAxisBridge<double> br;
-  REQUIRE(br.init(arena, d, kFs) == pm::Status::ok);
+  const bdsm::BoardStandin& s = ob.board.standin();
+  const bdsm::BoardDescription d = ob.board.description();
+  REQUIRE(bdsm::invalid_board_field(d, kFs) == nullptr);
+  bdsm::HeapArena arena(bdsm::TwoAxisBridge<double>::required_bytes(d));
+  bdsm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(arena, d, kFs) == bdsm::Status::ok);
   PlateField f;
   f.a = s.length_x_m;
   f.b = s.width_y_m;
@@ -167,10 +167,10 @@ TEST_CASE("the stand-in through the bridge: its ports move as the cap does by Ki
     f.q.push_back(u(rng));
     br.board().set_state(n, f.q.back(), 0.0);
   }
-  const double s_r = pm::default_board_standin().bridges.rocking_scale;
+  const double s_r = bdsm::default_board_standin().bridges.rocking_scale;
   double worst = 0.0, scale = 0.0;
   for (int k = 0; k < s.segments; ++k) {
-    const pm::BoardSegment& g = s.segment[k];
+    const bdsm::BoardSegment& g = s.segment[k];
     const double zeta = -g.lever_m;  // the strings' side of a board whose z points away from them
     double wv = 0.0, wh = 0.0, len = 0.0;
     for (int v = g.vertex_begin; v + 1 < g.vertex_begin + g.vertex_count; ++v) {
@@ -206,14 +206,14 @@ TEST_CASE("the stand-in through the bridge: its ports move as the cap does by Ki
 
 TEST_CASE("the synthetic board follows the same frame", "[wire][frame]") {
   // As above at the synthetic board's own sample points (it averages over 9 points per segment).
-  const pm::SyntheticBoardSpec spec;
-  pm::HeapArena barena(pm::SyntheticBoard::required_bytes(spec));
-  pm::SyntheticBoard sb;
-  REQUIRE(sb.init(barena, spec) == pm::Status::ok);
-  const pm::BoardDescription d = sb.description();
-  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d));
-  pm::TwoAxisBridge<double> br;
-  REQUIRE(br.init(arena, d, kFs) == pm::Status::ok);
+  const bdsm::SyntheticBoardSpec spec;
+  bdsm::HeapArena barena(bdsm::SyntheticBoard::required_bytes(spec));
+  bdsm::SyntheticBoard sb;
+  REQUIRE(sb.init(barena, spec) == bdsm::Status::ok);
+  const bdsm::BoardDescription d = sb.description();
+  bdsm::HeapArena arena(bdsm::TwoAxisBridge<double>::required_bytes(d));
+  bdsm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(arena, d, kFs) == bdsm::Status::ok);
   PlateField f;
   f.a = spec.a_m;
   f.b = spec.b_m;
@@ -250,11 +250,11 @@ TEST_CASE("a positive horizontal fraction pushes the string away from the board 
   // the only force on the strings, and the two polarizations are the same string (detune 0):
   // their hammer-point velocities point along the push d = (-cos theta, sin theta) in (z, h).
   for (const double hf : {0.3, -0.3, 0.05, -0.05}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
     spec.key.unison = 1;
     spec.key.hammer.horizontal_fraction = hf;
     OwnedKey<double> ok(spec);
-    pm::BridgeKey<double>& key = *ok.key;
+    bdsm::BridgeKey<double>& key = *ok.key;
     REQUIRE(key.strike(2.0));
     int contact = 0;
     for (int n = 0; n < 2000 && contact < 3; ++n) {
@@ -264,13 +264,13 @@ TEST_CASE("a positive horizontal fraction pushes the string away from the board 
     REQUIRE(contact == 3);
     const double vv = key.string(0, 0).flow_end(0);
     const double vh = key.string(0, 1).flow_end(0);
-    const double theta = pm::hammer_tilt_rad(hf);
+    const double theta = bdsm::hammer_tilt_rad(hf);
     INFO("h_f " << hf << ": v " << vv << ", h " << vh);
     CHECK(vv < 0.0);       // away from the board, along -z
     CHECK(vh * hf > 0.0);  // toward +h_k for h_f > 0
     CHECK(std::fabs(vh / -vv - std::tan(theta)) <= 1e-6 * std::fabs(std::tan(theta)));
     // The string's end moves with its port: its coordinates are the board frame's.
-    const pm::ModalBank<double>& b = key.bridge().board();
+    const bdsm::ModalBank<double>& b = key.bridge().board();
     CHECK(key.string(0, 0).v_b() == b.flow_end(key.bridge().vertical_port(key.segment())));
     CHECK(key.string(0, 1).v_b() == b.flow_end(key.bridge().horizontal_port(key.segment())));
   }
@@ -281,21 +281,21 @@ TEST_CASE("a positive horizontal fraction pushes the string away from the board 
 
 TEST_CASE("the stand-in's high-band resistances are the bridge's defaults, to the bit", "[wire][high_band]") {
   OwnedStandin ob;
-  const pm::BoardStandin& s = ob.board.standin();
-  const pm::BoardDescription d = ob.board.description();
+  const bdsm::BoardStandin& s = ob.board.standin();
+  const bdsm::BoardDescription d = ob.board.description();
   CHECK(d.plate_mass_kg == s.rigidities.mass_kg);
   CHECK(d.modal_density_per_hz == s.modal_density_per_hz);
-  CHECK(s.resistance_kg_s == pm::high_band_resistance_kg_s(d.plate_mass_kg, d.modal_density_per_hz));
+  CHECK(s.resistance_kg_s == bdsm::high_band_resistance_kg_s(d.plate_mass_kg, d.modal_density_per_hz));
   for (const double fs : {44100.0, 48000.0, 96000.0}) {
-    pm::HighBandElement el[64];
-    const int ne = pm::default_high_band(d, fs, el);
+    bdsm::HighBandElement el[64];
+    const int ne = bdsm::default_high_band(d, fs, el);
     REQUIRE(ne == 2 * s.segments);
     for (int k = 0; k < s.segments; ++k) {
       INFO("fs " << fs << ", segment " << k);
       CHECK(el[k].segment == k);
-      CHECK(el[k].axis == pm::BridgeAxis::vertical);
+      CHECK(el[k].axis == bdsm::BridgeAxis::vertical);
       CHECK(el[k].resistance_kg_s == s.segment[k].r_v_kg_s);
-      CHECK(el[s.segments + k].axis == pm::BridgeAxis::horizontal);
+      CHECK(el[s.segments + k].axis == bdsm::BridgeAxis::horizontal);
       CHECK(el[s.segments + k].resistance_kg_s == s.segment[k].r_h_kg_s);
       CHECK(s.segment[k].r_v_kg_s == s.resistance_kg_s);
     }
@@ -320,8 +320,8 @@ double half_wave_integral(int i, double L) {
 
 /// A stand-in whose loss factor and modal cap are not FdnTailParams' board defaults (0.02 and
 /// 1500 Hz, which the default stand-in shares).
-pm::BoardStandinSpec standin_eta_035_fn_1200() {
-  pm::BoardStandinSpec s = pm::default_board_standin();
+bdsm::BoardStandinSpec standin_eta_035_fn_1200() {
+  bdsm::BoardStandinSpec s = bdsm::default_board_standin();
   s.plate.loss_factor = 0.035;
   s.plate.max_freq_hz = 1200.0;
   return s;
@@ -337,10 +337,10 @@ TEST_CASE(
   // it, the highest within a few mean spacings), eta and n are the stand-in's, and mode n's
   // volume weight is int phi_n dA of its unit sin x sin shape, integrated here by quadrature (0
   // for an even half-wave count on either axis).
-  for (const pm::BoardStandinSpec& spec : {pm::default_board_standin(), standin_eta_035_fn_1200()}) {
+  for (const bdsm::BoardStandinSpec& spec : {bdsm::default_board_standin(), standin_eta_035_fn_1200()}) {
     OwnedStandin ob(spec);
-    const pm::BoardStandin& s = ob.board.standin();
-    const pm::BoardDescription d = ob.board.description();
+    const bdsm::BoardStandin& s = ob.board.standin();
+    const bdsm::BoardDescription d = ob.board.description();
     INFO("plate f_N " << spec.plate.max_freq_hz << " Hz, eta " << spec.plate.loss_factor);
     CHECK(d.band_edge_hz == spec.plate.max_freq_hz);
     CHECK(d.band_edge_hz == s.max_freq_hz);
@@ -353,7 +353,7 @@ TEST_CASE(
     int above = 0, odd = 0;
     for (int m = 0; m < d.modes; ++m) {
       const auto i = static_cast<std::size_t>(m);
-      const pm::PlateMode& pmode = s.mode[i];
+      const bdsm::PlateMode& pmode = s.mode[i];
       top = std::fmax(top, d.freq_hz[i]);
       above += d.freq_hz[i] > d.band_edge_hz ? 1 : 0;
       const double v = half_wave_integral(pmode.i, a) * half_wave_integral(pmode.j, b);
@@ -383,18 +383,18 @@ TEST_CASE("the combined audit closes per step: the cluster, its 32 elements and 
     int note, unison, velocity;
   };
   for (const Case c : {Case{60, 3, 110}, Case{96, 1, 90}, Case{33, 2, 70}}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(c.note, kFs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(c.note, kFs);
     spec.key.unison = c.unison;
     OwnedKey<double> ok(spec);
-    pm::BridgeKey<double>& key = *ok.key;
+    bdsm::BridgeKey<double>& key = *ok.key;
     REQUIRE(key.bridge().high_band_elements() == 32);
     REQUIRE(key.tail().ready());
     REQUIRE(key.tail().network().lines() == 32);
     REQUIRE(key.strike_velocity(c.velocity));
-    pm::HeapArena darena(pm::FdnDriveBuffer::required_bytes(32, 1));
-    pm::FdnDriveBuffer buf;
-    REQUIRE(buf.init(darena, 32, 1) == pm::Status::ok);
-    pm::BridgeKeyTelemetry tel;
+    bdsm::HeapArena darena(bdsm::FdnDriveBuffer::required_bytes(32, 1));
+    bdsm::FdnDriveBuffer buf;
+    REQUIRE(buf.init(darena, 32, 1) == bdsm::Status::ok);
+    bdsm::BridgeKeyTelemetry tel;
     double hb = 0.0;
     tel.high_band = &hb;
     tel.drive = &buf;
@@ -403,7 +403,7 @@ TEST_CASE("the combined audit closes per step: the cluster, its 32 elements and 
     for (int k = 0; k < n; ++k) {
       buf.rewind();
       key.process<true>(nullptr, 1, &tel);
-      const pm::FdnAudit& fa = key.tail().last_audit();
+      const bdsm::FdnAudit& fa = key.tail().last_audit();
       // The network's input is the high-pass's output energy, booked by both to the bit.
       REQUIRE(fa.input == key.bridge().drive().last_energy());
       input += fa.input;
@@ -423,7 +423,7 @@ TEST_CASE("the combined audit closes per step: the cluster, its 32 elements and 
 }
 
 TEST_CASE("the float key's combined audit", "[wire][audit]") {
-  pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+  bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
   OwnedKey<float> ok(spec);
   REQUIRE(ok.key->strike_velocity(100));
   ok.key->process<true>(nullptr, static_cast<int>(0.1 * kFs));
@@ -440,12 +440,12 @@ TEST_CASE("the network takes one element per line: channel c on line c, an isome
   auto run = [](auto tag) {
     using T = decltype(tag);
     OwnedStandin ob;
-    const pm::BoardDescription d = ob.board.description();
-    const pm::FdnTailParams p = pm::BridgeKey<T>::network_params(pm::default_bridge_key(60, kFs), d);
-    pm::HeapArena arena(pm::HighBandTail<T>::required_bytes(d.modal_density_per_hz, kFs));
-    auto tail = std::make_unique<pm::HighBandTail<T>>();
-    REQUIRE(tail->init(arena, 32, kFs, p) == pm::Status::ok);
-    const pm::FdnTail<T>& net = tail->network();
+    const bdsm::BoardDescription d = ob.board.description();
+    const bdsm::FdnTailParams p = bdsm::BridgeKey<T>::network_params(bdsm::default_bridge_key(60, kFs), d);
+    bdsm::HeapArena arena(bdsm::HighBandTail<T>::required_bytes(d.modal_density_per_hz, kFs));
+    auto tail = std::make_unique<bdsm::HighBandTail<T>>();
+    REQUIRE(tail->init(arena, 32, kFs, p) == bdsm::Status::ok);
+    const bdsm::FdnTail<T>& net = tail->network();
     REQUIRE(net.lines() == 32);
     const double dt = 1.0 / kFs;
     int wrong_tap = 0, wrong_input = 0;
@@ -471,7 +471,7 @@ TEST_CASE("the network takes one element per line: channel c on line c, an isome
       tail->add_drive(c, static_cast<double>(frame[c]));
     }
     tail->template step<true>();
-    CHECK(tail->last_audit().input == pm::FdnTail<T>::drive_energy(frame, 32, dt));
+    CHECK(tail->last_audit().input == bdsm::FdnTail<T>::drive_energy(frame, 32, dt));
     INFO((sizeof(T) == 4 ? "float" : "double"));
     CHECK(wrong_input == 0);
     CHECK(wrong_tap == 0);
@@ -488,24 +488,24 @@ TEST_CASE("the network takes the board's n, eta and f_N: a board whose eta and f
   // stand-in with eta 0.035 and f_N 1200 Hz the key's network has the board's numbers: its
   // parameters, its target decay T60(f) = 3 ln 10 / (pi eta f), each line's per-pass target and
   // the fit to it; the drive's high-pass sits at the same f_N.
-  const pm::BoardStandinSpec bs = standin_eta_035_fn_1200();
-  const pm::BoardHighBand defaults;
+  const bdsm::BoardStandinSpec bs = standin_eta_035_fn_1200();
+  const bdsm::BoardHighBand defaults;
   REQUIRE(bs.plate.loss_factor != defaults.loss_factor);
   REQUIRE(bs.plate.max_freq_hz != defaults.modal_cutoff_hz);
   OwnedStandin ob(bs);
-  const pm::BoardDescription d = ob.board.description();
+  const bdsm::BoardDescription d = ob.board.description();
   REQUIRE(d.loss_factor == 0.035);
   REQUIRE(d.band_edge_hz == 1200.0);
-  const pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+  const bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
   auto run = [&](auto tag) {
     using T = decltype(tag);
-    const pm::FdnTailParams p = pm::BridgeKey<T>::network_params(spec, d);
+    const bdsm::FdnTailParams p = bdsm::BridgeKey<T>::network_params(spec, d);
     CHECK(p.board.modal_density_per_hz == d.modal_density_per_hz);
     CHECK(p.board.loss_factor == d.loss_factor);
     CHECK(p.board.modal_cutoff_hz == d.band_edge_hz);
     OwnedKey<T> k(spec, d);
     REQUIRE(k.key->tail().ready());
-    const pm::FdnTail<T>& net = k.key->tail().network();
+    const bdsm::FdnTail<T>& net = k.key->tail().network();
     CHECK(net.params().board.loss_factor == 0.035);
     CHECK(net.params().board.modal_cutoff_hz == 1200.0);
     CHECK(net.params().board.modal_density_per_hz == d.modal_density_per_hz);
@@ -535,15 +535,15 @@ TEST_CASE("below f_N / 2 the FDN's drive is at least 20 dB below the elements' d
   // books them (T u^2 dissipated) and the high-passed drive the network takes, each low-passed
   // at f_N / 2 (fourth-order Butterworth) per channel and summed over 0.5 s.
   for (const int note : {36, 48, 60, 72}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(note, kFs);
     OwnedKey<double> ok(spec);
-    pm::BridgeKey<double>& key = *ok.key;
+    bdsm::BridgeKey<double>& key = *ok.key;
     const double fn = key.bridge().band_edge_hz();
     REQUIRE(key.strike_velocity(100));
-    pm::HeapArena darena(pm::FdnDriveBuffer::required_bytes(32, 1));
-    pm::FdnDriveBuffer buf;
-    REQUIRE(buf.init(darena, 32, 1) == pm::Status::ok);
-    pm::BridgeKeyTelemetry tel;
+    bdsm::HeapArena darena(bdsm::FdnDriveBuffer::required_bytes(32, 1));
+    bdsm::FdnDriveBuffer buf;
+    REQUIRE(buf.init(darena, 32, 1) == bdsm::Status::ok);
+    bdsm::BridgeKeyTelemetry tel;
     tel.drive = &buf;
     std::vector<Lowpass4> raw(32, Lowpass4(0.5 * fn, kFs)), hp(32, Lowpass4(0.5 * fn, kFs));
     double e_raw = 0.0, e_hp = 0.0;
@@ -566,7 +566,7 @@ TEST_CASE("below f_N / 2 the FDN's drive is at least 20 dB below the elements' d
 }
 
 TEST_CASE("the key's output is independent of the block size", "[wire][block]") {
-  pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+  bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
   const int n = static_cast<int>(0.25 * kFs);
   auto run = [&](auto tag) {
     using T = decltype(tag);
@@ -624,7 +624,7 @@ struct PairResult {
 /// discrete_mobility's closed form (mode_design.hpp) at a complex angular frequency w
 /// (e^{i w t}: Im w > 0 decays), z = e^{i w T}, with z - 1 = 2i sin(wT/2) e^{i wT/2} and
 /// z + 1 = 2 cos(wT/2) e^{i wT/2} (no cancellation near z = 1).
-std::complex<double> mobility_at(const pm::ModeCoeffs& c, double fs, std::complex<double> w) {
+std::complex<double> mobility_at(const bdsm::ModeCoeffs& c, double fs, std::complex<double> w) {
   const double T = 1.0 / fs, h = 0.5 * T;
   const std::complex<double> half = 0.5 * T * w, e = std::exp(std::complex<double>(0.0, 1.0) * half);
   const std::complex<double> zm1 = std::complex<double>(0.0, 2.0) * std::sin(half) * e;
@@ -633,31 +633,31 @@ std::complex<double> mobility_at(const pm::ModeCoeffs& c, double fs, std::comple
 }
 
 struct PairBoard {
-  const pm::BoardDescription* d = nullptr;
-  std::vector<pm::ModeCoeffs> modes;
-  std::vector<pm::HighBandElement> el;
-  std::vector<pm::ModeCoeffs> ec;
+  const bdsm::BoardDescription* d = nullptr;
+  std::vector<bdsm::ModeCoeffs> modes;
+  std::vector<bdsm::HighBandElement> el;
+  std::vector<bdsm::ModeCoeffs> ec;
   double fs = kFs;
   /// The board of desc at `rate` [Hz], with the elements above its modes (unless `elements` is false) sized
   /// by `rules`: the plain ones, or a key's own (BridgeKeySpec::high_band_rules).
-  PairBoard(const pm::BoardDescription& desc, double rate, bool elements = true,
-            const pm::HighBandRules& rules = {})
+  PairBoard(const bdsm::BoardDescription& desc, double rate, bool elements = true,
+            const bdsm::HighBandRules& rules = {})
       : d(&desc), fs(rate) {
     for (int m = 0; m < desc.modes; ++m) {
       const auto i = static_cast<std::size_t>(m);
-      pm::ModeCoeffs c;
-      REQUIRE(pm::design_resonant_mode(desc.freq_hz[i], desc.decay_per_s[i], desc.mass_kg[i], fs, c) ==
-              pm::Status::ok);
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_resonant_mode(desc.freq_hz[i], desc.decay_per_s[i], desc.mass_kg[i], fs, c) ==
+              bdsm::Status::ok);
       modes.push_back(c);
     }
     if (elements) {
-      pm::HighBandElement buf[64];
-      const int ne = pm::default_high_band(desc, fs, buf, rules);
+      bdsm::HighBandElement buf[64];
+      const int ne = bdsm::default_high_band(desc, fs, buf, rules);
       for (int e = 0; e < ne; ++e) {
         el.push_back(buf[e]);
-        pm::ModeCoeffs c;
-        REQUIRE(pm::design_bilinear_mode(buf[e].mass_kg, buf[e].resistance_kg_s, buf[e].stiffness_n_m, fs,
-                                         c) == pm::Status::ok);
+        bdsm::ModeCoeffs c;
+        REQUIRE(bdsm::design_bilinear_mode(buf[e].mass_kg, buf[e].resistance_kg_s, buf[e].stiffness_n_m, fs,
+                                           c) == bdsm::Status::ok);
         ec.push_back(c);
       }
     }
@@ -671,7 +671,7 @@ struct PairBoard {
     const auto N = static_cast<std::size_t>(d->modes);
     const std::complex<double> iw(0.0, 2.0 * kPi * f);
     for (std::size_t m = 0; m < N; ++m) {
-      const pm::Mobility mb = pm::discrete_mobility(modes[m], fs, f);
+      const bdsm::Mobility mb = bdsm::discrete_mobility(modes[m], fs, f);
       const std::complex<double> ym(mb.re, mb.im);
       const double wv = d->w_vertical[static_cast<std::size_t>(seg) * N + m];
       const double wh = d->w_horizontal[static_cast<std::size_t>(seg) * N + m];
@@ -689,8 +689,8 @@ struct PairBoard {
     }
     for (std::size_t e = 0; e < el.size(); ++e) {
       if (el[e].segment != seg) continue;
-      const pm::Mobility mb = pm::discrete_mobility(ec[e], fs, f);
-      (el[e].axis == pm::BridgeAxis::vertical ? y.ev : y.eh) += std::complex<double>(mb.re, mb.im);
+      const bdsm::Mobility mb = bdsm::discrete_mobility(ec[e], fs, f);
+      (el[e].axis == bdsm::BridgeAxis::vertical ? y.ev : y.eh) += std::complex<double>(mb.re, mb.im);
     }
     return y;
   }
@@ -711,16 +711,16 @@ struct PairBoard {
     }
     for (std::size_t e = 0; e < el.size(); ++e) {
       if (el[e].segment != seg) continue;
-      (el[e].axis == pm::BridgeAxis::vertical ? y.vv : y.hh) += mobility_at(ec[e], fs, w);
+      (el[e].axis == bdsm::BridgeAxis::vertical ? y.vv : y.hh) += mobility_at(ec[e], fs, w);
     }
     return y;
   }
 };
 
-PairResult pair_analysis(const PairBoard& pb, int seg, const pm::StringPhysics& sp, double hf, int output) {
+PairResult pair_analysis(const PairBoard& pb, int seg, const bdsm::StringPhysics& sp, double hf, int output) {
   PairResult r;
   const int n = 1;
-  const double f = pm::string_mode_freq(sp, n);
+  const double f = bdsm::string_mode_freq(sp, n);
   r.f_hz = f;
   const PairBoard::Y2 y = pb.at(seg, f, output);
   r.rho_modal = y.vh.real() / std::sqrt(y.vv.real() * y.hh.real());
@@ -734,16 +734,16 @@ PairResult pair_analysis(const PairBoard& pb, int seg, const pm::StringPhysics& 
   const std::complex<double> na = std::sqrt(ea[0] * ea[0] + ea[1] * ea[1]);
   for (auto& c : ep) c /= np;
   for (auto& c : ea) c /= na;
-  const pm::HammerPush push = pm::hammer_push(hf);
+  const bdsm::HammerPush push = bdsm::hammer_push(hf);
   const std::complex<double> ap = ep[0] * push.vertical + ep[1] * push.horizontal;
   const std::complex<double> aa = ea[0] * push.vertical + ea[1] * push.horizontal;
   const std::complex<double> op = y.av * ep[0] + y.ah * ep[1];
   const std::complex<double> oa = y.av * ea[0] + y.ah * ea[1];
-  const double B = pm::string_inharmonicity(sp);
+  const double B = bdsm::string_inharmonicity(sp);
   const double c = (sp.tension_n / sp.length_m) * (1.0 + B * n * n);
-  const double s0 = pm::string_mode_decay(sp, n);
-  r.t60_prompt = pm::t60_from_decay(s0 + c * lp.real());
-  r.t60_after = pm::t60_from_decay(s0 + c * la.real());
+  const double s0 = bdsm::string_mode_decay(sp, n);
+  r.t60_prompt = bdsm::t60_from_decay(s0 + c * lp.real());
+  r.t60_after = bdsm::t60_from_decay(s0 + c * la.real());
   r.level_db = 20.0 * std::log10(std::abs(aa * oa) / std::abs(ap * op));
   r.amp_after = aa;
   // In-band shares (ADR-0002 5.5): the element's Re Y against the axis's whole, +-1/6 octave.
@@ -764,8 +764,8 @@ PairResult pair_analysis(const PairBoard& pb, int seg, const pm::StringPhysics& 
 }
 
 /// The energy v^2 + w^2 q^2 of a string bank's first mode.
-double first_mode_energy(const pm::CBString<double>& s, double w1) {
-  const pm::ModalBank<double>& b = s.bank();
+double first_mode_energy(const bdsm::CBString<double>& s, double w1) {
+  const bdsm::ModalBank<double>& b = s.bank();
   const double q = b.position(0), v = b.velocity(0);
   return v * v + w1 * w1 * q * q;
 }
@@ -805,11 +805,11 @@ int sign_of(double x) { return x > 0.0 ? 1 : (x < 0.0 ? -1 : 0); }
 /// Re w / 2 pi) and its eigenvector (x, y) in (v, h), up to a complex factor.
 struct PairMode {
   std::complex<double> w{}, x{}, y{};
-  [[nodiscard]] double t60() const { return pm::t60_from_decay(w.imag()); }
+  [[nodiscard]] double t60() const { return bdsm::t60_from_decay(w.imag()); }
   /// The push's amplitude on the mode, e^T d with d = (-cos theta, sin theta) (board_frame.hpp),
   /// up to a factor common to every tilt.
   [[nodiscard]] std::complex<double> amp(double hf) const {
-    const pm::HammerPush p = pm::hammer_push(hf);
+    const bdsm::HammerPush p = bdsm::hammer_push(hf);
     return x * p.vertical + y * p.horizontal;
   }
   /// The mode at a tilt of +hf against -hf [dB].
@@ -847,18 +847,18 @@ struct PairModes {
   bool converged = false;
 };
 
-PairModes pair_modes(const PairBoard& pb, int seg, const pm::StringPhysics& sp) {
+PairModes pair_modes(const PairBoard& pb, int seg, const bdsm::StringPhysics& sp) {
   const int n = 1;
-  const double f = pm::string_mode_freq(sp, n);
+  const double f = bdsm::string_mode_freq(sp, n);
   const PairBoard::Y2 y = pb.at(seg, f, -1);
   const std::complex<double> yvv = y.vv + y.ev, yhh = y.hh + y.eh;
   const std::complex<double> mean = 0.5 * (yvv + yhh), half = 0.5 * (yvv - yhh);
   std::complex<double> disc = std::sqrt(half * half + y.vh * y.vh);
   if ((std::conj(half) * disc).real() < 0.0) disc = -disc;  // as pair_analysis: lambda_p near Y_vv
   const std::complex<double> lp = mean + disc, la = mean - disc;
-  const double B = pm::string_inharmonicity(sp);
+  const double B = bdsm::string_inharmonicity(sp);
   const double c = (sp.tension_n / sp.length_m) * (1.0 + B * n * n);
-  const std::complex<double> wn(2.0 * kPi * f, pm::string_mode_decay(sp, n)), i(0.0, 1.0);
+  const std::complex<double> wn(2.0 * kPi * f, bdsm::string_mode_decay(sp, n)), i(0.0, 1.0);
   PairModes m;
   m.rho = y.vh.real() / std::sqrt(y.vv.real() * y.hh.real());
   m.eps = y.vh / (lp - yhh);
@@ -903,16 +903,16 @@ PairModes pair_modes(const PairBoard& pb, int seg, const pm::StringPhysics& sp) 
 struct LateEnergy {
   double mean = 0.0, t60 = 0.0;
 };
-LateEnergy engine_late(const pm::BoardDescription& d, int note, double hf, double t0, double t1) {
-  pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(note, kFs);
+LateEnergy engine_late(const bdsm::BoardDescription& d, int note, double hf, double t0, double t1) {
+  bdsm::BridgeKeySpec spec = bdsmtest::spruce_bridge_key(note, kFs);
   spec.key.unison = 1;
   spec.key.hammer.horizontal_fraction = hf;
   spec.fdn = false;
-  spec.output = pm::BridgeKeyOutput::volume_velocity;
+  spec.output = bdsm::BridgeKeyOutput::volume_velocity;
   OwnedKey<double> ok(spec, d);
-  pm::BridgeKey<double>& key = *ok.key;
-  const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
-  const double w1 = 2.0 * kPi * pm::string_mode_freq(sp, 1);
+  bdsm::BridgeKey<double>& key = *ok.key;
+  const bdsm::StringPhysics sp = bdsm::StringKey<double>::polarized(spec.key, 0, 1);
+  const double w1 = 2.0 * kPi * bdsm::string_mode_freq(sp, 1);
   REQUIRE(key.strike_velocity(90));
   key.process(nullptr, static_cast<int>(t0 * kFs));
   const int m = static_cast<int>((t1 - t0) * kFs);
@@ -947,24 +947,24 @@ TEST_CASE("the tilt's sign against the rocking's: the engine's aftersound follow
   // from its contact row: flipping the hammer's sign in either fails here; the Kirchhoff tests above
   // fail if the rocking's flips.
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
-  const PairBoard pb(d, kFs, true, pm::default_bridge_key(60, kFs).high_band_rules);
+  const bdsm::BoardDescription d = ob.board.description();
+  const PairBoard pb(d, kFs, true, bdsm::default_bridge_key(60, kFs).high_band_rules);
   double late[2] = {};
   double predicted = 0.0;
   PairResult pr[2];
   for (int s = 0; s < 2; ++s) {
     const double hf = s == 0 ? 0.05 : -0.05;
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
     spec.key.unison = 1;
     spec.key.hammer.horizontal_fraction = hf;
     OwnedKey<double> ok(spec);
-    pm::BridgeKey<double>& key = *ok.key;
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
+    bdsm::BridgeKey<double>& key = *ok.key;
+    const bdsm::StringPhysics sp = bdsm::StringKey<double>::polarized(spec.key, 0, 1);
     pr[s] = pair_analysis(pb, key.segment(), sp, hf, -1);
     const PairModes pair = pair_modes(pb, key.segment(), sp);
     REQUIRE(pair.converged);
     predicted = pair.own.aftersound().tilt_gap_db(0.05);
-    const double w1 = 2.0 * kPi * pm::string_mode_freq(sp, 1);
+    const double w1 = 2.0 * kPi * bdsm::string_mode_freq(sp, 1);
     REQUIRE(key.strike_velocity(90));
     key.process(nullptr, static_cast<int>(15.0 * kFs));
     double e = 0.0;
@@ -1000,29 +1000,29 @@ TEST_CASE("the aftersound's louder tilt is the slower mode's at its own frequenc
   // way at every output. Every key of the stand-in (one string, h_f = +-0.05) in the pair
   // analysis; the next cases measure the engine. The keys listed below are those of the plate of plain
   // spruce, whose 227 modes lie closer to the strings' fundamentals (spruce_fixture.hpp).
-  OwnedStandin ob(pmtest::spruce_standin());
-  const pm::BoardDescription d = ob.board.description();
+  OwnedStandin ob(bdsmtest::spruce_standin());
+  const bdsm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   // mobility_at is discrete_mobility on the real axis.
   double worst_mobility = 0.0;
-  for (const pm::ModeCoeffs& mc : pb.modes)
+  for (const bdsm::ModeCoeffs& mc : pb.modes)
     for (const double f : {20.0, 61.7, 311.0, 1500.0, 9000.0}) {
-      const pm::Mobility r = pm::discrete_mobility(mc, kFs, f);
+      const bdsm::Mobility r = bdsm::discrete_mobility(mc, kFs, f);
       const std::complex<double> ref(r.re, r.im);
       worst_mobility =
           std::fmax(worst_mobility, std::abs(mobility_at(mc, kFs, 2.0 * kPi * f) - ref) / std::abs(ref));
     }
   CHECK(worst_mobility < 1e-12);
-  const double th = pm::hammer_tilt_rad(0.05), s = std::sin(th), c = std::cos(th);
+  const double th = bdsm::hammer_tilt_rad(0.05), s = std::sin(th), c = std::cos(th);
   std::vector<int> misses, vertical_slower, weak_vertical_slower, weak_misses, eps_flips, eps_rho_differ;
   std::vector<int> prompt_louder;
   int converged = 0, distinct = 0, rule_holds = 0, eps_rule_holds = 0, output_agrees = 0;
   int weak_rule_holds = 0, weak_prompt_quieter = 0, weak_agrees = 0, d_resistive = 0, reactive_leads = 0;
   double worst_formula = 0.0, worst_t60 = 0.0, worst_prompt_louder = 0.0;
   for (int note = 21; note <= 108; ++note) {
-    const pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(note, kFs);
-    const int seg = pm::board_segment_of_note(d, note);
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
+    const bdsm::BridgeKeySpec spec = bdsmtest::spruce_bridge_key(note, kFs);
+    const int seg = bdsm::board_segment_of_note(d, note);
+    const bdsm::StringPhysics sp = bdsm::StringKey<double>::polarized(spec.key, 0, 1);
     const PairModes m = pair_modes(pb, seg, sp);
     converged += m.converged ? 1 : 0;
     distinct += std::abs(m.own.vertical.w - m.own.horizontal.w) > 1e-9 * std::abs(m.own.vertical.w) ? 1 : 0;
@@ -1125,13 +1125,13 @@ TEST_CASE("where rho's sign misses the engine's aftersound follows the pair at i
     int note;
     double t0, t1;  // the window [s]
   };
-  OwnedStandin ob(pmtest::spruce_standin());
-  const pm::BoardDescription d = ob.board.description();
+  OwnedStandin ob(bdsmtest::spruce_standin());
+  const bdsm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   for (const Key kk : {Key{40, 3.0, 3.5}, Key{75, 2.0, 2.5}, Key{81, 2.5, 3.0}, Key{83, 2.0, 2.5}}) {
-    const pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(kk.note, kFs);
-    const PairModes m = pair_modes(pb, pm::board_segment_of_note(d, kk.note),
-                                   pm::StringKey<double>::polarized(spec.key, 0, 1));
+    const bdsm::BridgeKeySpec spec = bdsmtest::spruce_bridge_key(kk.note, kFs);
+    const PairModes m = pair_modes(pb, bdsm::board_segment_of_note(d, kk.note),
+                                   bdsm::StringKey<double>::polarized(spec.key, 0, 1));
     REQUIRE(m.converged);
     const double measured = 10.0 * std::log10(engine_late(d, kk.note, 0.05, kk.t0, kk.t1).mean /
                                               engine_late(d, kk.note, -0.05, kk.t0, kk.t1).mean);
@@ -1160,21 +1160,21 @@ TEST_CASE("the engine's aftersound is the pair's slower mode at its own frequenc
   // weak pair has the wrong sign, the pair at its own frequency the engine's. The engine and the data
   // as in the case above, late enough for the prompt to have died out: the tilt gap and the T60 are the
   // slower mode's.
-  OwnedStandin ob(pmtest::spruce_standin());
-  const pm::BoardDescription d = ob.board.description();
+  OwnedStandin ob(bdsmtest::spruce_standin());
+  const bdsm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   for (const int note : {63, 35}) {
     const double t0 = 6.0, t1 = 6.5;
-    const pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(note, kFs);
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
-    const PairModes m = pair_modes(pb, pm::board_segment_of_note(d, note), sp);
+    const bdsm::BridgeKeySpec spec = bdsmtest::spruce_bridge_key(note, kFs);
+    const bdsm::StringPhysics sp = bdsm::StringKey<double>::polarized(spec.key, 0, 1);
+    const PairModes m = pair_modes(pb, bdsm::board_segment_of_note(d, note), sp);
     REQUIRE(m.converged);
     const LateEnergy plus = engine_late(d, note, 0.05, t0, t1), minus = engine_late(d, note, -0.05, t0, t1);
     const double measured = 10.0 * std::log10(plus.mean / minus.mean);
     const PairMode& a = m.own.aftersound();
     const double predicted = a.tilt_gap_db(), weak = m.weak.aftersound().tilt_gap_db();
     // The bank mode nearest f1 and how far, in its half-power half-width sigma / 2 pi.
-    const double f1 = pm::string_mode_freq(sp, 1);
+    const double f1 = bdsm::string_mode_freq(sp, 1);
     std::size_t nearest = 0;
     for (std::size_t k = 1; k < static_cast<std::size_t>(d.modes); ++k)
       if (std::fabs(d.freq_hz[k] - f1) < std::fabs(d.freq_hz[nearest] - f1)) nearest = k;
@@ -1218,16 +1218,16 @@ TEST_CASE(
   // string, the T60s of the pair at its own frequencies), from 1 s and at most 20 s. Keys whose
   // two modes decay within 5% of each other have no distinct aftersound and are not compared.
   // On spruce_fixture.hpp's data, as the cases above.
-  OwnedStandin ob(pmtest::spruce_standin());
-  const pm::BoardDescription d = ob.board.description();
+  OwnedStandin ob(bdsmtest::spruce_standin());
+  const bdsm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   int compared = 0, sign_agrees = 0, within_025 = 0, capped = 0;
   std::vector<int> no_distinct, sign_misses;
   double worst = 0.0;
   for (int note = 21; note <= 108; ++note) {
-    const pm::BridgeKeySpec spec = pmtest::spruce_bridge_key(note, kFs);
-    const PairModes m =
-        pair_modes(pb, pm::board_segment_of_note(d, note), pm::StringKey<double>::polarized(spec.key, 0, 1));
+    const bdsm::BridgeKeySpec spec = bdsmtest::spruce_bridge_key(note, kFs);
+    const PairModes m = pair_modes(pb, bdsm::board_segment_of_note(d, note),
+                                   bdsm::StringKey<double>::polarized(spec.key, 0, 1));
     REQUIRE(m.converged);
     const PairMode &a = m.own.aftersound(), &p = m.own.prompt();
     const double predicted = a.tilt_gap_db();
@@ -1315,23 +1315,23 @@ struct ContinuityRun {
 /// parts after a 0.5 s start.
 ContinuityRun continuity_run(const std::vector<int>& ports, double seconds) {
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
-  pm::HighBandElement el[64];
-  const int ne = pm::default_high_band(d, kFs, el);
+  const bdsm::BoardDescription d = ob.board.description();
+  bdsm::HighBandElement el[64];
+  const int ne = bdsm::default_high_band(d, kFs, el);
   REQUIRE(ne == 32);
-  pm::FdnTailParams p = pm::bridge_key_fdn_defaults();
+  bdsm::FdnTailParams p = bdsm::bridge_key_fdn_defaults();
   p.board.modal_density_per_hz = d.modal_density_per_hz;
   p.board.loss_factor = d.loss_factor;
   p.board.modal_cutoff_hz = d.band_edge_hz;
-  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d, ne) +
-                      pm::HighBandTail<double>::required_bytes(d.modal_density_per_hz, kFs));
-  pm::TwoAxisBridge<double> br;
-  REQUIRE(br.init(arena, d, kFs, std::span<const pm::HighBandElement>(el, 32)) == pm::Status::ok);
-  auto tail = std::make_unique<pm::HighBandTail<double>>();
-  REQUIRE(tail->init(arena, ne, kFs, p) == pm::Status::ok);
+  bdsm::HeapArena arena(bdsm::TwoAxisBridge<double>::required_bytes(d, ne) +
+                        bdsm::HighBandTail<double>::required_bytes(d.modal_density_per_hz, kFs));
+  bdsm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(arena, d, kFs, std::span<const bdsm::HighBandElement>(el, 32)) == bdsm::Status::ok);
+  auto tail = std::make_unique<bdsm::HighBandTail<double>>();
+  REQUIRE(tail->init(arena, ne, kFs, p) == bdsm::Status::ok);
   ContinuityRun r;
   for (int j = 0; j < 2; ++j)
-    r.gain[j] = pm::high_band_mic_gain(d, j, tail->network().modal_density_per_hz());
+    r.gain[j] = bdsm::high_band_mic_gain(d, j, tail->network().modal_density_per_hz());
   std::mt19937_64 rng(7);
   std::normal_distribution<double> nd(0.0, 1.0);
   std::vector<double> eff(32, 0.0);
@@ -1342,7 +1342,7 @@ ContinuityRun continuity_run(const std::vector<int>& ports, double seconds) {
     br.board().apply<false>(eff.data());
     br.drive_fdn(*tail);
     tail->step();
-    double pr[pm::kMaxBoardMics] = {};
+    double pr[bdsm::kMaxBoardMics] = {};
     br.radiate(pr);
     if (k < n0) continue;
     for (int j = 0; j < 2; ++j) {
@@ -1367,24 +1367,24 @@ TEMPLATE_TEST_CASE("the drive and the radiation on copies of a step's board rows
   using T = TestType;
   const bool ftz = GENERATE(false, true);
   INFO("flush-to-zero " << ftz);
-  std::optional<pm::DenormalGuard> guard;
+  std::optional<bdsm::DenormalGuard> guard;
   if (ftz) guard.emplace();
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
-  pm::HighBandElement el[64];
-  const int ne = pm::default_high_band(d, kFs, el);
+  const bdsm::BoardDescription d = ob.board.description();
+  bdsm::HighBandElement el[64];
+  const int ne = bdsm::default_high_band(d, kFs, el);
   REQUIRE(ne == 32);
-  const std::span<const pm::HighBandElement> elements(el, 32);
-  pm::HeapArena arena(2 * pm::TwoAxisBridge<T>::required_bytes(d, ne) + 2 * pm::Arena::kAlign);
-  pm::TwoAxisBridge<T> live, late;
-  REQUIRE(live.init(arena, d, kFs, elements) == pm::Status::ok);
-  REQUIRE(late.init(arena, d, kFs, elements) == pm::Status::ok);
+  const std::span<const bdsm::HighBandElement> elements(el, 32);
+  bdsm::HeapArena arena(2 * bdsm::TwoAxisBridge<T>::required_bytes(d, ne) + 2 * bdsm::Arena::kAlign);
+  bdsm::TwoAxisBridge<T> live, late;
+  REQUIRE(live.init(arena, d, kFs, elements) == bdsm::Status::ok);
+  REQUIRE(late.init(arena, d, kFs, elements) == bdsm::Status::ok);
   const auto n = static_cast<std::size_t>(d.modes);
   constexpr int kSteps = 400;
   struct Sample {  // one sample's drives, their energy and the pressures
     double drive[32] = {};
     double energy = 0.0;
-    double p[pm::kMaxBoardMics] = {};
+    double p[bdsm::kMaxBoardMics] = {};
   };
   std::vector<Sample> a(kSteps), b(kSteps);
   std::vector<T> v(n);
@@ -1392,7 +1392,7 @@ TEMPLATE_TEST_CASE("the drive and the radiation on copies of a step's board rows
   std::mt19937_64 rng(29);
   std::normal_distribution<double> nd(0.0, 1.0);
   const auto from_copies = [&](Sample& s) {
-    pm::FrameDriveSink<double> sink{s.drive, 32};
+    bdsm::FrameDriveSink<double> sink{s.drive, 32};
     late.drive_fdn(std::span<const double>(u), sink);
     s.energy = late.drive().last_energy();
     late.radiate(std::span<const T>(v), s.p);
@@ -1401,15 +1401,15 @@ TEMPLATE_TEST_CASE("the drive and the radiation on copies of a step's board rows
     // In the second half, from rest, forces that leave float's velocities subnormal (flush-to-zero's case).
     for (double& e : eff) e = nd(rng) * (k < kSteps / 2 ? 1.0 : 1e-38);
     if (k == kSteps / 2)
-      for (pm::TwoAxisBridge<T>* br : {&live, &late}) br->board().clear();
-    for (pm::TwoAxisBridge<T>* br : {&live, &late}) {
+      for (bdsm::TwoAxisBridge<T>* br : {&live, &late}) br->board().clear();
+    for (bdsm::TwoAxisBridge<T>* br : {&live, &late}) {
       br->board().free_pass(nullptr);
       br->board().template apply<false>(eff.data());
     }
     if (k > 0) from_copies(b[static_cast<std::size_t>(k - 1)]);  // the board has moved on
     if (k == kSteps) break;
     Sample& s = a[static_cast<std::size_t>(k)];
-    pm::FrameDriveSink<double> sink{s.drive, 32};
+    bdsm::FrameDriveSink<double> sink{s.drive, 32};
     live.drive_fdn(sink);
     s.energy = live.drive().last_energy();
     live.radiate(s.p);
@@ -1489,7 +1489,7 @@ namespace {
 std::string field_name(const char* field) { return field != nullptr ? field : "(none)"; }
 
 /// Largest |sample| of both channels after a velocity-90 strike, over n samples.
-double strike_peak(pm::BridgeKey<double>& key, int n) {
+double strike_peak(bdsm::BridgeKey<double>& key, int n) {
   REQUIRE(key.strike_velocity(90.0));
   std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n));
   key.process(o0.data(), o1.data(), n);
@@ -1506,34 +1506,34 @@ TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output
   // On a board without mics the mics output has nothing to hear: radiate() writes nothing and
   // high_band_mic_gain is 0, so both channels were exact zeros while the 32-line network ran.
   // Such a key is refused, naming "output"; the volume proxy still builds on it.
-  const pm::SyntheticBoardSpec sspec;
-  pm::HeapArena barena(pm::SyntheticBoard::required_bytes(sspec));
-  pm::SyntheticBoard sb;
-  REQUIRE(sb.init(barena, sspec) == pm::Status::ok);
+  const bdsm::SyntheticBoardSpec sspec;
+  bdsm::HeapArena barena(bdsm::SyntheticBoard::required_bytes(sspec));
+  bdsm::SyntheticBoard sb;
+  REQUIRE(sb.init(barena, sspec) == bdsm::Status::ok);
   OwnedStandin ob;
-  pm::BoardDescription bare = ob.board.description();  // the stand-in with its mics removed
+  bdsm::BoardDescription bare = ob.board.description();  // the stand-in with its mics removed
   bare.mics = 0;
   bare.mic_accel = {};
   bare.mic_vel = {};
   const int n = static_cast<int>(0.2 * kFs);
-  for (const pm::BoardDescription& d : {sb.description(), bare}) {
+  for (const bdsm::BoardDescription& d : {sb.description(), bare}) {
     REQUIRE(d.mics == 0);
-    REQUIRE(pm::invalid_board_field(d, kFs) == nullptr);
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
-    REQUIRE(spec.output == pm::BridgeKeyOutput::mics);  // the default
-    CHECK(field_name(pm::BridgeKey<double>::invalid_field(spec, d)) == "output");
-    CHECK(field_name(pm::BridgeKey<float>::invalid_field(spec, d)) == "output");
-    CHECK(pm::BridgeKey<double>::required_bytes(spec, d) == 0);
-    spec.output = pm::BridgeKeyOutput::volume_velocity;
-    REQUIRE(pm::BridgeKey<double>::invalid_field(spec, d) == nullptr);
-    const std::size_t bytes = pm::BridgeKey<double>::required_bytes(spec, d);
+    REQUIRE(bdsm::invalid_board_field(d, kFs) == nullptr);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
+    REQUIRE(spec.output == bdsm::BridgeKeyOutput::mics);  // the default
+    CHECK(field_name(bdsm::BridgeKey<double>::invalid_field(spec, d)) == "output");
+    CHECK(field_name(bdsm::BridgeKey<float>::invalid_field(spec, d)) == "output");
+    CHECK(bdsm::BridgeKey<double>::required_bytes(spec, d) == 0);
+    spec.output = bdsm::BridgeKeyOutput::volume_velocity;
+    REQUIRE(bdsm::BridgeKey<double>::invalid_field(spec, d) == nullptr);
+    const std::size_t bytes = bdsm::BridgeKey<double>::required_bytes(spec, d);
     REQUIRE(bytes > 0);
     {
-      pm::BridgeKeySpec mics = spec;
-      mics.output = pm::BridgeKeyOutput::mics;
-      pm::HeapArena arena(bytes);
-      auto key = std::make_unique<pm::BridgeKey<double>>();
-      CHECK(key->init(arena, mics, d) == pm::Status::invalid_argument);
+      bdsm::BridgeKeySpec mics = spec;
+      mics.output = bdsm::BridgeKeyOutput::mics;
+      bdsm::HeapArena arena(bytes);
+      auto key = std::make_unique<bdsm::BridgeKey<double>>();
+      CHECK(key->init(arena, mics, d) == bdsm::Status::invalid_argument);
       CHECK_FALSE(key->ready());
     }
     OwnedKey<double> k(spec, d);
@@ -1542,7 +1542,7 @@ TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output
     CHECK(peak > 0.0);
   }
   // A board with mics: the mics output builds and sounds.
-  OwnedKey<double> k(pm::default_bridge_key(60, kFs));
+  OwnedKey<double> k(bdsm::default_bridge_key(60, kFs));
   REQUIRE(k.key->bridge().mics() == 2);
   CHECK(strike_peak(*k.key, n) > 0.0);
 }
@@ -1556,7 +1556,7 @@ TEST_CASE("the mics output: an ff C4 peaks at about -7.3 dBFS; the proxy keeps o
   const int n = static_cast<int>(0.3 * kFs);  // the peak comes in the first 40 ms
   auto ff_peak = [n](auto tag) {
     using T = decltype(tag);
-    OwnedKey<T> k(pm::default_bridge_key(60, kFs));
+    OwnedKey<T> k(bdsm::default_bridge_key(60, kFs));
     REQUIRE(k.key->spec().key.unison == 3);
     REQUIRE(k.key->strike_velocity(127));
     std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n));
@@ -1574,8 +1574,8 @@ TEST_CASE("the mics output: an ff C4 peaks at about -7.3 dBFS; the proxy keeps o
   CHECK(dbfs < -6.5);
   CHECK(std::fabs(dbfs_d - dbfs) < 0.05);
   // The proxy: output_gain times the volume velocity on both channels.
-  pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
-  spec.output = pm::BridgeKeyOutput::volume_velocity;
+  bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
+  spec.output = bdsm::BridgeKeyOutput::volume_velocity;
   CHECK(spec.key.output_gain == 4.0);
   auto proxy = [&](auto tag) {
     using T = decltype(tag);
@@ -1584,7 +1584,7 @@ TEST_CASE("the mics output: an ff C4 peaks at about -7.3 dBFS; the proxy keeps o
     REQUIRE(k.key->strike_velocity(127));
     std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n)),
         vol(static_cast<std::size_t>(n));
-    pm::BridgeKeyTelemetry tel;
+    bdsm::BridgeKeyTelemetry tel;
     tel.volume = vol.data();
     k.key->process(o0.data(), o1.data(), n, &tel);
     double worst = 0.0, peak = 0.0;
@@ -1608,8 +1608,8 @@ TEST_CASE("the proxy skips radiate() unless the mics' radiation is recorded; the
   // records after calls that skipped it must start from the carry radiate() would have held:
   // key B records on every other block, key A on every block, key C never; their outputs agree
   // to the bit, and B's recordings are A's.
-  pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
-  spec.output = pm::BridgeKeyOutput::volume_velocity;
+  bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
+  spec.output = bdsm::BridgeKeyOutput::volume_velocity;
   OwnedKey<double> a(spec), b(spec), c(spec);
   for (auto* k : {&a, &b, &c}) REQUIRE(k->key->strike_velocity(100));
   constexpr int kBlock = 480, kBlocks = 6;
@@ -1619,7 +1619,7 @@ TEST_CASE("the proxy skips radiate() unless the mics' radiation is recorded; the
   std::vector<float> oa(kBlock), ob(kBlock), oc(kBlock);
   int compared = 0;
   for (int blk = 0; blk < kBlocks; ++blk) {
-    pm::BridgeKeyTelemetry ta, tb;
+    bdsm::BridgeKeyTelemetry ta, tb;
     ta.radiation[0] = ra[0].data();
     ta.radiation[1] = ra[1].data();
     const bool record = blk % 2 == 1;
@@ -1653,10 +1653,10 @@ TEST_CASE("each mic's channel is its own radiation plus its own FDN tap at the c
   // its FDN part, or takes the other mic's, fails.
   auto run = [](auto tag) {
     using T = decltype(tag);
-    pm::BridgeKeySpec spec = pm::default_bridge_key(96, kFs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(96, kFs);
     spec.key.unison = 1;
     OwnedKey<T> k(spec);
-    pm::BridgeKey<T>& key = *k.key;
+    bdsm::BridgeKey<T>& key = *k.key;
     REQUIRE(key.tail().ready());
     REQUIRE(key.strike_velocity(90));
     const double g = spec.mic_gain_per_pa;
@@ -1664,7 +1664,7 @@ TEST_CASE("each mic's channel is its own radiation plus its own FDN tap at the c
     int tap_off = 0;
     for (int s = 0; s < static_cast<int>(0.1 * kFs); ++s) {
       float o[2] = {}, rad[2] = {}, fdn[2] = {};
-      pm::BridgeKeyTelemetry tel;
+      bdsm::BridgeKeyTelemetry tel;
       for (int j = 0; j < 2; ++j) {
         tel.radiation[j] = &rad[j];
         tel.fdn[j] = &fdn[j];
@@ -1705,7 +1705,7 @@ namespace {
 struct KeyBuild {
   std::string field;
   std::size_t bytes = 0;
-  pm::Status status = pm::Status::ok;
+  bdsm::Status status = bdsm::Status::ok;
   bool ready = false;
   int lines = 0;
   int total = 0;
@@ -1714,21 +1714,21 @@ struct KeyBuild {
 };
 
 template <class T>
-KeyBuild build_key(const pm::BridgeKeySpec& spec, const pm::BoardDescription& d) {
+KeyBuild build_key(const bdsm::BridgeKeySpec& spec, const bdsm::BoardDescription& d) {
   KeyBuild b;
-  b.field = field_name(pm::BridgeKey<T>::invalid_field(spec, d));
-  b.bytes = pm::BridgeKey<T>::required_bytes(spec, d);
-  pm::BridgeKeySpec bare = spec;
+  b.field = field_name(bdsm::BridgeKey<T>::invalid_field(spec, d));
+  b.bytes = bdsm::BridgeKey<T>::required_bytes(spec, d);
+  bdsm::BridgeKeySpec bare = spec;
   bare.fdn = false;
-  const std::size_t room =
-      std::max(b.bytes, pm::BridgeKey<T>::required_bytes(bare, d) +
-                            pm::HighBandTail<T>::required_bytes(d.modal_density_per_hz, spec.key.fs) + 4096);
-  pm::HeapArena arena(room);
-  auto key = std::make_unique<pm::BridgeKey<T>>();
+  const std::size_t room = std::max(
+      b.bytes, bdsm::BridgeKey<T>::required_bytes(bare, d) +
+                   bdsm::HighBandTail<T>::required_bytes(d.modal_density_per_hz, spec.key.fs) + 4096);
+  bdsm::HeapArena arena(room);
+  auto key = std::make_unique<bdsm::BridgeKey<T>>();
   b.status = key->init(arena, spec, d);
   b.ready = key->ready();
   if (b.ready && key->tail().ready()) {
-    const pm::FdnTail<T>& net = key->tail().network();
+    const bdsm::FdnTail<T>& net = key->tail().network();
     b.lines = net.lines();
     b.total = net.total_delay();
     b.spread = net.length_spread();
@@ -1746,12 +1746,12 @@ TEST_CASE("the default key builds from 16 to 96 kHz; invalid_field names fdn whe
   // /Hz) from about 67.4 kHz. Below, the spread widens, and below 45.8 kHz the network gets
   // kMinNetworkSamples samples, more than n fs, which would be too few for 32 lines at any spread.
   // Where a network could not be built, invalid_field once passed the spec, required_bytes sized it and init
-  // refused it (FdnTail::configure), so pmcore raised RuntimeError, not ValueError. The contract:
+  // refused it (FdnTail::configure), so bdsmcore raised RuntimeError, not ValueError. The contract:
   // invalid_field names the field init refuses, or nullptr, and then required_bytes sizes the key and init
   // builds it.
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
-  auto contract = [&](const pm::BridgeKeySpec& spec, const char* what) {
+  const bdsm::BoardDescription d = ob.board.description();
+  auto contract = [&](const bdsm::BridgeKeySpec& spec, const char* what) {
     const KeyBuild f = build_key<float>(spec, d);
     const KeyBuild g = build_key<double>(spec, d);
     std::printf(
@@ -1763,9 +1763,9 @@ TEST_CASE("the default key builds from 16 to 96 kHz; invalid_field names fdn whe
       INFO(what << " at " << spec.key.fs << " Hz: invalid_field " << b.field << ", required_bytes " << b.bytes
                 << ", init " << static_cast<int>(b.status));
       CHECK((b.field == "(none)") == (b.bytes > 0));
-      CHECK((b.field == "(none)") == (b.status == pm::Status::ok));
-      CHECK(b.ready == (b.status == pm::Status::ok));
-      CHECK((b.status == pm::Status::ok || b.status == pm::Status::invalid_argument));
+      CHECK((b.field == "(none)") == (b.status == bdsm::Status::ok));
+      CHECK(b.ready == (b.status == bdsm::Status::ok));
+      CHECK((b.status == bdsm::Status::ok || b.status == bdsm::Status::invalid_argument));
     }
     CHECK(f.field == g.field);
     CHECK(f.total == g.total);
@@ -1777,19 +1777,19 @@ TEST_CASE("the default key builds from 16 to 96 kHz; invalid_field names fdn whe
   // lengths are fdn::line_lengths' at spread 0.5 where 0.5 has a set, else at the first wider spread on the
   // 0.01 grid that has one.
   for (const double fs : {16000.0, 22050.0, 24000.0, 32000.0, 44100.0, 48000.0, 64000.0, 96000.0}) {
-    const KeyBuild b = contract(pm::default_bridge_key(60, fs), "the default key");
+    const KeyBuild b = contract(bdsm::default_bridge_key(60, fs), "the default key");
     CHECK(b.field == "(none)");
-    CHECK(b.status == pm::Status::ok);
+    CHECK(b.status == bdsm::Status::ok);
     CHECK(b.lines == 32);
     const int total =
-        static_cast<int>(std::lround(std::fmax(d.modal_density_per_hz * fs, pm::kMinNetworkSamples)));
-    CHECK(std::abs(b.total - total) <= pm::fdn::kLengthSlack);
+        static_cast<int>(std::lround(std::fmax(d.modal_density_per_hz * fs, bdsm::kMinNetworkSamples)));
+    CHECK(std::abs(b.total - total) <= bdsm::fdn::kLengthSlack);
     double want = -1.0;
     std::vector<int> m(32);
     for (int k = 0; k <= 40 && want < 0.0; ++k) {
       const double s =
-          k == 0 ? 0.5 : std::min(0.5 + k * pm::fdn::kLengthSpreadStep, pm::fdn::kMaxLengthSpread);
-      if (pm::fdn::line_lengths(total, s, 1, std::span<int>(m)) == pm::Status::ok) want = s;
+          k == 0 ? 0.5 : std::min(0.5 + k * bdsm::fdn::kLengthSpreadStep, bdsm::fdn::kMaxLengthSpread);
+      if (bdsm::fdn::line_lengths(total, s, 1, std::span<int>(m)) == bdsm::Status::ok) want = s;
     }
     INFO(fs << " Hz: spread " << b.spread << ", the grid's first " << want);
     CHECK(b.spread == want);
@@ -1802,18 +1802,18 @@ TEST_CASE("the default key builds from 16 to 96 kHz; invalid_field names fdn whe
   // With the spread held at 0.5 (max_length_spread 0) neither 2800 nor 2934 samples have a set: the key is
   // refused naming "fdn", and builds without the network.
   for (const double fs : {22050.0, 48000.0}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, fs);
     spec.fdn_params.max_length_spread = 0.0;
     CHECK(contract(spec, "spread 0.5 held").field == "fdn");
     spec.fdn = false;
     const KeyBuild b = contract(spec, "the key without its network");
-    CHECK(b.status == pm::Status::ok);
+    CHECK(b.status == bdsm::Status::ok);
     CHECK(b.lines == 0);
   }
   // Network parameters FdnTail refuses, at 48 kHz: each one names "fdn".
   for (int c = 0; c < 6; ++c) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
-    pm::FdnTailParams& p = spec.fdn_params;
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
+    bdsm::FdnTailParams& p = spec.fdn_params;
     const char* what = "";
     switch (c) {
       case 0:
@@ -1821,7 +1821,7 @@ TEST_CASE("the default key builds from 16 to 96 kHz; invalid_field names fdn whe
         what = "length_spread 0.95";
         break;
       case 1:
-        p.sections = pm::fdn::kMaxSections + 1;
+        p.sections = bdsm::fdn::kMaxSections + 1;
         what = "sections 13";
         break;
       case 2:
@@ -1846,7 +1846,7 @@ TEST_CASE("the default key builds from 16 to 96 kHz; invalid_field names fdn whe
   // At 22.05 kHz the key rings through its network and keeps the combined audit.
   {
     const double fs = 22050.0;
-    OwnedKey<double> k(pm::default_bridge_key(60, fs));
+    OwnedKey<double> k(bdsm::default_bridge_key(60, fs));
     REQUIRE(k.key->tail().ready());
     REQUIRE(k.key->strike_velocity(90.0));
     const int n = static_cast<int>(0.15 * fs);
@@ -1871,11 +1871,11 @@ TEST_CASE("radiate() is the far field of the step's mean acceleration and veloci
   // velocities are set by hand over steps that carry, and the pressure is summed here term by
   // term from the description's weights.
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
+  const bdsm::BoardDescription d = ob.board.description();
   REQUIRE(d.mics == 2);
-  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d));
-  pm::TwoAxisBridge<double> br;
-  REQUIRE(br.init(arena, d, kFs) == pm::Status::ok);
+  bdsm::HeapArena arena(bdsm::TwoAxisBridge<double>::required_bytes(d));
+  bdsm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(arena, d, kFs) == bdsm::Status::ok);
   REQUIRE(br.mics() == 2);
   const auto N = static_cast<std::size_t>(d.modes);
   std::mt19937_64 rng(11);
@@ -1891,7 +1891,7 @@ TEST_CASE("radiate() is the far field of the step's mean acceleration and veloci
       now[m] = nd(rng);
       br.board().set_state(static_cast<int>(m), 0.0, now[m]);
     }
-    double p[pm::kMaxBoardMics] = {};
+    double p[bdsm::kMaxBoardMics] = {};
     br.radiate(p);
     for (int j = 0; j < 2; ++j) {
       double accel = 0.0, vel = 0.0, size = 0.0;
@@ -1918,7 +1918,7 @@ namespace {
 /// The level rule's g_j = sqrt(n_net <eps_j>) on board d, computed here (ADR-0002 B22):
 /// eps_jn = ((2 pi f_n ra_jn)^2 + rv_jn^2) / m_n, mode n's mean-square pressure at mic j per
 /// joule; <.> the mean over the modes in [f_N 2^-octaves, f_N].
-double level_rule(const pm::BoardDescription& d, int mic, double octaves, double n_net) {
+double level_rule(const bdsm::BoardDescription& d, int mic, double octaves, double n_net) {
   const auto N = static_cast<std::size_t>(d.modes);
   const double lo = d.band_edge_hz * std::exp2(-octaves);
   double sum = 0.0;
@@ -1941,15 +1941,15 @@ TEST_CASE("the FDN's gain at each mic is the level rule's sqrt(n_net <eps_j>) ov
           "[wire][output]") {
   // n_net is the network's realized total delay / fs; the band [f_N 2^-1/3, f_N] by default.
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
-  OwnedKey<double> k(pm::default_bridge_key(60, kFs));
-  OwnedKey<float> kf(pm::default_bridge_key(60, kFs));
-  const pm::FdnTail<double>& net = k.key->tail().network();
+  const bdsm::BoardDescription d = ob.board.description();
+  OwnedKey<double> k(bdsm::default_bridge_key(60, kFs));
+  OwnedKey<float> kf(bdsm::default_bridge_key(60, kFs));
+  const bdsm::FdnTail<double>& net = k.key->tail().network();
   const double n_net = net.modal_density_per_hz();
   CHECK(n_net == static_cast<double>(net.total_delay()) / kFs);
   CHECK(std::fabs(n_net / d.modal_density_per_hz - 1.0) < 1e-3);
   // The calibration's parameters reach the key: level_scale multiplies, band_octaves picks the band.
-  pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+  bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
   spec.fdn_calibration.level_scale = 0.5;
   spec.fdn_calibration.band_octaves = 1.0;
   OwnedKey<double> ks(spec);
@@ -1958,12 +1958,12 @@ TEST_CASE("the FDN's gain at each mic is the level rule's sqrt(n_net <eps_j>) ov
     const double g = level_rule(d, j, 1.0 / 3.0, n_net);
     std::printf("[wire] mic %d: FDN gain %.6f Pa/sqrt(W), the rule %.6f\n", j, k.key->fdn_gain(j), g);
     CHECK(std::fabs(k.key->fdn_gain(j) / g - 1.0) < 1e-12);
-    CHECK(std::fabs(pm::high_band_mic_gain(d, j, n_net) / g - 1.0) < 1e-12);
+    CHECK(std::fabs(bdsm::high_band_mic_gain(d, j, n_net) / g - 1.0) < 1e-12);
     CHECK(kf.key->fdn_gain(j) == k.key->fdn_gain(j));
     CHECK(std::fabs(ks.key->fdn_gain(j) / (0.5 * level_rule(d, j, 1.0, ks_net)) - 1.0) < 1e-12);
   }
-  CHECK(pm::high_band_mic_gain(d, 2, n_net) == 0.0);  // no such mic
-  CHECK(pm::high_band_mic_gain(d, 0, 0.0) == 0.0);
+  CHECK(bdsm::high_band_mic_gain(d, 2, n_net) == 0.0);  // no such mic
+  CHECK(bdsm::high_band_mic_gain(d, 0, 0.0) == 0.0);
 }
 
 TEST_CASE("an fdn_calibration the level rule cannot use is refused, naming it", "[wire][output]") {
@@ -1972,7 +1972,7 @@ TEST_CASE("an fdn_calibration the level rule cannot use is refused, naming it", 
   // NaN) at both mics. Now invalid_field names "fdn_calibration" wherever the network is built,
   // required_bytes is 0 and init refuses; where the network is off the calibration is unused.
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
+  const bdsm::BoardDescription d = ob.board.description();
   double top = 0.0;  // the bank's highest mode: the narrowest band that holds one ends there
   for (int m = 0; m < d.modes; ++m) top = std::fmax(top, d.freq_hz[static_cast<std::size_t>(m)]);
   REQUIRE(top < d.band_edge_hz);
@@ -1992,30 +1992,30 @@ TEST_CASE("an fdn_calibration the level rule cannot use is refused, naming it", 
                      {"band_octaves inf", 1.0, inf},
                      {"band_octaves 1e-4 (no bank mode in the band)", 1.0, 1e-4},
                      {"band_octaves just short of the top mode", 1.0, 0.99 * narrowest}};
-  auto refused = [&](auto tag, const pm::BridgeKeySpec& spec) {
+  auto refused = [&](auto tag, const bdsm::BridgeKeySpec& spec) {
     using T = decltype(tag);
     const KeyBuild b = build_key<T>(spec, d);
     CHECK(b.field == "fdn_calibration");
     CHECK(b.bytes == 0);
-    CHECK(b.status == pm::Status::invalid_argument);
+    CHECK(b.status == bdsm::Status::invalid_argument);
     CHECK_FALSE(b.ready);
   };
   for (const Bad& c : bad) {
     INFO(c.what);
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
     spec.fdn_calibration.level_scale = c.level_scale;
     spec.fdn_calibration.band_octaves = c.band_octaves;
     refused(double{}, spec);
     refused(float{}, spec);
-    spec.output = pm::BridgeKeyOutput::volume_velocity;  // the network still runs and reports its gain
+    spec.output = bdsm::BridgeKeyOutput::volume_velocity;  // the network still runs and reports its gain
     refused(double{}, spec);
     // Without the network (or without the elements that drive it) the calibration is unused.
-    pm::BridgeKeySpec off = spec;
+    bdsm::BridgeKeySpec off = spec;
     off.fdn = false;
-    CHECK(pm::BridgeKey<double>::invalid_field(off, d) == nullptr);
+    CHECK(bdsm::BridgeKey<double>::invalid_field(off, d) == nullptr);
     off = spec;
     off.high_band = false;
-    CHECK(pm::BridgeKey<double>::invalid_field(off, d) == nullptr);
+    CHECK(bdsm::BridgeKey<double>::invalid_field(off, d) == nullptr);
   }
   // At the limits: level_scale 0 (the network silent at the mics, still in the audit) and the
   // bound 1e6; the narrowest band that holds the top mode; a band over the whole bank.
@@ -2025,12 +2025,12 @@ TEST_CASE("an fdn_calibration the level rule cannot use is refused, naming it", 
   for (const Good c :
        {Good{0.0, 1.0 / 3.0}, Good{1.0e6, 1.0 / 3.0}, Good{1.0, 1.01 * narrowest}, Good{1.0, 20.0}}) {
     INFO("level_scale " << c.level_scale << ", band_octaves " << c.band_octaves);
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
     spec.fdn_calibration.level_scale = c.level_scale;
     spec.fdn_calibration.band_octaves = c.band_octaves;
     const KeyBuild b = build_key<double>(spec, d);
     CHECK(b.field == "(none)");
-    CHECK(b.status == pm::Status::ok);
+    CHECK(b.status == bdsm::Status::ok);
     OwnedKey<double> k(spec, d);
     for (int j = 0; j < 2; ++j) {
       const double g = k.key->fdn_gain(j);
@@ -2055,19 +2055,19 @@ TEST_CASE("a joule in the network sounds at each mic like a joule in the board's
   // rule's premise (a unit-norm tap's mean square is E / n_net) holds to about 0.05 dB, and the
   // board side's discrete-time and damping terms stay below 0.1 dB.
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
+  const bdsm::BoardDescription d = ob.board.description();
   const auto N = static_cast<std::size_t>(d.modes);
-  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d));
-  pm::TwoAxisBridge<double> br;
-  REQUIRE(br.init(arena, d, kFs) == pm::Status::ok);
-  pm::ModalBank<double>& bank = br.board();
+  bdsm::HeapArena arena(bdsm::TwoAxisBridge<double>::required_bytes(d));
+  bdsm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(arena, d, kFs) == bdsm::Status::ok);
+  bdsm::ModalBank<double>& bank = br.board();
   const double lo = d.band_edge_hz * std::exp2(-1.0 / 3.0);
   constexpr int kRing = 512;  // at least 7 periods of the band's lowest mode
   double board_eps[2] = {};
   int count = 0;
   for (std::size_t m = 0; m < N; ++m) {
     if (d.freq_hz[m] < lo || d.freq_hz[m] > d.band_edge_hz) continue;
-    double p[pm::kMaxBoardMics] = {};
+    double p[bdsm::kMaxBoardMics] = {};
     bank.set_state(static_cast<int>(m), 0.0, 1.0);
     br.radiate(p);  // carries this state's velocities into the first step
     double pp[2] = {}, e = 0.0;
@@ -2083,12 +2083,12 @@ TEST_CASE("a joule in the network sounds at each mic like a joule in the board's
     bank.set_state(static_cast<int>(m), 0.0, 0.0);
   }
   REQUIRE(count >= 10);
-  OwnedKey<double> key(pm::default_bridge_key(60, kFs));
-  pm::HighBandTail<double>& tail = key.key->tail();
+  OwnedKey<double> key(bdsm::default_bridge_key(60, kFs));
+  bdsm::HighBandTail<double>& tail = key.key->tail();
   REQUIRE(tail.drive_channels() == 32);
-  pm::HeapArena darena(pm::HighBandDrive<double>::required_bytes(32));
-  pm::HighBandDrive<double> hp;
-  REQUIRE(hp.init(darena, 32, d.band_edge_hz, kFs) == pm::Status::ok);
+  bdsm::HeapArena darena(bdsm::HighBandDrive<double>::required_bytes(32));
+  bdsm::HighBandDrive<double> hp;
+  REQUIRE(hp.init(darena, 32, d.band_edge_hz, kFs) == bdsm::Status::ok);
   std::mt19937_64 rng(5);
   std::normal_distribution<double> nd(0.0, 1.0);
   double u[32] = {};
@@ -2133,13 +2133,13 @@ struct KeyTable {
   int below_15 = 0, over_40 = 0, over_60 = 0;
 };
 
-KeyTable key_table(const PairBoard& pb, const pm::BoardDescription& d, double hf, int output,
+KeyTable key_table(const PairBoard& pb, const bdsm::BoardDescription& d, double hf, int output,
                    std::vector<PairResult>* rows = nullptr) {
   KeyTable t;
   for (int note = 21; note <= 108; ++note) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(note, pb.fs);
-    const int seg = pm::board_segment_of_note(d, note);
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 0);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(note, pb.fs);
+    const int seg = bdsm::board_segment_of_note(d, note);
+    const bdsm::StringPhysics sp = bdsm::StringKey<double>::polarized(spec.key, 0, 0);
     const PairResult r = pair_analysis(pb, seg, sp, hf, output);
     if (rows != nullptr) rows->push_back(r);
     const double ratio = r.t60_after / r.t60_prompt;
@@ -2221,15 +2221,15 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
           "[.][wire-measure]") {
   // The draft's geometry first: the pair analysis against ADR-0002 4.4's eigen-analysis.
   {
-    const pm::SyntheticBoardSpec spec;
-    pm::HeapArena barena(pm::SyntheticBoard::required_bytes(spec));
-    pm::SyntheticBoard sb;
-    REQUIRE(sb.init(barena, spec) == pm::Status::ok);
-    const pm::BoardDescription d = sb.description();
+    const bdsm::SyntheticBoardSpec spec;
+    bdsm::HeapArena barena(bdsm::SyntheticBoard::required_bytes(spec));
+    bdsm::SyntheticBoard sb;
+    REQUIRE(sb.init(barena, spec) == bdsm::Status::ok);
+    const bdsm::BoardDescription d = sb.description();
     const PairBoard pb(d, kFs);
-    const pm::BridgeKeySpec c4 = pm::default_bridge_key(60, kFs);
+    const bdsm::BridgeKeySpec c4 = bdsm::default_bridge_key(60, kFs);
     const PairResult r =
-        pair_analysis(pb, sb.segment_of_note(60), pm::StringKey<double>::polarized(c4.key, 0, 0), 0.05, -1);
+        pair_analysis(pb, sb.segment_of_note(60), bdsm::StringKey<double>::polarized(c4.key, 0, 0), 0.05, -1);
     std::printf(
         "[wire-measure] draft geometry, C4, h_f +0.05: prompt %.2f s, aftersound %.2f s, %.1f dB, rho %+.3f "
         "(ADR-0002 4.4: 3.53 s, 10.27 s, -33.5 dB; the engine, step A1: 3.48 s, 10.27 s, -33.2 dB)\n",
@@ -2242,8 +2242,8 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
   }
   // The stand-in, with the elements that the piano has on it.
   OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
-  const PairBoard pb(d, kFs, true, pm::default_bridge_key(60, kFs).high_band_rules);
+  const bdsm::BoardDescription d = ob.board.description();
+  const PairBoard pb(d, kFs, true, bdsm::default_bridge_key(60, kFs).high_band_rules);
   std::vector<PairResult> rows;
   const KeyTable plus = key_table(pb, d, 0.05, -1, &rows);
   print_table("stand-in, h_f +0.05, volume velocity", plus);
@@ -2279,20 +2279,20 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
       100.0 * rows[63].share_h, 100.0 * median(sv), 100.0 * median(sh), 100.0 * max_v, 100.0 * max_h);
   // The engine at C4, one string, both tilts: the stages at the volume velocity and mic 0.
   for (const double hf : {0.05, -0.05}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, kFs);
     spec.key.unison = 1;
     spec.key.hammer.horizontal_fraction = hf;
     OwnedKey<double> ok(spec);
     const int n = static_cast<int>(16.0 * kFs);
     std::vector<float> mic(static_cast<std::size_t>(n)), vol(static_cast<std::size_t>(n));
-    pm::BridgeKeyTelemetry tel;
+    bdsm::BridgeKeyTelemetry tel;
     tel.volume = vol.data();
     REQUIRE(ok.key->strike_velocity(90));
     ok.key->process(mic.data(), n, &tel);
     const PairResult pr =
-        pair_analysis(pb, ok.key->segment(), pm::StringKey<double>::polarized(spec.key, 0, 0), hf, -1);
+        pair_analysis(pb, ok.key->segment(), bdsm::StringKey<double>::polarized(spec.key, 0, 0), hf, -1);
     const PairResult pm0 =
-        pair_analysis(pb, ok.key->segment(), pm::StringKey<double>::polarized(spec.key, 0, 0), hf, 0);
+        pair_analysis(pb, ok.key->segment(), bdsm::StringKey<double>::polarized(spec.key, 0, 0), hf, 0);
     for (int which = 0; which < 2; ++which) {
       const std::vector<float>& src = which == 0 ? vol : mic;
       const std::vector<double> x(src.begin(), src.end());
@@ -2314,11 +2314,11 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
 
 TEST_CASE("the stand-in key: Y_H symmetric, pivots >= 1, T3 across a rank-one update",
           "[wire][algebra][T3]") {
-  pm::BridgeKeySpec ks = pm::default_bridge_key(60, kFs);
+  bdsm::BridgeKeySpec ks = bdsm::default_bridge_key(60, kFs);
   REQUIRE(ks.key.unison == 3);
   OwnedKey<double> ok(ks);
-  pm::BridgeKey<double>& key = *ok.key;
-  pm::Cluster<double>& cl = key.cluster();
+  bdsm::BridgeKey<double>& key = *ok.key;
+  bdsm::Cluster<double>& cl = key.cluster();
   REQUIRE(cl.host_ports() == 2);
   const int k = key.segment();
   CHECK(cl.host_bank_port(0) == k);
@@ -2336,11 +2336,11 @@ TEST_CASE("the stand-in key: Y_H symmetric, pivots >= 1, T3 across a rank-one up
   const double before = key.max_balance_error();
   // A parametric change (K_bb of one string up 10%), booked apart; the host follows by one
   // rank-one update and the combined balance stays exact.
-  pm::CBString<double>& s = key.string(1, 0);
+  bdsm::CBString<double>& s = key.string(1, 0);
   s.set_boundary(s.boundary_mass(), 1.1 * s.boundary_stiffness());
-  REQUIRE(s.prepare() == pm::Status::ok);
-  const int changed[1] = {pm::BridgeKey<double>::string_index(1, 0)};
-  REQUIRE(cl.update_string_impedances(changed) == pm::Status::ok);
+  REQUIRE(s.prepare() == bdsm::Status::ok);
+  const int changed[1] = {bdsm::BridgeKey<double>::string_index(1, 0)};
+  REQUIRE(cl.update_string_impedances(changed) == bdsm::Status::ok);
   CHECK(cl.host_updates() == 1);
   CHECK(cl.host_min_pivot() >= 1.0);
   key.reset_balance_error();

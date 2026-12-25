@@ -12,7 +12,7 @@
 //            placeholders and no test calls them right.
 // SEE:       piano.hpp (the builder that reads it); piano_strings.hpp (the strings' data made from it);
 //            ADR-0002 4.3, 6.7, 8.3 (B1 to B25) and its question 3 (where these choices were made);
-//            tools/pmtools/render/piano_scene.py (the same description as a scene's JSON).
+//            tools/bdsmtools/render/piano_scene.py (the same description as a scene's JSON).
 //
 // What a piano is made of here. A key is what StringKeySpec already describes (string_key.hpp): one to
 // three unison strings with their detunes, a hammer with its felt, a damper, and the number of sub-steps
@@ -48,20 +48,20 @@
 
 #include <cstddef>
 
-#include "pm/assemblies/assembly_process.hpp"
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/case_noise.hpp"
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/high_band_tail.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/assemblies/unison_table.hpp"
-#include "pm/config.hpp"
-#include "pm/control/control_spec.hpp"
-#include "pm/resonators/fdn_tail.hpp"
+#include "bdsm/assemblies/assembly_process.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/case_noise.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/high_band_tail.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/assemblies/unison_table.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/control/control_spec.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// The output's gain from pressure at a mic to digital full scale [1/Pa] (PianoSpec::mic_gain_per_pa's
 /// default): 1 Pa is -20 dBFS. The loudest playing stays below the safety limiter, which bends samples above
@@ -202,4 +202,4 @@ void set_highest_damped_note(PianoSpec& spec, int note) noexcept;
 /// Piano::invalid_field's to refuse, which asks this first. Plan time.
 [[nodiscard]] const char* invalid_field(const PianoSpec& spec, int* key = nullptr) noexcept;
 
-}  // namespace pm
+}  // namespace bdsm

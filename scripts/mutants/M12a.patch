@@ -1,5 +1,5 @@
---- a/core/include/pm/junctions/cluster_job.hpp
-+++ b/core/include/pm/junctions/cluster_job.hpp
+--- a/core/include/bdsm/junctions/cluster_job.hpp
++++ b/core/include/bdsm/junctions/cluster_job.hpp
 @@ -671,6 +671,8 @@
          return static_cast<int>(JobPhase::advance);
        case JobStep::finish:

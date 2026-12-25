@@ -56,12 +56,12 @@
 // Every block then runs with exactly N participants, and no rule lowers them (worker_pool.hpp says which are
 // still counted). It is for tests, not for playing: after a prepare the log says so.
 //
-// Sources, the first that says something first: the environment (for PM Piano: PM_PIANO_THREADS,
-// PM_PIANO_THREADS_READ, PM_PIANO_TEST_POOL and PM_PIANO_POOL_REPORT), then the file's entries (threads,
-// threads_read, test_pool, pool_report). A choice in the environment stays, read live or not: it wins over
-// the file, and a running process's environment does not change. The file's last two are for a plug-in that
-// runs in a process of its own, which the environment does not reach. A report's folder must exist: nobody
-// makes it.
+// Sources, the first that says something first: the environment (for BDSM Piano: BDSM_PIANO_THREADS,
+// BDSM_PIANO_THREADS_READ, BDSM_PIANO_TEST_POOL and BDSM_PIANO_POOL_REPORT), then the file's entries
+// (threads, threads_read, test_pool, pool_report). A choice in the environment stays, read live or not: it
+// wins over the file, and a running process's environment does not change. The file's last two are for a
+// plug-in that runs in a process of its own, which the environment does not reach. A report's folder must
+// exist: nobody makes it.
 //
 // Not here: reading the file and the environment (engine_processor.cpp); the pools (worker_pool.hpp).
 
@@ -73,10 +73,10 @@
 #include <string_view>
 #include <utility>
 
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/topology.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/topology.hpp"
 
-namespace pm::plugin {
+namespace bdsm::plugin {
 
 /// The most participants an instance asks for, the caller among them, whatever it is told: the largest count
 /// the preference takes, and the size its pools are built for.
@@ -194,7 +194,7 @@ struct ThreadSettings {
 
 /// The settings from the environment and the file (the overview: the first source that says something wins).
 /// A text that is not a setting is passed over, and named in the complaint with what would have been one.
-/// `prefix`: how the environment's variables begin ("PM_PIANO").
+/// `prefix`: how the environment's variables begin ("BDSM_PIANO").
 [[nodiscard]] inline ThreadSettings resolve(const SettingTexts& environment, const SettingTexts& file,
                                             std::string_view prefix) {
   ThreadSettings out;
@@ -279,4 +279,4 @@ struct PoolPlan {
   return plan;
 }
 
-}  // namespace pm::plugin
+}  // namespace bdsm::plugin

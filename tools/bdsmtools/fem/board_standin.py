@@ -4,10 +4,10 @@
 #            plate's modes, how strongly each moves with each piece of bridge, the resistance that
 #            stands for the modes above the band, and what each mode sends to each mic. After that,
 #            the mobilities by which the tests and the tables look at the result.
-# INVARIANT: it is the description core/src/board_standin.cpp generates: the same modes in the same
-#            order, frequencies to 1e-14, the modal density and the resistance to 1e-12, weights to
-#            1e-12 of the largest (1e-11 of a port's own largest); every segment of a bridge holds
-#            at least one key, or ValueError; nothing here runs in the engine.
+# INVARIANT: it is the description core/src/assemblies/board_standin.cpp generates: the same modes
+#            in the same order, frequencies to 1e-14, the modal density and the resistance to 1e-12,
+#            weights to 1e-12 of the largest (1e-11 of a port's own largest); every segment of a
+#            bridge holds at least one key, or ValueError; nothing here runs in the engine.
 # ENFORCED:  test: tests/python/test_board_standin.py: test_python_defaults_match_the_cpp_spec,
 #            test_cpp_matches_the_python_reference (the tolerances above),
 #            test_rocking_weights_are_the_cap_motion_in_the_stated_frame (the signs, by another
@@ -15,10 +15,10 @@
 #            test_mean_point_mobility_is_one_over_r and
 #            test_radiation_weights_match_a_numerical_rayleigh_integral; structural: the engine is
 #            C++ and runs no Python.
-# SEE:       core/include/pm/resonators/orthotropic_plate.hpp (the plate) and
-#            core/include/pm/assemblies/board_standin.hpp (the board), the C++ side;
-#            core/include/pm/assemblies/board_frame.hpp (the signs of the whole piano); ADR-0002 4.2
-#            (the weights), 5.1 and 5.3 (the high band), and of the gaps its 8.3 lists B16 (the
+# SEE:       core/include/bdsm/resonators/orthotropic_plate.hpp (the plate) and
+#            core/include/bdsm/assemblies/board_standin.hpp (the board), the C++ side;
+#            core/include/bdsm/assemblies/board_frame.hpp (the signs of the whole piano); ADR-0002
+#            4.2 (the weights), 5.1 and 5.3 (the high band), and of the gaps its 8.3 lists B16 (the
 #            bridges' geometry), B17 (weights averaged along a segment), B18 (the plate) and B22
 #            (two virtual mics); ADR-0004 (the full modal board) and bridged_board.py (its
 #            generator); standin_tables.py (ADR-0002's tables, computed on this board).
@@ -98,7 +98,7 @@ force e_p [N] at a port p drives through the weight w_pn, the mode's deflection 
 
     m_n (q_n'' + 2 sigma_n q_n' + omega_n^2 q_n) = sum_p w_pn e_p
 
-Stepping that through time is the engine's work (core/include/pm/resonators/modal_bank.hpp). This
+Stepping that through time is the engine's work (core/include/bdsm/resonators/modal_bank.hpp). This
 module provides its data: omega_n, sigma_n, m_n and w_pn.
 
 The bridges and their ports
@@ -175,8 +175,8 @@ k_h is the wavenumber of a free bending wave along h_k (theta_h is the angle of 
 kappa_hb the ratio of the horizontal to the vertical mobility that rocking has on an endless plate
 with waves of that length. Taken at f_N, it lets the element go on where the rocking of the modes
 ends. (The piano's elements have three times both resistances, since a grand's bridge gives way less
-up there than this plate: kStandinHighBandScale in core/include/pm/assemblies/board_standin.hpp.)
-The element has a spring and a mass too, which core/include/pm/assemblies/bridge.hpp adds;
+up there than this plate: kStandinHighBandScale in core/include/bdsm/assemblies/board_standin.hpp.)
+The element has a spring and a mass too, which core/include/bdsm/assemblies/bridge.hpp adds;
 element_mobility and element_mass compute with them for the checks.
 
 Radiation
@@ -463,7 +463,8 @@ def bending_wavenumber(p: PlateSpec, freq_hz: float, theta: float) -> float:
 
 
 # The speaking lengths [mm] of the grand of 211 cm, a Steinway B's (the engine's table in
-# core/src/piano_tables.cpp names the source): A0 to B0, then an octave to a line from C1, then C8.
+# core/src/assemblies/piano_tables.cpp names the source): A0 to B0, then an octave to a line from
+# C1, then C8.
 _LENGTHS_MM = """
 1506 1491 1473
 1450 1427 1410 1387 1361 1335 1307 1283 1255 1231 1200 1170

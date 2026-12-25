@@ -1,5 +1,5 @@
 #pragma once
-// -- Bench / pm_threads: a job with next to nothing in it ---------------------------------------------------
+// -- Bench / bdsm_threads: a job with next to nothing in it -------------------------------------------------
 // OBJECT:    JoinLoad, a cluster of eight strings of three or four modes, each on a host row of its own, and
 //            a stamp at every sample's begin: what the job path's joins cost per sample where there is almost
 //            no work to share (ADR-0003 4.3's S1: the free, the apply and the advance phase, a join after
@@ -7,7 +7,7 @@
 // INVARIANT: a sample's time is the driver's, from its begin to the next sample's in the same job, so
 //            a job's opening and its last sample are in no time; the first jobs of a block are not kept,
 //            until every worker woken with it has come in; the stamps go into room made off the audio thread.
-// ENFORCED:  test: ctest's pm_threads_smoke; review: report only.
+// ENFORCED:  test: ctest's bdsm_threads_smoke; review: report only.
 // SEE:       main.cpp ("joins"); crew.hpp (the blocks); ADR-0003 3.7 (a fork-join's 94-134 ns at 2 to 4
 //            threads of one group, in a workgroup).
 //
@@ -21,17 +21,17 @@
 #include <memory>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/rt/executor.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/executor.hpp"
 
-#include "pm_threads/machine.hpp"
+#include "bdsm_threads/machine.hpp"
 #include "t21/builders.hpp"
 #include "t21/scene.hpp"
 
-namespace pmbench {
+namespace bdsmbench {
 
 /// The cluster's hooks: a stamp at each sample's begin.
 class SampleStamps {
@@ -46,19 +46,19 @@ class SampleStamps {
   /// The times kept, in microseconds.
   [[nodiscard]] const std::vector<double>& us() const noexcept { return us_; }
 
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The time since the sample before began, within a job (a vector's push_back into its reserved room).
   template <bool Audit>
-  void at_sample_begin(int s) noexcept PM_NONBLOCKING {
+  void at_sample_begin(int s) noexcept BDSM_NONBLOCKING {
     const std::uint64_t t = watch_.now();
     if (keep_ && s > 0 && us_.size() < us_.capacity()) us_.push_back(watch_.us(last_, t));
     last_ = t;
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
   template <bool Audit>
-  void after_tail(int /*s*/) noexcept PM_NONBLOCKING {}
+  void after_tail(int /*s*/) noexcept BDSM_NONBLOCKING {}
   template <bool Audit>
-  void at_sample_end(int /*s*/) noexcept PM_NONBLOCKING {}
+  void at_sample_end(int /*s*/) noexcept BDSM_NONBLOCKING {}
 
  private:
   const Stopwatch& watch_ = stopwatch();
@@ -78,17 +78,17 @@ class JoinLoad {
 
   JoinLoad() {
     // The eight highest keys' first strings: three or four modes each, no damper.
-    std::vector<pm::t21::DampedStringSpec> specs;
-    for (const pm::t21::DampedStringSpec& s : pm::t21::piano_strings(true)) {
+    std::vector<bdsm::t21::DampedStringSpec> specs;
+    for (const bdsm::t21::DampedStringSpec& s : bdsm::t21::piano_strings(true)) {
       const int row = s.note - (108 - kRows + 1);
       if (row < 0 || (!specs.empty() && specs.back().note == s.note)) continue;
       specs.push_back(s);
       specs.back().row = row;
       specs.back().w = 1.0;
     }
-    strings_ = std::make_unique<pm::t21::DampedStrings<T>>(
-        specs, kRows, false, 0.0, pm::t21::StringOrder::source, pm::t21::kSceneParticipants,
-        pm::t21::BoardSplit{}, kBoardModes);
+    strings_ = std::make_unique<bdsm::t21::DampedStrings<T>>(
+        specs, kRows, false, 0.0, bdsm::t21::StringOrder::source, bdsm::t21::kSceneParticipants,
+        bdsm::t21::BoardSplit{}, kBoardModes);
   }
   ~JoinLoad() { strings_->cluster.unbind_executor(); }
   JoinLoad(const JoinLoad&) = delete;
@@ -97,19 +97,19 @@ class JoinLoad {
   /// The cluster was built with a unit per row.
   [[nodiscard]] bool ready() const {
     return strings_->ok && strings_->cluster.prepared() &&
-           strings_->cluster.job_plan().table_units(pm::JobTable::apply) == kRows;
+           strings_->cluster.job_plan().table_units(bdsm::JobTable::apply) == kRows;
   }
   /// Its jobs on `executor` (null: none). Off the audio thread.
-  [[nodiscard]] bool bind(pm::rt::Executor* executor) {
+  [[nodiscard]] bool bind(bdsm::rt::Executor* executor) {
     strings_->cluster.unbind_executor();
-    return executor == nullptr || strings_->cluster.template bind_executor<pm::pools::TimedSpin>(
-                                      *executor, &stamps_) == pm::Status::ok;
+    return executor == nullptr || strings_->cluster.template bind_executor<bdsm::pools::TimedSpin>(
+                                      *executor, &stamps_) == bdsm::Status::ok;
   }
   /// One block's jobs; its samples' times are kept from the job kWarmJobs on, where `logged`.
   [[nodiscard]] bool block(int participants, bool logged) {
     for (int j = 0; j < kJobs; ++j) {
       stamps_.keep(logged && j >= kWarmJobs);
-      if (strings_->cluster.template run_job<false>(pm::kControlPeriod, participants) != pm::Status::ok)
+      if (strings_->cluster.template run_job<false>(bdsm::kControlPeriod, participants) != bdsm::Status::ok)
         return false;
     }
     return true;
@@ -119,7 +119,7 @@ class JoinLoad {
 
  private:
   SampleStamps stamps_;  ///< before the cluster, whose jobs call it
-  std::unique_ptr<pm::t21::DampedStrings<T>> strings_;
+  std::unique_ptr<bdsm::t21::DampedStrings<T>> strings_;
 };
 
-}  // namespace pmbench
+}  // namespace bdsmbench

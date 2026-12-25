@@ -30,17 +30,17 @@ spec.loader.exec_module(fr)
 
 # A step in small: the two roots, a header of the core with two sources, one that nothing needs.
 FILES = {
-    "tests/cpp/t21/driver.hpp": '#include <vector>\n#include "pm/step.hpp"\n#include "scene.hpp"\n',
+    "tests/cpp/t21/driver.hpp": '#include <vector>\n#include "bdsm/step.hpp"\n#include "scene.hpp"\n',
     "tests/cpp/t21/scenes.hpp": '  #  include "t21/scene.hpp"\n// #include "t21/nowhere.hpp"\n',
-    "tests/cpp/t21/scene.hpp": '#include "pm/step.hpp"\n',
+    "tests/cpp/t21/scene.hpp": '#include "bdsm/step.hpp"\n',
     "tests/cpp/t21/candidates.hpp": '#include "t21/driver.hpp"\n',
-    "core/include/pm/step.hpp": '#include "table.hpp"\n',
-    "core/include/pm/table.hpp": "inline constexpr int kRows = 3;\n",
-    "core/include/pm/other.hpp": "",
-    "core/src/step.cpp": '#include "pm/step.hpp"\n',
-    "core/src/table_data.cpp": '#include "pm/table.hpp"\n',
+    "core/include/bdsm/step.hpp": '#include "table.hpp"\n',
+    "core/include/bdsm/table.hpp": "inline constexpr int kRows = 3;\n",
+    "core/include/bdsm/other.hpp": "",
+    "core/src/step.cpp": '#include "bdsm/step.hpp"\n',
+    "core/src/table_data.cpp": '#include "bdsm/table.hpp"\n',
     "core/src/tables.cpp": "",
-    "core/src/other.cpp": '#include "pm/other.hpp"\n',
+    "core/src/other.cpp": '#include "bdsm/other.hpp"\n',
     # The comparison, whose lists have an entry each, on one line, on several, and with a reason.
     fr.COMPARISON: """// ...
 const std::vector<std::string_view> kNotFrozenYet = {"a_new_scene"};
@@ -57,8 +57,8 @@ FROZEN = {
     "tests/cpp/t21/driver.hpp",
     "tests/cpp/t21/scenes.hpp",
     "tests/cpp/t21/scene.hpp",
-    "core/include/pm/step.hpp",
-    "core/include/pm/table.hpp",
+    "core/include/bdsm/step.hpp",
+    "core/include/bdsm/table.hpp",
     "core/src/step.cpp",
     "core/src/table_data.cpp",
 }
@@ -124,7 +124,7 @@ const std::vector<int> kNotOurs = {1};
     assert "kNotFrozenYet = {};" in fr.without_lists(REPO)
     # Without them nothing is copied either.
     before = copies(repo)
-    commit(repo, {fr.COMPARISON: "", "core/include/pm/step.hpp": "// changed\n"})
+    commit(repo, {fr.COMPARISON: "", "core/include/bdsm/step.hpp": "// changed\n"})
     with pytest.raises(fr.Refused, match="0 of its three lists"):
         fr.freeze(repo, "HEAD")
     assert copies(repo) == before
@@ -150,15 +150,15 @@ def test_freezing_the_same_commit_again_changes_nothing(repo: Path) -> None:
     fr.freeze(repo, "HEAD")
     before = copies(repo)
     # What is edited and not committed, and what a later commit changed, are not in it.
-    (repo / "core/include/pm/step.hpp").write_text("an experiment\n")
+    (repo / "core/include/bdsm/step.hpp").write_text("an experiment\n")
     fr.freeze(repo, "HEAD")
     assert copies(repo) == before
-    commit(repo, {"core/include/pm/step.hpp": '#include "table.hpp"\n// better\n'})
+    commit(repo, {"core/include/bdsm/step.hpp": '#include "table.hpp"\n// better\n'})
     assert fr.check(repo)[0] == []  # still what it says: the step of the first commit
     fr.freeze(repo, first)
     assert copies(repo) == before
     fr.freeze(repo, "HEAD")
-    assert "better" in copies(repo)["core/include/pm/step.hpp"]
+    assert "better" in copies(repo)["core/include/bdsm/step.hpp"]
 
 
 @pytest.mark.parametrize(
@@ -202,8 +202,8 @@ def test_an_edit_that_brings_its_own_sum_fails_where_the_commit_is_known(repo: P
 def test_what_cannot_be_frozen_is_refused_and_leaves_the_folder(repo: Path) -> None:
     fr.freeze(repo, "HEAD")
     before = copies(repo)
-    commit(repo, {"core/include/pm/step.hpp": '#include "pm/gone.hpp"\n'})
-    with pytest.raises(fr.Refused, match=r"step\.hpp includes pm/gone\.hpp"):
+    commit(repo, {"core/include/bdsm/step.hpp": '#include "bdsm/gone.hpp"\n'})
+    with pytest.raises(fr.Refused, match=r"step\.hpp includes bdsm/gone\.hpp"):
         fr.freeze(repo, "HEAD")
     with pytest.raises(fr.Refused):
         fr.freeze(repo, "no-such-revision")

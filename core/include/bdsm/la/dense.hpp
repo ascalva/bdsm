@@ -10,11 +10,11 @@
 // ENFORCED:  test: test_dense.cpp (systems whose factors and solutions are known to the last bit; random ones
 //            against the bound that rounding obeys; what each factorization refuses), and through its users:
 //            test_bridge.cpp's "the host block factor matches LU, with the rows of Z = 0 last in bank-port
-//            order" and the contact solver's tests (test_contact.cpp); static: PM_NONBLOCKING, by
+//            order" and the contact solver's tests (test_contact.cpp); static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests where the compiler has it.
 // SEE:       junctions/cluster.hpp (the systems it solves, and when); assemblies/case_noise.hpp and
-//            core/src/fdn_tail.cpp (its other users); fp.hpp (fmadd: one fused or unfused multiply-add per
-//            build); ADR-0001 5 (the contacts' equations).
+//            core/src/resonators/fdn_tail.cpp (its other users); fp.hpp (fmadd: one fused or unfused
+//            multiply-add per build); ADR-0001 5 (the contacts' equations).
 //
 // Parts that touch share a force and a velocity, so their equations are solved together. That leaves small
 // dense systems:
@@ -59,10 +59,10 @@
 
 #include <cmath>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm::la {
+namespace bdsm::la {
 
 // ===========================================================================================================
 // Symmetric positive definite: Cholesky
@@ -72,7 +72,7 @@ namespace pm::la {
 /// the lower triangle and the diagonal only. False, with a partly overwritten, when a pivot is at or below
 /// 1e-13 of A's largest diagonal entry (or NaN): A is then not positive definite to working precision, for
 /// example a redundant set of rigid joints. Real-time safe.
-inline bool cholesky_factor(double* a, int n) noexcept PM_NONBLOCKING {
+inline bool cholesky_factor(double* a, int n) noexcept BDSM_NONBLOCKING {
   double max_diag = 0.0;
   for (int i = 0; i < n; ++i) max_diag = std::fmax(max_diag, std::fabs(a[i * n + i]));
   const double tol = 1e-13 * (max_diag > 0.0 ? max_diag : 1.0);  // relative: A's unit does not matter
@@ -95,7 +95,7 @@ inline bool cholesky_factor(double* a, int n) noexcept PM_NONBLOCKING {
 }
 
 /// Solve L L^T x = b in place (b becomes x), with the L that cholesky_factor left. Real-time safe.
-inline void cholesky_solve(const double* l, int n, double* b) noexcept PM_NONBLOCKING {
+inline void cholesky_solve(const double* l, int n, double* b) noexcept BDSM_NONBLOCKING {
   // L y = b, from the first unknown down.
   for (int i = 0; i < n; ++i) {
     double s = b[i];
@@ -120,7 +120,7 @@ inline void cholesky_solve(const double* l, int n, double* b) noexcept PM_NONBLO
 /// it stands in A reaches a diagonal by the last step. A singular or nearly singular A can still pass, with
 /// a tiny pivot, and so can an infinite entry: a caller checks that its solution is finite. Real-time safe:
 /// the joint contact solve runs it inside a sample.
-inline bool lu_factor(double* a, int n, int* piv) noexcept PM_NONBLOCKING {
+inline bool lu_factor(double* a, int n, int* piv) noexcept BDSM_NONBLOCKING {
   for (int k = 0; k < n; ++k) {
     // The pivot: the largest entry of column k from row k down; the first of equals.
     int p = k;
@@ -153,7 +153,7 @@ inline bool lu_factor(double* a, int n, int* piv) noexcept PM_NONBLOCKING {
 }
 
 /// Solve A x = b in place (b becomes x), with the factors and exchanges that lu_factor left. Real-time safe.
-inline void lu_solve(const double* lu, const int* piv, int n, double* b) noexcept PM_NONBLOCKING {
+inline void lu_solve(const double* lu, const int* piv, int n, double* b) noexcept BDSM_NONBLOCKING {
   // The row exchanges, in the order they were made.
   for (int k = 0; k < n; ++k) {
     if (piv[k] != k) {
@@ -176,4 +176,4 @@ inline void lu_solve(const double* lu, const int* piv, int n, double* b) noexcep
   }
 }
 
-}  // namespace pm::la
+}  // namespace bdsm::la

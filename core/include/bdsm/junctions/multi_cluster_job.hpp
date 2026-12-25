@@ -13,7 +13,7 @@
 //            job crosses a control tick of a per-sample cluster; no worker is inside the job while a
 //            member's plan, memory or parts change (a member's prepare() and init(), and its
 //            destruction, quiesce the job's executor first, and the job runs again only once it is
-//            prepared again); the job functions are nonblocking (PM_NONBLOCKING) and allocate nothing.
+//            prepared again); the job functions are nonblocking (BDSM_NONBLOCKING) and allocate nothing.
 // ENFORCED:  structural (each cluster runs the functions of its own job, unchanged, on its own state; the
 //            sub-block units' outputs are mixed by participant 0, in plan order); a refusal at plan time:
 //            add_* (a bound cluster and one in another job, R12), prepare() (shared objects, the participant
@@ -22,7 +22,7 @@
 //            bits and the mix's order; the misuse fuzz) and tests/cpp/t21/test_t21_joint.cpp (the
 //            assemblies' clusters side by side, every record against a serial twin's, at P = 1 to 8); the
 //            mutants M7, M8, M9, M22a and M22b on those scenes (scripts/mutants); the Cortex-M7's compile
-//            and symbol check (tests/embedded/firmware_multi.cpp); static: PM_NONBLOCKING, by
+//            and symbol check (tests/embedded/firmware_multi.cpp); static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests (clang 20+). That a whole unit steps its own cluster
 //            alone, and that a cluster's owner declares what it holds beside the cluster, are conventions:
 //            nothing can check them.
@@ -115,22 +115,22 @@
 #include <span>
 #include <type_traits>
 
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// The work of a cluster stepped whole in a job of several (MultiClusterJob::add_whole):
 ///   template <bool Audit> void run(int samples)        the cluster's serial steps for the job's samples and
 ///       whatever goes with them (an assembly's process()), on whichever participant claimed the unit;
 ///   template <bool Audit> void after_job(int samples)  on participant 0, once every unit of the job is
 ///       done, in plan order: the unit's output mixed into the job's (nothing to mix: empty);
-/// both noexcept and nonblocking (PM_NONBLOCKING).
+/// both noexcept and nonblocking (BDSM_NONBLOCKING).
 template <class Unit>
 concept WholeJobUnit = requires(Unit& u, int samples) {
   { u.template run<true>(samples) } noexcept;
@@ -458,7 +458,7 @@ class MultiClusterJob {
   [[nodiscard]] int participant_bound() const noexcept { return cap_.max_participants; }
 
   // =========================================================================================================
-  // Per job: the audio path (no allocation, no locks, PM_NONBLOCKING)
+  // Per job: the audio path (no allocation, no locks, BDSM_NONBLOCKING)
   // =========================================================================================================
 
   /// One job: `samples` samples of every cluster listed, on the bound executor with at most `participants`
@@ -474,7 +474,7 @@ class MultiClusterJob {
   /// for participants outside 1 .. the bound and the executor's maximum. Real-time safe; O(clusters) beside
   /// the job.
   template <bool Audit = false>
-  Status run_job(int samples, int participants) noexcept PM_NONBLOCKING {
+  Status run_job(int samples, int participants) noexcept BDSM_NONBLOCKING {
     // 1. The refusals that need the members, before anything is written that a running job reads.
     if (!built_ || !job_.bound() || running_) return Status::not_ready;
     for (int i = 0; i < n_clusters_; ++i) {
@@ -502,7 +502,7 @@ class MultiClusterJob {
   /// prepared(), for an index of no such cluster and for what rt::JobPlan::set_preference refuses. A
   /// prepare() sets every map to LPT's again. Between jobs; real-time safe.
   Status set_preference(int cluster, JobTable t, int cap, std::span<const std::uint32_t> order,
-                        std::span<const std::uint32_t> starts) noexcept PM_NONBLOCKING {
+                        std::span<const std::uint32_t> starts) noexcept BDSM_NONBLOCKING {
     if (!built_ || cluster < 0) return Status::invalid_argument;
     return job_.set_preference(static_cast<std::uint32_t>(cluster), static_cast<std::uint32_t>(t), cap, order,
                                starts);
@@ -532,7 +532,7 @@ class MultiClusterJob {
   // -- The records ------------------------------------------------------------------------------------------
 
   /// A unit's work and its mix: run<Audit>(samples), trail<Audit>(sample), after_job<Audit>(samples).
-  using WorkFn = void (*)(void* object, int n) noexcept PM_NONBLOCKING;
+  using WorkFn = void (*)(void* object, int n) noexcept BDSM_NONBLOCKING;
   /// One sub-block unit in plan order: a claimable cluster's driver, a cluster stepped whole, or a trailing
   /// unit beside the clusters' own. The functions are members, one per Audit, not an array of two: Apple
   /// clang 17 drops the nonblocking attribute from an array's elements (Cluster::job_drive_'s note).
@@ -622,10 +622,10 @@ class MultiClusterJob {
   }
 
   /// Per-sample cluster i, and listed unit u.
-  [[nodiscard]] Cluster<T>* member(int i) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] Cluster<T>* member(int i) const noexcept BDSM_NONBLOCKING {
     return members_[static_cast<std::size_t>(i)];
   }
-  [[nodiscard]] Unit& unit(int u) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] Unit& unit(int u) const noexcept BDSM_NONBLOCKING {
     return units_[static_cast<std::size_t>(u)];
   }
   /// Every cluster of the job, the per-sample ones first, then those stepped whole: how many, and the a-th.
@@ -698,40 +698,40 @@ class MultiClusterJob {
   }
   /// A cluster stepped whole: its work for the job's samples (rt::SubBlockFn). The Audit is participant 0's,
   /// written before the job was published, read after the claim (rules R1 and R7).
-  static void run_unit(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void run_unit(void* ctx, int samples, int /*participant*/) noexcept BDSM_NONBLOCKING {
     const Unit& u = *static_cast<Unit*>(ctx);
     void* const object = u.object != nullptr ? u.object : static_cast<void*>(u.of);
     const WorkFn work = u.job->audit_ ? u.work_audited : u.work;
     work(object, samples);
   }
   /// A trailing unit's sample (rt::TrailFn).
-  static void trail_unit(void* ctx, int sample, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void trail_unit(void* ctx, int sample, int /*participant*/) noexcept BDSM_NONBLOCKING {
     const Unit& u = *static_cast<Unit*>(ctx);
     const WorkFn work = u.job->audit_ ? u.work_audited : u.work;
     work(u.object, sample);
   }
   /// Participant 0's mix of a unit's output (rt::SubBlockFn), in plan order; none for a bare cluster.
-  static void mix_unit(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void mix_unit(void* ctx, int samples, int /*participant*/) noexcept BDSM_NONBLOCKING {
     const Unit& u = *static_cast<Unit*>(ctx);
     const WorkFn after = u.job->audit_ ? u.after_audited : u.after;
     if (after != nullptr) after(u.object, samples);
   }
   /// The caller's units' members behind one function type.
   template <class Whole, bool Audit>
-  static void call_run(void* unit, int samples) noexcept PM_NONBLOCKING {
+  static void call_run(void* unit, int samples) noexcept BDSM_NONBLOCKING {
     static_cast<Whole*>(unit)->template run<Audit>(samples);
   }
   template <class Trail, bool Audit>
-  static void call_trail(void* unit, int sample) noexcept PM_NONBLOCKING {
+  static void call_trail(void* unit, int sample) noexcept BDSM_NONBLOCKING {
     static_cast<Trail*>(unit)->template trail<Audit>(sample);
   }
   template <class Any, bool Audit>
-  static void call_after(void* unit, int samples) noexcept PM_NONBLOCKING {
+  static void call_after(void* unit, int samples) noexcept BDSM_NONBLOCKING {
     static_cast<Any*>(unit)->template after_job<Audit>(samples);
   }
   /// add_whole(c)'s work: c's serial step for each sample.
   template <bool Audit>
-  static void step_whole(void* cluster, int samples) noexcept PM_NONBLOCKING {
+  static void step_whole(void* cluster, int samples) noexcept BDSM_NONBLOCKING {
     Cluster<T>& c = *static_cast<Cluster<T>*>(cluster);
     for (int s = 0; s < samples; ++s) c.template step<Audit>();
   }
@@ -776,4 +776,4 @@ class MultiClusterJob {
   rt::JobPlan job_;
 };
 
-}  // namespace pm
+}  // namespace bdsm

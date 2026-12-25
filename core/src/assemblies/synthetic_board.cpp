@@ -1,13 +1,13 @@
-#include "pm/assemblies/synthetic_board.hpp"
+#include "bdsm/assemblies/synthetic_board.hpp"
 
 #include <cmath>
 #include <cstddef>
 #include <numbers>
 
-#include "pm/assemblies/board_frame.hpp"
-#include "pm/fp.hpp"
+#include "bdsm/assemblies/board_frame.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm {
+namespace bdsm {
 
 namespace {
 
@@ -284,4 +284,4 @@ int SyntheticBoard::segment_of_note(int note) const noexcept {
   return -1;
 }
 
-}  // namespace pm
+}  // namespace bdsm

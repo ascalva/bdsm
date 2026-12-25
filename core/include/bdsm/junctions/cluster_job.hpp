@@ -15,7 +15,7 @@
 //            job function while the plan, the protocol's words or the cluster's memory change (a
 //            bound cluster's init(), prepare() and destructor, and its assembly's init() and
 //            destructor, quiesce the executor first); a bound cluster steps no part twice; the job
-//            functions are nonblocking (PM_NONBLOCKING) and allocate nothing.
+//            functions are nonblocking (BDSM_NONBLOCKING) and allocate nothing.
 // ENFORCED:  structural (every reduction across rows runs on the driver, in step()'s order; a unit
 //            writes only its own row's chain and its own strings and bank, its own string, its own
 //            range of a split bank or string, or its own sub-stepped group; the functions step() calls
@@ -36,7 +36,7 @@
 //            pool's threads (in the tsan label), "prepare, init and destruction of a bound cluster with
 //            every worker held as a straggler"; property: the "binding fuzz: refusals as documented,
 //            otherwise the serial twin's bits" and its threaded twin "binding fuzz with threads: init
-//            and destruction meet stragglers, the twin's bits"; static: PM_NONBLOCKING, by
+//            and destruction meet stragglers, the twin's bits"; static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests (clang 20+).
 // SEE:       ADR-0003 2.2 (the reductions and their orders), 4.3 (S1), 4.8 (inputs inside a job), 5.2
 //            (the job protocol and its note of 2026-12-19: who quiesces), 5.4 (late and absent
@@ -237,12 +237,12 @@
 #include <span>
 #include <type_traits>
 
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // Plan time: binding, quiescing, the plan's build
@@ -411,30 +411,30 @@ Status Cluster<T>::job_preferences(rt::JobPlan& job, std::uint32_t index, int pa
 }
 
 // ===========================================================================================================
-// Per job: the staged inputs, the entry (no allocation, no locks, PM_NONBLOCKING)
+// Per job: the staged inputs, the entry (no allocation, no locks, BDSM_NONBLOCKING)
 // ===========================================================================================================
 
 template <class T>
-bool Cluster<T>::has_bank_row(int bank, int port) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::has_bank_row(int bank, int port) const noexcept BDSM_NONBLOCKING {
   return bank >= 0 && bank < n_banks_ && port >= 0 &&
          port < banks_[static_cast<std::size_t>(bank)]->ports() &&
          port < bank_room_[static_cast<std::size_t>(bank)];
 }
 
 template <class T>
-bool Cluster<T>::has_string_row(int string, int port) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::has_string_row(int string, int port) const noexcept BDSM_NONBLOCKING {
   return string >= 0 && string < n_strings_ && port >= 0 &&
          port < strings_[static_cast<std::size_t>(string)].s->interior_ports();
 }
 
 template <class T>
-Status Cluster<T>::stage_bank_effort(int sample, int bank, int port, double e) noexcept PM_NONBLOCKING {
+Status Cluster<T>::stage_bank_effort(int sample, int bank, int port, double e) noexcept BDSM_NONBLOCKING {
   if (!has_bank_row(bank, port)) return Status::invalid_argument;
   return stage_input(sample, JobInput{e, bank, -1, static_cast<std::int16_t>(port), JobInputTarget::bank, 0});
 }
 
 template <class T>
-Status Cluster<T>::stage_string_effort(int sample, int string, int port, double e) noexcept PM_NONBLOCKING {
+Status Cluster<T>::stage_string_effort(int sample, int string, int port, double e) noexcept BDSM_NONBLOCKING {
   if (!has_string_row(string, port)) return Status::invalid_argument;
   return stage_input(sample,
                      JobInput{e, string, -1, static_cast<std::int16_t>(port), JobInputTarget::string, 0});
@@ -442,7 +442,7 @@ Status Cluster<T>::stage_string_effort(int sample, int string, int port, double 
 
 template <class T>
 Status Cluster<T>::stage_fast_bank_effort(int group, int sample, int bank, int port,
-                                          double e) noexcept PM_NONBLOCKING {
+                                          double e) noexcept BDSM_NONBLOCKING {
   if (group < 0 || group >= n_groups_) return Status::invalid_argument;
   const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
   // Only a group this cluster holds: its fast cluster cannot be initialized again while it is held, so a
@@ -456,7 +456,7 @@ Status Cluster<T>::stage_fast_bank_effort(int group, int sample, int bank, int p
 
 template <class T>
 Status Cluster<T>::stage_fast_string_effort(int group, int sample, int string, int port,
-                                            double e) noexcept PM_NONBLOCKING {
+                                            double e) noexcept BDSM_NONBLOCKING {
   if (group < 0 || group >= n_groups_) return Status::invalid_argument;
   const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
   if (g.holder_ != this) return Status::not_ready;  // as stage_fast_bank_effort
@@ -466,7 +466,7 @@ Status Cluster<T>::stage_fast_string_effort(int group, int sample, int string, i
 }
 
 template <class T>
-Status Cluster<T>::stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING {
+Status Cluster<T>::stage_input(int sample, JobInput in) noexcept BDSM_NONBLOCKING {
   // The caller checked the target's indices; here the cluster, a running job, the sample (on the
   // caller's int, before it narrows into the entry), the sample order, then the room.
   if (owner_ != nullptr) return Status::invalid_argument;  // a fast cluster: its host stages for it
@@ -482,7 +482,7 @@ Status Cluster<T>::stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING 
 
 template <class T>
 template <bool Audit>
-Status Cluster<T>::run_job(int samples, int participants) noexcept PM_NONBLOCKING {
+Status Cluster<T>::run_job(int samples, int participants) noexcept BDSM_NONBLOCKING {
   // A held fast cluster is stepped by its host; an unbound one has no job function; a call from
   // inside one of this cluster's jobs (a hook) is refused before it writes what the running job
   // reads (its Audit, the log's cursor).
@@ -503,7 +503,7 @@ Status Cluster<T>::run_job(int samples, int participants) noexcept PM_NONBLOCKIN
 }
 
 template <class T>
-int Cluster<T>::job_step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING {
+int Cluster<T>::job_step(void* ctx, int sample, int stage, int participant) noexcept BDSM_NONBLOCKING {
   // The protocol's driver step for this cluster: the bound driver of the running job's Audit.
   Cluster& c = *static_cast<Cluster*>(ctx);
   const JobDriveFn drive = c.job_audit_ ? c.job_drive_audited_ : c.job_drive_;
@@ -511,7 +511,7 @@ int Cluster<T>::job_step(void* ctx, int sample, int stage, int participant) noex
 }
 
 template <class T>
-void Cluster<T>::job_trail(void* ctx, int sample, int /*participant*/) noexcept PM_NONBLOCKING {
+void Cluster<T>::job_trail(void* ctx, int sample, int /*participant*/) noexcept BDSM_NONBLOCKING {
   // The trailing output unit's sample: the bound hooks' trail of the running job's Audit, which
   // participant 0 wrote before it published the job (as the units read it, after the claim).
   const Cluster& c = *static_cast<Cluster*>(ctx);
@@ -520,7 +520,7 @@ void Cluster<T>::job_trail(void* ctx, int sample, int /*participant*/) noexcept 
 }
 
 template <class T>
-void Cluster<T>::job_mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+void Cluster<T>::job_mix(void* ctx, int samples, int /*participant*/) noexcept BDSM_NONBLOCKING {
   // Participant 0, once the trailing unit is counted (its writes visible): the hooks' after_job.
   const Cluster& c = *static_cast<Cluster*>(ctx);
   const JobTrailFn after = c.job_audit_ ? c.job_after_audited_ : c.job_after_;
@@ -529,13 +529,13 @@ void Cluster<T>::job_mix(void* ctx, int samples, int /*participant*/) noexcept P
 
 template <class T>
 template <class Hooks, bool Audit>
-void Cluster<T>::hooks_trail(void* hooks, int sample) noexcept PM_NONBLOCKING {
+void Cluster<T>::hooks_trail(void* hooks, int sample) noexcept BDSM_NONBLOCKING {
   static_cast<Hooks*>(hooks)->template trail<Audit>(sample);
 }
 
 template <class T>
 template <class Hooks, bool Audit>
-void Cluster<T>::hooks_after(void* hooks, int samples) noexcept PM_NONBLOCKING {
+void Cluster<T>::hooks_after(void* hooks, int samples) noexcept BDSM_NONBLOCKING {
   static_cast<Hooks*>(hooks)->template after_job<Audit>(samples);
 }
 
@@ -545,7 +545,7 @@ void Cluster<T>::hooks_after(void* hooks, int samples) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <class Hooks, bool Audit>
-int Cluster<T>::job_drive(Cluster& c, int sample, int stage, int /*participant*/) noexcept PM_NONBLOCKING {
+int Cluster<T>::job_drive(Cluster& c, int sample, int stage, int /*participant*/) noexcept BDSM_NONBLOCKING {
   // The sample's steps, each the serial work before a phase (the overview's table). The protocol calls
   // stage 0, then stage k + 1 once the phase stage k named is complete; returning kSampleEnd ends the
   // sample. Which phases a sample opens depends on the plan and the job's Audit, so each stage leaves
@@ -697,7 +697,7 @@ int Cluster<T>::job_drive(Cluster& c, int sample, int stage, int /*participant*/
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::job_start(int sample) noexcept PM_NONBLOCKING {
+void Cluster<T>::job_start(int sample) noexcept BDSM_NONBLOCKING {
   // X0. 1. step()'s phase 1: at a control tick with strings staged, the host update service, before
   //        anything reads their Z; only a tick's update is this sample's parametric work.
   if (prepared_ && n_pend_ > 0 && sample_time_ % kControlPeriod == 0) {
@@ -725,7 +725,7 @@ void Cluster<T>::job_start(int sample) noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-void Cluster<T>::replay_input(const JobInput& in) noexcept PM_NONBLOCKING {
+void Cluster<T>::replay_input(const JobInput& in) noexcept BDSM_NONBLOCKING {
   // The input's row is looked for again, and the effort dropped where it is gone. 1. The row's cluster: this
   // one, or the fast cluster of a group this cluster still holds (since the effort was staged, a prepare()
   // that failed may have given the group back, and its client may have initialized the fast cluster again).
@@ -746,7 +746,7 @@ void Cluster<T>::replay_input(const JobInput& in) noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-void Cluster<T>::job_solve() noexcept PM_NONBLOCKING {
+void Cluster<T>::job_solve() noexcept BDSM_NONBLOCKING {
   // X2. 1. The free passes R1 and R1b did not run: every bank the plan left on the driver (one that
   //        hosts no string), in bank order, but for the resting hammers outside the live set. Each touches
   //        its own bank alone, so this order and the units' give the bits of free_phase's.
@@ -765,7 +765,7 @@ void Cluster<T>::job_solve() noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-int Cluster<T>::job_judge() noexcept PM_NONBLOCKING {
+int Cluster<T>::job_judge() noexcept BDSM_NONBLOCKING {
   // substep_passes' decisions (phase 7) for every group, in group order, with every run left for after
   // the last: a decision reads its own group and the solve's deltas, which no run changes. The mark is
   // the group's own place; the run's unit reads the flows again from the same deltas (unit_group_run).
@@ -787,7 +787,7 @@ int Cluster<T>::job_judge() noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-void Cluster<T>::job_scatter() noexcept PM_NONBLOCKING {
+void Cluster<T>::job_scatter() noexcept BDSM_NONBLOCKING {
   // X3 (apply_phase's steps 1 and 2). 1. The host deltas of the solved efforts (already formed by
   //    the passes after their last solve).
   if (!deltas_fresh_) host_deltas();
@@ -799,7 +799,7 @@ void Cluster<T>::job_scatter() noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::job_banks() noexcept PM_NONBLOCKING {
+void Cluster<T>::job_banks() noexcept BDSM_NONBLOCKING {
   // B4 (apply_phase's step 5): every bank, in bank order; a host's efforts now hold every string's
   // -w Rbar (R3), so its end flow is flow_now + delta to rounding. The audits are folded later, in
   // apply_phase's order (job_finish): a bank's audit is not written again before then. A plain job's
@@ -818,7 +818,7 @@ void Cluster<T>::job_banks() noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::job_finish() noexcept PM_NONBLOCKING {
+void Cluster<T>::job_finish() noexcept BDSM_NONBLOCKING {
   // The audited folds, in apply_phase's interleaved order (its steps 4, 5 and 6), from stored state:
   // R3 wrote each string's bank audit, B4 each bank's, R5 advanced each boundary, and nothing has
   // written them since. Each sum is one chain on the driver (ADR-0003 2.2), so it does not matter
@@ -929,7 +929,7 @@ void Cluster<T>::job_finish() noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::job_fold_groups() noexcept PM_NONBLOCKING {
+void Cluster<T>::job_fold_groups() noexcept BDSM_NONBLOCKING {
   // substep_commit's fold (step()'s phase 9), after every group's commit: the books in group order onto
   // the audit X6 assigned, and one Newton failure of the step if any group failed and the host's own
   // last solve counted none.
@@ -945,7 +945,7 @@ void Cluster<T>::job_fold_groups() noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::job_tick() noexcept PM_NONBLOCKING {
+void Cluster<T>::job_tick() noexcept BDSM_NONBLOCKING {
   // X7 (step()'s phase 10): every kControlPeriod-th prepared sample, the sleep decisions, after every
   // part has moved; a bank that falls asleep reports its whole energy, booked as dissipation.
   if (++tick_ >= kControlPeriod) {
@@ -965,7 +965,7 @@ void Cluster<T>::job_tick() noexcept PM_NONBLOCKING {
 
 template <class T>
 template <JobPhase K>
-void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int /*participant*/) noexcept PM_NONBLOCKING {
+void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int /*participant*/) noexcept BDSM_NONBLOCKING {
   // A unit of phase K (the overview's table), with the running job's Audit: participant 0 wrote it
   // before publishing the job, and a worker reads it after its claim (rt/job.hpp's rules R1 and R7).
   Cluster& c = *static_cast<Cluster*>(ctx);
@@ -1023,7 +1023,7 @@ void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int /*participant*/) no
 
 template <class T>
 typename Cluster<T>::RunSlot Cluster<T>::sub_run(int run, int first,
-                                                 int count) const noexcept PM_NONBLOCKING {
+                                                 int count) const noexcept BDSM_NONBLOCKING {
   // Strings first .. first + count - 1 sit on consecutive segments of their run from the run's first
   // segment on: the run's slot narrowed to them. Its port count and its engaged count stay the run's, so its
   // kernels are the very instantiations the whole run takes (run_free and run_apply choose the dashpot path
@@ -1037,12 +1037,12 @@ typename Cluster<T>::RunSlot Cluster<T>::sub_run(int run, int first,
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::run_terms(const RunSlot& r) noexcept PM_NONBLOCKING {
+void Cluster<T>::run_terms(const RunSlot& r) noexcept BDSM_NONBLOCKING {
   // The segments in one pass of the run's kernel, the dashpot path by the whole run's count, as run_free
   // takes it; the caller's chain follows, since each R0 is final once its segment is done.
   const StringSlot* const slots = &strings_[static_cast<std::size_t>(r.first_string)];
   typename StringLayout<T>::NoCallback none;
-  auto dash_of = [slots](int i) noexcept PM_NONBLOCKING { return slots[i].dash_port; };
+  auto dash_of = [slots](int i) noexcept BDSM_NONBLOCKING { return slots[i].dash_port; };
   if (r.engaged > 0)
     run_free_with<Audit, true>(r, run_efforts(r.first_string), none, dash_of);
   else
@@ -1050,7 +1050,7 @@ void Cluster<T>::run_terms(const RunSlot& r) noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-void Cluster<T>::string_terms(int s) noexcept PM_NONBLOCKING {
+void Cluster<T>::string_terms(int s) noexcept BDSM_NONBLOCKING {
   // Its bank's free pass with its interior known efforts (the beta slot zero), then its hybrid terms with the
   // dashpot the step runs.
   const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
@@ -1063,7 +1063,7 @@ void Cluster<T>::string_terms(int s) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::unit_free(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_free(int u) noexcept BDSM_NONBLOCKING {
   // R1. The kinds stand in the table in this order (ClusterPlan::lay_tables).
   const PlanTask t = plan_.task(JobTable::free, u);
   const auto i = static_cast<std::size_t>(t.index);
@@ -1096,7 +1096,7 @@ void Cluster<T>::unit_free(int u) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::row_free(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::row_free(int u) noexcept BDSM_NONBLOCKING {
   // A row's (or rowless) unit in the row form: its pieces in string order, each string's free terms as
   // free_phase's step 2 makes them, and the row's R0H chain, R0H = sum_s w_s R0_s from +0 in string order
   // (ADR-0003 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
@@ -1122,7 +1122,7 @@ void Cluster<T>::row_free(int u) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::unit_free_ports(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_free_ports(int u) noexcept BDSM_NONBLOCKING {
   // R1b: a port range's free flows over every mode: a split bank's (then its elements), or a split string's.
   const PlanTask t = plan_.task(JobTable::free_ports, u);
   if (t.kind == TaskKind::string_range) {
@@ -1134,7 +1134,7 @@ void Cluster<T>::unit_free_ports(int u) noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-void Cluster<T>::unit_free_folds(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_free_folds(int u) noexcept BDSM_NONBLOCKING {
   // R1c: a row in the strings form, its pieces one string each, in string order: a split string's hybrid
   // terms first (its flow sums are R1b's; a unit string made its own in R1), then every string's R0, a
   // sub-stepped string's R0^(K) included, onto the row's R0H chain: row_free's chain, whole, on the one unit
@@ -1154,7 +1154,7 @@ void Cluster<T>::unit_free_folds(int u) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::unit_apply(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_apply(int u) noexcept BDSM_NONBLOCKING {
   // R3: apply_phase's step 3 for the unit's strings, in string order, with step()'s own functions. Each
   // reaction chains -w Rbar onto its row's board effort, which X3 started from the scattered e_S; the unit
   // holds the row's strings alone, so the chain runs whole, in string order. The table lists every row unit,
@@ -1197,7 +1197,7 @@ void Cluster<T>::unit_apply(int u) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::unit_apply_strings(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_apply_strings(int u) noexcept BDSM_NONBLOCKING {
   // R4s: the modal passes alone, from what R3 left: the interior efforts' row, the dashpot's in it, and the
   // boundary's change delta, the same function of the same host deltas as R3's reaction took.
   const PlanTask t = plan_.task(JobTable::strings, u);
@@ -1209,14 +1209,14 @@ void Cluster<T>::unit_apply_strings(int u) noexcept PM_NONBLOCKING {
   const double delta = string_delta(ss);
   if (ss.run >= 0)
     run_apply_with<Audit>(sub_run(ss.run, t.index, 1),
-                          [delta](int) noexcept PM_NONBLOCKING { return delta; });
+                          [delta](int) noexcept BDSM_NONBLOCKING { return delta; });
   else
     ss.s->template apply_modes<Audit>(&str_eff_[static_cast<std::size_t>(t.index) * kMaxBankPorts], delta);
 }
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::unit_advance(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_advance(int u) noexcept BDSM_NONBLOCKING {
   // R5. A split string's port range ends its modal pass, over the v+ R4s stored: it reads no boundary, and
   // the advance reads no flow of the string's own, so both belong to one phase.
   const PlanTask t = plan_.task(JobTable::advance, u);
@@ -1245,7 +1245,7 @@ void Cluster<T>::unit_advance(int u) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <class F>
-void Cluster<T>::with_ports(int ports, F&& f) noexcept PM_NONBLOCKING {
+void Cluster<T>::with_ports(int ports, F&& f) noexcept BDSM_NONBLOCKING {
   static_assert(ModalBank<T>::kMaxBlockPorts == 4, "a port count for every fused kernel");
   switch (ports) {
     case 1:
@@ -1264,7 +1264,7 @@ void Cluster<T>::with_ports(int ports, F&& f) noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-void Cluster<T>::clear_split_betas() noexcept PM_NONBLOCKING {
+void Cluster<T>::clear_split_betas() noexcept BDSM_NONBLOCKING {
   // Once per string, at its first mode range. The other paths' units never read the slot (a run's row holds
   // the interior ports alone; the fused form's port range that holds beta clears it).
   for (int r = 0; r < plan_.string_mode_ranges(); ++r) {
@@ -1277,7 +1277,7 @@ void Cluster<T>::clear_split_betas() noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::split_free_modes(const PlanRange& r) noexcept PM_NONBLOCKING {
+void Cluster<T>::split_free_modes(const PlanRange& r) noexcept BDSM_NONBLOCKING {
   // The range's free increments with the known efforts' term. An audited pass is split too, in full: a run's
   // precomputed sums are a plain step's.
   const StringSlot& ss = strings_[static_cast<std::size_t>(r.part)];
@@ -1286,12 +1286,12 @@ void Cluster<T>::split_free_modes(const PlanRange& r) noexcept PM_NONBLOCKING {
     StringLayout<T>& layout = *runs_[static_cast<std::size_t>(ss.run)].layout;
     const int seg = segment_of(ss, r.part);
     const double* const xr = run_efforts(r.part);
-    with_ports(ss.pi + 1, [&layout, &r, seg, xr](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&layout, &r, seg, xr](auto p) noexcept BDSM_NONBLOCKING {
       layout.template segment_free_modes<decltype(p)::value, Audit>(seg, r.begin, r.end, xr);
     });
   } else if (ss.pi < ModalBank<T>::kMaxBlockPorts) {
     ModalBank<T>& bank = ss.s->bank();
-    with_ports(ss.pi + 1, [&bank, &r, ext, nx = ss.pi](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&bank, &r, ext, nx = ss.pi](auto p) noexcept BDSM_NONBLOCKING {
       bank.template free_modes_range<decltype(p)::value>(r.begin, r.end, ext, nx);
     });
   } else {
@@ -1301,7 +1301,7 @@ void Cluster<T>::split_free_modes(const PlanRange& r) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::split_free_ports(const PlanRange& r) noexcept PM_NONBLOCKING {
+void Cluster<T>::split_free_ports(const PlanRange& r) noexcept BDSM_NONBLOCKING {
   // The range's free flow sums over every mode, and its ports' rows.
   const StringSlot& ss = strings_[static_cast<std::size_t>(r.part)];
   double* const ext = &str_ext_[static_cast<std::size_t>(r.part) * kMaxBankPorts];
@@ -1309,12 +1309,12 @@ void Cluster<T>::split_free_ports(const PlanRange& r) noexcept PM_NONBLOCKING {
     StringLayout<T>& layout = *runs_[static_cast<std::size_t>(ss.run)].layout;
     const int seg = segment_of(ss, r.part);
     const double* const xr = run_efforts(r.part);
-    with_ports(ss.pi + 1, [&layout, &r, seg, xr](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&layout, &r, seg, xr](auto p) noexcept BDSM_NONBLOCKING {
       layout.template segment_free_ports<decltype(p)::value, Audit>(seg, r.begin, r.end, xr);
     });
   } else if (ss.pi < ModalBank<T>::kMaxBlockPorts) {
     ModalBank<T>& bank = ss.s->bank();
-    with_ports(ss.pi + 1, [&bank, &r, ext, nx = ss.pi](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&bank, &r, ext, nx = ss.pi](auto p) noexcept BDSM_NONBLOCKING {
       bank.template free_ports_range<decltype(p)::value>(r.begin, r.end, ext, nx);
     });
   } else {
@@ -1323,13 +1323,13 @@ void Cluster<T>::split_free_ports(const PlanRange& r) noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-void Cluster<T>::split_free_terms(int s) noexcept PM_NONBLOCKING {
+void Cluster<T>::split_free_terms(int s) noexcept BDSM_NONBLOCKING {
   // The hybrid relation's R0 and interior flows from the string's rows, the dashpot the step runs among them.
   const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
   if (ss.run >= 0) {
     StringLayout<T>& layout = *runs_[static_cast<std::size_t>(ss.run)].layout;
     const int seg = segment_of(ss, s);
-    with_ports(ss.pi + 1, [&layout, seg, dash = ss.dash_port](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&layout, seg, dash = ss.dash_port](auto p) noexcept BDSM_NONBLOCKING {
       layout.template segment_free_terms<decltype(p)::value>(seg, dash);
     });
   } else {
@@ -1339,7 +1339,7 @@ void Cluster<T>::split_free_terms(int s) noexcept PM_NONBLOCKING {
 }
 
 template <class T>
-void Cluster<T>::split_keep_efforts(int s, double delta) noexcept PM_NONBLOCKING {
+void Cluster<T>::split_keep_efforts(int s, double delta) noexcept BDSM_NONBLOCKING {
   // The interior efforts and beta's -delta / T, once per step, before any unit of the apply reads them. The
   // bank's form keeps them for its generic units too: a string bank's sleep is locked, so the quiet test a
   // board's apply_ranges_begin adds has nothing to mark.
@@ -1348,7 +1348,7 @@ void Cluster<T>::split_keep_efforts(int s, double delta) noexcept PM_NONBLOCKING
   if (ss.run >= 0) {
     StringLayout<T>& layout = *runs_[static_cast<std::size_t>(ss.run)].layout;
     const int seg = segment_of(ss, s);
-    with_ports(ss.pi + 1, [&layout, seg, eff, delta](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&layout, seg, eff, delta](auto p) noexcept BDSM_NONBLOCKING {
       layout.template segment_apply_efforts<decltype(p)::value>(seg, eff, delta);
     });
   } else {
@@ -1358,7 +1358,7 @@ void Cluster<T>::split_keep_efforts(int s, double delta) noexcept PM_NONBLOCKING
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::split_apply_modes(const PlanRange& r) noexcept PM_NONBLOCKING {
+void Cluster<T>::split_apply_modes(const PlanRange& r) noexcept BDSM_NONBLOCKING {
   // The range's update from the kept efforts. Audited, the string's first range runs its whole pass, the end
   // flows and the audit in it, and the others nothing: its dissipation is one chain in mode order. The first
   // two forms do so themselves; the generic one has no audited form, so it is the string's own apply here.
@@ -1366,12 +1366,12 @@ void Cluster<T>::split_apply_modes(const PlanRange& r) noexcept PM_NONBLOCKING {
   if (ss.run >= 0) {
     StringLayout<T>& layout = *runs_[static_cast<std::size_t>(ss.run)].layout;
     const int seg = segment_of(ss, r.part);
-    with_ports(ss.pi + 1, [&layout, &r, seg](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&layout, &r, seg](auto p) noexcept BDSM_NONBLOCKING {
       layout.template segment_apply_modes<decltype(p)::value, Audit>(seg, r.begin, r.end);
     });
   } else if (ss.pi < ModalBank<T>::kMaxBlockPorts) {
     ModalBank<T>& bank = ss.s->bank();
-    with_ports(ss.pi + 1, [&bank, &r](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&bank, &r](auto p) noexcept BDSM_NONBLOCKING {
       bank.template apply_modes_range<decltype(p)::value, Audit>(r.begin, r.end);
     });
   } else if constexpr (Audit) {
@@ -1385,19 +1385,19 @@ void Cluster<T>::split_apply_modes(const PlanRange& r) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::split_apply_ports(const PlanRange& r) noexcept PM_NONBLOCKING {
+void Cluster<T>::split_apply_ports(const PlanRange& r) noexcept BDSM_NONBLOCKING {
   // The range's end flows over every mode's v+ (a run's also its next free sums). Audited: nothing, R4s ran
   // the whole pass.
   const StringSlot& ss = strings_[static_cast<std::size_t>(r.part)];
   if (ss.run >= 0) {
     StringLayout<T>& layout = *runs_[static_cast<std::size_t>(ss.run)].layout;
     const int seg = segment_of(ss, r.part);
-    with_ports(ss.pi + 1, [&layout, &r, seg](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&layout, &r, seg](auto p) noexcept BDSM_NONBLOCKING {
       layout.template segment_apply_ports<decltype(p)::value, Audit>(seg, r.begin, r.end);
     });
   } else if (ss.pi < ModalBank<T>::kMaxBlockPorts) {
     ModalBank<T>& bank = ss.s->bank();
-    with_ports(ss.pi + 1, [&bank, &r](auto p) noexcept PM_NONBLOCKING {
+    with_ports(ss.pi + 1, [&bank, &r](auto p) noexcept BDSM_NONBLOCKING {
       bank.template apply_ports_range<decltype(p)::value, Audit>(r.begin, r.end);
     });
   } else if constexpr (!Audit) {
@@ -1411,14 +1411,14 @@ void Cluster<T>::split_apply_ports(const PlanRange& r) noexcept PM_NONBLOCKING {
 // its phase writes (the known efforts' row until X6 clears it; the solved efforts the driver kept).
 
 template <class T>
-void Cluster<T>::unit_apply_modes(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_apply_modes(int u) noexcept BDSM_NONBLOCKING {
   // B4a: the mode range's solved efforts' term and state update (the efforts kept by job_banks).
   const PlanRange& r = plan_.mode_range(u);
   banks_[static_cast<std::size_t>(r.part)]->apply_modes_generic(r.begin, r.end);
 }
 
 template <class T>
-void Cluster<T>::unit_apply_ports(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_apply_ports(int u) noexcept BDSM_NONBLOCKING {
   // B4b: the port range's end flows over every mode's v+, then its elements.
   const PlanRange& r = plan_.port_range(u);
   banks_[static_cast<std::size_t>(r.part)]->apply_ports_generic(r.begin, r.end);
@@ -1432,13 +1432,13 @@ void Cluster<T>::unit_apply_ports(int u) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::unit_group_begin(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_group_begin(int u) noexcept BDSM_NONBLOCKING {
   substep_begin_group<Audit>(*groups_[static_cast<std::size_t>(u)]);
 }
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::unit_group_run(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_group_run(int u) noexcept BDSM_NONBLOCKING {
   if (!plan_.group(u).run) return;  // not marked in this pass: nothing to do
   SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(u)];
   // The flows the pass judged the group at: the same function of the same deltas (job_judge).
@@ -1449,11 +1449,11 @@ void Cluster<T>::unit_group_run(int u) noexcept PM_NONBLOCKING {
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::unit_group_commit(int u) noexcept PM_NONBLOCKING {
+void Cluster<T>::unit_group_commit(int u) noexcept BDSM_NONBLOCKING {
   // The books start from zeros at every commit (substep_commit_group writes the fields it has).
   SubstepBooks books;
   substep_commit_group<Audit>(*groups_[static_cast<std::size_t>(u)], books);
   plan_.group(u).books = books;
 }
 
-}  // namespace pm
+}  // namespace bdsm

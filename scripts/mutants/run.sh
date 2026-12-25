@@ -22,16 +22,16 @@
 #   M18 and M19 in Leg A, for that reason; Leg B sees them too (scripts/level0/run.sh with the patch applied
 #   to a copy of the tree). A T21 run that fails names its first difference (its "[t21-mut]", "[t21-turns]" or
 #   "[t21-frozen]" report line), which the table keeps;
-# - the block pool's, W, change pools/include/pm/pools/block_pool.hpp and are built from
+# - the block pool's, W, change pools/include/bdsm/pools/block_pool.hpp and are built from
 #   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6]), which
 #   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
 #   W2, the fence pairing that ThreadSanitizer does not model, under ThreadSanitizer too. The real-time
-#   pool's (P6.2): W9 of block_pool.hpp and W10, W10b of pools/include/pm/pools/thread_class.hpp, built from
+#   pool's (P6.2): W9 of block_pool.hpp and W10, W10b of pools/include/bdsm/pools/thread_class.hpp, built from
 #   tests/cpp/test_realtime_pool.cpp, each failing its tagged case ([W9], [W10]) in a plain build. The
-#   workgroups' (P6.3, macOS only): W11 and W16 of pools/workgroups/include/pm/pools/work_interval.hpp and
+#   workgroups' (P6.3, macOS only): W11 and W16 of pools/workgroups/include/bdsm/pools/work_interval.hpp and
 #   W12 and W15 of workgroup_ring.hpp beside it, built from tests/cpp/test_workgroups.cpp, each failing its
 #   tagged cases on the pretend libdispatch. The engine facade's and the stub piano's job's (P6.4), of the
-#   core's sources: W13 of core/src/stub_piano.cpp and W14 of core/src/engine.cpp, built from
+#   core's sources: W13 of core/src/engine/stub_piano.cpp and W14 of core/src/engine/engine.cpp, built from
 #   tests/cpp/test_engine_jobs.cpp, each failing its tagged cases on both pools or on the real-time one. The
 #   plug-ins' pool's (P6.5): W17 of plugin/common/worker_pool.hpp, built from tests/cpp/test_worker_pool.cpp.
 #   Not in this table: W7, a compile that must fail (ctest's
@@ -44,7 +44,7 @@
 #
 #   scripts/mutants/run.sh [-o FILE] [-w SECONDS]
 #     -o FILE     also write the table (Markdown) to FILE
-#     -w SECONDS  the watchdog's timeout in the mutants' runs (PM_P3_WATCHDOG_S; default 10), unless a
+#     -w SECONDS  the watchdog's timeout in the mutants' runs (BDSM_P3_WATCHDOG_S; default 10), unless a
 #                 row names its own: W5's, W6's and W2's under TSan, whose catch is a limit of the case's
 #                 own (the G1 case's 10 s for a worker's arrival, the fork child's 30 s, D6b's 2 s join
 #                 bound, 10 s under TSan), which the watchdog must not pre-empt
@@ -210,7 +210,7 @@ how() { # log -> how the run failed, or "nothing"
   if grep -qE "$stuck" "$log"; then
     what="${what:+$what; }$(grep -m1 -E "$stuck" "$log" | sed 's/^turns: /the turns pool: /')"
   fi
-  if grep -q 'PM watchdog: no progress' "$log"; then
+  if grep -q 'BDSM watchdog: no progress' "$log"; then
     what="${what:+$what; }the watchdog ($(grep -m1 -o 'no progress for [0-9]* s in [^,]*' "$log"))"
   fi
   first=$(grep -m1 -A1 'FAILED:' "$log" | tail -1 | sed -E 's/^ +//')
@@ -279,7 +279,7 @@ for row in "${ROWS[@]}"; do
     result="BUILD FAILED"; caught="($LOGS/build-$target-$build.log)"; status=1
   else
     start=$(date +%s)
-    PM_P3_WATCHDOG_S="${watch:-$WATCH}" TSAN_OPTIONS="$TSAN_OPTS" ASAN_OPTIONS="abort_on_error=0" \
+    BDSM_P3_WATCHDOG_S="${watch:-$WATCH}" TSAN_OPTIONS="$TSAN_OPTS" ASAN_OPTIONS="abort_on_error=0" \
       run_capped 1800 "$log" "build/$build/tests/cpp/$target" "$spec" --order decl # so the first failure is the same
     rc=$?
     secs=$(($(date +%s) - start))

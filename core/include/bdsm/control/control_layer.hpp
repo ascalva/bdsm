@@ -9,12 +9,12 @@
 //            on how the host cuts time into blocks; the render calls between them cover every sample once,
 //            in order;
 //            process(), reset() and the setters never allocate, lock or call the system
-//            (PM_NONBLOCKING; all storage is fixed, about 14 kB).
+//            (BDSM_NONBLOCKING; all storage is fixed, about 14 kB).
 // ENFORCED:  test: test_control_layer.cpp's "block-size invariance: blocks of 1, 7, 32, 128, 1024 and
 //            random splits are bit-identical", "timing: ticks on the absolute count, events at their
 //            sample, clamped offsets, empty blocks" and a case per behaviour below; test_realtime.cpp's
 //            "T5 no allocation in the control layer: events, ticks, pre-roll, setters"; static:
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests where the compiler has it.
 // SEE:       control_spec.hpp (the keyboard as data, and what engagement is); midi.hpp (what a message
 //            decodes to); curves.hpp (the curves); assemblies/dampers.hpp (a sink's side: engagement to
 //            dashpots); ADR-0002 8.3, rows B3-B5, B11-B15, B24 and B25 (the decisions).
@@ -71,13 +71,13 @@
 #include <cstdint>
 #include <limits>
 
-#include "pm/config.hpp"
-#include "pm/control/control_spec.hpp"
-#include "pm/control/curves.hpp"
-#include "pm/control/midi.hpp"
-#include "pm/fp.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/control/control_spec.hpp"
+#include "bdsm/control/curves.hpp"
+#include "bdsm/control/midi.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // What goes in, and what a sink gets
@@ -204,7 +204,7 @@ class ControlLayer {
   /// Back to time 0: every key up, every pedal at 0, every damper on its string (unless a lift curve is above
   /// 0 at position 0, its bite below width / 2), no velocity prefix waiting and no event pending. Tells the
   /// sink nothing. The parameters (set_params, set_pedal_curve) stay.
-  void reset() noexcept PM_NONBLOCKING {
+  void reset() noexcept BDSM_NONBLOCKING {
     now_ = 0;
     next_tick_ = 0;
     decoder_.reset();
@@ -233,7 +233,7 @@ class ControlLayer {
   /// now() and renders nothing. Unconfigured, it only renders. Real-time safe if the sink is; the cost is
   /// per event and per tick (bench_control.cpp's BM_ControlBlock).
   template <class Sink>
-  void process(const TimedMidi* events, int count, int n, Sink& sink) noexcept PM_NONBLOCKING {
+  void process(const TimedMidi* events, int count, int n, Sink& sink) noexcept BDSM_NONBLOCKING {
     if (n < 0) n = 0;
     if (events == nullptr || count < 0) count = 0;
     const std::int64_t start = now_;
@@ -282,7 +282,7 @@ class ControlLayer {
   /// Replace the parameters a host may turn, effective from now(): the next throw, release or catch uses
   /// them, and a damper already falling keeps its ramp. Returns false and changes nothing when
   /// invalid_field(params) names a field.
-  bool set_params(const ControlParams& params) noexcept PM_NONBLOCKING {
+  bool set_params(const ControlParams& params) noexcept BDSM_NONBLOCKING {
     if (invalid_field(params) != nullptr) return false;
     params_ = params;
     return true;
@@ -291,7 +291,7 @@ class ControlLayer {
   /// Change a lift pedal's curve and smoothing time [s] from now() on. Its position glides on from where it
   /// is (with a smoothing time of 0 it jumps to where it was going); its lift may jump with the curve.
   /// Returns false and changes nothing for another role or invalid values.
-  bool set_pedal_curve(int pedal, const LiftCurve& curve, double smoothing_s) noexcept PM_NONBLOCKING {
+  bool set_pedal_curve(int pedal, const LiftCurve& curve, double smoothing_s) noexcept BDSM_NONBLOCKING {
     if (pedal < 0 || pedal >= spec_.num_pedals) return false;
     PedalSpec& p = spec_.pedals[pedal];
     if (p.role != PedalRole::lift || !curve.valid()) return false;
@@ -418,7 +418,7 @@ class ControlLayer {
 
   /// Every pedal's lift at time t into lift[0..num_pedals): a lift pedal's position through its curve, a
   /// switch's 0 or 1.
-  void pedal_lifts(std::int64_t t, double* lift) const noexcept PM_NONBLOCKING {
+  void pedal_lifts(std::int64_t t, double* lift) const noexcept BDSM_NONBLOCKING {
     for (int i = 0; i < spec_.num_pedals; ++i) {
       const PedalSpec& p = spec_.pedals[i];
       if (p.role == PedalRole::lift) {
@@ -467,7 +467,7 @@ class ControlLayer {
 
   /// Apply the events the pre-roll delayed until now, in the order they arrived.
   template <class Sink>
-  void apply_due(Sink& sink) noexcept PM_NONBLOCKING {
+  void apply_due(Sink& sink) noexcept BDSM_NONBLOCKING {
     while (queue_count_ > 0 && queue_[queue_head_].time <= now_) {
       const Delayed d = queue_[queue_head_];
       queue_head_ = (queue_head_ + 1) % kMaxPendingEvents;
@@ -479,7 +479,7 @@ class ControlLayer {
   /// A message arrives at now(): decode it, then apply it, or with a pre-roll queue it (and mark a note-on's
   /// key as struck soon).
   template <class Sink>
-  void arrive(const TimedMidi& m, Sink& sink) noexcept PM_NONBLOCKING {
+  void arrive(const TimedMidi& m, Sink& sink) noexcept BDSM_NONBLOCKING {
     const MidiEvent e = decoder_.decode(m.bytes, m.size <= 3 ? m.size : 0);
     if (e.kind == MidiEventKind::none) return;
     if (spec_.pre_roll_samples == 0) {
@@ -507,7 +507,7 @@ class ControlLayer {
 
   /// One event takes effect at now(): the table of the overview.
   template <class Sink>
-  void apply(const MidiEvent& e, std::int64_t arrival, Sink& sink) noexcept PM_NONBLOCKING {
+  void apply(const MidiEvent& e, std::int64_t arrival, Sink& sink) noexcept BDSM_NONBLOCKING {
     switch (e.kind) {
       case MidiEventKind::key_down:
         press_key(e.number, e.velocity14, arrival, sink);
@@ -537,7 +537,7 @@ class ControlLayer {
   /// A key goes down: the throw, with the touch curve and the una corda pedal as they are now. A key that is
   /// already down is struck again.
   template <class Sink>
-  void press_key(int note, std::uint16_t v14, std::int64_t arrival, Sink& sink) noexcept PM_NONBLOCKING {
+  void press_key(int note, std::uint16_t v14, std::int64_t arrival, Sink& sink) noexcept BDSM_NONBLOCKING {
     KeyState& k = keys_[note];
     if (k.pending > 0) {
       --k.pending;
@@ -561,7 +561,7 @@ class ControlLayer {
   /// A key is let go: its damper starts to fall, over the release velocity's time. A note-off for a key that
   /// is up does nothing.
   template <class Sink>
-  void release_key(int note, std::uint16_t v14, Sink& sink) noexcept PM_NONBLOCKING {
+  void release_key(int note, std::uint16_t v14, Sink& sink) noexcept BDSM_NONBLOCKING {
     KeyState& k = keys_[note];
     if (!k.down) return;  // a restruck key's second note-off, or a stray one
     k.down = false;
@@ -581,7 +581,7 @@ class ControlLayer {
 
   /// Pedal i's controller takes `value` (0-127) at now(): a lift pedal starts a new glide from where it is; a
   /// switch may cross its threshold, and the sostenuto acts on the crossing.
-  void set_pedal(int i, std::uint8_t value) noexcept PM_NONBLOCKING {
+  void set_pedal(int i, std::uint8_t value) noexcept BDSM_NONBLOCKING {
     const PedalSpec& p = spec_.pedals[i];
     PedalState& ps = pedals_[i];
     ps.value = value;
@@ -610,7 +610,7 @@ class ControlLayer {
 
   /// The sostenuto goes down: of the dampers it acts on, hold up those its mode catches (SostenutoMode). A
   /// damper caught on its way down goes back up, all the way.
-  void sostenuto_catch(const PedalSpec& p) noexcept PM_NONBLOCKING {
+  void sostenuto_catch(const PedalSpec& p) noexcept BDSM_NONBLOCKING {
     double lift[ControlSpec::kMaxPedals];
     pedal_lifts(now_, lift);
     for (int d = 0; d < spec_.num_dampers; ++d) {
@@ -632,7 +632,7 @@ class ControlLayer {
 
   /// The sostenuto comes up: the dampers it held start to fall, all over the time of the parameters'
   /// sostenuto release velocity. (One whose key or another pedal still holds it stays up: engagement_at.)
-  void sostenuto_release() noexcept PM_NONBLOCKING {
+  void sostenuto_release() noexcept BDSM_NONBLOCKING {
     const double ramp = params_.release.time_s(params_.sostenuto_release_velocity14) * fs_;
     for (int d = 0; d < spec_.num_dampers; ++d) {
       if (!sos_held_.test(d)) continue;
@@ -646,7 +646,7 @@ class ControlLayer {
 
   /// The control tick at now(): the next frame, from the state as it stands, to the sink.
   template <class Sink>
-  void tick(Sink& sink) noexcept PM_NONBLOCKING {
+  void tick(Sink& sink) noexcept BDSM_NONBLOCKING {
     frame_.time = now_;
     pedal_lifts(now_, frame_.pedal_lift);
     for (int i = 0; i < spec_.num_pedals; ++i) frame_.pedal_position[i] = pedal_position(i);
@@ -691,4 +691,4 @@ class ControlLayer {
   ControlFrame frame_;                                      ///< the last tick's frame
 };
 
-}  // namespace pm
+}  // namespace bdsm

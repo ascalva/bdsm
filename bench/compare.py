@@ -7,11 +7,11 @@ benchmark's time is the median of its iteration rows (one row per repetition). A
 with no iteration rows (--benchmark_report_aggregates_only) uses its median aggregate
 instead. Rows that errored or were skipped are not compared.
 
-pm_bench's names give the audio path's type as pm::sample_t, not as float or double, so two
-files whose contexts name different sample types (pm_sample_type: a float-configuration run,
-PM_FLOAT, against the default double build) are not compared: that is an empty comparison.
+bdsm_bench's names give the audio path's type as bdsm::sample_t, not as float or double, so two
+files whose contexts name different sample types (bdsm_sample_type: a float-configuration run,
+BDSM_FLOAT, against the default double build) are not compared: that is an empty comparison.
 
-Without PM_BENCH_STRICT=1 it only reports. With PM_BENCH_STRICT=1 (a stable, dedicated
+Without BDSM_BENCH_STRICT=1 it only reports. With BDSM_BENCH_STRICT=1 (a stable, dedicated
 runner) it exits non-zero on a regression above the threshold, and also when nothing could
 be compared: no baseline file, no benchmark name in both files, or two sample types.
 """
@@ -34,8 +34,8 @@ def _real_time_ns(row: dict) -> float:
 
 
 def _sample_type(path: Path) -> str | None:
-    """The audio path's sample type pm_bench records in the file's context, if any."""
-    return json.loads(path.read_text()).get("context", {}).get("pm_sample_type")
+    """The audio path's sample type bdsm_bench records in the file's context, if any."""
+    return json.loads(path.read_text()).get("context", {}).get("bdsm_sample_type")
 
 
 def _load(path: Path) -> dict[str, float]:
@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("current", type=Path)
     p.add_argument("--threshold", type=float, default=0.15)
     args = p.parse_args(argv)
-    strict = os.environ.get("PM_BENCH_STRICT") == "1"
+    strict = os.environ.get("BDSM_BENCH_STRICT") == "1"
     nothing_compared = 1 if strict else 0
 
     if not args.baseline.exists():
@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     if regressions:
         print(
             f"{len(regressions)} regression(s) above {args.threshold:.0%}"
-            + ("" if strict else " (report only: PM_BENCH_STRICT is not set)")
+            + ("" if strict else " (report only: BDSM_BENCH_STRICT is not set)")
         )
         return 1 if strict else 0
     return 0
