@@ -36,38 +36,38 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/rt/arena.hpp"
 
 namespace {
 
 template <class T>
 struct Chord {
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::KeyChord<T>> chord;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::KeyChord<T>> chord;
 };
 
 template <class T>
-Chord<T> make_chord(pm::KeyChordSpec cs) {
+Chord<T> make_chord(bdsm::KeyChordSpec cs) {
   for (int k = 0; k < cs.keys; ++k) cs.key[k].added_partial = false;
   Chord<T> c;
-  c.arena = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
-  c.chord = std::make_unique<pm::KeyChord<T>>();
-  REQUIRE(c.chord->init(*c.arena, cs) == pm::Status::ok);
+  c.arena = std::make_unique<bdsm::HeapArena>(bdsm::KeyChord<T>::required_bytes(cs));
+  c.chord = std::make_unique<bdsm::KeyChord<T>>();
+  REQUIRE(c.chord->init(*c.arena, cs) == bdsm::Status::ok);
   return c;
 }
 
-pm::KeyChordSpec chord_spec(std::initializer_list<int> notes, std::initializer_list<int> ks, int segment,
-                            double fs = 48000.0) {
-  pm::KeyChordSpec cs;
+bdsm::KeyChordSpec chord_spec(std::initializer_list<int> notes, std::initializer_list<int> ks, int segment,
+                              double fs = 48000.0) {
+  bdsm::KeyChordSpec cs;
   cs.fs = fs;
   const int* k = ks.begin();
   for (const int note : notes) {
     const int i = cs.keys++;
-    cs.key[i] = pm::default_piano_key(note, cs.fs);
+    cs.key[i] = bdsm::default_piano_key(note, cs.fs);
     cs.key[i].substeps = *k++;
     cs.segment[i] = segment;
   }
@@ -89,26 +89,26 @@ struct Residuals {
 /// |F - Phi| over its tolerance, the worst of the last step's contacts and sub-steps, whether the step was
 /// accepted or counted as a Newton failure.
 template <class T>
-double worst_residual(const pm::SubstepGroup<T>& g) {
-  const pm::Cluster<T>& f = *g.fast();
+double worst_residual(const bdsm::SubstepGroup<T>& g) {
+  const bdsm::Cluster<T>& f = *g.fast();
   const double tau = 1.0 / f.fs();
   double worst = 0.0;
   for (int c = 0; c < f.contacts(); ++c) {
-    const pm::SubstepContact& sc = g.run_contact(c);
+    const bdsm::SubstepContact& sc = g.run_contact(c);
     double off0 = 0.0;
     for (int i = 0; i < g.substeps(); ++i) {
       double off1 = 0.0;  // the superposition's compression offset after sub-step i
       for (int t = 0; t < sc.n_str; ++t) {
-        const pm::SubstepString<T>& st = g.string(sc.str[t]);
-        off1 = pm::fmadd(sc.coeff[t] * (st.vjudged - st.vrun), st.Y[sc.port[t]][i + 1], off1);
+        const bdsm::SubstepString<T>& st = g.string(sc.str[t]);
+        off1 = bdsm::fmadd(sc.coeff[t] * (st.vjudged - st.vrun), st.Y[sc.port[t]][i + 1], off1);
       }
       const double d0 = sc.xs[i] + off0;
       const double d1 = sc.xe[i] + off1;
-      pm::ContactLaw::Eval ev;
+      bdsm::ContactLaw::Eval ev;
       if (d0 > 0.0 || d1 > 0.0) ev = f.contact_law(c).eval(d0, d1, tau);
       const double x_scale = std::fabs(d0) + std::fabs(d1 - d0) + std::fabs(off0) + std::fabs(off1);
-      const double tol = pm::fmadd(1e-9, std::fmax(std::fabs(sc.F[i]), pm::kContactTinyForce),
-                                   8.0 * pm::kContactEps * ev.dphi * x_scale);
+      const double tol = bdsm::fmadd(1e-9, std::fmax(std::fabs(sc.F[i]), bdsm::kContactTinyForce),
+                                     8.0 * bdsm::kContactEps * ev.dphi * x_scale);
       worst = std::max(worst, std::fabs(sc.F[i] - ev.phi) / tol);
       off0 = off1;
     }
@@ -117,7 +117,7 @@ double worst_residual(const pm::SubstepGroup<T>& g) {
 }
 
 template <class T>
-void judge(const pm::SubstepGroup<T>& g, Residuals& r) {
+void judge(const bdsm::SubstepGroup<T>& g, Residuals& r) {
   if (!g.last_active()) return;
   if (g.last_failed()) {
     ++r.failed;
@@ -142,7 +142,7 @@ struct ClusterRun {
 };
 
 ClusterRun fast_cluster_run() {
-  pm::KeyChordSpec cs;
+  bdsm::KeyChordSpec cs;
   cs.fs = 48000.0;
   const int notes[6] = {108, 107, 105, 102, 100, 97};
   const int ks[6] = {3, 5, 4, 2, 8, 2};
@@ -156,7 +156,7 @@ ClusterRun fast_cluster_run() {
                             {0.00029630422462774371, 0.0019553296704373602, 8.3564964733753172e-05}};
   cs.keys = 6;
   for (int k = 0; k < 6; ++k) {
-    cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+    cs.key[k] = bdsm::default_piano_key(notes[k], cs.fs);
     cs.key[k].substeps = ks[k];
     cs.key[k].hammer.felt_lambda_s_m = 1.0;
     cs.segment[k] = 14;
@@ -194,12 +194,12 @@ ClusterRun fast_cluster_run() {
 // board, struck ff together every 24 ms while the strings ring, 30 times.
 template <class T>
 Residuals top_chord_residuals() {
-  pm::KeyChordSpec cs;
+  bdsm::KeyChordSpec cs;
   cs.fs = 48000.0;
   cs.keys = 10;
   for (int k = 0; k < cs.keys; ++k) {
-    cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
-    const int K = pm::substep_count(108 - k, cs.fs);
+    cs.key[k] = bdsm::default_piano_key(108 - k, cs.fs);
+    const int K = bdsm::substep_count(108 - k, cs.fs);
     cs.key[k].substeps = K >= 2 ? K : 0;
   }
   Chord<T> c = make_chord<T>(cs);
@@ -219,12 +219,12 @@ Residuals top_chord_residuals() {
 // One key struck 20 times while it rings, from velocity 127 down by 5.
 template <class T>
 Residuals key_residuals(int note, int K) {
-  pm::StringKeySpec s = pm::default_piano_key(note, 48000.0);
+  bdsm::StringKeySpec s = bdsm::default_piano_key(note, 48000.0);
   s.substeps = K;
   s.added_partial = false;
-  pm::HeapArena arena(pm::StringKey<T>::required_bytes(s));
-  auto key = std::make_unique<pm::StringKey<T>>();
-  REQUIRE(key->init(arena, s) == pm::Status::ok);
+  bdsm::HeapArena arena(bdsm::StringKey<T>::required_bytes(s));
+  auto key = std::make_unique<bdsm::StringKey<T>>();
+  REQUIRE(key->init(arena, s) == bdsm::Status::ok);
   Residuals r;
   float y = 0.0f;
   for (int it = 0; it < 20; ++it) {
@@ -291,8 +291,8 @@ TEST_CASE("Sub-stepping review: a fast-thrown cluster on one segment (T3)", "[su
   CHECK(r.failures <= 1);
   CHECK(r.worst_miss <= 10.0);
   CHECK(r.balance < 1e-9);
-  CHECK(r.max_runs <= pm::SubstepGroup<double>::kMaxPasses);
-  CHECK(r.max_solves <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(r.max_runs <= bdsm::SubstepGroup<double>::kMaxPasses);
+  CHECK(r.max_solves <= bdsm::SubstepGroup<double>::kMaxPasses);
 }
 
 // The six-key cluster of the test above, struck ten times per run with random speeds of 20-100 m/s
@@ -315,21 +315,21 @@ TEST_CASE("Sub-stepping review: randomized fast-thrown clusters on one segment",
   double balance = 0.0;
   double worst_miss = 0.0;  // the largest residual of a failing step over its tolerance
   for (int trial = 0; trial < 8; ++trial) {
-    pm::KeyChordSpec cs;
+    bdsm::KeyChordSpec cs;
     cs.fs = trial % 2 != 0 ? 96000.0 : 48000.0;
     const int notes[6] = {108, 107, 105, 102, 100, 97};
     const int ks[6] = {3, 5, 4, 2, 8, 2};
     cs.keys = 6;
     for (int k = 0; k < 6; ++k) {
-      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k] = bdsm::default_piano_key(notes[k], cs.fs);
       cs.key[k].substeps = ks[k];
       cs.key[k].added_partial = false;
       cs.key[k].hammer.felt_lambda_s_m = 1.0;
       cs.segment[k] = 14;
     }
-    pm::HeapArena arena(pm::KeyChord<double>::required_bytes(cs));
-    auto chord = std::make_unique<pm::KeyChord<double>>();
-    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    bdsm::HeapArena arena(bdsm::KeyChord<double>::required_bytes(cs));
+    auto chord = std::make_unique<bdsm::KeyChord<double>>();
+    REQUIRE(chord->init(arena, cs) == bdsm::Status::ok);
     float y = 0.0f;
     for (int n = 0; n < 4000; ++n) {
       if (n % 400 == 0) {
@@ -347,9 +347,9 @@ TEST_CASE("Sub-stepping review: randomized fast-thrown clusters on one segment",
       failing_steps += chord->newton_failures() != f0 ? 1 : 0;
       const int solves = chord->cluster().substep_last_solves();
       max_solves = std::max(max_solves, solves);
-      over += solves > pm::SubstepGroup<double>::kMaxPasses ? 1 : 0;
+      over += solves > bdsm::SubstepGroup<double>::kMaxPasses ? 1 : 0;
       for (int k = 0; k < 6; ++k) {
-        const pm::SubstepGroup<double>& g = chord->group(k);
+        const bdsm::SubstepGroup<double>& g = chord->group(k);
         max_runs = std::max(max_runs, g.last_runs());
         if (g.last_active() && g.last_failed()) worst_miss = std::max(worst_miss, worst_residual(g));
       }
@@ -362,8 +362,8 @@ TEST_CASE("Sub-stepping review: randomized fast-thrown clusters on one segment",
                    << " steps over P_max), most runs " << max_runs << ", balance " << balance);
   CHECK(failing_steps <= 3);
   CHECK(worst_miss <= 10.0);
-  CHECK(max_solves <= pm::SubstepGroup<double>::kMaxPasses);
-  CHECK(max_runs <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(max_solves <= bdsm::SubstepGroup<double>::kMaxPasses);
+  CHECK(max_runs <= bdsm::SubstepGroup<double>::kMaxPasses);
   CHECK(balance < 1e-9);
 }
 
@@ -373,13 +373,13 @@ TEST_CASE("Sub-stepping review: randomized fast-thrown clusters on one segment",
 // P_max + 1 solves. C8 (MIDI 108) at 96 kHz, one string, K = 3, felt with lambda = 1 s/m, four
 // 100 m/s throws (ADR-0002 9.4's T3 range) with the onset at four phases of a host step.
 TEST_CASE("Sub-stepping review: host solves per step at most P_max", "[substep][review]") {
-  pm::StringKeySpec s = pm::default_piano_key(108, 96000.0);
+  bdsm::StringKeySpec s = bdsm::default_piano_key(108, 96000.0);
   s.unison = 1;
   s.substeps = 3;
   s.hammer.felt_lambda_s_m = 1.0;
-  pm::HeapArena arena(pm::StringKey<double>::required_bytes(s));
-  auto key = std::make_unique<pm::StringKey<double>>();
-  REQUIRE(key->init(arena, s) == pm::Status::ok);
+  bdsm::HeapArena arena(bdsm::StringKey<double>::required_bytes(s));
+  auto key = std::make_unique<bdsm::StringKey<double>>();
+  REQUIRE(key->init(arena, s) == bdsm::Status::ok);
   float y = 0.0f;
   int worst = 0;
   int worst_runs = 0;
@@ -394,8 +394,8 @@ TEST_CASE("Sub-stepping review: host solves per step at most P_max", "[substep][
   }
   INFO("most host solves in one step " << worst << ", most runs " << worst_runs << ", failures "
                                        << key->newton_failures());
-  CHECK(worst <= pm::SubstepGroup<double>::kMaxPasses);
-  CHECK(worst_runs <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(worst <= bdsm::SubstepGroup<double>::kMaxPasses);
+  CHECK(worst_runs <= bdsm::SubstepGroup<double>::kMaxPasses);
   CHECK(key->newton_failures() == 0);
 }
 
@@ -404,8 +404,8 @@ TEST_CASE("Sub-stepping review: host solves per step at most P_max", "[substep][
 // order the keys were added in: key 1 struck while key 0 is in contact, so in some steps one group
 // has open sub-steps (work 0) while the other is in contact throughout (work > 0).
 TEST_CASE("Sub-stepping review: the audit's least contact work is over every group", "[substep][review]") {
-  const pm::KeyChordSpec xs = chord_spec({100, 96}, {3, 2}, -1);
-  const pm::KeyChordSpec ys = chord_spec({96, 100}, {2, 3}, -1);
+  const bdsm::KeyChordSpec xs = chord_spec({100, 96}, {3, 2}, -1);
+  const bdsm::KeyChordSpec ys = chord_spec({96, 100}, {2, 3}, -1);
   Chord<double> x = make_chord<double>(xs);
   Chord<double> y = make_chord<double>(ys);
   float out = 0.0f;
@@ -451,14 +451,14 @@ struct SolveCap {
 };
 
 template <class T>
-void tally_solves(const pm::KeyChord<T>& chord, SolveCap& s) {
-  constexpr int kMaxPasses = pm::SubstepGroup<T>::kMaxPasses;
+void tally_solves(const bdsm::KeyChord<T>& chord, SolveCap& s) {
+  constexpr int kMaxPasses = bdsm::SubstepGroup<T>::kMaxPasses;
   const int solves = chord.cluster().substep_last_solves();
   int once = 0;
   bool capped = false;
   for (int k = 0; k < chord.spec().keys; ++k) {
     if (chord.spec().key[k].substeps == 0) continue;
-    const pm::SubstepGroup<T>& g = chord.group(k);
+    const bdsm::SubstepGroup<T>& g = chord.group(k);
     s.max_runs = std::max(s.max_runs, g.last_runs());
     if (!g.last_active()) continue;
     once += g.last_runs() == 1 ? 1 : 0;
@@ -479,7 +479,7 @@ SolveCap six_key_throws() {
   const auto u = [&rng]() { return static_cast<double>(rng() >> 8) * 0x1.0p-24; };
   SolveCap s;
   for (int trial = 0; trial < 8; ++trial) {
-    pm::KeyChordSpec cs =
+    bdsm::KeyChordSpec cs =
         chord_spec({108, 107, 105, 102, 100, 97}, {3, 5, 4, 2, 8, 2}, 14, trial % 2 != 0 ? 96000.0 : 48000.0);
     for (int k = 0; k < cs.keys; ++k) cs.key[k].hammer.felt_lambda_s_m = 1.0;
     Chord<T> c = make_chord<T>(cs);
@@ -512,8 +512,8 @@ SolveCap restrikes_and_releases() {
   const auto u = [&rng]() { return static_cast<double>(rng() >> 8) * 0x1.0p-24; };
   SolveCap s;
   for (int trial = 0; trial < 8; ++trial) {
-    pm::KeyChordSpec cs = chord_spec({108, 107, 105, 102, 100, 97, 93, 91}, {3, 5, 4, 2, 8, 2, 0, 0}, 14,
-                                     trial % 2 != 0 ? 96000.0 : 48000.0);
+    bdsm::KeyChordSpec cs = chord_spec({108, 107, 105, 102, 100, 97, 93, 91}, {3, 5, 4, 2, 8, 2, 0, 0}, 14,
+                                       trial % 2 != 0 ? 96000.0 : 48000.0);
     for (int k = 0; k < cs.keys; ++k) cs.key[k].hammer.felt_lambda_s_m = 1.0;
     Chord<T> c = make_chord<T>(cs);
     float y = 0.0f;
@@ -541,7 +541,7 @@ void check_solve_cap(const SolveCap& s) {
                << s.over << " steps over P_max), most runs " << s.max_runs);
   CHECK(s.capped > 0);  // the case the cap decides occurs
   CHECK(s.breaches == 0);
-  CHECK(s.max_runs <= pm::SubstepGroup<float>::kMaxPasses);
+  CHECK(s.max_runs <= bdsm::SubstepGroup<float>::kMaxPasses);
 }
 
 }  // namespace
@@ -568,24 +568,24 @@ namespace {
 // The least per-sub-step contact work F (d1 - d0) - (V(d1) - V(d0)) of a group's last step at the
 // committed motion (its last run superposed onto the committed vhat), as substep_active_commit
 // books it; an idle group's contacts stay open and count 0.
-double group_least_work(const pm::SubstepGroup<double>& g) {
+double group_least_work(const bdsm::SubstepGroup<double>& g) {
   if (!g.last_active()) return 0.0;
-  const pm::Cluster<double>& f = *g.fast();
+  const bdsm::Cluster<double>& f = *g.fast();
   const double tau = 1.0 / f.fs();
   double least = 0.0;
   bool first = true;
   for (int c = 0; c < f.contacts(); ++c) {
-    const pm::SubstepContact& sc = g.run_contact(c);
+    const bdsm::SubstepContact& sc = g.run_contact(c);
     double off0 = 0.0;
     for (int i = 0; i < g.substeps(); ++i) {
       double off1 = 0.0;
       for (int t = 0; t < sc.n_str; ++t) {
-        const pm::SubstepString<double>& st = g.string(sc.str[t]);
-        off1 = pm::fmadd(sc.coeff[t] * (st.vhat - st.vrun), st.Y[sc.port[t]][i + 1], off1);
+        const bdsm::SubstepString<double>& st = g.string(sc.str[t]);
+        off1 = bdsm::fmadd(sc.coeff[t] * (st.vhat - st.vrun), st.Y[sc.port[t]][i + 1], off1);
       }
       const double d0 = sc.d[i] + off0;
       const double d1 = sc.d[i + 1] + off1;
-      pm::ContactLaw::Eval ev;
+      bdsm::ContactLaw::Eval ev;
       if (d0 > 0.0 || d1 > 0.0) ev = f.contact_law(c).eval(d0, d1, tau);
       const double w = (sc.F[i] - ev.fe) * (d1 - d0);
       least = first ? w : std::fmin(least, w);
@@ -608,10 +608,10 @@ struct LeastWork {
 // at the host rate and struck at step 30. Each step's ClusterAudit::contact_actual_dissipated_min
 // against the least recomputed over the host-rate contacts (from their states before and after
 // the step, as apply_phase books them) and every group's sub-steps.
-LeastWork least_work_run(const pm::KeyChordSpec& cs) {
+LeastWork least_work_run(const bdsm::KeyChordSpec& cs) {
   constexpr double kInf = std::numeric_limits<double>::infinity();
   Chord<double> c = make_chord<double>(cs);
-  const pm::Cluster<double>& host = c.chord->cluster();
+  const bdsm::Cluster<double>& host = c.chord->cluster();
   const int unison = cs.keys > 3 ? cs.key[3].unison : 0;
   REQUIRE(host.contacts() == unison);  // the host-rate key's contacts are the host's
   LeastWork r;
@@ -622,16 +622,16 @@ LeastWork least_work_run(const pm::KeyChordSpec& cs) {
     if (n == 20) REQUIRE(c.chord->strike_velocity(2, 90.0));
     if (n == 30 && unison > 0) REQUIRE(c.chord->strike_velocity(3, 110.0));
     if (n == 400) REQUIRE(c.chord->strike_velocity(1, 60.0));
-    double d_prev[pm::KeyChord<double>::kMaxUnison] = {};
+    double d_prev[bdsm::KeyChord<double>::kMaxUnison] = {};
     for (int i = 0; i < unison; ++i) d_prev[i] = host.contact_state(c.chord->contact_id(3, i)).compression;
     c.chord->process<true>(&y, 1);
     double host_least = kInf;
     for (int i = 0; i < unison; ++i) {
       const int id = c.chord->contact_id(3, i);
-      const pm::ContactState s = host.contact_state(id);
+      const bdsm::ContactState s = host.contact_state(id);
       const double d0 = d_prev[i];
       const double d1 = s.compression;
-      const pm::ContactLaw::Eval ev = host.contact_law(id).eval(d0, d1, 1.0 / host.fs());
+      const bdsm::ContactLaw::Eval ev = host.contact_law(id).eval(d0, d1, 1.0 / host.fs());
       host_least = std::fmin(host_least, (s.force - ev.fe) * (d1 - d0));
     }
     double groups = kInf;  // the least over the groups
@@ -640,7 +640,7 @@ LeastWork least_work_run(const pm::KeyChordSpec& cs) {
     bool idle = false;
     double scale = host_least < kInf ? std::fabs(host_least) : 0.0;
     for (int k = 0; k < 3; ++k) {
-      const pm::SubstepGroup<double>& g = c.chord->group(k);
+      const bdsm::SubstepGroup<double>& g = c.chord->group(k);
       const double w = group_least_work(g);
       groups = std::fmin(groups, w);
       scale = std::fmax(scale, std::fabs(w));
@@ -696,20 +696,20 @@ namespace {
 
 template <class T>
 struct Key {
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::StringKey<T>> key;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::StringKey<T>> key;
 };
 
 template <class T>
 Key<T> make_key(int note, double fs, int unison, int substeps, bool added = false) {
-  pm::StringKeySpec s = pm::default_piano_key(note, fs);
+  bdsm::StringKeySpec s = bdsm::default_piano_key(note, fs);
   s.unison = unison;
   s.substeps = substeps;
   s.added_partial = added;
   Key<T> k;
-  k.arena = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(s));
-  k.key = std::make_unique<pm::StringKey<T>>();
-  REQUIRE(k.key->init(*k.arena, s) == pm::Status::ok);
+  k.arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<T>::required_bytes(s));
+  k.key = std::make_unique<bdsm::StringKey<T>>();
+  REQUIRE(k.key->init(*k.arena, s) == bdsm::Status::ok);
   return k;
 }
 
@@ -717,13 +717,13 @@ Key<T> make_key(int note, double fs, int unison, int substeps, bool added = fals
 // plus, per string term, coeff (sum_n w_n q_n + psi u_b), u_b the string's host-rate boundary
 // displacement (the slow record's).
 template <class T>
-double geometric_compression(const pm::StringKey<T>& key, int c) {
-  const pm::SubstepGroup<T>& g = key.cluster().substep_group(0);
-  const pm::SubstepContact& sc = g.run_contact(c);
+double geometric_compression(const bdsm::StringKey<T>& key, int c) {
+  const bdsm::SubstepGroup<T>& g = key.cluster().substep_group(0);
+  const bdsm::SubstepContact& sc = g.run_contact(c);
   double d = key.hammer().port_displacement(0);
   for (int t = 0; t < sc.n_str; ++t) {
-    const pm::SubstepString<T>& st = g.string(sc.str[t]);
-    const pm::CBString<T>& s = key.string(st.fast / 2, st.fast % 2);
+    const bdsm::SubstepString<T>& st = g.string(sc.str[t]);
+    const bdsm::CBString<T>& s = key.string(st.fast / 2, st.fast % 2);
     d += sc.coeff[t] * (s.bank().port_displacement(sc.port[t]) + s.psi(sc.port[t]) * st.slow.u_b);
   }
   return d;
@@ -755,9 +755,9 @@ TEST_CASE("Sub-stepping verification: contact compressions follow the hammer and
       for (int K : {2, 3, 5, 8, -2, -3, -5, -8}) {  // -K: K sub-steps, with the added partial
         for (double fs : {48000.0, 96000.0}) {
           Key<double> k = make_key<double>(note, fs, unison, std::abs(K), K < 0);
-          const pm::Cluster<double>& fc = k.key->contact_cluster();
-          const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
-          double off[pm::StringKeySpec::kMaxUnison] = {};
+          const bdsm::Cluster<double>& fc = k.key->contact_cluster();
+          const bdsm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+          double off[bdsm::StringKeySpec::kMaxUnison] = {};
           bool based = false;
           double scale = 1e-3;
           float y = 0.0f;
@@ -811,7 +811,7 @@ TEST_CASE("Sub-stepping verification: a fallback step is committed once vhat has
   Key<double> k = make_key<double>(96, 48000.0, 1, 4);
   k.key->contact_cluster().set_scalar_iteration_limit(1);
   REQUIRE(k.key->strike_velocity(127.0));
-  const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+  const bdsm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
   float y = 0.0f;
   long failing = 0;
   long early = 0;
@@ -820,10 +820,10 @@ TEST_CASE("Sub-stepping verification: a fallback step is committed once vhat has
     k.key->process(&y, 1);
     if (!(g.last_active() && g.last_failed())) continue;
     ++failing;
-    if (g.last_runs() >= pm::SubstepGroup<double>::kMaxPasses) continue;
+    if (g.last_runs() >= bdsm::SubstepGroup<double>::kMaxPasses) continue;
     ++early;  // committed before P_max runs: only a converged vhat allows it
     for (int s = 0; s < g.strings(); ++s) {
-      const pm::SubstepString<double>& st = g.string(s);
+      const bdsm::SubstepString<double>& st = g.string(s);
       const double scale = std::max(std::fabs(st.vjudged), std::fabs(st.vrun));
       worst_dv = std::max(worst_dv, std::fabs(st.vjudged - st.vrun) / std::max(scale, 1e-300));
     }
@@ -842,7 +842,7 @@ TEST_CASE("Sub-stepping verification: a fallback step is committed once vhat has
 // misses in every solve, on the segment of a sub-stepped key whose passes re-solve the host.
 TEST_CASE("Sub-stepping verification: one Newton failure per step across the passes' host solves",
           "[substep][review][verify]") {
-  pm::KeyChordSpec cs = chord_spec({96, 91}, {4, 0}, 14);
+  bdsm::KeyChordSpec cs = chord_spec({96, 91}, {4, 0}, 14);
   for (int k = 0; k < cs.keys; ++k) cs.key[k].unison = 1;
   Chord<double> c = make_chord<double>(cs);
   c.chord->cluster().set_scalar_iteration_limit(1);
@@ -874,17 +874,17 @@ namespace {
 // part (SubstepContact::rate0, set at the step's start) plus, per string term, w_jump |v - vhat| +
 // c_psi v. d0, f0, vhat and vhat_prev are as they were before the step; call it after the step.
 template <class T>
-bool closable_at_start(const pm::SubstepGroup<T>& g, int c, double T_s, double d0, double f0,
+bool closable_at_start(const bdsm::SubstepGroup<T>& g, int c, double T_s, double d0, double f0,
                        const double* vhat, const double* vhat_prev) {
   if (d0 > 0.0 || f0 != 0.0) return true;
-  const pm::SubstepContact& sc = g.run_contact(c);
+  const bdsm::SubstepContact& sc = g.run_contact(c);
   double rate = sc.rate0;
   for (int t = 0; t < sc.n_str; ++t) {
     const int k = sc.str[t];
-    const double v = pm::fmadd(2.0, vhat[k], -vhat_prev[k]);
-    rate = pm::fmadd(sc.w_jump[t], std::fabs(v - vhat[k]), pm::fmadd(sc.c_psi[t], v, rate));
+    const double v = bdsm::fmadd(2.0, vhat[k], -vhat_prev[k]);
+    rate = bdsm::fmadd(sc.w_jump[t], std::fabs(v - vhat[k]), bdsm::fmadd(sc.c_psi[t], v, rate));
   }
-  return pm::fmadd(T_s * (1.0 + 1e-6), std::fmax(rate, 0.0), d0) >= 0.0;
+  return bdsm::fmadd(T_s * (1.0 + 1e-6), std::fmax(rate, 0.0), d0) >= 0.0;
 }
 
 }  // namespace
@@ -917,20 +917,20 @@ TEST_CASE("Sub-stepping verification: a contact that a host solve's flow closes 
   double balance = 0.0;
   for (const Case& cse : cases) {
     for (double gap : {1e-12, 1e-11, 1e-10}) {
-      pm::KeyChordSpec cs = chord_spec({cse.note_a, cse.note_b}, {cse.k_a, cse.k_b}, 14, cse.fs);
+      bdsm::KeyChordSpec cs = chord_spec({cse.note_a, cse.note_b}, {cse.k_a, cse.k_b}, 14, cse.fs);
       cs.key[0].unison = 1;
       Chord<double> c = make_chord<double>(cs);
-      pm::KeyChord<double>& ch = *c.chord;
-      pm::Cluster<double>& fa = ch.contact_cluster(0);
+      bdsm::KeyChord<double>& ch = *c.chord;
+      bdsm::Cluster<double>& fa = ch.contact_cluster(0);
       const int id = ch.contact_id(0, 0);
       REQUIRE(ch.strike(0, 1e-12));          // A's hammer nearly at rest...
       fa.set_contact_compression(id, -gap);  // ... at the gap
       REQUIRE(ch.strike(1, cse.speed_b));
-      const pm::SubstepGroup<double>& g = ch.group(0);
+      const bdsm::SubstepGroup<double>& g = ch.group(0);
       float y = 0.0f;
       for (int n = 0; n < 60; ++n) {
-        double vhat[pm::SubstepGroup<double>::kMaxStrings];
-        double vhat_prev[pm::SubstepGroup<double>::kMaxStrings];
+        double vhat[bdsm::SubstepGroup<double>::kMaxStrings];
+        double vhat_prev[bdsm::SubstepGroup<double>::kMaxStrings];
         for (int s = 0; s < g.strings(); ++s) {
           vhat[s] = g.string(s).vhat;
           vhat_prev[s] = g.string(s).vhat_prev;
@@ -1017,15 +1017,15 @@ TEST_CASE("Sub-stepping verification: a run that starts the step starts at the e
     for (int unison : {1, 3}) {
       for (int K : {1, 2, 3, 8}) {
         Key<double> k = make_key<double>(note, 48000.0, unison, K);
-        pm::Cluster<double>& fc = k.key->contact_cluster();
-        const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+        bdsm::Cluster<double>& fc = k.key->contact_cluster();
+        const bdsm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
         REQUIRE(k.key->strike_velocity(127.0));
         float y = 0.0f;
         for (int n = 0; n < 1600; ++n) {
           const bool effort = n >= 1200;  // the hammer is long caught: the strings ring
-          double ext[pm::SubstepGroup<double>::kMaxStrings];
+          double ext[bdsm::SubstepGroup<double>::kMaxStrings];
           for (int s = 0; s < g.strings(); ++s)
-            ext[s] = pm::fmadd(2.0, g.string(s).vhat, -g.string(s).vhat_prev);
+            ext[s] = bdsm::fmadd(2.0, g.string(s).vhat, -g.string(s).vhat_prev);
           if (effort) fc.external_string_effort(n % g.strings(), 1, 1e-3);
           k.key->process(&y, 1);
           if (!effort) continue;
@@ -1062,8 +1062,8 @@ void rerun_scenes(bool added, F&& f) {
       for (int unison : {1, 3}) {
         for (double fs : {48000.0, 96000.0}) {
           Key<double> k = make_key<double>(note, fs, unison, K, added);
-          const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
-          const pm::Cluster<double>& fc = k.key->contact_cluster();
+          const bdsm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+          const bdsm::Cluster<double>& fc = k.key->contact_cluster();
           float y = 0.0f;
           for (int n = 0; n < 2400; ++n) {
             if (n == 0 || n == 1200 || n == 1210) REQUIRE(k.key->strike_velocity(n == 1210 ? 40.0 : 127.0));
@@ -1095,12 +1095,12 @@ TEST_CASE("Sub-stepping verification: a rerun starts its contact solves at the p
   long rerun_steps = 0;
   long contacts = 0;
   long iterations = 0;
-  rerun_scenes(false, [&](const pm::StringKey<double>& key, const pm::SubstepGroup<double>& g,
-                          const pm::Cluster<double>& fc, bool) {
+  rerun_scenes(false, [&](const bdsm::StringKey<double>& key, const bdsm::SubstepGroup<double>& g,
+                          const bdsm::Cluster<double>& fc, bool) {
     if (!g.last_active() || g.last_runs() < 2) return;
     ++rerun_steps;
     for (int c = 0; c < key.spec().unison; ++c) {
-      const pm::ContactState& cs = fc.contact_state(key.contact_id(c));
+      const bdsm::ContactState& cs = fc.contact_state(key.contact_id(c));
       if (cs.force <= 0.0) continue;
       ++contacts;
       iterations += cs.iterations;
@@ -1131,20 +1131,20 @@ TEST_CASE("Sub-stepping verification: a contact's committed rate is the committe
   long checked = 0;
   long run_steps = 0;
   double worst = 0.0;
-  rerun_scenes(added, [&](const pm::StringKey<double>& key, const pm::SubstepGroup<double>& g,
-                          const pm::Cluster<double>& fc, bool caught) {
+  rerun_scenes(added, [&](const bdsm::StringKey<double>& key, const bdsm::SubstepGroup<double>& g,
+                          const bdsm::Cluster<double>& fc, bool caught) {
     if (caught) return;
     run_steps += g.last_active() ? 1 : 0;
     for (int c = 0; c < key.spec().unison; ++c) {
-      const pm::SubstepContact& sc = g.run_contact(c);
+      const bdsm::SubstepContact& sc = g.run_contact(c);
       double rate = key.hammer().flow_end(0);  // the hammer's row coefficient is 1
       double scale = std::fabs(rate);
       for (int t = 0; t < sc.n_str; ++t) {
-        const pm::SubstepString<double>& st = g.string(sc.str[t]);
-        const pm::CBString<double>& s = key.string(st.fast / 2, st.fast % 2);
+        const bdsm::SubstepString<double>& st = g.string(sc.str[t]);
+        const bdsm::CBString<double>& s = key.string(st.fast / 2, st.fast % 2);
         const double held = s.psi(sc.port[t]) * st.vhat;
         const double modes = s.bank().flow_end(sc.port[t]);
-        rate = pm::fmadd(sc.coeff[t], held + modes, rate);
+        rate = bdsm::fmadd(sc.coeff[t], held + modes, rate);
         scale += std::fabs(sc.coeff[t]) * (std::fabs(held) + std::fabs(modes));
       }
       ++checked;

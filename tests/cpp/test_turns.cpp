@@ -16,7 +16,7 @@
 // they are, and shows that there is none of that kind. A long run has far too many, so a seed draws them:
 // that finds a mistake that needs a state which only many jobs lead to.
 //
-// Sizes: PM_TURNS_SEEDS seeds a shape and count of participants (20; 4 under a sanitizer).
+// Sizes: BDSM_TURNS_SEEDS seeds a shape and count of participants (20; 4 under a sanitizer).
 
 #include <algorithm>
 #include <array>
@@ -32,9 +32,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "job_check.hpp"
 #include "job_fixture.hpp"
@@ -48,15 +48,15 @@
 
 namespace {
 
-using pm::Status;
-using pmtest::job::Shape;
-using pmtest::job::SynthJob;
-using pmtest::job::Twin;
-using pmtest::turns::EveryOrder;
-using pmtest::turns::Order;
-using pmtest::turns::SeededOrder;
-using pmtest::turns::TurnPool;
-using pmtest::turns::TurnWait;
+using bdsm::Status;
+using bdsmtest::job::Shape;
+using bdsmtest::job::SynthJob;
+using bdsmtest::job::Twin;
+using bdsmtest::turns::EveryOrder;
+using bdsmtest::turns::Order;
+using bdsmtest::turns::SeededOrder;
+using bdsmtest::turns::TurnPool;
+using bdsmtest::turns::TurnWait;
 
 constexpr bool kSanitized =
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -84,11 +84,11 @@ struct Walk {
   std::vector<int> stretches;      ///< whose each stretch was, in the order they ran
   std::array<bool, 3> ended{};     ///< who has walked to the end
   const TurnPool* pool = nullptr;  ///< the pool of the running job, which knows who stays away
-  pm::rt::Progress progress;       ///< the policy's argument, for nothing here
+  bdsm::rt::Progress progress;     ///< the policy's argument, for nothing here
 
   // It writes into a vector (made large enough), which a job function may not.
-  PM_POOLS_ESCAPE_BEGIN
-  static void fn(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+  BDSM_POOLS_ESCAPE_BEGIN
+  static void fn(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
     Walk& w = *static_cast<Walk*>(call.ctx);
     const auto p = static_cast<std::size_t>(call.participant);
     TurnWait turn(call.wait_ctx);
@@ -109,7 +109,7 @@ struct Walk {
     };
     if (p == 0) turn.wait_for({}, all, w.progress);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   /// The walk under `by`'s order: who stayed away, a bit each, and whose the stretches were.
   std::pair<std::uint32_t, std::vector<int>> go(TurnPool& by) {
@@ -118,7 +118,7 @@ struct Walk {
     stretches.reserve(64);
     ended = {};
     REQUIRE(by.begin_block(1, people) == Status::ok);
-    REQUIRE(by.run({&Walk::fn, this, pm::rt::JobKind::step, pm::rt::fp_control_copy()}, people) ==
+    REQUIRE(by.run({&Walk::fn, this, bdsm::rt::JobKind::step, bdsm::rt::fp_control_copy()}, people) ==
             Status::ok);
     by.end_block();
     return {by.absent(), stretches};
@@ -266,7 +266,7 @@ TEST_CASE("turns: a small job in every order, its serial bits", "[turns][protoco
 // however few cores the machine has; and a seed gives the same run again. Method: the largest synthetic job,
 // 24 jobs of every length at drawn caps, each against its twin; each seed twice, with equal traces.
 TEST_CASE("turns: many jobs in drawn orders, their serial bits", "[turns][protocol]") {
-  const int seeds = pmtest::pool::env_int("PM_TURNS_SEEDS", kSanitized ? 4 : 20);
+  const int seeds = bdsmtest::pool::env_int("BDSM_TURNS_SEEDS", kSanitized ? 4 : 20);
   std::uint64_t jobs = 0;
   std::uint64_t worker_units = 0;
   std::uint64_t stragglers = 0;
@@ -324,16 +324,16 @@ TEST_CASE("turns: many jobs in drawn orders, their serial bits", "[turns][protoc
 TEST_CASE("turns: the pool as an executor: misuse, nested runs, the counts' wrap", "[turns][misuse]") {
   for (const unsigned seed : {1U, 2U, 3U}) {
     TurnPool pool(4, std::make_unique<SeededOrder>(seed));
-    pmtest::job::misuse_fuzz<TurnWait>(pool, seed, kSanitized ? 200 : 1000);
+    bdsmtest::job::misuse_fuzz<TurnWait>(pool, seed, kSanitized ? 200 : 1000);
   }
   for (const int p : {1, 3}) {
     TurnPool pool(4, std::make_unique<SeededOrder>(static_cast<std::uint64_t>(p)));
-    pmtest::job::nested_run_check<TurnWait>(pool, p, 5, 60);
-    pmtest::job::wrap_check<TurnWait>(pool, p, 6, 60);
+    bdsmtest::job::nested_run_check<TurnWait>(pool, p, 5, 60);
+    bdsmtest::job::wrap_check<TurnWait>(pool, p, 6, 60);
   }
 }
 
-#if (defined(__unix__) || defined(__APPLE__)) && !defined(PMTEST_POOL_TSAN)
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(BDSMTEST_POOL_TSAN)
 // Claim: a job that nobody can finish ends the program and says where everybody stood, instead of hanging.
 // Method: in a child process, a job whose caller waits for what never comes; the child's status and its
 // report. (Not under ThreadSanitizer, which has no threads in a child of fork.)
@@ -348,13 +348,13 @@ TEST_CASE("turns: a job that nobody can finish is reported", "[turns][stuck]") {
     close(ends[0]);
     SeededOrder order(1);
     TurnPool pool(2, order);
-    const auto fn = [](const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
-      pm::rt::Progress progress;
+    const auto fn = [](const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
+      bdsm::rt::Progress progress;
       TurnWait turn(call.wait_ctx);
       if (call.participant == 0) turn.wait_for({}, [] { return false; }, progress);
     };
     (void)pool.begin_block(1, 2);
-    (void)pool.run({fn, nullptr, pm::rt::JobKind::step, pm::rt::fp_control_copy()}, 2);
+    (void)pool.run({fn, nullptr, bdsm::rt::JobKind::step, bdsm::rt::fp_control_copy()}, 2);
     _exit(0);
   }
   close(ends[1]);

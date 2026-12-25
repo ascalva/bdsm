@@ -35,77 +35,77 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
 #include "test_util.hpp"
 
 namespace {
 
 constexpr double kFs = 48000.0;
-using Cl = pm::Cluster<double>;
+using Cl = bdsm::Cluster<double>;
 
-void configure_damped(pm::CBString<double>& s, const pm::StringPhysics& sp, const pm::DamperKeySpec& dk,
+void configure_damped(bdsm::CBString<double>& s, const bdsm::StringPhysics& sp, const bdsm::DamperKeySpec& dk,
                       double c) {
   const double pos[2] = {0.125, dk.position};
-  REQUIRE(pm::configure_cb_string(s, sp, pos) == pm::Status::ok);
-  REQUIRE(pm::configure_damper(s, sp, 1, dk, c) == pm::Status::ok);
+  REQUIRE(bdsm::configure_cb_string(s, sp, pos) == bdsm::Status::ok);
+  REQUIRE(bdsm::configure_damper(s, sp, 1, dk, c) == bdsm::Status::ok);
 }
 
 /// Two damped strings on a two-row board (one StringLayout, or two arenas), their dashpots at
 /// c0_scale c_full when the cluster is prepared; the commit hook sets target[s].
 struct EngageRig {
-  pm::StringPhysics sp;
-  pm::DamperKeySpec dk;
+  bdsm::StringPhysics sp;
+  bdsm::DamperKeySpec dk;
   double c_full = 0.0;
-  std::unique_ptr<pmtest::OwnedBank<double>> board;
-  std::unique_ptr<pm::HeapArena> sarena;
-  pm::StringLayout<double> layout;
-  pm::CBString<double> str[2];
-  std::unique_ptr<pmtest::OwnedCluster<double>> oc;
+  std::unique_ptr<bdsmtest::OwnedBank<double>> board;
+  std::unique_ptr<bdsm::HeapArena> sarena;
+  bdsm::StringLayout<double> layout;
+  bdsm::CBString<double> str[2];
+  std::unique_ptr<bdsmtest::OwnedCluster<double>> oc;
   double target[2] = {0.0, 0.0};
 
   EngageRig(bool use_layout, double c0_scale) {
-    sp = pm::default_piano_key(52, kFs).strings[0];
+    sp = bdsm::default_piano_key(52, kFs).strings[0];
     sp.max_modes = 32;
-    dk = pm::default_piano_damper(52);
-    c_full = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
-    board = std::make_unique<pmtest::OwnedBank<double>>(6, 2, kFs);
+    dk = bdsm::default_piano_damper(52);
+    c_full = bdsm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
+    board = std::make_unique<bdsmtest::OwnedBank<double>>(6, 2, kFs);
     std::mt19937 rng(3);
     std::uniform_real_distribution<double> u(-1.0, 1.0);
     for (int n = 0; n < board->bank.modes(); ++n) {
-      pm::ModeCoeffs c;
-      REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
-              pm::Status::ok);
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
+              bdsm::Status::ok);
       board->bank.set_mode(n, c);
       for (int p = 0; p < 2; ++p) board->bank.set_weight(p, n, u(rng));
     }
     board->bank.prepare();
-    const int modes = pm::string_mode_count(sp, kFs);
+    const int modes = bdsm::string_mode_count(sp, kFs);
     if (use_layout) {
-      const pm::StringLayout<double>::Capacity lc{2, 2 * modes, 3};
-      sarena = std::make_unique<pm::HeapArena>(pm::StringLayout<double>::required_bytes(lc));
-      REQUIRE(layout.init(*sarena, lc) == pm::Status::ok);
+      const bdsm::StringLayout<double>::Capacity lc{2, 2 * modes, 3};
+      sarena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<double>::required_bytes(lc));
+      REQUIRE(layout.init(*sarena, lc) == bdsm::Status::ok);
     } else {
-      sarena = std::make_unique<pm::HeapArena>(2 * pm::CBString<double>::required_bytes(modes, 2) + 4096);
+      sarena = std::make_unique<bdsm::HeapArena>(2 * bdsm::CBString<double>::required_bytes(modes, 2) + 4096);
     }
-    oc = std::make_unique<pmtest::OwnedCluster<double>>(
+    oc = std::make_unique<bdsmtest::OwnedCluster<double>>(
         Cl::Capacity{.banks = 1, .strings = 2, .host_ports = 2}, kFs);
     REQUIRE(oc->cluster.add_bank(&board->bank) == 0);
     for (int s = 0; s < 2; ++s) {
       if (use_layout)
-        REQUIRE(str[s].init(layout, modes, 2, kFs) == pm::Status::ok);
+        REQUIRE(str[s].init(layout, modes, 2, kFs) == bdsm::Status::ok);
       else
-        REQUIRE(str[s].init(*sarena, modes, 2, kFs) == pm::Status::ok);
+        REQUIRE(str[s].init(*sarena, modes, 2, kFs) == bdsm::Status::ok);
       configure_damped(str[s], sp, dk, c0_scale * c_full);
       target[s] = c0_scale * c_full;
       REQUIRE(oc->cluster.add_string(&str[s], 0, s, s == 0 ? 1.0 : 0.6) == s);
     }
-    REQUIRE(oc->cluster.prepare() == pm::Status::ok);
+    REQUIRE(oc->cluster.prepare() == bdsm::Status::ok);
     REQUIRE(oc->cluster.string_runs() == (use_layout ? 1 : 0));
     oc->cluster.set_string_commit_hook(&EngageRig::commit, this);
     std::mt19937 r2(9);
@@ -114,7 +114,7 @@ struct EngageRig {
       for (int n = 0; n < s.bank().modes(); ++n) s.bank().set_state(n, 5e-6 * u(r2), 0.05 * u(r2));
     oc->cluster.sync_boundaries();
   }
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<EngageRig*>(ctx);
     (void)self->str[s].set_dashpot(self->target[s]);
   }
@@ -125,18 +125,18 @@ struct EngageRig {
 
 TEST_CASE("Dampers review: CBString's own step applies the dashpot (standalone against a Cluster)",
           "[dampers][A3][probe][standalone]") {
-  pm::StringPhysics sp = pm::default_piano_key(48, kFs).strings[0];
+  bdsm::StringPhysics sp = bdsm::default_piano_key(48, kFs).strings[0];
   sp.max_modes = 32;
-  const pm::DamperKeySpec dk = pm::default_piano_damper(48);
-  const double c = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
-  const int modes = pm::string_mode_count(sp, kFs);
-  pmtest::OwnedString<double> a(modes, 2, kFs), b(modes, 2, kFs);
+  const bdsm::DamperKeySpec dk = bdsm::default_piano_damper(48);
+  const double c = bdsm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
+  const int modes = bdsm::string_mode_count(sp, kFs);
+  bdsmtest::OwnedString<double> a(modes, 2, kFs), b(modes, 2, kFs);
   configure_damped(a.str, sp, dk, c);
   configure_damped(b.str, sp, dk, c);
   REQUIRE(a.str.dashpot_engaged());
-  pmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = 1, .ports = 1, .host_ports = 1}, kFs);
+  bdsmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = 1, .ports = 1, .host_ports = 1}, kFs);
   REQUIRE(oc.cluster.add_string(&b.str) == 0);  // unattached: delta = 0, as the standalone step
-  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
   std::mt19937 rng(7);
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int n = 0; n < modes; ++n) {
@@ -155,9 +155,9 @@ TEST_CASE("Dampers review: CBString's own step applies the dashpot (standalone a
     a.str.apply<true>(nullptr, 0.0);
     const double e1 = a.str.energy();
     const double dd =
-        pm::CBString<double>::dashpot_dissipation(a.str.dashpot_state(), 1.0 / kFs, a.str.flow_end(1));
+        bdsm::CBString<double>::dashpot_dissipation(a.str.dashpot_state(), 1.0 / kFs, a.str.flow_end(1));
     diss += dd;
-    const pm::BankStepAudit& au = a.str.bank().last_audit();
+    const bdsm::BankStepAudit& au = a.str.bank().last_audit();
     worst_balance = std::max(worst_balance, std::fabs((e1 - e0) - (au.ext_work - au.dissipated - dd)) /
                                                 std::max({e0, e1, au.gross_work}));
     oc.cluster.external_string_effort(0, 0, e);
@@ -180,14 +180,14 @@ TEST_CASE("Dampers review: a dashpot lifted at prepare() and engaged by the comm
     EngageRig b(lay, 1.0);  // prepared engaged
     for (int s = 0; s < 2; ++s) {
       a.target[s] = a.c_full;
-      REQUIRE(a.cl().stage_string_update(s) == pm::Status::ok);
+      REQUIRE(a.cl().stage_string_update(s) == bdsm::Status::ok);
     }
     double worst_t3 = 0.0, prev_gross = 0.0, diss = 0.0, worst_dv = 0.0, vscale = 0.0;
     for (int n = 0; n < 1000; ++n) {
       const double e0 = a.cl().energy();
       a.cl().step<true>();  // the first step (a tick) commits the engagement
       const double e1 = a.cl().energy();
-      const pm::ClusterAudit& au = a.cl().last_audit();
+      const bdsm::ClusterAudit& au = a.cl().last_audit();
       worst_t3 =
           std::max(worst_t3, std::fabs((e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work)) /
                                  std::max({e0, e1, au.gross_work, prev_gross}));
@@ -216,68 +216,68 @@ TEST_CASE(
     "Dampers review: 40 strings staged, hooks and hooks then values (order_staged's mark-reading branch)",
     "[dampers][A3][probe][staging]") {
   constexpr int S = 40;
-  pm::StringPhysics sp = pm::default_piano_key(55, kFs).strings[0];
+  bdsm::StringPhysics sp = bdsm::default_piano_key(55, kFs).strings[0];
   sp.max_modes = 12;
-  const pm::DamperKeySpec dk = pm::default_piano_damper(55);
-  const double c_full = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
-  pmtest::OwnedBank<double> board(8, 4, kFs);
+  const bdsm::DamperKeySpec dk = bdsm::default_piano_damper(55);
+  const double c_full = bdsm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
+  bdsmtest::OwnedBank<double> board(8, 4, kFs);
   std::mt19937 rng(4);
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int n = 0; n < board.bank.modes(); ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
-            pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
+            bdsm::Status::ok);
     board.bank.set_mode(n, c);
     for (int p = 0; p < 4; ++p) board.bank.set_weight(p, n, u(rng));
   }
   board.bank.prepare();
-  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> str;
-  pmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = S, .host_ports = 4}, kFs);
+  std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> str;
+  bdsmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = S, .host_ports = 4}, kFs);
   REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
   for (int s = 0; s < S; ++s) {
-    str.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 2, kFs));
+    str.push_back(std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_mode_count(sp, kFs), 2, kFs));
     configure_damped(str.back()->str, sp, dk, c_full);
     REQUIRE(oc.cluster.add_string(&str.back()->str, 0, s % 4) == s);
   }
-  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
   struct Ctx {
-    std::vector<std::unique_ptr<pmtest::OwnedString<double>>>* str;
+    std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>>* str;
     int calls[S] = {};
   } ctx{&str};
   oc.cluster.set_string_commit_hook(
-      [](void* p, int s) noexcept PM_NONBLOCKING {
+      [](void* p, int s) noexcept BDSM_NONBLOCKING {
         auto* c = static_cast<Ctx*>(p);
         (void)(*c->str)[static_cast<std::size_t>(s)]->str.set_dashpot(0.0);
         ++c->calls[s];
       },
       &ctx);
-  pmtest::OwnedString<double> lifted(pm::string_mode_count(sp, kFs), 2, kFs);
+  bdsmtest::OwnedString<double> lifted(bdsm::string_mode_count(sp, kFs), 2, kFs);
   configure_damped(lifted.str, sp, dk, 0.0);
   const double z_value = 1.25 * lifted.str.Z();
   // Every string a hook; the odd ones a value after it (the hook-and-value mark). The marks branch
   // must list both kinds: listing only one would leave stale entries of the request-order list.
   for (int s = 0; s < S; ++s) {
-    REQUIRE(oc.cluster.stage_string_update(s) == pm::Status::ok);
-    if (s % 2 == 1) REQUIRE(oc.cluster.set_string_impedance(s, z_value) == pm::Status::ok);
+    REQUIRE(oc.cluster.stage_string_update(s) == bdsm::Status::ok);
+    if (s % 2 == 1) REQUIRE(oc.cluster.set_string_impedance(s, z_value) == bdsm::Status::ok);
   }
   REQUIRE(oc.cluster.staged_strings() == S);
-  REQUIRE(oc.cluster.apply_host_updates() == pm::Status::ok);
+  REQUIRE(oc.cluster.apply_host_updates() == bdsm::Status::ok);
   int bad = 0;
   for (int s = 0; s < S; ++s) {
-    const pm::CBString<double>& x = str[static_cast<std::size_t>(s)]->str;
+    const bdsm::CBString<double>& x = str[static_cast<std::size_t>(s)]->str;
     if (ctx.calls[s] != 1 || x.dashpot() != 0.0 || x.Z() != (s % 2 == 1 ? z_value : lifted.str.Z())) ++bad;
   }
   CHECK(bad == 0);  // each hook ran once; an odd string's value then replaced its Z
   CHECK(oc.cluster.last_host_update().strings == S);
   CHECK(oc.cluster.staged_strings() == 0);
   // Nothing is left marked: staging the strings again lists each of them again.
-  for (int s = 0; s < S; ++s) REQUIRE(oc.cluster.stage_string_update(s) == pm::Status::ok);
+  for (int s = 0; s < S; ++s) REQUIRE(oc.cluster.stage_string_update(s) == bdsm::Status::ok);
   CHECK(oc.cluster.staged_strings() == S);
 }
 
 TEST_CASE("Dampers review: the placeholder damper table at its ends (Q3, B14)",
           "[dampers][A3][probe][table]") {
-  const pm::DamperKeySpec a0 = pm::default_piano_damper(21), f6 = pm::default_piano_damper(89);
+  const bdsm::DamperKeySpec a0 = bdsm::default_piano_damper(21), f6 = bdsm::default_piano_damper(89);
   CHECK(a0.has_damper);
   CHECK(f6.has_damper);
   CHECK(std::fabs(a0.position - 0.12) < 1e-12);
@@ -285,25 +285,25 @@ TEST_CASE("Dampers review: the placeholder damper table at its ends (Q3, B14)",
   CHECK(std::fabs(a0.t60_s - 0.5) < 1e-12);
   CHECK(std::fabs(f6.t60_s - 0.1) < 1e-12);
   for (int note = 21; note <= 108; ++note) {
-    const pm::DamperKeySpec d = pm::default_piano_damper(note);
+    const bdsm::DamperKeySpec d = bdsm::default_piano_damper(note);
     INFO("note " << note);
     CHECK(d.has_damper == (note < 90));  // none from F#6 (MIDI 90-108)
     if (note <= 40) CHECK(d.width_m == 0.060);
     if (note == 41) CHECK(d.width_m == 0.048);
     if (note == 89) CHECK(std::fabs(d.width_m - 0.034) < 1e-15);
     // Every key's felt fits its string, also where the piano has no damper.
-    CHECK(d.width_m < 2.0 * d.position * pm::default_piano_key(note, kFs).strings[0].length_m);
+    CHECK(d.width_m < 2.0 * d.position * bdsm::default_piano_key(note, kFs).strings[0].length_m);
     if (note < 90 && note > 21) {
-      const pm::DamperKeySpec prev = pm::default_piano_damper(note - 1);
+      const bdsm::DamperKeySpec prev = bdsm::default_piano_damper(note - 1);
       CHECK(d.position > prev.position);  // 0.12 L to 0.14 L
       CHECK(d.t60_s < prev.t60_s);        // 0.5 s to 0.1 s
       if (note > 40) CHECK(d.width_m < prev.width_m);
     }
     if (!d.has_damper) continue;
-    const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];
-    const double c = pm::damper_c_for_t60(sp, d.position, d.width_m, d.t60_s);
-    const pm::StringPartial p = pm::string_partial(sp, 1);
-    const double w1 = pm::span_rms_weight(p.wave, p.phase, d.position, 0.5 * d.width_m / sp.length_m);
+    const bdsm::StringPhysics sp = bdsm::default_piano_key(note, kFs).strings[0];
+    const double c = bdsm::damper_c_for_t60(sp, d.position, d.width_m, d.t60_s);
+    const bdsm::StringPartial p = bdsm::string_partial(sp, 1);
+    const double w1 = bdsm::span_rms_weight(p.wave, p.phase, d.position, 0.5 * d.width_m / sp.length_m);
     const double sigma = p.decay_per_s + c * w1 * w1 / (2.0 * p.mass_kg);
     CHECK(std::fabs(sigma * d.t60_s / std::log(1000.0) - 1.0) < 1e-12);
   }
@@ -315,10 +315,10 @@ TEST_CASE("Dampers review: the felt port's psi and G at every damped key", "[dam
   // mean squares of a real felt's length it is what span_rms_signs leaves (test_dampers.cpp, [weights]).
   int above_bound = 0;
   for (int note = 21; note < 90; ++note) {
-    const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];
-    pm::DamperKeySpec dk = pm::default_piano_damper(note);
-    const int N = pm::string_mode_count(sp, kFs);
-    pmtest::OwnedString<double> os(N, 2, kFs);
+    const bdsm::StringPhysics sp = bdsm::default_piano_key(note, kFs).strings[0];
+    bdsm::DamperKeySpec dk = bdsm::default_piano_damper(note);
+    const int N = bdsm::string_mode_count(sp, kFs);
+    bdsmtest::OwnedString<double> os(N, 2, kFs);
     configure_damped(os.str, sp, dk, 1.0);
     const double bound = 2.0 / (std::numbers::pi * N * (1.0 - dk.position));
     INFO("note " << note << ": G_d " << os.str.dashpot_state().G_d << ", bound " << bound);
@@ -326,7 +326,7 @@ TEST_CASE("Dampers review: the felt port's psi and G at every damped key", "[dam
     CHECK(std::fabs(os.str.dashpot_state().G_d) < 0.05);
     above_bound += std::fabs(os.str.dashpot_state().G_d) > bound ? 1 : 0;
     dk.width_m = 0.0;  // a point felt
-    pmtest::OwnedString<double> point(N, 2, kFs);
+    bdsmtest::OwnedString<double> point(N, 2, kFs);
     configure_damped(point.str, sp, dk, 1.0);
     CHECK(std::fabs(point.str.dashpot_state().G_d) < bound);
   }
@@ -335,30 +335,30 @@ TEST_CASE("Dampers review: the felt port's psi and G at every damped key", "[dam
 
 TEST_CASE("Dampers review: a lift between two equal frames is undone at the next tick (DamperDriver)",
           "[dampers][A3][probe][driver]") {
-  pm::StringPhysics sp = pm::default_piano_key(60, kFs).strings[0];
+  bdsm::StringPhysics sp = bdsm::default_piano_key(60, kFs).strings[0];
   sp.max_modes = 16;
-  const pm::DamperKeySpec dk = pm::default_piano_damper(60);
-  const double c_full = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
-  pmtest::OwnedString<double> os(pm::string_mode_count(sp, kFs), 2, kFs);
+  const bdsm::DamperKeySpec dk = bdsm::default_piano_damper(60);
+  const double c_full = bdsm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
+  bdsmtest::OwnedString<double> os(bdsm::string_mode_count(sp, kFs), 2, kFs);
   configure_damped(os.str, sp, dk, c_full);
-  pmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = 1, .host_ports = 1}, kFs);
+  bdsmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = 1, .host_ports = 1}, kFs);
   REQUIRE(oc.cluster.add_string(&os.str) == 0);
-  pm::HeapArena arena(pm::DamperDriver<double>::required_bytes(1, 69));
-  pm::DamperDriver<double> drv;
-  REQUIRE(drv.init(arena, oc.cluster, 1, 69) == pm::Status::ok);
-  REQUIRE(drv.add_string(39, 0, &os.str, c_full) == pm::Status::ok);  // C4's damper
-  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  bdsm::HeapArena arena(bdsm::DamperDriver<double>::required_bytes(1, 69));
+  bdsm::DamperDriver<double> drv;
+  REQUIRE(drv.init(arena, oc.cluster, 1, 69) == bdsm::Status::ok);
+  REQUIRE(drv.add_string(39, 0, &os.str, c_full) == bdsm::Status::ok);  // C4's damper
+  REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
   drv.attach();
-  pm::ControlFrame f;  // every damper engaged, nothing marked changed
+  bdsm::ControlFrame f;  // every damper engaged, nothing marked changed
   f.num_dampers = 69;
   for (int d = 0; d < 69; ++d) f.engagement[d] = 1.0;
   for (int n = 0; n < 96; ++n) {
-    if (n % pm::kControlPeriod == 0) {
+    if (n % bdsm::kControlPeriod == 0) {
       f.time = n;
       drv.on_tick(f);
     }
     if (n == 40) {
-      REQUIRE(drv.lift_now(39) == pm::Status::ok);  // a lift the frames do not show
+      REQUIRE(drv.lift_now(39) == bdsm::Status::ok);  // a lift the frames do not show
       CHECK(os.str.dashpot() == 0.0);
     }
     oc.cluster.step();

@@ -1,20 +1,20 @@
-# Plugin-layer tests (PM_BUILD_PLUGINS with PM_BUILD_TESTS): PM Piano's processor through
+# Plugin-layer tests (BDSM_BUILD_PLUGINS with BDSM_BUILD_TESTS): BDSM Piano's processor through
 # JUCE's AudioProcessor API, with no host. Label "plugin": ctest --preset plugins runs them.
-include(PmDependencies)
-pm_fetch_catch2()
+include(BdsmDependencies)
+bdsm_fetch_catch2()
 include(Catch)
 
 # test_plugin.cpp: parameters, buses, MIDI, state. test_plugin_pool.cpp: the instance's threads (ADR-0003
 # 5.4-5.6; the P6 plan, P6.5). test_plugin_realtime.cpp: what a block may do on each of them, by the
 # per-thread probe (tests/cpp/rt_probe.cpp), whose object holds the binary's only operator new.
 add_executable(test_plugin test_main.cpp test_plugin.cpp test_plugin_pool.cpp test_plugin_realtime.cpp)
-# PmPiano is JUCE's shared-code library: the processor, the engine and the JUCE modules,
+# BdsmPiano is JUCE's shared-code library: the processor, the engine and the JUCE modules,
 # compiled once. It links the modules privately, so the tests add their include root.
 target_include_directories(test_plugin SYSTEM PRIVATE "${JUCE_MODULES_DIR}")
 target_include_directories(test_plugin PRIVATE
   "${PROJECT_SOURCE_DIR}/plugin/piano"
   "${PROJECT_SOURCE_DIR}/tests/cpp")  # the pools' fixtures, the host's stand-ins and the probe
-target_link_libraries(test_plugin PRIVATE PmPiano pm_rt_probe pm_warnings Catch2::Catch2)
+target_link_libraries(test_plugin PRIVATE BdsmPiano bdsm_rt_probe bdsm_warnings Catch2::Catch2)
 if(APPLE)
   # The file's one function must be compiled as JUCE's modules are (the file says why).
   target_sources(test_plugin PRIVATE juce_workgroup_mac.cpp)
@@ -26,12 +26,12 @@ catch_discover_tests(test_plugin DISCOVERY_MODE PRE_TEST TEST_SPEC "~[pool]"
 catch_discover_tests(test_plugin DISCOVERY_MODE PRE_TEST TEST_SPEC "[pool]"
                      PROPERTIES LABELS "plugin" RUN_SERIAL TRUE TIMEOUT 900)
 
-# A validator's run in small: the environment asks PM Piano for a pool and a report, a hidden case plays three
+# A validator's run in small: the environment asks BDSM Piano for a pool and a report, a hidden case plays three
 # spans, and the checker of such runs (scripts/check_pool_report.py) reads what it wrote; its few blocks are full
 # of work, so the worker's joins are asked for all the same (--joins-from 1).
 find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
 add_test(NAME plugin_pool_report
-  COMMAND sh -c "rm -rf \"$1\" && mkdir -p \"$1\" && PM_PIANO_TEST_POOL=offline:2 PM_PIANO_POOL_REPORT=\"$1\" \"$2\" \"[.pool-report]\" && \"$3\" \"$4\" \"$1\" --expect any=offline:2 --joins-from 1"
+  COMMAND sh -c "rm -rf \"$1\" && mkdir -p \"$1\" && BDSM_PIANO_TEST_POOL=offline:2 BDSM_PIANO_POOL_REPORT=\"$1\" \"$2\" \"[.pool-report]\" && \"$3\" \"$4\" \"$1\" --expect any=offline:2 --joins-from 1"
           sh "${CMAKE_CURRENT_BINARY_DIR}/pool-report" "$<TARGET_FILE:test_plugin>"
           "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/check_pool_report.py")
 set_tests_properties(plugin_pool_report PROPERTIES LABELS "plugin" RUN_SERIAL TRUE TIMEOUT 300)
@@ -39,19 +39,19 @@ set_tests_properties(plugin_pool_report PROPERTIES LABELS "plugin" RUN_SERIAL TR
 # The built VST3 as a host sees it (vst3_bus_info.cpp): its sidechain must be a kAux bus.
 # macOS only (the inspector enters the bundle through bundleEntry); sanitized builds build
 # no plugin binaries.
-if(APPLE AND NOT PM_SANITIZE AND TARGET PmPiano_VST3)
+if(APPLE AND NOT BDSM_SANITIZE AND TARGET BdsmPiano_VST3)
   add_executable(vst3_bus_info vst3_bus_info.cpp)
   target_include_directories(vst3_bus_info SYSTEM PRIVATE
     "${JUCE_MODULES_DIR}/juce_audio_processors_headless/format_types/VST3_SDK")
-  target_link_libraries(vst3_bus_info PRIVATE pm_warnings "-framework CoreFoundation")
-  add_dependencies(vst3_bus_info PmPiano_VST3)
+  target_link_libraries(vst3_bus_info PRIVATE bdsm_warnings "-framework CoreFoundation")
+  add_dependencies(vst3_bus_info BdsmPiano_VST3)
   add_test(NAME vst3_sidechain_bus
-    COMMAND vst3_bus_info "$<TARGET_BUNDLE_DIR:PmPiano_VST3>" "$<TARGET_FILE:PmPiano_VST3>")
+    COMMAND vst3_bus_info "$<TARGET_BUNDLE_DIR:BdsmPiano_VST3>" "$<TARGET_FILE:BdsmPiano_VST3>")
   set_tests_properties(vst3_sidechain_bus PROPERTIES LABELS "plugin")
 endif()
 
 # In a RealtimeSanitizer build: the canary must be reported, or the checks are not live.
-if("realtime" IN_LIST PM_SANITIZE)
+if("realtime" IN_LIST BDSM_SANITIZE)
   add_test(NAME rtsan_canary COMMAND test_plugin "[.rtsan-canary]")
   set_tests_properties(rtsan_canary PROPERTIES
     LABELS "plugin"

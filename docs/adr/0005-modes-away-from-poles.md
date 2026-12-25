@@ -91,7 +91,7 @@
   are relative to it unless they start with `artifacts/`.
   - `theory/`: the derivations (`derivation.txt`, sections 1-12) and Python prototypes (`py/`,
     `out/p0_verify.txt` to `out/p7_plan_time.txt`, `INDEX.txt`). The prototypes reproduce the
-    engine's own coefficients through `pmcore` to 3.4·10⁻¹⁶ (`theory/out/p0_verify.txt` 1).
+    engine's own coefficients through `bdsmcore` to 3.4·10⁻¹⁶ (`theory/out/p0_verify.txt` 1).
   - `engine/`: the engine side (`INDEX.txt`, `code_map.txt`, `text_changes.txt`,
     `migration.txt`): a scratch implementation of the static anchor in a `git archive` of fbf823b
     (`export-anchor/`; `out/anchor_core.patch`, `out/anchor_tests.patch`), variants that switch
@@ -156,7 +156,7 @@ Notation: ADR-0001's and ADR-0004's. $T = 1/f_s$. For mode $n$, $x_n = \omega_nT
 $\omega_n^2 = \omega_{dn}^2 + \sigma_n^2$ its undamped frequency, and $k_n = m_n\omega_n^2$ its
 physical stiffness; $x_{dn} = \omega_{dn}T/2 = \pi f_{dn}/f_s$ is the damped frequency's, the
 frequency a mode table stores, which ADR-0004 writes $x_n = \pi f_n/f_s$ and whose sine the pole
-design computes as `sh` (`core/src/mode_design.cpp:42`); at loss factor $\eta$,
+design computes as `sh` (`core/src/resonators/mode_design.cpp:42`); at loss factor $\eta$,
 $x_n = x_{dn}(1 + \eta^2/8)$ to leading order. $\Omega_n$ is the mode's mapped frequency, the one
 the pole design realizes, $\sqrt{\text{stiffness}/\text{mass}}$ of ADR-0001 2.2's prototype,
 $(T\Omega_n/2)^2 = p/(4 - 2s + p)$; in the lossless limit $\Omega_n = (2/T)\tan x_n$. The anchors'
@@ -207,7 +207,7 @@ and Q5's answer"), a question is that ADR's.
     mic-velocity weights (1.4).
 - **The dampers' warping compensation** (your confirmation of 2026-12-06; PROGRESS.md; DESIGN.md
   L213): the damper port's weights times $\sqrt{1 + (T\Omega_n/2)^2}$, $1/\cos x_n$ in the
-  lossless limit (`warp_compensate_port`, `core/include/pm/resonators/string_modes.hpp:155-171`).
+  lossless limit (`warp_compensate_port`, `core/include/bdsm/resonators/string_modes.hpp:155-171`).
 - **Heavily damped modes as ADR-0001 2.3 has them** (your acceptance of ADR-0001 on 2026-12-01, its
   section 10, L1532-1533: "heavily damped modes as in 2.3 (accepted for the board; later tables are
   checked by mobility)"). That settled PROGRESS.md open question 9 (L3156, L2800 at fbf823b; the
@@ -373,7 +373,7 @@ stays Q2's fallback (11).
 | DESIGN.md L71 | The settled decision: anchors per role at plan time, the ports' static correction (exact where the projection does not bind), synthetic elements and heavily damped (overdamped) physical elements built from M6 on | Q1, Q2, Q6 | Applied |
 | DESIGN.md L128 | The discretization's first bullet: the warp in numbers, the two anchors and the ports each serves, the synthetic role's design, the spring, the default role per table kind, tests by mobility | Q1-Q6 | Applied; seven lines since, L128-L134 |
 | DESIGN.md L123 | A static-anchored mode runs with $m'_n$, computed at plan time; the table keeps $m_n$ | Q1 | Applied |
-| DESIGN.md L523 | A `.pmt` table also stores each mode's role, one byte per mode; the arrays stay "float64 arrays", your choice of 2026-12-07 (ADR-0003 13; applied in 160c4df) | Q1 | Applied (L529 since) |
+| DESIGN.md L523 | A `.bdsmt` table also stores each mode's role, one byte per mode; the arrays stay "float64 arrays", your choice of 2026-12-07 (ADR-0003 13; applied in 160c4df) | Q1 | Applied (L529 since) |
 | DESIGN.md's test table | A new row after T21 (L580), the table's last row: ADR-0004's acceptance added no T row, so it takes the next number (T22) unless another accepted ADR numbers a row first | Q7 | Applied as T22 (L587 since) |
 | ADR-0001 header, 2.2 (L161-163), 2.3 (L176-178, L194-198), 3.2 (L287), 3.3 (L337-340), section 10 (L1532-1533), question 10 (L1333-1335) | Appended paragraphs and sentences marked "Amended by ADR-0005" | Q1; Q6 for section 10's note, the header's mention of it and the second 2.3 note's sentences on heavily damped elements | Applied |
 | ADR-0002 5.4 (L831-833) | "for synthetic, non-modal elements only (Q6(c))" gains "and, from M6 on, for heavily damped physical elements with two real poles (amended by ADR-0005 Q6)"; "Board, string and case modes keep pole matching" gains their anchors | Q1, Q2, Q6 | Applied |
@@ -504,7 +504,7 @@ What it keeps:
 
 - **The poles, bit for bit.** $c_q = p/T$ and $\delta = s - p$ (and $c_v$) depend on $s$ and $p$
   only; the mass enters only $y_0 = T(4 - 2s + p)/(4m)$ and the energy's coefficients (ADR-0001
-  2.2). Through `pmcore.design_resonant_mode`, $c_q$ and $\delta$ came out bitwise equal in 1080 of
+  2.2). Through `bdsmcore.design_resonant_mode`, $c_q$ and $\delta$ came out bitwise equal in 1080 of
   1080 designs (`theory/out/p0_verify.txt` 5); in the engine's scratch implementation $c_q$,
   $\delta$, $c_v$ and the discrete polynomial were bit-identical over 964 designs per rate at 44.1,
   48 and 96 kHz (`engine/out/test_mode_anchor.txt` [design]).
@@ -553,7 +553,7 @@ $\sigma T/\tanh\sigma T$ times the continuous mode's, 1 + 2.7·10⁻⁴ at the c
   miss 6.1's 10⁻⁹ from 0.7-0.8 kHz up at 44.1 and 48 kHz; weights divided by $\cos x_{dn}$, as
   ADR-0004 writes them, 1 + 8.0·10⁻³ at the cap, missing the 10⁻⁹ from 44-97 Hz up (30-193 Hz
   over loss factors 0.01-0.03) (`review2/out/s1_single_mode.txt` A,
-  `review3/out/t1_longitudinal_keys.txt` D; the engine's factor from `pmcore` equals the library's
+  `review3/out/t1_longitudinal_keys.txt` D; the engine's factor from `bdsmcore` equals the library's
   exactly). So Q1 amends ADR-0004 4.2 and Q10 to name the code's factor (1.4, 8.5). A weight read
   through an acceleration (a string's coupling to its bridge, ADR-0004 Q9; a mic's acceleration
   term, ADR-0004 Q10) takes $x_{dn}/\sin x_{dn}$, as ADR-0004 words it (ADR-0004 4.2; notation).
@@ -1243,7 +1243,7 @@ At fbf823b (`engine/code_map.txt` 2):
 
 | Place | What it does | What an anchor changes there |
 | --- | --- | --- |
-| `core/src/mode_design.cpp:15-30`, `from_eps_sums` | the pole-matched map: $c_v$, $c_q$, $\delta$, $y_0$, mass, stiffness, damping | the static anchor's mass is set from the same $s$ and $p$ |
+| `core/src/resonators/mode_design.cpp:15-30`, `from_eps_sums` | the pole-matched map: $c_v$, $c_q$, $\delta$, $y_0$, mass, stiffness, damping | the static anchor's mass is set from the same $s$ and $p$ |
 | `mode_design.hpp` / `.cpp`, `design_resonant_mode`, `design_physical_mode`, `design_bilinear_mode` | the designs | an anchored design beside each pole-matched one |
 | `mode_kernels.hpp:78` `free_modes`, `:141` `apply_modes` | the per-sample kernels: they read $q$, $v$, $\delta$, $c_q$, $y_0$ and the weights | nothing: no kernel reads anything new |
 | `modal_bank.hpp:554-567` `energy()`; `cb_string.hpp:175-197` `prepare()` | the only readers of mass and stiffness | nothing: they read the stored values, so the energy and the Schur check follow any anchor |
@@ -1274,7 +1274,7 @@ At fbf823b (`engine/code_map.txt` 2):
   from $p$ and $4 - 2s + p$, $m'$ from $s$ and $p$. No new transcendental per mode at plan time or
   at control rate, so DESIGN.md L465's vectorized sin, cos and exp suffice for Tier B
   (`engine/code_map.txt` 1).
-- **The table stores the role** (one byte per mode, rate-free like everything in a `.pmt` table;
+- **The table stores the role** (one byte per mode, rate-free like everything in a `.bdsmt` table;
   DESIGN.md L523 gains it, 8.5), never the factor, which is computed per rate at plan time and at
   each Tier B change of the mode's frequency (`engine/migration.txt` 1).
 
@@ -1309,7 +1309,7 @@ The two forms are one system (3.2). The mass form, recommended (`engine/code_map
   **Corrected 2026-12-23** (with ADR-0012, approved by the owner that day), in ADR-0004 3.3:
   $(4/T)C$, and modes with a little loss in place of the spring.
   As built the board reports the number refused, the smallest eigenvalue and the worst place's error,
-  each place against its own compliance: what one string feels (`pm::FullBoard::Report`).
+  each place against its own compliance: what one string feels (`bdsm::FullBoard::Report`).
 - **Where it runs.** The core has no eigensolver. Two ways, both without a dependency:
   - in-house at plan time (recommended, and approved with Q2 on 2026-12-07): a symmetric
     tridiagonalization and implicit QL in double, deterministic on a platform. Tables stay
@@ -1402,7 +1402,7 @@ $|w_{in}w_{jn}|$ and $|C_{ij}|$ supersedes 10.1's signed spring term), and from 
 
 ### 6.2 Per bank (closed form, against the continuous model)
 
-`pm::discrete_mobility` over the anchored modes plus the spring, against the continuous mobility of
+`bdsm::discrete_mobility` over the anchored modes plus the spring, against the continuous mobility of
 the same modal model: the kept modes' continuous mobilities plus the ports' residual compliance as
 a continuous spring. That isolates the discretization's error; the truncation's is ADR-0004 Q5's.
 
@@ -1561,7 +1561,7 @@ bores at M9; the FEM tables at M10 (Q2). The code comments that state the rule c
 machinery (8.5).
 
 1. **The machinery, bit-identical (M3, now that this ADR is approved).** The static anchor in the
-   mass form and a per-mode role (default: plain), the `pmcore` bindings, and the tests of section 6
+   mass form and a per-mode role (default: plain), the `bdsmcore` bindings, and the tests of section 6
    that need no spring. The engine study built these in a scratch export: +101/−3 lines (95 of them
    non-blank) in 4 core files and one test file of 7 cases (`engine/out/anchor_core.patch`,
    `engine/out/anchor_tests.patch`), with no kernel, `StringLayout`, `Cluster` or `CBString`
@@ -1608,10 +1608,10 @@ generation and the bank's step). Then every DSP commit of step 1 (the static anc
 `mode_design.hpp`/`.cpp`; the role read in `TwoAxisBridge::init`, `bridge.hpp`, and
 `board_standin.hpp`: +101/−3 lines, 95 non-blank, in the scratch build; then the spring's static
 correction, its projection and the in-house eigensolver) and every activation commit (steps 2-5)
-carries `pm_bench`'s numbers before and after: those cases and `BM_BoardBank` (the step). The run
+carries `bdsm_bench`'s numbers before and after: those cases and `BM_BoardBank` (the step). The run
 time is unchanged by construction and was measured so in the scratch build (the board's step
 0.996-0.998 of today's), and the bank build +0.4-0.5% (5.6): T19's 15% strict gate is not near
-either. The baseline comparison (`scripts/ci_local.sh bench` with `PM_BENCH_STRICT=1`) starts once
+either. The baseline comparison (`scripts/ci_local.sh bench` with `BDSM_BENCH_STRICT=1`) starts once
 the double baseline is committed as `bench/baseline.json`, on a quiet machine before ADR-0003's P1
 (PROGRESS open questions 18 and 23; the double switch's entry, merged as 80610cb, left it for then:
 no `bench/baseline.json` exists at fbf823b or on the merged branch, and the job compares nothing).
@@ -1628,7 +1628,7 @@ before step 4, on ADR-0003 P1's quiet machine with the other plan-time figures
 | 3, ADR-0004 Q9 | 4: `test_cluster` "Craig-Bampton boundary constants are passive and match the residual mass" and "Craig-Bampton coupling G matches the analytic constraint-mode series"; `test_string_key` "a key whose fundamental is not below 0.45 fs is rejected before anything is built" (8 kHz); `test_contact` "T3 on hammer specs at the edge of the envelope" (11.025 kHz) | the first two pin the plain coupling constants; the last two meet 5.5's refusals at 8 and 11.025 kHz | `engine/builds/v-q9.ctest.log` |
 | Stress test, every mode static (not a proposal) | 24, in four groups: Craig-Bampton refusals; the Craig-Bampton constants and causality; the dampers' exact-eigenvalue test; pinned levels (the M2 board, the case bank, one host-update drift check at 1.1·10⁻¹³ against its 10⁻¹³) | shows that the role assignment keeps the migration small | `engine/builds/v-static_all.ctest.log`, `engine/out/variants.txt` |
 
-The Python tests were not run on the variants (each needs its own `pmcore` build). Q9 and Q10
+The Python tests were not run on the variants (each needs its own `bdsmcore` build). Q9 and Q10
 re-baseline the render-based tests when they land (`test_m2_string`, `test_m3_bridge`); T6's
 uncoupled string cannot change (`engine/migration.txt` 2).
 
@@ -1816,7 +1816,7 @@ adds no sentence of its own.
 
 ### 8.5 Elsewhere
 
-- **DESIGN.md L523 (Q1)**, current on the merged branch (since 160c4df): "Mode tables: `.pmt` binary
+- **DESIGN.md L523 (Q1)**, current on the merged branch (since 160c4df): "Mode tables: `.bdsmt` binary
   (magic, version, counts, physical units independent of sample rate; float64 arrays) with a JSON
   sidecar." Add: "Each mode's role (ADR-0005) is stored with its mode, one byte per mode, rate-free;
   the factor it selects is computed per rate at plan time." The role is plan data that changes
@@ -2369,7 +2369,7 @@ evidence in `review/` (`review/INDEX.txt`); corrections to `theory/derivation.tx
 | 15 | minor | Q4's run-time cost was misstated: banks without a spring today gain one | The spring's $H\times H$ products per sample, from ADR-0004 6.9; L128's cavity example worded "where the air ADR adds one" | 1.1, 1.2, 4.6, 5.6, 8.2, Q4 |
 | 16 | minor | The plan-time cost quoted was numpy's, not the engine's | The engine estimate, about 1-2 s per table and rate at 468 rows at 48 kHz, with numpy's as a lower bound and the per-morph-step cost | 1.1, 1.2, 5.4, 5.6, 7.5, Q2 |
 | 17 | minor | The migration left out its dependencies and made ADR-0004 Q9 and Q10 look dependent on this ADR | ADR-0004 Q5's spring and ADR-0004 Q1's ports named as prerequisites; Q9 and Q10 land as approved whatever Q1's answer | 7.1 |
-| 18 | minor | No benchmark plan | `pm_bench` before and after per activation; `bench_board`'s anchored build and the spring's plan-time build; the eigensolver timed before step 4 | 7.1 |
+| 18 | minor | No benchmark plan | `bdsm_bench` before and after per activation; `bench_board`'s anchored build and the spring's plan-time build; the eigensolver timed before step 4 | 7.1 |
 | 19 | minor | Missing amendments: ADR-0004's L223 text, DESIGN.md L523, `warp_compensate_port`'s comment; L221-224 misdescribed | All three added; L221-224 described as ADR-0004's approved text once applied | 1.4, 5.2, 8.5 |
 | 20 | minor | ADR-0003 cited at a superseded commit; 7.4's float wording followed it | Cited at 969ae96; any float target, the embedded build included | Header, 7.3, 7.4 |
 | 21 | minor | 4.5's Craig-Bampton options: an unlabelled idealization and options that contradicted Q3 | The rigid end labelled; the lowest-K option's plain modes and their amplified error stated; Q3 leaves the boundary and any plain modes to the nonlinear-core ADR | 4.5, Q3 |
@@ -2512,7 +2512,7 @@ no figure changed. Nothing new was measured here, and the only numbers added are
 | # | Severity | Finding | Resolution | Where |
 | --- | --- | --- | --- | --- |
 | 1 | minor | The acceptance changed Q6's body: "as the T22 row says (4.7)", where the question as asked says "the T2x row". Section 11's introduction and 12.6 say each question keeps its text as asked, with its answer added (as ADR-0004's do since its check, ADR-0004 13.14), while 12.6 listed "Q6 (its only change)" among the places relabelled | Confirmed: section 11's bodies, compared with 9a63097's without their answers, differ only there. Q6's body reads "the T2x row" again; its answer adds "The T2x row is T22 (6.6)."; 12.6 drops Q6 from the places relabelled and records the relabel and its reversal. The other places relabelled (1.4, 4.7, 6.6, 8.5's unchanged lines, the review records) are no question's text and keep T22. The acceptance's commit message, which names Q6 among them, stays as written | 11 (Q6), 12.6 |
-| 2 | minor | PROGRESS.md's ADR-0004 entry, under "Not amended (no approved text yet)", still said that DESIGN.md L71 and L128 "name the soundboard's high-band elements as the synthetic elements (ADR-0005 proposes new text for both)", though both carry this ADR's text since the acceptance: L128 no longer names them, and L71 names them only "while they remain". ADR-0004's acceptance met the same case in ADR-0003's entry with "(approved since, on 2026-12-07: its entry above)" (6d13036) | Confirmed. The parenthesis now ends "; both amended since, on 2026-12-07, by ADR-0005: its entry above". The bullet's other five lines were cited before this ADR's text moved them (its L529, "300 board and case modes", is the `.pmt` line now); a sentence gives them as they are now: L163, L191, L203, L535 and L660 | PROGRESS.md (ADR-0004's entry) |
+| 2 | minor | PROGRESS.md's ADR-0004 entry, under "Not amended (no approved text yet)", still said that DESIGN.md L71 and L128 "name the soundboard's high-band elements as the synthetic elements (ADR-0005 proposes new text for both)", though both carry this ADR's text since the acceptance: L128 no longer names them, and L71 names them only "while they remain". ADR-0004's acceptance met the same case in ADR-0003's entry with "(approved since, on 2026-12-07: its entry above)" (6d13036) | Confirmed. The parenthesis now ends "; both amended since, on 2026-12-07, by ADR-0005: its entry above". The bullet's other five lines were cited before this ADR's text moved them (its L529, "300 board and case modes", is the `.bdsmt` line now); a sentence gives them as they are now: L163, L191, L203, L535 and L660 | PROGRESS.md (ADR-0004's entry) |
 | 3 | minor | ADR-0004 risk 7's note, "Measured in ADR-0005 4.3.", was a paragraph of its own inside the risk, after a blank line. Under CommonMark a list item holding two blocks separated by a blank line makes the whole list loose, so all 18 risks rendered with paragraph spacing; at ac776bb the list had no blank line inside it. 8.5 only adds the sentence after risk 7 | Confirmed. The note now ends the risk's last paragraph ("... is not examined. Measured in ADR-0005 4.3."), so the list has no blank line inside it again; 8.6 reads "risk 7's note appended to the risk's last sentence" | ADR-0004 risk 7; 8.6 |
 | 4 | minor | ADR-0001's header read "(merged to `main` in PR #1), and amended by ADR-0005: ...", with a comma 8.4's clause does not have and 8.6 did not record. ADR-0003's comma, which 8.6 records, keeps T20's clause unambiguous; this one is not needed | Confirmed. The comma is gone: "(merged to `main` in PR #1) and amended by ADR-0005: 2.2, ...", as 8.4 words the clause | ADR-0001's header |
 | 5 | minor | 5.3 still said "The mass form is recommended", though it is approved: Q1 approved DESIGN.md L123's text, which is the mass form, and 7.1's step 1 builds the static anchor in it. 5.4's parallel wording was updated at acceptance ("recommended, and approved with Q2 on 2026-12-07") | Confirmed. 5.3: "The mass form, recommended (`engine/code_map.txt` 2; `engine/out/cost.txt`), was approved with Q1 on 2026-12-07 (DESIGN.md L123; 7.1, step 1)" | 5.3 |

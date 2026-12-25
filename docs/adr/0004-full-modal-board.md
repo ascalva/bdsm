@@ -204,7 +204,7 @@ question n of section 12; ADR-0003's questions are written "ADR-0003 Qn".
   change while playing is computed offline (the board's tables); what reacts to the player runs
   live, the body's coupling at the bridge included. Performance stays a priority: the reactive
   parts are built to run in real time, and the optimization work goes on alongside the physics,
-  never deferred. A part that does not fit in real time yet renders offline (pmrender) while
+  never deferred. A part that does not fit in real time yet renders offline (bdsmrender) while
   that work continues. Nothing is simplified upfront. **Amended 2026-12-23:** ADR-0012 adds an
   approximation beside it, made for live playing.
 - **Level 1** (your answer of 2026-12-07 to ADR-0003 Q1: "as long as we are not sacrificing
@@ -285,7 +285,7 @@ stand-in, measured in the engine where it could run and by reference computation
   not removed then; it stays in the plugin for live playing (section 12, Q6). DESIGN.md L537's
   1 MB working set becomes a reported number (Q7).
 - **Real time.** With per-string ports the piano does not run in real time on the M2 Pro at
-  48 kHz yet (1.4). It renders offline in pmrender while the optimization work on it goes on,
+  48 kHz yet (1.4). It renders offline in bdsmrender while the optimization work on it goes on,
   not deferred; the coupling at the bridge reacts to the player and is built to run live.
   **Amended 2026-12-23:** ADR-0012 adds the live board, which is meant to run in real time; its
   test 9 decides.
@@ -435,7 +435,7 @@ Section 12 gives the DESIGN.md text, which DESIGN.md took at acceptance (13.13).
   included. Performance stays a priority: the live, reactive parts are built to run in real
   time, and the optimization work (the parallel engine, SIMD, kernels, exact algebraic
   reductions) goes on alongside the physics, never deferred. The accurate model is not
-  simplified to fit; a part that does not fit in real time yet renders offline (pmrender) while
+  simplified to fit; a part that does not fit in real time yet renders offline (bdsmrender) while
   that work continues. What to optimize or leave out is decided once the whole system is built,
   from measurements and listening. 4.6 applies this to the strings' ports. **Amended
   2026-12-23:** ADR-0012 adds an approximation beside it, made for live playing.
@@ -501,7 +501,7 @@ Section 12 gives the DESIGN.md text, which DESIGN.md took at acceptance (13.13).
 ## 3. The modes to 0.45 fs
 
 **Counts on the stand-in as it is** (Kirchhoff plate, ribs smeared; the C++ generator through
-`pmcore.board_standin`; `study/out/modes_summary.json`, reproduced by `check/out/counts.txt`):
+`bdsmcore.board_standin`; `study/out/modes_summary.json`, reproduced by `check/out/counts.txt`):
 
 | Sample rate | Cap 0.45 fs | Modes | $nf_\text{cap}$ | ≤ 1.5 kHz | 1.5-3 | 3-6 | 6-12 | 12-16 | 16-20 | > 20 kHz | Port weights (float, 32 ports) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -752,7 +752,7 @@ Cents, truncated board's error / error left with the static residual:
   coupled statically to that, and the kept coupled modes are subtracted. The same holds with
   Mindlin's basis (1.1-1.25 times the cap).
 - **Corrected 2026-12-23** (the paragraph above; found while the table's generator was built,
-  `tools/pmtools/fem/`; approved under the owner's permission of that day). The static solve is the
+  `tools/bdsmtools/fem/`; approved under the owner's permission of that day). The static solve is the
   one of the table's own basis, not the complete plate's.
   - *Why.* The spring is a difference: what everything gives at rest, less what the kept modes give.
     Both must be of one model. A Ritz basis makes every mode a little too stiff, and the low modes
@@ -1283,7 +1283,7 @@ both on scratch exports of 90f2b07, each with an `INDEX.txt`:
 - **Amended 2026-12-23: the foot has its width** (approved under the owner's permission of that day).
   It goes with the mean of the surface under it, 28 mm wide under the treble bridge and 32 mm under
   the bass bridge, up and down and in the plane alike, and tilts with the surface's mean slope across
-  it (`tools/pmtools/fem/bridged_board.py`; five Gauss points across). So the glue presses evenly over
+  it (`tools/bdsmtools/fem/bridged_board.py`; five Gauss points across). So the glue presses evenly over
   the width, which is the softest foot of that width: a rigid one presses harder at its edges.
   - *Why.* A line has no limit: every shorter wave that the basis lets in adds to its give. On
     Mindlin's plate the give at rest of F#1's place across the strings grows from 274 to 301 and
@@ -1428,7 +1428,7 @@ does not carry. It brackets it:
   membrane, the bridge's free wavenumber).
 - Between the bounds' own tables single partials' $T_{60}$ move 0.44-1.66 times (A's renders
   against B's predictions, geometric-mean deviation ×1.38; `fix2/out/headline_unc.txt`).
-- **Built 2026-12-23: the glue line is computed** (Q8; `tools/pmtools/fem/sheet_functions.py` and
+- **Built 2026-12-23: the glue line is computed** (Q8; `tools/bdsmtools/fem/sheet_functions.py` and
   `bridged_board.py`; evidence in `artifacts/m3/full-board/glue/`).
   - *The model.* The board also stretches and shears in its own plane, as a flat orthotropic sheet:
     the wood's own moduli (Sitka spruce, 11 and 0.8 GPa, shear 0.7 GPa; not the plate's, which stand
@@ -1837,7 +1837,7 @@ second pass is where bandwidth could bind first (6.10). Per key comes nearest: a
 up to about 40 µs with L0 (1.9 periods; an estimate) and 97% of the period with A, and the
 typical scene does not fit (2.3-2.5 periods with L0, 110-148% with the Level-1 forms). Your
 decision settles what follows: the accurate model is not simplified to fit; it renders offline
-(pmrender) while the optimization work on it goes on, now and never deferred, until that work
+(bdsmrender) while the optimization work on it goes on, now and never deferred, until that work
 makes it fit; the coupling at the bridge reacts to the player, so it is built to run live; what
 to leave out is decided once the whole system is built, from measurements and listening. This
 ADR therefore proposes no lighter port model for real time. The cost study suggested 16 segments
@@ -1851,7 +1851,7 @@ of sections 5 and 7. **Amended 2026-12-23:** ADR-0012 has a lighter port model, 
 **Recommendation (Q1, approved 2026-12-07), and when.**
 
 - **Now, in the M3 stand-in.** The physics study's model becomes the stand-in's table generator
-  in `tools/pmtools/fem` (`py/bp_model.py` and `py/coupled.py`, about 770 lines, numpy and scipy
+  in `tools/bdsmtools/fem` (`py/bp_model.py` and `py/coupled.py`, about 770 lines, numpy and scipy
   only, both already dependencies; 1-2 days, an estimate). Its coupled modes, port weights and
   mic weights load through `BoardDescription` at plan time; nothing of it runs per sample. Why
   now: without a bridge the stand-in overstates the landing-point conductance 2-5 times (A) to
@@ -1912,7 +1912,7 @@ ADR-0012 (question 6, accepted 2026-12-23) gives the stand-in's plate seven time
 that this ADR was computed with, at the same weight; the shear of the panel stays. Every count,
 conductance and decay time of sections 1, 3, 4 and 6 that rests on the plate is the old one's, and
 stays as the record of how the questions were decided. What changes, from the generator's own tables
-(`tools/pmtools/fem/`, modes to 21.6 kHz, 4.6's definitions and 4.6's $R$ = 378.9 kg/s throughout;
+(`tools/bdsmtools/fem/`, modes to 21.6 kHz, 4.6's definitions and 4.6's $R$ = 378.9 kg/s throughout;
 `artifacts/m3/full-board/old_plate/`; the first column repeats 4.6's bound A within 0.01; the last is
 4.6's study of the glue line, with modes to 16 kHz):
 
@@ -2378,7 +2378,7 @@ no output path: A's and B's increments include the mics, L0's does not. At today
   values come from A8 (ADR-0003 section 8, under its Q4 as approved); these numbers and
   6.10's are its inputs. DESIGN.md L590's "tested in Live" for M3 keeps its words and is read
   as ADR-0003 9.2's A9 reads it: the plugin goes through A9's Live checklist, and the passages
-  over the period (with per-string ports, every M3 scene) are checked offline, in pmrender and
+  over the period (with per-string ports, every M3 scene) are checked offline, in bdsmrender and
   as Live's offline bounce, which must null against each other, and are reported with their
   shortfall. With per-string ports the piano's reactive parts are built to run live; it plays
   live once the optimization work, which goes on now and is never deferred, brings it under
@@ -2827,7 +2827,7 @@ re-baseline, and each landing only after it passes the accuracy gate (5.3).
     note-to-port map (Q1);
   - the host block at 468 rows: $\delta_0$ by row strips on the row owners, tick updates split by
     rows (section 7);
-  - the stand-in's table generator with the explicit bridge in `tools/pmtools/fem` (Q1), with
+  - the stand-in's table generator with the explicit bridge in `tools/bdsmtools/fem` (Q1), with
     Mindlin modes (Q2) and the membrane (Q8);
   - with Q10, warp-compensated port and mic weights at plan time; with Q9, the strings'
     coupling weights ($M_{qb,n}\,x_n/\sin x_n$ in `configure_cb_string`);
@@ -2955,7 +2955,7 @@ whether the lid uses it is the air ADR's question.
    2026-12-06 the full model renders offline while the optimization work goes on, now and never
    deferred; the reactive parts, the coupling at the bridge included, are built to run live.
    Until that work brings M3's scenes under the period, M3's "tested in Live" (DESIGN.md L590)
-   checks them as Live's offline bounce against pmrender
+   checks them as Live's offline bounce against bdsmrender
    (ADR-0003 9.2's A9), and T19's piano part reports what each scenario misses by (ADR-0003
    section 8, A8). **Amended 2026-12-23:** on this machine they never will, by arithmetic alone
    (ADR-0012 7.3). The live board is meant to; ADR-0012's test 9 decides.
@@ -3090,13 +3090,13 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
 
 1. **The bridge and its ports.**
    - Proposal: in M3 the stand-in carries an explicit bridge, a Timoshenko maple beam glued
-     along the landing curve: the physics study's Rayleigh-Ritz generator in `tools/pmtools/fem`,
+     along the landing curve: the physics study's Rayleigh-Ritz generator in `tools/bdsmtools/fem`,
      offline, whose coupled modes and weights load through `BoardDescription` (4.6). Each string
      couples at its own landing point on both axes: 234 strings, 468 host rows; the horizontal
      port is the cap's own motion along the string's $\hat h$, not ADR-0002 4.2's lever. The port
      count becomes a plan quantity in the core; the port contract does not change. The coupling
      reacts to the player and is built to run live; until it fits in real time the full model
-     renders offline in pmrender while the work of sections 5-7 goes on, never deferred. At M10
+     renders offline in bdsmrender while the work of sections 5-7 goes on, never deferred. At M10
      the FEM board, with the bridge meshed as a body, replaces the generator.
    - What it needs in ADR-0003: $H$ a plan quantity (ADR-0003's notation) and the tick's host
      updates split by rows at large $H$ (its 4.8). ADR-0003's Q12 makes both. If you accept
@@ -3138,7 +3138,7 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      L0 and 12-13 times with A or O, about 6 times at 4 participants with L0 and 3.1-3.6 times
      with A or O. So in M3 every scene with per-string ports is one that ADR-0003 9.2's A9 checks
      offline: L590's "tested in Live" is then the plugin through A9's Live checklist, with those
-     scenes rendered as Live's offline bounce, which must null against pmrender, and reported
+     scenes rendered as Live's offline bounce, which must null against bdsmrender, and reported
      with their shortfall; T19's values come from A8 (ADR-0003 section 8), with these numbers as
      inputs.
    - **Answer (2026-12-07):** approved ("approve adr-0004"). DESIGN.md L221, L222, L223, L515
@@ -3580,7 +3580,7 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
       - *At the mics* those modes keep their level at resonance: their mic weights make up for the
         ports, by $(x_n/\sin x_n)^2$ in all on the velocity and $(x_n/\sin x_n)^3\cos x_n$ on the
         acceleration, without loss. ADR-0005 4.3 had counted their softer sound against this form;
-        with the factor nothing of it is left (`pm/assemblies/full_board.hpp`,
+        with the factor nothing of it is left (`bdsm/assemblies/full_board.hpp`,
         `tests/cpp/test_full_board.cpp`).
     - **Amended 2026-12-23 by ADR-0007:** from M4 on the mics have no weights per mode. The port's factor
       stays.
@@ -3616,7 +3616,7 @@ ab035f8 L590 is L591):
   on the analytic orthotropic board stand-in, the strings coupled at their landing points". Its
   "tested in Live" keeps its words, read as ADR-0003 9.2's A9 reads it: with per-string ports
   every M3 scene is over the period (6.10), so A9 checks them offline, as Live's offline bounce
-  nulling against pmrender, and reports their shortfall (6.5).
+  nulling against bdsmrender, and reports their shortfall (6.5).
 
 **Applied at acceptance (2026-12-07)**, in one commit, on top of the text ADR-0003's
 acceptance had put into DESIGN.md (`milestone/m3` at ab035f8), each target checked there first:
@@ -3962,7 +3962,7 @@ The three documents were reviewed together a third time
 this ADR (2 major, 6 minor), and all are fixed. Nothing new was measured: the fixes re-read the
 physics roadmap's 3.2 and Q2 (its revision 7, now `artifacts/physics-roadmap/physics-roadmap_pre-r4.md`),
 `artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1, `revise/out/cost_main_48000.txt`,
-`core/include/pm/junctions/contact.hpp` at bd14aaf and ADR-0003 at adc4f93;
+`core/include/bdsm/junctions/contact.hpp` at bd14aaf and ADR-0003 at adc4f93;
 `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` derives the rest from the files it names.
 
 | # | Severity | Issue | Fix | Where |
@@ -4183,7 +4183,7 @@ when their steps are built.
 | Part | Files |
 | --- | --- |
 | §1, §3 | `study/py/modes.py`, `study/out/modes_summary.json`, `check/out/counts.txt`; `revise/py/mindlin_rev.py`, `revise/out/mindlin_rev.txt`, `.json`; `check2/py/mcount.py`, `check2/out/mindlin_count_independent.txt`; `revise/py/residual.py`, `revise/out/residual.txt`, `.json`; `check2/py/resid_share.py`, `check2/out/residual_share_2x_basis.txt`, `fix2/out/residual_share_rerun.txt`; `finish/out/derived.txt` (3., 4.); `fix2/py/derive2.py`, `fix2/out/derived2.txt` (1., 2., 5.); `artifacts/physics-roadmap/acoustics/a1_board_air.txt`, `a2_mutual.txt`, `RESEARCH_RESULT.json`; `artifacts/physics-roadmap/fix-r1/f1_wet_fixedpoint.txt` (3.4's wet values, each mode at its own wet frequency); `artifacts/physics-roadmap/fix-r4/i2_string_cap.py`, `.txt` and the strings study's key table it reads (`artifacts/physics-roadmap/strings/scripts/piano_keys.py`: the 22 keys where the 96-mode cap binds, their top kept modes); Wood Handbook FPL-GTR-282, ch. 5 (https://research.fs.usda.gov/download/treesearch/62244.pdf); https://ar5iv.arxiv.org/html/1212.2323, https://ar5iv.arxiv.org/html/1305.3057; `check4/out/derived4.txt` (4.); `fix3/out/discrete_coupling.txt`, `adr0004/out/derived_adr0004.txt` (3.) |
-| 4.1-4.2 | `study/src/fb.cpp` (`admit`), `study/py/admit.py`, `point.py`, `lowband.py`; `study/out/admit/admit_table.txt`, `study/out/point_vs_segment.json`, `study/out/lowband_line_vs_point.json`; `check/out/admit_check.json`, `t60_rerun.txt`; `check3/out/warp_offres.txt`, `string_alone.txt`; the strings' side: `core/include/pm/resonators/cb_string.hpp`, `string_modes.hpp`, `mode_design.hpp` (read at milestone/m3), `fix3/py/dcmodel.py`, `discrete_coupling.py`, `boardloss_all.py`, `string_comp_schur.py`, `fix3/src/mk_sc.cpp`, `build_mk_sc.sh`; `fix3/out/discrete_coupling.txt`, `.json`, `boardloss_all.txt`, `.json`, `string_comp_schur.txt`, `gate.txt`; `adr0004/py/derive_adr0004.py`, `adr0004/out/derived_adr0004.txt` (2.: the board's warping at 44.1, 48 and 96 kHz, from `study/out/admit/admit_summary.json` and `study/out/keys/treble_table_44_96.txt`, `treble_table_48000.txt`); `check4/out/derived4.txt` (1.), `schur_cap.txt`; `core/include/pm/resonators/string_modes.hpp` (`warp_compensate_port`, `max_freq_hz`, `max_modes`) and `core/include/pm/assemblies/bridge.hpp` (`radiate`), read at 0306050 and bd14aaf |
+| 4.1-4.2 | `study/src/fb.cpp` (`admit`), `study/py/admit.py`, `point.py`, `lowband.py`; `study/out/admit/admit_table.txt`, `study/out/point_vs_segment.json`, `study/out/lowband_line_vs_point.json`; `check/out/admit_check.json`, `t60_rerun.txt`; `check3/out/warp_offres.txt`, `string_alone.txt`; the strings' side: `core/include/bdsm/resonators/cb_string.hpp`, `string_modes.hpp`, `mode_design.hpp` (read at milestone/m3), `fix3/py/dcmodel.py`, `discrete_coupling.py`, `boardloss_all.py`, `string_comp_schur.py`, `fix3/src/mk_sc.cpp`, `build_mk_sc.sh`; `fix3/out/discrete_coupling.txt`, `.json`, `boardloss_all.txt`, `.json`, `string_comp_schur.txt`, `gate.txt`; `adr0004/py/derive_adr0004.py`, `adr0004/out/derived_adr0004.txt` (2.: the board's warping at 44.1, 48 and 96 kHz, from `study/out/admit/admit_summary.json` and `study/out/keys/treble_table_44_96.txt`, `treble_table_48000.txt`); `check4/out/derived4.txt` (1.), `schur_cap.txt`; `core/include/bdsm/resonators/string_modes.hpp` (`warp_compensate_port`, `max_freq_hz`, `max_modes`) and `core/include/bdsm/assemblies/bridge.hpp` (`radiate`), read at 0306050 and bd14aaf |
 | 4.3 | `study/src/fb.cpp` (`key`); `revise/py/treble_rev.py`; `revise/out/treble_rev.txt`, `.json`; `check/out/treble_reference.txt`, `horizontal.txt` |
 | 4.4 | `revise/py/fdn_parts.py`, `fdn_first_ms.py`, `nearfield_rev.py`; `revise/src/rev.cpp` (`nftable`); `revise/out/fdn_parts.txt`, `.json`, `fdn_first_ms.txt`, `nearfield_rev.txt`, `.json`, `nftable_48000.txt`; `check/out/mic_fdn_direct_tap.txt`; `fix2/py/fdn_phase.py`, `fix2/out/fdn_phase.txt`, `.json`, `derived2.txt` (10.); `artifacts/physics-roadmap/acoustics/a6_mic_transfer.txt`; the study's WAVs and PNGs |
 | 4.5 | `study/out/audit_t3.txt`; `revise/src/rev.cpp` (`audit`), `revise/src/run_audits.sh`; `revise/out/audit_t3_twins.txt` |
@@ -4195,7 +4195,7 @@ when their steps are built.
 | §12 | the files of §§3-7; for Q6 `fix3/out/gate.txt`, `fit_bias.txt`, `check4/out/bias_bw.txt`, `gate_bw.txt`; for Q9 `fix3/out/boardloss_all.txt`, `gate.txt`, `string_comp_schur.txt`, `check4/out/schur_cap.txt`, `derived4.txt` (3.); for Q5 `check4/out/derived4.txt` (3., 4.); for Q10 `adr0004/out/derived_adr0004.txt` (2.); `check4/FINAL_CHECK.json` for section 13.4; the physics roadmap for the closed item on it (revision 5, `artifacts/physics-roadmap/physics-roadmap_v5.md`: its 4.1, 7, 8.8 and 13, `fix-r4/i1_scenes.txt`; revisions 6 to 13, `physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md`, `physics-roadmap_v8.md`, `physics-roadmap_v9.md`, `physics-roadmap_v10.md`, `physics-roadmap_v11.md`, `physics-roadmap_pre-accept.md` and `physics-roadmap.md`), and its Q2 and Q5(d) for 3.4's and section 3's open items; DESIGN.md L199, L213, L221-L225, L515, L537, L590 and PROGRESS.md (open question 22; the dampers' warping compensation) read at 0306050 and bd14aaf, and DESIGN.md again at ab035f8 (L590 there L591) |
 | §13.7 | ADR-0003 at d53ed75 (2.1, 7.3, 8, 9.2, 1.4 and 15.4); ADR-0002's answer table (Q6) and DESIGN.md L223 at `milestone/m3`; `bridge/cost/out/ticks.txt` (the tick refactor and `factor_host`); the physics roadmap's revision 5 (now `physics-roadmap_v5.md`) |
 | §13.8 | ADR-0003 at 0d77ff0 (2.1, 1.4, Q12 and 15.4); the physics roadmap's revisions 5 to 7 and the files of §§3 and 9 above; `finish/out/derived.txt` (8.); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` (S5) |
-| §13.9 | `artifacts/m3-parallel/JOINT_REVIEW_R3.json`; `artifacts/m3-parallel/joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§1 the strings' top kept modes on every key; §2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `artifacts/physics-roadmap/strings/scripts/piano_keys.py` (the key table); `artifacts/physics-roadmap/physics-roadmap_pre-r4.md` (revision 7: 3.2 and Q2, the wet stand-in's loss); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1; `artifacts/precision/precision-report.md` (1, 2.3, 3 and 5), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt`, `check2/out/board/board_tables.txt`; `bridge/cost/out/memory.txt`, `tables.txt`; `revise/out/cost_main_48000.txt`, `cost_mindlin_*.txt`; `core/include/pm/junctions/contact.hpp` at bd14aaf (`elastic()`); ADR-0003 at adc4f93 (2.1, 3, 7.3) |
+| §13.9 | `artifacts/m3-parallel/JOINT_REVIEW_R3.json`; `artifacts/m3-parallel/joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§1 the strings' top kept modes on every key; §2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `artifacts/physics-roadmap/strings/scripts/piano_keys.py` (the key table); `artifacts/physics-roadmap/physics-roadmap_pre-r4.md` (revision 7: 3.2 and Q2, the wet stand-in's loss); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1; `artifacts/precision/precision-report.md` (1, 2.3, 3 and 5), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt`, `check2/out/board/board_tables.txt`; `bridge/cost/out/memory.txt`, `tables.txt`; `revise/out/cost_main_48000.txt`, `cost_mindlin_*.txt`; `core/include/bdsm/junctions/contact.hpp` at bd14aaf (`elastic()`); ADR-0003 at adc4f93 (2.1, 3, 7.3) |
 | §13.10 | `artifacts/m3-parallel/JOINT_REVIEW_R4.json`; `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double: per string 16.04 MiB on the bare stand-in and 16.45 with bound A's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants by sub-block sizing; `board_runs_stream.txt`, with the string-like stream); `bridge/cost/out/memory.txt` (the host matrix, 1.67 MiB, double in both builds); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` and `physics-roadmap_v10.md` (revision 10; 3.2, 4.1, 7, 8.8, 13, Q2, Q5(d)); ADR-0003 at 84ca03a (6.1, 6.7; its requirement 9) |
 | §13.11 | ADR-0003 2.1 and 7.3 at 999a7db (the gate's references: compensated sums for a change that only re-associates sums); `bridge/cost/out/memory.txt` and `finish/out/derived.txt` 3. ("MB = 2^20 bytes"; the host matrix 1.67 MiB at 468 rows) and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, with the host and the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes); `artifacts/physics-roadmap/physics-roadmap_v11.md` (revision 11) against `physics-roadmap_v10.md` |
 | §13.12 | `artifacts/m3-parallel/simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3 (at 32 rows, 154 and 416 KiB per participant at 4 participants, 3,433 and 9,265 modes); 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); ADR-0003 at 6d17f32; `artifacts/physics-roadmap/physics-roadmap.md` (revision 12, now `physics-roadmap_pre-accept.md`) against `physics-roadmap_v11.md` |

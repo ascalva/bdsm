@@ -33,8 +33,8 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/config.hpp"
-#include "pm/output/safety_limiter.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/output/safety_limiter.hpp"
 
 namespace {
 /// Limit the n samples of one channel in place, by a call that is never inlined.
@@ -44,7 +44,9 @@ namespace {
 /// vectorizing it; and with sources that never change and statistics that nobody reads, it may move work out
 /// of the loop or drop it. This wrapper, the sources handed to DoNotOptimize below and the limiter passed in
 /// by reference prevent all three.
-PM_NOINLINE void limit_block(pm::output::SafetyLimiter& lim, float* x, int n) noexcept { lim.process(x, n); }
+BDSM_NOINLINE void limit_block(bdsm::output::SafetyLimiter& lim, float* x, int n) noexcept {
+  lim.process(x, n);
+}
 }  // namespace
 
 /// One stereo block of the signal range(0) (the table above) through the limiter, per iteration. It leaves
@@ -75,7 +77,7 @@ static void BM_SafetyLimiter(benchmark::State& state) {
       src_r[ui] = static_cast<float>(-sign * std::pow(10.0, level_db(rng) / 20.0));
     }
   }
-  pm::output::SafetyLimiter lim;  // the default knee (-1 dBFS) and ceiling (0 dBFS)
+  bdsm::output::SafetyLimiter lim;  // the default knee (-1 dBFS) and ceiling (0 dBFS)
   std::array<float, kBlock> l{};
   std::array<float, kBlock> r{};
   // From here the compiler knows neither the length nor the sources (limit_block says why).

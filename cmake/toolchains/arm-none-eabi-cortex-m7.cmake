@@ -11,9 +11,9 @@ set(CMAKE_SIZE arm-none-eabi-size CACHE FILEPATH "size tool")
 # Linking a full executable needs startup files; the compiler checks only build a library.
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
-set(PM_M7_FLAGS "-mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard")
-set(CMAKE_CXX_FLAGS_INIT "${PM_M7_FLAGS} -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -fno-threadsafe-statics")
-set(CMAKE_EXE_LINKER_FLAGS_INIT "${PM_M7_FLAGS} --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections")
+set(BDSM_M7_FLAGS "-mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard")
+set(CMAKE_CXX_FLAGS_INIT "${BDSM_M7_FLAGS} -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -fno-threadsafe-statics")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "${BDSM_M7_FLAGS} --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections")
 
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)

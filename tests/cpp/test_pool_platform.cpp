@@ -9,7 +9,7 @@
 //            _exit a child only reads atomics, forks and waits.
 // ENFORCED:  test (these); the cases that create threads or fork are in the tsan label, RUN_SERIAL,
 //            with a TIMEOUT (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
-// SEE:       pools/include/pm/pools/{topology,thread_class,fork_guard}.hpp; ADR-0003 5.5-5.8 and 5.2's
+// SEE:       pools/include/bdsm/pools/{topology,thread_class,fork_guard}.hpp; ADR-0003 5.5-5.8 and 5.2's
 //            P6 note of 2026-12-20 (items (f), (g)).
 //
 // Why these tests. The pools size themselves by the topology, so its rules must give sane counts
@@ -46,10 +46,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/pools/fork_guard.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/topology.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/fork_guard.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/topology.hpp"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -61,21 +61,21 @@
 
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(realtime_sanitizer)
-#define PMTEST_PLATFORM_SANITIZED 1
+#define BDSMTEST_PLATFORM_SANITIZED 1
 #endif
 #endif
-#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(PMTEST_PLATFORM_SANITIZED)
-#define PMTEST_PLATFORM_SANITIZED 1
+#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(BDSMTEST_PLATFORM_SANITIZED)
+#define BDSMTEST_PLATFORM_SANITIZED 1
 #endif
 
 namespace {
 
-using pm::Status;
-using pm::pools::OwnClass;
-using pm::pools::QosRaise;
-using pm::pools::ThreadClass;
-using pm::pools::Topology;
-using pm::pools::WorkerSetup;
+using bdsm::Status;
+using bdsm::pools::OwnClass;
+using bdsm::pools::QosRaise;
+using bdsm::pools::ThreadClass;
+using bdsm::pools::Topology;
+using bdsm::pools::WorkerSetup;
 
 // ===========================================================================================================
 // Helpers
@@ -87,8 +87,8 @@ void check_ordering(const Topology& t) {
   CHECK(t.cluster_cores >= 1);
   CHECK(t.cluster_cores <= t.performance_cores);
   CHECK(t.performance_cores <= t.usable_cpus);
-  CHECK(t.usable_cpus <= pm::pools::kMaxTopologyCount);
-  CHECK(t.levels <= pm::pools::kMaxTopologyCount);
+  CHECK(t.usable_cpus <= bdsm::pools::kMaxTopologyCount);
+  CHECK(t.levels <= bdsm::pools::kMaxTopologyCount);
 }
 
 /// A fake sysctl: the keys it holds, and every key it was asked for.
@@ -103,7 +103,7 @@ struct FakeSysctl {
     return true;
   }
   Topology topology() {
-    return pm::pools::topology_from_keys(
+    return bdsm::pools::topology_from_keys(
         [this](const char* name, long long& value) { return read(name, value); });
   }
 };
@@ -152,8 +152,8 @@ struct WorkerSeen {
 void* record_worker(void* arg) noexcept {
   auto& seen = *static_cast<WorkerSeen*>(arg);
   seen.ran = true;
-  seen.own = pm::pools::read_own_class();
-  seen.in_interactive = pm::pools::own_class_is(ThreadClass::interactive);
+  seen.own = bdsm::pools::read_own_class();
+  seen.in_interactive = bdsm::pools::own_class_is(ThreadClass::interactive);
   sched_param param{};
   int policy = 0;
   if (pthread_getschedparam(pthread_self(), &policy, &param) == 0) {
@@ -176,9 +176,9 @@ void* record_worker(void* arg) noexcept {
 /// Makes one worker with `setup` on the calling thread, lets it record, joins it.
 WorkerSeen make_worker(const WorkerSetup& setup) {
   WorkerSeen seen;
-  pm::pools::ThreadHandle thread{};
-  seen.created = pm::pools::create_thread(setup, &record_worker, &seen, thread);
-  if (seen.created == Status::ok) pm::pools::join_thread(thread);
+  bdsm::pools::ThreadHandle thread{};
+  seen.created = bdsm::pools::create_thread(setup, &record_worker, &seen, thread);
+  if (seen.created == Status::ok) bdsm::pools::join_thread(thread);
   return seen;
 }
 
@@ -238,16 +238,16 @@ struct QosSeen {
 /// Records `s` around one ScopedInteractiveQos on the calling thread.
 void through_scope(QosSeen& s) {
   s.before = own_qos();
-  s.realtime_before = pm::pools::own_time_constraint_set();
-  s.priority_before = pm::pools::read_own_class().priority;
+  s.realtime_before = bdsm::pools::own_time_constraint_set();
+  s.priority_before = bdsm::pools::read_own_class().priority;
   {
-    const pm::pools::ScopedInteractiveQos scope;
+    const bdsm::pools::ScopedInteractiveQos scope;
     s.outcome = scope.outcome();
     s.inside = own_qos();
   }
   s.after = own_qos();
-  s.realtime_after = pm::pools::own_time_constraint_set();
-  s.priority_after = pm::pools::read_own_class().priority;
+  s.realtime_after = bdsm::pools::own_time_constraint_set();
+  s.priority_after = bdsm::pools::read_own_class().priority;
 }
 #endif
 
@@ -256,7 +256,7 @@ void through_scope(QosSeen& s) {
 bool make_self_realtime(int& refusal) {
   refusal = 0;
 #if defined(__APPLE__)
-  return set_own_time_constraint() && pm::pools::own_time_constraint_set();
+  return set_own_time_constraint() && bdsm::pools::own_time_constraint_set();
 #elif defined(__linux__)
   sched_param param{};
   param.sched_priority = 1;
@@ -395,30 +395,30 @@ TEST_CASE("topology: each key's rule and fallback, level 0 by index (a fake sysc
     FakeSysctl huge;
     huge.keys = {{"hw.ncpu", 1LL << 40}, {"hw.nperflevels", 1LL << 40}};
     const Topology c = huge.topology();
-    CHECK(c.usable_cpus == pm::pools::kMaxTopologyCount);
-    CHECK(c.levels == pm::pools::kMaxTopologyCount);
+    CHECK(c.usable_cpus == bdsm::pools::kMaxTopologyCount);
+    CHECK(c.levels == bdsm::pools::kMaxTopologyCount);
     check_ordering(c);
   }
   SECTION("Linux's rule: one level, every count the usable CPUs") {
-    const Topology t = pm::pools::topology_from_cpus(6);
+    const Topology t = bdsm::pools::topology_from_cpus(6);
     CHECK(t.levels == 1);
     CHECK(t.performance_cores == 6);
     CHECK(t.cluster_cores == 6);
     CHECK(t.usable_cpus == 6);
     CHECK_FALSE(t.from_sysctl);
     for (const long long bad : {0LL, -3LL}) {
-      const Topology u = pm::pools::topology_from_cpus(bad);
+      const Topology u = bdsm::pools::topology_from_cpus(bad);
       CHECK(u.usable_cpus == 1);
       check_ordering(u);
     }
-    STATIC_REQUIRE(pm::pools::topology_from_cpus(3).cluster_cores == 3);  // a constant expression
+    STATIC_REQUIRE(bdsm::pools::topology_from_cpus(3).cluster_cores == 3);  // a constant expression
   }
 }
 
 // Claim: read_topology() gives what the system itself answers, by the rules above. Method: the test
 // reads the same sources its own way (sysctlbyname on macOS, sched_getaffinity on Linux) and compares.
 TEST_CASE("topology: read_topology() on this machine, against the system's own answers", "[topology]") {
-  const Topology t = pm::pools::read_topology();
+  const Topology t = bdsm::pools::read_topology();
   INFO("levels " << t.levels << ", performance cores " << t.performance_cores << ", cluster cores "
                  << t.cluster_cores << ", usable CPUs " << t.usable_cpus << ", from sysctl "
                  << t.from_sysctl);
@@ -450,7 +450,7 @@ TEST_CASE("topology: read_topology() on this machine, against the system's own a
   CHECK(t.performance_cores == t.usable_cpus);
   CHECK_FALSE(t.from_sysctl);
 #endif
-  CHECK(pm::pools::usable_cpu_count() == t.usable_cpus);
+  CHECK(bdsm::pools::usable_cpu_count() == t.usable_cpus);
 }
 
 // ===========================================================================================================
@@ -468,8 +468,8 @@ TEST_CASE("thread classes: an interactive worker reads back its class on itself,
   const WorkerSetup setup{};
   SECTION("made from the test's thread") { check_interactive(make_worker(setup), setup); }
   SECTION("with a smaller stack, the smallest accepted") {
-    const WorkerSetup small{ThreadClass::interactive, pm::pools::kMinStackBytes,
-                            pm::pools::kMinStackBytes / 2};
+    const WorkerSetup small{ThreadClass::interactive, bdsm::pools::kMinStackBytes,
+                            bdsm::pools::kMinStackBytes / 2};
     check_interactive(make_worker(small), small);
   }
 #if defined(__APPLE__)
@@ -512,59 +512,59 @@ TEST_CASE("thread classes: a worker made by a real-time thread is interactive, n
 // and leave the handle alone; the error mapping and the page rounding are as documented. Method:
 // each refused setup through both, with a sentinel handle.
 TEST_CASE("thread classes: setups and creations refused as documented", "[thread_class]") {
-  using pm::pools::check_setup;
-  using pm::pools::kMaxStackBytes;
-  using pm::pools::kMinStackBytes;
+  using bdsm::pools::check_setup;
+  using bdsm::pools::kMaxStackBytes;
+  using bdsm::pools::kMinStackBytes;
   CHECK(check_setup(WorkerSetup{}) == Status::ok);
   STATIC_REQUIRE(check_setup(WorkerSetup{}) == Status::ok);  // a constant expression: a pool may check early
   // The real-time class is accepted since P6.2 (its pending period checked instead: below).
-  CHECK(check_setup({ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes,
+  CHECK(check_setup({ThreadClass::realtime, bdsm::pools::kDefaultStackBytes, bdsm::pools::kDefaultTouchBytes,
                      0.0}) == Status::ok);
-  CHECK(check_setup({ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes,
-                     pm::pools::kMaxPeriodS}) == Status::ok);
+  CHECK(check_setup({ThreadClass::realtime, bdsm::pools::kDefaultStackBytes, bdsm::pools::kDefaultTouchBytes,
+                     bdsm::pools::kMaxPeriodS}) == Status::ok);
   const WorkerSetup refused[] = {
-      {ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes, -1e-3},
-      {ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes,
-       pm::pools::kMaxPeriodS * 2.0},
-      {ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes, std::nan("")},
-      {static_cast<ThreadClass>(7), pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes},
+      {ThreadClass::realtime, bdsm::pools::kDefaultStackBytes, bdsm::pools::kDefaultTouchBytes, -1e-3},
+      {ThreadClass::realtime, bdsm::pools::kDefaultStackBytes, bdsm::pools::kDefaultTouchBytes,
+       bdsm::pools::kMaxPeriodS * 2.0},
+      {ThreadClass::realtime, bdsm::pools::kDefaultStackBytes, bdsm::pools::kDefaultTouchBytes, std::nan("")},
+      {static_cast<ThreadClass>(7), bdsm::pools::kDefaultStackBytes, bdsm::pools::kDefaultTouchBytes},
       {ThreadClass::interactive, kMinStackBytes - 1, 0},
       {ThreadClass::interactive, kMaxStackBytes + 1, 0},
       {ThreadClass::interactive, 0, 0},
-      {ThreadClass::interactive, pm::pools::kDefaultStackBytes, pm::pools::kDefaultStackBytes / 2 + 1},
+      {ThreadClass::interactive, bdsm::pools::kDefaultStackBytes, bdsm::pools::kDefaultStackBytes / 2 + 1},
   };
   for (const WorkerSetup& s : refused) {
     CHECK(check_setup(s) == Status::invalid_argument);
     WorkerSeen seen;
-    pm::pools::ThreadHandle sentinel{};
+    bdsm::pools::ThreadHandle sentinel{};
     std::memset(&sentinel, 0x5A, sizeof sentinel);
-    pm::pools::ThreadHandle handle = sentinel;
-    CHECK(pm::pools::create_thread(s, &record_worker, &seen, handle) == Status::invalid_argument);
+    bdsm::pools::ThreadHandle handle = sentinel;
+    CHECK(bdsm::pools::create_thread(s, &record_worker, &seen, handle) == Status::invalid_argument);
     CHECK(std::memcmp(&handle, &sentinel, sizeof handle) == 0);
     CHECK_FALSE(seen.ran);
   }
   CHECK(check_setup({ThreadClass::interactive, kMinStackBytes, kMinStackBytes / 2}) == Status::ok);
   CHECK(check_setup({ThreadClass::interactive, kMaxStackBytes, 0}) == Status::ok);
-  pm::pools::ThreadHandle handle{};
-  CHECK(pm::pools::create_thread(WorkerSetup{}, nullptr, nullptr, handle) == Status::invalid_argument);
+  bdsm::pools::ThreadHandle handle{};
+  CHECK(bdsm::pools::create_thread(WorkerSetup{}, nullptr, nullptr, handle) == Status::invalid_argument);
 
-  CHECK(pm::pools::status_from_pthread(0) == Status::ok);
-  CHECK(pm::pools::status_from_pthread(EAGAIN) == Status::out_of_memory);
-  CHECK(pm::pools::status_from_pthread(ENOMEM) == Status::out_of_memory);
-  CHECK(pm::pools::status_from_pthread(EINVAL) == Status::invalid_argument);
-  CHECK(pm::pools::status_from_pthread(EPERM) == Status::not_ready);
+  CHECK(bdsm::pools::status_from_pthread(0) == Status::ok);
+  CHECK(bdsm::pools::status_from_pthread(EAGAIN) == Status::out_of_memory);
+  CHECK(bdsm::pools::status_from_pthread(ENOMEM) == Status::out_of_memory);
+  CHECK(bdsm::pools::status_from_pthread(EINVAL) == Status::invalid_argument);
+  CHECK(bdsm::pools::status_from_pthread(EPERM) == Status::not_ready);
 
   const long page = sysconf(_SC_PAGESIZE);
   REQUIRE(page > 0);
   const auto p = static_cast<std::size_t>(page);
   for (const std::size_t bytes :
-       {std::size_t{1}, p - 1, p, p + 1, pm::pools::kDefaultStackBytes, kMinStackBytes + 3}) {
-    const std::size_t rounded = pm::pools::stack_size_in_pages(bytes);
+       {std::size_t{1}, p - 1, p, p + 1, bdsm::pools::kDefaultStackBytes, kMinStackBytes + 3}) {
+    const std::size_t rounded = bdsm::pools::stack_size_in_pages(bytes);
     CHECK(rounded % p == 0);
     CHECK(rounded >= bytes);
     CHECK(rounded < bytes + p);
   }
-  CHECK(pm::pools::stack_size_in_pages(pm::pools::kDefaultStackBytes) == pm::pools::kDefaultStackBytes);
+  CHECK(bdsm::pools::stack_size_in_pages(bdsm::pools::kDefaultStackBytes) == bdsm::pools::kDefaultStackBytes);
 }
 
 // Claim: touch_own_stack maps touch_bytes of a worker's stack, so that the worker's later use of its
@@ -601,16 +601,16 @@ TEST_CASE("thread classes: a worker's stack touched at its start", "[thread_clas
     Touch* touch;
     long (*faults)();
   } ctx{&touch, +faults};
-  pm::pools::ThreadHandle thread{};
-  REQUIRE(pm::pools::create_thread(
+  bdsm::pools::ThreadHandle thread{};
+  REQUIRE(bdsm::pools::create_thread(
               WorkerSetup{},
               [](void* arg) noexcept -> void* {
                 auto& c = *static_cast<Ctx*>(arg);
                 c.faults();  // the reader's own first use, outside the counts
                 const long f0 = c.faults();
-                pm::pools::touch_own_stack(pm::pools::kDefaultTouchBytes);
+                bdsm::pools::touch_own_stack(bdsm::pools::kDefaultTouchBytes);
                 const long f1 = c.faults();
-                use_stack(pm::pools::kDefaultTouchBytes - 16 * 1024);  // a page's margin for its frame
+                use_stack(bdsm::pools::kDefaultTouchBytes - 16 * 1024);  // a page's margin for its frame
                 const long f2 = c.faults();
                 c.touch->faults_touch = f1 - f0;
                 c.touch->faults_use = f2 - f1;
@@ -618,10 +618,10 @@ TEST_CASE("thread classes: a worker's stack touched at its start", "[thread_clas
                 return nullptr;
               },
               &ctx, thread) == Status::ok);
-  pm::pools::join_thread(thread);
+  bdsm::pools::join_thread(thread);
   REQUIRE(touch.ran);
   INFO("page faults: the touch " << touch.faults_touch << ", the use after it " << touch.faults_use);
-#if defined(PMTEST_PLATFORM_SANITIZED)
+#if defined(BDSMTEST_PLATFORM_SANITIZED)
   WARN("the touch faulted " << touch.faults_touch << " pages, the use after it " << touch.faults_use
                             << " (sanitized: not checked)");
 #else
@@ -685,12 +685,12 @@ TEST_CASE(
   QosRaise outcome = QosRaise::raised;
   REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
                         [&] {
-                          policy_before = pm::pools::read_own_class().policy;
+                          policy_before = bdsm::pools::read_own_class().policy;
                           {
-                            const pm::pools::ScopedInteractiveQos scope;
+                            const bdsm::pools::ScopedInteractiveQos scope;
                             outcome = scope.outcome();
                           }
-                          policy_after = pm::pools::read_own_class().policy;
+                          policy_after = bdsm::pools::read_own_class().policy;
                         }));
   CHECK(outcome == QosRaise::unsupported);
   CHECK(policy_after == policy_before);
@@ -727,14 +727,14 @@ TEST_CASE("ScopedInteractiveQos: leaves a real-time thread alone", "[thread_clas
 // guard cannot be removed once installed, so this runs first in a process, as ctest runs every case
 // (each in a process of its own); in a process that has installed it already it is skipped.
 TEST_CASE("fork guard: not installed, a fork leaves the epoch as it was", "[fork][tsan]") {
-  if (pm::pools::fork_guard_installed())
+  if (bdsm::pools::fork_guard_installed())
     SKIP("this process installed the guard already (run cases one by one)");
-  const std::uint32_t before = pm::pools::fork_epoch();
+  const std::uint32_t before = bdsm::pools::fork_epoch();
   const pid_t pid = fork();
   REQUIRE(pid >= 0);
-  if (pid == 0) _exit(pm::pools::fork_epoch() == before && !pm::pools::forked_since(before) ? 0 : 1);
+  if (pid == 0) _exit(bdsm::pools::fork_epoch() == before && !bdsm::pools::forked_since(before) ? 0 : 1);
   CHECK(wait_child(pid) == 0);
-  CHECK(pm::pools::fork_epoch() == before);
+  CHECK(bdsm::pools::fork_epoch() == before);
 }
 
 // Claim: with the guard installed (by any number of calls, one handler), a child reads the epoch one
@@ -744,22 +744,22 @@ TEST_CASE("fork guard: not installed, a fork leaves the epoch as it was", "[fork
 // own epoch after.
 TEST_CASE("fork guard: a child of fork() reads the epoch one more, and its parent's is unchanged",
           "[fork][tsan]") {
-  REQUIRE(pm::pools::install_fork_guard() == Status::ok);
-  REQUIRE(pm::pools::install_fork_guard() == Status::ok);  // a second call registers nothing more
-  REQUIRE(pm::pools::fork_guard_installed());
-  const std::uint32_t before = pm::pools::fork_epoch();
+  REQUIRE(bdsm::pools::install_fork_guard() == Status::ok);
+  REQUIRE(bdsm::pools::install_fork_guard() == Status::ok);  // a second call registers nothing more
+  REQUIRE(bdsm::pools::fork_guard_installed());
+  const std::uint32_t before = bdsm::pools::fork_epoch();
   const pid_t pid = fork();
   REQUIRE(pid >= 0);
   if (pid == 0) {
     // The child: only atomic reads, fork, waitpid and _exit (async-signal-safe).
-    if (pm::pools::fork_epoch() != before + 1) _exit(1);
-    if (!pm::pools::forked_since(before)) _exit(2);
+    if (bdsm::pools::fork_epoch() != before + 1) _exit(1);
+    if (!bdsm::pools::forked_since(before)) _exit(2);
     const pid_t grandchild = fork();
     if (grandchild < 0) _exit(3);
-    if (grandchild == 0) _exit(pm::pools::fork_epoch() == before + 2 ? 0 : 4);
+    if (grandchild == 0) _exit(bdsm::pools::fork_epoch() == before + 2 ? 0 : 4);
     int status = 0;
     if (waitpid(grandchild, &status, 0) != grandchild || !WIFEXITED(status)) _exit(5);
-    if (pm::pools::fork_epoch() != before + 1) _exit(6);  // the grandchild's fork left the child's alone
+    if (bdsm::pools::fork_epoch() != before + 1) _exit(6);  // the grandchild's fork left the child's alone
     _exit(WEXITSTATUS(status));
   }
   const int status = wait_child(pid);
@@ -767,6 +767,6 @@ TEST_CASE("fork guard: a child of fork() reads the epoch one more, and its paren
       "the child's code: 0 every check passed; 1 its epoch, 2 forked_since, 3 the grandchild's fork, 4 the "
       "grandchild's epoch, 5 its wait, 6 the child's epoch after it; -1 a signal, -2 past 10 s");
   CHECK(status == 0);
-  CHECK(pm::pools::fork_epoch() == before);
-  CHECK_FALSE(pm::pools::forked_since(before));
+  CHECK(bdsm::pools::fork_epoch() == before);
+  CHECK_FALSE(bdsm::pools::forked_since(before));
 }

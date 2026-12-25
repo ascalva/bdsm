@@ -1,4 +1,4 @@
-// The executor interface and the protocol's words (core/include/pm/rt/{executor,sync}.hpp; ADR-0003
+// The executor interface and the protocol's words (core/include/bdsm/rt/{executor,sync}.hpp; ADR-0003
 // 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2): claim tickets and their limits,
 // try_claim (only over an older ticket), the executors' refusals (BlockGate, SerialExecutor, which
 // runs fn on the caller as participant 0 of 1), and JobSlots' sequence lock:
@@ -17,22 +17,22 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 namespace {
 
-using pm::Status;
-using pm::rt::BlockGate;
-using pm::rt::Job;
-using pm::rt::JobCall;
-using pm::rt::JobKind;
-using pm::rt::JobSlots;
-using pm::rt::PublishedJob;
-using pm::rt::SerialExecutor;
-using pm::rt::Ticket;
-using pm::rt::TicketWord;
+using bdsm::Status;
+using bdsm::rt::BlockGate;
+using bdsm::rt::Job;
+using bdsm::rt::JobCall;
+using bdsm::rt::JobKind;
+using bdsm::rt::JobSlots;
+using bdsm::rt::PublishedJob;
+using bdsm::rt::SerialExecutor;
+using bdsm::rt::Ticket;
+using bdsm::rt::TicketWord;
 
 // What the serial executor's fn saw.
 struct Calls {
@@ -42,7 +42,7 @@ struct Calls {
   Status nested = Status::ok;
 };
 
-void record(const JobCall& call) noexcept PM_NONBLOCKING {
+void record(const JobCall& call) noexcept BDSM_NONBLOCKING {
   auto& c = *static_cast<Calls*>(call.ctx);
   ++c.count;
   c.last = call;
@@ -52,11 +52,11 @@ void record(const JobCall& call) noexcept PM_NONBLOCKING {
   }
 }
 
-void other(const JobCall& /*call*/) noexcept PM_NONBLOCKING {}
+void other(const JobCall& /*call*/) noexcept BDSM_NONBLOCKING {}
 
 // The audio thread's calls through the interface, checked by -Werror=function-effects: every one
 // is nonblocking.
-Status audio_block(pm::rt::Executor& e, const Job& job) noexcept PM_NONBLOCKING {
+Status audio_block(bdsm::rt::Executor& e, const Job& job) noexcept BDSM_NONBLOCKING {
   const int p = e.max_participants();
   const Status b = e.begin_block(7, p);
   if (b != Status::ok) return b;
@@ -88,7 +88,7 @@ bool consistent(const PublishedJob& d) noexcept {
 }  // namespace
 
 TEST_CASE("claim tickets: layout, order and limits", "[executor][tickets]") {
-  using namespace pm::rt;
+  using namespace bdsm::rt;
   STATIC_REQUIRE(kTicketGenerationBits == 44);
   STATIC_REQUIRE(kTicketInstanceBits == 14);
   STATIC_REQUIRE(kTicketKindBits == 6);
@@ -131,13 +131,13 @@ TEST_CASE("claim tickets: layout, order and limits", "[executor][tickets]") {
 }
 
 TEST_CASE("try_claim succeeds only over an older ticket; words fill their granule", "[executor][claims]") {
-  using namespace pm::rt;
-  STATIC_REQUIRE(sizeof(TicketWord) == pm::rt::kSharingGranule);
-  STATIC_REQUIRE(alignof(TicketWord) == pm::rt::kSharingGranule);
-  STATIC_REQUIRE(sizeof(CountWord) == pm::rt::kSharingGranule);
-  STATIC_REQUIRE(alignof(CountWord) == pm::rt::kSharingGranule);
-  STATIC_REQUIRE(alignof(Progress) == pm::rt::kSharingGranule);
-  STATIC_REQUIRE(sizeof(Progress) == 2 * pm::rt::kSharingGranule);
+  using namespace bdsm::rt;
+  STATIC_REQUIRE(sizeof(TicketWord) == bdsm::rt::kSharingGranule);
+  STATIC_REQUIRE(alignof(TicketWord) == bdsm::rt::kSharingGranule);
+  STATIC_REQUIRE(sizeof(CountWord) == bdsm::rt::kSharingGranule);
+  STATIC_REQUIRE(alignof(CountWord) == bdsm::rt::kSharingGranule);
+  STATIC_REQUIRE(alignof(Progress) == bdsm::rt::kSharingGranule);
+  STATIC_REQUIRE(sizeof(Progress) == 2 * bdsm::rt::kSharingGranule);
 
   TicketWord w;
   const Ticket t = make_ticket(3, 2, 1);
@@ -245,14 +245,14 @@ TEST_CASE("SerialExecutor runs fn on the caller and refuses misuse as documented
   }
 
   SECTION("the generation limit: kMaxGeneration is the last job; then refused") {
-    SerialExecutor late(pm::rt::kMaxGeneration - 2);
+    SerialExecutor late(bdsm::rt::kMaxGeneration - 2);
     REQUIRE(late.begin_block(1, 1) == Status::ok);
     CHECK(late.run(job, 1) == Status::ok);
-    CHECK(calls.last.generation == pm::rt::kMaxGeneration - 1);
+    CHECK(calls.last.generation == bdsm::rt::kMaxGeneration - 1);
     CHECK(late.run(job, 1) == Status::ok);
-    CHECK(calls.last.generation == pm::rt::kMaxGeneration);
+    CHECK(calls.last.generation == bdsm::rt::kMaxGeneration);
     CHECK(late.run(job, 1) == Status::not_ready);
-    CHECK(late.generation() == pm::rt::kMaxGeneration);
+    CHECK(late.generation() == bdsm::rt::kMaxGeneration);
     CHECK(calls.count == 2);
   }
 }
@@ -274,13 +274,13 @@ TEST_CASE("JobSlots: publish and read, slots alternating, the generation limit",
     CHECK(call.ctx == job_for(k).ctx);
   }
 
-  JobSlots late(pm::rt::kMaxGeneration - 1);
+  JobSlots late(bdsm::rt::kMaxGeneration - 1);
   CHECK_FALSE(late.read(d));  // nothing published since construction
-  CHECK(late.publish(job_for(1), 1, nullptr) == pm::rt::kMaxGeneration);
+  CHECK(late.publish(job_for(1), 1, nullptr) == bdsm::rt::kMaxGeneration);
   CHECK(late.publish(job_for(2), 1, nullptr) == 0);  // spent: nothing published
-  CHECK(late.generation() == pm::rt::kMaxGeneration);
+  CHECK(late.generation() == bdsm::rt::kMaxGeneration);
   REQUIRE(late.read(d));
-  CHECK(d.generation == pm::rt::kMaxGeneration);
+  CHECK(d.generation == bdsm::rt::kMaxGeneration);
   CHECK(d.ctx == job_for(1).ctx);
 }
 
@@ -348,7 +348,7 @@ TEST_CASE("JobSlots under a publisher at full rate: no torn tuple accepted", "[e
   JobSlots slots;
   std::atomic<bool> done{false};
   std::atomic<int> started{0};
-  struct alignas(pm::rt::kSharingGranule) Tally {
+  struct alignas(bdsm::rt::kSharingGranule) Tally {
     std::uint64_t accepted = 0, rejected = 0, torn = 0, backwards = 0;
   };
   std::array<Tally, kReaders> tally{};

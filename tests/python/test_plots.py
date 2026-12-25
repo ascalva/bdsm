@@ -1,15 +1,15 @@
 # -- Tests / plots: a spectrogram is drawn, and its colors are levels ------------------------------
-# OBJECT:    the tests of pmtools.analysis.plots.save_spectrogram on enough sound to draw, on
+# OBJECT:    the tests of bdsmtools.analysis.plots.save_spectrogram on enough sound to draw, on
 #            silence and on less than one window; its title is test_render.py's.
 # INVARIANT: the levels drawn are absolute ones, as the overview of plots.py defines them.
 # ENFORCED:  by construction (what matplotlib is given to draw is caught on its way).
-# SEE:       tools/pmtools/analysis/plots.py; test_render.py (pmrender --spectrogram).
+# SEE:       tools/bdsmtools/analysis/plots.py; test_render.py (bdsmrender --spectrogram).
 """The spectrogram for listening reviews: the file is written, and a sine reads its level."""
 
 import numpy as np
 import pytest
 
-from pmtools.analysis.plots import save_spectrogram
+from bdsmtools.analysis.plots import save_spectrogram
 
 FS = 48000
 

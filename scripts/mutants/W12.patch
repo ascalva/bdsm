@@ -1,5 +1,5 @@
---- a/pools/workgroups/include/pm/pools/workgroup_ring.hpp
-+++ b/pools/workgroups/include/pm/pools/workgroup_ring.hpp
+--- a/pools/workgroups/include/bdsm/pools/workgroup_ring.hpp
++++ b/pools/workgroups/include/bdsm/pools/workgroup_ring.hpp
 @@ -561,7 +561,7 @@
    [[nodiscard]] bool in_use(int k) const noexcept {
      for (const Worker& w : workers_) {

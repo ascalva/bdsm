@@ -1,4 +1,4 @@
-// -- Tests / Plug-in pool: PM Piano's threads, behind JUCE's processor --------------------------------------
+// -- Tests / Plug-in pool: BDSM Piano's threads, behind JUCE's processor ------------------------------------
 // OBJECT:    what engine_processor.cpp adds around a WorkerPool (worker_pool.hpp): the thread settings, from
 //            the user's file and the environment; the engine's jobs bound to the pool of each prepare; each
 //            block, and each part of a block that a flood of events splits, given to the pool; the timer's
@@ -46,12 +46,12 @@
 #include <os/workgroup.h>
 #endif
 
-#include "pm/engine/engine.hpp"
-#include "pm/engine/stub_piano.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/topology.hpp"
-#include "pm/rt/executor.hpp"
+#include "bdsm/engine/engine.hpp"
+#include "bdsm/engine/stub_piano.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/topology.hpp"
+#include "bdsm/rt/executor.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "host_fixture.hpp"
@@ -67,24 +67,24 @@
 
 namespace {
 
-using pm::plugin::EngineProcessor;
-using pm::plugin::parse_threads;
-using pm::plugin::plan_for;
-using pm::plugin::PoolKind;
-using pm::plugin::PoolPlan;
-using pm::plugin::PoolReport;
-using pm::plugin::ThreadSettings;
-using pm::plugin::test::make_piano;
-using pm::plugin::test::SettingsFile;
-using pm::pools::ThreadClass;
-using pmtest::block_pool::kSlow;
-using pmtest::block_pool::realtime_granted;
-using pmtest::block_pool::TimeBound;
-using pmtest::block_pool::wait_until;
-using pmtest::host::AudioThread;
-using pmtest::host::field;
-using pmtest::host::Folder;
-using pmtest::host::report_lines;
+using bdsm::plugin::EngineProcessor;
+using bdsm::plugin::parse_threads;
+using bdsm::plugin::plan_for;
+using bdsm::plugin::PoolKind;
+using bdsm::plugin::PoolPlan;
+using bdsm::plugin::PoolReport;
+using bdsm::plugin::ThreadSettings;
+using bdsm::plugin::test::make_piano;
+using bdsm::plugin::test::SettingsFile;
+using bdsm::pools::ThreadClass;
+using bdsmtest::block_pool::kSlow;
+using bdsmtest::block_pool::realtime_granted;
+using bdsmtest::block_pool::TimeBound;
+using bdsmtest::block_pool::wait_until;
+using bdsmtest::host::AudioThread;
+using bdsmtest::host::field;
+using bdsmtest::host::Folder;
+using bdsmtest::host::report_lines;
 
 constexpr double kRate = 48000.0;
 /// The bound of a wait for a thread or a timer [s]: a margin, never waited out by a pass, and long enough for
@@ -123,7 +123,7 @@ juce::MidiBuffer midi_of(const Block& b) {
   return midi;
 }
 
-/// A PM Piano with a settings file of the test's own. The test's thread prepares it and is its message
+/// A BDSM Piano with a settings file of the test's own. The test's thread prepares it and is its message
 /// thread; its blocks run on whichever thread calls block(). It keeps them, for same_without_threads().
 class Hosted {
  public:
@@ -201,9 +201,9 @@ class Hosted {
 };
 
 /// A watchdog that prints the instance's report.
-pmtest::Watchdog watch(const char* what, const Hosted& h) {
-  return pmtest::Watchdog(what,
-                          [&h](std::FILE* f) { std::fputs(pm::plugin::json_line(h.report()).c_str(), f); });
+bdsmtest::Watchdog watch(const char* what, const Hosted& h) {
+  return bdsmtest::Watchdog(
+      what, [&h](std::FILE* f) { std::fputs(bdsm::plugin::json_line(h.report()).c_str(), f); });
 }
 
 /// Takes the place of JUCE's logger while it lives, and keeps what it is told.
@@ -256,7 +256,7 @@ class Environment {
 PoolPlan plan_of(const char* threads, bool rendering = false) {
   ThreadSettings s;
   s.threads = *parse_threads(threads);
-  return plan_for(s, pm::pools::read_topology(), rendering);
+  return plan_for(s, bdsm::pools::read_topology(), rendering);
 }
 
 /// The kind of thread a live host's callback runs on, as far as this system gives one.
@@ -290,10 +290,10 @@ bool timers_until(const Hosted& h, What&& what) {
 // entry nobody reads and a file that is no settings file; the test mode is announced in the log; and the
 // plug-in never writes the file. Method: a file of the test's own, rewritten between prepares, as JUCE writes
 // it and as the README tells a user to.
-TEST_CASE("PM Piano's threads: the user's file, and the environment before it", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: the user's file, and the environment before it", "[plugin][pool]") {
   Log log;
   Hosted h;
-  pmtest::Watchdog wd = watch("the settings", h);
+  bdsmtest::Watchdog wd = watch("the settings", h);
   h.prepare();
   CHECK(h.report().plan == plan_of("auto"));
   CHECK_FALSE(h.settings.file().existsAsFile());  // read, not made
@@ -312,8 +312,8 @@ TEST_CASE("PM Piano's threads: the user's file, and the environment before it", 
   (void)h.proc->watch_threads();
   CHECK(log.take().find("TEST MODE offline:3") != std::string::npos);
   {
-    const Environment threads("PM_PIANO_THREADS", "2");
-    const Environment no_mode("PM_PIANO_TEST_POOL", "off");
+    const Environment threads("BDSM_PIANO_THREADS", "2");
+    const Environment no_mode("BDSM_PIANO_TEST_POOL", "off");
     h.prepare();
     CHECK(h.report().plan == plan_of("2"));
   }
@@ -325,7 +325,7 @@ TEST_CASE("PM Piano's threads: the user's file, and the environment before it", 
   };
   (void)log.take();
   CHECK(by_hand("<PROPERTIES><VALUE name=\"threads\" val=\"off\"/></PROPERTIES>") ==
-        "PM Piano: threads: 1\n");
+        "BDSM Piano: threads: 1\n");
   CHECK(h.report().plan == plan_of("off"));
   CHECK(by_hand("<PROPERTIES><VALUE name=\"Threads\" val=\"off\"/></PROPERTIES>").empty());  // any case
   CHECK(h.report().plan == plan_of("off"));
@@ -356,7 +356,7 @@ TEST_CASE("PM Piano's threads: the user's file, and the environment before it", 
 // at a second look; a text that is no setting counts as at a prepare. A choice in the environment stays. The
 // samples are the same throughout. Method: a render to a file, whose pool every caller may use and no rule
 // lowers; a look at the file half a second after each change, and once JUCE's own timer.
-TEST_CASE("PM Piano's threads: a setting read while it plays", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: a setting read while it plays", "[plugin][pool]") {
   const int most = plan_of("8", true).participants;
   if (most < 2) SKIP("too few performance cores for two threads");
   const int high = std::min(3, most);  // two settings, one thread apart, and their texts
@@ -367,7 +367,7 @@ TEST_CASE("PM Piano's threads: a setting read while it plays", "[plugin][pool]")
   Log log;
   Hosted h;
   h.proc->setNonRealtime(true);
-  pmtest::Watchdog wd = watch("a setting read live", h);
+  bdsmtest::Watchdog wd = watch("a setting read live", h);
   // A look, once the last one is long enough ago, and a block; the participants allowed then.
   const auto look = [&] {
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -406,7 +406,7 @@ TEST_CASE("PM Piano's threads: a setting read while it plays", "[plugin][pool]")
   CHECK(look() == low);
   CHECK((h.report().full == 1 && h.report().blocks == 2));  // that block had one thread fewer
   CHECK(log.take() ==
-        "PM Piano: threads: " + std::to_string(low) + " from now on, as the settings have changed\n");
+        "BDSM Piano: threads: " + std::to_string(low) + " from now on, as the settings have changed\n");
   CHECK((h.report().workers == high - 1 && h.report().prepares == 4));
   live("off");
   CHECK(look() == 1);
@@ -418,7 +418,7 @@ TEST_CASE("PM Piano's threads: a setting read while it plays", "[plugin][pool]")
         (most > high));
   file(entry("threads", low_text) + entry("test_pool", "offline:2") + entry("nobody", "reads this"));
   CHECK(look() == low);
-  CHECK(h.report().test == pm::plugin::TestPool::Mode::none);
+  CHECK(h.report().test == bdsm::plugin::TestPool::Mode::none);
 
   // Files that are no settings, whole or half written.
   (void)log.take();
@@ -463,7 +463,7 @@ TEST_CASE("PM Piano's threads: a setting read while it plays", "[plugin][pool]")
   // The environment wins; and JUCE's timer looks by itself, about twice a second.
   live(high_text);
   {
-    const Environment threads("PM_PIANO_THREADS", low_text);
+    const Environment threads("BDSM_PIANO_THREADS", low_text);
     h.prepare();
     const std::uint64_t changes = h.report().changes;
     live(low == 1 ? high_text : "off");
@@ -472,7 +472,7 @@ TEST_CASE("PM Piano's threads: a setting read while it plays", "[plugin][pool]")
   }
   live(high_text);
   {
-    const Environment read("PM_PIANO_THREADS_READ", "start");
+    const Environment read("BDSM_PIANO_THREADS_READ", "start");
     h.prepare();
     live(low_text);
     CHECK(look() == high);
@@ -493,23 +493,23 @@ TEST_CASE("PM Piano's threads: a setting read while it plays", "[plugin][pool]")
 
 // Claim: a plug-in that names no prefix for its environment reads none. Method: the variable that an empty
 // prefix would give.
-TEST_CASE("PM Piano's threads: no prefix, no environment", "[plugin][pool]") {
-  static constexpr pm::plugin::PluginInfo kInfo{.state_schema = "x/1", .scene = "x"};
+TEST_CASE("BDSM Piano's threads: no prefix, no environment", "[plugin][pool]") {
+  static constexpr bdsm::plugin::PluginInfo kInfo{.state_schema = "x/1", .scene = "x"};
   const Environment threads("_THREADS", "off");
   const SettingsFile none;
-  pm::plugin::Processor<pm::engine::StubPiano> p(kInfo);
+  bdsm::plugin::Processor<bdsm::engine::StubPiano> p(kInfo);
   p.set_settings_file(none.file());
   p.prepareToPlay(kRate, 128);
   CHECK(p.thread_report().plan == plan_of("auto"));
 }
 
 // Claim: the user's file is where engine_processor.hpp says it is. Method: the path the options give.
-TEST_CASE("PM Piano's threads: where the settings file is", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: where the settings file is", "[plugin][pool]") {
   const juce::File file = EngineProcessor::settings_options().getDefaultFile();
 #if defined(__APPLE__)
-  CHECK(file == juce::File("~/Library/Application Support/PM Engine/PM Piano.settings"));
+  CHECK(file == juce::File("~/Library/Application Support/BDSM/BDSM Piano.settings"));
 #else
-  CHECK(file == juce::File("~/.config/PM Engine/PM Piano.settings"));
+  CHECK(file == juce::File("~/.config/BDSM/BDSM Piano.settings"));
 #endif
 }
 
@@ -522,7 +522,7 @@ TEST_CASE("PM Piano's threads: where the settings file is", "[plugin][pool]") {
 // count the workers were let in: to every block of a render, and to some of a live host's (whose safety rules
 // may keep them out for a while on a loaded machine). Method: 36 blocks of twelve lengths, after one that
 // shows the timer's watch who calls.
-TEST_CASE("PM Piano's threads: the same samples at every setting", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: the same samples at every setting", "[plugin][pool]") {
   constexpr std::array<int, 12> kLengths{1, 2, 31, 32, 33, 64, 127, 128, 500, 512, 1000, 4096};
   for (const bool rendering : {false, true}) {
     AudioThread host(rendering ? ThreadClass::interactive : live_class());
@@ -531,7 +531,7 @@ TEST_CASE("PM Piano's threads: the same samples at every setting", "[plugin][poo
       Hosted h;
       h.settings.write(threads);
       h.proc->setNonRealtime(rendering);
-      pmtest::Watchdog wd = watch("every setting", h);
+      bdsmtest::Watchdog wd = watch("every setting", h);
       h.prepare();
       const PoolPlan plan = h.report().plan;
       CHECK(plan == plan_of(threads, rendering));
@@ -557,19 +557,19 @@ TEST_CASE("PM Piano's threads: the same samples at every setting", "[plugin][poo
 // of the pool's, with all its threads, and with the stamps that the workers' interval needs (macOS: none was
 // missing in the blocks its driver joined); the samples are those of the same parts without threads. Method:
 // blocks with three queues full of events, each after one with a single event, in the test mode.
-TEST_CASE("PM Piano's threads: each part of a flooded block has them", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: each part of a flooded block has them", "[plugin][pool]") {
   for (const char* mode : {"offline:2", "realtime:2"}) {
     if (std::strcmp(mode, "realtime:2") == 0 && !realtime_granted()) continue;
     INFO(mode);
     Hosted h;
     h.settings.write("", mode);
-    pmtest::Watchdog wd = watch("a flood", h);
+    bdsmtest::Watchdog wd = watch("a flood", h);
     h.prepare();
     const bool driven = h.report().groups.driver > 0;  // the interval's driver: wait for it to have come
     const TimeBound on(kBoundS);
     for (int i = 0; i < 10 || (driven && h.report().groups.started == 0 && on.left()); ++i) {
       h.block(512, 1);
-      h.block(512, 3 * pm::engine::Engine::kMaxEventsPerBlock);
+      h.block(512, 3 * bdsm::engine::Engine::kMaxEventsPerBlock);
     }
     const PoolReport r = h.report();
     CHECK(r.blocks == 2 * r.host_blocks);  // one part and three
@@ -583,10 +583,10 @@ TEST_CASE("PM Piano's threads: each part of a flooded block has them", "[plugin]
 
 // Claim: a prepare that the engine refuses leaves the instance without threads, and silent; the next one is
 // like any other. Method: a sample rate of 0.
-TEST_CASE("PM Piano's threads: a refused prepare leaves none", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: a refused prepare leaves none", "[plugin][pool]") {
   Hosted h;
   h.settings.write("", "offline:2");
-  pmtest::Watchdog wd = watch("a refused prepare", h);
+  bdsmtest::Watchdog wd = watch("a refused prepare", h);
   h.proc->prepareToPlay(0.0, 512);
   CHECK((h.report().workers == 0 && h.report().serial && h.report().refused));
   h.block();
@@ -601,7 +601,7 @@ namespace {
 
 /// An engine without a sound, that may refuse its pool and that says how many reports were written when it
 /// went.
-class QuietEngine final : public pm::engine::Engine {
+class QuietEngine final : public bdsm::engine::Engine {
  public:
   static inline bool refuse = false;       ///< bind_executor fails
   static inline std::string reports;       ///< the report folder; empty: nobody asks
@@ -610,32 +610,32 @@ class QuietEngine final : public pm::engine::Engine {
   ~QuietEngine() {
     if (!reports.empty()) lines_at_end = report_lines(reports).size();
   }
-  template <pm::rt::WaitPolicy Wait>
-  pm::Status bind_executor(pm::rt::Executor& /*pool*/) noexcept {
-    return refuse ? pm::Status::not_ready : pm::Status::ok;
+  template <bdsm::rt::WaitPolicy Wait>
+  bdsm::Status bind_executor(bdsm::rt::Executor& /*pool*/) noexcept {
+    return refuse ? bdsm::Status::not_ready : bdsm::Status::ok;
   }
 
  private:
-  pm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override { return pm::Status::ok; }
-  void on_reset() noexcept PM_NONBLOCKING override {}
-  void on_midi(const pm::engine::MidiMessage& /*m*/) noexcept PM_NONBLOCKING override {}
-  void on_param(int /*index*/, float /*value*/) noexcept PM_NONBLOCKING override {}
+  bdsm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override { return bdsm::Status::ok; }
+  void on_reset() noexcept BDSM_NONBLOCKING override {}
+  void on_midi(const bdsm::engine::MidiMessage& /*m*/) noexcept BDSM_NONBLOCKING override {}
+  void on_param(int /*index*/, float /*value*/) noexcept BDSM_NONBLOCKING override {}
   void render(const float* /*in_l*/, const float* /*in_r*/, float* l, float* r,
-              int n) noexcept PM_NONBLOCKING override {
+              int n) noexcept BDSM_NONBLOCKING override {
     std::fill(l, l + n, 0.0F);
     std::fill(r, r + n, 0.0F);
   }
 };
-constexpr pm::plugin::PluginInfo kQuiet{.state_schema = "x/1", .scene = "x"};  ///< its plug-in
+constexpr bdsm::plugin::PluginInfo kQuiet{.state_schema = "x/1", .scene = "x"};  ///< its plug-in
 
 }  // namespace
 
 // Claim: an engine that refuses the pool it was prepared for gets none, and the report says so. Method: an
 // engine that refuses.
-TEST_CASE("PM Piano's threads: an engine that refuses its pool", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: an engine that refuses its pool", "[plugin][pool]") {
   SettingsFile settings;
   settings.write("", "offline:2");
-  pm::plugin::Processor<QuietEngine> p(kQuiet);
+  bdsm::plugin::Processor<QuietEngine> p(kQuiet);
   p.set_settings_file(settings.file());
   QuietEngine::refuse = true;
   p.prepareToPlay(kRate, 128);
@@ -655,11 +655,11 @@ TEST_CASE("PM Piano's threads: an engine that refuses its pool", "[plugin][pool]
 // given the real-time pool first, whose workers stay out of its blocks, and from the next prepare on the
 // offline one, with workers in every block; so it goes on, prepare after prepare. And a host that calls every
 // block from another thread is served too. Method: both hosts, against the reports.
-TEST_CASE("PM Piano's threads: a host on one ordinary thread, and one on many", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: a host on one ordinary thread, and one on many", "[plugin][pool]") {
   if (plan_of("2").pool == PoolKind::none) SKIP("too few performance cores for a pool");
   Hosted h;
   h.settings.write("2");
-  pmtest::Watchdog wd = watch("one ordinary thread", h);
+  bdsmtest::Watchdog wd = watch("one ordinary thread", h);
   for (int round = 0; round < 4; ++round) {
     INFO("round " << round);
     h.prepare();
@@ -682,11 +682,11 @@ TEST_CASE("PM Piano's threads: a host on one ordinary thread, and one on many", 
 // Claim: after a prepare the timer watches for a caller, by itself, on the message thread; it finds a live
 // host's class, and the workers get it and join its blocks; after the release no timer runs. Method: JUCE's
 // pending timers run by hand, as this test has no message loop.
-TEST_CASE("PM Piano's threads: the timer finds the caller", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: the timer finds the caller", "[plugin][pool]") {
   Hosted h;
   h.settings.write("2");
   AudioThread host(live_class());
-  pmtest::Watchdog wd = watch("the timer", h);
+  bdsmtest::Watchdog wd = watch("the timer", h);
   const auto pump = [&] {
     juce::Timer::callPendingTimersSynchronously();
     return h.report().caller_seen;
@@ -714,11 +714,11 @@ TEST_CASE("PM Piano's threads: the timer finds the caller", "[plugin][pool]") {
 // Claim: the timer runs 50 times a second from a prepare until a watch has seen a caller, and twice a second
 // after; a prepare on a real-time thread leaves it as it was; a release stops it, and no watch starts it
 // again. Method: its period after each.
-TEST_CASE("PM Piano's threads: the timer's rates", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: the timer's rates", "[plugin][pool]") {
   Hosted h;
   h.settings.write("2");
   AudioThread host(live_class());
-  pmtest::Watchdog wd = watch("the timer's rates", h);
+  bdsmtest::Watchdog wd = watch("the timer's rates", h);
   CHECK(h.proc->watch_period_ms() == 0);
   h.prepare();
   CHECK(h.proc->watch_period_ms() == 20);
@@ -743,13 +743,13 @@ TEST_CASE("PM Piano's threads: the timer's rates", "[plugin][pool]") {
 
 // Claim: the timer goes on watching once it has seen a caller: a host whose blocks then come from another
 // kind of thread is noticed. Method: a real-time caller, then an ordinary one, and JUCE's timers.
-TEST_CASE("PM Piano's threads: the timer goes on watching", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: the timer goes on watching", "[plugin][pool]") {
   if (!live_pool("2")) SKIP("no real-time pool on this machine");
   Hosted h;
   h.settings.write("2");
   AudioThread live(ThreadClass::realtime);
   AudioThread other(ThreadClass::interactive);
-  pmtest::Watchdog wd = watch("another caller", h);
+  bdsmtest::Watchdog wd = watch("another caller", h);
   h.prepare();
   live.run([&] { h.block(); });
   CHECK(timers_until(h, [](const PoolReport& r) { return r.ready == 1; }));
@@ -759,12 +759,12 @@ TEST_CASE("PM Piano's threads: the timer goes on watching", "[plugin][pool]") {
 
 // Claim: the preference reaches each block as it was meant: under "auto" silence wakes nobody, although the
 // workers are ready. (test_worker_pool.cpp has the rest.) Method: blocks without a note, on the matched pool.
-TEST_CASE("PM Piano's threads: under auto silence wakes nobody", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: under auto silence wakes nobody", "[plugin][pool]") {
   if (!live_pool("auto")) SKIP("no real-time pool on this machine");
   Hosted h;
   h.settings.write("auto");
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("silence", h);
+  bdsmtest::Watchdog wd = watch("silence", h);
   h.prepare();
   host.run([&] { h.block(128, 0); });
   CHECK(h.proc->watch_threads());
@@ -777,12 +777,12 @@ TEST_CASE("PM Piano's threads: under auto silence wakes nobody", "[plugin][pool]
 
 // Claim: a host that turns to rendering without a prepare, as JUCE's VST3 wrapper may at any block, has one
 // participant from the next block on. Method: a live host, its word changed between two blocks.
-TEST_CASE("PM Piano's threads: a host that turns to rendering", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: a host that turns to rendering", "[plugin][pool]") {
   if (!live_pool("2")) SKIP("no real-time pool on this machine");
   Hosted h;
   h.settings.write("2");
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("a host that turns", h);
+  bdsmtest::Watchdog wd = watch("a host that turns", h);
   h.prepare();
   host.run([&] { h.block(); });
   CHECK(h.proc->watch_threads());
@@ -798,13 +798,13 @@ TEST_CASE("PM Piano's threads: a host that turns to rendering", "[plugin][pool]"
 // Claim: a prepare on the host's real-time thread, as JUCE's AU wrapper may make one from its reset, gives
 // the instance no threads and stops none; its blocks have the right samples; and the next prepare on an
 // ordinary thread gives it threads again. Method: a live host whose audio thread prepares.
-TEST_CASE("PM Piano's threads: a prepare on the audio thread", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: a prepare on the audio thread", "[plugin][pool]") {
   if (!realtime_granted()) SKIP("the system gives this process no real-time class");
   if (plan_of("2").pool == PoolKind::none) SKIP("too few performance cores for a pool");
   Hosted h;
   h.settings.write("2");
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("a prepare on the audio thread", h);
+  bdsmtest::Watchdog wd = watch("a prepare on the audio thread", h);
   h.prepare();
   host.run([&] { h.block(); });
   CHECK(h.proc->watch_threads());
@@ -840,13 +840,13 @@ bool in_a_workgroup(os_workgroup_t another) {
 // thread that joins through it is inside until it leaves, and a slot that was cleared holds none. (No report
 // can show this, since JUCE does not say whether a join worked.) Method: two real workgroups, and a thread
 // that tries the second while it should be in the first.
-TEST_CASE("PM Piano's threads: JUCE's workgroups through the ring's calls", "[plugin][pool]") {
-  using Traits = pm::plugin::JuceGroupTraits;
-  os_workgroup_interval_t a = AudioWorkIntervalCreate("PM test a", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
-  os_workgroup_interval_t b = AudioWorkIntervalCreate("PM test b", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+TEST_CASE("BDSM Piano's threads: JUCE's workgroups through the ring's calls", "[plugin][pool]") {
+  using Traits = bdsm::plugin::JuceGroupTraits;
+  os_workgroup_interval_t a = AudioWorkIntervalCreate("BDSM test a", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+  os_workgroup_interval_t b = AudioWorkIntervalCreate("BDSM test b", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
   REQUIRE((a != nullptr && b != nullptr));
-  const juce::AudioWorkgroup first = pm::plugin::test::juce_workgroup(a);
-  const juce::AudioWorkgroup second = pm::plugin::test::juce_workgroup(b);
+  const juce::AudioWorkgroup first = bdsm::plugin::test::juce_workgroup(a);
+  const juce::AudioWorkgroup second = bdsm::plugin::test::juce_workgroup(b);
   CHECK((Traits::null(juce::AudioWorkgroup{}) && !Traits::null(first)));
   Traits::Stored slot;
   Traits::store(slot, first);
@@ -872,11 +872,11 @@ TEST_CASE("PM Piano's threads: JUCE's workgroups through the ring's calls", "[pl
 // it and come back when the host takes it away; the instance holds its own reference, so the host's may go
 // while the workers are inside. Method: a real workgroup, wrapped as JUCE's device and AU code wrap one,
 // delivered on the audio thread; the test mode, whose workers are real time whoever calls.
-TEST_CASE("PM Piano's threads: they follow the host's workgroup", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: they follow the host's workgroup", "[plugin][pool]") {
   Hosted h;
   h.settings.write("", "realtime:3");
   AudioThread host(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("the host's workgroup", h);
+  bdsmtest::Watchdog wd = watch("the host's workgroup", h);
   h.prepare();
   host.run([&] { h.blocks(5); });
   // A worker moves at a block it wakes for, and on a busy machine it may sleep through several: so a block at
@@ -885,17 +885,18 @@ TEST_CASE("PM Piano's threads: they follow the host's workgroup", "[plugin][pool
     const bool there = wait_until(
         [&] {
           host.run([&] { h.block(); });
-          const pm::plugin::WorkgroupReport g = h.report().groups;
+          const bdsm::plugin::WorkgroupReport g = h.report().groups;
           return g.in_interval == in_interval && g.in_host == in_host;
         },
         kBoundS);
-    if (!there) UNSCOPED_INFO(pm::plugin::json_line(h.report()));
+    if (!there) UNSCOPED_INFO(bdsm::plugin::json_line(h.report()));
     return there;
   };
   CHECK(where(2, 0));
-  os_workgroup_interval_t own = AudioWorkIntervalCreate("PM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+  os_workgroup_interval_t own =
+      AudioWorkIntervalCreate("BDSM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
   REQUIRE(own != nullptr);
-  juce::AudioWorkgroup group = pm::plugin::test::juce_workgroup(own);
+  juce::AudioWorkgroup group = bdsm::plugin::test::juce_workgroup(own);
   os_release(own);
   REQUIRE(static_cast<bool>(group));
   host.run([&] {
@@ -911,39 +912,39 @@ TEST_CASE("PM Piano's threads: they follow the host's workgroup", "[plugin][pool
   });
   CHECK(where(2, 0));
   CHECK(h.proc->watch_threads());  // and lets go of the instance's own reference
-  const pm::plugin::WorkgroupReport g = h.report().groups;
+  const bdsm::plugin::WorkgroupReport g = h.report().groups;
   CHECK((g.ring_changes == 2 && g.ring_gave_up == 0 && g.failures == 0 && g.started > 0));
   CHECK(h.same_without_threads());
 }
 
 namespace {
 /// Keeps the time between a block's start and its deadline as a worker is told them [ticks].
-struct Deadlines final : pm::pools::PoolObserver {
+struct Deadlines final : bdsm::pools::PoolObserver {
   std::atomic<std::uint64_t> ticks{0};  ///< the last block's
   void attach(int /*worker*/) noexcept override {}
-  void region_open(int /*worker*/, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+  void region_open(int /*worker*/, const bdsm::pools::BlockInfo& b) noexcept BDSM_NONBLOCKING override {
     ticks.store(b.timing.deadline_abs - b.timing.start_abs, std::memory_order_relaxed);
   }
-  void region_close(int /*worker*/, const pm::pools::BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {}
-  void note_park(int /*worker*/, std::uint64_t /*block*/) noexcept PM_NONBLOCKING override {}
-  void note_wake(std::uint64_t /*block*/) noexcept PM_NONBLOCKING override {}
+  void region_close(int /*worker*/, const bdsm::pools::BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override {}
+  void note_park(int /*worker*/, std::uint64_t /*block*/) noexcept BDSM_NONBLOCKING override {}
+  void note_wake(std::uint64_t /*block*/) noexcept BDSM_NONBLOCKING override {}
 };
 }  // namespace
 
 // Claim: the workers' deadline is the block's own length after its start, at the host's sample rate, whatever
 // length the host prepared for. Method: blocks of 256 samples after a prepare for 512, seen from a worker.
-TEST_CASE("PM Piano's threads: a block's deadline", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: a block's deadline", "[plugin][pool]") {
   Deadlines seen;  // before the instance: its workers are gone before it is
   Hosted h;
   h.settings.write("", "realtime:2");
-  pmtest::Watchdog wd = watch("a deadline", h);
-  auto* const piano = dynamic_cast<pm::plugin::piano::PianoProcessor*>(h.proc.get());
+  bdsmtest::Watchdog wd = watch("a deadline", h);
+  auto* const piano = dynamic_cast<bdsm::plugin::piano::PianoProcessor*>(h.proc.get());
   REQUIRE(piano != nullptr);
   piano->pool().realtime().set_observer(&seen);
   h.prepare(512);
   const TimeBound on(kBoundS);
   while (seen.ticks.load() == 0 && on.left()) h.block(256);
-  const pm::pools::MachTimebase tb = pm::pools::mach_timebase();
+  const bdsm::pools::MachTimebase tb = bdsm::pools::mach_timebase();
   const double seconds =
       1e-9 * static_cast<double>(seen.ticks.load()) * static_cast<double>(tb.numer) / tb.denom;
   CHECK(std::fabs(seconds - 256.0 / kRate) < 1e-6);
@@ -959,10 +960,10 @@ TEST_CASE("PM Piano's threads: a block's deadline", "[plugin][pool]") {
 // on, breaks nothing: each waits for the block that runs, and silence is played meanwhile; the next prepare
 // is like any other. Method: an audio thread that calls as the wrappers do (JUCE's callback lock held, no
 // block while the processing is suspended), under 100 prepares, with a release before every other one.
-TEST_CASE("PM Piano's threads: a host that prepares while its blocks run", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: a host that prepares while its blocks run", "[plugin][pool]") {
   Hosted h;
   h.settings.write("", "offline:3");
-  pmtest::Watchdog wd = watch("prepares among blocks", h);
+  bdsmtest::Watchdog wd = watch("prepares among blocks", h);
   h.prepare();
   AudioThread host(ThreadClass::interactive);
   std::atomic<bool> playing{true};
@@ -999,7 +1000,7 @@ TEST_CASE("PM Piano's threads: a host that prepares while its blocks run", "[plu
 // meanwhile: no callback meets an instance that has gone. Method: 20 instances, each made, prepared, played,
 // seen by the timer and deleted on a thread of the host's, while this one, the message thread, runs the
 // timers that are due.
-TEST_CASE("PM Piano's threads: an instance deleted on another thread", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: an instance deleted on another thread", "[plugin][pool]") {
   AudioThread host(ThreadClass::interactive);
   std::atomic<int> gone{0};
   std::atomic<int> seen{0};
@@ -1029,11 +1030,11 @@ TEST_CASE("PM Piano's threads: an instance deleted on another thread", "[plugin]
 // Claim: a release stops the workers, and the instance's end does too if no release came; a host that calls
 // on after a release gets the right samples; and with a report folder set, each span between prepares leaves
 // one line, which says that every block had the mode's threads. Method: the ends of an instance in turn.
-TEST_CASE("PM Piano's threads: they end with a release, or with the instance", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: they end with a release, or with the instance", "[plugin][pool]") {
   Folder folder;
   Hosted h;
   h.settings.write("", "offline:3", folder.path);
-  pmtest::Watchdog wd = watch("the end of an instance", h);
+  bdsmtest::Watchdog wd = watch("the end of an instance", h);
   h.prepare();
   CHECK(h.report().workers == 2);
   h.blocks(5);
@@ -1066,14 +1067,14 @@ TEST_CASE("PM Piano's threads: they end with a release, or with the instance", "
 
 // Claim: an instance's engine goes before its pool, whose workers its jobs may still have. Method: the pool
 // writes the last span's line as it goes, and the engine looks for it as it goes.
-TEST_CASE("PM Piano's threads: the engine goes before the pool", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: the engine goes before the pool", "[plugin][pool]") {
   const Folder folder;
   SettingsFile settings;
   settings.write("", "offline:2", folder.path);
   QuietEngine::reports = folder.path;
   QuietEngine::lines_at_end = 99;
   {
-    pm::plugin::Processor<QuietEngine> p(kQuiet);
+    bdsm::plugin::Processor<QuietEngine> p(kQuiet);
     p.set_settings_file(settings.file());
     p.prepareToPlay(kRate, 128);
     juce::AudioBuffer<float> buffer(2, 128);
@@ -1087,7 +1088,7 @@ TEST_CASE("PM Piano's threads: the engine goes before the pool", "[plugin][pool]
 
 // Claim: the report names the plug-in format JUCE made the instance for. Method: JUCE's own word for the next
 // one.
-TEST_CASE("PM Piano's threads: the report names the format", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: the report names the format", "[plugin][pool]") {
   juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_VST3);
   const std::unique_ptr<EngineProcessor> p = make_piano();
   juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Undefined);
@@ -1096,10 +1097,10 @@ TEST_CASE("PM Piano's threads: the report names the format", "[plugin][pool]") {
 
 // Claim: several instances play at once, each with its own threads and its own right samples. Method: three
 // instances, each on an audio thread of its own.
-TEST_CASE("PM Piano's threads: three instances at once", "[plugin][pool]") {
+TEST_CASE("BDSM Piano's threads: three instances at once", "[plugin][pool]") {
   std::array<Hosted, 3> h;
   std::vector<std::unique_ptr<AudioThread>> hosts;
-  pmtest::Watchdog wd = watch("three instances", h[0]);
+  bdsmtest::Watchdog wd = watch("three instances", h[0]);
   for (Hosted& x : h) {
     hosts.push_back(std::make_unique<AudioThread>(live_class()));
     x.settings.write("3");
@@ -1117,13 +1118,13 @@ TEST_CASE("PM Piano's threads: three instances at once", "[plugin][pool]") {
 }
 
 // Claim: an instance driven in any order a host may choose never hangs and always plays the right samples.
-// Method: for two seconds (PM_POOL_FUZZ_S), on random draws: the preference or a test mode, the former read
+// Method: for two seconds (BDSM_POOL_FUZZ_S), on random draws: the preference or a test mode, the former read
 // live or not, a live host or one that renders, a real-time or an ordinary caller, a prepare on the message
 // thread or on the caller's, a release; and while the caller plays blocks of 0 to 600 samples (now and then
 // flooded, now and then with a reset between two), the message thread watches, now and then writes the
 // preference anew, saves the state and loads it again. A setting read live is looked for at every watch.
-TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]") {
-  const char* const env = std::getenv("PM_POOL_FUZZ_S");
+TEST_CASE("BDSM Piano's threads: a random life in a host", "[plugin][pool][fuzz]") {
+  const char* const env = std::getenv("BDSM_POOL_FUZZ_S");
   const TimeBound on(env != nullptr ? std::atof(env) : 2.0);
   std::mt19937 rng(20261222);
   const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
@@ -1131,14 +1132,14 @@ TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]")
   AudioThread ordinary(ThreadClass::interactive);
   std::unique_ptr<AudioThread> live;
   if (realtime_granted()) live = std::make_unique<AudioThread>(ThreadClass::realtime);
-  pmtest::Watchdog wd = watch("a random life in a host", h);
+  bdsmtest::Watchdog wd = watch("a random life in a host", h);
   h.proc->set_settings_file(h.settings.file(), 0);
 #if defined(__APPLE__)
   std::vector<juce::AudioWorkgroup> groups(1);  // the first is none
   for (int i = 0; i < 2; ++i) {
     os_workgroup_interval_t own =
-        AudioWorkIntervalCreate("PM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
-    groups.push_back(pm::plugin::test::juce_workgroup(own));
+        AudioWorkIntervalCreate("BDSM test host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+    groups.push_back(bdsm::plugin::test::juce_workgroup(own));
     os_release(own);
   }
 #endif
@@ -1198,13 +1199,13 @@ TEST_CASE("PM Piano's threads: a random life in a host", "[plugin][pool][fuzz]")
 }
 
 // Hidden: run by ctest's plugin_pool_report, which sets the environment variables of a validator's run
-// (PM_PIANO_TEST_POOL, PM_PIANO_POOL_REPORT) and then has scripts/check_pool_report.py read what this
+// (BDSM_PIANO_TEST_POOL, BDSM_PIANO_POOL_REPORT) and then has scripts/check_pool_report.py read what this
 // instance reported. Method: three spans of blocks long enough for every worker to come.
-TEST_CASE("PM Piano's threads: a run for the report's checker", "[.pool-report]") {
-  REQUIRE(std::getenv("PM_PIANO_TEST_POOL") != nullptr);
-  REQUIRE(std::getenv("PM_PIANO_POOL_REPORT") != nullptr);
+TEST_CASE("BDSM Piano's threads: a run for the report's checker", "[.pool-report]") {
+  REQUIRE(std::getenv("BDSM_PIANO_TEST_POOL") != nullptr);
+  REQUIRE(std::getenv("BDSM_PIANO_POOL_REPORT") != nullptr);
   Hosted h;
-  pmtest::Watchdog wd = watch("a run for the checker", h);
+  bdsmtest::Watchdog wd = watch("a run for the checker", h);
   for (int span = 0; span < 3; ++span) {
     h.prepare(4096);
     CHECK(h.report().plan.exactly);

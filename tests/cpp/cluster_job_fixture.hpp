@@ -89,20 +89,20 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/contact.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/contact.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
 #include "test_util.hpp"
 
-namespace pmtest::plan {
+namespace bdsmtest::plan {
 
 // ===========================================================================================================
 // Strings and banks made from a few numbers
@@ -110,10 +110,10 @@ namespace pmtest::plan {
 
 /// A string of fundamental f0 [Hz] with at most max_modes modes: StringPhysics's defaults, at the tension
 /// that gives f0.
-inline pm::StringPhysics string_at(double f0, int max_modes) {
-  pm::StringPhysics s;
+inline bdsm::StringPhysics string_at(double f0, int max_modes) {
+  bdsm::StringPhysics s;
   s.max_modes = max_modes;
-  s.tension_n = pm::string_tension_for_f0(s, f0);
+  s.tension_n = bdsm::string_tension_for_f0(s, f0);
   return s;
 }
 
@@ -122,11 +122,11 @@ inline pm::StringPhysics string_at(double f0, int max_modes) {
 /// the sample rate fs [Hz]; its weights are sines whose phases follow `seed`, so that banks filled with
 /// different seeds move differently at every port.
 template <class T>
-void fill_bank(pm::ModalBank<T>& bank, double f1, double decay, double mass, double fs, double seed) {
+void fill_bank(bdsm::ModalBank<T>& bank, double f1, double decay, double mass, double fs, double seed) {
   for (int n = 0; n < bank.modes(); ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(f1 * (1.0 + 0.83 * n), decay * (1.0 + 0.1 * n), mass, fs, c) ==
-            pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(f1 * (1.0 + 0.83 * n), decay * (1.0 + 0.1 * n), mass, fs, c) ==
+            bdsm::Status::ok);
     bank.set_mode(n, c);
     for (int p = 0; p < bank.ports(); ++p) bank.set_weight(p, n, std::sin((n + 1) * (0.37 + seed) * (p + 1)));
   }
@@ -227,10 +227,10 @@ struct StringForm {
 };
 /// Asks cluster c for `forms`; every ask accepted.
 template <class T>
-void ask_forms(pm::Cluster<T>& c, const std::vector<StringForm>& forms) {
+void ask_forms(bdsm::Cluster<T>& c, const std::vector<StringForm>& forms) {
   for (const StringForm& f : forms) {
-    if (f.unit) REQUIRE(c.set_string_units(f.string, true) == pm::Status::ok);
-    if (f.split()) REQUIRE(c.set_string_ranges(f.string, f.mode_ranges, f.port_ranges) == pm::Status::ok);
+    if (f.unit) REQUIRE(c.set_string_units(f.string, true) == bdsm::Status::ok);
+    if (f.split()) REQUIRE(c.set_string_ranges(f.string, f.mode_ranges, f.port_ranges) == bdsm::Status::ok);
   }
 }
 /// The range room `forms` take, as Cluster::set_string_ranges counts them: mode ranges, port ranges.
@@ -257,13 +257,13 @@ inline std::pair<int, int> range_room(const std::vector<StringForm>& forms) {
 /// to its cluster must outlive it, since the cluster quiesces it as it goes.
 template <class T>
 struct PlanScene {
-  double fs = 48000.0;                                       ///< the sample rate [Hz]
-  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> banks;  ///< the four banks, by index
-  std::vector<std::unique_ptr<pm::HeapArena>> arenas;  ///< the layouts' and the per-bank strings' memory
-  std::vector<std::unique_ptr<pm::StringLayout<T>>> layouts;  ///< layouts 0 and 1
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;      ///< the scene's 13, then the extra ones
-  std::unique_ptr<pmtest::OwnedCluster<T>> oc;  ///< the cluster; after its parts, so it goes first
-  std::vector<int> contacts;                    ///< the hammer's contacts: strings 0, 3 and 7
+  double fs = 48000.0;                                         ///< the sample rate [Hz]
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<T>>> banks;  ///< the four banks, by index
+  std::vector<std::unique_ptr<bdsm::HeapArena>> arenas;  ///< the layouts' and the per-bank strings' memory
+  std::vector<std::unique_ptr<bdsm::StringLayout<T>>> layouts;  ///< layouts 0 and 1
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;      ///< the scene's 13, then the extra ones
+  std::unique_ptr<bdsmtest::OwnedCluster<T>> oc;  ///< the cluster; after its parts, so it goes first
+  std::vector<int> contacts;                      ///< the hammer's contacts: strings 0, 3 and 7
   int string_row_junction = -1;  ///< the spring-damper on board p0, a row with strings (add_parts)
   /// The three junctions on the plate's port, in the order of their solver ports there: the rigid
   /// junction, the spring-damper to board p5, the string-row one (add_parts).
@@ -284,7 +284,7 @@ struct PlanScene {
   static constexpr double kDashC = 0.4;  ///< their dashpots' c [kg/s]
 
   /// The cluster.
-  pm::Cluster<T>& cl() { return oc->cluster; }
+  bdsm::Cluster<T>& cl() { return oc->cluster; }
 
   // -- Before build(): what the plan is asked for -----------------------------------------------------------
 
@@ -295,16 +295,16 @@ struct PlanScene {
   ///
   /// The scene uses 4 banks, 10 solver ports, 3 contacts and 7 host rows; the rest is room to spare. The
   /// eighth host row takes an extra string on the board's port 4, which nothing else uses.
-  static typename pm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0, int mode_room = 0,
-                                                    int port_room = 0, int trailing = 0,
-                                                    int string_units = 0) {
-    typename pm::Cluster<T>::Capacity c{.banks = 6,
-                                        .strings = 13 + extra_strings,
-                                        .ports = 16,
-                                        .junctions = 3,
-                                        .contacts = 4,
-                                        .terms = 24,
-                                        .host_ports = 8};
+  static typename bdsm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0, int mode_room = 0,
+                                                      int port_room = 0, int trailing = 0,
+                                                      int string_units = 0) {
+    typename bdsm::Cluster<T>::Capacity c{.banks = 6,
+                                          .strings = 13 + extra_strings,
+                                          .ports = 16,
+                                          .junctions = 3,
+                                          .contacts = 4,
+                                          .terms = 24,
+                                          .host_ports = 8};
     c.max_participants = bound;
     c.mode_ranges = mode_room;
     c.port_ranges = port_room;
@@ -314,7 +314,7 @@ struct PlanScene {
   }
   /// The capacity build() and rebuild_cluster() carve: build()'s arguments, the splits' room, the trailing
   /// unit and the strings' forms asked (room for every string to be a unit or split, where any is).
-  [[nodiscard]] typename pm::Cluster<T>::Capacity asked_capacity() const {
+  [[nodiscard]] typename bdsm::Cluster<T>::Capacity asked_capacity() const {
     const auto [m, q] = range_room(forms_);
     const int units = forms_.empty() ? 0 : static_cast<int>(scene_strings().size()) + extra_;
     return capacity(bound_, extra_, (split() ? split_modes_ : 0) + m, (split() ? split_ports_ : 0) + q,
@@ -335,7 +335,7 @@ struct PlanScene {
   /// by default. Call before build().
   void set_forms(std::vector<StringForm> forms) { forms_ = std::move(forms); }
   /// Ask build() (and rebuild_cluster()) for a trailing output unit in the cluster's jobs, which a
-  /// hooks type with a trail needs (pm::TrailingJobHooks); none by default. Call before build().
+  /// hooks type with a trail needs (bdsm::TrailingJobHooks); none by default. Call before build().
   void set_trailing(bool on) { trailing_ = on; }
 
   // -- Building it ------------------------------------------------------------------------------------------
@@ -349,58 +349,58 @@ struct PlanScene {
     runs_ = runs;
     extra_ = extra_strings;
     // 1. The banks. The hammer is one free mode of 8 g: a rigid body.
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 6, fs));  // 0: board
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 2, fs));   // 1: bar
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(5, 1, fs));   // 2: plate
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));   // 3: hammer
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(12, 6, fs));  // 0: board
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(3, 2, fs));   // 1: bar
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(5, 1, fs));   // 2: plate
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(1, 1, fs));   // 3: hammer
     fill_bank(banks[0]->bank, 55.0, 15.0, 0.4, fs, 0.0);
     fill_bank(banks[1]->bank, 140.0, 8.0, 0.05, fs, 0.21);
     fill_bank(banks[2]->bank, 310.0, 4.0, 0.02, fs, 0.47);
-    pm::ModeCoeffs hc;
-    REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+    bdsm::ModeCoeffs hc;
+    REQUIRE(bdsm::design_rigid_body(0.008, fs, hc) == bdsm::Status::ok);
     banks[3]->bank.set_mode(0, hc);
     banks[3]->bank.set_weight(0, 0, 1.0);
     banks[3]->bank.prepare();
     // 2. The two layouts, each with room for exactly its strings and their modes.
     const std::vector<StringPlan>& plans = scene_strings();
     for (int l = 0; l < 2; ++l) {
-      typename pm::StringLayout<T>::Capacity cap{0, 0, pm::StringLayout<T>::kMaxPorts};
+      typename bdsm::StringLayout<T>::Capacity cap{0, 0, bdsm::StringLayout<T>::kMaxPorts};
       for (const StringPlan& p : plans)
         if (p.layout == l) {
           ++cap.strings;
-          cap.modes += pm::string_mode_count(string_at(p.f0, p.max_modes), fs);
+          cap.modes += bdsm::string_mode_count(string_at(p.f0, p.max_modes), fs);
         }
-      arenas.push_back(std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap)));
-      layouts.push_back(std::make_unique<pm::StringLayout<T>>());
-      REQUIRE(layouts.back()->init(*arenas.back(), cap) == pm::Status::ok);
+      arenas.push_back(std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(cap)));
+      layouts.push_back(std::make_unique<bdsm::StringLayout<T>>());
+      REQUIRE(layouts.back()->init(*arenas.back(), cap) == bdsm::Status::ok);
     }
     // 3. The strings, in cluster order, so that a layout's strings take its segments in that order: that
     //    is what makes them runs. Each has one interior port, at a place of its own along it.
     for (std::size_t i = 0; i < plans.size(); ++i) {
       const StringPlan& p = plans[i];
-      const pm::StringPhysics ph = string_at(p.f0, p.max_modes);
-      const int modes = pm::string_mode_count(ph, fs);
-      strings.push_back(std::make_unique<pm::CBString<T>>());
-      pm::CBString<T>& s = *strings.back();
+      const bdsm::StringPhysics ph = string_at(p.f0, p.max_modes);
+      const int modes = bdsm::string_mode_count(ph, fs);
+      strings.push_back(std::make_unique<bdsm::CBString<T>>());
+      bdsm::CBString<T>& s = *strings.back();
       if (p.layout >= 0) {
-        REQUIRE(s.init(*layouts[static_cast<std::size_t>(p.layout)], modes, 1, fs) == pm::Status::ok);
+        REQUIRE(s.init(*layouts[static_cast<std::size_t>(p.layout)], modes, 1, fs) == bdsm::Status::ok);
       } else {
-        arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, 1)));
-        REQUIRE(s.init(*arenas.back(), modes, 1, fs) == pm::Status::ok);
+        arenas.push_back(std::make_unique<bdsm::HeapArena>(bdsm::CBString<T>::required_bytes(modes, 1)));
+        REQUIRE(s.init(*arenas.back(), modes, 1, fs) == bdsm::Status::ok);
       }
       const double pos[1] = {0.11 + 0.013 * static_cast<double>(i)};
-      REQUIRE(pm::configure_cb_string(s, ph, pos) == pm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(s, ph, pos) == bdsm::Status::ok);
       if (dashpots &&
           std::find(std::begin(kDashed), std::end(kDashed), static_cast<int>(i)) != std::end(kDashed)) {
-        REQUIRE(s.set_dashpot_port(0) == pm::Status::ok);  // then prepare(), then c (CBString's order)
-        REQUIRE(s.prepare() == pm::Status::ok);
-        REQUIRE(s.set_dashpot(kDashC) == pm::Status::ok);
+        REQUIRE(s.set_dashpot_port(0) == bdsm::Status::ok);  // then prepare(), then c (CBString's order)
+        REQUIRE(s.prepare() == bdsm::Status::ok);
+        REQUIRE(s.set_dashpot(kDashC) == bdsm::Status::ok);
       }
     }
     // 4. The cluster, its parts, its plan (prepare() builds it), and the hammer in flight.
-    oc = std::make_unique<pmtest::OwnedCluster<T>>(asked_capacity(), fs);
+    oc = std::make_unique<bdsmtest::OwnedCluster<T>>(asked_capacity(), fs);
     add_parts();
-    REQUIRE(cl().prepare() == pm::Status::ok);
+    REQUIRE(cl().prepare() == bdsm::Status::ok);
     strike(2.5);
   }
 
@@ -408,13 +408,13 @@ struct PlanScene {
   /// as every add_* leaves it); false when the capacity has no room left.
   bool add_extra_string(int host, int port, double f0) {
     if (static_cast<int>(extra_hosts.size()) >= extra_) return false;
-    const pm::StringPhysics ph = string_at(f0, 6);
-    const int modes = pm::string_mode_count(ph, fs);
-    arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, 1)));
-    strings.push_back(std::make_unique<pm::CBString<T>>());
-    REQUIRE(strings.back()->init(*arenas.back(), modes, 1, fs) == pm::Status::ok);
+    const bdsm::StringPhysics ph = string_at(f0, 6);
+    const int modes = bdsm::string_mode_count(ph, fs);
+    arenas.push_back(std::make_unique<bdsm::HeapArena>(bdsm::CBString<T>::required_bytes(modes, 1)));
+    strings.push_back(std::make_unique<bdsm::CBString<T>>());
+    REQUIRE(strings.back()->init(*arenas.back(), modes, 1, fs) == bdsm::Status::ok);
     const double pos[1] = {0.29 + 0.01 * static_cast<double>(extra_hosts.size())};
-    REQUIRE(pm::configure_cb_string(*strings.back(), ph, pos) == pm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(*strings.back(), ph, pos) == bdsm::Status::ok);
     extra_hosts.emplace_back(host, port);
     REQUIRE(cl().add_string(strings.back().get(), host, port, 1.0) == static_cast<int>(strings.size()) - 1);
     return true;
@@ -425,11 +425,11 @@ struct PlanScene {
   /// clock) starts again, and its binding is gone (Cluster::init). The last arena goes only after the
   /// init(), whose quiesce it waits for: until then a worker late to leave the last job may read it.
   void rebuild_cluster() {
-    auto arena = std::make_unique<pm::HeapArena>(pm::Cluster<T>::required_bytes(asked_capacity()));
-    REQUIRE(cl().init(*arena, asked_capacity(), fs) == pm::Status::ok);
+    auto arena = std::make_unique<bdsm::HeapArena>(bdsm::Cluster<T>::required_bytes(asked_capacity()));
+    REQUIRE(cl().init(*arena, asked_capacity(), fs) == bdsm::Status::ok);
     oc->arena = std::move(arena);
     add_parts();
-    REQUIRE(cl().prepare() == pm::Status::ok);
+    REQUIRE(cl().prepare() == bdsm::Status::ok);
   }
 
   /// Every part into the cluster, as build() adds them: the banks, the scene's strings and the extra
@@ -438,10 +438,10 @@ struct PlanScene {
   /// strings 0, 1 and 3 (string_row_junction). Each junction reaches the plate's one port through a
   /// solver port of its own (plate_junctions).
   void add_parts() {
-    pm::Cluster<T>& c = cl();
+    bdsm::Cluster<T>& c = cl();
     // 1. The banks and the strings, in index order, then the hammer's contacts. Each contact row is the
     //    compression rate: the hammer's velocity minus the string's.
-    if (!runs_) REQUIRE(c.set_string_runs(false) == pm::Status::ok);
+    if (!runs_) REQUIRE(c.set_string_runs(false) == bdsm::Status::ok);
     for (auto& b : banks) REQUIRE(c.add_bank(&b->bank) >= 0);
     const std::vector<StringPlan>& plans = scene_strings();
     for (std::size_t i = 0; i < plans.size(); ++i)
@@ -452,9 +452,9 @@ struct PlanScene {
                            1.0) == static_cast<int>(plans.size() + e));
     contacts.clear();
     const int ph = c.bank_port(3, 0);
-    const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+    const bdsm::ContactLaw felt = bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
     for (const int s : {0, 3, 7}) {  // one hammer on three strings: the joint contact solve
-      const pm::Term row[2] = {{ph, 1.0}, {c.string_port(s, 0), -1.0}};
+      const bdsm::Term row[2] = {{ph, 1.0}, {c.string_port(s, 0), -1.0}};
       contacts.push_back(c.add_contact(row, felt));
       REQUIRE(contacts.back() >= 0);
     }
@@ -467,11 +467,11 @@ struct PlanScene {
     // that scattered them in reverse port order passed every job test while the three junctions
     // shared one solver port.
     const int pp = c.bank_port(2, 0);
-    const pm::Term rigid[2] = {{c.bank_port(1, 1), 1.0}, {pp, -1.0}};
+    const bdsm::Term rigid[2] = {{c.bank_port(1, 1), 1.0}, {pp, -1.0}};
     plate_junctions[0] = c.add_rigid(rigid);
     REQUIRE(plate_junctions[0] >= 0);
     const int board_p5 = c.bank_port(0, 5);
-    const pm::Term spring[2] = {{board_p5, 1.0}, {c.bank_port(2, 0), -1.0}};
+    const bdsm::Term spring[2] = {{board_p5, 1.0}, {c.bank_port(2, 0), -1.0}};
     plate_junctions[1] = c.add_spring_damper(spring, 3e4, 2.0);
     REQUIRE(plate_junctions[1] >= 0);
     // 3. The spring-damper on a row with strings.
@@ -482,12 +482,12 @@ struct PlanScene {
     // rows above the chain is empty, so without this port no scene here shows where the chain starts: a job
     // path that chained the reactions from +0 and added e_S last passed every job test before it.
     const int board_p0 = c.bank_port(0, 0);
-    const pm::Term string_row[2] = {{board_p0, 1.0}, {c.bank_port(2, 0), -1.0}};
+    const bdsm::Term string_row[2] = {{board_p0, 1.0}, {c.bank_port(2, 0), -1.0}};
     string_row_junction = c.add_spring_damper(string_row, 2e4, 1.5);
     REQUIRE(string_row_junction >= 0);
     plate_junctions[2] = string_row_junction;
     // 4. The splits and the strings' forms, asked before prepare() builds the plan (init() forgets them).
-    if (split()) REQUIRE(c.set_bank_ranges(0, split_modes_, split_ports_) == pm::Status::ok);
+    if (split()) REQUIRE(c.set_bank_ranges(0, split_modes_, split_ports_) == bdsm::Status::ok);
     ask_forms(c, forms_);
   }
 
@@ -504,7 +504,7 @@ struct PlanScene {
   /// push of 0.3 N on string 1, which is on a row, of -0.2 N on string 11, which is on none, and of 0.02 N on
   /// the board's port 3; and the hammer thrown again, at 4 m/s, at sample 1500.
   void events(std::int64_t k) {
-    pm::Cluster<T>& c = cl();
+    bdsm::Cluster<T>& c = cl();
     if (k % 97 == 3) c.external_string_effort(1, 0, 0.3);
     if (k % 131 == 50) c.external_string_effort(11, 0, -0.2);
     if (k % 61 == 11) c.external_bank_effort(0, 3, 0.02);
@@ -519,7 +519,7 @@ struct PlanScene {
   /// the efforts they cause, and a spring's stretch in the energy.
   [[nodiscard]] std::vector<double> snapshot() const {
     std::vector<double> x;
-    const auto bank = [&x](const pm::ModalBank<T>& b) {
+    const auto bank = [&x](const bdsm::ModalBank<T>& b) {
       for (int n = 0; n < b.modes(); ++n) {
         x.push_back(b.position(n));
         x.push_back(b.velocity(n));
@@ -538,14 +538,14 @@ struct PlanScene {
       x.push_back(s->R0());
     }
     for (const auto& b : banks) bank(b->bank);
-    const pm::Cluster<T>& c = oc->cluster;
+    const bdsm::Cluster<T>& c = oc->cluster;
     for (int k = 0; k < c.contacts(); ++k) {
       x.push_back(c.contact_state(k).force);
       x.push_back(c.contact_state(k).compression);
     }
     x.push_back(c.energy());
     x.push_back(static_cast<double>(c.sample_time()));
-    const pm::ClusterAudit& a = c.last_audit();
+    const bdsm::ClusterAudit& a = c.last_audit();
     for (const double v : {a.dissipated, a.ext_work, a.constraint_work, a.contact_dissipated,
                            a.contact_actual_dissipated, a.gross_work, a.prediction_error, a.parametric_work})
       x.push_back(v);
@@ -583,18 +583,18 @@ struct BoardPair {
       {kA, 0, 1.0, 110.0, 9},   {kB, 1, 0.8, 147.0, 8}, {kA, 3, 1.0, 196.0, 7}, {kB, 1, 1.0, 220.0, 6},
       {kBar, 0, 1.0, 262.0, 6}, {kB, 6, 1.0, 330.0, 5}, {kA, 0, 0.6, 392.0, 5}};
 
-  double fs = 48000.0;                                       ///< the sample rate [Hz]
-  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> banks;  ///< the four banks, by index
-  std::vector<std::unique_ptr<pm::HeapArena>> arenas;        ///< the strings' memory
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;     ///< the seven strings
-  std::unique_ptr<pmtest::OwnedCluster<T>> oc;  ///< the cluster; after its parts, so it goes first
-  std::vector<int> contacts;                    ///< the hammer's: on string 0 (A) and string 3 (B)
-  int spring = -1;                              ///< the spring-damper between the boards
-  int ports_a = 5;                              ///< board A's ports, 5 or more (set_ports)
-  int ports_b = 7;                              ///< board B's, 7 or more
+  double fs = 48000.0;                                         ///< the sample rate [Hz]
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<T>>> banks;  ///< the four banks, by index
+  std::vector<std::unique_ptr<bdsm::HeapArena>> arenas;        ///< the strings' memory
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;     ///< the seven strings
+  std::unique_ptr<bdsmtest::OwnedCluster<T>> oc;  ///< the cluster; after its parts, so it goes first
+  std::vector<int> contacts;                      ///< the hammer's: on string 0 (A) and string 3 (B)
+  int spring = -1;                                ///< the spring-damper between the boards
+  int ports_a = 5;                                ///< board A's ports, 5 or more (set_ports)
+  int ports_b = 7;                                ///< board B's, 7 or more
 
   /// The cluster.
-  pm::Cluster<T>& cl() { return oc->cluster; }
+  bdsm::Cluster<T>& cl() { return oc->cluster; }
 
   /// Boards of so many ports, for the next build().
   void set_ports(int a, int b) { ports_a = a, ports_b = b; }
@@ -608,12 +608,12 @@ struct BoardPair {
   /// of the bar, which stays whole; the capacity's room just what is asked; the hammer flies at its strings.
   void build(int bound, std::pair<int, int> a, std::pair<int, int> b, std::pair<int, int> bar = {1, 1}) {
     // 1. The banks and the strings, each string with one interior port.
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));         // 0: the hammer
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(9, ports_a, fs));   // 1: board A
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 4, fs));         // 2: the bar
-    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(14, ports_b, fs));  // 3: board B
-    pm::ModeCoeffs hc;
-    REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(1, 1, fs));         // 0: the hammer
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(9, ports_a, fs));   // 1: board A
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(3, 4, fs));         // 2: the bar
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(14, ports_b, fs));  // 3: board B
+    bdsm::ModeCoeffs hc;
+    REQUIRE(bdsm::design_rigid_body(0.008, fs, hc) == bdsm::Status::ok);
     banks[0]->bank.set_mode(0, hc);
     banks[0]->bank.set_weight(0, 0, 1.0);
     banks[0]->bank.prepare();
@@ -621,25 +621,25 @@ struct BoardPair {
     fill_bank(banks[2]->bank, 150.0, 8.0, 0.05, fs, 0.21);
     fill_bank(banks[3]->bank, 48.0, 9.0, 0.5, fs, 0.33);
     for (const Place& p : kPlaces) {
-      const pm::StringPhysics ph = string_at(p.f0, p.max_modes);
-      const int modes = pm::string_mode_count(ph, fs);
-      arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, 1)));
-      strings.push_back(std::make_unique<pm::CBString<T>>());
-      REQUIRE(strings.back()->init(*arenas.back(), modes, 1, fs) == pm::Status::ok);
+      const bdsm::StringPhysics ph = string_at(p.f0, p.max_modes);
+      const int modes = bdsm::string_mode_count(ph, fs);
+      arenas.push_back(std::make_unique<bdsm::HeapArena>(bdsm::CBString<T>::required_bytes(modes, 1)));
+      strings.push_back(std::make_unique<bdsm::CBString<T>>());
+      REQUIRE(strings.back()->init(*arenas.back(), modes, 1, fs) == bdsm::Status::ok);
       const double pos[1] = {0.13};
-      REQUIRE(pm::configure_cb_string(*strings.back(), ph, pos) == pm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(*strings.back(), ph, pos) == bdsm::Status::ok);
     }
     // 2. The cluster, with range room for just the splits asked (set_bank_ranges refuses an ask past it).
-    typename pm::Cluster<T>::Capacity c{
+    typename bdsm::Cluster<T>::Capacity c{
         .banks = 4, .strings = 7, .ports = 8, .junctions = 1, .contacts = 2, .terms = 8, .host_ports = 8};
     c.max_participants = bound;
     for (const int p : {ports_a, ports_b})
-      if (p > pm::ModalBank<T>::kMaxPorts) c.wide_ports += p;
+      if (p > bdsm::ModalBank<T>::kMaxPorts) c.wide_ports += p;
     const auto split = [](std::pair<int, int> x) { return x.first > 1 || x.second > 1; };
     c.mode_ranges = (split(a) ? a.first : 0) + (split(b) ? b.first : 0) + (split(bar) ? bar.first : 0);
     c.port_ranges = (split(a) ? a.second : 0) + (split(b) ? b.second : 0) + (split(bar) ? bar.second : 0);
-    oc = std::make_unique<pmtest::OwnedCluster<T>>(c, fs);
-    pm::Cluster<T>& cl = oc->cluster;
+    oc = std::make_unique<bdsmtest::OwnedCluster<T>>(c, fs);
+    bdsm::Cluster<T>& cl = oc->cluster;
     for (auto& x : banks) REQUIRE(cl.add_bank(&x->bank) >= 0);
     for (std::size_t s = 0; s < strings.size(); ++s)
       REQUIRE(cl.add_string(strings[s].get(), kPlaces[s].bank, port_of(kPlaces[s].bank, kPlaces[s].port),
@@ -647,22 +647,22 @@ struct BoardPair {
     // 3. What joins the boards: one hammer in contact with a string of each, so that one solve couples
     //    them, and a spring-damper from a port of A without strings to a port of B with two.
     const int ph = cl.bank_port(0, 0);
-    const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+    const bdsm::ContactLaw felt = bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
     for (const int s : {0, 3}) {
-      const pm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
+      const bdsm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
       contacts.push_back(cl.add_contact(row, felt));
       REQUIRE(contacts.back() >= 0);
     }
-    const pm::Term row[2] = {{cl.bank_port(kA, port_of(kA, 4)), 1.0},
-                             {cl.bank_port(kB, port_of(kB, 1)), -1.0}};
+    const bdsm::Term row[2] = {{cl.bank_port(kA, port_of(kA, 4)), 1.0},
+                               {cl.bank_port(kB, port_of(kB, 1)), -1.0}};
     spring = cl.add_spring_damper(row, 2e4, 1.5);
     REQUIRE(spring >= 0);
     // 4. The splits, then the plan. A split asked of the bar is accepted and has no effect: four ports are
     //    the most the fused kernels take, and a bank on them stays whole.
-    REQUIRE(cl.set_bank_ranges(kBar, bar.first, bar.second) == pm::Status::ok);
-    REQUIRE(cl.set_bank_ranges(kA, a.first, a.second) == pm::Status::ok);
-    REQUIRE(cl.set_bank_ranges(kB, b.first, b.second) == pm::Status::ok);
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    REQUIRE(cl.set_bank_ranges(kBar, bar.first, bar.second) == bdsm::Status::ok);
+    REQUIRE(cl.set_bank_ranges(kA, a.first, a.second) == bdsm::Status::ok);
+    REQUIRE(cl.set_bank_ranges(kB, b.first, b.second) == bdsm::Status::ok);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     strike(2.5);
   }
 
@@ -706,13 +706,13 @@ struct HookLog {
     int sample;  ///< the job's sample it was given
     bool audit;  ///< its template argument Audit
   };
-  Call calls[3 * pm::kControlPeriod] = {};  ///< the log: room for the three hooks of the longest job
-  int n = 0;                                ///< calls logged
-  int dropped = 0;                          ///< calls beyond the room: is_job() then fails
+  Call calls[3 * bdsm::kControlPeriod] = {};  ///< the log: room for the three hooks of the longest job
+  int n = 0;                                  ///< calls logged
+  int dropped = 0;                            ///< calls beyond the room: is_job() then fails
   /// Empties the log.
   void clear() noexcept { n = dropped = 0; }
   /// One more call.
-  void add(int hook, int sample, bool audit) noexcept PM_NONBLOCKING {
+  void add(int hook, int sample, bool audit) noexcept BDSM_NONBLOCKING {
     if (n < static_cast<int>(std::size(calls)))
       calls[n++] = Call{hook, sample, audit};
     else
@@ -720,17 +720,17 @@ struct HookLog {
   }
   /// Hook 0: before anything else of the sample.
   template <bool Audit>
-  void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+  void at_sample_begin(int sample) noexcept BDSM_NONBLOCKING {
     add(0, sample, Audit);
   }
   /// Hook 1: after the sample's step and its tick.
   template <bool Audit>
-  void after_tail(int sample) noexcept PM_NONBLOCKING {
+  void after_tail(int sample) noexcept BDSM_NONBLOCKING {
     add(1, sample, Audit);
   }
   /// Hook 2: at the sample's end.
   template <bool Audit>
-  void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+  void at_sample_end(int sample) noexcept BDSM_NONBLOCKING {
     add(2, sample, Audit);
   }
   /// The log of a job of `samples` samples with Audit `audit`: begin, tail, end per sample, in order.
@@ -744,7 +744,7 @@ struct HookLog {
   }
 };
 
-/// Hooks with a trailing output unit (pm::TrailingJobHooks) that count their calls: the driver's ends of
+/// Hooks with a trailing output unit (bdsm::TrailingJobHooks) that count their calls: the driver's ends of
 /// samples, the unit's trails, participant 0's after_job. A trail out of its job's sample order, or an
 /// after_job before the job's last trail, counts as misplaced.
 ///
@@ -759,32 +759,32 @@ struct TrailLog {
   int misplaced = 0;  ///< trails out of sample order, and after_jobs before the job's last trail
   /// Nothing to count.
   template <bool Audit>
-  void at_sample_begin(int /*sample*/) noexcept PM_NONBLOCKING {}
+  void at_sample_begin(int /*sample*/) noexcept BDSM_NONBLOCKING {}
   /// Nothing to count.
   template <bool Audit>
-  void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {}
+  void after_tail(int /*sample*/) noexcept BDSM_NONBLOCKING {}
   /// The driver: one more sample ended.
   template <bool Audit>
-  void at_sample_end(int /*sample*/) noexcept PM_NONBLOCKING {
+  void at_sample_end(int /*sample*/) noexcept BDSM_NONBLOCKING {
     ++ends;
   }
   /// The trailing unit: `sample` must be the one after the last.
   template <bool Audit>
-  void trail(int sample) noexcept PM_NONBLOCKING {
+  void trail(int sample) noexcept BDSM_NONBLOCKING {
     misplaced += sample == next ? 0 : 1;
     ++next;
     ++trails;
   }
   /// Participant 0, at the job's end: every sample must have had its trail.
   template <bool Audit>
-  void after_job(int samples) noexcept PM_NONBLOCKING {
+  void after_job(int samples) noexcept BDSM_NONBLOCKING {
     misplaced += next == samples ? 0 : 1;
     next = 0;
     ++jobs;
   }
 };
-static_assert(pm::TrailingJobHooks<TrailLog>);
-static_assert(!pm::TrailingJobHooks<HookLog> && !pm::TrailingJobHooks<pm::NoJobHooks>);
+static_assert(bdsm::TrailingJobHooks<TrailLog>);
+static_assert(!bdsm::TrailingJobHooks<HookLog> && !bdsm::TrailingJobHooks<bdsm::NoJobHooks>);
 
 // ===========================================================================================================
 // What the compiler must refuse as hooks, and what it must take
@@ -795,19 +795,19 @@ static_assert(!pm::TrailingJobHooks<HookLog> && !pm::TrailingJobHooks<pm::NoJobH
 // at compile time (TrailsAsDocumented, checked below, since a refusal is a build that fails).
 
 /// Refused: a trail and no after_job.
-struct TrailWithoutEnd : pm::NoJobHooks {
+struct TrailWithoutEnd : bdsm::NoJobHooks {
   /// As TrailingJobHooks asks.
   template <bool Audit>
   void trail(int /*sample*/) noexcept {}
 };
 /// Refused: an after_job and no trail.
-struct EndWithoutTrail : pm::NoJobHooks {
+struct EndWithoutTrail : bdsm::NoJobHooks {
   /// As TrailingJobHooks asks.
   template <bool Audit>
   void after_job(int /*samples*/) noexcept {}
 };
 /// Refused: its trail may throw (it is not noexcept).
-struct ThrowingTrail : pm::NoJobHooks {
+struct ThrowingTrail : bdsm::NoJobHooks {
   /// Wrong: not noexcept.
   template <bool Audit>
   void trail(int /*sample*/) {}
@@ -816,14 +816,14 @@ struct ThrowingTrail : pm::NoJobHooks {
   void after_job(int /*samples*/) noexcept {}
 };
 /// Refused: its two members are no templates on Audit.
-struct UntemplatedTrail : pm::NoJobHooks {
+struct UntemplatedTrail : bdsm::NoJobHooks {
   /// Wrong: no template on Audit.
   void trail(int /*sample*/) noexcept {}
   /// Wrong: no template on Audit.
   void after_job(int /*samples*/) noexcept {}
 };
 /// Refused: its two members take other arguments.
-struct OtherTrail : pm::NoJobHooks {
+struct OtherTrail : bdsm::NoJobHooks {
   /// Wrong: two arguments where a job passes the sample alone.
   template <bool Audit>
   void trail(int /*sample*/, int /*samples*/) noexcept {}
@@ -832,7 +832,7 @@ struct OtherTrail : pm::NoJobHooks {
   void after_job() noexcept {}
 };
 /// Refused: its two members are private.
-class HiddenTrail : public pm::NoJobHooks {
+class HiddenTrail : public bdsm::NoJobHooks {
   /// As asked, but private.
   template <bool Audit>
   void trail(int /*sample*/) noexcept {}
@@ -840,12 +840,12 @@ class HiddenTrail : public pm::NoJobHooks {
   template <bool Audit>
   void after_job(int /*samples*/) noexcept {}
 };
-static_assert(pm::TrailsAsDocumented<TrailLog> && pm::TrailsAsDocumented<HookLog> &&
-              pm::TrailsAsDocumented<pm::NoJobHooks>);
-static_assert(!pm::TrailsAsDocumented<TrailWithoutEnd> && !pm::TrailsAsDocumented<EndWithoutTrail> &&
-              !pm::TrailsAsDocumented<const EndWithoutTrail> && !pm::TrailsAsDocumented<ThrowingTrail> &&
-              !pm::TrailsAsDocumented<UntemplatedTrail> && !pm::TrailsAsDocumented<OtherTrail> &&
-              !pm::TrailsAsDocumented<HiddenTrail>);
+static_assert(bdsm::TrailsAsDocumented<TrailLog> && bdsm::TrailsAsDocumented<HookLog> &&
+              bdsm::TrailsAsDocumented<bdsm::NoJobHooks>);
+static_assert(!bdsm::TrailsAsDocumented<TrailWithoutEnd> && !bdsm::TrailsAsDocumented<EndWithoutTrail> &&
+              !bdsm::TrailsAsDocumented<const EndWithoutTrail> && !bdsm::TrailsAsDocumented<ThrowingTrail> &&
+              !bdsm::TrailsAsDocumented<UntemplatedTrail> && !bdsm::TrailsAsDocumented<OtherTrail> &&
+              !bdsm::TrailsAsDocumented<HiddenTrail>);
 
 // Hooks that name neither member, of shapes a lookup that derives from them could refuse, or draw a warning
 // from: an interface (a virtual function, its destructor protected), hooks that only they may destroy (a
@@ -854,7 +854,7 @@ static_assert(!pm::TrailsAsDocumented<TrailWithoutEnd> && !pm::TrailsAsDocumente
 // a virtual destructor: refused.
 
 /// Taken: an interface without a trail.
-class HooksInterface : public pm::NoJobHooks {
+class HooksInterface : public bdsm::NoJobHooks {
  public:
   /// A call of its own, which no job makes.
   virtual void tell(int sample) noexcept = 0;
@@ -864,12 +864,12 @@ class HooksInterface : public pm::NoJobHooks {
   ~HooksInterface() = default;
 };
 /// Taken: its virtual destructor is private.
-class SelfOwnedHooks : public pm::NoJobHooks {
+class SelfOwnedHooks : public bdsm::NoJobHooks {
   /// Private: only the class itself could destroy one.
   virtual ~SelfOwnedHooks() = default;
 };
 /// Taken: its virtual destructor is deleted.
-struct EndlessHooks : pm::NoJobHooks {
+struct EndlessHooks : bdsm::NoJobHooks {
   /// Deleted: nothing can destroy one.
   virtual ~EndlessHooks() = delete;
 };
@@ -889,17 +889,17 @@ class InterfaceWithTrail : public HooksInterface {
   ~InterfaceWithTrail() = default;
 };
 /// Taken: a final class, from which nothing can derive.
-struct FinalHooks final : pm::NoJobHooks {};
+struct FinalHooks final : bdsm::NoJobHooks {};
 /// Refused: a trail that may throw, beside a virtual destructor.
 struct VirtualThrowingTrail : ThrowingTrail {
   /// Virtual: the check then does not derive from the type (job_plan.hpp's NamesCanBeSeen), and must see the
   /// trail by a call.
   virtual ~VirtualThrowingTrail() = default;
 };
-static_assert(pm::TrailsAsDocumented<HooksInterface> && pm::TrailsAsDocumented<SelfOwnedHooks> &&
-              pm::TrailsAsDocumented<EndlessHooks> && pm::TrailsAsDocumented<UnionHooks> &&
-              pm::TrailsAsDocumented<FinalHooks> && pm::TrailsAsDocumented<const HookLog>);
-static_assert(!pm::TrailsAsDocumented<InterfaceWithTrail> && !pm::TrailsAsDocumented<const HiddenTrail> &&
-              !pm::TrailsAsDocumented<VirtualThrowingTrail>);
+static_assert(bdsm::TrailsAsDocumented<HooksInterface> && bdsm::TrailsAsDocumented<SelfOwnedHooks> &&
+              bdsm::TrailsAsDocumented<EndlessHooks> && bdsm::TrailsAsDocumented<UnionHooks> &&
+              bdsm::TrailsAsDocumented<FinalHooks> && bdsm::TrailsAsDocumented<const HookLog>);
+static_assert(!bdsm::TrailsAsDocumented<InterfaceWithTrail> && !bdsm::TrailsAsDocumented<const HiddenTrail> &&
+              !bdsm::TrailsAsDocumented<VirtualThrowingTrail>);
 
-}  // namespace pmtest::plan
+}  // namespace bdsmtest::plan

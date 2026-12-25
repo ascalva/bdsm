@@ -1,5 +1,5 @@
-// -- Tests / pm_pool_bench: the block pool's report-only numbers, in interleaved rounds ---------------------
-// OBJECT:    pm_pool_bench, a tool that times the block pools (block_pool.hpp) and the timed spin
+// -- Tests / bdsm_pool_bench: the block pool's report-only numbers, in interleaved rounds -------------------
+// OBJECT:    bdsm_pool_bench, a tool that times the block pools (block_pool.hpp) and the timed spin
 //            (timed_spin.hpp) on this machine and prints the minimum and the median of: per pool of P6.1's
 //            two (BlockPool<SpinWait>, OfflinePool) and worker count, start() and stop(); begin_block's
 //            cost on the caller when it wakes parked workers, and in back-to-back blocks with and without
@@ -17,9 +17,9 @@
 //            in the same order, and its 1-minute load is printed with it.
 // ENFORCED:  test: ctest's pool_bench_smoke runs "--smoke" in every C++ test run (in the tsan label: it
 //            makes threads), so the tool keeps building and running in every configuration; static: its
-//            job functions are PM_NONBLOCKING and compile under -Werror=function-effects, their clock
+//            job functions are BDSM_NONBLOCKING and compile under -Werror=function-effects, their clock
 //            read the one escape of the tool's own (stamp_ns); review: the numbers are report-only.
-// SEE:       pools/include/pm/pools/block_pool.hpp (the pools: the wake, the rejoin bit, the rest rule, the
+// SEE:       pools/include/bdsm/pools/block_pool.hpp (the pools: the wake, the rejoin bit, the rest rule, the
 //            real-time pool); timed_spin.hpp (TimedSpin's lazy checks, participant 0's records);
 //            tests/cpp/job_fixture.hpp (the synthetic job); the P6 plan's P6.1 and P6.2 "Benchmarks"
 //            (report-only at normal load) and "Measurements on a quiet machine" (interleaved rounds,
@@ -124,45 +124,45 @@
 #include <thread>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/topology.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/topology.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "job_fixture.hpp"
 
 namespace {
 
-using pm::Status;
-using pm::pools::OfflinePool;
-using SpinPool = pm::pools::BlockPool<pm::rt::SpinWait>;
+using bdsm::Status;
+using bdsm::pools::OfflinePool;
+using SpinPool = bdsm::pools::BlockPool<bdsm::rt::SpinWait>;
 /// TimedSpin at `Lazy` lazy checks on the hardware counter; TimedAt<64> is the production TimedSpin.
 template <std::uint32_t Lazy>
-using TimedAt = pm::pools::BasicTimedSpin<pm::pools::HardwareCounter, Lazy>;
+using TimedAt = bdsm::pools::BasicTimedSpin<bdsm::pools::HardwareCounter, Lazy>;
 
 // ===========================================================================================================
 // The clock, and the jobs the measurements run
 // ===========================================================================================================
 
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 /// Nanoseconds on the steady clock. Nonblocking in fact (the commpage on macOS, the vDSO on Linux), but
 /// not declared so by the standard library, so the job functions call it through this escape of the
 /// tool's own (escape.hpp), with RealtimeSanitizer off for its body.
-std::int64_t stamp_ns() noexcept PM_NONBLOCKING {
-  [[maybe_unused]] const pm::pools::RealtimeOff off{};
+std::int64_t stamp_ns() noexcept BDSM_NONBLOCKING {
+  [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 
 /// The most participants a measurement uses (a pool's own bound).
-constexpr int kMaxP = pm::rt::JobPlan::kMaxParticipants;
+constexpr int kMaxP = bdsm::rt::JobPlan::kMaxParticipants;
 
 /// One job's arrivals: each participant stamps its entry into the job function; participant 0 then waits,
 /// for at most limit_ns, until `expect` workers have arrived. Cleared by the tool's thread between jobs,
@@ -184,7 +184,7 @@ struct Arrivals {
 
 /// Arrivals' job function: the stamp first (it is the measurement), then a worker counts itself, and
 /// participant 0 waits for the workers expected or for its limit (atomic loads and the clock only).
-void arrival_fn(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+void arrival_fn(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
   const std::int64_t now = stamp_ns();
   auto* a = static_cast<Arrivals*>(call.ctx);
   a->at[static_cast<std::size_t>(call.participant)].store(now, std::memory_order_relaxed);
@@ -193,12 +193,12 @@ void arrival_fn(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
     return;
   }
   while (a->arrived.load(std::memory_order_acquire) < a->expect && stamp_ns() - now < a->limit_ns) {
-    pm::rt::cpu_relax();
+    bdsm::rt::cpu_relax();
   }
 }
 
 /// A job that does nothing: the back-to-back blocks' job, so that every block publishes one.
-void nop_fn(const pm::rt::JobCall& /*call*/) noexcept PM_NONBLOCKING {}
+void nop_fn(const bdsm::rt::JobCall& /*call*/) noexcept BDSM_NONBLOCKING {}
 
 // ===========================================================================================================
 // Settings, samples and the report
@@ -222,13 +222,13 @@ struct Settings {
 // A sanitized build (clang's spelling, then GCC's), which runs several times slower.
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define PM_POOL_BENCH_SANITIZED 1
+#define BDSM_POOL_BENCH_SANITIZED 1
 #endif
 #endif
-#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(PM_POOL_BENCH_SANITIZED)
-#define PM_POOL_BENCH_SANITIZED 1
+#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(BDSM_POOL_BENCH_SANITIZED)
+#define BDSM_POOL_BENCH_SANITIZED 1
 #endif
-#if defined(PM_POOL_BENCH_SANITIZED) || !defined(NDEBUG)
+#if defined(BDSM_POOL_BENCH_SANITIZED) || !defined(NDEBUG)
 /// A sanitizer or a debug build: every wait for a worker is bounded kSlow times longer.
 constexpr double kSlow = 5.0;
 #else
@@ -361,7 +361,7 @@ bool wait_parked(const Pool& pool, int workers, double limit_s) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(limit_s);
   auto all = [&pool, workers] {
     for (int w = 1; w <= workers; ++w) {
-      if (pool.phase(w) != pm::pools::WorkerPhase::parked) return false;
+      if (pool.phase(w) != bdsm::pools::WorkerPhase::parked) return false;
     }
     return pool.sleepers() >= static_cast<std::uint32_t>(workers);
   };
@@ -414,13 +414,13 @@ bool lifecycle(int workers, int cycles, int round, Report& report) {
   for (int k = 0; k < cycles; ++k) {
     auto pool = std::make_unique<Pool>(workers + 1);
     const std::int64_t t0 = stamp_ns();
-    const Status started = pool->start(pm::pools::WorkerSetup{}, workers);
+    const Status started = pool->start(bdsm::pools::WorkerSetup{}, workers);
     const std::int64_t t1 = stamp_ns();
     if (started != Status::ok) return false;
     for (std::uint64_t b = 0; b < 3; ++b) {
       if (pool->begin_block(b, workers + 1) != Status::ok) continue;
       a.clear(workers, kArrivalLimitNs);
-      (void)pool->run(pm::rt::Job{&arrival_fn, &a}, workers + 1);
+      (void)pool->run(bdsm::rt::Job{&arrival_fn, &a}, workers + 1);
       pool->end_block();
       pool->quiesce();
     }
@@ -443,7 +443,7 @@ template <class Pool>
 bool wake(int workers, int blocks, int round, Report& report) {
   const std::string c = config<Pool>(workers);
   auto pool = std::make_unique<Pool>(workers + 1);
-  if (pool->start(pm::pools::WorkerSetup{}, workers) != Status::ok) return false;
+  if (pool->start(bdsm::pools::WorkerSetup{}, workers) != Status::ok) return false;
   Arrivals a;
   for (int b = 0; b < blocks; ++b) {
     const bool parked = wait_parked(*pool, workers, kParkLimitS);
@@ -452,7 +452,7 @@ bool wake(int workers, int blocks, int round, Report& report) {
     const Status begun = pool->begin_block(static_cast<std::uint64_t>(b), workers + 1);
     const std::int64_t t1 = stamp_ns();
     if (begun != Status::ok) continue;
-    (void)pool->run(pm::rt::Job{&arrival_fn, &a}, workers + 1);
+    (void)pool->run(bdsm::rt::Job{&arrival_fn, &a}, workers + 1);
     pool->end_block();
     pool->quiesce();  // every worker out of fn: `a` is final
     const int wakes = pool->last_block().wakes;
@@ -483,7 +483,7 @@ bool wake(int workers, int blocks, int round, Report& report) {
 bool rejoin(int workers, int blocks, int round, Report& report) {
   const std::string c = config<OfflinePool>(workers);
   auto pool = std::make_unique<OfflinePool>(workers + 1);
-  if (pool->start(pm::pools::WorkerSetup{}, workers) != Status::ok) return false;
+  if (pool->start(bdsm::pools::WorkerSetup{}, workers) != Status::ok) return false;
   Arrivals first_job;
   Arrivals second_job;
   for (int b = 0; b < blocks; ++b) {
@@ -491,7 +491,7 @@ bool rejoin(int workers, int blocks, int round, Report& report) {
     if (pool->begin_block(static_cast<std::uint64_t>(b), workers + 1) != Status::ok) continue;
     first_job.clear(workers, kArrivalLimitNs);
     const std::int64_t t0 = stamp_ns();
-    (void)pool->run(pm::rt::Job{&arrival_fn, &first_job}, workers + 1);
+    (void)pool->run(bdsm::rt::Job{&arrival_fn, &first_job}, workers + 1);
     // Every worker out of its spin (2 ms) and into an early park, then given time to enter the wait.
     const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(kParkLimitS);
     bool early = true;
@@ -505,7 +505,7 @@ bool rejoin(int workers, int blocks, int round, Report& report) {
     std::this_thread::sleep_for(kSettle);
     second_job.clear(workers, kArrivalLimitNs);
     const std::int64_t t2 = stamp_ns();
-    (void)pool->run(pm::rt::Job{&arrival_fn, &second_job}, workers + 1);
+    (void)pool->run(bdsm::rt::Job{&arrival_fn, &second_job}, workers + 1);
     pool->end_block();
     pool->quiesce();
     const std::int64_t entered0 = first_job.at[0].load(std::memory_order_relaxed);
@@ -540,7 +540,7 @@ template <class Pool>
 bool back_to_back(int workers, double seconds, int round, Report& report) {
   const std::string c = config<Pool>(workers);
   auto pool = std::make_unique<Pool>(workers + 1);
-  if (pool->start(pm::pools::WorkerSetup{}, workers) != Status::ok) return false;
+  if (pool->start(bdsm::pools::WorkerSetup{}, workers) != Status::ok) return false;
   std::uint64_t blocks = 0;
   std::uint64_t rested = 0;
   std::uint64_t wakes = 0;
@@ -551,10 +551,10 @@ bool back_to_back(int workers, double seconds, int round, Report& report) {
     const Status begun = pool->begin_block(blocks, workers + 1);
     const std::int64_t t1 = stamp_ns();
     if (begun != Status::ok) break;
-    (void)pool->run(pm::rt::Job{&nop_fn, nullptr}, workers + 1);
-    while (stamp_ns() - t0 < 500'000) pm::rt::cpu_relax();
+    (void)pool->run(bdsm::rt::Job{&nop_fn, nullptr}, workers + 1);
+    while (stamp_ns() - t0 < 500'000) bdsm::rt::cpu_relax();
     pool->end_block();
-    const pm::pools::BlockStats& s = pool->last_block();
+    const bdsm::pools::BlockStats& s = pool->last_block();
     rested += static_cast<std::uint64_t>(s.rested);
     wakes += static_cast<std::uint64_t>(s.wakes);
     ++blocks;
@@ -570,7 +570,7 @@ bool back_to_back(int workers, double seconds, int round, Report& report) {
   std::uint64_t rests = 0;
   std::uint64_t retries = 0;
   for (int w = 1; w <= workers; ++w) {
-    const pm::pools::WorkerCounts k = pool->worker_counts(w);
+    const bdsm::pools::WorkerCounts k = pool->worker_counts(w);
     rests += k.rests;
     retries += k.rest_retries;
   }
@@ -602,11 +602,11 @@ constexpr std::array<int, 3> kWaitChecks{8, 100, 1000};
 /// before the one that meets it, and no compiler can drop the loop.
 template <class W>
 double ns_per_wait(int checks, int waits) {
-  pm::pools::WaitClock clock;
+  bdsm::pools::WaitClock clock;
   clock.timed = true;
-  pm::rt::Progress progress{};
-  pm::rt::SwitchPoint at{};
-  at.what = pm::rt::Switch::wait_subblock;
+  bdsm::rt::Progress progress{};
+  bdsm::rt::SwitchPoint at{};
+  at.what = bdsm::rt::Switch::wait_subblock;
   at.participant = 0;
   std::atomic<int> left{0};
   auto done = [&left]() noexcept {
@@ -629,7 +629,7 @@ double ns_per_wait(int checks, int waits) {
 void per_wait(int waits, int round, Report& report) {
   for (const int checks : kWaitChecks) {
     const std::string m = "a wait of " + std::to_string(checks) + " checks, ns";
-    report.add(m, "SpinWait", round, ns_per_wait<pm::rt::SpinWait>(checks, waits));
+    report.add(m, "SpinWait", round, ns_per_wait<bdsm::rt::SpinWait>(checks, waits));
     report.add(m, "TimedSpin, 16 lazy checks", round, ns_per_wait<TimedAt<16>>(checks, waits));
     report.add(m, "TimedSpin, 64 lazy checks", round, ns_per_wait<TimedAt<64>>(checks, waits));
     report.add(m, "TimedSpin, 256 lazy checks", round, ns_per_wait<TimedAt<256>>(checks, waits));
@@ -659,8 +659,8 @@ struct SynthRun {
 template <class Pool>
 bool synth_pool(int workers, int blocks, SynthRun& out) {
   auto pool = std::make_unique<Pool>(workers + 1);
-  if (pool->start(pm::pools::WorkerSetup{}, workers) != Status::ok) return false;
-  pmtest::job::SynthJob job(pmtest::job::Shape{3, true, true, workers + 1});
+  if (pool->start(bdsm::pools::WorkerSetup{}, workers) != Status::ok) return false;
+  bdsmtest::job::SynthJob job(bdsmtest::job::Shape{3, true, true, workers + 1});
   bool ok = job.init() == Status::ok && job.bind<typename Pool::Wait>(*pool) == Status::ok;
   std::vector<double> times;
   times.reserve(static_cast<std::size_t>(blocks));
@@ -688,11 +688,11 @@ bool synth_pool_of(std::size_t policy, int workers, int blocks, SynthRun& out) {
     case 0:
       return synth_pool<SpinPool>(workers, blocks, out);
     case 1:
-      return synth_pool<pm::pools::RealtimePool<TimedAt<16>>>(workers, blocks, out);
+      return synth_pool<bdsm::pools::RealtimePool<TimedAt<16>>>(workers, blocks, out);
     case 2:
-      return synth_pool<pm::pools::RealtimePool<TimedAt<64>>>(workers, blocks, out);
+      return synth_pool<bdsm::pools::RealtimePool<TimedAt<64>>>(workers, blocks, out);
     default:
-      return synth_pool<pm::pools::RealtimePool<TimedAt<256>>>(workers, blocks, out);
+      return synth_pool<bdsm::pools::RealtimePool<TimedAt<256>>>(workers, blocks, out);
   }
 }
 
@@ -742,11 +742,11 @@ constexpr double kRateHz = 48000.0;  ///< their sample rate
 
 /// The class of a host's audio thread at this period: on macOS a time constraint of the period, half of it
 /// computation; on Linux SCHED_FIFO at priority 1.
-pm::pools::CallerClass audio_class(double period_s) {
-  pm::pools::CallerClass c;
-  c.cls = pm::pools::ThreadClass::realtime;
-  const std::uint32_t ticks = pm::pools::mach_ticks(period_s, pm::pools::mach_timebase());
-  c.constraint = pm::pools::TimeConstraint{ticks, ticks / 2, ticks};
+bdsm::pools::CallerClass audio_class(double period_s) {
+  bdsm::pools::CallerClass c;
+  c.cls = bdsm::pools::ThreadClass::realtime;
+  const std::uint32_t ticks = bdsm::pools::mach_ticks(period_s, bdsm::pools::mach_timebase());
+  c.constraint = bdsm::pools::TimeConstraint{ticks, ticks / 2, ticks};
 #if defined(__linux__)
   c.policy = SCHED_FIFO;
 #endif
@@ -755,24 +755,25 @@ pm::pools::CallerClass audio_class(double period_s) {
 }
 
 /// Gives the calling thread the class `c`; true if the system granted it.
-bool take_class(const pm::pools::CallerClass& c) {
+bool take_class(const bdsm::pools::CallerClass& c) {
 #if defined(__APPLE__)
-  return pm::pools::declare_own_time_constraint(c.constraint) == Status::ok;
+  return bdsm::pools::declare_own_time_constraint(c.constraint) == Status::ok;
 #else
-  return pm::pools::set_fifo(pthread_self(), c.policy, c.priority) == Status::ok;
+  return bdsm::pools::set_fifo(pthread_self(), c.policy, c.priority) == Status::ok;
 #endif
 }
 
 /// A RealtimePool<TimedSpin> with `workers` running, of the real-time class where the system grants it
 /// (pending at start, then given audio_class at this period), else interactive; `realtime` says which. Null
 /// if even that refused.
-std::unique_ptr<pm::pools::RealtimePool<pm::pools::TimedSpin>> start_realtime(int workers, double period_s,
-                                                                              bool& realtime) {
-  using RtPool = pm::pools::RealtimePool<pm::pools::TimedSpin>;
+std::unique_ptr<bdsm::pools::RealtimePool<bdsm::pools::TimedSpin>> start_realtime(int workers,
+                                                                                  double period_s,
+                                                                                  bool& realtime) {
+  using RtPool = bdsm::pools::RealtimePool<bdsm::pools::TimedSpin>;
   realtime = false;
   auto pool = std::make_unique<RtPool>(workers + 1);
-  pm::pools::WorkerSetup setup;
-  setup.cls = pm::pools::ThreadClass::realtime;
+  bdsm::pools::WorkerSetup setup;
+  setup.cls = bdsm::pools::ThreadClass::realtime;
   setup.period_s = period_s;
   if (pool->start(setup, workers) == Status::ok) {
     if (pool->apply_caller_class(audio_class(period_s)) == Status::ok && pool->ready_workers() == workers) {
@@ -783,7 +784,7 @@ std::unique_ptr<pm::pools::RealtimePool<pm::pools::TimedSpin>> start_realtime(in
   }
   // Refused (Linux without a real-time limit): interactive workers on a fresh pool.
   pool = std::make_unique<RtPool>(workers + 1);
-  if (pool->start(pm::pools::WorkerSetup{}, workers) != Status::ok) return nullptr;
+  if (pool->start(bdsm::pools::WorkerSetup{}, workers) != Status::ok) return nullptr;
   return pool;
 }
 
@@ -812,14 +813,14 @@ bool paced_from_here(int workers, int period, int blocks, int round, Report& rep
   for (int b = 0; b < blocks; ++b) {
     const std::int64_t asleep = next - stamp_ns() - 200'000;
     if (asleep > 0) std::this_thread::sleep_for(std::chrono::nanoseconds(asleep));
-    while (stamp_ns() < next) pm::rt::cpu_relax();
+    while (stamp_ns() < next) bdsm::rt::cpu_relax();
     next = std::max(next + period_ns, stamp_ns());
     a.clear(workers, kArrivalLimitNs);
     const std::int64_t t0 = stamp_ns();
     const Status begun = pool->begin_block(static_cast<std::uint64_t>(b), workers + 1);
     const std::int64_t t1 = stamp_ns();
     if (begun != Status::ok) continue;
-    (void)pool->run(pm::rt::Job{&arrival_fn, &a}, workers + 1);
+    (void)pool->run(bdsm::rt::Job{&arrival_fn, &a}, workers + 1);
     pool->end_block();
     pool->quiesce();  // every worker out of fn: `a` is final
     const bool wake = pool->last_block().wakes > 0;
@@ -881,7 +882,7 @@ bool one_configuration(const Settings& s, int workers, int round, Report& report
 /// The usage line.
 void usage() {
   std::fprintf(stderr,
-               "usage: pm_pool_bench [--smoke] [--rounds N] [--cycles N] [--blocks N] [--seconds S]\n"
+               "usage: bdsm_pool_bench [--smoke] [--rounds N] [--cycles N] [--blocks N] [--seconds S]\n"
                "                     [--workers W,W,...] [--waits N] [--synth-blocks N]\n"
                "                     [--paced-blocks N] [--rt-workers W,W,...] [--csv FILE]\n");
 }
@@ -971,16 +972,16 @@ int main(int argc, char** argv) {
     usage();
     return 1;
   }
-  const pm::pools::Topology t = pm::pools::read_topology();
-  std::printf("pm_pool_bench: the block pools' report-only numbers (the P6 plan, P6.1 and P6.2)%s\n",
+  const bdsm::pools::Topology t = bdsm::pools::read_topology();
+  std::printf("bdsm_pool_bench: the block pools' report-only numbers (the P6 plan, P6.1 and P6.2)%s\n",
               s.smoke ? ", smoke run" : "");
   std::printf("machine: %d usable CPUs, %d tier(s), %d performance cores in clusters of %d (%s)\n",
               t.usable_cpus, t.levels, t.performance_cores, t.cluster_cores,
               t.from_sysctl ? "from sysctl" : "fallbacks");
-  const pm::pools::CounterInfo counter = pm::pools::counter_info();
-  const char* source = counter.source == pm::pools::CounterSource::virtual_counter ? "CNTVCT_EL0"
-                       : counter.source == pm::pools::CounterSource::tsc           ? "the TSC"
-                                                                                   : "none (spins)";
+  const bdsm::pools::CounterInfo counter = bdsm::pools::counter_info();
+  const char* source = counter.source == bdsm::pools::CounterSource::virtual_counter ? "CNTVCT_EL0"
+                       : counter.source == bdsm::pools::CounterSource::tsc           ? "the TSC"
+                                                                                     : "none (spins)";
   std::printf("the timed spin's counter: %s, %.3f MHz\n", source, 1e-6 * counter.hz);
   std::printf(
       "rounds %d (interleaved: each runs every configuration once, in this order), %d start-stop "
@@ -994,16 +995,16 @@ int main(int argc, char** argv) {
     for (const int w : s.workers) {
       // A spin pool only where every participant has a CPU of its own (a pure spin cannot stall).
       if (w + 1 <= t.usable_cpus && !one_configuration<SpinPool>(s, w, round, report)) {
-        std::fprintf(stderr, "pm_pool_bench: BlockPool<SpinWait> refused to start %d workers\n", w);
+        std::fprintf(stderr, "bdsm_pool_bench: BlockPool<SpinWait> refused to start %d workers\n", w);
         return 2;
       }
       if (!one_configuration<OfflinePool>(s, w, round, report)) {
-        std::fprintf(stderr, "pm_pool_bench: OfflinePool refused to start %d workers\n", w);
+        std::fprintf(stderr, "bdsm_pool_bench: OfflinePool refused to start %d workers\n", w);
         return 2;
       }
     }
     if (!realtime_measurements(s, t.usable_cpus, round, report)) {
-      std::fprintf(stderr, "pm_pool_bench: the real-time pool refused to start\n");
+      std::fprintf(stderr, "bdsm_pool_bench: the real-time pool refused to start\n");
       return 2;
     }
     std::printf("round %d of %d done (load at its start %.2f)\n", round + 1, s.rounds, load[0]);
@@ -1011,7 +1012,7 @@ int main(int argc, char** argv) {
   }
   report.print();
   if (s.csv != nullptr && !report.write_csv(s.csv)) {
-    std::fprintf(stderr, "pm_pool_bench: cannot write %s\n", s.csv);
+    std::fprintf(stderr, "bdsm_pool_bench: cannot write %s\n", s.csv);
   }
   std::fflush(stdout);
   return 0;

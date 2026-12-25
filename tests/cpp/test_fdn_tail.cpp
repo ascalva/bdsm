@@ -16,24 +16,24 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/rt/arena.hpp"
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr int kL = pm::fdn::kLines;
+constexpr int kL = bdsm::fdn::kLines;
 
 template <class T>
 struct OwnedFdn {
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::FdnTail<T>> fdn = std::make_unique<pm::FdnTail<T>>();
-  OwnedFdn(const pm::FdnTailParams& p, double fs) {
-    const int cap = pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
-    arena = std::make_unique<pm::HeapArena>(pm::FdnTail<T>::required_bytes(cap));
-    REQUIRE(fdn->init(*arena, cap, fs) == pm::Status::ok);
-    REQUIRE(fdn->configure(p) == pm::Status::ok);
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::FdnTail<T>> fdn = std::make_unique<bdsm::FdnTail<T>>();
+  OwnedFdn(const bdsm::FdnTailParams& p, double fs) {
+    const int cap = bdsm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::FdnTail<T>::required_bytes(cap));
+    REQUIRE(fdn->init(*arena, cap, fs) == bdsm::Status::ok);
+    REQUIRE(fdn->configure(p) == bdsm::Status::ok);
   }
 };
 
@@ -79,24 +79,24 @@ struct Bandpass4 {
 // path). R from ADR-0002 5.1 (the stand-in's 377 kg/s).
 template <class T>
 struct TestDriver {
-  pm::HeapArena arena{pm::HighBandDrive<T>::required_bytes(pm::fdn::kMaxLines)};
-  pm::HighBandDrive<T> hp;
+  bdsm::HeapArena arena{bdsm::HighBandDrive<T>::required_bytes(bdsm::fdn::kMaxLines)};
+  bdsm::HighBandDrive<T> hp;
   double sqrt_r = std::sqrt(377.0);
   Noise noise{12345};
   int lines = kL;
   TestDriver(double f_n, double fs, int line_count = kL) : lines(line_count) {
-    REQUIRE(hp.init(arena, lines, f_n, fs) == pm::Status::ok);
+    REQUIRE(hp.init(arena, lines, f_n, fs) == bdsm::Status::ok);
   }
   // One frame from segment velocities [m/s]: u_hp (lines values).
   void frame(const double* vbar, T* u_hp) {
-    double u[pm::fdn::kMaxLines];
+    double u[bdsm::fdn::kMaxLines];
     for (int i = 0; i < lines; ++i) u[i] = static_cast<double>(static_cast<T>(sqrt_r * vbar[i]));
-    pm::FrameDriveSink<T> sink{u_hp, lines};
+    bdsm::FrameDriveSink<T> sink{u_hp, lines};
     hp.push(std::span<const double>(u, static_cast<std::size_t>(lines)), sink);
   }
   // Broadband segment velocities of rms about vrms.
   void noise_frame(double vrms, T* u_hp) {
-    double v[pm::fdn::kMaxLines];
+    double v[bdsm::fdn::kMaxLines];
     for (int i = 0; i < lines; ++i) v[i] = vrms * std::sqrt(3.0) * noise.next();
     frame(v, u_hp);
   }
@@ -128,7 +128,7 @@ double t60_from_energy(const std::vector<double>& e, int hop, double fs, double 
 // T60 at fc measured on the network's stored energy: drive every line with independent
 // noise band-passed at fc until the field is steady, stop, and fit the energy decay from
 // -10 to -60 dB.
-double measured_t60(pm::FdnTail<double>& fdn, double fc) {
+double measured_t60(bdsm::FdnTail<double>& fdn, double fc) {
   fdn.clear();
   const double fs = fdn.fs();
   int m_max = 0;
@@ -138,7 +138,7 @@ double measured_t60(pm::FdnTail<double>& fdn, double fc) {
   std::vector<Bandpass4> bp;
   for (int i = 0; i < fdn.lines(); ++i) bp.emplace_back(fc, 8.0, fs);
   Noise nz{0xfdu + static_cast<std::uint64_t>(fc)};
-  double u[pm::fdn::kMaxLines] = {};
+  double u[bdsm::fdn::kMaxLines] = {};
   for (int n = 0; n < on; ++n) {
     for (int i = 0; i < fdn.lines(); ++i) u[i] = bp[static_cast<std::size_t>(i)](nz.next());
     fdn.step(u, nullptr);
@@ -178,7 +178,7 @@ TEST_CASE("FdnTail line lengths: distinct primes summing to n fs", "[fdn]") {
       for (const std::uint64_t seed : {1ULL, 2ULL, 77ULL}) {
         const int total = static_cast<int>(std::lround(n * fs));
         int m[kL];
-        REQUIRE(pm::fdn::line_lengths(total, 0.3, seed, m) == pm::Status::ok);
+        REQUIRE(bdsm::fdn::line_lengths(total, 0.3, seed, m) == bdsm::Status::ok);
         int sum = 0;
         for (int i = 0; i < kL; ++i) {
           CHECK(is_prime(m[i]));
@@ -190,19 +190,19 @@ TEST_CASE("FdnTail line lengths: distinct primes summing to n fs", "[fdn]") {
         }
         CHECK(std::abs(sum - total) <= 2);
         int again[kL];
-        REQUIRE(pm::fdn::line_lengths(total, 0.3, seed, again) == pm::Status::ok);
+        REQUIRE(bdsm::fdn::line_lengths(total, 0.3, seed, again) == bdsm::Status::ok);
         for (int i = 0; i < kL; ++i) CHECK(again[i] == m[i]);
       }
     }
   }
   int a[kL], b[kL];
-  REQUIRE(pm::fdn::line_lengths(6326, 0.3, 1, a) == pm::Status::ok);
-  REQUIRE(pm::fdn::line_lengths(6326, 0.3, 2, b) == pm::Status::ok);
+  REQUIRE(bdsm::fdn::line_lengths(6326, 0.3, 1, a) == bdsm::Status::ok);
+  REQUIRE(bdsm::fdn::line_lengths(6326, 0.3, 2, b) == bdsm::Status::ok);
   bool differ = false;
   for (int i = 0; i < kL; ++i) differ = differ || a[i] != b[i];
   CHECK(differ);
-  CHECK(pm::fdn::line_lengths(16 * 31, 0.3, 1, a) == pm::Status::invalid_argument);
-  CHECK(pm::fdn::line_lengths(6326, 0.95, 1, a) == pm::Status::invalid_argument);
+  CHECK(bdsm::fdn::line_lengths(16 * 31, 0.3, 1, a) == bdsm::Status::invalid_argument);
+  CHECK(bdsm::fdn::line_lengths(6326, 0.95, 1, a) == bdsm::Status::invalid_argument);
 }
 
 TEST_CASE("FdnTail line lengths: ok only within 2 samples of the total", "[fdn]") {
@@ -213,7 +213,7 @@ TEST_CASE("FdnTail line lengths: ok only within 2 samples of the total", "[fdn]"
     // A refusal may leave entries unwritten (total 512, spread 0: the window holds 7 primes),
     // and sum and valid read all 16; the callers use them only where the status is ok.
     int m[kL] = {};
-    const pm::Status st = pm::fdn::line_lengths(total, spread, seed, m);
+    const bdsm::Status st = bdsm::fdn::line_lengths(total, spread, seed, m);
     sum = 0;
     valid = true;
     const double mean = total / 16.0;
@@ -229,8 +229,8 @@ TEST_CASE("FdnTail line lengths: ok only within 2 samples of the total", "[fdn]"
   // spread 0.3) sum to 1104, the only 16 in [17, 82] (total 512, spread 0.7) to 750.
   int sum = 0;
   bool valid = false;
-  CHECK(lengths(1000, 0.3, 1, sum, valid) == pm::Status::invalid_argument);
-  CHECK(lengths(512, 0.7, 1, sum, valid) == pm::Status::invalid_argument);
+  CHECK(lengths(1000, 0.3, 1, sum, valid) == bdsm::Status::invalid_argument);
+  CHECK(lengths(512, 0.7, 1, sum, valid) == bdsm::Status::invalid_argument);
   // Sets that single-line moves leave 3 or 4 off: one line up and another down closes them
   // (9227 and 12621 are board totals; the last three need a farther free prime).
   struct Case {
@@ -241,7 +241,7 @@ TEST_CASE("FdnTail line lengths: ok only within 2 samples of the total", "[fdn]"
   for (const Case& c : {Case{9227, 0.3, 2}, Case{12621, 0.3, 4}, Case{1406, 0.3, 1}, Case{2383, 0.1, 1},
                         Case{3439, 0.0, 1}}) {
     INFO("total " << c.total << " spread " << c.spread << " seed " << c.seed);
-    REQUIRE(lengths(c.total, c.spread, c.seed, sum, valid) == pm::Status::ok);
+    REQUIRE(lengths(c.total, c.spread, c.seed, sum, valid) == bdsm::Status::ok);
     CHECK(valid);
     CHECK(std::abs(sum - c.total) <= 2);
   }
@@ -251,10 +251,10 @@ TEST_CASE("FdnTail line lengths: ok only within 2 samples of the total", "[fdn]"
     int refused = 0, wrong = 0, first = 0;
     for (int total = 4000; total <= 20000; total += 7)
       for (std::uint64_t seed = 1; seed <= 4; ++seed) {
-        const pm::Status st = lengths(total, spread, seed, sum, valid);
-        const bool bad = st != pm::Status::ok || !valid || std::abs(sum - total) > 2;
-        refused += st != pm::Status::ok ? 1 : 0;
-        wrong += st == pm::Status::ok && bad ? 1 : 0;
+        const bdsm::Status st = lengths(total, spread, seed, sum, valid);
+        const bool bad = st != bdsm::Status::ok || !valid || std::abs(sum - total) > 2;
+        refused += st != bdsm::Status::ok ? 1 : 0;
+        wrong += st == bdsm::Status::ok && bad ? 1 : 0;
         if (bad && first == 0) first = total;
       }
     INFO("board totals, spread " << spread << ": " << refused << " refused, " << wrong << " wrong (first at "
@@ -267,24 +267,24 @@ TEST_CASE("FdnTail line lengths: ok only within 2 samples of the total", "[fdn]"
     int wrong = 0, first = 0;
     for (int total = 512; total <= 4000; total += 3)
       for (std::uint64_t seed = 1; seed <= 3; ++seed)
-        if (lengths(total, spread, seed, sum, valid) == pm::Status::ok &&
+        if (lengths(total, spread, seed, sum, valid) == bdsm::Status::ok &&
             (!valid || std::abs(sum - total) > 2) && wrong++ == 0)
           first = total;
     INFO("spread " << spread << ": " << wrong << " wrong (first at " << first << ")");
     CHECK(wrong == 0);
   }
   // configure() inherits the refusal instead of realizing another density (1104 for 1000).
-  pm::FdnTailParams p;
+  bdsm::FdnTailParams p;
   p.board.modal_density_per_hz = 1000.0 / 48000.0;
-  pm::HeapArena arena(pm::FdnTail<float>::required_bytes(2000));
-  pm::FdnTail<float> f;
-  REQUIRE(f.init(arena, 2000, 48000.0) == pm::Status::ok);
-  CHECK(f.configure(p) == pm::Status::invalid_argument);
+  bdsm::HeapArena arena(bdsm::FdnTail<float>::required_bytes(2000));
+  bdsm::FdnTail<float> f;
+  REQUIRE(f.init(arena, 2000, 48000.0) == bdsm::Status::ok);
+  CHECK(f.configure(p) == bdsm::Status::invalid_argument);
   CHECK(!f.configured());
 }
 
 TEST_CASE("FdnTail configure: the stand-in's delay, taps and refusals", "[fdn]") {
-  pm::FdnTailParams p;  // the stand-in: n = 0.1318 /Hz, eta = 0.02, f_N = 1.5 kHz
+  bdsm::FdnTailParams p;  // the stand-in: n = 0.1318 /Hz, eta = 0.02, f_N = 1.5 kHz
   OwnedFdn<float> o(p, 48000.0);
   const auto& f = *o.fdn;
   CHECK(std::abs(f.total_delay() - 6326) <= 2);  // ADR-0002 5.7: 6326 samples at 48 kHz
@@ -302,28 +302,28 @@ TEST_CASE("FdnTail configure: the stand-in's delay, taps and refusals", "[fdn]")
   CHECK(n1 == 1.0);
   CHECK(d01 == 0.0);
 
-  pm::HeapArena arena(pm::FdnTail<float>::required_bytes(1000));
-  pm::FdnTail<float> small;
-  CHECK(small.configure(p) == pm::Status::not_ready);
-  REQUIRE(small.init(arena, 1000, 48000.0) == pm::Status::ok);
-  CHECK(small.configure(p) == pm::Status::out_of_memory);  // 6326 samples do not fit in 1000
+  bdsm::HeapArena arena(bdsm::FdnTail<float>::required_bytes(1000));
+  bdsm::FdnTail<float> small;
+  CHECK(small.configure(p) == bdsm::Status::not_ready);
+  REQUIRE(small.init(arena, 1000, 48000.0) == bdsm::Status::ok);
+  CHECK(small.configure(p) == bdsm::Status::out_of_memory);  // 6326 samples do not fit in 1000
   CHECK(!small.configured());
   float out[2] = {1.0f, 1.0f};
   small.step(nullptr, out);  // an unconfigured network is silent
   CHECK(out[0] == 0.0f);
   CHECK(out[1] == 0.0f);
-  pm::FdnTailParams bad = p;
+  bdsm::FdnTailParams bad = p;
   bad.board.modal_density_per_hz = 0.005;  // 240 samples: fewer than 16 x 32
-  CHECK(small.configure(bad) == pm::Status::invalid_argument);
+  CHECK(small.configure(bad) == bdsm::Status::invalid_argument);
   bad = p;
   bad.board.loss_factor = -0.1;
-  CHECK(small.configure(bad) == pm::Status::invalid_argument);
+  CHECK(small.configure(bad) == bdsm::Status::invalid_argument);
   bad = p;
   bad.board.modal_cutoff_hz = 30000.0;
-  CHECK(small.configure(bad) == pm::Status::invalid_argument);
+  CHECK(small.configure(bad) == bdsm::Status::invalid_argument);
   bad = p;
-  bad.sections = pm::fdn::kMaxSections + 1;
-  CHECK(small.configure(bad) == pm::Status::invalid_argument);
+  bad.sections = bdsm::fdn::kMaxSections + 1;
+  CHECK(small.configure(bad) == bdsm::Status::invalid_argument);
 }
 
 TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss factor", "[fdn]") {
@@ -331,7 +331,7 @@ TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss 
   // radius of decay rate pi eta f). Checked from the stored coefficients on a dense grid.
   auto run = [](auto tag, double fs) {
     using T = decltype(tag);
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     OwnedFdn<T> o(p, fs);
     const auto& f = *o.fdn;
     INFO((sizeof(T) == 4 ? "float" : "double")
@@ -356,10 +356,10 @@ TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss 
   }
   // A tighter tolerance buys sections; the error follows it (kept a parameter, as the
   // user asked for the sub-stepping tolerance).
-  pm::FdnTailParams tight;
+  bdsm::FdnTailParams tight;
   tight.fit_tolerance = 0.02;
   OwnedFdn<float> o2(tight, 48000.0);
-  pm::FdnTailParams loose;
+  bdsm::FdnTailParams loose;
   OwnedFdn<float> o5(loose, 48000.0);
   CHECK(o2.fdn->fit_error() <= 0.02);
   CHECK(o2.fdn->sections() > o5.fdn->sections());
@@ -396,7 +396,7 @@ TEST_CASE("FdnTail section count: the search's rule on given error sequences", "
   for (const Case& c : cases) {
     std::vector<int> tried;
     int kept = 0;
-    const pm::fdn::SectionChoice choice = pm::fdn::choose_sections(
+    const bdsm::fdn::SectionChoice choice = bdsm::fdn::choose_sections(
         c.k0, 0.05,
         [&](int k) {
           tried.push_back(k);
@@ -426,7 +426,7 @@ TEST_CASE("FdnTail section count: a stalled line does not stop the search; the d
     bool meets;
   };
   for (const Board& b : {Board{0.1318, true}, Board{0.1056, false}}) {
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.board.modal_density_per_hz = b.n;
     p.board.loss_factor = 0.01;
     const double fs = 96000.0;
@@ -458,7 +458,7 @@ TEST_CASE("FdnTail loss filters: no line passes more than the floor's target at 
   };
   auto run = [](auto tag, const Board& b) {
     using T = decltype(tag);
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.board.modal_density_per_hz = b.n;
     p.board.loss_factor = b.eta;
     p.floor_hz = b.floor_hz;
@@ -513,7 +513,7 @@ TEST_CASE("FdnTail stored loss sections pass at most 1 at DC: b1 = 1 - p - b0 is
   auto store = [](auto tag, double alpha, double beta, Count& n) {
     using T = decltype(tag);
     T b0, b1, p;
-    pm::fdn::store_shelf(pm::fdn::shelf_coeffs(alpha, beta), b0, b1, p);
+    bdsm::fdn::store_shelf(bdsm::fdn::shelf_coeffs(alpha, beta), b0, b1, p);
     // TwoSum: a - b = s + e exactly.
     auto diff = [](T a, T b, T& e) {
       const T s = a - b, bv = s - a, av = s - bv;
@@ -562,7 +562,7 @@ TEST_CASE("FdnTail: a DC load decays even with one loss section", "[fdn]") {
   // floor's T60 is 293 ms at eta 0.02).
   auto run = [](auto tag) {
     using T = decltype(tag);
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.sections = 1;
     OwnedFdn<T> o(p, 48000.0);
     auto& f = *o.fdn;
@@ -587,7 +587,7 @@ TEST_CASE("FdnTail line_gain is finite up to Nyquist and never rises with f", "[
   // (Passivity, |H| <= 1, is the loss-filter tests' business.)
   auto run = [](auto tag, double fs, double eta) {
     using T = decltype(tag);
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.board.loss_factor = eta;
     OwnedFdn<T> o(p, fs);
     const auto& f = *o.fdn;
@@ -635,21 +635,21 @@ TEST_CASE("FdnTail fit_loss matches the reference fits", "[fdn]") {
   };
   for (const Case& cs :
        {Case{48000, 3.94, 4, 0.030}, Case{48000, 5.38, 5, 0.053}, Case{96000, 7.87, 7, 0.032}}) {
-    pm::fdn::LossFit fit;
+    bdsm::fdn::LossFit fit;
     const double wf = 2 * kPi * 375 / cs.fs, wl = 2 * kPi * 1000 / cs.fs, wh = 2 * kPi * 16000 / cs.fs;
-    REQUIRE(pm::fdn::fit_loss(cs.c, wf, wl, wh, cs.k, fit) == pm::Status::ok);
+    REQUIRE(bdsm::fdn::fit_loss(cs.c, wf, wl, wh, cs.k, fit) == bdsm::Status::ok);
     INFO("fs " << cs.fs << " c " << cs.c << " K " << cs.k << " error " << fit.max_rel_error);
     CHECK(fit.max_rel_error <= cs.max_err);
-    CHECK(fit.gain <= std::exp(pm::fdn::loss_target(cs.c, wf, 0.0)));
+    CHECK(fit.gain <= std::exp(bdsm::fdn::loss_target(cs.c, wf, 0.0)));
     for (int k = 0; k < fit.sections; ++k) {
       if (k > 0) CHECK(fit.pole[k] >= fit.pole[k - 1]);
       CHECK(fit.zero[k] > fit.pole[k]);
     }
   }
-  pm::fdn::LossFit fit;
-  CHECK(pm::fdn::fit_loss(0.0, 0.1, 0.1, 1.0, 3, fit) == pm::Status::invalid_argument);
-  CHECK(pm::fdn::fit_loss(3.0, 0.1, 1.0, 0.1, 3, fit) == pm::Status::invalid_argument);
-  CHECK(pm::fdn::fit_loss(3.0, 0.1, 0.1, 1.0, 0, fit) == pm::Status::invalid_argument);
+  bdsm::fdn::LossFit fit;
+  CHECK(bdsm::fdn::fit_loss(0.0, 0.1, 0.1, 1.0, 3, fit) == bdsm::Status::invalid_argument);
+  CHECK(bdsm::fdn::fit_loss(3.0, 0.1, 1.0, 0.1, 3, fit) == bdsm::Status::invalid_argument);
+  CHECK(bdsm::fdn::fit_loss(3.0, 0.1, 0.1, 1.0, 0, fit) == bdsm::Status::invalid_argument);
 }
 
 TEST_CASE("FdnTail fit_loss: a floor target below e^-50 and a band at Nyquist keep their bounds", "[fdn]") {
@@ -662,9 +662,9 @@ TEST_CASE("FdnTail fit_loss: a floor target below e^-50 and a band at Nyquist ke
   const double fs = 48000.0;
   const double wf = 2 * kPi * 3000 / fs, wl = 2 * kPi * 1000 / fs, wh = 2 * kPi * 16000 / fs;
   for (const double c : {40.0, 400.0, 4000.0}) {
-    pm::fdn::LossFit fit;
-    REQUIRE(pm::fdn::fit_loss(c, wf, wl, wh, 4, fit) == pm::Status::ok);
-    const double cap = std::exp(pm::fdn::loss_target(c, wf, 0.0));
+    bdsm::fdn::LossFit fit;
+    REQUIRE(bdsm::fdn::fit_loss(c, wf, wl, wh, 4, fit) == bdsm::Status::ok);
+    const double cap = std::exp(bdsm::fdn::loss_target(c, wf, 0.0));
     INFO("c " << c << ", c w_floor " << c * wf << ": gain " << fit.gain << " (target " << cap << "), error "
               << fit.max_rel_error);
     CHECK(fit.gain <= cap);
@@ -676,14 +676,14 @@ TEST_CASE("FdnTail fit_loss: a floor target below e^-50 and a band at Nyquist ke
     }
   }
   // A band in the last 0.003% below Nyquist: its low edge lies e^5.9 above the poles' top.
-  pm::fdn::LossFit fit;
-  REQUIRE(pm::fdn::fit_loss(3.0, 0.1, kPi - 1e-4, kPi - 5e-5, 3, fit) == pm::Status::ok);
+  bdsm::fdn::LossFit fit;
+  REQUIRE(bdsm::fdn::fit_loss(3.0, 0.1, kPi - 1e-4, kPi - 5e-5, 3, fit) == bdsm::Status::ok);
   for (int k = 0; k < fit.sections; ++k) {
     INFO("section " << k << ": pole " << fit.pole[k] << ", zero " << fit.zero[k]);
     CHECK(fit.pole[k] <= std::exp(5.0));
     CHECK(fit.zero[k] > fit.pole[k]);
   }
-  CHECK(fit.gain <= std::exp(pm::fdn::loss_target(3.0, 0.1, 0.0)));
+  CHECK(fit.gain <= std::exp(bdsm::fdn::loss_target(3.0, 0.1, 0.0)));
 }
 
 TEST_CASE("FdnTail fit_loss: where no start has a finite cost the design still keeps its bounds", "[fdn]") {
@@ -711,11 +711,11 @@ TEST_CASE("FdnTail fit_loss: where no start has a finite cost the design still k
        {Case{"w_floor +inf", 1.0, inf, 0.1, 1.0, 2}, Case{"c w_floor overflows", 1e300, 1e10, 0.1, 1.0, 2},
         Case{"c 1.7e-198", 1.735e-198, wf, wl, wh, 3}, Case{"c 1.7e-308", 1.735e-308, wf, wl, wh, 3},
         Case{"c the least subnormal", std::numeric_limits<double>::denorm_min(), wf, wl, wh, 3}}) {
-    pm::fdn::LossFit fit;
-    REQUIRE(pm::fdn::fit_loss(cs.c, cs.w_floor, cs.w_lo, cs.w_hi, cs.k, fit) == pm::Status::ok);
-    const double cap = std::exp(pm::fdn::loss_target(cs.c, cs.w_floor, 0.0));
-    const double t_lo = pm::fdn::loss_target(cs.c, cs.w_floor, cs.w_lo);
-    const double err_lo = std::fabs((pm::fdn::loss_model(fit, cs.w_lo) - t_lo) / t_lo);
+    bdsm::fdn::LossFit fit;
+    REQUIRE(bdsm::fdn::fit_loss(cs.c, cs.w_floor, cs.w_lo, cs.w_hi, cs.k, fit) == bdsm::Status::ok);
+    const double cap = std::exp(bdsm::fdn::loss_target(cs.c, cs.w_floor, 0.0));
+    const double t_lo = bdsm::fdn::loss_target(cs.c, cs.w_floor, cs.w_lo);
+    const double err_lo = std::fabs((bdsm::fdn::loss_model(fit, cs.w_lo) - t_lo) / t_lo);
     INFO(cs.what << ": gain " << fit.gain << " (cap " << cap << "), max_rel_error " << fit.max_rel_error
                  << ", error at w_lo " << err_lo);
     CHECK(fit.sections == cs.k);
@@ -742,8 +742,8 @@ TEST_CASE("FdnTail fit_loss: a finite cost replaces a NaN one; with no finite co
   // and 2.0 do not. Only direct fit_loss calls reach such inputs; configure() keeps c below
   // about 1e9 and its starting poles above e^-22.
   {
-    pm::fdn::LossFit fit;
-    REQUIRE(pm::fdn::fit_loss(1e154, 0.0, 1e-163, 1.0, 2, fit) == pm::Status::ok);
+    bdsm::fdn::LossFit fit;
+    REQUIRE(bdsm::fdn::fit_loss(1e154, 0.0, 1e-163, 1.0, 2, fit) == bdsm::Status::ok);
     INFO("gain " << fit.gain << ", max_rel_error " << fit.max_rel_error << ", poles " << fit.pole[0] << ", "
                  << fit.pole[1]);
     CHECK(std::isfinite(fit.max_rel_error));
@@ -755,8 +755,8 @@ TEST_CASE("FdnTail fit_loss: a finite cost replaces a NaN one; with no finite co
   {
     const double fs = 48000.0;
     const double wf = 2 * kPi * 375 / fs, wl = 2 * kPi * 1000 / fs, wh = 2 * kPi * 16000 / fs;
-    pm::fdn::LossFit fit;
-    REQUIRE(pm::fdn::fit_loss(1.735e-198, wf, wl, wh, 3, fit) == pm::Status::ok);
+    bdsm::fdn::LossFit fit;
+    REQUIRE(bdsm::fdn::fit_loss(1.735e-198, wf, wl, wh, 3, fit) == bdsm::Status::ok);
     REQUIRE(fit.sections == 3);
     for (int k = 0; k < fit.sections; ++k) {
       const double ratio = fit.zero[k] / fit.pole[k];
@@ -775,7 +775,7 @@ TEST_CASE("FdnTail configure: a floor target below e^-50 gives a network that pa
   // with finite coefficients, and the network must lose its energy.
   auto run = [](auto tag, double floor_hz) {
     using T = decltype(tag);
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.board.loss_factor = 1.0;
     p.floor_hz = floor_hz;
     OwnedFdn<T> o(p, 48000.0);
@@ -818,7 +818,7 @@ TEST_CASE("FdnTail configure: a loss factor too small to fit still gives a passi
   // off; 1e-310 is subnormal (1 / |target| overflows).
   auto run = [](auto tag, double eta) {
     using T = decltype(tag);
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.board.loss_factor = eta;
     OwnedFdn<T> o(p, 48000.0);
     auto& f = *o.fdn;
@@ -838,11 +838,11 @@ TEST_CASE("FdnTail configure: a loss factor too small to fit still gives a passi
     CHECK(bad == 0);
     T u[kL];
     for (int i = 0; i < kL; ++i) u[i] = static_cast<T>(i % 2 == 0 ? 1e-3 : -1e-3);
-    pm::FdnAudit total;
+    bdsm::FdnAudit total;
     int unbalanced = 0;
     for (int n = 0; n < 4800; ++n) {
       const double before = f.energy();
-      pm::FdnAudit au;
+      bdsm::FdnAudit au;
       f.process_audited(u, nullptr, nullptr, 1, au);
       const double resid = (f.energy() - before) - (au.input + au.coupling - au.dissipated);
       unbalanced += rounding_units<T>(resid, au.gross, before) <= 64.0 ? 0 : 1;  // NaN counts
@@ -873,28 +873,28 @@ TEST_CASE("FdnTail configure: a line whose loss fit is refused makes the network
   // 0. configure() ignored the refusal and stored the fits as they were, default ones (every
   // pole and zero 0): NaN coefficients and energy, and fit_error() 0. It must refuse too,
   // with the section count searched (sections 0) or given.
-  auto run = [](auto tag, const char* what, const pm::FdnTailParams& p) {
+  auto run = [](auto tag, const char* what, const bdsm::FdnTailParams& p) {
     using T = decltype(tag);
     const double fs = 48000.0;
-    const int cap = pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
-    pm::HeapArena arena(pm::FdnTail<T>::required_bytes(cap));
-    auto f = std::make_unique<pm::FdnTail<T>>();
-    REQUIRE(f->init(arena, cap, fs) == pm::Status::ok);
-    const pm::Status st = f->configure(p);
+    const int cap = bdsm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
+    bdsm::HeapArena arena(bdsm::FdnTail<T>::required_bytes(cap));
+    auto f = std::make_unique<bdsm::FdnTail<T>>();
+    REQUIRE(f->init(arena, cap, fs) == bdsm::Status::ok);
+    const bdsm::Status st = f->configure(p);
     INFO((sizeof(T) == 4 ? "float" : "double")
          << ", " << what << ", sections " << p.sections << ": status " << static_cast<int>(st)
          << ", fit error " << f->fit_error() << ", line 0 gain at DC " << f->line_gain(0, 0.0));
-    CHECK(st == pm::Status::invalid_argument);
+    CHECK(st == bdsm::Status::invalid_argument);
     CHECK(!f->configured());
   };
-  pm::FdnTailParams eta;
+  bdsm::FdnTailParams eta;
   eta.board.loss_factor = std::numeric_limits<double>::denorm_min();
-  pm::FdnTailParams lo;
+  bdsm::FdnTailParams lo;
   lo.fit_lo_hz = 1e-320;
   for (const auto& [what, p] :
        {std::pair{"eta the least subnormal", eta}, std::pair{"fit_lo_hz 1e-320", lo}}) {
     for (const int sections : {0, 3}) {
-      pm::FdnTailParams q = p;
+      bdsm::FdnTailParams q = p;
       q.sections = sections;
       run(float{}, what, q);
       run(double{}, what, q);
@@ -903,7 +903,7 @@ TEST_CASE("FdnTail configure: a line whose loss fit is refused makes the network
 }
 
 TEST_CASE("FdnTail conserves energy with orthogonal feedback and lossless filters", "[fdn]") {
-  pm::FdnTailParams p;
+  bdsm::FdnTailParams p;
   p.lossless = true;
   // Load the lines with a noise burst, then run free: the stored energy stays put. Per
   // step the change is rounding: of the step's float arithmetic (eps_T times its scale,
@@ -924,7 +924,7 @@ TEST_CASE("FdnTail conserves energy with orthogonal feedback and lossless filter
     double worst = 0.0;
     for (int n = 0; n < 2000; ++n) {  // audited single steps
       const double before = f.energy();
-      pm::FdnAudit au;
+      bdsm::FdnAudit au;
       f.process_audited(nullptr, nullptr, nullptr, 1, au);
       CHECK(au.dissipated == 0.0);
       CHECK(au.input == 0.0);
@@ -946,7 +946,7 @@ TEST_CASE("FdnTail energy balance per step: input, coupling, dissipation", "[fdn
   // with the drive off the stored energy never grows.
   auto run = [&](auto tag) {
     using T = decltype(tag);
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     OwnedFdn<T> o(p, 48000.0);
     auto& f = *o.fdn;
     TestDriver<T> drv(p.board.modal_cutoff_hz, 48000.0);
@@ -956,7 +956,7 @@ TEST_CASE("FdnTail energy balance per step: input, coupling, dissipation", "[fdn
       const bool driven = n < 20000;
       if (driven) drv.noise_frame(1e-3, u);
       const double before = f.energy();
-      pm::FdnAudit au;
+      bdsm::FdnAudit au;
       f.process_audited(driven ? u : nullptr, nullptr, nullptr, 1, au);
       const double after = f.energy();
       const double resid = (after - before) - (au.input + au.coupling - au.dissipated);
@@ -977,7 +977,7 @@ TEST_CASE("FdnTail input energy equals the high-passed drive's energy, bit-exact
   auto run = [](auto tag) {
     using T = decltype(tag);
     INFO((sizeof(T) == 4 ? "float" : "double"));
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     OwnedFdn<T> o(p, 48000.0);
     auto& f = *o.fdn;
     TestDriver<T> drv(p.board.modal_cutoff_hz, 48000.0);
@@ -985,12 +985,12 @@ TEST_CASE("FdnTail input energy equals the high-passed drive's energy, bit-exact
     constexpr int kBlock = 256;
     std::vector<T> drive(static_cast<std::size_t>(kBlock) * kL);
     double booked = 0.0;  // what the bridge books, frame by frame
-    pm::FdnAudit au;
+    bdsm::FdnAudit au;
     for (int b = 0; b < 8; ++b) {
       for (int n = 0; n < kBlock; ++n) {
         T* frame = drive.data() + static_cast<std::ptrdiff_t>(n) * kL;
         drv.noise_frame(2e-3, frame);
-        booked += pm::FdnTail<T>::drive_energy(frame, dt);
+        booked += bdsm::FdnTail<T>::drive_energy(frame, dt);
       }
       f.process_audited(drive.data(), nullptr, nullptr, kBlock, au);
       CHECK(au.input == booked);
@@ -1005,9 +1005,9 @@ TEST_CASE("FdnTail drive high-pass: at least 20 dB down below f_N / 2", "[fdn]")
   auto run = [](auto tag, double fs) {
     using T = decltype(tag);
     INFO((sizeof(T) == 4 ? "float" : "double") << " at " << fs << " Hz");
-    pm::HeapArena arena(pm::HighBandDrive<T>::required_bytes(kL));
-    pm::HighBandDrive<T> hp;
-    REQUIRE(hp.init(arena, kL, 1500.0, fs) == pm::Status::ok);
+    bdsm::HeapArena arena(bdsm::HighBandDrive<T>::required_bytes(kL));
+    bdsm::HighBandDrive<T> hp;
+    REQUIRE(hp.init(arena, kL, 1500.0, fs) == bdsm::Status::ok);
     for (int j = 1; j <= 100; ++j) {
       const double fr = 750.0 * j / 100.0;
       CHECK(20 * std::log10(hp.magnitude(fr)) <= -24.0 + 0.05);
@@ -1037,16 +1037,16 @@ TEST_CASE("FdnTail drive high-pass: at least 20 dB down below f_N / 2", "[fdn]")
     run(double{}, fs);
     run(float{}, fs);
   }
-  pm::HeapArena arena(pm::HighBandDrive<double>::required_bytes(kL));
-  pm::HighBandDrive<double> bad;
-  CHECK(bad.init(arena, kL, 30000.0, 48000.0) == pm::Status::invalid_argument);
+  bdsm::HeapArena arena(bdsm::HighBandDrive<double>::required_bytes(kL));
+  bdsm::HighBandDrive<double> bad;
+  CHECK(bad.init(arena, kL, 30000.0, 48000.0) == bdsm::Status::invalid_argument);
 }
 
 TEST_CASE("FdnTail per-band decay matches T60 = 3 ln 10 / (pi eta f) within 10%", "[fdn]") {
   // ADR-0002 9.3 item 4 (T60(f) = 2.2 / (eta f): 73, 55, 28 ms at 1.5, 2, 4 kHz). Measured on
   // the stored energy after a steady narrowband excitation, where the decay spans at least
   // two passes through the lines; above that the per-pass attenuation test above holds.
-  pm::FdnTailParams p;
+  bdsm::FdnTailParams p;
   OwnedFdn<double> o(p, 48000.0);
   for (const double fc : {1500.0, 2000.0, 3000.0, 4000.0, 6000.0}) {
     const double t60 = measured_t60(*o.fdn, fc), want = o.fdn->target_t60(fc);
@@ -1059,7 +1059,7 @@ TEST_CASE("FdnTail output is independent of the block size", "[fdn]") {
   auto run = [](auto tag) {
     using T = decltype(tag);
     INFO((sizeof(T) == 4 ? "float" : "double"));
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     const int frames = 4096;
     std::vector<T> drive(static_cast<std::size_t>(frames) * kL);
     {
@@ -1083,7 +1083,7 @@ TEST_CASE("FdnTail output is independent of the block size", "[fdn]") {
             out[static_cast<std::size_t>(frames + at + n)] = m[1];
           }
         } else if (audited) {
-          pm::FdnAudit au;
+          bdsm::FdnAudit au;
           o.fdn->process_audited(d, out.data() + at, out.data() + frames + at, len, au);
         } else {
           o.fdn->process(d, out.data() + at, out.data() + frames + at, len);
@@ -1110,7 +1110,7 @@ TEST_CASE("FdnTail is deterministic for a seed", "[fdn]") {
     using T = decltype(tag);
     INFO((sizeof(T) == 4 ? "float" : "double"));
     auto render = [](std::uint64_t seed) {
-      pm::FdnTailParams p;
+      bdsm::FdnTailParams p;
       p.seed = seed;
       OwnedFdn<T> o(p, 48000.0);
       std::vector<T> out(8192);
@@ -1131,10 +1131,10 @@ TEST_CASE("FdnTail coupling term averages out for a broadband drive", "[fdn]") {
   // The drive's work against the field already in the lines, 2 T y.u, has zero mean when u
   // is uncorrelated with the drive m_i samples earlier (broadband). Over 2 s of high-passed
   // noise its sum stays a small fraction of the incident energy.
-  pm::FdnTailParams p;
+  bdsm::FdnTailParams p;
   OwnedFdn<double> o(p, 48000.0);
   TestDriver<double> drv(p.board.modal_cutoff_hz, 48000.0);
-  pm::FdnAudit au;
+  bdsm::FdnAudit au;
   double u[kL];
   for (int n = 0; n < 96000; ++n) {
     drv.noise_frame(1e-3, u);
@@ -1146,7 +1146,7 @@ TEST_CASE("FdnTail coupling term averages out for a broadband drive", "[fdn]") {
 
 TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
   for (const double fs : {44100.0, 48000.0, 96000.0}) {
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     OwnedFdn<double> o(p, fs);
     auto& f = *o.fdn;
     std::printf("fs %.0f: total delay %d (n fs = %.1f), sections %d, fit error %.4f\nlines:", fs,
@@ -1162,7 +1162,7 @@ TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
   // Lossless drift over 200k free steps, and the coupling share under a broadband drive.
   auto drift = [](auto tag) {
     using T = decltype(tag);
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.lossless = true;
     OwnedFdn<T> o(p, 48000.0);
     Noise nz{7};
@@ -1177,10 +1177,10 @@ TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
   };
   std::printf("lossless drift over 200k steps: double %.3g, float %.3g\n", drift(double{}), drift(float{}));
   for (const double vrms : {1e-3, 1e-1}) {
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     OwnedFdn<double> o(p, 48000.0);
     TestDriver<double> drv(p.board.modal_cutoff_hz, 48000.0);
-    pm::FdnAudit au;
+    bdsm::FdnAudit au;
     double u[kL];
     for (int n = 0; n < 96000; ++n) {
       drv.noise_frame(vrms, u);
@@ -1193,9 +1193,9 @@ TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
   // Tonal drives (a partial above f_N on every segment, seeded phases): the coupling is the
   // drive's work against the field it already built, so here it need not average out.
   for (const double ft : {1700.0, 2500.0, 4100.0, 7300.0}) {
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     OwnedFdn<double> o(p, 48000.0);
-    pm::FdnAudit au;
+    bdsm::FdnAudit au;
     double u[kL];
     for (int n = 0; n < 48000; ++n) {
       for (int i = 0; i < kL; ++i) u[i] = std::sin(2 * kPi * ft * n / 48000.0 + 0.7 * i * i);
@@ -1212,19 +1212,19 @@ namespace {
 
 /// The bridge's network: 32 lines on the stand-in's density (n 0.0611) with BridgeKey's spread, which at 48
 /// kHz widens from 0.5 to 0.73: lines of 19 to 181 samples.
-pm::FdnTailParams params32() {
-  pm::FdnTailParams p;
+bdsm::FdnTailParams params32() {
+  bdsm::FdnTailParams p;
   p.lines = 32;
   p.length_spread = 0.5;
-  p.max_length_spread = pm::fdn::kMaxLengthSpread;
+  p.max_length_spread = bdsm::fdn::kMaxLengthSpread;
   p.board.modal_density_per_hz = 0.0611;
   return p;
 }
 
 /// The network of a board with more modes, the stand-in as it was until 2026-12-23 (n 0.1617), its spread
 /// held at 0.5: that has a set at 48 kHz and none at 22.05 kHz.
-pm::FdnTailParams params32_dense() {
-  pm::FdnTailParams p = params32();
+bdsm::FdnTailParams params32_dense() {
+  bdsm::FdnTailParams p = params32();
   p.max_length_spread = 0.0;
   p.board.modal_density_per_hz = 0.1617;
   return p;
@@ -1240,7 +1240,7 @@ TEST_CASE("FdnTail 32 lines: distinct primes summing to n fs, refused counts, th
     for (std::uint64_t seed = 1; seed <= 3; ++seed) {
       int m[32] = {};
       ++tried;
-      if (pm::fdn::line_lengths(total, 0.5, seed, std::span<int>(m, 32)) != pm::Status::ok) {
+      if (bdsm::fdn::line_lengths(total, 0.5, seed, std::span<int>(m, 32)) != bdsm::Status::ok) {
         ++refused;
         continue;
       }
@@ -1249,27 +1249,27 @@ TEST_CASE("FdnTail 32 lines: distinct primes summing to n fs, refused counts, th
         sum += m[i];
         for (int j = 0; j < i; ++j) wrong += m[i] == m[j] ? 1 : 0;
       }
-      wrong += std::abs(sum - total) > pm::fdn::kLengthSlack ? 1 : 0;
+      wrong += std::abs(sum - total) > bdsm::fdn::kLengthSlack ? 1 : 0;
     }
   INFO(tried << " sets tried");
   CHECK(refused == 0);
   CHECK(wrong == 0);
   int m24[24] = {};
-  CHECK(pm::fdn::line_lengths(7763, 0.5, 1, std::span<int>(m24, 24)) == pm::Status::invalid_argument);
+  CHECK(bdsm::fdn::line_lengths(7763, 0.5, 1, std::span<int>(m24, 24)) == bdsm::Status::invalid_argument);
   int m32[32] = {};
-  CHECK(pm::fdn::line_lengths(32 * 31, 0.5, 1, std::span<int>(m32, 32)) == pm::Status::invalid_argument);
+  CHECK(bdsm::fdn::line_lengths(32 * 31, 0.5, 1, std::span<int>(m32, 32)) == bdsm::Status::invalid_argument);
   // The feedback's scale: 32 s^2 <= 1 exactly, and the next value up would exceed it.
-  const float sf = pm::fdn::hadamard_scale<float>(32);
-  const double sd = pm::fdn::hadamard_scale<double>(32);
+  const float sf = bdsm::fdn::hadamard_scale<float>(32);
+  const double sd = bdsm::fdn::hadamard_scale<double>(32);
   CHECK(std::fma(32.0 * static_cast<double>(sf), static_cast<double>(sf), -1.0) <= 0.0);
   const float sf_up = std::nextafter(sf, 1.0f);
   CHECK(std::fma(32.0 * static_cast<double>(sf_up), static_cast<double>(sf_up), -1.0) > 0.0);
   CHECK(std::fma(32.0 * sd, sd, -1.0) <= 0.0);
   CHECK(std::fabs(sd * std::sqrt(32.0) - 1.0) < 1e-15);
-  CHECK(pm::fdn::hadamard_scale<float>(16) == 0.25f);
+  CHECK(bdsm::fdn::hadamard_scale<float>(16) == 0.25f);
   // The default taps: orthogonal and of unit norm on 32 lines.
   double taps[2][32];
-  pm::fdn::default_mic_taps(5, 32, taps);
+  bdsm::fdn::default_mic_taps(5, 32, taps);
   double n0 = 0, n1 = 0, dot = 0;
   for (int i = 0; i < 32; ++i) {
     n0 += taps[0][i] * taps[0][i];
@@ -1281,7 +1281,7 @@ TEST_CASE("FdnTail 32 lines: distinct primes summing to n fs, refused counts, th
   CHECK(std::fabs(dot) < 1e-15);
   // The stand-in's network at 48 and 96 kHz, at 44.1 kHz on the 2800 samples that a BridgeKey raises it to
   // (kMinNetworkSamples), and the denser board's.
-  auto network = [](auto tag, const pm::FdnTailParams& p, double fs) {
+  auto network = [](auto tag, const bdsm::FdnTailParams& p, double fs) {
     using T = decltype(tag);
     const double n = p.board.modal_density_per_hz;
     INFO((sizeof(T) == 4 ? "float" : "double") << " at " << fs << " Hz, n " << n);
@@ -1292,9 +1292,9 @@ TEST_CASE("FdnTail 32 lines: distinct primes summing to n fs, refused counts, th
     CHECK(o.fdn->feedback_loss() < 1e-6);
   };
   for (const double fs : {44100.0, 48000.0, 96000.0}) {
-    pm::FdnTailParams p = params32();
+    bdsm::FdnTailParams p = params32();
     p.board.modal_density_per_hz = std::max(p.board.modal_density_per_hz, 2800.0 / fs);
-    for (const pm::FdnTailParams& q : {p, params32_dense()}) {
+    for (const bdsm::FdnTailParams& q : {p, params32_dense()}) {
       network(double{}, q, fs);
       network(float{}, q, fs);
     }
@@ -1307,7 +1307,7 @@ TEST_CASE("FdnTail 32 lines: lossless energy and the per-step balance", "[fdn][f
   // by at most that per pass. Driven and lossy: every audited step closes to 64 rounding units.
   auto lossless = [](auto tag) {
     using T = decltype(tag);
-    pm::FdnTailParams p = params32();
+    bdsm::FdnTailParams p = params32();
     p.lossless = true;
     OwnedFdn<T> o(p, 48000.0);
     auto& f = *o.fdn;
@@ -1321,7 +1321,7 @@ TEST_CASE("FdnTail 32 lines: lossless energy and the per-step balance", "[fdn][f
     double worst = 0.0;
     for (int n = 0; n < 2000; ++n) {
       const double before = f.energy();
-      pm::FdnAudit au;
+      bdsm::FdnAudit au;
       f.process_audited(nullptr, nullptr, nullptr, 1, au);
       CHECK(au.dissipated >= 0.0);
       worst = std::max(worst, rounding_units<T>((f.energy() - before) + au.dissipated, au.gross, before));
@@ -1344,7 +1344,7 @@ TEST_CASE("FdnTail 32 lines: lossless energy and the per-step balance", "[fdn][f
   lossless(float{});
   auto driven = [](auto tag) {
     using T = decltype(tag);
-    const pm::FdnTailParams p = params32();
+    const bdsm::FdnTailParams p = params32();
     OwnedFdn<T> o(p, 48000.0);
     auto& f = *o.fdn;
     TestDriver<T> drv(p.board.modal_cutoff_hz, 48000.0, 32);
@@ -1354,7 +1354,7 @@ TEST_CASE("FdnTail 32 lines: lossless energy and the per-step balance", "[fdn][f
       const bool on = n < 20000;
       if (on) drv.noise_frame(1e-3, u);
       const double before = f.energy();
-      pm::FdnAudit au;
+      bdsm::FdnAudit au;
       f.process_audited(on ? u : nullptr, nullptr, nullptr, 1, au);
       const double resid = (f.energy() - before) - (au.input + au.coupling - au.dissipated);
       worst = std::max(worst, rounding_units<T>(resid, au.gross, before));
@@ -1377,7 +1377,7 @@ TEST_CASE(
   // dissipation, summed. Double's shortfall is a rounding unit or less; there too the sums agree.
   auto run = [](auto tag) {
     using T = decltype(tag);
-    pm::FdnTailParams p = params32();
+    bdsm::FdnTailParams p = params32();
     p.lossless = true;
     OwnedFdn<T> o(p, 48000.0);
     auto& f = *o.fdn;
@@ -1388,7 +1388,7 @@ TEST_CASE(
       f.step(u, nullptr);
     }
     const double e0 = f.energy();
-    pm::FdnAudit au;
+    bdsm::FdnAudit au;
     constexpr int kSteps = 100000;
     for (int n = 0; n < kSteps; n += 1000) f.process_audited(nullptr, nullptr, nullptr, 1000, au);
     const double fall = e0 - f.energy();
@@ -1418,19 +1418,19 @@ TEST_CASE(
 
 TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; decay, blocks, seeds",
           "[fdn][fdn32]") {
-  const pm::FdnTailParams p = params32();
+  const bdsm::FdnTailParams p = params32();
   auto input = [&p](auto tag) {
     using T = decltype(tag);
     INFO((sizeof(T) == 4 ? "float" : "double"));
     OwnedFdn<T> o(p, 48000.0);
     TestDriver<T> drv(p.board.modal_cutoff_hz, 48000.0, 32);
     double booked = 0.0;
-    pm::FdnAudit au;
+    bdsm::FdnAudit au;
     for (int n = 0; n < 4096; ++n) {
       T u[32];
       drv.noise_frame(2e-3, u);
       booked += drv.hp.last_energy();  // the bridge's number for this frame
-      CHECK(pm::FdnTail<T>::drive_energy(u, 32, 1.0 / 48000.0) == drv.hp.last_energy());
+      CHECK(bdsm::FdnTail<T>::drive_energy(u, 32, 1.0 / 48000.0) == drv.hp.last_energy());
       o.fdn->process_audited(u, nullptr, nullptr, 1, au);
     }
     CHECK(au.input == booked);
@@ -1456,7 +1456,7 @@ TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; dec
         drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * 32);
     }
     auto render = [&](int block, std::uint64_t seed) {
-      pm::FdnTailParams q = p;
+      bdsm::FdnTailParams q = p;
       q.seed = seed;
       OwnedFdn<T> o(q, 48000.0);
       std::vector<T> out(2 * static_cast<std::size_t>(frames));
@@ -1481,18 +1481,18 @@ namespace {
 /// The status configure() returns for p on a network of capacity_for(n, fs) at fs (64 samples
 /// where that is 0: n not a density), its spread and lengths (empty unless configured).
 struct Configured {
-  pm::Status status = pm::Status::not_ready;
+  bdsm::Status status = bdsm::Status::not_ready;
   double spread = 0.0;
   std::vector<int> lens;
 };
 
 template <class T>
-Configured configure_at(const pm::FdnTailParams& p, double fs) {
+Configured configure_at(const bdsm::FdnTailParams& p, double fs) {
   Configured c;
-  const int cap = std::max(pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs), 64);
-  pm::HeapArena arena(pm::FdnTail<T>::required_bytes(cap));
-  auto f = std::make_unique<pm::FdnTail<T>>();
-  if (f->init(arena, cap, fs) != pm::Status::ok) return c;
+  const int cap = std::max(bdsm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs), 64);
+  bdsm::HeapArena arena(bdsm::FdnTail<T>::required_bytes(cap));
+  auto f = std::make_unique<bdsm::FdnTail<T>>();
+  if (f->init(arena, cap, fs) != bdsm::Status::ok) return c;
   c.status = f->configure(p);
   if (f->configured()) {
     c.spread = f->length_spread();
@@ -1508,30 +1508,32 @@ TEST_CASE("FdnTail max_length_spread: the first spread of the 0.01 grid that has
   // the denser board has 3565 at 22.05 kHz. With max_length_spread the network takes the first spread of
   // 0.5, 0.5 + k 0.01 (capped at the max) that has one.
   const double fs = 22050.0;
-  pm::FdnTailParams p = params32_dense();
+  bdsm::FdnTailParams p = params32_dense();
   const int total = static_cast<int>(std::lround(p.board.modal_density_per_hz * fs));
   REQUIRE(total == 3565);
-  auto grid = [](int k) { return std::min(0.5 + k * pm::fdn::kLengthSpreadStep, pm::fdn::kMaxLengthSpread); };
+  auto grid = [](int k) {
+    return std::min(0.5 + k * bdsm::fdn::kLengthSpreadStep, bdsm::fdn::kMaxLengthSpread);
+  };
   int first = -1;
   std::vector<int> want(32);
   for (int k = 0; k <= 40 && first < 0; ++k)
-    if (pm::fdn::line_lengths(total, grid(k), p.seed, std::span<int>(want)) == pm::Status::ok) first = k;
+    if (bdsm::fdn::line_lengths(total, grid(k), p.seed, std::span<int>(want)) == bdsm::Status::ok) first = k;
   REQUIRE(first > 0);  // 0.5 itself has no set
   std::printf("[fdn32] n fs = %d at 22.05 kHz: spread 0.5 has no set of 32 lines, %.2f the first that has\n",
               total, grid(first));
   p.max_length_spread = 0.9;
   for (const auto& c : {configure_at<float>(p, fs), configure_at<double>(p, fs)}) {
-    CHECK(c.status == pm::Status::ok);
+    CHECK(c.status == bdsm::Status::ok);
     CHECK(c.spread == grid(first));
     CHECK(c.lens == want);
   }
-  CHECK(pm::FdnTail<float>::validate(p, fs) == pm::Status::ok);
+  CHECK(bdsm::FdnTail<float>::validate(p, fs) == bdsm::Status::ok);
   int sum = 0;
   for (std::size_t i = 0; i < want.size(); ++i) {
     sum += want[i];
     for (std::size_t j = 0; j < i; ++j) CHECK(want[i] != want[j]);
   }
-  CHECK(std::abs(sum - total) <= pm::fdn::kLengthSlack);
+  CHECK(std::abs(sum - total) <= bdsm::fdn::kLengthSlack);
   // The wider spread keeps the board's decay: T60 per band within 10% of 3 ln 10 / (pi eta f),
   // as at 48 kHz, through the band the fit covers here (to 0.35 fs = 7.7 kHz).
   {
@@ -1551,20 +1553,20 @@ TEST_CASE("FdnTail max_length_spread: the first spread of the 0.01 grid that has
   // A max at the grid point before the first: refused, as without one (max 0); at the first: ok.
   for (const double max : {0.0, grid(first - 1), grid(first)}) {
     p.max_length_spread = max;
-    const pm::Status want_status = max == grid(first) ? pm::Status::ok : pm::Status::invalid_argument;
+    const bdsm::Status want_status = max == grid(first) ? bdsm::Status::ok : bdsm::Status::invalid_argument;
     INFO("max_length_spread " << max);
     CHECK(configure_at<float>(p, fs).status == want_status);
-    CHECK(pm::FdnTail<float>::validate(p, fs) == want_status);
-    CHECK(pm::FdnTail<double>::validate(p, fs) == want_status);
+    CHECK(bdsm::FdnTail<float>::validate(p, fs) == want_status);
+    CHECK(bdsm::FdnTail<double>::validate(p, fs) == want_status);
   }
   // A max below length_spread tries length_spread alone.
   p.length_spread = 0.52;
   p.max_length_spread = 0.51;
-  CHECK(configure_at<float>(p, fs).status == pm::Status::invalid_argument);
+  CHECK(configure_at<float>(p, fs).status == bdsm::Status::invalid_argument);
 
   // Where length_spread has a set (48 kHz) the max changes nothing: the same network.
   {
-    pm::FdnTailParams q = params32_dense();
+    bdsm::FdnTailParams q = params32_dense();
     OwnedFdn<float> a(q, 48000.0);
     q.max_length_spread = 0.9;
     OwnedFdn<float> b(q, 48000.0);
@@ -1590,12 +1592,12 @@ TEST_CASE("FdnTail max_length_spread: the first spread of the 0.01 grid that has
        {std::pair{0.5, std::numeric_limits<double>::quiet_NaN()}, std::pair{0.5, -0.01}, std::pair{0.5, 0.91},
         std::pair{-0.1, 0.9}, std::pair{0.95, 0.9},
         std::pair{std::numeric_limits<double>::quiet_NaN(), 0.9}}) {
-    pm::FdnTailParams q = params32_dense();
+    bdsm::FdnTailParams q = params32_dense();
     q.length_spread = spread;
     q.max_length_spread = max;
     INFO("length_spread " << spread << ", max_length_spread " << max);
-    CHECK(configure_at<float>(q, 48000.0).status == pm::Status::invalid_argument);
-    CHECK(pm::FdnTail<float>::validate(q, 48000.0) == pm::Status::invalid_argument);
+    CHECK(configure_at<float>(q, 48000.0).status == bdsm::Status::invalid_argument);
+    CHECK(bdsm::FdnTail<float>::validate(q, 48000.0) == bdsm::Status::invalid_argument);
   }
 }
 
@@ -1603,75 +1605,75 @@ TEST_CASE("FdnTail::validate is configure()'s refusals, without an arena or the 
   // validate(p, fs) is ok exactly when configure(p) builds the network on a network initialized
   // at fs with capacity_for(n, fs) samples: for each refusal configure() makes, and for random
   // parameter sets around their limits, at three rates, in float and double.
-  auto agree = [](const pm::FdnTailParams& p, double fs, const char* what, bool both_types = true) {
+  auto agree = [](const bdsm::FdnTailParams& p, double fs, const char* what, bool both_types = true) {
     const Configured f = configure_at<float>(p, fs);
     const Configured d = both_types ? configure_at<double>(p, fs) : f;
-    const pm::Status vf = pm::FdnTail<float>::validate(p, fs);
-    const pm::Status vd = pm::FdnTail<double>::validate(p, fs);
+    const bdsm::Status vf = bdsm::FdnTail<float>::validate(p, fs);
+    const bdsm::Status vd = bdsm::FdnTail<double>::validate(p, fs);
     INFO(what << " at " << fs << " Hz: configure " << static_cast<int>(f.status) << " / "
               << static_cast<int>(d.status) << ", validate " << static_cast<int>(vf) << " / "
               << static_cast<int>(vd));
-    CHECK((vf == pm::Status::ok || vf == pm::Status::invalid_argument));
+    CHECK((vf == bdsm::Status::ok || vf == bdsm::Status::invalid_argument));
     CHECK(vf == vd);
-    CHECK((vf == pm::Status::ok) == (f.status == pm::Status::ok));
-    CHECK((vd == pm::Status::ok) == (d.status == pm::Status::ok));
-    CHECK((f.status == pm::Status::ok || f.status == pm::Status::invalid_argument));
-    return vf == pm::Status::ok;
+    CHECK((vf == bdsm::Status::ok) == (f.status == bdsm::Status::ok));
+    CHECK((vd == bdsm::Status::ok) == (d.status == bdsm::Status::ok));
+    CHECK((f.status == bdsm::Status::ok || f.status == bdsm::Status::invalid_argument));
+    return vf == bdsm::Status::ok;
   };
   int accepted = 0, refused = 0;
   auto count = [&](bool ok) { ++(ok ? accepted : refused); };
   constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
   constexpr double kInf = std::numeric_limits<double>::infinity();
   for (const double fs : {16000.0, 22050.0, 48000.0}) {
-    count(agree(pm::FdnTailParams{}, fs, "the defaults"));
+    count(agree(bdsm::FdnTailParams{}, fs, "the defaults"));
     count(agree(params32(), fs, "the bridge's network"));
     count(agree(params32_dense(), fs, "32 lines at spread 0.5"));
     // Each of configure()'s refusals, a few accepted variants, from the denser board's network.
     struct Edit {
       const char* what;
-      void (*apply)(pm::FdnTailParams&, double rate);
+      void (*apply)(bdsm::FdnTailParams&, double rate);
     };
     const Edit edits[] = {
-        {"n 0", [](pm::FdnTailParams& p, double) { p.board.modal_density_per_hz = 0.0; }},
-        {"n NaN", [](pm::FdnTailParams& p, double) { p.board.modal_density_per_hz = kNaN; }},
-        {"n inf", [](pm::FdnTailParams& p, double) { p.board.modal_density_per_hz = kInf; }},
-        {"n fs below 32 x 32", [](pm::FdnTailParams& p, double) { p.board.modal_density_per_hz = 0.02; }},
-        {"eta < 0", [](pm::FdnTailParams& p, double) { p.board.loss_factor = -0.01; }},
-        {"eta > 1", [](pm::FdnTailParams& p, double) { p.board.loss_factor = 1.5; }},
+        {"n 0", [](bdsm::FdnTailParams& p, double) { p.board.modal_density_per_hz = 0.0; }},
+        {"n NaN", [](bdsm::FdnTailParams& p, double) { p.board.modal_density_per_hz = kNaN; }},
+        {"n inf", [](bdsm::FdnTailParams& p, double) { p.board.modal_density_per_hz = kInf; }},
+        {"n fs below 32 x 32", [](bdsm::FdnTailParams& p, double) { p.board.modal_density_per_hz = 0.02; }},
+        {"eta < 0", [](bdsm::FdnTailParams& p, double) { p.board.loss_factor = -0.01; }},
+        {"eta > 1", [](bdsm::FdnTailParams& p, double) { p.board.loss_factor = 1.5; }},
         {"eta the least subnormal",
-         [](pm::FdnTailParams& p, double) {
+         [](bdsm::FdnTailParams& p, double) {
            p.board.loss_factor = std::numeric_limits<double>::denorm_min();
          }},
-        {"eta 0 (lossless)", [](pm::FdnTailParams& p, double) { p.board.loss_factor = 0.0; }},
-        {"f_N 0", [](pm::FdnTailParams& p, double) { p.board.modal_cutoff_hz = 0.0; }},
-        {"f_N at Nyquist", [](pm::FdnTailParams& p, double rate) { p.board.modal_cutoff_hz = 0.5 * rate; }},
-        {"floor at Nyquist", [](pm::FdnTailParams& p, double rate) { p.floor_hz = 0.5 * rate; }},
-        {"fit_lo_hz 1e-320", [](pm::FdnTailParams& p, double) { p.fit_lo_hz = 1e-320; }},
-        {"fit_hi_hz below the band", [](pm::FdnTailParams& p, double) { p.fit_hi_hz = 900.0; }},
-        {"fit_tolerance 0", [](pm::FdnTailParams& p, double) { p.fit_tolerance = 0.0; }},
-        {"sections -1", [](pm::FdnTailParams& p, double) { p.sections = -1; }},
-        {"sections 13", [](pm::FdnTailParams& p, double) { p.sections = pm::fdn::kMaxSections + 1; }},
-        {"sections 2", [](pm::FdnTailParams& p, double) { p.sections = 2; }},
-        {"24 lines", [](pm::FdnTailParams& p, double) { p.lines = 24; }},
-        {"spread 0.5 held", [](pm::FdnTailParams& p, double) { p.max_length_spread = 0.0; }},
+        {"eta 0 (lossless)", [](bdsm::FdnTailParams& p, double) { p.board.loss_factor = 0.0; }},
+        {"f_N 0", [](bdsm::FdnTailParams& p, double) { p.board.modal_cutoff_hz = 0.0; }},
+        {"f_N at Nyquist", [](bdsm::FdnTailParams& p, double rate) { p.board.modal_cutoff_hz = 0.5 * rate; }},
+        {"floor at Nyquist", [](bdsm::FdnTailParams& p, double rate) { p.floor_hz = 0.5 * rate; }},
+        {"fit_lo_hz 1e-320", [](bdsm::FdnTailParams& p, double) { p.fit_lo_hz = 1e-320; }},
+        {"fit_hi_hz below the band", [](bdsm::FdnTailParams& p, double) { p.fit_hi_hz = 900.0; }},
+        {"fit_tolerance 0", [](bdsm::FdnTailParams& p, double) { p.fit_tolerance = 0.0; }},
+        {"sections -1", [](bdsm::FdnTailParams& p, double) { p.sections = -1; }},
+        {"sections 13", [](bdsm::FdnTailParams& p, double) { p.sections = bdsm::fdn::kMaxSections + 1; }},
+        {"sections 2", [](bdsm::FdnTailParams& p, double) { p.sections = 2; }},
+        {"24 lines", [](bdsm::FdnTailParams& p, double) { p.lines = 24; }},
+        {"spread 0.5 held", [](bdsm::FdnTailParams& p, double) { p.max_length_spread = 0.0; }},
         {"spread 0.3 held",
-         [](pm::FdnTailParams& p, double) {
+         [](bdsm::FdnTailParams& p, double) {
            p.length_spread = 0.3;
            p.max_length_spread = 0.0;
          }},
         {"lossless, eta the least subnormal",
-         [](pm::FdnTailParams& p, double) {
+         [](bdsm::FdnTailParams& p, double) {
            p.lossless = true;
            p.board.loss_factor = std::numeric_limits<double>::denorm_min();
          }},
         {"the draft board's n, spread 0.5 held",
-         [](pm::FdnTailParams& p, double) {
+         [](bdsm::FdnTailParams& p, double) {
            p.board.modal_density_per_hz = 0.1318;
            p.max_length_spread = 0.0;
          }},
     };
     for (const Edit& e : edits) {
-      pm::FdnTailParams p = params32_dense();
+      bdsm::FdnTailParams p = params32_dense();
       p.max_length_spread = 0.9;
       e.apply(p, fs);
       count(agree(p, fs, e.what));
@@ -1686,7 +1688,7 @@ TEST_CASE("FdnTail::validate is configure()'s refusals, without an arena or the 
   };
   for (int draw = 0; draw < 100; ++draw) {
     const double fs = pick(48000.0, {16000.0, 22050.0, 24000.0, 96000.0});
-    pm::FdnTailParams p;
+    bdsm::FdnTailParams p;
     p.lines = static_cast<int>(pick(32.0, {16.0, 24.0}));
     p.board.modal_density_per_hz = pick(0.1617, {0.03, 0.0611, 0.1318, 0.3, 0.0});
     p.board.loss_factor = pick(0.02, {0.0, 0.2, 1.0, 1.01});
@@ -1708,9 +1710,9 @@ TEST_CASE("FdnTail::validate is configure()'s refusals, without an arena or the 
   CHECK(refused >= 40);
   // init()'s rate, which validate checks as well.
   for (const double fs : {0.0, -48000.0, kNaN, 1e7}) {
-    CHECK(pm::FdnTail<float>::validate(params32(), fs) == pm::Status::invalid_argument);
-    pm::HeapArena arena(pm::FdnTail<float>::required_bytes(8000));
-    pm::FdnTail<float> f;
-    CHECK(f.init(arena, 8000, fs) == pm::Status::invalid_argument);
+    CHECK(bdsm::FdnTail<float>::validate(params32(), fs) == bdsm::Status::invalid_argument);
+    bdsm::HeapArena arena(bdsm::FdnTail<float>::required_bytes(8000));
+    bdsm::FdnTail<float> f;
+    CHECK(f.init(arena, 8000, fs) == bdsm::Status::invalid_argument);
   }
 }

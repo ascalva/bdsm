@@ -26,17 +26,17 @@
 #include <memory>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/junctions/substep.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/junctions/substep.hpp"
 
 #include "t21/records.hpp"
 #include "t21/scene.hpp"
 #include "t21/scenes.hpp"
 #include "t4_scenes.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// What random scenes held (counted as each is built) and reached (counted after each of their steps, added
 /// as each is destroyed), summed over a case: the case asserts from it that its scenes met the job path's
@@ -87,11 +87,11 @@ struct RandomCoverage {
 /// How a random scene is built: T4's seed and rate, its length, whether it has sub-stepped keys, and what
 /// its cluster's jobs may use (JobAsks; a reference asks for nothing).
 struct RandomSpec {
-  std::uint64_t seed = 1;    ///< T4's seed
-  double fs = 48000.0;       ///< the host rate [Hz]
-  std::int64_t samples = 0;  ///< host steps: the impulses and strikes fall within them
-  bool keys = false;         ///< with one to three sub-stepped piano keys
-  pmtest::t4::JobAsks asks;  ///< the participant bound, and the plan's optional forms
+  std::uint64_t seed = 1;      ///< T4's seed
+  double fs = 48000.0;         ///< the host rate [Hz]
+  std::int64_t samples = 0;    ///< host steps: the impulses and strikes fall within them
+  bool keys = false;           ///< with one to three sub-stepped piano keys
+  bdsmtest::t4::JobAsks asks;  ///< the participant bound, and the plan's optional forms
 };
 
 /// One of T4's random clusters as a T21 scene: step() is the cluster's step and then the counts of what the
@@ -104,7 +104,7 @@ class RandomScene final : public Scene<T> {
   static std::unique_ptr<Scene<T>> build(const RandomSpec& spec, RandomCoverage* coverage) {
     auto s = std::unique_ptr<RandomScene>(new RandomScene());
     const double seconds = static_cast<double>(spec.samples) / spec.fs;
-    if (!pmtest::t4::build_scene(s->t4_, spec.seed, spec.fs, seconds, spec.keys, spec.asks)) return nullptr;
+    if (!bdsmtest::t4::build_scene(s->t4_, spec.seed, spec.fs, seconds, spec.keys, spec.asks)) return nullptr;
     s->coverage_ = coverage;
     s->name_ = spec.keys ? "t4_keys" : "t4";
     s->samples_ = spec.samples;
@@ -137,7 +137,8 @@ class RandomScene final : public Scene<T> {
     Cluster<T>& cl = t4_.oc->cluster;
     switch (e.kind) {
       case EventKind::strike:
-        pmtest::t4::strike_key(key(e.a), e.value, t4_.key_events[static_cast<std::size_t>(e.b)].off, cl.fs());
+        bdsmtest::t4::strike_key(key(e.a), e.value, t4_.key_events[static_cast<std::size_t>(e.b)].off,
+                                 cl.fs());
         return true;
       case EventKind::damper_lift:
         return t4_.driver->lift_now(key(e.a).damper) == Status::ok;
@@ -196,12 +197,14 @@ class RandomScene final : public Scene<T> {
 
  private:
   RandomScene() = default;
-  [[nodiscard]] pmtest::t4::FuzzKey<T>& key(int i) noexcept { return *t4_.keys[static_cast<std::size_t>(i)]; }
+  [[nodiscard]] bdsmtest::t4::FuzzKey<T>& key(int i) noexcept {
+    return *t4_.keys[static_cast<std::size_t>(i)];
+  }
 
   /// T4's events and impulses as T21's: the keys' events before the impulses within a step, as T4 applies
   /// them.
   void schedule() {
-    using pmtest::t4::KeyEvent;
+    using bdsmtest::t4::KeyEvent;
     std::vector<Event>& ev = this->events_;
     for (std::size_t i = 0; i < t4_.key_events.size(); ++i) {
       const KeyEvent& e = t4_.key_events[i];
@@ -290,9 +293,9 @@ class RandomScene final : public Scene<T> {
 
   const char* name_ = "t4";             ///< "t4", or "t4_keys"
   std::uint64_t seed_ = 0;              ///< T4's seed
-  pmtest::t4::Scene<T> t4_;             ///< the cluster, its parts and T4's schedule
+  bdsmtest::t4::Scene<T> t4_;           ///< the cluster, its parts and T4's schedule
   RandomCoverage cov_;                  ///< this scene's counts
   RandomCoverage* coverage_ = nullptr;  ///< the case's, which the destructor adds to (nullable)
 };
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

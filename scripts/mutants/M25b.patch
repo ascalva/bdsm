@@ -1,6 +1,6 @@
---- a/core/include/pm/junctions/cluster_live.hpp
-+++ b/core/include/pm/junctions/cluster_live.hpp
-@@ -780,7 +780,7 @@
+--- a/core/include/bdsm/junctions/cluster_live.hpp
++++ b/core/include/bdsm/junctions/cluster_live.hpp
+@@ -781,7 +781,7 @@
                                 (efforts && live_effort_waits(key));
      const std::size_t side = k >= live_cursor_ ? 0 : 1;
      if (key.idle) {
@@ -9,7 +9,7 @@
          live_return(key);
          changed = true;
          continue;
-@@ -861,7 +861,7 @@
+@@ -862,7 +862,7 @@
    // 2. The keys that this motion alone would carry past their certificates.
    const bool within = std::isfinite(sum) && speed + change <= kLiveRowSpeed;
    const double motion = live_motion_ + live_step_motion(change, speed);

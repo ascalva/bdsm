@@ -1,5 +1,5 @@
-// -- Tests / pm_workgroup_bench: what the workers' workgroup calls cost, report-only (macOS) ----------------
-// OBJECT:    pm_workgroup_bench, a tool that times on this machine, and prints the minimum, the median and
+// -- Tests / bdsm_workgroup_bench: what the workers' workgroup calls cost, report-only (macOS) --------------
+// OBJECT:    bdsm_workgroup_bench, a tool that times on this machine, and prints the minimum, the median and
 //            the 99th percentile of: a private interval's start and finish, and a join and a leave, on a
 //            real-time thread, just awake and again at once; and, in blocks paced as a host's, with the
 //            workers in no workgroup, in the pool's private interval, and in the host's: begin_block on the
@@ -10,7 +10,7 @@
 //            once, in the same order, and prints its 1-minute load.
 // ENFORCED:  test: ctest's workgroup_bench_smoke runs "--smoke" in every macOS test run, so the tool keeps
 //            building and running; review: the numbers are report-only.
-// SEE:       pools/workgroups/include/pm/pools/{work_interval.hpp, workgroup_ring.hpp, membership.hpp} (the
+// SEE:       pools/workgroups/include/bdsm/pools/{work_interval.hpp, workgroup_ring.hpp, membership.hpp} (the
 //            code measured); pool_bench.cpp (the pools' own numbers, the same protocol); the P6 plan's P6.3
 //            "Benchmarks" and P6.7 (the session of record); PROGRESS.md's P6.3 entry (the numbers measured).
 //
@@ -45,30 +45,30 @@
 #include <thread>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/membership.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/work_interval.hpp"
-#include "pm/pools/workgroup_ring.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/membership.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/work_interval.hpp"
+#include "bdsm/pools/workgroup_ring.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 namespace {
 
-using pm::Status;
-using pm::pools::BlockTiming;
-using pm::pools::OsGroupTraits;
-using pm::pools::OsIntervalTraits;
-using RtPool = pm::pools::RealtimePool<pm::pools::TimedSpin>;
+using bdsm::Status;
+using bdsm::pools::BlockTiming;
+using bdsm::pools::OsGroupTraits;
+using bdsm::pools::OsIntervalTraits;
+using RtPool = bdsm::pools::RealtimePool<bdsm::pools::TimedSpin>;
 
 constexpr double kPeriodS = 128.0 / 48000.0;  ///< the blocks' period: 128 samples at 48 kHz
 
 /// mach_absolute_time ticks in `seconds`, and microseconds in ticks.
-std::uint64_t ticks(double seconds) { return pm::pools::mach_ticks(seconds, pm::pools::mach_timebase()); }
+std::uint64_t ticks(double seconds) { return bdsm::pools::mach_ticks(seconds, bdsm::pools::mach_timebase()); }
 double us(std::uint64_t t) {
-  const pm::pools::MachTimebase tb = pm::pools::mach_timebase();
+  const bdsm::pools::MachTimebase tb = bdsm::pools::mach_timebase();
   return 1e-3 * static_cast<double>(t) * static_cast<double>(tb.numer) / static_cast<double>(tb.denom);
 }
 
@@ -81,14 +81,14 @@ struct CallTimes {
 struct TimedIntervalTraits : OsIntervalTraits {
   CallTimes* times = nullptr;  ///< where to; null: nowhere
 
-  PM_POOLS_ESCAPE_BEGIN
-  [[nodiscard]] int start(Handle h, std::uint64_t at, std::uint64_t due) noexcept PM_NONBLOCKING {
+  BDSM_POOLS_ESCAPE_BEGIN
+  [[nodiscard]] int start(Handle h, std::uint64_t at, std::uint64_t due) noexcept BDSM_NONBLOCKING {
     const std::uint64_t t0 = mach_absolute_time();
     const int error = OsIntervalTraits::start(h, at, due);
     note(times != nullptr ? &times->start : nullptr, t0);
     return error;
   }
-  [[nodiscard]] int finish(Handle h) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int finish(Handle h) noexcept BDSM_NONBLOCKING {
     const std::uint64_t t0 = mach_absolute_time();
     const int error = OsIntervalTraits::finish(h);
     note(times != nullptr ? &times->finish : nullptr, t0);
@@ -97,12 +97,12 @@ struct TimedIntervalTraits : OsIntervalTraits {
 
  private:
   /// One more sample, if there is room: no allocation on a worker.
-  static void note(std::vector<std::uint64_t>* to, std::uint64_t t0) noexcept PM_NONBLOCKING {
+  static void note(std::vector<std::uint64_t>* to, std::uint64_t t0) noexcept BDSM_NONBLOCKING {
     if (to != nullptr && to->size() < to->capacity()) to->push_back(mach_absolute_time() - t0);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 };
-using Groups = pm::pools::Membership<OsGroupTraits, TimedIntervalTraits>;
+using Groups = bdsm::pools::Membership<OsGroupTraits, TimedIntervalTraits>;
 
 /// Every number, by what it is and in which configuration, in the order first added.
 class Report {
@@ -136,8 +136,8 @@ bool on_audio_thread(Fn&& fn) {
   bool ok = false;
   std::thread([&] {
     const auto t = static_cast<std::uint32_t>(ticks(kPeriodS));
-    ok =
-        pm::pools::declare_own_time_constraint(pm::pools::clamp_time_constraint({t, t / 2, t})) == Status::ok;
+    ok = bdsm::pools::declare_own_time_constraint(bdsm::pools::clamp_time_constraint({t, t / 2, t})) ==
+         Status::ok;
     if (ok) fn();
   }).join();
   return ok;
@@ -145,7 +145,7 @@ bool on_audio_thread(Fn&& fn) {
 
 /// The calls alone: `n` times each, the first right after 1 ms asleep, the second at once.
 bool calls_alone(int n, Report& report) {
-  const os_workgroup_interval_t g = OsIntervalTraits::create("pm bench: the calls");
+  const os_workgroup_interval_t g = OsIntervalTraits::create("bdsm bench: the calls");
   if (g == nullptr) return false;
   bool worked = true;
   const bool ran = on_audio_thread([&] {
@@ -189,24 +189,24 @@ bool paced(Arm arm, int workers, int blocks, Report& report) {
   Groups groups(OsGroupTraits{}, timed);  // before the pool: it outlives the workers
   RtPool pool(workers + 1);
   if (arm != Arm::none &&
-      (groups.prepare("pm bench: the workers") != Status::ok || pool.set_groups(&groups) != Status::ok)) {
+      (groups.prepare("bdsm bench: the workers") != Status::ok || pool.set_groups(&groups) != Status::ok)) {
     return false;
   }
-  const os_workgroup_interval_t host = OsIntervalTraits::create("pm bench: the host");
+  const os_workgroup_interval_t host = OsIntervalTraits::create("bdsm bench: the host");
   if (host == nullptr) return false;
   if (arm == Arm::host) groups.push(host);
-  pm::pools::WorkerSetup setup;
-  setup.cls = pm::pools::ThreadClass::realtime;
+  bdsm::pools::WorkerSetup setup;
+  setup.cls = bdsm::pools::ThreadClass::realtime;
   setup.period_s = kPeriodS;
   const auto t = static_cast<std::uint32_t>(ticks(kPeriodS));
-  pm::pools::CallerClass caller;
-  caller.cls = pm::pools::ThreadClass::realtime;
+  bdsm::pools::CallerClass caller;
+  caller.cls = bdsm::pools::ThreadClass::realtime;
   caller.constraint = {t, t / 2, t};
   bool ok = pool.start(setup, workers) == Status::ok && pool.apply_caller_class(caller) == Status::ok;
   ok = ok && on_audio_thread([&] {
          os_workgroup_join_token_s token{};
          if (OsIntervalTraits::join(host, token) != 0) return;
-         const pm::rt::Job nop{[](const pm::rt::JobCall&) noexcept PM_NONBLOCKING {}, nullptr};
+         const bdsm::rt::Job nop{[](const bdsm::rt::JobCall&) noexcept BDSM_NONBLOCKING {}, nullptr};
          std::uint64_t due = mach_absolute_time() + ticks(kPeriodS);
          for (int b = 0; b < blocks; ++b, due += ticks(kPeriodS)) {
            mach_wait_until(due);
@@ -217,10 +217,11 @@ bool paced(Arm arm, int workers, int blocks, Report& report) {
            (void)pool.begin_block(static_cast<std::uint64_t>(b), workers + 1);
            const std::uint64_t t1 = mach_absolute_time();
            (void)pool.run(nop, workers + 1);
-           while (mach_absolute_time() - entry < ticks(300e-6)) pm::rt::cpu_relax();  // the block's own work
+           while (mach_absolute_time() - entry < ticks(300e-6))
+             bdsm::rt::cpu_relax();  // the block's own work
            pool.end_block();
            if (cycle) (void)OsIntervalTraits::finish(host);
-           const pm::pools::BlockStats& s = pool.last_block();
+           const bdsm::pools::BlockStats& s = pool.last_block();
            report.add("begin_block" + c, us(t1 - t0));
            if (s.joined == workers)
              report.add("the last worker's join, from the block's start" + c, 1e6 * s.last_join_s);
@@ -259,12 +260,12 @@ int main(int argc, char** argv) {
                    : std::strcmp(argv[i], "--blocks") == 0 ? &blocks
                                                            : nullptr;
     if (n == nullptr || i + 1 == argc || (*n = positive(argv[++i])) == 0) {
-      std::fprintf(stderr, "usage: pm_workgroup_bench [--smoke] [--rounds N] [--calls N] [--blocks N]\n");
+      std::fprintf(stderr, "usage: bdsm_workgroup_bench [--smoke] [--rounds N] [--calls N] [--blocks N]\n");
       return 1;
     }
   }
   std::printf(
-      "pm_workgroup_bench: the workers' workgroup calls, report-only (the P6 plan, P6.3); %d rounds "
+      "bdsm_workgroup_bench: the workers' workgroup calls, report-only (the P6 plan, P6.3); %d rounds "
       "of %d calls and %d blocks per configuration\n",
       rounds, calls, blocks);
   Report report;
@@ -272,14 +273,14 @@ int main(int argc, char** argv) {
     double load[1] = {-1.0};
     if (getloadavg(load, 1) != 1) load[0] = -1.0;
     if (!calls_alone(calls, report)) {
-      std::fprintf(stderr, "pm_workgroup_bench: no interval, or a call refused\n");
+      std::fprintf(stderr, "bdsm_workgroup_bench: no interval, or a call refused\n");
       return 2;
     }
     for (const int w : workers) {
       if (w + 1 > static_cast<int>(std::thread::hardware_concurrency())) continue;
       for (const Arm arm : {Arm::none, Arm::own, Arm::host}) {
         if (paced(arm, w, blocks, report)) continue;
-        std::fprintf(stderr, "pm_workgroup_bench: the pool or the system refused\n");
+        std::fprintf(stderr, "bdsm_workgroup_bench: the pool or the system refused\n");
         return 2;
       }
     }

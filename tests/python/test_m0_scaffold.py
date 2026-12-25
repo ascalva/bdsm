@@ -1,4 +1,4 @@
-"""M0: the module imports, the WAV and MIDI round trips work, pmrender writes a silent WAV."""
+"""M0: the module imports, the WAV and MIDI round trips work, bdsmrender writes a silent WAV."""
 
 from __future__ import annotations
 
@@ -13,26 +13,26 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pmtools.render import midi, wav
-from pmtools.render.scene import SceneError, load_scene, validate_scene
+from bdsmtools.render import midi, wav
+from bdsmtools.render.scene import SceneError, load_scene, validate_scene
 
 REPO = Path(__file__).resolve().parents[2]
 
 
-def test_pmcore_imports() -> None:
-    import pmcore
+def test_bdsmcore_imports() -> None:
+    import bdsmcore
 
-    assert pmcore.version()
-    # "double" by default, "float" when pmcore is the float configuration (PM_FLOAT); CI checks
+    assert bdsmcore.version()
+    # "double" by default, "float" when bdsmcore is the float configuration (BDSM_FLOAT); CI checks
     # which one each job built.
-    assert pmcore.sample_type() in ("float", "double")
-    assert pmcore.CONTROL_PERIOD == 32
+    assert bdsmcore.sample_type() in ("float", "double")
+    assert bdsmcore.CONTROL_PERIOD == 32
     # Every build has the float (F) and double (D) classes; the plain name is the audio path's,
     # one class under both names.
-    suffix = "D" if pmcore.sample_type() == "double" else "F"
+    suffix = "D" if bdsmcore.sample_type() == "double" else "F"
     for name in ("StringKey", "BridgeKey", "CaseNoise"):
-        assert getattr(pmcore, name + "F") is not getattr(pmcore, name + "D")
-        assert getattr(pmcore, name) is getattr(pmcore, name + suffix)
+        assert getattr(bdsmcore, name + "F") is not getattr(bdsmcore, name + "D")
+        assert getattr(bdsmcore, name) is getattr(bdsmcore, name + suffix)
 
 
 @pytest.mark.parametrize("bits", [16, 24, 32])
@@ -134,7 +134,7 @@ NOTE_ON_C4 = bytes((0x90, 60, 100))
 def test_midi_variable_length_quantities_have_at_most_4_bytes(tmp_path: Path) -> None:
     """SMF caps a variable-length quantity at 4 bytes (0x0FFFFFFF). A delta time of 160
     bytes >= 0x80 read as a tick past the double range: converting it to seconds raised
-    OverflowError, and pmrender exited 1 with a traceback. Past 4 bytes is a MidiError."""
+    OverflowError, and bdsmrender exited 1 with a traceback. Past 4 bytes is a MidiError."""
     longest = tmp_path / "longest.mid"
     longest.write_bytes(_smf(0, 480, [b"\xff\xff\xff\x7f" + NOTE_ON_C4]))
     assert midi.read_midi(longest).events[0].time_s == pytest.approx(midi.VARLEN_MAX / 960)
@@ -212,7 +212,7 @@ def test_midi_lengths_past_their_track_or_file_are_errors(
     tmp_path: Path, content: bytes, message: str
 ) -> None:
     """A meta event whose 4-byte length ran past its track swallowed the rest of the track:
-    read_midi returned the notes before it, and pmrender rendered the file without the
+    read_midi returned the notes before it, and bdsmrender rendered the file without the
     later ones, exit 0. A meta, sysex, event or track length that runs past its track or
     the file is a MidiError now."""
     path = tmp_path / "bad.mid"
@@ -273,13 +273,13 @@ def test_silence_scene_validates() -> None:
         validate_scene(bad)
 
 
-def test_pmrender_writes_silent_wav(tmp_path: Path) -> None:
+def test_bdsmrender_writes_silent_wav(tmp_path: Path) -> None:
     out = tmp_path / "silence.wav"
     proc = subprocess.run(
         [
             sys.executable,
             "-m",
-            "pmtools.render.cli",
+            "bdsmtools.render.cli",
             str(REPO / "scenes" / "silence.json"),
             "--out",
             str(out),

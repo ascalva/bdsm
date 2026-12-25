@@ -1,6 +1,6 @@
-"""pm-scene/2: the piano assembly, control events and channels (ADR-0002 step I4).
+"""bdsm-scene/2: the piano assembly, control events and channels (ADR-0002 step I4).
 
-One table (pmtools.render.piano_scene) gives the schema fragment, the hand validation and
+One table (bdsmtools.render.piano_scene) gives the schema fragment, the hand validation and
 the defaults; these tests hold the packaged schema to it, run both validators on the same
 good and bad scenes, and check the defaults against the core's own."""
 
@@ -13,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from pmtools.render import piano_scene as P
-from pmtools.render import scene as S
+from bdsmtools.render import piano_scene as P
+from bdsmtools.render import scene as S
 
 REPO = Path(__file__).resolve().parents[2]
-CORE = REPO / "core" / "include" / "pm"
+CORE = REPO / "core" / "include" / "bdsm"
 
 
 def _strip(node):
@@ -95,7 +95,7 @@ def _cpp_double(text: str, name: str) -> float:
 
 
 def _host_defaults() -> dict[str, float]:
-    """id -> .def of the piano's host parameter table (pm/engine/piano_params.hpp)."""
+    """id -> .def of the piano's host parameter table (bdsm/engine/piano_params.hpp)."""
     text = _header(CORE / "engine" / "piano_params.hpp")
     pairs = re.findall(r'\{\.id = "(\w+)",[^}]*?\.def = ([-0-9.eE]+)F', text, re.S)
     return {k: float(v) for k, v in pairs}
@@ -155,11 +155,11 @@ def test_piano_defaults_are_the_control_layers_and_the_host_parameters() -> None
 
 
 def test_board_defaults_are_the_stand_ins() -> None:
-    """The board and mic defaults are BoardStandinSpec's, through pmcore."""
-    import pmcore
+    """The board and mic defaults are BoardStandinSpec's, through bdsmcore."""
+    import bdsmcore
 
     d = P.piano_defaults()
-    spec = pmcore.BoardStandinSpec()
+    spec = bdsmcore.BoardStandinSpec()
     for name, value in d["board"]["plate"].items():
         assert getattr(spec.plate, name) == value, name
     bridges = dict(d["board"]["bridges"])
@@ -206,7 +206,7 @@ def test_piano_config_fills_in_every_default() -> None:
 def test_the_resolved_piano_is_a_valid_assembly() -> None:
     """Writing piano_config's output back as a scene validates (with the note keys as text)."""
     cfg = P.piano_defaults()
-    scene = {"schema": "pm-scene/2", "name": "p", "assembly": json.loads(json.dumps(cfg))}
+    scene = {"schema": "bdsm-scene/2", "name": "p", "assembly": json.loads(json.dumps(cfg))}
     S.validate_scene_basic(scene)
     jsonschema = pytest.importorskip("jsonschema")
     jsonschema.validate(scene, S.load_schema())
@@ -232,7 +232,7 @@ def test_piano_config_checks_across_fields(where: str, value: dict, field: str) 
     for part in where.split("."):
         node = node.setdefault(part, {})
     node.update(value)
-    scene = {"schema": "pm-scene/2", "name": "p", "assembly": assembly}
+    scene = {"schema": "bdsm-scene/2", "name": "p", "assembly": assembly}
     S.validate_scene_basic(scene)
     with pytest.raises(S.SceneError, match=rf"^\$\.assembly\.(board\.)?{re.escape(field)}: "):
         P.piano_config(assembly)
@@ -241,13 +241,13 @@ def test_piano_config_checks_across_fields(where: str, value: dict, field: str) 
 def test_the_string_dir_tolerance_is_the_stand_ins() -> None:
     """A direction 1e-10 off unit passes, as in board_standin.cpp's validate()."""
     P.piano_config({"type": "piano", "board": {"bridges": {"string_dir": [1.0 + 1e-10, 0.0]}}})
-    text = (REPO / "core" / "src" / "board_standin.cpp").read_text()
+    text = (REPO / "core/src/assemblies/board_standin.cpp").read_text()
     assert "std::fabs(s2 - 1.0) <= 1.0e-9" in text and P.STRING_DIR_TOLERANCE == 1e-9
 
 
 # --------------------------------------------------------------------------- validation
 
-PIANO = {"schema": "pm-scene/2", "name": "p", "assembly": {"type": "piano"}}
+PIANO = {"schema": "bdsm-scene/2", "name": "p", "assembly": {"type": "piano"}}
 C4 = json.loads((REPO / "scenes" / "string_key_c4.json").read_text())
 DELETE = object()
 
@@ -269,7 +269,7 @@ def _with(path: str, value, base: dict | None = None) -> dict:
 
 
 def _v2(scene: dict) -> dict:
-    return _with("schema", "pm-scene/2", scene)
+    return _with("schema", "bdsm-scene/2", scene)
 
 
 CC = {"time_s": 0.0, "type": "control", "controller": 64, "value": 127}
@@ -329,11 +329,11 @@ GOOD = {
     "v2 string_key with a channel": _v2(
         _with("events", [{"time_s": 0.01, "type": "strike", "velocity": 9, "channel": 2}], C4)
     ),
-    "v2 silence": {"schema": "pm-scene/2", "name": "s", "assembly": {"type": "silence"}},
+    "v2 silence": {"schema": "bdsm-scene/2", "name": "s", "assembly": {"type": "silence"}},
 }
 
 BAD = {
-    "v1 piano": _with("schema", "pm-scene/1"),
+    "v1 piano": _with("schema", "bdsm-scene/1"),
     "v1 channel": _with(
         "events", [{"time_s": 0, "type": "note_on", "velocity": 9, "channel": 0}], C4
     ),

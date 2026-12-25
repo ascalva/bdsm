@@ -77,7 +77,7 @@
 #include <thread>
 #include <vector>
 
-namespace pmtest::rt {
+namespace bdsmtest::rt {
 
 /// T5's watch: a thread that sets g_watch counts its allocations into g_allocs (every thread
 /// shares the total; frees are not counted there). The region counts below are the per-thread form of the
@@ -272,4 +272,4 @@ class Probe {
   std::vector<std::thread> threads_;  ///< spawn()'s threads, until join_all()
 };
 
-}  // namespace pmtest::rt
+}  // namespace bdsmtest::rt

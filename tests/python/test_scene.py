@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-import pmtools
-from pmtools.render import scene as S
+import bdsmtools
+from bdsmtools.render import scene as S
 
 REPO = Path(__file__).resolve().parents[2]
-PACKAGE_SCHEMA = Path(pmtools.__file__).resolve().parent / "render" / "scene.schema.json"
+PACKAGE_SCHEMA = Path(bdsmtools.__file__).resolve().parent / "render" / "scene.schema.json"
 SCENES = sorted((REPO / "scenes").glob("*.json"))
 
 
@@ -31,7 +31,7 @@ def test_packaged_schema_loads_and_is_a_valid_schema() -> None:
     jsonschema = pytest.importorskip("jsonschema")
     schema = S.load_schema()
     jsonschema.Draft202012Validator.check_schema(schema)
-    # Versioned (pm-scene/1 and /2): the schema's ids are the hand validator's.
+    # Versioned (bdsm-scene/1 and /2): the schema's ids are the hand validator's.
     assert tuple(schema["properties"]["schema"]["enum"]) == S.SCHEMA_IDS
     assert S.SCHEMA_ID == S.SCHEMA_IDS[-1]
 
@@ -61,13 +61,13 @@ def test_schema_limits_match_the_hand_validation() -> None:
 def test_unison_default_is_the_one_the_engine_uses() -> None:
     """A scene without unison renders UNISON_DEFAULT (1) strings, not the piano table's
     count that default_piano_key fills in (3 for C4); the schema states that default."""
-    import pmcore
-    from pmtools.render import engine
+    import bdsmcore
+    from bdsmtools.render import engine
 
     unison = S.load_schema()["properties"]["assembly"]["allOf"][0]["then"]["properties"]["unison"]
     assert unison["default"] == S.UNISON_DEFAULT == 1
     assert "1 string" in unison["description"]
-    assert pmcore.default_piano_key(60, 48000.0).unison == 3
+    assert bdsmcore.default_piano_key(60, 48000.0).unison == 3
     spec = engine.build_string_key_spec({"type": "string_key", "note": 60}, 48000)
     assert spec.unison == S.UNISON_DEFAULT
 
@@ -78,26 +78,26 @@ def test_strike_speed_limit_is_the_one_the_key_takes(key_cls: str) -> None:
     the validators pass is one the key takes."""
     import math
 
-    import pmcore
+    import bdsmcore
 
-    cls = getattr(pmcore, key_cls)
-    assert cls(pmcore.default_piano_key(60, 48000.0)).strike(S.SPEED_MAX_MPS) is True
+    cls = getattr(bdsmcore, key_cls)
+    assert cls(bdsmcore.default_piano_key(60, 48000.0)).strike(S.SPEED_MAX_MPS) is True
     faster = math.nextafter(S.SPEED_MAX_MPS, math.inf)
-    assert cls(pmcore.default_piano_key(60, 48000.0)).strike(faster) is False
+    assert cls(bdsmcore.default_piano_key(60, 48000.0)).strike(faster) is False
 
 
 def test_coupling_fields_match_the_schema_and_the_spec() -> None:
     """The schema, the hand validator and the engine take the same coupling fields, each a
     settable StringKeySpec field of the type the schema names."""
-    import pmcore
-    from pmtools.render import overrides
+    import bdsmcore
+    from bdsmtools.render import overrides
 
     schema = S.load_schema()
     coupling = schema["properties"]["assembly"]["allOf"][0]["then"]["properties"]["coupling"]
     assert coupling["additionalProperties"] is False
     props = coupling["properties"]
     assert set(props) == set(S.COUPLING_FIELDS)
-    spec = pmcore.default_piano_key(60, 48000.0)
+    spec = bdsmcore.default_piano_key(60, 48000.0)
     assert set(S.COUPLING_FIELDS) <= set(overrides.spec_fields(spec))
     for name, kind in S.COUPLING_FIELDS.items():
         if kind == "array of 3 numbers":
@@ -112,13 +112,13 @@ def test_coupling_fields_match_the_schema_and_the_spec() -> None:
 def test_fs_floor_keeps_every_fundamental_below_the_mode_limit() -> None:
     """crit02: at the lowest schema rate every key still has its first mode below
     0.45 fs, where T1 holds (and below Nyquist, so the key builds)."""
-    import pmcore
+    import bdsmcore
 
     fs = float(S.FS_RANGE_HZ[0])
     for note in range(S.NOTE_RANGE[0], S.NOTE_RANGE[1] + 1):
-        spec = pmcore.default_piano_key(note, fs)
+        spec = bdsmcore.default_piano_key(note, fs)
         assert spec.strings[0].mode_freq(1) < 0.45 * fs, note
-        pmcore.StringKey(spec)  # builds (C8 did not at the old 8000 Hz floor)
+        bdsmcore.StringKey(spec)  # builds (C8 did not at the old 8000 Hz floor)
 
 
 @pytest.mark.parametrize("path", SCENES, ids=lambda p: p.name)
@@ -160,7 +160,7 @@ COUPLING = {
 GOOD = {
     "c4": _c4(),
     "minimal string_key": {
-        "schema": "pm-scene/1",
+        "schema": "bdsm-scene/1",
         "name": "k",
         "assembly": {"type": "string_key", "note": 21},
     },
@@ -186,7 +186,7 @@ GOOD = {
     "fs ceiling": _with("render.fs", 384000),
     "mono, no tail": _with("render", {"channels": 1, "tail_s": 0}),
     "silence with extra assembly fields": {
-        "schema": "pm-scene/1",
+        "schema": "bdsm-scene/1",
         "name": "s",
         "assembly": {"type": "silence", "anything": 1},
     },
@@ -297,7 +297,8 @@ def test_a_name_that_stands_twice_in_an_object_is_refused(tmp_path: Path) -> Non
     path = tmp_path / "twice.json"
     keys = '{"overrides": {"60": {"unison": 1}, "60": {"unison": 2}}}'
     path.write_text(
-        f'{{"schema": "pm-scene/2", "name": "n", "assembly": {{"type": "piano", "keys": {keys}}}}}'
+        '{"schema": "bdsm-scene/2", "name": "n", '
+        f'"assembly": {{"type": "piano", "keys": {keys}}}}}'
     )
     with pytest.raises(S.SceneError, match="'60' stands twice in one object"):
         S.load_scene(path)
@@ -339,8 +340,8 @@ BIG = "1" + "0" * 400  # an integer literal past the double range (1e400 is a fl
 def test_load_scene_rejects_integers_past_the_double_range(tmp_path: Path, old, new) -> None:
     """An integer literal is parsed as a Python int, so 1 followed by 400 zeros passed the
     float check: jsonschema accepted it as a number, validate_scene_basic raised
-    OverflowError, and pmrender died with a traceback. It is now a SceneError while
-    parsing, so both validators (and pmrender) agree."""
+    OverflowError, and bdsmrender died with a traceback. It is now a SceneError while
+    parsing, so both validators (and bdsmrender) agree."""
     text = json.dumps(_c4())
     assert old in text
     path = tmp_path / "big.json"
@@ -381,7 +382,7 @@ DEEP = 10**6  # levels: json refuses this on every supported Python (3.15 parses
 )
 def test_load_scene_reports_deep_nesting_as_a_scene_error(tmp_path: Path, content) -> None:
     """json.loads raised RecursionError on a scene nested about 10^4 levels deep or more
-    (Python 3.12 and 3.13), and pmrender exited 1 with a traceback. Python 3.14 bounds
+    (Python 3.12 and 3.13), and bdsmrender exited 1 with a traceback. Python 3.14 bounds
     recursion by the C stack: its json parses 5e4 levels (3.15: 1e5), so objects 5e4 deep
     reached validation there ("'schema' is a required property"). 1e6 levels are past
     every supported Python's json with an 8 MB stack."""
@@ -460,13 +461,13 @@ def test_load_scene_raises_os_error_for_a_missing_file(tmp_path: Path) -> None:
 
 
 def test_scene_validation_works_outside_the_source_tree(tmp_path: Path) -> None:
-    """Only the pmtools package is installed (what the wheel ships), far from scenes/:
+    """Only the bdsmtools package is installed (what the wheel ships), far from scenes/:
     loading a scene must find the packaged schema (it looked for scenes/schema by walking
     up from the module and raised FileNotFoundError)."""
     pytest.importorskip("jsonschema")
     site = tmp_path / "site"
-    src = Path(pmtools.__file__).resolve().parent
-    shutil.copytree(src, site / "pmtools", ignore=shutil.ignore_patterns("__pycache__"))
+    src = Path(bdsmtools.__file__).resolve().parent
+    shutil.copytree(src, site / "bdsmtools", ignore=shutil.ignore_patterns("__pycache__"))
     scene_file = tmp_path / "c4.json"
     scene_file.write_text(json.dumps(_c4()))
     bad_file = tmp_path / "bad.json"
@@ -479,7 +480,7 @@ def test_scene_validation_works_outside_the_source_tree(tmp_path: Path) -> None:
             # site-packages goes last for jsonschema and its dependencies only.
             f"sys.path.append({sysconfig.get_paths()['purelib']!r})",
             "import jsonschema",
-            "from pmtools.render import scene",
+            "from bdsmtools.render import scene",
             f"assert scene.__file__.startswith({str(site)!r}), scene.__file__",
             f"print(scene.load_scene({str(scene_file)!r})['name'])",
             "try:",

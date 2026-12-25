@@ -3,12 +3,12 @@
 // serial fold of the same passes gives (a sum mod 2^64 does not depend on the order), and the hook
 // adds no data race. In the tsan label: CI's ThreadSanitizer job runs it, and with plain integers
 // it reports the race (and here the threads lose additions). The hook is compiled into this file
-// alone (PM_KERNEL_DIGEST defined here; run.sh's builds define it everywhere). Its fold is called
-// from a PM_NONBLOCKING function, as at the kernels' call sites, so -Werror=function-effects
+// alone (BDSM_KERNEL_DIGEST defined here; run.sh's builds define it everywhere). Its fold is called
+// from a BDSM_NONBLOCKING function, as at the kernels' call sites, so -Werror=function-effects
 // checks that the atomics keep the hook nonblocking. And signs alone: FNV-1a without its fold
 // hashed two sign-bit differences in one pass alike (kernel_digest.hpp, word()).
-#ifndef PM_KERNEL_DIGEST
-#define PM_KERNEL_DIGEST 1
+#ifndef BDSM_KERNEL_DIGEST
+#define BDSM_KERNEL_DIGEST 1
 #endif
 
 #include <cstddef>
@@ -23,7 +23,7 @@
 
 namespace {
 
-namespace kd = pm::kernel_digest;
+namespace kd = bdsm::kernel_digest;
 
 constexpr int kThreads = 8;
 constexpr int kPasses = 20000;
@@ -42,7 +42,7 @@ Sums since(const Sums& before) {
 // Thread t's passes: each hashes eight modes of q, v and dv and two flows, a negative zero, a
 // subnormal and a negative NaN (bits other than the sum's one NaN) among them, the values moving
 // with t and the pass.
-void fold_passes(int t) noexcept PM_NONBLOCKING {
+void fold_passes(int t) noexcept BDSM_NONBLOCKING {
   double q[8];
   double v[8];
   double dv[8];
@@ -55,8 +55,8 @@ void fold_passes(int t) noexcept PM_NONBLOCKING {
     }
     flows[0] = (k + t) % 5 == 0 ? -std::numeric_limits<double>::quiet_NaN() : 1.0 / (1 + k);
     flows[1] = -0.0;
-    PM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, std::size_t{8}, &q[0], &v[0], &dv[0], &flows[0], 2, nullptr, 0,
-                          nullptr, 0);
+    BDSM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, std::size_t{8}, &q[0], &v[0], &dv[0], &flows[0], 2, nullptr, 0,
+                            nullptr, 0);
   }
 }
 
@@ -65,8 +65,8 @@ template <std::size_t N>
 Sums fold_values(const double (&values)[N]) {
   const Sums before = now();
   const double* const none = nullptr;
-  PM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, std::size_t{0}, none, none, none, &values[0], static_cast<int>(N),
-                        nullptr, 0, nullptr, 0);
+  BDSM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, std::size_t{0}, none, none, none, &values[0],
+                          static_cast<int>(N), nullptr, 0, nullptr, 0);
   return since(before);
 }
 

@@ -1,4 +1,4 @@
-"""pmrender: render length with MIDI, late events, strike filtering, telemetry rate, usage
+"""bdsmrender: render length with MIDI, late events, strike filtering, telemetry rate, usage
 errors, non-finite renders, and the engine's handling of scene overrides."""
 
 from __future__ import annotations
@@ -15,11 +15,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pmtools.analysis import features as F
-from pmtools.analysis import plots
-from pmtools.render import cli, engine, midi, wav
-from pmtools.render.cli import render_scene
-from pmtools.render.scene import SceneError, load_scene, validate_scene
+from bdsmtools.analysis import features as F
+from bdsmtools.analysis import plots
+from bdsmtools.render import cli, engine, midi, wav
+from bdsmtools.render.cli import render_scene
+from bdsmtools.render.scene import SceneError, load_scene, validate_scene
 
 REPO = Path(__file__).resolve().parents[2]
 C4_SCENE = REPO / "scenes" / "string_key_c4.json"  # render.duration_s 4.0, strike at 10 ms
@@ -32,9 +32,9 @@ def first_strikes(force: np.ndarray, fs: int, gap_s: float = 0.005) -> list[floa
     return [s for i, s in enumerate(starts) if i == 0 or s - starts[i - 1] > gap_s]
 
 
-def pmrender(*args: str) -> subprocess.CompletedProcess:
+def bdsmrender(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-m", "pmtools.render.cli", *args],
+        [sys.executable, "-m", "bdsmtools.render.cli", *args],
         capture_output=True,
         text=True,
         check=False,
@@ -77,12 +77,12 @@ def test_duration_override_caps_the_render_and_warns(late_midi: Path, capsys) ->
     assert audio.shape[0] == 2 * FS
     assert len(first_strikes(tel["force"], FS)) == 2
     err = capsys.readouterr().err
-    assert "pmrender: warning: 2 event(s) in the last 2 samples or later are dropped" in err, err
+    assert "bdsmrender: warning: 2 event(s) in the last 2 samples or later are dropped" in err, err
 
 
 def test_scene_events_past_the_end_warn(capsys) -> None:
     scene = {
-        "schema": "pm-scene/1",
+        "schema": "bdsm-scene/1",
         "name": "late",
         "assembly": {"type": "string_key", "note": 60},
         "events": [
@@ -101,7 +101,7 @@ def test_late_event_warning_matches_what_can_sound(before_end: int, dropped: boo
     travel away): one at frames - 2 made no contact either, but went unwarned."""
     frames = round(0.25 * FS)
     scene = {
-        "schema": "pm-scene/1",
+        "schema": "bdsm-scene/1",
         "name": "late",
         "assembly": {"type": "string_key", "note": 60},
         "events": [{"time_s": (frames - before_end) / FS, "type": "strike", "velocity": 100}],
@@ -118,7 +118,7 @@ def test_strike_events_for_another_note_are_ignored(capsys) -> None:
     strike a C4 key, while a velocity strike for 72 did not), and the dropped strikes are
     reported."""
     scene = {
-        "schema": "pm-scene/1",
+        "schema": "bdsm-scene/1",
         "name": "filter",
         "assembly": {"type": "string_key", "note": 60},
         "events": [
@@ -141,7 +141,7 @@ C4_MIDI_SCENE = REPO / "scenes" / "string_key_c4_midi.json"  # no scripted event
 
 
 def test_midi_notes_for_other_keys_are_reported(tmp_path: Path, capsys) -> None:
-    """pmrender --midi played only the scene's key and dropped every other note without a
+    """bdsmrender --midi played only the scene's key and dropped every other note without a
     word: a file of notes 62, 64 and 67 rendered exactly like the scene without MIDI (its
     own strike at 10 ms), exit 0. The dropped note-ons are reported now, with their count
     and notes; note-offs, and note-ons of velocity 0, sound nothing and are not counted.
@@ -163,7 +163,7 @@ def test_midi_notes_for_other_keys_are_reported(tmp_path: Path, capsys) -> None:
     audio, tel = render_scene(load_scene(C4_MIDI_SCENE), mid, FS)
     err = capsys.readouterr().err
     assert err.splitlines() == [
-        "pmrender: warning: 4 note(s) for keys other than note 60 are dropped "
+        "bdsmrender: warning: 4 note(s) for keys other than note 60 are dropped "
         "(notes 62, 64, 67): a string_key scene plays only its assembly.note"
     ], err
     np.testing.assert_allclose(first_strikes(tel["force"], FS), [0.20], atol=1e-3)
@@ -174,7 +174,7 @@ def test_midi_notes_for_other_keys_are_reported(tmp_path: Path, capsys) -> None:
 
 def test_the_one_key_rule_is_in_the_midi_help_and_the_schema() -> None:
     """Neither --midi's help nor the schema said that a scene plays only its key."""
-    from pmtools.render.scene import load_schema
+    from bdsmtools.render.scene import load_schema
 
     (midi_option,) = [a for a in cli.build_parser()._actions if a.dest == "midi"]
     assert "plays only its assembly.note" in midi_option.help
@@ -188,7 +188,7 @@ def test_the_one_key_rule_is_in_the_midi_help_and_the_schema() -> None:
 def test_hq_telemetry_records_its_sample_rate(tmp_path: Path) -> None:
     """--hq decimates the audio but not the telemetry: the .npz must say it is at 2 fs."""
     out, npz = tmp_path / "hq.wav", tmp_path / "hq.npz"
-    proc = pmrender(
+    proc = bdsmrender(
         str(C4_SCENE), "--hq", "--duration", "0.2", "--telemetry", str(npz), "--out", str(out)
     )
     assert proc.returncode == 0, proc.stderr
@@ -204,18 +204,18 @@ def test_hq_telemetry_records_its_sample_rate(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("fs", [8000, 0, 400000])
-def test_pmrender_rejects_a_sample_rate_outside_the_schema_range(tmp_path: Path, fs: int) -> None:
-    proc = pmrender(str(C4_SCENE), "--fs", str(fs), "--out", str(tmp_path / "x.wav"))
+def test_bdsmrender_rejects_a_sample_rate_outside_the_schema_range(tmp_path: Path, fs: int) -> None:
+    proc = bdsmrender(str(C4_SCENE), "--fs", str(fs), "--out", str(tmp_path / "x.wav"))
     assert proc.returncode == 2
     assert f"--fs must be 22050..384000 Hz, got {fs}" in proc.stderr
 
 
-def test_pmrender_reports_an_invalid_scene(tmp_path: Path) -> None:
+def test_bdsmrender_reports_an_invalid_scene(tmp_path: Path) -> None:
     scene = json.loads(C4_SCENE.read_text())
     scene["assembly"]["unison"] = 100000
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps(scene))
-    proc = pmrender(str(bad), "--out", str(tmp_path / "x.wav"))
+    proc = bdsmrender(str(bad), "--out", str(tmp_path / "x.wav"))
     assert proc.returncode == 2
     assert "$.assembly.unison" in proc.stderr
 
@@ -302,7 +302,7 @@ USAGE_ERRORS = {
     "events past the render limit": (
         json.dumps(
             {
-                "schema": "pm-scene/1",
+                "schema": "bdsm-scene/1",
                 "name": "far",
                 "assembly": {"type": "string_key", "note": 60},
                 "events": [{"time_s": 1e300, "type": "strike", "velocity": 9}],
@@ -315,7 +315,7 @@ USAGE_ERRORS = {
 
 
 @pytest.mark.parametrize(("scene", "args", "message"), USAGE_ERRORS.values(), ids=USAGE_ERRORS)
-def test_pmrender_usage_errors_exit_2_and_write_nothing(
+def test_bdsmrender_usage_errors_exit_2_and_write_nothing(
     tmp_path: Path, capsys, scene, args, message
 ) -> None:
     """Each of these ended in a Python traceback with exit status 1 (JSONDecodeError,
@@ -355,14 +355,14 @@ def test_pmrender_usage_errors_exit_2_and_write_nothing(
     assert not out.exists()
 
 
-def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
+def test_bdsmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
     """End to end through the console entry point: a malformed scene is one error line."""
     bad = tmp_path / "bad.json"
     bad.write_text("{ this is not json")
-    proc = pmrender(str(bad), "--out", str(tmp_path / "x.wav"))
+    proc = bdsmrender(str(bad), "--out", str(tmp_path / "x.wav"))
     assert proc.returncode == 2
     assert "Traceback" not in proc.stderr
-    assert proc.stderr.strip().splitlines()[-1].startswith("pmrender: error: ")
+    assert proc.stderr.strip().splitlines()[-1].startswith("bdsmrender: error: ")
 
 
 # --------------------------------------------------------------------------- output files
@@ -402,7 +402,7 @@ def _not_searchable(path: Path) -> bool:
     return True
 
 
-# name: (option, path under tmp_path, why pmrender cannot write it). "adir", "t.npz" and
+# name: (option, path under tmp_path, why bdsmrender cannot write it). "adir", "t.npz" and
 # "s.png" are directories, "afile" is a file, "ro" a read-only directory, "ro.wav" a
 # read-only file, "nox" a directory it may write but not search, and "dangling" a symbolic
 # link to a directory that does not exist.
@@ -454,7 +454,7 @@ def test_unwritable_outputs_are_usage_errors_before_the_render(
             pytest.skip("this process searches any directory (root)")
 
     def render(*args, **options):
-        raise AssertionError("pmrender rendered before it checked its outputs")
+        raise AssertionError("bdsmrender rendered before it checked its outputs")
 
     monkeypatch.setattr(engine, "render", render)
     scene = tmp_path / "scene.json"
@@ -509,7 +509,7 @@ def test_two_outputs_that_are_one_file_are_a_usage_error(
     os.link(tmp_path / "a.wav", tmp_path / "hard.npz")
 
     def render(*args, **options):
-        raise AssertionError("pmrender rendered before it checked its outputs")
+        raise AssertionError("bdsmrender rendered before it checked its outputs")
 
     monkeypatch.setattr(engine, "render", render)
     monkeypatch.chdir(tmp_path)
@@ -544,7 +544,7 @@ def test_outputs_have_the_names_their_writers_give_them(
     tmp_path: Path, option: str, name: str, written: str, magic: bytes
 ) -> None:
     """numpy appends .npz to a --telemetry name without it, and matplotlib .png to a
-    --spectrogram name without an extension; those are the files pmrender checks and
+    --spectrogram name without an extension; those are the files bdsmrender checks and
     writes. Missing parent directories are created, so they pass the check."""
     scene = tmp_path / "scene.json"
     scene.write_text(_c4_text(duration_s=0.05))
@@ -576,7 +576,7 @@ def _partial_png(path, *args, **kwargs):
 
 
 # The writer that fails after writing part of its file: (option, module, name, writer,
-# the reason pmrender gives).
+# the reason bdsmrender gives).
 PARTIAL_WRITES = {
     "--out": ("--out", cli, "write_wav", _partial_wav, f"[Errno {errno.ENOSPC}]"),
     "--telemetry": ("--telemetry", np, "savez_compressed", _partial_npz, f"[Errno {errno.ENOSPC}]"),
@@ -599,7 +599,7 @@ def test_a_write_that_fails_part_way_changes_no_file(
     """A write can still fail after the check (a full disk, a path changed meanwhile, any
     error from matplotlib). The old backstop unlinked every output already written, the
     user's own files among them, left the failing output's partial file, and let a
-    spectrogram error other than OSError escape as a traceback (exit 1). Now pmrender exits
+    spectrogram error other than OSError escape as a traceback (exit 1). Now bdsmrender exits
     2 and changes nothing: an existing output keeps its content, and no partial file,
     temporary file or new directory is left."""
     monkeypatch.setattr(module, name, writer)
@@ -624,7 +624,7 @@ def test_a_write_that_fails_part_way_changes_no_file(
 
 def _savez_then(change):
     """np.savez_compressed that writes its file, then changes a path as another process
-    could while pmrender renders."""
+    could while bdsmrender renders."""
     real = np.savez_compressed
 
     def savez(file, **arrays):
@@ -658,7 +658,7 @@ def test_a_destination_that_changes_meanwhile_leaves_every_output_unrenamed(
 def test_temporary_files_that_cannot_be_removed_are_named(
     tmp_path: Path, capsys, monkeypatch
 ) -> None:
-    """A directory that turns read-only during the render keeps pmrender from renaming its
+    """A directory that turns read-only during the render keeps bdsmrender from renaming its
     temporary files into place, and from removing them: the message names them."""
     sub = tmp_path / "sub"
     sub.mkdir()
@@ -678,7 +678,7 @@ def test_temporary_files_that_cannot_be_removed_are_named(
     err = capsys.readouterr().err
     assert f"argument --out: cannot write {out}: [Errno {errno.EACCES}] permission denied" in err
     left = sorted(p for p in sub.iterdir())
-    assert len(left) == 2 and all(p.name.endswith(".pmrender-tmp") for p in left), left
+    assert len(left) == 2 and all(p.name.endswith(".bdsmrender-tmp") for p in left), left
     assert all(f"; {p} could not be removed" in err for p in left), err
 
 
@@ -714,7 +714,7 @@ def test_dev_null_as_out_is_written_in_place_and_never_removed(
     """--out /dev/null is the natural sink when only telemetry is wanted. When the
     telemetry write failed, the old backstop called unlink('/dev/null'): PermissionError
     and a traceback (exit 1) as a user, and as root it deleted /dev/null. A device is
-    written in place, and pmrender removes only the temporary files it made."""
+    written in place, and bdsmrender removes only the temporary files it made."""
     removed: list[str] = []
     real_unlink, real_rmdir = os.unlink, os.rmdir
 
@@ -779,8 +779,8 @@ def _render_nan_from(t_s: float):
 
 
 @pytest.mark.parametrize("hq", [False, True], ids=["1x", "hq"])
-def test_pmrender_refuses_a_non_finite_render(tmp_path: Path, capsys, monkeypatch, hq) -> None:
-    """pmrender wrote a WAV that was 98% NaN, printed 'peak -inf dBFS' and exited 0. Now it
+def test_bdsmrender_refuses_a_non_finite_render(tmp_path: Path, capsys, monkeypatch, hq) -> None:
+    """bdsmrender wrote a WAV that was 98% NaN, printed 'peak -inf dBFS' and exited 0. Now it
     exits 1 and writes nothing. The first bad sample is reported where the key went
     unstable, also with --hq, whose zero-phase filter would have smeared the NaN to 0 s."""
     monkeypatch.setattr(engine, "render", _render_nan_from(0.0101))
@@ -792,7 +792,7 @@ def test_pmrender_refuses_a_non_finite_render(tmp_path: Path, capsys, monkeypatc
         cli.main(argv)
     assert exit_info.value.code == 1
     err = capsys.readouterr().err
-    assert "pmrender: error: the render is not finite" in err, err
+    assert "bdsmrender: error: the render is not finite" in err, err
     found = re.search(r"the first at (\S+) s", err)
     assert found is not None and float(found.group(1)) == pytest.approx(0.0101, abs=2e-5), err
     assert not out.exists() and not npz.exists()
@@ -807,8 +807,8 @@ UNSTABLE = {
 
 
 @pytest.mark.parametrize("assembly", UNSTABLE.values(), ids=UNSTABLE)
-def test_pmrender_never_writes_an_unstable_scene(tmp_path: Path, capsys, assembly) -> None:
-    """Whichever layer catches it: a core that takes the value renders NaN, which pmrender
+def test_bdsmrender_never_writes_an_unstable_scene(tmp_path: Path, capsys, assembly) -> None:
+    """Whichever layer catches it: a core that takes the value renders NaN, which bdsmrender
     refuses (exit 1); a core that bounds the magnitude cannot build the key (exit 2)."""
     scene = tmp_path / "unstable.json"
     scene.write_text(_c4_text(duration_s=0.05, **assembly))
@@ -826,7 +826,7 @@ def test_pmrender_never_writes_an_unstable_scene(tmp_path: Path, capsys, assembl
 NAN_DRIVER = """
 import sys
 import numpy as np
-from pmtools.render import cli, engine
+from bdsmtools.render import cli, engine
 real = engine.render
 def render(*args, **options):
     audio, telemetry = real(*args, **options)
@@ -837,7 +837,7 @@ sys.exit(cli.main(sys.argv[1:]))
 """
 
 
-def test_pmrender_non_finite_render_has_no_traceback(tmp_path: Path) -> None:
+def test_bdsmrender_non_finite_render_has_no_traceback(tmp_path: Path) -> None:
     """In a process of its own (cli.main as __main__ runs it): exit status 1, one error
     line, no WAV."""
     scene = tmp_path / "scene.json"
@@ -852,7 +852,7 @@ def test_pmrender_non_finite_render_has_no_traceback(tmp_path: Path) -> None:
     assert proc.returncode == 1, proc.stderr
     assert "Traceback" not in proc.stderr
     last = proc.stderr.strip().splitlines()[-1]
-    assert last.startswith("pmrender: error: the render is not finite"), proc.stderr
+    assert last.startswith("bdsmrender: error: the render is not finite"), proc.stderr
     assert last.endswith("Nothing was written."), proc.stderr
     assert not out.exists()
 
@@ -923,9 +923,9 @@ def test_override_values_must_match_the_field_type() -> None:
 def test_a_strike_the_key_rejects_is_a_scene_error(monkeypatch) -> None:
     """strike and strike_velocity return False when the core ignores the strike; the engine
     used to drop it and render silence."""
-    import pmcore
+    import bdsmcore
 
-    class RefusingKey(pmcore.StringKey):
+    class RefusingKey(bdsmcore.StringKey):
         def strike(self, speed_mps):
             return False
 
@@ -933,7 +933,7 @@ def test_a_strike_the_key_rejects_is_a_scene_error(monkeypatch) -> None:
             return False
 
     scene = json.loads(_c4_text())
-    monkeypatch.setattr(pmcore, "StringKey", RefusingKey)
+    monkeypatch.setattr(bdsmcore, "StringKey", RefusingKey)
     with pytest.raises(SceneError, match=r"strike at 0\.01 s: .* \(check the velocity map in"):
         render_scene(scene, None, FS)
     speed_scene = {**scene, "events": [{"time_s": 0.02, "type": "strike", "speed_mps": 3.0}]}
@@ -948,30 +948,30 @@ def test_a_strike_the_key_rejects_is_a_scene_error(monkeypatch) -> None:
 
 
 def test_the_scene_precision_picks_the_key() -> None:
-    """A string_key scene's precision picks pmcore's float or double key, in every build;
-    without one the scene renders in the audio path's type (pmcore.StringKey: double, or
-    float when pmcore is the float configuration). Before the switch to double, "float"
-    meant StringKey, which a double pmcore aliased to the double key."""
-    import pmcore
+    """A string_key scene's precision picks bdsmcore's float or double key, in every build;
+    without one the scene renders in the audio path's type (bdsmcore.StringKey: double, or
+    float when bdsmcore is the float configuration). Before the switch to double, "float"
+    meant StringKey, which a double bdsmcore aliased to the double key."""
+    import bdsmcore
 
-    assert engine.key_class(pmcore, None) is pmcore.StringKey
-    assert engine.key_class(pmcore, "float") is pmcore.StringKeyF
-    assert engine.key_class(pmcore, "double") is pmcore.StringKeyD
+    assert engine.key_class(bdsmcore, None) is bdsmcore.StringKey
+    assert engine.key_class(bdsmcore, "float") is bdsmcore.StringKeyF
+    assert engine.key_class(bdsmcore, "double") is bdsmcore.StringKeyD
     renders = {}
     for precision in (None, "float", "double"):
         extra = {} if precision is None else {"precision": precision}
         renders[precision], _ = render_scene(json.loads(_c4_text(0.05, **extra)), None, FS)
     assert np.max(np.abs(renders["double"])) > 0.0  # the strike at 10 ms sounds
     assert not np.array_equal(renders["float"], renders["double"])
-    np.testing.assert_array_equal(renders[None], renders[pmcore.sample_type()])
+    np.testing.assert_array_equal(renders[None], renders[bdsmcore.sample_type()])
 
 
 def test_the_number_of_threads_changes_no_byte_of_a_render(tmp_path: Path, monkeypatch) -> None:
     """--threads N reaches the key, which shares its work among N threads, and the WAV and every
     telemetry array are the same at 1, 2, 4 and 8."""
-    import pmcore
+    import bdsmcore
 
-    assert cli.MAX_THREADS == pmcore.MAX_THREADS
+    assert cli.MAX_THREADS == bdsmcore.MAX_THREADS
     key_class, asked = engine.key_class, []
 
     def counting(module, precision):
@@ -1002,7 +1002,7 @@ def test_a_render_past_the_engine_limit_is_a_scene_error(time_s: float, capsys) 
     fs overflowed to inf (OverflowError in the late-event check). The length is checked
     first: no late-event warning before the error."""
     scene = {
-        "schema": "pm-scene/1",
+        "schema": "bdsm-scene/1",
         "name": "far",
         "assembly": {"type": "string_key", "note": 60},
         "events": [{"time_s": time_s, "type": "strike", "velocity": 9}],
@@ -1018,7 +1018,7 @@ def test_an_event_far_past_a_short_render_is_only_warned(capsys) -> None:
     """1e306 s times fs is inf: round() of it raised OverflowError, in the renderer and in
     the late-event check. It is a late event like any other."""
     scene = {
-        "schema": "pm-scene/1",
+        "schema": "bdsm-scene/1",
         "name": "far",
         "assembly": {"type": "string_key", "note": 60},
         "events": [
@@ -1031,4 +1031,4 @@ def test_an_event_far_past_a_short_render_is_only_warned(capsys) -> None:
     audio, tel = render_scene(scene, None, FS)
     assert audio.shape[0] == round(0.25 * FS)
     np.testing.assert_allclose(first_strikes(tel["force"], FS), [0.01], atol=1e-3)
-    assert "pmrender: warning: 1 event(s)" in capsys.readouterr().err
+    assert "bdsmrender: warning: 1 event(s)" in capsys.readouterr().err

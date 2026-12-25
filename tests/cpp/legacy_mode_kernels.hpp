@@ -1,25 +1,25 @@
 #pragma once
-// A frozen copy of the string kernels as they were before the SIMD layer (core/include/pm/
+// A frozen copy of the string kernels as they were before the SIMD layer (core/include/bdsm/
 // resonators/mode_kernels.hpp at aa0e92b, its scalar loops written for the compiler's
-// vectorizer), in namespace pm::legacy_kernels: the oracle that tests/cpp/test_simd.cpp checks
+// vectorizer), in namespace bdsm::legacy_kernels: the oracle that tests/cpp/test_simd.cpp checks
 // the layer's kernels against, bit for bit (ADR-0003 2.1's Level 0 for P5's kernel changes).
 // Only the namespace and this comment differ from that file's kernels; do not edit it to follow
 // the kernels: a change of their arithmetic is what it exists to catch.
 
 #include <cstddef>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
 
-#ifndef PM_LANES_AS_LOOP
+#ifndef BDSM_LANES_AS_LOOP
 #if defined(__clang__)
-#define PM_LANES_AS_LOOP _Pragma("clang loop unroll(disable)")
+#define BDSM_LANES_AS_LOOP _Pragma("clang loop unroll(disable)")
 #else
-#define PM_LANES_AS_LOOP
+#define BDSM_LANES_AS_LOOP
 #endif
 #endif
 
-namespace pm::legacy_kernels {
+namespace bdsm::legacy_kernels {
 
 /// Accumulator lanes per port: eight for one or two ports, four above (register pressure).
 template <int P>
@@ -29,7 +29,7 @@ constexpr int lanes_for() noexcept {
 
 /// The lanes' partial sums combined pairwise in T, then widened to double.
 template <class T, int L>
-PM_ALWAYS_INLINE double reduce_lanes(const T (&acc)[L]) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE double reduce_lanes(const T (&acc)[L]) noexcept BDSM_NONBLOCKING {
   if constexpr (L == 8) {
     return static_cast<double>(((acc[0] + acc[1]) + (acc[2] + acc[3])) +
                                ((acc[4] + acc[5]) + (acc[6] + acc[7])));
@@ -41,13 +41,13 @@ PM_ALWAYS_INLINE double reduce_lanes(const T (&acc)[L]) noexcept PM_NONBLOCKING 
 /// Free pass over N modes with P ports (P <= 4): writes dv and out[0..P). Without Tail, N
 /// must be a multiple of the lane count (a padded StringLayout segment).
 template <class T, int P, bool HasE, bool Tail = true>
-PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
-                                 const T* PM_RESTRICT v, const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
-                                 [[maybe_unused]] const T* PM_RESTRICT y0, const T* const* PM_RESTRICT wp,
-                                 const T* PM_RESTRICT ep, T h,
-                                 double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void free_modes(std::size_t N, T* BDSM_RESTRICT dv, const T* BDSM_RESTRICT q,
+                                   const T* BDSM_RESTRICT v, const T* BDSM_RESTRICT dk,
+                                   const T* BDSM_RESTRICT cq, [[maybe_unused]] const T* BDSM_RESTRICT y0,
+                                   const T* const* BDSM_RESTRICT wp, const T* BDSM_RESTRICT ep, T h,
+                                   double* BDSM_RESTRICT out) noexcept BDSM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   T e[P];
   for (int a = 0; a < P; ++a) {
     w[a] = wp[a];
@@ -57,7 +57,7 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
   std::size_t i = 0;
   if constexpr (L == 4) {
     for (; i + L <= N; i += L) {
-      PM_LANES_AS_LOOP
+      BDSM_LANES_AS_LOOP
       for (int l = 0; l < L; ++l) {
         const std::size_t k = i + static_cast<std::size_t>(l);
         T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
@@ -104,13 +104,13 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
 /// returns the dissipation sum diss_n vbar_n^2 (Audit only; 0 otherwise), accumulated in
 /// double in mode order. Without Tail, N must be a multiple of the lane count.
 template <class T, int P, bool HasE, bool Audit, bool Tail = true>
-PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                    const T* PM_RESTRICT dv, [[maybe_unused]] const T* PM_RESTRICT y0,
-                                    [[maybe_unused]] const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
-                                    const T* PM_RESTRICT ep, T h,
-                                    double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE double apply_modes(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
+                                      const T* BDSM_RESTRICT dv, [[maybe_unused]] const T* BDSM_RESTRICT y0,
+                                      [[maybe_unused]] const T* BDSM_RESTRICT dsp,
+                                      const T* const* BDSM_RESTRICT wp, const T* BDSM_RESTRICT ep, T h,
+                                      double* BDSM_RESTRICT out) noexcept BDSM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   T e[P];
   for (int a = 0; a < P; ++a) {
     w[a] = wp[a];
@@ -121,7 +121,7 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
   std::size_t i = 0;
   if constexpr (L == 4) {
     for (; i + L <= N; i += L) {
-      PM_LANES_AS_LOOP
+      BDSM_LANES_AS_LOOP
       for (int l = 0; l < L; ++l) {
         const std::size_t k = i + static_cast<std::size_t>(l);
         T d = dv[k];
@@ -190,13 +190,13 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
 /// call this one function, so they run the same machine code. Its dissipation is a double sum
 /// over the modes in order. Written as a contracted a * b + c it was an llvm.fmuladd
 /// reduction, which the loop vectorizer could split (unfused) in one caller and keep fused in
-/// another; as pm::fmadd it rounds alike in any caller, and the one copy keeps that certain.
+/// another; as bdsm::fmadd it rounds alike in any caller, and the one copy keeps that certain.
 template <class T, int P, bool HasE>
-PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                       const T* PM_RESTRICT dv, const T* PM_RESTRICT y0,
-                                       const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
-                                       const T* PM_RESTRICT ep, T h,
-                                       double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+BDSM_NOINLINE double apply_modes_audited(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
+                                         const T* BDSM_RESTRICT dv, const T* BDSM_RESTRICT y0,
+                                         const T* BDSM_RESTRICT dsp, const T* const* BDSM_RESTRICT wp,
+                                         const T* BDSM_RESTRICT ep, T h,
+                                         double* BDSM_RESTRICT out) noexcept BDSM_NONBLOCKING {
   return apply_modes<T, P, HasE, true>(N, q, v, dv, y0, dsp, wp, ep, h, out);
 }
 
@@ -215,14 +215,14 @@ PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RE
 /// clang unrolled its lanes (header comment); as a four-lane loop it reads each mode once where
 /// the two passes read it twice. Four ports keep the two passes (no string has four).
 template <class T, int P, bool HasX, bool HasE, bool Tail = true>
-PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dk,
-                                 const T* PM_RESTRICT cq, [[maybe_unused]] const T* PM_RESTRICT y0,
-                                 const T* const* PM_RESTRICT wp, [[maybe_unused]] const T* PM_RESTRICT xp,
-                                 [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out_end,
-                                 double* PM_RESTRICT out_next) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void step_modes(
+    std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v, const T* BDSM_RESTRICT dk,
+    const T* BDSM_RESTRICT cq, [[maybe_unused]] const T* BDSM_RESTRICT y0, const T* const* BDSM_RESTRICT wp,
+    [[maybe_unused]] const T* BDSM_RESTRICT xp, [[maybe_unused]] const T* BDSM_RESTRICT ep, T h,
+    double* BDSM_RESTRICT out_end, double* BDSM_RESTRICT out_next) noexcept BDSM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
   static_assert(P <= 3, "the fused pass serves one to three ports");
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   T x[P];
   T e[P];
   for (int a = 0; a < P; ++a) {
@@ -235,7 +235,7 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   std::size_t i = 0;
   if constexpr (L == 4) {
     for (; i + L <= N; i += L) {
-      PM_LANES_AS_LOOP
+      BDSM_LANES_AS_LOOP
       for (int l = 0; l < L; ++l) {
         const std::size_t k = i + static_cast<std::size_t>(l);
         T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
@@ -314,4 +314,4 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   }
 }
 
-}  // namespace pm::legacy_kernels
+}  // namespace bdsm::legacy_kernels

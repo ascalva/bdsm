@@ -8,7 +8,7 @@
 //   - filling, comparing and hashing records allocate nothing (T5's hook);
 //   - the reference driven twice in lockstep gives 0 differences, per sample and in the final
 //     states, on every scene of the library, in double and float, IEEE and flush-to-zero, at the
-//     check's size (PM_T21_SIZE; quick by default, where each scene and precision runs one of its two
+//     check's size (BDSM_T21_SIZE; quick by default, where each scene and precision runs one of its two
 //     seeds) and at the TSan cut, its events counted in the threaded part and asserted;
 //   - changes injected mid-run are caught at the sample where each is injected, in a recorded
 //     quantity (a solver port's f_end, a contact's force) and in a state (the hammer's velocity
@@ -40,7 +40,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/rt/denormal.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "rt_probe.hpp"
 #include "t21/driver.hpp"
@@ -48,19 +48,19 @@
 
 namespace {
 
-using pm::ClusterTestAccess;
-using pm::t21::Comparison;
-using pm::t21::EventCounts;
-using pm::t21::Layout;
-using pm::t21::Length;
-using pm::t21::RunConfig;
-using pm::t21::RunReport;
-using pm::t21::Scene;
-using pm::t21::SceneEntry;
-using pm::t21::Segmentation;
-using pm::t21::Stepper;
-using pm::t21::StepperFactory;
-using pm::t21::Word;
+using bdsm::ClusterTestAccess;
+using bdsm::t21::Comparison;
+using bdsm::t21::EventCounts;
+using bdsm::t21::Layout;
+using bdsm::t21::Length;
+using bdsm::t21::RunConfig;
+using bdsm::t21::RunReport;
+using bdsm::t21::Scene;
+using bdsm::t21::SceneEntry;
+using bdsm::t21::Segmentation;
+using bdsm::t21::Stepper;
+using bdsm::t21::StepperFactory;
+using bdsm::t21::Word;
 
 /// Under a sanitizer the check runs the TSan cuts (test_t21_scenes.cpp's rule); under TSan the
 /// participant bound defaults to 4.
@@ -89,14 +89,14 @@ constexpr bool kSanitized =
     false;
 #endif
 
-const pm::t21::Sizes& sizes() {
-  static const pm::t21::Sizes z = pm::t21::sizes_from_env(kSanitized, kTsan);
+const bdsm::t21::Sizes& sizes() {
+  static const bdsm::t21::Sizes z = bdsm::t21::sizes_from_env(kSanitized, kTsan);
   return z;
 }
 
 template <class T>
 const SceneEntry<T>* entry(std::string_view name) {
-  for (const SceneEntry<T>& e : pm::t21::library<T>())
+  for (const SceneEntry<T>& e : bdsm::t21::library<T>())
     if (name == e.name) return &e;
   return nullptr;
 }
@@ -135,7 +135,7 @@ std::uint64_t nan32(int bit) { return 0x7fc00000ULL | (std::uint64_t{1} << bit);
 TEST_CASE("t21 records: the comparator on bit patterns", "[t21]") {
   Layout l;
   {
-    pm::t21::LayoutSink s(l);
+    bdsm::t21::LayoutSink s(l);
     walk_toy(s, Toy{});
   }
   REQUIRE(l.quantities.size() == 3);
@@ -148,7 +148,7 @@ TEST_CASE("t21 records: the comparator on bit patterns", "[t21]") {
   Toy t;
   std::vector<std::uint64_t> ref(l.words, 0);
   {
-    pm::t21::FillSink s(l, ref);
+    bdsm::t21::FillSink s(l, ref);
     walk_toy(s, t);
     REQUIRE(s.ok());
   }
@@ -177,7 +177,7 @@ TEST_CASE("t21 records: the comparator on bit patterns", "[t21]") {
     std::vector<std::uint64_t> cand = ref;
     cand[k.word] = k.bits;
     Comparison c;
-    const auto [failing, nans] = pm::t21::compare_words(l, ref.data(), cand.data(), 42, "end", false, c);
+    const auto [failing, nans] = bdsm::t21::compare_words(l, ref.data(), cand.data(), 42, "end", false, c);
     CHECK(failing == 1);
     CHECK(nans == 0);
     CHECK(c.differing_words == 1);
@@ -186,7 +186,7 @@ TEST_CASE("t21 records: the comparator on bit patterns", "[t21]") {
     CHECK(c.first.index == k.word - l.quantities[l.quantity_of(k.word)].offset);
     CHECK(c.first.reference == ref[k.word]);
     CHECK(c.first.candidate == k.bits);
-    const std::string d = pm::t21::describe(c.first);
+    const std::string d = bdsm::t21::describe(c.first);
     INFO(d);
     CHECK(contains(d, "sample 42 (end, plain) " + l.quantities[l.quantity_of(k.word)].name));
     CHECK(contains(d, "reference 0x"));
@@ -201,7 +201,7 @@ TEST_CASE("t21 records: the comparator on bit patterns", "[t21]") {
     a[3] = nan32(0);
     b[3] = nan32(1);
     Comparison c;
-    const auto [failing, nans] = pm::t21::compare_words(l, a.data(), b.data(), 7, "end", true, c);
+    const auto [failing, nans] = bdsm::t21::compare_words(l, a.data(), b.data(), 7, "end", true, c);
     CHECK(failing == 0);
     CHECK(nans == 2);
     CHECK(c.first_nan.sample == 7);
@@ -210,13 +210,13 @@ TEST_CASE("t21 records: the comparator on bit patterns", "[t21]") {
     CHECK(c.first_nan.candidate == nan64(30));
     b[0] = std::bit_cast<std::uint64_t>(1.0);
     Comparison c2;
-    const auto [failing2, nans2] = pm::t21::compare_words(l, a.data(), b.data(), 7, "end", true, c2);
+    const auto [failing2, nans2] = bdsm::t21::compare_words(l, a.data(), b.data(), 7, "end", true, c2);
     CHECK(failing2 == 1);
     CHECK(nans2 == 1);
     // A NaN's sign bit alone is NaN bits too (listed apart).
     b[0] = nan64(29) | 0x8000000000000000ULL;
     Comparison c3;
-    CHECK(pm::t21::compare_words(l, a.data(), b.data(), 7, "end", true, c3) ==
+    CHECK(bdsm::t21::compare_words(l, a.data(), b.data(), 7, "end", true, c3) ==
           std::pair<std::int64_t, std::int64_t>{0, 2});
   }
   // The checked sinks: a count or a kind that is not the layout's stops the fill.
@@ -224,11 +224,11 @@ TEST_CASE("t21 records: the comparator on bit patterns", "[t21]") {
     Toy shorter;
     shorter.n = 2;
     std::vector<std::uint64_t> out(l.words, 0);
-    pm::t21::FillSink s(l, out);
+    bdsm::t21::FillSink s(l, out);
     walk_toy(s, shorter);
     CHECK_FALSE(s.ok());
     std::vector<std::uint64_t> small(l.words - 1, 0);
-    pm::t21::FillSink s2(l, small);
+    bdsm::t21::FillSink s2(l, small);
     walk_toy(s2, t);
     CHECK_FALSE(s2.ok());
   }
@@ -236,7 +236,7 @@ TEST_CASE("t21 records: the comparator on bit patterns", "[t21]") {
   {
     const auto hashes = [&l](const Toy& x) {
       std::vector<std::uint64_t> h(2 * l.quantities.size(), 0);
-      pm::t21::HashSink s(l, h);
+      bdsm::t21::HashSink s(l, h);
       walk_toy(s, x);
       REQUIRE(s.ok());
       return h;
@@ -262,22 +262,22 @@ TEST_CASE("t21 records: a slot compares in record order, its header checked", "[
   REQUIRE(e != nullptr);
   const std::unique_ptr<Scene<double>> s = e->build(Length::tsan, 1);
   REQUIRE(s != nullptr);
-  const pm::t21::Recorder<double> rec(s->parts());
+  const bdsm::t21::Recorder<double> rec(s->parts());
   REQUIRE(rec.begin_layout().words > 0);
   std::vector<std::uint64_t> a(rec.slot_words(), 0);
   (void)s->apply(s->events().front());
   rec.fill_begin(a, 0, true);
   s->step(true);
   rec.fill_end(a, 0, true);
-  CHECK(a[1] == (pm::t21::kSlotAudited | pm::t21::kSlotBegun | pm::t21::kSlotEnded));
+  CHECK(a[1] == (bdsm::t21::kSlotAudited | bdsm::t21::kSlotBegun | bdsm::t21::kSlotEnded));
   // An audited sample that differs in its begin part (T3's energy before) and in its end part: the
   // first difference is the begin part's, and the sample counts once.
   {
     std::vector<std::uint64_t> b = a;
-    b.at(pm::t21::kSlotHeader) ^= 1;  // at(): GCC 14 takes the copy for one that may be empty
-    b.at(pm::t21::kSlotHeader + rec.begin_layout().words) ^= 1;
+    b.at(bdsm::t21::kSlotHeader) ^= 1;  // at(): GCC 14 takes the copy for one that may be empty
+    b.at(bdsm::t21::kSlotHeader + rec.begin_layout().words) ^= 1;
     Comparison c;
-    pm::t21::compare_slot(rec, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), c);
+    bdsm::t21::compare_slot(rec, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), c);
     CHECK(c.first.part == std::string_view("begin"));
     CHECK(c.first.index == 0);
     CHECK(c.differing_words == 2);
@@ -290,11 +290,11 @@ TEST_CASE("t21 records: a slot compares in record order, its header checked", "[
     INFO(which);
     std::vector<std::uint64_t> b = a;
     if (which == 0) b.at(0) = 1;
-    if (which == 1) b.at(1) &= ~pm::t21::kSlotAudited;
-    if (which == 2) b.at(1) |= pm::t21::kSlotBad;
-    if (which == 3) b.at(1) &= ~pm::t21::kSlotEnded;
+    if (which == 1) b.at(1) &= ~bdsm::t21::kSlotAudited;
+    if (which == 2) b.at(1) |= bdsm::t21::kSlotBad;
+    if (which == 3) b.at(1) &= ~bdsm::t21::kSlotEnded;
     Comparison c;
-    pm::t21::compare_slot(rec, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), c);
+    bdsm::t21::compare_slot(rec, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), c);
     CHECK(c.structure_errors == 1);
     CHECK_FALSE(c.passed());
     CHECK(c.structure != nullptr);
@@ -304,7 +304,7 @@ TEST_CASE("t21 records: a slot compares in record order, its header checked", "[
     std::vector<std::uint64_t> b(rec.slot_words(), 0);
     rec.fill_begin(b, 1, false);
     rec.fill_end(b, 2, false);
-    CHECK((b[1] & pm::t21::kSlotBad) != 0);
+    CHECK((b[1] & bdsm::t21::kSlotBad) != 0);
   }
 }
 
@@ -316,22 +316,22 @@ TEST_CASE("t21 records: a slot compares in record order, its header checked", "[
 // none in the others'. Method: the wired key after 40 samples, its audited and plain layouts, every mask of
 // parts, one word of every quantity flipped in turn.
 TEST_CASE("t21 records: the parts keep apart in a layout, a fill and a comparison", "[t21]") {
-  using pm::t21::Part;
-  using pm::t21::part_bit;
+  using bdsm::t21::Part;
+  using bdsm::t21::part_bit;
   const SceneEntry<double>* e = entry<double>("wired_key");
   REQUIRE(e != nullptr);
   const std::unique_ptr<Scene<double>> s = e->build(Length::tsan, 1);
   REQUIRE(s != nullptr);
-  const pm::t21::Recorder<double> rec(s->parts());
+  const bdsm::t21::Recorder<double> rec(s->parts());
   (void)s->apply(s->events().front());
   for (int k = 0; k < 40; ++k) s->step(true);
   constexpr std::uint64_t kUnwritten = 0x5a5a5a5a5a5a5a5aULL;
   for (const bool audited : {false, true}) {
     INFO("audited " << audited);
-    const pm::t21::Layout& l = rec.end_layout(audited);
+    const bdsm::t21::Layout& l = rec.end_layout(audited);
     std::vector<std::string> trailing;
     std::size_t count[3] = {};
-    for (const pm::t21::Quantity& q : l.quantities) {
+    for (const bdsm::t21::Quantity& q : l.quantities) {
       ++count[static_cast<int>(q.part)];
       CHECK((q.run == 0) == (q.part == Part::state));
       CHECK((q.part == Part::shown) == q.name.starts_with("outputs."));
@@ -350,39 +350,40 @@ TEST_CASE("t21 records: the parts keep apart in a layout, a fill and a compariso
     want.push_back("bridge_key0.tail.energy");
     CHECK(trailing == want);
     // The fills: a whole one, then every mask over a slot of unwritten words.
-    const std::size_t end = pm::t21::kSlotHeader + rec.begin_layout().words;
+    const std::size_t end = bdsm::t21::kSlotHeader + rec.begin_layout().words;
     std::vector<std::uint64_t> whole(rec.slot_words(), 0);
     rec.fill_begin(whole, 39, audited);
     rec.fill_end(whole, 39, audited);
-    REQUIRE((whole.at(1) & pm::t21::kSlotBad) == 0);
-    for (pm::t21::PartMask mask = 1; mask <= pm::t21::kAllParts; ++mask) {
+    REQUIRE((whole.at(1) & bdsm::t21::kSlotBad) == 0);
+    for (bdsm::t21::PartMask mask = 1; mask <= bdsm::t21::kAllParts; ++mask) {
       INFO("mask " << mask);
       std::vector<std::uint64_t> some(rec.slot_words(), kUnwritten);
       rec.fill_begin(some, 39, audited, mask);
       rec.fill_end(some, 39, audited, mask);
-      CHECK((some.at(1) & pm::t21::kSlotBad) == 0);
+      CHECK((some.at(1) & bdsm::t21::kSlotBad) == 0);
       bool right = true;
-      for (const pm::t21::Quantity& q : l.quantities)
+      for (const bdsm::t21::Quantity& q : l.quantities)
         for (std::size_t w = 0; w < q.count; ++w) {
           const std::uint64_t x = some[end + q.offset + w];
           right = right && x == ((mask & part_bit(q.part)) != 0 ? whole[end + q.offset + w] : kUnwritten);
         }
       if (audited)
-        for (const pm::t21::Quantity& q : rec.begin_layout().quantities)
+        for (const bdsm::t21::Quantity& q : rec.begin_layout().quantities)
           for (std::size_t w = 0; w < q.count; ++w) {
-            const std::uint64_t x = some[pm::t21::kSlotHeader + q.offset + w];
-            right = right && x == ((mask & part_bit(q.part)) != 0 ? whole[pm::t21::kSlotHeader + q.offset + w]
-                                                                  : kUnwritten);
+            const std::uint64_t x = some[bdsm::t21::kSlotHeader + q.offset + w];
+            right =
+                right && x == ((mask & part_bit(q.part)) != 0 ? whole[bdsm::t21::kSlotHeader + q.offset + w]
+                                                              : kUnwritten);
           }
       CHECK(right);
       // The comparison: a word of each quantity in turn.
       std::size_t wrong = 0;
       std::vector<std::uint64_t> other = whole;
-      for (const pm::t21::Quantity& q : l.quantities) {
+      for (const bdsm::t21::Quantity& q : l.quantities) {
         if (q.count == 0) continue;
         other[end + q.offset] ^= 1;
         Comparison c;
-        const auto [failing, nans] = pm::t21::compare_parts(
+        const auto [failing, nans] = bdsm::t21::compare_parts(
             rec, std::span<const std::uint64_t>(whole), std::span<const std::uint64_t>(other), 0, mask, c);
         const std::int64_t expect = (mask & part_bit(q.part)) != 0 ? 1 : 0;
         if (failing + nans != expect || c.structure_errors != 0) ++wrong;
@@ -396,34 +397,34 @@ TEST_CASE("t21 records: the parts keep apart in a layout, a fill and a compariso
 // ---- no allocation in the per-sample path ----------------------------------------------------------
 
 TEST_CASE("t21 records: filling, comparing and hashing allocate nothing", "[t21]") {
-  if (!pmtest::rt::Probe::counts_allocations()) SKIP("T5's allocation hook is not linked in this build");
+  if (!bdsmtest::rt::Probe::counts_allocations()) SKIP("T5's allocation hook is not linked in this build");
   for (const char* name : {"wired_key", "top_chord_ff_2", "damped_key_60_k2", "typical_pedal"}) {
     INFO(name);
     const SceneEntry<double>* e = entry<double>(name);
     REQUIRE(e != nullptr);
     const std::unique_ptr<Scene<double>> s = e->build(Length::tsan, 1);
     REQUIRE(s != nullptr);
-    const pm::t21::Recorder<double> rec(s->parts());
+    const bdsm::t21::Recorder<double> rec(s->parts());
     std::vector<std::uint64_t> a(rec.slot_words(), 0), b(rec.slot_words(), 0), h(rec.final_words(), 0);
     Comparison c;
-    const std::span<const pm::t21::Event> ev = s->events();
+    const std::span<const bdsm::t21::Event> ev = s->events();
     std::size_t next = 0;
     long allocations = 0;
     for (std::int64_t k = 0; k < 96; ++k) {
       for (; next < ev.size() && ev[next].sample == k; ++next) (void)s->apply(ev[next]);
       const bool audited = k % 2 == 1;
-      const long before = pmtest::rt::g_allocs.load();
-      pmtest::rt::g_watch = true;
+      const long before = bdsmtest::rt::g_allocs.load();
+      bdsmtest::rt::g_watch = true;
       rec.fill_begin(a, k, audited);
-      pmtest::rt::g_watch = false;
+      bdsmtest::rt::g_watch = false;
       s->step(audited);
-      pmtest::rt::g_watch = true;
+      bdsmtest::rt::g_watch = true;
       rec.fill_end(a, k, audited);
       std::memcpy(b.data(), a.data(), a.size() * sizeof(std::uint64_t));
-      pm::t21::compare_slot(rec, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), c);
+      bdsm::t21::compare_slot(rec, std::span<const std::uint64_t>(a), std::span<const std::uint64_t>(b), c);
       const bool hashed = rec.hash_final(h);
-      pmtest::rt::g_watch = false;
-      allocations += pmtest::rt::g_allocs.load() - before;
+      bdsmtest::rt::g_watch = false;
+      allocations += bdsmtest::rt::g_allocs.load() - before;
       CHECK(hashed);
     }
     CHECK(allocations == 0);
@@ -443,16 +444,16 @@ Segmentation segmentation_of(std::uint64_t seed) {
 }
 
 /// The determinism runs of the library's scenes of one half (entries i with i % 2 == half; ctest's
-/// parallel jobs share the four cases), or of PM_T21_SCENE's scene (in half 0). At the quick length with two
-/// seeds (ctest's default) a scene runs one of them per precision, the other one in the other, so each scene
-/// meets both, and both FP modes, in half the time.
+/// parallel jobs share the four cases), or of BDSM_T21_SCENE's scene (in half 0). At the quick length with
+/// two seeds (ctest's default) a scene runs one of them per precision, the other one in the other, so each
+/// scene meets both, and both FP modes, in half the time.
 template <class T>
 void reference_twice(Length length, std::size_t half) {
-  const pm::t21::Sizes& z = sizes();
+  const bdsm::t21::Sizes& z = sizes();
   INFO(z.error);
   REQUIRE(z.error.empty());
   int runs = 0;
-  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  const std::span<const SceneEntry<T>> lib = bdsm::t21::library<T>();
   for (std::size_t i = 0; i < lib.size(); ++i) {
     const SceneEntry<T>& e = lib[i];
     if (z.scene.empty() ? i % 2 != half : (z.scene != e.name || half != 0)) continue;
@@ -467,8 +468,8 @@ void reference_twice(Length length, std::size_t half) {
       cfg.seed = seed;
       cfg.ftz = seed % 2 == 0;
       cfg.segmentation = segmentation_of(seed);
-      const RunReport r = pm::t21::run_lockstep<T>(pm::t21::reference_of(e, length, seed),
-                                                   pm::t21::reference_of(e, length, seed), cfg);
+      const RunReport r = bdsm::t21::run_lockstep<T>(bdsm::t21::reference_of(e, length, seed),
+                                                     bdsm::t21::reference_of(e, length, seed), cfg);
       print(r);
       INFO(r.summary());
       CHECK(r.ok);
@@ -478,12 +479,12 @@ void reference_twice(Length length, std::size_t half) {
       CHECK(r.final_differences == 0);
       CHECK(r.final_nan_differences == 0);
       CHECK(r.final_quantities > 0);
-      CHECK(r.longest_job <= pm::t21::kMaxJob);
+      CHECK(r.longest_job <= bdsm::t21::kMaxJob);
       CHECK(r.taken.total() + r.refused.total() == r.scheduled.total());
       ++runs;
     }
   }
-  INFO("PM_T21_SCENE=" << z.scene << " names no scene of the library");
+  INFO("BDSM_T21_SCENE=" << z.scene << " names no scene of the library");
   CHECK((runs > 0 || (!z.scene.empty() && half != 0)));
 }
 
@@ -523,10 +524,10 @@ struct Injection {
 };
 
 template <class T>
-class InjectingStepper final : public pm::t21::ReferenceStepper<T> {
+class InjectingStepper final : public bdsm::t21::ReferenceStepper<T> {
  public:
   InjectingStepper(std::unique_ptr<Scene<T>> s, const Injection<T>& inj)
-      : pm::t21::ReferenceStepper<T>(std::move(s)), inj_(inj) {}
+      : bdsm::t21::ReferenceStepper<T>(std::move(s)), inj_(inj) {}
   [[nodiscard]] const char* policy() const noexcept override { return "reference+injection"; }
 
  protected:
@@ -549,7 +550,7 @@ StepperFactory<T> injecting(const SceneEntry<T>& e, Length length, const Injecti
 }
 
 template <class T>
-pm::BridgeKey<T>& bridge_key(Scene<T>& s) {
+bdsm::BridgeKey<T>& bridge_key(Scene<T>& s) {
   return *s.parts().bridge_keys.front();
 }
 
@@ -583,7 +584,7 @@ void f_end_nan(Scene<T>& s, const Injection<T>& inj) {
 /// A recorded quantity: contact 0's force, a zero, its sign flipped.
 template <class T>
 void contact_force_flip(Scene<T>& s, const Injection<T>& inj) {
-  pm::ContactState& cs = ClusterTestAccess::contact_state_for_test(bridge_key(s).cluster(), 0);
+  bdsm::ContactState& cs = ClusterTestAccess::contact_state_for_test(bridge_key(s).cluster(), 0);
   const auto bits = std::bit_cast<std::uint64_t>(cs.force);
   if ((bits & ~0x8000000000000000ULL) != 0) return;  // not a zero
   cs.force = std::bit_cast<double>(bits ^ 0x8000000000000000ULL);
@@ -593,7 +594,7 @@ void contact_force_flip(Scene<T>& s, const Injection<T>& inj) {
 /// A state: the hammer's velocity one ulp up (before the step: the step carries it).
 template <class T>
 void hammer_ulp(Scene<T>& s, const Injection<T>& inj) {
-  pm::ModalBank<T>& h = bridge_key(s).hammer();
+  bdsm::ModalBank<T>& h = bridge_key(s).hammer();
   h.set_state(0, h.position(0), up<T>(h.velocity(0)));
   *inj.found = true;
 }
@@ -601,7 +602,7 @@ void hammer_ulp(Scene<T>& s, const Injection<T>& inj) {
 /// A state: a caught hammer's velocity (+0) set to -0 (after the step: the next step adds +0).
 template <class T>
 void hammer_zero_flip(Scene<T>& s, const Injection<T>& inj) {
-  pm::ModalBank<T>& h = bridge_key(s).hammer();
+  bdsm::ModalBank<T>& h = bridge_key(s).hammer();
   if (std::bit_cast<std::uint64_t>(h.position(0)) != 0 || std::bit_cast<std::uint64_t>(h.velocity(0)) != 0)
     return;
   h.set_state(0, h.position(0), -0.0);
@@ -611,7 +612,7 @@ void hammer_zero_flip(Scene<T>& s, const Injection<T>& inj) {
 /// A state: the hammer's velocity a quiet NaN with payload bit arg (29 or more: a float keeps it).
 template <class T>
 void hammer_nan(Scene<T>& s, const Injection<T>& inj) {
-  pm::ModalBank<T>& h = bridge_key(s).hammer();
+  bdsm::ModalBank<T>& h = bridge_key(s).hammer();
   h.set_state(0, h.position(0), std::bit_cast<double>(nan64(static_cast<int>(inj.arg))));
   *inj.found = true;
 }
@@ -627,7 +628,7 @@ void damper_lift(Scene<T>& s, const Injection<T>& inj) {
 /// velocity, one ulp up, after the last step.
 template <class T>
 void snapshot_ulp(Scene<T>& s, const Injection<T>& inj) {
-  const pm::SubstepString<T>& st = s.parts().string_keys.front()->substep_group().string(0);
+  const bdsm::SubstepString<T>& st = s.parts().string_keys.front()->substep_group().string(0);
   if (st.v0.empty()) return;
   T& v = st.v0[st.v0.size() - 1];
   v = std::nextafter(v, std::numeric_limits<T>::infinity());
@@ -638,7 +639,7 @@ void snapshot_ulp(Scene<T>& s, const Injection<T>& inj) {
 /// place: no set_state, so no recompute_flows and no edit(). Until a step reads the mode, nothing
 /// recorded but the mode itself differs (the independent check's planted change of 2026-12-19).
 template <class T>
-T* mode_position(const pm::ModalBank<T>& b, int n) {
+T* mode_position(const bdsm::ModalBank<T>& b, int n) {
   T* p = nullptr;
   (void)b.position(n, [&p](const auto& col, std::size_t i) noexcept -> T {
     p = &col[i];
@@ -650,7 +651,7 @@ T* mode_position(const pm::ModalBank<T>& b, int n) {
 /// The string a scene's first strike reaches first: the bridge key's cluster's slot 0
 /// (wired_key), the string key's first (the damped keys), or Parts' first (typical, subnormal).
 template <class T>
-const pm::CBString<T>* first_string(Scene<T>& s) {
+const bdsm::CBString<T>* first_string(Scene<T>& s) {
   if (!s.parts().bridge_keys.empty()) return ClusterTestAccess::string(bridge_key(s).cluster(), 0);
   if (!s.parts().string_keys.empty()) return &std::as_const(*s.parts().string_keys.front()).string(0, 0);
   return s.parts().strings.empty() ? nullptr : s.parts().strings.front();
@@ -664,7 +665,7 @@ using Bits = std::conditional_t<std::is_same_v<T, float>, std::uint32_t, std::ui
 /// its position one ulp up in T, in place (after the step).
 template <class T>
 void string_mode_ulp(Scene<T>& s, const Injection<T>& inj) {
-  const pm::CBString<T>* str = first_string(s);
+  const bdsm::CBString<T>* str = first_string(s);
   if (str == nullptr || inj.arg >= static_cast<std::uint64_t>(str->bank().modes())) return;
   T* q = mode_position(str->bank(), static_cast<int>(inj.arg));
   *q = std::nextafter(*q, std::numeric_limits<T>::infinity());
@@ -676,7 +677,7 @@ void string_mode_ulp(Scene<T>& s, const Injection<T>& inj) {
 template <class T>
 void board_mode_ulp(Scene<T>& s, const Injection<T>& inj) {
   if (s.parts().clusters.empty()) return;
-  const pm::ModalBank<T>* b = ClusterTestAccess::bank(*s.parts().clusters.front(), 0);
+  const bdsm::ModalBank<T>* b = ClusterTestAccess::bank(*s.parts().clusters.front(), 0);
   if (b == nullptr || inj.arg >= static_cast<std::uint64_t>(b->modes())) return;
   T* q = mode_position(*b, static_cast<int>(inj.arg));
   *q = std::nextafter(*q, std::numeric_limits<T>::infinity());
@@ -689,7 +690,7 @@ void board_mode_ulp(Scene<T>& s, const Injection<T>& inj) {
 template <class T>
 void string_mode_zero_flip(Scene<T>& s, const Injection<T>& inj) {
   constexpr Bits<T> sign = Bits<T>{1} << (8 * sizeof(T) - 1);
-  for (const pm::CBString<T>* str : s.parts().strings)
+  for (const bdsm::CBString<T>* str : s.parts().strings)
     for (int n = str->bank().modes() - 1; n >= 0; --n) {
       T* q = mode_position(str->bank(), n);
       const Bits<T> bits = std::bit_cast<Bits<T>>(*q);
@@ -705,7 +706,7 @@ void string_mode_zero_flip(Scene<T>& s, const Injection<T>& inj) {
 /// it): the first string's mode 9, its position set in place to the subnormal of bits arg.
 template <class T>
 void string_mode_subnormal(Scene<T>& s, const Injection<T>& inj) {
-  const pm::CBString<T>* str = first_string(s);
+  const bdsm::CBString<T>* str = first_string(s);
   if (str == nullptr || str->bank().modes() <= 9) return;
   *mode_position(str->bank(), 9) = std::bit_cast<T>(static_cast<Bits<T>>(inj.arg));
   *inj.found = true;
@@ -714,19 +715,19 @@ void string_mode_subnormal(Scene<T>& s, const Injection<T>& inj) {
 /// Rounding toward zero, in the control register that the engine's arithmetic obeys. Not std::fesetround():
 /// on x86-64 that changes the x87 unit's own register too, which nothing here computes in and nobody
 /// restores.
-#if defined(PM_DENORMAL_X86)
+#if defined(BDSM_DENORMAL_X86)
 constexpr std::uint64_t kTowardZero = 0x6000;  // MXCSR's bits 13 and 14
 #else
 constexpr std::uint64_t kTowardZero = 0xC00000;  // FPCR's and FPSCR's bits 22 and 23
 #endif
-void round_toward_zero() noexcept { pm::rt::write_fp_control(pm::rt::fp_control_copy() | kTowardZero); }
+void round_toward_zero() noexcept { bdsm::rt::write_fp_control(bdsm::rt::fp_control_copy() | kTowardZero); }
 
 /// The thread left flushing subnormals, as by a guard that nobody closes; with arg 1, rounding toward zero.
 template <class T>
 void leave_mode(Scene<T>&, const Injection<T>& inj) {
-  alignas(pm::DenormalGuard) static std::byte never_closed[sizeof(pm::DenormalGuard)];
+  alignas(bdsm::DenormalGuard) static std::byte never_closed[sizeof(bdsm::DenormalGuard)];
   if (inj.arg == 0)
-    ::new (static_cast<void*>(never_closed)) pm::DenormalGuard;
+    ::new (static_cast<void*>(never_closed)) bdsm::DenormalGuard;
   else
     round_toward_zero();
   *inj.found = true;
@@ -746,15 +747,15 @@ RunConfig injection_config(const char* scene, const char* precision) {
 /// the reference, if it has a function).
 template <class T>
 RunReport injected(const char* scene, const Injection<T>& inj, const Injection<T>& ref_inj = {},
-                   pm::t21::Audits audits = pm::t21::Audits::drawn, bool ftz = false) {
+                   bdsm::t21::Audits audits = bdsm::t21::Audits::drawn, bool ftz = false) {
   const SceneEntry<T>* e = entry<T>(scene);
   REQUIRE(e != nullptr);
   RunConfig cfg = injection_config(scene, precision_name<T>());
   cfg.audits = audits;
   cfg.ftz = ftz;
   const StepperFactory<T> ref = ref_inj.fn != nullptr ? injecting(*e, Length::tsan, ref_inj)
-                                                      : pm::t21::reference_of(*e, Length::tsan, 1);
-  const RunReport r = pm::t21::run_lockstep<T>(ref, injecting(*e, Length::tsan, inj), cfg);
+                                                      : bdsm::t21::reference_of(*e, Length::tsan, 1);
+  const RunReport r = bdsm::t21::run_lockstep<T>(ref, injecting(*e, Length::tsan, inj), cfg);
   print(r);
   return r;
 }
@@ -884,7 +885,7 @@ void injections() {
                           Case{"damped_key_60_k2", 10, "string_key0."}}) {
       bool found = false;
       const RunReport r = injected<T>(k.scene, Injection<T>{100, true, &string_mode_ulp<T>, k.mode, &found},
-                                      {}, pm::t21::Audits::plain);
+                                      {}, bdsm::t21::Audits::plain);
       INFO(k.scene << " mode " << k.mode << ": " << r.summary());
       REQUIRE(found);
       CHECK_FALSE(r.ok);
@@ -900,7 +901,7 @@ void injections() {
   {
     bool found = false;
     const RunReport r = injected<T>("typical", Injection<T>{100, true, &board_mode_ulp<T>, 5, &found}, {},
-                                    pm::t21::Audits::plain);
+                                    bdsm::t21::Audits::plain);
     REQUIRE(found);
     INFO(r.summary());
     CHECK_FALSE(r.ok);
@@ -917,7 +918,7 @@ void injections() {
     std::int64_t mode = -1;
     const RunReport r =
         injected<T>("subnormal", Injection<T>{100, true, &string_mode_zero_flip<T>, 0, &found, &mode}, {},
-                    pm::t21::Audits::plain, true);
+                    bdsm::t21::Audits::plain, true);
     REQUIRE(found);
     INFO("mode " << mode << ": " << r.summary());
     CHECK_FALSE(r.ok);
@@ -936,7 +937,7 @@ void injections() {
     bool ref_found = false;
     const RunReport r = injected<T>(
         "wired_key", Injection<T>{100, true, &string_mode_subnormal<T>, 5, &found},
-        Injection<T>{100, true, &string_mode_subnormal<T>, 3, &ref_found}, pm::t21::Audits::plain, true);
+        Injection<T>{100, true, &string_mode_subnormal<T>, 3, &ref_found}, bdsm::t21::Audits::plain, true);
     REQUIRE(found);
     REQUIRE(ref_found);
     INFO(r.summary());
@@ -952,7 +953,7 @@ void injections() {
   {
     bool found = false;
     const RunReport r = injected<T>("damped_key_60_k2", Injection<T>{300, true, &snapshot_ulp<T>, 0, &found},
-                                    {}, pm::t21::Audits::plain);
+                                    {}, bdsm::t21::Audits::plain);
     REQUIRE(found);
     INFO(r.summary());
     CHECK_FALSE(r.ok);
@@ -966,7 +967,7 @@ void injections() {
     const std::int64_t last = e->build(Length::tsan, 1)->samples() - 1;
     bool found = false;
     const RunReport r = injected<T>("damped_key_60_k2", Injection<T>{last, true, &snapshot_ulp<T>, 0, &found},
-                                    {}, pm::t21::Audits::plain);
+                                    {}, bdsm::t21::Audits::plain);
     REQUIRE(found);
     INFO(r.summary());
     CHECK_FALSE(r.ok);
@@ -985,23 +986,23 @@ TEST_CASE("t21 reference: injected changes caught at their sample, float", "[t21
 
 /// A candidate whose observer misses one sample's end_sample.
 template <class T>
-class SkippingStepper final : public pm::t21::ReferenceStepper<T> {
+class SkippingStepper final : public bdsm::t21::ReferenceStepper<T> {
  public:
   SkippingStepper(std::unique_ptr<Scene<T>> s, std::int64_t skip)
-      : pm::t21::ReferenceStepper<T>(std::move(s)), skip_(skip) {}
-  [[nodiscard]] bool step_block(int n, bool audit, pm::t21::Observer<T>& obs) noexcept override {
+      : bdsm::t21::ReferenceStepper<T>(std::move(s)), skip_(skip) {}
+  [[nodiscard]] bool step_block(int n, bool audit, bdsm::t21::Observer<T>& obs) noexcept override {
     Filter f(obs, skip_);
-    return pm::t21::ReferenceStepper<T>::step_block(n, audit, f);
+    return bdsm::t21::ReferenceStepper<T>::step_block(n, audit, f);
   }
 
  private:
-  struct Filter final : pm::t21::Observer<T> {
-    Filter(pm::t21::Observer<T>& o, std::int64_t s) : inner(o), skip(s) {}
+  struct Filter final : bdsm::t21::Observer<T> {
+    Filter(bdsm::t21::Observer<T>& o, std::int64_t s) : inner(o), skip(s) {}
     void begin_sample(std::int64_t k, bool a) noexcept override { inner.begin_sample(k, a); }
     void end_sample(std::int64_t k, bool a) noexcept override {
       if (k != skip) inner.end_sample(k, a);
     }
-    pm::t21::Observer<T>& inner;
+    bdsm::t21::Observer<T>& inner;
     std::int64_t skip;
   };
   std::int64_t skip_;
@@ -1009,11 +1010,11 @@ class SkippingStepper final : public pm::t21::ReferenceStepper<T> {
 
 /// A candidate that reports one strike fewer than it took.
 template <class T>
-class MiscountingStepper final : public pm::t21::ReferenceStepper<T> {
+class MiscountingStepper final : public bdsm::t21::ReferenceStepper<T> {
  public:
-  using pm::t21::ReferenceStepper<T>::ReferenceStepper;
+  using bdsm::t21::ReferenceStepper<T>::ReferenceStepper;
   [[nodiscard]] const EventCounts& taken() const noexcept override {
-    fake_ = pm::t21::ReferenceStepper<T>::taken();
+    fake_ = bdsm::t21::ReferenceStepper<T>::taken();
     if (fake_.n[0] > 0) --fake_.n[0];
     return fake_;
   }
@@ -1025,13 +1026,13 @@ class MiscountingStepper final : public pm::t21::ReferenceStepper<T> {
 /// A candidate that changes a state after its last sample's records: the first string's mode 0, one
 /// ulp, in its end_block once the run is done.
 template <class T>
-class LateStepper final : public pm::t21::ReferenceStepper<T> {
+class LateStepper final : public bdsm::t21::ReferenceStepper<T> {
  public:
-  using pm::t21::ReferenceStepper<T>::ReferenceStepper;
+  using bdsm::t21::ReferenceStepper<T>::ReferenceStepper;
   [[nodiscard]] const char* policy() const noexcept override { return "reference+late-change"; }
   void end_block() noexcept override {
     if (this->position() != this->scene().samples()) return;
-    const pm::CBString<T>* str = first_string(this->scene_for_test());
+    const bdsm::CBString<T>* str = first_string(this->scene_for_test());
     if (str == nullptr) return;
     T* q = mode_position(str->bank(), 0);
     *q = std::nextafter(*q, std::numeric_limits<T>::infinity());
@@ -1040,8 +1041,8 @@ class LateStepper final : public pm::t21::ReferenceStepper<T> {
 
 TEST_CASE("t21 driver: the lockstep buffer, jobs and ticks", "[t21]") {
   // The buffer: 32 slots, refused outside.
-  pm::t21::LockstepBuffer buf(5);
-  CHECK(pm::t21::LockstepBuffer::kSamples == 32);
+  bdsm::t21::LockstepBuffer buf(5);
+  CHECK(bdsm::t21::LockstepBuffer::kSamples == 32);
   CHECK(buf.bytes() == 32 * 5 * sizeof(std::uint64_t));
   CHECK(buf.slot(31).size() == 5);
   CHECK(buf.slot(32).empty());
@@ -1051,10 +1052,10 @@ TEST_CASE("t21 driver: the lockstep buffer, jobs and ticks", "[t21]") {
   // sample 31.
   const SceneEntry<double>* e = entry<double>("retune");
   REQUIRE(e != nullptr);
-  pm::t21::ReferenceStepper<double> st(e->build(Length::tsan, 1));
+  bdsm::t21::ReferenceStepper<double> st(e->build(Length::tsan, 1));
   REQUIRE(st.error() == nullptr);
   CHECK(st.max_job() == 31);
-  struct Count final : pm::t21::Observer<double> {
+  struct Count final : bdsm::t21::Observer<double> {
     void begin_sample(std::int64_t, bool) noexcept override { ++begun; }
     void end_sample(std::int64_t, bool) noexcept override { ++ended; }
     int begun = 0;
@@ -1076,8 +1077,8 @@ TEST_CASE("t21 driver: the lockstep buffer, jobs and ticks", "[t21]") {
   cfg.segmentation = Segmentation{1024, false};
   const SceneEntry<double>* w = entry<double>("wired_key");
   REQUIRE(w != nullptr);
-  const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1),
-                                                    pm::t21::reference_of(*w, Length::tsan, 1), cfg);
+  const RunReport r = bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(*w, Length::tsan, 1),
+                                                      bdsm::t21::reference_of(*w, Length::tsan, 1), cfg);
   print(r);
   CHECK(r.ok);
   CHECK(r.longest_job == 32);
@@ -1095,18 +1096,18 @@ TEST_CASE("t21 driver: the lockstep buffer, jobs and ticks", "[t21]") {
 // the driver holds.
 TEST_CASE("t21 driver: a floating-point mode left behind is found", "[t21]") {
   {
-    const pm::DenormalGuard probe;
-    if (!pm::DenormalGuard::active()) SKIP("this build knows no floating-point control register");
+    const bdsm::DenormalGuard probe;
+    if (!bdsm::DenormalGuard::active()) SKIP("this build knows no floating-point control register");
   }
-  const std::uint64_t first_mode = pm::rt::fp_control_copy();
-  const auto first_mode_again = [first_mode] { CHECK(pm::rt::fp_control_copy() == first_mode); };
+  const std::uint64_t first_mode = bdsm::rt::fp_control_copy();
+  const auto first_mode_again = [first_mode] { CHECK(bdsm::rt::fp_control_copy() == first_mode); };
   // The bits above are the rounding's: 1/10 rounds up to nearest, down toward zero. Volatile, so that each
   // quotient is computed at its place, in the mode there.
   volatile double ten = 10.0;
   volatile double nearest = 1.0 / ten;
   round_toward_zero();
   volatile double down = 1.0 / ten;
-  pm::rt::write_fp_control(first_mode);
+  bdsm::rt::write_fp_control(first_mode);
   CHECK(down < nearest);
   for (const std::uint64_t mode : {0U, 1U}) {
     INFO((mode == 0 ? "flush-to-zero" : "toward zero"));
@@ -1148,7 +1149,7 @@ TEST_CASE("t21 driver: refusals and event counts", "[t21]") {
       return std::make_unique<SkippingStepper<double>>(w->build(Length::tsan, 1), 77);
     };
     const RunReport r =
-        pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1), skipping, cfg);
+        bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(*w, Length::tsan, 1), skipping, cfg);
     print(r);
     CHECK_FALSE(r.ok);
     CHECK(contains(r.failure, "the candidate refused or broke the job"));
@@ -1160,7 +1161,7 @@ TEST_CASE("t21 driver: refusals and event counts", "[t21]") {
       return std::make_unique<MiscountingStepper<double>>(w->build(Length::tsan, 1));
     };
     const RunReport r =
-        pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1), miscounting, cfg);
+        bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(*w, Length::tsan, 1), miscounting, cfg);
     print(r);
     CHECK_FALSE(r.ok);
     CHECK(contains(r.failure, "events in the threaded part"));
@@ -1168,21 +1169,21 @@ TEST_CASE("t21 driver: refusals and event counts", "[t21]") {
   // Scenes that differ, and schedules that differ (one scene, two seeds).
   {
     RunConfig cfg = injection_config("wired_key", "double");
-    const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1),
-                                                      pm::t21::reference_of(*d, Length::tsan, 1), cfg);
+    const RunReport r = bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(*w, Length::tsan, 1),
+                                                        bdsm::t21::reference_of(*d, Length::tsan, 1), cfg);
     CHECK_FALSE(r.ok);
     CHECK(contains(r.failure, "scenes differ"));
     RunConfig cfg2 = injection_config("typical_efforts", "double");
-    const RunReport r2 = pm::t21::run_lockstep<double>(pm::t21::reference_of(*tp, Length::tsan, 1),
-                                                       pm::t21::reference_of(*tp, Length::tsan, 2), cfg2);
+    const RunReport r2 = bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(*tp, Length::tsan, 1),
+                                                         bdsm::t21::reference_of(*tp, Length::tsan, 2), cfg2);
     CHECK_FALSE(r2.ok);
     CHECK(contains(r2.failure, "scenes differ"));
-    CHECK(pm::t21::run_lockstep<double>(nullptr, pm::t21::reference_of(*w, Length::tsan, 1), cfg)
+    CHECK(bdsm::t21::run_lockstep<double>(nullptr, bdsm::t21::reference_of(*w, Length::tsan, 1), cfg)
               .failure.size() > 0);
     RunConfig bad = cfg;
     bad.threaded_from = -1;
-    CHECK_FALSE(pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1),
-                                              pm::t21::reference_of(*w, Length::tsan, 1), bad)
+    CHECK_FALSE(bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(*w, Length::tsan, 1),
+                                                bdsm::t21::reference_of(*w, Length::tsan, 1), bad)
                     .ok);
   }
   // A change after the last sample's records (in the candidate's last end_block): every sample's
@@ -1192,7 +1193,8 @@ TEST_CASE("t21 driver: refusals and event counts", "[t21]") {
     const StepperFactory<double> late = [w]() -> std::unique_ptr<Stepper<double>> {
       return std::make_unique<LateStepper<double>>(w->build(Length::tsan, 1));
     };
-    const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1), late, cfg);
+    const RunReport r =
+        bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(*w, Length::tsan, 1), late, cfg);
     print(r);
     CHECK_FALSE(r.ok);
     CHECK(r.samples.passed());
@@ -1206,33 +1208,34 @@ TEST_CASE("t21 driver: refusals and event counts", "[t21]") {
     REQUIRE(pedal != nullptr);
     RunConfig cfg = injection_config("typical_pedal", "double");
     cfg.threaded_from = 100;
-    const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(*pedal, Length::tsan, 1),
-                                                      pm::t21::reference_of(*pedal, Length::tsan, 1), cfg);
+    const RunReport r =
+        bdsm::t21::run_lockstep<double>(bdsm::t21::reference_of(*pedal, Length::tsan, 1),
+                                        bdsm::t21::reference_of(*pedal, Length::tsan, 1), cfg);
     print(r);
     CHECK(r.ok);
     const std::unique_ptr<Scene<double>> s = pedal->build(Length::tsan, 1);
-    const EventCounts want = pm::t21::count_events(s->events(), 100, s->samples());
-    for (int k = 0; k < pm::t21::kEventKinds; ++k) {
+    const EventCounts want = bdsm::t21::count_events(s->events(), 100, s->samples());
+    for (int k = 0; k < bdsm::t21::kEventKinds; ++k) {
       CHECK(r.scheduled.n[k] == want.n[k]);
       CHECK(r.taken.n[k] + r.refused.n[k] == want.n[k]);
     }
-    CHECK(r.scheduled.total() < pm::t21::count_events(s->events()).total());
+    CHECK(r.scheduled.total() < bdsm::t21::count_events(s->events()).total());
   }
 }
 
 TEST_CASE("t21 driver: the sizes from the environment", "[t21]") {
-  using pm::t21::parse_sizes;
-  const pm::t21::Sizes d = parse_sizes(nullptr, nullptr, nullptr, nullptr, false, false);
+  using bdsm::t21::parse_sizes;
+  const bdsm::t21::Sizes d = parse_sizes(nullptr, nullptr, nullptr, nullptr, false, false);
   CHECK(d.error.empty());
   CHECK(d.length == Length::quick);
   CHECK(d.max_p == 8);
   CHECK(d.seeds == 2);
   CHECK(d.scene.empty());
-  const pm::t21::Sizes t = parse_sizes(nullptr, nullptr, nullptr, nullptr, true, true);
+  const bdsm::t21::Sizes t = parse_sizes(nullptr, nullptr, nullptr, nullptr, true, true);
   CHECK(t.length == Length::tsan);
   CHECK(t.max_p == 4);
   CHECK(t.seeds == 1);
-  const pm::t21::Sizes f = parse_sizes("full", "6", nullptr, "wired_key", false, false);
+  const bdsm::t21::Sizes f = parse_sizes("full", "6", nullptr, "wired_key", false, false);
   CHECK(f.error.empty());
   CHECK(f.length == Length::full);
   CHECK(f.seeds == 8);

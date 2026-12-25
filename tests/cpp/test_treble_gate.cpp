@@ -7,9 +7,9 @@
 //            string while it rings. Both have the string's own frequencies, losses and mass from
 //            string_modes.hpp: whether those are right is not asked here.
 // ENFORCED:  by construction (the tolerances are ADR-0004's; what is measured is written beside them).
-// SEE:       ADR-0004 4.2, 4.6 and its questions 5, 6, 9 and 10; pm/assemblies/full_board.hpp (the board);
-//            pm/resonators/cb_string.hpp (the string); test_full_board.cpp (the board alone);
-//            tools/pmtools/fem/board_table.py (the tables that PM_BOARD_TABLE names).
+// SEE:       ADR-0004 4.2, 4.6 and its questions 5, 6, 9 and 10; bdsm/assemblies/full_board.hpp (the board);
+//            bdsm/resonators/cb_string.hpp (the string); test_full_board.cpp (the board alone);
+//            tools/bdsmtools/fem/board_table.py (the tables that BDSM_BOARD_TABLE names).
 //
 // Why it matters. A treble note dies away mostly by what its strings lose to the board, and how much that is
 // depends on everything between them: the level of the board's modes at the string's frequency, the string's
@@ -86,24 +86,24 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/full_board.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/tables/mode_table.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/full_board.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/tables/mode_table.hpp"
 
 #include "made_table.hpp"
 #include "test_util.hpp"
 
 namespace {
 
-using pm::Status;
-using pmtest::Known;
+using bdsm::Status;
+using bdsmtest::Known;
 using Complex = std::complex<double>;
-constexpr double kPi = pmtest::kPi;
+constexpr double kPi = bdsmtest::kPi;
 constexpr int kPartials = 3;                              ///< of each string
 constexpr std::array<int, 5> kKeys{72, 78, 84, 96, 108};  ///< C5, F#5, C6, C7, C8
 
@@ -137,15 +137,15 @@ std::array<Complex, 2> eigenvalues(Complex a, Complex b, Complex c, Complex d) {
 /// A string on one place of a board, in continuous time (the overview's D and H).
 class Continuous {
  public:
-  Continuous(const Known& board, std::size_t place, const pm::StringPhysics& p, int modes)
+  Continuous(const Known& board, std::size_t place, const bdsm::StringPhysics& p, int modes)
       : board_(board), row_{place, board.strings() + place}, p_(p) {
-    const double mu = pm::string_mu(p);
+    const double mu = bdsm::string_mu(p);
     m_ = 0.5 * mu * p.length_m;
     mbb_ = mu * p.length_m / 3.0;
     kbb_ = p.tension_n / p.length_m;
     for (int n = 1; n <= modes; ++n) {
-      omega_.push_back(2.0 * kPi * pm::string_mode_freq(p, n));
-      sigma_.push_back(pm::string_mode_decay(p, n));
+      omega_.push_back(2.0 * kPi * bdsm::string_mode_freq(p, n));
+      sigma_.push_back(bdsm::string_mode_decay(p, n));
       coupling_.push_back((n % 2 == 1 ? 1.0 : -1.0) * mu * p.length_m / (n * kPi));
     }
   }
@@ -209,7 +209,7 @@ class Continuous {
 
   const Known& board_;
   std::size_t row_[2];  ///< the place's rows in the board: along the normal, across
-  pm::StringPhysics p_;
+  bdsm::StringPhysics p_;
   double m_ = 0.0, mbb_ = 0.0, kbb_ = 0.0;
   std::vector<double> omega_, sigma_, coupling_;
 };
@@ -221,12 +221,12 @@ class Continuous {
 /// The full board that the engine makes of a table at one sample rate, with every place it has.
 struct Board {
   std::vector<std::byte> file;
-  pm::ModeTable table;
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::FullBoard full;
+  bdsm::ModeTable table;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::FullBoard full;
   Board(std::vector<std::byte> bytes, double fs, double level_to_hz) : file(std::move(bytes)) {
     REQUIRE(table.open(file) == Status::ok);
-    arena = std::make_unique<pm::HeapArena>(pm::FullBoard::required_bytes(table, fs));
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::FullBoard::required_bytes(table, fs));
     REQUIRE(full.init(*arena, table, fs, level_to_hz) == Status::ok);
   }
 };
@@ -236,38 +236,39 @@ struct Board {
 /// with the two ports of this place alone: a port that nobody pushes and nobody reads changes nothing.
 class Engine {
  public:
-  Engine(const pm::BoardDescription& board, int place, const pm::StringPhysics& p, double fs, int substeps) {
-    pm::BoardDescription d = board;
+  Engine(const bdsm::BoardDescription& board, int place, const bdsm::StringPhysics& p, double fs,
+         int substeps) {
+    bdsm::BoardDescription d = board;
     const auto n = static_cast<std::size_t>(d.modes), at_place = static_cast<std::size_t>(place) * n;
     d.segments = 1;
     d.note_segment = {};
     d.w_vertical = board.w_vertical.subspan(at_place, n);
     d.w_horizontal = board.w_horizontal.subspan(at_place, n);
-    arenas_.push_back(std::make_unique<pm::HeapArena>(pm::TwoAxisBridge<double>::required_bytes(d)));
+    arenas_.push_back(std::make_unique<bdsm::HeapArena>(bdsm::TwoAxisBridge<double>::required_bytes(d)));
     REQUIRE(bridge_.init(*arenas_.back(), d, fs) == Status::ok);
     const double at[1] = {0.12};  // where it is pushed: no node of the first three partials
-    const int modes = pm::string_bank_modes(p, fs);  // with the added partial, as a piano's string
+    const int modes = bdsm::string_bank_modes(p, fs);  // with the added partial, as a piano's string
     const double fs_string = substeps > 0 ? substeps * fs : fs;
-    for (pm::CBString<double>& s : string_) {
-      arenas_.push_back(std::make_unique<pm::HeapArena>(pm::CBString<double>::required_bytes(modes, 1)));
+    for (bdsm::CBString<double>& s : string_) {
+      arenas_.push_back(std::make_unique<bdsm::HeapArena>(bdsm::CBString<double>::required_bytes(modes, 1)));
       REQUIRE(s.init(*arenas_.back(), modes, 1, fs_string) == Status::ok);
-      REQUIRE(pm::configure_cb_string(s, p, at, fs) == Status::ok);  // its end at the bridge's rate
+      REQUIRE(bdsm::configure_cb_string(s, p, at, fs) == Status::ok);  // its end at the bridge's rate
     }
-    pm::Cluster<double>::Capacity c;
+    bdsm::Cluster<double>::Capacity c;
     c.banks = 1;
     c.strings = 2;
     c.ports = c.junctions = c.contacts = c.terms = 0;
     c.host_ports = 2;
     c.substep_groups = substeps > 0 ? 1 : 0;
-    cluster_ = std::make_unique<pmtest::OwnedCluster<double>>(c, fs);
-    pm::Cluster<double>& host = cluster_->cluster;
+    cluster_ = std::make_unique<bdsmtest::OwnedCluster<double>>(c, fs);
+    bdsm::Cluster<double>& host = cluster_->cluster;
     REQUIRE(host.add_bank(&bridge_.board()) == 0);
     int v = -1, h = -1;
     if (substeps > 0) {  // the strings in small steps, their end on the bridge at the host's rate
       c.banks = c.host_ports = c.substep_groups = 0;
-      fast_ = std::make_unique<pmtest::OwnedCluster<double>>(c, fs_string);
+      fast_ = std::make_unique<bdsmtest::OwnedCluster<double>>(c, fs_string);
       arenas_.push_back(
-          std::make_unique<pm::HeapArena>(pm::SubstepGroup<double>::required_bytes(2 * modes, substeps)));
+          std::make_unique<bdsm::HeapArena>(bdsm::SubstepGroup<double>::required_bytes(2 * modes, substeps)));
       REQUIRE(group_.init(*arenas_.back(), &fast_->cluster, substeps, 2 * modes) == Status::ok);
       const int g = host.add_substep_group(&group_);
       v = fast_->cluster.add_string(&string_[0]);
@@ -290,7 +291,7 @@ class Engine {
       cluster_->cluster.step();
       for (std::size_t d = 0; d < 2; ++d)
         for (std::size_t k = 0; k < kPartials; ++k) {
-          const pm::ModalBank<double>& bank = string_[d].bank();
+          const bdsm::ModalBank<double>& bank = string_[d].bank();
           const int n = static_cast<int>(k);
           if (n < bank.modes()) at[d * kPartials + k] = {bank.position(n), bank.velocity(n)};
         }
@@ -299,11 +300,12 @@ class Engine {
   }
 
  private:
-  std::vector<std::unique_ptr<pm::HeapArena>> arenas_;
-  pm::TwoAxisBridge<double> bridge_;
-  pm::CBString<double> string_[2];
-  pm::SubstepGroup<double> group_;                                ///< a string in small steps
-  std::unique_ptr<pmtest::OwnedCluster<double>> cluster_, fast_;  ///< the bridge's cluster; the small steps'
+  std::vector<std::unique_ptr<bdsm::HeapArena>> arenas_;
+  bdsm::TwoAxisBridge<double> bridge_;
+  bdsm::CBString<double> string_[2];
+  bdsm::SubstepGroup<double> group_;  ///< a string in small steps
+  std::unique_ptr<bdsmtest::OwnedCluster<double>> cluster_,
+      fast_;  ///< the bridge's cluster; the small steps'
 };
 
 /// The two vibrations near `near` (a partial's pole, to a few Hz) in a string that has been pushed in either
@@ -384,19 +386,19 @@ struct Verdict {
 /// mostly across (at most 0.3; 0.15 s) has a decay time between 0.75 and 1.3 of the right one. The others are
 /// written down only. Every one moves in the right direction: its share along the normal is right within
 /// 0.05.
-void gate(const Known& truth, std::size_t true_place, const pm::BoardDescription& board, int place, int note,
-          double fs, int substeps, Verdict& out) {
-  const pm::StringPhysics p = pm::default_piano_key(note, fs).strings[0];
-  const int modes = pm::string_mode_count(p, fs);
+void gate(const Known& truth, std::size_t true_place, const bdsm::BoardDescription& board, int place,
+          int note, double fs, int substeps, Verdict& out) {
+  const bdsm::StringPhysics p = bdsm::default_piano_key(note, fs).strings[0];
+  const int modes = bdsm::string_mode_count(p, fs);
   const Continuous right(truth, true_place, p, modes);
   std::array<std::vector<std::array<Complex, 2 * kPartials>>, 2> ring;
   // Long enough for the first partial, whose neighbours on the board take the longest to die away.
-  const double slowest = 0.02 * kPi * pm::string_mode_freq(p, 1);
+  const double slowest = 0.02 * kPi * bdsm::string_mode_freq(p, 1);
   const auto samples = static_cast<int>((16.0 / slowest + 0.26) * fs);
   for (int d = 0; d < 2; ++d)
     ring[static_cast<std::size_t>(d)] = Engine(board, place, p, fs, substeps).ring(d, samples);
   for (int k = 1; k <= std::min(modes, kPartials); ++k) {
-    const double own = pm::string_mode_decay(p, k), f = pm::string_mode_freq(p, k);
+    const double own = bdsm::string_mode_decay(p, k), f = bdsm::string_mode_freq(p, k);
     const Pair want = right.vibrations(k);
     Pair got = measured(ring, k, 0.5 * (want[0].s + want[1].s), 0.02 * kPi * f, fs);
     // Which is which: the assignment with the smaller distances.
@@ -405,7 +407,7 @@ void gate(const Known& truth, std::size_t true_place, const pm::BoardDescription
       std::swap(got[0], got[1]);
     for (std::size_t j = 0; j < 2; ++j) {
       const double loss = -want[j].s.real() - own, found = -got[j].s.real() - own, ratio = found / loss;
-      const double cents = pmtest::cents(got[j].s.imag(), want[j].s.imag());
+      const double cents = bdsmtest::cents(got[j].s.imag(), want[j].s.imag());
       const double t60 = 3.0 * std::log(10.0) / -want[j].s.real();
       const double longer = want[j].s.real() / got[j].s.real();
       const double turned = std::fabs(got[j].vertical - want[j].vertical);
@@ -491,9 +493,10 @@ std::vector<std::byte> read_file(const char* path) {
 
 /// The board of a computed table as the place of its string s sees it: the table's modes there, and what the
 /// others give at rest.
-Known one_place(const pm::ModeTable& t, std::size_t s) {
-  const pm::TableArray f = t.find("mode.freq_hz"), d = t.find("mode.decay_per_s"), m = t.find("mode.mass_kg");
-  const pm::TableArray w = t.find("port.weight"), c = t.find("port.compliance");
+Known one_place(const bdsm::ModeTable& t, std::size_t s) {
+  const bdsm::TableArray f = t.find("mode.freq_hz"), d = t.find("mode.decay_per_s"),
+                         m = t.find("mode.mass_kg");
+  const bdsm::TableArray w = t.find("port.weight"), c = t.find("port.compliance");
   const std::size_t strings = t.find("string.note").rows, row[2] = {s, strings + s};
   Known b;
   b.note = {t.find("string.note").byte(s)};
@@ -531,7 +534,7 @@ TEST_CASE("treble gate: loss to the board and pitch, on made-up boards", "[trebl
     unsigned board;
     double level_to_hz;
   };
-  constexpr double kEvery = pm::FullBoard::kEveryMode, kStrings = pm::FullBoard::kStringsEndHz;
+  constexpr double kEvery = bdsm::FullBoard::kEveryMode, kStrings = bdsm::FullBoard::kStringsEndHz;
   const Case c =
       GENERATE(Case{44100.0, 0, 1, kStrings}, Case{48000.0, 0, 2, kStrings}, Case{48000.0, 0, 2, kEvery},
                Case{48000.0, 4, 2, kStrings}, Case{96000.0, 0, 1, kStrings});
@@ -560,7 +563,7 @@ TEST_CASE("treble gate: loss to the board and pitch, on made-up boards", "[trebl
 // gate says so.
 TEST_CASE("treble gate: a board with nothing above the engine's reach", "[treble_gate]") {
   const double fs = GENERATE(44100.0, 48000.0);
-  const double level_to_hz = GENERATE(pm::FullBoard::kStringsEndHz, pm::FullBoard::kEveryMode);
+  const double level_to_hz = GENERATE(bdsm::FullBoard::kStringsEndHz, bdsm::FullBoard::kEveryMode);
   Verdict v;
   const Known truth = gate_board(1, 0.4499 * fs);
   const Board board(truth.table().file(), fs, level_to_hz);
@@ -573,7 +576,7 @@ TEST_CASE("treble gate: a board with nothing above the engine's reach", "[treble
                << " cent, direction within " << v.turned);
   CHECK(v.vertical >= 12);
   CHECK((v.least > 0.99 && v.most < 1.025));
-  if (level_to_hz == pm::FullBoard::kStringsEndHz) {
+  if (level_to_hz == bdsm::FullBoard::kStringsEndHz) {
     CHECK(v.failed == 0);
     CHECK(v.cents < 0.08);
   } else {
@@ -581,23 +584,23 @@ TEST_CASE("treble gate: a board with nothing above the engine's reach", "[treble
   }
 }
 
-// The same on a computed table, by hand: PM_BOARD_TABLE=<file>.pmt test_treble_gate "[table]"; the modes
-// above PM_LEVEL_TO_HZ are exact at rest (16000 if it is not set; inf for none). It prints every vibration.
+// The same on a computed table, by hand: BDSM_BOARD_TABLE=<file>.bdsmt test_treble_gate "[table]"; the modes
+// above BDSM_LEVEL_TO_HZ are exact at rest (16000 if it is not set; inf for none). It prints every vibration.
 // The engine's board has all 472 rows of the piano, and so the spring that is right for all of them together.
 // The board above the table's last mode is known by its give alone, on both sides.
 TEST_CASE("treble gate: on a computed table", "[.][treble_gate][table]") {
-  const char* const path = std::getenv("PM_BOARD_TABLE");
-  if (path == nullptr) SKIP("PM_BOARD_TABLE names no table");
+  const char* const path = std::getenv("BDSM_BOARD_TABLE");
+  if (path == nullptr) SKIP("BDSM_BOARD_TABLE names no table");
   const std::vector<std::byte> file = read_file(path);
-  const char* const level = std::getenv("PM_LEVEL_TO_HZ");
-  const double level_to_hz = level != nullptr ? std::atof(level) : pm::FullBoard::kStringsEndHz;
+  const char* const level = std::getenv("BDSM_LEVEL_TO_HZ");
+  const double level_to_hz = level != nullptr ? std::atof(level) : bdsm::FullBoard::kStringsEndHz;
   Verdict v;
   for (const double fs : {44100.0, 48000.0, 96000.0}) {
     const Board board(file, fs, level_to_hz);
-    const pm::FullBoard::Report& r = board.full.report();
+    const bdsm::FullBoard::Report& r = board.full.report();
     std::printf("%.0f Hz: %d modes, %d for the spring, %d directions refused, off by %.1e at rest\n", fs,
                 r.carried, r.spring, r.refused, r.static_error);
-    const pm::TableArray note = board.table.find("string.note");
+    const bdsm::TableArray note = board.table.find("string.note");
     for (const int key : kKeys) {
       const int s = board.full.string_of(key, 1);  // the middle one of three
       REQUIRE(note.byte(static_cast<std::size_t>(s)) == key);

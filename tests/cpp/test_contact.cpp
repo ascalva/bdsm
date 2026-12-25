@@ -13,9 +13,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/junctions/contact.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/junctions/contact.hpp"
 
 #include "test_util.hpp"
 
@@ -25,7 +25,8 @@ constexpr double kT = 1.0 / 48000.0;
 constexpr double kEpsD = std::numeric_limits<double>::epsilon();
 
 /// |F - Phi(x(F))| of the scalar problem F = Phi(d0, d0 + ddf - h F).
-double contact_residual(const pm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
+double contact_residual(const bdsm::ContactLaw& law, double d0, double ddf, double h, double F,
+                        double T = kT) {
   double phi = 0.0;
   double dphi = 0.0;
   law.force(d0, d0 + ddf - h * F, T, phi, dphi);
@@ -33,7 +34,7 @@ double contact_residual(const pm::ContactLaw& law, double d0, double ddf, double
 }
 
 /// The scalar root by bisection of the increasing R(F) on [0, Phi(d0 + ddf)], to the last bit.
-double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h, double T = kT) {
+double bisection_root(const bdsm::ContactLaw& law, double d0, double ddf, double h, double T = kT) {
   double hi = 0.0;
   double dphi = 0.0;
   law.force(d0, d0 + ddf, T, hi, dphi);
@@ -56,18 +57,19 @@ double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h
 /// rounding of the end compression x times the slope, as in solve_contact_confirmed and the
 /// cluster's joint residual), or within 4x the residual of the bisection root (evaluation noise
 /// times 1 + kappa); and the force within 1e-8 of the bisection root.
-bool is_root(const pm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
+bool is_root(const bdsm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
   const double ref = bisection_root(law, d0, ddf, h, T);
   double phi = 0.0, dphi = 0.0;
   law.force(d0, d0 + ddf - h * F, T, phi, dphi);
   const double rounding = 8.0 * kEpsD * dphi * (std::fabs(d0) + std::fabs(ddf) + h * std::fabs(F));
-  const double allowed = std::fmax(std::fmax(1e-9 * std::fmax(F, pm::kContactTinyForce), rounding),
+  const double allowed = std::fmax(std::fmax(1e-9 * std::fmax(F, bdsm::kContactTinyForce), rounding),
                                    4.0 * contact_residual(law, d0, ddf, h, ref, T));
-  return std::fabs(F - phi) <= allowed && std::fabs(F - ref) <= 1e-8 * std::fmax(ref, pm::kContactTinyForce);
+  return std::fabs(F - phi) <= allowed &&
+         std::fabs(F - ref) <= 1e-8 * std::fmax(ref, bdsm::kContactTinyForce);
 }
 
 /// The work F dd - (V(d0 + dd) - V(d0)) of a scalar solve's force at the motion it causes.
-double scalar_work(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
+double scalar_work(const bdsm::ContactLaw& law, double d0, double ddf, double h, double F) {
   const double x = d0 + ddf - h * F;
   return F * (x - d0) - (law.potential(x) - law.potential(d0));
 }
@@ -89,32 +91,32 @@ struct ContactRun {
 
 /// Run n steps; push(cl) adds the step's external efforts.
 template <class Push>
-ContactRun run_contacts(pm::Cluster<double>& cl, int n, Push push) {
+ContactRun run_contacts(bdsm::Cluster<double>& cl, int n, Push push) {
   ContactRun r;
-  pmtest::AuditRun<double> audit;
+  bdsmtest::AuditRun<double> audit;
   const double e0 = cl.energy();
   double work = 0.0;
   double gross = 0.0;
   for (int k = 0; k < n; ++k) {
     push(cl);
     audit.step(cl, 1e-30);
-    const pm::ClusterAudit& au = cl.last_audit();
+    const bdsm::ClusterAudit& au = cl.last_audit();
     work += au.ext_work;
     gross += au.gross_work;
     const double allowed =
         1e-9 * (e0 + std::fmax(work, 0.0)) + 100.0 * std::numeric_limits<double>::epsilon() * gross + 1e-300;
     r.worst_excess = std::fmax(r.worst_excess, (cl.energy() - e0 - work) / allowed);
     for (int c = 0; c < cl.contacts(); ++c) {
-      const pm::ContactState& st = cl.contact_state(c);
+      const bdsm::ContactState& st = cl.contact_state(c);
       if (!st.active) {
         if (st.force != 0.0 || !st.converged) ++r.bad_inactive;
         continue;
       }
       ++r.active_steps;
-      const pm::ContactSolve replay = pm::solve_contact(cl.contact_law(c), st.start_compression,
-                                                        st.free_increment, st.half_T_b, kT, st.force, 50);
+      const bdsm::ContactSolve replay = bdsm::solve_contact(cl.contact_law(c), st.start_compression,
+                                                            st.free_increment, st.half_T_b, kT, st.force, 50);
       r.max_replay_error = std::fmax(r.max_replay_error, std::fabs(replay.force - st.force) /
-                                                             std::fmax(st.force, pm::kContactTinyForce));
+                                                             std::fmax(st.force, bdsm::kContactTinyForce));
     }
   }
   r.failures = cl.newton_failures();
@@ -138,15 +140,15 @@ void check_contact_run(const ContactRun& r) {
 /// Contact c's joint residual |G_c| = |F_c - Phi_c(x_c)| rebuilt from its ContactState (the
 /// scalar problem given the other contacts' final forces), over the cluster's tolerance
 /// 1e-9 F_c + 8 eps Phi_c' x_scale: above 1 misses it.
-double rebuilt_residual(const pm::Cluster<double>& cl, int c, double T) {
-  const pm::ContactState& st = cl.contact_state(c);
+double rebuilt_residual(const bdsm::Cluster<double>& cl, int c, double T) {
+  const bdsm::ContactState& st = cl.contact_state(c);
   const double d0 = st.start_compression;
   const double x = d0 + st.free_increment - st.half_T_b * st.force;
   double phi = 0.0, dphi = 0.0;
   if (d0 > 0.0 || x > 0.0) cl.contact_law(c).force(d0, x, T, phi, dphi);
   const double x_scale = std::fabs(d0) + std::fabs(st.free_increment) + st.half_T_b * std::fabs(st.force);
   const double tol =
-      1e-9 * std::fmax(std::fabs(st.force), pm::kContactTinyForce) + 8.0 * kEpsD * dphi * x_scale;
+      1e-9 * std::fmax(std::fabs(st.force), bdsm::kContactTinyForce) + 8.0 * kEpsD * dphi * x_scale;
   return std::fabs(st.force - phi) / tol;
 }
 
@@ -168,7 +170,7 @@ struct FailRun {
 
 /// Run n steps at time step T; push(cl, k) adds step k's external efforts.
 template <class Push>
-FailRun run_failing(pm::Cluster<double>& cl, int n, double T, Push push) {
+FailRun run_failing(bdsm::Cluster<double>& cl, int n, double T, Push push) {
   FailRun r;
   const double e0 = cl.energy();
   double work = 0.0, gross = 0.0, prev_gross = 0.0;
@@ -178,7 +180,7 @@ FailRun run_failing(pm::Cluster<double>& cl, int n, double T, Push push) {
     const double eb = cl.energy();
     cl.step<true>();
     const double ea = cl.energy();
-    const pm::ClusterAudit& au = cl.last_audit();
+    const bdsm::ClusterAudit& au = cl.last_audit();
     if (!std::isfinite(ea) || !std::isfinite(au.ext_work)) {
       r.finite = false;
       break;
@@ -193,8 +195,8 @@ FailRun run_failing(pm::Cluster<double>& cl, int n, double T, Push push) {
     bool missed = false;
     double w_min = 0.0;
     for (int c = 0; c < cl.contacts(); ++c) {
-      const pm::ContactState& st = cl.contact_state(c);
-      const pm::ContactLaw& law = cl.contact_law(c);
+      const bdsm::ContactState& st = cl.contact_state(c);
+      const bdsm::ContactLaw& law = cl.contact_law(c);
       const double d0 = st.start_compression, d1 = st.compression;
       const double w = st.force * (d1 - d0) - (law.potential(d1) - law.potential(d0));
       w_min = c == 0 ? w : std::fmin(w_min, w);
@@ -229,8 +231,8 @@ void check_failing_run(const FailRun& r) {
 /// compressed by 10 um), the end bodies thrown together at 0.5 m/s and pushed together by
 /// `push` N: the review's stiff chains.
 struct Chain {
-  std::vector<std::unique_ptr<pmtest::OwnedBank<double>>> banks;
-  pmtest::OwnedCluster<double> oc;
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<double>>> banks;
+  bdsmtest::OwnedCluster<double> oc;
   double mass, push, fs;
   Chain(int bodies, double mass_kg, double push_n, double lambda, double fs_hz)
       : oc({.banks = bodies,
@@ -244,11 +246,11 @@ struct Chain {
         mass(mass_kg),
         push(push_n),
         fs(fs_hz) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_rigid_body(mass, fs, c) == pm::Status::ok);
-    pm::Cluster<double>& cl = oc.cluster;
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_rigid_body(mass, fs, c) == bdsm::Status::ok);
+    bdsm::Cluster<double>& cl = oc.cluster;
     for (int i = 0; i < bodies; ++i) {
-      banks.push_back(std::make_unique<pmtest::OwnedBank<double>>(1, 1, fs));
+      banks.push_back(std::make_unique<bdsmtest::OwnedBank<double>>(1, 1, fs));
       banks.back()->bank.set_mode(0, c);
       banks.back()->bank.set_weight(0, 0, 1.0);
       REQUIRE(cl.add_bank(&banks.back()->bank) == i);
@@ -256,26 +258,26 @@ struct Chain {
     }
     constexpr double kF1[4] = {2000.0, 2000.0, 1000.0, 2000.0}, kAlpha[4] = {1.5, 2.5, 3.5, 1.0};
     for (int k = 0; k <= bodies; ++k) {
-      const pm::ContactLaw law = pm::ContactLaw::from_reference(kF1[k % 4], 1e-3, kAlpha[k % 4], lambda);
+      const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(kF1[k % 4], 1e-3, kAlpha[k % 4], lambda);
       if (k == 0) {
-        const pm::Term row[1] = {{0, -1.0}};
+        const bdsm::Term row[1] = {{0, -1.0}};
         REQUIRE(cl.add_contact(row, law) == k);
       } else if (k == bodies) {
-        const pm::Term row[1] = {{bodies - 1, 1.0}};
+        const bdsm::Term row[1] = {{bodies - 1, 1.0}};
         REQUIRE(cl.add_contact(row, law) == k);
       } else {
-        const pm::Term row[2] = {{k - 1, 1.0}, {k, -1.0}};
+        const bdsm::Term row[2] = {{k - 1, 1.0}, {k, -1.0}};
         REQUIRE(cl.add_contact(row, law) == k);
       }
     }
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     for (int k = 0; k <= bodies; ++k) cl.set_contact_compression(k, 1e-5);
     banks.front()->bank.set_state(0, 0.0, 0.5);
     banks.back()->bank.set_state(0, 0.0, -0.5);
   }
   FailRun run(int steps) {
     const int last = static_cast<int>(banks.size()) - 1;
-    return run_failing(oc.cluster, steps, 1.0 / fs, [this, last](pm::Cluster<double>& cc, int) {
+    return run_failing(oc.cluster, steps, 1.0 / fs, [this, last](bdsm::Cluster<double>& cc, int) {
       cc.external_bank_effort(0, 0, push);
       cc.external_bank_effort(last, 0, -push);
     });
@@ -354,46 +356,46 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
   const double fs = sc.fs;
   const int nb = static_cast<int>(sc.bodies.size());
   const int nc = static_cast<int>(sc.contacts.size());
-  std::vector<std::unique_ptr<pmtest::OwnedBank<double>>> banks;
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<double>>> banks;
   for (const FzBody& b : sc.bodies) {
-    banks.push_back(std::make_unique<pmtest::OwnedBank<double>>(1, 1, fs));
-    pm::ModeCoeffs mc;
-    REQUIRE((b.rigid != 0 ? pm::design_rigid_body(b.mass, fs, mc)
-                          : pm::design_physical_mode(b.mass, b.r, b.k, fs, mc)) == pm::Status::ok);
+    banks.push_back(std::make_unique<bdsmtest::OwnedBank<double>>(1, 1, fs));
+    bdsm::ModeCoeffs mc;
+    REQUIRE((b.rigid != 0 ? bdsm::design_rigid_body(b.mass, fs, mc)
+                          : bdsm::design_physical_mode(b.mass, b.r, b.k, fs, mc)) == bdsm::Status::ok);
     banks.back()->bank.set_mode(0, mc);
     banks.back()->bank.set_weight(0, 0, 1.0);
   }
-  pmtest::OwnedCluster<double> oc({.banks = nb,
-                                   .strings = 0,
-                                   .ports = nb,
-                                   .junctions = 1,
-                                   .contacts = nc,
-                                   .terms = 4 * nc + 4,
-                                   .host_ports = 1},
-                                  fs);
-  pm::Cluster<double>& cl = oc.cluster;
+  bdsmtest::OwnedCluster<double> oc({.banks = nb,
+                                     .strings = 0,
+                                     .ports = nb,
+                                     .junctions = 1,
+                                     .contacts = nc,
+                                     .terms = 4 * nc + 4,
+                                     .host_ports = 1},
+                                    fs);
+  bdsm::Cluster<double>& cl = oc.cluster;
   for (int b = 0; b < nb; ++b) {
     REQUIRE(cl.add_bank(&banks[static_cast<std::size_t>(b)]->bank) == b);
     REQUIRE(cl.bank_port(b, 0) == b);
   }
   if (sc.junction.kind >= 0) {
-    const pm::Term row[2] = {{sc.junction.a, 1.0}, {sc.junction.b, -1.0}};
+    const bdsm::Term row[2] = {{sc.junction.a, 1.0}, {sc.junction.b, -1.0}};
     REQUIRE((sc.junction.kind == 0 ? cl.add_rigid(row)
                                    : cl.add_spring_damper(row, sc.junction.k, sc.junction.c)) == 0);
   }
   for (int c = 0; c < nc; ++c) {
     const FzContact& fc = sc.contacts[static_cast<std::size_t>(c)];
-    pm::Term row[3];
+    bdsm::Term row[3];
     std::size_t n = 0;
     for (const FzTerm& t : fc.terms)
       if (t.port >= 0) row[n++] = {t.port, t.coeff};
-    pm::ContactLaw law;
+    bdsm::ContactLaw law;
     law.k = fc.k;
     law.alpha = fc.alpha;
     law.c = fc.c;
-    REQUIRE(cl.add_contact(std::span<const pm::Term>(row, n), law) == c);
+    REQUIRE(cl.add_contact(std::span<const bdsm::Term>(row, n), law) == c);
   }
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   for (int c = 0; c < nc; ++c) cl.set_contact_compression(c, sc.contacts[static_cast<std::size_t>(c)].d0);
   for (int b = 0; b < nb; ++b)
     banks[static_cast<std::size_t>(b)]->bank.set_state(0, 0.0, sc.bodies[static_cast<std::size_t>(b)].v);
@@ -410,7 +412,7 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
     const double eb = cl.energy();
     cl.step<true>();
     const double ea = cl.energy();
-    const pm::ClusterAudit& au = cl.last_audit();
+    const bdsm::ClusterAudit& au = cl.last_audit();
     if (!std::isfinite(ea) || !std::isfinite(au.ext_work)) {
       r.finite = false;
       break;
@@ -439,7 +441,7 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
       // scale; the build's rounding (fused multiply-adds, libm) decides how much of it shows,
       // up to 3e-6 so far. The freeze's energy-creating mutants leave -1.1e-3 there.
       for (int c = 0; c < nc; ++c) {
-        const pm::ContactState& st = cl.contact_state(c);
+        const bdsm::ContactState& st = cl.contact_state(c);
         double own = 0.0;
         for (const FzTerm& t : sc.contacts[static_cast<std::size_t>(c)].terms)
           if (t.port >= 0) own += t.coeff * t.coeff * banks[static_cast<std::size_t>(t.port)]->bank.Y0(0, 0);
@@ -447,7 +449,7 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
         const double amp = std::fmax(1.0, own / std::fmax(b_cc, 1e-300 + 1e-12 * own));
         const double d0 = st.start_compression;
         const double d1 = st.compression;
-        const pm::ContactLaw::Eval ev = cl.contact_law(c).eval(d0, d1, 1.0 / fs);
+        const bdsm::ContactLaw::Eval ev = cl.contact_law(c).eval(d0, d1, 1.0 / fs);
         const double w = (st.force - ev.fe) * (d1 - d0);
         const double ddd =
             16.0 * kEpsD * amp * (std::fabs(st.free_increment) + std::fabs(st.half_T_b * st.force));
@@ -458,7 +460,7 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
     if (cl.newton_failures() != counted) {
       for (int c = 0; c < nc; ++c)
         if (on_rigid_row(sc, c)) {
-          const pm::ContactState& st = cl.contact_state(c);
+          const bdsm::ContactState& st = cl.contact_state(c);
           const double d0 = st.start_compression;
           const double x = d0 + st.free_increment - st.half_T_b * st.force;
           double phi = 0.0, dphi = 0.0;
@@ -480,7 +482,7 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
 }  // namespace
 
 TEST_CASE("discrete-gradient force conserves the potential exactly", "[contact]") {
-  const pm::ContactLaw law = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.0);
+  const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.0);
   for (double d0 : {-2e-4, 0.0, 1e-5, 3e-4, 8e-4}) {
     for (double d1 : {-1e-4, 2e-6, 3.00001e-4, 5e-4, 1.2e-3}) {
       if (d0 == d1) continue;
@@ -511,7 +513,7 @@ TEST_CASE("discrete-gradient force conserves the potential exactly", "[contact]"
 }
 
 TEST_CASE("damping dissipates and never creates energy, clamped or not", "[contact]") {
-  const pm::ContactLaw law = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.5);
+  const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.5);
   const double T = 1.0 / 48000.0;
   for (double d0 : {1e-5, 3e-4, 8e-4}) {
     for (double dd : {-5e-4, -1e-4, -1e-6, 1e-6, 1e-4}) {
@@ -523,7 +525,7 @@ TEST_CASE("damping dissipates and never creates energy, clamped or not", "[conta
 TEST_CASE("contact law validation: from_reference and valid() refuse bad or non-finite input", "[contact]") {
   constexpr double inf = std::numeric_limits<double>::infinity();
   constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-  using pm::ContactLaw;
+  using bdsm::ContactLaw;
   CHECK(ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1).valid());
   CHECK(ContactLaw::from_reference(2000.0, 1e-3, 1.0, 0.0).valid());
   for (const double f : {0.0, -1.0, inf, nan})
@@ -550,31 +552,31 @@ TEST_CASE("contact law validation: from_reference and valid() refuse bad or non-
 
 TEST_CASE("solve_contact converges and returns a passive force when capped", "[contact]") {
   const double T = kT;
-  const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  const bdsm::ContactLaw felt = bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
   // Piano regime: warm start near the previous force.
   const double h_felt = 0.5 * T * 0.22;
-  pm::ContactSolve s = pm::solve_contact(felt, 4e-4, 1e-6, h_felt, T, 10.0);
+  bdsm::ContactSolve s = bdsm::solve_contact(felt, 4e-4, 1e-6, h_felt, T, 10.0);
   CHECK(s.converged);
   CHECK(s.iterations <= 6);
   CHECK(contact_residual(felt, 4e-4, 1e-6, h_felt, s.force) <= 1e-9 * s.force);
   // Open and cannot close: exactly zero, no iterations.
-  s = pm::solve_contact(felt, -1e-4, 5e-5, 1e-6, T, 0.0);
+  s = bdsm::solve_contact(felt, -1e-4, 5e-5, 1e-6, T, 0.0);
   CHECK(s.force == 0.0);
   CHECK(s.iterations == 0);
   // A brutally stiff contact with a cold start still converges in the log-x variable, also
   // from d0 > 0 when the root releases past x = 0 (an F step: log x cannot reach it).
-  const pm::ContactLaw stiff = pm::ContactLaw::from_reference(2000.0, 1e-3, 3.5, 0.0);
+  const bdsm::ContactLaw stiff = bdsm::ContactLaw::from_reference(2000.0, 1e-3, 3.5, 0.0);
   const double h_stiff = 0.5 * T * 50.0;
   for (const double d0 : {0.0, 1e-4, 2e-4, 3e-4, 4e-4}) {
     const double ddf = 2e-4 - 1.5 * d0;
-    s = pm::solve_contact(stiff, d0, ddf, h_stiff, T, 0.0, 12);
+    s = bdsm::solve_contact(stiff, d0, ddf, h_stiff, T, 0.0, 12);
     INFO("d0 " << d0);
     CHECK(s.converged);
     CHECK(contact_residual(stiff, d0, ddf, h_stiff, s.force) <= 1e-9 * s.force);
     CHECK(is_root(stiff, d0, ddf, h_stiff, s.force));
   }
   // Capped at one iteration: the fallback must not create energy.
-  s = pm::solve_contact(stiff, 1e-4, 3e-4, h_stiff, T, 0.0, 1);
+  s = bdsm::solve_contact(stiff, 1e-4, 3e-4, h_stiff, T, 0.0, 1);
   CHECK_FALSE(s.converged);
   const double x = 1e-4 + 3e-4 - h_stiff * s.force;
   double fe = 0.0, dfe = 0.0;
@@ -586,14 +588,14 @@ TEST_CASE("solve_contact: a release past x = 0 from d0 > 0 is solved, not stalle
   // The root has x* < 0 (the contact opens within the step). The secant Phi(d0, x) tends to
   // V(d0) / d0 as x -> 0+, so log-x iterates crept to x = 3e-20 and the step test reported
   // convergence at F = 0.069 N against a root of 0.106 N (residual 109%).
-  pm::ContactLaw law;
+  bdsm::ContactLaw law;
   law.k = 90222490.250208214;
   law.alpha = 1.635864466557615;
   law.c = 0.0;
   const double d0 = 7.6022432586094172e-06;
   const double ddf = -2.4703357449652418e-06;
   const double h = 7.4019077889652082e-05;
-  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, kT, 0.003346742941209499);
+  const bdsm::ContactSolve s = bdsm::solve_contact(law, d0, ddf, h, kT, 0.003346742941209499);
   CHECK(s.converged);
   CHECK(s.force == Catch::Approx(0.10633538449).epsilon(1e-9));
   CHECK(d0 + ddf - h * s.force < 0.0);
@@ -604,9 +606,9 @@ TEST_CASE("solve_contact: an overflowing log-x step bisects instead of convergin
   // Warm start 5e-20 m above x = 0 and above the root: L / L' overflowed exp, the step went
   // to F = -inf, inf <= 1e-9 inf passed the step test, and the solver returned F = 0 flagged
   // converged while the contact compressed (about 0.47 J created in one step).
-  const pm::ContactLaw law = pm::ContactLaw::from_reference(2000.0, 1e-3, 3.0, 0.0);
+  const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(2000.0, 1e-3, 3.0, 0.0);
   const double d0 = 5e-4, ddf = 5e-4, h = 1.2e-5;
-  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, kT, 83.333333333333329);
+  const bdsm::ContactSolve s = bdsm::solve_contact(law, d0, ddf, h, kT, 83.333333333333329);
   CHECK(s.converged);
   CHECK(s.force == Catch::Approx(75.9295978983).epsilon(1e-9));
   CHECK(contact_residual(law, d0, ddf, h, s.force) <= 1e-9 * s.force);
@@ -622,22 +624,22 @@ TEST_CASE("solve_contact: the step-convergence predicate and its confirmation (c
   constexpr double inf = std::numeric_limits<double>::infinity();
   constexpr double nan = std::numeric_limits<double>::quiet_NaN();
   // Near a root, |r| = (1 + kappa) |step|: a step of 1e-11 at f = 10 with kappa = 3.
-  CHECK(pm::solve_contact_step_converged(10.0, 10.0 - 1e-11, 4e-11, 3.0, tol));
-  CHECK(pm::solve_contact_step_converged(10.0, 10.0, 0.0, 3.0, tol));
+  CHECK(bdsm::solve_contact_step_converged(10.0, 10.0 - 1e-11, 4e-11, 3.0, tol));
+  CHECK(bdsm::solve_contact_step_converged(10.0, 10.0, 0.0, 3.0, tol));
   // conf13: the step overflowed to -inf (or NaN) with a residual small enough to pass alone.
-  CHECK_FALSE(pm::solve_contact_step_converged(83.3, -inf, 1e-9, 3.0, tol));
-  CHECK_FALSE(pm::solve_contact_step_converged(83.3, inf, 1e-9, 3.0, tol));
-  CHECK_FALSE(pm::solve_contact_step_converged(83.3, nan, 1e-9, 3.0, tol));
+  CHECK_FALSE(bdsm::solve_contact_step_converged(83.3, -inf, 1e-9, 3.0, tol));
+  CHECK_FALSE(bdsm::solve_contact_step_converged(83.3, inf, 1e-9, 3.0, tol));
+  CHECK_FALSE(bdsm::solve_contact_step_converged(83.3, nan, 1e-9, 3.0, tol));
   // conf11: a log-x step of 1e-12 of the force while the residual is 35% of it.
-  CHECK_FALSE(pm::solve_contact_step_converged(0.069, 0.069 * (1.0 + 1e-12), -0.037, 0.5, tol));
+  CHECK_FALSE(bdsm::solve_contact_step_converged(0.069, 0.069 * (1.0 + 1e-12), -0.037, 0.5, tol));
   // A step above rel_tol of the force is not converged, whatever the residual.
-  CHECK_FALSE(pm::solve_contact_step_converged(10.0, 10.0 + 1e-6, 0.0, 3.0, tol));
+  CHECK_FALSE(bdsm::solve_contact_step_converged(10.0, 10.0 + 1e-6, 0.0, 3.0, tol));
   // The confirmation test bounds the error itself (R' >= 1, so |f - F*| <= |r|): rel_tol of
   // the force plus the rounding of x times Phi'.
-  CHECK(pm::solve_contact_confirmed(1.5e-7, 1.4e-16, 1.0, 1e-3, tol));
-  CHECK(pm::solve_contact_confirmed(1.5e-7, 1e-17, 1e9, 1e-2, tol));  // 8 eps Phi' x = 1.8e-8 N
-  CHECK_FALSE(pm::solve_contact_confirmed(1.5e-7, -5.15e-4, 2.6e9, 2e-2, tol));
-  CHECK_FALSE(pm::solve_contact_confirmed(1.5e-7, 1e-15, 0.0, 1e-3, tol));
+  CHECK(bdsm::solve_contact_confirmed(1.5e-7, 1.4e-16, 1.0, 1e-3, tol));
+  CHECK(bdsm::solve_contact_confirmed(1.5e-7, 1e-17, 1e9, 1e-2, tol));  // 8 eps Phi' x = 1.8e-8 N
+  CHECK_FALSE(bdsm::solve_contact_confirmed(1.5e-7, -5.15e-4, 2.6e9, 2e-2, tol));
+  CHECK_FALSE(bdsm::solve_contact_confirmed(1.5e-7, 1e-15, 0.0, 1e-3, tol));
 }
 
 // numerics D3: a barely touching contact (d0 = 6e-12 m) whose root releases 0.7 um past x = 0.
@@ -647,13 +649,13 @@ TEST_CASE("solve_contact: the step-convergence predicate and its confirmation (c
 // step must now be confirmed by an evaluation at the new force.
 TEST_CASE("solve_contact: an F step with kappa > 1 / rel_tol converges only when confirmed (numerics D3)",
           "[contact]") {
-  pm::ContactLaw law;
+  bdsm::ContactLaw law;
   law.k = 5627822073.0461206;
   law.alpha = 1.0024858993266728;
   law.c = 3251123.4537273301;
   const double T = 8.594465856206642e-4;
   const double d0 = 6.2510405758834684e-12, ddf = 0.010836424202834509, h = 71637.100072120855;
-  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, T, 4.5171449526401445e-8);
+  const bdsm::ContactSolve s = bdsm::solve_contact(law, d0, ddf, h, T, 4.5171449526401445e-8);
   const double ref = bisection_root(law, d0, ddf, h, T);
   INFO("F " << s.force << " converged " << s.converged << " after " << s.iterations << ", root " << ref);
   CHECK(ref == Catch::Approx(1.5127783e-7).epsilon(1e-7));
@@ -673,16 +675,16 @@ TEST_CASE("solve_contact_resume continues a missed solve exactly", "[contact]") 
   };
   int missed = 0, resumed_converged = 0;
   for (int i = 0; i < 20000; ++i) {
-    const pm::ContactLaw law = pm::ContactLaw::from_reference(log_u(1.0, 2000.0), 1e-3, 1.5 + 2.0 * u(rng),
-                                                              u(rng) < 0.3 ? 0.0 : u(rng));
+    const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(
+        log_u(1.0, 2000.0), 1e-3, 1.5 + 2.0 * u(rng), u(rng) < 0.3 ? 0.0 : u(rng));
     const double d0 = (u(rng) - 0.5) * 2e-3;
     const double ddf = (u(rng) < 0.5 ? -1.0 : 1.0) * log_u(1e-8, 1e-3);
     const double h = 0.5 * kT * log_u(1e-4, 1e3);
     const double warm = u(rng) < 0.5 ? 0.0 : log_u(1e-3, 1e4);
     const int first_iter = 1 + static_cast<int>(u(rng) * 6.0);
-    pm::ContactResume where;
-    const pm::ContactSolve first = pm::solve_contact(law, d0, ddf, h, kT, warm, first_iter, 1e-9, &where);
-    const pm::ContactSolve whole = pm::solve_contact(law, d0, ddf, h, kT, warm, first_iter + 12);
+    bdsm::ContactResume where;
+    const bdsm::ContactSolve first = bdsm::solve_contact(law, d0, ddf, h, kT, warm, first_iter, 1e-9, &where);
+    const bdsm::ContactSolve whole = bdsm::solve_contact(law, d0, ddf, h, kT, warm, first_iter + 12);
     INFO("problem " << i);
     if (first.converged) {
       REQUIRE(first.force == whole.force);
@@ -695,7 +697,7 @@ TEST_CASE("solve_contact_resume continues a missed solve exactly", "[contact]") 
     // midpoint of the bracket before it shrank to the clamp boundary: 5 of these did not.
     CHECK(where.lo <= where.next);
     CHECK(where.next <= where.hi);
-    const pm::ContactSolve resumed = pm::solve_contact_resume(law, d0, ddf, h, kT, where, 12);
+    const bdsm::ContactSolve resumed = bdsm::solve_contact_resume(law, d0, ddf, h, kT, where, 12);
     REQUIRE(resumed.force == whole.force);
     REQUIRE(resumed.iterations == whole.iterations);
     REQUIRE(resumed.converged == whole.converged);
@@ -719,13 +721,13 @@ TEST_CASE("solve_contact: the no-work fallback stays in [0, Phi(c)] when c round
         Problem{122.33974163264925, 1.1883330592028027, 0.014537365938565097, 1.2574659035949259e-05,
                 1.4808407307241316e-173, 1.0971353811839855e-202, 1.2800610492729973e-14,
                 3.2649280896752752e-204}}) {
-    pm::ContactLaw law;
+    bdsm::ContactLaw law;
     law.k = p.k;
     law.alpha = p.alpha;
     law.c = p.c;
     double phi_hi = 0.0, dphi = 0.0;
     law.force(p.d0, p.d0 + p.ddf, p.T, phi_hi, dphi);
-    const pm::ContactSolve s = pm::solve_contact(law, p.d0, p.ddf, p.h, p.T, p.warm);
+    const bdsm::ContactSolve s = bdsm::solve_contact(law, p.d0, p.ddf, p.h, p.T, p.warm);
     INFO("d0 " << p.d0 << " ddf " << p.ddf << ": F " << s.force << ", Phi(c) " << phi_hi);
     CHECK(s.force >= 0.0);
     CHECK(s.force <= phi_hi);
@@ -738,12 +740,12 @@ TEST_CASE("solve_contact: the no-work fallback stays in [0, Phi(c)] when c round
 // limit max(1e-9 F, 4 R(ref)), which compared two rounding-noise samples (kappa is about 1e5), but
 // 0.09 of the solver's own rounding floor 8 eps Phi' x_scale. is_root must accept it.
 TEST_CASE("is_root accepts a correct root at the solver's rounding floor (critic D0)", "[contact]") {
-  pm::ContactLaw law;
+  bdsm::ContactLaw law;
   law.k = 259812274.2783533;
   law.alpha = 1.8462261288217798;
   law.c = 224334176.6984317;
   const double d0 = 0.00057301348277604466, ddf = -2.1369301635271649e-05, h = 0.0083098062562768065;
-  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, kT, 0.0);
+  const bdsm::ContactSolve s = bdsm::solve_contact(law, d0, ddf, h, kT, 0.0);
   const double ref = bisection_root(law, d0, ddf, h);
   INFO("F " << s.force << " converged " << s.converged << ", root " << ref << ", R(F) "
             << contact_residual(law, d0, ddf, h, s.force) << ", R(ref) "
@@ -776,7 +778,7 @@ TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bis
     while (problems < 30000) {
       const double alpha = fam == 3 ? 2.2 + 1.3 * u(rng) : 1.5 + 2.0 * u(rng);
       const double lambda = fam == 3 ? 0.3 + 1.2 * u(rng) : (u(rng) < 0.3 ? 0.0 : u(rng));
-      const pm::ContactLaw law = pm::ContactLaw::from_reference(log_u(1.0, 2000.0), 1e-3, alpha, lambda);
+      const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(log_u(1.0, 2000.0), 1e-3, alpha, lambda);
       double d0 = 0.0, ddf = 0.0, h = 0.0;
       if (fam == 0) {
         d0 = (u(rng) - 0.5) * 2e-3;
@@ -811,7 +813,7 @@ TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bis
                           : w < 0.75 ? 1.2 * phi_hi * u(rng)
                                      : log_u(1e-3, 1e4);
       ++problems;
-      const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, kT, warm);
+      const bdsm::ContactSolve s = bdsm::solve_contact(law, d0, ddf, h, kT, warm);
       if (s.converged) {
         if (!is_root(law, d0, ddf, h, s.force)) ++false_converged;
         continue;
@@ -839,23 +841,23 @@ TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bis
 
 TEST_CASE("hammer bouncing off a rigid wall: restitution and energy", "[contact]") {
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> hammer(1, 1, fs);
-  pm::ModeCoeffs c;
-  REQUIRE(pm::design_rigid_body(0.008, fs, c) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> hammer(1, 1, fs);
+  bdsm::ModeCoeffs c;
+  REQUIRE(bdsm::design_rigid_body(0.008, fs, c) == bdsm::Status::ok);
   hammer.bank.set_mode(0, c);
   hammer.bank.set_weight(0, 0, 1.0);
   for (double lambda : {0.0, 0.3}) {
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 1, .terms = 2, .host_ports = 1},
         fs);
     auto& cl = oc.cluster;
     const int ih = cl.add_bank(&hammer.bank);
-    const pm::Term row[1] = {{cl.bank_port(ih, 0), 1.0}};  // compression rate = hammer velocity
-    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, lambda)) == 0);
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    const bdsm::Term row[1] = {{cl.bank_port(ih, 0), 1.0}};  // compression rate = hammer velocity
+    REQUIRE(cl.add_contact(row, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, lambda)) == 0);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     cl.set_contact_compression(0, -1e-5);
     hammer.bank.set_state(0, 0.0, 2.0);
-    pmtest::AuditRun<double> audit;
+    bdsmtest::AuditRun<double> audit;
     for (int k = 0; k < 2000; ++k) audit.step(cl, 1e-30);
     const double v_out = hammer.bank.velocity(0);
     CHECK(v_out < 0.0);
@@ -877,27 +879,27 @@ TEST_CASE("hammer bouncing off a rigid wall: restitution and energy", "[contact]
 // passivity measure that holds converged or not.
 TEST_CASE("contact audit: actual dissipation matches the law's and is never negative", "[contact]") {
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> hammer(1, 1, fs);
-  pm::ModeCoeffs c;
-  REQUIRE(pm::design_rigid_body(0.008, fs, c) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> hammer(1, 1, fs);
+  bdsm::ModeCoeffs c;
+  REQUIRE(bdsm::design_rigid_body(0.008, fs, c) == bdsm::Status::ok);
   hammer.bank.set_mode(0, c);
   hammer.bank.set_weight(0, 0, 1.0);
   for (const double lambda : {0.0, 0.3, 1.0}) {
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 1, .terms = 2, .host_ports = 1},
         fs);
     auto& cl = oc.cluster;
     const int ih = cl.add_bank(&hammer.bank);
-    const pm::Term row[1] = {{cl.bank_port(ih, 0), 1.0}};
-    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, lambda)) == 0);
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    const bdsm::Term row[1] = {{cl.bank_port(ih, 0), 1.0}};
+    REQUIRE(cl.add_contact(row, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, lambda)) == 0);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     cl.set_contact_compression(0, -1e-5);
     hammer.bank.set_state(0, 0.0, 2.0);
     double worst_gap = 0.0, total_actual = 0.0, total_law = 0.0, min_actual = 0.0;
     for (int k = 0; k < 2000; ++k) {
       const double e = cl.energy();
       cl.step<true>();
-      const pm::ClusterAudit& au = cl.last_audit();
+      const bdsm::ClusterAudit& au = cl.last_audit();
       const double scale = std::fmax(std::fmax(e, cl.energy()), au.gross_work);
       worst_gap =
           std::fmax(worst_gap, std::fabs(au.contact_actual_dissipated - au.contact_dissipated) / scale);
@@ -925,25 +927,25 @@ TEST_CASE("two stiff walls on one light port: the joint contact solve is exact a
   };
   for (const Wall wall : {Wall{2000.0, 1.0, 2000.0, 1.0, 10.0}, Wall{2000.0, 2.5, 1000.0, 3.5, 30.0}}) {
     const double fs = 48000.0;
-    pmtest::OwnedBank<double> mass(1, 1, fs);
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_rigid_body(1e-5, fs, c) == pm::Status::ok);
+    bdsmtest::OwnedBank<double> mass(1, 1, fs);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_rigid_body(1e-5, fs, c) == bdsm::Status::ok);
     mass.bank.set_mode(0, c);
     mass.bank.set_weight(0, 0, 1.0);
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1},
         fs);
     auto& cl = oc.cluster;
     const int ib = cl.add_bank(&mass.bank);
-    const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
-    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(wall.f1, 1e-3, wall.a1, 0.0)) == 0);
-    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(wall.f2, 1e-3, wall.a2, 0.0)) == 1);
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    const bdsm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+    REQUIRE(cl.add_contact(row, bdsm::ContactLaw::from_reference(wall.f1, 1e-3, wall.a1, 0.0)) == 0);
+    REQUIRE(cl.add_contact(row, bdsm::ContactLaw::from_reference(wall.f2, 1e-3, wall.a2, 0.0)) == 1);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     cl.set_contact_compression(0, 0.0);
     cl.set_contact_compression(1, -2e-6);
     mass.bank.set_state(0, 0.0, 0.3);
     const ContactRun r = run_contacts(
-        cl, 48000, [&](pm::Cluster<double>& cc) { cc.external_bank_effort(ib, 0, wall.push_n); });
+        cl, 48000, [&](bdsm::Cluster<double>& cc) { cc.external_bank_effort(ib, 0, wall.push_n); });
     INFO("walls " << wall.f1 << " N^" << wall.a1 << ", " << wall.f2 << " N^" << wall.a2 << ", push "
                   << wall.push_n << " N: excess " << r.worst_excess << " of the bound, passivity "
                   << r.min_passivity);
@@ -954,30 +956,30 @@ TEST_CASE("two stiff walls on one light port: the joint contact solve is exact a
 TEST_CASE("a light hammer on two heavy bodies: the joint impact conserves energy", "[contact]") {
   // Both contacts share the 0.1 g hammer's port (coupling B01^2 / (B00 B11) = 0.9998).
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> hammer(1, 1, fs), body_a(1, 1, fs), body_b(1, 1, fs);
-  pm::ModeCoeffs c;
-  REQUIRE(pm::design_rigid_body(1e-4, fs, c) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> hammer(1, 1, fs), body_a(1, 1, fs), body_b(1, 1, fs);
+  bdsm::ModeCoeffs c;
+  REQUIRE(bdsm::design_rigid_body(1e-4, fs, c) == bdsm::Status::ok);
   hammer.bank.set_mode(0, c);
-  REQUIRE(pm::design_rigid_body(1.0, fs, c) == pm::Status::ok);
+  REQUIRE(bdsm::design_rigid_body(1.0, fs, c) == bdsm::Status::ok);
   body_a.bank.set_mode(0, c);
-  REQUIRE(pm::design_rigid_body(1.3, fs, c) == pm::Status::ok);
+  REQUIRE(bdsm::design_rigid_body(1.3, fs, c) == bdsm::Status::ok);
   body_b.bank.set_mode(0, c);
   for (auto* b : {&hammer.bank, &body_a.bank, &body_b.bank}) b->set_weight(0, 0, 1.0);
-  pmtest::OwnedCluster<double> oc(
+  bdsmtest::OwnedCluster<double> oc(
       {.banks = 3, .strings = 0, .ports = 3, .junctions = 0, .contacts = 2, .terms = 4, .host_ports = 1}, fs);
   auto& cl = oc.cluster;
   const int ih = cl.add_bank(&hammer.bank), ia = cl.add_bank(&body_a.bank), ibb = cl.add_bank(&body_b.bank);
   const int ph = cl.bank_port(ih, 0), pa = cl.bank_port(ia, 0), pb = cl.bank_port(ibb, 0);
-  const pm::Term r0[2] = {{ph, 1.0}, {pa, -1.0}}, r1[2] = {{ph, 1.0}, {pb, -1.0}};
-  const pm::ContactLaw law = pm::ContactLaw::from_reference(2000.0, 1e-3, 1.5, 0.0);
+  const bdsm::Term r0[2] = {{ph, 1.0}, {pa, -1.0}}, r1[2] = {{ph, 1.0}, {pb, -1.0}};
+  const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(2000.0, 1e-3, 1.5, 0.0);
   REQUIRE(cl.add_contact(r0, law) == 0);
   REQUIRE(cl.add_contact(r1, law) == 1);
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   cl.set_contact_compression(0, -1e-5);
   cl.set_contact_compression(1, -1.3e-5);
   hammer.bank.set_state(0, 0.0, 3.0);
   const double e0 = cl.energy();
-  const ContactRun r = run_contacts(cl, 48000, [](pm::Cluster<double>&) {});
+  const ContactRun r = run_contacts(cl, 48000, [](bdsm::Cluster<double>&) {});
   check_contact_run(r);
   CHECK(std::fabs(cl.energy() / e0 - 1.0) < 1e-9);  // lossless and no input
 }
@@ -991,25 +993,25 @@ TEST_CASE("a light hammer on two heavy bodies: the joint impact conserves energy
 TEST_CASE("three parallel walls on one light port: the joint solve converges and stays passive",
           "[contact]") {
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> mass(1, 1, fs);
-  pm::ModeCoeffs c;
-  REQUIRE(pm::design_rigid_body(1e-5, fs, c) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> mass(1, 1, fs);
+  bdsm::ModeCoeffs c;
+  REQUIRE(bdsm::design_rigid_body(1e-5, fs, c) == bdsm::Status::ok);
   mass.bank.set_mode(0, c);
   mass.bank.set_weight(0, 0, 1.0);
-  pmtest::OwnedCluster<double> oc(
+  bdsmtest::OwnedCluster<double> oc(
       {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 3, .terms = 3, .host_ports = 1}, fs);
   auto& cl = oc.cluster;
   const int ib = cl.add_bank(&mass.bank);
-  const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
-  const pm::ContactLaw wall = pm::ContactLaw::from_reference(2000.0, 1e-3, 1.0, 0.0);
+  const bdsm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+  const bdsm::ContactLaw wall = bdsm::ContactLaw::from_reference(2000.0, 1e-3, 1.0, 0.0);
   for (int k = 0; k < 3; ++k) REQUIRE(cl.add_contact(row, wall) == k);
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   cl.set_contact_compression(0, 0.0);
   cl.set_contact_compression(1, -2e-6);
   cl.set_contact_compression(2, -5e-6);
   mass.bank.set_state(0, 0.0, 0.3);
   const ContactRun r =
-      run_contacts(cl, 48000, [&](pm::Cluster<double>& cc) { cc.external_bank_effort(ib, 0, 10.0); });
+      run_contacts(cl, 48000, [&](bdsm::Cluster<double>& cc) { cc.external_bank_effort(ib, 0, 10.0); });
   INFO("excess " << r.worst_excess << " of the bound, passivity " << r.min_passivity);
   check_contact_run(r);
 }
@@ -1025,30 +1027,30 @@ TEST_CASE("three parallel walls on one light port: the joint solve converges and
 TEST_CASE("two walls on a light body: the fallback's sweeps converge where the joint Newton fails",
           "[contact]") {
   const double fs = 22050.0;
-  pm::ContactLaw w0, w1;
+  bdsm::ContactLaw w0, w1;
   w0.k = 7590481080149.3535;
   w0.alpha = 3.3177640997648146;
   w1.k = 19322273365832.688;
   w1.alpha = 3.5555048895504844;
-  pmtest::OwnedBank<double> body(1, 1, fs);
-  pm::ModeCoeffs mc;
-  REQUIRE(pm::design_rigid_body(1.0 / (fs * 2.7749342065143967), fs, mc) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> body(1, 1, fs);
+  bdsm::ModeCoeffs mc;
+  REQUIRE(bdsm::design_rigid_body(1.0 / (fs * 2.7749342065143967), fs, mc) == bdsm::Status::ok);
   body.bank.set_mode(0, mc);
   body.bank.set_weight(0, 0, 1.0);
-  pmtest::OwnedCluster<double> oc(
+  bdsmtest::OwnedCluster<double> oc(
       {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1}, fs);
   auto& cl = oc.cluster;
   const int ib = cl.add_bank(&body.bank);
   const int p = cl.bank_port(ib, 0);
-  const pm::Term r0[1] = {{p, 1.0}}, r1[1] = {{p, -1.0}};
+  const bdsm::Term r0[1] = {{p, 1.0}}, r1[1] = {{p, -1.0}};
   REQUIRE(cl.add_contact(r0, w0) == 0);
   REQUIRE(cl.add_contact(r1, w1) == 1);
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   cl.set_contact_compression(0, -4.9498662324535812e-05);
   cl.set_contact_compression(1, -8.6589956549353989e-07);
   body.bank.set_state(0, 0.0, 0.006295789852513169);
   const double push = 49.599657859407102;
-  const FailRun r = run_failing(cl, 2000, 1.0 / fs, [&](pm::Cluster<double>& cc, int k) {
+  const FailRun r = run_failing(cl, 2000, 1.0 / fs, [&](bdsm::Cluster<double>& cc, int k) {
     cc.external_bank_effort(ib, 0, (k / 200) % 2 == 0 ? push : -push);
   });
   INFO(r.failures << " failed steps, excess " << r.worst_excess << " of the bound, passivity "
@@ -1069,7 +1071,7 @@ TEST_CASE("two walls on a light body: the fallback's sweeps converge where the j
 TEST_CASE("multi-contact solve failures take a passive force: a stiff three-contact chain", "[contact]") {
   for (const int pivot_limit : {-1, 0}) {
     Chain chain(2, 1e-6, 200.0, 0.0, 48000.0);
-    pm::Cluster<double>& cl = chain.oc.cluster;
+    bdsm::Cluster<double>& cl = chain.oc.cluster;
     cl.set_freeze_pivot_limit(pivot_limit);
     const FailRun r = chain.run(4000);
     INFO("pivot limit " << pivot_limit << ": " << r.failures << " failed steps ("
@@ -1110,7 +1112,7 @@ TEST_CASE("damped stiff chains settle: the fallback keeps the laws' damping (con
     const double ke_early = chain.kinetic() / chain.oc.cluster.energy();
     const FailRun r = chain.run(19200);
     const double ke_end = chain.kinetic() / chain.oc.cluster.energy();
-    pm::Cluster<double>& cl = chain.oc.cluster;
+    bdsm::Cluster<double>& cl = chain.oc.cluster;
     INFO("mass " << cs.mass << ": " << r.failures << " failed steps (" << cl.contact_fallback_sweeps()
                  << " sweeps, " << cl.contact_freezes() << " freezes), kinetic / energy " << ke_early
                  << " at 0.1 s, " << ke_end << " at 0.5 s");
@@ -1548,8 +1550,8 @@ TEST_CASE("the fallback's check decides on gross-dominated steps (contact D3)", 
 /// A rigid body of `mass` pushed by `push_n` into a lossless wall from_reference(f1, 1 mm,
 /// alpha) at fs, starting at the wall's surface at 0.3 m/s: one contact.
 struct PushedWall {
-  pmtest::OwnedBank<double> body;
-  pmtest::OwnedCluster<double> oc;
+  bdsmtest::OwnedBank<double> body;
+  bdsmtest::OwnedCluster<double> oc;
   int ib = -1;
   double push = 0.0;
   double fs = 0.0;
@@ -1562,21 +1564,21 @@ struct PushedWall {
            fs_hz),
         push(push_n),
         fs(fs_hz) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_rigid_body(mass, fs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_rigid_body(mass, fs, c) == bdsm::Status::ok);
     body.bank.set_mode(0, c);
     body.bank.set_weight(0, 0, 1.0);
-    pm::Cluster<double>& cl = oc.cluster;
+    bdsm::Cluster<double>& cl = oc.cluster;
     ib = cl.add_bank(&body.bank);
-    const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
-    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(f1, 1e-3, alpha, lambda)) == 0);
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    const bdsm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+    REQUIRE(cl.add_contact(row, bdsm::ContactLaw::from_reference(f1, 1e-3, alpha, lambda)) == 0);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     cl.set_contact_compression(0, 0.0);
     body.bank.set_state(0, 0.0, v0);
   }
   FailRun run(int steps) {
     return run_failing(oc.cluster, steps, 1.0 / fs,
-                       [this](pm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, push); });
+                       [this](bdsm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, push); });
   }
 };
 
@@ -1681,7 +1683,7 @@ TEST_CASE("single-contact solve failures on physical scenes: milligram bodies on
 // counts are the same on Apple clang arm64, g++-16, clang 23 (Debug, ASan) and x86_64 without FMA.
 TEST_CASE("the contact solve's law evaluations per sample stay within their bound", "[contact]") {
   // Most evaluations in one step over n steps; push(cl, k) adds step k's external efforts.
-  const auto most = [](pm::Cluster<double>& cl, int n, const auto& push) {
+  const auto most = [](bdsm::Cluster<double>& cl, int n, const auto& push) {
     std::uint64_t worst = 0;
     for (int k = 0; k < n; ++k) {
       push(cl, k);
@@ -1708,14 +1710,14 @@ TEST_CASE("the contact solve's law evaluations per sample stay within their boun
     PushedWall w(s.mass, s.push, s.f1, s.alpha, s.fs, s.lambda, s.v);
     lone = std::max(lone,
                     most(w.oc.cluster, static_cast<int>(0.1 * s.fs),
-                         [&w](pm::Cluster<double>& cl, int) { cl.external_bank_effort(w.ib, 0, w.push); }));
+                         [&w](bdsm::Cluster<double>& cl, int) { cl.external_bank_effort(w.ib, 0, w.push); }));
   }
   INFO("one contact: at most " << lone << " law evaluations in a step");
   CHECK(lone <= 29);
   CHECK(lone >= 20);  // the scenes reach the retries
 
   Chain chain(2, 1e-6, 200.0, 0.0, 48000.0);
-  const std::uint64_t chained = most(chain.oc.cluster, 4000, [](pm::Cluster<double>& cl, int) {
+  const std::uint64_t chained = most(chain.oc.cluster, 4000, [](bdsm::Cluster<double>& cl, int) {
     cl.external_bank_effort(0, 0, 200.0);
     cl.external_bank_effort(1, 0, -200.0);
   });
@@ -1726,35 +1728,35 @@ TEST_CASE("the contact solve's law evaluations per sample stay within their boun
 
   constexpr int kWalls = 16;
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> body(1, 1, fs);
-  pm::ModeCoeffs mc;
-  REQUIRE(pm::design_rigid_body(1e-3, fs, mc) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> body(1, 1, fs);
+  bdsm::ModeCoeffs mc;
+  REQUIRE(bdsm::design_rigid_body(1e-3, fs, mc) == bdsm::Status::ok);
   body.bank.set_mode(0, mc);
   body.bank.set_weight(0, 0, 1.0);
-  pmtest::OwnedCluster<double> oc({.banks = 1,
-                                   .strings = 0,
-                                   .ports = 1,
-                                   .junctions = 0,
-                                   .contacts = kWalls,
-                                   .terms = kWalls,
-                                   .host_ports = 1},
-                                  fs);
-  pm::Cluster<double>& cl = oc.cluster;
+  bdsmtest::OwnedCluster<double> oc({.banks = 1,
+                                     .strings = 0,
+                                     .ports = 1,
+                                     .junctions = 0,
+                                     .contacts = kWalls,
+                                     .terms = kWalls,
+                                     .host_ports = 1},
+                                    fs);
+  bdsm::Cluster<double>& cl = oc.cluster;
   const int ib = cl.add_bank(&body.bank);
   const int port = cl.bank_port(ib, 0);
-  pm::ContactLaw overflowing;
+  bdsm::ContactLaw overflowing;
   overflowing.k = 1e300;
   overflowing.alpha = 1.0;
   overflowing.c = 1e304;
   for (int c = 0; c < kWalls; ++c) {
-    const pm::Term row[1] = {{port, c % 2 == 0 ? 1.0 : -1.0}};
+    const bdsm::Term row[1] = {{port, c % 2 == 0 ? 1.0 : -1.0}};
     REQUIRE(cl.add_contact(row, overflowing) == c);
   }
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   for (int c = 0; c < kWalls; ++c) cl.set_contact_compression(c, 1e-3);
   body.bank.set_state(0, 0.0, 0.1);
   const std::uint64_t walls =
-      most(cl, 4, [ib](pm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, 10.0); });
+      most(cl, 4, [ib](bdsm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, 10.0); });
   INFO(kWalls << " overflowing walls: at most " << walls << " in a step, " << cl.newton_failures()
               << " failed steps");
   CHECK(cl.newton_failures() == 4);
@@ -1793,27 +1795,27 @@ TEST_CASE("a lone contact's step is judged by the joint residual: fast releases 
     CHECK(r.miscounted_steps == 0);
     CHECK(r.min_passivity > -1e-12);
 
-    pmtest::OwnedBank<double> body(1, 1, s.fs);
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedBank<double> body(1, 1, s.fs);
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1},
         s.fs);
-    pm::ModeCoeffs mc;
-    REQUIRE(pm::design_rigid_body(s.mass, s.fs, mc) == pm::Status::ok);
+    bdsm::ModeCoeffs mc;
+    REQUIRE(bdsm::design_rigid_body(s.mass, s.fs, mc) == bdsm::Status::ok);
     body.bank.set_mode(0, mc);
     body.bank.set_weight(0, 0, 1.0);
-    pm::Cluster<double>& cl = oc.cluster;
+    bdsm::Cluster<double>& cl = oc.cluster;
     const int ib = cl.add_bank(&body.bank);
-    const pm::Term wall[1] = {{cl.bank_port(ib, 0), 1.0}};
-    const pm::Term far_wall[1] = {{0, -1.0}};
-    const pm::ContactLaw law = pm::ContactLaw::from_reference(s.f1, 1e-3, s.alpha, s.lambda);
+    const bdsm::Term wall[1] = {{cl.bank_port(ib, 0), 1.0}};
+    const bdsm::Term far_wall[1] = {{0, -1.0}};
+    const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(s.f1, 1e-3, s.alpha, s.lambda);
     REQUIRE(cl.add_contact(wall, law) == 0);
     REQUIRE(cl.add_contact(far_wall, law) == 1);
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     cl.set_contact_compression(0, 0.0);
     cl.set_contact_compression(1, -100.0);  // never reached
     body.bank.set_state(0, 0.0, s.v);
     const FailRun r2 =
-        run_failing(cl, static_cast<int>(0.1 * s.fs), 1.0 / s.fs, [](pm::Cluster<double>&, int) {});
+        run_failing(cl, static_cast<int>(0.1 * s.fs), 1.0 / s.fs, [](bdsm::Cluster<double>&, int) {});
     INFO("with an open second contact: " << r2.failures << " failed steps, " << r2.missed_steps
                                          << " missing the joint tolerance");
     CHECK(r2.finite);
@@ -1831,7 +1833,7 @@ TEST_CASE("a lone contact's step is judged by the joint residual: fast releases 
 // cold onset never applied to it. A moved contact starts a new contact.
 TEST_CASE("set_contact_compression starts a new contact: the next warm start is cold", "[contact]") {
   PushedWall w(1e-5, 100.0, 1000.0, 2.5, 48000.0);  // pressed into its wall: in contact
-  pm::Cluster<double>& cl = w.oc.cluster;
+  bdsm::Cluster<double>& cl = w.oc.cluster;
   for (int k = 0; k < 200; ++k) {
     cl.external_bank_effort(w.ib, 0, w.push);
     cl.step<false>();
@@ -1855,60 +1857,60 @@ TEST_CASE("control-rate setters validate like add_spring_damper and add_contact"
   constexpr double inf = std::numeric_limits<double>::infinity();
   constexpr double nan = std::numeric_limits<double>::quiet_NaN();
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs), m(1, 1, fs);
-  pm::ModeCoeffs c;
-  REQUIRE(pm::design_rigid_body(0.02, fs, c) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs), m(1, 1, fs);
+  bdsm::ModeCoeffs c;
+  REQUIRE(bdsm::design_rigid_body(0.02, fs, c) == bdsm::Status::ok);
   a.bank.set_mode(0, c);
-  REQUIRE(pm::design_rigid_body(0.05, fs, c) == pm::Status::ok);
+  REQUIRE(bdsm::design_rigid_body(0.05, fs, c) == bdsm::Status::ok);
   b.bank.set_mode(0, c);
-  REQUIRE(pm::design_rigid_body(0.03, fs, c) == pm::Status::ok);
+  REQUIRE(bdsm::design_rigid_body(0.03, fs, c) == bdsm::Status::ok);
   m.bank.set_mode(0, c);
   for (auto* bk : {&a.bank, &b.bank, &m.bank}) bk->set_weight(0, 0, 1.0);
-  pmtest::OwnedCluster<double> oc(
+  bdsmtest::OwnedCluster<double> oc(
       {.banks = 3, .strings = 0, .ports = 3, .junctions = 2, .contacts = 1, .terms = 8, .host_ports = 1}, fs);
   auto& cl = oc.cluster;
   const int ia = cl.add_bank(&a.bank), ib = cl.add_bank(&b.bank), im = cl.add_bank(&m.bank);
-  const int pa = cl.bank_port(ia, 0), pb = cl.bank_port(ib, 0), pm_ = cl.bank_port(im, 0);
-  const pm::Term spring_row[2] = {{pa, 1.0}, {pb, -1.0}};
-  const pm::Term rigid_row[2] = {{pb, 1.0}, {pm_, -1.0}};
-  const pm::Term contact_row[1] = {{pa, 1.0}};
+  const int pa = cl.bank_port(ia, 0), pb = cl.bank_port(ib, 0), bdsm_ = cl.bank_port(im, 0);
+  const bdsm::Term spring_row[2] = {{pa, 1.0}, {pb, -1.0}};
+  const bdsm::Term rigid_row[2] = {{pb, 1.0}, {bdsm_, -1.0}};
+  const bdsm::Term contact_row[1] = {{pa, 1.0}};
   CHECK(cl.add_spring_damper(spring_row, 1e4, -0.02) == -1);
   CHECK(cl.add_spring_damper(spring_row, inf, 1.0) == -1);
   const int j = cl.add_spring_damper(spring_row, 1e4, 1.0);
   const int jr = cl.add_rigid(rigid_row);
   REQUIRE(j == 0);
   REQUIRE(jr == 1);
-  CHECK(cl.add_contact(contact_row, pm::ContactLaw::from_reference(130.0, 0.0, 2.6, 0.1)) == -1);
-  const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  CHECK(cl.add_contact(contact_row, bdsm::ContactLaw::from_reference(130.0, 0.0, 2.6, 0.1)) == -1);
+  const bdsm::ContactLaw felt = bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
   REQUIRE(cl.add_contact(contact_row, felt) == 0);
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   cl.set_contact_compression(0, -1.0);  // far away: the contact stays open
 
   const std::string before = cl.describe();
   for (const double damping : {-0.02, nan, inf})
-    CHECK(cl.set_spring_damper(j, 1e4, damping) == pm::Status::invalid_argument);
+    CHECK(cl.set_spring_damper(j, 1e4, damping) == bdsm::Status::invalid_argument);
   for (const double stiffness : {-1.0, nan, inf})
-    CHECK(cl.set_spring_damper(j, stiffness, 1.0) == pm::Status::invalid_argument);
-  CHECK(cl.set_spring_damper(j, 0.0, 0.0) == pm::Status::invalid_argument);
-  CHECK(cl.set_spring_damper(-1, 1e4, 1.0) == pm::Status::invalid_argument);
-  CHECK(cl.set_spring_damper(2, 1e4, 1.0) == pm::Status::invalid_argument);
-  CHECK(cl.set_spring_damper(jr, 1e4, 1.0) == pm::Status::invalid_argument);  // rigid
+    CHECK(cl.set_spring_damper(j, stiffness, 1.0) == bdsm::Status::invalid_argument);
+  CHECK(cl.set_spring_damper(j, 0.0, 0.0) == bdsm::Status::invalid_argument);
+  CHECK(cl.set_spring_damper(-1, 1e4, 1.0) == bdsm::Status::invalid_argument);
+  CHECK(cl.set_spring_damper(2, 1e4, 1.0) == bdsm::Status::invalid_argument);
+  CHECK(cl.set_spring_damper(jr, 1e4, 1.0) == bdsm::Status::invalid_argument);  // rigid
   CHECK(cl.describe() == before);
   CHECK(cl.prepared());
-  CHECK(cl.set_spring_damper(j, 2e4, 0.5) == pm::Status::ok);
+  CHECK(cl.set_spring_damper(j, 2e4, 0.5) == bdsm::Status::ok);
   CHECK_FALSE(cl.prepared());
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
 
-  CHECK(cl.set_contact_law(0, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, -0.1)) ==
-        pm::Status::invalid_argument);
-  CHECK(cl.set_contact_law(0, pm::ContactLaw::from_reference(130.0, 1e-3, 0.8, 0.1)) ==
-        pm::Status::invalid_argument);
-  CHECK(cl.set_contact_law(1, felt) == pm::Status::invalid_argument);
-  CHECK(cl.set_contact_law(-1, felt) == pm::Status::invalid_argument);
+  CHECK(cl.set_contact_law(0, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, -0.1)) ==
+        bdsm::Status::invalid_argument);
+  CHECK(cl.set_contact_law(0, bdsm::ContactLaw::from_reference(130.0, 1e-3, 0.8, 0.1)) ==
+        bdsm::Status::invalid_argument);
+  CHECK(cl.set_contact_law(1, felt) == bdsm::Status::invalid_argument);
+  CHECK(cl.set_contact_law(-1, felt) == bdsm::Status::invalid_argument);
   CHECK(cl.contact_law(0).k == felt.k);
   CHECK(cl.contact_law(0).c == felt.c);
-  const pm::ContactLaw harder = pm::ContactLaw::from_reference(400.0, 1e-3, 2.6, 0.1);
-  CHECK(cl.set_contact_law(0, harder) == pm::Status::ok);
+  const bdsm::ContactLaw harder = bdsm::ContactLaw::from_reference(400.0, 1e-3, 2.6, 0.1);
+  CHECK(cl.set_contact_law(0, harder) == bdsm::Status::ok);
   CHECK(cl.contact_law(0).k == harder.k);
   cl.set_contact_compression(3, 5.0);  // a bad index is ignored
   CHECK(cl.contact_state(0).compression == -1.0);
@@ -1929,7 +1931,7 @@ TEST_CASE("control-rate setters validate like add_spring_damper and add_contact"
 // contact-freeze D0: the freeze LCP of review fuzz scene 481 (8 contacts: opposed, duplicate and
 // scaled rows, so M is singular up to the regularization 1e-12). Murty's least-index method
 // 2-cycled in floating point: on the basis {0 1 3 5 7}, where z_3 = -z_7 = 1.06e10, the
-// rounding left w_2 = -9.1e-9 (arm64, where pm::fmadd fuses), which flipped 2 in; the re-solve gave
+// rounding left w_2 = -9.1e-9 (arm64, where bdsm::fmadd fuses), which flipped 2 in; the re-solve gave
 // z_2 = -0.65, which flipped it out; the cap of 2^C pivots ended it (48 us here; 150 ms with 12
 // open contacts added).
 // Complementarity is now judged no finer than the regularization changes the basic equations
@@ -2025,8 +2027,8 @@ TEST_CASE(
     int m = 0;
     const int budget = 2 * n * n + 8;
     const auto t0 = std::chrono::steady_clock::now();
-    const int pivots = pm::lcp_least_index(n, M.data(), reg.data(), q.data(), kTol, budget, z.data(),
-                                           basic.data(), idx.data(), m, L.data(), r.data());
+    const int pivots = bdsm::lcp_least_index(n, M.data(), reg.data(), q.data(), kTol, budget, z.data(),
+                                             basic.data(), idx.data(), m, L.data(), r.data());
     const double us =
         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
     INFO("n " << n << ": " << pivots << " pivots");
@@ -2052,29 +2054,29 @@ TEST_CASE(
                                                      << " us");
   }
   // Without the regularization's scale the method cycles on index 2 where rounding makes it
-  // (arm64, where pm::fmadd fuses: w_2 = -9.1e-9): the repeated basis stops it at its 7th
+  // (arm64, where bdsm::fmadd fuses: w_2 = -9.1e-9): the repeated basis stops it at its 7th
   // pivot (-2) instead of the budget (-1, after 2^20 pivots here). Rounded without FMA (x86-64
   // without FMA, MSVC), w_2 = +1.67e-8, and the same problem does not cycle and solves in 6
   // pivots. Either way it never runs to the budget.
   std::vector<double> z(k8), L(k8 * k8), r(k8);
   std::vector<int> basic(k8), idx(k8);
   int m = 0;
-  const int unregularized = pm::lcp_least_index(k8, M8, nullptr, q8, kTol, 1 << 20, z.data(), basic.data(),
-                                                idx.data(), m, L.data(), r.data());
+  const int unregularized = bdsm::lcp_least_index(k8, M8, nullptr, q8, kTol, 1 << 20, z.data(), basic.data(),
+                                                  idx.data(), m, L.data(), r.data());
   INFO("without the regularization's scale: " << unregularized);
   CHECK((unregularized == -2 || (unregularized >= 0 && unregularized <= 8)));
   // A budget below the pivots it needs ends it with -1.
   const std::vector<double> reg8(k8, kReg);
-  CHECK(pm::lcp_least_index(k8, M8, reg8.data(), q8, kTol, 2, z.data(), basic.data(), idx.data(), m, L.data(),
-                            r.data()) == -1);
+  CHECK(bdsm::lcp_least_index(k8, M8, reg8.data(), q8, kTol, 2, z.data(), basic.data(), idx.data(), m,
+                              L.data(), r.data()) == -1);
   // The repeated-basis stop on a cycle that no rounding decides (skeptic-pr-1): n = 1, M = [1],
   // q = [0.25] and a tolerance of -2 flip index 0 in (w = 0.25 < 0.5) and out again (z = -0.25 <
   // 1), all in exact arithmetic. The stop returns -2 at once on every build; without it the
   // method cycles to the budget (-1).
   const double m1[1] = {1.0};
   const double q1[1] = {0.25};
-  CHECK(pm::lcp_least_index(1, m1, nullptr, q1, -2.0, 1 << 20, z.data(), basic.data(), idx.data(), m,
-                            L.data(), r.data()) == -2);
+  CHECK(bdsm::lcp_least_index(1, m1, nullptr, q1, -2.0, 1 << 20, z.data(), basic.data(), idx.data(), m,
+                              L.data(), r.data()) == -2);
 }
 
 // lcp_least_index on random LCPs with a symmetric positive definite M (n of 1 to 6, condition
@@ -2112,8 +2114,8 @@ TEST_CASE("freeze LCP: random small problems match the enumeration of every basi
             L[a * mb + b] = M[static_cast<std::size_t>(ix[a]) * nu + static_cast<std::size_t>(ix[b])];
           rr[a] = -q[static_cast<std::size_t>(ix[a])];
         }
-        if (!pm::la::cholesky_factor(L.data(), static_cast<int>(mb))) continue;
-        pm::la::cholesky_solve(L.data(), static_cast<int>(mb), rr.data());
+        if (!bdsm::la::cholesky_factor(L.data(), static_cast<int>(mb))) continue;
+        bdsm::la::cholesky_solve(L.data(), static_cast<int>(mb), rr.data());
         for (std::size_t a = 0; a < mb; ++a) zb[static_cast<std::size_t>(ix[a])] = rr[a];
       }
       bool ok = true;
@@ -2128,8 +2130,8 @@ TEST_CASE("freeze LCP: random small problems match the enumeration of every basi
     std::vector<double> z(nu), Ls(nu * nu), r(nu);
     std::vector<int> basic(nu), idx(nu);
     int m = 0;
-    const int pivots = pm::lcp_least_index(n, M.data(), reg.data(), q.data(), 1e-12, 2 * n * n + 8, z.data(),
-                                           basic.data(), idx.data(), m, Ls.data(), r.data());
+    const int pivots = bdsm::lcp_least_index(n, M.data(), reg.data(), q.data(), 1e-12, 2 * n * n + 8,
+                                             z.data(), basic.data(), idx.data(), m, Ls.data(), r.data());
     if (pivots < 0) {
       ++failures;
       continue;
@@ -2152,14 +2154,14 @@ TEST_CASE("freeze LCP: random small problems match the enumeration of every basi
 // with SIGSEGV. A never-initialized cluster had the default capacity and no storage at all.
 TEST_CASE("a failed Cluster::init leaves the cluster uninitialized", "[cluster]") {
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs);
-  pm::ModeCoeffs mc;
-  REQUIRE(pm::design_rigid_body(0.01, fs, mc) == pm::Status::ok);
+  bdsmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs);
+  bdsm::ModeCoeffs mc;
+  REQUIRE(bdsm::design_rigid_body(0.01, fs, mc) == bdsm::Status::ok);
   for (auto* bk : {&a.bank, &b.bank}) {
     bk->set_mode(0, mc);
     bk->set_weight(0, 0, 1.0);
   }
-  using Cl = pm::Cluster<double>;
+  using Cl = bdsm::Cluster<double>;
   const Cl::Capacity cap{
       .banks = 2, .strings = 1, .ports = 2, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 1};
   // Every topology call refuses, prepare() is not_ready, step() does nothing.
@@ -2167,11 +2169,11 @@ TEST_CASE("a failed Cluster::init leaves the cluster uninitialized", "[cluster]"
     CHECK_FALSE(cl.initialized());
     CHECK(cl.add_bank(&a.bank) == -1);
     CHECK(cl.bank_port(0, 0) == -1);
-    const pm::Term row[2] = {{0, 1.0}, {1, -1.0}};
+    const bdsm::Term row[2] = {{0, 1.0}, {1, -1.0}};
     CHECK(cl.add_rigid(row) == -1);
     CHECK(cl.add_spring_damper(row, 1e3, 1.0) == -1);
-    CHECK(cl.add_contact(row, pm::ContactLaw::from_reference(100.0, 1e-3, 2.0, 0.0)) == -1);
-    CHECK(cl.prepare() == pm::Status::not_ready);
+    CHECK(cl.add_contact(row, bdsm::ContactLaw::from_reference(100.0, 1e-3, 2.0, 0.0)) == -1);
+    CHECK(cl.prepare() == bdsm::Status::not_ready);
     CHECK_FALSE(cl.prepared());
     cl.step<true>();
     CHECK(cl.contacts() == 0);
@@ -2180,38 +2182,38 @@ TEST_CASE("a failed Cluster::init leaves the cluster uninitialized", "[cluster]"
   };
   for (const int short_lines : {1, 4, 30}) {
     INFO(short_lines << " cache lines short");
-    pm::HeapArena arena(Cl::required_bytes(cap) - static_cast<std::size_t>(short_lines) * pm::kCacheLine);
+    bdsm::HeapArena arena(Cl::required_bytes(cap) - static_cast<std::size_t>(short_lines) * bdsm::kCacheLine);
     Cl cl;
-    REQUIRE(cl.init(arena, cap, fs) == pm::Status::out_of_memory);
+    REQUIRE(cl.init(arena, cap, fs) == bdsm::Status::out_of_memory);
     refuses(cl);
   }
   // A failed re-init of a working, prepared cluster drops its components and preparation.
-  pm::HeapArena full(Cl::required_bytes(cap));
+  bdsm::HeapArena full(Cl::required_bytes(cap));
   Cl cl;
-  REQUIRE(cl.init(full, cap, fs) == pm::Status::ok);
+  REQUIRE(cl.init(full, cap, fs) == bdsm::Status::ok);
   CHECK(cl.initialized());
   REQUIRE(cl.add_bank(&a.bank) == 0);
   REQUIRE(cl.add_bank(&b.bank) == 1);
-  const pm::Term tie[2] = {{cl.bank_port(0, 0), 1.0}, {cl.bank_port(1, 0), -1.0}};
+  const bdsm::Term tie[2] = {{cl.bank_port(0, 0), 1.0}, {cl.bank_port(1, 0), -1.0}};
   REQUIRE(cl.add_rigid(tie) == 0);
-  REQUIRE(cl.prepare() == pm::Status::ok);
-  pm::HeapArena tiny(pm::kCacheLine);
-  REQUIRE(cl.init(tiny, cap, fs) == pm::Status::out_of_memory);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
+  bdsm::HeapArena tiny(bdsm::kCacheLine);
+  REQUIRE(cl.init(tiny, cap, fs) == bdsm::Status::out_of_memory);
   refuses(cl);
   // Bad arguments are refused before the arena is touched.
-  pm::HeapArena spare(Cl::required_bytes(cap));
-  CHECK(cl.init(spare, cap, 0.0) == pm::Status::invalid_argument);
-  CHECK(cl.init(spare, cap, std::numeric_limits<double>::infinity()) == pm::Status::invalid_argument);
+  bdsm::HeapArena spare(Cl::required_bytes(cap));
+  CHECK(cl.init(spare, cap, 0.0) == bdsm::Status::invalid_argument);
+  CHECK(cl.init(spare, cap, std::numeric_limits<double>::infinity()) == bdsm::Status::invalid_argument);
   Cl::Capacity negative = cap;
   negative.contacts = -1;
-  CHECK(cl.init(spare, negative, fs) == pm::Status::invalid_argument);
+  CHECK(cl.init(spare, negative, fs) == bdsm::Status::invalid_argument);
   CHECK(spare.used() == 0);
   refuses(cl);
   // A cluster that was never initialized has zero capacity.
   Cl fresh;
   refuses(fresh);
   // The same arena then initializes it.
-  CHECK(fresh.init(spare, cap, fs) == pm::Status::ok);
+  CHECK(fresh.init(spare, cap, fs) == bdsm::Status::ok);
   CHECK(fresh.initialized());
   CHECK(fresh.add_bank(&a.bank) == 0);
 }
@@ -2223,11 +2225,11 @@ TEST_CASE("T3 energy balance with contacts on the M2 key", "[contact][T3]") {
   for (int note : {21, 60, 96}) {
     for (int unison : {1, 3}) {
       for (double vel : {10.0, 64.0, 127.0}) {
-        pm::StringKeySpec spec = pm::default_piano_key(note, fs);
+        bdsm::StringKeySpec spec = bdsm::default_piano_key(note, fs);
         spec.unison = unison;
-        auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
-        auto key = std::make_unique<pm::StringKey<double>>();
-        REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+        auto arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<double>::required_bytes(spec));
+        auto key = std::make_unique<bdsm::StringKey<double>>();
+        REQUIRE(key->init(*arena, spec) == bdsm::Status::ok);
         key->strike_velocity(vel);
         key->process<true>(nullptr, static_cast<int>(0.15 * fs));
         INFO("note " << note << " unison " << unison << " velocity " << vel);
@@ -2257,11 +2259,11 @@ TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just af
   };
   for (const Restrike rs :
        {Restrike{60, -127.0, -127.0, 22}, Restrike{89, -127.0, -64.0, 22}, Restrike{87, 10.0, 10.0, 66}}) {
-    pm::StringKeySpec spec = pm::default_piano_key(rs.note, fs);
+    bdsm::StringKeySpec spec = bdsm::default_piano_key(rs.note, fs);
     spec.unison = 1;
-    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
-    auto key = std::make_unique<pm::StringKey<double>>();
-    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    auto arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<bdsm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == bdsm::Status::ok);
     auto speed = [&](double v) { return v > 0.0 ? v : spec.hammer.speed_for_velocity(-v); };
     REQUIRE(key->strike(speed(rs.first)));
     key->process<true>(nullptr, rs.gap_samples);
@@ -2283,7 +2285,7 @@ TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just af
 // (93.1 N applied where the root was 32.6 N, balance 0.16), note 89 with strikes 15 samples
 // apart 7, and single 50 and 100 m/s throws one each. Now a moved contact starts cold and a
 // missed solve continues from its bracket. Unison 3 retries the same way when a scalar solve of
-// the warm-start gate misses (note 73; note 96 at 11.025 kHz, a rate pmcore takes: 7 failed steps
+// the warm-start gate misses (note 73; note 96 at 11.025 kHz, a rate bdsmcore takes: 7 failed steps
 // without) or one of its contacts is live alone in the joint solve (note 60 at 11.025 kHz: 1).
 // Bursts of 3-5 strikes all within 1 ms (gaps of 4-7 samples at 22.05 kHz; 88 notes, unison 1-3,
 // three MIDI patterns and 50 m/s): 467 of 10 560 runs failed at ee3eba7 (note 82, three 50 m/s
@@ -2303,11 +2305,11 @@ TEST_CASE("T3 restrike: three or more strikes within 1 ms, and fast throws", "[c
                          Throws{22050.0, 73, 3, 10, 110, 50.0}, Throws{11025.0, 96, 3, 10, 55, 100.0},
                          Throws{11025.0, 60, 3, 10, 77, 90.0}, Throws{22050.0, 82, 1, 3, 7, 50.0},
                          Throws{22050.0, 100, 1, 5, 5, 6.0}}) {
-    pm::StringKeySpec spec = pm::default_piano_key(t.note, t.fs);
+    bdsm::StringKeySpec spec = bdsm::default_piano_key(t.note, t.fs);
     spec.unison = t.unison;
-    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
-    auto key = std::make_unique<pm::StringKey<double>>();
-    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    auto arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<bdsm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == bdsm::Status::ok);
     for (int i = 0; i < t.strikes; ++i) {
       REQUIRE(key->strike(t.speed > 0.0 ? t.speed : spec.hammer.speed_for_velocity(kVelocities[i % 5])));
       key->process<true>(nullptr, t.every);
@@ -2330,12 +2332,12 @@ TEST_CASE("T3 on the treble with damped felt", "[contact][T3]") {
     for (const double lambda : {0.1, 0.5, 1.0}) {
       for (int note = 88; note <= 108; ++note) {
         for (const double vel : {64.0, 100.0, 127.0}) {
-          pm::StringKeySpec spec = pm::default_piano_key(note, fs);
+          bdsm::StringKeySpec spec = bdsm::default_piano_key(note, fs);
           spec.unison = unison;
           spec.hammer.felt_lambda_s_m = lambda;
-          auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
-          auto key = std::make_unique<pm::StringKey<double>>();
-          REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+          auto arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<double>::required_bytes(spec));
+          auto key = std::make_unique<bdsm::StringKey<double>>();
+          REQUIRE(key->init(*arena, spec) == bdsm::Status::ok);
           key->strike_velocity(vel);
           key->process<true>(nullptr, static_cast<int>(0.03 * fs));
           INFO("note " << note << " unison " << unison << " velocity " << vel << " lambda " << lambda);
@@ -2369,15 +2371,15 @@ TEST_CASE("T3 at the speed cap on damped felt: the joint step from the damping c
   for (const Throw& t : {Throw{11025.0, 90, 1.0, {}}, Throw{16000.0, 100, 1.0, {}},
                          Throw{22050.0, 105, 1.0, {}}, Throw{11025.0, 90, 0.95354607853156037, {0, 24, 56}},
                          Throw{16000.0, 88, 0.85019411510821141, {0, 38, 47}}}) {
-    pm::StringKeySpec spec = pm::default_piano_key(t.note, t.fs);
+    bdsm::StringKeySpec spec = bdsm::default_piano_key(t.note, t.fs);
     spec.unison = 3;
     spec.hammer.felt_lambda_s_m = t.lambda_s_m;
     spec.hammer.v_min_mps = 0.5;
-    spec.hammer.v_max_mps = pm::HammerSpec::kMaxSpeedMps;
-    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
-    auto key = std::make_unique<pm::StringKey<double>>();
-    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
-    if (t.restrikes.empty()) REQUIRE(key->strike(pm::HammerSpec::kMaxSpeedMps));
+    spec.hammer.v_max_mps = bdsm::HammerSpec::kMaxSpeedMps;
+    auto arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<bdsm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == bdsm::Status::ok);
+    if (t.restrikes.empty()) REQUIRE(key->strike(bdsm::HammerSpec::kMaxSpeedMps));
     int done = 0;
     for (const int at : t.restrikes) {
       key->process<true>(nullptr, at - done);
@@ -2458,17 +2460,17 @@ TEST_CASE("T3 on hammer specs at the edge of the envelope (third verification)",
        661},
   };
   for (const Spec& s : specs) {
-    pm::StringKeySpec spec = pm::default_piano_key(s.note, s.fs);
+    bdsm::StringKeySpec spec = bdsm::default_piano_key(s.note, s.fs);
     spec.unison = s.unison;
     if (s.mass_kg > 0.0) spec.hammer.mass_kg = s.mass_kg;
     if (s.felt_force_1mm_n > 0.0) spec.hammer.felt_force_1mm_n = s.felt_force_1mm_n;
     if (s.felt_alpha > 0.0) spec.hammer.felt_alpha = s.felt_alpha;
     spec.hammer.felt_lambda_s_m = s.lambda_s_m;
     spec.hammer.v_min_mps = s.v_min_mps;
-    spec.hammer.v_max_mps = pm::HammerSpec::kMaxSpeedMps;
-    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
-    auto key = std::make_unique<pm::StringKey<double>>();
-    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    spec.hammer.v_max_mps = bdsm::HammerSpec::kMaxSpeedMps;
+    auto arena = std::make_unique<bdsm::HeapArena>(bdsm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<bdsm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == bdsm::Status::ok);
     int done = 0;
     for (const Strike& st : s.strikes) {
       key->process<true>(nullptr, st.at - done);

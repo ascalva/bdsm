@@ -35,8 +35,8 @@
 //                     the last is caught: 64 samples there too
 //   BM_CaseIdle       64 samples                                  the case asleep: zeros written to the mics
 //
-// T is the audio path's number type, pm::sample_t: double, or float in a build with PM_FLOAT=1. None of the
-// entries has an argument.
+// T is the audio path's number type, bdsm::sample_t: double, or float in a build with BDSM_FLOAT=1. None of
+// the entries has an argument.
 //
 //   counter             what it says
 //   core_share_48k      the share of one core that this work needs at 48 kHz: an iteration's CPU time over
@@ -52,11 +52,11 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/case_noise.hpp"
-#include "pm/config.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/case_noise.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 namespace {
 
@@ -73,9 +73,9 @@ benchmark::Counter core_share(const benchmark::State& state, double samples_per_
 /// almost two minutes of the case, long after its strike has died away, so with that hold it would time a
 /// sleeping case. The longest hold there is, an hour of the case's own time, keeps it awake for at least
 /// 172.8 million samples: 2.7 million iterations of BM_CaseBank.
-pm::CaseNoiseSpec awake_spec() {
-  pm::CaseNoiseSpec spec;
-  spec.sleep_hold_s = pm::ModalBank<double>::kMaxHoldS;
+bdsm::CaseNoiseSpec awake_spec() {
+  bdsm::CaseNoiseSpec spec;
+  spec.sleep_hold_s = bdsm::ModalBank<double>::kMaxHoldS;
   return spec;
 }
 
@@ -88,11 +88,11 @@ pm::CaseNoiseSpec awake_spec() {
 /// 1.3 s), but the passes do the same work at every level.
 template <class T>
 void BM_CaseBank(benchmark::State& state) {
-  pm::DenormalGuard guard;  // subnormal numbers flushed to zero, as on the audio thread
-  const pm::CaseNoiseSpec spec = awake_spec();
-  pm::HeapArena arena(pm::CaseNoise<T>::required_bytes(spec));
-  pm::CaseNoise<T> cn;
-  if (cn.init(arena, spec) != pm::Status::ok) {
+  bdsm::DenormalGuard guard;  // subnormal numbers flushed to zero, as on the audio thread
+  const bdsm::CaseNoiseSpec spec = awake_spec();
+  bdsm::HeapArena arena(bdsm::CaseNoise<T>::required_bytes(spec));
+  bdsm::CaseNoise<T> cn;
+  if (cn.init(arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("CaseNoise::init failed");
     return;
   }
@@ -113,7 +113,7 @@ void BM_CaseBank(benchmark::State& state) {
   state.counters["ports"] = static_cast<double>(cn.bank().ports());
   state.counters["core_share_48k"] = core_share(state, 64.0, 48000.0);
 }
-BENCHMARK(BM_CaseBank<pm::sample_t>);
+BENCHMARK(BM_CaseBank<bdsm::sample_t>);
 
 // -- Impacts ------------------------------------------------------------------------------------------------
 
@@ -123,11 +123,11 @@ BENCHMARK(BM_CaseBank<pm::sample_t>);
 /// events, the flight, the contacts with their solves, the catch, and the bank and the mics under them.
 template <class T>
 void run_impacts(benchmark::State& state, int keys) {
-  pm::DenormalGuard guard;
-  const pm::CaseNoiseSpec spec = awake_spec();
-  pm::HeapArena arena(pm::CaseNoise<T>::required_bytes(spec));
-  pm::CaseNoise<T> cn;
-  if (cn.init(arena, spec) != pm::Status::ok) {
+  bdsm::DenormalGuard guard;
+  const bdsm::CaseNoiseSpec spec = awake_spec();
+  bdsm::HeapArena arena(bdsm::CaseNoise<T>::required_bytes(spec));
+  bdsm::CaseNoise<T> cn;
+  if (cn.init(arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("CaseNoise::init failed");
     return;
   }
@@ -160,7 +160,7 @@ template <class T>
 void BM_CaseImpact(benchmark::State& state) {
   run_impacts<T>(state, 1);
 }
-BENCHMARK(BM_CaseImpact<pm::sample_t>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_CaseImpact<bdsm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 /// Ten keys (MIDI 48 to 75) landing at the same sample, until the last is caught. Their contacts push the
 /// same body, so every sample in which two or more touch solves their forces together: that joint solve is
@@ -169,7 +169,7 @@ template <class T>
 void BM_CaseChord(benchmark::State& state) {
   run_impacts<T>(state, 10);
 }
-BENCHMARK(BM_CaseChord<pm::sample_t>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_CaseChord<bdsm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 // -- The case asleep ----------------------------------------------------------------------------------------
 
@@ -177,11 +177,11 @@ BENCHMARK(BM_CaseChord<pm::sample_t>)->Unit(benchmark::kMicrosecond);
 /// zeros into both mics and moves its clock. Not timed: the fresh case's way into sleep. Unlike the entries
 /// above, this one has the default hold of 0.05 s, since it needs the case to fall asleep.
 void BM_CaseIdle(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  const pm::CaseNoiseSpec spec;
-  pm::HeapArena arena(pm::CaseNoise<pm::sample_t>::required_bytes(spec));
-  pm::CaseNoise<pm::sample_t> cn;
-  if (cn.init(arena, spec) != pm::Status::ok) {
+  bdsm::DenormalGuard guard;
+  const bdsm::CaseNoiseSpec spec;
+  bdsm::HeapArena arena(bdsm::CaseNoise<bdsm::sample_t>::required_bytes(spec));
+  bdsm::CaseNoise<bdsm::sample_t> cn;
+  if (cn.init(arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("CaseNoise::init failed");
     return;
   }

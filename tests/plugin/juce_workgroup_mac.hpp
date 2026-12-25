@@ -8,10 +8,10 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
-namespace pm::plugin::test {
+namespace bdsm::plugin::test {
 
 /// `workgroup`, an os_workgroup_t or os_workgroup_interval_t, in the form in which JUCE hands a plug-in the
 /// host's: with a reference of its own.
 [[nodiscard]] juce::AudioWorkgroup juce_workgroup(void* workgroup);
 
-}  // namespace pm::plugin::test
+}  // namespace bdsm::plugin::test

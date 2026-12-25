@@ -1,11 +1,12 @@
 // -- Tests / Engine: the parameter table, the facade through a probe instrument, and the stub piano --------
-// OBJECT:    the tests of pm/engine on one thread: the parameter tables and the pinned PM Piano table (spec
+// OBJECT:    the tests of bdsm/engine on one thread: the parameter tables and the pinned BDSM Piano table
+// (spec
 //            map B26); the facade, through an instrument that writes down every hook call (Probe): event
 //            timing (B24), parameters by index and ID, MIDI intake, the sidechain and output buffers (B28),
 //            the safety limiter on both outputs (I8), and the block's threads, on an executor that writes
-//            down every call (RecordingExecutor); and the stub engine behind PM Piano, whose output does not
-//            depend on how a host splits the stream into blocks (B24), with the limiter idle or engaged, nor
-//            on being rendered as a job.
+//            down every call (RecordingExecutor); and the stub engine behind BDSM Piano, whose output does
+//            not depend on how a host splits the stream into blocks (B24), with the limiter idle or engaged,
+//            nor on being rendered as a job.
 // INVARIANT: no case here starts a thread; the executors run a job on the calling thread alone.
 // ENFORCED:  test (these cases), in every configuration's ctest, under the sanitizers too.
 // SEE:       engine_fixture.hpp (the scores, and rendering them); test_engine_jobs.cpp (the same jobs on the
@@ -28,28 +29,28 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
-#include "pm/config.hpp"
-#include "pm/engine/engine.hpp"
-#include "pm/engine/params.hpp"
-#include "pm/engine/piano_params.hpp"
-#include "pm/engine/stub_piano.hpp"
-#include "pm/output/safety_limiter.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/engine.hpp"
+#include "bdsm/engine/params.hpp"
+#include "bdsm/engine/piano_params.hpp"
+#include "bdsm/engine/stub_piano.hpp"
+#include "bdsm/output/safety_limiter.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "engine_fixture.hpp"
 
 namespace {
 
-using pm::engine::ParamKind;
-using pm::engine::ParamSpec;
-namespace pp = pm::engine::piano::param;
+using bdsm::engine::ParamKind;
+using bdsm::engine::ParamSpec;
+namespace pp = bdsm::engine::piano::param;
 
 }  // namespace
 
 TEST_CASE("valid_table catches tables that would break host automation", "[engine][B26]") {
-  using pm::engine::valid_table;
+  using bdsm::engine::valid_table;
   static constexpr std::array<std::string_view, 2> two{"A", "B"};
   constexpr ParamSpec ok{.id = "level_db", .name = "Level", .min = -10.0F, .max = 10.0F};
   STATIC_REQUIRE(valid_table(std::array{ok}));
@@ -77,7 +78,7 @@ TEST_CASE("valid_table catches tables that would break host automation", "[engin
   CHECK_FALSE(with({.id = "mode", .name = "Mode", .kind = ParamKind::choice, .max = 2.0F, .choices = two}));
   CHECK_FALSE(with({.id = "mode", .name = "Mode", .kind = ParamKind::choice}));
   // At most kMaxHostParams exposed, kMaxParams in all.
-  static std::array<std::array<char, 8>, pm::engine::kMaxParams + 1> ids{};
+  static std::array<std::array<char, 8>, bdsm::engine::kMaxParams + 1> ids{};
   std::vector<ParamSpec> many;
   for (std::size_t i = 0; i < ids.size(); ++i) {
     ids[i] = {'p', static_cast<char>('a' + i / 26 % 26), static_cast<char>('a' + i % 26), '\0'};
@@ -88,13 +89,13 @@ TEST_CASE("valid_table catches tables that would break host automation", "[engin
     for (std::size_t i = exposed; i < n; ++i) t[i].version = 0;
     return valid_table(t);
   };
-  CHECK(exposed_first(pm::engine::kMaxHostParams, pm::engine::kMaxHostParams));
-  CHECK_FALSE(exposed_first(pm::engine::kMaxHostParams + 1, pm::engine::kMaxHostParams + 1));
-  CHECK(exposed_first(pm::engine::kMaxParams, pm::engine::kMaxHostParams));
-  CHECK_FALSE(exposed_first(pm::engine::kMaxParams + 1, pm::engine::kMaxHostParams));
+  CHECK(exposed_first(bdsm::engine::kMaxHostParams, bdsm::engine::kMaxHostParams));
+  CHECK_FALSE(exposed_first(bdsm::engine::kMaxHostParams + 1, bdsm::engine::kMaxHostParams + 1));
+  CHECK(exposed_first(bdsm::engine::kMaxParams, bdsm::engine::kMaxHostParams));
+  CHECK_FALSE(exposed_first(bdsm::engine::kMaxParams + 1, bdsm::engine::kMaxHostParams));
 }
 
-TEST_CASE("B26 the PM Piano parameter table is pinned", "[engine][B26]") {
+TEST_CASE("B26 the BDSM Piano parameter table is pinned", "[engine][B26]") {
   // Host automation and saved projects refer to these IDs and store normalized values, which
   // kind, range, skew and step define. Renaming, reordering or re-ranging an exposed entry
   // breaks users' projects: change this list only by appending (params.hpp).
@@ -132,7 +133,7 @@ TEST_CASE("B26 the PM Piano parameter table is pinned", "[engine][B26]") {
       {pp::board_material, "board_material", 0, K::continuous, 0, 0, 0, 0, 0},
       {pp::segment_resistance_kg_s, "segment_resistance_kg_s", 0, K::continuous, 0, 0, 0, 0, 0},
   }};
-  const auto& table = pm::engine::piano::kParams;
+  const auto& table = bdsm::engine::piano::kParams;
   REQUIRE(table.size() == exposed.size() + reserved.size());
   REQUIRE(static_cast<std::size_t>(pp::count) == table.size());
   for (std::size_t i = 0; i < exposed.size(); ++i) {
@@ -148,10 +149,10 @@ TEST_CASE("B26 the PM Piano parameter table is pinned", "[engine][B26]") {
     CHECK(p.def == want.def);
     CHECK(p.step == want.step);
     CHECK(p.skew_centre == want.skew_centre);
-    CHECK(pm::engine::exposed(p));
-    CHECK(pm::engine::sanitize(p, p.def) == p.def);
-    CHECK(pm::engine::sanitize(p, p.min) == p.min);
-    CHECK(pm::engine::sanitize(p, p.max) == p.max);
+    CHECK(bdsm::engine::exposed(p));
+    CHECK(bdsm::engine::sanitize(p, p.def) == p.def);
+    CHECK(bdsm::engine::sanitize(p, p.min) == p.min);
+    CHECK(bdsm::engine::sanitize(p, p.max) == p.max);
   }
   for (std::size_t i = 0; i < reserved.size(); ++i) {
     const Pin& want = reserved[i];
@@ -160,20 +161,20 @@ TEST_CASE("B26 the PM Piano parameter table is pinned", "[engine][B26]") {
     CHECK(want.index == static_cast<int>(exposed.size() + i));
     CHECK(p.id == want.id);
     CHECK(p.version == 0);
-    CHECK_FALSE(pm::engine::exposed(p));
-    CHECK(pm::engine::sanitize(p, p.def) == p.def);
+    CHECK_FALSE(bdsm::engine::exposed(p));
+    CHECK(bdsm::engine::sanitize(p, p.def) == p.def);
   }
-  CHECK(pm::engine::piano::kTableVersion == 1);
+  CHECK(bdsm::engine::piano::kTableVersion == 1);
   REQUIRE(table[pp::sostenuto_mode].choices.size() == 2);
   CHECK(table[pp::sostenuto_mode].choices[0] == "Mechanical");
   CHECK(table[pp::sostenuto_mode].choices[1] == "Keys down only");
-  STATIC_REQUIRE(pm::engine::valid_table(pm::engine::piano::kParams));
+  STATIC_REQUIRE(bdsm::engine::valid_table(bdsm::engine::piano::kParams));
 }
 
 TEST_CASE("sanitize clamps, rounds toggles and choices, takes NaN to the default and does not snap",
           "[engine][B26]") {
-  using pm::engine::sanitize;
-  const auto& table = pm::engine::piano::kParams;
+  using bdsm::engine::sanitize;
+  const auto& table = bdsm::engine::piano::kParams;
   constexpr float inf = std::numeric_limits<float>::infinity();
   constexpr float nan = std::numeric_limits<float>::quiet_NaN();
   const ParamSpec& gain = table[pp::output_gain_db];
@@ -202,31 +203,31 @@ TEST_CASE("sanitize clamps, rounds toggles and choices, takes NaN to the default
 
 namespace {
 
-using pm::engine::Engine;
-using pm::engine::MidiMessage;
+using bdsm::engine::Engine;
+using bdsm::engine::MidiMessage;
 
 // Events at absolute samples, and a driver that splits a stream into blocks as a host does.
-using pmtest::engine::cc;
-using pmtest::engine::first_difference;
-using pmtest::engine::kFs;
-using pmtest::engine::msg;
-using pmtest::engine::note_off;
-using pmtest::engine::note_on;
-using pmtest::engine::push_block;
-using pmtest::engine::score;
-using pmtest::engine::set;
-using pmtest::engine::short_msg;
-using pmtest::engine::Stereo;
-using pmtest::engine::Timed;
+using bdsmtest::engine::cc;
+using bdsmtest::engine::first_difference;
+using bdsmtest::engine::kFs;
+using bdsmtest::engine::msg;
+using bdsmtest::engine::note_off;
+using bdsmtest::engine::note_on;
+using bdsmtest::engine::push_block;
+using bdsmtest::engine::score;
+using bdsmtest::engine::set;
+using bdsmtest::engine::short_msg;
+using bdsmtest::engine::Stereo;
+using bdsmtest::engine::Timed;
 
-constexpr int kPeriod = pm::kControlPeriod;
+constexpr int kPeriod = bdsm::kControlPeriod;
 
 bool all_zero(const float* x, std::size_t n) {
   return std::all_of(x, x + n, [](float v) { return v == 0.0F; });
 }
 
 /// An instrument that records every hook call with sample_time() into fixed storage (the
-/// hooks run inside PM_NONBLOCKING code) and passes the sidechain through to the outputs.
+/// hooks run inside BDSM_NONBLOCKING code) and passes the sidechain through to the outputs.
 class Probe final : public Engine {
  public:
   /// What was called: a hook of the instrument's; the question how many participants it needs (ask); or, from
@@ -243,7 +244,7 @@ class Probe final : public Engine {
       {.id = "alpha", .name = "Alpha"},
       {.id = "beta_db", .name = "Beta", .unit = "dB", .min = -10.0F, .max = 10.0F},
   }};
-  static_assert(pm::engine::valid_table(kTable));
+  static_assert(bdsm::engine::valid_table(kTable));
   static constexpr std::size_t kCapacity = 1U << 15U;
 
   Probe() noexcept : Engine(kTable) {}
@@ -254,7 +255,7 @@ class Probe final : public Engine {
   [[nodiscard]] bool overflowed() const noexcept { return lost_ > 0; }
   void clear() noexcept { count_ = 0; }
   /// One more call in the log (a hook's, or the executor's).
-  void add(const Call& c) noexcept PM_NONBLOCKING {
+  void add(const Call& c) noexcept BDSM_NONBLOCKING {
     if (count_ < kCapacity) {
       calls_[count_++] = c;
     } else {
@@ -264,35 +265,35 @@ class Probe final : public Engine {
 
   bool fail_prepare = false;
   int prepares = 0;
-  int replayed = 0;                    ///< on_param() calls since the last on_prepare() began
-  bool jobs = false;                   ///< has_jobs()'s answer
-  int needs = 0;                       ///< on_block_participants()'s answer
-  int seen = 0;                        ///< block_participants() in the last render()
-  pm::rt::Executor* handed = nullptr;  ///< executor() in the last on_prepare()
+  int replayed = 0;                      ///< on_param() calls since the last on_prepare() began
+  bool jobs = false;                     ///< has_jobs()'s answer
+  int needs = 0;                         ///< on_block_participants()'s answer
+  int seen = 0;                          ///< block_participants() in the last render()
+  bdsm::rt::Executor* handed = nullptr;  ///< executor() in the last on_prepare()
 
  private:
-  pm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override {
+  bdsm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override {
     ++prepares;
     replayed = 0;
     handed = executor();
-    return fail_prepare ? pm::Status::invalid_argument : pm::Status::ok;
+    return fail_prepare ? bdsm::Status::invalid_argument : bdsm::Status::ok;
   }
-  [[nodiscard]] bool has_jobs() const noexcept PM_NONBLOCKING override { return jobs; }
-  [[nodiscard]] int on_block_participants(int cap) noexcept PM_NONBLOCKING override {
+  [[nodiscard]] bool has_jobs() const noexcept BDSM_NONBLOCKING override { return jobs; }
+  [[nodiscard]] int on_block_participants(int cap) noexcept BDSM_NONBLOCKING override {
     add({Kind::ask, sample_time(), cap, 0.0F});
     return needs;
   }
-  void on_reset() noexcept PM_NONBLOCKING override { add({Kind::reset, sample_time(), 0, 0.0F}); }
-  void on_midi(const MidiMessage& m) noexcept PM_NONBLOCKING override {
+  void on_reset() noexcept BDSM_NONBLOCKING override { add({Kind::reset, sample_time(), 0, 0.0F}); }
+  void on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING override {
     add({Kind::midi, sample_time(), m.size > 1 ? m.bytes[1] : -1, 0.0F});
   }
-  void on_param(int index, float value) noexcept PM_NONBLOCKING override {
+  void on_param(int index, float value) noexcept BDSM_NONBLOCKING override {
     ++replayed;
     add({Kind::param, sample_time(), index, value});
   }
-  void on_control_tick() noexcept PM_NONBLOCKING override { add({Kind::tick, sample_time(), 0, 0.0F}); }
+  void on_control_tick() noexcept BDSM_NONBLOCKING override { add({Kind::tick, sample_time(), 0, 0.0F}); }
   void render(const float* in_l, const float* in_r, float* out_l, float* out_r,
-              int n) noexcept PM_NONBLOCKING override {
+              int n) noexcept BDSM_NONBLOCKING override {
     const bool side = in_l != nullptr && in_r != nullptr;
     seen = block_participants();
     add({Kind::render, sample_time(), n, side ? 1.0F : 0.0F});
@@ -324,15 +325,16 @@ Call close_call(std::uint64_t id, float output) { return {Kind::close, id, 0, ou
 /// absorbs absent workers). It refuses what every executor refuses (BlockGate), counts its blocks and jobs,
 /// and, given a Probe, notes each block opened and closed in the Probe's log, a close with the value `watch`
 /// then points to.
-class RecordingExecutor final : public pm::rt::Executor {
+class RecordingExecutor final : public bdsm::rt::Executor {
  public:
   /// Up to `most` participants; `log`: where the blocks are noted.
   explicit RecordingExecutor(int most, Probe* log = nullptr) noexcept : most_(most), log_(log) {}
 
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return most_; }
-  [[nodiscard]] pm::Status begin_block(std::uint64_t id, int participants) noexcept PM_NONBLOCKING override {
-    const pm::Status s = gate_.begin(participants, most_);
-    if (s != pm::Status::ok) return s;
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return most_; }
+  [[nodiscard]] bdsm::Status begin_block(std::uint64_t id,
+                                         int participants) noexcept BDSM_NONBLOCKING override {
+    const bdsm::Status s = gate_.begin(participants, most_);
+    if (s != bdsm::Status::ok) return s;
     id_ = id;
     ++blocks;
     if (participants > 1) ++shared;
@@ -340,18 +342,19 @@ class RecordingExecutor final : public pm::rt::Executor {
     if (log_ != nullptr) log_->add({Kind::open, id, participants, 0.0F});
     return s;
   }
-  void end_block() noexcept PM_NONBLOCKING override {
+  void end_block() noexcept BDSM_NONBLOCKING override {
     ++closes;
     if (keep_open) return;
     if (log_ != nullptr) log_->add({Kind::close, id_, 0, watch != nullptr ? *watch : 0.0F});
     gate_.end();
   }
-  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
-    const pm::Status s = gate_.admit(job, participants, most_);
-    if (s != pm::Status::ok) return s;
+  [[nodiscard]] bdsm::Status run(const bdsm::rt::Job& job,
+                                 int participants) noexcept BDSM_NONBLOCKING override {
+    const bdsm::Status s = gate_.admit(job, participants, most_);
+    if (s != bdsm::Status::ok) return s;
     ++jobs;
     if (participants > last) ++over;
-    job.fn(pm::rt::JobCall{job.ctx, nullptr, ++generation_, job.fp_control, 0, participants, job.kind});
+    job.fn(bdsm::rt::JobCall{job.ctx, nullptr, ++generation_, job.fp_control, 0, participants, job.kind});
     return s;
   }
   void quiesce() noexcept override { ++quiesces; }
@@ -369,7 +372,7 @@ class RecordingExecutor final : public pm::rt::Executor {
  private:
   int most_;                      ///< max_participants()
   Probe* log_;                    ///< the shared log; null: none
-  pm::rt::BlockGate gate_;        ///< the refusals
+  bdsm::rt::BlockGate gate_;      ///< the refusals
   std::uint64_t id_ = 0;          ///< the open block's id
   std::uint64_t generation_ = 0;  ///< the last job's
 };
@@ -379,7 +382,7 @@ class RecordingExecutor final : public pm::rt::Executor {
 std::vector<Call> probe_run(const std::vector<Timed>& s, std::uint64_t total,
                             const std::function<int()>& next_block) {
   auto p = std::make_unique<Probe>();
-  REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64) == bdsm::Status::ok);
   p->clear();
   std::vector<float> l(total);
   std::vector<float> r(total);
@@ -477,7 +480,7 @@ TEST_CASE("B24 the instrument sees events at their samples and a tick at every m
 
 TEST_CASE("B24 offsets past the block end and empty blocks", "[engine][B24]") {
   auto p = std::make_unique<Probe>();
-  REQUIRE(p->prepare(kFs, 32) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 32) == bdsm::Status::ok);
   p->clear();
   std::array<float, 32> l{};
   std::array<float, 32> r{};
@@ -533,7 +536,7 @@ TEST_CASE("Engine parameters: by index or ID, queued with MIDI, replayed by prep
   CHECK(p->calls().empty());
 
   // prepare() hands every value to the instrument.
-  REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64) == bdsm::Status::ok);
   CHECK(p->calls() == std::vector<Call>{param_call(0, 0, 0.0F), param_call(0, 1, 5.0F)});
   CHECK(p->replayed == 2);  // after on_prepare() had rebuilt it
   p->clear();
@@ -578,7 +581,7 @@ TEST_CASE("Engine parameters: by index or ID, queued with MIDI, replayed by prep
   CHECK(p->set_param(1, -7.0F, 3));
   CHECK(p->push_midi(on.data(), 3, 3));
   p->clear();
-  REQUIRE(p->prepare(44100.0, 64) == pm::Status::ok);
+  REQUIRE(p->prepare(44100.0, 64) == bdsm::Status::ok);
   CHECK(p->calls() == std::vector<Call>{param_call(0, 0, 0.25F), param_call(0, 1, -7.0F)});
   CHECK(p->queued_events() == 0);
 }
@@ -588,7 +591,7 @@ TEST_CASE("Engine rejects malformed MIDI and counts queue overflow", "[engine]")
   Probe& eng = *probe;
   const std::array<std::uint8_t, 3> on{0x90, 60, 100};
   CHECK_FALSE(eng.push_midi(on.data(), 3, 0));  // not prepared
-  REQUIRE(eng.prepare(kFs, 64) == pm::Status::ok);
+  REQUIRE(eng.prepare(kFs, 64) == bdsm::Status::ok);
   const std::array<std::uint8_t, 4> four{0x90, 60, 100, 0};
   const std::array<std::uint8_t, 3> data_high{0x90, 0x80, 100};
   const std::array<std::uint8_t, 3> no_status{0x10, 60, 100};
@@ -634,18 +637,18 @@ TEST_CASE("Engine refuses bad sample rates and renders silence until prepared", 
   CHECK(all_zero(r.data(), r.size()));
   CHECK(p->sample_time() == 0);
   for (const double fs : {0.0, -48000.0, std::nan(""), HUGE_VAL, -HUGE_VAL, 1.0e6}) {
-    CHECK(p->prepare(fs, 64) == pm::Status::invalid_argument);
+    CHECK(p->prepare(fs, 64) == bdsm::Status::invalid_argument);
     CHECK_FALSE(p->prepared());
   }
-  CHECK(p->prepare(kFs, -1) == pm::Status::invalid_argument);
+  CHECK(p->prepare(kFs, -1) == bdsm::Status::invalid_argument);
   CHECK(p->prepares == 0);  // refused before the instrument saw them
-  CHECK(p->prepare(Engine::kMaxSampleRateHz, 0) == pm::Status::ok);
-  CHECK(p->prepare(-1.0, 0) == pm::Status::invalid_argument);  // and of a prepared engine: silent again
+  CHECK(p->prepare(Engine::kMaxSampleRateHz, 0) == bdsm::Status::ok);
+  CHECK(p->prepare(-1.0, 0) == bdsm::Status::invalid_argument);  // and of a prepared engine: silent again
   CHECK_FALSE(p->prepared());
 
   // A failing instrument leaves the engine unprepared: silence, and values stored at once.
   p->fail_prepare = true;
-  CHECK(p->prepare(kFs, 64) == pm::Status::invalid_argument);
+  CHECK(p->prepare(kFs, 64) == bdsm::Status::invalid_argument);
   CHECK_FALSE(p->prepared());
   p->clear();
   CHECK(p->set_param(0, 0.75F, 3));
@@ -654,7 +657,7 @@ TEST_CASE("Engine refuses bad sample rates and renders silence until prepared", 
   CHECK(all_zero(l.data(), l.size()));
   CHECK(p->calls().empty());
   p->fail_prepare = false;
-  REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64) == bdsm::Status::ok);
   CHECK(p->calls() == std::vector<Call>{param_call(0, 0, 0.75F), param_call(0, 1, 0.0F)});
   CHECK(p->sample_rate_hz() == kFs);
   CHECK(p->max_block() == 64);
@@ -663,7 +666,7 @@ TEST_CASE("Engine refuses bad sample rates and renders silence until prepared", 
 TEST_CASE("B28 Engine sidechain and output buffers: in place, one channel, none, null outputs",
           "[engine][B28]") {
   auto p = std::make_unique<Probe>();  // renders its sidechain input
-  REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64) == bdsm::Status::ok);
   constexpr std::size_t n = 100;  // several control periods, and more than max_block
   std::vector<float> in_l(n);
   std::vector<float> in_r(n);
@@ -719,8 +722,8 @@ TEST_CASE("B28 Engine sidechain and output buffers: in place, one channel, none,
 TEST_CASE("I8 the facade passes each output through the safety limiter after the instrument renders",
           "[engine][I8]") {
   auto p = std::make_unique<Probe>();  // renders its sidechain input
-  REQUIRE(p->prepare(kFs, 256) == pm::Status::ok);
-  const pm::output::SafetyLimiter ref;  // the default knee (-1 dBFS) and ceiling (0 dBFS)
+  REQUIRE(p->prepare(kFs, 256) == bdsm::Status::ok);
+  const bdsm::output::SafetyLimiter ref;  // the default knee (-1 dBFS) and ceiling (0 dBFS)
   CHECK(p->limiter().knee() == ref.knee());
   CHECK(p->limiter().ceiling() == 1.0F);
 
@@ -749,7 +752,7 @@ TEST_CASE("I8 the facade passes each output through the safety limiter after the
 
   const auto bit_equal = [](float a, float b) { return std::memcmp(&a, &b, sizeof(float)) == 0; };
   const auto limited = [&](const std::vector<float>& in, const std::vector<float>& out,
-                           const pm::output::SafetyLimiter& lim) {
+                           const bdsm::output::SafetyLimiter& lim) {
     std::size_t bad = 0;
     for (std::size_t i = 0; i < in.size(); ++i) bad += bit_equal(out[i], lim.limit(in[i])) ? 0 : 1;
     return bad;
@@ -796,20 +799,20 @@ TEST_CASE("I8 the facade passes each output through the safety limiter after the
   CHECK(p->limiter().stats().peak_over == 0.0F);
   p->process(in_l.data(), in_r.data(), l.data(), r.data(), 64);
   CHECK(p->limiter().stats().over_knee == 64);
-  REQUIRE(p->prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 256) == bdsm::Status::ok);
   CHECK(p->limiter().stats().over_knee == 0);
   CHECK(p->limiter().stats().nonfinite == 0);
 
   // The knee and the ceiling through the facade; prepare() keeps them; bad values are refused.
-  const pm::output::LimiterConfig custom{.knee_dbfs = -3.0, .ceiling_dbfs = -0.5};
-  REQUIRE(p->configure_limiter(custom) == pm::Status::ok);
-  CHECK(p->configure_limiter(pm::output::LimiterConfig{.knee_dbfs = 0.0, .ceiling_dbfs = 0.0}) ==
-        pm::Status::invalid_argument);
-  REQUIRE(p->prepare(kFs, 256) == pm::Status::ok);
+  const bdsm::output::LimiterConfig custom{.knee_dbfs = -3.0, .ceiling_dbfs = -0.5};
+  REQUIRE(p->configure_limiter(custom) == bdsm::Status::ok);
+  CHECK(p->configure_limiter(bdsm::output::LimiterConfig{.knee_dbfs = 0.0, .ceiling_dbfs = 0.0}) ==
+        bdsm::Status::invalid_argument);
+  REQUIRE(p->prepare(kFs, 256) == bdsm::Status::ok);
   CHECK(p->limiter().config().knee_dbfs == -3.0);
   CHECK(p->limiter().config().ceiling_dbfs == -0.5);
-  pm::output::SafetyLimiter ref_custom;
-  REQUIRE(ref_custom.configure(custom) == pm::Status::ok);
+  bdsm::output::SafetyLimiter ref_custom;
+  REQUIRE(ref_custom.configure(custom) == bdsm::Status::ok);
   p->process(in_l.data(), in_r.data(), l.data(), r.data(), static_cast<int>(kTotal));
   CHECK(limited(in_l, l, ref_custom) == 0);
   CHECK(limited(in_r, r, ref_custom) == 0);
@@ -834,7 +837,7 @@ TEST_CASE("Engine: the executor's block is opened once around the sub-blocks, cl
           "[engine][threads]") {
   auto p = std::make_unique<Probe>();
   RecordingExecutor ex(4, p.get());
-  REQUIRE(p->prepare(kFs, 64, &ex) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64, &ex) == bdsm::Status::ok);
   CHECK(p->handed == &ex);
   p->jobs = true;
   p->needs = 3;
@@ -857,7 +860,7 @@ TEST_CASE("Engine: the executor's block is opened once around the sub-blocks, cl
   p->clear();
   p->process(l.data(), r.data(), 1);
   CHECK(p->calls().at(1) == open_call(1, 3));
-  REQUIRE(p->prepare(kFs, 64, &ex) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64, &ex) == bdsm::Status::ok);
   p->clear();
   p->process(l.data(), r.data(), 1);
   CHECK(p->calls().at(1) == open_call(2, 3));
@@ -872,7 +875,7 @@ TEST_CASE("Engine: the executor's block is opened once around the sub-blocks, cl
 TEST_CASE("Engine: set_participants caps a block's participants, or fixes them", "[engine][threads]") {
   auto p = std::make_unique<Probe>();
   RecordingExecutor ex(4, p.get());
-  REQUIRE(p->prepare(kFs, 32, &ex) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 32, &ex) == bdsm::Status::ok);
   p->jobs = true;
   std::array<float, 32> l{};
   std::array<float, 32> r{};
@@ -897,13 +900,13 @@ TEST_CASE("Engine: set_participants caps a block's participants, or fixes them",
   }
   p->needs = 1;
   p->set_participants(3, Engine::Count::exactly);
-  REQUIRE(p->prepare(kFs, 32, &ex) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 32, &ex) == bdsm::Status::ok);
   CHECK(block() == 3);  // still exactly 3: a forgotten choice would give the 1 that the instrument needs
   p->reset();
   CHECK(block() == 3);
   auto fresh = std::make_unique<Probe>();
   RecordingExecutor other(4);
-  REQUIRE(fresh->prepare(kFs, 32, &other) == pm::Status::ok);
+  REQUIRE(fresh->prepare(kFs, 32, &other) == bdsm::Status::ok);
   fresh->jobs = true;
   fresh->needs = 9;
   fresh->process(l.data(), r.data(), 32);
@@ -921,11 +924,11 @@ TEST_CASE("Engine: no block is opened where there is nothing to share", "[engine
   p->jobs = true;
   p->set_participants(4, Engine::Count::exactly);
   p->process(l.data(), r.data(), 64);  // unprepared
-  REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64) == bdsm::Status::ok);
   CHECK(p->handed == nullptr);
   p->process(l.data(), r.data(), 64);  // no executor
   CHECK(p->seen == 1);
-  REQUIRE(p->prepare(kFs, 64, &ex) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64, &ex) == bdsm::Status::ok);
   p->process(l.data(), r.data(), 0);
   p->process(l.data(), r.data(), -1);
   p->jobs = false;
@@ -934,19 +937,19 @@ TEST_CASE("Engine: no block is opened where there is nothing to share", "[engine
   CHECK(ex.blocks + ex.closes == 0);
   p->fail_prepare = true;
   p->jobs = true;
-  CHECK(p->prepare(kFs, 64, &ex) == pm::Status::invalid_argument);
+  CHECK(p->prepare(kFs, 64, &ex) == bdsm::Status::invalid_argument);
   p->process(l.data(), r.data(), 64);
   CHECK(ex.blocks + ex.closes == 0);
   CHECK(p->opened_blocks() == 0);
   p->fail_prepare = false;
-  REQUIRE(p->prepare(kFs, 64, &ex) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64, &ex) == bdsm::Status::ok);
   p->process(l.data(), r.data(), 64);
   CHECK(p->seen == 4);  // a shared block, and after it, on one participant again:
   p->jobs = false;
   p->process(l.data(), r.data(), 64);  // no jobs any more
   CHECK(p->seen == 1);
   p->jobs = true;
-  REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 64) == bdsm::Status::ok);
   CHECK(p->handed == nullptr);
   p->process(l.data(), r.data(), 64);  // no executor any more
   CHECK(p->seen == 1);
@@ -961,16 +964,18 @@ class Bare final : public Engine {
   Bare() noexcept : Engine(Probe::kTable) {}
 
  private:
-  pm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override { return pm::Status::ok; }
-  void on_reset() noexcept PM_NONBLOCKING override {}
-  void on_midi(const MidiMessage& /*m*/) noexcept PM_NONBLOCKING override {}
-  void on_param(int /*index*/, float /*value*/) noexcept PM_NONBLOCKING override {}
+  bdsm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override { return bdsm::Status::ok; }
+  void on_reset() noexcept BDSM_NONBLOCKING override {}
+  void on_midi(const MidiMessage& /*m*/) noexcept BDSM_NONBLOCKING override {}
+  void on_param(int /*index*/, float /*value*/) noexcept BDSM_NONBLOCKING override {}
   void render(const float* /*in_l*/, const float* /*in_r*/, float* out_l, float* out_r,
-              int n) noexcept PM_NONBLOCKING override {
+              int n) noexcept BDSM_NONBLOCKING override {
     std::fill(out_l, out_l + n, 0.0F);
     std::fill(out_r, out_r + n, 0.0F);
   }
-  [[nodiscard]] bool has_jobs() const noexcept PM_NONBLOCKING override { return Jobs || Engine::has_jobs(); }
+  [[nodiscard]] bool has_jobs() const noexcept BDSM_NONBLOCKING override {
+    return Jobs || Engine::has_jobs();
+  }
 };
 
 // Claim: an instrument that says nothing has no jobs, so no block is opened for it; one that says only that
@@ -980,12 +985,12 @@ TEST_CASE("Engine: the hooks' defaults are no jobs, and every participant", "[en
   std::array<float, 32> r{};
   RecordingExecutor ex(4);
   Bare<false> none;
-  REQUIRE(none.prepare(kFs, 32, &ex) == pm::Status::ok);
+  REQUIRE(none.prepare(kFs, 32, &ex) == bdsm::Status::ok);
   none.set_participants(4, Engine::Count::exactly);
   none.process(l.data(), r.data(), 32);
   CHECK(ex.blocks + ex.closes == 0);
   Bare<true> all;
-  REQUIRE(all.prepare(kFs, 32, &ex) == pm::Status::ok);
+  REQUIRE(all.prepare(kFs, 32, &ex) == bdsm::Status::ok);
   all.process(l.data(), r.data(), 32);
   CHECK(ex.last == 4);
 }
@@ -997,7 +1002,7 @@ TEST_CASE("Engine: a block the executor refuses runs with one participant, and i
           "[engine][threads]") {
   auto p = std::make_unique<Probe>();
   RecordingExecutor ex(4);
-  REQUIRE(p->prepare(kFs, 32, &ex) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 32, &ex) == bdsm::Status::ok);
   p->jobs = true;
   p->needs = 4;
   std::array<float, 32> l{};
@@ -1017,15 +1022,15 @@ TEST_CASE("Engine: a block the executor refuses runs with one participant, and i
   CHECK(p->seen == 4);
   CHECK(ex.blocks == 2);
   p->reset();
-  REQUIRE(p->prepare(kFs, 32, &ex) == pm::Status::ok);
+  REQUIRE(p->prepare(kFs, 32, &ex) == bdsm::Status::ok);
   CHECK(p->refused_blocks() == 2);  // since construction
 }
 
-// The stub engine behind PM Piano.
+// The stub engine behind BDSM Piano.
 
 namespace {
 
-using pm::engine::StubPiano;
+using bdsm::engine::StubPiano;
 
 enum class Side { separate, in_place, none, left_only };
 
@@ -1034,8 +1039,8 @@ enum class Side { separate, in_place, none, left_only };
 Stereo render(const std::vector<Timed>& s, std::uint64_t total, const std::function<int()>& next_block,
               Side side = Side::separate) {
   auto eng = std::make_unique<StubPiano>();
-  REQUIRE(eng->prepare(kFs, 512) == pm::Status::ok);
-  const Stereo noise = pmtest::engine::sidechain(total);
+  REQUIRE(eng->prepare(kFs, 512) == bdsm::Status::ok);
+  const Stereo noise = bdsmtest::engine::sidechain(total);
   Stereo out{std::vector<float>(total, 99.0F), std::vector<float>(total, 99.0F)};
   std::uint64_t t0 = 0;
   std::size_t e = 0;
@@ -1138,45 +1143,45 @@ TEST_CASE("B24 the output does not depend on how the stream is split into blocks
 // scores, one with dozens of keys down, against the serial render of each; then a null test.
 TEST_CASE("StubPiano: the job on the calling thread has the serial render's bits", "[engine][threads][B24]") {
   const std::uint64_t total = 96000;
-  const Stereo side = pmtest::engine::sidechain(total);
+  const Stereo side = bdsmtest::engine::sidechain(total);
   const auto nothing = [](int /*n*/) {};
   for (const bool busy : {false, true}) {
     INFO((busy ? "the busy score" : "the written score"));
-    const auto s = busy ? pmtest::engine::busy_score(1, total) : score();
+    const auto s = busy ? bdsmtest::engine::busy_score(1, total) : score();
     auto serial = std::make_unique<StubPiano>();
-    REQUIRE(serial->prepare(kFs, 512) == pm::Status::ok);
+    REQUIRE(serial->prepare(kFs, 512) == bdsm::Status::ok);
     int most_keys = 0;
-    const Stereo ref = pmtest::engine::play(
+    const Stereo ref = bdsmtest::engine::play(
         *serial, s, side, [] { return 512; }, nothing,
         [&](int /*n*/) { most_keys = std::max(most_keys, serial->sounding_keys()); });
     if (busy) CHECK(most_keys >= 30);
-    pm::rt::SerialExecutor one;
+    bdsm::rt::SerialExecutor one;
     auto on_one = std::make_unique<StubPiano>();
-    REQUIRE(on_one->prepare(kFs, 512, &one) == pm::Status::ok);
-    REQUIRE(on_one->bind_executor<pm::rt::SerialSync>(one) == pm::Status::ok);
+    REQUIRE(on_one->prepare(kFs, 512, &one) == bdsm::Status::ok);
+    REQUIRE(on_one->bind_executor<bdsm::rt::SerialSync>(one) == bdsm::Status::ok);
     std::mt19937 rng(3);
     std::uniform_int_distribution<int> size(0, 300);
-    const Stereo a = pmtest::engine::play(*on_one, s, side, [&] { return size(rng); }, nothing, nothing);
+    const Stereo a = bdsmtest::engine::play(*on_one, s, side, [&] { return size(rng); }, nothing, nothing);
     CHECK(first_difference(a.l, ref.l) == total);
     CHECK(first_difference(a.r, ref.r) == total);
     CHECK(on_one->refused_blocks() == 0);
     // An executor that runs out of generations in the middle: it refuses every job from there on, and the
     // serial render takes over, at any point of a note.
-    pm::rt::SerialExecutor ending(pm::rt::kMaxGeneration - total / 64);
+    bdsm::rt::SerialExecutor ending(bdsm::rt::kMaxGeneration - total / 64);
     auto on_ending = std::make_unique<StubPiano>();
-    REQUIRE(on_ending->prepare(kFs, 512, &ending) == pm::Status::ok);
-    REQUIRE(on_ending->bind_executor<pm::rt::SerialSync>(ending) == pm::Status::ok);
-    const Stereo c = pmtest::engine::play(*on_ending, s, side, [&] { return size(rng); }, nothing, nothing);
-    CHECK(ending.generation() == pm::rt::kMaxGeneration);
+    REQUIRE(on_ending->prepare(kFs, 512, &ending) == bdsm::Status::ok);
+    REQUIRE(on_ending->bind_executor<bdsm::rt::SerialSync>(ending) == bdsm::Status::ok);
+    const Stereo c = bdsmtest::engine::play(*on_ending, s, side, [&] { return size(rng); }, nothing, nothing);
+    CHECK(ending.generation() == bdsm::rt::kMaxGeneration);
     CHECK(first_difference(c.l, ref.l) == total);
     CHECK(first_difference(c.r, ref.r) == total);
     for (const int block : {1, 7, 32, 128, 1024}) {
       INFO("block size " << block);
       RecordingExecutor many(6);
       auto on_many = std::make_unique<StubPiano>();
-      REQUIRE(on_many->prepare(kFs, 512, &many) == pm::Status::ok);
-      REQUIRE(on_many->bind_executor<pm::rt::SpinWait>(many) == pm::Status::ok);
-      const Stereo b = pmtest::engine::play(
+      REQUIRE(on_many->prepare(kFs, 512, &many) == bdsm::Status::ok);
+      REQUIRE(on_many->bind_executor<bdsm::rt::SpinWait>(many) == bdsm::Status::ok);
+      const Stereo b = bdsmtest::engine::play(
           *on_many, s, side, [&] { return block; },
           [&](int /*n*/) { on_many->set_participants(1 + size(rng) % 6, Engine::Count::exactly); }, nothing);
       CHECK(first_difference(b.l, ref.l) == total);
@@ -1189,13 +1194,14 @@ TEST_CASE("StubPiano: the job on the calling thread has the serial render's bits
     }
   }
   INFO("the sum's low bits, which no output shows (engine_fixture.hpp's null test)");
-  const pmtest::engine::NullTest take = pmtest::engine::null_test(9, total);
+  const bdsmtest::engine::NullTest take = bdsmtest::engine::null_test(9, total);
   RecordingExecutor ex(6);
   auto eng = std::make_unique<StubPiano>();
-  REQUIRE(eng->prepare(kFs, 512, &ex) == pm::Status::ok);
-  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+  REQUIRE(eng->prepare(kFs, 512, &ex) == bdsm::Status::ok);
+  REQUIRE(eng->bind_executor<bdsm::rt::SpinWait>(ex) == bdsm::Status::ok);
   eng->set_participants(6, Engine::Count::exactly);
-  const Stereo low = pmtest::engine::play(*eng, take.score, take.side, [] { return 100; }, nothing, nothing);
+  const Stereo low =
+      bdsmtest::engine::play(*eng, take.score, take.side, [] { return 100; }, nothing, nothing);
   CHECK(first_difference(low.l, take.low.l) == total);
   CHECK(first_difference(low.r, take.low.r) == total);
   CHECK(ex.jobs >= total / 32);
@@ -1206,19 +1212,19 @@ TEST_CASE("StubPiano: the job on the calling thread has the serial render's bits
 // third block open for the length of two more, against the serial render.
 TEST_CASE("StubPiano: refused blocks have the serial render's bits", "[engine][threads]") {
   const std::uint64_t total = 24000;
-  const auto s = pmtest::engine::busy_score(3, total);
-  const Stereo side = pmtest::engine::sidechain(total);
+  const auto s = bdsmtest::engine::busy_score(3, total);
+  const Stereo side = bdsmtest::engine::sidechain(total);
   const auto nothing = [](int /*n*/) {};
   auto serial = std::make_unique<StubPiano>();
-  REQUIRE(serial->prepare(kFs, 512) == pm::Status::ok);
-  const Stereo ref = pmtest::engine::play(*serial, s, side, [] { return 512; }, nothing, nothing);
+  REQUIRE(serial->prepare(kFs, 512) == bdsm::Status::ok);
+  const Stereo ref = bdsmtest::engine::play(*serial, s, side, [] { return 512; }, nothing, nothing);
   RecordingExecutor ex(4);
   auto eng = std::make_unique<StubPiano>();
-  REQUIRE(eng->prepare(kFs, 512, &ex) == pm::Status::ok);
-  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+  REQUIRE(eng->prepare(kFs, 512, &ex) == bdsm::Status::ok);
+  REQUIRE(eng->bind_executor<bdsm::rt::SpinWait>(ex) == bdsm::Status::ok);
   eng->set_participants(4, Engine::Count::exactly);
   int block = 0;
-  const Stereo out = pmtest::engine::play(
+  const Stereo out = bdsmtest::engine::play(
       *eng, s, side, [] { return 100; }, [&](int /*n*/) { ex.keep_open = block % 3 == 0; },
       [&](int /*n*/) {
         ++block;
@@ -1238,55 +1244,55 @@ TEST_CASE("StubPiano: refused blocks have the serial render's bits", "[engine][t
 // counts through these calls, and the output against the serial render's.
 TEST_CASE("StubPiano: who may bind the job, and when it is let go", "[engine][threads]") {
   const std::uint64_t total = 9600;
-  const auto s = pmtest::engine::busy_score(2, total);
-  const Stereo side = pmtest::engine::sidechain(total);
+  const auto s = bdsmtest::engine::busy_score(2, total);
+  const Stereo side = bdsmtest::engine::sidechain(total);
   const auto nothing = [](int /*n*/) {};
   auto eng = std::make_unique<StubPiano>();
   RecordingExecutor a(4);
   RecordingExecutor b(4);
-  CHECK(eng->bind_executor<pm::rt::SpinWait>(a) == pm::Status::not_ready);
-  REQUIRE(eng->prepare(kFs, 64) == pm::Status::ok);
-  CHECK(eng->bind_executor<pm::rt::SpinWait>(a) == pm::Status::not_ready);
+  CHECK(eng->bind_executor<bdsm::rt::SpinWait>(a) == bdsm::Status::not_ready);
+  REQUIRE(eng->prepare(kFs, 64) == bdsm::Status::ok);
+  CHECK(eng->bind_executor<bdsm::rt::SpinWait>(a) == bdsm::Status::not_ready);
   eng->set_participants(4, Engine::Count::exactly);
-  const auto run = [&] { return pmtest::engine::play(*eng, s, side, [] { return 64; }, nothing, nothing); };
+  const auto run = [&] { return bdsmtest::engine::play(*eng, s, side, [] { return 64; }, nothing, nothing); };
   const Stereo ref = run();
   const auto same = [&](const Stereo& o) {
     CHECK(first_difference(o.l, ref.l) == total);
     CHECK(first_difference(o.r, ref.r) == total);
   };
-  REQUIRE(eng->prepare(kFs, 64, &a) == pm::Status::ok);
-  CHECK(eng->bind_executor<pm::rt::SpinWait>(b) == pm::Status::invalid_argument);
+  REQUIRE(eng->prepare(kFs, 64, &a) == bdsm::Status::ok);
+  CHECK(eng->bind_executor<bdsm::rt::SpinWait>(b) == bdsm::Status::invalid_argument);
   same(run());  // prepared for an executor, not bound: serial
   CHECK(a.blocks + a.jobs + b.blocks + b.jobs == 0);
-  REQUIRE(eng->prepare(kFs, 64, &a) == pm::Status::ok);
-  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(a) == pm::Status::ok);
+  REQUIRE(eng->prepare(kFs, 64, &a) == bdsm::Status::ok);
+  REQUIRE(eng->bind_executor<bdsm::rt::SpinWait>(a) == bdsm::Status::ok);
   same(run());
   CHECK(a.blocks == total / 64);
   CHECK(a.jobs >= total / 32);
   const std::uint64_t jobs = a.jobs;
   const int waited = a.quiesces;
-  CHECK(eng->prepare(-1.0, 64, &b) == pm::Status::invalid_argument);
+  CHECK(eng->prepare(-1.0, 64, &b) == bdsm::Status::invalid_argument);
   CHECK(a.quiesces == waited);  // a refused prepare leaves the job where it was
-  REQUIRE(eng->prepare(kFs, 64, &b) == pm::Status::ok);
+  REQUIRE(eng->prepare(kFs, 64, &b) == bdsm::Status::ok);
   CHECK(a.quiesces > waited);
   same(run());
   CHECK(a.jobs == jobs);
   CHECK(b.blocks == 0);
-  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(b) == pm::Status::ok);
-  REQUIRE(eng->prepare(kFs, 64) == pm::Status::ok);  // without an executor: serial again
+  REQUIRE(eng->bind_executor<bdsm::rt::SpinWait>(b) == bdsm::Status::ok);
+  REQUIRE(eng->prepare(kFs, 64) == bdsm::Status::ok);  // without an executor: serial again
   same(run());
   CHECK(b.blocks == 0);
-  RecordingExecutor most(pm::rt::JobPlan::kMaxParticipants);
-  REQUIRE(eng->prepare(kFs, 64, &most) == pm::Status::ok);
-  REQUIRE(eng->bind_executor<pm::rt::SpinWait>(most) == pm::Status::ok);
+  RecordingExecutor most(bdsm::rt::JobPlan::kMaxParticipants);
+  REQUIRE(eng->prepare(kFs, 64, &most) == bdsm::Status::ok);
+  REQUIRE(eng->bind_executor<bdsm::rt::SpinWait>(most) == bdsm::Status::ok);
   same(run());
   const std::uint64_t bound = most.jobs;
   CHECK(bound >= total / 32);
-  REQUIRE(eng->prepare(kFs, 64, &most) == pm::Status::ok);  // the same one, and no longer bound to it
+  REQUIRE(eng->prepare(kFs, 64, &most) == bdsm::Status::ok);  // the same one, and no longer bound to it
   same(run());
   CHECK(most.jobs == bound);
-  RecordingExecutor huge(pm::rt::JobPlan::kMaxParticipants + 1);
-  CHECK(eng->prepare(kFs, 64, &huge) == pm::Status::invalid_argument);
+  RecordingExecutor huge(bdsm::rt::JobPlan::kMaxParticipants + 1);
+  CHECK(eng->prepare(kFs, 64, &huge) == bdsm::Status::invalid_argument);
   CHECK_FALSE(eng->prepared());
 }
 
@@ -1299,8 +1305,8 @@ TEST_CASE("StubPiano: a light block asks for one participant", "[engine][threads
     INFO(fs << " Hz");
     RecordingExecutor ex(4);
     auto eng = std::make_unique<StubPiano>();
-    REQUIRE(eng->prepare(fs, 256, &ex) == pm::Status::ok);
-    REQUIRE(eng->bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+    REQUIRE(eng->prepare(fs, 256, &ex) == bdsm::Status::ok);
+    REQUIRE(eng->bind_executor<bdsm::rt::SpinWait>(ex) == bdsm::Status::ok);
     std::array<float, 256> l{};
     std::array<float, 256> r{};
     eng->process(l.data(), r.data(), 256);
@@ -1336,7 +1342,7 @@ TEST_CASE("I8 B24 with the safety limiter engaged the output still does not depe
   const std::uint64_t total = 48000;
   const Stereo ref = render(s, total, [&] { return static_cast<int>(total); });
 
-  const pm::output::SafetyLimiter lim;
+  const bdsm::output::SafetyLimiter lim;
   std::size_t over = 0;
   float peak = 0.0F;
   for (const std::vector<float>* ch : {&ref.l, &ref.r}) {
@@ -1381,11 +1387,11 @@ TEST_CASE("Engine: a caller can split a block where the queue fills and lose not
   const auto ref = render(s, 1500, [] { return 200; });  // under the capacity per block
 
   auto eng = std::make_unique<StubPiano>();
-  REQUIRE(eng->prepare(kFs, 1500) == pm::Status::ok);
+  REQUIRE(eng->prepare(kFs, 1500) == bdsm::Status::ok);
   std::vector<float> l(1500);
   std::vector<float> r(1500);
-  const Stereo side = pmtest::engine::sidechain(1500);  // as render() uses
-  std::uint64_t t0 = 0;                                 // start of the rest of the host block
+  const Stereo side = bdsmtest::engine::sidechain(1500);  // as render() uses
+  std::uint64_t t0 = 0;                                   // start of the rest of the host block
   std::size_t e = 0;
   int splits = 0;
   while (t0 < 1500) {
@@ -1409,7 +1415,7 @@ TEST_CASE("Engine: a caller can split a block where the queue fills and lose not
 
 TEST_CASE("StubPiano: a message takes effect at its sample offset", "[engine][B24]") {
   StubPiano eng;
-  REQUIRE(eng.prepare(kFs, 128) == pm::Status::ok);
+  REQUIRE(eng.prepare(kFs, 128) == bdsm::Status::ok);
   std::array<float, 128> l{};
   std::array<float, 128> r{};
   const std::array<std::uint8_t, 3> on{0x90, 69, 127};
@@ -1430,7 +1436,7 @@ TEST_CASE("StubPiano: events at one offset keep their push order", "[engine][B24
   const std::array<std::uint8_t, 3> off{0x80, 60, 0};
 
   StubPiano a;  // pushed out of order: on at 10, off at 200
-  REQUIRE(a.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(a.prepare(kFs, 256) == bdsm::Status::ok);
   REQUIRE(a.push_midi(off.data(), 3, 200));
   REQUIRE(a.push_midi(on.data(), 3, 10));
   a.process(l.data(), r.data(), 256);
@@ -1438,7 +1444,7 @@ TEST_CASE("StubPiano: events at one offset keep their push order", "[engine][B24
   CHECK(a.sounding_keys() == 1);  // still releasing
 
   StubPiano b;  // on then off at one sample: silent
-  REQUIRE(b.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(b.prepare(kFs, 256) == bdsm::Status::ok);
   REQUIRE(b.push_midi(on.data(), 3, 10));
   REQUIRE(b.push_midi(off.data(), 3, 10));
   b.process(l.data(), r.data(), 256);
@@ -1446,7 +1452,7 @@ TEST_CASE("StubPiano: events at one offset keep their push order", "[engine][B24
   CHECK(b.sounding_keys() == 0);
 
   StubPiano c;  // off then on at one sample: sounds
-  REQUIRE(c.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(c.prepare(kFs, 256) == bdsm::Status::ok);
   REQUIRE(c.push_midi(off.data(), 3, 10));
   REQUIRE(c.push_midi(on.data(), 3, 10));
   c.process(l.data(), r.data(), 256);
@@ -1457,7 +1463,7 @@ TEST_CASE("StubPiano plays A4 at 440 Hz and its peak level at every supported ra
   for (const double fs : {44100.0, 48000.0, 96000.0}) {
     INFO("fs " << fs);
     StubPiano eng;
-    REQUIRE(eng.prepare(fs, 512) == pm::Status::ok);
+    REQUIRE(eng.prepare(fs, 512) == bdsm::Status::ok);
     const std::array<std::uint8_t, 3> on{0x90, 69, 127};
     REQUIRE(eng.push_midi(on.data(), 3, 0));
     const auto n = static_cast<std::size_t>(fs * 1.2);
@@ -1491,7 +1497,7 @@ TEST_CASE("StubPiano: every key at every rate stays finite; keys at or above 0.4
   StubPiano eng;
   for (const double fs : {8000.0, 22050.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0}) {
     INFO("fs " << fs);
-    REQUIRE(eng.prepare(fs, 0) == pm::Status::ok);
+    REQUIRE(eng.prepare(fs, 0) == bdsm::Status::ok);
     for (int key = 0; key <= 127; ++key) {
       const std::array<std::uint8_t, 3> k{0x90, static_cast<std::uint8_t>(key), 127};
       REQUIRE(eng.push_midi(k.data(), 3, 0));
@@ -1509,7 +1515,7 @@ TEST_CASE("StubPiano: every key at every rate stays finite; keys at or above 0.4
 
 TEST_CASE("StubPiano: sustain holds, releases fade to silence, CC120, CC121 and CC123", "[engine]") {
   StubPiano eng;
-  REQUIRE(eng.prepare(kFs, 4800) == pm::Status::ok);
+  REQUIRE(eng.prepare(kFs, 4800) == bdsm::Status::ok);
   std::vector<float> l(4800);
   std::vector<float> r(4800);
   auto push = [&](std::array<std::uint8_t, 3> m) { REQUIRE(eng.push_midi(m.data(), 3, 0)); };
@@ -1564,7 +1570,7 @@ TEST_CASE("StubPiano: sustain holds, releases fade to silence, CC120, CC121 and 
 TEST_CASE("B28 StubPiano: output gain and the sidechain monitor, each change at its sample",
           "[engine][B28]") {
   StubPiano eng;
-  REQUIRE(eng.prepare(kFs, 4800) == pm::Status::ok);
+  REQUIRE(eng.prepare(kFs, 4800) == bdsm::Status::ok);
   REQUIRE(eng.set_param(pp::output_gain_db, -6.0F));  // before the first sample: no ramp
   std::vector<float> in(4800, 0.25F);
   std::vector<float> l(4800);
@@ -1597,7 +1603,7 @@ TEST_CASE("B28 StubPiano: output gain and the sidechain monitor, each change at 
 
 TEST_CASE("StubPiano: reset silences at once, restarts time and keeps the parameters", "[engine]") {
   StubPiano eng;
-  REQUIRE(eng.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(eng.prepare(kFs, 256) == bdsm::Status::ok);
   REQUIRE(eng.set_param(pp::output_gain_db, -12.0F));
   const std::array<std::uint8_t, 3> on{0x90, 69, 127};
   const std::array<std::uint8_t, 3> pedal{0xB0, 64, 127};
@@ -1618,7 +1624,7 @@ TEST_CASE("StubPiano: reset silences at once, restarts time and keeps the parame
 
   // After reset() the stub plays as after prepare(), at the kept gain: bit for bit.
   StubPiano fresh;
-  REQUIRE(fresh.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(fresh.prepare(kFs, 256) == bdsm::Status::ok);
   REQUIRE(fresh.set_param(pp::output_gain_db, -12.0F));
   std::array<float, 256> fl{};
   std::array<float, 256> fr{};
@@ -1631,9 +1637,9 @@ TEST_CASE("StubPiano: reset silences at once, restarts time and keeps the parame
   CHECK_FALSE(all_zero(l.data(), l.size()));
 }
 
-TEST_CASE("StubPiano takes the whole PM Piano table, by index and by ID; values survive prepare",
+TEST_CASE("StubPiano takes the whole BDSM Piano table, by index and by ID; values survive prepare",
           "[engine][B26]") {
-  const auto& table = pm::engine::piano::kParams;
+  const auto& table = bdsm::engine::piano::kParams;
   StubPiano eng;
   REQUIRE(eng.params().size() == table.size());
   CHECK(eng.params().data() == table.data());
@@ -1642,7 +1648,7 @@ TEST_CASE("StubPiano takes the whole PM Piano table, by index and by ID; values 
     CHECK(eng.find_param(table[i].id) == static_cast<int>(i));
     CHECK(eng.param(static_cast<int>(i)) == table[i].def);
   }
-  REQUIRE(eng.prepare(kFs, 64) == pm::Status::ok);
+  REQUIRE(eng.prepare(kFs, 64) == bdsm::Status::ok);
   CHECK(eng.set_param("output_gain_db", -6.04F));
   CHECK(eng.param(pp::output_gain_db) == -6.04F);
   CHECK(eng.set_param(pp::sidechain_monitor, 0.7F));
@@ -1651,7 +1657,7 @@ TEST_CASE("StubPiano takes the whole PM Piano table, by index and by ID; values 
   CHECK(eng.set_param("string_tension_scale", 1.25F));
   CHECK_FALSE(eng.set_param("no_such_param", 1.0F));
   CHECK_FALSE(eng.set_param(pp::count, 1.0F));
-  REQUIRE(eng.prepare(96000.0, 64) == pm::Status::ok);
+  REQUIRE(eng.prepare(96000.0, 64) == bdsm::Status::ok);
   CHECK(eng.param(pp::output_gain_db) == -6.04F);
   CHECK(eng.param(pp::sidechain_monitor) == 1.0F);
   CHECK(eng.param(pp::segment_resistance_kg_s) == 500.0F);

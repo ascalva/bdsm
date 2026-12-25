@@ -1,6 +1,6 @@
-"""Check pm_bench's derived counters against the time each benchmark measured.
+"""Check bdsm_bench's derived counters against the time each benchmark measured.
 
-    python bench/check_counters.py path/to/pm_bench
+    python bench/check_counters.py path/to/bdsm_bench
 
 Registered with ctest as bench_counters. Runs one benchmark of each family with derived
 counters and requires, for each (rate counters use the CPU time):
@@ -28,8 +28,8 @@ import subprocess
 import sys
 
 FILTER = (
-    r"^BM_(PianoScaleCluster<pm::sample_t>/230/48|StringKey/1/0|ModalBank<pm::sample_t>/96/2"
-    r"|JunctionCluster<pm::sample_t>/16/300/48|ContactFallback<pm::sample_t>)$"
+    r"^BM_(PianoScaleCluster<bdsm::sample_t>/230/48|StringKey/1/0|ModalBank<bdsm::sample_t>/96/2"
+    r"|JunctionCluster<bdsm::sample_t>/16/300/48|ContactFallback<bdsm::sample_t>)$"
 )
 FAMILIES = {
     "BM_PianoScaleCluster",
@@ -44,7 +44,7 @@ REL_TOL = 1e-6
 # Measured fallback_share of BM_ContactFallback (2026-12-07). Every 2000-step episode fails as
 # many steps: in double, the default audio path, 1903 (0.9515) with Apple clang 21 (arm64, dev
 # and release), g++-16 (arm64, dev) and on x86_64 without FMA (release, under Rosetta); in float
-# (PM_FLOAT), 1899 (0.9495) with Apple clang 21 and g++-16 on arm64 and 1491 (0.7455) on x86_64
+# (BDSM_FLOAT), 1899 (0.9495) with Apple clang 21 and g++-16 on arm64 and 1491 (0.7455) on x86_64
 # without FMA. An episode's first steps fail less often (in double 4 of the first 100; in
 # float on x86_64 12 of the first 300), so this check's 50 ms runs (about one episode) read a
 # little lower: 0.92-0.95 in double, 0.93 in float on arm64 and 0.67 on x86_64. The floor sits

@@ -1,16 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pm-engine.local/schema/scene.json",
-  "$comment": "Source of truth: tools/pmtools/render/scene.schema.json, shipped in the pmtools package and loaded with importlib.resources. scenes/schema/scene.schema.json is a byte-identical copy for people and editors (tests/python/test_scene.py checks this). Edit the package copy, then copy it over. pmtools.render.scene.validate_scene_basic checks the same limits by hand when jsonschema is not installed.",
-  "title": "pm scene",
-  "description": "A renderable scene: one assembly, its parameters, optional scripted events. Tables are referenced by content hash (none yet in M0-M3). Versions: pm-scene/1 (silence and string_key, frozen) and pm-scene/2 (adds the piano assembly, control events and event channels; ADR-0002 step I4).",
+  "$id": "https://bdsm.local/schema/scene.json",
+  "$comment": "Source of truth: tools/bdsmtools/render/scene.schema.json, shipped in the bdsmtools package and loaded with importlib.resources. scenes/schema/scene.schema.json is a byte-identical copy for people and editors (tests/python/test_scene.py checks this). Edit the package copy, then copy it over. bdsmtools.render.scene.validate_scene_basic checks the same limits by hand when jsonschema is not installed.",
+  "title": "bdsm scene",
+  "description": "A renderable scene: one assembly, its parameters, optional scripted events. Tables are referenced by content hash (none yet in M0-M3). Versions: bdsm-scene/1 (silence and string_key, frozen) and bdsm-scene/2 (adds the piano assembly, control events and event channels; ADR-0002 step I4).",
   "type": "object",
   "required": ["schema", "name", "assembly"],
   "additionalProperties": false,
   "properties": {
     "schema": {
-      "enum": ["pm-scene/1", "pm-scene/2"],
-      "description": "Scene format version. pm-scene/1 scenes validate and render as they always have; pm-scene/2 adds the piano assembly, control events and event channels."
+      "enum": ["bdsm-scene/1", "bdsm-scene/2"],
+      "description": "Scene format version. bdsm-scene/1 scenes validate and render as they always have; bdsm-scene/2 adds the piano assembly, control events and event channels."
     },
     "name": { "type": "string", "minLength": 1 },
     "description": { "type": "string" },
@@ -31,25 +31,25 @@
                 "type": "integer",
                 "minimum": 21,
                 "maximum": 108,
-                "description": "MIDI note of the key (A0 = 21 ... C8 = 108). Before M3 a scene plays one key: events for other notes, scripted or from --midi, are dropped (pmrender reports them)."
+                "description": "MIDI note of the key (A0 = 21 ... C8 = 108). Before M3 a scene plays one key: events for other notes, scripted or from --midi, are dropped (bdsmrender reports them)."
               },
               "unison": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 3,
                 "default": 1,
-                "description": "Strings per key. A scene without it renders 1 string, not the 1-3 of the piano table (pmcore.default_piano_key)."
+                "description": "Strings per key. A scene without it renders 1 string, not the 1-3 of the piano table (bdsmcore.default_piano_key)."
               },
               "precision": {
                 "enum": ["float", "double"],
-                "description": "Sample type of the key's audio path: pmcore.StringKeyF or StringKeyD. Without it the key renders in pmcore's audio-path type (pmcore.StringKey): double, or float when pmcore is the float configuration (PM_FLOAT)."
+                "description": "Sample type of the key's audio path: bdsmcore.StringKeyF or StringKeyD. Without it the key renders in bdsmcore's audio-path type (bdsmcore.StringKey): double, or float when bdsmcore is the float configuration (BDSM_FLOAT)."
               },
               "output_gain": { "type": "number", "exclusiveMinimum": 0 },
               "substeps": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 16,
-                "description": "Sub-steps of the hammer contact per sample (ADR-0002 section 6): 0 the host rate; K >= 1 runs the hammer, the strings' modes and the contacts K times per sample with the bridge at the host rate. pmcore.substep_count gives the selection table's K."
+                "description": "Sub-steps of the hammer contact per sample (ADR-0002 section 6): 0 the host rate; K >= 1 runs the hammer, the strings' modes and the contacts K times per sample with the bridge at the host rate. bdsmcore.substep_count gives the selection table's K."
               },
               "string": { "type": "object" },
               "hammer": { "type": "object" },
@@ -79,13 +79,13 @@
         {
           "if": { "properties": { "type": { "const": "piano" } } },
           "then": {
-            "description": "A grand piano (pm-scene/2; ADR-0002): the 88 keys A0-C8 (MIDI 21-108) with unisons, dampers and pedals, the two-axis bridge on the analytic orthotropic board stand-in, case noise, the high-band FDN and virtual mics. Every block and field is optional; pmtools.render.piano_scene.piano_config fills in the defaults stated here, which are those of the C++ specs (ControlSpec, BoardStandinSpec, the host parameter table) and ADR-0002's placeholders. pmtools.render.piano writes them into pmcore's PianoSpec and renders it.",
+            "description": "A grand piano (bdsm-scene/2; ADR-0002): the 88 keys A0-C8 (MIDI 21-108) with unisons, dampers and pedals, the two-axis bridge on the analytic orthotropic board stand-in, case noise, the high-band FDN and virtual mics. Every block and field is optional; bdsmtools.render.piano_scene.piano_config fills in the defaults stated here, which are those of the C++ specs (ControlSpec, BoardStandinSpec, the host parameter table) and ADR-0002's placeholders. bdsmtools.render.piano writes them into bdsmcore's PianoSpec and renders it.",
             "properties": {
               "type": true,
               "model": {
                 "enum": ["grand_211"],
                 "default": "grand_211",
-                "description": "Which piano (pmcore.PianoModel): its strings and hammers, and where its long bridge begins. grand_211 is a grand of 211 cm with the strings of a Steinway B. Every other field of the scene is written over it."
+                "description": "Which piano (bdsmcore.PianoModel): its strings and hammers, and where its long bridge begins. grand_211 is a grand of 211 cm with the strings of a Steinway B. Every other field of the scene is written over it."
               },
               "precision": {
                 "enum": ["float", "double"],
@@ -101,7 +101,7 @@
               },
               "keys": {
                 "type": "object",
-                "description": "The keys and their strings and hammers, from the piano table (pmcore.default_piano_key).",
+                "description": "The keys and their strings and hammers, from the piano table (bdsmcore.default_piano_key).",
                 "additionalProperties": false,
                 "properties": {
                   "unison": {
@@ -679,7 +679,7 @@
     },
     "events": {
       "type": "array",
-      "description": "Scripted events, merged with --midi input (notes and control changes) by time; events at one time apply in the order given, the scene's before the file's. A string_key scene plays only assembly.note: events for other notes are dropped (pmrender reports them); it has no pedals, so pm-scene/2 gives control events to pianos only. A piano plays every note 21-108 (others are ignored and reported). For MIDI renders, use a scene without scripted strikes, such as scenes/string_key_c4_midi.json.",
+      "description": "Scripted events, merged with --midi input (notes and control changes) by time; events at one time apply in the order given, the scene's before the file's. A string_key scene plays only assembly.note: events for other notes are dropped (bdsmrender reports them); it has no pedals, so bdsm-scene/2 gives control events to pianos only. A piano plays every note 21-108 (others are ignored and reported). For MIDI renders, use a scene without scripted strikes, such as scenes/string_key_c4_midi.json.",
       "items": {
         "type": "object",
         "required": ["time_s", "type"],
@@ -704,7 +704,7 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 15,
-            "description": "MIDI channel 0-15 (1-16; default 0), pm-scene/2. Every channel plays the one keyboard (omni); a CC88 prefix belongs to the next note message on its own channel."
+            "description": "MIDI channel 0-15 (1-16; default 0), bdsm-scene/2. Every channel plays the one keyboard (omni); a CC88 prefix belongs to the next note message on its own channel."
           },
           "controller": {
             "type": "integer",
@@ -760,9 +760,9 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "schema": { "const": "pm-scene/1" } }, "required": ["schema"] },
+      "if": { "properties": { "schema": { "const": "bdsm-scene/1" } }, "required": ["schema"] },
       "then": {
-        "description": "pm-scene/1 is frozen: the silence and string_key assemblies, and events with the pm-scene/1 fields only.",
+        "description": "bdsm-scene/1 is frozen: the silence and string_key assemblies, and events with the bdsm-scene/1 fields only.",
         "properties": {
           "assembly": { "properties": { "type": { "enum": ["silence", "string_key"] } } },
           "events": {

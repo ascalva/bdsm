@@ -1,7 +1,7 @@
 #pragma once
 // Verification only (scripts/level0, ADR-0003 2.1's Level 0): scripts/level0/make_patch.py adds
-// this header as pm/rt/kernel_digest.hpp, with a hook at each string-kernel call site. With
-// PM_KERNEL_DIGEST defined, every string-kernel pass (StringLayout's segments: their modes alone,
+// this header as bdsm/rt/kernel_digest.hpp, with a hook at each string-kernel call site. With
+// BDSM_KERNEL_DIGEST defined, every string-kernel pass (StringLayout's segments: their modes alone,
 // and whether their padding is inert; ModalBank's fused passes and its generic ones, a board's)
 // hashes the state and flows it wrote: FNV-1a over their bits (each product's high half folded
 // into its low half: word() below), then a finalizer, the state
@@ -9,7 +9,7 @@
 // contiguous one does, in the same order. The process adds the passes' hashes (mod 2^64, so the
 // digest does not depend on the order of the passes, which Catch2 shuffles across the test cases
 // of one process, and on threads in any order), and writes "<passes> <sum> <raw sum> <zero sum>"
-// to the file PM_KERNEL_DIGEST_FILE names when it exits. The four accumulators are atomics, added
+// to the file BDSM_KERNEL_DIGEST_FILE names when it exits. The four accumulators are atomics, added
 // to with relaxed fetch_add: a sum mod 2^64 is the same in any order, so a test whose passes run
 // on several threads (P3's executor, ADR-0003 5) gets the digest a serial run gets, and the hook
 // adds no data race for ThreadSanitizer to report. Two builds whose kernels make the same
@@ -18,10 +18,10 @@
 // form pins them: simd.hpp's "Bits"), so digests.py can tell a difference in NaN bits alone from
 // any other. Signed zeros count as different in both; the zero sum hashes every zero as +0 and
 // every NaN as one value, so it tells a difference in zero signs alone from one in value (a
-// Level-1 step of signed zeros, docs/PROGRESS.md, P5b). Without PM_KERNEL_DIGEST the macro is
+// Level-1 step of signed zeros, docs/PROGRESS.md, P5b). Without BDSM_KERNEL_DIGEST the macro is
 // empty and this header adds nothing.
 
-#if defined(PM_KERNEL_DIGEST)
+#if defined(BDSM_KERNEL_DIGEST)
 
 #include <atomic>
 #include <bit>
@@ -31,9 +31,9 @@
 #include <cstdlib>
 #include <type_traits>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm::kernel_digest {
+namespace bdsm::kernel_digest {
 
 inline std::atomic<std::uint64_t> g_sum{0};
 inline std::atomic<std::uint64_t> g_raw{0};
@@ -45,7 +45,7 @@ static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "the hook runs in
 /// carries a difference only toward the high bits, so one in the sign bit alone stayed there and
 /// two in one pass cancelled: two zeros whose signs alone differ, or x and -x with a zero, hashed
 /// alike (found in P3.1). The fold sends it down, and the next word's product spreads it.
-inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING {
+inline void word(std::uint64_t& h, std::uint64_t x) noexcept BDSM_NONBLOCKING {
   h = (h ^ x) * 0x100000001b3ull;
   h ^= h >> 32;
 }
@@ -55,7 +55,7 @@ inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING {
 /// zero as +0.
 template <class C>
 inline void values(std::uint64_t& h, std::uint64_t& raw, std::uint64_t& zero, const C& c, std::size_t first,
-                   std::size_t n) noexcept PM_NONBLOCKING {
+                   std::size_t n) noexcept BDSM_NONBLOCKING {
   if constexpr (std::is_pointer_v<C>) {
     if (c == nullptr) return;
   }
@@ -79,7 +79,7 @@ inline void values(std::uint64_t& h, std::uint64_t& raw, std::uint64_t& zero, co
 }
 
 /// splitmix64's finalizer, so that sums of nearby hashes stay apart.
-inline std::uint64_t finalize(std::uint64_t h) noexcept PM_NONBLOCKING {
+inline std::uint64_t finalize(std::uint64_t h) noexcept BDSM_NONBLOCKING {
   h ^= h >> 31;
   h *= 0xbf58476d1ce4e5b9ull;
   h ^= h >> 27;
@@ -90,7 +90,7 @@ inline std::uint64_t finalize(std::uint64_t h) noexcept PM_NONBLOCKING {
 template <class Q, class V, class D>
 inline void fold(int site, std::size_t first, std::size_t last, const Q& q, const V& v, const D& dv,
                  const double* r1, int n1, const double* r2, int n2, const double* r3,
-                 int n3) noexcept PM_NONBLOCKING {
+                 int n3) noexcept BDSM_NONBLOCKING {
   std::uint64_t h = 0xcbf29ce484222325ull;
   word(h, static_cast<std::uint64_t>(site));
   word(h, static_cast<std::uint64_t>(last - first));
@@ -112,7 +112,7 @@ inline void fold(int site, std::size_t first, std::size_t last, const Q& q, cons
 /// so, 0 if not), so that layouts padded to different lengths compare (sites 1 and 2 hash the
 /// segment's modes alone).
 template <class Q, class V>
-inline void inert(std::size_t first, std::size_t last, const Q& q, const V& v) noexcept PM_NONBLOCKING {
+inline void inert(std::size_t first, std::size_t last, const Q& q, const V& v) noexcept BDSM_NONBLOCKING {
   double ok = 1.0;
   for (std::size_t k = first; k < last; ++k)
     if (std::bit_cast<std::uint64_t>(static_cast<double>(q[k])) != 0 ||
@@ -123,7 +123,7 @@ inline void inert(std::size_t first, std::size_t last, const Q& q, const V& v) n
 }
 struct Writer {
   ~Writer() {
-    const char* path = std::getenv("PM_KERNEL_DIGEST_FILE");
+    const char* path = std::getenv("BDSM_KERNEL_DIGEST_FILE");
     if (path == nullptr) return;
     if (std::FILE* f = std::fopen(path, "w")) {
       // At exit every thread that ran a pass has been joined: relaxed loads see every addition.
@@ -138,11 +138,11 @@ struct Writer {
 };
 inline Writer g_writer;
 
-}  // namespace pm::kernel_digest
+}  // namespace bdsm::kernel_digest
 
-#define PM_KERNEL_DIGEST_FOLD(...) ::pm::kernel_digest::fold(__VA_ARGS__)
-#define PM_KERNEL_DIGEST_INERT(...) ::pm::kernel_digest::inert(__VA_ARGS__)
+#define BDSM_KERNEL_DIGEST_FOLD(...) ::bdsm::kernel_digest::fold(__VA_ARGS__)
+#define BDSM_KERNEL_DIGEST_INERT(...) ::bdsm::kernel_digest::inert(__VA_ARGS__)
 #else
-#define PM_KERNEL_DIGEST_FOLD(...) ((void)0)
-#define PM_KERNEL_DIGEST_INERT(...) ((void)0)
+#define BDSM_KERNEL_DIGEST_FOLD(...) ((void)0)
+#define BDSM_KERNEL_DIGEST_INERT(...) ((void)0)
 #endif
