@@ -47,6 +47,8 @@
 #include "bdsm/resonators/string_modes.hpp"
 #include "bdsm/rt/arena.hpp"
 
+#include "rt_probe.hpp"
+
 namespace {
 
 using bdsm::block_answer;
@@ -524,6 +526,157 @@ TEST_CASE("strings in blocks: the piano's strings in blocks stay with the engine
   CHECK(worst_q < 7e-12);
   CHECK(worst_v < 7e-12);
   CHECK(worst_energy < 1e-9);
+}
+
+// ===========================================================================================================
+// The kernels' bits, the edges and the rules
+// ===========================================================================================================
+
+// Claim: a build gives the same bits at every vector width, and the inert places that fill a string's last
+// chunk stay at rest. Method: two copies of the same strings, one moved by the kernels at the build's own
+// width, one at width 1, which is plain scalar code, through 40 blocks: pushes and tables compared bit by
+// bit after each.
+TEMPLATE_TEST_CASE("strings in blocks: the same bits at width 1", "[blocks]", Eight, Sixteen) {
+  constexpr int B = TestType::B;
+  std::mt19937_64 rng(31);
+  int differ = 0, inert = 0, moving = 0;
+  for (const int note : sample_notes()) {
+    const KeyString key(note);
+    Blocks<B> wide(key.string, key.steps, 0.9), narrow(key.string, key.steps, 0.9);
+    std::vector<double> q, v;
+    strike(rng, key.string, q, v);
+    for (int n = 0; n < wide.string.partials(); ++n) {
+      const auto i = static_cast<std::size_t>(n);
+      wide.string.set_state(n, q[i], v[i]), narrow.string.set_state(n, q[i], v[i]);
+    }
+    const std::span<double> table = narrow.string.table();
+    const int chunks = narrow.string.chunks(), slow = narrow.string.slow_chunks();
+    const std::vector<double> d = bridge_moves(rng, 40 * B);
+    double a[B] = {}, b[B] = {};
+    wide.string.head(a);
+    bdsm::block_head<B, 1>(table.data(), chunks, slow, b);
+    for (int k = 0; k < 40; ++k) {
+      const double* moves = &d[static_cast<std::size_t>(k * B)];
+      wide.string.tail_head(moves, a);
+      bdsm::block_tail<B, 1>(table.data(), chunks, slow, moves);
+      bdsm::block_head<B, 1>(table.data(), chunks, slow, b);
+      differ += std::memcmp(a, b, sizeof a) == 0 ? 0 : 1;
+      differ += std::memcmp(wide.string.table().data(), table.data(), table.size_bytes()) == 0 ? 0 : 1;
+    }
+    for (int n = wide.string.partials(); n < chunks * bdsm::kBlockLanes; ++n, ++inert)
+      moving += narrow.string.position(n) == 0.0 && narrow.string.velocity(n) == 0.0 ? 0 : 1;
+  }
+  CHECK(differ == 0);
+  CHECK(inert > 0);
+  CHECK(moving == 0);
+}
+
+// Claim: init takes exactly the bytes it says; init and build refuse what they cannot work with, and a
+// refused build leaves the table as it was. Method: each refusal by itself.
+TEST_CASE("strings in blocks: refusals change nothing, and the memory is exact", "[blocks]") {
+  constexpr int B = 16;
+  constexpr double T = 1.0 / kFs;
+  KeyString key(45);
+  const int partials = key.string.bank().modes();
+  const std::size_t bytes = BlockString<B>::required_bytes(partials);
+  CHECK(BlockString<B>::required_bytes(0) == 0);
+
+  bdsm::HeapArena arena(bytes), short_by_one(bytes - 1);
+  BlockString<B> s, homeless;
+  CHECK(s.init(arena, 0) == Status::invalid_argument);
+  CHECK(arena.used() == 0);
+  CHECK(homeless.init(short_by_one, partials) == Status::out_of_memory);
+  CHECK(homeless.partials() == 0);
+  CHECK(homeless.build(key.string, 1, T, 1.0) == Status::invalid_argument);
+  REQUIRE(s.init(arena, partials) == Status::ok);
+  CHECK(arena.used() == bytes);
+  CHECK_FALSE(s.built());
+  REQUIRE(s.build(key.string, 1, T, 1.0) == Status::ok);
+  CHECK(s.built());
+
+  const std::vector<double> before(s.table().begin(), s.table().end());
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+  const auto refused = [&](const CBString<double>& string, int steps, double sample, double weight) {
+    return s.build(string, steps, sample, weight) == Status::invalid_argument &&
+           std::equal(before.begin(), before.end(), s.table().begin());
+  };
+  CHECK(refused(key.string, 0, T, 1.0));
+  CHECK(refused(key.string, CBString<double>::kMaxSteps + 1, T, 1.0));
+  CHECK(refused(key.string, 1, 0.0, 1.0));
+  CHECK(refused(key.string, 1, kInf, 1.0));
+  CHECK(refused(key.string, 1, kNan, 1.0));
+  CHECK(refused(key.string, 1, T, kNan));
+  const KeyString other(60);
+  REQUIRE(other.string.bank().modes() != partials);
+  CHECK(refused(other.string, 1, T, 1.0));  // another number of partials
+
+  // A damper on the string: its dashpot joins the partials, so none of them is a map of its own any more.
+  REQUIRE(key.string.set_dashpot_port(1) == Status::ok);
+  REQUIRE(key.string.prepare() == Status::ok);
+  REQUIRE(key.string.set_dashpot(0.3) == Status::ok);
+  CHECK(refused(key.string, 1, T, 1.0));
+  REQUIRE(key.string.set_dashpot(0.0) == Status::ok);
+  CHECK(s.build(key.string, 1, T, 1.0) == Status::ok);
+  // A string whose coefficients changed and that was not prepared since.
+  key.string.bank().set_weight(0, 0, 0.5);
+  CHECK(refused(key.string, 1, T, 1.0));
+}
+
+// Claim: a head adds to what its row holds already; the state comes back from the bank and goes there
+// unchanged; nothing on the audio path allocates (T5). Method: one string, each call once.
+TEST_CASE("strings in blocks: pushes add up, states go and come, nothing allocates", "[blocks][rt]") {
+  constexpr int B = 16;
+  std::mt19937_64 rng(41);
+  KeyString key(45);
+  CBString<double>& engine = key.string;
+  Blocks<B> blocks(engine, key.steps, 1.0);
+  BlockString<B>& s = blocks.string;
+  std::vector<double> q, v;
+  strike(rng, engine, q, v);
+  for (int n = 0; n < s.partials(); ++n)
+    engine.bank().set_state(n, q[static_cast<std::size_t>(n)], v[static_cast<std::size_t>(n)]);
+  const std::vector<double> d = bridge_moves(rng, B);
+  double once[B] = {}, twice[B];
+  std::fill(std::begin(twice), std::end(twice), 3.0);
+  bdsm::BlockAudit<B> audit;
+  double sum = 0.0;
+
+  bdsmtest::rt::g_allocs = 0;
+  bdsmtest::rt::g_watch = true;
+  s.load_state(engine, 0.0);
+  s.head(once);
+  s.head(twice);
+  sum += block_answer(s.answers().data(), d.data(), B - 1) + s.energy(0.0, 0.0);
+  s.store_state(engine, 0.0);
+  s.tail(d.data());
+  s.tail_head(d.data(), once);
+  s.audited_tail(d.data(), 0.0, 0.0, audit);
+  bdsmtest::rt::g_watch = false;
+  CHECK(bdsmtest::rt::g_allocs.load() == 0);
+  CHECK(std::isfinite(sum));
+
+  int differ = 0;
+  for (int n = 0; n < s.partials(); ++n) {
+    const auto i = static_cast<std::size_t>(n);
+    differ += engine.bank().position(n) == q[i] && engine.bank().velocity(n) == v[i] ? 0 : 1;
+  }
+  CHECK(differ == 0);
+
+  // By way of another frame: speeds that count from 0.2 m/s below the end's come back but for rounding.
+  constexpr double held = 0.2;
+  s.load_state(engine, held);
+  CHECK(s.velocity(0) != v[0]);
+  double pushes[B] = {};
+  s.load_state(engine, 0.0);
+  s.head(pushes);
+  for (int m = 0; m < B; ++m) CHECK(twice[m] == 3.0 + pushes[m]);
+  s.load_state(engine, held);
+  s.store_state(engine, held);
+  double off = 0.0;
+  for (int n = 0; n < s.partials(); ++n)
+    off = std::max(off, std::fabs(engine.bank().velocity(n) - v[static_cast<std::size_t>(n)]));
+  CHECK(off <= 4e-16);
 }
 
 // ===========================================================================================================
