@@ -25,37 +25,37 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "t21/builders.hpp"
 
 namespace {
 
-using S = pm::sample_t;  // the audio path's sample type
+using S = bdsm::sample_t;  // the audio path's sample type
 
 // The scenes' builders are T21's scene library's (tests/cpp/t21/builders.hpp: DampedStrings, the
 // strings of a scene in one StringLayout on a board with the DamperDriver; piano_strings, the typical
 // scene's strings), so that the benchmarks and T21's typical scenes build the same cluster.
-using Spec = pm::t21::DampedStringSpec;
-using Scene = pm::t21::DampedStrings<S>;
+using Spec = bdsm::t21::DampedStringSpec;
+using Scene = bdsm::t21::DampedStrings<S>;
 
 void BM_DamperStrings(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const int v = static_cast<int>(state.range(0));
   std::vector<Spec> specs;
   for (int i = 0; i < 230; ++i) {
     for (int pol = 0; pol < 2; ++pol) {
       Spec s;
       s.sp.max_modes = 48;
-      s.sp.tension_n = pm::string_tension_for_f0(s.sp, 27.5 * std::pow(2.0, i / 30.0));
-      s.dk = pm::default_piano_damper(48);
+      s.sp.tension_n = bdsm::string_tension_for_f0(s.sp, 27.5 * std::pow(2.0, i / 30.0));
+      s.dk = bdsm::default_piano_damper(48);
       s.dk.has_damper = v == 1 || v == 2;
-      s.c_full = pm::damper_c_for_t60(s.sp, s.dk.position, s.dk.width_m, s.dk.t60_s);
+      s.c_full = bdsm::damper_c_for_t60(s.sp, s.dk.position, s.dk.width_m, s.dk.t60_s);
       s.row = i % 16;
       s.w = pol == 0 ? 1.0 : std::sqrt(0.1);
       s.damper = i % 69;
@@ -86,8 +86,8 @@ void BM_DamperStrings(benchmark::State& state) {
 BENCHMARK(BM_DamperStrings)->Arg(0)->Arg(1)->Arg(2)->Arg(3)->Unit(benchmark::kMicrosecond);
 
 void BM_DamperTypical(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  std::vector<Spec> specs = pm::t21::piano_strings(true);
+  bdsm::DenormalGuard guard;
+  std::vector<Spec> specs = bdsm::t21::piano_strings(true);
   if (state.range(0) == 2)
     for (Spec& s : specs) s.held = true;  // the pedal down: every damper lifted
   Scene sc(specs, 32, true, 0.0);
@@ -114,8 +114,8 @@ void BM_DamperTypical(benchmark::State& state) {
 BENCHMARK(BM_DamperTypical)->Arg(0)->Arg(2)->Unit(benchmark::kMicrosecond);
 
 void BM_DamperRelease(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  Scene sc(pm::t21::piano_strings(true), 32, true, 1.0);
+  bdsm::DenormalGuard guard;
+  Scene sc(bdsm::t21::piano_strings(true), 32, true, 1.0);
   if (!sc.ok || !sc.cluster.prepared()) {
     state.SkipWithError("the scene did not build");
     return;

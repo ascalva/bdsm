@@ -1,5 +1,5 @@
 // -- Tests / Participation: the stall detector, the adaptive cap and the budget, on synthetic statistics ---
-// OBJECT:    the front end's decisions after each block (pools/include/pm/pools/participation.hpp's
+// OBJECT:    the front end's decisions after each block (pools/include/bdsm/pools/participation.hpp's
 //            StallDetector and AdaptiveCap) and the process-wide budget (block_pool.hpp's ProcessBudget),
 //            driven with block statistics written by hand, so each rule is seen at both sides of its
 //            threshold, through its hold or wait, its doubling, its ceiling and its reset.
@@ -12,8 +12,8 @@
 // ENFORCED:  test: the cases below (Catch2), each claim with its method above it; the threaded one
 //            (the budget from three threads) in the tsan label, RUN_SERIAL, with a TIMEOUT
 //            (tests/cpp/CMakeLists.txt).
-// SEE:       pools/include/pm/pools/participation.hpp (the rules, their values and why);
-//            pools/include/pm/pools/block_pool.hpp (BlockStats, ProcessBudget); test_realtime_pool.cpp
+// SEE:       pools/include/bdsm/pools/participation.hpp (the rules, their values and why);
+//            pools/include/bdsm/pools/block_pool.hpp (BlockStats, ProcessBudget); test_realtime_pool.cpp
 //            (the same rules driven by a real pool's blocks).
 //
 // Why synthetic statistics. A real pool's blocks show whether the rules fire on what happens (the
@@ -35,17 +35,17 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/participation.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/participation.hpp"
 
 namespace {
 
-using pm::pools::AdaptiveCap;
-using pm::pools::AdaptiveRules;
-using pm::pools::BlockStats;
-using pm::pools::ProcessBudget;
-using pm::pools::StallDetector;
-using pm::pools::StallRules;
+using bdsm::pools::AdaptiveCap;
+using bdsm::pools::AdaptiveRules;
+using bdsm::pools::BlockStats;
+using bdsm::pools::ProcessBudget;
+using bdsm::pools::StallDetector;
+using bdsm::pools::StallRules;
 
 /// A period of 128 samples at 48 kHz: 2.667 ms (the stall threshold's share, 25%, is 667 us there; the
 /// late threshold's, 10%, is 267 us).
@@ -527,7 +527,7 @@ TEST_CASE("budget: grants, releases, never beyond its total", "[participation][b
   CHECK(b.available() == 3);
   CHECK(ProcessBudget(-2).total() == 0);
   CHECK(ProcessBudget(-2).available() == 0);
-  CHECK(pm::pools::process_budget().total() >= 0);
+  CHECK(bdsm::pools::process_budget().total() >= 0);
 }
 
 // Claim: from three threads reserving and releasing at once, the sum of the grants held never exceeds

@@ -1,5 +1,5 @@
---- a/core/include/pm/rt/job.hpp
-+++ b/core/include/pm/rt/job.hpp
+--- a/core/include/bdsm/rt/job.hpp
++++ b/core/include/bdsm/rt/job.hpp
 @@ -926,7 +926,7 @@
              const SubBlockSpec& d = spec.subblocks[i];
              if (d.kind == SubBlockKind::driver && d.cluster == sb.cluster) driver_before = true;

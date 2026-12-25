@@ -6,8 +6,9 @@
 #            bridge within 0.1% of it (T6, as ADR-0006 words it); both are some 1e-8 of that away in
 #            truth, and the bounds here say so.
 # ENFORCED:  by itself.
-# SEE:       tools/pmtools/analysis/rod.py (the reference); core/src/string_modes.cpp (what it is
-#            held against); test_string_rod.cpp (the identities a rod obeys); docs/DESIGN.md, T6.
+# SEE:       tools/bdsmtools/analysis/rod.py (the reference); core/src/resonators/string_modes.cpp
+#            (what it is held against); test_string_rod.cpp (the identities a rod obeys);
+#            docs/DESIGN.md, T6.
 """T6 for the wound strings: partials and pulls of a rod in three parts, by two methods.
 
 The engine takes a partial from the waves on the wound part and the phases that the bare ends give
@@ -22,9 +23,9 @@ import math
 import numpy as np
 import pytest
 
-import pmcore
-from pmtools.analysis import features as F
-from pmtools.analysis import rod
+import bdsmcore
+from bdsmtools.analysis import features as F
+from bdsmtools.analysis import rod
 
 TABLE = json.loads(rod.REFERENCE.read_text())["strings"]
 
@@ -35,9 +36,9 @@ def reference(row: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return freq_hz, pull_kg, mass_kg
 
 
-def engine_string(note: int) -> pmcore.StringPhysics:
+def engine_string(note: int) -> bdsmcore.StringPhysics:
     """The key's string, with all its partials below 16 kHz (the piano keeps 96 at most)."""
-    s = pmcore.default_piano_key(note, 48000.0).strings[0]
+    s = bdsmcore.default_piano_key(note, 48000.0).strings[0]
     s.max_modes = 1000
     return s
 

@@ -1,0 +1,811 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bdsm.local/schema/scene.json",
+  "$comment": "Source of truth: tools/bdsmtools/render/scene.schema.json, shipped in the bdsmtools package and loaded with importlib.resources. scenes/schema/scene.schema.json is a byte-identical copy for people and editors (tests/python/test_scene.py checks this). Edit the package copy, then copy it over. bdsmtools.render.scene.validate_scene_basic checks the same limits by hand when jsonschema is not installed.",
+  "title": "bdsm scene",
+  "description": "A renderable scene: one assembly, its parameters, optional scripted events. Tables are referenced by content hash (none yet in M0-M3). Versions: bdsm-scene/1 (silence and string_key, frozen) and bdsm-scene/2 (adds the piano assembly, control events and event channels; ADR-0002 step I4).",
+  "type": "object",
+  "required": ["schema", "name", "assembly"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "enum": ["bdsm-scene/1", "bdsm-scene/2"],
+      "description": "Scene format version. bdsm-scene/1 scenes validate and render as they always have; bdsm-scene/2 adds the piano assembly, control events and event channels."
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "assembly": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["silence", "string_key", "piano"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "string_key" } } },
+          "then": {
+            "required": ["note"],
+            "properties": {
+              "type": true,
+              "note": {
+                "type": "integer",
+                "minimum": 21,
+                "maximum": 108,
+                "description": "MIDI note of the key (A0 = 21 ... C8 = 108). Before M3 a scene plays one key: events for other notes, scripted or from --midi, are dropped (bdsmrender reports them)."
+              },
+              "unison": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3,
+                "default": 1,
+                "description": "Strings per key. A scene without it renders 1 string, not the 1-3 of the piano table (bdsmcore.default_piano_key)."
+              },
+              "precision": {
+                "enum": ["float", "double"],
+                "description": "Sample type of the key's audio path: bdsmcore.StringKeyF or StringKeyD. Without it the key renders in bdsmcore's audio-path type (bdsmcore.StringKey): double, or float when bdsmcore is the float configuration (BDSM_FLOAT)."
+              },
+              "output_gain": { "type": "number", "exclusiveMinimum": 0 },
+              "substeps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 16,
+                "description": "Sub-steps of the hammer contact per sample (ADR-0002 section 6): 0 the host rate; K >= 1 runs the hammer, the strings' modes and the contacts K times per sample with the bridge at the host rate. bdsmcore.substep_count gives the selection table's K."
+              },
+              "string": { "type": "object" },
+              "hammer": { "type": "object" },
+              "board": { "type": "object" },
+              "coupling": {
+                "type": "object",
+                "description": "The StringKeySpec fields without a scene field of their own (board coupling, pickup, unison detuning), and only those: fs, unison, midi_note, output_gain, strings, hammer and board are set by render.fs, unison, note, output_gain, string, hammer and board. The core checks the ranges and names a rejected field.",
+                "additionalProperties": false,
+                "properties": {
+                  "horizontal_admittance_factor": { "type": "number" },
+                  "polarization_detune_cents": { "type": "number" },
+                  "pickup_position": { "type": "number" },
+                  "attach_to_board": { "type": "boolean" },
+                  "detune_cents": {
+                    "type": "array",
+                    "description": "First-partial offset of each unison string [cents], one per StringKeySpec string (3).",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "piano" } } },
+          "then": {
+            "description": "A grand piano (bdsm-scene/2; ADR-0002): the 88 keys A0-C8 (MIDI 21-108) with unisons, dampers and pedals, the two-axis bridge on the analytic orthotropic board stand-in, case noise, the high-band FDN and virtual mics. Every block and field is optional; bdsmtools.render.piano_scene.piano_config fills in the defaults stated here, which are those of the C++ specs (ControlSpec, BoardStandinSpec, the host parameter table) and ADR-0002's placeholders. bdsmtools.render.piano writes them into bdsmcore's PianoSpec and renders it.",
+            "properties": {
+              "type": true,
+              "model": {
+                "enum": ["grand_211"],
+                "default": "grand_211",
+                "description": "Which piano (bdsmcore.PianoModel): its strings and hammers, and where its long bridge begins. grand_211 is a grand of 211 cm with the strings of a Steinway B. Every other field of the scene is written over it."
+              },
+              "precision": {
+                "enum": ["float", "double"],
+                "default": "double",
+                "description": "Sample type of the piano's audio path: double by default (decided 2026-12-07), float on request (T9 runs both)."
+              },
+              "output_gain_db": {
+                "type": "number",
+                "minimum": -60.0,
+                "maximum": 12.0,
+                "default": 0.0,
+                "description": "Output gain [dB], before the safety limiter (host parameter output_gain_db)."
+              },
+              "keys": {
+                "type": "object",
+                "description": "The keys and their strings and hammers, from the piano table (bdsmcore.default_piano_key).",
+                "additionalProperties": false,
+                "properties": {
+                  "unison": {
+                    "oneOf": [
+                      { "const": "table" },
+                      { "type": "integer", "minimum": 1, "maximum": 3 }
+                    ],
+                    "default": "table",
+                    "description": "Strings per key: \"table\" for the model's own 1-3 (grand_211: 1 below F1, 2 below F2, 3 above), or one count for every key, with the detunes that each note has for so many (detune_cents)."
+                  },
+                  "unison_detuning_cents": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 3.0,
+                    "default": 1.39,
+                    "description": "How far apart the outermost two of a key's three strings lie, on average over the keys [cents]: it scales the offsets of the table (unison_table.hpp). At 0 the strings of a key have one first partial; each keeps its own stiffness, so their upper partials still lie a little apart. A key's own detune_cents is taken as it stands."
+                  },
+                  "string": {
+                    "type": "object",
+                    "description": "Overrides of every key's StringSpec fields, as a string_key scene's string (the engine checks the names). Not length_m: the bridges run where the strings end, so they need lengths that differ (overrides)."
+                  },
+                  "hammer": {
+                    "type": "object",
+                    "description": "Overrides of every key's HammerSpec fields, as a string_key scene's hammer, but for v_min_mps and v_max_mps: a piano's are touch's."
+                  },
+                  "hammer_gap_m": {
+                    "type": "array",
+                    "items": { "type": "number", "minimum": 0, "maximum": 0.005 },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [0.0, 0.0, 0.0],
+                    "description": "How much farther each unison string hangs from the hammer than a string of gap 0 [m], for every key: the hammer meets it gap / speed later (0.1 mm at 2 m/s: 50 us). 0: every string at once."
+                  },
+                  "overrides": {
+                    "type": "object",
+                    "description": "Per-key overrides keyed by MIDI note (\"60\", 21-108), applied after keys.unison, keys.string and keys.hammer.",
+                    "propertyNames": {
+                      "pattern": "^(2[1-9]|[3-9][0-9]|10[0-8])$(?!\n)",
+                      "$comment": "The lookahead after $ refuses a key that ends in a newline, such as \"60\\n\": in Python's re, which python-jsonschema uses, $ also matches before a final newline (in ECMA-262 it does not)."
+                    },
+                    "additionalProperties": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "unison": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 3,
+                          "description": "Strings of this key, 1-3, with the default detunes for that count."
+                        },
+                        "detune_cents": {
+                          "type": "array",
+                          "items": { "type": "number" },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "First-partial offset of each unison string, left to right [cents] (StringKeySpec::detune_cents). Default: 0 for one string; for two or three the note's own, uneven from key to key and with a mean of 0 (unison_table.hpp)."
+                        },
+                        "string": {
+                          "type": "object",
+                          "description": "Overrides of this key's StringSpec fields. length_m also moves this key's place on its bridge, and with it a little of where its neighbors land: a length far out of line with theirs is refused."
+                        },
+                        "hammer": {
+                          "type": "object",
+                          "description": "Overrides of this key's HammerSpec fields."
+                        },
+                        "hammer_gap_m": {
+                          "type": "array",
+                          "items": { "type": "number", "minimum": 0, "maximum": 0.005 },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "This key's hammer gaps [m], one per unison string (keys.hammer_gap_m)."
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "touch": {
+                "type": "object",
+                "description": "Touch curve (B4, TouchCurve): u = min(1, (128 vel + CC88) / (127 x 128)), v = v_min (v_max / v_min)^(u^gamma).",
+                "additionalProperties": false,
+                "properties": {
+                  "gamma": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "default": 1.0,
+                    "description": "Touch exponent (host parameter touch_gamma); 1 keeps DESIGN.md's map."
+                  },
+                  "v_min_mps": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 100.0,
+                    "default": 0.5,
+                    "description": "Hammer speed at velocity 0 [m/s] (host parameter hammer_speed_min_mps)."
+                  },
+                  "v_max_mps": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 100.0,
+                    "default": 6.0,
+                    "description": "Hammer speed at velocity 127 [m/s] (host parameter hammer_speed_max_mps)."
+                  }
+                }
+              },
+              "dampers": {
+                "type": "object",
+                "description": "Dampers (B8-B14; ControlSpec, ReleaseRamp): which keys have one, their strength, their fall time on release.",
+                "additionalProperties": false,
+                "properties": {
+                  "highest_damped_note": {
+                    "type": "integer",
+                    "minimum": 20,
+                    "maximum": 108,
+                    "default": 89,
+                    "description": "Keys 21 up to this note lift a damper each; by default the top 19 (90-108, F#6-C8) have none (B14). 20: no dampers."
+                  },
+                  "strength_scale": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 4.0,
+                    "default": 1.0,
+                    "description": "Damper strength factor (host parameter damper_strength_scale)."
+                  },
+                  "release_slow_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 60.0,
+                    "default": 0.1,
+                    "description": "Damper fall time at release velocity 0 [s] (ReleaseRamp::slow_s, host parameter damper_ramp_max_s). t = slow (fast / slow)^(rv / 127): 100, 54.5 and 30 ms at rv 0, 64 and 127 (B11)."
+                  },
+                  "release_fast_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 60.0,
+                    "default": 0.03,
+                    "description": "Damper fall time at release velocity 127 [s] (ReleaseRamp::fast_s, host parameter damper_ramp_min_s)."
+                  }
+                }
+              },
+              "pedals": {
+                "type": "object",
+                "description": "The pedal map (piano_control_spec). A pedal's controller can be any CC but 88 and 120-127, which the MIDI decoder handles itself.",
+                "additionalProperties": false,
+                "properties": {
+                  "sustain": {
+                    "type": "object",
+                    "description": "Sustain, continuous (B12): lift = smoothstep((p - bite) / width + 1/2) with p = value / 127; it lifts every damper.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "controller": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 119,
+                        "not": { "const": 88 },
+                        "default": 64,
+                        "description": "MIDI controller (CC64)."
+                      },
+                      "bite": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1.0,
+                        "default": 0.5,
+                        "description": "Pedal position of half lift (host parameter half_pedal_bite)."
+                      },
+                      "width": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 2.0,
+                        "default": 0.25,
+                        "description": "Span of positions over which the dampers lift (host parameter half_pedal_width); 0 is a switch at bite."
+                      },
+                      "smoothing_s": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1.0,
+                        "default": 0.01,
+                        "description": "One-pole time constant of the pedal position [s] (DESIGN.md Tier A, 5-20 ms); 0 jumps."
+                      }
+                    }
+                  },
+                  "sostenuto": {
+                    "type": "object",
+                    "description": "Sostenuto, a switch (B13): at its rising edge it catches dampers and holds them until it is released.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "controller": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 119,
+                        "not": { "const": 88 },
+                        "default": 66,
+                        "description": "MIDI controller (CC66)."
+                      },
+                      "on_value": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 127,
+                        "default": 64,
+                        "description": "On while the value is at least this (MIDI 1.0: 64)."
+                      },
+                      "mode": {
+                        "enum": ["mechanical", "keys_down"],
+                        "default": "mechanical",
+                        "description": "\"mechanical\" catches every damper lifted by at least catch_lift; \"keys_down\" only the dampers of keys down (DESIGN.md's text). Host parameter sostenuto_mode."
+                      },
+                      "catch_lift": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1.0,
+                        "default": 0.5,
+                        "description": "mechanical: the least lift the rod catches."
+                      },
+                      "release_velocity": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 127,
+                        "default": 64,
+                        "description": "Release velocity with which the held dampers fall when the pedal is released."
+                      }
+                    }
+                  },
+                  "una_corda": {
+                    "type": "object",
+                    "description": "Una corda, a switch latched per key at the throw (B3): triples strike 2 strings, pairs 1, single strings only the softer felt.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "controller": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 119,
+                        "not": { "const": 88 },
+                        "default": 67,
+                        "description": "MIDI controller (CC67)."
+                      },
+                      "on_value": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 127,
+                        "default": 64,
+                        "description": "On while the value is at least this (MIDI 1.0: 64)."
+                      },
+                      "felt_scale": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1.0,
+                        "default": 0.6,
+                        "description": "Felt stiffness factor of a shifted strike (host parameter una_corda_felt_scale; placeholder)."
+                      }
+                    }
+                  }
+                }
+              },
+              "board": {
+                "type": "object",
+                "description": "The analytic orthotropic board stand-in (ADR-0002 step I5, BoardStandinSpec). Every value is a placeholder until M10's FEM tables.",
+                "additionalProperties": false,
+                "properties": {
+                  "plate": {
+                    "type": "object",
+                    "description": "OrthotropicPlateSpec: simply supported, ribs smeared into D_y and rho h, a shallow-shell crown term, modes up to max_freq_hz.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "length_x_m": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 2.1,
+                        "description": "Along the grain and the strings [m]."
+                      },
+                      "width_y_m": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 1.45,
+                        "description": "Across the grain [m]."
+                      },
+                      "thickness_m": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 0.009,
+                        "description": "h [m]."
+                      },
+                      "density_kg_m3": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 430.0,
+                        "description": "rho [kg/m^3]."
+                      },
+                      "youngs_x_pa": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 77000000000.0,
+                        "description": "E_L, along the grain [Pa]. The three moduli are seven times spruce's, at spruce's weight, until a computed board comes (ADR-0012, question 6)."
+                      },
+                      "youngs_y_pa": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 5600000000.0,
+                        "description": "E_R, across the grain [Pa]."
+                      },
+                      "shear_xy_pa": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 4900000000.0,
+                        "description": "G_LR [Pa]."
+                      },
+                      "poisson_xy": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 0.37,
+                        "description": "nu_LR; nu_xy nu_yx must stay below 1."
+                      },
+                      "rib_stiffness_factor": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 10.0,
+                        "description": "D_y multiplier of the smeared ribs."
+                      },
+                      "rib_mass_factor": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 1.3,
+                        "description": "rho h multiplier of the smeared ribs."
+                      },
+                      "crown_radius_m": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 20.0,
+                        "description": "R_c [m]; 0 is flat."
+                      },
+                      "crown_modulus_pa": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 11000000000.0,
+                        "description": "E_c of the crown's membrane term [Pa]."
+                      },
+                      "loss_factor": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 0.02,
+                        "description": "eta of the board modes (and of the FDN's decay)."
+                      },
+                      "max_freq_hz": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "default": 1500.0,
+                        "description": "Modal cap f_N [Hz]: the board bank stops here and the high band starts."
+                      }
+                    }
+                  },
+                  "bridges": {
+                    "type": "object",
+                    "description": "BridgeLayoutSpec: the bass bridge carries A0 up to first_treble_note - 1, the treble bridge the rest, each cut into segments of equal arc length (at most 16 in all).",
+                    "additionalProperties": false,
+                    "properties": {
+                      "first_treble_note": {
+                        "type": "integer",
+                        "minimum": 23,
+                        "maximum": 107,
+                        "description": "First key on the treble bridge. Without it the model's own: F2 (41) for grand_211, whose bass bridge carries the wound strings."
+                      },
+                      "bass_segments": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 15,
+                        "default": 6,
+                        "description": "Segments of the bass bridge."
+                      },
+                      "treble_segments": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 15,
+                        "default": 10,
+                        "description": "Segments of the treble bridge."
+                      },
+                      "margin_m": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 0.15,
+                        "description": "Landing points this far inside the rim [m]; twice it must be less than the plate's length and width."
+                      },
+                      "bass_lever_m": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 0.0545,
+                        "description": "Lever arm of the bass bridge's rocking coupling [m]: cap height + h / 2 (placeholder)."
+                      },
+                      "treble_lever_m": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 0.0295,
+                        "description": "Lever arm of the treble bridge's rocking coupling [m] (placeholder)."
+                      },
+                      "rocking_scale": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 1.0,
+                        "description": "s_r, the scale of the rocking weights (ADR-0002 4.2)."
+                      },
+                      "string_dir": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "default": [1.0, 0.0],
+                        "description": "Mean string direction, agraffe to bridge, in the plate frame: a unit vector."
+                      }
+                    }
+                  },
+                  "air_density_kg_m3": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "default": 1.204,
+                    "description": "Air density for the radiation weights [kg/m^3]."
+                  },
+                  "sound_speed_m_s": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "default": 343.0,
+                    "description": "Speed of sound for the radiation weights and the mic delays [m/s]."
+                  }
+                }
+              },
+              "mics": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "dx_m": {
+                      "type": "number",
+                      "default": 0.0,
+                      "description": "Offset from the plate centre along x [m]."
+                    },
+                    "dy_m": {
+                      "type": "number",
+                      "default": 0.0,
+                      "description": "Offset from the plate centre along y [m]."
+                    },
+                    "z_m": {
+                      "type": "number",
+                      "not": { "const": 0 },
+                      "default": 2.5,
+                      "description": "Distance from the plate's plane [m], not 0; a mic at -z hears the board's sound with the sign turned (the case's stays)."
+                    }
+                  }
+                },
+                "default": [
+                  { "dx_m": 0.35, "dy_m": -0.4, "z_m": 2.5 },
+                  { "dx_m": 0.05, "dy_m": 0.45, "z_m": 2.5 }
+                ],
+                "description": "Virtual mics on the board's radiation (B22, BoardStandinSpec::mics, at most 4). The first is the left channel, the second the right (one alone is both); a third and a fourth are accepted and not heard yet. The default pair is the stand-in's placeholder, 2.5 m under the board."
+              },
+              "case": {
+                "type": "object",
+                "description": "Case and action noise (B20; ADR-0002 step I7; placeholders): a modal case bank and Hunt-Crossley impacts of the action on it.",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "false: no case bank and no impacts."
+                  },
+                  "level_db": {
+                    "type": "number",
+                    "minimum": -60.0,
+                    "maximum": 12.0,
+                    "default": 0.0,
+                    "description": "Case output level [dB] (host parameter case_noise_level_db)."
+                  },
+                  "modes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 256,
+                    "default": 64,
+                    "description": "Modes of the case bank."
+                  },
+                  "min_freq_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "default": 80.0,
+                    "description": "Lowest case mode [Hz], below max_freq_hz."
+                  },
+                  "max_freq_hz": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "default": 4000.0,
+                    "description": "Highest case mode [Hz]."
+                  },
+                  "loss_factor_min": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1.0,
+                    "default": 0.02,
+                    "description": "Smallest loss factor of the case modes, at most loss_factor_max."
+                  },
+                  "loss_factor_max": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1.0,
+                    "default": 0.05,
+                    "description": "Largest loss factor of the case modes."
+                  },
+                  "action_ratio": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "default": 5.0,
+                    "description": "Key bottoming: the key meets the keybed at the hammer speed divided by this ratio."
+                  },
+                  "key_bottoming": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Impacts of the keys on the keybed."
+                  },
+                  "hammer_return": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Impacts of the returning hammers on their rail (not for sub-stepped keys at M3, Q13)."
+                  },
+                  "pedal_lyre": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Impacts of the three pedals on the lyre as they reach an end of their travel (CC64, 66 and 67 by default)."
+                  }
+                }
+              },
+              "fdn": {
+                "type": "object",
+                "description": "The board's high band above its modal bank (B21, ADR-0002 5.7): a 32-line feedback delay network with the board's modal density and loss, driven by the bridge's high-band elements, one way.",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "false: no high-band tail (the elements still absorb their power)."
+                  },
+                  "level_db": {
+                    "type": "number",
+                    "minimum": -60.0,
+                    "maximum": 12.0,
+                    "default": 0.0,
+                    "description": "FDN output level [dB] (host parameter high_band_level_db)."
+                  },
+                  "seed": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "default": 1,
+                    "description": "Seed of the line lengths and tap signs."
+                  }
+                }
+              },
+              "sleep": {
+                "type": "object",
+                "description": "Sleep: the piano stops being computed once nothing it still holds can be heard (ADR-0002 3.1, the note of 2026-12-23).",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "true: some tens of seconds after the last key is let go the whole piano goes to rest at once, and the output is silent until the next event; what is left out stays below -110 dBFS. false: it is computed to the end, slower; the two differ by less than that."
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "events": {
+      "type": "array",
+      "description": "Scripted events, merged with --midi input (notes and control changes) by time; events at one time apply in the order given, the scene's before the file's. A string_key scene plays only assembly.note: events for other notes are dropped (bdsmrender reports them); it has no pedals, so bdsm-scene/2 gives control events to pianos only. A piano plays every note 21-108 (others are ignored and reported). For MIDI renders, use a scene without scripted strikes, such as scenes/string_key_c4_midi.json.",
+      "items": {
+        "type": "object",
+        "required": ["time_s", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "time_s": { "type": "number", "minimum": 0 },
+          "type": { "enum": ["note_on", "note_off", "strike", "control"] },
+          "note": { "type": "integer", "minimum": 0, "maximum": 127 },
+          "velocity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "note_on: 1-127; 0 is a release (velocity 64), as in MIDI. note_off: the release velocity, a piano's dampers falling faster the higher it is (default 64, MIDI's)."
+          },
+          "speed_mps": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100,
+            "description": "Hammer speed [m/s]. The key takes at most HammerSpec::kMaxSpeedMps = 100 m/s; real hammers stay below about 7 m/s."
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "MIDI channel 0-15 (1-16; default 0), bdsm-scene/2. Every channel plays the one keyboard (omni); a CC88 prefix belongs to the next note message on its own channel."
+          },
+          "controller": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "control: the MIDI controller. 64 sustain (half-pedal values pass through), 66 sostenuto, 67 una corda; 88 the high-resolution velocity prefix of the next note message on its channel; 120 all sound off, 121 reset all controllers, 123 (and 124-127) all notes off; any other passes through to the pedal map."
+          },
+          "value": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "control: the controller's value."
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "type": { "const": "strike" } }, "required": ["type"] },
+            "then": {
+              "description": "A strike needs a hammer speed or a velocity of at least 1 (velocity 0 strikes nothing). speed_mps wins when both are given.",
+              "anyOf": [
+                { "required": ["speed_mps"] },
+                { "required": ["velocity"], "properties": { "velocity": { "minimum": 1 } } }
+              ]
+            }
+          },
+          {
+            "if": { "properties": { "type": { "const": "control" } }, "required": ["type"] },
+            "then": {
+              "description": "A control event names its controller and value, and nothing of a note.",
+              "required": ["controller", "value"],
+              "properties": { "note": false, "velocity": false, "speed_mps": false }
+            },
+            "else": { "properties": { "controller": false, "value": false } }
+          }
+        ]
+      }
+    },
+    "render": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "duration_s": { "type": "number", "exclusiveMinimum": 0 },
+        "tail_s": { "type": "number", "minimum": 0 },
+        "channels": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "fs": {
+          "type": "integer",
+          "minimum": 22050,
+          "maximum": 384000,
+          "description": "Sample rate [Hz]. Strings keep modes below 0.45 fs, so 0.45 fs must stay above the highest string fundamental (C8, about 4.2 kHz); 22050 Hz is the floor."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "schema": { "const": "bdsm-scene/1" } }, "required": ["schema"] },
+      "then": {
+        "description": "bdsm-scene/1 is frozen: the silence and string_key assemblies, and events with the bdsm-scene/1 fields only.",
+        "properties": {
+          "assembly": { "properties": { "type": { "enum": ["silence", "string_key"] } } },
+          "events": {
+            "items": { "properties": { "channel": false, "controller": false, "value": false } }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "assembly": { "properties": { "type": { "const": "piano" } }, "required": ["type"] }
+        },
+        "required": ["assembly"]
+      },
+      "then": {
+        "description": "A piano plays MIDI: note_on, note_off and control events, each note event with its note. A hammer speed has no MIDI message: no strike, no speed_mps.",
+        "properties": {
+          "events": {
+            "items": {
+              "properties": {
+                "type": { "enum": ["note_on", "note_off", "control"] },
+                "speed_mps": false
+              },
+              "if": {
+                "properties": { "type": { "enum": ["note_on", "note_off"] } },
+                "required": ["type"]
+              },
+              "then": { "required": ["note"] },
+              "allOf": [
+                {
+                  "description": "A note_on without a velocity would be a release, so it must say.",
+                  "if": { "properties": { "type": { "const": "note_on" } }, "required": ["type"] },
+                  "then": { "required": ["velocity"] }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "description": "Without a piano there are no pedals: no control events.",
+        "properties": {
+          "events": {
+            "items": { "properties": { "type": { "enum": ["note_on", "note_off", "strike"] } } }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -186,13 +186,13 @@ of Section~\ref{sec:jun-audits}.
 
 \begin{inthecode}
 The port contract is implemented by \code{ModalBank} in
-\file{core/include/pm/resonators/modal_bank.hpp}. Its \code{free_pass} prepares a step,
+\file{core/include/bdsm/resonators/modal_bank.hpp}. Its \code{free_pass} prepares a step,
 \code{flow_now} returns the flow $f$ at the start of the step, \code{flow_free} returns
 $f_\text{free}$, and \code{Y0} returns the instantaneous admittance. Once the efforts have been
 solved, \code{apply(e)} advances the state with them, and \code{energy()} returns the stored energy
 $H$.
 
-In \file{core/include/pm/junctions/cluster.hpp} the ports on which junctions and contacts act are
+In \file{core/include/bdsm/junctions/cluster.hpp} the ports on which junctions and contacts act are
 called solver ports. A solver port is a port of a bank (\code{Cluster::bank_port}) or an interior
 port of a string (\code{Cluster::string_port}). The row of a junction is a list of \code{Term}s,
 each of which names a solver port and a coefficient, so that $f_\text{rel} = \sum_t \text{coeff}_t\,
@@ -293,7 +293,7 @@ In the code, the per-sample solve begins with this system. The function below fo
 of \eqref{eq:jun-A} with every contact force set to zero, solves it with the stored factor, and then
 turns to the contacts:
 \begin{lstlisting}
-  void solve_phase() noexcept PM_NONBLOCKING {
+  void solve_phase() noexcept BDSM_NONBLOCKING {
     const int J = n_junctions_;
     // 1. Linear junctions with contact forces zero: A lambda0 = C phi - r, r = -(k x / g + frel) for a
     //    spring-damper and 0 for a rigid join (frel_ = C f_start, kept for the junctions' update).
@@ -315,7 +315,7 @@ The force $\lambda^0$ that it finds is the force the junctions would carry if no
 contact. Section~\ref{sec:jun-scalar} shows how the contacts correct it.
 
 \begin{inthecode}
-The listing is from \code{Cluster::solve_phase} in \file{core/include/pm/junctions/cluster.hpp},
+The listing is from \code{Cluster::solve_phase} in \file{core/include/bdsm/junctions/cluster.hpp},
 where the effective admittance is called \code{Yc}. A junction is added by \code{Cluster::add_rigid}
 or \code{Cluster::add_spring_damper}, which copy its row. \code{set_spring_damper} changes $k$ and
 $c$ at control rate and leaves the cluster unprepared, because $1/g$ stands on the diagonal of $A$.
@@ -581,12 +581,12 @@ solved on the audio path by LU factorization with partial pivoting, in which the
 each column is moved to the diagonal.
 
 \begin{inthecode}
-The cluster is the class \code{Cluster<T>} in \file{core/include/pm/junctions/cluster.hpp}, the
+The cluster is the class \code{Cluster<T>} in \file{core/include/bdsm/junctions/cluster.hpp}, the
 largest file of the core. The overview at the head of the file lists the parts of
 Table~\ref{tab:jun-parts} and the seven steps in the same order as here. Step~1 is
 \code{free_phase}, step~2 \code{host_free_phase}, steps~4 and~6 are in \code{solve_phase}, step~5 is
 \code{solve_contacts}, and step~7 is \code{host_deltas}. The columns of the host products are added
-by \code{column_update} with the multiply-add \code{pm::fmadd}. The host blocks are built by
+by \code{column_update} with the multiply-add \code{bdsm::fmadd}. The host blocks are built by
 \code{build_hosts} and \code{factor_host}, and the matrices $W$, $K$ and $B$ by
 \code{build_contact_matrices}.
 
@@ -596,7 +596,7 @@ The memory is laid out by \code{init(arena, capacity, fs)}, where the arena must
 \code{add_spring_damper} and \code{add_contact}, and \code{prepare()} builds the tables. In every
 sample the known efforts go through \code{external_bank_effort} and \code{external_string_effort},
 and \code{step<Audit>()} takes the step. Every function that runs once per sample is marked
-\code{PM_NONBLOCKING}, clang's nonblocking attribute \cite{clangeffects}, which the tests check with
+\code{BDSM_NONBLOCKING}, clang's nonblocking attribute \cite{clangeffects}, which the tests check with
 \code{-Werror=function-effects} wherever the compiler has it. At control rate \code{set_contact_law}
 and \code{set_contact_compression} change a contact. After setting the state of a host with
 \code{ModalBank::set_state} or \code{clear}, the caller has to call \code{sync_boundaries}, which
@@ -604,11 +604,11 @@ and \code{set_contact_compression} change a contact. After setting the state of 
 \code{junction_force}, \code{port_flow}, \code{string_reaction}, \code{effective_admittance} and
 \code{last_audit}.
 
-The dense solves are in \file{core/include/pm/la/dense.hpp}. Its four functions work on matrices
+The dense solves are in \file{core/include/bdsm/la/dense.hpp}. Its four functions work on matrices
 stored by rows, in memory that the caller passes in. \code{cholesky_factor} factors in place and
 returns false when a pivot is too small, \code{cholesky_solve} runs the two triangular solves,
 \code{lu_factor} returns false on a zero pivot, and \code{lu_solve} goes with it. Every inner
-product is a chain of \code{pm::fmadd}.
+product is a chain of \code{bdsm::fmadd}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -712,13 +712,13 @@ impulses that the strings receive in this way were found to equal those of a rig
 
 \begin{inthecode}
 The properties of a hammer are collected in \code{HammerSpec}, in
-\file{core/include/pm/assemblies/string_key.hpp}. There \code{StringKey::init}, the older
+\file{core/include/bdsm/assemblies/string_key.hpp}. There \code{StringKey::init}, the older
 arrangement with the shared port, builds the row $\{(p_H, 1), (v, -\cos\theta), (h, -\sin\theta)\}$
 for each string of the unison. On the two-axis bridge the row is built by
-\code{TwoAxisBridge::hammer_row} in \file{core/include/pm/assemblies/bridge.hpp}, for
+\code{TwoAxisBridge::hammer_row} in \file{core/include/bdsm/assemblies/bridge.hpp}, for
 \code{BridgeKey} and \code{KeyChord}. The vertical axis of the board points away from the strings,
 so in this frame the row reads $\{(p_H, 1), (v, +\cos\theta), (h, -\sin\theta)\}$. The tilt is
-computed by \code{hammer_tilt_rad} in \file{core/include/pm/assemblies/board_frame.hpp}.
+computed by \code{hammer_tilt_rad} in \file{core/include/bdsm/assemblies/board_frame.hpp}.
 \code{HammerSpec::felt_law()} makes the law of the felt from its force at 1~mm
 (Section~\ref{sec:jun-law}), and \code{HammerSpec::width_m} spreads the port of the hammer over a
 short span of the string.
@@ -879,7 +879,7 @@ the matching expressions.
 
 The function that evaluates the law returns the force and its derivatives:
 \begin{lstlisting}
-  [[nodiscard]] Eval eval(double d0, double d1, double T) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] Eval eval(double d0, double d1, double T) const noexcept BDSM_NONBLOCKING {
     Eval e;
     double dfe = 0.0;
     elastic(d0, d1, e.fe, dfe);
@@ -900,7 +900,7 @@ law. Where $\Phi$ is clamped the call still returns $F_\text{el}$, because the s
 order to find its way out of the clamped region (Section~\ref{sec:jun-scalar}).
 
 \begin{inthecode}
-The listing is \code{ContactLaw::eval} in \file{core/include/pm/junctions/contact.hpp}. A
+The listing is \code{ContactLaw::eval} in \file{core/include/bdsm/junctions/contact.hpp}. A
 \code{ContactLaw} consists of the three numbers $k$, $\alpha$ and $c$, held by value. It is accepted
 by \code{valid()} if they are finite with $k > 0$, $\alpha \ge 1$ and $c \ge 0$, and
 \code{Cluster::add_contact} and \code{set_contact_law} refuse any other. \code{from_reference} makes
@@ -1151,7 +1151,7 @@ After the solve, every compression is advanced with the actual end flows of its 
 bit.
 
 \begin{inthecode}
-The scalar solve is \code{solve_contact} in \file{core/include/pm/junctions/contact.hpp}. Steps~4
+The scalar solve is \code{solve_contact} in \file{core/include/bdsm/junctions/contact.hpp}. Steps~4
 to~6 are in \code{detail::contact_iterate}, and \code{solve_contact_resume} continues a solve that
 has missed. The result is a \code{ContactSolve}, the record of where the iterations stopped a
 \code{ContactResume}, and the two tests of convergence are \code{solve_contact_step_converged} and
@@ -1750,12 +1750,12 @@ coefficients, acting on a general loss element, and the hand that damps a drum, 
 damping material, will be another such list \planned.
 
 \begin{inthecode}
-The physics of the dashpot is in \file{core/include/pm/resonators/cb_string.hpp}, whose comments
+The physics of the dashpot is in \file{core/include/bdsm/resonators/cb_string.hpp}, whose comments
 derive the elimination. The functions are \code{CBString::set_dashpot_port}, \code{set_dashpot},
 \code{dashpot_free}, \code{dashpot_effort} and \code{dashpot_dissipation}, and \code{Y} returns the
 interior admittance with the dashpot included.
 
-The assembly is in \file{core/include/pm/assemblies/dampers.hpp} and \file{core/src/dampers.cpp}.
+The assembly is in \file{core/include/bdsm/assemblies/dampers.hpp} and \file{core/src/assemblies/dampers.cpp}.
 \code{DamperKeySpec} describes the damper of a key, and \code{default_piano_damper} fills it with
 the placeholders. \code{damper_c_for_t60} computes $c_\text{full}$, and \code{configure_damper} sets
 the port with its weights, scaled by \code{warp_compensate_port} unless this is switched off.
@@ -1871,8 +1871,8 @@ denominator is therefore at least 1 when the impedance increases, and at least $
 it decreases to $Z_a'$, so that only a large decrease can make it small. The code refuses the update
 in that case, before anything has been written:
 \begin{lstlisting}
-inline bool host_rank_one_update(double* PM_RESTRICT a, int ld, int n, int r, double dz, double min_den,
-                                 double* PM_RESTRICT u, double& den) noexcept PM_NONBLOCKING {
+inline bool host_rank_one_update(double* BDSM_RESTRICT a, int ld, int n, int r, double dz, double min_den,
+                                 double* BDSM_RESTRICT u, double& den) noexcept BDSM_NONBLOCKING {
   // 1. u = column r of M Y_H, copied from row r (the block is symmetric to the bit), and the
   //    denominator; refuse, before anything is written, below min_den or for a NaN.
   const double* row = a + static_cast<std::size_t>(r) * static_cast<std::size_t>(ld);
@@ -1969,7 +1969,7 @@ block. The decisions about sleep use another clock, which counts the prepared st
 when the first is set.
 
 \begin{inthecode}
-The kernels are in \file{core/include/pm/junctions/host_update.hpp}. The listing is
+The kernels are in \file{core/include/bdsm/junctions/host_update.hpp}. The listing is
 \code{host_rank_one_update}, which relies on \code{host_block_downdate}, and
 \code{host_woodbury_update} makes the update of rank $k$. The cost model is
 \code{host_update_costs}, which returns \code{HostUpdateCosts}, and \code{host_update_method}
@@ -2226,14 +2226,14 @@ parametric work of its host updates is booked and checked.
 \begin{inthecode}
 \code{Cluster::energy()} returns the stored energy of a cluster. \code{step<true>()} is the audited
 step and \code{step<false>()} the plain one, and the record is the \code{ClusterAudit} that
-\code{last_audit()} returns. The least contact work of a step is formed with \code{pm::min_num}, a
+\code{last_audit()} returns. The least contact work of a step is formed with \code{bdsm::min_num}, a
 minimum that takes $-0$ below $+0$ on every compiler, so that the serial and the parallel step agree
 even in the sign of a zero. The library function \code{fmin} does not promise this, and in glibc it
 was found to pick between two zeros by their order.
 
 The tests form $\epsilon_k$ with \code{AuditRun} in \file{tests/cpp/test_util.hpp}, which has the
 denominator given above; the tests of the host updates add $W_p$ to the work. The configuration with
-banks in single precision is \code{PM_FLOAT}. The tools that mix audited and plain steps are the
+banks in single precision is \code{BDSM_FLOAT}. The tools that mix audited and plain steps are the
 scene digest, \file{scripts/level0/scene_digest.cpp}, which hashes every value that the scenes of
 T21 show, and the census, \file{tests/cpp/t21/census.hpp}, which counts what the scenes have
 exercised.
@@ -2381,9 +2381,9 @@ last column names the milestone, step or document from which each comes.}
 
 \begin{notes}
 The chapter describes the code of \code{main} at commit 328b571, of 21 December 2026
-\cite{pmengine}. Its main sources are ADR-0001, on the numerical core, sections 1 and 3 to 10, and
+\cite{bdsm}. Its main sources are ADR-0001, on the numerical core, sections 1 and 3 to 10, and
 ADR-0002, on the piano assembly, sections 3.6, 3.7 and 4.3 with questions 3 and 11, together with
-the code in \file{core/include/pm/junctions/} and \file{core/include/pm/assemblies/dampers.hpp}. The
+the code in \file{core/include/bdsm/junctions/} and \file{core/include/bdsm/assemblies/dampers.hpp}. The
 notation is that of ADR-0001. DESIGN.md is the project's design document, which also defines the
 acceptance tests, and PROGRESS.md is its log.
 

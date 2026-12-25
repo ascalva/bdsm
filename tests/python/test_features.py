@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from pmtools.analysis import features as F
+from bdsmtools.analysis import features as F
 
 FS = 48000.0
 

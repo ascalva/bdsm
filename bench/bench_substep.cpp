@@ -1,10 +1,10 @@
 // Top-octave sub-stepping (ADR-0002 section 6, step A6). Every benchmark runs the audio path's
-// sample type, pm::sample_t (double unless PM_FLOAT); float stays only in the keys' output buffers,
+// sample type, bdsm::sample_t (double unless BDSM_FLOAT); float stays only in the keys' output buffers,
 // the host's format.
 //
 // BM_SubsteppedKey/K/mode: the C7 key (MIDI 96, the table's unison 3) on the M2 lumped
 //   board at 48 kHz, K = 0 the host rate (ADR-0001's step) or K sub-steps (ADR-0002 6.2).
-//   mode 0, idle: no contact can close (a sub-stepped key's short path, pm/junctions/cluster_quiet.hpp);
+//   mode 0, idle: no contact can close (a sub-stepped key's short path, bdsm/junctions/cluster_quiet.hpp);
 //     one iteration = one 48-sample block, core_share_48k = 48000 * time / 48.
 //   mode 1, strike window: an ff throw (velocity 127) and the next 192 samples (the approach, the
 //     contact of about 52 host samples, the release); one iteration = one window,
@@ -68,22 +68,22 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 namespace {
 
-using S = pm::sample_t;  // the audio path's sample type
+using S = bdsm::sample_t;  // the audio path's sample type
 
 benchmark::Counter per_sample(const benchmark::State& state, double samples_per_iteration) {
   return benchmark::Counter(static_cast<double>(state.iterations()) * samples_per_iteration,
@@ -91,12 +91,12 @@ benchmark::Counter per_sample(const benchmark::State& state, double samples_per_
 }
 
 void BM_SubsteppedKey(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  pm::StringKeySpec spec = pm::default_piano_key(96, 48000.0);
+  bdsm::DenormalGuard guard;
+  bdsm::StringKeySpec spec = bdsm::default_piano_key(96, 48000.0);
   spec.substeps = static_cast<int>(state.range(0));
-  pm::HeapArena arena(pm::StringKey<S>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<S>>();
-  if (key->init(arena, spec) != pm::Status::ok) {
+  bdsm::HeapArena arena(bdsm::StringKey<S>::required_bytes(spec));
+  auto key = std::make_unique<bdsm::StringKey<S>>();
+  if (key->init(arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("the key did not build");
     return;
   }
@@ -123,20 +123,20 @@ BENCHMARK(BM_SubsteppedKey)->ArgsProduct({{0, 1, 2, 3, 4, 8}, {0, 1}})->Unit(ben
 constexpr int kChordBlock = 128;
 
 void BM_TopChordFF(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const int n = static_cast<int>(state.range(0));
   const bool sel = state.range(1) != 0;
-  pm::KeyChordSpec cs;
+  bdsm::KeyChordSpec cs;
   cs.fs = 48000.0;
   cs.keys = n > 0 ? n : 1;
   for (int k = 0; k < cs.keys; ++k) {
-    cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
-    cs.key[k].substeps = sel ? pm::substep_count(108 - k, cs.fs) : 0;
+    cs.key[k] = bdsm::default_piano_key(108 - k, cs.fs);
+    cs.key[k].substeps = sel ? bdsm::substep_count(108 - k, cs.fs) : 0;
     if (cs.key[k].substeps < 2) cs.key[k].substeps = 0;
   }
-  pm::HeapArena arena(pm::KeyChord<S>::required_bytes(cs));
-  auto chord = std::make_unique<pm::KeyChord<S>>();
-  if (chord->init(arena, cs) != pm::Status::ok) {
+  bdsm::HeapArena arena(bdsm::KeyChord<S>::required_bytes(cs));
+  auto chord = std::make_unique<bdsm::KeyChord<S>>();
+  if (chord->init(arena, cs) != bdsm::Status::ok) {
     state.SkipWithError("the chord did not build");
     return;
   }
@@ -182,15 +182,15 @@ BENCHMARK(BM_TopChordFF)
     ->MinTime(0.2);
 
 void BM_DampedSubsteppedKey(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const int note = static_cast<int>(state.range(0));
   const int mode = static_cast<int>(state.range(2));
-  pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+  bdsm::StringKeySpec spec = bdsm::default_piano_key(note, 48000.0);
   spec.substeps = static_cast<int>(state.range(1));
-  spec.damper = pm::default_piano_damper(note);
-  pm::HeapArena arena(pm::StringKey<S>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<S>>();
-  if (!spec.damper.has_damper || key->init(arena, spec) != pm::Status::ok) {
+  spec.damper = bdsm::default_piano_damper(note);
+  bdsm::HeapArena arena(bdsm::StringKey<S>::required_bytes(spec));
+  auto key = std::make_unique<bdsm::StringKey<S>>();
+  if (!spec.damper.has_damper || key->init(arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("the key did not build");
     return;
   }
@@ -234,20 +234,22 @@ BENCHMARK(BM_DampedSubsteppedKey)
 /// from one StringLayout; no hammer (tests/cpp/test_substep_dampers.cpp's Rig without it).
 struct IdleGroup {
   static constexpr int kMaxStrings = 6;
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::HeapArena> sarena;  // the layout's store
-  pm::ModalBank<S> board;
-  pm::StringLayout<S> layout;
-  pm::CBString<S> str[kMaxStrings];
-  pm::Cluster<S> host;
-  pm::Cluster<S> fast;
-  pm::SubstepGroup<S> group;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::HeapArena> sarena;  // the layout's store
+  bdsm::ModalBank<S> board;
+  bdsm::StringLayout<S> layout;
+  bdsm::CBString<S> str[kMaxStrings];
+  bdsm::Cluster<S> host;
+  bdsm::Cluster<S> fast;
+  bdsm::SubstepGroup<S> group;
   int strings = 0;
   bool ok = false;
 
-  IdleGroup(const pm::StringKeySpec& s, bool use_layout, bool engaged) { ok = build(s, use_layout, engaged); }
+  IdleGroup(const bdsm::StringKeySpec& s, bool use_layout, bool engaged) {
+    ok = build(s, use_layout, engaged);
+  }
 
-  bool build(const pm::StringKeySpec& s, bool use_layout, bool engaged) {
+  bool build(const bdsm::StringKeySpec& s, bool use_layout, bool engaged) {
     const int K = s.substeps;
     const double fs = s.fs;
     strings = 2 * s.unison;
@@ -255,10 +257,10 @@ struct IdleGroup {
     int modes[kMaxStrings] = {};
     int total = 0;
     for (int k = 0; k < strings; ++k) {
-      modes[k] = pm::string_mode_count(pm::StringKey<S>::polarized(s, k / 2, k % 2), fs);
+      modes[k] = bdsm::string_mode_count(bdsm::StringKey<S>::polarized(s, k / 2, k % 2), fs);
       total += modes[k];
     }
-    typename pm::Cluster<S>::Capacity hc;
+    typename bdsm::Cluster<S>::Capacity hc;
     hc.banks = 1;
     hc.strings = strings;
     hc.ports = 0;
@@ -267,7 +269,7 @@ struct IdleGroup {
     hc.terms = 0;
     hc.host_ports = 1;
     hc.substep_groups = 1;
-    typename pm::Cluster<S>::Capacity fc;
+    typename bdsm::Cluster<S>::Capacity fc;
     fc.banks = 1;
     fc.strings = strings;
     fc.ports = 1;
@@ -275,49 +277,49 @@ struct IdleGroup {
     fc.contacts = 0;
     fc.terms = 0;
     fc.host_ports = 0;
-    std::size_t bytes = pm::ModalBank<S>::required_bytes(1, 1) + 2 * pm::Cluster<S>::required_bytes(hc) +
-                        pm::Cluster<S>::required_bytes(fc) +
-                        pm::SubstepGroup<S>::required_bytes(total, K, total) + 32 * pm::Arena::kAlign;
-    for (int k = 0; k < strings; ++k) bytes += pm::CBString<S>::required_bytes(modes[k], 3);
-    arena = std::make_unique<pm::HeapArena>(bytes);
-    pm::ModeCoeffs bc;
-    if (board.init(*arena, 1, 1, fs) != pm::Status::ok ||
-        pm::design_physical_mode(s.board.mass_kg, s.board.resistance_kg_s, s.board.stiffness_n_m, fs, bc) !=
-            pm::Status::ok)
+    std::size_t bytes = bdsm::ModalBank<S>::required_bytes(1, 1) + 2 * bdsm::Cluster<S>::required_bytes(hc) +
+                        bdsm::Cluster<S>::required_bytes(fc) +
+                        bdsm::SubstepGroup<S>::required_bytes(total, K, total) + 32 * bdsm::Arena::kAlign;
+    for (int k = 0; k < strings; ++k) bytes += bdsm::CBString<S>::required_bytes(modes[k], 3);
+    arena = std::make_unique<bdsm::HeapArena>(bytes);
+    bdsm::ModeCoeffs bc;
+    if (board.init(*arena, 1, 1, fs) != bdsm::Status::ok ||
+        bdsm::design_physical_mode(s.board.mass_kg, s.board.resistance_kg_s, s.board.stiffness_n_m, fs, bc) !=
+            bdsm::Status::ok)
       return false;
     board.set_mode(0, bc);
     board.set_weight(0, 0, 1.0);
     board.prepare();
     if (use_layout) {
-      const typename pm::StringLayout<S>::Capacity lc{strings, total, 4};
-      sarena = std::make_unique<pm::HeapArena>(pm::StringLayout<S>::required_bytes(lc));
-      if (layout.init(*sarena, lc) != pm::Status::ok) return false;
+      const typename bdsm::StringLayout<S>::Capacity lc{strings, total, 4};
+      sarena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<S>::required_bytes(lc));
+      if (layout.init(*sarena, lc) != bdsm::Status::ok) return false;
     }
     const double pos[3] = {s.hammer.strike_position, s.pickup_position, s.damper.position};
     for (int k = 0; k < strings; ++k) {
-      const pm::StringPhysics sp = pm::StringKey<S>::polarized(s, k / 2, k % 2);
-      const pm::Status st =
+      const bdsm::StringPhysics sp = bdsm::StringKey<S>::polarized(s, k / 2, k % 2);
+      const bdsm::Status st =
           use_layout ? str[k].init(layout, modes[k], 3, K * fs) : str[k].init(*arena, modes[k], 3, K * fs);
-      if (st != pm::Status::ok ||
-          pm::configure_cb_string(str[k], sp, std::span<const double>(pos, 3)) != pm::Status::ok)
+      if (st != bdsm::Status::ok ||
+          bdsm::configure_cb_string(str[k], sp, std::span<const double>(pos, 3)) != bdsm::Status::ok)
         return false;
       if (s.hammer.width_m > 0.0 &&
-          pm::set_span_port(str[k], sp, 0, s.hammer.strike_position, s.hammer.width_m) != pm::Status::ok)
+          bdsm::set_span_port(str[k], sp, 0, s.hammer.strike_position, s.hammer.width_m) != bdsm::Status::ok)
         return false;
-      const double c_full = pm::damper_c_for_t60(sp, s.damper.position, s.damper.width_m, s.damper.t60_s);
-      if (pm::configure_damper(str[k], sp, 2, s.damper, c_full) != pm::Status::ok) return false;
-      if (!engaged && str[k].set_dashpot(0.0) != pm::Status::ok) return false;
+      const double c_full = bdsm::damper_c_for_t60(sp, s.damper.position, s.damper.width_m, s.damper.t60_s);
+      if (bdsm::configure_damper(str[k], sp, 2, s.damper, c_full) != bdsm::Status::ok) return false;
+      if (!engaged && str[k].set_dashpot(0.0) != bdsm::Status::ok) return false;
     }
-    if (host.init(*arena, hc, fs) != pm::Status::ok || host.add_bank(&board) != 0 ||
-        fast.init(*arena, fc, K * fs) != pm::Status::ok ||
-        group.init(*arena, &fast, K, total, total) != pm::Status::ok)
+    if (host.init(*arena, hc, fs) != bdsm::Status::ok || host.add_bank(&board) != 0 ||
+        fast.init(*arena, fc, K * fs) != bdsm::Status::ok ||
+        group.init(*arena, &fast, K, total, total) != bdsm::Status::ok)
       return false;
     const int gi = host.add_substep_group(&group);
     const double wh = std::sqrt(s.horizontal_admittance_factor);
     for (int k = 0; k < strings; ++k)
       if (host.add_substep_string(gi, fast.add_string(&str[k]), 0, 0, k % 2 == 0 ? 1.0 : wh) < 0)
         return false;
-    if (host.prepare() != pm::Status::ok) return false;
+    if (host.prepare() != bdsm::Status::ok) return false;
     // The strings ringing (set directly; sync_boundaries takes them in).
     for (int k = 0; k < strings; ++k)
       for (int n = 0; n < str[k].bank().modes(); ++n)
@@ -330,16 +332,16 @@ struct IdleGroup {
 // BM_SubstepIdleLayout and BM_SubstepQuietLayout: the A6 group's idle host step, by the idle path and by a
 // quiet key's short one (the header comment).
 void idle_steps(benchmark::State& state, bool quiet) {
-  pm::DenormalGuard guard;
-  pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
+  bdsm::DenormalGuard guard;
+  bdsm::StringKeySpec spec = bdsm::default_piano_key(60, 48000.0);
   spec.substeps = 2;
-  spec.damper = pm::default_piano_damper(60);
+  spec.damper = bdsm::default_piano_damper(60);
   auto g = std::make_unique<IdleGroup>(spec, state.range(0) != 0, state.range(1) != 0);
   if (!g->ok) {
     state.SkipWithError("the group did not build");
     return;
   }
-  using LiveSet = pm::Cluster<S>::LiveSet;
+  using LiveSet = bdsm::Cluster<S>::LiveSet;
   g->host.set_live_set(quiet ? LiveSet::on : LiveSet::off);
   const std::uint64_t idle0 = g->group.idle_steps();
   std::uint64_t steps = 0;

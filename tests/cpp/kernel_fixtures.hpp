@@ -15,7 +15,7 @@
 //            blocked columns equal the kernels on contiguous columns, bit for bit", which also checks
 //            untouched()).
 // SEE:       mode_kernels.hpp ("Addressing", "Padding", "Signs"); string_layout.hpp (the blocks);
-//            pm/simd/simd.hpp ("Bits": why a NaN is compared as a NaN).
+//            bdsm/simd/simd.hpp ("Bits": why a NaN is compared as a NaN).
 //
 // Moved here from test_simd.cpp unchanged (but for these comments and the namespace of lanes_for)
 // when the kernels' range form got its own test file, so that both files run the kernels on the same
@@ -31,7 +31,7 @@
 #include <type_traits>
 #include <vector>
 
-#include "pm/resonators/mode_kernels.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
 
 namespace {
 
@@ -169,7 +169,7 @@ bool matches(T a, T b, Compare how) {
 /// leaves a gap, filled with a sentinel no kernel may touch), dv and dsp contiguous.
 template <class T, int P>
 struct BlockedModes {
-  static constexpr std::size_t kChunk = static_cast<std::size_t>(pm::kernels::lanes_for<P>());  ///< L
+  static constexpr std::size_t kChunk = static_cast<std::size_t>(bdsm::kernels::lanes_for<P>());  ///< L
   static constexpr int kColumns = 5 + P;  ///< q, v, ndk, ncq, y0 and the P weights
   std::size_t stride = 0;                 ///< elements per block, at least kChunk kColumns
   std::vector<T> blocks, dv, dsp;         ///< the blocks; dv and dsp contiguous, as m's

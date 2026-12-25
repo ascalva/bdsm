@@ -13,15 +13,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/synthetic_board.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/la/dense.hpp"
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/synthetic_board.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/la/dense.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
 #include "test_util.hpp"
 
@@ -29,25 +29,25 @@ namespace {
 
 constexpr double kFs = 48000.0;
 
-pm::StringPhysics ideal_string(double f0, double length) {
-  pm::StringPhysics s;
+bdsm::StringPhysics ideal_string(double f0, double length) {
+  bdsm::StringPhysics s;
   s.length_m = length;
   s.core_diameter_m = 1.0e-3;
   s.youngs_pa = 0.0;
   s.b1 = 0.0;
   s.b2 = 0.0;
-  s.tension_n = pm::string_tension_for_f0(s, f0);
+  s.tension_n = bdsm::string_tension_for_f0(s, f0);
   return s;
 }
 
 /// Per-step balance of a cluster step, normalized as ADR-0001 section 7 (prev_gross carries the
 /// previous step's gross work).
 template <class T>
-double audited_step(pm::Cluster<T>& cl, double& prev_gross) {
+double audited_step(bdsm::Cluster<T>& cl, double& prev_gross) {
   const double e0 = cl.energy();
   cl.template step<true>();
   const double e1 = cl.energy();
-  const pm::ClusterAudit& au = cl.last_audit();
+  const bdsm::ClusterAudit& au = cl.last_audit();
   const double err = (e1 - e0) - (au.ext_work - au.dissipated);
   const double denom =
       std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
@@ -57,13 +57,13 @@ double audited_step(pm::Cluster<T>& cl, double& prev_gross) {
 
 /// A board bank with `ports` ports and `modes` modes, weights from a smooth pattern (or random
 /// signed weights with a seed).
-void fill_board(pm::ModalBank<double>& b, int seed = -1) {
+void fill_board(bdsm::ModalBank<double>& b, int seed = -1) {
   std::mt19937 rng(static_cast<unsigned>(seed < 0 ? 1 : seed));
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int n = 0; n < b.modes(); ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
-            pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
+            bdsm::Status::ok);
     b.set_mode(n, c);
     for (int p = 0; p < b.ports(); ++p)
       b.set_weight(p, n,
@@ -76,7 +76,7 @@ void fill_board(pm::ModalBank<double>& b, int seed = -1) {
 /// index in [first, last), from host_Y and host_Z: Gaussian elimination in the cluster's row
 /// order, whose pivots are the Cholesky factor's L_jj^2. Y_H is zero across hosts, so a range
 /// over several hosts gives the smallest of their blocks' pivots. Infinity with no loaded row.
-double smallest_pivot(const pm::Cluster<double>& cl, int first, int last) {
+double smallest_pivot(const bdsm::Cluster<double>& cl, int first, int last) {
   std::vector<int> rows;
   for (int a = first; a < last; ++a)
     if (cl.host_Z(a) > 0.0) rows.push_back(a);
@@ -97,12 +97,12 @@ double smallest_pivot(const pm::Cluster<double>& cl, int first, int last) {
 }
 
 /// A string for the pivot tests (an ideal string on 16 modes).
-std::unique_ptr<pmtest::OwnedString<double>> pivot_string(double f0) {
-  pm::StringPhysics sp = ideal_string(f0, 0.7);
+std::unique_ptr<bdsmtest::OwnedString<double>> pivot_string(double f0) {
+  bdsm::StringPhysics sp = ideal_string(f0, 0.7);
   sp.max_modes = 16;
-  auto s = std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs);
+  auto s = std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_mode_count(sp, kFs), 1, kFs);
   const double pos[1] = {0.13};
-  REQUIRE(pm::configure_cb_string(s->str, sp, pos) == pm::Status::ok);
+  REQUIRE(bdsm::configure_cb_string(s->str, sp, pos) == bdsm::Status::ok);
   return s;
 }
 
@@ -114,59 +114,60 @@ TEST_CASE("the signed hammer tilt is odd to the bit and is M2's map for h >= 0",
   std::vector<double> hs = {0.0, 0.05, 0.5, 1.0, 1e-300, 0.999999, 0.25};
   for (int i = 0; i < 1000; ++i) hs.push_back(u(rng));
   for (const double h : hs) {
-    const double tp = pm::hammer_tilt_rad(h);
-    const double tm = pm::hammer_tilt_rad(-h);
+    const double tp = bdsm::hammer_tilt_rad(h);
+    const double tm = bdsm::hammer_tilt_rad(-h);
     CHECK(tm == -tp);
     CHECK(std::signbit(tm) != std::signbit(tp));  // the zeros too
     CHECK(tp == std::atan2(h, 1.0 - h));          // M2's map for h >= 0
     CHECK(tp >= 0.0);
-    CHECK(tp <= 0.5 * pmtest::kPi);
+    CHECK(tp <= 0.5 * bdsmtest::kPi);
   }
   // +-0.05 now give +-3.01 degrees (M2's atan2(h, 1 - h) gave -2.73 for -0.05).
-  CHECK(std::fabs(pm::hammer_tilt_rad(-0.05) * 180.0 / pmtest::kPi + 3.0128) < 1e-3);
+  CHECK(std::fabs(bdsm::hammer_tilt_rad(-0.05) * 180.0 / bdsmtest::kPi + 3.0128) < 1e-3);
   // The contact rows of +h and -h mirror the horizontal coefficient only.
-  pm::Term rp[3], rm[3];
-  pm::TwoAxisBridge<double>::hammer_row(0, 1, 2, 0.05, rp);
-  pm::TwoAxisBridge<double>::hammer_row(0, 1, 2, -0.05, rm);
+  bdsm::Term rp[3], rm[3];
+  bdsm::TwoAxisBridge<double>::hammer_row(0, 1, 2, 0.05, rp);
+  bdsm::TwoAxisBridge<double>::hammer_row(0, 1, 2, -0.05, rm);
   CHECK(rp[0].coeff == 1.0);
   CHECK(rp[1].coeff == rm[1].coeff);
   CHECK(rp[2].coeff == -rm[2].coeff);
   CHECK(rp[2].coeff < 0.0);
   // StringKey takes the signed range [-1, 1].
-  pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
+  bdsm::StringKeySpec ks = bdsm::default_piano_key(60, kFs);
   ks.hammer.horizontal_fraction = -0.05;
-  CHECK(pm::StringKey<double>::invalid_field(ks) == nullptr);
+  CHECK(bdsm::StringKey<double>::invalid_field(ks) == nullptr);
   ks.hammer.horizontal_fraction = -1.0;
-  CHECK(pm::StringKey<double>::invalid_field(ks) == nullptr);
+  CHECK(bdsm::StringKey<double>::invalid_field(ks) == nullptr);
 }
 
 TEST_CASE("the host block factor matches LU, with the rows of Z = 0 last in bank-port order",
           "[bridge][host]") {
-  pmtest::OwnedBank<double> board(40, 6, kFs), other(4, 2, kFs);
+  bdsmtest::OwnedBank<double> board(40, 6, kFs), other(4, 2, kFs);
   fill_board(board.bank);
   fill_board(other.bank);
-  pmtest::OwnedCluster<double> oc(
+  bdsmtest::OwnedCluster<double> oc(
       {.banks = 2, .strings = 4, .ports = 8, .junctions = 2, .contacts = 0, .terms = 4, .host_ports = 6},
       kFs);
-  pm::Cluster<double>& cl = oc.cluster;
+  bdsm::Cluster<double>& cl = oc.cluster;
   REQUIRE(cl.add_bank(&board.bank) == 0);
   REQUIRE(cl.add_bank(&other.bank) == 1);
-  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+  std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> strings;
   const int ports[4] = {4, 1, 3, 5};
   const double weights[4] = {1.0, 0.7, 1.3, 0.0};  // weight 0: a row with Z = 0
   for (int i = 0; i < 4; ++i) {
-    pm::StringPhysics sp = ideal_string(110.0 * (1.0 + 0.37 * i), 0.6);
+    bdsm::StringPhysics sp = ideal_string(110.0 * (1.0 + 0.37 * i), 0.6);
     sp.max_modes = 24;
-    strings.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
+    strings.push_back(
+        std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_mode_count(sp, kFs), 1, kFs));
     const double pos[1] = {0.13};
-    REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(strings.back()->str, sp, pos) == bdsm::Status::ok);
     REQUIRE(cl.add_string(&strings.back()->str, 0, ports[i], weights[i]) == i);
   }
   for (int j = 0; j < 2; ++j) {
-    const pm::Term row[2] = {{cl.bank_port(0, 2 * j), 1.0}, {cl.bank_port(1, j), -1.0}};
+    const bdsm::Term row[2] = {{cl.bank_port(0, 2 * j), 1.0}, {cl.bank_port(1, j), -1.0}};
     REQUIRE(cl.add_spring_damper(row, 3e3, 0.4) == j);
   }
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   const int H = cl.host_ports();
   REQUIRE(H == 6);
   const int order[6] = {1, 3, 4, 0, 2, 5};  // loaded rows, then Z = 0, each by bank port
@@ -179,10 +180,10 @@ TEST_CASE("the host block factor matches LU, with the rows of Z = 0 last in bank
   std::vector<int> piv(6);
   for (int i = 0; i < H; ++i)
     for (int j = 0; j < H; ++j) A[i * H + j] = (i == j ? 1.0 : 0.0) + cl.host_Y(i, j) * cl.host_Z(j);
-  REQUIRE(pm::la::lu_factor(A.data(), H, piv.data()));
+  REQUIRE(bdsm::la::lu_factor(A.data(), H, piv.data()));
   for (int c = 0; c < H; ++c) {
     for (int i = 0; i < H; ++i) x[i] = i == c ? 1.0 : 0.0;
-    pm::la::lu_solve(A.data(), piv.data(), H, x.data());
+    bdsm::la::lu_solve(A.data(), piv.data(), H, x.data());
     for (int i = 0; i < H; ++i) Mref[i * H + c] = x[i];
   }
   double scale = 0.0, err_my = 0.0, err_m = 0.0;
@@ -220,18 +221,18 @@ TEST_CASE("host_min_pivot() is the smallest pivot of the loaded blocks: 1 with n
   // The two-axis key's block (v_k, h_k, dense with rocking) on the placeholder board. The
   // accessor reported min(1, smallest pivot), so 1 for every passive host.
   {
-    const pm::SyntheticBoardSpec spec;
-    pm::HeapArena arena(pm::SyntheticBoard::required_bytes(spec));
-    pm::SyntheticBoard sb;
-    REQUIRE(sb.init(arena, spec) == pm::Status::ok);
-    const pm::BoardDescription d = sb.description();
+    const bdsm::SyntheticBoardSpec spec;
+    bdsm::HeapArena arena(bdsm::SyntheticBoard::required_bytes(spec));
+    bdsm::SyntheticBoard sb;
+    REQUIRE(sb.init(arena, spec) == bdsm::Status::ok);
+    const bdsm::BoardDescription d = sb.description();
     for (const int note : {60, 96}) {
-      pm::BridgeKeySpec ks = pm::default_bridge_key(note, kFs, sb.segment_of_note(note));
-      ks.output = pm::BridgeKeyOutput::volume_velocity;  // the synthetic board has no mics
-      pm::HeapArena karena(pm::BridgeKey<double>::required_bytes(ks, d));
-      auto key = std::make_unique<pm::BridgeKey<double>>();
-      REQUIRE(key->init(karena, ks, d) == pm::Status::ok);
-      const pm::Cluster<double>& cl = key->cluster();
+      bdsm::BridgeKeySpec ks = bdsm::default_bridge_key(note, kFs, sb.segment_of_note(note));
+      ks.output = bdsm::BridgeKeyOutput::volume_velocity;  // the synthetic board has no mics
+      bdsm::HeapArena karena(bdsm::BridgeKey<double>::required_bytes(ks, d));
+      auto key = std::make_unique<bdsm::BridgeKey<double>>();
+      REQUIRE(key->init(karena, ks, d) == bdsm::Status::ok);
+      const bdsm::Cluster<double>& cl = key->cluster();
       const double pivot = smallest_pivot(cl, 0, cl.host_ports());
       std::printf("[bridge] two-axis key %d: host_min_pivot() %.6f, smallest pivot computed here %.6f\n",
                   note, cl.host_min_pivot(), pivot);
@@ -241,18 +242,18 @@ TEST_CASE("host_min_pivot() is the smallest pivot of the loaded blocks: 1 with n
   }
   // Two hosts, each with loaded rows (and a row with Z = 0 on the first): the smallest pivot of
   // both blocks. The second block's light strings put it there.
-  pmtest::OwnedBank<double> board(40, 6, kFs), other(12, 4, kFs);
+  bdsmtest::OwnedBank<double> board(40, 6, kFs), other(12, 4, kFs);
   fill_board(board.bank);
   fill_board(other.bank, 5);
   {
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 2, .strings = 5, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 5},
         kFs);
-    pm::Cluster<double>& cl = oc.cluster;
+    bdsm::Cluster<double>& cl = oc.cluster;
     CHECK(cl.host_min_pivot() == 0.0);  // no factor before the first build
     REQUIRE(cl.add_bank(&board.bank) == 0);
     REQUIRE(cl.add_bank(&other.bank) == 1);
-    std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+    std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> strings;
     const int banks[5] = {0, 0, 0, 1, 1};
     const int ports[5] = {4, 1, 2, 3, 0};
     const double weights[5] = {1.0, 0.7, 0.0, 0.2, 0.15};
@@ -260,7 +261,7 @@ TEST_CASE("host_min_pivot() is the smallest pivot of the loaded blocks: 1 with n
       strings.push_back(pivot_string(98.0 * (1.0 + 0.29 * i)));
       REQUIRE(cl.add_string(&strings.back()->str, banks[i], ports[i], weights[i]) == i);
     }
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     REQUIRE(cl.host_ports() == 5);  // host 0: rows 0-1 loaded, row 2 with Z = 0; host 1: rows 3-4
     const double first = smallest_pivot(cl, 0, 3);
     const double second = smallest_pivot(cl, 3, 5);
@@ -272,31 +273,31 @@ TEST_CASE("host_min_pivot() is the smallest pivot of the loaded blocks: 1 with n
   }
   // No loaded row: 1. A host whose only row has Z = 0 (a string of weight 0), and no host.
   for (const int host : {0, -1}) {
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 1, .strings = 1, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1},
         kFs);
     REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
     auto str = pivot_string(110.0);
     REQUIRE(oc.cluster.add_string(&str->str, host, 2, 0.0) == 0);
-    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
     CHECK(oc.cluster.host_ports() == (host == 0 ? 1 : 0));
     CHECK(oc.cluster.host_min_pivot() == 1.0);
   }
   // A failed build leaves no factor (0), not the previous build's pivot: three loaded rows on a
   // capacity of two.
   {
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 1, .strings = 3, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 2},
         kFs);
     REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
-    std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+    std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> strings;
     for (int i = 0; i < 3; ++i) strings.push_back(pivot_string(130.0 + 40.0 * i));
     REQUIRE(oc.cluster.add_string(&strings[0]->str, 0, 0, 1.0) == 0);
     REQUIRE(oc.cluster.add_string(&strings[1]->str, 0, 3, 1.0) == 1);
-    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
     CHECK(oc.cluster.host_min_pivot() > 1.0);
     REQUIRE(oc.cluster.add_string(&strings[2]->str, 0, 5, 1.0) == 2);
-    CHECK(oc.cluster.prepare() == pm::Status::out_of_memory);
+    CHECK(oc.cluster.prepare() == bdsm::Status::out_of_memory);
     CHECK(oc.cluster.host_min_pivot() == 0.0);
   }
   // A build the pivot check refuses (an active bank: one mode with y0 < 0, so Y_H is not
@@ -304,20 +305,20 @@ TEST_CASE("host_min_pivot() is the smallest pivot of the loaded blocks: 1 with n
   // breaks down (S <= 0) reports 0.
   for (const double s : {0.75, -1.0}) {
     auto str = pivot_string(110.0);
-    REQUIRE(str->str.prepare() == pm::Status::ok);
-    pmtest::OwnedBank<double> active(1, 1, kFs);
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(80.0, 3.0, 0.05, kFs, c) == pm::Status::ok);
+    REQUIRE(str->str.prepare() == bdsm::Status::ok);
+    bdsmtest::OwnedBank<double> active(1, 1, kFs);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(80.0, 3.0, 0.05, kFs, c) == bdsm::Status::ok);
     c.y0 = (s - 1.0) / str->str.Z();  // S = 1 + Z y0 = s
     active.bank.set_mode(0, c);
     active.bank.set_weight(0, 0, 1.0);
     active.bank.prepare();
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 1, .strings = 1, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1},
         kFs);
     REQUIRE(oc.cluster.add_bank(&active.bank) == 0);
     REQUIRE(oc.cluster.add_string(&str->str, 0, 0, 1.0) == 0);
-    CHECK(oc.cluster.prepare() == pm::Status::unstable);
+    CHECK(oc.cluster.prepare() == bdsm::Status::unstable);
     CHECK(std::fabs(oc.cluster.host_min_pivot() - (s > 0.0 ? s : 0.0)) <= 1e-12);
   }
 }
@@ -325,36 +326,37 @@ TEST_CASE("host_min_pivot() is the smallest pivot of the loaded blocks: 1 with n
 TEST_CASE("rank-one host updates agree with a full rebuild after 1000 random updates",
           "[bridge][host][rank1]") {
   constexpr int H = 32;
-  pmtest::OwnedBank<double> board(80, H, kFs);
+  bdsmtest::OwnedBank<double> board(80, H, kFs);
   fill_board(board.bank);
-  pmtest::OwnedCluster<double> oc(
+  bdsmtest::OwnedCluster<double> oc(
       {.banks = 1, .strings = 2 * H, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = H},
       kFs);
-  pm::Cluster<double>& cl = oc.cluster;
+  bdsm::Cluster<double>& cl = oc.cluster;
   REQUIRE(cl.add_bank(&board.bank) == 0);
-  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+  std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> strings;
   std::vector<double> k0;
   for (int i = 0; i < 2 * H; ++i) {
-    pm::StringPhysics sp = ideal_string(55.0 * std::pow(2.0, i / 12.0), 1.2 - 0.012 * i);
+    bdsm::StringPhysics sp = ideal_string(55.0 * std::pow(2.0, i / 12.0), 1.2 - 0.012 * i);
     sp.max_modes = 12;
-    strings.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
+    strings.push_back(
+        std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_mode_count(sp, kFs), 1, kFs));
     const double pos[1] = {0.12};
-    REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(strings.back()->str, sp, pos) == bdsm::Status::ok);
     REQUIRE(cl.add_string(&strings.back()->str, 0, i % H, 1.0) == i);
     k0.push_back(strings.back()->str.boundary_stiffness());
   }
-  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.prepare() == bdsm::Status::ok);
   for (int k = 0; k < 64; ++k) cl.step();
   cl.set_host_refresh_updates(1 << 20);
   std::mt19937 rng(2026);
   std::uniform_int_distribution<int> pick(0, 2 * H - 1);
   std::uniform_real_distribution<double> factor(0.25, 4.0);
   auto change = [&](int s) {
-    pm::CBString<double>& str = strings[static_cast<std::size_t>(s)]->str;
+    bdsm::CBString<double>& str = strings[static_cast<std::size_t>(s)]->str;
     str.set_boundary(str.boundary_mass(), k0[static_cast<std::size_t>(s)] * factor(rng));
-    REQUIRE(str.prepare() == pm::Status::ok);
+    REQUIRE(str.prepare() == bdsm::Status::ok);
     const int one[1] = {s};
-    REQUIRE(cl.update_string_impedances(one) == pm::Status::ok);
+    REQUIRE(cl.update_string_impedances(one) == bdsm::Status::ok);
   };
   for (int u = 0; u < 1000; ++u) {
     change(pick(rng));
@@ -369,7 +371,7 @@ TEST_CASE("rank-one host updates agree with a full rebuild after 1000 random upd
       scale = std::max(scale, std::fabs(my[i * H + j]));
       CHECK(cl.host_MY(i, j) == cl.host_MY(j, i));
     }
-  REQUIRE(cl.prepare() == pm::Status::ok);  // the full rebuild
+  REQUIRE(cl.prepare() == bdsm::Status::ok);  // the full rebuild
   double drift = 0.0;
   for (int i = 0; i < H; ++i)
     for (int j = 0; j < H; ++j) drift = std::max(drift, std::fabs(my[i * H + j] - cl.host_MY(i, j)));
@@ -380,38 +382,38 @@ TEST_CASE("rank-one host updates agree with a full rebuild after 1000 random upd
   cl.set_host_refresh_updates(0);
   for (int u = 0; u < 70; ++u) change(pick(rng));
   // Updates 1-64 accumulate, the 65th is a rebuild (the count restarts), 66-70 accumulate.
-  CHECK(cl.host_updates() == 70 - pm::Cluster<double>::kHostRefreshUpdates - 1);
-  CHECK(cl.update_string_impedances(std::span<const int>{}) == pm::Status::ok);
+  CHECK(cl.host_updates() == 70 - bdsm::Cluster<double>::kHostRefreshUpdates - 1);
+  CHECK(cl.update_string_impedances(std::span<const int>{}) == bdsm::Status::ok);
   const int bad[1] = {2 * H};
-  CHECK(cl.update_string_impedances(bad) == pm::Status::invalid_argument);
+  CHECK(cl.update_string_impedances(bad) == bdsm::Status::invalid_argument);
 }
 
 TEST_CASE("the synthetic board's segment admittance is a Gram matrix, dense with rocking",
           "[bridge][board]") {
-  const pm::SyntheticBoardSpec spec;
-  REQUIRE(pm::SyntheticBoard::mode_count(spec) == 182);  // the stand-in's count up to 1500 Hz
-  pm::HeapArena arena(pm::SyntheticBoard::required_bytes(spec));
-  pm::SyntheticBoard sb;
-  REQUIRE(sb.init(arena, spec) == pm::Status::ok);
+  const bdsm::SyntheticBoardSpec spec;
+  REQUIRE(bdsm::SyntheticBoard::mode_count(spec) == 182);  // the stand-in's count up to 1500 Hz
+  bdsm::HeapArena arena(bdsm::SyntheticBoard::required_bytes(spec));
+  bdsm::SyntheticBoard sb;
+  REQUIRE(sb.init(arena, spec) == bdsm::Status::ok);
   // ADR-0002 4.4's assignment: C4 on segment 9; the bridges split at G2.
   CHECK(sb.segment_of_note(21) == 0);
   CHECK(sb.segment_of_note(42) == 5);
   CHECK(sb.segment_of_note(43) == 6);
   CHECK(sb.segment_of_note(60) == 9);
   CHECK(sb.segment_of_note(108) == 15);
-  const pm::BoardDescription d = sb.description();
-  REQUIRE(pm::invalid_board_field(d, kFs) == nullptr);
-  pm::HeapArena barena(pm::TwoAxisBridge<double>::required_bytes(d));
-  pm::TwoAxisBridge<double> br;
-  REQUIRE(br.init(barena, d, kFs) == pm::Status::ok);
-  const pm::ModalBank<double>& b = br.board();
+  const bdsm::BoardDescription d = sb.description();
+  REQUIRE(bdsm::invalid_board_field(d, kFs) == nullptr);
+  bdsm::HeapArena barena(bdsm::TwoAxisBridge<double>::required_bytes(d));
+  bdsm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(barena, d, kFs) == bdsm::Status::ok);
+  const bdsm::ModalBank<double>& b = br.board();
   REQUIRE(b.ports() == 32);
   // Y_H = W diag(y0) W^T: the bank's Y0 is exactly that sum.
   double worst = 0.0;
   for (int p = 0; p < 32; ++p)
     for (int q = 0; q < 32; ++q) {
       double s = 0.0;
-      for (int n = 0; n < b.modes(); ++n) s = pm::fmadd(b.weight(p, n) * b.weight(q, n), b.y0(n), s);
+      for (int n = 0; n < b.modes(); ++n) s = bdsm::fmadd(b.weight(p, n) * b.weight(q, n), b.y0(n), s);
       worst = std::max(worst, std::fabs(s - b.Y0(p, q)) / std::max(1e-300, std::fabs(b.Y0(p, p))));
     }
   CHECK(worst <= 1e-15);
@@ -433,10 +435,10 @@ TEST_CASE("the synthetic board's segment admittance is a Gram matrix, dense with
   // 261.6 Hz (ADR-0002 4.2: 0.098 for |Y_vh|/|Y_vv| at C4; kappa_h 0.12 median over 200-400 Hz).
   {
     const int k = sb.segment_of_note(60);
-    const double w = 2.0 * pmtest::kPi * 261.6;
+    const double w = 2.0 * bdsmtest::kPi * 261.6;
     std::complex<double> yvv, yhh, yvh;
     for (int n = 0; n < d.modes; ++n) {
-      const double wn = 2.0 * pmtest::kPi * d.freq_hz[n];
+      const double wn = 2.0 * bdsmtest::kPi * d.freq_hz[n];
       const double sg = d.decay_per_s[n];
       const double w0sq = wn * wn + sg * sg;  // undamped omega^2 from the damped pole
       const std::complex<double> y =
@@ -457,23 +459,23 @@ TEST_CASE("the synthetic board's segment admittance is a Gram matrix, dense with
   }
   // Passive for any weights: random signed weights on 32 rows, every row loaded, pivots >= 1.
   for (int seed = 1; seed <= 3; ++seed) {
-    pmtest::OwnedBank<double> rb(64, 32, kFs);
+    bdsmtest::OwnedBank<double> rb(64, 32, kFs);
     fill_board(rb.bank, seed);
-    pmtest::OwnedCluster<double> oc(
+    bdsmtest::OwnedCluster<double> oc(
         {.banks = 1, .strings = 32, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 32},
         kFs);
     REQUIRE(oc.cluster.add_bank(&rb.bank) == 0);
-    std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+    std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> strings;
     for (int i = 0; i < 32; ++i) {
-      pm::StringPhysics sp = ideal_string(80.0 + 13.0 * i, 0.9);
+      bdsm::StringPhysics sp = ideal_string(80.0 + 13.0 * i, 0.9);
       sp.max_modes = 8;
       strings.push_back(
-          std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
+          std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_mode_count(sp, kFs), 1, kFs));
       const double pos[1] = {0.1};
-      REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(strings.back()->str, sp, pos) == bdsm::Status::ok);
       REQUIRE(oc.cluster.add_string(&strings.back()->str, 0, i, 1.0) == i);
     }
-    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
     CHECK(oc.cluster.host_min_pivot() >= 1.0 - 1e-12);
   }
 }
@@ -483,43 +485,43 @@ namespace {
 /// One string's two polarizations on a board bank, built by hand: the vertical on port vport,
 /// the horizontal on hport with weight wh (-1: unattached), optionally struck by a hammer.
 struct HandKey {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::CBString<double> s[2];
-  pm::ModalBank<double> hammer;
-  pm::Cluster<double> cl;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::CBString<double> s[2];
+  bdsm::ModalBank<double> hammer;
+  bdsm::Cluster<double> cl;
   int contact = -1;
 
-  HandKey(pm::ModalBank<double>& board, int vport, int hport, double wh, const pm::StringKeySpec& ks) {
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(ks, 0, 0);
-    const int modes = pm::string_mode_count(sp, kFs);
-    const pm::Cluster<double>::Capacity cap{
+  HandKey(bdsm::ModalBank<double>& board, int vport, int hport, double wh, const bdsm::StringKeySpec& ks) {
+    const bdsm::StringPhysics sp = bdsm::StringKey<double>::polarized(ks, 0, 0);
+    const int modes = bdsm::string_mode_count(sp, kFs);
+    const bdsm::Cluster<double>::Capacity cap{
         .banks = 2, .strings = 2, .ports = 3, .junctions = 0, .contacts = 1, .terms = 3, .host_ports = 2};
-    arena = std::make_unique<pm::HeapArena>(2 * pm::CBString<double>::required_bytes(modes, 2) +
-                                            pm::ModalBank<double>::required_bytes(1, 1) +
-                                            pm::Cluster<double>::required_bytes(cap) + 1024);
+    arena = std::make_unique<bdsm::HeapArena>(2 * bdsm::CBString<double>::required_bytes(modes, 2) +
+                                              bdsm::ModalBank<double>::required_bytes(1, 1) +
+                                              bdsm::Cluster<double>::required_bytes(cap) + 1024);
     const double pos[2] = {ks.hammer.strike_position, ks.pickup_position};
     for (int pol = 0; pol < 2; ++pol) {
-      REQUIRE(s[pol].init(*arena, modes, 2, kFs) == pm::Status::ok);
-      REQUIRE(pm::configure_cb_string(s[pol], pm::StringKey<double>::polarized(ks, 0, pol), pos) ==
-              pm::Status::ok);
+      REQUIRE(s[pol].init(*arena, modes, 2, kFs) == bdsm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(s[pol], bdsm::StringKey<double>::polarized(ks, 0, pol), pos) ==
+              bdsm::Status::ok);
     }
-    REQUIRE(hammer.init(*arena, 1, 1, kFs) == pm::Status::ok);
-    pm::ModeCoeffs hc;
-    REQUIRE(pm::design_rigid_body(ks.hammer.mass_kg, kFs, hc) == pm::Status::ok);
+    REQUIRE(hammer.init(*arena, 1, 1, kFs) == bdsm::Status::ok);
+    bdsm::ModeCoeffs hc;
+    REQUIRE(bdsm::design_rigid_body(ks.hammer.mass_kg, kFs, hc) == bdsm::Status::ok);
     hammer.set_mode(0, hc);
     hammer.set_weight(0, 0, 1.0);
     hammer.prepare();
-    REQUIRE(cl.init(*arena, cap, kFs) == pm::Status::ok);
+    REQUIRE(cl.init(*arena, cap, kFs) == bdsm::Status::ok);
     REQUIRE(cl.add_bank(&board) == 0);
     REQUIRE(cl.add_bank(&hammer) == 1);
     REQUIRE(cl.add_string(&s[0], 0, vport, 1.0) == 0);
     REQUIRE(cl.add_string(&s[1], hport >= 0 ? 0 : -1, std::max(hport, 0), wh) == 1);
-    pm::Term row[3];
-    pm::TwoAxisBridge<double>::hammer_row(cl.bank_port(1, 0), cl.string_port(0, 0), cl.string_port(1, 0),
-                                          ks.hammer.horizontal_fraction, row);
+    bdsm::Term row[3];
+    bdsm::TwoAxisBridge<double>::hammer_row(cl.bank_port(1, 0), cl.string_port(0, 0), cl.string_port(1, 0),
+                                            ks.hammer.horizontal_fraction, row);
     contact = cl.add_contact(row, ks.hammer.felt_law());
     REQUIRE(contact == 0);
-    REQUIRE(cl.prepare() == pm::Status::ok);
+    REQUIRE(cl.prepare() == bdsm::Status::ok);
     cl.set_contact_compression(contact, -ks.hammer.catch_distance_m);
   }
   void strike(double v) {
@@ -530,32 +532,32 @@ struct HandKey {
 
 /// A synthetic two-axis board (rocking scale s_r) built into its own arena.
 struct Board {
-  pm::HeapArena arena{1 << 22};
-  pm::SyntheticBoard sb;
-  pm::TwoAxisBridge<double> br;
+  bdsm::HeapArena arena{1 << 22};
+  bdsm::SyntheticBoard sb;
+  bdsm::TwoAxisBridge<double> br;
   explicit Board(double rocking) {
-    pm::SyntheticBoardSpec spec;
+    bdsm::SyntheticBoardSpec spec;
     spec.rocking_scale = rocking;
-    REQUIRE(sb.init(arena, spec) == pm::Status::ok);
-    REQUIRE(br.init(arena, sb.description(), kFs) == pm::Status::ok);
+    REQUIRE(sb.init(arena, spec) == bdsm::Status::ok);
+    REQUIRE(br.init(arena, sb.description(), kFs) == bdsm::Status::ok);
   }
 };
 
 /// The board stand-in (BridgeKey's default board) with rocking scale s_r, as Board.
 struct StandinTestBoard {
-  pm::HeapArena arena{1 << 23};
-  pm::StandinBoard sb;
-  pm::TwoAxisBridge<double> br;
+  bdsm::HeapArena arena{1 << 23};
+  bdsm::StandinBoard sb;
+  bdsm::TwoAxisBridge<double> br;
   explicit StandinTestBoard(double rocking) {
-    pm::BoardStandinSpec spec = pm::default_board_standin();
+    bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
     spec.bridges.rocking_scale = rocking;
-    REQUIRE(sb.init(arena, spec) == pm::Status::ok);
-    REQUIRE(br.init(arena, sb.description(), kFs) == pm::Status::ok);
+    REQUIRE(sb.init(arena, spec) == bdsm::Status::ok);
+    REQUIRE(br.init(arena, sb.description(), kFs) == bdsm::Status::ok);
   }
 };
 
 /// Largest |volume velocity| over n steps.
-double run_volume(HandKey& hk, const pm::TwoAxisBridge<double>& br, int n) {
+double run_volume(HandKey& hk, const bdsm::TwoAxisBridge<double>& br, int n) {
   double peak = 0.0;
   for (int k = 0; k < n; ++k) {
     hk.cl.step();
@@ -572,7 +574,7 @@ template <class B>
 void dark_mode_case(const char* name) {
   // One C4 string, detune 0, no strike: both polarizations start in their fundamental, in M2's
   // dark combination -w y_v + y_h (w = sqrt 0.1): on one shared row it exerts no net force.
-  pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
+  bdsm::StringKeySpec ks = bdsm::default_piano_key(60, kFs);
   ks.polarization_detune_cents = 0.0;
   const double w = std::sqrt(0.1);
   const double v0 = 1e-2;
@@ -607,16 +609,17 @@ void dark_mode_case(const char* name) {
 
 template <class B>
 void bit_identity_case() {
-  pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
+  bdsm::StringKeySpec ks = bdsm::default_piano_key(60, kFs);
   ks.polarization_detune_cents = 0.0;
   B two(0.0);  // 32 ports, horizontal rows with zero weights
   const int k = two.sb.segment_of_note(60);
-  const pm::BoardDescription d = two.sb.description();
+  const bdsm::BoardDescription d = two.sb.description();
   // A vertical-only bank: the same modes and vertical weights on 16 ports.
-  pmtest::OwnedBank<double> vonly(d.modes, d.segments, kFs);
+  bdsmtest::OwnedBank<double> vonly(d.modes, d.segments, kFs);
   for (int n = 0; n < d.modes; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(d.freq_hz[n], d.decay_per_s[n], d.mass_kg[n], kFs, c) == pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(d.freq_hz[n], d.decay_per_s[n], d.mass_kg[n], kFs, c) ==
+            bdsm::Status::ok);
     vonly.bank.set_mode(n, c);
     for (int s = 0; s < d.segments; ++s) vonly.bank.set_weight(s, n, d.w_vertical[s * d.modes + n]);
   }
@@ -652,10 +655,10 @@ TEST_CASE("with zero rocking weights the vertical output is bit-identical to a v
 }
 
 TEST_CASE("the FDN drive buffer is a drive sink: channels by element, frames by sample", "[bridge][fdn]") {
-  static_assert(pm::FdnDriveSink<pm::FdnDriveBuffer>);
-  pm::HeapArena arena(pm::FdnDriveBuffer::required_bytes(32, 4));
-  pm::FdnDriveBuffer buf;
-  REQUIRE(buf.init(arena, 32, 4) == pm::Status::ok);
+  static_assert(bdsm::FdnDriveSink<bdsm::FdnDriveBuffer>);
+  bdsm::HeapArena arena(bdsm::FdnDriveBuffer::required_bytes(32, 4));
+  bdsm::FdnDriveBuffer buf;
+  REQUIRE(buf.init(arena, 32, 4) == bdsm::Status::ok);
   CHECK(buf.drive_channels() == 32);
   buf.add_drive(3, 0.5);
   buf.add_drive(3, 0.25);  // accumulates within a sample
@@ -675,7 +678,7 @@ TEST_CASE("the FDN drive buffer is a drive sink: channels by element, frames by 
   buf.rewind();
   CHECK(buf.frames_written() == 0);
   CHECK(buf.at(0, 3) == 0.0f);
-  pm::FdnDriveBuffer none;
-  CHECK(none.init(arena, 0, 4) == pm::Status::invalid_argument);
+  bdsm::FdnDriveBuffer none;
+  CHECK(none.init(arena, 0, 4) == bdsm::Status::invalid_argument);
   CHECK(none.drive_channels() == 0);
 }

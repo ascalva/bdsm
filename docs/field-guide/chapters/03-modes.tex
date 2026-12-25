@@ -194,14 +194,14 @@ its position and velocity are kept, and the resulting change in its stored energ
 and booked as work done by whatever changed the parameter.
 
 \begin{inthecode}
-The bank is declared in \file{core/include/pm/resonators/modal_bank.hpp}, whose overview gives the
+The bank is declared in \file{core/include/bdsm/resonators/modal_bank.hpp}, whose overview gives the
 reasons for the physical state under ``Why the state is physical''. The operations mentioned above
 are \code{energy()}, \code{set_state(n, q, v)}, \code{port_displacement(p)} and \code{set_element},
 which replaces the coefficients of an element and keeps its state. The caller finds the parametric
 work by calling \code{element_energy()} before and after the change. The mode shapes of a string,
 averaged over a felt where one is present, are in
-\file{core/include/pm/resonators/string_modes.hpp}, and the independence of the modes within a step
-is documented in \file{core/include/pm/resonators/mode_kernels.hpp}.
+\file{core/include/bdsm/resonators/string_modes.hpp}, and the independence of the modes within a step
+is documented in \file{core/include/bdsm/resonators/mode_kernels.hpp}.
 \end{inthecode}
 
 % ===================================================================================================
@@ -341,13 +341,13 @@ and 96~kHz.
 
 \begin{inthecode}
 The coefficients of a mode are collected in \code{ModeCoeffs}, declared in
-\file{core/include/pm/resonators/mode_design.hpp}. It holds, all in double precision, $c_v$, $c_q$,
+\file{core/include/bdsm/resonators/mode_design.hpp}. It holds, all in double precision, $c_v$, $c_q$,
 $\delta$, $y_0$, the mass, and the stiffness $m\Omega^2$ and the damping $2\Sigma m$ of the
 discretized equation, which the code calls \emph{mapped}. \code{ModalBank::set_mode} rounds each of
 them once to the type of the bank. It stores $c_q$ and $\delta$ with their signs reversed, as
 \code{ncq} and \code{ndk} (Section~\ref{sec:mod-padding} gives the reason), and the damping
 multiplied by $T$, as \code{diss}; it does not need $c_v$. The trapezoidal step itself is taken by
-the apply kernel in \file{core/include/pm/resonators/mode_kernels.hpp}. In the following lines
+the apply kernel in \file{core/include/bdsm/resonators/mode_kernels.hpp}. In the following lines
 \code{d} is the increment of the step, and \code{hv} is a vector whose elements are all equal to
 $h$.
 \begin{lstlisting}
@@ -508,7 +508,7 @@ checks the factor stayed below 7. At 48~kHz the error was then at most $1.5\cdot
 at 0.45~$\fs$ and $3.6\cdot10^{-11}$ for one at 0.499~$\fs$.
 
 \begin{inthecode}
-The function \code{from_eps_sums} in \file{core/src/mode_design.cpp} turns $(s, p)$ into the
+The function \code{from_eps_sums} in \file{core/src/resonators/mode_design.cpp} turns $(s, p)$ into the
 coefficients. It refuses a pole at $z = -1$ or a mass that is not positive before it writes
 anything, and it returns \code{Status::unstable} for a design that would not be passive.
 \begin{lstlisting}
@@ -626,7 +626,7 @@ evaluated at the warped frequency.
 The bilinear design is \code{design_bilinear_mode}. The two readings of a finished design are
 \code{realized_physical_mode}, which returns the realized mass, damping and stiffness, and
 \code{discrete_mobility}, which evaluates $Y_d$ at a given frequency. All three are declared in
-\file{core/include/pm/resonators/mode_design.hpp}.
+\file{core/include/bdsm/resonators/mode_design.hpp}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -865,9 +865,9 @@ Chapter~\ref{chap:junctions} provides the effort in all three.
 
 \begin{inthecode}
 The weights of a span port are computed by \code{span_averaged_weight} and written by
-\code{set_span_port}, both in \file{core/include/pm/resonators/string_modes.hpp}. The segment ports
-of the board are set up in \file{core/include/pm/assemblies/bridge.hpp} and the mic ports of the
-case in \file{core/include/pm/assemblies/case_bank.hpp}.
+\code{set_span_port}, both in \file{core/include/bdsm/resonators/string_modes.hpp}. The segment ports
+of the board are set up in \file{core/include/bdsm/assemblies/bridge.hpp} and the mic ports of the
+case in \file{core/include/bdsm/assemblies/case_bank.hpp}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -1223,8 +1223,8 @@ energy balance of T3.
 
 \begin{inthecode}
 The factor of the resonance anchor is applied to the port of a damper by \code{warp_compensate_port}
-in \file{core/include/pm/resonators/string_modes.hpp}. The Schur mass of a string is checked by
-\code{CBString::prepare()}. The overview of \file{core/include/pm/resonators/mode_design.hpp}
+in \file{core/include/bdsm/resonators/string_modes.hpp}. The Schur mass of a string is checked by
+\code{CBString::prepare()}. The overview of \file{core/include/bdsm/resonators/mode_design.hpp}
 records what exists of the anchors so far, and that the mass of the static anchor is not built yet.
 \end{inthecode}
 
@@ -1434,24 +1434,24 @@ at the median, which is 17\%.
 
 \begin{inthecode}
 The bank and its audit record \code{BankStepAudit} are in
-\file{core/include/pm/resonators/modal_bank.hpp}. The limits on ports and elements are
+\file{core/include/bdsm/resonators/modal_bank.hpp}. The limits on ports and elements are
 \code{kMaxPorts} and \code{kMaxElements}. A bank is initialized either by
 \texttt{init(Arena\&, modes, ports, fs, elements)}, which carves \code{required_bytes()} from the
-arena (\file{core/include/pm/rt/arena.hpp}) to the byte, or by \texttt{init(const Storage\&, ...)}
+arena (\file{core/include/bdsm/rt/arena.hpp}) to the byte, or by \texttt{init(const Storage\&, ...)}
 on storage that the caller provides. It is configured by \code{set_mode}, \code{set_weight},
 \code{set_element} and \code{set_sleep}, completed by \code{prepare()}, and stepped by
 \code{free_pass}, \code{apply} and \code{control_tick}, while \code{energy()} reads its state and
 \code{set_state} writes it. The generic path consists of \code{free_generic}, \code{apply_generic},
 \code{add_efforts_blocked} and \code{multi_dot}, the last of which uses the kernel
-\code{kernels::dot_block}. The engine's banks are built with the type \code{pm::sample_t}.
+\code{kernels::dot_block}. The engine's banks are built with the type \code{bdsm::sample_t}.
 
 Strided columns are described by \code{ModeColumn} and \code{ModeOffsets} in
-\file{core/include/pm/resonators/mode_column.hpp}, together with \code{column_dot}, a dot product
+\file{core/include/bdsm/resonators/mode_column.hpp}, together with \code{column_dot}, a dot product
 over two of them. The layout is \code{StringLayout<T>} in
-\file{core/include/pm/resonators/string_layout.hpp}. Its run kernels are \code{free_run} and
+\file{core/include/bdsm/resonators/string_layout.hpp}. Its run kernels are \code{free_run} and
 \code{apply_run}, the flag mentioned above is called \code{fresh}, and the string that a segment
 holds is a \code{CBString} (Chapter~\ref{chap:strings}). The cluster that calls the phases of the
-banks is in \file{core/include/pm/junctions/cluster.hpp}.
+banks is in \file{core/include/bdsm/junctions/cluster.hpp}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -1512,16 +1512,16 @@ given expression is thus evaluated in the same way in every loop, including the 
 takes the modes left over after the last whole chunk.
 \begin{lstlisting}
 template <class V>
-PM_ALWAYS_INLINE V increment(V q, V v, V ndk, V ncq, V h) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE V increment(V q, V v, V ndk, V ncq, V h) noexcept BDSM_NONBLOCKING {
   return simd::fmadd(ncq, simd::fmadd(h, v, q), simd::mul(ndk, v));
 }
 
 /// sum_a w_a e_a over the P ports, from +0 in port order, one multiply-add per port: P efforts'
 /// generalized force on each of W modes.
 template <class V, int P>
-PM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept BDSM_NONBLOCKING {
   V u = V::zero();
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) u = simd::fmadd(w[a], e[a], u);
   return u;
 }
@@ -1613,7 +1613,7 @@ Backend & Native types \\
 NEON (arm64) & \code{f64x2}, \code{f32x4} \\
 x86-64, SSE2 (its floor) & \code{f64x2}, \code{f32x4} \\
 x86-64 built for AVX2 & \code{f64x2}, \code{f32x4}, \code{f64x4}, \code{f32x8} \\
-scalar (\code{PM_SIMD_SCALAR}, the Cortex-M7) & none: the reference \code{simd::ref<T, W>} \\
+scalar (\code{BDSM_SIMD_SCALAR}, the Cortex-M7) & none: the reference \code{simd::ref<T, W>} \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1726,14 +1726,14 @@ tested, and so are the functions that apply them to a segment of a layout and to
 the cluster will use them only in the next stage of its parallel step.
 
 \begin{inthecode}
-The kernels are in \file{core/include/pm/resonators/mode_kernels.hpp}, whose overview explains the
+The kernels are in \file{core/include/bdsm/resonators/mode_kernels.hpp}, whose overview explains the
 lanes, the signs and the padding at length. The fixed tree is \code{reduce_tree}, and the number of
 vectors per pass is computed by \code{step_pass_vectors}. The vector types are in
-\file{core/include/pm/simd/simd.hpp}, with the operations \code{load}, \code{store},
+\file{core/include/bdsm/simd/simd.hpp}, with the operations \code{load}, \code{store},
 \code{broadcast}, \code{zero}, \code{add}, \code{sub}, \code{mul}, \code{neg}, \code{fmadd},
 \code{bit_clear}, \code{abs}, \code{widen} and \code{narrow}. The treatment of efforts that are not
 finite, and the units that apply the range form to a segment, are in
-\file{core/include/pm/resonators/string_layout.hpp}.
+\file{core/include/bdsm/resonators/string_layout.hpp}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -1790,7 +1790,7 @@ both cases the rounding was decided by the optimizer.
 
 The engine is therefore compiled with the option \code{-ffp-contract=off}, which forbids the
 compiler to fuse operations of its own accord. Where a multiply-add should be fused, the source says
-so by calling \code{pm::fmadd(a, b, c)}. On a processor with fast hardware support for the type in
+so by calling \code{bdsm::fmadd(a, b, c)}. On a processor with fast hardware support for the type in
 question this is the fused operation of the standard library, \code{std::fma}, with one rounding.
 Elsewhere it is $a \cdot b + c$ with two. Processors of the arm64 family fuse in both precisions.
 Those of the x86-64 family fuse only if the program has been built for the FMA extension and the
@@ -1814,7 +1814,7 @@ place and $+0$ in the other, in scenes with two or more contacts at the ordinary
 every other value agreed. We therefore define a minimum of our own, in which the source decides.
 \begin{lstlisting}
 template <class T>
-PM_ALWAYS_INLINE T min_num(T a, T b) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE T min_num(T a, T b) noexcept BDSM_NONBLOCKING {
   if (a == b) return std::signbit(a) ? a : b;  // equal, two zeros of either sign included: -0 first
   return std::fmin(a, b);                      // distinct, or a NaN: fmin's result is specified
 }
@@ -1858,14 +1858,14 @@ zero of its own sign, and this is one of the ways in which a lane of a sum comes
 Section~\ref{sec:mod-padding}.
 
 \begin{inthecode}
-\code{pm::fmadd} and \code{pm::min_num} are in \file{core/include/pm/fp.hpp}. The constant
+\code{bdsm::fmadd} and \code{bdsm::min_num} are in \file{core/include/bdsm/fp.hpp}. The constant
 \code{kFastFma<T>} tells whether the first of them fuses for a type, and it is set from the macros
 \code{FP_FAST_FMA} and \code{FP_FAST_FMAF} of the standard headers. The compiler option is set in
-\file{cmake/PmCompilerOptions.cmake}. The guard is \code{pm::DenormalGuard} in
-\file{core/include/pm/rt/denormal.hpp}. On x86 it sets FTZ (bit 15, subnormal results become zero)
+\file{cmake/BdsmCompilerOptions.cmake}. The guard is \code{bdsm::DenormalGuard} in
+\file{core/include/bdsm/rt/denormal.hpp}. On x86 it sets FTZ (bit 15, subnormal results become zero)
 and DAZ (bit 6, subnormal inputs are read as zero) in the register MXCSR, on AArch64 the bit FZ (bit
 24) of FPCR, and on the Cortex-M7 the bit FZ (bit 24) of FPSCR. The plugin's callback is
-\code{processBlock}, and the Python module is \code{pmcore}. The copy that a job carries is
+\code{processBlock}, and the Python module is \code{bdsmcore}. The copy that a job carries is
 \code{rt::fp_control_copy()}, which leaves out the six sticky status flags of x86. Loading it and
 restoring the worker's own register is rule R9 of the job protocol.
 \end{inthecode}
@@ -1874,7 +1874,7 @@ restoring the worker's own register is rule R9 of the job protocol.
 In \file{tests/cpp/test_simd.cpp}, ``min\_num: -0 below +0 and NaN ignored, in either order'' takes
 every pair of signed zeros, ones, subnormals, infinities, a NaN and 2.5, in both orders, in single
 and double precision, and compares bit for bit. The test ``every native operation equals the scalar
-reference bit for bit'' also shows, on values whose two roundings differ, that \code{pm::fmadd}
+reference bit for bit'' also shows, on values whose two roundings differ, that \code{bdsm::fmadd}
 fuses where \code{kFastFma<T>} holds and nowhere else. The guard and the control register are tested
 in \file{tests/cpp/test_rt.cpp} by ``denormal guard flushes subnormal results'', ``the
 floating-point control register round-trips, and FTZ is set and restored through it'' and ``a job's
@@ -1914,7 +1914,7 @@ The same document gives the equation of a mode under ``Mode model'' and the trap
 the reasons for it, under ``Discretization (fixed)''. The example of the stiff string and the fit of
 the decay rates are from its section ``Strings'', and the offline tables are described under
 ``Offline Python toolchain and data formats''. The symbols and their units are those of
-\file{core/include/pm/resonators/modal_bank.hpp}. The rule that a mode's state is stored as $(q, v)$
+\file{core/include/bdsm/resonators/modal_bank.hpp}. The rule that a mode's state is stored as $(q, v)$
 and never as filter memories is also one of the core rules of CLAUDE.md.
 
 The update of Section~\ref{sec:mod-update} and the estimate for a mode of 30~s are derived in
@@ -1930,7 +1930,7 @@ were obtained for this guide by comparing the arithmetic of the code with an eva
 digits. For $\delta$ this was done at 200\,000 frequencies for each decay time and sample rate, and
 for $4 - 2s + p$ with 120\,000 random decay rates up to 1000/s at each of the two frequencies. The
 project's own measurement of 19 December 2026, quoted in
-\file{core/include/pm/resonators/mode_design.hpp}, used a coarser grid of decay rates and gave
+\file{core/include/bdsm/resonators/mode_design.hpp}, used a coarser grid of decay rates and gave
 $10^{-14}$ and $2.4\cdot10^{-11}$ for the second quantity.
 
 That pole matching targets the damped frequency is question 8 of ADR-0001. The record puts the

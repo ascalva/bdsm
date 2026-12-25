@@ -49,18 +49,18 @@
 #include <utility>
 #include <vector>
 
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/multi_cluster_job.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/multi_cluster_job.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
 
 #include "t21/candidates.hpp"
 #include "t21/driver.hpp"
 #include "t21/scene.hpp"
 #include "t21/scenes.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 // ===========================================================================================================
 // The joint scenes
@@ -88,7 +88,7 @@ struct JointMember {
 
 /// A joint scene: its name and its members, in the job's list order.
 struct JointScene {
-  const char* name;                  ///< what PM_T21_SCENE and joint_scene() call it
+  const char* name;                  ///< what BDSM_T21_SCENE and joint_scene() call it
   std::vector<JointMember> members;  ///< the first `sampled` one is the main cluster
 };
 
@@ -192,7 +192,7 @@ struct JointExecutor {
   std::function<Status(MultiClusterJob<T>&)> bind;    ///< binds a job to it, with its wait policy
   std::function<std::uint64_t()> jobs;                ///< jobs it has run (jobs_run)
   std::function<void(JobCoverage&, int)> add_counts;  ///< its workers' counts, once quiesced
-  std::unique_ptr<pmtest::Watchdog> watchdog;         ///< a pool's, dumping it (null for the others)
+  std::unique_ptr<bdsmtest::Watchdog> watchdog;       ///< a pool's, dumping it (null for the others)
 };
 
 /// The executor of `spec`'s policy and participants (with_executor), wrapped.
@@ -207,7 +207,7 @@ JointExecutor<T> joint_executor(const CandidateSpec& spec) {
         j.add_counts = [e](JobCoverage& cov, int p) { add_pool_counts(*e, p, cov); };
         if constexpr (DumpsState<Exec>)
           j.watchdog =
-              std::make_unique<pmtest::Watchdog>("T21 joint candidate", [e](std::FILE* f) { e->dump(f); });
+              std::make_unique<bdsmtest::Watchdog>("T21 joint candidate", [e](std::FILE* f) { e->dump(f); });
         j.ex = e;
         j.owner = std::shared_ptr<Exec>(std::move(ex));
         return j;
@@ -225,12 +225,12 @@ struct EchoTrail {
   bool wrong = false;               ///< some output was not its sample's
   /// Sample s's capture echoed, on the unit's participant.
   template <bool Audit>
-  void trail(int s) noexcept PM_NONBLOCKING {
+  void trail(int s) noexcept BDSM_NONBLOCKING {
     out[s] = seen[s];
   }
   /// The job's echoes checked, on participant 0.
   template <bool Audit>
-  void after_job(int samples) noexcept PM_NONBLOCKING {
+  void after_job(int samples) noexcept BDSM_NONBLOCKING {
     for (int s = 0; s < samples; ++s) wrong = wrong || out[s] != clock + s;
     ++jobs;
   }
@@ -256,7 +256,7 @@ struct WhereObserver final : Observer<T> {
   void end_sample(std::int64_t k, bool audited) noexcept override { inner->end_sample(k, audited); }
 };
 
-/// A member stepped whole (pm::WholeJobUnit): its scene's serial step for the job's samples, or its
+/// A member stepped whole (bdsm::WholeJobUnit): its scene's serial step for the job's samples, or its
 /// assembly's process() of all of them in one call, with its efforts applied before their samples and the
 /// observer around each. It runs on whichever participant claims it.
 template <class T>
@@ -272,10 +272,10 @@ struct WholeMember {
 
   // The scene's and the observer's members are virtual and unannotated: the escape for these bodies, as
   // candidates.hpp's hooks. They allocate nothing.
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The job's samples.
   template <bool Audit>
-  void run(int samples) noexcept PM_NONBLOCKING {
+  void run(int samples) noexcept BDSM_NONBLOCKING {
     if (assembly.bridge_key != nullptr) {
       assembly.bridge_key->template process<Audit>(buffers.out0, buffers.out1, samples,
                                                    buffers.bridge_telemetry, &adapter);
@@ -296,8 +296,8 @@ struct WholeMember {
   }
   /// Nothing to mix: every output is compared where it is made.
   template <bool Audit>
-  void after_job(int /*samples*/) noexcept PM_NONBLOCKING {}
-  PM_POOLS_ESCAPE_END
+  void after_job(int /*samples*/) noexcept BDSM_NONBLOCKING {}
+  BDSM_POOLS_ESCAPE_END
 };
 
 /// A joint scene stepped as one job of several clusters on one executor (the file comment): the scenes, the
@@ -710,4 +710,4 @@ JointReport run_joint(const JointScene& joint, Length length, std::uint64_t seed
   return out;
 }
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

@@ -139,16 +139,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/mode_kernels.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/simd/simd.hpp"
 
 #include "range_partitions.hpp"
 
@@ -410,15 +410,15 @@ const char* form_name(Form f) {
 /// small, M_bb above the coupled mass, psi on each interior port; prepared. Then its state: every mode
 /// moving, every seventh at -0 or a subnormal (as decayed modes hold), the boundary moving.
 template <class T>
-void design_string(pm::CBString<T>& str, int s) {
-  pm::ModalBank<T>& b = str.bank();
+void design_string(bdsm::CBString<T>& str, int s) {
+  bdsm::ModalBank<T>& b = str.bank();
   const int pi = str.interior_ports();
   double coupled = 0.0;
   bool designed = true;  // one REQUIRE per string: the rigs are built thousands of times
   for (int n = 0; n < b.modes(); ++n) {
-    pm::ModeCoeffs c;
-    designed = designed && pm::design_resonant_mode(60.0 * (1.0 + 0.71 * n) + 3.0 * s, 2.0 + 0.3 * n,
-                                                    0.002 * (1.0 + 0.01 * n), kFs, c) == pm::Status::ok;
+    bdsm::ModeCoeffs c;
+    designed = designed && bdsm::design_resonant_mode(60.0 * (1.0 + 0.71 * n) + 3.0 * s, 2.0 + 0.3 * n,
+                                                      0.002 * (1.0 + 0.01 * n), kFs, c) == bdsm::Status::ok;
     b.set_mode(n, c);
     for (int a = 0; a < pi; ++a) b.set_weight(a, n, std::sin((n + 1) * (0.37 + 0.11 * a + 0.05 * s)));
     const double wb = 0.003 * ((n % 2 == 0) ? 1.0 : -1.0) / (n + 1);
@@ -427,7 +427,7 @@ void design_string(pm::CBString<T>& str, int s) {
   }
   str.set_boundary(2.0 * coupled + 1e-3, 400.0);
   for (int i = 0; i < pi; ++i) str.set_psi(i, 0.1 * (i + 1));
-  REQUIRE((designed && str.prepare() == pm::Status::ok));
+  REQUIRE((designed && str.prepare() == bdsm::Status::ok));
   for (int n = 0; n < b.modes(); ++n) {
     double q = 1e-6 * std::cos(n + 0.7 * s);
     double v = 1e-3 * std::sin(2.0 * n + s);
@@ -440,8 +440,8 @@ void design_string(pm::CBString<T>& str, int s) {
   str.set_boundary_state(2e-7 * (s + 1), -3e-5);
   // A dashpot on interior port 0 (two ports and more): its free terms run in the free pass's fold.
   if (pi >= 1) {
-    REQUIRE(str.set_dashpot_port(0) == pm::Status::ok);
-    REQUIRE(str.set_dashpot(4.0) == pm::Status::ok);
+    REQUIRE(str.set_dashpot_port(0) == bdsm::Status::ok);
+    REQUIRE(str.set_dashpot(4.0) == bdsm::Status::ok);
   }
 }
 
@@ -450,9 +450,9 @@ void design_string(pm::CBString<T>& str, int s) {
 /// -tiny. Its free increment is +0; with known efforts -1 it is -P_i tiny; the solved efforts +1 cancel
 /// that exactly; every product w dv and w v+ then rounds to -0 where the multiply-add fuses.
 template <class T>
-void construct_negative_zeros(pm::CBString<T>& str) {
-  pm::ModalBank<T>& b = str.bank();
-  pm::ModeCoeffs c;
+void construct_negative_zeros(bdsm::CBString<T>& str) {
+  bdsm::ModalBank<T>& b = str.bank();
+  bdsm::ModeCoeffs c;
   c.y0 = 1.0;
   c.mass = 1.0;
   for (int n = 0; n < b.modes(); ++n) {
@@ -478,11 +478,11 @@ void construct_negative_zeros(pm::CBString<T>& str) {
 ///     3 min, then -3.125 min, a sum of -0.125 min flushed to -0 fused or not, then +0 x (-3 min) =
 ///     -0; an inert slot adds +0 x -0 = -0, so next_free is -0, padded or not.
 template <class T>
-void construct_flushed(pm::CBString<T>& str, const double (&v)[3]) {
-  pm::ModalBank<T>& b = str.bank();
-  const auto L = static_cast<int>(pm::ModalBank<T>::block_modes(b.ports()));
+void construct_flushed(bdsm::CBString<T>& str, const double (&v)[3]) {
+  bdsm::ModalBank<T>& b = str.bank();
+  const auto L = static_cast<int>(bdsm::ModalBank<T>::block_modes(b.ports()));
   const auto min = static_cast<double>(std::numeric_limits<T>::min());
-  pm::ModeCoeffs c;
+  bdsm::ModeCoeffs c;
   c.delta = 0.5;
   c.y0 = 1.0;
   c.mass = 1.0;
@@ -516,11 +516,11 @@ void construct_flushed(pm::CBString<T>& str, const double (&v)[3]) {
 ///     whole chunks the run path's is -0 too.
 /// With IEEE subnormals each of these sums is a nonzero subnormal.
 template <class T>
-void construct_flushed_known(pm::CBString<T>& str) {
-  pm::ModalBank<T>& b = str.bank();
+void construct_flushed_known(bdsm::CBString<T>& str) {
+  bdsm::ModalBank<T>& b = str.bank();
   const auto min = static_cast<double>(std::numeric_limits<T>::min());
   const int beta = b.ports() - 1;
-  pm::ModeCoeffs c;
+  bdsm::ModeCoeffs c;
   c.delta = 0.5;
   c.y0 = 1.0;
   c.mass = 1.0;
@@ -539,35 +539,35 @@ void construct_flushed_known(pm::CBString<T>& str) {
 /// for the reference and for every partition.
 template <class T, int P>
 struct Rig {
-  static constexpr int kL = pm::kernels::lanes_for<P>();  ///< the kernels' chunk
-  static constexpr int kSplit = 1;                        ///< the split string's segment in a layout
+  static constexpr int kL = bdsm::kernels::lanes_for<P>();  ///< the kernels' chunk
+  static constexpr int kSplit = 1;                          ///< the split string's segment in a layout
 
   Form form;
   Config cfg;
   int dash = -1;  ///< the split string's dashpot port, or -1
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::StringLayout<T> layout;
-  pm::CBString<T> str[3];  ///< the layout's three strings, or the arena string in str[0]
-  double row[4] = {};      ///< the caller's known-effort row (per bank: beta's slot too)
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::StringLayout<T> layout;
+  bdsm::CBString<T> str[3];  ///< the layout's three strings, or the arena string in str[0]
+  double row[4] = {};        ///< the caller's known-effort row (per bank: beta's slot too)
 
   /// The split string of n modes in form f and configuration c; a layout's neighbours have 13 and 21
   /// modes, and P ports (the layout's capacity P: rows of stride P) or, in Form::layout_wide, four
   /// and one (the capacity kMaxPorts: rows of stride 4, interior rows of stride 3).
   Rig(Form f, Config c, int n) : form(f), cfg(c) {
     if (form == Form::bank_contig) {
-      arena = std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(n, P - 1));
-      REQUIRE(str[0].init(*arena, n, P - 1, kFs) == pm::Status::ok);
+      arena = std::make_unique<bdsm::HeapArena>(bdsm::CBString<T>::required_bytes(n, P - 1));
+      REQUIRE(str[0].init(*arena, n, P - 1, kFs) == bdsm::Status::ok);
       design_string(str[0], 1);
     } else {
-      constexpr int kWide = pm::StringLayout<T>::kMaxPorts;
+      constexpr int kWide = bdsm::StringLayout<T>::kMaxPorts;
       const bool wide = form == Form::layout_wide;
       const int modes[3] = {13, n, 21};
       const int ports[3] = {wide ? kWide : P, P, wide ? 1 : P};
-      typename pm::StringLayout<T>::Capacity cap{3, modes[0] + modes[1] + modes[2], wide ? kWide : P};
-      arena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap));
-      REQUIRE(layout.init(*arena, cap) == pm::Status::ok);
+      typename bdsm::StringLayout<T>::Capacity cap{3, modes[0] + modes[1] + modes[2], wide ? kWide : P};
+      arena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(cap));
+      REQUIRE(layout.init(*arena, cap) == bdsm::Status::ok);
       for (int s = 0; s < 3; ++s) {
-        REQUIRE(str[s].init(layout, modes[s], ports[s] - 1, kFs) == pm::Status::ok);
+        REQUIRE(str[s].init(layout, modes[s], ports[s] - 1, kFs) == bdsm::Status::ok);
         REQUIRE(str[s].layout_segment() == s);
         design_string(str[s], s);
       }
@@ -579,21 +579,21 @@ struct Rig {
     if (cfg == Config::flushed_lanes) construct_flushed(split(), end_v);
     if (cfg == Config::flushed_next) construct_flushed(split(), next_v);
     if (cfg == Config::flushed_known) construct_flushed_known(split());
-    if (cfg != Config::designed && P >= 2) REQUIRE(split().set_dashpot_port(-1) == pm::Status::ok);
+    if (cfg != Config::designed && P >= 2) REQUIRE(split().set_dashpot_port(-1) == bdsm::Status::ok);
     dash = split().dashpot_engaged() ? split().dashpot_port() : -1;
   }
   Rig(const Rig&) = delete;
   Rig& operator=(const Rig&) = delete;
 
-  pm::CBString<T>& split() { return str[form == Form::bank_contig ? 0 : kSplit]; }
-  const pm::CBString<T>& split() const { return str[form == Form::bank_contig ? 0 : kSplit]; }
+  bdsm::CBString<T>& split() { return str[form == Form::bank_contig ? 0 : kSplit]; }
+  const bdsm::CBString<T>& split() const { return str[form == Form::bank_contig ? 0 : kSplit]; }
   /// The slots a mode partition cuts: a layout segment's padded slots, or the bank's own modes.
   int slots() const { return run_form(form) ? layout.segment_slots(kSplit) : split().bank().modes(); }
 
   /// The change before a step, on the split string.
   void before(const Step& st) {
     if (st.before == Before::run_step && form != Form::bank_contig) {
-      const auto at_rest = [](int) noexcept PM_NONBLOCKING { return 0.0; };
+      const auto at_rest = [](int) noexcept BDSM_NONBLOCKING { return 0.0; };
       layout.template free_run<P, false>(kSplit, 1, nullptr, 0, nullptr);
       layout.template apply_run<P, false>(kSplit, 1, nullptr, 0, at_rest, nullptr);
     }
@@ -631,9 +631,9 @@ struct Rig {
   void whole_free_run(const double* xr) {
     if constexpr (P >= 2) {
       const int d = dash;
-      const auto dash_of = [d](int) noexcept PM_NONBLOCKING { return d; };
+      const auto dash_of = [d](int) noexcept BDSM_NONBLOCKING { return d; };
       layout.template free_run<P, Full, true>(kSplit, 1, xr, 0, nullptr,
-                                              typename pm::StringLayout<T>::NoCallback{}, dash_of);
+                                              typename bdsm::StringLayout<T>::NoCallback{}, dash_of);
     } else {
       layout.template free_run<P, Full>(kSplit, 1, xr, 0, nullptr);
     }
@@ -641,7 +641,7 @@ struct Rig {
   void whole_apply(const Step& st) {
     if (run_form(form)) {
       const double delta = st.delta;
-      const auto delta_of = [delta](int) noexcept PM_NONBLOCKING { return delta; };
+      const auto delta_of = [delta](int) noexcept BDSM_NONBLOCKING { return delta; };
       if (st.audit)
         layout.template apply_run<P, true>(kSplit, 1, st.e, 0, delta_of, nullptr);
       else
@@ -668,7 +668,7 @@ struct Rig {
         split_free_layout<false>(xr, modes, ports);
       layout.template segment_free_terms<P>(kSplit, dash);
     } else {
-      pm::ModalBank<T>& b = split().bank();
+      bdsm::ModalBank<T>& b = split().bank();
       for (auto r = modes.rbegin(); r != modes.rend(); ++r)
         b.template free_modes_range<P>(static_cast<int>(r->begin), static_cast<int>(r->end), row, P - 1);
       for (std::size_t k = 0; k < ports.size(); ++k) {
@@ -703,7 +703,7 @@ struct Rig {
   }
   template <bool Audit>
   void split_apply_units(const std::vector<Span>& modes, const std::vector<Span>& ports) {
-    pm::ModalBank<T>& b = split().bank();
+    bdsm::ModalBank<T>& b = split().bank();
     for (auto r = modes.rbegin(); r != modes.rend(); ++r) {
       const auto m0 = static_cast<int>(r->begin);
       const auto m1 = static_cast<int>(r->end);
@@ -739,8 +739,8 @@ struct Rig {
     };
     const int strings = form == Form::bank_contig ? 1 : 3;
     for (int s = 0; s < strings; ++s) {
-      const pm::CBString<T>& st = str[s];
-      const pm::ModalBank<T>& b = st.bank();
+      const bdsm::CBString<T>& st = str[s];
+      const bdsm::ModalBank<T>& b = st.bank();
       const int ps = b.ports();
       if (form == Form::bank_contig) {
         for (int n = 0; n < b.modes(); ++n) {
@@ -755,7 +755,7 @@ struct Rig {
       } else {
         const char* const cols[] = {"q", "v", "ndk", "ncq", "y0", "w0", "w1", "w2", "w3"};
         for (int c = 0; c < 5 + ps; ++c) {
-          const pm::ModeColumn<const T> col = layout.segment_column(s, c);
+          const bdsm::ModeColumn<const T> col = layout.segment_column(s, c);
           for (int k = 0; k < layout.segment_slots(s); ++k)
             put(cols[c], s, k, static_cast<double>(col[static_cast<std::size_t>(k)]));
         }
@@ -779,7 +779,7 @@ struct Rig {
       put("v_b", s, 0, st.v_b());
       put("dashpot f0", s, 0, st.dashpot_state().f0);
       put("dashpot s", s, 0, st.dashpot_state().s);
-      const pm::BankStepAudit& au = b.last_audit();
+      const bdsm::BankStepAudit& au = b.last_audit();
       put("audit dissipated", s, 0, au.dissipated);
       put("audit port_work", s, 0, au.port_work);
       put("audit ext_work", s, 0, au.ext_work);
@@ -902,14 +902,14 @@ struct Trace {
 template <class T, int P>
 bool dv_is_stale(const Rig<T, P>& r) {
   constexpr int g = Rig<T, P>::kSplit;
-  const pm::ModeColumn<const T> q = r.layout.segment_column(g, 0);
-  const pm::ModeColumn<const T> v = r.layout.segment_column(g, 1);
-  const pm::ModeColumn<const T> ndk = r.layout.segment_column(g, 2);
-  const pm::ModeColumn<const T> ncq = r.layout.segment_column(g, 3);
+  const bdsm::ModeColumn<const T> q = r.layout.segment_column(g, 0);
+  const bdsm::ModeColumn<const T> v = r.layout.segment_column(g, 1);
+  const bdsm::ModeColumn<const T> ndk = r.layout.segment_column(g, 2);
+  const bdsm::ModeColumn<const T> ncq = r.layout.segment_column(g, 3);
   const std::span<const T> dv = r.layout.segment_dv(g);
   const auto h = static_cast<T>(0.5 * r.split().bank().step());
   for (std::size_t n = 0; n < static_cast<std::size_t>(r.layout.segment_modes(g)); ++n) {
-    const T d = pm::fmadd(ncq[n], pm::fmadd(h, v[n], q[n]), ndk[n] * v[n]);
+    const T d = bdsm::fmadd(ncq[n], bdsm::fmadd(h, v[n], q[n]), ndk[n] * v[n]);
     if (!same_bits(static_cast<double>(d), static_cast<double>(dv[n]))) return true;
   }
   return false;
@@ -945,7 +945,7 @@ void note_free(const Rig<T, P>& r, const Step& st, Tally& t) {
 /// doubles would split it).
 template <class T, int P>
 void note_apply(const Rig<T, P>& r, const Step& st, Tally& t) {
-  const pm::ModalBank<T>& b = r.split().bank();
+  const bdsm::ModalBank<T>& b = r.split().bank();
   bool has_e = false;
   bool finite_e = true;
   bool finite_x = true;
@@ -974,7 +974,7 @@ bool negative_zero(double x) { return x == 0.0 && std::signbit(x); }
 /// constructed lanes of -0 are).
 template <class T, int P>
 void note_flushed(const Rig<T, P>& r, bool free, Tally& t) {
-  const pm::ModalBank<T>& b = r.split().bank();
+  const bdsm::ModalBank<T>& b = r.split().bank();
   const bool run = run_form(r.form);
   for (int a = r.cfg == Config::flushed_known ? P - 1 : 0; a < P; ++a) {
     if (free) {
@@ -1117,7 +1117,7 @@ void check_ports(Set set, Tally& t) {
       // The rows wider than the segment's ports (one to three ports; four fill the widest row): a unit
       // that indexed the layout's rows by P, not by their stride, reads and writes the four-port
       // neighbour's rows there, where the stride-P rig's rows coincide.
-      if constexpr (P < pm::StringLayout<T>::kMaxPorts)
+      if constexpr (P < bdsm::StringLayout<T>::kMaxPorts)
         check_form<T, P>(Form::layout_wide, cfg, padded, every, t);
       check_form<T, P>(Form::bank_blocked, cfg, padded, every, t);
       check_form<T, P>(Form::bank_contig, cfg, 7 * L + 3, every, t);
@@ -1217,11 +1217,11 @@ void check_set(Set set, const char* section) {
   }
   // The run path's end flows of -0 (the segment with no padding) exist where the multiply-add fuses,
   // and only there (the constructed lanes: test_mode_ranges.cpp's RangeValues).
-  if (set == Set::every) CHECK((pm::kFastFma<T> ? t.negative_end > 0 : t.negative_end == 0));
+  if (set == Set::every) CHECK((bdsm::kFastFma<T> ? t.negative_end > 0 : t.negative_end == 0));
   // The lanes that flush to -0 give the reference -0 on every path the units' sums reach, under
   // flush-to-zero on every target, fused or not (Tally), and none with IEEE subnormals.
   if (set == Set::every) {
-    const bool flush = pm::DenormalGuard::active();
+    const bool flush = bdsm::DenormalGuard::active();
     for (const long count :
          {t.flushed_end_run, t.flushed_end_bank, t.flushed_next, t.flushed_free, t.flushed_padded})
       CHECK((flush ? count > 0 : count == 0));
@@ -1241,17 +1241,17 @@ void check_set(Set set, const char* section) {
 // reference's decisions and values of -0 counted. Bit for bit: no tolerance.
 TEST_CASE("a string's step in units gives the whole step's bits in every partition of a short string",
           "[ranges][layout][bank]") {
-  INFO("backend " << pm::simd::to_string(pm::simd::kBackend));
-#if defined(PM_TEST_SIMD_EXPECT_AVX2)
+  INFO("backend " << bdsm::simd::to_string(bdsm::simd::kBackend));
+#if defined(BDSM_TEST_SIMD_EXPECT_AVX2)
   // test_string_ranges_avx2: the units at AVX2's widths (four doubles, eight floats).
-  STATIC_REQUIRE(pm::simd::kBackend == pm::simd::Backend::avx2);
+  STATIC_REQUIRE(bdsm::simd::kBackend == bdsm::simd::Backend::avx2);
 #endif
   SECTION("IEEE subnormals") {
     check_set<double>(Set::every, "IEEE subnormals");
     check_set<float>(Set::every, "IEEE subnormals");
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_set<double>(Set::every, "flush-to-zero");
     check_set<float>(Set::every, "flush-to-zero");
   }
@@ -1262,13 +1262,13 @@ TEST_CASE("a string's step in units gives the whole step's bits in every partiti
 // port partition, 6 random partitions with one in turn. Bit for bit: no tolerance.
 TEST_CASE("a string's step in units gives the whole step's bits in random partitions of long strings",
           "[ranges][layout][bank]") {
-  INFO("backend " << pm::simd::to_string(pm::simd::kBackend));
+  INFO("backend " << bdsm::simd::to_string(bdsm::simd::kBackend));
   SECTION("IEEE subnormals") {
     check_set<double>(Set::random, "IEEE subnormals");
     check_set<float>(Set::random, "IEEE subnormals");
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_set<double>(Set::random, "flush-to-zero");
     check_set<float>(Set::random, "flush-to-zero");
   }
@@ -1300,7 +1300,7 @@ void check_padding_witness(long& sums, long& shown) {
          << " P=" << P << " port " << a << ": padded " << padded << (std::signbit(padded) ? " (-)" : "")
          << ", own modes " << own << (std::signbit(own) ? " (-)" : ""));
     CHECK((padded == 0.0 && !std::signbit(padded)));
-    CHECK((own == 0.0 && std::signbit(own) == pm::kFastFma<T>));
+    CHECK((own == 0.0 && std::signbit(own) == bdsm::kFastFma<T>));
     ++sums;
     if (std::signbit(own) && !std::signbit(padded)) ++shown;
   }
@@ -1357,7 +1357,7 @@ void check_flushed_witness(bool flush, long& sums, long& shown) {
 
 template <class T>
 void check_flushed_witness_all() {
-  const bool flush = pm::DenormalGuard::active();
+  const bool flush = bdsm::DenormalGuard::active();
   long sums = 0;
   long shown = 0;
   check_flushed_witness<T, 1>(flush, sums, shown);
@@ -1383,7 +1383,7 @@ void check_padding_witness_all() {
   INFO((sizeof(T) == 8 ? "double" : "float")
        << ": " << sums << " end flows of +0 padded, " << shown << " of them -0 on the own modes");
   CHECK(sums == 10);
-  CHECK(shown == (pm::kFastFma<T> ? 10 : 0));
+  CHECK(shown == (bdsm::kFastFma<T> ? 10 : 0));
 }
 
 }  // namespace
@@ -1399,8 +1399,8 @@ TEST_CASE(
     "a split segment's port-range units must sum its padding: constructed lanes of -0 show the inert "
     "slots' +0",
     "[ranges][layout][padding]") {
-  INFO("backend " << pm::simd::to_string(pm::simd::kBackend) << "; fast FMA: float "
-                  << pm::kFastFma<float> << ", double " << pm::kFastFma<double>);
+  INFO("backend " << bdsm::simd::to_string(bdsm::simd::kBackend) << "; fast FMA: float "
+                  << bdsm::kFastFma<float> << ", double " << bdsm::kFastFma<double>);
   SECTION("IEEE subnormals") {
     check_padding_witness_all<double>();
     check_padding_witness_all<float>();
@@ -1408,7 +1408,7 @@ TEST_CASE(
     check_flushed_witness_all<float>();
   }
   SECTION("flush-to-zero") {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     check_padding_witness_all<double>();
     check_padding_witness_all<float>();
     check_flushed_witness_all<double>();

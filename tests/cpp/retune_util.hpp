@@ -16,11 +16,11 @@
 #include <utility>
 #include <vector>
 
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
-namespace pmtest {
+namespace bdsmtest {
 
 /// One string's new tuning, from design() to the commit that sets it.
 class Retuned {
@@ -28,16 +28,17 @@ class Retuned {
   /// The next set() gives `str`, built from sp, sp's tension times `by`; sp keeps the new tension. False,
   /// and nothing changed, when a mode of it cannot be designed at the string's rate. Not for the audio path.
   template <class T>
-  bool design(pm::StringPhysics& sp, double by, const pm::CBString<T>& str) {
-    pm::StringPhysics next = sp;
+  bool design(bdsm::StringPhysics& sp, double by, const bdsm::CBString<T>& str) {
+    bdsm::StringPhysics next = sp;
     next.tension_n *= by;
-    const double mass = 0.5 * pm::string_mu(next) * next.length_m;  // of every mode (configure_string_modes)
-    std::vector<pm::ModeCoeffs> modes(static_cast<std::size_t>(str.bank().modes()));
+    const double mass =
+        0.5 * bdsm::string_mu(next) * next.length_m;  // of every mode (configure_string_modes)
+    std::vector<bdsm::ModeCoeffs> modes(static_cast<std::size_t>(str.bank().modes()));
     int n = 0;
-    for (pm::ModeCoeffs& c : modes) {
+    for (bdsm::ModeCoeffs& c : modes) {
       ++n;
-      if (pm::design_resonant_mode(pm::string_mode_freq(next, n), pm::string_mode_decay(next, n), mass,
-                                   str.bank().fs(), c) != pm::Status::ok)
+      if (bdsm::design_resonant_mode(bdsm::string_mode_freq(next, n), bdsm::string_mode_decay(next, n), mass,
+                                     str.bank().fs(), c) != bdsm::Status::ok)
         return false;
     }
     sp = next;
@@ -48,19 +49,19 @@ class Retuned {
   }
   /// Sets what design() formed, once; nothing when it has been set.
   template <class T>
-  void set(pm::CBString<T>& str) noexcept PM_NONBLOCKING {
+  void set(bdsm::CBString<T>& str) noexcept BDSM_NONBLOCKING {
     if (!pending_) return;
     pending_ = false;
-    const pm::ModeCoeffs* c = modes_.data();
+    const bdsm::ModeCoeffs* c = modes_.data();
     for (int n = 0; n < str.bank().modes(); ++n) str.bank().set_mode(n, c[n]);
     str.set_boundary(str.boundary_mass(), stiffness_);
     (void)str.prepare();
   }
 
  private:
-  std::vector<pm::ModeCoeffs> modes_;  ///< the modes at the new tension
-  double stiffness_ = 0.0;             ///< T / L [N/m]
-  bool pending_ = false;               ///< formed and not yet set
+  std::vector<bdsm::ModeCoeffs> modes_;  ///< the modes at the new tension
+  double stiffness_ = 0.0;               ///< T / L [N/m]
+  bool pending_ = false;                 ///< formed and not yet set
 };
 
-}  // namespace pmtest
+}  // namespace bdsmtest

@@ -19,14 +19,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/dampers.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/control/control_layer.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/control/control_layer.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
 
 #include "control_util.hpp"
 #include "eig_util.hpp"
@@ -36,41 +36,41 @@ namespace {
 
 constexpr double kFs = 48000.0;
 constexpr double kHammerPos = 0.125;
-using Cl = pm::Cluster<double>;
+using Cl = bdsm::Cluster<double>;
 
 /// A piano key's string (unison string 0) with its table damper and full coefficient.
 struct KeyString {
-  pm::StringPhysics sp;
-  pm::DamperKeySpec dk;
+  bdsm::StringPhysics sp;
+  bdsm::DamperKeySpec dk;
   double c_full = 0.0;
 };
 KeyString key_string(int note, int max_modes = 96) {
   KeyString k;
-  k.sp = pm::default_piano_key(note, kFs).strings[0];
+  k.sp = bdsm::default_piano_key(note, kFs).strings[0];
   k.sp.max_modes = max_modes;
-  k.dk = pm::default_piano_damper(note);
-  k.c_full = k.dk.has_damper ? pm::damper_c_for_t60(k.sp, k.dk.position, k.dk.width_m, k.dk.t60_s) : 0.0;
+  k.dk = bdsm::default_piano_damper(note);
+  k.c_full = k.dk.has_damper ? bdsm::damper_c_for_t60(k.sp, k.dk.position, k.dk.width_m, k.dk.t60_s) : 0.0;
   return k;
 }
 
 /// Ports {hammer 0.125 L, damper felt} on an initialized string; the dashpot at c (no dashpot for
 /// a key without a damper: port 1 is then a point port at the table position).
 template <class T>
-void configure_key_string(pm::CBString<T>& s, const KeyString& k, double c) {
+void configure_key_string(bdsm::CBString<T>& s, const KeyString& k, double c) {
   const double pos[2] = {kHammerPos, k.dk.position};
-  REQUIRE(pm::configure_cb_string(s, k.sp, pos) == pm::Status::ok);
-  if (k.dk.has_damper) REQUIRE(pm::configure_damper(s, k.sp, 1, k.dk, c) == pm::Status::ok);
+  REQUIRE(bdsm::configure_cb_string(s, k.sp, pos) == bdsm::Status::ok);
+  if (k.dk.has_damper) REQUIRE(bdsm::configure_damper(s, k.sp, 1, k.dk, c) == bdsm::Status::ok);
 }
 
 /// A board bank with random signed weights.
 template <class T>
-void fill_board(pm::ModalBank<T>& b, int seed, double mass = 0.05) {
+void fill_board(bdsm::ModalBank<T>& b, int seed, double mass = 0.05) {
   std::mt19937 rng(static_cast<unsigned>(seed));
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int n = 0; n < b.modes(); ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, mass + 0.01 * n, kFs, c) ==
-            pm::Status::ok);
+    bdsm::ModeCoeffs c;
+    REQUIRE(bdsm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, mass + 0.01 * n, kFs, c) ==
+            bdsm::Status::ok);
     b.set_mode(n, c);
     for (int p = 0; p < b.ports(); ++p) b.set_weight(p, n, u(rng));
   }
@@ -112,40 +112,40 @@ struct ElimRig {
   static constexpr double kSpringK = 4.0e4;
   static constexpr double kSpringC = 1.5;
   KeyString ks;
-  std::unique_ptr<pmtest::OwnedBank<double>> board, hammer;
-  std::unique_ptr<pm::HeapArena> sarena;
-  pm::StringLayout<double> layout;
-  pm::CBString<double> str;
-  std::unique_ptr<pmtest::OwnedCluster<double>> oc;
+  std::unique_ptr<bdsmtest::OwnedBank<double>> board, hammer;
+  std::unique_ptr<bdsm::HeapArena> sarena;
+  bdsm::StringLayout<double> layout;
+  bdsm::CBString<double> str;
+  std::unique_ptr<bdsmtest::OwnedCluster<double>> oc;
 
   ElimRig(double c_scale, bool use_layout) : ks(key_string(48, 24)) {
-    board = std::make_unique<pmtest::OwnedBank<double>>(6, 2, kFs);
+    board = std::make_unique<bdsmtest::OwnedBank<double>>(6, 2, kFs);
     fill_board(board->bank, 3);
-    hammer = std::make_unique<pmtest::OwnedBank<double>>(1, 1, kFs);
-    pm::ModeCoeffs hc;
-    REQUIRE(pm::design_rigid_body(0.009, kFs, hc) == pm::Status::ok);
+    hammer = std::make_unique<bdsmtest::OwnedBank<double>>(1, 1, kFs);
+    bdsm::ModeCoeffs hc;
+    REQUIRE(bdsm::design_rigid_body(0.009, kFs, hc) == bdsm::Status::ok);
     hammer->bank.set_mode(0, hc);
     hammer->bank.set_weight(0, 0, 1.0);
     hammer->bank.prepare();
-    const int modes = pm::string_mode_count(ks.sp, kFs);
+    const int modes = bdsm::string_mode_count(ks.sp, kFs);
     if (use_layout) {
-      const pm::StringLayout<double>::Capacity lc{1, modes, 3};
-      sarena = std::make_unique<pm::HeapArena>(pm::StringLayout<double>::required_bytes(lc));
-      REQUIRE(layout.init(*sarena, lc) == pm::Status::ok);
-      REQUIRE(str.init(layout, modes, 2, kFs) == pm::Status::ok);
+      const bdsm::StringLayout<double>::Capacity lc{1, modes, 3};
+      sarena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<double>::required_bytes(lc));
+      REQUIRE(layout.init(*sarena, lc) == bdsm::Status::ok);
+      REQUIRE(str.init(layout, modes, 2, kFs) == bdsm::Status::ok);
     } else {
-      sarena = std::make_unique<pm::HeapArena>(pm::CBString<double>::required_bytes(modes, 2));
-      REQUIRE(str.init(*sarena, modes, 2, kFs) == pm::Status::ok);
+      sarena = std::make_unique<bdsm::HeapArena>(bdsm::CBString<double>::required_bytes(modes, 2));
+      REQUIRE(str.init(*sarena, modes, 2, kFs) == bdsm::Status::ok);
     }
     configure_key_string(str, ks, c_scale * ks.c_full);
     Cl::Capacity cap{
         .banks = 2, .strings = 1, .ports = 2, .junctions = 1, .contacts = 0, .terms = 2, .host_ports = 2};
-    oc = std::make_unique<pmtest::OwnedCluster<double>>(cap, kFs);
+    oc = std::make_unique<bdsmtest::OwnedCluster<double>>(cap, kFs);
     Cl& c = oc->cluster;
     REQUIRE(c.add_bank(&board->bank) == 0);
     REQUIRE(c.add_bank(&hammer->bank) == 1);
     REQUIRE(c.add_string(&str, 0, 0, kW) == 0);
-    const pm::Term row[2] = {{c.bank_port(1, 0), 1.0}, {c.string_port(0, 0), -1.0}};
+    const bdsm::Term row[2] = {{c.bank_port(1, 0), 1.0}, {c.string_port(0, 0), -1.0}};
     REQUIRE(c.add_spring_damper(row, kSpringK, kSpringC) == 0);
   }
   Cl& cl() { return oc->cluster; }
@@ -156,9 +156,9 @@ struct ElimRig {
 /// row and the spring-damper's law), with no hybrid relation and no elimination. Unknowns
 /// (e_d, delta, Rbar, lambda).
 struct Monolithic {
-  pm::ModalBank<double>& sb;  // the string's bank
-  pm::ModalBank<double>& hb;  // the board
-  pm::ModalBank<double>& mb;  // the hammer
+  bdsm::ModalBank<double>& sb;  // the string's bank
+  bdsm::ModalBank<double>& hb;  // the board
+  bdsm::ModalBank<double>& mb;  // the hammer
   double c, w, m_bb, k_bb, psi0, psid, T;
   double ub = 0.0, vb = 0.0, x = 0.0;  // boundary state, spring extension
 
@@ -210,7 +210,7 @@ struct Monolithic {
 };
 
 /// Random state on a bank's modes.
-void randomize(pm::ModalBank<double>& b, std::mt19937& rng, double scale) {
+void randomize(bdsm::ModalBank<double>& b, std::mt19937& rng, double scale) {
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int n = 0; n < b.modes(); ++n) b.set_state(n, scale * 1e-4 * u(rng), scale * u(rng));
 }
@@ -223,7 +223,7 @@ TEST_CASE("the dashpot's elimination equals a monolithic solve of the step", "[d
       INFO("c = " << c_scale << " c_full, layout " << use_layout);
       ElimRig a(c_scale, use_layout);  // the cluster under test
       ElimRig r(c_scale, false);       // the reference's components
-      REQUIRE(a.cl().prepare() == pm::Status::ok);
+      REQUIRE(a.cl().prepare() == bdsm::Status::ok);
       REQUIRE(a.cl().string_runs() == (use_layout ? 1 : 0));
       for (ElimRig* rig : {&a, &r}) {
         std::mt19937 rng(11);
@@ -267,7 +267,7 @@ TEST_CASE("the dashpot's elimination equals a monolithic solve of the step", "[d
         const double e0 = a.cl().energy();
         a.cl().step<true>();
         const double e1 = a.cl().energy();
-        const pm::ClusterAudit& au = a.cl().last_audit();
+        const bdsm::ClusterAudit& au = a.cl().last_audit();
         const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
         worst_balance =
             std::max(worst_balance, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross}));
@@ -313,38 +313,38 @@ TEST_CASE("the dashpot is passive: Z' >= Z, g >= 0, and a run books its dissipat
     KeyString k = key_string(note, 32);
     k.dk.position = 0.08 + 0.3 * u(rng);
     k.dk.width_m = std::min(k.dk.width_m, 1.8 * k.dk.position * k.sp.length_m);  // inside the string
-    pmtest::OwnedString<double> os(pm::string_mode_count(k.sp, kFs), 2, kFs);
+    bdsmtest::OwnedString<double> os(bdsm::string_mode_count(k.sp, kFs), 2, kFs);
     configure_key_string(os.str, k, 0.0);
     const double z0 = os.str.Z();
     REQUIRE(os.str.dashpot_gain() == 0.0);
     double z_prev = z0;
     for (const double c : {1e-3, 0.1, 1.0, 10.0, 100.0, 1e4}) {
-      REQUIRE(os.str.set_dashpot(c * (0.5 + u(rng))) == pm::Status::ok);
+      REQUIRE(os.str.set_dashpot(c * (0.5 + u(rng))) == bdsm::Status::ok);
       REQUIRE(os.str.dashpot_gain() >= 0.0);
       REQUIRE(os.str.dashpot_gain() <= 0.5 * os.str.dashpot());
       REQUIRE(os.str.Z() >= z0);
       z_prev = std::max(z_prev, os.str.Z());
     }
-    REQUIRE(os.str.set_dashpot(0.0) == pm::Status::ok);
+    REQUIRE(os.str.set_dashpot(0.0) == bdsm::Status::ok);
     REQUIRE(os.str.Z() == z0);  // lifted: the undamped relation, bit for bit
   }
   // Refusals: no dashpot port, a bad c, a bad port.
-  pmtest::OwnedString<double> os(16, 2, kFs);
-  REQUIRE(os.str.set_dashpot(1.0) == pm::Status::invalid_argument);
-  REQUIRE(os.str.set_dashpot_port(2) == pm::Status::invalid_argument);
-  REQUIRE(os.str.set_dashpot_port(1) == pm::Status::ok);
-  REQUIRE(os.str.set_dashpot(-1.0) == pm::Status::invalid_argument);
-  REQUIRE(os.str.set_dashpot(std::nan("")) == pm::Status::invalid_argument);
+  bdsmtest::OwnedString<double> os(16, 2, kFs);
+  REQUIRE(os.str.set_dashpot(1.0) == bdsm::Status::invalid_argument);
+  REQUIRE(os.str.set_dashpot_port(2) == bdsm::Status::invalid_argument);
+  REQUIRE(os.str.set_dashpot_port(1) == bdsm::Status::ok);
+  REQUIRE(os.str.set_dashpot(-1.0) == bdsm::Status::invalid_argument);
+  REQUIRE(os.str.set_dashpot(std::nan("")) == bdsm::Status::invalid_argument);
 }
 
 TEST_CASE("a solver port on a dashpot's port is refused at prepare()", "[dampers][A3]") {
   const KeyString k = key_string(60, 16);
-  pmtest::OwnedString<double> os(pm::string_mode_count(k.sp, kFs), 2, kFs);
+  bdsmtest::OwnedString<double> os(bdsm::string_mode_count(k.sp, kFs), 2, kFs);
   configure_key_string(os.str, k, k.c_full);
-  pmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = 1, .ports = 1, .host_ports = 1}, kFs);
+  bdsmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = 1, .ports = 1, .host_ports = 1}, kFs);
   REQUIRE(oc.cluster.add_string(&os.str) == 0);
   REQUIRE(oc.cluster.string_port(0, 1) == 0);
-  REQUIRE(oc.cluster.prepare() == pm::Status::invalid_argument);
+  REQUIRE(oc.cluster.prepare() == bdsm::Status::invalid_argument);
 }
 
 // ------------------------------------------------------------------ damped decay
@@ -383,7 +383,7 @@ Roots continuous_roots(const std::vector<double>& m, double c, const std::vector
       A[(N + n) * n2 + N + j] = -(c * w[n] * w[j] + (n == j ? cn[n] : 0.0)) / m[n];
   }
   Roots s;
-  REQUIRE(pmtest::eigenvalues(A, static_cast<int>(n2), s));
+  REQUIRE(bdsmtest::eigenvalues(A, static_cast<int>(n2), s));
   return s;
 }
 
@@ -392,24 +392,24 @@ Roots continuous_roots(const std::vector<double>& m, double c, const std::vector
 DecayErrors damped_decay(int note, int nmax, bool compensate) {
   KeyString k = key_string(note);
   k.dk.compensate_warping = compensate;
-  const int N = pm::string_mode_count(k.sp, kFs);
+  const int N = bdsm::string_mode_count(k.sp, kFs);
   const auto Nu = static_cast<std::size_t>(N);
   const double T = 1.0 / kFs;
   const double h = 0.5 * k.dk.width_m / k.sp.length_m;
-  const pm::SpanSigns signs = pm::span_rms_signs(k.sp, k.dk.position, h);
+  const bdsm::SpanSigns signs = bdsm::span_rms_signs(k.sp, k.dk.position, h);
   std::vector<double> m(Nu), w(Nu), sig(Nu), om(Nu), c_exact(Nu), k_exact(Nu), c_map(Nu), k_map(Nu),
       w_port(Nu);
   for (std::size_t n = 0; n < Nu; ++n) {
     const int p = static_cast<int>(n) + 1;
-    const pm::StringPartial part = pm::string_partial(k.sp, p);
+    const bdsm::StringPartial part = bdsm::string_partial(k.sp, p);
     m[n] = part.mass_kg;
-    w[n] = signs.of(p) * pm::span_rms_weight(part.wave, part.phase, k.dk.position, h);
+    w[n] = signs.of(p) * bdsm::span_rms_weight(part.wave, part.phase, k.dk.position, h);
     sig[n] = part.decay_per_s;
-    om[n] = 2.0 * pmtest::kPi * part.freq_hz;
+    om[n] = 2.0 * bdsmtest::kPi * part.freq_hz;
     c_exact[n] = 2.0 * m[n] * sig[n];
     k_exact[n] = m[n] * (om[n] * om[n] + sig[n] * sig[n]);
-    pm::ModeCoeffs mc;
-    REQUIRE(pm::design_resonant_mode(part.freq_hz, sig[n], m[n], kFs, mc) == pm::Status::ok);
+    bdsm::ModeCoeffs mc;
+    REQUIRE(bdsm::design_resonant_mode(part.freq_hz, sig[n], m[n], kFs, mc) == bdsm::Status::ok);
     c_map[n] = mc.damping;
     k_map[n] = mc.stiffness;
     const double half = 0.5 * T * std::sqrt(mc.stiffness / mc.mass);
@@ -417,16 +417,16 @@ DecayErrors damped_decay(int note, int nmax, bool compensate) {
   }
   // The implementation: a fixed-end string (no host) in a cluster; its one-step map A from unit
   // states, column by column.
-  pmtest::OwnedString<double> os(N, 2, kFs);
+  bdsmtest::OwnedString<double> os(N, 2, kFs);
   configure_key_string(os.str, k, k.c_full);
-  pm::ModalBank<double>& b = os.str.bank();
+  bdsm::ModalBank<double>& b = os.str.bank();
   for (int n = 0; n < N; ++n) {  // the port carries what the formula says
     const double wp = w_port[static_cast<std::size_t>(n)];
     REQUIRE(std::fabs(b.weight(1, n) - wp) <= 4e-16 * std::fabs(wp));
   }
-  pmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = 1, .ports = 1, .host_ports = 1}, kFs);
+  bdsmtest::OwnedCluster<double> oc(Cl::Capacity{.banks = 1, .strings = 1, .ports = 1, .host_ports = 1}, kFs);
   REQUIRE(oc.cluster.add_string(&os.str) == 0);
-  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
   const auto n2u = 2 * Nu;
   std::vector<double> A(n2u * n2u);
   for (std::size_t j = 0; j < n2u; ++j) {
@@ -442,7 +442,7 @@ DecayErrors damped_decay(int note, int nmax, bool compensate) {
     }
   }
   Roots z;
-  REQUIRE(pmtest::eigenvalues(A, static_cast<int>(n2u), z));
+  REQUIRE(bdsmtest::eigenvalues(A, static_cast<int>(n2u), z));
   DecayErrors e;
   // The scheme's own poles: the trapezoidal rule on the mapped modes plus the dashpot, z = (1 +
   // s T / 2) / (1 - s T / 2) of the mapped continuous system's roots.
@@ -464,15 +464,15 @@ DecayErrors damped_decay(int note, int nmax, bool compensate) {
   std::sort(upper.begin(), upper.end(), [](auto a, auto b2) { return a.imag() < b2.imag(); });
   e.modes = N;
   e.c = k.c_full;
-  e.c_over_z0 = k.c_full / std::sqrt(k.sp.tension_n * pm::string_mu(k.sp));
-  e.t60_1 = pm::t60_from_decay(-upper[0].real());
+  e.c_over_z0 = k.c_full / std::sqrt(k.sp.tension_n * bdsm::string_mu(k.sp));
+  e.t60_1 = bdsm::t60_from_decay(-upper[0].real());
   for (std::size_t i = 0; i < upper.size(); ++i) {
     const std::complex<double> se = upper[i];
     std::complex<double> best = s_impl[0];
     for (const auto& si : s_impl)
       if (std::abs(si - se) < std::abs(best - se)) best = si;
     const double t60 = std::fabs(se.real() / best.real() - 1.0);
-    const double cents = std::fabs(pmtest::cents(best.imag(), se.imag()));
+    const double cents = std::fabs(bdsmtest::cents(best.imag(), se.imag()));
     e.dash_t60_all = std::max(e.dash_t60_all, t60);
     e.dash_cents_all = std::max(e.dash_cents_all, cents);
     if (static_cast<int>(i) < nmax) {
@@ -488,7 +488,7 @@ DecayErrors damped_decay(int note, int nmax, bool compensate) {
       if (std::fabs(s.imag() - om[n]) < std::fabs(best.imag() - om[n])) best = s;
     const double sig_d = sig[n] + k.c_full * w[n] * w[n] / (2.0 * m[n]);
     e.diag_t60 = std::max(e.diag_t60, std::fabs(-best.real() / sig_d - 1.0));
-    e.diag_cents = std::max(e.diag_cents, std::fabs(pmtest::cents(best.imag(), om[n])));
+    e.diag_cents = std::max(e.diag_cents, std::fabs(bdsmtest::cents(best.imag(), om[n])));
   }
   return e;
 }
@@ -522,7 +522,7 @@ TEST_CASE("the eigen solver finds known eigenvalues", "[dampers][A3][eig]") {
     for (std::size_t i = 0; i < 5; ++i) Pi[i * 5 + static_cast<std::size_t>(j)] = col[i];
   }
   std::vector<std::complex<double>> ev;
-  REQUIRE(pmtest::eigenvalues(matmul(matmul(P, D, 5), Pi, 5), 5, ev));
+  REQUIRE(bdsmtest::eigenvalues(matmul(matmul(P, D, 5), Pi, 5), 5, ev));
   for (const auto& w : want) {
     double best = 1e9;
     for (const auto& e : ev) best = std::min(best, std::abs(e - w));
@@ -542,21 +542,21 @@ TEST_CASE(
         constexpr int kN = 20000;
         double mean = 0.0, square = 0.0;
         for (int i = 0; i < kN; ++i) {
-          const double s = std::sin(n * pmtest::kPi * (x - h + (i + 0.5) * 2.0 * h / kN));
+          const double s = std::sin(n * bdsmtest::kPi * (x - h + (i + 0.5) * 2.0 * h / kN));
           mean += s / kN;
           square += s * s / kN;
         }
-        const double w = pm::span_rms_weight(n, x, h);
+        const double w = bdsm::span_rms_weight(n, x, h);
         INFO("partial " << n << ", x " << x << ", h " << h);
         CHECK(std::fabs(std::fabs(w) - std::sqrt(square)) < 1e-7);
         if (std::fabs(mean) > 1e-6) CHECK((w > 0.0) == (mean > 0.0));
-        CHECK(pm::span_rms_weight(n, x, 0.0) == std::sin(n * pmtest::kPi * x));
+        CHECK(bdsm::span_rms_weight(n, x, 0.0) == std::sin(n * bdsmtest::kPi * x));
       }
     }
   }
   // 2. The partial with its node in the middle of the felt: no mean, however long the felt, but a weight.
-  CHECK(std::fabs(pm::span_averaged_weight(8, 0.125, 0.02)) < 1e-15);
-  CHECK(std::fabs(pm::span_rms_weight(8, 0.125, 0.02)) > 0.25);
+  CHECK(std::fabs(bdsm::span_averaged_weight(8, 0.125, 0.02)) < 1e-15);
+  CHECK(std::fabs(bdsm::span_rms_weight(8, 0.125, 0.02)) > 0.25);
 
   // 3. The signs, on every damped key: turned where the felt turns the partial more than it lifts it and
   //    nowhere else, a few at most, so that the push's share G at the bridge within a step is small at every
@@ -567,21 +567,21 @@ TEST_CASE(
     std::vector<double> plain, chosen;
     int most = 0;
     for (int note = 21; note < 90; ++note) {
-      const pm::StringPhysics sp = pm::default_piano_key(note, fs).strings[0];
-      const pm::DamperKeySpec dk = pm::default_piano_damper(note);
-      const double step_fs = fs * pm::substep_count(note, fs);
+      const bdsm::StringPhysics sp = bdsm::default_piano_key(note, fs).strings[0];
+      const bdsm::DamperKeySpec dk = bdsm::default_piano_damper(note);
+      const double step_fs = fs * bdsm::substep_count(note, fs);
       const double h = 0.5 * dk.width_m / sp.length_m;
-      const pm::SpanSigns signs = pm::span_rms_signs(sp, dk.position, h);
+      const bdsm::SpanSigns signs = bdsm::span_rms_signs(sp, dk.position, h);
       most = std::max(most, signs.count);
       double g0 = -dk.position, g1 = -dk.position;
-      for (int n = 1; n <= pm::string_mode_count(sp, fs); ++n) {
-        const pm::StringPartial p = pm::string_partial(sp, n);
-        const double w = pm::span_rms_weight(p.wave, p.phase, dk.position, h);
-        const double mean = pm::span_averaged_weight(p.wave, p.phase, dk.position, h);
+      for (int n = 1; n <= bdsm::string_mode_count(sp, fs); ++n) {
+        const bdsm::StringPartial p = bdsm::string_partial(sp, n);
+        const double w = bdsm::span_rms_weight(p.wave, p.phase, dk.position, h);
+        const double mean = bdsm::span_averaged_weight(p.wave, p.phase, dk.position, h);
         if (signs.of(n) < 0.0) CHECK(std::fabs(mean) < 0.5 * std::fabs(w));
         // M_qb,n / m_n is 2 (-1)^(n+1) / (n pi) but on a string with bare ends.
-        const double u = p.boundary_kg / p.mass_kg * std::cos(pmtest::kPi * p.freq_hz / step_fs) *
-                         pm::bridge_end_level(p.freq_hz, fs);
+        const double u = p.boundary_kg / p.mass_kg * std::cos(bdsmtest::kPi * p.freq_hz / step_fs) *
+                         bdsm::bridge_end_level(p.freq_hz, fs);
         g0 += w * u;
         g1 += signs.of(n) * w * u;
       }
@@ -651,29 +651,30 @@ namespace {
 
 /// Two damped strings on a two-row board; the hook sets string s's dashpot to target[s].
 struct StageRig {
-  std::unique_ptr<pmtest::OwnedBank<double>> board;
-  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> str;
-  std::unique_ptr<pmtest::OwnedCluster<double>> oc;
+  std::unique_ptr<bdsmtest::OwnedBank<double>> board;
+  std::vector<std::unique_ptr<bdsmtest::OwnedString<double>>> str;
+  std::unique_ptr<bdsmtest::OwnedCluster<double>> oc;
   double target[2] = {0.0, 0.0};
   int calls[2] = {0, 0};
   KeyString ks = key_string(55, 16);
 
   StageRig() {
-    board = std::make_unique<pmtest::OwnedBank<double>>(8, 2, kFs);
+    board = std::make_unique<bdsmtest::OwnedBank<double>>(8, 2, kFs);
     fill_board(board->bank, 4);
-    oc = std::make_unique<pmtest::OwnedCluster<double>>(
+    oc = std::make_unique<bdsmtest::OwnedCluster<double>>(
         Cl::Capacity{.banks = 1, .strings = 2, .host_ports = 2}, kFs);
     REQUIRE(oc->cluster.add_bank(&board->bank) == 0);
     for (int s = 0; s < 2; ++s) {
-      str.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(ks.sp, kFs), 2, kFs));
+      str.push_back(
+          std::make_unique<bdsmtest::OwnedString<double>>(bdsm::string_mode_count(ks.sp, kFs), 2, kFs));
       configure_key_string(str.back()->str, ks, ks.c_full);
       target[s] = ks.c_full;
       REQUIRE(oc->cluster.add_string(&str.back()->str, 0, s) == s);
     }
-    REQUIRE(oc->cluster.prepare() == pm::Status::ok);
+    REQUIRE(oc->cluster.prepare() == bdsm::Status::ok);
     oc->cluster.set_string_commit_hook(&StageRig::commit, this);
   }
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<StageRig*>(ctx);
     (void)self->str[static_cast<std::size_t>(s)]->str.set_dashpot(self->target[s]);
     ++self->calls[s];
@@ -691,18 +692,18 @@ TEST_CASE("staging rules: a hook is never dropped, and the last request decides 
   // set_string_impedance's comment). The damper's own Z at c = 0, for the values below.
   StageRig probe;
   probe.target[0] = 0.0;
-  REQUIRE(probe.cl().stage_string_update(0) == pm::Status::ok);
-  REQUIRE(probe.cl().apply_host_updates() == pm::Status::ok);
+  REQUIRE(probe.cl().stage_string_update(0) == bdsm::Status::ok);
+  REQUIRE(probe.cl().apply_host_updates() == bdsm::Status::ok);
   const double z_lifted = probe.z(0);
   const double z_value = 1.25 * z_lifted;
 
   SECTION("hook, then value: the hook runs, then the value replaces its Z") {
     StageRig r;
     r.target[0] = 0.0;
-    REQUIRE(r.cl().stage_string_update(0) == pm::Status::ok);
-    REQUIRE(r.cl().set_string_impedance(0, z_value) == pm::Status::ok);
+    REQUIRE(r.cl().stage_string_update(0) == bdsm::Status::ok);
+    REQUIRE(r.cl().set_string_impedance(0, z_value) == bdsm::Status::ok);
     REQUIRE(r.cl().staged_strings() == 1);
-    REQUIRE(r.cl().apply_host_updates() == pm::Status::ok);
+    REQUIRE(r.cl().apply_host_updates() == bdsm::Status::ok);
     CHECK(r.calls[0] == 1);
     CHECK(r.c(0) == 0.0);  // A2 dropped the hook here: the damper stayed engaged
     CHECK(r.z(0) == z_value);
@@ -711,9 +712,9 @@ TEST_CASE("staging rules: a hook is never dropped, and the last request decides 
   SECTION("value, then hook: the value is dropped, Z comes from the string after its hook") {
     StageRig r;
     r.target[0] = 0.0;
-    REQUIRE(r.cl().set_string_impedance(0, z_value) == pm::Status::ok);
-    REQUIRE(r.cl().stage_string_update(0) == pm::Status::ok);
-    REQUIRE(r.cl().apply_host_updates() == pm::Status::ok);
+    REQUIRE(r.cl().set_string_impedance(0, z_value) == bdsm::Status::ok);
+    REQUIRE(r.cl().stage_string_update(0) == bdsm::Status::ok);
+    REQUIRE(r.cl().apply_host_updates() == bdsm::Status::ok);
     CHECK(r.calls[0] == 1);
     CHECK(r.c(0) == 0.0);
     CHECK(r.z(0) == z_lifted);
@@ -721,12 +722,12 @@ TEST_CASE("staging rules: a hook is never dropped, and the last request decides 
   SECTION("hook twice: it runs once; value twice: the last one") {
     StageRig r;
     r.target[0] = 0.0;
-    REQUIRE(r.cl().stage_string_update(0) == pm::Status::ok);
-    REQUIRE(r.cl().stage_string_update(0) == pm::Status::ok);
-    REQUIRE(r.cl().set_string_impedance(1, 2.0 * z_value) == pm::Status::ok);
-    REQUIRE(r.cl().set_string_impedance(1, z_value) == pm::Status::ok);
+    REQUIRE(r.cl().stage_string_update(0) == bdsm::Status::ok);
+    REQUIRE(r.cl().stage_string_update(0) == bdsm::Status::ok);
+    REQUIRE(r.cl().set_string_impedance(1, 2.0 * z_value) == bdsm::Status::ok);
+    REQUIRE(r.cl().set_string_impedance(1, z_value) == bdsm::Status::ok);
     REQUIRE(r.cl().staged_strings() == 2);
-    REQUIRE(r.cl().apply_host_updates() == pm::Status::ok);
+    REQUIRE(r.cl().apply_host_updates() == bdsm::Status::ok);
     CHECK(r.calls[0] == 1);
     CHECK(r.calls[1] == 0);
     CHECK(r.z(0) == z_lifted);
@@ -736,10 +737,10 @@ TEST_CASE("staging rules: a hook is never dropped, and the last request decides 
   SECTION("hook, value, hook: the hook runs once and Z is the string's") {
     StageRig r;
     r.target[1] = 0.0;
-    REQUIRE(r.cl().stage_string_update(1) == pm::Status::ok);
-    REQUIRE(r.cl().set_string_impedance(1, z_value) == pm::Status::ok);
-    REQUIRE(r.cl().stage_string_update(1) == pm::Status::ok);
-    REQUIRE(r.cl().apply_host_updates() == pm::Status::ok);
+    REQUIRE(r.cl().stage_string_update(1) == bdsm::Status::ok);
+    REQUIRE(r.cl().set_string_impedance(1, z_value) == bdsm::Status::ok);
+    REQUIRE(r.cl().stage_string_update(1) == bdsm::Status::ok);
+    REQUIRE(r.cl().apply_host_updates() == bdsm::Status::ok);
     CHECK(r.calls[1] == 1);
     CHECK(r.z(1) == z_lifted);
   }
@@ -753,15 +754,15 @@ TEST_CASE("staging rules: a hook is never dropped, and the last request decides 
     for (int k = 0; k < 400; ++k) {
       if (k == 37) {  // not a tick: applied at once
         r.target[0] = 0.0;
-        REQUIRE(r.cl().stage_string_update(0) == pm::Status::ok);
-        REQUIRE(r.cl().set_string_impedance(0, z_lifted) == pm::Status::ok);
-        REQUIRE(r.cl().apply_host_updates<true>() == pm::Status::ok);
+        REQUIRE(r.cl().stage_string_update(0) == bdsm::Status::ok);
+        REQUIRE(r.cl().set_string_impedance(0, z_lifted) == bdsm::Status::ok);
+        REQUIRE(r.cl().apply_host_updates<true>() == bdsm::Status::ok);
         CHECK(r.cl().last_host_update().parametric_work == 0.0);
       }
       const double e0 = r.cl().energy();
       r.cl().step<true>();
       const double e1 = r.cl().energy();
-      const pm::ClusterAudit& au = r.cl().last_audit();
+      const bdsm::ClusterAudit& au = r.cl().last_audit();
       const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
       worst = std::max(worst, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross}));
       prev_gross = au.gross_work;
@@ -775,8 +776,8 @@ TEST_CASE("staging rules: a hook is never dropped, and the last request decides 
 
 namespace {
 
-/// A trace that a sink's callback appends to inside ControlLayer::process (PM_NONBLOCKING): as in
-/// pmtest::Recorder, the storage is sized here and push() writes through a raw pointer, never
+/// A trace that a sink's callback appends to inside ControlLayer::process (BDSM_NONBLOCKING): as in
+/// bdsmtest::Recorder, the storage is sized here and push() writes through a raw pointer, never
 /// allocating. A push past the capacity is dropped and sets overflow().
 template <class V>
 class Trace {
@@ -785,7 +786,7 @@ class Trace {
   Trace(const Trace&) = delete;
   Trace& operator=(const Trace&) = delete;
 
-  void push(const V& v) noexcept PM_NONBLOCKING {
+  void push(const V& v) noexcept BDSM_NONBLOCKING {
     if (n_ < cap_) {
       data_[n_++] = v;
     } else {
@@ -810,111 +811,112 @@ class Trace {
 /// (vertical) with a hammer port and its table damper, a hammer with a felt contact, the piano's
 /// ControlSpec and a DamperDriver. It is its own ControlSink: render steps the cluster, on_tick
 /// hands the frame to the driver, on_throw lifts the key's damper at once (B5) and throws the
-/// hammer. The callbacks run inside ControlLayer::process, so they are PM_NONBLOCKING: checks
+/// hammer. The callbacks run inside ControlLayer::process, so they are BDSM_NONBLOCKING: checks
 /// are counted, not asserted, and the per-sample and per-tick traces are Traces sized for
 /// kMaxSamples samples (play() requires that neither overflowed).
 template <class T>
-struct MiniPiano : pm::ControlSink {
+struct MiniPiano : bdsm::ControlSink {
   static constexpr int kRows = 3;
   static constexpr double kGap = 4e-4;
   static constexpr std::size_t kMaxSamples = std::size_t{1} << 18;  // 5.46 s at kFs
-  static constexpr std::size_t kMaxTicks = kMaxSamples / static_cast<std::size_t>(pm::kControlPeriod) + 1;
+  static constexpr std::size_t kMaxTicks = kMaxSamples / static_cast<std::size_t>(bdsm::kControlPeriod) + 1;
   std::vector<int> notes;
   std::vector<KeyString> keys;
-  std::unique_ptr<pmtest::OwnedBank<T>> board;
-  std::vector<std::unique_ptr<pmtest::OwnedString<T>>> strings;
+  std::unique_ptr<bdsmtest::OwnedBank<T>> board;
+  std::vector<std::unique_ptr<bdsmtest::OwnedString<T>>> strings;
   // With use_layout the strings are carved from one StringLayout instead (one run of
   // three-port strings: damped, lifted, and 96 without a damper).
-  std::unique_ptr<pm::HeapArena> larena;
-  pm::StringLayout<T> layout;
-  std::vector<std::unique_ptr<pm::CBString<T>>> lstrings;
-  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> hammers;
-  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
-  std::unique_ptr<pm::HeapArena> darena;
-  pm::DamperDriver<T> drv;
-  pm::ControlLayer ctl;
+  std::unique_ptr<bdsm::HeapArena> larena;
+  bdsm::StringLayout<T> layout;
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> lstrings;
+  std::vector<std::unique_ptr<bdsmtest::OwnedBank<T>>> hammers;
+  std::unique_ptr<bdsmtest::OwnedCluster<T>> oc;
+  std::unique_ptr<bdsm::HeapArena> darena;
+  bdsm::DamperDriver<T> drv;
+  bdsm::ControlLayer ctl;
   Trace<double> out{kMaxSamples};  // board port 0 flow, per sample
   bool audit = false;
   double worst_t3 = 0.0, prev_gross = 0.0, min_damper = 0.0, damper_total = 0.0;
   int nonzero_parametric = 0, lift_energy_changed = 0, lift_not_lifted = 0, lifts = 0;
   int follow_checks = 0, follow_mismatch = 0, tick_updates = 0, tick_off_grid = 0;
   std::int64_t pending_tick = -1;
-  pm::ControlFrame frame;
+  bdsm::ControlFrame frame;
   // c of string 0 at each tick (after its commit), for the ramp tests
   Trace<std::pair<std::int64_t, double>> c_trace{kMaxTicks};
 
   explicit MiniPiano(std::vector<int> ns, int max_modes = 20, bool use_layout = false)
       : notes(std::move(ns)) {
     const int K = static_cast<int>(notes.size());
-    board = std::make_unique<pmtest::OwnedBank<T>>(10, kRows, kFs);
+    board = std::make_unique<bdsmtest::OwnedBank<T>>(10, kRows, kFs);
     fill_board(board->bank, 9, 0.2);
     if (use_layout) {
-      typename pm::StringLayout<T>::Capacity lc{K, 0, 3};
-      for (const int note : notes) lc.modes += pm::string_mode_count(key_string(note, max_modes).sp, kFs);
-      larena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc));
-      REQUIRE(layout.init(*larena, lc) == pm::Status::ok);
+      typename bdsm::StringLayout<T>::Capacity lc{K, 0, 3};
+      for (const int note : notes) lc.modes += bdsm::string_mode_count(key_string(note, max_modes).sp, kFs);
+      larena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(lc));
+      REQUIRE(layout.init(*larena, lc) == bdsm::Status::ok);
     }
-    typename pm::Cluster<T>::Capacity cap{.banks = 1 + K,
-                                          .strings = K,
-                                          .ports = 2 * K,
-                                          .junctions = 0,
-                                          .contacts = K,
-                                          .terms = 2 * K,
-                                          .host_ports = kRows};
-    oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, kFs);
-    pm::Cluster<T>& c = oc->cluster;
+    typename bdsm::Cluster<T>::Capacity cap{.banks = 1 + K,
+                                            .strings = K,
+                                            .ports = 2 * K,
+                                            .junctions = 0,
+                                            .contacts = K,
+                                            .terms = 2 * K,
+                                            .host_ports = kRows};
+    oc = std::make_unique<bdsmtest::OwnedCluster<T>>(cap, kFs);
+    bdsm::Cluster<T>& c = oc->cluster;
     REQUIRE(c.add_bank(&board->bank) == 0);
-    darena = std::make_unique<pm::HeapArena>(pm::DamperDriver<T>::required_bytes(K, 69));
-    REQUIRE(drv.init(*darena, c, K, 69) == pm::Status::ok);
+    darena = std::make_unique<bdsm::HeapArena>(bdsm::DamperDriver<T>::required_bytes(K, 69));
+    REQUIRE(drv.init(*darena, c, K, 69) == bdsm::Status::ok);
     for (int i = 0; i < K; ++i) {
       const int note = notes[static_cast<std::size_t>(i)];
       keys.push_back(key_string(note, max_modes));
       const KeyString& ks = keys.back();
       if (use_layout) {
-        lstrings.push_back(std::make_unique<pm::CBString<T>>());
-        REQUIRE(lstrings.back()->init(layout, pm::string_mode_count(ks.sp, kFs), 2, kFs) == pm::Status::ok);
+        lstrings.push_back(std::make_unique<bdsm::CBString<T>>());
+        REQUIRE(lstrings.back()->init(layout, bdsm::string_mode_count(ks.sp, kFs), 2, kFs) ==
+                bdsm::Status::ok);
       } else {
         strings.push_back(
-            std::make_unique<pmtest::OwnedString<T>>(pm::string_mode_count(ks.sp, kFs), 2, kFs));
+            std::make_unique<bdsmtest::OwnedString<T>>(bdsm::string_mode_count(ks.sp, kFs), 2, kFs));
       }
       configure_key_string(str(i), ks, ks.c_full);
       REQUIRE(c.add_string(&str(i), 0, i % kRows, 1.0) == i);
-      if (ks.dk.has_damper) REQUIRE(drv.add_string(note - 21, i, &str(i), ks.c_full) == pm::Status::ok);
+      if (ks.dk.has_damper) REQUIRE(drv.add_string(note - 21, i, &str(i), ks.c_full) == bdsm::Status::ok);
     }
     for (int i = 0; i < K; ++i) {
-      const pm::HammerSpec hs = pm::default_piano_key(notes[static_cast<std::size_t>(i)], kFs).hammer;
-      pm::ModeCoeffs hc;
-      REQUIRE(pm::design_rigid_body(hs.mass_kg, kFs, hc) == pm::Status::ok);
-      hammers.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, kFs));
+      const bdsm::HammerSpec hs = bdsm::default_piano_key(notes[static_cast<std::size_t>(i)], kFs).hammer;
+      bdsm::ModeCoeffs hc;
+      REQUIRE(bdsm::design_rigid_body(hs.mass_kg, kFs, hc) == bdsm::Status::ok);
+      hammers.push_back(std::make_unique<bdsmtest::OwnedBank<T>>(1, 1, kFs));
       hammers.back()->bank.set_mode(0, hc);
       hammers.back()->bank.set_weight(0, 0, 1.0);
       hammers.back()->bank.prepare();
       const int hb = c.add_bank(&hammers.back()->bank);
-      const pm::Term row[2] = {{c.bank_port(hb, 0), 1.0}, {c.string_port(i, 0), -1.0}};
+      const bdsm::Term row[2] = {{c.bank_port(hb, 0), 1.0}, {c.string_port(i, 0), -1.0}};
       REQUIRE(c.add_contact(row, hs.felt_law()) == i);
     }
-    REQUIRE(c.prepare() == pm::Status::ok);
+    REQUIRE(c.prepare() == bdsm::Status::ok);
     REQUIRE(c.string_runs() == (use_layout ? 1 : 0));
     for (int i = 0; i < K; ++i) c.set_contact_compression(i, -kGap);
     drv.attach();
-    REQUIRE(ctl.configure(pm::piano_control_spec(), kFs) == pm::Status::ok);
+    REQUIRE(ctl.configure(bdsm::piano_control_spec(), kFs) == bdsm::Status::ok);
   }
-  pm::Cluster<T>& cl() { return oc->cluster; }
-  pm::CBString<T>& str(int i) {
+  bdsm::Cluster<T>& cl() { return oc->cluster; }
+  bdsm::CBString<T>& str(int i) {
     return lstrings.empty() ? strings[static_cast<std::size_t>(i)]->str
                             : *lstrings[static_cast<std::size_t>(i)];
   }
   [[nodiscard]] bool overflow() const noexcept { return out.overflow() || c_trace.overflow(); }
 
-  void render(int /*offset*/, int count) noexcept PM_NONBLOCKING {
-    pm::Cluster<T>& c = cl();
+  void render(int /*offset*/, int count) noexcept BDSM_NONBLOCKING {
+    bdsm::Cluster<T>& c = cl();
     for (int i = 0; i < count; ++i) {
-      const bool tick = c.sample_time() % pm::kControlPeriod == 0 && c.staged_strings() > 0;
+      const bool tick = c.sample_time() % bdsm::kControlPeriod == 0 && c.staged_strings() > 0;
       if (audit) {
         const double e0 = c.energy();
         c.template step<true>();
         const double e1 = c.energy();
-        const pm::ClusterAudit& au = c.last_audit();
+        const bdsm::ClusterAudit& au = c.last_audit();
         const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
         worst_t3 = std::max(worst_t3, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross, 1e-30}));
         prev_gross = au.gross_work;
@@ -926,7 +928,7 @@ struct MiniPiano : pm::ControlSink {
       }
       if (tick) {
         ++tick_updates;
-        if (c.last_host_update().sample % pm::kControlPeriod != 0) ++tick_off_grid;
+        if (c.last_host_update().sample % bdsm::kControlPeriod != 0) ++tick_off_grid;
       }
       if (pending_tick >= 0 && c.sample_time() - 1 == pending_tick) {  // the tick's commit is in
         for (int k = 0; k < static_cast<int>(notes.size()); ++k) {
@@ -942,12 +944,12 @@ struct MiniPiano : pm::ControlSink {
       out.push(board->bank.flow_end(0));
     }
   }
-  void on_tick(const pm::ControlFrame& f) noexcept PM_NONBLOCKING {
+  void on_tick(const bdsm::ControlFrame& f) noexcept BDSM_NONBLOCKING {
     drv.on_tick(f);
     frame = f;
     pending_tick = f.time;
   }
-  void on_throw(const pm::HammerThrow& t) noexcept PM_NONBLOCKING {
+  void on_throw(const bdsm::HammerThrow& t) noexcept BDSM_NONBLOCKING {
     for (int k = 0; k < static_cast<int>(notes.size()); ++k) {
       if (notes[static_cast<std::size_t>(k)] != t.key) continue;
       if (t.damper >= 0) {
@@ -969,9 +971,9 @@ struct MiniPiano : pm::ControlSink {
 /// blocks whose sizes cycle through `sizes` (each event at its offset in its block). Requires
 /// that mp's traces held every sample and tick.
 template <class P>
-void play(P& mp, const std::vector<pmtest::TimedEvent>& stream, std::int64_t total,
+void play(P& mp, const std::vector<bdsmtest::TimedEvent>& stream, std::int64_t total,
           const std::vector<int>& sizes) {
-  std::vector<pm::TimedMidi> block;
+  std::vector<bdsm::TimedMidi> block;
   std::size_t next = 0, si = 0;
   while (next < stream.size() && stream[next].time < mp.ctl.now()) ++next;  // played before
   while (mp.ctl.now() < total) {
@@ -979,7 +981,7 @@ void play(P& mp, const std::vector<pmtest::TimedEvent>& stream, std::int64_t tot
     if (mp.ctl.now() + n > total) n = total - mp.ctl.now();
     block.clear();
     while (next < stream.size() && stream[next].time < mp.ctl.now() + n) {
-      pm::TimedMidi m = stream[next].msg;
+      bdsm::TimedMidi m = stream[next].msg;
       m.offset = static_cast<std::int32_t>(stream[next].time - mp.ctl.now());
       block.push_back(m);
       ++next;
@@ -996,9 +998,9 @@ bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) 
 
 /// A scripted performance over keys 33, 48, 60 and 96 (no damper): strikes off the tick grid,
 /// releases at several release velocities, half-pedal sweeps, the sostenuto, a restrike.
-std::vector<pmtest::TimedEvent> performance() {
-  using pmtest::midi_at;
-  std::vector<pmtest::TimedEvent> s = {
+std::vector<bdsmtest::TimedEvent> performance() {
+  using bdsmtest::midi_at;
+  std::vector<bdsmtest::TimedEvent> s = {
       midi_at(ms(5) + 3, 0x90, 48, 100),   midi_at(ms(20) + 17, 0x90, 60, 70),
       midi_at(ms(41), 0xB0, 64, 30),       midi_at(ms(52) + 9, 0xB0, 64, 64),
       midi_at(ms(60) + 1, 0x80, 48, 127),  midi_at(ms(75), 0xB0, 64, 90),
@@ -1050,7 +1052,7 @@ TEST_CASE("the output does not depend on how the host splits blocks", "[dampers]
   const std::vector<std::vector<int>> splits = {{1}, {7}, {32}, {128}, {1024}, {13, 64, 3, 250, 32, 1, 77}};
   for (const bool use_layout : {false, true})
     for (const auto& sizes : splits) {
-      MiniPiano<pm::sample_t> mp({48, 60, 33, 96}, 20, use_layout);
+      MiniPiano<bdsm::sample_t> mp({48, 60, 33, 96}, 20, use_layout);
       play(mp, performance(), ms(300), sizes);
       REQUIRE(mp.follow_mismatch == 0);
       REQUIRE(mp.tick_off_grid == 0);
@@ -1069,8 +1071,8 @@ TEST_CASE("the release-velocity ramp sets c per tick (B11)", "[dampers][A3][ramp
   for (const int rv : {0, 64, 127}) {
     MiniPiano<double> mp({48});
     const std::int64_t t_on = ms(10) + 5, t_off = ms(40) + 19;
-    play(mp, {pmtest::midi_at(t_on, 0x90, 48, 80), pmtest::midi_at(t_off, 0x80, 48, rv)}, ms(200), {48});
-    const double ramp = pm::ReleaseRamp{}.time_s(pm::velocity14(rv)) * kFs;
+    play(mp, {bdsmtest::midi_at(t_on, 0x90, 48, 80), bdsmtest::midi_at(t_off, 0x80, 48, rv)}, ms(200), {48});
+    const double ramp = bdsm::ReleaseRamp{}.time_s(bdsm::velocity14(rv)) * kFs;
     const double c_full = mp.keys[0].c_full;
     std::int64_t first_full = -1;
     double worst = 0.0;
@@ -1083,7 +1085,7 @@ TEST_CASE("the release-velocity ramp sets c per tick (B11)", "[dampers][A3][ramp
         CHECK(c == 0.0);
         continue;
       }
-      const double want = c_full * pm::smoothstep(static_cast<double>(t - t_off) / ramp);
+      const double want = c_full * bdsm::smoothstep(static_cast<double>(t - t_off) / ramp);
       worst = std::max(worst, std::fabs(c - want) / c_full);
       if (first_full < 0 && c == c_full) first_full = t;
     }
@@ -1094,7 +1096,7 @@ TEST_CASE("the release-velocity ramp sets c per tick (B11)", "[dampers][A3][ramp
         rv, 1e3 * ramp / kFs, ramp_ms, worst);
     CHECK(worst < 1e-12);
     CHECK(first_full >= t_off + static_cast<std::int64_t>(std::ceil(ramp)));
-    CHECK(first_full < t_off + static_cast<std::int64_t>(std::ceil(ramp)) + pm::kControlPeriod);
+    CHECK(first_full < t_off + static_cast<std::int64_t>(std::ceil(ramp)) + bdsm::kControlPeriod);
     CHECK(mp.follow_mismatch == 0);
   }
 }
@@ -1102,12 +1104,12 @@ TEST_CASE("the release-velocity ramp sets c per tick (B11)", "[dampers][A3][ramp
 TEST_CASE("half-pedal and sostenuto set c as the control layer's engagement", "[dampers][A3][pedals]") {
   SECTION("half-pedal: c = (1 - lift(p)) c_full, bite 0.5 and width 0.25") {
     MiniPiano<double> mp({48, 60});
-    std::vector<pmtest::TimedEvent> ev;
+    std::vector<bdsmtest::TimedEvent> ev;
     const int values[] = {0, 40, 56, 64, 72, 88, 127};
-    for (int i = 0; i < 7; ++i) ev.push_back(pmtest::midi_at(ms(500.0 * i) + 1, 0xB0, 64, values[i]));
+    for (int i = 0; i < 7; ++i) ev.push_back(bdsmtest::midi_at(ms(500.0 * i) + 1, 0xB0, 64, values[i]));
     for (int i = 0; i < 7; ++i) {
       play(mp, ev, ms(500.0 * i + 450.0), {256});  // 45 smoothing time constants: settled
-      const double lift = pm::LiftCurve{}.lift(values[i] / 127.0);
+      const double lift = bdsm::LiftCurve{}.lift(values[i] / 127.0);
       for (int k = 0; k < 2; ++k) {
         const double want = (1.0 - lift) * mp.keys[static_cast<std::size_t>(k)].c_full;
         CHECK(std::fabs(mp.str(k).dashpot() - want) <= 1e-14 * mp.keys[static_cast<std::size_t>(k)].c_full);
@@ -1117,10 +1119,10 @@ TEST_CASE("half-pedal and sostenuto set c as the control layer's engagement", "[
   }
   SECTION("mechanical sostenuto: it holds the damper of the key down at its press, not a later key's") {
     MiniPiano<double> mp({48, 60});
-    const std::vector<pmtest::TimedEvent> ev = {
-        pmtest::midi_at(ms(10), 0x90, 48, 80),  pmtest::midi_at(ms(50), 0xB0, 66, 127),
-        pmtest::midi_at(ms(100), 0x80, 48, 64), pmtest::midi_at(ms(150), 0x90, 60, 80),
-        pmtest::midi_at(ms(200), 0x80, 60, 64), pmtest::midi_at(ms(400), 0xB0, 66, 0)};
+    const std::vector<bdsmtest::TimedEvent> ev = {
+        bdsmtest::midi_at(ms(10), 0x90, 48, 80),  bdsmtest::midi_at(ms(50), 0xB0, 66, 127),
+        bdsmtest::midi_at(ms(100), 0x80, 48, 64), bdsmtest::midi_at(ms(150), 0x90, 60, 80),
+        bdsmtest::midi_at(ms(200), 0x80, 60, 64), bdsmtest::midi_at(ms(400), 0xB0, 66, 0)};
     play(mp, ev, ms(350), {64});
     CHECK(mp.str(0).dashpot() == 0.0);                // held up by the sostenuto
     CHECK(mp.str(1).dashpot() == mp.keys[1].c_full);  // released normally
@@ -1129,18 +1131,18 @@ TEST_CASE("half-pedal and sostenuto set c as the control layer's engagement", "[
     CHECK(mp.follow_mismatch == 0);
   }
   SECTION("with the sustain down at the press: mechanical catches every damper, keys_down only a key's") {
-    for (const auto mode : {pm::SostenutoMode::mechanical, pm::SostenutoMode::keys_down}) {
+    for (const auto mode : {bdsm::SostenutoMode::mechanical, bdsm::SostenutoMode::keys_down}) {
       MiniPiano<double> mp({48, 60});
-      pm::ControlParams p = mp.ctl.params();
+      bdsm::ControlParams p = mp.ctl.params();
       p.sostenuto_mode = mode;
       REQUIRE(mp.ctl.set_params(p));
       play(mp,
-           {pmtest::midi_at(ms(10), 0xB0, 64, 127), pmtest::midi_at(ms(50), 0x90, 48, 80),
-            pmtest::midi_at(ms(100), 0xB0, 66, 127), pmtest::midi_at(ms(150), 0xB0, 64, 0),
-            pmtest::midi_at(ms(200), 0x80, 48, 64)},
+           {bdsmtest::midi_at(ms(10), 0xB0, 64, 127), bdsmtest::midi_at(ms(50), 0x90, 48, 80),
+            bdsmtest::midi_at(ms(100), 0xB0, 66, 127), bdsmtest::midi_at(ms(150), 0xB0, 64, 0),
+            bdsmtest::midi_at(ms(200), 0x80, 48, 64)},
            ms(500), {64});
       CHECK(mp.str(0).dashpot() == 0.0);  // key 48: caught either way
-      CHECK(mp.str(1).dashpot() == (mode == pm::SostenutoMode::mechanical ? 0.0 : mp.keys[1].c_full));
+      CHECK(mp.str(1).dashpot() == (mode == bdsm::SostenutoMode::mechanical ? 0.0 : mp.keys[1].c_full));
       CHECK(mp.follow_mismatch == 0);
     }
   }
@@ -1160,41 +1162,41 @@ struct T9Energies {
 /// c3_t60 > 0: C3's damper set for that T60 (the table's position and width) instead of the
 /// table's own.
 T9Energies t9_run(int velocity, bool c3_damped, double c3_t60 = 0.0) {
-  using S = pm::sample_t;
+  using S = bdsm::sample_t;
   KeyString k3 = key_string(48);
   const KeyString k4 = key_string(60);
-  if (c3_t60 > 0.0) k3.c_full = pm::damper_c_for_t60(k3.sp, k3.dk.position, k3.dk.width_m, c3_t60);
-  pmtest::OwnedBank<S> board(1, 1, kFs);
-  const pm::LumpedBoardSpec lb;
-  pm::ModeCoeffs bc;
-  REQUIRE(pm::design_physical_mode(lb.mass_kg, lb.resistance_kg_s, lb.stiffness_n_m, kFs, bc) ==
-          pm::Status::ok);
+  if (c3_t60 > 0.0) k3.c_full = bdsm::damper_c_for_t60(k3.sp, k3.dk.position, k3.dk.width_m, c3_t60);
+  bdsmtest::OwnedBank<S> board(1, 1, kFs);
+  const bdsm::LumpedBoardSpec lb;
+  bdsm::ModeCoeffs bc;
+  REQUIRE(bdsm::design_physical_mode(lb.mass_kg, lb.resistance_kg_s, lb.stiffness_n_m, kFs, bc) ==
+          bdsm::Status::ok);
   board.bank.set_mode(0, bc);
   board.bank.set_weight(0, 0, 1.0);
   board.bank.prepare();
-  pmtest::OwnedString<S> c3(pm::string_mode_count(k3.sp, kFs), 2, kFs),
-      c4(pm::string_mode_count(k4.sp, kFs), 2, kFs);
+  bdsmtest::OwnedString<S> c3(bdsm::string_mode_count(k3.sp, kFs), 2, kFs),
+      c4(bdsm::string_mode_count(k4.sp, kFs), 2, kFs);
   configure_key_string(c3.str, k3, c3_damped ? k3.c_full : 0.0);
   configure_key_string(c4.str, k4, 0.0);
-  const pm::HammerSpec hs = pm::default_piano_key(60, kFs).hammer;
-  pmtest::OwnedBank<S> hammer(1, 1, kFs);
-  pm::ModeCoeffs hc;
-  REQUIRE(pm::design_rigid_body(hs.mass_kg, kFs, hc) == pm::Status::ok);
+  const bdsm::HammerSpec hs = bdsm::default_piano_key(60, kFs).hammer;
+  bdsmtest::OwnedBank<S> hammer(1, 1, kFs);
+  bdsm::ModeCoeffs hc;
+  REQUIRE(bdsm::design_rigid_body(hs.mass_kg, kFs, hc) == bdsm::Status::ok);
   hammer.bank.set_mode(0, hc);
   hammer.bank.set_weight(0, 0, 1.0);
   hammer.bank.prepare();
-  pmtest::OwnedCluster<S> oc(
-      typename pm::Cluster<S>::Capacity{
+  bdsmtest::OwnedCluster<S> oc(
+      typename bdsm::Cluster<S>::Capacity{
           .banks = 2, .strings = 2, .ports = 2, .contacts = 1, .terms = 2, .host_ports = 1},
       kFs);
-  pm::Cluster<S>& c = oc.cluster;
+  bdsm::Cluster<S>& c = oc.cluster;
   REQUIRE(c.add_bank(&board.bank) == 0);
   REQUIRE(c.add_string(&c3.str, 0, 0) == 0);
   REQUIRE(c.add_string(&c4.str, 0, 0) == 1);
   REQUIRE(c.add_bank(&hammer.bank) == 1);
-  const pm::Term row[2] = {{c.bank_port(1, 0), 1.0}, {c.string_port(1, 0), -1.0}};
+  const bdsm::Term row[2] = {{c.bank_port(1, 0), 1.0}, {c.string_port(1, 0), -1.0}};
   REQUIRE(c.add_contact(row, hs.felt_law()) == 0);
-  REQUIRE(c.prepare() == pm::Status::ok);
+  REQUIRE(c.prepare() == bdsm::Status::ok);
   c.set_contact_compression(0, -1e-4);
   hammer.bank.set_state(0, 0.0, hs.speed_for_velocity(velocity));
   std::int64_t onset = -1;
@@ -1206,7 +1208,7 @@ T9Energies t9_run(int velocity, bool c3_damped, double c3_t60 = 0.0) {
   T9Energies e;
   e.c3 = c3.str.energy();
   e.c4 = c4.str.energy();
-  const pm::ModalBank<S>& b = c3.str.bank();
+  const bdsm::ModalBank<S>& b = c3.str.bank();
   const double v = b.velocity(1), q = b.position(1);
   e.c3_p2 = 0.5 * b.mass(1) * v * v + 0.5 * b.stiffness(1) * q * q;  // partial 2 (fixed-interface mode 2)
   return e;
@@ -1219,7 +1221,7 @@ double db(double ratio) { return 10.0 * std::log10(ratio); }
 TEST_CASE("T9 preview on two strings: C3 held or damped, C4 struck", "[dampers][A3][T9]") {
   // ADR-0002 Q4's criterion, as amended on 2026-12-23: with C3 held its energy is within 40 dB of
   // C4's; with C3 damped it is at least 20 dB below the held run's, and so is its partial 2 (C4's
-  // fundamental). The real T9 (the piano's board, unisons, pmcore) is test_piano_physics.py's.
+  // fundamental). The real T9 (the piano's board, unisons, bdsmcore) is test_piano_physics.py's.
   // Partial 2 was asked for 30 dB before, which the table's C3 damper (T60 0.264 s, c = 1.40 kg/s)
   // misses by about 4 dB here, and a 0.1 s damper reaches (the review's t9_abs on this board:
   // 41.2 dB with the per-mode loss): held at 30 dB for that one, against regressions.
@@ -1233,7 +1235,7 @@ TEST_CASE("T9 preview on two strings: C3 held or damped, C4 struck", "[dampers][
       std::printf(
           "[T9] velocity %d (%s), C3 damper %s: held C3 %+.1f dB re C4; damped C3 %+.1f dB re held "
           "(criterion <= -20), partial 2 %+.1f dB (criterion <= -20); damped C3 %+.1f dB re C4\n",
-          vel, sizeof(pm::sample_t) == 4 ? "float" : "double", t60 > 0.0 ? "T60 0.1 s" : "of the table",
+          vel, sizeof(bdsm::sample_t) == 4 ? "float" : "double", t60 > 0.0 ? "T60 0.1 s" : "of the table",
           held_vs_c4, damped_vs_held, p2, db(damped.c3 / damped.c4));
       CHECK(held_vs_c4 > -40.0);
       CHECK(damped_vs_held < -20.0);

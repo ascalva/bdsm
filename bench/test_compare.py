@@ -3,9 +3,9 @@
     python bench/test_compare.py        (ctest: bench_compare)
     uv run pytest bench/test_compare.py
 
-Each case writes a baseline and a current file in the format pm_bench writes (iteration
+Each case writes a baseline and a current file in the format bdsm_bench writes (iteration
 rows, or the aggregates of --benchmark_report_aggregates_only) and checks what compare.py
-prints and returns, with and without PM_BENCH_STRICT=1.
+prints and returns, with and without BDSM_BENCH_STRICT=1.
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ def _run(
     sample_types: tuple[str | None, str | None] = ("double", "double"),
 ) -> tuple[int, str]:
     """compare.main on the two files (no baseline file when baseline is None), each with
-    pm_bench's pm_sample_type in its context (none for None)."""
+    bdsm_bench's bdsm_sample_type in its context (none for None)."""
     with tempfile.TemporaryDirectory() as tmp:
         paths = []
         for (name, rows), sample_type in zip(
@@ -101,20 +101,20 @@ def _run(
             if rows is not None:
                 context = {"library_version": "v1.10.0", "json_schema_version": 1}
                 if sample_type is not None:
-                    context["pm_sample_type"] = sample_type
+                    context["bdsm_sample_type"] = sample_type
                 path.write_text(json.dumps({"context": context, "benchmarks": rows}))
             paths.append(str(path))
-        saved = os.environ.get("PM_BENCH_STRICT")
-        os.environ["PM_BENCH_STRICT"] = "1" if strict else "0"
+        saved = os.environ.get("BDSM_BENCH_STRICT")
+        os.environ["BDSM_BENCH_STRICT"] = "1" if strict else "0"
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
                 rc = compare.main([*paths, "--threshold", str(threshold)])
         finally:
             if saved is None:
-                del os.environ["PM_BENCH_STRICT"]
+                del os.environ["BDSM_BENCH_STRICT"]
             else:
-                os.environ["PM_BENCH_STRICT"] = saved
+                os.environ["BDSM_BENCH_STRICT"] = saved
     return rc, out.getvalue()
 
 
@@ -151,7 +151,7 @@ def test_a_file_mixing_iteration_rows_and_aggregates_compares_every_benchmark() 
 
 
 def test_repetitions_compare_their_median_not_the_last_row() -> None:
-    # pm_bench --benchmark_repetitions=3 writes three iteration rows and the aggregates.
+    # bdsm_bench --benchmark_repetitions=3 writes three iteration rows and the aggregates.
     times = (105.0, 104.0, 250.0)
     current = [*_repetitions("BM_A", times), *_aggregates("BM_A", times)]
     rc, out = _run([_iteration("BM_A", 100.0)], current, strict=True)
@@ -169,9 +169,9 @@ def test_no_common_benchmark_warns_and_fails_only_in_strict_mode() -> None:
 
 
 def test_two_sample_types_are_not_compared() -> None:
-    # The names say pm::sample_t, so a float-configuration run (PM_FLOAT) against the double
+    # The names say bdsm::sample_t, so a float-configuration run (BDSM_FLOAT) against the double
     # baseline would set float times against double ones under the same names.
-    name = "BM_A<pm::sample_t>"
+    name = "BM_A<bdsm::sample_t>"
     base, current = [_iteration(name, 100.0)], [_iteration(name, 50.0)]
     for types in (("double", "float"), ("float", "double")):
         rc, out = _run(base, current, strict=False, sample_types=types)

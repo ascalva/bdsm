@@ -21,7 +21,7 @@
 
 #include <catch2/catch_approx.hpp>
 
-namespace pmtest {
+namespace bdsmtest {
 
 /// Matches a value within the absolute margin `margin` of `expected`, and nothing more:
 /// |a - expected| <= margin. Use it where the error's scale is known in the quantity's own units.
@@ -29,4 +29,4 @@ inline Catch::Approx within(double expected, double margin) {
   return Catch::Approx(expected).margin(margin).epsilon(0.0);
 }
 
-}  // namespace pmtest
+}  // namespace bdsmtest

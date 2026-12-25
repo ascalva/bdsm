@@ -28,19 +28,19 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/substep_table.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "rt_probe.hpp"
 
 namespace {
-using pmtest::rt::Probe;
-using pmtest::rt::ThreadCounts;
-using pmtest::rt::WindowCounts;
+using bdsmtest::rt::Probe;
+using bdsmtest::rt::ThreadCounts;
+using bdsmtest::rt::WindowCounts;
 
 #if defined(__linux__)
 constexpr bool kPerThreadSyscalls = true;  // the seccomp supervisor's counts
@@ -265,7 +265,7 @@ TEST_CASE("P1.1a region probe: misuse is refused or counts nothing", "[rt][T5][P
   static void* volatile main_sink = nullptr;
   Probe probe;
   CHECK_FALSE(probe.spawn(-1, [] {}));
-  CHECK_FALSE(probe.spawn(pmtest::rt::kMaxParticipants, [] {}));
+  CHECK_FALSE(probe.spawn(bdsmtest::rt::kMaxParticipants, [] {}));
   bool second_attach = true;
   bool spawned_inside = true;
   bool attached_again = true;
@@ -462,7 +462,7 @@ TEST_CASE("P1.1a region probe: the wake and park shim, per thread and per block 
 }
 
 namespace {
-using S = pm::sample_t;
+using S = bdsm::sample_t;
 
 // The ff chord of the top octave on sub-stepped keys (A6; BM_TopChordFF's chord with the
 // selection table's K): five keys struck at block 0 and again at block 24 (restrikes of ringing
@@ -470,9 +470,9 @@ using S = pm::sample_t;
 struct ChordScene {
   static constexpr int kKeys = 5;
   static constexpr int kBlock = 128;
-  pm::KeyChordSpec cs;
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::KeyChord<S>> chord;
+  bdsm::KeyChordSpec cs;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::KeyChord<S>> chord;
   float out[kBlock] = {};
   bool ok = false;
 
@@ -480,13 +480,13 @@ struct ChordScene {
     cs.fs = 48000.0;
     cs.keys = kKeys;
     for (int k = 0; k < kKeys; ++k) {
-      cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
-      cs.key[k].substeps = pm::substep_count(108 - k, cs.fs);
+      cs.key[k] = bdsm::default_piano_key(108 - k, cs.fs);
+      cs.key[k].substeps = bdsm::substep_count(108 - k, cs.fs);
       if (cs.key[k].substeps < 2) cs.key[k].substeps = 0;
     }
-    arena = std::make_unique<pm::HeapArena>(pm::KeyChord<S>::required_bytes(cs));
-    chord = std::make_unique<pm::KeyChord<S>>();
-    ok = chord->init(*arena, cs) == pm::Status::ok;
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::KeyChord<S>::required_bytes(cs));
+    chord = std::make_unique<bdsm::KeyChord<S>>();
+    ok = chord->init(*arena, cs) == bdsm::Status::ok;
   }
   void block(int b) {
     if (b == 0 || b == 24)
@@ -507,22 +507,22 @@ struct ChordScene {
 // The wired two-axis key (stand-in, 32 high-band elements, FDN, mics, audit), as T5's.
 struct WiredScene {
   static constexpr int kBlock = 64;
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::BridgeKey<S>> key;
-  pm::FdnDriveBuffer buf;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::BridgeKey<S>> key;
+  bdsm::FdnDriveBuffer buf;
   std::vector<float> l, r, rad0, fdn1, vol;
   std::vector<double> bal, energy;
-  pm::BridgeKeyTelemetry tel;
+  bdsm::BridgeKeyTelemetry tel;
   bool ok = false;
   bool struck = true;
 
   WiredScene() : l(kBlock), r(kBlock), rad0(kBlock), fdn1(kBlock), vol(kBlock), bal(kBlock), energy(kBlock) {
-    const pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
-    arena = std::make_unique<pm::HeapArena>(pm::BridgeKey<S>::required_bytes(spec) +
-                                            pm::FdnDriveBuffer::required_bytes(32, 64));
-    key = std::make_unique<pm::BridgeKey<S>>();
-    ok = key->init(*arena, spec) == pm::Status::ok && key->tail().ready() &&
-         buf.init(*arena, 32, 64) == pm::Status::ok;
+    const bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, 48000.0);
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::BridgeKey<S>::required_bytes(spec) +
+                                              bdsm::FdnDriveBuffer::required_bytes(32, 64));
+    key = std::make_unique<bdsm::BridgeKey<S>>();
+    ok = key->init(*arena, spec) == bdsm::Status::ok && key->tail().ready() &&
+         buf.init(*arena, 32, 64) == bdsm::Status::ok;
     tel.drive = &buf;
     tel.radiation[0] = rad0.data();
     tel.fdn[1] = fdn1.data();
@@ -560,7 +560,7 @@ SceneRun run_scene(Scene& scene, int blocks) {
   Probe probe;
   require_measuring(probe);
   REQUIRE(probe.spawn(0, [&probe, &scene, blocks] {
-    pm::DenormalGuard guard;
+    bdsm::DenormalGuard guard;
     for (int b = 0; b < blocks; ++b) {
       probe.begin_window();
       {

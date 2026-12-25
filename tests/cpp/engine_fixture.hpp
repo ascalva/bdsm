@@ -42,12 +42,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/engine/piano_params.hpp"
-#include "pm/engine/stub_piano.hpp"
+#include "bdsm/engine/piano_params.hpp"
+#include "bdsm/engine/stub_piano.hpp"
 
-namespace pmtest::engine {
+namespace bdsmtest::engine {
 
-namespace pp = pm::engine::piano::param;
+namespace pp = bdsm::engine::piano::param;
 
 /// The streams' sample rate [Hz].
 inline constexpr double kFs = 48000.0;
@@ -267,8 +267,8 @@ inline NullTest null_test(std::uint64_t seed, std::uint64_t total) {
   t.score = busy_score(seed, total, true);
   const auto nothing = [](int /*n*/) {};
   const auto serial = [&] {
-    auto piano = std::make_unique<pm::engine::StubPiano>();
-    REQUIRE(piano->prepare(kFs, 512) == pm::Status::ok);
+    auto piano = std::make_unique<bdsm::engine::StubPiano>();
+    REQUIRE(piano->prepare(kFs, 512) == bdsm::Status::ok);
     int most = 0;
     Stereo out = play(
         *piano, t.score, t.side, [] { return 512; }, nothing,
@@ -299,4 +299,4 @@ inline std::size_t first_difference(const std::vector<float>& a, const std::vect
   return a.size();
 }
 
-}  // namespace pmtest::engine
+}  // namespace bdsmtest::engine

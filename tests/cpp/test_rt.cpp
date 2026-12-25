@@ -14,37 +14,37 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/spsc_queue.hpp"
-#include "pm/simd/simd.hpp"
-#include "pm/version.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/spsc_queue.hpp"
+#include "bdsm/simd/simd.hpp"
+#include "bdsm/version.hpp"
 
 TEST_CASE("version and sample type are reported", "[rt]") {
-  REQUIRE(std::strlen(pm::version()) > 0);
-  // The audio path is double unless this is the float configuration (PM_FLOAT).
-#if defined(PM_FLOAT) && PM_FLOAT
-  STATIC_REQUIRE(std::is_same_v<pm::sample_t, float>);
-  STATIC_REQUIRE_FALSE(pm::kDoubleBuild);
-  CHECK(std::strcmp(pm::sample_type_name(), "float") == 0);
+  REQUIRE(std::strlen(bdsm::version()) > 0);
+  // The audio path is double unless this is the float configuration (BDSM_FLOAT).
+#if defined(BDSM_FLOAT) && BDSM_FLOAT
+  STATIC_REQUIRE(std::is_same_v<bdsm::sample_t, float>);
+  STATIC_REQUIRE_FALSE(bdsm::kDoubleBuild);
+  CHECK(std::strcmp(bdsm::sample_type_name(), "float") == 0);
 #else
-  STATIC_REQUIRE(std::is_same_v<pm::sample_t, double>);
-  STATIC_REQUIRE(pm::kDoubleBuild);
-  CHECK(std::strcmp(pm::sample_type_name(), "double") == 0);
+  STATIC_REQUIRE(std::is_same_v<bdsm::sample_t, double>);
+  STATIC_REQUIRE(bdsm::kDoubleBuild);
+  CHECK(std::strcmp(bdsm::sample_type_name(), "double") == 0);
 #endif
 }
 
 TEST_CASE("arena hands out zeroed, aligned blocks and reports overflow", "[rt]") {
-  pm::HeapArena arena(4096);
+  bdsm::HeapArena arena(4096);
   auto a = arena.alloc<float>(10);
   auto b = arena.alloc<double>(3);
   REQUIRE(a.size() == 10);
   REQUIRE(b.size() == 3);
-  REQUIRE(reinterpret_cast<std::uintptr_t>(a.data()) % pm::Arena::kAlign == 0);
-  REQUIRE(reinterpret_cast<std::uintptr_t>(b.data()) % pm::Arena::kAlign == 0);
+  REQUIRE(reinterpret_cast<std::uintptr_t>(a.data()) % bdsm::Arena::kAlign == 0);
+  REQUIRE(reinterpret_cast<std::uintptr_t>(b.data()) % bdsm::Arena::kAlign == 0);
   for (float x : a) REQUIRE(x == 0.0f);
-  REQUIRE(arena.used() == pm::Arena::bytes_for<float>(10) + pm::Arena::bytes_for<double>(3));
+  REQUIRE(arena.used() == bdsm::Arena::bytes_for<float>(10) + bdsm::Arena::bytes_for<double>(3));
   REQUIRE_FALSE(arena.failed());
 
   auto big = arena.alloc<double>(100000);
@@ -53,16 +53,16 @@ TEST_CASE("arena hands out zeroed, aligned blocks and reports overflow", "[rt]")
 }
 
 TEST_CASE("static arena works without the heap", "[rt]") {
-  pm::StaticArena<1024> arena;
+  bdsm::StaticArena<1024> arena;
   auto a = arena.alloc<int>(16);
   REQUIRE(a.size() == 16);
   REQUIRE(arena.capacity() == 1024);
 }
 
 TEST_CASE("spsc queue preserves order and reports full and empty", "[rt]") {
-  pm::HeapArena arena(4096);
-  pm::SpscQueue<int> q;
-  REQUIRE(q.init(arena, 4) == pm::Status::ok);
+  bdsm::HeapArena arena(4096);
+  bdsm::SpscQueue<int> q;
+  REQUIRE(q.init(arena, 4) == bdsm::Status::ok);
   REQUIRE(q.capacity() >= 4);
   int v = 0;
   REQUIRE_FALSE(q.pop(v));
@@ -76,7 +76,7 @@ TEST_CASE("spsc queue preserves order and reports full and empty", "[rt]") {
 }
 
 TEST_CASE("arena refuses a request whose byte count overflows", "[rt]") {
-  pm::HeapArena arena(4096);
+  bdsm::HeapArena arena(4096);
   // n sizeof(double) wraps to 8 bytes: the old check handed out n doubles in 64 bytes, and
   // zeroing them ran off the block.
   const std::size_t wraps = std::numeric_limits<std::size_t>::max() / sizeof(double) + 2;
@@ -94,16 +94,16 @@ TEST_CASE("arena refuses a request whose byte count overflows", "[rt]") {
 namespace {
 
 // A type aligned to the sharing granule, as a claim word or a participant's count is.
-struct alignas(pm::rt::kSharingGranule) Granule {
+struct alignas(bdsm::rt::kSharingGranule) Granule {
   std::uint64_t word;
   friend bool operator==(const Granule&, const Granule&) = default;
 };
 
 // An arena on memory the test owns (Arena's protected constructor), which aligns its start to
 // kAlign only: here at 64 mod 128, unlike StaticArena's and HeapArena's storage.
-class BufferArena final : public pm::Arena {
+class BufferArena final : public bdsm::Arena {
  public:
-  BufferArena(void* p, std::size_t bytes) noexcept : pm::Arena(p, bytes) {}
+  BufferArena(void* p, std::size_t bytes) noexcept : bdsm::Arena(p, bytes) {}
 };
 
 bool aligned_to(const void* p, std::size_t a) { return reinterpret_cast<std::uintptr_t>(p) % a == 0; }
@@ -113,7 +113,7 @@ bool aligned_to(const void* p, std::size_t a) { return reinterpret_cast<std::uin
 // number (it needs none, and the 64 bytes it counts lie after its objects).
 struct Carving {
   static constexpr std::size_t required_bytes() noexcept {
-    using A = pm::Arena;
+    using A = bdsm::Arena;
     return A::bytes_for<char>(1) + A::bytes_for<Granule>(3) + A::bytes_for<double>(8) +
            A::bytes_for<Granule>(1) + A::bytes_for<float>(17) + A::bytes_for<Granule>(2);
   }
@@ -125,7 +125,7 @@ struct Carving {
   // Carves the six blocks from a fresh arena, checking after each what alloc promises: the
   // block aligned (to kAlign, a Granule block to its granule), zeroed, and inside the bytes it
   // consumed, which are exactly bytes_for. Stops at the first refusal, which consumes nothing.
-  explicit Carving(pm::Arena& a) {
+  explicit Carving(bdsm::Arena& a) {
     REQUIRE(a.used() == 0);
     ok = take<char>(a, 1, 0) && take<Granule>(a, 3, 1) && take<double>(a, 8, 2) && take<Granule>(a, 1, 3) &&
          take<float>(a, 17, 4) && take<Granule>(a, 2, 5);
@@ -133,7 +133,7 @@ struct Carving {
 
  private:
   template <class T>
-  bool take(pm::Arena& a, std::size_t n, std::size_t i) {
+  bool take(bdsm::Arena& a, std::size_t n, std::size_t i) {
     const std::size_t before = a.used();
     const std::span<T> s = a.alloc<T>(n);
     if (s.empty()) {
@@ -143,8 +143,8 @@ struct Carving {
     const auto* first = reinterpret_cast<const std::byte*>(s.data());
     if (i == 0) base = first;
     at[i] = static_cast<std::size_t>(first - base);
-    CHECK(a.used() == before + pm::Arena::bytes_for<T>(n));
-    CHECK(aligned_to(first, alignof(T) > pm::Arena::kAlign ? alignof(T) : pm::Arena::kAlign));
+    CHECK(a.used() == before + bdsm::Arena::bytes_for<T>(n));
+    CHECK(aligned_to(first, alignof(T) > bdsm::Arena::kAlign ? alignof(T) : bdsm::Arena::kAlign));
     CHECK(at[i] >= before);
     CHECK(at[i] + n * sizeof(T) <= a.used());
     for (const T& x : s) CHECK(x == T{});
@@ -156,11 +156,11 @@ struct Carving {
 
 TEST_CASE("the arena keeps its 64-byte alignment and gives a granule-aligned type granules of its own",
           "[rt][arena]") {
-  using A = pm::Arena;
+  using A = bdsm::Arena;
   STATIC_REQUIRE(A::kAlign == 64);
-  STATIC_REQUIRE(A::kAlign == pm::kCacheLine);
-  STATIC_REQUIRE(pm::rt::kSharingGranule == 128);
-  STATIC_REQUIRE(A::kMaxAlign == pm::rt::kSharingGranule);
+  STATIC_REQUIRE(A::kAlign == bdsm::kCacheLine);
+  STATIC_REQUIRE(bdsm::rt::kSharingGranule == 128);
+  STATIC_REQUIRE(A::kMaxAlign == bdsm::rt::kSharingGranule);
   STATIC_REQUIRE(sizeof(Granule) == 128);
   STATIC_REQUIRE(alignof(Granule) == 128);
   // A type aligned to at most kAlign counts as before: n sizeof(T) rounded up to 64.
@@ -173,7 +173,7 @@ TEST_CASE("the arena keeps its 64-byte alignment and gives a granule-aligned typ
   STATIC_REQUIRE(A::bytes_for<Granule>(0) == 0);
   STATIC_REQUIRE(A::bytes_for<Granule>(1) == 192);
   STATIC_REQUIRE(A::bytes_for<Granule>(3) == 448);
-  STATIC_REQUIRE(alignof(pm::StaticArena<1024>) == 128);
+  STATIC_REQUIRE(alignof(bdsm::StaticArena<1024>) == 128);
   STATIC_REQUIRE(Carving::required_bytes() == 64 + 448 + 64 + 192 + 128 + 320);
 }
 
@@ -186,8 +186,8 @@ TEST_CASE("both arenas' storage is 128-aligned, so a granule block's padding dep
 
   for (const std::size_t bytes : {kNeed, std::size_t{4096}, std::size_t{100000}, std::size_t{1} << 20}) {
     INFO("HeapArena of " << bytes << " bytes");
-    pm::HeapArena heap(bytes);
-    REQUIRE(heap.capacity() == bytes / pm::Arena::kAlign * pm::Arena::kAlign);
+    bdsm::HeapArena heap(bytes);
+    REQUIRE(heap.capacity() == bytes / bdsm::Arena::kAlign * bdsm::Arena::kAlign);
     const Carving c(heap);
     REQUIRE(c.ok);
     CHECK(aligned_to(c.base, 128));
@@ -201,11 +201,11 @@ TEST_CASE("both arenas' storage is 128-aligned, so a granule block's padding dep
     // P3.2's check), but on such a heap it put about half of those of 64, 320 and 448 B there (P3.2's
     // check: 100, 99 and 100 of 200), every other size on 128. HeapArena asks for 128, so no arena
     // here starts off 128; one that asked for 64 had 30 of these 1,280 off 128 on this Mac.
-    std::vector<std::unique_ptr<pm::HeapArena>> kept;
+    std::vector<std::unique_ptr<bdsm::HeapArena>> kept;
     std::vector<std::size_t> off;  // the sizes of the arenas that start off 128
     for (int round = 0; round < 20; ++round) {
       for (std::size_t i = 1; i <= 64; ++i) {
-        auto heap = std::make_unique<pm::HeapArena>(64 * i);
+        auto heap = std::make_unique<bdsm::HeapArena>(64 * i);
         const std::span<char> first = heap->alloc<char>(1);
         REQUIRE(first.size() == 1);
         if (!aligned_to(first.data(), 128)) off.push_back(64 * i);
@@ -217,7 +217,7 @@ TEST_CASE("both arenas' storage is 128-aligned, so a granule block's padding dep
     CHECK(off.empty());
   }
   {
-    pm::StaticArena<kNeed> fixed;
+    bdsm::StaticArena<kNeed> fixed;
     REQUIRE(fixed.capacity() == kNeed);
     const Carving c(fixed);
     REQUIRE(c.ok);
@@ -242,7 +242,7 @@ TEST_CASE("both arenas' storage is 128-aligned, so a granule block's padding dep
 
 TEST_CASE("a required_bytes summed from bytes_for is exact with granule-aligned blocks", "[rt][arena]") {
   constexpr std::size_t kNeed = Carving::required_bytes();
-  pm::HeapArena exact(kNeed);
+  bdsm::HeapArena exact(kNeed);
   const Carving fits(exact);
   CHECK(fits.ok);
   CHECK(exact.used() == kNeed);
@@ -250,13 +250,13 @@ TEST_CASE("a required_bytes summed from bytes_for is exact with granule-aligned 
   CHECK_FALSE(exact.failed());
   // One byte less is one kAlign unit less: the last block, two Granules at an offset that needs
   // no padding, is refused although its objects would fit, since it consumes its bytes_for.
-  pm::HeapArena short_by_one(kNeed - 1);
+  bdsm::HeapArena short_by_one(kNeed - 1);
   REQUIRE(short_by_one.capacity() == kNeed - 64);
   const Carving refused(short_by_one);
   CHECK_FALSE(refused.ok);
   CHECK(refused.at[4] == 768);
   CHECK(short_by_one.failed());
-  CHECK(short_by_one.used() == kNeed - pm::Arena::bytes_for<Granule>(2));
+  CHECK(short_by_one.used() == kNeed - bdsm::Arena::bytes_for<Granule>(2));
 }
 
 // SubArena (a block another arena handed out, carved again: a cluster's job plan at every
@@ -270,7 +270,7 @@ TEST_CASE("a sub-arena carves inside its block, exactly as the arenas do", "[rt]
   constexpr std::size_t kGranules = (kNeed + sizeof(Granule) - 1) / sizeof(Granule);
   constexpr std::size_t kLeft = kGranules * sizeof(Granule) - kNeed;  // after the six blocks: 64
   static_assert(kLeft == 64);
-  pm::HeapArena outer(4 * kNeed);
+  bdsm::HeapArena outer(4 * kNeed);
   REQUIRE(outer.alloc<char>(1).size() == 1);  // the next byte is at 64 mod 128
   // One granule more than the six blocks need: room for the block at 64 mod 128 below.
   const std::span<Granule> granules = outer.alloc<Granule>(kGranules + 1);
@@ -278,7 +278,7 @@ TEST_CASE("a sub-arena carves inside its block, exactly as the arenas do", "[rt]
   REQUIRE(aligned_to(granules.data(), 128));
   const std::span<Granule> block = granules.first(kGranules);
   {
-    pm::SubArena sub(std::as_writable_bytes(block));
+    bdsm::SubArena sub(std::as_writable_bytes(block));
     CHECK(sub.capacity() == kNeed + kLeft);
     const Carving c(sub);
     REQUIRE(c.ok);
@@ -297,7 +297,7 @@ TEST_CASE("a sub-arena carves inside its block, exactly as the arenas do", "[rt]
   }
   {
     // One granule less (kNeed - 64 bytes): the last block is refused, as on such an arena.
-    pm::SubArena sub(std::as_writable_bytes(block.first(kGranules - 1)));
+    bdsm::SubArena sub(std::as_writable_bytes(block.first(kGranules - 1)));
     const Carving refused(sub);
     CHECK_FALSE(refused.ok);
     CHECK(sub.failed());
@@ -305,14 +305,14 @@ TEST_CASE("a sub-arena carves inside its block, exactly as the arenas do", "[rt]
   {
     // A byte block at 64 mod 128: the same bytes consumed, the padding elsewhere (as BufferArena's).
     const std::span<std::byte> bytes = std::as_writable_bytes(granules).subspan(64, kNeed);
-    pm::SubArena sub(bytes);
+    bdsm::SubArena sub(bytes);
     REQUIRE(sub.capacity() == kNeed);
     const Carving c(sub);
     REQUIRE(c.ok);
     CHECK(c.at == std::array<std::size_t, 6>{0, 64, 512, 576, 768, 960});
     CHECK(sub.used() == kNeed);
   }
-  pm::SubArena none(std::span<std::byte>{});
+  bdsm::SubArena none(std::span<std::byte>{});
   CHECK(none.capacity() == 0);
   CHECK(none.alloc<int>(1).empty());
   CHECK(none.failed());
@@ -321,13 +321,13 @@ TEST_CASE("a sub-arena carves inside its block, exactly as the arenas do", "[rt]
 TEST_CASE("the arena refuses a granule-aligned request that does not fit, or whose byte count overflows",
           "[rt][arena]") {
   {
-    pm::HeapArena a(128);  // the object fits, its counted padding does not
+    bdsm::HeapArena a(128);  // the object fits, its counted padding does not
     CHECK(a.alloc<Granule>(1).empty());
     CHECK(a.failed());
     CHECK(a.used() == 0);
   }
   {
-    pm::HeapArena a(192);
+    bdsm::HeapArena a(192);
     const std::span<Granule> g = a.alloc<Granule>(1);
     REQUIRE(g.size() == 1);
     CHECK(aligned_to(g.data(), 128));
@@ -336,7 +336,7 @@ TEST_CASE("the arena refuses a granule-aligned request that does not fit, or who
     CHECK(a.failed());
   }
   {
-    pm::HeapArena a(4096);
+    bdsm::HeapArena a(4096);
     CHECK(a.alloc<Granule>(32).empty());  // 4096 bytes of objects, 4160 counted
     CHECK(a.used() == 0);
     a.reset();
@@ -352,9 +352,9 @@ TEST_CASE("the arena refuses a granule-aligned request that does not fit, or who
 }
 
 TEST_CASE("a failed spsc queue init leaves an empty queue", "[rt]") {
-  pm::HeapArena arena(4096);
-  pm::SpscQueue<int> q;
-  REQUIRE(q.init(arena, 15) == pm::Status::ok);
+  bdsm::HeapArena arena(4096);
+  bdsm::SpscQueue<int> q;
+  REQUIRE(q.init(arena, 15) == bdsm::Status::ok);
   REQUIRE(q.capacity() == 15);
   REQUIRE(q.push(7));
   int v = 0;
@@ -365,14 +365,14 @@ TEST_CASE("a failed spsc queue init leaves an empty queue", "[rt]") {
   // with head reset and tail left at 1, pop reads from it.
   // A re-init on the rest of the arena fails (1024 ints need 4096 bytes). The old init kept
   // the stale mask, head and tail: push wrote through the empty span and pop read from it.
-  REQUIRE(q.init(arena, 1000) == pm::Status::out_of_memory);
+  REQUIRE(q.init(arena, 1000) == bdsm::Status::out_of_memory);
   REQUIRE(q.capacity() == 0);
   REQUIRE_FALSE(q.push(42));
   REQUIRE_FALSE(q.pop(v));
   // Capacities near the size_t range are out_of_memory: capacity + 1 used to wrap (a queue
   // of 1 for SIZE_MAX), or the doubling overflowed into an endless loop.
-  REQUIRE(q.init(arena, std::numeric_limits<std::size_t>::max()) == pm::Status::out_of_memory);
-  REQUIRE(q.init(arena, std::numeric_limits<std::size_t>::max() / 2) == pm::Status::out_of_memory);
+  REQUIRE(q.init(arena, std::numeric_limits<std::size_t>::max()) == bdsm::Status::out_of_memory);
+  REQUIRE(q.init(arena, std::numeric_limits<std::size_t>::max() / 2) == bdsm::Status::out_of_memory);
   REQUIRE(q.capacity() == 0);
   REQUIRE_FALSE(q.push(42));
 }
@@ -380,8 +380,8 @@ TEST_CASE("a failed spsc queue init leaves an empty queue", "[rt]") {
 TEST_CASE("denormal guard flushes subnormal results", "[rt]") {
   volatile float tiny = std::numeric_limits<float>::min();  // smallest normal
   {
-    pm::DenormalGuard guard;
-    REQUIRE(pm::DenormalGuard::active());
+    bdsm::DenormalGuard guard;
+    REQUIRE(bdsm::DenormalGuard::active());
     volatile float r = tiny * 0.25f;  // would be subnormal
     REQUIRE(r == 0.0f);
   }
@@ -391,19 +391,19 @@ namespace {
 
 // Puts the calling thread's control register back as the test found it, however the test ends.
 struct FpControlRestore {
-  std::uint64_t saved = pm::rt::read_fp_control();
+  std::uint64_t saved = bdsm::rt::read_fp_control();
   FpControlRestore() = default;
   FpControlRestore(const FpControlRestore&) = delete;
   FpControlRestore& operator=(const FpControlRestore&) = delete;
-  ~FpControlRestore() { pm::rt::write_fp_control(saved); }
+  ~FpControlRestore() { bdsm::rt::write_fp_control(saved); }
 };
 
 // The job code calls both from its nonblocking job functions: this caller is compiled under the
 // test targets' -Werror=function-effects, so a blocking effect in either fails the build.
-std::uint64_t fp_control_round_trip() noexcept PM_NONBLOCKING {
-  const std::uint64_t v = pm::rt::read_fp_control();
-  pm::rt::write_fp_control(v);
-  return pm::rt::read_fp_control();
+std::uint64_t fp_control_round_trip() noexcept BDSM_NONBLOCKING {
+  const std::uint64_t v = bdsm::rt::read_fp_control();
+  bdsm::rt::write_fp_control(v);
+  return bdsm::rt::read_fp_control();
 }
 
 // tiny / 4 on the calling thread: 2^-128 (a subnormal) with IEEE subnormals, 0 under FTZ.
@@ -418,66 +418,66 @@ float quarter_of_smallest_normal() {
 TEST_CASE("the floating-point control register round-trips, and FTZ is set and restored through it",
           "[rt][fp]") {
   const FpControlRestore restore;
-  const std::uint64_t own = pm::rt::read_fp_control();
-  REQUIRE_FALSE(pm::DenormalGuard::active());  // a test thread starts with IEEE subnormals
+  const std::uint64_t own = bdsm::rt::read_fp_control();
+  REQUIRE_FALSE(bdsm::DenormalGuard::active());  // a test thread starts with IEEE subnormals
   CHECK(fp_control_round_trip() == own);
-  CHECK(pm::rt::read_fp_control() == own);
+  CHECK(bdsm::rt::read_fp_control() == own);
 
   // DenormalGuard sets FTZ through write_fp_control and puts back the register it read.
   std::uint64_t flushing = 0;
   {
-    const pm::DenormalGuard guard;
-    flushing = pm::rt::read_fp_control();
+    const bdsm::DenormalGuard guard;
+    flushing = bdsm::rt::read_fp_control();
   }
-  CHECK(pm::rt::read_fp_control() == own);
+  CHECK(bdsm::rt::read_fp_control() == own);
   CHECK(flushing != own);
 
   // A flushing caller's register written on this thread flushes here, as a worker loads the
   // caller's state at its first claim ...
-  pm::rt::write_fp_control(flushing);
-  CHECK(pm::rt::read_fp_control() == flushing);
-  CHECK(pm::DenormalGuard::active());
+  bdsm::rt::write_fp_control(flushing);
+  CHECK(bdsm::rt::read_fp_control() == flushing);
+  CHECK(bdsm::DenormalGuard::active());
   CHECK(quarter_of_smallest_normal() == 0.0f);
   // ... and its own register written back keeps subnormals again, as the worker restores its
   // own at the job's exit.
-  pm::rt::write_fp_control(own);
-  CHECK(pm::rt::read_fp_control() == own);
-  CHECK_FALSE(pm::DenormalGuard::active());
+  bdsm::rt::write_fp_control(own);
+  CHECK(bdsm::rt::read_fp_control() == own);
+  CHECK_FALSE(bdsm::DenormalGuard::active());
   CHECK(quarter_of_smallest_normal() == std::ldexp(1.0f, -128));
 }
 
 TEST_CASE("a job's copy of the control state keeps the control bits and drops the status flags", "[rt][fp]") {
   const FpControlRestore restore;
-  const std::uint64_t own = pm::rt::read_fp_control();
-#if defined(PM_DENORMAL_X86)
+  const std::uint64_t own = bdsm::rt::read_fp_control();
+#if defined(BDSM_DENORMAL_X86)
   // MXCSR's six sticky exception flags (bits 0-5) are status, not control (ADR-0003 2.4 item 3:
   // the control state is what a worker loads).
-  STATIC_REQUIRE(pm::rt::kFpStatusFlags == 0x3F);
-  pm::rt::write_fp_control(own | 0x3F);  // every flag raised by hand
-  CHECK((pm::rt::read_fp_control() & 0x3F) == 0x3F);
-  CHECK(pm::rt::fp_control_copy() == (own & ~std::uint64_t{0x3F}));
-  pm::rt::write_fp_control(own & ~std::uint64_t{0x3F});
+  STATIC_REQUIRE(bdsm::rt::kFpStatusFlags == 0x3F);
+  bdsm::rt::write_fp_control(own | 0x3F);  // every flag raised by hand
+  CHECK((bdsm::rt::read_fp_control() & 0x3F) == 0x3F);
+  CHECK(bdsm::rt::fp_control_copy() == (own & ~std::uint64_t{0x3F}));
+  bdsm::rt::write_fp_control(own & ~std::uint64_t{0x3F});
   volatile double one = 1.0;
   volatile double third = one / 3.0;  // inexact: raises PE (bit 5) by itself
   (void)third;
-  CHECK((pm::rt::read_fp_control() & 0x20) != 0);
-  CHECK(pm::rt::fp_control_copy() == (own & ~std::uint64_t{0x3F}));
-  pm::rt::write_fp_control(own);
+  CHECK((bdsm::rt::read_fp_control() & 0x20) != 0);
+  CHECK(bdsm::rt::fp_control_copy() == (own & ~std::uint64_t{0x3F}));
+  bdsm::rt::write_fp_control(own);
 #else
   // FPCR (AArch64) holds control bits only: the copy is the register.
-  STATIC_REQUIRE(pm::rt::kFpStatusFlags == 0);
-  CHECK(pm::rt::fp_control_copy() == own);
+  STATIC_REQUIRE(bdsm::rt::kFpStatusFlags == 0);
+  CHECK(bdsm::rt::fp_control_copy() == own);
 #endif
   // The copy keeps the control bits: a flushing caller's copy flushes where a worker writes it.
   std::uint64_t copy = 0;
   {
-    const pm::DenormalGuard guard;
-    copy = pm::rt::fp_control_copy();
+    const bdsm::DenormalGuard guard;
+    copy = bdsm::rt::fp_control_copy();
   }
-  REQUIRE_FALSE(pm::DenormalGuard::active());
-  CHECK((copy & pm::rt::kFpStatusFlags) == 0);
-  pm::rt::write_fp_control(copy);
-  CHECK(pm::DenormalGuard::active());
+  REQUIRE_FALSE(bdsm::DenormalGuard::active());
+  CHECK((copy & bdsm::rt::kFpStatusFlags) == 0);
+  bdsm::rt::write_fp_control(copy);
+  CHECK(bdsm::DenormalGuard::active());
   CHECK(quarter_of_smallest_normal() == 0.0f);
 }
 
@@ -492,6 +492,6 @@ TEST_CASE("simd dot and abs_sum match a plain loop", "[rt]") {
     ref += a[i] * b[i];
     ref_abs += a[i] < 0 ? -a[i] : a[i];
   }
-  REQUIRE(pm::simd::dot(a, b, 19) == ref);  // exact: all products and sums are small integers/halves
-  REQUIRE(pm::simd::abs_sum(a, 19) == ref_abs);
+  REQUIRE(bdsm::simd::dot(a, b, 19) == ref);  // exact: all products and sums are small integers/halves
+  REQUIRE(bdsm::simd::abs_sum(a, 19) == ref_abs);
 }

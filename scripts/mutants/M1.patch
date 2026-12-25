@@ -1,23 +1,23 @@
---- a/core/include/pm/junctions/cluster.hpp
-+++ b/core/include/pm/junctions/cluster.hpp
+--- a/core/include/bdsm/junctions/cluster.hpp
++++ b/core/include/bdsm/junctions/cluster.hpp
 @@ -5901,10 +5901,10 @@
    /// bank's free pass or a split bank's mode range of it, a string's free pass and hybrid terms, or a split
    /// string's mode range of its free pass.
    template <bool Audit>
--  void unit_free(int u) noexcept PM_NONBLOCKING;
-+  void unit_free(int u, int participant) noexcept PM_NONBLOCKING;  // M1: the participant's partials
+-  void unit_free(int u) noexcept BDSM_NONBLOCKING;
++  void unit_free(int u, int participant) noexcept BDSM_NONBLOCKING;  // M1: the participant's partials
    /// Row unit u in the row form: its strings' free terms, in string order, and its row's R0H chain.
    template <bool Audit>
--  void row_free(int u) noexcept PM_NONBLOCKING;
-+  void row_free(int u, int participant) noexcept PM_NONBLOCKING;  // M1: u is a piece
+-  void row_free(int u) noexcept BDSM_NONBLOCKING;
++  void row_free(int u, int participant) noexcept BDSM_NONBLOCKING;  // M1: u is a piece
    /// R1b's unit u: a port range of a split bank's, or of a split string's, free pass.
    template <bool Audit>
-   void unit_free_ports(int u) noexcept PM_NONBLOCKING;
---- a/core/include/pm/junctions/cluster_job.hpp
-+++ b/core/include/pm/junctions/cluster_job.hpp
+   void unit_free_ports(int u) noexcept BDSM_NONBLOCKING;
+--- a/core/include/bdsm/junctions/cluster_job.hpp
++++ b/core/include/bdsm/junctions/cluster_job.hpp
 @@ -244,6 +244,9 @@
  
- namespace pm {
+ namespace bdsm {
  
 +// M1: each participant's partial of each row's R0H (participants 0 .. 63, rows 0 .. 255).
 +inline double m1_partial[64][256];
@@ -47,8 +47,8 @@
  
  template <class T>
  template <JobPhase K>
--void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int /*participant*/) noexcept PM_NONBLOCKING {
-+void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int participant) noexcept PM_NONBLOCKING {
+-void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int /*participant*/) noexcept BDSM_NONBLOCKING {
++void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int participant) noexcept BDSM_NONBLOCKING {
    // A unit of phase K (the overview's table), with the running job's Audit: participant 0 wrote it
    // before publishing the job, and a worker reads it after its claim (rt/job.hpp's rules R1 and R7).
    Cluster& c = *static_cast<Cluster*>(ctx);
@@ -67,8 +67,8 @@
  
  template <class T>
  template <bool Audit>
--void Cluster<T>::unit_free(int u) noexcept PM_NONBLOCKING {
-+void Cluster<T>::unit_free(int u, int participant) noexcept PM_NONBLOCKING {
+-void Cluster<T>::unit_free(int u) noexcept BDSM_NONBLOCKING {
++void Cluster<T>::unit_free(int u, int participant) noexcept BDSM_NONBLOCKING {
    // R1. The kinds stand in the table in this order (ClusterPlan::lay_tables).
    const PlanTask t = plan_.task(JobTable::free, u);
    const auto i = static_cast<std::size_t>(t.index);
@@ -83,8 +83,8 @@
  
  template <class T>
  template <bool Audit>
--void Cluster<T>::row_free(int u) noexcept PM_NONBLOCKING {
-+void Cluster<T>::row_free(int u, int participant) noexcept PM_NONBLOCKING {
+-void Cluster<T>::row_free(int u) noexcept BDSM_NONBLOCKING {
++void Cluster<T>::row_free(int u, int participant) noexcept BDSM_NONBLOCKING {
    // A row's (or rowless) unit in the row form: its pieces in string order, each string's free terms as
    // free_phase's step 2 makes them, and the row's R0H chain, R0H = sum_s w_s R0_s from +0 in string order
    // (ADR-0003 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
@@ -110,8 +110,8 @@
  }
  
  template <class T>
---- a/core/include/pm/junctions/job_plan.hpp
-+++ b/core/include/pm/junctions/job_plan.hpp
+--- a/core/include/bdsm/junctions/job_plan.hpp
++++ b/core/include/bdsm/junctions/job_plan.hpp
 @@ -1213,7 +1213,8 @@
        if (x.strings)
          add(JobTable::folds, TaskKind::row, u, terms);

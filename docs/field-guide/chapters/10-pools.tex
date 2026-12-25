@@ -147,16 +147,16 @@ never has anything to wait for. The core creates no thread, sleeps on no atomic 
 of the operating system, makes no system call and allocates no memory.
 
 What the core leaves out is collected in the directory \file{pools/}, a header-only CMake target named
-\code{pm::pools} that is never built for the Cortex-M7. Here we find the wait policy that first spins
+\code{bdsm::pools} that is never built for the Cortex-M7. Here we find the wait policy that first spins
 and then sleeps, the block pool, the scheduling classes of the workers, a description of the machine's
 cores, a guard against \texttt{fork()}, and the marks that identify the few blocking calls a pool is
-allowed to make. The real-time pool is to be added to it. A second target, \code{pm::pools_workgroups},
+allowed to make. The real-time pool is to be added to it. A second target, \code{bdsm::pools_workgroups},
 will hold the code for the workgroups of macOS (Section~\ref{sec:pool-classes}). It is kept separate for
-the sake of \code{pmcore}, the engine's Python module, which will not link it and so will never load the
+the sake of \code{bdsmcore}, the engine's Python module, which will not link it and so will never load the
 audio frameworks of macOS into a Python process.
 
-The top layer consists of the front ends, which are PM Piano (the plugin), the offline renderer
-\code{pmrender}, and \code{pmcore}. Each of them is to choose a pool, own it, start and stop its
+The top layer consists of the front ends, which are BDSM Piano (the plugin), the offline renderer
+\code{bdsmrender}, and \code{bdsmcore}. Each of them is to choose a pool, own it, start and stop its
 workers, and hand it to the engine \designed. The tests already have a pool of their own, which delays,
 drops and reorders its participants on purpose (Section~\ref{sec:pool-testpool}), and on the Cortex-M7
 there is only the serial executor.
@@ -174,9 +174,9 @@ continuous integration without JUCE, the framework on which the plugin is built.
     text width=4.3cm, minimum height=1.3cm},
   title/.style={anchor=south west, font=\footnotesize\bfseries, inner sep=1pt},
   layer/.style={draw=black!30, fill=black!3, rounded corners=3pt, inner sep=5pt}]
-\node[part] (plug) at (0,0) {\textbf{The plugin} (PM Piano)\\ a real-time pool and an offline pool,
+\node[part] (plug) at (0,0) {\textbf{The plugin} (BDSM Piano)\\ a real-time pool and an offline pool,
   one chosen at each prepare \designed};
-\node[part, right=0.3cm of plug] (render) {\textbf{pmrender and pmcore}\\ an offline pool per key
+\node[part, right=0.3cm of plug] (render) {\textbf{bdsmrender and bdsmcore}\\ an offline pool per key
   object; \texttt{-{}-threads}, \texttt{threads=} \designed};
 \node[part, right=0.3cm of render] (tests) {\textbf{The tests}\\ \texttt{TestPool<Wait>}, the hooked
   policies, the watchdog \built};
@@ -185,9 +185,9 @@ continuous integration without JUCE, the framework on which the plugin is built.
   \texttt{ParkWait}; thread classes (interactive), topology, fork guard, escapes \built};
 \node[part, right=0.3cm of bp] (rt) {\texttt{RealtimePool<TimedSpin>}, the real-time class, the
   stall detector, the adaptive cap, the budget (P6.2) \designed};
-\node[part, right=0.3cm of rt] (wg) {\texttt{pm::pools\_workgroups} (macOS): the private interval,
+\node[part, right=0.3cm of rt] (wg) {\texttt{bdsm::pools\_workgroups} (macOS): the private interval,
   the ring, the membership (P6.3) \designed};
-\node[title] (t2) at ([yshift=0.12cm]bp.north west) {\texttt{pools/} (\texttt{pm::pools},
+\node[title] (t2) at ([yshift=0.12cm]bp.north west) {\texttt{pools/} (\texttt{bdsm::pools},
   header-only; never on the Cortex-M7)};
 \node[part, below=1.8cm of bp] (ex) {\textbf{executor.hpp}: \texttt{Executor}, \texttt{BlockGate},
   \texttt{SerialExecutor}, \texttt{JobSlots} \built};
@@ -271,7 +271,7 @@ adds the generation, the index of the participant, which is 0 for the caller, an
 job, the largest number of participants that may take part in it. It also carries a pointer,
 \code{wait_ctx}, to whatever state the executor keeps for its way of waiting, which is null for the
 spinning and the serial policies and in the block pool leads to the participant's own record. The
-function has the type \texttt{void (*)(const JobCall\&) noexcept PM\_NONBLOCKING}, so that every job
+function has the type \texttt{void (*)(const JobCall\&) noexcept BDSM\_NONBLOCKING}, so that every job
 body is declared nonblocking, a promise that we examine in Section~\ref{sec:pool-rt}. There is one kind
 of job at present, the one that advances the engine sample by sample. A kind for the work done at
 control ticks is to follow, and a place is reserved for jobs that span several ticks or blocks.
@@ -368,14 +368,14 @@ ThreadSanitizer does not model a fence that stands alone and would report ordina
 one.
 
 \begin{inthecode}
-The interface is in \file{core/include/pm/rt/executor.hpp}, whose overview tabulates the calls of a
+The interface is in \file{core/include/bdsm/rt/executor.hpp}, whose overview tabulates the calls of a
 block and gives the argument for the fences. \code{Executor} is an abstract class with the functions
 \code{max_participants}, \code{begin_block}, \code{end_block}, \code{run} and \code{quiesce} and a
 protected, non-virtual destructor. A \code{Job} has the fields \code{fn}, \code{ctx}, \code{kind} (a
 \code{JobKind}) and \code{fp_control}, and its \code{fn}, a \code{JobFn}, receives a \code{JobCall}.
 \code{BlockGate} holds the shared refusals, \code{SerialExecutor} is the executor without workers, and
 \code{JobSlots} publishes the descriptors, which a worker reads as a \code{PublishedJob}. The last
-generation, \code{kMaxGeneration}, is defined in \file{core/include/pm/rt/sync.hpp}.
+generation, \code{kMaxGeneration}, is defined in \file{core/include/bdsm/rt/sync.hpp}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -904,7 +904,7 @@ every threaded job, bit for bit.
 It is also the only path on the Cortex-M7. That processor lacks the exclusive load and store of 64-bit
 words from which a compare-and-swap could be built. A 64-bit atomic variable would be compiled into
 calls of library functions that newlib, the C library of the firmware, does not contain, and the
-firmware would not link. In a build for the Cortex-M7 (\code{PM_EMBEDDED}) the plan therefore sets up no
+firmware would not link. In a build for the Cortex-M7 (\code{BDSM_EMBEDDED}) the plan therefore sets up no
 64-bit word and accepts no other policy.
 
 \subsection{The limits of the protocol}
@@ -925,7 +925,7 @@ participant~0 has waited too long for a unit that another participant had claime
 to 1 (Section~\ref{sec:pool-p6}) \designed.
 
 \begin{inthecode}
-The job side of the protocol is \code{JobPlan} in \file{core/include/pm/rt/job.hpp}, whose overview
+The job side of the protocol is \code{JobPlan} in \file{core/include/bdsm/rt/job.hpp}, whose overview
 follows a job from start to end. A job is described by the structures \code{JobSpec},
 \code{ClusterSpec}, \code{TableSpec}, \code{PhaseSpec} and \code{SubBlockSpec}. From them \code{init}
 builds the plan and checks its rules, \code{bind} ties it to an executor, and \code{set_preference}
@@ -935,13 +935,13 @@ participant in one job is the class \code{JobPlan::Participant}, whose functions
 \code{JobPlan::entry<Wait>}, with one instantiation for each wait policy. \code{enter_fp} and
 \code{leave_fp} load and restore the floating-point control.
 
-The words are in \file{core/include/pm/rt/sync.hpp}, with \code{Ticket}, \code{TicketWord},
+The words are in \file{core/include/bdsm/rt/sync.hpp}, with \code{Ticket}, \code{TicketWord},
 \code{CountWord}, \code{try_claim} and \code{advance}. The first, the sub-block and the end ticket of a
 job are \code{first_ticket(g)}, \code{subblock_ticket(g)} and \code{end_ticket(g)}, and static
 assertions fix the layout: the generation dominates the order, and the largest ticket is all ones. The
 sharing granule is \code{kSharingGranule}, and the 32 samples between two control ticks are
 \code{kControlPeriod}. The sub-blocks are cut by \code{Engine::process}, and the job of a solver cluster
-is in \file{core/include/pm/junctions/cluster_job.hpp}. The firmware's smoke test for jobs,
+is in \file{core/include/bdsm/junctions/cluster_job.hpp}. The firmware's smoke test for jobs,
 \file{tests/embedded/firmware_job.cpp}, runs a synthetic job through \code{SerialExecutor} on a static
 arena.
 \end{inthecode}
@@ -1111,8 +1111,8 @@ with this policy.
 \begin{inthecode}
 The concept \code{WaitPolicy}, the switch points (\code{Switch} and \code{SwitchPoint}), the advice that
 \code{before_claim} returns (\code{ClaimAdvice}: claim, skip or leave), \code{SpinWait} and
-\code{SerialSync} are in \file{core/include/pm/rt/sync.hpp}, as is \code{Progress}, the progress word
-with its sleeper count. \code{ParkWait} is in \file{pools/include/pm/pools/park_wait.hpp}, where
+\code{SerialSync} are in \file{core/include/bdsm/rt/sync.hpp}, as is \code{Progress}, the progress word
+with its sleeper count. \code{ParkWait} is in \file{pools/include/bdsm/pools/park_wait.hpp}, where
 \code{kParkSpins} is the number of checks before the first park. Parking is
 \code{std::atomic<uint32_t>::wait}.
 \end{inthecode}
@@ -1169,7 +1169,7 @@ the steady state. The difference is about 13~$\mu$s per block, which is 2\% of t
 start on the first sample alone; how large a part has not been measured.
 
 \paragraph{Two tools.} The rule is easily broken by accident, somewhere deep in a chain of calls, and two
-tools therefore watch over it. The first works at compile time. By the mark \code{PM_NONBLOCKING}, which
+tools therefore watch over it. The first works at compile time. By the mark \code{BDSM_NONBLOCKING}, which
 stands for clang's attribute \texttt{[[clang::nonblocking]]} \cite{clangeffects}, a function promises that it
 will not block, and from version 20 on clang checks the promise under the warning
 \texttt{-Wfunction-effects}, which the tests turn into an error. The second tool, RealtimeSanitizer
@@ -1182,18 +1182,18 @@ one of them makes the instantiation of that job fail to compile.
 
 \paragraph{Named escapes.} The blocking calls that are intended need a way past the two tools. Each of
 them is put into a small function of its own, a \emph{named escape}, which is still declared nonblocking
-so that its callers can be nonblocking too. The macros \code{PM_POOLS_ESCAPE_BEGIN} and
-\code{PM_POOLS_ESCAPE_END} switch off the compile-time check for the function definitions between them,
+so that its callers can be nonblocking too. The macros \code{BDSM_POOLS_ESCAPE_BEGIN} and
+\code{BDSM_POOLS_ESCAPE_END} switch off the compile-time check for the function definitions between them,
 and an object of type \code{RealtimeOff} switches off RealtimeSanitizer for as long as the body runs.
 The wake of the block pool shows the pattern.
 
 \begingroup\lstset{gobble=2}
 \begin{lstlisting}
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// begin_block's wake: the one escape on the real-time path (ADR-0003 5.8; 5.2's protocol note). The
   /// observer's note_wake, then one notify_all on the block word, under RealtimeSanitizer's
   /// ScopedDisabler (RealtimeOff). It may make a system call (__ulock_wake, FUTEX_WAKE).
-  void wake_block(std::uint64_t block_id) noexcept PM_NONBLOCKING {
+  void wake_block(std::uint64_t block_id) noexcept BDSM_NONBLOCKING {
     [[maybe_unused]] const RealtimeOff off{};
     if (observer_now_ != nullptr) observer_now_->note_wake(block_id);
     block_word_.notify_all();
@@ -1240,10 +1240,10 @@ this: the test \code{rtsan_pool_canary} passes only if an allocation that a work
 inside a job is reported.
 
 \begin{inthecode}
-\code{PM_NONBLOCKING} is defined in \file{core/include/pm/config.hpp}, and the marks of an escape,
-\code{PM_POOLS_ESCAPE_BEGIN}, \code{PM_POOLS_ESCAPE_END} and \code{RealtimeOff}, in
-\file{pools/include/pm/pools/escape.hpp}. \code{RealtimeOff} holds an object of RealtimeSanitizer's
-class \code{ScopedDisabler}. The wake shown above is in \file{pools/include/pm/pools/block_pool.hpp}.
+\code{BDSM_NONBLOCKING} is defined in \file{core/include/bdsm/config.hpp}, and the marks of an escape,
+\code{BDSM_POOLS_ESCAPE_BEGIN}, \code{BDSM_POOLS_ESCAPE_END} and \code{RealtimeOff}, in
+\file{pools/include/bdsm/pools/escape.hpp}. \code{RealtimeOff} holds an object of RealtimeSanitizer's
+class \code{ScopedDisabler}. The wake shown above is in \file{pools/include/bdsm/pools/block_pool.hpp}.
 \end{inthecode}
 
 % ===================================================================================================
@@ -1583,7 +1583,7 @@ its core is no sleep either, and the exact rule will apply to this case too.
 
 A render that is written to a file has no deadline, and its pool can be freer with sleep. The
 \emph{offline pool}, \code{OfflinePool}, is a block pool whose jobs run under \code{ParkWait}. It is
-meant for the offline bounces of the plugin, for \code{pmrender} and for \code{pmcore}, and it works
+meant for the offline bounces of the plugin, for \code{bdsmrender} and for \code{bdsmcore}, and it works
 with any number of participants, more than there are cores included. Its workers are ordinary threads of
 the interactive class (Section~\ref{sec:pool-classes}), and \code{start} refuses to make them real time.
 Its instance of \code{ParkWait} also counts the units that each participant runs, for the reports.
@@ -1677,7 +1677,7 @@ The POSIX function \texttt{fork()} creates a child process that has a copy of th
 its parent but only one thread, the one that made the call. If the parent had a pool, the memory of the
 child still describes its workers, but the workers do not exist. A \code{quiesce} in the child might
 wait for a worker that will never leave its job, and a \code{stop} would join threads that are not
-there. This is a practical concern for \code{pmcore}, because Python can fork a process that holds its
+there. This is a practical concern for \code{bdsmcore}, because Python can fork a process that holds its
 pools. The standard module for multiprocessing has a start method that does so. Since Python 3.14 this
 method is no longer the default, but it is still offered.
 
@@ -1693,11 +1693,11 @@ multi-threaded process only functions that are async-signal-safe may be called. 
 once, by means of \texttt{pthread\_once}, since handlers cannot be removed. For the same reason the
 plugin never installs it. On macOS a handler that a plugin bundle has registered would outlive the
 bundle when the plugin host unloads it, and the host's next fork would call into code that is no longer
-mapped. The tests install the guard, and \code{pmcore} is to do so. A plugin host that forks while a
+mapped. The tests install the guard, and \code{bdsmcore} is to do so. A plugin host that forks while a
 pool of the plugin is running is not supported.
 
 \begin{inthecode}
-The pool is in \file{pools/include/pm/pools/block_pool.hpp}. The caller's functions are \code{start},
+The pool is in \file{pools/include/bdsm/pools/block_pool.hpp}. The caller's functions are \code{start},
 \code{stop}, \code{begin_block}, \code{run}, \code{end_block}, \code{quiesce} and \code{last_block}. A
 worker's life is \code{worker_main}, which calls \code{park_until_news} to sleep, \code{in_block} while
 a block is open, and \code{take} for each job. The two escapes are \code{wake_block} and
@@ -1707,7 +1707,7 @@ the spin caps, \code{rest_after} and \code{rest_min}. The loop in a block reads 
 which is served from the commpage on macOS and the vDSO on Linux. \code{OfflinePool} is
 \code{BlockPool<ParkWait<UnitCount>>}, where \code{UnitCount} counts the units through the hooks of
 \code{ParkWait}, and the \code{wait_ctx} of every call points to the participant's record. The fork
-guard is \file{pools/include/pm/pools/fork_guard.hpp}, with \code{install_fork_guard} and
+guard is \file{pools/include/bdsm/pools/fork_guard.hpp}, with \code{install_fork_guard} and
 \code{forked_since}.
 \end{inthecode}
 
@@ -1747,7 +1747,7 @@ The rule leads to two classes of worker, which Table~\ref{tab:pool-classes} show
 in real time gets real-time workers and a policy that only spins. Any other caller gets workers of its
 own ordinary class and the policy that spins and then parks. Such callers are a plugin host that
 declares a render to be offline (through \code{isNonRealtime}), the render threads of the programs that
-validate plugins, an offline export, and \code{pmrender}.
+validate plugins, an offline export, and \code{bdsmrender}.
 
 \begin{table}[htbp]
 \centering\small
@@ -1757,7 +1757,7 @@ Class & Who uses it & macOS & Linux & Status \\
 \midrule
 real time & the plugin's real-time pool & the time-constraint policy, with the caller's values &
 \texttt{SCHED\_FIFO} & \designed\ P6.2 \\
-interactive & pmrender, pmcore, offline bounces & user-interactive QoS, set at creation &
+interactive & bdsmrender, bdsmcore, offline bounces & user-interactive QoS, set at creation &
 \texttt{SCHED\_OTHER}, explicit & \built\ P6.1 \\
 \bottomrule
 \end{tabularx}
@@ -1784,7 +1784,7 @@ pool that needs workers of another class therefore has to make new workers. For 
 in the engine ever sets the policy of a thread that belongs to the plugin host, since on the host's
 audio thread the change would be permanent too. There is one helper, \code{ScopedInteractiveQos}, that
 raises the QoS of the calling thread to user-interactive for a while and restores it afterward. It is
-intended for \code{pmcore}, whose renders run on Python's own thread; that thread is participant~0 and
+intended for \code{bdsmcore}, whose renders run on Python's own thread; that thread is participant~0 and
 runs the serial solve. The helper leaves a real-time thread alone, and also a thread that is outside the
 QoS system.
 
@@ -1859,9 +1859,9 @@ that spin outnumber the processors, none of them ever gives way to the thread fo
 waiting, and the group makes no progress although every processor is busy. This is a \emph{livelock}.
 
 \begin{inthecode}
-The classes are in \file{pools/include/pm/pools/thread_class.hpp}, with \code{create_thread}, the
+The classes are in \file{pools/include/bdsm/pools/thread_class.hpp}, with \code{create_thread}, the
 functions that read back a thread's class and touch its stack, and \code{ScopedInteractiveQos}. The
-description of the cores is in \file{pools/include/pm/pools/topology.hpp}. The tool \code{pm_pool_facts}
+description of the cores is in \file{pools/include/bdsm/pools/topology.hpp}. The tool \code{bdsm_pool_facts}
 prints what a machine reports.
 \end{inthecode}
 
@@ -1958,7 +1958,7 @@ misses its targets is rendered offline until further work has made it fit (Secti
 The pools are being built in nine steps, which the project numbers P6.0 to P6.8 and merges one at a
 time. Figure~\ref{fig:pool-p6} shows them with their dependencies. At the end of the plan the plugin is
 to have a pool of real-time workers, with workgroups on macOS and with \texttt{SCHED\_FIFO} on Linux,
-while its offline bounce, \code{pmrender} and \code{pmcore} have pools that are not real time. The
+while its offline bounce, \code{bdsmrender} and \code{bdsmcore} have pools that are not real time. The
 engine facade is to accept an executor when it is prepared, and the scheduling-class rule, the checks on
 the wake, the protection against a fork, threads on demand, the stall detector and the adaptive cap are
 to be in place. Two conditions decide when this has been achieved. The programs that validate plugins
@@ -1981,7 +1981,7 @@ them tests and tools; the step that built the block pool alone added 8\,271.
 \node[todo] (p64) at (9.45,-0.85) {\textbf{P6.4} facade, StubPiano's job};
 \node[todo] (p65) at (12.6,0) {\textbf{P6.5} the plugin's pool};
 \node[done] (p33) at (3.15,-2.6) {\textbf{P3.3} the cluster's job\\ 224bb9d, PR \#19};
-\node[todo] (p66) at (6.3,-2.6) {\textbf{P6.6} pmcore \texttt{threads=}, pmrender
+\node[todo] (p66) at (6.3,-2.6) {\textbf{P6.6} bdsmcore \texttt{threads=}, bdsmrender
   \texttt{-{}-threads}};
 \node[todo] (p67) at (9.45,-2.6) {\textbf{P6.7} measurements, two overnight sessions};
 \node[todo] (p68) at (12.6,-2.6) {\textbf{P6.8} the exit: validators, RealtimeSanitizer};
@@ -2005,12 +2005,12 @@ after P6.5 and is closed after P6.6 and P6.7.}
 
 \paragraph{The steps that have been taken.} The first step settled the oldest version of macOS that the
 engine supports. Workgroups and the atomic wait of libc++ need macOS 11, so every target is now built
-for version 11.0, the wheel of \code{pmcore} is tagged accordingly, and a call to a newer interface that
+for version 11.0, the wheel of \code{bdsmcore} is tagged accordingly, and a call to a newer interface that
 does not first check for its availability is reported by the compiler. The second step brought the block
 pool, together with the interactive thread class, the description of the cores, the fork guard, and two
-tools. One of these, \code{pm_pool_facts}, prints the facts about a machine on which the later steps
+tools. One of these, \code{bdsm_pool_facts}, prints the facts about a machine on which the later steps
 depend, so that the logs of the continuous integration show them for its machines. The other,
-\code{pm_pool_bench}, measures the pool.
+\code{bdsm_pool_bench}, measures the pool.
 
 \paragraph{The real-time pool.} The third step is the real-time pool, \code{RealtimePool<Wait>}
 \designed. It will be the block pool with a static assertion that its wait policy is real time, so that
@@ -2058,7 +2058,7 @@ to the measurements, and they never change the bits.
 
 \paragraph{The remaining steps.} Table~\ref{tab:pool-p6} summarizes the steps that follow the real-time
 pool, and two points in it need an explanation. The first is that the plugin must have something to run
-on its pool before the piano is ready. This will be \code{StubPiano}, the engine that stands behind PM
+on its pool before the piano is ready. This will be \code{StubPiano}, the engine that stands behind BDSM
 Piano at present, which sounds a quiet sine for every key and contains no physics. The second concerns
 the tests. The shared budget, the adaptive cap and the check of the scheduling class have in common that
 they fall back to one participant when something is amiss. A validator could then pass with its threads
@@ -2077,7 +2077,7 @@ a small ring that each worker re-joins from on its own thread; the audio thread 
 and the message thread releases retired ones (the P6 note's item (d)). VST3, which exposes no
 workgroup: a private interval from \texttt{AudioWorkIntervalCreate}, started and finished each block
 by a fixed driver, the lowest-index worker whose join succeeded (item (h)). The private interval is
-every format's initial state. Its own target, \code{pm::pools_workgroups}, tested through fake traits
+every format's initial state. Its own target, \code{bdsm::pools_workgroups}, tested through fake traits
 that record every call. \\
 P6.4 the facade & \texttt{Engine::prepare(sample\_rate\_hz, max\_block, rt::Executor* = nullptr)},
 null meaning serial; \code{bind_executor<Wait>} per instrument, called through the concrete type, so
@@ -2090,11 +2090,11 @@ each prepare chooses the class (offline if the host says \code{isNonRealtime()})
 pool's workers, and a prepare made on a real-time thread stays serial; per block the cap is the
 smallest of the preference, the stall detector's, the adaptive cap, the workgroup's width and the
 workers ready; a class monitor on the message thread matches the workers to the caller; the test mode,
-\texttt{PM\_PIANO\_TEST\_POOL=<mode>:<N>} (Chapter~\ref{chap:using}). \\
-P6.6 pmcore, pmrender & \texttt{threads=} on pmcore's string and bridge keys, one \code{OfflinePool}
+\texttt{BDSM\_PIANO\_TEST\_POOL=<mode>:<N>} (Chapter~\ref{chap:using}). \\
+P6.6 bdsmcore, bdsmrender & \texttt{threads=} on bdsmcore's string and bridge keys, one \code{OfflinePool}
 per key object; \code{render()} releases the GIL, raises the calling thread's QoS and renders in
 1024-sample blocks; a fork-aware key lock, and the fork guard installed at import.
-\texttt{pmrender -{}-threads N}, 1 by default until step A7 (the bindings and pmrender on the piano),
+\texttt{bdsmrender -{}-threads N}, 1 by default until step A7 (the bindings and bdsmrender on the piano),
 then one performance cluster; no real-time cap, the same bits. It waited for P3.3, now merged. \\
 P6.7 measurements & A benchmark whose audio thread sleeps to each period, so wakes are not hidden by
 back-to-back blocks: the wake and the last worker's arrival at 32 to 1024 samples, the join
@@ -2114,7 +2114,7 @@ followed by a checker of the pool's report; the plugin's RealtimeSanitizer harne
 \end{table}
 
 \paragraph{After the pools.} When the pools are complete, the piano is to be rendered through them,
-first by \code{pmrender} with its option \texttt{-{}-threads}. Then the budgets will be measured and the
+first by \code{bdsmrender} with its option \texttt{-{}-threads}. Then the budgets will be measured and the
 cost model of threads on demand calibrated. Finally the plugin will be connected to the piano and
 checked in Live, with Off against Auto and with buffers of 64 to 1024 samples. Among other things the
 check will bounce the same passage offline with and without threads, which must give identical results,
@@ -2162,7 +2162,7 @@ Test pool, hooked policies, watchdog & \built & P3.2 \\
 Rest rule exact on Linux; \texttt{TimedSpin}; real-time pool and class & \designed & P6.2 \\
 Stall detector, adaptive cap, process-wide budget & \designed & P6.2 \\
 macOS workgroups: ring, private interval, membership & \designed & P6.3 \\
-Facade's executor, threads on demand, the plugin's pool, pmcore and pmrender threads & \designed &
+Facade's executor, threads on demand, the plugin's pool, bdsmcore and bdsmrender threads & \designed &
 P6.4--P6.6 \\
 Budgets' values & \planned & A8 \\
 Self-timed workers, a sentinel & \research & ADR-0003 Q3 \\
@@ -2177,7 +2177,7 @@ the plan, or the question of the decision record, to which each belongs.}
 The parallel engine is specified in ADR-0003, accepted on 7 December 2026; its section 5, ``Threading
 model'', is the source of most of this chapter, together with two notes that amend it, on the job
 protocol (19 December 2026) and on the pools (20 December 2026; Table~\ref{tab:pool-p6} calls it the P6
-note). The code described is that of \code{main} at commit 328b571 of 21 December 2026~\cite{pmengine}.
+note). The code described is that of \code{main} at commit 328b571 of 21 December 2026~\cite{bdsm}.
 
 The measurements of Section~\ref{sec:pool-problem} are in ADR-0003, section 3.7; their confirmation on a
 quiet machine is its risk~1. That they were made with the single-precision build is stated in its
@@ -2266,7 +2266,7 @@ December 2026 (PROGRESS.md, under P6.1). From the note on the pools come the val
 constraint (item (c)), the treatment of workers whose class call fails (item (f)) and the reading of the
 tiers by index (item (g)). The interactive class was built in step P6.1. The real-time class and the
 limit for \texttt{SCHED\_FIFO} pools belong to step P6.2. The values of the virtual machine are those
-that \code{pm_pool_facts} printed in the job \texttt{build-test (macos-arm64)} on 21 December 2026.
+that \code{bdsm_pool_facts} printed in the job \texttt{build-test (macos-arm64)} on 21 December 2026.
 
 The controls of the test pool (Section~\ref{sec:pool-testpool}) implement what section 7.4 of ADR-0003
 calls elastic participation. The pool was built in step P3.2 and keeps its own mechanics until the end
@@ -2299,6 +2299,6 @@ newer interfaces is an error. The minimum of macOS 11 is the answer to question 
 P6.1 was merged as a14b247 (PR~\#20). The independent check of this step found two errors in the code, the
 length of the shortest park that counts and the shared slot at the wrap of the block's number, and each was
 repaired together with a test that fails without the repair. The steps that follow the pools are A7 (the piano through
-\code{pmrender}), A8 (the budgets) and A9 (the plugin on the piano) of milestone M3. The thread pools of
+\code{bdsmrender}), A8 (the budgets) and A9 (the plugin on the piano) of milestone M3. The thread pools of
 CLAP and the use of more than one cluster of cores by default belong to milestone M11.
 \end{notes}

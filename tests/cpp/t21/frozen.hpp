@@ -37,7 +37,7 @@
 #include "t21/driver.hpp"
 #include "t21/frozen_api.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// The name that a quantity of the frozen records has today; empty: it is not compared.
 using Rename = std::function<std::string(const std::string&)>;
@@ -204,4 +204,4 @@ class FrozenReference final : public Reference<T> {
   LockstepBuffer* records_ = nullptr;  // the run's
 };
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

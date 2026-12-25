@@ -5,7 +5,7 @@ digests of every test and every render scene, before and after it, in double and
     digests.py ctest --build DIR --out FILE.json [-j N] [--include-label L]
         Run every test registered in a CMake build tree (ctest --show-only), each in its own
         process with its registered command, working directory and environment, plus
-        PM_KERNEL_DIGEST_FILE: a build made with kernel_digest.patch and -DPM_KERNEL_DIGEST=1
+        BDSM_KERNEL_DIGEST_FILE: a build made with kernel_digest.patch and -DBDSM_KERNEL_DIGEST=1
         writes the digest of every string-kernel pass the test made (the state and flows each
         pass wrote, kernel_digest.hpp: "<passes> <sum> <raw sum> <zero sum>", the sum with every
         NaN as one value, the raw sum with every bit, the zero sum with every NaN as one value and
@@ -27,7 +27,7 @@ digests of every test and every render scene, before and after it, in double and
         seven others).
 
     digests.py render --out FILE.json [--scenes DIR] [--midi FILE ...] [--fs HZ]
-        Render every reference scene of DIR (default: the repository's scenes/) with the pmcore
+        Render every reference scene of DIR (default: the repository's scenes/) with the bdsmcore
         this interpreter imports, in double and in float wherever the scene's assembly has a
         precision, and each scene that plays MIDI with each --midi file. Records the SHA-256 of
         the float64 output and of every telemetry array, and of each with every zero as +0 and
@@ -162,7 +162,7 @@ def ctest_digests(build: Path, out: Path, jobs: int, include_label: str | None) 
                 k, _, v = kv.partition("=")
                 env[k] = v
             digest_file = Path(tmp) / f"{index}.txt"
-            env["PM_KERNEL_DIGEST_FILE"] = str(digest_file)
+            env["BDSM_KERNEL_DIGEST_FILE"] = str(digest_file)
             start = time.monotonic()
             proc = subprocess.run(
                 command,
@@ -226,11 +226,11 @@ def _sha_values(a) -> str:
 
 
 def render_digests(out: Path, scenes: Path, midis: list[Path], fs: int) -> int:
-    import pmcore  # the build under test
-    from pmtools.render.cli import render_scene
-    from pmtools.render.scene import load_scene
+    import bdsmcore  # the build under test
+    from bdsmtools.render.cli import render_scene
+    from bdsmtools.render.scene import load_scene
 
-    results: dict[str, dict] = {"_pmcore": {"sample_type": pmcore.sample_type()}}
+    results: dict[str, dict] = {"_bdsmcore": {"sample_type": bdsmcore.sample_type()}}
     for path in sorted(scenes.glob("*.json")):
         base = load_scene(path)
         asm = base["assembly"]

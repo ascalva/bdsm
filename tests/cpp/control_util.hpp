@@ -9,14 +9,14 @@
 #include <random>
 #include <vector>
 
-#include "pm/control/control_layer.hpp"
-#include "pm/control/control_spec.hpp"
+#include "bdsm/control/control_layer.hpp"
+#include "bdsm/control/control_spec.hpp"
 
-namespace pmtest {
+namespace bdsmtest {
 
 /// Records everything a ControlLayer emits. process() is nonblocking, so the callbacks only
 /// write through raw pointers into storage sized here, never allocate.
-struct Recorder : pm::ControlSink {
+struct Recorder : bdsm::ControlSink {
   explicit Recorder(int capacity = 1 << 16, int full_frames = 0)
       : throws_store(static_cast<std::size_t>(capacity)),
         releases_store(static_cast<std::size_t>(capacity)),
@@ -33,18 +33,18 @@ struct Recorder : pm::ControlSink {
         cap(capacity),
         frames_cap(full_frames) {}
 
-  std::vector<pm::HammerThrow> throws_store;
-  std::vector<pm::KeyRelease> releases_store;
+  std::vector<bdsm::HammerThrow> throws_store;
+  std::vector<bdsm::KeyRelease> releases_store;
   std::vector<std::int64_t> sound_off_store;
   std::vector<std::uint64_t> hash_store;
   std::vector<std::int64_t> time_store;
-  std::vector<pm::ControlFrame> frame_store;
-  pm::HammerThrow* throws;
-  pm::KeyRelease* releases;
+  std::vector<bdsm::ControlFrame> frame_store;
+  bdsm::HammerThrow* throws;
+  bdsm::KeyRelease* releases;
   std::int64_t* sound_offs;
   std::uint64_t* frame_hash;
   std::int64_t* frame_time;
-  pm::ControlFrame* frames;  ///< the first frames_cap frames in full
+  bdsm::ControlFrame* frames;  ///< the first frames_cap frames in full
   int cap;
   int frames_cap;
   int n_throws = 0;
@@ -66,7 +66,7 @@ struct Recorder : pm::ControlSink {
     return h;
   }
   /// FNV-1a over every field of a frame that carries data (no padding bytes).
-  static std::uint64_t hash(const pm::ControlFrame& f) noexcept {
+  static std::uint64_t hash(const bdsm::ControlFrame& f) noexcept {
     std::uint64_t h = 1469598103934665603ULL;
     h = mix(h, static_cast<std::uint64_t>(f.time));
     h = mix(h, static_cast<std::uint64_t>(f.num_dampers));
@@ -76,7 +76,7 @@ struct Recorder : pm::ControlSink {
       h = mix(h, std::bit_cast<std::uint64_t>(f.pedal_position[i]));
       h = mix(h, std::bit_cast<std::uint64_t>(f.pedal_lift[i]));
     }
-    for (const pm::Bits128* b : {&f.changed, &f.keys_down, &f.strikes_pending, &f.sostenuto_held}) {
+    for (const bdsm::Bits128* b : {&f.changed, &f.keys_down, &f.strikes_pending, &f.sostenuto_held}) {
       h = mix(h, b->w[0]);
       h = mix(h, b->w[1]);
     }
@@ -89,14 +89,14 @@ struct Recorder : pm::ControlSink {
     rendered_to = block_start + offset + count;
     ++render_calls;
   }
-  void on_throw(const pm::HammerThrow& t) noexcept {
+  void on_throw(const bdsm::HammerThrow& t) noexcept {
     if (n_throws < cap) {
       throws[n_throws++] = t;
     } else {
       overflow = true;
     }
   }
-  void on_release(const pm::KeyRelease& r) noexcept {
+  void on_release(const bdsm::KeyRelease& r) noexcept {
     if (n_releases < cap) {
       releases[n_releases++] = r;
     } else {
@@ -110,7 +110,7 @@ struct Recorder : pm::ControlSink {
       overflow = true;
     }
   }
-  void on_tick(const pm::ControlFrame& f) noexcept {
+  void on_tick(const bdsm::ControlFrame& f) noexcept {
     if (n_frames >= cap) {
       overflow = true;
       return;
@@ -122,7 +122,7 @@ struct Recorder : pm::ControlSink {
   }
 };
 
-inline bool same(const pm::HammerThrow& a, const pm::HammerThrow& b) {
+inline bool same(const bdsm::HammerThrow& a, const bdsm::HammerThrow& b) {
   return a.time == b.time && a.arrival == b.arrival &&
          std::bit_cast<std::uint64_t>(a.speed_mps) == std::bit_cast<std::uint64_t>(b.speed_mps) &&
          std::bit_cast<std::uint64_t>(a.touch) == std::bit_cast<std::uint64_t>(b.touch) &&
@@ -130,7 +130,7 @@ inline bool same(const pm::HammerThrow& a, const pm::HammerThrow& b) {
          a.una_corda == b.una_corda && a.restrike == b.restrike;
 }
 
-inline bool same(const pm::KeyRelease& a, const pm::KeyRelease& b) {
+inline bool same(const bdsm::KeyRelease& a, const bdsm::KeyRelease& b) {
   return a.time == b.time &&
          std::bit_cast<std::uint64_t>(a.ramp_s) == std::bit_cast<std::uint64_t>(b.ramp_s) &&
          a.velocity14 == b.velocity14 && a.damper == b.damper && a.key == b.key;
@@ -139,7 +139,7 @@ inline bool same(const pm::KeyRelease& a, const pm::KeyRelease& b) {
 /// A MIDI message at an absolute sample time.
 struct TimedEvent {
   std::int64_t time = 0;
-  pm::TimedMidi msg;
+  bdsm::TimedMidi msg;
 };
 
 inline TimedEvent midi_at(std::int64_t time, int b0, int b1 = 0, int b2 = 0, int size = 3) {
@@ -154,9 +154,9 @@ inline TimedEvent midi_at(std::int64_t time, int b0, int b1 = 0, int b2 = 0, int
 
 /// Runs stream (sorted by time) through layer to `total` samples in blocks whose sizes cycle
 /// through `sizes`, collecting each block's events with their offsets.
-inline void run_blocks(pm::ControlLayer& layer, Recorder& rec, const std::vector<TimedEvent>& stream,
+inline void run_blocks(bdsm::ControlLayer& layer, Recorder& rec, const std::vector<TimedEvent>& stream,
                        std::int64_t total, const std::vector<int>& sizes) {
-  std::vector<pm::TimedMidi> block;
+  std::vector<bdsm::TimedMidi> block;
   block.reserve(stream.size());
   std::size_t next = 0;
   std::size_t si = 0;
@@ -165,7 +165,7 @@ inline void run_blocks(pm::ControlLayer& layer, Recorder& rec, const std::vector
     if (layer.now() + n > total) n = total - layer.now();
     block.clear();
     while (next < stream.size() && stream[next].time < layer.now() + n) {
-      pm::TimedMidi m = stream[next].msg;
+      bdsm::TimedMidi m = stream[next].msg;
       m.offset = static_cast<std::int32_t>(stream[next].time - layer.now());
       block.push_back(m);
       ++next;
@@ -179,9 +179,9 @@ inline void run_blocks(pm::ControlLayer& layer, Recorder& rec, const std::vector
 /// time order, each no earlier than the time already run to.
 class Rig {
  public:
-  explicit Rig(const pm::ControlSpec& spec = pm::piano_control_spec(), double fs = 48000.0,
+  explicit Rig(const bdsm::ControlSpec& spec = bdsm::piano_control_spec(), double fs = 48000.0,
                int full_frames = 0)
-      : layer(std::make_unique<pm::ControlLayer>()), rec(std::make_unique<Recorder>(1 << 16, full_frames)) {
+      : layer(std::make_unique<bdsm::ControlLayer>()), rec(std::make_unique<Recorder>(1 << 16, full_frames)) {
     status = layer->configure(spec, fs);
   }
 
@@ -192,9 +192,9 @@ class Rig {
 
   /// Process up to (not including) sample t, in one block.
   void run_to(std::int64_t t) {
-    std::vector<pm::TimedMidi> block;
+    std::vector<bdsm::TimedMidi> block;
     while (next_ < events.size() && events[next_].time < t) {
-      pm::TimedMidi m = events[next_].msg;
+      bdsm::TimedMidi m = events[next_].msg;
       m.offset = static_cast<std::int32_t>(events[next_].time - layer->now());
       block.push_back(m);
       ++next_;
@@ -203,17 +203,17 @@ class Rig {
     layer->process(block.data(), static_cast<int>(block.size()), static_cast<int>(t - layer->now()), *rec);
   }
   /// The frame of the tick at `tick` (a multiple of kControlPeriod not yet run).
-  const pm::ControlFrame& frame_at(std::int64_t tick) {
+  const bdsm::ControlFrame& frame_at(std::int64_t tick) {
     run_to(tick + 1);
     return layer->frame();
   }
   /// Engagement of note's damper at the tick `tick`.
   double engagement(std::int64_t tick, int note) { return frame_at(tick).engagement[layer->damper_of(note)]; }
 
-  std::unique_ptr<pm::ControlLayer> layer;
+  std::unique_ptr<bdsm::ControlLayer> layer;
   std::unique_ptr<Recorder> rec;
   std::vector<TimedEvent> events;
-  pm::Status status = pm::Status::not_ready;
+  bdsm::Status status = bdsm::Status::not_ready;
 
  private:
   std::size_t next_ = 0;
@@ -272,4 +272,4 @@ inline std::vector<TimedEvent> random_stream(std::uint32_t seed, std::int64_t to
   return s;
 }
 
-}  // namespace pmtest
+}  // namespace bdsmtest

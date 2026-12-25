@@ -1,9 +1,9 @@
 #pragma once
 // The threaded tests' watchdog (the P3 plan, P3.2: a watchdog that prints each participant's last
 // wait instead of hanging): a thread that, when the test has not ticked for its timeout, prints
-// "PM watchdog: no progress", then the test's dump, and exits with status 3. A hang so ends in a
+// "BDSM watchdog: no progress", then the test's dump, and exits with status 3. A hang so ends in a
 // report rather than in ctest's TIMEOUT or a CI job's limit. The default timeout is
-// PM_P3_WATCHDOG_S, else 300 s under ThreadSanitizer and 60 s elsewhere. The test pool's checks
+// BDSM_P3_WATCHDOG_S, else 300 s under ThreadSanitizer and 60 s elsewhere. The test pool's checks
 // (test_pool.hpp), test_protocol.cpp and test_mutants.cpp share it; it needs nothing from pools/.
 #include <atomic>
 #include <chrono>
@@ -17,17 +17,17 @@
 
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
-#define PMTEST_WATCHDOG_TSAN 1
+#define BDSMTEST_WATCHDOG_TSAN 1
 #endif
 #endif
-#if defined(__SANITIZE_THREAD__) && !defined(PMTEST_WATCHDOG_TSAN)
-#define PMTEST_WATCHDOG_TSAN 1
+#if defined(__SANITIZE_THREAD__) && !defined(BDSMTEST_WATCHDOG_TSAN)
+#define BDSMTEST_WATCHDOG_TSAN 1
 #endif
 
-namespace pmtest {
+namespace bdsmtest {
 
 /// Prints `dump` and exits (status 3) when the test has not ticked for `timeout_s`, instead of
-/// letting a hang run into ctest's TIMEOUT: "PM watchdog: no progress" names the hang.
+/// letting a hang run into ctest's TIMEOUT: "BDSM watchdog: no progress" names the hang.
 class Watchdog {
  public:
   explicit Watchdog(std::string what, std::function<void(std::FILE*)> dump,
@@ -44,12 +44,12 @@ class Watchdog {
   void tick() noexcept { beats_.fetch_add(1, std::memory_order_relaxed); }
 
   static double default_timeout() {
-#if defined(PMTEST_WATCHDOG_TSAN)
+#if defined(BDSMTEST_WATCHDOG_TSAN)
     constexpr int kDefault = 300;
 #else
     constexpr int kDefault = 60;
 #endif
-    const char* v = std::getenv("PM_P3_WATCHDOG_S");
+    const char* v = std::getenv("BDSM_P3_WATCHDOG_S");
     return v != nullptr && *v != '\0' ? std::atoi(v) : kDefault;
   }
 
@@ -65,7 +65,7 @@ class Watchdog {
         seen = now;
         since = Clock::now();
       } else if (std::chrono::duration<double>(Clock::now() - since).count() > timeout_) {
-        std::fprintf(stderr, "PM watchdog: no progress for %.0f s in %s, after %llu steps: a hang\n",
+        std::fprintf(stderr, "BDSM watchdog: no progress for %.0f s in %s, after %llu steps: a hang\n",
                      timeout_, what_.c_str(), static_cast<unsigned long long>(now));
         dump_(stderr);
         std::fflush(nullptr);  // every stream: the test's own report so far (stdout is buffered in a file)
@@ -82,4 +82,4 @@ class Watchdog {
   std::thread thread_;
 };
 
-}  // namespace pmtest
+}  // namespace bdsmtest

@@ -1,5 +1,5 @@
---- a/pools/include/pm/pools/block_pool.hpp
-+++ b/pools/include/pm/pools/block_pool.hpp
+--- a/pools/include/bdsm/pools/block_pool.hpp
++++ b/pools/include/bdsm/pools/block_pool.hpp
 @@ -1253,7 +1253,7 @@
    /// exist in the child.
    void quiesce() noexcept override {

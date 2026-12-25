@@ -1,5 +1,5 @@
---- a/core/include/pm/resonators/string_layout.hpp
-+++ b/core/include/pm/resonators/string_layout.hpp
+--- a/core/include/bdsm/resonators/string_layout.hpp
++++ b/core/include/bdsm/resonators/string_layout.hpp
 @@ -857,9 +857,9 @@
        const T* const b = block(g);
        const T* wp[P];

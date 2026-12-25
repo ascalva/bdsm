@@ -8,7 +8,7 @@
 // host updates, the retune's parametric work, the NaN run, the subnormals, the row-ordered strings,
 // the shared host's runs.
 //
-// PM_T21_SCENE=<name> runs the census cases for that scene alone (localizing); PM_T21_SIZE=full adds
+// BDSM_T21_SCENE=<name> runs the census cases for that scene alone (localizing); BDSM_T21_SIZE=full adds
 // the 88-hammer proxy's full run to the facts. Each run prints its census, one line per scene and
 // length (the test log is the record).
 
@@ -28,16 +28,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/rt/denormal.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "t21/census.hpp"
 #include "t21/scenes.hpp"
 
 namespace {
 
-using pm::t21::Census;
-using pm::t21::EventKind;
-using pm::t21::Length;
+using bdsm::t21::Census;
+using bdsm::t21::EventKind;
+using bdsm::t21::Length;
 
 /// Under a sanitizer (the CI asan job: Debug, about 20 times slower) the library's cases run the
 /// TSan cuts, and of the long runs one quick run alone.
@@ -60,31 +60,31 @@ std::vector<Length> cut_and_quick() {
   return {Length::tsan, Length::quick};
 }
 
-/// The scene PM_T21_SCENE names, or every scene (an empty name).
+/// The scene BDSM_T21_SCENE names, or every scene (an empty name).
 std::string only_scene() {
-  const char* s = std::getenv("PM_T21_SCENE");
+  const char* s = std::getenv("BDSM_T21_SCENE");
   return s != nullptr ? std::string(s) : std::string();
 }
 
 template <class T>
-const pm::t21::SceneEntry<T>* entry(std::string_view name) {
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>())
+const bdsm::t21::SceneEntry<T>* entry(std::string_view name) {
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>())
     if (name == e.name) return &e;
   return nullptr;
 }
 
 std::string kind_names(std::uint32_t kinds) {
   std::string s;
-  for (int k = 0; k < pm::t21::kEventKinds; ++k)
+  for (int k = 0; k < bdsm::t21::kEventKinds; ++k)
     if ((kinds >> k) & 1U)
-      s += std::string(s.empty() ? "" : ",") + pm::t21::event_name(static_cast<EventKind>(k));
+      s += std::string(s.empty() ? "" : ",") + bdsm::t21::event_name(static_cast<EventKind>(k));
   return s.empty() ? "-" : s;
 }
 
 std::string phenomenon_names(std::uint32_t bits) {
   std::string s;
-  for (int k = 0; k < pm::t21::kPhenomena; ++k)
-    if ((bits >> k) & 1U) s += std::string(s.empty() ? "" : ",") + pm::t21::phenomenon_name(k);
+  for (int k = 0; k < bdsm::t21::kPhenomena; ++k)
+    if ((bits >> k) & 1U) s += std::string(s.empty() ? "" : ",") + bdsm::t21::phenomenon_name(k);
   return s.empty() ? "-" : s;
 }
 
@@ -96,7 +96,7 @@ void print_census(const char* tn, const char* name, Length l, const Census<T>& c
       "several %4lld resolves %4lld host_updates %4lld parametric %3lld catches %3lld restrikes %3lld (in "
       "flight "
       "%lld) nonfinite %5lld: %s\n",
-      tn, name, pm::t21::length_name(l), static_cast<long long>(c.samples),
+      tn, name, bdsm::t21::length_name(l), static_cast<long long>(c.samples),
       static_cast<long long>(c.applied.total()), static_cast<long long>(c.refused),
       static_cast<long long>(c.contact_samples), c.max_live, static_cast<long long>(c.a6_samples),
       static_cast<long long>(c.a6_several_samples), static_cast<long long>(c.resolve_samples),
@@ -109,20 +109,20 @@ void print_census(const char* tn, const char* name, Length l, const Census<T>& c
 template <class T>
 void library_builds(const char* tn) {
   std::set<std::string> names;
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>()) {
     INFO(tn << " " << e.name);
     CHECK(names.insert(e.name).second);
     std::int64_t tsan_samples = 0;
     for (const Length l : {Length::tsan, Length::quick, Length::full}) {
-      INFO(pm::t21::length_name(l));
-      const std::unique_ptr<pm::t21::Scene<T>> s = e.build(l, 1);
+      INFO(bdsm::t21::length_name(l));
+      const std::unique_ptr<bdsm::t21::Scene<T>> s = e.build(l, 1);
       REQUIRE(s != nullptr);
       CHECK(std::strcmp(s->name(), e.name) == 0);
       CHECK(s->length() == l);
       CHECK(s->samples() > 0);
       if (l == Length::tsan) tsan_samples = s->samples();
       if (l != Length::tsan) CHECK(s->samples() > tsan_samples);
-      const std::span<const pm::t21::Event> ev = s->events();
+      const std::span<const bdsm::t21::Event> ev = s->events();
       bool sorted = true;
       bool inside = true;
       for (std::size_t i = 0; i < ev.size(); ++i) {
@@ -137,13 +137,13 @@ void library_builds(const char* tn) {
 
 template <class T>
 void cut_kinds(const char* tn) {
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>()) {
     std::uint32_t kinds[3] = {};
     int i = 0;
     for (const Length l : {Length::tsan, Length::quick, Length::full}) {
-      const std::unique_ptr<pm::t21::Scene<T>> s = e.build(l, 1);
+      const std::unique_ptr<bdsm::t21::Scene<T>> s = e.build(l, 1);
       REQUIRE(s != nullptr);
-      kinds[i++] = pm::t21::count_events(s->events()).kinds();
+      kinds[i++] = bdsm::t21::count_events(s->events()).kinds();
     }
     INFO(tn << " " << e.name << ": the TSan cut's kinds " << kind_names(kinds[0]) << ", quick's "
             << kind_names(kinds[1]) << ", full's " << kind_names(kinds[2]));
@@ -152,25 +152,25 @@ void cut_kinds(const char* tn) {
   }
 }
 
-/// The TSan cut and the quick run of every scene (or PM_T21_SCENE's), serially: every event taken,
+/// The TSan cut and the quick run of every scene (or BDSM_T21_SCENE's), serially: every event taken,
 /// and the cut has every phenomenon the quick run has.
 template <class T>
 void cut_phenomena(const char* tn) {
   const std::string only = only_scene();
-  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+  for (const bdsm::t21::SceneEntry<T>& e : bdsm::t21::library<T>()) {
     if (!only.empty() && only != e.name) continue;
-    const std::unique_ptr<pm::t21::Scene<T>> cut = e.build(Length::tsan, 1);
+    const std::unique_ptr<bdsm::t21::Scene<T>> cut = e.build(Length::tsan, 1);
     REQUIRE(cut != nullptr);
-    const Census<T> a = pm::t21::run_census(*cut);
+    const Census<T> a = bdsm::t21::run_census(*cut);
     print_census(tn, e.name, Length::tsan, a);
     if (kSanitized) {  // the TSan cut alone: every event taken, no hammer thrown in flight
       CHECK(a.refused == 0);
       CHECK(a.restrikes_in_flight == 0);
       continue;
     }
-    const std::unique_ptr<pm::t21::Scene<T>> quick = e.build(Length::quick, 1);
+    const std::unique_ptr<bdsm::t21::Scene<T>> quick = e.build(Length::quick, 1);
     REQUIRE(quick != nullptr);
-    const Census<T> b = pm::t21::run_census(*quick);
+    const Census<T> b = bdsm::t21::run_census(*quick);
     print_census(tn, e.name, Length::quick, b);
     INFO(tn << " " << e.name << ": the TSan cut's phenomena " << phenomenon_names(a.phenomena())
             << ", quick's " << phenomenon_names(b.phenomena()));
@@ -186,8 +186,8 @@ void cut_phenomena(const char* tn) {
 
 /// Builds scene `name` at length l (seed 1); null if it is not in the library.
 template <class T>
-std::unique_ptr<pm::t21::Scene<T>> make(std::string_view name, Length l) {
-  const pm::t21::SceneEntry<T>* e = entry<T>(name);
+std::unique_ptr<bdsm::t21::Scene<T>> make(std::string_view name, Length l) {
+  const bdsm::t21::SceneEntry<T>* e = entry<T>(name);
   return e != nullptr ? e->build(l, 1) : nullptr;
 }
 
@@ -215,21 +215,21 @@ TEST_CASE("T21 library: each TSan cut has every phenomenon of its quick run, eve
 
 TEST_CASE("T21 library: EventCounts counts a schedule's events by kind over a range of samples",
           "[t21][library]") {
-  const pm::t21::Event ev[] = {{0, EventKind::strike, 0, 0, 1.0},
-                               {5, EventKind::damper, 0, 0, 0.5},
-                               {5, EventKind::strike, 1, 0, 1.0},
-                               {9, EventKind::retune, 2, 0, 1.01},
-                               {12, EventKind::pedal, 0, 0, 0.0}};
-  const pm::t21::EventCounts all = pm::t21::count_events(ev);
+  const bdsm::t21::Event ev[] = {{0, EventKind::strike, 0, 0, 1.0},
+                                 {5, EventKind::damper, 0, 0, 0.5},
+                                 {5, EventKind::strike, 1, 0, 1.0},
+                                 {9, EventKind::retune, 2, 0, 1.01},
+                                 {12, EventKind::pedal, 0, 0, 0.0}};
+  const bdsm::t21::EventCounts all = bdsm::t21::count_events(ev);
   CHECK(all.total() == 5);
   CHECK(all.of(EventKind::strike) == 2);
-  CHECK(all.kinds() == (pm::t21::kind_bit(EventKind::strike) | pm::t21::kind_bit(EventKind::damper) |
-                        pm::t21::kind_bit(EventKind::retune) | pm::t21::kind_bit(EventKind::pedal)));
-  const pm::t21::EventCounts mid = pm::t21::count_events(ev, 5, 12);  // [5, 12)
+  CHECK(all.kinds() == (bdsm::t21::kind_bit(EventKind::strike) | bdsm::t21::kind_bit(EventKind::damper) |
+                        bdsm::t21::kind_bit(EventKind::retune) | bdsm::t21::kind_bit(EventKind::pedal)));
+  const bdsm::t21::EventCounts mid = bdsm::t21::count_events(ev, 5, 12);  // [5, 12)
   CHECK(mid.total() == 3);
   CHECK(mid.of(EventKind::pedal) == 0);
   CHECK(mid.of(EventKind::strike) == 1);
-  CHECK(pm::t21::count_events(ev, 13, 20).total() == 0);
+  CHECK(bdsm::t21::count_events(ev, 13, 20).total() == 0);
 }
 
 TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows at every ramp tick",
@@ -239,8 +239,8 @@ TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows a
   for (const Length l : cut_and_quick()) {
     const auto s = make<double>("typical_pedal", l);
     REQUIRE(s != nullptr);
-    const pm::Cluster<double>& c = *s->parts().clusters.front();
-    const std::span<const pm::t21::Event> ev = s->events();
+    const bdsm::Cluster<double>& c = *s->parts().clusters.front();
+    const std::span<const bdsm::t21::Event> ev = s->events();
     std::size_t next = 0;
     int updates = 0;
     for (std::int64_t k = 0; k < s->samples(); ++k) {
@@ -249,11 +249,11 @@ TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows a
         REQUIRE(s->apply(ev[next]));
         pedal = pedal || ev[next].kind == EventKind::pedal;
       }
-      if (pedal) REQUIRE(k % pm::kControlPeriod == 0);
+      if (pedal) REQUIRE(k % bdsm::kControlPeriod == 0);
       s->step(true);
       if (pedal) {
-        const pm::HostUpdateReport& r = c.last_host_update();
-        INFO(pm::t21::length_name(l) << " sample " << k);
+        const bdsm::HostUpdateReport& r = c.last_host_update();
+        INFO(bdsm::t21::length_name(l) << " sample " << k);
         CHECK(r.sample == k);
         CHECK(r.strings == 312);
         CHECK(r.rows == 26);
@@ -261,7 +261,7 @@ TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows a
         ++updates;
       }
     }
-    CHECK(updates == static_cast<int>(pm::t21::count_events(ev).of(EventKind::pedal)));
+    CHECK(updates == static_cast<int>(bdsm::t21::count_events(ev).of(EventKind::pedal)));
     CHECK(updates == (l == Length::tsan ? 8 : 40));
   }
 }
@@ -273,13 +273,13 @@ TEST_CASE("T21 library: proxy_8_pedal's release commits its host updates while t
   for (const Length l : cut_and_quick()) {
     const auto s = make<double>("proxy_8_pedal", l);
     REQUIRE(s != nullptr);
-    const pm::Cluster<double>& c = *s->parts().clusters.front();
+    const bdsm::Cluster<double>& c = *s->parts().clusters.front();
     const auto live = [&c] {
       int n = 0;
       for (int k = 0; k < c.contacts(); ++k) n += c.contact_state(k).force > 0.0 ? 1 : 0;
       return n;
     };
-    const std::span<const pm::t21::Event> ev = s->events();
+    const std::span<const bdsm::t21::Event> ev = s->events();
     std::size_t next = 0;
     int updates = 0, among_contacts = 0;
     for (std::int64_t k = 0; k < s->samples(); ++k) {
@@ -289,18 +289,18 @@ TEST_CASE("T21 library: proxy_8_pedal's release commits its host updates while t
         REQUIRE(s->apply(ev[next]));
         pedal = pedal || ev[next].kind == EventKind::pedal;
       }
-      if (pedal) REQUIRE(k % pm::kControlPeriod == 0);
+      if (pedal) REQUIRE(k % bdsm::kControlPeriod == 0);
       s->step(true);
       if (!pedal) continue;
-      const pm::HostUpdateReport& r = c.last_host_update();
-      INFO(pm::t21::length_name(l) << " sample " << k);
+      const bdsm::HostUpdateReport& r = c.last_host_update();
+      INFO(bdsm::t21::length_name(l) << " sample " << k);
       CHECK(r.sample == k);
       CHECK(r.strings == 312);
       CHECK(r.rows == 30);
       ++updates;
       among_contacts += before > 0 && live() > 0 ? 1 : 0;
     }
-    CHECK(updates == static_cast<int>(pm::t21::count_events(ev).of(EventKind::pedal)));
+    CHECK(updates == static_cast<int>(bdsm::t21::count_events(ev).of(EventKind::pedal)));
     CHECK(updates == (l == Length::tsan ? 14 : 40));  // the last ramp's last tick is the quick run's end
     CHECK(among_contacts >= 4);
   }
@@ -312,18 +312,18 @@ TEST_CASE("T21 library: typical_nonfinite is NaN from its non-finite effort on, 
     const auto s = make<double>("typical_nonfinite", l);
     REQUIRE(s != nullptr);
     std::int64_t nan_at = -1;
-    for (const pm::t21::Event& e : s->events())
+    for (const bdsm::t21::Event& e : s->events())
       if (!std::isfinite(e.value)) {
         CHECK(nan_at < 0);
         nan_at = e.sample;
       }
     REQUIRE(nan_at == s->samples() * 3 / 4);
-    const Census<double> c = pm::t21::run_census(*s);
+    const Census<double> c = bdsm::t21::run_census(*s);
     CHECK(c.nonfinite_samples == s->samples() - nan_at);
     // typical_efforts is the same run with every effort finite
     const auto f = make<double>("typical_efforts", l);
     REQUIRE(f != nullptr);
-    CHECK(pm::t21::run_census(*f).nonfinite_samples == 0);
+    CHECK(bdsm::t21::run_census(*f).nonfinite_samples == 0);
   }
 }
 
@@ -346,14 +346,14 @@ TEST_CASE("T21 library: the split scenes' boards are split, large_bank's partiti
                         Want{"large_bank", 5, 8, 8, 3433}, Want{"shared_keys_ranges", 1, 3, 5, 81},
                         Want{"typical", 1, 0, 0, 300}}) {
     INFO(w.scene << ", seed " << w.seed);
-    const pm::t21::SceneEntry<double>* e = entry<double>(w.scene);
+    const bdsm::t21::SceneEntry<double>* e = entry<double>(w.scene);
     REQUIRE(e != nullptr);
     const auto s = e->build(Length::tsan, w.seed);
     REQUIRE(s != nullptr);
-    const pm::ClusterPlan& p = s->stepped_cluster()->job_plan();
+    const bdsm::ClusterPlan& p = s->stepped_cluster()->job_plan();
     CHECK(p.mode_ranges() == w.modes);
     CHECK(p.port_ranges() == w.ports);
-    CHECK(p.bank(0).role == (w.modes > 0 ? pm::BankRole::split : pm::BankRole::whole));
+    CHECK(p.bank(0).role == (w.modes > 0 ? bdsm::BankRole::split : bdsm::BankRole::whole));
     if (w.modes > 0) CHECK(p.mode_range(w.modes - 1).end == w.board);
     if (w.ports > 0) CHECK(p.port_range(w.ports - 1).end == 32);
   }
@@ -364,7 +364,7 @@ TEST_CASE("T21 library: the strings-form scenes' strings are units or split, on 
   // As the split boards': the forms are asked where the tree has them, so on this tree the plan must hold
   // every one, on the path its scene is for (runs or per bank, the bank's columns, its ports), or Leg A would
   // show nothing of it.
-  using R = pm::StringRole;
+  using R = bdsm::StringRole;
   struct Want {
     const char* scene;
     R role;
@@ -387,15 +387,15 @@ TEST_CASE("T21 library: the strings-form scenes' strings are units or split, on 
     INFO(w.scene);
     const auto s = make<double>(w.scene, Length::tsan);
     REQUIRE(s != nullptr);
-    const pm::Cluster<double>& c = *s->stepped_cluster();
-    const pm::ClusterPlan& p = c.job_plan();
+    const bdsm::Cluster<double>& c = *s->stepped_cluster();
+    const bdsm::ClusterPlan& p = c.job_plan();
     const auto& strings = s->parts().strings;
     REQUIRE(static_cast<int>(strings.size()) == w.strings);
     CHECK((w.runs == 0 ? c.string_runs() == 0 : c.string_runs() > 0));
     int mode_ranges = 0;  // what each string's blocks and ports allow of the ranges asked for
     int port_ranges = 0;
     for (std::size_t i = 0; i < strings.size(); ++i) {
-      const pm::ModalBank<double>& b = strings[i]->bank();
+      const bdsm::ModalBank<double>& b = strings[i]->bank();
       INFO("string " << i << ", " << b.modes() << " modes");
       CHECK(p.string(static_cast<int>(i)).role == w.role);
       CHECK(b.ports() >= w.least_ports);
@@ -403,14 +403,14 @@ TEST_CASE("T21 library: the strings-form scenes' strings are units or split, on 
       CHECK((strings[i]->layout() == nullptr) == w.contiguous);
       if (w.role != R::split) continue;
       // The cuts fall between the kernels' blocks; on the generic path (five ports and more), anywhere.
-      const int block = b.ports() > 4 ? 1 : static_cast<int>(pm::ModalBank<double>::block_modes(b.ports()));
+      const int block = b.ports() > 4 ? 1 : static_cast<int>(bdsm::ModalBank<double>::block_modes(b.ports()));
       mode_ranges += std::min(w.ranges_each[0], (b.modes() + block - 1) / block);
       port_ranges += std::min(w.ranges_each[1], b.ports());
     }
     CHECK(p.string_units() == (w.role == R::unit ? w.strings : 0));
     CHECK(p.string_mode_ranges() == mode_ranges);
     CHECK(p.string_port_ranges() == port_ranges);
-    CHECK((p.table_units(pm::JobTable::folds) > 0) == (w.role != R::row));
+    CHECK((p.table_units(bdsm::JobTable::folds) > 0) == (w.role != R::row));
     CHECK((p.mode_ranges() > 0) == (std::string_view(w.scene) == "typical_split_banks"));  // the board's
   }
   // The chord: four keys' strings are units, two sub-stepped keys' are their groups', and its rows are of
@@ -418,14 +418,14 @@ TEST_CASE("T21 library: the strings-form scenes' strings are units or split, on 
   // form.
   const auto s = make<double>("chord_units", Length::tsan);
   REQUIRE(s != nullptr);
-  const pm::ClusterPlan& p = s->parts().chords.front()->cluster().job_plan();
+  const bdsm::ClusterPlan& p = s->parts().chords.front()->cluster().job_plan();
   CHECK(p.groups() == 2);
   CHECK(p.string_units() == 16);
   int kinds[3] = {0, 0, 0};  // rows of units alone, of both, of sub-stepped strings alone
   for (int u = 0; u < p.units(); ++u) {
     int units = 0;
     int substepped = 0;
-    for (const pm::PlanPiece& pc : p.pieces(u))
+    for (const bdsm::PlanPiece& pc : p.pieces(u))
       for (int i = pc.first; i < pc.first + pc.count; ++i) {
         units += p.string(i).role == R::unit ? 1 : 0;
         substepped += p.string(i).role == R::substep ? 1 : 0;
@@ -448,11 +448,11 @@ TEST_CASE("T21 library: subnormal_split's constructed strings show the padding's
   const auto check = []<class T>(T) {
     const auto s = make<T>("subnormal_split", Length::tsan);
     REQUIRE(s != nullptr);
-    const pm::DenormalGuard ftz;
+    const bdsm::DenormalGuard ftz;
     s->step(false);
     const auto& strings = s->parts().strings;
     for (int i = 0; i < 2; ++i) {
-      const pm::ModalBank<T>& b = strings[strings.size() - 2 + static_cast<std::size_t>(i)]->bank();
+      const bdsm::ModalBank<T>& b = strings[strings.size() - 2 + static_cast<std::size_t>(i)]->bank();
       INFO("string of " << b.modes() << " modes");
       CHECK(b.modes() == 24 - i);
       for (int a = 0; a < b.ports(); ++a) {
@@ -479,8 +479,8 @@ TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered 
     const auto b = make<double>(pr.rows, Length::tsan);
     REQUIRE(a != nullptr);
     REQUIRE(b != nullptr);
-    const pm::Cluster<double>& ca = *a->parts().clusters.front();
-    const pm::Cluster<double>& cb = *b->parts().clusters.front();
+    const bdsm::Cluster<double>& ca = *a->parts().clusters.front();
+    const bdsm::Cluster<double>& cb = *b->parts().clusters.front();
     REQUIRE(a->parts().strings.size() == b->parts().strings.size());
     using Key = std::pair<int, std::pair<int, double>>;  // (row, (modes, Z))
     std::vector<Key> ka;
@@ -512,7 +512,7 @@ TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered 
   for (const char* name : {"typical_rows_ranges", "proxy_8_pedal"}) {
     const auto s = make<double>(name, Length::tsan);
     REQUIRE(s != nullptr);
-    const pm::Cluster<double>& c = *s->parts().clusters.front();
+    const bdsm::Cluster<double>& c = *s->parts().clusters.front();
     const int strings = static_cast<int>(s->parts().strings.size());
     int back = 0;
     for (int i = 1; i < strings; ++i) back += c.string_host_row(i) < c.string_host_row(i - 1) ? 1 : 0;
@@ -542,18 +542,18 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
                         {"proxy_8_efforts", Length::quick, 315}, {"proxy_88_chord", Length::quick, 316},
                         {"proxy_8", Length::full, 1700},         {"proxy_8_detuned", Length::full, 1785},
                         {"proxy_88_chord", Length::full, 1785}};
-  const char* size = std::getenv("PM_T21_SIZE");
+  const char* size = std::getenv("BDSM_T21_SIZE");
   const bool all = size != nullptr && std::string_view(size) == "full";
   for (const Fact& f : facts) {
-    // The full runs: the 8-key ones, the 88-hammer one (11 s) with PM_T21_SIZE=full. Under a
+    // The full runs: the 8-key ones, the 88-hammer one (11 s) with BDSM_T21_SIZE=full. Under a
     // sanitizer one quick run alone.
     if (kSanitized && (f.length == Length::full || std::strcmp(f.scene, "proxy_8_detuned") != 0)) continue;
     if (f.length == Length::full && !all && std::strcmp(f.scene, "proxy_88_chord") == 0) continue;
     const auto s = make<double>(f.scene, f.length);
     REQUIRE(s != nullptr);
-    const Census<double> c = pm::t21::run_census(*s);
+    const Census<double> c = bdsm::t21::run_census(*s);
     print_census("double", f.scene, f.length, c);
-    INFO(f.scene << " " << pm::t21::length_name(f.length));
+    INFO(f.scene << " " << bdsm::t21::length_name(f.length));
     CHECK(c.contact_samples == f.contact_samples);
     CHECK(c.max_live == 23);
     CHECK(c.restrikes_in_flight == 0);
@@ -564,15 +564,15 @@ TEST_CASE("T21 library: shared_keys runs several damped sub-stepped groups in on
   for (const Length l : cut_and_quick()) {
     const auto s = make<double>("shared_keys", l);
     REQUIRE(s != nullptr);
-    const pm::Cluster<double>& host = *s->parts().clusters.front();
+    const bdsm::Cluster<double>& host = *s->parts().clusters.front();
     REQUIRE(host.substep_groups() == 4);
     for (int g = 0; g < 4; ++g) {
       CHECK(host.substep_group(g).substeps() >= 2);
       for (int i = 0; i < host.substep_group(g).strings(); ++i)
         CHECK(host.substep_group(g).string(i).dport >= 0);
     }
-    const Census<double> c = pm::t21::run_census(*s);
-    INFO(pm::t21::length_name(l));
+    const Census<double> c = bdsm::t21::run_census(*s);
+    INFO(bdsm::t21::length_name(l));
     CHECK(c.a6_several_samples > 0);
     CHECK(c.catches == (l == Length::tsan ? 4 : 8));  // the first throws (and in quick the restrikes')
     CHECK(c.restrikes == 4);
@@ -587,8 +587,8 @@ TEST_CASE("T21 library: retune's host updates book parametric work, and the bala
   // here: the update books nonzero parametric work, and E(k+1) - E(k) = ext - dissipated + W_p.
   const auto s = make<double>("retune", Length::quick);
   REQUIRE(s != nullptr);
-  const pm::Cluster<double>& c = *s->parts().clusters.front();
-  const std::span<const pm::t21::Event> ev = s->events();
+  const bdsm::Cluster<double>& c = *s->parts().clusters.front();
+  const std::span<const bdsm::t21::Event> ev = s->events();
   std::size_t next = 0;
   int booked = 0;
   int staged = 0;
@@ -602,14 +602,14 @@ TEST_CASE("T21 library: retune's host updates book parametric work, and the bala
     const double e0 = c.energy();
     s->step(true);
     const double e1 = c.energy();
-    const pm::ClusterAudit& au = c.last_audit();
+    const bdsm::ClusterAudit& au = c.last_audit();
     const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
     const double den =
         std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
     prev_gross = au.gross_work;
     worst = std::max(worst, std::fabs(err) / den);
     if (au.parametric_work != 0.0) {
-      CHECK((k + 1) % pm::kControlPeriod == 0);
+      CHECK((k + 1) % bdsm::kControlPeriod == 0);
       ++booked;
     }
   }
@@ -625,15 +625,15 @@ namespace {
 
 /// Subnormal values among the positions and velocities of the scene's banks and strings.
 template <class T>
-std::int64_t subnormals(const pm::t21::Parts<T>& p) {
+std::int64_t subnormals(const bdsm::t21::Parts<T>& p) {
   std::int64_t n = 0;
-  const auto bank = [&n](const pm::ModalBank<T>& b) {
+  const auto bank = [&n](const bdsm::ModalBank<T>& b) {
     for (int m = 0; m < b.modes(); ++m)
       for (const T x : {static_cast<T>(b.position(m)), static_cast<T>(b.velocity(m))})
         n += std::fpclassify(x) == FP_SUBNORMAL ? 1 : 0;
   };
-  for (const pm::ModalBank<T>* b : p.banks) bank(*b);
-  for (const pm::CBString<T>* s : p.strings) bank(s->bank());
+  for (const bdsm::ModalBank<T>* b : p.banks) bank(*b);
+  for (const bdsm::CBString<T>* s : p.strings) bank(s->bank());
   return n;
 }
 
@@ -642,11 +642,11 @@ void subnormal_scene(const char* tn) {
   for (const bool ftz : {false, true}) {
     const auto s = make<T>("subnormal", Length::quick);
     REQUIRE(s != nullptr);
-    std::unique_ptr<pm::DenormalGuard> guard;
-    if (ftz) guard = std::make_unique<pm::DenormalGuard>();
+    std::unique_ptr<bdsm::DenormalGuard> guard;
+    if (ftz) guard = std::make_unique<bdsm::DenormalGuard>();
     std::int64_t seen = 0;
     std::int64_t samples_with = 0;
-    const std::span<const pm::t21::Event> ev = s->events();
+    const std::span<const bdsm::t21::Event> ev = s->events();
     std::size_t next = 0;
     for (std::int64_t k = 0; k < s->samples(); ++k) {
       for (; next < ev.size() && ev[next].sample == k; ++next) REQUIRE(s->apply(ev[next]));

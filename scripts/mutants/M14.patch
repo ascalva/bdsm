@@ -1,5 +1,5 @@
---- a/core/include/pm/rt/job.hpp
-+++ b/core/include/pm/rt/job.hpp
+--- a/core/include/bdsm/rt/job.hpp
++++ b/core/include/bdsm/rt/job.hpp
 @@ -1189,7 +1189,8 @@
      // 3. Every sub-block unit counted, the workers' included: this job's sum from run()'s baseline,
      //    compared modulo 2^32. (The mutant M9 waits for none: the serial twin's bits and

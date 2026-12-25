@@ -18,30 +18,30 @@
 #     index) shows as a difference between the halves instead of between two parts.
 #   - Within a part the configurations run in interleaved rounds, the threaded runner's in an order drawn anew
 #     each time, the pairs' two builds taking turns at being first; what is compared, a build against another,
-#     the job path against the serial step, stands in the same rounds. (The suite is pm_bench as the baseline
+#     the job path against the serial step, stands in the same rounds. (The suite is bdsm_bench as the baseline
 #     takes it: each entry's repetitions stand together.)
 #   - A run or a program that fails is counted and named, and what is left goes on; none runs for more than
 #     LIMIT_S. The session ends with status 1 if anything failed.
 #   - The threaded runner makes a new pool and a new audio thread for every run, and records the cores they ran
-#     on (bench/pm_threads/main.cpp).
+#     on (bench/bdsm_threads/main.cpp).
 #
 # The parts of a half:
-#   suite      every entry of pm_bench, 5 repetitions: bench/baseline.json's numbers
+#   suite      every entry of bdsm_bench, 5 repetitions: bench/baseline.json's numbers
 #   pairs      two commits against their parents, builds taking turns: what P3.3 left to measure
-#   scaling    pm_threads: a sample at P = 1-8 beside the serial step; the workers in the pool's workgroup, in the
+#   scaling    bdsm_threads: a sample at P = 1-8 beside the serial step; the workers in the pool's workgroup, in the
 #              caller's and in none
-#   worst      pm_threads: blocks of 128 samples, 1,500 a run, at P = 1, 4 and 8
-#   joins      pm_threads: the joins of a sample, the wake, the last worker
-#   phases     pm_threads: the units' work and the driver's waits by phase
-#   costs      pm_threads: the plan's estimates against the units' times
-#   float      pm_threads: scaling in float, for ADR-0003 3.6's table
-# and, once, last, what PM_NIGHT_LAST names: a command, run from the repository's root (P3's night:
-# PM_NIGHT_LAST="scripts/measure_pools.sh claims", P6.7's), given a directory for its files as its last argument,
-# and PM_NIGHT_DRY=1 in its environment in a dry session, whose length it then says itself. It must not wait for
+#   worst      bdsm_threads: blocks of 128 samples, 1,500 a run, at P = 1, 4 and 8
+#   joins      bdsm_threads: the joins of a sample, the wake, the last worker
+#   phases     bdsm_threads: the units' work and the driver's waits by phase
+#   costs      bdsm_threads: the plan's estimates against the units' times
+#   float      bdsm_threads: scaling in float, for ADR-0003 3.6's table
+# and, once, last, what BDSM_NIGHT_LAST names: a command, run from the repository's root (P3's night:
+# BDSM_NIGHT_LAST="scripts/measure_pools.sh claims", P6.7's), given a directory for its files as its last argument,
+# and BDSM_NIGHT_DRY=1 in its environment in a dry session, whose length it then says itself. It must not wait for
 # the lock that this script is run under.
 #
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 and _BENCHMARK (sources already here, for builds without a
-# network); PM_NIGHT_LAST (above).
+# network); BDSM_NIGHT_LAST (above).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIMIT_S=5400 # a program's: three times what the longest part takes
@@ -77,18 +77,18 @@ build() {
   head="$(git -C "$ROOT" rev-parse --short HEAD)"
   # shellcheck disable=SC2086 # the pairs are lists
   for at in HEAD $PAIR_1 $PAIR_2; do
-    local name="$at" targets=(pm_bench)
-    [ "$at" = HEAD ] && name="head" && targets=(pm_bench pm_threads)
-    [ -x "$DIR/bin/pm_bench.$name" ] && [ "$at" != HEAD ] && continue
+    local name="$at" targets=(bdsm_bench)
+    [ "$at" = HEAD ] && name="head" && targets=(bdsm_bench bdsm_threads)
+    [ -x "$DIR/bin/bdsm_bench.$name" ] && [ "$at" != HEAD ] && continue
     echo "building $name"
     git -C "$ROOT" worktree remove --force "$DIR/tree/$name" 2> /dev/null # a build that was stopped left it
     git -C "$ROOT" worktree add -q --detach "$DIR/tree/$name" "$at" || return 1
     # An empty array is an unbound variable to macOS's bash 3.2, hence the +.
-    (cd "$DIR/tree/$name" && cmake --preset release -B build/night -DPM_BUILD_TESTS=OFF ${cfg[@]+"${cfg[@]}"} &&
+    (cd "$DIR/tree/$name" && cmake --preset release -B build/night -DBDSM_BUILD_TESTS=OFF ${cfg[@]+"${cfg[@]}"} &&
       cmake --build build/night --target "${targets[@]}" -j 8) > "$DIR/build-$name.log" 2>&1 ||
       { echo "$name does not build: $DIR/build-$name.log"; return 1; }
-    cp "$DIR/tree/$name/build/night/bench/pm_bench" "$DIR/bin/pm_bench.$name" || return 1
-    if [ "$at" = HEAD ]; then cp "$DIR/tree/$name/build/night/bench/pm_threads" "$DIR/bin/pm_threads" || return 1; fi
+    cp "$DIR/tree/$name/build/night/bench/bdsm_bench" "$DIR/bin/bdsm_bench.$name" || return 1
+    if [ "$at" = HEAD ]; then cp "$DIR/tree/$name/build/night/bench/bdsm_threads" "$DIR/bin/bdsm_threads" || return 1; fi
     git -C "$ROOT" worktree remove --force "$DIR/tree/$name"
   done
   echo "$head" > "$DIR/bin/head.txt"
@@ -121,12 +121,12 @@ part() {
 # perl sets outlives its exec.
 limited() { perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!"' "$LIMIT_S" "$@"; }
 suite() {
-  limited "$DIR/bin/pm_bench.head" --benchmark_min_time="$1" --benchmark_repetitions="$2" --benchmark_out="$3" \
+  limited "$DIR/bin/bdsm_bench.head" --benchmark_min_time="$1" --benchmark_repetitions="$2" --benchmark_out="$3" \
     --benchmark_out_format=json
 }
 # pair_run COMMIT FILTER FILE: that commit's entries, once.
 pair_run() {
-  limited "$DIR/bin/pm_bench.$1" --benchmark_filter="$2" --benchmark_min_time=0.3s --benchmark_out="$3" \
+  limited "$DIR/bin/bdsm_bench.$1" --benchmark_filter="$2" --benchmark_min_time=0.3s --benchmark_out="$3" \
     --benchmark_out_format=json
 }
 # pairs ROUNDS STEM: both pairs in every round, a commit and its parent one after the other, first one, then the
@@ -146,7 +146,7 @@ pairs() {
 }
 # turned R A B: A B in the odd rounds, B A in the even ones.
 turned() { if (($1 % 2)); then echo "$2 $3"; else echo "$3 $2"; fi; }
-threads() { local name="$1"; shift; limited "$DIR/bin/pm_threads" "$@" --json "$OUT/$name.jsonl"; }
+threads() { local name="$1"; shift; limited "$DIR/bin/bdsm_threads" "$@" --json "$OUT/$name.jsonl"; }
 
 # half K: every part once; the rounds are full, or one short one each (dry), whose times become ESTIMATE.
 half() {
@@ -188,7 +188,7 @@ session() {
   fi
   local f
   # shellcheck disable=SC2086 # the pairs are lists
-  for f in pm_threads $(printf 'pm_bench.%s ' head $PAIR_1 $PAIR_2); do
+  for f in bdsm_threads $(printf 'bdsm_bench.%s ' head $PAIR_1 $PAIR_2); do
     [ -x "$DIR/bin/$f" ] || { echo "no $DIR/bin/$f: run '$0 build $DIR' first"; return 1; }
   done
   on_mains || { echo "on battery: the session needs mains power"; return 3; }
@@ -204,17 +204,17 @@ session() {
   half 1
   total=$((2 * ESTIMATE))
   [ $DRY = 1 ] || half 2
-  if [ -n "${PM_NIGHT_LAST:-}" ]; then
+  if [ -n "${BDSM_NIGHT_LAST:-}" ]; then
     mkdir -p "$OUT/last"
-    [ $DRY = 1 ] && export PM_NIGHT_DRY=1
+    [ $DRY = 1 ] && export BDSM_NIGHT_DRY=1
     cd "$ROOT" || return 1
     # shellcheck disable=SC2086 # a command with its arguments
-    part last ${PM_NIGHT_LAST} "$OUT/last"
+    part last ${BDSM_NIGHT_LAST} "$OUT/last"
   fi
   state end
   say "done in $(($(date +%s) - start)) s; failed: ${FAILED[*]:-none}"
   if [ $DRY = 1 ]; then
-    say "the session would take about $((total / 60)) minutes${PM_NIGHT_LAST:+, and the last command as long as last.txt says}"
+    say "the session would take about $((total / 60)) minutes${BDSM_NIGHT_LAST:+, and the last command as long as last.txt says}"
   fi
   [ ${#FAILED[@]} -eq 0 ]
 }

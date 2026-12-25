@@ -15,22 +15,22 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/high_band_tail.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/synthetic_board.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/contact.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/high_band_tail.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/synthetic_board.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/contact.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "t21/builders.hpp"
 
@@ -47,10 +47,10 @@ benchmark::Counter core_share(const benchmark::State& state, double samples_per_
 }
 
 template <class T>
-void setup_bank(pm::ModalBank<T>& bank, int modes, int ports) {
+void setup_bank(bdsm::ModalBank<T>& bank, int modes, int ports) {
   for (int n = 0; n < modes; ++n) {
-    pm::ModeCoeffs c;
-    (void)pm::design_resonant_mode(40.0 + 15.0 * n, 1.0 + 0.01 * n, 0.01, kFs, c);
+    bdsm::ModeCoeffs c;
+    (void)bdsm::design_resonant_mode(40.0 + 15.0 * n, 1.0 + 0.01 * n, 0.01, kFs, c);
     bank.set_mode(n, c);
     for (int p = 0; p < ports; ++p) bank.set_weight(p, n, std::sin((n + 1) * kPi * (0.125 + 0.3 * p)));
   }
@@ -60,14 +60,14 @@ void setup_bank(pm::ModalBank<T>& bank, int modes, int ports) {
 
 template <class T>
 void BM_ModalBank(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const int modes = static_cast<int>(state.range(0));
   const int ports = static_cast<int>(state.range(1));
-  pm::HeapArena arena(pm::ModalBank<T>::required_bytes(modes, ports));
-  pm::ModalBank<T> bank;
+  bdsm::HeapArena arena(bdsm::ModalBank<T>::required_bytes(modes, ports));
+  bdsm::ModalBank<T> bank;
   (void)bank.init(arena, modes, ports, kFs);
   setup_bank(bank, modes, ports);
-  double e[pm::ModalBank<T>::kMaxPorts] = {};
+  double e[bdsm::ModalBank<T>::kMaxPorts] = {};
   for (auto _ : state) {
     bank.free_pass(nullptr);
     e[0] = 1e-6;
@@ -78,7 +78,7 @@ void BM_ModalBank(benchmark::State& state) {
   state.counters["modes_per_sample_48k"] = benchmark::Counter(
       static_cast<double>(state.iterations()) * modes / 48000.0, benchmark::Counter::kIsRate);
 }
-BENCHMARK(BM_ModalBank<pm::sample_t>)
+BENCHMARK(BM_ModalBank<bdsm::sample_t>)
     ->Args({16, 2})
     ->Args({48, 2})
     ->Args({96, 1})
@@ -104,11 +104,11 @@ BENCHMARK(BM_ModalBank<pm::sample_t>)
 // 32-row segment system costs (a 32-port host and a 32 x 32 elimination).
 template <class T>
 struct PianoScale {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::ModalBank<T> board;
-  pm::StringLayout<T> layout;
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
-  pm::Cluster<T> cluster;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::ModalBank<T> board;
+  bdsm::StringLayout<T> layout;
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;
+  bdsm::Cluster<T> cluster;
 
   PianoScale(int n_strings, int segments, int board_modes, int modes_per_string, bool use_layout,
              bool two_axis = false) {
@@ -116,26 +116,26 @@ struct PianoScale {
     std::vector<int> mode_counts;
     for (int i = 0; i < n_strings; ++i)
       mode_counts.push_back(
-          std::min(modes_per_string, pm::string_mode_count(physics(i, modes_per_string), kFs)));
-    std::size_t bytes = pm::ModalBank<T>::required_bytes(board_modes, rows);
-    typename pm::Cluster<T>::Capacity cap{.banks = 1,
-                                          .strings = 2 * n_strings,
-                                          .ports = 1,
-                                          .junctions = 0,
-                                          .contacts = 0,
-                                          .terms = 1,
-                                          .host_ports = rows};
-    bytes += pm::Cluster<T>::required_bytes(cap);
-    typename pm::StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
+          std::min(modes_per_string, bdsm::string_mode_count(physics(i, modes_per_string), kFs)));
+    std::size_t bytes = bdsm::ModalBank<T>::required_bytes(board_modes, rows);
+    typename bdsm::Cluster<T>::Capacity cap{.banks = 1,
+                                            .strings = 2 * n_strings,
+                                            .ports = 1,
+                                            .junctions = 0,
+                                            .contacts = 0,
+                                            .terms = 1,
+                                            .host_ports = rows};
+    bytes += bdsm::Cluster<T>::required_bytes(cap);
+    typename bdsm::StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
     for (const int m : mode_counts) lcap.modes += 2 * m;
-    bytes += use_layout ? pm::StringLayout<T>::required_bytes(lcap)
+    bytes += use_layout ? bdsm::StringLayout<T>::required_bytes(lcap)
                         : static_cast<std::size_t>(2 * n_strings) *
-                              pm::CBString<T>::required_bytes(modes_per_string, 1);
-    arena = std::make_unique<pm::HeapArena>(bytes + 4096);
+                              bdsm::CBString<T>::required_bytes(modes_per_string, 1);
+    arena = std::make_unique<bdsm::HeapArena>(bytes + 4096);
     (void)board.init(*arena, board_modes, rows, kFs);
     for (int n = 0; n < board_modes; ++n) {
-      pm::ModeCoeffs c;
-      (void)pm::design_resonant_mode(50.0 + 5.0 * n, 20.0, 2.0, kFs, c);
+      bdsm::ModeCoeffs c;
+      (void)bdsm::design_resonant_mode(50.0 + 5.0 * n, 20.0, 2.0, kFs, c);
       board.set_mode(n, c);
       for (int s = 0; s < segments; ++s) board.set_weight(s, n, std::sin((n + 1) * 0.37 * (s + 1)));
       for (int s = segments; s < rows; ++s)  // horizontal rows: placeholder admittances
@@ -146,13 +146,13 @@ struct PianoScale {
     (void)cluster.init(*arena, cap, kFs);
     const int b = cluster.add_bank(&board);
     for (int i = 0; i < n_strings; ++i) {
-      const pm::StringPhysics sp = physics(i, modes_per_string);
+      const bdsm::StringPhysics sp = physics(i, modes_per_string);
       for (int pol = 0; pol < 2; ++pol) {
-        auto s = std::make_unique<pm::CBString<T>>();
+        auto s = std::make_unique<bdsm::CBString<T>>();
         const int m = mode_counts[static_cast<std::size_t>(i)];
         (void)(use_layout ? s->init(layout, m, 1, kFs) : s->init(*arena, m, 1, kFs));
         const double pos[1] = {0.125};
-        (void)pm::configure_cb_string(*s, sp, pos);
+        (void)bdsm::configure_cb_string(*s, sp, pos);
         if (pol == 0 || !two_axis)
           cluster.add_string(s.get(), b, i % segments, pol == 0 ? 1.0 : std::sqrt(0.1));
         else
@@ -164,14 +164,14 @@ struct PianoScale {
     for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
   }
 
-  static pm::StringPhysics physics(int i, int modes_per_string) {
-    return pm::t21::scale_physics(i, modes_per_string);
+  static bdsm::StringPhysics physics(int i, int modes_per_string) {
+    return bdsm::t21::scale_physics(i, modes_per_string);
   }
 };
 
 template <class T, bool Layout, bool TwoAxis = false>
 void piano_scale(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   PianoScale<T> ps(static_cast<int>(state.range(0)), 16, 300, static_cast<int>(state.range(1)), Layout,
                    TwoAxis);
   if (!ps.cluster.prepared() || ps.cluster.string_runs() != (Layout ? 1 : 0)) {
@@ -202,18 +202,18 @@ template <class T>
 void BM_PianoScaleTwoAxisProxy(benchmark::State& state) {
   piano_scale<T, true, true>(state);
 }
-BENCHMARK(BM_PianoScaleCluster<pm::sample_t>)
+BENCHMARK(BM_PianoScaleCluster<bdsm::sample_t>)
     ->Args({230, 48})
     ->Args({230, 96})
     ->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_PianoScaleClusterPerBank<pm::sample_t>)->Args({230, 48})->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_PianoScaleTwoAxisProxy<pm::sample_t>)
+BENCHMARK(BM_PianoScaleClusterPerBank<bdsm::sample_t>)->Args({230, 48})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoScaleTwoAxisProxy<bdsm::sample_t>)
     ->Args({230, 48})
     ->Args({230, 96})
     ->Unit(benchmark::kMicrosecond);
 
 // The two-axis bridge itself at piano scale (ADR-0002 4.5, step A1): the synthetic board
-// (pm/assemblies/synthetic_board.hpp: the stand-in's 182 modes up to 1500 Hz; the third arg
+// (bdsm/assemblies/synthetic_board.hpp: the stand-in's 182 modes up to 1500 Hz; the third arg
 // sets f_max), the vertical and horizontal rows of its 16 segments with the rocking weights
 // (a dense 32 x 32 Y_H and the block factor), and 230 strings x 2 polarizations, string i on
 // the segment of note 21 + 88 i / 230: vertical on v_k, horizontal on h_k, weight 1. Strings
@@ -225,68 +225,68 @@ BENCHMARK(BM_PianoScaleTwoAxisProxy<pm::sample_t>)
 // into a sink that drops it.
 template <class T>
 struct PianoScaleTwoAxis {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::SyntheticBoard sb;
-  pm::TwoAxisBridge<T> br;
-  pm::StringLayout<T> layout;
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
-  pm::Cluster<T> cluster;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::SyntheticBoard sb;
+  bdsm::TwoAxisBridge<T> br;
+  bdsm::StringLayout<T> layout;
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;
+  bdsm::Cluster<T> cluster;
   bool ok = false;
 
   int elements = 0;
 
   PianoScaleTwoAxis(int n_strings, int modes_per_string, double fmax_hz, bool high_band = false) {
-    pm::SyntheticBoardSpec spec;
+    bdsm::SyntheticBoardSpec spec;
     spec.fmax_hz = fmax_hz;
     std::vector<int> mode_counts;
     for (int i = 0; i < n_strings; ++i)
       mode_counts.push_back(std::min(
-          modes_per_string, pm::string_mode_count(PianoScale<T>::physics(i, modes_per_string), kFs)));
-    const int board_modes = pm::SyntheticBoard::mode_count(spec);
-    typename pm::Cluster<T>::Capacity cap{.banks = 1,
-                                          .strings = 2 * n_strings,
-                                          .ports = 1,
-                                          .junctions = 0,
-                                          .contacts = 0,
-                                          .terms = 1,
-                                          .host_ports = 32};
-    typename pm::StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
+          modes_per_string, bdsm::string_mode_count(PianoScale<T>::physics(i, modes_per_string), kFs)));
+    const int board_modes = bdsm::SyntheticBoard::mode_count(spec);
+    typename bdsm::Cluster<T>::Capacity cap{.banks = 1,
+                                            .strings = 2 * n_strings,
+                                            .ports = 1,
+                                            .junctions = 0,
+                                            .contacts = 0,
+                                            .terms = 1,
+                                            .host_ports = 32};
+    typename bdsm::StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
     for (const int m : mode_counts) lcap.modes += 2 * m;
     const std::size_t bytes =
-        pm::SyntheticBoard::required_bytes(spec) + pm::ModalBank<T>::required_bytes(board_modes, 32, 64) +
-        static_cast<std::size_t>(board_modes) * 8 + pm::Cluster<T>::required_bytes(cap) +
-        pm::StringLayout<T>::required_bytes(lcap) + pm::HighBandDrive<T>::required_bytes(64) + 8192;
-    arena = std::make_unique<pm::HeapArena>(bytes);
-    if (sb.init(*arena, spec) != pm::Status::ok) return;
-    pm::HighBandElement el[64];
-    elements = high_band ? pm::default_high_band(sb.description(), kFs, el) : 0;
+        bdsm::SyntheticBoard::required_bytes(spec) + bdsm::ModalBank<T>::required_bytes(board_modes, 32, 64) +
+        static_cast<std::size_t>(board_modes) * 8 + bdsm::Cluster<T>::required_bytes(cap) +
+        bdsm::StringLayout<T>::required_bytes(lcap) + bdsm::HighBandDrive<T>::required_bytes(64) + 8192;
+    arena = std::make_unique<bdsm::HeapArena>(bytes);
+    if (sb.init(*arena, spec) != bdsm::Status::ok) return;
+    bdsm::HighBandElement el[64];
+    elements = high_band ? bdsm::default_high_band(sb.description(), kFs, el) : 0;
     if (br.init(*arena, sb.description(), kFs,
-                std::span<const pm::HighBandElement>(el, static_cast<std::size_t>(elements))) !=
-        pm::Status::ok)
+                std::span<const bdsm::HighBandElement>(el, static_cast<std::size_t>(elements))) !=
+        bdsm::Status::ok)
       return;
     (void)layout.init(*arena, lcap);
     (void)cluster.init(*arena, cap, kFs);
     const int b = cluster.add_bank(&br.board());
     for (int i = 0; i < n_strings; ++i) {
-      const pm::StringPhysics sp = PianoScale<T>::physics(i, modes_per_string);
+      const bdsm::StringPhysics sp = PianoScale<T>::physics(i, modes_per_string);
       const int k = sb.segment_of_note(21 + (88 * i) / n_strings);
       for (int pol = 0; pol < 2; ++pol) {
-        auto s = std::make_unique<pm::CBString<T>>();
+        auto s = std::make_unique<bdsm::CBString<T>>();
         (void)s->init(layout, mode_counts[static_cast<std::size_t>(i)], 1, kFs);
         const double pos[1] = {0.125};
-        (void)pm::configure_cb_string(*s, sp, pos);
+        (void)bdsm::configure_cb_string(*s, sp, pos);
         (void)cluster.add_string(s.get(), b, pol == 0 ? br.vertical_port(k) : br.horizontal_port(k), 1.0);
         strings.push_back(std::move(s));
       }
     }
-    ok = cluster.prepare() == pm::Status::ok && cluster.host_ports() == 32 && cluster.string_runs() == 1;
+    ok = cluster.prepare() == bdsm::Status::ok && cluster.host_ports() == 32 && cluster.string_runs() == 1;
     for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
   }
 };
 
 template <class T, bool HighBand>
 void two_axis_bench(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   PianoScaleTwoAxis<T> ps(static_cast<int>(state.range(0)), static_cast<int>(state.range(1)),
                           static_cast<double>(state.range(2)), HighBand);
   if (!ps.ok || (HighBand && ps.elements != 32)) {
@@ -295,7 +295,7 @@ void two_axis_bench(benchmark::State& state) {
   }
   std::int64_t modes = ps.br.board().modes();
   for (auto& s : ps.strings) modes += s->bank().modes();
-  pm::NullDriveSink sink{ps.elements};
+  bdsm::NullDriveSink sink{ps.elements};
   for (auto _ : state) {
     ps.cluster.template step<false>();
     if constexpr (HighBand) ps.br.drive_fdn(sink);
@@ -314,15 +314,15 @@ template <class T>
 void BM_PianoScaleTwoAxisHighBand(benchmark::State& state) {
   two_axis_bench<T, true>(state);
 }
-BENCHMARK(BM_PianoScaleTwoAxis<pm::sample_t>)
+BENCHMARK(BM_PianoScaleTwoAxis<bdsm::sample_t>)
     ->Args({230, 48, 1500})
     ->Args({230, 48, 2300})
     ->Args({230, 96, 1500})
     ->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_PianoScaleTwoAxisHighBand<pm::sample_t>)->Args({230, 48, 1500})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoScaleTwoAxisHighBand<bdsm::sample_t>)->Args({230, 48, 1500})->Unit(benchmark::kMicrosecond);
 
 // The wired two-axis bridge at piano scale (ADR-0002 steps I5 + A1 + I6): the board stand-in
-// (pm/assemblies/standin_board.hpp: 81 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band
+// (bdsm/assemblies/standin_board.hpp: 81 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band
 // elements and their drive's high-pass on every sample, 230 strings x 2 polarizations as in
 // BM_PianoScaleTwoAxis. Arg 2: 0 drops the drive into a sink (BM_PianoScaleTwoAxisHighBand on
 // the stand-in); 1 runs BridgeKey's output path as well: the 32-line FDN tail (one line per
@@ -331,17 +331,17 @@ BENCHMARK(BM_PianoScaleTwoAxisHighBand<pm::sample_t>)->Args({230, 48, 1500})->Un
 // the same cluster.
 template <class T>
 void BM_PianoScaleTwoAxisWired(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const bool fdn = state.range(2) != 0;
-  pm::t21::PianoScaleWired<T> ps(static_cast<int>(state.range(0)), static_cast<int>(state.range(1)), fdn);
+  bdsm::t21::PianoScaleWired<T> ps(static_cast<int>(state.range(0)), static_cast<int>(state.range(1)), fdn);
   if (!ps.ok || (fdn && !ps.tail.ready())) {
     state.SkipWithError("the wired two-axis cluster did not build");
     return;
   }
   std::int64_t modes = ps.br.board().modes();
   for (auto& s : ps.strings) modes += s->bank().modes();
-  pm::NullDriveSink sink{ps.elements};
-  double p[pm::kMaxBoardMics] = {};
+  bdsm::NullDriveSink sink{ps.elements};
+  double p[bdsm::kMaxBoardMics] = {};
   for (auto _ : state) {
     ps.cluster.template step<false>();
     if (fdn) {
@@ -359,7 +359,7 @@ void BM_PianoScaleTwoAxisWired(benchmark::State& state) {
   state.counters["board_modes"] = static_cast<double>(ps.br.board().modes());
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
 }
-BENCHMARK(BM_PianoScaleTwoAxisWired<pm::sample_t>)
+BENCHMARK(BM_PianoScaleTwoAxisWired<bdsm::sample_t>)
     ->Args({230, 48, 0})
     ->Args({230, 48, 1})
     ->Unit(benchmark::kMicrosecond);
@@ -368,23 +368,23 @@ BENCHMARK(BM_PianoScaleTwoAxisWired<pm::sample_t>)
 // modes for its two mics (arg 0), or the volume-velocity proxy (arg 1). One iteration = one sample.
 template <class T>
 void BM_BoardRadiate(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  const pm::BoardStandinSpec spec = pm::default_board_standin();
-  pm::HeapArena barena(pm::StandinBoard::required_bytes(spec));
-  pm::StandinBoard sb;
-  if (sb.init(barena, spec) != pm::Status::ok) {
+  bdsm::DenormalGuard guard;
+  const bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
+  bdsm::HeapArena barena(bdsm::StandinBoard::required_bytes(spec));
+  bdsm::StandinBoard sb;
+  if (sb.init(barena, spec) != bdsm::Status::ok) {
     state.SkipWithError("the stand-in did not build");
     return;
   }
-  const pm::BoardDescription d = sb.description();
-  pm::HeapArena arena(pm::TwoAxisBridge<T>::required_bytes(d));
-  pm::TwoAxisBridge<T> br;
-  if (br.init(arena, d, kFs) != pm::Status::ok) {
+  const bdsm::BoardDescription d = sb.description();
+  bdsm::HeapArena arena(bdsm::TwoAxisBridge<T>::required_bytes(d));
+  bdsm::TwoAxisBridge<T> br;
+  if (br.init(arena, d, kFs) != bdsm::Status::ok) {
     state.SkipWithError("the bridge did not build");
     return;
   }
   for (int n = 0; n < d.modes; ++n) br.board().set_state(n, 0.0, 1e-4 * std::sin(0.37 * n));
-  double p[pm::kMaxBoardMics] = {};
+  double p[bdsm::kMaxBoardMics] = {};
   const bool volume = state.range(0) != 0;
   for (auto _ : state) {
     if (volume) {
@@ -397,7 +397,7 @@ void BM_BoardRadiate(benchmark::State& state) {
   state.counters["mics"] = br.mics();
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);
 }
-BENCHMARK(BM_BoardRadiate<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_BoardRadiate<bdsm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kNanosecond);
 
 // The board bank alone, with and without its 32 high-band elements (ADR-0002 5.7: a sparse list
 // of one-port modes, estimated at 0.05 us per sample, against 0.19-0.21 us as dense board
@@ -406,27 +406,27 @@ BENCHMARK(BM_BoardRadiate<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kNanos
 // one sample.
 template <class T>
 void BM_BoardElements(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  const pm::SyntheticBoardSpec spec;
-  pm::HeapArena board_arena(pm::SyntheticBoard::required_bytes(spec));
-  pm::SyntheticBoard sb;
-  if (sb.init(board_arena, spec) != pm::Status::ok) {
+  bdsm::DenormalGuard guard;
+  const bdsm::SyntheticBoardSpec spec;
+  bdsm::HeapArena board_arena(bdsm::SyntheticBoard::required_bytes(spec));
+  bdsm::SyntheticBoard sb;
+  if (sb.init(board_arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("the synthetic board did not build");
     return;
   }
-  const pm::BoardDescription d = sb.description();
-  pm::HighBandElement el[64];
-  const int ne = state.range(0) != 0 ? pm::default_high_band(d, kFs, el) : 0;
-  pm::HeapArena arena(pm::TwoAxisBridge<T>::required_bytes(d, ne));
-  pm::TwoAxisBridge<T> br;
-  if (br.init(arena, d, kFs, std::span<const pm::HighBandElement>(el, static_cast<std::size_t>(ne))) !=
-      pm::Status::ok) {
+  const bdsm::BoardDescription d = sb.description();
+  bdsm::HighBandElement el[64];
+  const int ne = state.range(0) != 0 ? bdsm::default_high_band(d, kFs, el) : 0;
+  bdsm::HeapArena arena(bdsm::TwoAxisBridge<T>::required_bytes(d, ne));
+  bdsm::TwoAxisBridge<T> br;
+  if (br.init(arena, d, kFs, std::span<const bdsm::HighBandElement>(el, static_cast<std::size_t>(ne))) !=
+      bdsm::Status::ok) {
     state.SkipWithError("the bridge did not build");
     return;
   }
-  pm::ModalBank<T>& b = br.board();
+  bdsm::ModalBank<T>& b = br.board();
   for (int n = 0; n < b.modes(); ++n) b.set_state(n, 0.0, 1e-4 * std::cos(n));
-  double e[pm::ModalBank<T>::kMaxPorts] = {};
+  double e[bdsm::ModalBank<T>::kMaxPorts] = {};
   for (int p = 0; p < b.ports(); ++p) e[p] = 1e-3 * std::sin(0.7 * p + 0.1);
   for (auto _ : state) {
     b.free_pass(nullptr);
@@ -436,25 +436,25 @@ void BM_BoardElements(benchmark::State& state) {
   state.counters["elements"] = static_cast<double>(b.elements());
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);
 }
-BENCHMARK(BM_BoardElements<pm::sample_t>)->Arg(0)->Arg(1);
+BENCHMARK(BM_BoardElements<bdsm::sample_t>)->Arg(0)->Arg(1);
 
 // The FDN drive's high-pass (ADR-0002 5.5): `channels` drives through 4th-order Butterworth
 // high-passes at 1.5 kHz into a sink that drops them. Inputs cycle through a 64-sample table.
 // One iteration = one sample.
 template <class T>
 void BM_HighBandDrive(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const int channels = static_cast<int>(state.range(0));
-  pm::HeapArena arena(pm::HighBandDrive<T>::required_bytes(channels));
-  pm::HighBandDrive<T> hp;
-  if (hp.init(arena, channels, 1500.0, kFs) != pm::Status::ok) {
+  bdsm::HeapArena arena(bdsm::HighBandDrive<T>::required_bytes(channels));
+  bdsm::HighBandDrive<T> hp;
+  if (hp.init(arena, channels, 1500.0, kFs) != bdsm::Status::ok) {
     state.SkipWithError("the drive did not build");
     return;
   }
   constexpr int kTable = 64;
   std::vector<double> u(static_cast<std::size_t>(kTable * channels));
   for (std::size_t i = 0; i < u.size(); ++i) u[i] = 1e-3 * std::sin(0.37 * static_cast<double>(i));
-  pm::NullDriveSink sink{channels};
+  bdsm::NullDriveSink sink{channels};
   int n = 0;
   for (auto _ : state) {
     hp.push(std::span<const double>(u.data() + static_cast<std::size_t>(n * channels),
@@ -465,7 +465,7 @@ void BM_HighBandDrive(benchmark::State& state) {
   }
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);
 }
-BENCHMARK(BM_HighBandDrive<pm::sample_t>)->Arg(32);
+BENCHMARK(BM_HighBandDrive<bdsm::sample_t>)->Arg(32);
 
 // Control rate on that 32-row system (ADR-0002 3.7, 9.2 item 6). BM_HostRank1: one string's
 // row changes (its K_bb steps by 1%, the string is re-prepared outside the timed part) and
@@ -475,7 +475,7 @@ BENCHMARK(BM_HighBandDrive<pm::sample_t>)->Arg(32);
 // rows). One iteration = one change.
 template <class T>
 void BM_HostRank1(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   PianoScaleTwoAxis<T> ps(230, 48, 1500.0);
   if (!ps.ok) {
     state.SkipWithError("the two-axis cluster did not prepare");
@@ -486,7 +486,7 @@ void BM_HostRank1(benchmark::State& state) {
   for (auto _ : state) {
     state.PauseTiming();
     const int s = (37 * i) % static_cast<int>(ps.strings.size());
-    pm::CBString<T>& str = *ps.strings[static_cast<std::size_t>(s)];
+    bdsm::CBString<T>& str = *ps.strings[static_cast<std::size_t>(s)];
     str.set_boundary(str.boundary_mass(), str.boundary_stiffness() * ((i & 1) != 0 ? 1.0 / 1.01 : 1.01));
     (void)str.prepare();
     const int one[1] = {s};
@@ -498,7 +498,7 @@ void BM_HostRank1(benchmark::State& state) {
 }
 template <class T>
 void BM_HostRebuild32(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   PianoScaleTwoAxis<T> ps(230, 48, 1500.0);
   if (!ps.ok) {
     state.SkipWithError("the two-axis cluster did not prepare");
@@ -507,8 +507,8 @@ void BM_HostRebuild32(benchmark::State& state) {
   for (auto _ : state) benchmark::DoNotOptimize(ps.cluster.refresh_hosts());
   if (!ps.cluster.prepared()) state.SkipWithError("a refresh failed");
 }
-BENCHMARK(BM_HostRank1<pm::sample_t>)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_HostRebuild32<pm::sample_t>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_HostRank1<bdsm::sample_t>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_HostRebuild32<bdsm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 // Linear junctions sized like DESIGN.md's 16-segment bridge: a board bank with 16 ports
 // joined port by port to four bridge banks (4 ports each) by 16 junction rows, rigid or
@@ -523,37 +523,37 @@ struct JunctionScale {
   static constexpr double kSpringNPerM = 1e5;
   static constexpr double kDamperKgPerS = 2.0;
 
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::ModalBank<T> board;
-  pm::ModalBank<T> pieces[kPieces];
-  pm::Cluster<T> cluster;
-  pm::Status status = pm::Status::ok;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::ModalBank<T> board;
+  bdsm::ModalBank<T> pieces[kPieces];
+  bdsm::Cluster<T> cluster;
+  bdsm::Status status = bdsm::Status::ok;
 
   // The first `rigid` rows are rigid, the rest spring-dampers.
   JunctionScale(int rigid, int board_modes, int piece_modes) {
-    typename pm::Cluster<T>::Capacity cap{.banks = 1 + kPieces,
-                                          .strings = 0,
-                                          .ports = 2 * kRows,
-                                          .junctions = kRows,
-                                          .contacts = 0,
-                                          .terms = 2 * kRows,
-                                          .host_ports = 0};
+    typename bdsm::Cluster<T>::Capacity cap{.banks = 1 + kPieces,
+                                            .strings = 0,
+                                            .ports = 2 * kRows,
+                                            .junctions = kRows,
+                                            .contacts = 0,
+                                            .terms = 2 * kRows,
+                                            .host_ports = 0};
     std::size_t bytes =
-        pm::ModalBank<T>::required_bytes(board_modes, kRows) + pm::Cluster<T>::required_bytes(cap);
-    bytes += static_cast<std::size_t>(kPieces) * pm::ModalBank<T>::required_bytes(piece_modes, kPiecePorts);
-    arena = std::make_unique<pm::HeapArena>(bytes + 4096);
+        bdsm::ModalBank<T>::required_bytes(board_modes, kRows) + bdsm::Cluster<T>::required_bytes(cap);
+    bytes += static_cast<std::size_t>(kPieces) * bdsm::ModalBank<T>::required_bytes(piece_modes, kPiecePorts);
+    arena = std::make_unique<bdsm::HeapArena>(bytes + 4096);
     (void)board.init(*arena, board_modes, kRows, kFs);
     for (int n = 0; n < board_modes; ++n) {
-      pm::ModeCoeffs c;
-      (void)pm::design_resonant_mode(50.0 + 5.0 * n, 20.0, 2.0, kFs, c);
+      bdsm::ModeCoeffs c;
+      (void)bdsm::design_resonant_mode(50.0 + 5.0 * n, 20.0, 2.0, kFs, c);
       board.set_mode(n, c);
       for (int s = 0; s < kRows; ++s) board.set_weight(s, n, std::sin((n + 1) * 0.37 * (s + 1)));
     }
     for (int i = 0; i < kPieces; ++i) {
       (void)pieces[i].init(*arena, piece_modes, kPiecePorts, kFs);
       for (int n = 0; n < piece_modes; ++n) {
-        pm::ModeCoeffs c;
-        (void)pm::design_resonant_mode(120.0 + 37.0 * n + 11.0 * i, 8.0, 0.05, kFs, c);
+        bdsm::ModeCoeffs c;
+        (void)bdsm::design_resonant_mode(120.0 + 37.0 * n + 11.0 * i, 8.0, 0.05, kFs, c);
         pieces[i].set_mode(n, c);
         for (int p = 0; p < kPiecePorts; ++p) pieces[i].set_weight(p, n, std::sin((n + 1) * 0.53 * (p + 1)));
       }
@@ -564,13 +564,13 @@ struct JunctionScale {
       const int ib = cluster.add_bank(&pieces[i]);
       for (int p = 0; p < kPiecePorts; ++p) {
         const int row = i * kPiecePorts + p;
-        const pm::Term terms[2] = {{cluster.bank_port(b, row), 1.0}, {cluster.bank_port(ib, p), -1.0}};
+        const bdsm::Term terms[2] = {{cluster.bank_port(b, row), 1.0}, {cluster.bank_port(ib, p), -1.0}};
         const int j = row < rigid ? cluster.add_rigid(terms)
                                   : cluster.add_spring_damper(terms, kSpringNPerM, kDamperKgPerS);
-        if (j < 0) status = pm::Status::invalid_argument;
+        if (j < 0) status = bdsm::Status::invalid_argument;
       }
     }
-    if (status == pm::Status::ok) status = cluster.prepare();
+    if (status == bdsm::Status::ok) status = cluster.prepare();
     for (int n = 0; n < board_modes; ++n) board.set_state(n, 0.0, 1e-3 * std::cos(n));
     for (auto& piece : pieces)
       for (int n = 0; n < piece_modes; ++n) piece.set_state(n, 0.0, 1e-3 * std::sin(n));
@@ -584,10 +584,10 @@ struct JunctionScale {
 
 template <class T, int Pieces>
 void junction_cluster(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   JunctionScale<T, Pieces> js(static_cast<int>(state.range(0)), static_cast<int>(state.range(1)),
                               static_cast<int>(state.range(2)));
-  if (js.status != pm::Status::ok) {
+  if (js.status != bdsm::Status::ok) {
     state.SkipWithError("the junction cluster did not prepare");
     return;
   }
@@ -608,7 +608,7 @@ template <class T>
 void BM_JunctionCluster(benchmark::State& state) {
   junction_cluster<T, 4>(state);
 }
-BENCHMARK(BM_JunctionCluster<pm::sample_t>)
+BENCHMARK(BM_JunctionCluster<bdsm::sample_t>)
     ->Args({16, 300, 48})
     ->Args({0, 300, 48})
     ->Args({8, 300, 48})
@@ -623,7 +623,7 @@ template <class T>
 void BM_JunctionCluster32Proxy(benchmark::State& state) {
   junction_cluster<T, 8>(state);
 }
-BENCHMARK(BM_JunctionCluster32Proxy<pm::sample_t>)
+BENCHMARK(BM_JunctionCluster32Proxy<bdsm::sample_t>)
     ->Args({32, 300, 48})
     ->Args({0, 300, 48})
     ->Args({32, 16, 4});
@@ -633,9 +633,9 @@ BENCHMARK(BM_JunctionCluster32Proxy<pm::sample_t>)
 // board modes; 16 spring-damper rows, 48 modes per bridge bank. One iteration = one change.
 template <class T>
 void BM_JunctionPrepare(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   JunctionScale<T> js(0, static_cast<int>(state.range(0)), 48);
-  if (js.status != pm::Status::ok) {
+  if (js.status != bdsm::Status::ok) {
     state.SkipWithError("the junction cluster did not prepare");
     return;
   }
@@ -643,21 +643,21 @@ void BM_JunctionPrepare(benchmark::State& state) {
   for (auto _ : state) {
     const double k = (changes & 1) ? 1.1 * JunctionScale<T>::kSpringNPerM : JunctionScale<T>::kSpringNPerM;
     (void)js.cluster.set_spring_damper(changes % JunctionScale<T>::kRows, k, JunctionScale<T>::kDamperKgPerS);
-    pm::Status st = js.cluster.prepare();
+    bdsm::Status st = js.cluster.prepare();
     benchmark::DoNotOptimize(st);
     ++changes;
   }
   if (!js.cluster.prepared()) state.SkipWithError("a re-prepare failed");
 }
-BENCHMARK(BM_JunctionPrepare<pm::sample_t>)->Arg(300)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_JunctionPrepare<bdsm::sample_t>)->Arg(300)->Unit(benchmark::kMicrosecond);
 
 void BM_ContactSolveWarm(benchmark::State& state) {
-  const pm::ContactLaw law = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  const bdsm::ContactLaw law = bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
   const double T = 1.0 / kFs;
   double f = 10.0;
   double d0 = 4e-4;
   for (auto _ : state) {
-    const pm::ContactSolve s = pm::solve_contact(law, d0, 2e-6, 0.5 * T * 0.22, T, f);
+    const bdsm::ContactSolve s = bdsm::solve_contact(law, d0, 2e-6, 0.5 * T * 0.22, T, f);
     f = s.force;
     benchmark::DoNotOptimize(f);
   }
@@ -674,36 +674,37 @@ BENCHMARK(BM_ContactSolveWarm);
 // (check_counters.py requires at least 0.5, so this keeps timing the fallback).
 template <class T>
 void BM_ContactFallback(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   constexpr double rate_hz = 96000.0;
   constexpr int walls = 8;
   constexpr int episode_steps = 2000;
   constexpr double push_n = 100.0;
-  const typename pm::Cluster<T>::Capacity cap{.banks = 1,
-                                              .strings = 0,
-                                              .ports = 1,
-                                              .junctions = 0,
-                                              .contacts = walls,
-                                              .terms = walls,
-                                              .host_ports = 0};
-  pm::HeapArena arena(pm::ModalBank<T>::required_bytes(1, 1) + pm::Cluster<T>::required_bytes(cap) + 4096);
-  pm::ModalBank<T> body;
-  pm::Cluster<T> cl;
-  pm::ModeCoeffs mc;
-  bool ok = body.init(arena, 1, 1, rate_hz) == pm::Status::ok &&
-            pm::design_rigid_body(1.4e-7, rate_hz, mc) == pm::Status::ok &&
-            cl.init(arena, cap, rate_hz) == pm::Status::ok;
+  const typename bdsm::Cluster<T>::Capacity cap{.banks = 1,
+                                                .strings = 0,
+                                                .ports = 1,
+                                                .junctions = 0,
+                                                .contacts = walls,
+                                                .terms = walls,
+                                                .host_ports = 0};
+  bdsm::HeapArena arena(bdsm::ModalBank<T>::required_bytes(1, 1) + bdsm::Cluster<T>::required_bytes(cap) +
+                        4096);
+  bdsm::ModalBank<T> body;
+  bdsm::Cluster<T> cl;
+  bdsm::ModeCoeffs mc;
+  bool ok = body.init(arena, 1, 1, rate_hz) == bdsm::Status::ok &&
+            bdsm::design_rigid_body(1.4e-7, rate_hz, mc) == bdsm::Status::ok &&
+            cl.init(arena, cap, rate_hz) == bdsm::Status::ok;
   if (ok) {
     body.set_mode(0, mc);
     body.set_weight(0, 0, 1.0);
     const int port = cl.bank_port(cl.add_bank(&body), 0);
     const double alphas[walls] = {3.86, 1.0, 1.5, 3.47, 3.0, 1.2, 2.5, 3.3};
     for (int w = 0; w < walls; ++w) {  // walls on both sides: rows +1 and -1
-      const pm::Term row[1] = {{port, w % 2 == 0 ? 1.0 : -1.0}};
+      const bdsm::Term row[1] = {{port, w % 2 == 0 ? 1.0 : -1.0}};
       ok = ok &&
-           cl.add_contact(row, pm::ContactLaw::from_reference(1e5 * (1.0 + w), 1e-3, alphas[w], 0.0)) >= 0;
+           cl.add_contact(row, bdsm::ContactLaw::from_reference(1e5 * (1.0 + w), 1e-3, alphas[w], 0.0)) >= 0;
     }
-    ok = ok && cl.prepare() == pm::Status::ok;
+    ok = ok && cl.prepare() == bdsm::Status::ok;
   }
   if (!ok) {
     state.SkipWithError("the walls scene did not prepare");
@@ -730,25 +731,25 @@ void BM_ContactFallback(benchmark::State& state) {
   state.counters["fallback_share"] = benchmark::Counter(
       static_cast<double>(cl.newton_failures() - failed_before), benchmark::Counter::kAvgIterations);
 }
-BENCHMARK(BM_ContactFallback<pm::sample_t>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_ContactFallback<bdsm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 }  // namespace
 
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/string_key.hpp"
 
 namespace {
 // One M2 key per sample: C4 single string (2 polarizations, 44 modes each), hammer in
 // contact for the first 3 ms of every 0.5 s, lumped board. Arg 1: 40-mode cap (the
 // Cortex-M7 target's size).
 void BM_StringKey(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
+  bdsm::DenormalGuard guard;
+  bdsm::StringKeySpec spec = bdsm::default_piano_key(60, 48000.0);
   spec.unison = static_cast<int>(state.range(0));
   if (state.range(1) > 0)
     for (auto& s : spec.strings) s.max_modes = static_cast<int>(state.range(1));
-  pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
+  bdsm::HeapArena arena(bdsm::StringKey<bdsm::sample_t>::required_bytes(spec));
+  auto key = std::make_unique<bdsm::StringKey<bdsm::sample_t>>();
   (void)key->init(arena, spec);
   float block[48];
   int n = 0;
@@ -769,12 +770,12 @@ BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
 // calibrated FDN), 1 the volume-velocity proxy, both without telemetry.
 template <class T>
 void BM_BridgeKey(benchmark::State& state) {
-  pm::DenormalGuard guard;
-  pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
-  spec.output = state.range(0) == 0 ? pm::BridgeKeyOutput::mics : pm::BridgeKeyOutput::volume_velocity;
-  pm::HeapArena arena(pm::BridgeKey<T>::required_bytes(spec));
-  auto key = std::make_unique<pm::BridgeKey<T>>();
-  if (key->init(arena, spec) != pm::Status::ok) {
+  bdsm::DenormalGuard guard;
+  bdsm::BridgeKeySpec spec = bdsm::default_bridge_key(60, 48000.0);
+  spec.output = state.range(0) == 0 ? bdsm::BridgeKeyOutput::mics : bdsm::BridgeKeyOutput::volume_velocity;
+  bdsm::HeapArena arena(bdsm::BridgeKey<T>::required_bytes(spec));
+  auto key = std::make_unique<bdsm::BridgeKey<T>>();
+  if (key->init(arena, spec) != bdsm::Status::ok) {
     state.SkipWithError("the key did not build");
     return;
   }
@@ -789,10 +790,10 @@ void BM_BridgeKey(benchmark::State& state) {
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
   state.counters["core_share_48k"] = core_share(state, 48.0, 48000.0);  // one iteration = one block
 }
-BENCHMARK(BM_BridgeKey<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BridgeKey<bdsm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 }  // namespace
 
-#include "pm/resonators/mode_kernels.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
 
 namespace {
 // The string kernels' range form (mode_kernels.hpp, "The range form"): one P-port string's step,
@@ -808,7 +809,7 @@ namespace {
 //             no tail, as the layout's runs; 0: a bank's own 93 modes on contiguous columns, the two
 //             passes with the scalar tail, as an arena string's bank
 // Each step applies a solved effort on every port (a string's beta port carries one whenever its
-// host moves), no known effort, and the modes are designed (pm::design_resonant_mode), so the state
+// host moves), no known effort, and the modes are designed (bdsm::design_resonant_mode), so the state
 // stays finite. One iteration = one sample's step of the string.
 
 /// One P-port string's mode columns for BM_RangeKernels: 93 designed modes (55 Hz apart, decaying at
@@ -816,11 +817,11 @@ namespace {
 /// built once per benchmark run.
 template <class T, int P>
 struct RangeString {
-  static constexpr std::size_t kL = static_cast<std::size_t>(pm::kernels::lanes_for<P>());  ///< L
+  static constexpr std::size_t kL = static_cast<std::size_t>(bdsm::kernels::lanes_for<P>());  ///< L
   static constexpr std::size_t kStride = kL * (5 + P);  ///< a padded segment's block, in elements
   static constexpr std::size_t kModes = 93;             ///< the string's modes
   static constexpr std::size_t kSlots = 96;             ///< padded to whole chunks of 4 or 8
-  using Blocks = pm::kernels::Blocked<kStride>;         ///< the padded segment's addressing
+  using Blocks = bdsm::kernels::Blocked<kStride>;       ///< the padded segment's addressing
 
   bool padded;           ///< in blocks (a layout segment), or contiguous (an arena bank)
   std::vector<T> store;  ///< padded: the blocks; else q, v, ndk, ncq, y0, w_0, ... one after another
@@ -838,8 +839,8 @@ struct RangeString {
     h = static_cast<T>(0.5 / kFs);
     for (std::size_t n = 0; n < kSlots; ++n) {
       // The padding: every coefficient, weight and state +0, the negated coefficients -0.
-      pm::ModeCoeffs c;
-      if (n < kModes) (void)pm::design_resonant_mode(55.0 * static_cast<double>(n + 1), 3.0, 0.01, kFs, c);
+      bdsm::ModeCoeffs c;
+      if (n < kModes) (void)bdsm::design_resonant_mode(55.0 * static_cast<double>(n + 1), 3.0, 0.01, kFs, c);
       at(2, n) = -static_cast<T>(c.delta);
       at(3, n) = -static_cast<T>(c.c_q);
       if (n >= kModes) continue;
@@ -871,8 +872,8 @@ std::vector<std::size_t> range_bounds(std::size_t N, std::size_t L, int R) {
 /// family's comment above).
 template <class T, int P>
 void BM_RangeKernels(benchmark::State& state) {
-  namespace k = pm::kernels;
-  pm::DenormalGuard guard;
+  namespace k = bdsm::kernels;
+  bdsm::DenormalGuard guard;
   const int R = static_cast<int>(state.range(0));
   const int Q = static_cast<int>(state.range(1));
   const bool padded = state.range(2) != 0;
@@ -957,10 +958,10 @@ void range_args(benchmark::Benchmark* b, int P) {
       if (R > 0 && P > 1) b->Args({R, P, padded});
     }
 }
-BENCHMARK(BM_RangeKernels<pm::sample_t, 1>)->Apply([](benchmark::Benchmark* b) { range_args(b, 1); });
-BENCHMARK(BM_RangeKernels<pm::sample_t, 2>)->Apply([](benchmark::Benchmark* b) { range_args(b, 2); });
-BENCHMARK(BM_RangeKernels<pm::sample_t, 3>)->Apply([](benchmark::Benchmark* b) { range_args(b, 3); });
-BENCHMARK(BM_RangeKernels<pm::sample_t, 4>)->Apply([](benchmark::Benchmark* b) { range_args(b, 4); });
+BENCHMARK(BM_RangeKernels<bdsm::sample_t, 1>)->Apply([](benchmark::Benchmark* b) { range_args(b, 1); });
+BENCHMARK(BM_RangeKernels<bdsm::sample_t, 2>)->Apply([](benchmark::Benchmark* b) { range_args(b, 2); });
+BENCHMARK(BM_RangeKernels<bdsm::sample_t, 3>)->Apply([](benchmark::Benchmark* b) { range_args(b, 3); });
+BENCHMARK(BM_RangeKernels<bdsm::sample_t, 4>)->Apply([](benchmark::Benchmark* b) { range_args(b, 4); });
 }  // namespace
 
 namespace {
@@ -987,25 +988,25 @@ namespace {
 template <class T, int P>
 struct StringRangeRig {
   static constexpr int kModes = 93;  ///< the string's modes
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::StringLayout<T> layout;  ///< padded: the one segment's store
-  pm::CBString<T> str;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::StringLayout<T> layout;  ///< padded: the one segment's store
+  bdsm::CBString<T> str;
 
   explicit StringRangeRig(bool padded) {
     if (padded) {
-      const typename pm::StringLayout<T>::Capacity cap{1, kModes, P};
-      arena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap));
+      const typename bdsm::StringLayout<T>::Capacity cap{1, kModes, P};
+      arena = std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(cap));
       (void)layout.init(*arena, cap);
       (void)str.init(layout, kModes, P - 1, kFs);
     } else {
-      arena = std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(kModes, P - 1));
+      arena = std::make_unique<bdsm::HeapArena>(bdsm::CBString<T>::required_bytes(kModes, P - 1));
       (void)str.init(*arena, kModes, P - 1, kFs);
     }
-    pm::ModalBank<T>& b = str.bank();
+    bdsm::ModalBank<T>& b = str.bank();
     double coupled = 0.0;
     for (int n = 0; n < kModes; ++n) {
-      pm::ModeCoeffs c;
-      (void)pm::design_resonant_mode(55.0 * (n + 1), 3.0, 0.01, kFs, c);
+      bdsm::ModeCoeffs c;
+      (void)bdsm::design_resonant_mode(55.0 * (n + 1), 3.0, 0.01, kFs, c);
       b.set_mode(n, c);
       for (int a = 0; a < P - 1; ++a) b.set_weight(a, n, std::sin((n + 1) * kPi * (0.125 + 0.2 * a)));
       const double wb = 0.003 * ((n % 2 == 0) ? 1.0 : -1.0) / (n + 1);
@@ -1022,23 +1023,23 @@ struct StringRangeRig {
 /// One string's step per iteration, whole (R = 0) or by its units (the family's comment above).
 template <class T, int P>
 void BM_StringRanges(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const int R = static_cast<int>(state.range(0));
   const int Q = static_cast<int>(state.range(1));
   const bool padded = state.range(2) != 0;
   StringRangeRig<T, P> rig(padded);
-  pm::StringLayout<T>& layout = rig.layout;
-  pm::CBString<T>& str = rig.str;
-  pm::ModalBank<T>& bank = str.bank();
+  bdsm::StringLayout<T>& layout = rig.layout;
+  bdsm::CBString<T>& str = rig.str;
+  bdsm::ModalBank<T>& bank = str.bank();
   const int N = padded ? layout.segment_slots(0) : bank.modes();
   const std::vector<std::size_t> mb = range_bounds(
-      static_cast<std::size_t>(N), static_cast<std::size_t>(pm::kernels::lanes_for<P>()), R > 0 ? R : 1);
+      static_cast<std::size_t>(N), static_cast<std::size_t>(bdsm::kernels::lanes_for<P>()), R > 0 ? R : 1);
   std::vector<int> pb;
   for (int a = 0; a <= P; a += P / Q) pb.push_back(a);
   const double e[3] = {1e-6, -2e-6, 3e-6};  // the interior ports' solved efforts [N]
   const double delta = 1e-9;                // the boundary velocity change [m/s]: beta's effort
   double row[4] = {};                       // no known effort (per bank: beta's slot too)
-  const auto delta_of = [delta](int) noexcept PM_NONBLOCKING { return delta; };
+  const auto delta_of = [delta](int) noexcept BDSM_NONBLOCKING { return delta; };
   const auto m = [&mb](std::size_t r) { return static_cast<int>(mb[r]); };
   for (auto _ : state) {
     if (padded) {
@@ -1080,8 +1081,8 @@ void BM_StringRanges(benchmark::State& state) {
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * static_cast<std::int64_t>(N));
 }
-BENCHMARK(BM_StringRanges<pm::sample_t, 1>)->Apply([](benchmark::Benchmark* b) { range_args(b, 1); });
-BENCHMARK(BM_StringRanges<pm::sample_t, 2>)->Apply([](benchmark::Benchmark* b) { range_args(b, 2); });
-BENCHMARK(BM_StringRanges<pm::sample_t, 3>)->Apply([](benchmark::Benchmark* b) { range_args(b, 3); });
-BENCHMARK(BM_StringRanges<pm::sample_t, 4>)->Apply([](benchmark::Benchmark* b) { range_args(b, 4); });
+BENCHMARK(BM_StringRanges<bdsm::sample_t, 1>)->Apply([](benchmark::Benchmark* b) { range_args(b, 1); });
+BENCHMARK(BM_StringRanges<bdsm::sample_t, 2>)->Apply([](benchmark::Benchmark* b) { range_args(b, 2); });
+BENCHMARK(BM_StringRanges<bdsm::sample_t, 3>)->Apply([](benchmark::Benchmark* b) { range_args(b, 3); });
+BENCHMARK(BM_StringRanges<bdsm::sample_t, 4>)->Apply([](benchmark::Benchmark* b) { range_args(b, 4); });
 }  // namespace

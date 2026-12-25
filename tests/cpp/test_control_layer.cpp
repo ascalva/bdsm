@@ -8,41 +8,41 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/control/control_layer.hpp"
-#include "pm/control/control_spec.hpp"
-#include "pm/control/curves.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/control/control_layer.hpp"
+#include "bdsm/control/control_spec.hpp"
+#include "bdsm/control/curves.hpp"
 
 #include "control_util.hpp"
 
 namespace {
 
-using pmtest::Rig;
+using bdsmtest::Rig;
 
 constexpr double kFs = 48000.0;
 constexpr int kC3 = 48;
 constexpr int kC4 = 60;
 
 /// The piano map with the sustain pedal unsmoothed, so pedal steps land on the next tick.
-pm::ControlSpec crisp_piano() {
-  pm::ControlSpec s = pm::piano_control_spec();
+bdsm::ControlSpec crisp_piano() {
+  bdsm::ControlSpec s = bdsm::piano_control_spec();
   s.pedals[0].smoothing_s = 0.0;
   return s;
 }
 
 double ramp_samples(int release_velocity) {
-  return pm::ReleaseRamp{}.time_s(pm::velocity14(release_velocity)) * kFs;
+  return bdsm::ReleaseRamp{}.time_s(bdsm::velocity14(release_velocity)) * kFs;
 }
 
 }  // namespace
 
 TEST_CASE("the piano map: 88 keys, dampers up to F6, CC64 lift, CC66 sostenuto, CC67 una corda",
           "[control][map][B14][B15]") {
-  const pm::ControlSpec s = pm::piano_control_spec();
-  CHECK(pm::invalid_field(s, kFs) == nullptr);
+  const bdsm::ControlSpec s = bdsm::piano_control_spec();
+  CHECK(bdsm::invalid_field(s, kFs) == nullptr);
   CHECK(s.num_dampers == 69);
   Rig r;
-  REQUIRE(r.status == pm::Status::ok);
+  REQUIRE(r.status == bdsm::Status::ok);
   CHECK(r.layer->damper_of(21) == 0);
   CHECK(r.layer->damper_of(kC4) == 39);
   CHECK(r.layer->damper_of(89) == 68);  // F6
@@ -53,7 +53,7 @@ TEST_CASE("the piano map: 88 keys, dampers up to F6, CC64 lift, CC66 sostenuto, 
   CHECK(r.layer->damper_of(-1) == -1);
   CHECK(r.layer->damper_of(128) == -1);
   // After reset every damper is engaged and the first frame reports no change.
-  const pm::ControlFrame& f = r.frame_at(0);
+  const bdsm::ControlFrame& f = r.frame_at(0);
   CHECK(f.time == 0);
   CHECK(f.num_dampers == 69);
   CHECK(f.num_pedals == 3);
@@ -73,15 +73,15 @@ TEST_CASE("a note-on throws the hammer at its sample; the damper lifts at the ti
   CHECK(r.layer->engagement_now(38) == 1.0);
   CHECK(r.layer->engagement_now(-1) == 1.0);
   CHECK(r.layer->engagement_now(69) == 1.0);
-  const pm::ControlFrame& f = r.frame_at(128);
+  const bdsm::ControlFrame& f = r.frame_at(128);
   REQUIRE(r.rec->n_throws == 1);
-  const pm::HammerThrow& t = r.rec->throws[0];
+  const bdsm::HammerThrow& t = r.rec->throws[0];
   CHECK(t.time == 100);
   CHECK(t.arrival == 100);
   CHECK(t.key == kC4);
-  CHECK(t.velocity14 == pm::velocity14(100));
+  CHECK(t.velocity14 == bdsm::velocity14(100));
   CHECK(t.touch == 100 / 127.0);
-  CHECK(t.speed_mps == pm::TouchCurve{}.speed_mps(pm::velocity14(100)));
+  CHECK(t.speed_mps == bdsm::TouchCurve{}.speed_mps(bdsm::velocity14(100)));
   CHECK(t.damper == 39);
   CHECK_FALSE(t.una_corda);
   CHECK_FALSE(t.restrike);
@@ -96,9 +96,9 @@ TEST_CASE("a note-on throws the hammer at its sample; the damper lifts at the ti
   r.on(200, kC3, 100);
   r.run_to(201);
   REQUIRE(r.rec->n_throws == 2);
-  CHECK(r.rec->throws[1].velocity14 == pm::velocity14(100, 64));
+  CHECK(r.rec->throws[1].velocity14 == bdsm::velocity14(100, 64));
   CHECK(r.rec->throws[1].speed_mps > t.speed_mps);
-  CHECK(r.rec->throws[1].speed_mps < pm::TouchCurve{}.speed_mps(pm::velocity14(101)));
+  CHECK(r.rec->throws[1].speed_mps < bdsm::TouchCurve{}.speed_mps(bdsm::velocity14(101)));
 }
 
 TEST_CASE("a release ramps the damper in over the release-velocity time with a smoothstep",
@@ -112,11 +112,11 @@ TEST_CASE("a release ramps the damper in over the release-velocity time with a s
     const double ramp = ramp_samples(rv);
     CHECK(r.engagement(992, kC4) == 0.0);
     std::int64_t first_settled = -1;
-    for (std::int64_t T = 1024; T < 1000 + static_cast<std::int64_t>(ramp) + 128; T += pm::kControlPeriod) {
+    for (std::int64_t T = 1024; T < 1000 + static_cast<std::int64_t>(ramp) + 128; T += bdsm::kControlPeriod) {
       const double e = r.engagement(T, kC4);
       const double x = static_cast<double>(T - 1000) / ramp;
       INFO("release velocity " << rv << ", tick " << T);
-      CHECK(std::fabs(e - pm::smoothstep(x)) <= 1e-12);
+      CHECK(std::fabs(e - bdsm::smoothstep(x)) <= 1e-12);
       if (x >= 1.0) {
         CHECK(e == 1.0);
         if (first_settled < 0) first_settled = T;
@@ -125,12 +125,12 @@ TEST_CASE("a release ramps the damper in over the release-velocity time with a s
       }
     }
     REQUIRE(r.rec->n_releases == 1);
-    const pm::KeyRelease& rel = r.rec->releases[0];
+    const bdsm::KeyRelease& rel = r.rec->releases[0];
     CHECK(rel.time == 1000);
     CHECK(rel.key == kC4);
-    CHECK(rel.velocity14 == pm::velocity14(rv));
+    CHECK(rel.velocity14 == bdsm::velocity14(rv));
     CHECK(rel.damper == 39);
-    CHECK(rel.ramp_s == pm::ReleaseRamp{}.time_s(pm::velocity14(rv)));
+    CHECK(rel.ramp_s == bdsm::ReleaseRamp{}.time_s(bdsm::velocity14(rv)));
     settled_at[row++] = first_settled;
   }
   // 100 ms, 54.5 ms and 30 ms: faster releases settle sooner.
@@ -142,14 +142,14 @@ TEST_CASE("a release ramps the damper in over the release-velocity time with a s
 
 TEST_CASE("the sustain pedal lifts dampers through the half-pedal curve; the lifts multiply",
           "[control][pedal][B12]") {
-  const pm::LiftCurve curve;
+  const bdsm::LiftCurve curve;
   SECTION("engagement over the pedal position, key up and key down") {
     Rig r(crisp_piano());
     r.on(0, kC4, 90);
     std::int64_t t = 64;
     for (int v : {0, 40, 47, 48, 56, 63, 64, 72, 79, 80, 100, 127, 0}) {
       r.cc(t, 64, v);
-      const pm::ControlFrame& f = r.frame_at(t);
+      const bdsm::ControlFrame& f = r.frame_at(t);
       const double lift = curve.lift(v / 127.0);
       INFO("CC64 " << v);
       CHECK(f.pedal_position[0] == v / 127.0);
@@ -168,7 +168,7 @@ TEST_CASE("the sustain pedal lifts dampers through the half-pedal curve; the lif
     REQUIRE(lift > 0.0);
     REQUIRE(lift < 1.0);
     for (std::int64_t T = 320; T < 320 + 4800 + 64; T += 96) {
-      const double hold = 1.0 - pm::smoothstep(static_cast<double>(T - 320) / ramp_samples(0));
+      const double hold = 1.0 - bdsm::smoothstep(static_cast<double>(T - 320) / ramp_samples(0));
       CHECK(std::fabs(r.engagement(T, kC4) - (1.0 - lift) * (1.0 - hold)) <= 1e-15);
     }
     CHECK(r.engagement(320 + 4800 + 64, kC4) == 1.0 - lift);
@@ -182,13 +182,13 @@ TEST_CASE("the sustain position is one-pole smoothed (10 ms) and sampled per tic
   r.cc(64, 64, 127);
   CHECK(r.frame_at(64).pedal_position[0] == 0.0);  // continuous at the change
   for (std::int64_t T = 96; T < 64 + 50 * 480; T += 96) {
-    const pm::ControlFrame& f = r.frame_at(T);
+    const bdsm::ControlFrame& f = r.frame_at(T);
     const double expect = 1.0 - std::exp(-static_cast<double>(T - 64) / tau);
     INFO("tick " << T);
     CHECK(std::fabs(f.pedal_position[0] - expect) <= 1e-15);
-    CHECK(f.pedal_lift[0] == pm::LiftCurve{}.lift(f.pedal_position[0]));
+    CHECK(f.pedal_lift[0] == bdsm::LiftCurve{}.lift(f.pedal_position[0]));
     CHECK(f.engagement[0] == 1.0 - f.pedal_lift[0]);
-    if (static_cast<double>(T - 64) >= pm::ControlLayer::kSettledTimeConstants * tau)
+    if (static_cast<double>(T - 64) >= bdsm::ControlLayer::kSettledTimeConstants * tau)
       CHECK(f.pedal_position[0] == 1.0);
   }
   // Released mid-tick: it decays from exactly 1 from the release sample on.
@@ -205,7 +205,7 @@ TEST_CASE("keys without a damper throw and release but never touch the dampers",
   r.off(500, 100, 30);
   r.on(600, 108, 127);
   for (std::int64_t T = 0; T < 2000; T += 32) {
-    const pm::ControlFrame& f = r.frame_at(T);
+    const bdsm::ControlFrame& f = r.frame_at(T);
     CHECK_FALSE(f.changed.any());
     for (int d = 0; d < f.num_dampers; ++d) CHECK(f.engagement[d] == 1.0);
   }
@@ -238,7 +238,7 @@ TEST_CASE("una corda is latched per strike at the hammer throw", "[control][B3]"
   CHECK_FALSE(r.rec->throws[2].una_corda);
   CHECK(r.rec->throws[3].una_corda);
   // The threshold is data.
-  pm::ControlSpec s = pm::piano_control_spec();
+  bdsm::ControlSpec s = bdsm::piano_control_spec();
   s.pedals[2].on_value = 100;
   Rig q(s);
   q.cc(0, 67, 99);
@@ -270,10 +270,10 @@ TEST_CASE("restrikes, the first note-off releases, velocity-0 note-ons and stray
   CHECK(r.rec->throws[2].key == kC3);
   REQUIRE(r.rec->n_releases == 2);
   CHECK(r.rec->releases[0].time == 200);
-  CHECK(r.rec->releases[0].velocity14 == pm::velocity14(40));
+  CHECK(r.rec->releases[0].velocity14 == bdsm::velocity14(40));
   CHECK(r.rec->releases[1].time == 600);
-  CHECK(r.rec->releases[1].velocity14 == pm::velocity14(64));
-  CHECK(r.rec->releases[1].ramp_s == pm::ReleaseRamp{}.time_s(pm::velocity14(64)));
+  CHECK(r.rec->releases[1].velocity14 == bdsm::velocity14(64));
+  CHECK(r.rec->releases[1].ramp_s == bdsm::ReleaseRamp{}.time_s(bdsm::velocity14(64)));
   CHECK_FALSE(r.layer->key_down(kC4));
   CHECK_FALSE(r.layer->key_down(kC3));
 }
@@ -285,7 +285,7 @@ TEST_CASE("CC120 is a sound-off action, CC123 releases every key, CC121 resets t
     r.on(0, kC4, 80);
     r.cc(10, 64, 127);
     r.cc(50, 120, 0);
-    const pm::ControlFrame& f = r.frame_at(64);
+    const bdsm::ControlFrame& f = r.frame_at(64);
     REQUIRE(r.rec->n_sound_offs == 1);
     CHECK(r.rec->sound_offs[0] == 50);
     CHECK(f.keys_down.test(kC4));
@@ -299,13 +299,13 @@ TEST_CASE("CC120 is a sound-off action, CC123 releases every key, CC121 resets t
     r.on(3, 100, 80);  // no damper, still a key
     r.cc(4, 64, 127);
     r.cc(100, 123, 0);
-    const pm::ControlFrame& f = r.frame_at(128);
+    const bdsm::ControlFrame& f = r.frame_at(128);
     REQUIRE(r.rec->n_releases == 4);
     const int order[4] = {kC4, 64, 67, 100};
     for (int i = 0; i < 4; ++i) {
       CHECK(r.rec->releases[i].key == order[i]);
       CHECK(r.rec->releases[i].time == 100);
-      CHECK(r.rec->releases[i].velocity14 == pm::velocity14(64));
+      CHECK(r.rec->releases[i].velocity14 == bdsm::velocity14(64));
     }
     CHECK_FALSE(f.keys_down.any());
     CHECK(f.engagement[r.layer->damper_of(kC4)] == 0.0);  // the sustain pedal still holds them up
@@ -320,12 +320,12 @@ TEST_CASE("CC120 is a sound-off action, CC123 releases every key, CC121 resets t
     r.cc(30, 64, 127);
     r.cc(40, 67, 127);
     r.cc(50, 88, 33);
-    const pm::ControlFrame& before = r.frame_at(64);
+    const bdsm::ControlFrame& before = r.frame_at(64);
     CHECK(before.sostenuto_on);
     CHECK(before.sostenuto_held.test(39));
     CHECK(before.una_corda_on);
     r.cc(100, 121, 0);
-    const pm::ControlFrame& after = r.frame_at(128);
+    const bdsm::ControlFrame& after = r.frame_at(128);
     CHECK_FALSE(after.sostenuto_on);
     CHECK_FALSE(after.sostenuto_held.any());
     CHECK_FALSE(after.una_corda_on);
@@ -339,12 +339,12 @@ TEST_CASE("CC120 is a sound-off action, CC123 releases every key, CC121 resets t
 TEST_CASE("sostenuto x sustain x key order: the state machine table", "[control][sostenuto][B13]") {
   struct Case {
     const char* name;
-    pm::SostenutoMode mode;
+    bdsm::SostenutoMode mode;
     std::vector<std::string> steps;  // K+/K- C3 key, S+/S- sustain, O+/O- sostenuto
     std::vector<int> c3;             // settled engagement of C3's damper after each step
     std::vector<int> c4;             // and of C4's (never played)
   };
-  using M = pm::SostenutoMode;
+  using M = bdsm::SostenutoMode;
   const Case cases[] = {
       {"key, sostenuto, key up, sostenuto up",
        M::mechanical,
@@ -411,10 +411,10 @@ TEST_CASE("sostenuto x sustain x key order: the state machine table", "[control]
   };
   constexpr std::int64_t kStep = 6400;  // longer than the slowest ramp (4800 samples)
   for (const Case& c : cases) {
-    pm::ControlSpec s = crisp_piano();
+    bdsm::ControlSpec s = crisp_piano();
     s.params.sostenuto_mode = c.mode;
     Rig r(s);
-    REQUIRE(r.status == pm::Status::ok);
+    REQUIRE(r.status == bdsm::Status::ok);
     REQUIRE(c.c3.size() == c.steps.size());
     REQUIRE(c.c4.size() == c.steps.size());
     std::int64_t t = kStep;
@@ -426,7 +426,7 @@ TEST_CASE("sostenuto x sustain x key order: the state machine table", "[control]
       if (st == "S-") r.cc(t, 64, 0);
       if (st == "O+") r.cc(t, 66, 127);
       if (st == "O-") r.cc(t, 66, 0);
-      const pm::ControlFrame& f = r.frame_at(t + kStep - pm::kControlPeriod);
+      const bdsm::ControlFrame& f = r.frame_at(t + kStep - bdsm::kControlPeriod);
       INFO(c.name << ", after step " << i << " (" << st << ")");
       CHECK(f.engagement[r.layer->damper_of(kC3)] == c.c3[i]);
       CHECK(f.engagement[r.layer->damper_of(kC4)] == c.c4[i]);
@@ -437,7 +437,7 @@ TEST_CASE("sostenuto x sustain x key order: the state machine table", "[control]
 TEST_CASE("the mechanical sostenuto catches a damper lifted at least catch_lift: ramps and half pedal",
           "[control][sostenuto][B13]") {
   const auto held_after = [](double ramp_fraction, int sustain, double catch_lift) {
-    pm::ControlSpec s = crisp_piano();
+    bdsm::ControlSpec s = crisp_piano();
     s.params.sostenuto_catch_lift = catch_lift;
     Rig r(s);
     if (sustain > 0) r.cc(0, 64, sustain);
@@ -459,22 +459,22 @@ TEST_CASE("the mechanical sostenuto catches a damper lifted at least catch_lift:
 
 TEST_CASE("the pre-roll hook (B5): throws come pre_roll samples late, the damper lifts at the first tick",
           "[control][B5]") {
-  pm::ControlSpec s = pm::piano_control_spec();
+  bdsm::ControlSpec s = bdsm::piano_control_spec();
   s.pre_roll_samples = 32;
   constexpr std::int64_t T0 = 3200;
   for (int o = 0; o < 32; ++o) {
     Rig r(s);
-    REQUIRE(r.status == pm::Status::ok);
+    REQUIRE(r.status == bdsm::Status::ok);
     r.on(T0 + o, kC4, 90);
     INFO("offset " << o);
     CHECK(r.engagement(T0 - 32, kC4) == 1.0);
     const std::int64_t first = o == 0 ? T0 : T0 + 32;  // the first tick at or after the note-on
-    const pm::ControlFrame& f = r.frame_at(first);
+    const bdsm::ControlFrame& f = r.frame_at(first);
     CHECK(f.engagement[39] == 0.0);
     CHECK(f.strikes_pending.test(kC4));
     CHECK_FALSE(f.keys_down.test(kC4));
     CHECK(r.rec->n_throws == 0);
-    const pm::ControlFrame& g = r.frame_at(T0 + 64);
+    const bdsm::ControlFrame& g = r.frame_at(T0 + 64);
     REQUIRE(r.rec->n_throws == 1);
     CHECK(r.rec->throws[0].time == T0 + o + 32);
     CHECK(r.rec->throws[0].arrival == T0 + o);
@@ -490,49 +490,49 @@ TEST_CASE("every pre-roll configure accepts lifts the damper and names the strik
   // B5 option a, for a note-on at every phase within a tick: the first tick at or after the
   // note-on comes before the throw at note-on + N, names the key in strikes_pending and has
   // its damper lifted. Otherwise the hammer strikes a damped string that no frame woke.
-  struct FirstTick : pm::ControlSink {
+  struct FirstTick : bdsm::ControlSink {
     std::int64_t arrival = 0;
     int damper = -1;
     std::int64_t throw_time = -1;  ///< the first throw
     std::int64_t tick = -1;        ///< the first tick at or after the arrival,
     bool pending = false;          ///< whether it names the key as a strike pending,
     double engagement = 1.0;       ///< and the key's damper there
-    void on_throw(const pm::HammerThrow& t) noexcept {
+    void on_throw(const bdsm::HammerThrow& t) noexcept {
       if (throw_time < 0) throw_time = t.time;
     }
-    void on_tick(const pm::ControlFrame& f) noexcept {
+    void on_tick(const bdsm::ControlFrame& f) noexcept {
       if (tick >= 0 || f.time < arrival) return;
       tick = f.time;
       pending = f.strikes_pending.test(kC4);
       engagement = f.engagement[damper];
     }
   };
-  constexpr std::int64_t T0 = 2 * pm::kControlPeriod;
+  constexpr std::int64_t T0 = 2 * bdsm::kControlPeriod;
   std::vector<int> pre_rolls;
-  for (int n = 1; n <= 3 * pm::kControlPeriod + 1; ++n) pre_rolls.push_back(n);
-  pre_rolls.push_back(pm::ControlSpec::kMaxPreRollSamples);
-  pm::ControlLayer layer;
+  for (int n = 1; n <= 3 * bdsm::kControlPeriod + 1; ++n) pre_rolls.push_back(n);
+  pre_rolls.push_back(bdsm::ControlSpec::kMaxPreRollSamples);
+  bdsm::ControlLayer layer;
   int broken = 0;  // (pre-roll, phase) pairs that miss the guarantee
   int first_n = 0;
   FirstTick first;
   for (const int n : pre_rolls) {
-    pm::ControlSpec s = pm::piano_control_spec();
+    bdsm::ControlSpec s = bdsm::piano_control_spec();
     s.pre_roll_samples = n;
-    if (pm::invalid_field(s, kFs) != nullptr) {
+    if (bdsm::invalid_field(s, kFs) != nullptr) {
       INFO("pre_roll_samples " << n << " is rejected");
-      CHECK(n < pm::kControlPeriod);  // a control period or more is always enough
-      CHECK(layer.configure(s, kFs) == pm::Status::invalid_argument);
+      CHECK(n < bdsm::kControlPeriod);  // a control period or more is always enough
+      CHECK(layer.configure(s, kFs) == bdsm::Status::invalid_argument);
       continue;
     }
-    REQUIRE(layer.configure(s, kFs) == pm::Status::ok);
-    for (int o = 0; o < pm::kControlPeriod; ++o) {
+    REQUIRE(layer.configure(s, kFs) == bdsm::Status::ok);
+    for (int o = 0; o < bdsm::kControlPeriod; ++o) {
       layer.reset();
       FirstTick sink;
       sink.arrival = T0 + o;
       sink.damper = layer.damper_of(kC4);
-      pm::TimedMidi on = pmtest::midi_at(0, 0x90, kC4, 90).msg;
+      bdsm::TimedMidi on = bdsmtest::midi_at(0, 0x90, kC4, 90).msg;
       on.offset = static_cast<std::int32_t>(T0 + o);
-      layer.process(&on, 1, static_cast<int>(T0 + o + n + pm::kControlPeriod + 1), sink);
+      layer.process(&on, 1, static_cast<int>(T0 + o + n + bdsm::kControlPeriod + 1), sink);
       const bool holds = sink.throw_time == T0 + o + n && sink.tick >= 0 && sink.tick < sink.throw_time &&
                          sink.pending && sink.engagement == 0.0;
       if (!holds && broken++ == 0) {
@@ -551,19 +551,19 @@ TEST_CASE("every pre-roll configure accepts lifts the damper and names the strik
 TEST_CASE("with a 32-sample pre-roll the output is the event-time output shifted by one tick",
           "[control][B5][B24]") {
   constexpr std::int64_t kTotal = 48000;
-  const std::vector<pmtest::TimedEvent> stream = pmtest::random_stream(7, kTotal - 64);
-  constexpr int kFrames = static_cast<int>(kTotal / pm::kControlPeriod) + 1;
-  pm::ControlSpec s0 = pm::piano_control_spec();
-  pm::ControlSpec s32 = s0;
+  const std::vector<bdsmtest::TimedEvent> stream = bdsmtest::random_stream(7, kTotal - 64);
+  constexpr int kFrames = static_cast<int>(kTotal / bdsm::kControlPeriod) + 1;
+  bdsm::ControlSpec s0 = bdsm::piano_control_spec();
+  bdsm::ControlSpec s32 = s0;
   s32.pre_roll_samples = 32;
-  pm::ControlLayer a;
-  pm::ControlLayer b;
-  REQUIRE(a.configure(s0, kFs) == pm::Status::ok);
-  REQUIRE(b.configure(s32, kFs) == pm::Status::ok);
-  pmtest::Recorder ra(1 << 15, kFrames);
-  pmtest::Recorder rb(1 << 15, kFrames);
-  pmtest::run_blocks(a, ra, stream, kTotal, {128});
-  pmtest::run_blocks(b, rb, stream, kTotal + 32, {128});
+  bdsm::ControlLayer a;
+  bdsm::ControlLayer b;
+  REQUIRE(a.configure(s0, kFs) == bdsm::Status::ok);
+  REQUIRE(b.configure(s32, kFs) == bdsm::Status::ok);
+  bdsmtest::Recorder ra(1 << 15, kFrames);
+  bdsmtest::Recorder rb(1 << 15, kFrames);
+  bdsmtest::run_blocks(a, ra, stream, kTotal, {128});
+  bdsmtest::run_blocks(b, rb, stream, kTotal + 32, {128});
   REQUIRE_FALSE(ra.overflow);
   REQUIRE_FALSE(rb.overflow);
   CHECK(b.overflow_count() == 0);
@@ -573,14 +573,14 @@ TEST_CASE("with a 32-sample pre-roll the output is the event-time output shifted
   REQUIRE(ra.n_sound_offs == rb.n_sound_offs);
   int mismatched = 0;
   for (int i = 0; i < ra.n_throws; ++i) {
-    pm::HammerThrow t = ra.throws[i];
+    bdsm::HammerThrow t = ra.throws[i];
     t.time += 32;  // arrival stays the note-on's sample
-    mismatched += pmtest::same(t, rb.throws[i]) ? 0 : 1;
+    mismatched += bdsmtest::same(t, rb.throws[i]) ? 0 : 1;
   }
   for (int i = 0; i < ra.n_releases; ++i) {
-    pm::KeyRelease r = ra.releases[i];
+    bdsm::KeyRelease r = ra.releases[i];
     r.time += 32;
-    mismatched += pmtest::same(r, rb.releases[i]) ? 0 : 1;
+    mismatched += bdsmtest::same(r, rb.releases[i]) ? 0 : 1;
   }
   for (int i = 0; i < ra.n_sound_offs; ++i) mismatched += ra.sound_offs[i] + 32 == rb.sound_offs[i] ? 0 : 1;
   CHECK(mismatched == 0);
@@ -590,8 +590,8 @@ TEST_CASE("with a 32-sample pre-roll the output is the event-time output shifted
   int frames_with_pending = 0;
   int frame_mismatches = 0;
   for (int i = 0; i < ra.n_frames; ++i) {
-    const pm::ControlFrame& fa = ra.frames[i];
-    const pm::ControlFrame& fb = rb.frames[i + 1];
+    const bdsm::ControlFrame& fa = ra.frames[i];
+    const bdsm::ControlFrame& fb = rb.frames[i + 1];
     if (fb.time != fa.time + 32) ++frame_mismatches;
     if (fb.strikes_pending.any()) ++frames_with_pending;
     for (int d = 0; d < fa.num_dampers; ++d) {
@@ -613,22 +613,22 @@ TEST_CASE("with a 32-sample pre-roll the output is the event-time output shifted
 }
 
 TEST_CASE("a pre-roll overflow applies the queued events early, in order, and counts it", "[control][B5]") {
-  pm::ControlSpec s = pm::piano_control_spec();
-  s.pre_roll_samples = pm::ControlSpec::kMaxPreRollSamples;
+  bdsm::ControlSpec s = bdsm::piano_control_spec();
+  s.pre_roll_samples = bdsm::ControlSpec::kMaxPreRollSamples;
   Rig r(s);
   constexpr int kNotes = 300;
   for (int i = 0; i < kNotes; ++i) r.on(i, 21 + i % 88, 1 + i % 127);
-  r.run_to(kNotes + pm::ControlSpec::kMaxPreRollSamples + 64);
+  r.run_to(kNotes + bdsm::ControlSpec::kMaxPreRollSamples + 64);
   CHECK(r.layer->overflow_count() == 1);
   REQUIRE(r.rec->n_throws == kNotes);
   for (int i = 0; i < kNotes; ++i) {
-    const pm::HammerThrow& t = r.rec->throws[i];
+    const bdsm::HammerThrow& t = r.rec->throws[i];
     INFO("note " << i);
     CHECK(t.key == 21 + i % 88);
     CHECK(t.arrival == i);
     // The first kMaxPendingEvents were flushed when the next one arrived.
-    CHECK(t.time == (i < pm::ControlLayer::kMaxPendingEvents ? pm::ControlLayer::kMaxPendingEvents
-                                                             : i + pm::ControlSpec::kMaxPreRollSamples));
+    CHECK(t.time == (i < bdsm::ControlLayer::kMaxPendingEvents ? bdsm::ControlLayer::kMaxPendingEvents
+                                                               : i + bdsm::ControlSpec::kMaxPreRollSamples));
   }
   CHECK_FALSE(r.layer->frame().strikes_pending.any());
 }
@@ -639,18 +639,18 @@ TEST_CASE("timing: ticks on the absolute count, events at their sample, clamped 
     Rig r;
     r.on(320, kC4, 80);
     r.on(321, 64, 80);
-    const pm::ControlFrame& f = r.frame_at(320);
+    const bdsm::ControlFrame& f = r.frame_at(320);
     CHECK(f.engagement[r.layer->damper_of(kC4)] == 0.0);
     CHECK(f.engagement[r.layer->damper_of(64)] == 1.0);
     CHECK(r.engagement(352, 64) == 0.0);
   }
   SECTION("a block ending on a tick leaves it to the next block, after that block's first events") {
-    pm::ControlLayer layer;
-    REQUIRE(layer.configure(pm::piano_control_spec(), kFs) == pm::Status::ok);
-    pmtest::Recorder rec(1024, 16);
+    bdsm::ControlLayer layer;
+    REQUIRE(layer.configure(bdsm::piano_control_spec(), kFs) == bdsm::Status::ok);
+    bdsmtest::Recorder rec(1024, 16);
     layer.process(nullptr, 0, 32, rec);
     CHECK(rec.n_frames == 1);
-    const pmtest::TimedEvent on = pmtest::midi_at(0, 0x90, kC4, 80);
+    const bdsmtest::TimedEvent on = bdsmtest::midi_at(0, 0x90, kC4, 80);
     rec.block_start = 32;
     layer.process(&on.msg, 1, 32, rec);
     REQUIRE(rec.n_frames == 2);
@@ -661,11 +661,11 @@ TEST_CASE("timing: ticks on the absolute count, events at their sample, clamped 
     CHECK(rec.rendered_to == 64);
   }
   SECTION("offsets outside the block are clamped; an out-of-order event takes its predecessor's sample") {
-    pm::ControlLayer layer;
-    REQUIRE(layer.configure(pm::piano_control_spec(), kFs) == pm::Status::ok);
-    pmtest::Recorder rec(1024);
-    pm::TimedMidi ev[3];
-    for (pm::TimedMidi& m : ev) {
+    bdsm::ControlLayer layer;
+    REQUIRE(layer.configure(bdsm::piano_control_spec(), kFs) == bdsm::Status::ok);
+    bdsmtest::Recorder rec(1024);
+    bdsm::TimedMidi ev[3];
+    for (bdsm::TimedMidi& m : ev) {
       m.size = 3;
       m.bytes[0] = 0x90;
       m.bytes[2] = 80;
@@ -690,12 +690,12 @@ TEST_CASE("timing: ticks on the absolute count, events at their sample, clamped 
     CHECK(rec.rendered_to == 256);
   }
   SECTION("an empty block applies its events at now() and renders nothing; ticks are not skipped") {
-    pm::ControlLayer layer;
-    REQUIRE(layer.configure(pm::piano_control_spec(), kFs) == pm::Status::ok);
-    pmtest::Recorder rec(1024);
+    bdsm::ControlLayer layer;
+    REQUIRE(layer.configure(bdsm::piano_control_spec(), kFs) == bdsm::Status::ok);
+    bdsmtest::Recorder rec(1024);
     layer.process(nullptr, 0, 40, rec);
-    const pmtest::TimedEvent on = pmtest::midi_at(0, 0x90, kC4, 80);
-    pm::TimedMidi m = on.msg;
+    const bdsmtest::TimedEvent on = bdsmtest::midi_at(0, 0x90, kC4, 80);
+    bdsm::TimedMidi m = on.msg;
     m.offset = 7;
     layer.process(&m, 1, 0, rec);
     CHECK(rec.n_throws == 1);
@@ -709,9 +709,9 @@ TEST_CASE("timing: ticks on the absolute count, events at their sample, clamped 
     CHECK_FALSE(rec.render_gap);
   }
   SECTION("an unconfigured layer only renders") {
-    pm::ControlLayer layer;
-    pmtest::Recorder rec(16);
-    const pmtest::TimedEvent on = pmtest::midi_at(0, 0x90, kC4, 80);
+    bdsm::ControlLayer layer;
+    bdsmtest::Recorder rec(16);
+    const bdsmtest::TimedEvent on = bdsmtest::midi_at(0, 0x90, kC4, 80);
     layer.process(&on.msg, 1, 64, rec);
     CHECK(rec.render_calls == 1);
     CHECK(rec.n_throws == 0);
@@ -725,93 +725,93 @@ TEST_CASE("timing: ticks on the absolute count, events at their sample, clamped 
 TEST_CASE("configure validates the map and keeps the previous one on failure", "[control][map]") {
   struct Row {
     const char* field;
-    std::function<void(pm::ControlSpec&)> change;
+    std::function<void(bdsm::ControlSpec&)> change;
   };
   const Row rows[] = {
       {"note_range",
-       [](pm::ControlSpec& s) {
+       [](bdsm::ControlSpec& s) {
          s.lowest_note = 60;
          s.highest_note = 59;
        }},
-      {"note_range", [](pm::ControlSpec& s) { s.highest_note = 128; }},
-      {"note_range", [](pm::ControlSpec& s) { s.lowest_note = -1; }},
-      {"num_dampers", [](pm::ControlSpec& s) { s.num_dampers = 129; }},
-      {"num_dampers", [](pm::ControlSpec& s) { s.num_dampers = -1; }},
-      {"damper_key", [](pm::ControlSpec& s) { s.damper_key[5] = s.damper_key[4]; }},
-      {"damper_key", [](pm::ControlSpec& s) { s.damper_key[0] = 20; }},
-      {"damper_key", [](pm::ControlSpec& s) { s.damper_key[0] = -2; }},
-      {"num_pedals", [](pm::ControlSpec& s) { s.num_pedals = 9; }},
-      {"pedals.controller", [](pm::ControlSpec& s) { s.pedals[0].controller = 88; }},
-      {"pedals.controller", [](pm::ControlSpec& s) { s.pedals[0].controller = 121; }},
-      {"pedals.controller", [](pm::ControlSpec& s) { s.pedals[0].controller = 200; }},
-      {"pedals.on_value", [](pm::ControlSpec& s) { s.pedals[1].on_value = 128; }},
-      {"pedals.curve", [](pm::ControlSpec& s) { s.pedals[0].curve.width = -0.1; }},
-      {"pedals.curve", [](pm::ControlSpec& s) { s.pedals[0].curve.bite = std::nan(""); }},
-      {"pedals.smoothing_s", [](pm::ControlSpec& s) { s.pedals[0].smoothing_s = -0.001; }},
-      {"pedals.smoothing_s", [](pm::ControlSpec& s) { s.pedals[0].smoothing_s = 2.0; }},
-      {"pedals.role", [](pm::ControlSpec& s) { s.pedals[2].role = pm::PedalRole::sostenuto; }},
-      {"pedals.role", [](pm::ControlSpec& s) { s.pedals[1].role = pm::PedalRole::shift; }},
-      {"pedals.role", [](pm::ControlSpec& s) { s.pedals[1].role = static_cast<pm::PedalRole>(9); }},
-      {"pre_roll_samples", [](pm::ControlSpec& s) { s.pre_roll_samples = -1; }},
-      {"pre_roll_samples", [](pm::ControlSpec& s) { s.pre_roll_samples = 1; }},  // shorter than a tick
-      {"pre_roll_samples", [](pm::ControlSpec& s) { s.pre_roll_samples = pm::kControlPeriod - 1; }},
+      {"note_range", [](bdsm::ControlSpec& s) { s.highest_note = 128; }},
+      {"note_range", [](bdsm::ControlSpec& s) { s.lowest_note = -1; }},
+      {"num_dampers", [](bdsm::ControlSpec& s) { s.num_dampers = 129; }},
+      {"num_dampers", [](bdsm::ControlSpec& s) { s.num_dampers = -1; }},
+      {"damper_key", [](bdsm::ControlSpec& s) { s.damper_key[5] = s.damper_key[4]; }},
+      {"damper_key", [](bdsm::ControlSpec& s) { s.damper_key[0] = 20; }},
+      {"damper_key", [](bdsm::ControlSpec& s) { s.damper_key[0] = -2; }},
+      {"num_pedals", [](bdsm::ControlSpec& s) { s.num_pedals = 9; }},
+      {"pedals.controller", [](bdsm::ControlSpec& s) { s.pedals[0].controller = 88; }},
+      {"pedals.controller", [](bdsm::ControlSpec& s) { s.pedals[0].controller = 121; }},
+      {"pedals.controller", [](bdsm::ControlSpec& s) { s.pedals[0].controller = 200; }},
+      {"pedals.on_value", [](bdsm::ControlSpec& s) { s.pedals[1].on_value = 128; }},
+      {"pedals.curve", [](bdsm::ControlSpec& s) { s.pedals[0].curve.width = -0.1; }},
+      {"pedals.curve", [](bdsm::ControlSpec& s) { s.pedals[0].curve.bite = std::nan(""); }},
+      {"pedals.smoothing_s", [](bdsm::ControlSpec& s) { s.pedals[0].smoothing_s = -0.001; }},
+      {"pedals.smoothing_s", [](bdsm::ControlSpec& s) { s.pedals[0].smoothing_s = 2.0; }},
+      {"pedals.role", [](bdsm::ControlSpec& s) { s.pedals[2].role = bdsm::PedalRole::sostenuto; }},
+      {"pedals.role", [](bdsm::ControlSpec& s) { s.pedals[1].role = bdsm::PedalRole::shift; }},
+      {"pedals.role", [](bdsm::ControlSpec& s) { s.pedals[1].role = static_cast<bdsm::PedalRole>(9); }},
+      {"pre_roll_samples", [](bdsm::ControlSpec& s) { s.pre_roll_samples = -1; }},
+      {"pre_roll_samples", [](bdsm::ControlSpec& s) { s.pre_roll_samples = 1; }},  // shorter than a tick
+      {"pre_roll_samples", [](bdsm::ControlSpec& s) { s.pre_roll_samples = bdsm::kControlPeriod - 1; }},
       {"pre_roll_samples",
-       [](pm::ControlSpec& s) { s.pre_roll_samples = pm::ControlSpec::kMaxPreRollSamples + 1; }},
-      {"params.touch", [](pm::ControlSpec& s) { s.params.touch.gamma = 0.0; }},
-      {"params.touch", [](pm::ControlSpec& s) { s.params.touch.v_max_mps = 101.0; }},
-      {"params.release", [](pm::ControlSpec& s) { s.params.release.fast_s = 0.0; }},
+       [](bdsm::ControlSpec& s) { s.pre_roll_samples = bdsm::ControlSpec::kMaxPreRollSamples + 1; }},
+      {"params.touch", [](bdsm::ControlSpec& s) { s.params.touch.gamma = 0.0; }},
+      {"params.touch", [](bdsm::ControlSpec& s) { s.params.touch.v_max_mps = 101.0; }},
+      {"params.release", [](bdsm::ControlSpec& s) { s.params.release.fast_s = 0.0; }},
       {"params.sostenuto_mode",
-       [](pm::ControlSpec& s) { s.params.sostenuto_mode = static_cast<pm::SostenutoMode>(5); }},
-      {"params.sostenuto_catch_lift", [](pm::ControlSpec& s) { s.params.sostenuto_catch_lift = 1.5; }},
-      {"params.sostenuto_catch_lift", [](pm::ControlSpec& s) { s.params.sostenuto_catch_lift = 0.0; }},
+       [](bdsm::ControlSpec& s) { s.params.sostenuto_mode = static_cast<bdsm::SostenutoMode>(5); }},
+      {"params.sostenuto_catch_lift", [](bdsm::ControlSpec& s) { s.params.sostenuto_catch_lift = 1.5; }},
+      {"params.sostenuto_catch_lift", [](bdsm::ControlSpec& s) { s.params.sostenuto_catch_lift = 0.0; }},
       {"params.sostenuto_release_velocity14",
-       [](pm::ControlSpec& s) { s.params.sostenuto_release_velocity14 = 16384; }},
+       [](bdsm::ControlSpec& s) { s.params.sostenuto_release_velocity14 = 16384; }},
       {"params.notes_off_release_velocity14",
-       [](pm::ControlSpec& s) { s.params.notes_off_release_velocity14 = 20000; }},
+       [](bdsm::ControlSpec& s) { s.params.notes_off_release_velocity14 = 20000; }},
   };
-  pm::ControlLayer layer;
-  REQUIRE(layer.configure(pm::piano_control_spec(), kFs) == pm::Status::ok);
+  bdsm::ControlLayer layer;
+  REQUIRE(layer.configure(bdsm::piano_control_spec(), kFs) == bdsm::Status::ok);
   for (const Row& row : rows) {
-    pm::ControlSpec s = pm::piano_control_spec();
+    bdsm::ControlSpec s = bdsm::piano_control_spec();
     row.change(s);
-    const char* got = pm::invalid_field(s, kFs);
+    const char* got = bdsm::invalid_field(s, kFs);
     INFO("expected " << row.field);
     REQUIRE(got != nullptr);
     CHECK(std::string(got) == row.field);
-    CHECK(layer.configure(s, kFs) == pm::Status::invalid_argument);
+    CHECK(layer.configure(s, kFs) == bdsm::Status::invalid_argument);
   }
   for (double fs : {0.0, -48000.0, std::nan(""), 2.0e7}) {
-    CHECK(std::string(pm::invalid_field(pm::piano_control_spec(), fs)) == "fs");
-    CHECK(layer.configure(pm::piano_control_spec(), fs) == pm::Status::invalid_argument);
+    CHECK(std::string(bdsm::invalid_field(bdsm::piano_control_spec(), fs)) == "fs");
+    CHECK(layer.configure(bdsm::piano_control_spec(), fs) == bdsm::Status::invalid_argument);
   }
   // The previous configuration is untouched and still plays.
   CHECK(layer.spec().num_dampers == 69);
   CHECK(layer.fs() == kFs);
-  pmtest::Recorder rec(64);
-  const pmtest::TimedEvent on = pmtest::midi_at(0, 0x90, kC4, 80);
+  bdsmtest::Recorder rec(64);
+  const bdsmtest::TimedEvent on = bdsmtest::midi_at(0, 0x90, kC4, 80);
   layer.process(&on.msg, 1, 64, rec);
   CHECK(rec.n_throws == 1);
   // A key may have no damper and a damper no key (-1): valid.
-  pm::ControlSpec s = pm::piano_control_spec();
+  bdsm::ControlSpec s = bdsm::piano_control_spec();
   s.damper_key[3] = -1;
-  CHECK(pm::invalid_field(s, kFs) == nullptr);
+  CHECK(bdsm::invalid_field(s, kFs) == nullptr);
   // An extended keyboard: 97 keys from C0.
-  CHECK(pm::invalid_field(pm::piano_control_spec(12, 108, 89), kFs) == nullptr);
-  CHECK(pm::piano_control_spec(12, 108, 89).num_dampers == 78);
+  CHECK(bdsm::invalid_field(bdsm::piano_control_spec(12, 108, 89), kFs) == nullptr);
+  CHECK(bdsm::piano_control_spec(12, 108, 89).num_dampers == 78);
 }
 
 TEST_CASE("Tier-B setters: touch, ramps and sostenuto params; pedal curve and smoothing",
           "[control][params]") {
   SECTION("set_params takes effect at the next throw; an invalid set changes nothing") {
     Rig r;
-    pm::ControlParams p = r.layer->params();
+    bdsm::ControlParams p = r.layer->params();
     p.touch.gamma = 2.0;
     CHECK(r.layer->set_params(p));
     r.on(0, kC4, 64);
     r.run_to(1);
     REQUIRE(r.rec->n_throws == 1);
-    CHECK(r.rec->throws[0].speed_mps == pm::TouchCurve{0.5, 6.0, 2.0}.speed_mps(pm::velocity14(64)));
-    pm::ControlParams bad = p;
+    CHECK(r.rec->throws[0].speed_mps == bdsm::TouchCurve{0.5, 6.0, 2.0}.speed_mps(bdsm::velocity14(64)));
+    bdsm::ControlParams bad = p;
     bad.release.slow_s = -1.0;
     CHECK_FALSE(r.layer->set_params(bad));
     CHECK(r.layer->params().release.slow_s == 0.100);
@@ -822,23 +822,23 @@ TEST_CASE("Tier-B setters: touch, ramps and sostenuto params; pedal curve and sm
     r.cc(0, 64, 127);
     r.run_to(200);
     const double before = r.layer->pedal_position(0);
-    CHECK(r.layer->set_pedal_curve(0, pm::LiftCurve{0.4, 0.1}, 0.020));
+    CHECK(r.layer->set_pedal_curve(0, bdsm::LiftCurve{0.4, 0.1}, 0.020));
     CHECK(r.layer->pedal_position(0) == before);
-    const pm::ControlFrame& f = r.frame_at(320);
+    const bdsm::ControlFrame& f = r.frame_at(320);
     const double expect = 1.0 + (before - 1.0) * std::exp(-120.0 / (0.020 * kFs));
     CHECK(std::fabs(f.pedal_position[0] - expect) <= 1e-15);
-    CHECK(f.pedal_lift[0] == pm::LiftCurve{0.4, 0.1}.lift(f.pedal_position[0]));
-    CHECK_FALSE(r.layer->set_pedal_curve(1, pm::LiftCurve{}, 0.01));  // the sostenuto
-    CHECK_FALSE(r.layer->set_pedal_curve(3, pm::LiftCurve{}, 0.01));
-    CHECK_FALSE(r.layer->set_pedal_curve(-1, pm::LiftCurve{}, 0.01));
-    CHECK_FALSE(r.layer->set_pedal_curve(0, pm::LiftCurve{0.5, -1.0}, 0.01));
-    CHECK_FALSE(r.layer->set_pedal_curve(0, pm::LiftCurve{}, 1.5));
+    CHECK(f.pedal_lift[0] == bdsm::LiftCurve{0.4, 0.1}.lift(f.pedal_position[0]));
+    CHECK_FALSE(r.layer->set_pedal_curve(1, bdsm::LiftCurve{}, 0.01));  // the sostenuto
+    CHECK_FALSE(r.layer->set_pedal_curve(3, bdsm::LiftCurve{}, 0.01));
+    CHECK_FALSE(r.layer->set_pedal_curve(-1, bdsm::LiftCurve{}, 0.01));
+    CHECK_FALSE(r.layer->set_pedal_curve(0, bdsm::LiftCurve{0.5, -1.0}, 0.01));
+    CHECK_FALSE(r.layer->set_pedal_curve(0, bdsm::LiftCurve{}, 1.5));
     CHECK(r.layer->spec().pedals[0].smoothing_s == 0.020);
   }
   SECTION("sostenuto release velocity and the CC123 release velocity are parameters") {
-    pm::ControlSpec s = crisp_piano();
-    s.params.sostenuto_release_velocity14 = pm::velocity14(127);
-    s.params.notes_off_release_velocity14 = pm::velocity14(0);
+    bdsm::ControlSpec s = crisp_piano();
+    s.params.sostenuto_release_velocity14 = bdsm::velocity14(127);
+    s.params.notes_off_release_velocity14 = bdsm::velocity14(0);
     Rig r(s);
     r.on(0, kC4, 80);
     r.cc(10, 66, 127);
@@ -857,7 +857,7 @@ TEST_CASE("Tier-B setters: touch, ramps and sostenuto params; pedal curve and sm
 
 TEST_CASE("the map is data: two lift pedals on disjoint dampers, a pedal-only damper, a partial sostenuto",
           "[control][map][B15]") {
-  pm::ControlSpec s;
+  bdsm::ControlSpec s;
   s.lowest_note = 0;
   s.highest_note = 127;
   s.num_dampers = 4;
@@ -867,22 +867,22 @@ TEST_CASE("the map is data: two lift pedals on disjoint dampers, a pedal-only da
   s.damper_key[3] = 43;
   s.num_pedals = 3;
   s.pedals[0].controller = 64;  // a switch: width 0
-  s.pedals[0].curve = pm::LiftCurve{0.5, 0.0};
+  s.pedals[0].curve = bdsm::LiftCurve{0.5, 0.0};
   s.pedals[0].smoothing_s = 0.0;
-  s.pedals[0].dampers = pm::Bits128::range(0, 1);
+  s.pedals[0].dampers = bdsm::Bits128::range(0, 1);
   s.pedals[1].controller = 4;  // a foot controller with the default half-pedal curve
   s.pedals[1].smoothing_s = 0.0;
-  s.pedals[1].dampers = pm::Bits128::range(2, 3);
+  s.pedals[1].dampers = bdsm::Bits128::range(2, 3);
   s.pedals[2].controller = 69;
-  s.pedals[2].role = pm::PedalRole::sostenuto;
-  s.pedals[2].dampers = pm::Bits128{};
+  s.pedals[2].role = bdsm::PedalRole::sostenuto;
+  s.pedals[2].dampers = bdsm::Bits128{};
   s.pedals[2].dampers.set(0);
   s.pedals[2].dampers.set(3);
   Rig r(s);
-  REQUIRE(r.status == pm::Status::ok);
+  REQUIRE(r.status == bdsm::Status::ok);
   r.cc(0, 64, 127);
   {
-    const pm::ControlFrame& f = r.frame_at(0);
+    const bdsm::ControlFrame& f = r.frame_at(0);
     CHECK(f.engagement[0] == 0.0);
     CHECK(f.engagement[1] == 0.0);
     CHECK(f.engagement[2] == 1.0);
@@ -891,8 +891,8 @@ TEST_CASE("the map is data: two lift pedals on disjoint dampers, a pedal-only da
   r.cc(32, 64, 0);
   r.cc(32, 4, 64);
   {
-    const pm::ControlFrame& f = r.frame_at(32);
-    const double lift = pm::LiftCurve{}.lift(64 / 127.0);
+    const bdsm::ControlFrame& f = r.frame_at(32);
+    const double lift = bdsm::LiftCurve{}.lift(64 / 127.0);
     CHECK(f.engagement[0] == 1.0);
     CHECK(f.engagement[2] == 1.0 - lift);
     CHECK(f.engagement[3] == 1.0 - lift);
@@ -905,7 +905,7 @@ TEST_CASE("the map is data: two lift pedals on disjoint dampers, a pedal-only da
   r.off(128, 40);
   r.off(128, 41);
   r.off(128, 43);
-  const pm::ControlFrame& f = r.frame_at(128 + 6400);
+  const bdsm::ControlFrame& f = r.frame_at(128 + 6400);
   CHECK(f.sostenuto_held.test(0));
   CHECK(f.sostenuto_held.test(3));
   CHECK_FALSE(f.sostenuto_held.test(1));
@@ -920,7 +920,7 @@ TEST_CASE("the map is data: two lift pedals on disjoint dampers, a pedal-only da
 TEST_CASE("block-size invariance: blocks of 1, 7, 32, 128, 1024 and random splits are bit-identical",
           "[control][B24]") {
   constexpr std::int64_t kTotal = 2 * 48000;
-  const std::vector<pmtest::TimedEvent> stream = pmtest::random_stream(2026, kTotal - 100);
+  const std::vector<bdsmtest::TimedEvent> stream = bdsmtest::random_stream(2026, kTotal - 100);
   REQUIRE(stream.size() > 2000);
   std::vector<int> random_a;
   std::vector<int> random_b;
@@ -934,32 +934,32 @@ TEST_CASE("block-size invariance: blocks of 1, 7, 32, 128, 1024 and random split
                                                 {1024}, random_a, random_b, {31, 33, 1, 0, 64}};
   struct Variant {
     const char* name;
-    pm::ControlSpec spec;
+    bdsm::ControlSpec spec;
   };
-  std::vector<Variant> variants = {{"piano", pm::piano_control_spec()}};
-  variants.push_back({"keys-down sostenuto", pm::piano_control_spec()});
-  variants.back().spec.params.sostenuto_mode = pm::SostenutoMode::keys_down;
-  variants.push_back({"pre-roll 32", pm::piano_control_spec()});
+  std::vector<Variant> variants = {{"piano", bdsm::piano_control_spec()}};
+  variants.push_back({"keys-down sostenuto", bdsm::piano_control_spec()});
+  variants.back().spec.params.sostenuto_mode = bdsm::SostenutoMode::keys_down;
+  variants.push_back({"pre-roll 32", bdsm::piano_control_spec()});
   variants.back().spec.pre_roll_samples = 32;
-  variants.push_back({"pre-roll 45, unsmoothed sustain", pm::piano_control_spec()});
+  variants.push_back({"pre-roll 45, unsmoothed sustain", bdsm::piano_control_spec()});
   variants.back().spec.pre_roll_samples = 45;
   variants.back().spec.pedals[0].smoothing_s = 0.0;
   for (const Variant& v : variants) {
-    pm::ControlLayer ref_layer;
-    REQUIRE(ref_layer.configure(v.spec, kFs) == pm::Status::ok);
-    pmtest::Recorder ref(1 << 14);
-    pmtest::run_blocks(ref_layer, ref, stream, kTotal, {128});
+    bdsm::ControlLayer ref_layer;
+    REQUIRE(ref_layer.configure(v.spec, kFs) == bdsm::Status::ok);
+    bdsmtest::Recorder ref(1 << 14);
+    bdsmtest::run_blocks(ref_layer, ref, stream, kTotal, {128});
     REQUIRE_FALSE(ref.overflow);
     REQUIRE(ref.n_throws > 300);
     REQUIRE(ref.n_releases > 300);
     REQUIRE(ref.n_sound_offs > 5);
-    REQUIRE(ref.n_frames == kTotal / pm::kControlPeriod);
+    REQUIRE(ref.n_frames == kTotal / bdsm::kControlPeriod);
     int split_index = 0;
     for (const std::vector<int>& split : splits) {
-      pm::ControlLayer layer;
-      REQUIRE(layer.configure(v.spec, kFs) == pm::Status::ok);
-      pmtest::Recorder rec(1 << 14);
-      pmtest::run_blocks(layer, rec, stream, kTotal, split);
+      bdsm::ControlLayer layer;
+      REQUIRE(layer.configure(v.spec, kFs) == bdsm::Status::ok);
+      bdsmtest::Recorder rec(1 << 14);
+      bdsmtest::run_blocks(layer, rec, stream, kTotal, split);
       INFO(v.name << ", split " << split_index++);
       CHECK_FALSE(rec.overflow);
       CHECK_FALSE(rec.render_gap);
@@ -969,9 +969,10 @@ TEST_CASE("block-size invariance: blocks of 1, 7, 32, 128, 1024 and random split
       REQUIRE(rec.n_sound_offs == ref.n_sound_offs);
       REQUIRE(rec.n_frames == ref.n_frames);
       int mismatched = 0;
-      for (int i = 0; i < ref.n_throws; ++i) mismatched += pmtest::same(rec.throws[i], ref.throws[i]) ? 0 : 1;
+      for (int i = 0; i < ref.n_throws; ++i)
+        mismatched += bdsmtest::same(rec.throws[i], ref.throws[i]) ? 0 : 1;
       for (int i = 0; i < ref.n_releases; ++i)
-        mismatched += pmtest::same(rec.releases[i], ref.releases[i]) ? 0 : 1;
+        mismatched += bdsmtest::same(rec.releases[i], ref.releases[i]) ? 0 : 1;
       for (int i = 0; i < ref.n_sound_offs; ++i) mismatched += rec.sound_offs[i] == ref.sound_offs[i] ? 0 : 1;
       for (int i = 0; i < ref.n_frames; ++i) {
         mismatched += rec.frame_time[i] == ref.frame_time[i] ? 0 : 1;

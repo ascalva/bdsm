@@ -13,28 +13,28 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "job_fixture.hpp"
 
-namespace pmtest::job {
+namespace bdsmtest::job {
 
 /// The synthetic job's serial twin: the same shape's jobs on a SerialExecutor with SerialSync, at
 /// P = 1, one block per job.
 struct Twin {
-  pm::rt::SerialExecutor ex;
+  bdsm::rt::SerialExecutor ex;
   SynthJob job;
   explicit Twin(const Shape& shape) : job(shape) {
-    REQUIRE(job.init() == pm::Status::ok);
-    REQUIRE(job.bind<pm::rt::SerialSync>(ex) == pm::Status::ok);
+    REQUIRE(job.init() == bdsm::Status::ok);
+    REQUIRE(job.bind<bdsm::rt::SerialSync>(ex) == bdsm::Status::ok);
   }
   void run(int n) {
-    REQUIRE(ex.begin_block(1, 1) == pm::Status::ok);
-    REQUIRE(job.run(n, 1) == pm::Status::ok);
+    REQUIRE(ex.begin_block(1, 1) == bdsm::Status::ok);
+    REQUIRE(job.run(n, 1) == bdsm::Status::ok);
     ex.end_block();
   }
 };
@@ -47,10 +47,10 @@ struct Twin {
 /// was, and every job that runs gives its serial twin's bits. `tick` (optional) is called after each
 /// step: a watchdog's progress.
 template <class Wait>
-void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::function<void()>& tick = {}) {
-  using pm::Status;
-  using pm::rt::ClusterSpec;
-  using pm::rt::JobSpec;
+void misuse_fuzz(bdsm::rt::Executor& ex, unsigned seed, int steps, const std::function<void()>& tick = {}) {
+  using bdsm::Status;
+  using bdsm::rt::ClusterSpec;
+  using bdsm::rt::JobSpec;
   const Shape shape{3, true, true, 4};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
@@ -170,7 +170,7 @@ void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::func
       REQUIRE(job.bind<Wait>(ex) == Status::ok);  // a rebinding: quiesce, words zeroed
       REQUIRE(job.digest() == before);
     } else {
-      REQUIRE(job.plan().init(*std::make_unique<pm::HeapArena>(1 << 16), broken_spec) ==
+      REQUIRE(job.plan().init(*std::make_unique<bdsm::HeapArena>(1 << 16), broken_spec) ==
               Status::invalid_argument);
       ++refusals;
       REQUIRE(job.plan().ready());
@@ -192,9 +192,9 @@ void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::func
 /// (not_ready), and nothing changed: the twin's bits, the same last_fault() as the twin's, and every
 /// other job a fault recorded before the call that must be reported after it. `tick` per job.
 template <class Wait>
-void nested_run_check(pm::rt::Executor& ex, int participants, unsigned seed, int nested,
+void nested_run_check(bdsm::rt::Executor& ex, int participants, unsigned seed, int nested,
                       const std::function<void()>& tick = {}) {
-  using pm::Status;
+  using bdsm::Status;
   const Shape shape{3, true, true, 4};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
@@ -277,9 +277,9 @@ inline constexpr int kWrapMoreJobs = 1000;
 /// (sum(c) - base == expected) and participant 0's (the sub-block counts' sum == base + count) are
 /// compared modulo 2^32, so the job stays the twin's. `tick` per job.
 template <class Wait>
-void wrap_check(pm::rt::Executor& ex, int participants, unsigned seed, int jobs,
+void wrap_check(bdsm::rt::Executor& ex, int participants, unsigned seed, int jobs,
                 const std::function<void()>& tick = {}) {
-  using pm::Status;
+  using bdsm::Status;
   const Shape shape{3, true, true, std::max(participants, 2)};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
@@ -320,4 +320,4 @@ void wrap_check(pm::rt::Executor& ex, int participants, unsigned seed, int jobs,
   CHECK(job.scope_violations() == 0);
 }
 
-}  // namespace pmtest::job
+}  // namespace bdsmtest::job

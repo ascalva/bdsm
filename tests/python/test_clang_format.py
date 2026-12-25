@@ -68,7 +68,7 @@ def clang_format_violations(exe: str, files: list[str]) -> dict[str, list[int]]:
 
 def test_tracked_cpp_sources_are_clang_format_clean() -> None:
     files = tracked_cpp_sources()
-    assert "core/include/pm/junctions/cluster.hpp" in files
+    assert "core/include/bdsm/junctions/cluster.hpp" in files
     found = clang_format_violations(pinned_clang_format(), files)
 
     unlisted = {path: lines for path, lines in found.items() if path not in UNFORMATTED}

@@ -1508,7 +1508,7 @@ marked as an interpretation.
     default `ctest`, the full 10k in a labeled job (`ctest -L fuzz`) run by CI and
     recorded in PROGRESS.md.
 12. **Where each test lives.** T1 to T5 are Catch2 tests on the core. T6 to T8 are pytest
-    tests through `pmcore` and `tools/analysis`, because they need the feature extractors.
+    tests through `bdsmcore` and `tools/analysis`, because they need the feature extractors.
     T3 also has a pytest check on the M2 assembly.
 13. **Sleep threshold for banks without an output tap.** Strings radiate only through the
     board, so "-110 dBFS equivalent" is defined through an energy threshold the assembly
@@ -1633,7 +1633,7 @@ marked as an interpretation.
     solve with three). The default `ctest` T4 takes 42 s instead of 26 s in release on the
     development machine (the 16-port banks cost most of it; 3 contacts add 5-10%), and
     fuzz-full, which now runs 10 000 double scenes as well, about 13 minutes. The double count
-    is `PM_FUZZ_DOUBLE_SCENES`, or all scenes from 10 000 up. The review's bound with
+    is `BDSM_FUZZ_DOUBLE_SCENES`, or all scenes from 10 000 up. The review's bound with
     $100\,$DBL_EPSILON alone failed one double scene in about 10 000 on rounding (section 7).
     Instead of raising that constant (to about $10^4$, which would still not bound a worse
     conditioned scene), each impulse step's audit residual, up to $\tau$ times the step's

@@ -1,0 +1,336 @@
+# -- Render / Piano: a scene's piano, from its JSON to bdsmcore's spec to audio --------------------
+# OBJECT:    build_piano_spec, the scene's piano assembly as a bdsmcore.PianoSpec; render_piano, the
+#            scene's MIDI played on it: engine.py's renderer for scenes of type "piano".
+# INVARIANT: every field piano_scene.py defines reaches the spec, or is named in NOT_BUILT with what
+#            happens instead; nothing here computes sound; a value the engine refuses raises
+#            SceneError.
+# ENFORCED:  test: tests/python/test_piano.py's "test_every_scene_field_reaches_the_spec" (every
+#            field, changed, must change the spec or stand in NOT_BUILT),
+#            "test_the_default_scene_is_the_default_piano", "test_a_render_is_the_piano_played" and
+#            "test_a_scene_the_engine_refuses_names_the_field".
+# SEE:       piano_scene.py (the fields, limits and defaults); keyboard.py (an event's MIDI bytes);
+#            bindings/python/piano.cpp (PianoSpec, Piano); ADR-0002 8.3 (what each field decides).
+"""A scene's piano: its JSON made a ``bdsmcore.PianoSpec``, and its MIDI rendered.
+
+The scene describes the instrument in the words of ADR-0002 (a pedal's bite, a case's level in
+decibels); the engine takes a ``PianoSpec``. :func:`build_piano_spec` starts from the piano the
+scene names, ``bdsmcore.default_piano_spec`` of its model at the render's sample rate, and writes
+every field of the resolved scene (``piano_scene.piano_config``) over it, so the default scene is
+the default piano.
+
+:func:`render_piano` then plays the events through ``Piano.render`` in stretches of
+:data:`STRETCH_S`, each event at its sample. The length of a stretch changes no sample of the
+output; it sets how often the telemetry reads the stored energy and how soon Ctrl-C is noticed.
+
+A piano renders slower than real time on one core for now: 88 keys take about 75 us a sample on an
+M2 Pro at 48 kHz, 3.6 times the sample's own length.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import time
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+
+from .keyboard import message
+from .overrides import apply_overrides, apply_string_overrides
+from .piano_scene import piano_config
+from .scene import SceneError, SceneEvent, frame_index
+
+STRETCH_S = 0.1  # one Piano.render call: about a third of a second of work
+
+#: Scene fields the engine has nothing for yet, and what a render does instead (none today).
+NOT_BUILT: dict[str, str] = {}
+
+
+def _gain(level_db: float) -> float:
+    return 10.0 ** (level_db / 20.0)
+
+
+def _set_pedals(control: Any, pedals: dict[str, Any], bdsmcore: Any) -> None:
+    sustain, sostenuto, shift = control.pedals
+    cfg = pedals["sustain"]
+    sustain.controller = cfg["controller"]
+    sustain.curve.bite = cfg["bite"]
+    sustain.curve.width = cfg["width"]
+    sustain.smoothing_s = cfg["smoothing_s"]
+    cfg = pedals["sostenuto"]
+    sostenuto.controller = cfg["controller"]
+    sostenuto.on_value = cfg["on_value"]
+    params = control.params
+    params.sostenuto_mode = getattr(bdsmcore.SostenutoMode, cfg["mode"])
+    params.sostenuto_catch_lift = cfg["catch_lift"]
+    params.sostenuto_release_velocity14 = cfg["release_velocity"] << 7
+    cfg = pedals["una_corda"]
+    shift.controller = cfg["controller"]
+    shift.on_value = cfg["on_value"]
+
+
+def _set_board(
+    board: Any, cfg: dict[str, Any], mics: list[dict[str, float]], bdsmcore: Any
+) -> None:
+    for name, value in cfg["plate"].items():
+        setattr(board.plate, name, value)
+    for name, value in cfg["bridges"].items():
+        if name == "string_dir":
+            board.bridges.string_dir_x, board.bridges.string_dir_y = value
+        else:
+            setattr(board.bridges, name, value)
+    board.air_density_kg_m3 = cfg["air_density_kg_m3"]
+    board.sound_speed_m_s = cfg["sound_speed_m_s"]
+    board.mics = [bdsmcore.VirtualMicSpec(**m) for m in mics]
+
+
+def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
+    """The keys' strings and hammers: the scene's values for every key, then those of one key. A
+    count of strings brings its own detunes, the note's for so many, scaled to the scene's
+    unison_detuning_cents; a key's detune_cents then replaces them, as it stands."""
+
+    def apply(key: Any, block: dict[str, Any], path: str) -> None:
+        for name in ("v_min_mps", "v_max_mps"):  # a key's own are StringKey's: a piano reads none
+            if name in block.get("hammer", {}):
+                raise SceneError(
+                    f"{path}.hammer.{name}: a piano's hammer speeds are $.assembly.touch's"
+                )
+        if block.get("string"):
+            strings = key.key.strings
+            for s in strings:
+                apply_string_overrides(s, block["string"], f"{path}.string")
+            key.key.strings = strings
+        if block.get("hammer"):
+            apply_overrides(key.key.hammer, block["hammer"], f"{path}.hammer")
+        if block.get("hammer_gap_m") is not None:
+            key.hammer_gap_m = block["hammer_gap_m"]
+
+    detuning = cfg["unison_detuning_cents"]
+    for i, key in enumerate(spec.keys):
+        key.set_unison(key.key.unison if cfg["unison"] == "table" else cfg["unison"], detuning)
+        apply(key, cfg, "$.assembly.keys")
+        one = cfg["overrides"].get(21 + i)
+        if one is not None:
+            path = f"$.assembly.keys.overrides.{21 + i}"
+            if one.get("unison") is not None:
+                key.set_unison(one["unison"], detuning)
+            if one.get("detune_cents") is not None:
+                key.key.detune_cents = one["detune_cents"]
+            apply(key, one, path)
+
+
+# What the engine's refusal of a part means in the scene's own fields, for the parts it makes from
+# several of them.
+_REFUSED = {
+    "board": (
+        "board.plate must have modes below its max_freq_hz but fewer than a million, that limit "
+        "below 0.45 of the sample rate, its loss_factor at most 1; and every segment of "
+        "board.bridges needs a key: the bridges run where the strings end, so a string length far "
+        "out of line with its neighbors', or one length for all keys, leaves some without"
+    ),
+    "fdn": (
+        "the network behind the soundboard needs a board.plate with a loss_factor above 0; "
+        "fdn.enabled false leaves the network out"
+    ),
+    "case": (
+        "case.max_freq_hz must be below 0.45 of the sample rate, both loss factors below 1, and "
+        "every mic at least 1 cm from the case"
+    ),
+    "case_delay": (
+        "a mic is so much farther from the case than from the board, or board.sound_speed_m_s so "
+        "low, that the case is heard more than a second late"
+    ),
+}
+
+
+def _why(error: Exception) -> str:
+    """The engine's refusal of a spec, with what it means in the scene where that is not plain."""
+    found = re.search(r"PianoSpec: (\w+) is out of range", str(error))
+    meaning = _REFUSED.get(found[1]) if found else None
+    return f"{error} ({meaning})" if meaning else str(error)
+
+
+def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
+    """The ``bdsmcore.PianoSpec`` of a scene's piano assembly at sample rate fs [Hz]: the piano of
+    its model with every field of the scene written over it. Raises SceneError for a field the
+    scene's rules refuse or an override that is no field of a string or a hammer. Whether the engine
+    can build it is ``bdsmcore.Piano``'s to say."""
+    import bdsmcore
+
+    cfg = piano_config(assembly)
+    spec = bdsmcore.default_piano_spec(float(fs), getattr(bdsmcore.PianoModel, cfg["model"]))
+    _set_keys(spec, cfg["keys"])
+    spec.set_board_keys()  # the bridges where the strings now end
+
+    touch = spec.control.params.touch
+    touch.gamma = cfg["touch"]["gamma"]
+    touch.v_min_mps = cfg["touch"]["v_min_mps"]
+    touch.v_max_mps = cfg["touch"]["v_max_mps"]
+    spec.set_highest_damped_note(cfg["dampers"]["highest_damped_note"])
+    spec.damper_strength = cfg["dampers"]["strength_scale"]
+    spec.control.params.release.slow_s = cfg["dampers"]["release_slow_s"]
+    spec.control.params.release.fast_s = cfg["dampers"]["release_fast_s"]
+    _set_pedals(spec.control, cfg["pedals"], bdsmcore)
+    spec.una_corda_felt_scale = cfg["pedals"]["una_corda"]["felt_scale"]
+    _set_board(spec.board, cfg["board"], cfg["mics"], bdsmcore)
+
+    case = cfg["case"]
+    spec.case_noise = case["enabled"]
+    spec.case_gain = _gain(case["level_db"])
+    bank = spec.case_spec.bank
+    bank.modes = case["modes"]
+    bank.min_freq_hz = case["min_freq_hz"]
+    bank.max_freq_hz = case["max_freq_hz"]
+    bank.loss_low = case["loss_factor_min"]
+    bank.loss_high = case["loss_factor_max"]
+    spec.case_spec.action_ratio = case["action_ratio"]
+    spec.key_bottoming = case["key_bottoming"]
+    spec.hammer_return = case["hammer_return"]
+    spec.pedal_lyre = case["pedal_lyre"]
+
+    spec.fdn = cfg["fdn"]["enabled"]
+    spec.fdn_calibration.level_scale = _gain(cfg["fdn"]["level_db"])
+    spec.fdn_params.seed = cfg["fdn"]["seed"]
+    spec.output_gain = _gain(cfg["output_gain_db"])
+    spec.sleep = cfg["sleep"]["enabled"]
+    return spec
+
+
+def _events_by_frame(events: Sequence[SceneEvent], fs: int, frames: int) -> list[tuple[int, bytes]]:
+    """(frame, MIDI message) of every event that falls in the render, in their order."""
+    return [(frame, message(e)) for e in events if (frame := frame_index(e.time_s, fs)) < frames]
+
+
+class _Progress:
+    """How far a long render has come, on one line of stderr that it keeps writing over: a piece of
+    two minutes takes seven or eight. Silent unless stderr is a terminal."""
+
+    EVERY_S = 2.0  # wall-clock time between two updates, and before the first
+
+    def __init__(self, duration_s: float) -> None:
+        self._duration_s = duration_s
+        self._started = self._shown = time.monotonic()
+        self._width = 0  # of the line on the screen, to blank it
+
+    def at(self, done_s: float) -> None:
+        """done_s seconds of audio exist now."""
+        now = time.monotonic()
+        if now - self._shown < self.EVERY_S or not sys.stderr.isatty():
+            return
+        self._shown = now
+        left_s = (now - self._started) * (self._duration_s / done_s - 1.0)
+        text = f"bdsmrender: {done_s:.0f} of {self._duration_s:.0f} s, about {left_s:.0f} s to go"
+        print(f"\r{text:<{self._width}}", end="", file=sys.stderr, flush=True)
+        self._width = len(text)
+
+    def end(self) -> None:
+        if self._width:
+            print(f"\r{'':<{self._width}}\r", end="", file=sys.stderr, flush=True)
+
+
+def _books(piano: Any, audited_s: float) -> dict[str, np.ndarray]:
+    """The energy books of a piano audited from its first sample to audited_s, as telemetry."""
+    books = piano.books
+    return {
+        "audited_s": np.array(audited_s),
+        "max_step_error": np.array(books.pop("max_step_error")),
+        "books_stored": np.array(piano.energy),
+        **{f"books_{name}": np.array(value) for name, value in books.items()},
+    }
+
+
+def render_piano(
+    scene: dict[str, Any],
+    events: Sequence[SceneEvent],
+    fs: int,
+    duration_s: float,
+    channels: int,
+    threads: int,
+    audit_s: float = 0.0,
+    limiter: bool = True,
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Play events on the scene's piano for duration_s at fs [Hz]: (frames x channels) float64
+    audio, after the safety limiter (one channel: the first mic), and telemetry. limiter False
+    leaves the limiter to the caller, who changes the audio first (engine.limit_output).
+
+    Should the piano go unstable, the stretch where its sound stopped being finite and all that
+    follows are NaN, and the render ends there: the limiter alone would write silence.
+
+    Telemetry, one value per stretch of STRETCH_S unless said otherwise: ``stretch_end_s`` [s];
+    ``energy`` [J] stored in strings, board, hammers and FDN at its end; ``peak``, its largest
+    sample. For the whole render, 0-d: ``solver_failures`` (contact solves that missed their
+    tolerance: none is expected), ``limiter_over_knee`` (samples above -1 dBFS, which the limiter
+    bends: 0 without it) and ``limiter_peak_in`` (the loudest sample before it).
+
+    audit_s: check the energy balance of every step in the first audit_s seconds, rounded up to a
+    stretch, which makes those take three times as long; the audio is the same. The telemetry then
+    also has ``audited_s``, ``max_step_error`` (the worst step's error, relative) and ``books_*``,
+    where the energy had gone [J] at the end of them (``bdsmcore.Piano.books``), with
+    ``books_stored``, what the piano held.
+
+    threads is taken for engine.py's interface: a piano steps on the calling thread for now, which
+    is reported on stderr when more were asked for. Raises SceneError for a scene the engine
+    cannot build a piano from."""
+    import bdsmcore
+
+    assembly = scene["assembly"]
+    precision = assembly.get("precision", "double")
+    piano_class = {"float": bdsmcore.PianoF, "double": bdsmcore.PianoD}[precision]
+    try:
+        piano = piano_class(build_piano_spec(assembly, fs))
+    except (ValueError, RuntimeError) as e:  # a field out of range, or init failed
+        if isinstance(e, SceneError):
+            raise
+        raise SceneError(f"$.assembly: the piano cannot be built: {_why(e)}") from None
+    if threads > 1:
+        print(
+            "bdsmrender: note: a piano renders on one thread for now (its step on several is a later "
+            "one); the output is the same",
+            file=sys.stderr,
+        )
+    mics = len(assembly.get("mics", ()))
+    if mics > 2:
+        print(
+            f"bdsmrender: note: the first two of the scene's {mics} mics are heard, left and right",
+            file=sys.stderr,
+        )
+    frames = round(duration_s * fs)
+    stretch = max(1, round(STRETCH_S * fs))
+    midi = _events_by_frame(events, fs, frames)
+    out = np.zeros((frames, 2), dtype=np.float32)
+    ends, energies, peaks = [], [], []
+    audited: dict[str, np.ndarray] = {}
+    progress = _Progress(duration_s)
+    at = 0  # the next event
+    for start in range(0, frames, stretch):
+        n = min(stretch, frames - start)
+        now = []
+        while at < len(midi) and midi[at][0] < start + n:
+            now.append((midi[at][0] - start, midi[at][1]))
+            at += 1
+        audit = start < audit_s * fs
+        block = piano.render(n, now, audit=audit, limiter=limiter)["out"]
+        if audit:  # the books hold only while every step since the start was audited
+            audited = _books(piano, (start + n) / fs)
+        out[start : start + n] = block.T
+        ends.append((start + n) / fs)
+        energies.append(piano.energy)
+        peaks.append(float(np.max(np.abs(block))))
+        progress.at((start + n) / fs)
+        if not np.isfinite(block).all() or piano.limiter["nonfinite"] > 0:
+            out[start:] = np.nan
+            break
+    progress.end()
+    limited = piano.limiter
+    telemetry = {
+        "stretch_end_s": np.array(ends),
+        "energy": np.array(energies),
+        "peak": np.array(peaks),
+        "solver_failures": np.array(piano.solver_failures),
+        "limiter_over_knee": np.array(limited["over_knee"]),
+        "limiter_peak_in": np.array(limited["peak_in"]),
+        **audited,
+    }
+    audio = out.astype(np.float64)
+    return (audio if channels == 2 else audio[:, :1]), telemetry

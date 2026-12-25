@@ -14,7 +14,7 @@
 
 #include "t21/driver.hpp"
 
-namespace pm::t21 {
+namespace bdsm::t21 {
 
 /// The build's sanitizer: the cut lengths under any.
 inline constexpr bool kSanitized =
@@ -51,4 +51,4 @@ inline void check_run(const char* tag, const RunReport& r) {
   CHECK(r.jobs > 0);
 }
 
-}  // namespace pm::t21
+}  // namespace bdsm::t21

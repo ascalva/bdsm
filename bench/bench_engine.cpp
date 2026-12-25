@@ -23,10 +23,10 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/engine/piano_params.hpp"
-#include "pm/engine/stub_piano.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/engine/piano_params.hpp"
+#include "bdsm/engine/stub_piano.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 namespace {
 
@@ -34,7 +34,7 @@ constexpr int kBlock = 128;
 
 /// The benchmark's iterations on `eng`, a prepared stub: the lowest `keys` keys struck in the first block
 /// and held, then a block per iteration.
-void run_blocks(benchmark::State& state, pm::engine::StubPiano& eng, int keys) {
+void run_blocks(benchmark::State& state, bdsm::engine::StubPiano& eng, int keys) {
   for (int k = 0; k < keys; ++k) {
     const std::array<std::uint8_t, 3> on{0x90, static_cast<std::uint8_t>(21 + k), 100};
     (void)eng.push_midi(on.data(), 3, 0);
@@ -44,8 +44,8 @@ void run_blocks(benchmark::State& state, pm::engine::StubPiano& eng, int keys) {
   const std::array<std::uint8_t, 3> cc{0xB0, 1, 0};
   float gain_db = 0.0F;
   for (auto _ : state) {
-    eng.set_param(pm::engine::piano::param::output_gain_db, gain_db);
-    eng.set_param(pm::engine::piano::param::touch_gamma, 1.0F);
+    eng.set_param(bdsm::engine::piano::param::output_gain_db, gain_db);
+    eng.set_param(bdsm::engine::piano::param::touch_gamma, 1.0F);
     (void)eng.push_midi(cc.data(), 3, 17);
     (void)eng.push_midi(cc.data(), 3, 90);
     eng.process(nullptr, nullptr, l.data(), r.data(), kBlock);
@@ -58,8 +58,8 @@ void run_blocks(benchmark::State& state, pm::engine::StubPiano& eng, int keys) {
 
 /// The facade without an executor: range(0) keys, played serially.
 void BM_EngineStub(benchmark::State& state) {
-  auto eng = std::make_unique<pm::engine::StubPiano>();
-  if (eng->prepare(48000.0, kBlock) != pm::Status::ok) {
+  auto eng = std::make_unique<bdsm::engine::StubPiano>();
+  if (eng->prepare(48000.0, kBlock) != bdsm::Status::ok) {
     state.SkipWithError("prepare failed");
     return;
   }
@@ -69,15 +69,15 @@ BENCHMARK(BM_EngineStub)->Arg(0)->Arg(10)->Arg(88);
 
 /// The same as a job on the serial executor: range(0) keys, under SerialSync (range(1) = 1) or SpinWait (2).
 void BM_EngineStubJob(benchmark::State& state) {
-  pm::rt::SerialExecutor ex;  // before the engine, which quiesces it at its end
-  auto eng = std::make_unique<pm::engine::StubPiano>();
-  if (eng->prepare(48000.0, kBlock, &ex) != pm::Status::ok) {
+  bdsm::rt::SerialExecutor ex;  // before the engine, which quiesces it at its end
+  auto eng = std::make_unique<bdsm::engine::StubPiano>();
+  if (eng->prepare(48000.0, kBlock, &ex) != bdsm::Status::ok) {
     state.SkipWithError("prepare failed");
     return;
   }
-  const pm::Status bound = state.range(1) == 1 ? eng->bind_executor<pm::rt::SerialSync>(ex)
-                                               : eng->bind_executor<pm::rt::SpinWait>(ex);
-  if (bound != pm::Status::ok) {
+  const bdsm::Status bound = state.range(1) == 1 ? eng->bind_executor<bdsm::rt::SerialSync>(ex)
+                                                 : eng->bind_executor<bdsm::rt::SpinWait>(ex);
+  if (bound != bdsm::Status::ok) {
     state.SkipWithError("binding the executor was refused");
     return;
   }

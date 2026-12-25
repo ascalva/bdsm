@@ -32,13 +32,13 @@
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
 #              job protocol's threaded checks (P3.2's mutants' under TimedSpin too), the block pool's
 #              cases, the real-time pool's, the engine's jobs' and a plug-in instance's threads' at
-#              P = 1-8 (PM_P3_MAX_P=8 unless set: the 8 performance cores; CI's 4-vCPU runner sets
+#              P = 1-8 (BDSM_P3_MAX_P=8 unless set: the 8 performance cores; CI's 4-vCPU runner sets
 #              4; OfflinePool's identity at P = 2 and 4), T21's Leg A in the test pool on the TSan
 #              cuts at the same P, its joint scenes (several clusters in one job), T4's random scenes
 #              and the sub-stepping configuration fuzz through jobs on threads, T21's real-time,
 #              elastic and misuse checks, the misuse fuzzes with threads, the mutants' checks, and
 #              mutant M6a as an expected failure
-#   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
+#   float      float: the float configuration (float preset, BDSM_FLOAT); every other job builds
 #              the default, double
 #   release    build-test macos-arm64: the release preset, -Werror (Apple silicon only: no Intel
 #              Mac runs this work, PROGRESS.md open question 27)
@@ -49,7 +49,7 @@
 #              skipped and says so (SKIP in the summary)
 #   python     python: uv sync, the sample-type check (double), pytest, reference renders
 #   python-float
-#              python-float: pmcore with PM_FLOAT in build/venv-float (built in
+#              python-float: bdsmcore with BDSM_FLOAT in build/venv-float (built in
 #              build/python-float), the sample-type check (float), then pytest -m 'not slow'
 #   bench      bench: release benchmarks and the baseline comparison (report only)
 #   fuzz-full  fuzz-full: the nightly's long tests, CI's six jobs in one: T4 with 10 000 scenes and, on the
@@ -81,12 +81,12 @@
 #              and W15's (macos-pools)
 #
 # The jobs that run the pool tests (apple, gcc, asan, rtsan, tsan, release) print the pool facts
-# (build/<tree>/tests/cpp/pm_pool_facts, tests/cpp/pool_facts.cpp) into their logs after the build,
+# (build/<tree>/tests/cpp/bdsm_pool_facts, tests/cpp/pool_facts.cpp) into their logs after the build,
 # as CI's pool jobs do; the facts never fail a job.
 #
 # Environment: LLVM_PREFIX (default /opt/homebrew/opt/llvm), GCC_CXX (default g++-16),
 # ARM_GNU_BIN (the directory of arm-none-eabi-g++ for embedded; default as above),
-# PM_CMAKE_ARGS (extra configure arguments for every CMake job), and
+# BDSM_CMAKE_ARGS (extra configure arguments for every CMake job), and
 # FETCHCONTENT_SOURCE_DIR_CATCH2 / FETCHCONTENT_SOURCE_DIR_BENCHMARK /
 # FETCHCONTENT_SOURCE_DIR_JUCE (pre-fetched sources, passed to every configure when set, for
 # offline builds).
@@ -138,7 +138,7 @@ CFG=""
 for var in FETCHCONTENT_SOURCE_DIR_CATCH2 FETCHCONTENT_SOURCE_DIR_BENCHMARK FETCHCONTENT_SOURCE_DIR_JUCE; do
   if [ -n "${!var:-}" ]; then CFG+=" $(printf '%q' "-D$var=${!var}")"; fi
 done
-CFG+=" ${PM_CMAKE_ARGS:-}"
+CFG+=" ${BDSM_CMAKE_ARGS:-}"
 
 declare -a SUMMARY=()
 run() { # name, then a command string; pipefail as in the workflow (shell: bash)
@@ -155,23 +155,23 @@ mkdir -p build
 for job in "${JOBS[@]}"; do
   case "$job" in
     lint)
-      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
+      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DBDSM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/bdsm_all_headers.cpp'" ;;
     apple)
-      run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
+      run apple "cmake --preset dev -DBDSM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/bdsm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
-      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && (build/gcc/tests/cpp/pm_pool_facts || true) && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE 'fuzz-full|exit-matrix'" ;;
+      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DBDSM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && (build/gcc/tests/cpp/bdsm_pool_facts || true) && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE 'fuzz-full|exit-matrix'" ;;
     asan)
-      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && (build/asan/tests/cpp/pm_pool_facts || true) && ctest --preset asan -j $PAR" ;;
+      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && (build/asan/tests/cpp/bdsm_pool_facts || true) && ctest --preset asan -j $PAR" ;;
     rtsan)
-      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && (build/rtsan/tests/cpp/pm_pool_facts || true) && ctest --preset rtsan -j $PAR" ;;
+      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DBDSM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && (build/rtsan/tests/cpp/bdsm_pool_facts || true) && ctest --preset rtsan -j $PAR" ;;
     macos-pools)
-      run macos-pools "export LDFLAGS='-L$LLVM/lib/c++ -Wl,-rpath,$LLVM/lib/c++' && CXX=$LLVM/bin/clang++ cmake --preset rtsan -B build/macos-pools -DPM_WERROR=ON$CFG && cmake --build build/macos-pools -j $PAR --target pm_pools_header_check pm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs test_worker_pool mutant_W15 pm_pool_facts && (build/macos-pools/tests/cpp/pm_pool_facts || true) && build/macos-pools/tests/cpp/test_pool_platform && build/macos-pools/tests/cpp/test_participation && build/macos-pools/tests/cpp/test_realtime_pool && build/macos-pools/tests/cpp/test_workgroups && build/macos-pools/tests/cpp/test_engine_jobs && build/macos-pools/tests/cpp/test_worker_pool && ctest --test-dir build/macos-pools --output-on-failure --no-tests=error -R '^mutant_W15_free\$'" ;;
+      run macos-pools "export LDFLAGS='-L$LLVM/lib/c++ -Wl,-rpath,$LLVM/lib/c++' && CXX=$LLVM/bin/clang++ cmake --preset rtsan -B build/macos-pools -DBDSM_WERROR=ON$CFG && cmake --build build/macos-pools -j $PAR --target bdsm_pools_header_check bdsm_pools_workgroups_header_check test_realtime_pool test_participation test_pool_platform test_workgroups test_engine_jobs test_worker_pool mutant_W15 bdsm_pool_facts && (build/macos-pools/tests/cpp/bdsm_pool_facts || true) && build/macos-pools/tests/cpp/test_pool_platform && build/macos-pools/tests/cpp/test_participation && build/macos-pools/tests/cpp/test_realtime_pool && build/macos-pools/tests/cpp/test_workgroups && build/macos-pools/tests/cpp/test_engine_jobs && build/macos-pools/tests/cpp/test_worker_pool && ctest --test-dir build/macos-pools --output-on-failure --no-tests=error -R '^mutant_W15_free\$'" ;;
     tsan)
-      run tsan "export PM_P3_MAX_P=${PM_P3_MAX_P:-8} && CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && (build/tsan/tests/cpp/pm_pool_facts || true) && ctest --preset tsan -j $PAR" ;;
+      run tsan "export BDSM_P3_MAX_P=${BDSM_P3_MAX_P:-8} && CXX=$LLVM/bin/clang++ cmake --preset tsan -DBDSM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && (build/tsan/tests/cpp/bdsm_pool_facts || true) && ctest --preset tsan -j $PAR" ;;
     float)
       run float "cmake --preset float$CFG && cmake --build --preset float -j $PAR && ctest --preset float -j $PAR" ;;
     release)
-      run release "cmake --preset release -DPM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && (build/release/tests/cpp/pm_pool_facts || true) && ctest --preset release -j $PAR" ;;
+      run release "cmake --preset release -DBDSM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && (build/release/tests/cpp/bdsm_pool_facts || true) && ctest --preset release -j $PAR" ;;
     embedded)
       ARM_BIN="${ARM_GNU_BIN:-}"
       if [ -z "$ARM_BIN" ] && ! command -v arm-none-eabi-g++ > /dev/null; then
@@ -188,19 +188,19 @@ for job in "${JOBS[@]}"; do
         SUMMARY+=("SKIP embedded (no arm-none-eabi-g++ in ARM_GNU_BIN, on the path or in ~/opt: CI's embedded-m7 job builds it)")
       fi ;;
     python)
-      run python "uv sync && uv run python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)\" && uv run pytest -q -m 'not slow' && uv run pmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m pmtools.render.reference --out artifacts/reference" ;;
-    python-float) # --no-sync after the build: a syncing 'uv run' reinstalls pm-engine without PM_FLOAT
-      run python-float "export UV_PROJECT_ENVIRONMENT=build/venv-float && uv sync -C cmake.define.PM_FLOAT=ON -C build-dir=build/python-float --reinstall-package pm-engine && uv run --no-sync python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'float', t; print('pmcore sample type:', t)\" && uv run --no-sync pytest -q -m 'not slow'" ;;
+      run python "uv sync && uv run python -c \"import bdsmcore; t = bdsmcore.sample_type(); assert t == 'double', t; print('bdsmcore sample type:', t)\" && uv run pytest -q -m 'not slow' && uv run bdsmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m bdsmtools.render.reference --out artifacts/reference" ;;
+    python-float) # --no-sync after the build: a syncing 'uv run' reinstalls bdsm without BDSM_FLOAT
+      run python-float "export UV_PROJECT_ENVIRONMENT=build/venv-float && uv sync -C cmake.define.BDSM_FLOAT=ON -C build-dir=build/python-float --reinstall-package bdsm && uv run --no-sync python -c \"import bdsmcore; t = bdsmcore.sample_type(); assert t == 'float', t; print('bdsmcore sample type:', t)\" && uv run --no-sync pytest -q -m 'not slow'" ;;
     bench)
-      run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j $PAR && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
+      run bench "cmake --preset release -B build/bench -DBDSM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target bdsm_bench -j $PAR && ./build/bench/bench/bdsm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)
-      run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j $PAR && ctest --test-dir build/fuzz-full -j $PAR --output-on-failure --no-tests=error -L fuzz-full" ;;
+      run fuzz-full "cmake --preset release -B build/fuzz-full -DBDSM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j $PAR && ctest --test-dir build/fuzz-full -j $PAR --output-on-failure --no-tests=error -L fuzz-full" ;;
     exit-matrix)
-      run exit-matrix "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR --target test_t21 && ctest --preset exit-matrix" ;;
+      run exit-matrix "cmake --preset dev -DBDSM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR --target test_t21 && ctest --preset exit-matrix" ;;
     plugins)
-      run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs && scripts/validate_threads.sh build/thread-reports vst3 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3'" ;;
+      run plugins "cmake --preset plugins -DBDSM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3' --output-dir build/pluginval-logs && scripts/validate_threads.sh build/thread-reports vst3 'build/plugins/plugin/piano/BdsmPiano_artefacts/RelWithDebInfo/VST3/BDSM Piano.vst3'" ;;
     plugins-rtsan)
-      run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DPM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan -j $PAR && ctest --preset plugins-rtsan -j $PAR" ;;
+      run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DBDSM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan -j $PAR && ctest --preset plugins-rtsan -j $PAR" ;;
     mutants)
       run mutants "LLVM_PREFIX=$LLVM scripts/mutants/run.sh -o build/mutants-table.md" ;;
     *) echo "unknown job $job"; exit 2 ;; # unreachable: known_job checked every name above

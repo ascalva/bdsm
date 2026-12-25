@@ -50,33 +50,33 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "block_pool_fixture.hpp"
 #include "job_fixture.hpp"
 #include "rt_probe.hpp"
 
-namespace pmtest::rt_pool {
+namespace bdsmtest::rt_pool {
 
-using pm::Status;
-using pm::pools::CallerClass;
-using pm::pools::PoolTiming;
-using pm::pools::ThreadClass;
-using pm::pools::WorkerSetup;
+using bdsm::Status;
+using bdsm::pools::CallerClass;
+using bdsm::pools::PoolTiming;
+using bdsm::pools::ThreadClass;
+using bdsm::pools::WorkerSetup;
 
 // ===========================================================================================================
 // The pool under test, its workers and its caller
 // ===========================================================================================================
 
 /// The production real-time pool, and the same with the tests' hold and fault points.
-using RtPool = pm::pools::RealtimePool<pm::pools::TimedSpin>;
-using RtTestPool = pm::pools::RealtimePool<pm::pools::TimedSpin, pmtest::block_pool::TestHolds>;
+using RtPool = bdsm::pools::RealtimePool<bdsm::pools::TimedSpin>;
+using RtTestPool = bdsm::pools::RealtimePool<bdsm::pools::TimedSpin, bdsmtest::block_pool::TestHolds>;
 
 /// A bound on a worker's arrival or park (a margin: a pass never waits it out).
 inline constexpr double kBoundS = 2.0;
@@ -87,7 +87,7 @@ inline constexpr double kBoundS = 2.0;
 inline PoolTiming rt_timing(bool rests = false) {
   PoolTiming t;
   if (!rests) t.rest_after_s = 60.0;
-  if (pmtest::block_pool::kTsan) t.spin_cap_s = 1.0;
+  if (bdsmtest::block_pool::kTsan) t.spin_cap_s = 1.0;
   return t;
 }
 
@@ -101,15 +101,16 @@ inline WorkerSetup realtime_setup(double period_s = 1156.0 / 48000.0) {
 
 /// A real-time caller's class (block_pool_fixture.hpp's realtime_caller) at a period of 128 samples at
 /// 48 kHz, priority 1 on Linux.
-inline CallerClass rt_caller() { return pmtest::block_pool::realtime_caller(128.0 / 48000.0, 1); }
+inline CallerClass rt_caller() { return bdsmtest::block_pool::realtime_caller(128.0 / 48000.0, 1); }
 
 /// The participants, `most` at most, of a pool whose workers these cases make real time where they can: the
 /// cores, and on Linux with the class granted one fewer (block_pool.hpp's start: one CPU stays free of the
 /// pool's SCHED_FIFO threads, the caller's among them).
 inline int rt_participants(int most) {
-  const int p = std::min(most, pmtest::block_pool::max_spin_p());
-  return pmtest::block_pool::realtime_granted() ? std::min(p, pmtest::block_pool::most_realtime_workers() + 1)
-                                                : p;
+  const int p = std::min(most, bdsmtest::block_pool::max_spin_p());
+  return bdsmtest::block_pool::realtime_granted()
+             ? std::min(p, bdsmtest::block_pool::most_realtime_workers() + 1)
+             : p;
 }
 
 /// Starts `workers` workers on `pool`, of the real-time class where the system grants it (pending, then
@@ -131,25 +132,25 @@ bool start_workers(Pool& pool, int workers, bool& realtime) {
 
 /// Busy on the calling thread until `seconds` of the counter have passed (a unit's own work in the
 /// tests' jobs): nonblocking, so a job function may call it. `hz` is the counter's rate.
-inline void busy_counter(double seconds, double hz) noexcept PM_NONBLOCKING {
+inline void busy_counter(double seconds, double hz) noexcept BDSM_NONBLOCKING {
   if (seconds <= 0.0 || hz <= 0.0) return;
-  const std::uint64_t until = pm::pools::counter_now() + static_cast<std::uint64_t>(seconds * hz);
-  while (pm::pools::counter_now() < until) pm::rt::cpu_relax();
+  const std::uint64_t until = bdsm::pools::counter_now() + static_cast<std::uint64_t>(seconds * hz);
+  while (bdsm::pools::counter_now() < until) bdsm::rt::cpu_relax();
 }
 
 // ===========================================================================================================
 // The probe on the pool
 // ===========================================================================================================
 
-using pmtest::rt::Probe;
-using pmtest::rt::ThreadCounts;
+using bdsmtest::rt::Probe;
+using bdsmtest::rt::ThreadCounts;
 
 /// The pool's observer as the probe's adapter (rt_probe.hpp): each worker attaches at its start, opens
 /// one region per block it joins, and notes its park; the caller's wake is noted inside the pool's
 /// escape. The probe's calls are not nonblocking (a region's own reads are system calls on Linux), so
 /// each is made in an escape of the tests, under RealtimeOff, as test_pool.hpp's workers make them in a
 /// loop RealtimeSanitizer does not police.
-class ProbeObserver final : public pm::pools::PoolObserver {
+class ProbeObserver final : public bdsm::pools::PoolObserver {
  public:
   /// Workers attach to `probe`.
   explicit ProbeObserver(Probe& probe) noexcept : probe_(probe) {}
@@ -159,43 +160,43 @@ class ProbeObserver final : public pm::pools::PoolObserver {
   void attach(int participant) noexcept override {
     attached_[slot(participant)].store(probe_.attach(participant));
   }
-  void region_open(int participant, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+  void region_open(int participant, const bdsm::pools::BlockInfo& b) noexcept BDSM_NONBLOCKING override {
     open(slot(participant), b.id);
   }
-  void region_close(int participant, const pm::pools::BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {
+  void region_close(int participant, const bdsm::pools::BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override {
     close(slot(participant));
   }
-  void note_park(int /*participant*/, std::uint64_t block_id) noexcept PM_NONBLOCKING override {
+  void note_park(int /*participant*/, std::uint64_t block_id) noexcept BDSM_NONBLOCKING override {
     park(block_id);
   }
-  void note_wake(std::uint64_t block_id) noexcept PM_NONBLOCKING override { wake(block_id); }
+  void note_wake(std::uint64_t block_id) noexcept BDSM_NONBLOCKING override { wake(block_id); }
 
  private:
   /// The row of participant w.
-  static std::size_t slot(int w) noexcept PM_NONBLOCKING {
+  static std::size_t slot(int w) noexcept BDSM_NONBLOCKING {
     return static_cast<std::size_t>(std::clamp(w, 0, 15));
   }
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The probe's region for worker w's block (an escape of the tests).
-  void open(std::size_t w, std::uint64_t id) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  void open(std::size_t w, std::uint64_t id) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     regions_[w].emplace(static_cast<long>(id));
   }
   /// Its end.
-  void close(std::size_t w) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  void close(std::size_t w) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     regions_[w].reset();
   }
   /// The shim's park and wake.
-  static void park(std::uint64_t id) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  static void park(std::uint64_t id) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     Probe::note_park(static_cast<long>(id));
   }
-  static void wake(std::uint64_t id) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
+  static void wake(std::uint64_t id) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
     Probe::note_wake(static_cast<long>(id));
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   Probe& probe_;                                          ///< the probe
   std::array<std::optional<Probe::Region>, 16> regions_;  ///< each worker's open region
@@ -213,15 +214,15 @@ class ProbeObserver final : public pm::pools::PoolObserver {
 /// parked, 2026-12-23.)
 template <class Pool>
 bool idle_before(const Pool& pool, int workers, int b) {
-  return b % 2 != 0 ||
-         pmtest::block_pool::wait_until([&] { return pmtest::block_pool::all_parked(pool, workers); }, 5.0);
+  return b % 2 != 0 || bdsmtest::block_pool::wait_until(
+                           [&] { return bdsmtest::block_pool::all_parked(pool, workers); }, 5.0);
 }
 
 /// One instance's counts (as test_pool.cpp's RtRun).
 struct RtRun {
   std::vector<ThreadCounts> threads;
   std::vector<std::string> text;
-  pmtest::rt::WindowCounts window;
+  bdsmtest::rt::WindowCounts window;
   std::vector<std::int64_t> units;
   std::vector<std::uint64_t> entered;
   int blocks = 0, refused = 0;
@@ -234,7 +235,7 @@ struct RtRun {
 /// What a test adds around run_rt_instance's pool; each may be empty.
 struct RtHooks {
   /// The observer the pool is given, around the probe's own (which it must call on).
-  std::function<pm::pools::PoolObserver*(pm::pools::PoolObserver*)> observer;
+  std::function<bdsm::pools::PoolObserver*(bdsm::pools::PoolObserver*)> observer;
   std::function<void(RtPool&)> before_start;  ///< before the workers start (its workgroups)
   std::function<void(RtPool&)> before_block;  ///< on the caller, before each begin_block (its stamps)
 };
@@ -258,10 +259,10 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
     bool realtime = false;
     REQUIRE(start_workers(pool, p - 1, realtime));
     for (int w = 1; w < p; ++w) REQUIRE(obs.attached(w));
-    const pmtest::job::Shape shape{3, true, true, p};
-    pmtest::job::SynthJob job(shape);
+    const bdsmtest::job::Shape shape{3, true, true, p};
+    bdsmtest::job::SynthJob job(shape);
     REQUIRE(job.init() == Status::ok);
-    REQUIRE(job.bind<pm::pools::TimedSpin>(pool) == Status::ok);
+    REQUIRE(job.bind<bdsm::pools::TimedSpin>(pool) == Status::ok);
     std::vector<int> lengths;
     lengths.reserve(3 * 200);
     std::atomic<int> refused{0};
@@ -288,7 +289,7 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
               in = false;
               break;
             }
-            pm::rt::cpu_relax();
+            bdsm::rt::cpu_relax();
           }
         }
         if (!in) ++late;
@@ -310,7 +311,7 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
     out.blocks = blocks;
     out.refused = refused.load();
     out.late = late;
-    pmtest::job::Twin twin(shape);
+    bdsmtest::job::Twin twin(shape);
     for (const int n : lengths) twin.run(n);
     out.identical = job.digest() == twin.job.digest();
     for (int q = 0; q < p; ++q) {
@@ -352,7 +353,7 @@ RtRuns run_rt_instances(Instance&& instance) {
   std::array<std::uint64_t, 4> faults = r.fresh().window.fault_blocks;
   for (int again = 0; again < 2 && (any_window(calls) || any_window(faults)); ++again) {
     r.runs.push_back(instance());
-    const pmtest::rt::WindowCounts& w = r.runs.back().window;
+    const bdsmtest::rt::WindowCounts& w = r.runs.back().window;
     for (std::size_t i = 0; i < calls.size(); ++i) {
       calls[i] &= w.call_blocks[i];
       faults[i] &= w.fault_blocks[i];
@@ -363,4 +364,4 @@ RtRuns run_rt_instances(Instance&& instance) {
   return r;
 }
 
-}  // namespace pmtest::rt_pool
+}  // namespace bdsmtest::rt_pool

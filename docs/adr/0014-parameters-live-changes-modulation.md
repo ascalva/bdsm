@@ -491,7 +491,7 @@ too (32 more), and so is the lid; kind, pattern, aim and place are set in the pl
   while a curve runs, another buffer size gives slightly other samples, and nothing inside a plug-in can mend that.
   DESIGN.md does not ask for more. Offline tools pass each change at its own sample. The same holds for a tempo that
   the host changes buffer by buffer.
-- **Presets** are the state file of today, `pm-piano-state`, as version 2. It adds the tuning (with the text of a
+- **Presets** are the state file of today, `bdsm-piano-state`, as version 2. It adds the tuning (with the text of a
   loaded scale), the routes, the LFOs and envelopes, values with addresses, and the scene. Version 1 loads, and takes
   defaults for what it lacks. A build that does not know a version refuses it and leaves the instrument as it was, as
   today.

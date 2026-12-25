@@ -1,4 +1,4 @@
-// The job plan (core/include/pm/rt/job.hpp; ADR-0003 5.2 with its protocol note of 2026-12-19; the
+// The job plan (core/include/bdsm/rt/job.hpp; ADR-0003 5.2 with its protocol note of 2026-12-19; the
 // P3 plan, P3.2), the API tier: validation written with the code, a misuse fuzz, one check.
 // - The plan builder's refusals: every rule the plan checks when it is built, R8c's claim order
 //   among them (a trailing unit before its driver), each refused and leaving a built plan as it was.
@@ -46,12 +46,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "coverage_loop.hpp"
 #include "job_check.hpp"
@@ -60,24 +60,24 @@
 
 namespace {
 
-using pm::Status;
-using pm::rt::ClaimScope;
-using pm::rt::ClusterSpec;
-using pm::rt::JobPlan;
-using pm::rt::JobSpec;
-using pm::rt::PhaseRole;
-using pm::rt::PhaseSpec;
-using pm::rt::SerialExecutor;
-using pm::rt::SerialSync;
-using pm::rt::SpinWait;
-using pm::rt::SubBlockKind;
-using pm::rt::SubBlockSpec;
-using pm::rt::TableSpec;
-using pm::rt::UnitSpec;
-using pmtest::Watchdog;
-using pmtest::job::Shape;
-using pmtest::job::SpinHarness;
-using pmtest::job::SynthJob;
+using bdsm::Status;
+using bdsm::rt::ClaimScope;
+using bdsm::rt::ClusterSpec;
+using bdsm::rt::JobPlan;
+using bdsm::rt::JobSpec;
+using bdsm::rt::PhaseRole;
+using bdsm::rt::PhaseSpec;
+using bdsm::rt::SerialExecutor;
+using bdsm::rt::SerialSync;
+using bdsm::rt::SpinWait;
+using bdsm::rt::SubBlockKind;
+using bdsm::rt::SubBlockSpec;
+using bdsm::rt::TableSpec;
+using bdsm::rt::UnitSpec;
+using bdsmtest::Watchdog;
+using bdsmtest::job::Shape;
+using bdsmtest::job::SpinHarness;
+using bdsmtest::job::SynthJob;
 
 int env_int(const char* name, int fallback) {
   const char* v = std::getenv(name);
@@ -92,7 +92,7 @@ struct Order {
   int participant[4096] = {};
   std::size_t count = 0;
 };
-void order_unit(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+void order_unit(void* ctx, std::uint32_t u, int participant) noexcept BDSM_NONBLOCKING {
   auto& o = *static_cast<Order*>(ctx);
   if (o.count < std::size(o.ran)) {
     o.ran[o.count] = u;
@@ -100,11 +100,11 @@ void order_unit(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOC
     ++o.count;
   }
 }
-int one_phase(void* /*ctx*/, int /*sample*/, int stage, int /*participant*/) noexcept PM_NONBLOCKING {
-  return stage == 0 ? 0 : pm::rt::kSampleEnd;
+int one_phase(void* /*ctx*/, int /*sample*/, int stage, int /*participant*/) noexcept BDSM_NONBLOCKING {
+  return stage == 0 ? 0 : bdsm::rt::kSampleEnd;
 }
-void plain_fn(void* /*ctx*/, int /*samples*/, int /*participant*/) noexcept PM_NONBLOCKING {}
-void trail_fn(void* /*ctx*/, int /*sample*/, int /*participant*/) noexcept PM_NONBLOCKING {}
+void plain_fn(void* /*ctx*/, int /*samples*/, int /*participant*/) noexcept BDSM_NONBLOCKING {}
+void trail_fn(void* /*ctx*/, int /*sample*/, int /*participant*/) noexcept BDSM_NONBLOCKING {}
 
 // A valid spec to break one rule at a time: three clusters (rows 6, 4 and 4), each a row table, a
 // sample-scope table opened and continued; claimable drivers for 1 and 2 with trailing units after
@@ -149,12 +149,12 @@ struct Base {
 };
 
 Status build(const JobSpec& spec) {
-  pm::HeapArena arena(JobPlan::required_bytes(spec) + 4096);
+  bdsm::HeapArena arena(JobPlan::required_bytes(spec) + 4096);
   JobPlan plan;
   return plan.init(arena, spec);
 }
 
-using pmtest::job::Twin;  // the serial twin (job_check.hpp)
+using bdsmtest::job::Twin;  // the serial twin (job_check.hpp)
 
 /// A watchdog for a case whose jobs can spin: its report has the harness's state, or says the
 /// serial executor ran them (participant 0 alone), and the job's protocol words when given.
@@ -200,7 +200,7 @@ TEST_CASE("the plan builder refuses a spec that breaks the plan's rules, leaving
     CHECK(build(b.with(b.clusters, s)) == Status::invalid_argument);
   }
   SECTION("the ticket's instance limit: max_phases_per_sample in 1 .. kMaxPhasesPerSample") {
-    STATIC_REQUIRE(JobPlan::kMaxPhasesPerSample * pm::kControlPeriod < pm::rt::kMaxInstance);
+    STATIC_REQUIRE(JobPlan::kMaxPhasesPerSample * bdsm::kControlPeriod < bdsm::rt::kMaxInstance);
     auto c = b.clusters;
     c[0].max_phases_per_sample = 0;
     CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
@@ -210,7 +210,7 @@ TEST_CASE("the plan builder refuses a spec that breaks the plan's rules, leaving
     CHECK(build(b.with(c, b.subblocks)) == Status::ok);
   }
   SECTION("the kinds: at most kMaxPhaseKinds phases a cluster") {
-    std::vector<PhaseSpec> many(pm::rt::kMaxPhaseKinds + 1,
+    std::vector<PhaseSpec> many(bdsm::rt::kMaxPhaseKinds + 1,
                                 PhaseSpec{0, &order_unit, &b.order, PhaseRole::claims});
     many.at(1) = {1, &order_unit, &b.order, PhaseRole::claims};  // the sample table's one opener
     auto c = b.clusters;
@@ -285,7 +285,7 @@ TEST_CASE("the plan builder refuses a spec that breaks the plan's rules, leaving
   }
   SECTION("a refused spec leaves a built plan as it was") {
     SerialExecutor ex;  // outlives the plan, whose destructor quiesces it
-    pm::HeapArena arena(2 * JobPlan::required_bytes(b.spec));
+    bdsm::HeapArena arena(2 * JobPlan::required_bytes(b.spec));
     JobPlan plan;
     REQUIRE(plan.init(arena, b.spec) == Status::ok);
     REQUIRE(plan.bind<SerialSync>(ex) == Status::ok);
@@ -305,13 +305,13 @@ TEST_CASE("the plan builder refuses a spec that breaks the plan's rules, leaving
   SECTION("required_bytes is exact: one byte less is out_of_memory, and the plan is not ready") {
     const std::size_t need = JobPlan::required_bytes(b.spec);
     {
-      pm::HeapArena arena(need);
+      bdsm::HeapArena arena(need);
       JobPlan plan;
       CHECK(plan.init(arena, b.spec) == Status::ok);
       CHECK(arena.used() == need);
     }
     SerialExecutor ex;
-    pm::HeapArena small(need - 1);
+    bdsm::HeapArena small(need - 1);
     JobPlan plan;
     CHECK(plan.init(small, b.spec) == Status::out_of_memory);
     CHECK_FALSE(plan.ready());
@@ -355,9 +355,9 @@ TEST_CASE(
     }
   }
   std::size_t last = 0;
-  for (int pm = 1; pm <= JobPlan::kMaxParticipants; ++pm) {
+  for (int bdsm = 1; bdsm <= JobPlan::kMaxParticipants; ++bdsm) {
     JobPlan::Shape g = s;
-    g.max_participants = pm;
+    g.max_participants = bdsm;
     const std::size_t bytes = JobPlan::required_bytes(g);
     CHECK(bytes >= last);
     last = bytes;
@@ -382,12 +382,12 @@ TEST_CASE(
   big.max_participants = 8;
   REQUIRE(JobPlan::required_bytes(big) > need);
   {
-    pm::HeapArena arena(JobPlan::required_bytes(big));
+    bdsm::HeapArena arena(JobPlan::required_bytes(big));
     JobPlan plan;
     CHECK(plan.init(arena, b.spec) == Status::ok);
     CHECK(arena.used() == need);
   }
-  pm::HeapArena small(need - 64);
+  bdsm::HeapArena small(need - 64);
   JobPlan plan;
   CHECK(plan.init(small, b.spec) == Status::out_of_memory);
 }
@@ -400,7 +400,7 @@ TEST_CASE(
 TEST_CASE("unbind and reset forget the executor after its quiesce; reset reads nothing of the plan's arena",
           "[protocol][bind]") {
   Base b;
-  pmtest::job::LoneExecutor ex(4);  // outlives the plan, whose destructor quiesces it
+  bdsmtest::job::LoneExecutor ex(4);  // outlives the plan, whose destructor quiesces it
   JobPlan plan;
   int jobs = 0;
   const auto one_job = [&](int cap) {
@@ -411,7 +411,7 @@ TEST_CASE("unbind and reset forget the executor after its quiesce; reset reads n
     return st;
   };
   {
-    auto arena = std::make_unique<pm::HeapArena>(JobPlan::required_bytes(b.spec));
+    auto arena = std::make_unique<bdsm::HeapArena>(JobPlan::required_bytes(b.spec));
     REQUIRE(plan.init(*arena, b.spec) == Status::ok);
     REQUIRE(plan.bind<SpinWait>(ex) == Status::ok);
     CHECK(one_job(4) == Status::ok);
@@ -434,7 +434,7 @@ TEST_CASE("unbind and reset forget the executor after its quiesce; reset reads n
     CHECK(one_job(1) == Status::not_ready);
     CHECK(plan.bind<SpinWait>(ex) == Status::not_ready);  // no plan to bind
   }  // the arena is freed here: nothing of the plan may read it any more
-  pm::HeapArena arena(JobPlan::required_bytes(b.spec));
+  bdsm::HeapArena arena(JobPlan::required_bytes(b.spec));
   REQUIRE(plan.init(arena, b.spec) == Status::ok);
   REQUIRE(plan.bind<SpinWait>(ex) == Status::ok);
   CHECK(one_job(3) == Status::ok);
@@ -459,7 +459,7 @@ TEST_CASE(
   REQUIRE(ex.begin_block(1, 1) == Status::ok);
   CHECK(job.run(0, 1) == Status::invalid_argument);
   CHECK(job.run(-2, 1) == Status::invalid_argument);
-  CHECK(job.run(pm::kControlPeriod + 1, 1) == Status::invalid_argument);  // crosses the tick
+  CHECK(job.run(bdsm::kControlPeriod + 1, 1) == Status::invalid_argument);  // crosses the tick
   CHECK(job.run(1, 0) == Status::invalid_argument);
   CHECK(job.run(1, 2) == Status::invalid_argument);  // above the executor's maximum
   CHECK(job.run(1, 5) == Status::invalid_argument);  // above the plan's bound
@@ -471,7 +471,7 @@ TEST_CASE(
   CHECK(job.run(3, 1) == Status::invalid_argument);
   CHECK(job.digest() == mid);
   CHECK(job.run(2, 1) == Status::ok);
-  CHECK(job.left_in_tick() == pm::kControlPeriod);
+  CHECK(job.left_in_tick() == bdsm::kControlPeriod);
   CHECK(job.plan().run(1, 1, 31) == Status::ok);  // the plan checks the time it is given
   CHECK(job.plan().run(2, 1, 31) == Status::invalid_argument);
   ex.end_block();
@@ -481,7 +481,7 @@ TEST_CASE("preference maps: a map missing or repeating a unit is refused; a vali
           "[protocol][maps]") {
   Base b;
   SerialExecutor ex;  // outlives the plan, whose destructor quiesces it
-  pm::HeapArena arena(JobPlan::required_bytes(b.spec));
+  bdsm::HeapArena arena(JobPlan::required_bytes(b.spec));
   JobPlan plan;
   REQUIRE(plan.init(arena, b.spec) == Status::ok);
   // The default: identity order, contiguous shares.
@@ -530,7 +530,7 @@ TEST_CASE("preference maps: a map missing or repeating a unit is refused; a vali
 
 TEST_CASE("the generations spent: run refused, nothing changed", "[protocol][limits]") {
   const Shape shape{3, true, true, 2};
-  SerialExecutor late(pm::rt::kMaxGeneration - 1);
+  SerialExecutor late(bdsm::rt::kMaxGeneration - 1);
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<SpinWait>(late) == Status::ok);  // tickets of the last generation, at P = 1
@@ -612,12 +612,12 @@ TEST_CASE("the synthetic job gives its serial twin's bits with threads, every ca
   REQUIRE(job.bind<SpinWait>(pool) == Status::ok);
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
-  const int jobs = env_int("PM_PROTOCOL_JOBS", 150);
+  const int jobs = env_int("BDSM_PROTOCOL_JOBS", 150);
 #else
-  const int jobs = env_int("PM_PROTOCOL_JOBS", 1500);
+  const int jobs = env_int("BDSM_PROTOCOL_JOBS", 1500);
 #endif
 #else
-  const int jobs = env_int("PM_PROTOCOL_JOBS", 1500);
+  const int jobs = env_int("BDSM_PROTOCOL_JOBS", 1500);
 #endif
   std::mt19937 rng(11);
   int worker_units = 0;
@@ -640,7 +640,7 @@ TEST_CASE("the synthetic job gives its serial twin's bits with threads, every ca
   // The planned jobs, then, on a machine so loaded that its workers got little time (Leg B runs the
   // tests in parallel, RUN_SERIAL or not), more of them, checked alike, until the workers have done
   // each kind of unit.
-  const pmtest::CoverageLoop loop(jobs);
+  const bdsmtest::CoverageLoop loop(jobs);
   int k = 0;
   for (; loop.more(k, covered); ++k) {
     const int cap = 1 + static_cast<int>(rng() % 4);
@@ -687,9 +687,9 @@ TEST_CASE("R9: workers run the caller's floating-point control and restore their
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<SpinWait>(pool) == Status::ok);
   Twin twin(shape);
-  pm::DenormalGuard guard;
-  if (!pm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
-  const std::uint64_t caller = pm::rt::fp_control_copy();
+  bdsm::DenormalGuard guard;
+  if (!bdsm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
+  const std::uint64_t caller = bdsm::rt::fp_control_copy();
   int worker_units = 0;
   Watchdog wd = watch("R9 with threads", &pool, &job);
   // 200 jobs, then more until workers have run units (a loaded machine: Leg B runs tests in parallel).
@@ -709,8 +709,8 @@ TEST_CASE("R9: workers run the caller's floating-point control and restore their
       }
     }
   }
-  CHECK(worker_units > 0);                     // workers ran units under it
-  CHECK(pm::rt::fp_control_copy() == caller);  // participant 0 touches nothing
+  CHECK(worker_units > 0);                       // workers ran units under it
+  CHECK(bdsm::rt::fp_control_copy() == caller);  // participant 0 touches nothing
   for (int w = 1; w <= 3; ++w) CHECK(pool.fp_restored(w));
 }
 
@@ -721,12 +721,12 @@ TEST_CASE("rebinding while a worker is still inside fn is refused in debug build
 #else
   // A worker held at its first claim attempt (holding nothing) while participant 0 completes the job
   // alone: after run() it is still inside fn. A pool whose quiesce does not wait leaves it there.
-  pmtest::job::HoldControl hold;
+  bdsmtest::job::HoldControl hold;
   SpinHarness pool({1, 0, &hold});
   const Shape shape{1, false, false, 2};
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
-  REQUIRE(job.bind<pmtest::job::HoldWait>(pool) == Status::ok);
+  REQUIRE(job.bind<bdsmtest::job::HoldWait>(pool) == Status::ok);
   job.cluster(0).set_gate(&hold.held);  // participant 0's first row unit waits until the worker is held
   hold.armed.store(true);
   const Watchdog wd = watch("the rebinding refusal", &pool, &job);
@@ -737,11 +737,11 @@ TEST_CASE("rebinding while a worker is still inside fn is refused in debug build
   job.cluster(0).set_gate(nullptr);
   const auto after = job.digest();
   pool.set_quiesce_waits(false);
-  CHECK(job.bind<pmtest::job::HoldWait>(pool) == Status::not_ready);  // a worker inside fn: refused
+  CHECK(job.bind<bdsmtest::job::HoldWait>(pool) == Status::not_ready);  // a worker inside fn: refused
   CHECK(job.digest() == after);
   hold.release.store(true);
   pool.set_quiesce_waits(true);
-  CHECK(job.bind<pmtest::job::HoldWait>(pool) == Status::ok);  // quiesce waited for it
+  CHECK(job.bind<bdsmtest::job::HoldWait>(pool) == Status::ok);  // quiesce waited for it
   // The released straggler claimed nothing: the state is the serial twin's.
   Twin twin(shape);
   twin.run(1);
@@ -757,7 +757,7 @@ TEST_CASE("the counts across their 2^32 wrap: the twin's bits at P = 1 (the seri
   // and 8 below 2^32 (job_check.hpp's wrap_check), every participant's count crosses it.
   SerialExecutor ex;
   Watchdog wd = watch("the counts across their wrap, P = 1");
-  pmtest::job::wrap_check<SpinWait>(ex, 1, 701, 40, [&wd] { wd.tick(); });
+  bdsmtest::job::wrap_check<SpinWait>(ex, 1, 701, 40, [&wd] { wd.tick(); });
 }
 
 TEST_CASE("the counts across their 2^32 wrap with threads: the twin's bits at P = 2 and 4 (SpinHarness)",
@@ -766,7 +766,7 @@ TEST_CASE("the counts across their 2^32 wrap with threads: the twin's bits at P 
     INFO("P = " << p);
     SpinHarness pool({p - 1, 0, nullptr});
     Watchdog wd = watch("the counts across their wrap, with threads", &pool);
-    pmtest::job::wrap_check<SpinWait>(pool, p, 702U + static_cast<unsigned>(p), 60, [&wd] { wd.tick(); });
+    bdsmtest::job::wrap_check<SpinWait>(pool, p, 702U + static_cast<unsigned>(p), 60, [&wd] { wd.tick(); });
   }
 }
 
@@ -780,11 +780,11 @@ TEST_CASE("R12 through the plan: run called from inside one of its jobs is refus
   const auto tick = [&wd] { wd.tick(); };
   SECTION("SerialSync") {
     SerialExecutor ex;
-    pmtest::job::nested_run_check<SerialSync>(ex, 1, 501, 24, tick);
+    bdsmtest::job::nested_run_check<SerialSync>(ex, 1, 501, 24, tick);
   }
   SECTION("SpinWait at P = 1") {
     SerialExecutor ex;
-    pmtest::job::nested_run_check<SpinWait>(ex, 1, 502, 24, tick);
+    bdsmtest::job::nested_run_check<SpinWait>(ex, 1, 502, 24, tick);
   }
 }
 
@@ -796,7 +796,7 @@ TEST_CASE(
   // the worker's count, so participant 0's end-of-job wait never ended (now the watchdog's report).
   SpinHarness pool({1, 0, nullptr});
   Watchdog wd = watch("R12 through the plan, with threads", &pool);
-  pmtest::job::nested_run_check<SpinWait>(pool, 2, 503, 24, [&wd] { wd.tick(); });
+  bdsmtest::job::nested_run_check<SpinWait>(pool, 2, 503, 24, [&wd] { wd.tick(); });
 }
 
 namespace {
@@ -815,7 +815,7 @@ void fresh_executor_check(Ex& first, Ex& fresh, int participants, unsigned seed,
   REQUIRE(job.init() == Status::ok);
   Twin twin(shape);
   std::mt19937 rng(seed);
-  auto jobs = [&](pm::rt::Executor& ex, int count) {
+  auto jobs = [&](bdsm::rt::Executor& ex, int count) {
     for (int k = 0; k < count; ++k) {
       const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
       const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(participants));
@@ -829,7 +829,7 @@ void fresh_executor_check(Ex& first, Ex& fresh, int participants, unsigned seed,
   };
   REQUIRE(job.bind<SpinWait>(first) == Status::ok);
   jobs(first, used);
-  using Access = pm::rt::JobPlanTestAccess;
+  using Access = bdsm::rt::JobPlanTestAccess;
   const Access::Tickets before = Access::tickets(job.plan());
   CHECK(before.claims > 0);
   CHECK(before.release > 0);
@@ -866,40 +866,42 @@ TEST_CASE("a used plan bound to a fresh executor runs its twin's bits: from one 
 
 TEST_CASE("misuse fuzz through the serial executor: refusals as documented, otherwise the serial twin's bits",
           "[protocol][fuzz]") {
-  const int seeds = env_int("PM_PROTOCOL_FUZZ_SEEDS", 2);
-  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 600);
+  const int seeds = env_int("BDSM_PROTOCOL_FUZZ_SEEDS", 2);
+  const int steps = env_int("BDSM_PROTOCOL_FUZZ_STEPS", 600);
   Watchdog wd = watch("the misuse fuzz through the serial executor");
   const auto tick = [&wd] { wd.tick(); };
   for (int s = 0; s < seeds; ++s) {
     SerialExecutor serial;
-    pmtest::job::misuse_fuzz<SerialSync>(serial, 100U + static_cast<unsigned>(s), steps, tick);
+    bdsmtest::job::misuse_fuzz<SerialSync>(serial, 100U + static_cast<unsigned>(s), steps, tick);
     SerialExecutor spin;
-    pmtest::job::misuse_fuzz<SpinWait>(spin, 200U + static_cast<unsigned>(s), steps, tick);
+    bdsmtest::job::misuse_fuzz<SpinWait>(spin, 200U + static_cast<unsigned>(s), steps, tick);
   }
 }
 
 TEST_CASE("misuse fuzz with threads: refusals as documented, otherwise the serial twin's bits",
           "[protocol][fuzz][tsan]") {
-  const int seeds = env_int("PM_PROTOCOL_FUZZ_SEEDS", 2);
+  const int seeds = env_int("BDSM_PROTOCOL_FUZZ_SEEDS", 2);
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
-  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 150);
+  const int steps = env_int("BDSM_PROTOCOL_FUZZ_STEPS", 150);
 #else
-  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 600);
+  const int steps = env_int("BDSM_PROTOCOL_FUZZ_STEPS", 600);
 #endif
 #else
-  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 600);
+  const int steps = env_int("BDSM_PROTOCOL_FUZZ_STEPS", 600);
 #endif
   for (int s = 0; s < seeds; ++s) {
     {
       SpinHarness pair({1, 0, nullptr});  // the minimal two-thread harness
       Watchdog wd = watch("the misuse fuzz with two threads", &pair);
-      pmtest::job::misuse_fuzz<SpinWait>(pair, 300U + static_cast<unsigned>(s), steps, [&wd] { wd.tick(); });
+      bdsmtest::job::misuse_fuzz<SpinWait>(pair, 300U + static_cast<unsigned>(s), steps,
+                                           [&wd] { wd.tick(); });
     }
     {
       SpinHarness four({3, 0, nullptr});
       Watchdog wd = watch("the misuse fuzz with four threads", &four);
-      pmtest::job::misuse_fuzz<SpinWait>(four, 400U + static_cast<unsigned>(s), steps, [&wd] { wd.tick(); });
+      bdsmtest::job::misuse_fuzz<SpinWait>(four, 400U + static_cast<unsigned>(s), steps,
+                                           [&wd] { wd.tick(); });
     }
   }
 }
@@ -910,40 +912,40 @@ namespace {
 // at random: wait_ctx is an array of states, one per participant, each used by its participant
 // alone (no synchronization: SpinWait's edges only).
 struct Fickle {
-  struct alignas(pm::rt::kSharingGranule) State {
+  struct alignas(bdsm::rt::kSharingGranule) State {
     std::uint64_t rng = 1;
     std::uint64_t skips = 0, leaves = 0;
   };
   static constexpr bool kSerial = false;
   static constexpr bool kRealtime = false;
   explicit Fickle(void* wait_ctx) noexcept : states_(static_cast<State*>(wait_ctx)) {}
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept {
-    if (states_ == nullptr) return pm::rt::ClaimAdvice::claim;
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept {
+    if (states_ == nullptr) return bdsm::rt::ClaimAdvice::claim;
     State& s = states_[at.participant];
     s.rng = s.rng * 6364136223846793005ULL + 1442695040888963407ULL;  // an LCG: its top bits
     const unsigned r = static_cast<unsigned>(s.rng >> 58U);           // 0 .. 63
     if (at.participant != 0 && !at.holding && r < 16) {
       ++s.leaves;
-      return pm::rt::ClaimAdvice::leave;
+      return bdsm::rt::ClaimAdvice::leave;
     }
     if (r >= 32) {
       ++s.skips;
-      return pm::rt::ClaimAdvice::skip;
+      return bdsm::rt::ClaimAdvice::skip;
     }
-    return pm::rt::ClaimAdvice::claim;
+    return bdsm::rt::ClaimAdvice::claim;
   }
-  void unit_boundary(const pm::rt::SwitchPoint& /*at*/) noexcept {}
+  void unit_boundary(const bdsm::rt::SwitchPoint& /*at*/) noexcept {}
   template <class Done>
-  void wait_for(const pm::rt::SwitchPoint& /*at*/, Done&& done, pm::rt::Progress& /*progress*/) noexcept {
-    while (!done()) pm::rt::cpu_relax();
+  void wait_for(const bdsm::rt::SwitchPoint& /*at*/, Done&& done, bdsm::rt::Progress& /*progress*/) noexcept {
+    while (!done()) bdsm::rt::cpu_relax();
   }
-  void signal(pm::rt::Progress& /*progress*/) noexcept {}
-  void relax() noexcept { pm::rt::cpu_relax(); }
+  void signal(bdsm::rt::Progress& /*progress*/) noexcept {}
+  void relax() noexcept { bdsm::rt::cpu_relax(); }
 
  private:
   State* states_;
 };
-static_assert(pm::rt::WaitPolicy<Fickle>);
+static_assert(bdsm::rt::WaitPolicy<Fickle>);
 
 }  // namespace
 
@@ -963,12 +965,12 @@ TEST_CASE("participant 0 comes back for every sub-block unit it passed over, whi
   Twin twin(shape);
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
-  const int jobs = env_int("PM_PROTOCOL_JOBS", 300);
+  const int jobs = env_int("BDSM_PROTOCOL_JOBS", 300);
 #else
-  const int jobs = env_int("PM_PROTOCOL_JOBS", 3000);
+  const int jobs = env_int("BDSM_PROTOCOL_JOBS", 3000);
 #endif
 #else
-  const int jobs = env_int("PM_PROTOCOL_JOBS", 3000);
+  const int jobs = env_int("BDSM_PROTOCOL_JOBS", 3000);
 #endif
   std::mt19937 rng(19);
   Watchdog wd = watch("participant 0's rounds over the units passed over", &pool, &job);

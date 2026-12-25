@@ -1,11 +1,12 @@
 #pragma once
-// -- Tests / Plug-in helpers: a PM Piano as a host gets it, its settings, its parameters and its buffers ----
-// OBJECT:    what the plug-in layer's tests share: make_piano, a processor made through JUCE's entry point;
+// -- Tests / Plug-in helpers: a BDSM Piano as a host gets it, its settings, its parameters and its buffers
+// ---- OBJECT:    what the plug-in layer's tests share: make_piano, a processor made through JUCE's entry
+// point;
 //            SettingsFile, a thread settings file of the test's own; param, set_plain and plain, host
 //            parameters as plain values; and peak, the largest sample of a buffer.
 // INVARIANT: no test reads or writes the settings of whoever runs it: a processor from make_piano() looks for
 //            them in a file that is not there, until the test gives it one.
-// ENFORCED:  structural (make_piano is the tests' one way to a PM Piano); test: test_plugin_pool.cpp's
+// ENFORCED:  structural (make_piano is the tests' one way to a BDSM Piano); test: test_plugin_pool.cpp's
 //            settings case, which writes one and finds it unchanged.
 // SEE:       engine_processor.hpp (set_settings_file, settings_options); thread_settings.hpp (the entries).
 
@@ -22,9 +23,9 @@
 #include "engine_processor.hpp"
 #include "piano_plugin.hpp"
 
-namespace pm::plugin::test {
+namespace bdsm::plugin::test {
 
-/// A PM Piano processor from createPluginFilter(), as a host gets it, but without the user's own thread
+/// A BDSM Piano processor from createPluginFilter(), as a host gets it, but without the user's own thread
 /// settings: with none it takes the automatic number of threads.
 inline std::unique_ptr<EngineProcessor> make_piano() {
   std::unique_ptr<juce::AudioProcessor> p(createPluginFilter());
@@ -32,7 +33,7 @@ inline std::unique_ptr<EngineProcessor> make_piano() {
   REQUIRE(engine_processor != nullptr);
   static_cast<void>(p.release());
   engine_processor->set_settings_file(juce::File::getSpecialLocation(juce::File::tempDirectory)
-                                          .getChildFile("pm-tests-without-settings.settings"));
+                                          .getChildFile("bdsm-tests-without-settings.settings"));
   return std::unique_ptr<EngineProcessor>(engine_processor);
 }
 
@@ -103,4 +104,4 @@ inline float peak(const juce::AudioBuffer<float>& b) {
   return m;
 }
 
-}  // namespace pm::plugin::test
+}  // namespace bdsm::plugin::test

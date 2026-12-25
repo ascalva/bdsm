@@ -1,12 +1,12 @@
 # -- Bench / night_tables: the tables of a measurement night --------------------------------------
 # OBJECT:    the Markdown tables of docs/PROGRESS.md's entry on a night, from the files that
-#            bench/night.sh left: pm_bench's JSON (the suites, the pairs) and pm_threads' lines.
+#            bench/night.sh left: bdsm_bench's JSON (the suites, the pairs) and bdsm_threads' lines.
 # INVARIANT: every number stands with its median, the range of its rounds, the load they ran under
 #            and, for a threaded one, where its threads ran and at what clock; what is missing,
 #            refused or cut short is named at the top and stands as a dash, never as a zero; a
 #            number whose halves disagree or whose range is wide is marked, never dropped.
 # ENFORCED:  test: tests/python/test_night_tables.py, on lines made for it; review: report only.
-# SEE:       bench/night.sh (the session), bench/pm_threads/main.cpp (what a line holds),
+# SEE:       bench/night.sh (the session), bench/bdsm_threads/main.cpp (what a line holds),
 #            bench/compare.py (the baseline's comparison); ADR-0003 7.5.
 """The tables of a measurement night, in Markdown.
 
@@ -49,8 +49,8 @@ ARM = {
 
 
 def lines(out: Path, part: str, faults: list[str]) -> list[dict]:
-    """The runs of one of pm_threads' parts in both halves, each with its half (1 or 2). What cannot
-    be read, and a half that is not there, goes to faults."""
+    """The runs of one of bdsm_threads' parts in both halves, each with its half (1 or 2). What
+    cannot be read, and a half that is not there, goes to faults."""
     rows = []
     for half in (1, 2):
         path = out / f"{half}-{part}.jsonl"
@@ -171,7 +171,7 @@ def table(
         print(f"| {' | '.join([name, *cells])} |")
 
 
-# --------------------------------------------------------------------------- pm_threads' parts
+# --------------------------------------------------------------------------- bdsm_threads' parts
 
 
 def cells(
@@ -380,17 +380,17 @@ def costs(rows: list[dict]) -> None:
         print(f"| {' | '.join(row)} |")
 
 
-# --------------------------------------------------------------------------- pm_bench's parts
+# --------------------------------------------------------------------------- bdsm_bench's parts
 
 
 def errors_in(path: Path) -> list[str]:
-    """The entries of a pm_bench file that errored or were skipped."""
+    """The entries of a bdsm_bench file that errored or were skipped."""
     rows = json.loads(path.read_text()).get("benchmarks", [])
     return sorted({b["name"] for b in rows if b.get("error_occurred") or b.get("skipped")})
 
 
 def bench_file(path: Path, faults: list[str]) -> dict[str, float]:
-    """A pm_bench file's medians [ns]; none, and a fault, where it is not there or was cut short."""
+    """A bdsm_bench file's medians [ns]; none, and a fault, where it is not there or was cut short."""
     if not path.exists():
         faults.append(f"{path.name}: not there")
         return {}
