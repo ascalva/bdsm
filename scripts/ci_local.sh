@@ -52,7 +52,7 @@
 #              python-float: bdsmcore with BDSM_FLOAT in build/venv-float (built in
 #              build/python-float), the sample-type check (float), then pytest -m 'not slow'
 #   bench      bench: release benchmarks and the baseline comparison (report only)
-#   fuzz-full  fuzz-full: the nightly's long tests, CI's six jobs in one: T4 with 10 000 scenes and, on the
+#   fuzz-full  fuzz-full: the nightly's long tests, CI's seven jobs in one: T4 with 10 000 scenes and, on the
 #              test pool's threads, 1000; the sub-stepping configuration fuzz with 20 000 sequences and, its
 #              hosts in jobs on threads, 5000; T21's scenes at full length against the frozen reference with
 #              2 seeds (T21_frozen_full_*); T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
