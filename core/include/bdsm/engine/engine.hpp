@@ -12,13 +12,13 @@
 //            events at one sample in push order; a control tick comes before every sample whose absolute
 //            index is a multiple of kControlPeriod; the executor's block is opened at most once per
 //            process(), closed in the same call, and never opened for an instrument without jobs, for no
-//            samples or before prepare(); what the audio thread calls is PM_NONBLOCKING and allocates
+//            samples or before prepare(); what the audio thread calls is BDSM_NONBLOCKING and allocates
 //            nothing.
 // ENFORCED:  test: test_engine.cpp (the "B24 ..." cases: events, ticks and splits; "Engine ..." the
 //            queue, the refusals and the executor's block, on a recording executor), test_engine_jobs.cpp
 //            (the same bits with an instrument's jobs on the real pools at every count; one wake per
 //            block; the probe from block one), test_realtime.cpp's "T5 ... the engine facade" (no
-//            allocation); the mutant W14, a block never closed (scripts/mutants); static: PM_NONBLOCKING,
+//            allocation); the mutant W14, a block never closed (scripts/mutants); static: BDSM_NONBLOCKING,
 //            by -Wfunction-effects: an error in the tests (this header and the instruments' hooks) and in
 //            CI's builds (engine.cpp too); and RealtimeSanitizer in CI's rtsan jobs. Convention: one
 //            thread at a time drives an engine.
@@ -42,7 +42,7 @@
 //
 // Sample format. The buffers are float, the hosts' format (JUCE's float buffers pass through unchanged), and
 // they are the edge of the audio path. Behind them an instrument computes in double (StubPiano always; one
-// built on the core's banks in pm::sample_t, double unless this is the float configuration, PM_FLOAT): it
+// built on the core's banks in bdsm::sample_t, double unless this is the float configuration, BDSM_FLOAT): it
 // widens the sidechain where it reads it and rounds each output sample to float once, where it writes it.
 // The limiter then works on those float samples in place, its curve in double. No buffer is converted or
 // allocated.
@@ -108,12 +108,12 @@
 #include <span>
 #include <string_view>
 
-#include "pm/config.hpp"
-#include "pm/engine/params.hpp"
-#include "pm/output/safety_limiter.hpp"
-#include "pm/rt/executor.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/params.hpp"
+#include "bdsm/output/safety_limiter.hpp"
+#include "bdsm/rt/executor.hpp"
 
-namespace pm::engine {
+namespace bdsm::engine {
 
 /// One raw MIDI 1.0 message (1-3 bytes; SysEx is not taken) with its offset in the block.
 struct MidiMessage {
@@ -185,7 +185,7 @@ class Engine {
   /// (Count::exactly): the overview's "How P is chosen". A count below 1 counts as 1, one above the
   /// executor's maximum as that maximum. The default is no ceiling. Any thread: a relaxed store, and the
   /// next process() reads it once.
-  void set_participants(int count, Count rule = Count::at_most) noexcept PM_NONBLOCKING {
+  void set_participants(int count, Count rule = Count::at_most) noexcept BDSM_NONBLOCKING {
     const int c = count > 1 ? count : 1;
     participants_.store(rule == Count::exactly ? -c : c, std::memory_order_relaxed);
   }
@@ -194,18 +194,18 @@ class Engine {
   /// the next process() block (a negative offset counts as 0). Before prepare() succeeds the value is stored
   /// at once. Returns false, and changes nothing, for an index outside params() or when the queue is full
   /// (counted in dropped_events()).
-  bool set_param(int index, float value, int offset = 0) noexcept PM_NONBLOCKING;
+  bool set_param(int index, float value, int offset = 0) noexcept BDSM_NONBLOCKING;
   /// The same by stable string ID; an unknown ID returns false. A linear search: the plugin looks the
   /// indices up once, renders and state loading may use the IDs.
-  bool set_param(std::string_view id, float value, int offset = 0) noexcept PM_NONBLOCKING;
+  bool set_param(std::string_view id, float value, int offset = 0) noexcept BDSM_NONBLOCKING;
   /// The value of entry `index` once every queued change has applied (0 for a bad index).
-  [[nodiscard]] float param(int index) const noexcept PM_NONBLOCKING;
+  [[nodiscard]] float param(int index) const noexcept BDSM_NONBLOCKING;
 
   /// Queues one message for the next process(). Returns false, and queues nothing, for a message that is not
   /// 1-3 bytes starting with a status byte other than SysEx (0xF0, 0xF7) with data bytes < 0x80, when the
   /// engine is not prepared, or when the queue is full (counted in dropped_events()). A negative offset
   /// counts as 0.
-  bool push_midi(const std::uint8_t* bytes, int size, int offset) noexcept PM_NONBLOCKING;
+  bool push_midi(const std::uint8_t* bytes, int size, int offset) noexcept BDSM_NONBLOCKING;
 
   /// Renders n samples into out_l and out_r (overwritten; a null output is rendered and discarded; the two
   /// must not overlap), applying the queued events at their offsets, passes each output through the safety
@@ -214,16 +214,16 @@ class Engine {
   /// sub-blocks run inside one block of the executor (the overview). A negative n counts as 0. Unprepared:
   /// writes silence, drops the queued MIDI and keeps the parameter values.
   void process(const float* in_l, const float* in_r, float* out_l, float* out_r,
-               int n) noexcept PM_NONBLOCKING;
+               int n) noexcept BDSM_NONBLOCKING;
   /// process() without a sidechain.
-  void process(float* out_l, float* out_r, int n) noexcept PM_NONBLOCKING {
+  void process(float* out_l, float* out_r, int n) noexcept BDSM_NONBLOCKING {
     process(nullptr, nullptr, out_l, out_r, n);
   }
 
   /// Silences the instrument and drops the queued MIDI; queued parameter changes apply at once, and the
   /// absolute sample count and the limiter's statistics restart. The parameter values stay, and so do
   /// set_participants()'s choice, the executor and the jobs' binding.
-  void reset() noexcept PM_NONBLOCKING;
+  void reset() noexcept BDSM_NONBLOCKING;
 
   // -- Reports ----------------------------------------------------------------------------------------------
 
@@ -236,7 +236,7 @@ class Engine {
   [[nodiscard]] int queued_events() const noexcept { return queued_; }
   /// Blocks opened on an executor since construction: unchanged by a process() that had nothing to share or
   /// was refused, so a front end knows whether the executor's report on its last block is news.
-  [[nodiscard]] std::uint64_t opened_blocks() const noexcept PM_NONBLOCKING { return block_id_; }
+  [[nodiscard]] std::uint64_t opened_blocks() const noexcept BDSM_NONBLOCKING { return block_id_; }
   /// Blocks the executor refused to open, since construction (the overview): each ran with one participant.
   [[nodiscard]] std::uint64_t refused_blocks() const noexcept { return refused_blocks_; }
 
@@ -259,31 +259,31 @@ class Engine {
   /// silent afterwards.
   virtual Status on_prepare(double sample_rate_hz, int max_block) noexcept = 0;
   /// Silence everything now; keep the parameter values.
-  virtual void on_reset() noexcept PM_NONBLOCKING = 0;
+  virtual void on_reset() noexcept BDSM_NONBLOCKING = 0;
   /// A queued message, at its sample.
-  virtual void on_midi(const MidiMessage& m) noexcept PM_NONBLOCKING = 0;
+  virtual void on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING = 0;
   /// A parameter's new (sanitized) value: at its sample, or replayed by prepare().
-  virtual void on_param(int index, float value) noexcept PM_NONBLOCKING = 0;
+  virtual void on_param(int index, float value) noexcept BDSM_NONBLOCKING = 0;
   /// A control tick, before the sample whose absolute index is a multiple of kControlPeriod.
-  virtual void on_control_tick() noexcept PM_NONBLOCKING {}
+  virtual void on_control_tick() noexcept BDSM_NONBLOCKING {}
   /// Render n (1 to kControlPeriod) samples, overwriting out_l and out_r (never null). in_l and in_r are the
   /// sidechain (copies that never alias the outputs) or both null.
   virtual void render(const float* in_l, const float* in_r, float* out_l, float* out_r,
-                      int n) noexcept PM_NONBLOCKING = 0;
+                      int n) noexcept BDSM_NONBLOCKING = 0;
   /// The instrument has jobs bound to executor(): its blocks are opened there. The default: it has none, and
   /// the executor is never touched.
-  [[nodiscard]] virtual bool has_jobs() const noexcept PM_NONBLOCKING { return false; }
+  [[nodiscard]] virtual bool has_jobs() const noexcept BDSM_NONBLOCKING { return false; }
   /// The participants this block needs, of at most `cap`, by the work predicted from what sounds as it
   /// starts, before its events (threads on demand; the overview). Asked once per block, only of an instrument
   /// with jobs and never under Count::exactly; a value outside 1 .. cap is clamped. The default: all of them.
-  [[nodiscard]] virtual int on_block_participants(int cap) noexcept PM_NONBLOCKING { return cap; }
+  [[nodiscard]] virtual int on_block_participants(int cap) noexcept BDSM_NONBLOCKING { return cap; }
 
   // -- What an instrument may ask ---------------------------------------------------------------------------
 
   /// prepare()'s executor; null: none.
-  [[nodiscard]] rt::Executor* executor() const noexcept PM_NONBLOCKING { return executor_; }
+  [[nodiscard]] rt::Executor* executor() const noexcept BDSM_NONBLOCKING { return executor_; }
   /// In render(): the participants of this block, the most a job in it may ask for.
-  [[nodiscard]] int block_participants() const noexcept PM_NONBLOCKING { return block_participants_; }
+  [[nodiscard]] int block_participants() const noexcept BDSM_NONBLOCKING { return block_participants_; }
 
  private:
   /// A queued event: a MIDI message (param < 0) or a parameter change.
@@ -296,12 +296,12 @@ class Engine {
   };
 
   /// Queues `ev` in order of offset; false, and counted, if the queue is full.
-  bool enqueue(const Event& ev) noexcept PM_NONBLOCKING;
+  bool enqueue(const Event& ev) noexcept BDSM_NONBLOCKING;
   /// Hands `ev` to the instrument's hook.
-  void dispatch(const Event& ev) noexcept PM_NONBLOCKING;
+  void dispatch(const Event& ev) noexcept BDSM_NONBLOCKING;
   /// Chooses the block's participants and opens it on the executor (the overview's table). False if there is
   /// no block to close: nothing to share, or the executor's refusal, counted.
-  bool open_block(int n) noexcept PM_NONBLOCKING;
+  bool open_block(int n) noexcept BDSM_NONBLOCKING;
 
   std::span<const ParamSpec> params_;              ///< the instrument's table
   std::array<float, kMaxParams> values_{};         ///< each entry's value after every queued change
@@ -326,4 +326,4 @@ class Engine {
   std::atomic<int> participants_{std::numeric_limits<int>::max()};
 };
 
-}  // namespace pm::engine
+}  // namespace bdsm::engine

@@ -1,5 +1,5 @@
-# -- Render / Piano: a scene's piano, from its JSON to pmcore's spec to audio ----------------------
-# OBJECT:    build_piano_spec, the scene's piano assembly as a pmcore.PianoSpec; full_board, the
+# -- Render / Piano: a scene's piano, from its JSON to bdsmcore's spec to audio --------------------
+# OBJECT:    build_piano_spec, the scene's piano assembly as a bdsmcore.PianoSpec; full_board, the
 #            computed soundboard of a scene that asks for one; render_piano, the scene's MIDI played
 #            on it: engine.py's renderer for scenes of type "piano".
 # INVARIANT: every field piano_scene.py defines reaches the spec, or is named in NOT_BUILT with what
@@ -12,11 +12,11 @@
 # SEE:       piano_scene.py (the fields, limits and defaults); keyboard.py (an event's MIDI bytes);
 #            bindings/python/piano.cpp (PianoSpec, Piano, FullBoard); fem/board_table.py (the full
 #            board's table); ADR-0002 8.3 (what each field decides).
-"""A scene's piano: its JSON made a ``pmcore.PianoSpec``, and its MIDI rendered.
+"""A scene's piano: its JSON made a ``bdsmcore.PianoSpec``, and its MIDI rendered.
 
 The scene describes the instrument in the words of ADR-0002 (a pedal's bite, a case's level in
 decibels); the engine takes a ``PianoSpec``. :func:`build_piano_spec` starts from the piano the
-scene names, ``pmcore.default_piano_spec`` of its model at the render's sample rate, and writes
+scene names, ``bdsmcore.default_piano_spec`` of its model at the render's sample rate, and writes
 every field of the resolved scene (``piano_scene.piano_config``) over it, so the default scene is
 the default piano.
 
@@ -64,7 +64,7 @@ def _gain(level_db: float) -> float:
     return 10.0 ** (level_db / 20.0)
 
 
-def _set_pedals(control: Any, pedals: dict[str, Any], pmcore: Any) -> None:
+def _set_pedals(control: Any, pedals: dict[str, Any], bdsmcore: Any) -> None:
     sustain, sostenuto, shift = control.pedals
     cfg = pedals["sustain"]
     sustain.controller = cfg["controller"]
@@ -75,7 +75,7 @@ def _set_pedals(control: Any, pedals: dict[str, Any], pmcore: Any) -> None:
     sostenuto.controller = cfg["controller"]
     sostenuto.on_value = cfg["on_value"]
     params = control.params
-    params.sostenuto_mode = getattr(pmcore.SostenutoMode, cfg["mode"])
+    params.sostenuto_mode = getattr(bdsmcore.SostenutoMode, cfg["mode"])
     params.sostenuto_catch_lift = cfg["catch_lift"]
     params.sostenuto_release_velocity14 = cfg["release_velocity"] << 7
     cfg = pedals["una_corda"]
@@ -83,7 +83,9 @@ def _set_pedals(control: Any, pedals: dict[str, Any], pmcore: Any) -> None:
     shift.on_value = cfg["on_value"]
 
 
-def _set_board(board: Any, cfg: dict[str, Any], mics: list[dict[str, float]], pmcore: Any) -> None:
+def _set_board(
+    board: Any, cfg: dict[str, Any], mics: list[dict[str, float]], bdsmcore: Any
+) -> None:
     for name, value in cfg["plate"].items():
         setattr(board.plate, name, value)
     for name, value in cfg["bridges"].items():
@@ -93,7 +95,7 @@ def _set_board(board: Any, cfg: dict[str, Any], mics: list[dict[str, float]], pm
             setattr(board.bridges, name, value)
     board.air_density_kg_m3 = cfg["air_density_kg_m3"]
     board.sound_speed_m_s = cfg["sound_speed_m_s"]
-    board.mics = [pmcore.VirtualMicSpec(**m) for m in mics]
+    board.mics = [bdsmcore.VirtualMicSpec(**m) for m in mics]
 
 
 def _set_keys(spec: Any, cfg: dict[str, Any]) -> None:
@@ -163,14 +165,14 @@ def _why(error: Exception) -> str:
 
 
 def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
-    """The ``pmcore.PianoSpec`` of a scene's piano assembly at sample rate fs [Hz]: the piano of
+    """The ``bdsmcore.PianoSpec`` of a scene's piano assembly at sample rate fs [Hz]: the piano of
     its model with every field of the scene written over it. Raises SceneError for a field the
     scene's rules refuse or an override that is no field of a string or a hammer. Whether the engine
-    can build it is ``pmcore.Piano``'s to say."""
-    import pmcore
+    can build it is ``bdsmcore.Piano``'s to say."""
+    import bdsmcore
 
     cfg = piano_config(assembly)
-    spec = pmcore.default_piano_spec(float(fs), getattr(pmcore.PianoModel, cfg["model"]))
+    spec = bdsmcore.default_piano_spec(float(fs), getattr(bdsmcore.PianoModel, cfg["model"]))
     _set_keys(spec, cfg["keys"])
     spec.set_board_keys()  # the bridges where the strings now end
 
@@ -182,9 +184,9 @@ def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
     spec.damper_strength = cfg["dampers"]["strength_scale"]
     spec.control.params.release.slow_s = cfg["dampers"]["release_slow_s"]
     spec.control.params.release.fast_s = cfg["dampers"]["release_fast_s"]
-    _set_pedals(spec.control, cfg["pedals"], pmcore)
+    _set_pedals(spec.control, cfg["pedals"], bdsmcore)
     spec.una_corda_felt_scale = cfg["pedals"]["una_corda"]["felt_scale"]
-    _set_board(spec.board, cfg["board"], cfg["mics"], pmcore)
+    _set_board(spec.board, cfg["board"], cfg["mics"], bdsmcore)
 
     case = cfg["case"]
     spec.case_noise = case["enabled"]
@@ -211,11 +213,12 @@ def build_piano_spec(assembly: dict[str, Any], fs: int) -> Any:
 
 
 def full_board_recipe(spec: Any) -> Any:
-    """The recipe (``fem.board_table.BoardTableSpec``) of the full board that a ``pmcore.PianoSpec``
-    describes: its plate, its bridges, its strings' lengths and numbers, its microphones."""
-    from pmtools.fem import board_table
-    from pmtools.fem.board_standin import BridgeSpec, MicSpec, PlateSpec
-    from pmtools.fem.bridged_board import BridgedBoardSpec
+    """The recipe (``fem.board_table.BoardTableSpec``) of the full board that a
+    ``bdsmcore.PianoSpec`` describes: its plate, its bridges, its strings' lengths and numbers, its
+    microphones."""
+    from bdsmtools.fem import board_table
+    from bdsmtools.fem.board_standin import BridgeSpec, MicSpec, PlateSpec
+    from bdsmtools.fem.bridged_board import BridgedBoardSpec
 
     def same(kind: Any, of: Any, but: tuple[str, ...] = ()) -> dict[str, Any]:
         return {f.name: getattr(of, f.name) for f in fields(kind) if f.name not in but}
@@ -237,23 +240,23 @@ def full_board_recipe(spec: Any) -> Any:
 
 
 def full_board(spec: Any, fs: int) -> Any:
-    """The ``pmcore.FullBoard`` that a ``pmcore.PianoSpec`` describes, at sample rate fs [Hz]. Its
-    table is taken from TABLES, or computed and put there first. One table serves every rate: its
-    modes end at 21.6 kHz, as far as the engine asks for them at any (full_board.hpp)."""
-    import pmcore
-    from pmtools.fem import board_table, mode_table
+    """The ``bdsmcore.FullBoard`` that a ``bdsmcore.PianoSpec`` describes, at sample rate fs [Hz].
+    Its table is taken from TABLES, or computed and put there first. One table serves every rate:
+    its modes end at 21.6 kHz, as far as the engine asks for them at any (full_board.hpp)."""
+    import bdsmcore
+    from bdsmtools.fem import board_table, mode_table
 
     recipe = full_board_recipe(spec)
     path = TABLES / recipe.file_name()
     if not path.exists():
         print(
-            f"pmrender: computing the full soundboard, once: about ten minutes and 14 GB of memory "
+            f"bdsmrender: computing the full soundboard, once: about ten minutes and 14 GB of memory "
             f"({path})",
             file=sys.stderr,
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         mode_table.write(path, board_table.make_table(recipe))
-    return pmcore.FullBoard(path.read_bytes(), float(fs))
+    return bdsmcore.FullBoard(path.read_bytes(), float(fs))
 
 
 def _events_by_frame(events: Sequence[SceneEvent], fs: int, frames: int) -> list[tuple[int, bytes]]:
@@ -279,7 +282,7 @@ class _Progress:
             return
         self._shown = now
         left_s = (now - self._started) * (self._duration_s / done_s - 1.0)
-        text = f"pmrender: {done_s:.0f} of {self._duration_s:.0f} s, about {left_s:.0f} s to go"
+        text = f"bdsmrender: {done_s:.0f} of {self._duration_s:.0f} s, about {left_s:.0f} s to go"
         print(f"\r{text:<{self._width}}", end="", file=sys.stderr, flush=True)
         self._width = len(text)
 
@@ -325,17 +328,17 @@ def render_piano(
     audit_s: check the energy balance of every step in the first audit_s seconds, rounded up to a
     stretch, which makes those take three times as long; the audio is the same. The telemetry then
     also has ``audited_s``, ``max_step_error`` (the worst step's error, relative) and ``books_*``,
-    where the energy had gone [J] at the end of them (``pmcore.Piano.books``), with
+    where the energy had gone [J] at the end of them (``bdsmcore.Piano.books``), with
     ``books_stored``, what the piano held.
 
     threads is taken for engine.py's interface: a piano steps on the calling thread for now, which
     is reported on stderr when more were asked for. Raises SceneError for a scene the engine
     cannot build a piano from."""
-    import pmcore
+    import bdsmcore
 
     assembly = scene["assembly"]
     precision = assembly.get("precision", "double")
-    piano_class = {"float": pmcore.PianoF, "double": pmcore.PianoD}[precision]
+    piano_class = {"float": bdsmcore.PianoF, "double": bdsmcore.PianoD}[precision]
     full = assembly.get("board", {}).get("model") == "full"
     try:
         spec = build_piano_spec(assembly, fs)
@@ -346,14 +349,14 @@ def render_piano(
         raise SceneError(f"$.assembly: the piano cannot be built: {_why(e)}") from None
     if threads > 1:
         print(
-            "pmrender: note: a piano renders on one thread for now (its step on several is a later "
+            "bdsmrender: note: a piano renders on one thread for now (its step on several is a later "
             "one); the output is the same",
             file=sys.stderr,
         )
     mics = len(assembly.get("mics", ()))
     if mics > 2:
         print(
-            f"pmrender: note: the first two of the scene's {mics} mics are heard, left and right",
+            f"bdsmrender: note: the first two of the scene's {mics} mics are heard, left and right",
             file=sys.stderr,
         )
     frames = round(duration_s * fs)

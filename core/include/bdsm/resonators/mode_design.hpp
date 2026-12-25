@@ -138,9 +138,9 @@
 
 #include <cstdint>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The coefficients
@@ -303,4 +303,4 @@ constexpr double t60_from_decay(double decay_per_s) noexcept { return 6.90775527
 /// The decay rate sigma [1/s] for a T60 [s]: t60_from_decay's inverse.
 constexpr double decay_from_t60(double t60_s) noexcept { return 6.907755278982137 / t60_s; }
 
-}  // namespace pm
+}  // namespace bdsm

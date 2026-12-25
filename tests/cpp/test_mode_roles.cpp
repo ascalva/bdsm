@@ -18,7 +18,7 @@
 //
 //   Y_c(omega) = i omega / (k - m omega^2 + 2 i m sigma omega),    k = m (omega_d^2 + sigma^2)
 //
-// and, for the engine's own stepping, with the closed form of the discrete one (pm::discrete_mobility).
+// and, for the engine's own stepping, with the closed form of the discrete one (bdsm::discrete_mobility).
 
 #include <algorithm>
 #include <bit>
@@ -34,22 +34,22 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
 #include "test_util.hpp"
 
 namespace {
 
-using pm::ModeCoeffs;
-using pm::ModeRole;
-using pm::Status;
+using bdsm::ModeCoeffs;
+using bdsm::ModeRole;
+using bdsm::Status;
 using Complex = std::complex<double>;
-constexpr double kPi = pmtest::kPi;
+constexpr double kPi = bdsmtest::kPi;
 
 /// |a - b| over the larger of the two.
 double apart(double a, double b) { return std::fabs(a - b) / std::fmax(std::fabs(a), std::fabs(b)); }
@@ -111,10 +111,10 @@ TEST_CASE("a mode's role keeps its poles to the bit; quasistatic has the physica
       ModeCoeffs bare;
       ModeCoeffs plain;
       ModeCoeffs quasi;
-      REQUIRE(pm::design_resonant_mode(m.freq_hz, sigma, m.mass_kg, fs, bare) == Status::ok);
-      REQUIRE(pm::design_resonant_mode(m.freq_hz, sigma, m.mass_kg, fs, ModeRole::plain, plain) ==
+      REQUIRE(bdsm::design_resonant_mode(m.freq_hz, sigma, m.mass_kg, fs, bare) == Status::ok);
+      REQUIRE(bdsm::design_resonant_mode(m.freq_hz, sigma, m.mass_kg, fs, ModeRole::plain, plain) ==
               Status::ok);
-      REQUIRE(pm::design_resonant_mode(m.freq_hz, sigma, m.mass_kg, fs, ModeRole::quasistatic, quasi) ==
+      REQUIRE(bdsm::design_resonant_mode(m.freq_hz, sigma, m.mass_kg, fs, ModeRole::quasistatic, quasi) ==
               Status::ok);
       INFO(m.freq_hz << " Hz, " << sigma << " 1/s at " << fs);
       REQUIRE((same_bits(plain.c_v, bare.c_v) && same_bits(plain.c_q, bare.c_q) &&
@@ -126,7 +126,7 @@ TEST_CASE("a mode's role keeps its poles to the bit; quasistatic has the physica
       const double k = m.stiffness();
       worst = std::fmax(worst, apart(quasi.y0 / quasi.c_q, 1.0 / k));
       worst = std::fmax(worst, apart(quasi.stiffness, k));
-      worst = std::fmax(worst, apart(pm::realized_physical_mode(quasi, fs).stiffness, k));
+      worst = std::fmax(worst, apart(bdsm::realized_physical_mode(quasi, fs).stiffness, k));
       if (sigma == 0.0) {
         const double x = kPi * m.freq_hz / fs;
         const double t = std::tan(x) / x;
@@ -158,8 +158,8 @@ TEST_CASE("an element given by mass, damping and stiffness keeps its stiffness w
     INFO("m " << e.m << " kg, c " << e.c << " kg/s, k " << e.k << " N/m");
     ModeCoeffs plain;
     ModeCoeffs quasi;
-    REQUIRE(pm::design_physical_mode(e.m, e.c, e.k, kFs, plain) == Status::ok);
-    REQUIRE(pm::design_physical_mode(e.m, e.c, e.k, kFs, ModeRole::quasistatic, quasi) == Status::ok);
+    REQUIRE(bdsm::design_physical_mode(e.m, e.c, e.k, kFs, plain) == Status::ok);
+    REQUIRE(bdsm::design_physical_mode(e.m, e.c, e.k, kFs, ModeRole::quasistatic, quasi) == Status::ok);
     CHECK((same_bits(quasi.c_v, plain.c_v) && same_bits(quasi.c_q, plain.c_q) &&
            same_bits(quasi.delta, plain.delta)));
     CHECK(apart(quasi.y0 / quasi.c_q, 1.0 / e.k) < 1e-12);
@@ -171,7 +171,7 @@ TEST_CASE("an element given by mass, damping and stiffness keeps its stiffness w
       const double w = 2.0 * kPi * hz;
       const double physical = 1.0 / std::abs(Complex(e.c, w * e.m - e.k / w));
       const auto off = [&](const ModeCoeffs& c) {
-        const pm::Mobility y = pm::discrete_mobility(c, kFs, hz);
+        const bdsm::Mobility y = bdsm::discrete_mobility(c, kFs, hz);
         return std::fabs(std::hypot(y.re, y.im) / physical - 1.0);
       };
       worst_plain = std::fmax(worst_plain, off(plain));
@@ -183,8 +183,8 @@ TEST_CASE("an element given by mass, damping and stiffness keeps its stiffness w
   }
   ModeCoeffs plain;
   ModeCoeffs quasi;
-  REQUIRE(pm::design_physical_mode(0.01, 3.0, 0.0, kFs, plain) == Status::ok);
-  REQUIRE(pm::design_physical_mode(0.01, 3.0, 0.0, kFs, ModeRole::quasistatic, quasi) == Status::ok);
+  REQUIRE(bdsm::design_physical_mode(0.01, 3.0, 0.0, kFs, plain) == Status::ok);
+  REQUIRE(bdsm::design_physical_mode(0.01, 3.0, 0.0, kFs, ModeRole::quasistatic, quasi) == Status::ok);
   CHECK((same_bits(quasi.mass, plain.mass) && same_bits(quasi.y0, plain.y0) && quasi.c_q == 0.0));
 }
 
@@ -201,17 +201,17 @@ TEST_CASE("a port that drives its modes at resonance has their peak conductance"
     for (int i = 0; i <= 200; ++i) {
       const double f = 20.0 * std::pow(0.4499 * fs / 20.0, i / 200.0);
       const Mode m{f, decay_of(eta, f), 0.1};
-      pmtest::OwnedBank<double> b(1, 1, fs);
+      bdsmtest::OwnedBank<double> b(1, 1, fs);
       ModeCoeffs c;
-      REQUIRE(pm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, fs, c) == Status::ok);
+      REQUIRE(bdsm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, fs, c) == Status::ok);
       b.bank.set_mode(0, c);
       b.bank.set_weight(0, 0, 0.8);
-      pm::warp_compensate_port(b.bank, 0);
+      bdsm::warp_compensate_port(b.bank, 0);
       b.bank.prepare();
       const double half_mapped = 0.5 * std::sqrt(c.stiffness / c.mass) / fs;  // T Omega / 2
       const double at = std::atan(half_mapped) * fs / kPi;
       const double w = b.bank.weight(0, 0);
-      const double peak = w * w * pm::discrete_mobility(c, fs, at).re;
+      const double peak = w * w * bdsm::discrete_mobility(c, fs, at).re;
       const double want = 0.8 * 0.8 / (2.0 * m.mass_kg * m.decay_per_s);
       const double sT = m.decay_per_s / fs;
       worst = std::fmax(worst, apart(peak, want * sT / std::tanh(sT)));
@@ -226,32 +226,32 @@ TEST_CASE("a port that drives its modes at resonance has their peak conductance"
 TEST_CASE("a mode design with a role refuses what is no target, writing nothing", "[T22][design]") {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const auto no_role = static_cast<ModeRole>(2);
-  CHECK(pm::valid(ModeRole::plain));
-  CHECK(pm::valid(ModeRole::quasistatic));
-  CHECK_FALSE(pm::valid(no_role));
+  CHECK(bdsm::valid(ModeRole::plain));
+  CHECK(bdsm::valid(ModeRole::quasistatic));
+  CHECK_FALSE(bdsm::valid(no_role));
   ModeCoeffs out;
   out.y0 = 42.0;
   constexpr ModeRole kQuasi = ModeRole::quasistatic;
   const double inf = std::numeric_limits<double>::infinity();
-  CHECK(pm::design_resonant_mode(100.0, 1.0, 1.0, 48000.0, no_role, out) == Status::invalid_argument);
-  CHECK(pm::design_physical_mode(1.0, 1.0, 1.0, 48000.0, no_role, out) == Status::invalid_argument);
-  CHECK(pm::design_physical_mode(1.0, 1.0, 0.0, 48000.0, no_role, out) == Status::invalid_argument);
+  CHECK(bdsm::design_resonant_mode(100.0, 1.0, 1.0, 48000.0, no_role, out) == Status::invalid_argument);
+  CHECK(bdsm::design_physical_mode(1.0, 1.0, 1.0, 48000.0, no_role, out) == Status::invalid_argument);
+  CHECK(bdsm::design_physical_mode(1.0, 1.0, 0.0, 48000.0, no_role, out) == Status::invalid_argument);
   for (const double f : {0.0, -1.0, 24000.0, nan, 1.0e-170})
-    CHECK(pm::design_resonant_mode(f, 1.0e-200, 1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
+    CHECK(bdsm::design_resonant_mode(f, 1.0e-200, 1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
   for (const double sigma : {-1.0, nan})
-    CHECK(pm::design_resonant_mode(100.0, sigma, 1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
+    CHECK(bdsm::design_resonant_mode(100.0, sigma, 1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
   for (const double mass : {0.0, -1.0, nan, inf}) {
-    CHECK(pm::design_resonant_mode(100.0, 1.0, mass, 48000.0, kQuasi, out) == Status::invalid_argument);
+    CHECK(bdsm::design_resonant_mode(100.0, 1.0, mass, 48000.0, kQuasi, out) == Status::invalid_argument);
     if (mass != inf)
-      CHECK(pm::design_physical_mode(mass, 1.0, 1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
+      CHECK(bdsm::design_physical_mode(mass, 1.0, 1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
   }
   for (const double fs : {0.0, -1.0, nan})
-    CHECK(pm::design_resonant_mode(100.0, 1.0, 1.0, fs, kQuasi, out) == Status::invalid_argument);
-  CHECK(pm::design_physical_mode(1.0, -1.0, 1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
-  CHECK(pm::design_physical_mode(1.0, 1.0, -1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
-  CHECK(pm::design_physical_mode(1.0, 1.0, nan, 48000.0, kQuasi, out) == Status::invalid_argument);
+    CHECK(bdsm::design_resonant_mode(100.0, 1.0, 1.0, fs, kQuasi, out) == Status::invalid_argument);
+  CHECK(bdsm::design_physical_mode(1.0, -1.0, 1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
+  CHECK(bdsm::design_physical_mode(1.0, 1.0, -1.0, 48000.0, kQuasi, out) == Status::invalid_argument);
+  CHECK(bdsm::design_physical_mode(1.0, 1.0, nan, 48000.0, kQuasi, out) == Status::invalid_argument);
   // An undamped resonance above half the rate.
-  CHECK(pm::design_physical_mode(1.0e-6, 0.0, 1.0e6, 48000.0, kQuasi, out) == Status::invalid_argument);
+  CHECK(bdsm::design_physical_mode(1.0e-6, 0.0, 1.0e6, 48000.0, kQuasi, out) == Status::invalid_argument);
   CHECK(out.y0 == 42.0);
 }
 
@@ -266,7 +266,7 @@ struct RandomBank {
   double fs;
   std::vector<Mode> modes;
   std::vector<double> weight;  ///< [p N + n]
-  pmtest::OwnedBank<double> own;
+  bdsmtest::OwnedBank<double> own;
 
   RandomBank(int n_modes, int ports, double rate, std::uint64_t seed, double loss_factor, ModeRole even,
              ModeRole odd)
@@ -278,8 +278,8 @@ struct RandomBank {
       modes.push_back({f, decay_of(loss_factor, f), 0.02 * (1.5 + unit(rng))});
       ModeCoeffs c;
       const Mode& m = modes.back();
-      REQUIRE(pm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, rate, n % 2 == 0 ? even : odd,
-                                       c) == Status::ok);
+      REQUIRE(bdsm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, rate, n % 2 == 0 ? even : odd,
+                                         c) == Status::ok);
       own.bank.set_mode(n, c);
     }
     for (int p = 0; p < ports; ++p)
@@ -301,7 +301,7 @@ struct RandomBank {
       c.c_q = own.bank.c_q(k);
       c.delta = own.bank.delta(k);
       c.y0 = own.bank.y0(k);
-      const pm::Mobility m = pm::discrete_mobility(c, fs, hz);
+      const bdsm::Mobility m = bdsm::discrete_mobility(c, fs, hz);
       y += w(i, n) * w(j, n) * Complex(m.re, m.im);
     }
     return y;
@@ -359,16 +359,16 @@ TEST_CASE("an effort held at a port settles at the physical static deflection", 
   constexpr double kHeldN = 2.0;
   const double freqs[kModes] = {700.0, 2500.0, 6100.0, 11800.0, 19700.0};
   const double w[2][kModes] = {{0.8, -0.6, 0.5, 0.9, -0.7}, {0.3, 0.7, -0.4, 0.2, 0.6}};
-  pmtest::OwnedBank<double> quasi(kModes, 2, kFs);
-  pmtest::OwnedBank<double> plain(kModes, 2, kFs);
+  bdsmtest::OwnedBank<double> quasi(kModes, 2, kFs);
+  bdsmtest::OwnedBank<double> plain(kModes, 2, kFs);
   double want[2] = {0.0, 0.0};
   for (int n = 0; n < kModes; ++n) {
     const Mode m{freqs[n], 400.0, 0.05};
     ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, kFs, ModeRole::quasistatic, c) ==
+    REQUIRE(bdsm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, kFs, ModeRole::quasistatic, c) ==
             Status::ok);
     quasi.bank.set_mode(n, c);
-    REQUIRE(pm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, kFs, c) == Status::ok);
+    REQUIRE(bdsm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, kFs, c) == Status::ok);
     plain.bank.set_mode(n, c);
     for (int p = 0; p < 2; ++p) {
       quasi.bank.set_weight(p, n, w[p][n]);
@@ -380,7 +380,7 @@ TEST_CASE("an effort held at a port settles at the physical static deflection", 
   plain.bank.prepare();
   const double held[2] = {kHeldN, 0.0};
   for (int s = 0; s < 48000; ++s)
-    for (pm::ModalBank<double>* b : {&quasi.bank, &plain.bank}) {
+    for (bdsm::ModalBank<double>* b : {&quasi.bank, &plain.bank}) {
       b->free_pass(held);
       b->apply(nullptr);
     }
@@ -393,7 +393,7 @@ TEST_CASE("an effort held at a port settles at the physical static deflection", 
 }
 
 // Claim: the engine's bank steps as its closed form says, roles mixed: driven at one port by a noise that
-// repeats, every port answers each of its frequencies with pm::discrete_mobility's, to 1e-9 (ADR-0005 6.3;
+// repeats, every port answers each of its frequencies with bdsm::discrete_mobility's, to 1e-9 (ADR-0005 6.3;
 // measured 2026-12-23: 7.8e-14). This catches what the closed forms above cannot, a stored coefficient
 // the step reads otherwise. Method: 24 modes, a period of 2,048 samples, the start gone after 60 periods
 // (decays of 60 1/s and more), one period's Fourier sums at 64 of its frequencies.
@@ -408,8 +408,9 @@ TEST_CASE("a bank of mixed roles steps as its closed form, driven by noise", "[T
     Mode& m = b.modes[n];
     m.decay_per_s = std::fmax(m.decay_per_s, 60.0);
     ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, kFs,
-                                     n % 2 == 0 ? ModeRole::quasistatic : ModeRole::plain, c) == Status::ok);
+    REQUIRE(bdsm::design_resonant_mode(m.freq_hz, m.decay_per_s, m.mass_kg, kFs,
+                                       n % 2 == 0 ? ModeRole::quasistatic : ModeRole::plain,
+                                       c) == Status::ok);
     b.own.bank.set_mode(static_cast<int>(n), c);
   }
   b.own.bank.prepare();
@@ -455,7 +456,7 @@ TEST_CASE("a bank of mixed roles steps as its closed form, driven by noise", "[T
 TEST_CASE("a bank of mixed roles closes its energy balance at every step", "[T22][T3][bank]") {
   constexpr int kPorts = 4;
   RandomBank b(20, kPorts, 48000.0, 5, 0.01, ModeRole::quasistatic, ModeRole::plain);
-  pm::ModalBank<double>& bank = b.own.bank;
+  bdsm::ModalBank<double>& bank = b.own.bank;
   double worst = 0.0;
   double lowest = 0.0;
   for (int s = 0; s < 4000; ++s) {
@@ -465,7 +466,7 @@ TEST_CASE("a bank of mixed roles closes its energy balance at every step", "[T22
     bank.free_pass(struck);
     bank.apply<true>(driven);
     const double after = bank.energy();
-    const pm::BankStepAudit& a = bank.last_audit();
+    const bdsm::BankStepAudit& a = bank.last_audit();
     const double scale = std::fmax(std::fmax(before, after), std::fabs(a.port_work) + a.dissipated);
     worst = std::fmax(worst, std::fabs((after - before) - (a.port_work - a.dissipated)) / scale);
     lowest = std::fmin(lowest, after);
@@ -483,26 +484,26 @@ namespace {
 
 /// The default board stand-in and its description.
 struct Standin {
-  pm::BoardStandinSpec spec = pm::default_board_standin();
-  std::unique_ptr<pm::HeapArena> arena =
-      std::make_unique<pm::HeapArena>(pm::StandinBoard::required_bytes(spec));
-  pm::StandinBoard board;
+  bdsm::BoardStandinSpec spec = bdsm::default_board_standin();
+  std::unique_ptr<bdsm::HeapArena> arena =
+      std::make_unique<bdsm::HeapArena>(bdsm::StandinBoard::required_bytes(spec));
+  bdsm::StandinBoard board;
   Standin() { REQUIRE(board.init(*arena, spec) == Status::ok); }
 };
 
 /// The board bank of a description, built as the piano builds it.
 struct BuiltBridge {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::TwoAxisBridge<double> bridge;
-  explicit BuiltBridge(const pm::BoardDescription& d)
-      : arena(std::make_unique<pm::HeapArena>(pm::TwoAxisBridge<double>::required_bytes(d))) {
+  std::unique_ptr<bdsm::HeapArena> arena;
+  bdsm::TwoAxisBridge<double> bridge;
+  explicit BuiltBridge(const bdsm::BoardDescription& d)
+      : arena(std::make_unique<bdsm::HeapArena>(bdsm::TwoAxisBridge<double>::required_bytes(d))) {
     REQUIRE(bridge.init(*arena, d, 48000.0) == Status::ok);
   }
-  [[nodiscard]] const pm::ModalBank<double>& bank() const { return bridge.board(); }
+  [[nodiscard]] const bdsm::ModalBank<double>& bank() const { return bridge.board(); }
 };
 
 /// Every stored number of modes and weights of two banks, compared bit for bit.
-long differences(const pm::ModalBank<double>& a, const pm::ModalBank<double>& b) {
+long differences(const bdsm::ModalBank<double>& a, const bdsm::ModalBank<double>& b) {
   REQUIRE((a.modes() == b.modes() && a.ports() == b.ports()));
   long d = 0;
   for (int n = 0; n < a.modes(); ++n) {
@@ -527,11 +528,11 @@ long differences(const pm::ModalBank<double>& a, const pm::ModalBank<double>& b)
 // two ports' own. Method: the default stand-in, 81 modes to 1.5 kHz, at 48 kHz.
 TEST_CASE("a board's modes take their roles from its description", "[T22][board]") {
   const Standin s;
-  const pm::BoardDescription without = s.board.description();
+  const bdsm::BoardDescription without = s.board.description();
   const auto n_modes = static_cast<std::size_t>(without.modes);
   REQUIRE(without.role.empty());
   const auto with = [&](const std::vector<ModeRole>& roles) {
-    pm::BoardDescription d = without;
+    bdsm::BoardDescription d = without;
     d.role = roles;
     return d;
   };
@@ -546,10 +547,11 @@ TEST_CASE("a board's modes take their roles from its description", "[T22][board]
   CHECK(differences(b_without.bank(), b_plain.bank()) == 0);
 
   const auto standin_bank = [&](std::span<const ModeRole> roles) {
-    auto own = std::make_unique<pmtest::OwnedBank<double>>(1, 1, 48000.0);
-    const pm::BoardStandin& d = s.board.standin();
-    own->arena = std::make_unique<pm::HeapArena>(pm::ModalBank<double>::required_bytes(d.modes, d.ports()));
-    REQUIRE(pm::init_board_bank(own->bank, *own->arena, d, 48000.0, roles) == Status::ok);
+    auto own = std::make_unique<bdsmtest::OwnedBank<double>>(1, 1, 48000.0);
+    const bdsm::BoardStandin& d = s.board.standin();
+    own->arena =
+        std::make_unique<bdsm::HeapArena>(bdsm::ModalBank<double>::required_bytes(d.modes, d.ports()));
+    REQUIRE(bdsm::init_board_bank(own->bank, *own->arena, d, 48000.0, roles) == Status::ok);
     return own;
   };
   CHECK(differences(standin_bank({})->bank, b_without.bank()) == 0);
@@ -560,8 +562,8 @@ TEST_CASE("a board's modes take their roles from its description", "[T22][board]
   for (int n = 0; n < without.modes; ++n) {
     const auto i = static_cast<std::size_t>(n);
     INFO("mode " << n);
-    const pm::ModalBank<double>& a = b_without.bank();
-    const pm::ModalBank<double>& h = b_half.bank();
+    const bdsm::ModalBank<double>& a = b_without.bank();
+    const bdsm::ModalBank<double>& h = b_half.bank();
     REQUIRE((same_bits(h.c_q(n), a.c_q(n)) && same_bits(h.delta(n), a.delta(n))));
     for (int p = 0; p < a.ports(); ++p) REQUIRE(same_bits(h.weight(p, n), a.weight(p, n)));
     if (half[i] == ModeRole::plain) {
@@ -575,7 +577,7 @@ TEST_CASE("a board's modes take their roles from its description", "[T22][board]
   }
   CHECK(lighter == (without.modes + 1) / 2);
 
-  const pm::ModalBank<double>& q = b_all.bank();
+  const bdsm::ModalBank<double>& q = b_all.bank();
   const auto compliance = [&](int i, int j, bool physical) {
     double c = 0.0;
     for (int n = 0; n < q.modes(); ++n) {
@@ -598,7 +600,7 @@ TEST_CASE("a board's modes take their roles from its description", "[T22][board]
 // many and a byte that is no role, in both builds.
 TEST_CASE("a board refuses roles that are not its modes'", "[T22][board]") {
   const Standin s;
-  pm::BoardDescription d = s.board.description();
+  bdsm::BoardDescription d = s.board.description();
   const auto n = static_cast<std::size_t>(d.modes);
   std::vector<ModeRole> wrong[3] = {std::vector<ModeRole>(n - 1, ModeRole::plain),
                                     std::vector<ModeRole>(n + 1, ModeRole::plain),
@@ -606,15 +608,15 @@ TEST_CASE("a board refuses roles that are not its modes'", "[T22][board]") {
   wrong[2].back() = static_cast<ModeRole>(200);
   for (const std::vector<ModeRole>& roles : wrong) {
     d.role = roles;
-    REQUIRE(pm::invalid_board_field(d, 48000.0) != nullptr);
-    CHECK(std::string(pm::invalid_board_field(d, 48000.0)) == "role");
-    pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d));
-    pm::TwoAxisBridge<double> bridge;
+    REQUIRE(bdsm::invalid_board_field(d, 48000.0) != nullptr);
+    CHECK(std::string(bdsm::invalid_board_field(d, 48000.0)) == "role");
+    bdsm::HeapArena arena(bdsm::TwoAxisBridge<double>::required_bytes(d));
+    bdsm::TwoAxisBridge<double> bridge;
     CHECK(bridge.init(arena, d, 48000.0) == Status::invalid_argument);
     CHECK(arena.used() == 0);
-    const pm::BoardStandin& t = s.board.standin();
-    pm::HeapArena room(pm::ModalBank<double>::required_bytes(t.modes, t.ports()));
-    pm::ModalBank<double> bank;
-    CHECK(pm::init_board_bank(bank, room, t, 48000.0, roles) == Status::invalid_argument);
+    const bdsm::BoardStandin& t = s.board.standin();
+    bdsm::HeapArena room(bdsm::ModalBank<double>::required_bytes(t.modes, t.ports()));
+    bdsm::ModalBank<double> bank;
+    CHECK(bdsm::init_board_bank(bank, room, t, 48000.0, roles) == Status::invalid_argument);
   }
 }

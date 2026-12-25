@@ -7,18 +7,18 @@
 //            there are migrations; a schema that no chain of migrations leads from is refused, and so is a
 //            chain that loops, one step later: it always ends.
 // ENFORCED:  test: test_plugin.cpp's "Plugin state: migrations bring an older schema to the current one"
-//            (a step, a refusing step, an unknown schema, a loop), "PM Piano: the state is JSON schema 1 and
-//            restores every host parameter" and "PM Piano: a state it cannot read changes nothing" (the
+//            (a step, a refusing step, an unknown schema, a loop), "BDSM Piano: the state is JSON schema 1
+//            and restores every host parameter" and "BDSM Piano: a state it cannot read changes nothing" (the
 //            callers' side: a refused state is thrown away).
 // SEE:       engine_processor.hpp (EngineProcessor::state_json and load_state_json, which write and read
-//            it); piano_plugin.hpp (PM Piano's schema); pm/engine/params.hpp (the IDs and their values);
+//            it); piano_plugin.hpp (BDSM Piano's schema); bdsm/engine/params.hpp (the IDs and their values);
 //            DESIGN.md, "Plugin shell and hosts"; ADR-0002 8.3, row B27.
 //
 // A host keeps a plugin's state inside the project, as bytes it does not look into, and hands them back when
 // the project is opened, perhaps years later and to a newer version of the plugin. So the state says what it
 // is, and in words: one JSON object.
 //
-//   {"schema": "pm-piano-state/1",            what the rest means: the plugin's name for this form
+//   {"schema": "bdsm-piano-state/1",            what the rest means: the plugin's name for this form
 //    "scene":  "builtin:grand-placeholder/1", the instrument it was saved with (one so far: not read back)
 //    "params": {"output_gain_db": -6.0, ...}, the host parameters' values, in their own units, by stable ID
 //    "meta":   {}}                            a preset's own notes, kept as they were loaded
@@ -41,11 +41,11 @@
 
 #include <juce_core/juce_core.h>
 
-namespace pm::plugin {
+namespace bdsm::plugin {
 
 /// One migration step, from one schema to the next. Static data: a plugin lists its steps in its PluginInfo.
 struct StateMigration {
-  std::string_view from;  ///< the schema it takes, e.g. "pm-piano-state/1"
+  std::string_view from;  ///< the schema it takes, e.g. "bdsm-piano-state/1"
   std::string_view to;    ///< the schema it makes of it (migrate_state() writes the name)
   /// Rewrites a state of schema `from` in place so that it reads as schema `to`. False refuses the state.
   bool (*apply)(juce::DynamicObject& state) = nullptr;
@@ -62,4 +62,4 @@ struct StateMigration {
 /// A string_view in UTF-8 as a juce::String (for the tables' names and IDs). Allocates.
 [[nodiscard]] juce::String to_juce(std::string_view s);
 
-}  // namespace pm::plugin
+}  // namespace bdsm::plugin

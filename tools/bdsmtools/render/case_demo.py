@@ -1,7 +1,7 @@
 """Listening render of the case noise (ADR-0002 step I7): a few action impacts on the placeholder
 case bank, as the board stand-in's two virtual mics hear them.
 
-    uv run python -m pmtools.render.case_demo --out artifacts/m3-case
+    uv run python -m bdsmtools.render.case_demo --out artifacts/m3-case
 
 Writes case_impacts.wav (stereo: the two mics, float32, scaled to full scale by --gain or
 normalised to -6 dBFS), a spectrogram PNG per mic, and case_impacts.json with the numbers that
@@ -105,10 +105,10 @@ def render(cn, evs: list[dict], seconds: float, block: int = 256) -> tuple[np.nd
     return np.concatenate(mics, axis=1), np.concatenate(force)
 
 
-def describe(pmcore, evs: list[dict]) -> dict:
+def describe(bdsmcore, evs: list[dict]) -> dict:
     """Events at one sample, alone on a fresh case (double precision): the case's share of the
     impact energy is read when the last impactor is caught."""
-    cn = pmcore.CaseNoiseD()
+    cn = bdsmcore.CaseNoiseD()
     for e in evs:
         assert push(cn, e, 0)
     n30 = int(0.03 * FS)
@@ -136,9 +136,9 @@ def describe(pmcore, evs: list[dict]) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    import pmcore
-    from pmtools.analysis.plots import save_spectrogram
-    from pmtools.render.wav import write_wav
+    import bdsmcore
+    from bdsmtools.analysis.plots import save_spectrogram
+    from bdsmtools.render.wav import write_wav
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="artifacts/m3-case", help="output directory")
@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    cn = pmcore.CaseNoise()
+    cn = bdsmcore.CaseNoise()
     evs = events(cn)
     x, _ = render(cn, evs, args.seconds)
     peak = float(np.max(np.abs(x)))
@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     per_event = []
     for label in dict.fromkeys(e["label"] for e in evs):
         group = [e for e in evs if e["label"] == label]
-        per_event.append(describe(pmcore, [e for e in group if e["t"] == group[0]["t"]]))
+        per_event.append(describe(bdsmcore, [e for e in group if e["t"] == group[0]["t"]]))
     nonzero = np.nonzero(np.any(x != 0.0, axis=0))[0]
     numbers = dict(
         fs=FS,

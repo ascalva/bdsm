@@ -67,7 +67,7 @@ sample, at the sample rate of the run.
     damped(held_run, damped_run)    a DampedResult: .total_drop_db, .partial2_drop_db, .passed
 
 Not here: the two runs. On the whole piano they are tests/python/test_piano_physics.py's, through
-pmcore, because a MIDI file cannot hold a key down without striking it. test_dampers.cpp's preview
+bdsmcore, because a MIDI file cannot hold a key down without striking it. test_dampers.cpp's preview
 measures two single strings on a soundboard of one mode; there too the damper that the table of
 placeholders gives C3 passes both thresholds, with about 26 dB for partial 2.
 """

@@ -29,10 +29,10 @@
 //            and the mutants W10 and W10b (scripts/mutants: the clamp without its 50 ms cap, and without its
 //            50 us floor); static: none of the functions that make system calls is declared nonblocking, so
 //            -Wfunction-effects rejects a call from a nonblocking function; convention: off the audio
-//            thread, and ScopedInteractiveQos only on a thread lent for a render (pmcore's caller), never on
-//            a plugin host's thread (nothing checks either).
+//            thread, and ScopedInteractiveQos only on a thread lent for a render (bdsmcore's caller), never
+//            on a plugin host's thread (nothing checks either).
 // SEE:       ADR-0003 5.6 (the scheduling-class rule; time constraints on macOS, SCHED_FIFO on Linux), 5.7
-//            (pmrender's workers at user-interactive QoS), 5.8 (stacks touched before the first block) and
+//            (bdsmrender's workers at user-interactive QoS), 5.8 (stacks touched before the first block) and
 //            5.2's P6 note of 2026-12-20, items (c) (the caller's values, clamped) and (f) (class
 //            failures); topology.hpp (how many workers); block_pool.hpp (a pool's start and
 //            apply_caller_class, which use all of this).
@@ -45,7 +45,7 @@
 //
 //   class         who uses it                          macOS                         Linux
 //   realtime      the plugin's real-time pool          time constraint               SCHED_FIFO
-//   interactive   pmrender, pmcore, offline bounces    user-interactive QoS          SCHED_OTHER
+//   interactive   bdsmrender, bdsmcore, offline bounces    user-interactive QoS          SCHED_OTHER
 //
 // Why user-interactive QoS on macOS. QoS (quality of service) is how macOS ranks ordinary threads,
 // and on Apple silicon it also steers them between core tiers: QOS_CLASS_USER_INTERACTIVE "is a
@@ -114,7 +114,7 @@
 // task, so the front end's message thread sets every worker's values and no worker makes the call in a
 // block (ADR-0003 5.8's per-thread list). On Linux pthread_setschedparam takes any thread's handle.
 //
-// The scoped QoS (ScopedInteractiveQos). pmcore renders on Python's thread, participant 0, which
+// The scoped QoS (ScopedInteractiveQos). bdsmcore renders on Python's thread, participant 0, which
 // runs the serial solve while the user-interactive workers wait for it; if that thread is at default
 // QoS it can land on an efficiency core. The helper raises the calling thread's own QoS to
 // user-interactive for a scope (a render, not a block) and restores the class it found, on the same
@@ -151,7 +151,7 @@
 #include <sched.h>
 #include <unistd.h>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -161,7 +161,7 @@
 #include <pthread/qos.h>
 #endif
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // The classes and a worker's setup
@@ -625,7 +625,7 @@ struct CallerClass {
 /// alloca'd bytes are gone when it returns. `bytes` must stay well inside the thread's stack: a
 /// worker passes its setup's touch_bytes, at most half its stack (check_setup). Off the audio thread
 /// (it faults the pages in).
-PM_NOINLINE inline void touch_own_stack(std::size_t bytes) noexcept {
+BDSM_NOINLINE inline void touch_own_stack(std::size_t bytes) noexcept {
   if (bytes == 0) return;
   auto* p = static_cast<volatile unsigned char*>(__builtin_alloca(bytes));
   for (std::size_t i = 0; i < bytes; i += 4096) p[i] = 0;
@@ -646,7 +646,7 @@ enum class QosRaise : std::uint8_t {
 };
 
 /// Raises the calling thread's own QoS to user-interactive for this object's scope and restores the
-/// class it found at the end (the overview: pmcore's render on Python's thread). Made and ended on
+/// class it found at the end (the overview: bdsmcore's render on Python's thread). Made and ended on
 /// the same thread; one per render, never per block. It leaves alone a thread already at
 /// user-interactive, a real-time thread and a thread outside the QoS system (outcome() says which),
 /// and does nothing on Linux. Not copyable: it restores once. Off the audio thread (system calls).
@@ -712,4 +712,4 @@ class ScopedInteractiveQos {
 #endif
 };
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

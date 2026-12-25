@@ -18,15 +18,15 @@
 // p = eps1 eps2, d4 = (1 + z1)(1 + z2) = 4 - 2s + p, Delta = 4 / d4). Each definition below says how it
 // forms its coefficients, and why where the form matters. Plan time and control rate.
 
-#include "pm/resonators/mode_design.hpp"
+#include "bdsm/resonators/mode_design.hpp"
 
 #include <cmath>
 #include <complex>
 #include <numbers>
 
-#include "pm/fp.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm {
+namespace bdsm {
 namespace {
 
 constexpr double kPi = std::numbers::pi;  // pi in double
@@ -287,4 +287,4 @@ PolePair discrete_poly(const ModeCoeffs& c, double fs) noexcept {
   return PolePair{-(a11 + a22), fmadd(a11, a22, -(a12 * a21))};
 }
 
-}  // namespace pm
+}  // namespace bdsm

@@ -27,8 +27,8 @@
 // - The misuse fuzz through the test pool, its seeded controls on; R12 refused by the executor, and
 //   through the plan (a call to run() from inside a job at P = 1 and 2: refused before it writes).
 // Every case runs threads: in the tsan label, RUN_SERIAL, with a TIMEOUT (tests/cpp/CMakeLists.txt).
-// The participant range is PM_P3_MAX_P (test_pool.hpp, max_p()); job counts PM_P3_JOBS; the
-// watchdog's timeout PM_P3_WATCHDOG_S. Seeds are printed with every failure.
+// The participant range is BDSM_P3_MAX_P (test_pool.hpp, max_p()); job counts BDSM_P3_JOBS; the
+// watchdog's timeout BDSM_P3_WATCHDOG_S. Seeds are printed with every failure.
 #include "test_pool.hpp"
 
 #include <algorithm>
@@ -47,13 +47,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/pools/park_wait.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/park_wait.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "coverage_loop.hpp"
 #include "job_check.hpp"
@@ -62,27 +62,27 @@
 
 namespace {
 
-using pm::Status;
-using pm::pools::ParkWait;
-using pm::rt::SerialExecutor;
-using pm::rt::SerialSync;
-using pm::rt::SpinWait;
-using pmtest::job::KindSwap;
-using pmtest::job::Shape;
-using pmtest::job::SynthJob;
-using pmtest::job::TickJob;
-using pmtest::job::Twin;
-using pmtest::pool::Controls;
-using pmtest::pool::cores;
-using pmtest::pool::env_int;
-using pmtest::pool::HookedParkWait;
-using pmtest::pool::HookedSpinWait;
-using pmtest::pool::kTsan;
-using pmtest::pool::max_p;
-using pmtest::pool::max_spin_p;
-using pmtest::pool::Serialize;
-using pmtest::pool::TestPool;
-using pmtest::pool::Watchdog;
+using bdsm::Status;
+using bdsm::pools::ParkWait;
+using bdsm::rt::SerialExecutor;
+using bdsm::rt::SerialSync;
+using bdsm::rt::SpinWait;
+using bdsmtest::job::KindSwap;
+using bdsmtest::job::Shape;
+using bdsmtest::job::SynthJob;
+using bdsmtest::job::TickJob;
+using bdsmtest::job::Twin;
+using bdsmtest::pool::Controls;
+using bdsmtest::pool::cores;
+using bdsmtest::pool::env_int;
+using bdsmtest::pool::HookedParkWait;
+using bdsmtest::pool::HookedSpinWait;
+using bdsmtest::pool::kTsan;
+using bdsmtest::pool::max_p;
+using bdsmtest::pool::max_spin_p;
+using bdsmtest::pool::Serialize;
+using bdsmtest::pool::TestPool;
+using bdsmtest::pool::Watchdog;
 
 /// How drive() runs a configuration.
 struct Drive {
@@ -114,7 +114,7 @@ int drive(Pool& pool, SynthJob& job, Twin& twin, const Drive& d, Watchdog& wd, C
   std::mt19937_64 rng(d.seed);
   auto draw = [&rng](int n) { return 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
   int k = 0;
-  const pmtest::CoverageLoop loop(d.jobs);
+  const bdsmtest::CoverageLoop loop(d.jobs);
   auto more = [&] { return loop.more(k, [&] { return covered(pool, job); }); };
   std::uint64_t block = 0;
   while (more()) {
@@ -194,7 +194,7 @@ struct KindUnits {
 /// other's kind (KindSwap; TickJob's own argument): the plan's is refused (invalid_argument) and leaves the
 /// synthetic job as it was, TickJob's runs nothing. Returns the units that workers ran.
 template <class Wait>
-KindUnits two_kinds(pm::rt::Executor& ex, int most, int blocks, std::uint64_t seed, Watchdog& wd) {
+KindUnits two_kinds(bdsm::rt::Executor& ex, int most, int blocks, std::uint64_t seed, Watchdog& wd) {
   std::mt19937_64 rng(seed);
   const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<std::uint64_t>(n)); };
   KindSwap swap(ex);
@@ -218,7 +218,7 @@ KindUnits two_kinds(pm::rt::Executor& ex, int most, int blocks, std::uint64_t se
       if (draw(2) == 0) {
         const int len = 1 + draw(job.left_in_tick());
         if (wrong) {
-          swap.as = pm::rt::JobKind::tick;
+          swap.as = bdsm::rt::JobKind::tick;
           const auto before = job.digest();
           REQUIRE(job.run(len, cap) == Status::invalid_argument);
           REQUIRE(job.digest() == before);
@@ -234,7 +234,7 @@ KindUnits two_kinds(pm::rt::Executor& ex, int most, int blocks, std::uint64_t se
         const double last = tick.result();
         if (wrong) {
           // Published (the executor knows nothing of kinds), and refused by the job function.
-          REQUIRE(tick.run(ex, number, cap, pm::rt::JobKind::step) == Status::ok);
+          REQUIRE(tick.run(ex, number, cap, bdsm::rt::JobKind::step) == Status::ok);
           REQUIRE(tick.result() == last);
           ++refusals;
         }
@@ -259,7 +259,7 @@ KindUnits two_kinds(pm::rt::Executor& ex, int most, int blocks, std::uint64_t se
   return by_workers;
 }
 
-std::uint64_t sum_all(const auto& pool, std::atomic<std::uint64_t> pmtest::pool::Counts::* field) {
+std::uint64_t sum_all(const auto& pool, std::atomic<std::uint64_t> bdsmtest::pool::Counts::* field) {
   std::uint64_t n = (pool.counts(0).*field).load();
   return n + pool.workers_sum(field);
 }
@@ -269,7 +269,7 @@ std::uint64_t sum_all(const auto& pool, std::atomic<std::uint64_t> pmtest::pool:
 TEST_CASE(
     "SpinWait in the test pool: the serial twin's bits at P = 1 up to the cores, every worker claiming units",
     "[pool][identity][tsan]") {
-  const int jobs = env_int("PM_P3_JOBS", kTsan ? 300 : 400);
+  const int jobs = env_int("BDSM_P3_JOBS", kTsan ? 300 : 400);
   for (int p = 1; p <= max_spin_p(); ++p) {
     Drive d;
     d.participants = p;
@@ -304,7 +304,7 @@ TEST_CASE("ParkWait in the test pool: the serial twin's bits at every P (TSan: P
   } else {
     for (int p = 1; p <= max_p(); ++p) ps.push_back(p);
   }
-  const int jobs = env_int("PM_P3_JOBS", 200);
+  const int jobs = env_int("BDSM_P3_JOBS", 200);
   std::uint64_t parks = 0;
   for (const int p : ps) {
     Drive d;
@@ -321,11 +321,11 @@ TEST_CASE("ParkWait in the test pool: the serial twin's bits at every P (TSan: P
     c.delay_spins = 4000;
     d.seed = 4000U + static_cast<unsigned>(p);
     auto parked = [p](const auto& pool, const SynthJob&) {
-      return p < 2 || sum_all(pool, &pmtest::pool::Counts::parks) > 0;
+      return p < 2 || sum_all(pool, &bdsmtest::pool::Counts::parks) > 0;
     };
     check_pool<HookedParkWait>("HookedParkWait", p, c, d, parked,
                                [&parks](const auto& pool, const SynthJob&) {
-                                 parks += sum_all(pool, &pmtest::pool::Counts::parks);
+                                 parks += sum_all(pool, &bdsmtest::pool::Counts::parks);
                                });
   }
   WARN("ParkWait: parks inside jobs " << parks);
@@ -341,7 +341,7 @@ TEST_CASE("ParkWait in the test pool: the serial twin's bits at every P (TSan: P
 // SpinWait (up to the cores) and ParkWait, workers claiming units of both kinds.
 TEST_CASE("jobs of two kinds in one block: each job's results, whatever runs beside it",
           "[pool][kinds][tsan]") {
-  const int blocks = env_int("PM_P3_JOBS", kTsan ? 100 : 200);
+  const int blocks = env_int("BDSM_P3_JOBS", kTsan ? 100 : 200);
   {
     SerialExecutor ex;
     Watchdog wd("two kinds, the serial executor", [](std::FILE* f) { std::fprintf(f, "one thread\n"); });
@@ -374,7 +374,7 @@ TEST_CASE("no lost wake: ParkWait above the core count under the seeded controls
           "[pool][park][wake][tsan]") {
   if (kTsan) SKIP("ParkWait's ThreadSanitizer runs are at P = 2 and 4 (the identity case)");
   const int c = cores();
-  const int jobs = env_int("PM_P3_JOBS", 300);
+  const int jobs = env_int("BDSM_P3_JOBS", 300);
   std::uint64_t parks = 0;
   std::uint64_t straggles = 0;
   for (const int p : {std::min(c + 1, 32), std::min(2 * c + 2, 48)}) {
@@ -385,12 +385,12 @@ TEST_CASE("no lost wake: ParkWait above the core count under the seeded controls
     d.max_jobs_per_block = 2;  // a wake per block or two: workers join jobs late, as they come
     // A short spin cap between jobs: above the cores, workers park soon rather than spin.
     check_pool<HookedParkWait>(
-        "no lost wake", p, pmtest::pool::all_controls(6000U + static_cast<unsigned>(p)), d,
-        [](const auto& pool, const SynthJob&) { return sum_all(pool, &pmtest::pool::Counts::parks) > 0; },
+        "no lost wake", p, bdsmtest::pool::all_controls(6000U + static_cast<unsigned>(p)), d,
+        [](const auto& pool, const SynthJob&) { return sum_all(pool, &bdsmtest::pool::Counts::parks) > 0; },
         [&](const auto& pool, const SynthJob&) {
-          parks += sum_all(pool, &pmtest::pool::Counts::parks);
-          straggles += pool.workers_sum(&pmtest::pool::Counts::straggles);
-          CHECK(pool.workers_sum(&pmtest::pool::Counts::straggler_units) == 0);
+          parks += sum_all(pool, &bdsmtest::pool::Counts::parks);
+          straggles += pool.workers_sum(&bdsmtest::pool::Counts::straggles);
+          CHECK(pool.workers_sum(&bdsmtest::pool::Counts::straggler_units) == 0);
         },
         200e-6);
   }
@@ -403,7 +403,7 @@ TEST_CASE(
     "a straggler that claims nothing",
     "[pool][elastic][tsan]") {
   if (max_spin_p() < 2) SKIP("one core: no worker can run beside the caller");
-  const int jobs = env_int("PM_P3_JOBS", kTsan ? 150 : 200);
+  const int jobs = env_int("BDSM_P3_JOBS", kTsan ? 150 : 200);
   std::uint64_t straggles = 0, straggler_units = 0, stops = 0, shuffles = 0, delays = 0, skips = 0, lates = 0;
   std::uint64_t worker_units = 0, retired = 0;
   for (int p = 2; p <= max_spin_p(); ++p) {
@@ -413,10 +413,10 @@ TEST_CASE(
       d.jobs = jobs;
       d.seed = 7000U + static_cast<unsigned>(p) * 10U + static_cast<unsigned>(mode);
       d.rebind_every = 7;  // quiesce with the workers live, stragglers included
-      const Controls controls = pmtest::pool::all_controls(d.seed + 1, mode);
+      const Controls controls = bdsmtest::pool::all_controls(d.seed + 1, mode);
       // Workers took part: caller first, they entered jobs (and found them closed); else they ran units.
       auto took_part = [p, mode](const auto& pool, const SynthJob& job) {
-        if (mode == Serialize::caller_first) return pool.workers_sum(&pmtest::pool::Counts::jobs) > 0;
+        if (mode == Serialize::caller_first) return pool.workers_sum(&bdsmtest::pool::Counts::jobs) > 0;
         for (int w = 1; w < p; ++w) {
           if (job.units_run(w) > 0) return true;
         }
@@ -424,19 +424,19 @@ TEST_CASE(
       };
       check_pool<HookedSpinWait>(
           "elastic", p, controls, d, took_part, [&](const auto& pool, const SynthJob& job) {
-            straggles += pool.workers_sum(&pmtest::pool::Counts::straggles);
-            straggler_units += pool.workers_sum(&pmtest::pool::Counts::straggler_units);
-            stops += pool.workers_sum(&pmtest::pool::Counts::stops);
-            shuffles += sum_all(pool, &pmtest::pool::Counts::shuffles);
-            delays += sum_all(pool, &pmtest::pool::Counts::delays);
-            skips += pool.workers_sum(&pmtest::pool::Counts::skips);
-            lates += pool.workers_sum(&pmtest::pool::Counts::lates);
-            retired += pool.workers_sum(&pmtest::pool::Counts::retired);
+            straggles += pool.workers_sum(&bdsmtest::pool::Counts::straggles);
+            straggler_units += pool.workers_sum(&bdsmtest::pool::Counts::straggler_units);
+            stops += pool.workers_sum(&bdsmtest::pool::Counts::stops);
+            shuffles += sum_all(pool, &bdsmtest::pool::Counts::shuffles);
+            delays += sum_all(pool, &bdsmtest::pool::Counts::delays);
+            skips += pool.workers_sum(&bdsmtest::pool::Counts::skips);
+            lates += pool.workers_sum(&bdsmtest::pool::Counts::lates);
+            retired += pool.workers_sum(&bdsmtest::pool::Counts::retired);
             std::int64_t units = 0;
             for (int w = 1; w < p; ++w) units += job.units_run(w);
             if (mode == Serialize::caller_first) {
               CHECK(units == 0);  // the caller completes each job alone; the workers find it closed
-              CHECK(pool.workers_sum(&pmtest::pool::Counts::jobs) > 0);
+              CHECK(pool.workers_sum(&bdsmtest::pool::Counts::jobs) > 0);
             } else {
               worker_units += static_cast<std::uint64_t>(units);
             }
@@ -461,7 +461,7 @@ TEST_CASE(
     "the claim order: at P = 1, with dropped workers, serialized and caller first, every trailing unit its "
     "twin's; a trailing unit before its driver is refused",
     "[pool][order][tsan]") {
-  const int jobs = env_int("PM_P3_JOBS", 200);
+  const int jobs = env_int("BDSM_P3_JOBS", 200);
   const Shape shape{3, true, true, 4};
   Drive d;
   d.participants = 4;
@@ -523,11 +523,11 @@ TEST_CASE(
     Controls c;
     c.skip_job = 1.0;
     auto skipped = [](const auto& pool, const SynthJob&) {
-      return pool.workers_sum(&pmtest::pool::Counts::skips) > 0;
+      return pool.workers_sum(&bdsmtest::pool::Counts::skips) > 0;
     };
     check_pool<SpinWait>("order, dropped", 4, c, d, skipped, [](const auto& pool, const SynthJob& job) {
       for (int w = 1; w <= 3; ++w) CHECK(job.units_run(w) == 0);
-      CHECK(pool.workers_sum(&pmtest::pool::Counts::skips) > 0);
+      CHECK(pool.workers_sum(&bdsmtest::pool::Counts::skips) > 0);
     });
   }
   SECTION("dropped workers at random, stopped workers (the hooked spin policy)") {
@@ -542,11 +542,11 @@ TEST_CASE(
     Controls c;
     c.serialize = Serialize::caller_first;
     auto entered = [](const auto& pool, const SynthJob&) {
-      return pool.workers_sum(&pmtest::pool::Counts::jobs) > 0;
+      return pool.workers_sum(&bdsmtest::pool::Counts::jobs) > 0;
     };
     check_pool<SpinWait>("order, caller first", 4, c, d, entered, [](const auto& pool, const SynthJob& job) {
       for (int w = 1; w <= 3; ++w) CHECK(job.units_run(w) == 0);
-      CHECK(pool.workers_sum(&pmtest::pool::Counts::jobs) > 0);
+      CHECK(pool.workers_sum(&bdsmtest::pool::Counts::jobs) > 0);
     });
   }
   SECTION("workers serialized beside the running caller") {
@@ -556,19 +556,19 @@ TEST_CASE(
   }
   SECTION("the plan builder refuses a trailing unit before its driver (R8c)") {
     SynthJob job(shape);
-    std::vector<pm::rt::SubBlockSpec> subblocks(job.spec().subblocks.begin(), job.spec().subblocks.end());
+    std::vector<bdsm::rt::SubBlockSpec> subblocks(job.spec().subblocks.begin(), job.spec().subblocks.end());
     REQUIRE(subblocks.size() >= 2);
-    REQUIRE(subblocks[0].kind == pm::rt::SubBlockKind::driver);
-    REQUIRE(subblocks[1].kind == pm::rt::SubBlockKind::trailing);
+    REQUIRE(subblocks[0].kind == bdsm::rt::SubBlockKind::driver);
+    REQUIRE(subblocks[1].kind == bdsm::rt::SubBlockKind::trailing);
     std::swap(subblocks[0], subblocks[1]);  // cluster 1's trailing unit before its driver
-    const pm::rt::JobSpec spec{shape.max_participants, job.spec().clusters, subblocks};
-    pm::HeapArena arena(pm::rt::JobPlan::required_bytes(spec));
-    pm::rt::JobPlan plan;
+    const bdsm::rt::JobSpec spec{shape.max_participants, job.spec().clusters, subblocks};
+    bdsm::HeapArena arena(bdsm::rt::JobPlan::required_bytes(spec));
+    bdsm::rt::JobPlan plan;
     CHECK(plan.init(arena, spec) == Status::invalid_argument);
     CHECK(!plan.ready());
     std::swap(subblocks[0], subblocks[1]);
-    const pm::rt::JobSpec good{shape.max_participants, job.spec().clusters, subblocks};
-    pm::HeapArena arena2(pm::rt::JobPlan::required_bytes(good));
+    const bdsm::rt::JobSpec good{shape.max_participants, job.spec().clusters, subblocks};
+    bdsm::HeapArena arena2(bdsm::rt::JobPlan::required_bytes(good));
     CHECK(plan.init(arena2, good) == Status::ok);
   }
 }
@@ -581,7 +581,7 @@ TEST_CASE(
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   Shape tiny{3, true, true, p};
   tiny.scale = 0x1p-1050;  // the clusters' values subnormal (doubles are normal from 0x1p-1022)
-  const int jobs = env_int("PM_P3_JOBS", 300);
+  const int jobs = env_int("BDSM_P3_JOBS", 300);
   std::vector<int> lengths;
   std::mt19937 rng(41);
   // The data reach the subnormal range: the same jobs unflushed and flushed give different bits.
@@ -595,8 +595,8 @@ TEST_CASE(
     unflushed = plain.job.digest();
   }
   {
-    pm::DenormalGuard flushing;  // flush-to-zero, for the flushed twin
-    if (!pm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
+    bdsm::DenormalGuard flushing;  // flush-to-zero, for the flushed twin
+    if (!bdsm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
     Twin flushed(tiny);
     for (const int n : lengths) flushed.run(n);
     REQUIRE(flushed.job.digest() != unflushed);
@@ -609,7 +609,7 @@ TEST_CASE(
     // floating-point environment (pthread_create), so workers started under the guard would flush
     // already, and the defeated copy below could show no difference (CI on 2026-12-19: 0 of 300).
     TestPool<SpinWait> pool({p - 1, c});
-    pm::DenormalGuard flushing;  // the caller's control from here on: flush-to-zero
+    bdsm::DenormalGuard flushing;  // the caller's control from here on: flush-to-zero
     SynthJob job(tiny);
     REQUIRE(job.init() == Status::ok);
     REQUIRE(job.bind<SpinWait>(pool) == Status::ok);
@@ -624,7 +624,7 @@ TEST_CASE(
         for (int w = 1; w < p; ++w) units += job.units_run(w);
         return units > 0 && (!drop_copy || mismatches > 0);
       };
-      const pmtest::CoverageLoop loop(jobs);
+      const bdsmtest::CoverageLoop loop(jobs);
       for (int k = 0; loop.more(k, enough); ++k) {
         REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), p) == Status::ok);
         const int n = 1 + static_cast<int>(jr() % static_cast<unsigned>(job.left_in_tick()));
@@ -656,9 +656,9 @@ namespace {
 
 // ---- The real-time checks (the P3 plan, P3.2, "Tests (real time)"; read-tests.md 3.8) ----------------
 
-using pmtest::rt::Probe;
-using pmtest::rt::ThreadCounts;
-using pmtest::rt::WindowCounts;
+using bdsmtest::rt::Probe;
+using bdsmtest::rt::ThreadCounts;
+using bdsmtest::rt::WindowCounts;
 
 /// The probe's own code, run once in this process before any measured region (the faults of its first
 /// execution are its own).
@@ -729,7 +729,7 @@ RtRun run_rt_instance(int p) {
     // (system calls a macOS window would count): block one's begin_block wakes them.
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     REQUIRE(probe.spawn(0, [&] {
-      pmtest::pool::Rng rng;
+      bdsmtest::pool::Rng rng;
       rng.state = 0x5EED0000U + static_cast<std::uint64_t>(p);
       auto entered_all = [&] {
         for (int w = 1; w < p; ++w) {
@@ -742,7 +742,7 @@ RtRun run_rt_instance(int p) {
         for (int w = 1; w < p; ++w) {
           while (pool.blocks_joined(w) < static_cast<std::uint64_t>(b) + 1) {
             if (std::chrono::steady_clock::now() > until) return false;
-            pm::rt::cpu_relax();
+            bdsm::rt::cpu_relax();
           }
         }
         return true;
@@ -888,13 +888,13 @@ namespace {
 /// one escape, under ScopedDisabler) and, on the workers, every job function they run: JobPlan's entry is
 /// nonblocking on every participant.
 struct BlockCall {
-  pm::rt::Executor* executor = nullptr;
+  bdsm::rt::Executor* executor = nullptr;
   SynthJob* job = nullptr;
   const int* lengths = nullptr;  // the block's jobs, in samples
   int jobs = 0;
   int participants = 1;
 };
-Status process_block(const BlockCall& b, std::uint64_t id) noexcept PM_NONBLOCKING {
+Status process_block(const BlockCall& b, std::uint64_t id) noexcept BDSM_NONBLOCKING {
   const Status s = b.executor->begin_block(id, b.participants);
   if (s != Status::ok) return s;
   Status r = Status::ok;
@@ -905,10 +905,10 @@ Status process_block(const BlockCall& b, std::uint64_t id) noexcept PM_NONBLOCKI
 
 #if defined(__has_feature)
 #if __has_feature(realtime_sanitizer)
-#define PMTEST_POOL_RTSAN 1
+#define BDSMTEST_POOL_RTSAN 1
 #endif
 #endif
-#if defined(PMTEST_POOL_RTSAN)
+#if defined(BDSMTEST_POOL_RTSAN)
 constexpr bool kRtsan = true;
 #else
 constexpr bool kRtsan = false;
@@ -929,7 +929,7 @@ TEST_CASE(
     if (p <= max_spin_p()) ps.push_back(p);
   }
   if (ps.back() < 4 && max_spin_p() > 2) ps.push_back(max_spin_p());
-  const int blocks = env_int("PM_P3_JOBS", 120);
+  const int blocks = env_int("BDSM_P3_JOBS", 120);
   for (const int p : ps) {
     INFO("P = " << p);
     TestPool<SpinWait> pool({p - 1});
@@ -949,7 +949,7 @@ TEST_CASE(
     };
     {
       Watchdog wd = guard("RealtimeSanitizer's check", pool, &job);
-      const pmtest::CoverageLoop loop(blocks);
+      const bdsmtest::CoverageLoop loop(blocks);
       for (; loop.more(b, workers_ran); ++b) {
         // The block's jobs, planned outside the block function: each within the samples left in its tick.
         const int jobs = 1 + static_cast<int>(rng() % 4U);
@@ -957,7 +957,7 @@ TEST_CASE(
         for (int j = 0; j < jobs; ++j) {
           lengths[static_cast<std::size_t>(j)] = 1 + static_cast<int>(rng() % static_cast<unsigned>(left));
           left -= lengths[static_cast<std::size_t>(j)];
-          if (left == 0) left = pm::kControlPeriod;
+          if (left == 0) left = bdsm::kControlPeriod;
         }
         const BlockCall call{&pool, &job, lengths.data(), jobs, p};
         REQUIRE(process_block(call, static_cast<std::uint64_t>(b)) == Status::ok);
@@ -986,17 +986,17 @@ namespace {
 #if __has_warning("-Wfunction-effects")
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfunction-effects"
-#define PMTEST_POOL_EFFECTS_OFF 1
+#define BDSMTEST_POOL_EFFECTS_OFF 1
 #endif
 #endif
 void* volatile g_canary_sink = nullptr;  // a direct operator new call cannot be elided
-void allocating_job(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+void allocating_job(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
   if (call.participant == 0) return;
   g_canary_sink = ::operator new(16);
   ::operator delete(g_canary_sink);
   static_cast<std::atomic<int>*>(call.ctx)->store(1, std::memory_order_release);
 }
-#if defined(PMTEST_POOL_EFFECTS_OFF)
+#if defined(BDSMTEST_POOL_EFFECTS_OFF)
 #pragma clang diagnostic pop
 #endif
 }  // namespace
@@ -1008,7 +1008,7 @@ TEST_CASE("RTSan canary: an allocation in a worker's job function is reported", 
   TestPool<SpinWait> pool({1});
   std::atomic<int> done{0};
   REQUIRE(pool.begin_block(0, 2) == Status::ok);
-  REQUIRE(pool.run(pm::rt::Job{&allocating_job, &done}, 2) == Status::ok);
+  REQUIRE(pool.run(bdsm::rt::Job{&allocating_job, &done}, 2) == Status::ok);
   const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   while (done.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < until) {
     std::this_thread::yield();
@@ -1022,21 +1022,21 @@ TEST_CASE(
     "misuse fuzz through the test pool, its seeded controls on: refusals as documented, otherwise the "
     "twin's bits; R12 refused",
     "[pool][fuzz][tsan]") {
-  const int seeds = env_int("PM_PROTOCOL_FUZZ_SEEDS", 2);
-  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", kTsan ? 300 : 600);
+  const int seeds = env_int("BDSM_PROTOCOL_FUZZ_SEEDS", 2);
+  const int steps = env_int("BDSM_PROTOCOL_FUZZ_STEPS", kTsan ? 300 : 600);
   for (int s = 0; s < seeds; ++s) {
     INFO("fuzz seed " << s);
     if (max_spin_p() >= 4) {
-      TestPool<HookedSpinWait> pool({3, pmtest::pool::all_controls(800U + static_cast<unsigned>(s))});
+      TestPool<HookedSpinWait> pool({3, bdsmtest::pool::all_controls(800U + static_cast<unsigned>(s))});
       Watchdog wd = guard("misuse fuzz, hooked spin", pool);
-      pmtest::job::misuse_fuzz<HookedSpinWait>(pool, 810U + static_cast<unsigned>(s), steps,
-                                               [&wd] { wd.tick(); });
+      bdsmtest::job::misuse_fuzz<HookedSpinWait>(pool, 810U + static_cast<unsigned>(s), steps,
+                                                 [&wd] { wd.tick(); });
     }
     {
-      TestPool<HookedParkWait> pool({3, pmtest::pool::all_controls(820U + static_cast<unsigned>(s))});
+      TestPool<HookedParkWait> pool({3, bdsmtest::pool::all_controls(820U + static_cast<unsigned>(s))});
       Watchdog wd = guard("misuse fuzz, park", pool);
-      pmtest::job::misuse_fuzz<HookedParkWait>(pool, 830U + static_cast<unsigned>(s), steps,
-                                               [&wd] { wd.tick(); });
+      bdsmtest::job::misuse_fuzz<HookedParkWait>(pool, 830U + static_cast<unsigned>(s), steps,
+                                                 [&wd] { wd.tick(); });
     }
   }
   // R12: a job function that calls run() on its own executor is refused and runs nothing.
@@ -1044,25 +1044,25 @@ TEST_CASE(
     TestPool<SpinWait>* pool = nullptr;
     Status inner = Status::ok;
     int calls = 0;
-    static void fn(const pm::rt::JobCall& call) noexcept PM_NONBLOCKING {
+    static void fn(const bdsm::rt::JobCall& call) noexcept BDSM_NONBLOCKING {
       auto& n = *static_cast<Nested*>(call.ctx);
       if (call.participant != 0) return;
       ++n.calls;
-      n.inner = n.pool->run(pm::rt::Job{&Nested::fn, &n}, 1);
+      n.inner = n.pool->run(bdsm::rt::Job{&Nested::fn, &n}, 1);
     }
   };
   TestPool<SpinWait> pool({1});
   Nested nested;
   nested.pool = &pool;
   REQUIRE(pool.begin_block(1, 2) == Status::ok);
-  REQUIRE(pool.run(pm::rt::Job{&Nested::fn, &nested}, 2) == Status::ok);
+  REQUIRE(pool.run(bdsm::rt::Job{&Nested::fn, &nested}, 2) == Status::ok);
   pool.end_block();
   CHECK(nested.calls == 1);
   CHECK(nested.inner == Status::not_ready);
   CHECK(pool.max_participants() == 2);
   CHECK(pool.begin_block(2, 3) == Status::invalid_argument);
   CHECK(pool.begin_block(2, 0) == Status::invalid_argument);
-  CHECK(pool.run(pm::rt::Job{&Nested::fn, &nested}, 1) == Status::not_ready);  // no block open
+  CHECK(pool.run(bdsm::rt::Job{&Nested::fn, &nested}, 1) == Status::not_ready);  // no block open
 }
 
 TEST_CASE(
@@ -1077,8 +1077,8 @@ TEST_CASE(
     INFO("P = " << p);
     TestPool<SpinWait> pool({p - 1});
     Watchdog wd = guard("R12 through the plan", pool);
-    pmtest::job::nested_run_check<SpinWait>(pool, p, 600U + static_cast<unsigned>(p), 24,
-                                            [&wd] { wd.tick(); });
+    bdsmtest::job::nested_run_check<SpinWait>(pool, p, 600U + static_cast<unsigned>(p), 24,
+                                              [&wd] { wd.tick(); });
   }
 }
 
@@ -1092,6 +1092,6 @@ TEST_CASE(
     INFO("P = " << p);
     TestPool<SpinWait> pool({p - 1});
     Watchdog wd = guard("the counts across their wrap", pool);
-    pmtest::job::wrap_check<SpinWait>(pool, p, 800U + static_cast<unsigned>(p), 60, [&wd] { wd.tick(); });
+    bdsmtest::job::wrap_check<SpinWait>(pool, p, 800U + static_cast<unsigned>(p), 60, [&wd] { wd.tick(); });
   }
 }

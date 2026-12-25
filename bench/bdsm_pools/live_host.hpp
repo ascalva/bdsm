@@ -10,10 +10,11 @@
 //            records goes into memory made and touched beforehand; every thread made here is joined by the
 //            object that made it; a system that refuses a class or a workgroup is reported (ok(),
 //            in_place()), never measured unseen.
-// ENFORCED:  test: ctest's pm_pools_live_smoke runs each measurement for a moment; static: the units and the
-//            observer are PM_NONBLOCKING, under -Werror=function-effects; review: the numbers are
+// ENFORCED:  test: ctest's bdsm_pools_live_smoke runs each measurement for a moment; static: the units and
+// the
+//            observer are BDSM_NONBLOCKING, under -Werror=function-effects; review: the numbers are
 //            report-only.
-// SEE:       pm_pools_live.cpp and pm_pools_claims.cpp (the measurements; the second brings a work of its
+// SEE:       bdsm_pools_live.cpp and bdsm_pools_claims.cpp (the measurements; the second brings a work of its
 //            own, the piano's strings); block_pool.hpp, membership.hpp (what is measured);
 //            stub_piano.hpp (the keys); tests/cpp/workgroup_bench.cpp and pool_bench.cpp (the short
 //            report-only benches this grew from); ADR-0003 5.2 to 5.6 (the pool) and 7.5 (what a number of
@@ -89,24 +90,24 @@
 #include <thread>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/engine/stub_piano.hpp"
-#include "pm/fp.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/membership.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/topology.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/stub_piano.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/membership.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/topology.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pmbench {
+namespace bdsmbench {
 
-using pm::Status;
+using bdsm::Status;
 
-inline constexpr double kRateHz = 48000.0;        ///< the host's sample rate
-inline constexpr int kTick = pm::kControlPeriod;  ///< samples: no job crosses a control tick
+inline constexpr double kRateHz = 48000.0;          ///< the host's sample rate
+inline constexpr int kTick = bdsm::kControlPeriod;  ///< samples: no job crosses a control tick
 
 // ===========================================================================================================
 // The clock, processor time, and where a thread runs
@@ -114,11 +115,11 @@ inline constexpr int kTick = pm::kControlPeriod;  ///< samples: no job crosses a
 
 /// mach_absolute_time ticks in `seconds`.
 inline std::uint64_t ticks(double seconds) {
-  return pm::pools::mach_ticks(seconds, pm::pools::mach_timebase());
+  return bdsm::pools::mach_ticks(seconds, bdsm::pools::mach_timebase());
 }
 /// Microseconds in `t` ticks.
 inline double us(std::uint64_t t) {
-  const pm::pools::MachTimebase tb = pm::pools::mach_timebase();
+  const bdsm::pools::MachTimebase tb = bdsm::pools::mach_timebase();
   return 1e-3 * static_cast<double>(t) * static_cast<double>(tb.numer) / static_cast<double>(tb.denom);
 }
 
@@ -144,17 +145,17 @@ inline int efficiency_cores() {
   return cores;
 }
 
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 /// mach_absolute_time on the audio path: a register and a page the kernel shares, no system call, but not
 /// annotated so.
-inline std::uint64_t clock_now() noexcept PM_NONBLOCKING { return mach_absolute_time(); }
+inline std::uint64_t clock_now() noexcept BDSM_NONBLOCKING { return mach_absolute_time(); }
 /// The number of the core the calling thread is on; -1 if the system does not say. A register read, not
 /// annotated so.
-inline int core_now() noexcept PM_NONBLOCKING {
+inline int core_now() noexcept BDSM_NONBLOCKING {
   std::size_t c = 0;
   return pthread_cpu_number_np(&c) == 0 ? static_cast<int>(c) : -1;
 }
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 
 // ===========================================================================================================
 // Samples, and busy cores
@@ -193,7 +194,7 @@ class Hogs {
       threads_.emplace_back([this] {
         double x = 0.5;
         while (!stop_.load(std::memory_order_relaxed)) {
-          for (int k = 0; k < 10000; ++k) x = pm::fmadd(x, 0.999999, 1e-9);
+          for (int k = 0; k < 10000; ++k) x = bdsm::fmadd(x, 0.999999, 1e-9);
         }
         sink_.store(x, std::memory_order_relaxed);
       });
@@ -252,8 +253,8 @@ struct Moments {
 // ===========================================================================================================
 
 /// `n` multiply-adds in a chain, from `x`.
-inline double work(double x, int n) noexcept PM_NONBLOCKING {
-  for (int i = 0; i < n; ++i) x = pm::fmadd(x, 0.999999, 1e-9 * static_cast<double>(i));
+inline double work(double x, int n) noexcept BDSM_NONBLOCKING {
+  for (int i = 0; i < n; ++i) x = bdsm::fmadd(x, 0.999999, 1e-9 * static_cast<double>(i));
   return x;
 }
 
@@ -272,7 +273,7 @@ class Load {
     double best = 0.0;
     std::thread([&best] {
       const auto t = static_cast<std::uint32_t>(ticks(1e-3));
-      (void)pm::pools::declare_own_time_constraint(pm::pools::clamp_time_constraint({t, t / 2, t}));
+      (void)bdsm::pools::declare_own_time_constraint(bdsm::pools::clamp_time_constraint({t, t / 2, t}));
       double x = 0.5;
       const std::uint64_t over = mach_absolute_time() + ticks(0.3);
       for (std::uint64_t t0 = mach_absolute_time(); t0 < over;) {
@@ -293,14 +294,14 @@ class Load {
     per_us_ = per_us;
     serial_ = static_cast<int>(cores * kSerialPart * period_us * per_us);
     unit_ = static_cast<int>(cores * (1.0 - kSerialPart) * period_us * per_us / kUnits);
-    std::array<pm::rt::SubBlockSpec, kUnits> specs{};
+    std::array<bdsm::rt::SubBlockSpec, kUnits> specs{};
     for (std::size_t u = 0; u < specs.size(); ++u) {
       units_[u].load = this;
-      specs[u].kind = pm::rt::SubBlockKind::plain;
+      specs[u].kind = bdsm::rt::SubBlockKind::plain;
       specs[u].fn = &run_unit;
       specs[u].ctx = &units_[u];
     }
-    pm::rt::JobSpec spec;
+    bdsm::rt::JobSpec spec;
     spec.max_participants = pool.max_participants();
     spec.subblocks = specs;
     const Status built = plan_.init(arena_, spec);
@@ -310,7 +311,7 @@ class Load {
   /// One block: per control period in it, a serial part and a job, each in proportion to its samples; a light
   /// block has a hundredth of the work, in the same jobs. False if the pool or a job was refused.
   template <class Pool>
-  bool block(Pool& pool, std::uint64_t id, int n, const Ask& ask, Moments& at) noexcept PM_NONBLOCKING {
+  bool block(Pool& pool, std::uint64_t id, int n, const Ask& ask, Moments& at) noexcept BDSM_NONBLOCKING {
     bool ok = pool.begin_block(id, ask.participants) == Status::ok;
     at.begun = clock_now();
     at.own = 0;
@@ -336,17 +337,17 @@ class Load {
 
  private:
   /// One unit's place, on granules of its own.
-  struct alignas(pm::rt::kSharingGranule) Unit {
+  struct alignas(bdsm::rt::kSharingGranule) Unit {
     Load* load = nullptr;  ///< whose
     double x = 0.5;        ///< its chain's value
   };
   /// The job's function: one unit's chain, on whichever participant claimed it.
-  static void run_unit(void* ctx, int /*n*/, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void run_unit(void* ctx, int /*n*/, int /*participant*/) noexcept BDSM_NONBLOCKING {
     Unit& u = *static_cast<Unit*>(ctx);
     u.x = work(u.x, u.load->scaled(u.load->unit_));
   }
   /// `full`, the multiply-adds of a full loud control period's part, for the running job.
-  [[nodiscard]] int scaled(int full) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int scaled(int full) const noexcept BDSM_NONBLOCKING {
     return static_cast<int>(static_cast<std::int64_t>(full) * now_ * parts_ / (kTick * kLoud));
   }
   static constexpr int kLoud = 1000;  ///< parts_ of a loud block
@@ -360,10 +361,10 @@ class Load {
   std::uint64_t sample_ = 0;          ///< the next sample
   double x_ = 0.5;                    ///< the serial chain's value
   std::array<Unit, kUnits> units_{};  ///< the units
-  pm::StaticArena<pm::rt::JobPlan::required_bytes(
-      pm::rt::JobPlan::Shape{.subblocks = kUnits, .max_participants = pm::rt::JobPlan::kMaxParticipants})>
-      arena_;             ///< the plan's words
-  pm::rt::JobPlan plan_;  ///< the job; last, so that it goes first
+  bdsm::StaticArena<bdsm::rt::JobPlan::required_bytes(
+      bdsm::rt::JobPlan::Shape{.subblocks = kUnits, .max_participants = bdsm::rt::JobPlan::kMaxParticipants})>
+      arena_;               ///< the plan's words
+  bdsm::rt::JobPlan plan_;  ///< the job; last, so that it goes first
 };
 
 /// StubPiano's 88 keys, all down in a loud block and none in a light one.
@@ -381,8 +382,8 @@ class StubKeys {
   /// block, whose time their 88 messages are part of, and fall silent at once with the first light one.
   template <class Pool>
   bool block(Pool& /*pool*/, std::uint64_t /*id*/, int n, const Ask& ask,
-             Moments& /*at*/) noexcept PM_NONBLOCKING {
-    using pm::engine::StubPiano;
+             Moments& /*at*/) noexcept BDSM_NONBLOCKING {
+    using bdsm::engine::StubPiano;
     if (ask.loud != down_) {
       down_ = ask.loud;
       for (int key = StubPiano::kLowestKey; down_ && key <= StubPiano::kHighestKey; ++key) {
@@ -392,16 +393,16 @@ class StubKeys {
       const std::array<std::uint8_t, 3> all_sound_off{0xB0, 120, 0};
       if (!down_) (void)piano_.push_midi(all_sound_off.data(), 3, 0);
     }
-    piano_.set_participants(ask.participants, pm::engine::Engine::Count::exactly);
+    piano_.set_participants(ask.participants, bdsm::engine::Engine::Count::exactly);
     piano_.process(left_.data(), right_.data(), n);
     return piano_.refused_blocks() == 0;
   }
 
  private:
-  bool down_ = false;            ///< the keys are
-  std::vector<float> left_;      ///< where the sound goes
-  std::vector<float> right_;     ///< and the other channel
-  pm::engine::StubPiano piano_;  ///< the instrument
+  bool down_ = false;              ///< the keys are
+  std::vector<float> left_;        ///< where the sound goes
+  std::vector<float> right_;       ///< and the other channel
+  bdsm::engine::StubPiano piano_;  ///< the instrument
 };
 
 // ===========================================================================================================
@@ -410,17 +411,17 @@ class StubKeys {
 
 /// What one block gave, as the host's thread hands it to a measurement.
 struct Block {
-  const pm::pools::BlockStats& stats;  ///< the pool's own record
-  double begin_us = 0.0;               ///< begin_block's time on the host's thread; 0 if the work kept it
-  double whole_us = 0.0;               ///< from the callback's start to its end
-  bool on_time = true;                 ///< it started when its period did (within a tenth of it)
+  const bdsm::pools::BlockStats& stats;  ///< the pool's own record
+  double begin_us = 0.0;                 ///< begin_block's time on the host's thread; 0 if the work kept it
+  double whole_us = 0.0;                 ///< from the callback's start to its end
+  bool on_time = true;                   ///< it started when its period did (within a tenth of it)
   double speed = 0.0;         ///< the caller's core, 1 at Load's full speed; 0 if the work says nothing
   int wakes = 0;              ///< of the workers, by this block and the empty one after it
   bool joined_empty = false;  ///< worker 1 joined the empty one
 };
 
 /// Where the workers ran, and how long they took to leave: written by the workers, a row each.
-class Placement final : public pm::pools::PoolObserver {
+class Placement final : public bdsm::pools::PoolObserver {
  public:
   /// All the workers' counts together.
   struct Counts {
@@ -433,20 +434,20 @@ class Placement final : public pm::pools::PoolObserver {
   std::atomic<int> caller_core{-1};  ///< the caller's core as the running block began, the host's to write
 
   void attach(int /*participant*/) noexcept override {}
-  void region_open(int participant, const pm::pools::BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {
+  void region_open(int participant, const bdsm::pools::BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override {
     Row& r = rows_[static_cast<std::size_t>(participant)];
     const int core = core_now();
     add(r.blocks, 1);
     if (core < efficiency_cores_) add(r.efficiency, 1);
     if (cluster(core) != cluster(caller_core.load(std::memory_order_relaxed))) add(r.apart, 1);
   }
-  void region_close(int participant, const pm::pools::BlockInfo& /*b*/) noexcept PM_NONBLOCKING override {
+  void region_close(int participant, const bdsm::pools::BlockInfo& /*b*/) noexcept BDSM_NONBLOCKING override {
     const std::uint64_t end = block.job_end.load(std::memory_order_relaxed);
     const std::uint64_t now = clock_now();
     if (now > end) add(rows_[static_cast<std::size_t>(participant)].out_ticks, now - end);
   }
-  void note_park(int /*participant*/, std::uint64_t /*id*/) noexcept PM_NONBLOCKING override {}
-  void note_wake(std::uint64_t /*id*/) noexcept PM_NONBLOCKING override {}
+  void note_park(int /*participant*/, std::uint64_t /*id*/) noexcept BDSM_NONBLOCKING override {}
+  void note_wake(std::uint64_t /*id*/) noexcept BDSM_NONBLOCKING override {}
 
   /// From here on counts() counts. The rows stay the workers' alone: what they hold now is taken off.
   void mark() noexcept { mark_ = sum(); }
@@ -459,11 +460,11 @@ class Placement final : public pm::pools::PoolObserver {
 
  private:
   /// One worker's counts, never taken back.
-  struct alignas(pm::rt::kSharingGranule) Row {
+  struct alignas(bdsm::rt::kSharingGranule) Row {
     std::atomic<std::uint64_t> blocks{0}, efficiency{0}, apart{0}, out_ticks{0};  ///< as Counts has them
   };
   /// One writer per count.
-  static void add(std::atomic<std::uint64_t>& n, std::uint64_t by) noexcept PM_NONBLOCKING {
+  static void add(std::atomic<std::uint64_t>& n, std::uint64_t by) noexcept BDSM_NONBLOCKING {
     n.store(n.load(std::memory_order_relaxed) + by, std::memory_order_relaxed);
   }
   /// The rows, added up.
@@ -478,14 +479,14 @@ class Placement final : public pm::pools::PoolObserver {
     return c;
   }
   /// The cluster of core `c`: 0 the efficiency cores', then the performance cores', cluster by cluster.
-  [[nodiscard]] int cluster(int c) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int cluster(int c) const noexcept BDSM_NONBLOCKING {
     return c < efficiency_cores_ ? 0 : 1 + (c - efficiency_cores_) / cluster_cores_;
   }
 
-  std::array<Row, 16> rows_{};                                          ///< by participant
-  Counts mark_;                                                         ///< the rows at mark()
-  const int efficiency_cores_ = efficiency_cores();                     ///< read once, off the audio path
-  const int cluster_cores_ = pm::pools::read_topology().cluster_cores;  ///< and the cores of a cluster
+  std::array<Row, 16> rows_{};                                            ///< by participant
+  Counts mark_;                                                           ///< the rows at mark()
+  const int efficiency_cores_ = efficiency_cores();                       ///< read once, off the audio path
+  const int cluster_cores_ = bdsm::pools::read_topology().cluster_cores;  ///< and the cores of a cluster
 };
 
 /// What a run() used, but for its first blocks that count for nothing.
@@ -498,28 +499,28 @@ struct Span {
 /// A live host with one configuration (the overview). Work: what its blocks compute; Wait: how the pool's
 /// threads wait inside a block. Made and used by one thread, which is the host's message thread; run() makes
 /// the audio thread for its length.
-template <class Work, class Wait = pm::pools::TimedSpin>
+template <class Work, class Wait = bdsm::pools::TimedSpin>
 class LiveHost {
  public:
-  using Pool = pm::pools::RealtimePool<Wait>;  ///< the pool under measurement
+  using Pool = bdsm::pools::RealtimePool<Wait>;  ///< the pool under measurement
 
   /// The pool, its workers real time in the class of a host with this period, and the work; `more`: what the
   /// work's prepare() takes besides the pool and the setup. ok() says whether the system gave all of it.
   template <class... More>
   explicit LiveHost(const Setup& setup, const More&... more) : setup_(setup), pool_(setup.workers + 1) {
-    host_ = AudioWorkIntervalCreate("pm_pools_live: the host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
+    host_ = AudioWorkIntervalCreate("bdsm_pools_live: the host", OS_CLOCK_MACH_ABSOLUTE_TIME, nullptr);
     if (host_ == nullptr) return;
-    if (setup_.where != Where::none && (groups_.prepare("pm_pools_live: the workers") != Status::ok ||
+    if (setup_.where != Where::none && (groups_.prepare("bdsm_pools_live: the workers") != Status::ok ||
                                         pool_.set_groups(&groups_) != Status::ok)) {
       return;
     }
     if (setup_.where == Where::host) groups_.push(host_);
     pool_.set_observer(&placement_);
-    pm::pools::WorkerSetup workers;
-    workers.cls = pm::pools::ThreadClass::realtime;
+    bdsm::pools::WorkerSetup workers;
+    workers.cls = bdsm::pools::ThreadClass::realtime;
     workers.period_s = period_s();
-    pm::pools::CallerClass caller;
-    caller.cls = pm::pools::ThreadClass::realtime;
+    bdsm::pools::CallerClass caller;
+    caller.cls = bdsm::pools::ThreadClass::realtime;
     caller.constraint = constraint();
     ok_ = pool_.start(workers, setup_.workers) == Status::ok &&
           (setup_.workers == 0 || pool_.apply_caller_class(caller) == Status::ok) &&
@@ -540,7 +541,7 @@ class LiveHost {
   /// How many workers are in the workgroup the configuration names, by their own word: all of them, once they
   /// have woken for a block.
   [[nodiscard]] int in_place() const noexcept {
-    const pm::pools::GroupsReport r = groups_.report();
+    const bdsm::pools::GroupsReport r = groups_.report();
     return setup_.where == Where::host  ? r.in_host
            : setup_.where == Where::own ? r.in_interval
                                         : setup_.workers - r.in_host - r.in_interval;
@@ -550,7 +551,7 @@ class LiveHost {
   /// The work; the pool, the workers' workgroups and their places.
   [[nodiscard]] Work& work() noexcept { return work_; }
   [[nodiscard]] Pool& pool() noexcept { return pool_; }
-  [[nodiscard]] pm::pools::Membership<>& groups() noexcept { return groups_; }
+  [[nodiscard]] bdsm::pools::Membership<>& groups() noexcept { return groups_; }
   [[nodiscard]] Placement& placement() noexcept { return placement_; }
 
   /// Plays `blocks` blocks on an audio thread of their own: `ask(b)` says what each is, `on_block(b, Block)`
@@ -584,19 +585,19 @@ class LiveHost {
     return s;
   }
   /// The host's time constraint: its period, half of it computation.
-  [[nodiscard]] pm::pools::TimeConstraint constraint() const {
+  [[nodiscard]] bdsm::pools::TimeConstraint constraint() const {
     const auto t = static_cast<std::uint32_t>(ticks(period_s()));
-    return pm::pools::clamp_time_constraint({t, t / 2, t});
+    return bdsm::pools::clamp_time_constraint({t, t / 2, t});
   }
 
   /// An empty block for worker 1, held open until it is in, or for 50 us; due with the host's at `deadline`.
   /// Whether it joined.
-  bool warm_up(std::uint64_t deadline) noexcept PM_NONBLOCKING {
+  bool warm_up(std::uint64_t deadline) noexcept BDSM_NONBLOCKING {
     const std::uint64_t from = clock_now();
     if (groups_.wants_stamps()) pool_.set_block_timing({std::min(from, deadline), deadline});
     if (pool_.begin_block(kEmptyBlock, 2) != Status::ok) return false;
-    while (pool_.phase(1) != pm::pools::WorkerPhase::in_block && clock_now() - from < hold_) {
-      pm::rt::cpu_relax();
+    while (pool_.phase(1) != bdsm::pools::WorkerPhase::in_block && clock_now() - from < hold_) {
+      bdsm::rt::cpu_relax();
     }
     pool_.end_block();
     return pool_.last_block().joined > 0;
@@ -606,7 +607,7 @@ class LiveHost {
   bool play(std::uint64_t settle, std::uint64_t blocks, const std::function<Ask(std::uint64_t)>& ask,
             const std::function<void(std::uint64_t, const Block&)>& on_block) {
     os_workgroup_join_token_s token{};
-    if (pm::pools::declare_own_time_constraint(constraint()) != Status::ok ||
+    if (bdsm::pools::declare_own_time_constraint(constraint()) != Status::ok ||
         os_workgroup_join(host_, &token) != 0) {
       return false;
     }
@@ -641,7 +642,7 @@ class LiveHost {
       const std::uint64_t t0 = mach_absolute_time();
       ok = work_.block(pool_, b_ + k, setup_.samples, a, placement_.block);
       const std::uint64_t end = mach_absolute_time();
-      const pm::pools::BlockStats stats = pool_.last_block();
+      const bdsm::pools::BlockStats stats = pool_.last_block();
       const bool joined_empty = a.warm && warm_up(entry + period);
       if (setup_.paced) (void)os_workgroup_interval_finish(host_, nullptr);
       if (k < settle) continue;
@@ -660,7 +661,7 @@ class LiveHost {
   bool ok_ = false;                          ///< ok()
   os_workgroup_interval_t host_ = nullptr;   ///< the host's own interval
   Placement placement_;                      ///< before the pool, whose workers write to it
-  pm::pools::Membership<> groups_;           ///< before the pool, whose workers are in them
+  bdsm::pools::Membership<> groups_;         ///< before the pool, whose workers are in them
   Pool pool_;                                ///< the pool
   Work work_;                                ///< its jobs wait for the pool's workers as they go: after it
   std::uint64_t b_ = 0;                      ///< the next block's id
@@ -669,4 +670,4 @@ class LiveHost {
   Span span_;                                                      ///< span()
 };
 
-}  // namespace pmbench
+}  // namespace bdsmbench

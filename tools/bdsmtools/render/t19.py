@@ -6,7 +6,7 @@
              (21-108) held 50-200 ms, plus a 10-note ff chord (two hands of 5 within an
              octave each) held 0.5 s at 1, 3, 5, 7 and 9 s; release velocity 64
 
-    python -m pmtools.render.t19 --out DIR [--seed N] [--scenario typical|dense]
+    python -m bdsmtools.render.t19 --out DIR [--seed N] [--scenario typical|dense]
 
 writes t19_<scenario>.mid. Everything is integer arithmetic on a 1920-ticks-per-second grid
 (960 per quarter at 120 BPM: 25 samples per tick at 48 kHz) from a SplitMix64 stream, so a
@@ -191,7 +191,7 @@ def write(scenario: str, path: str | Path, seed: int = DEFAULT_SEED) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
-        prog="python -m pmtools.render.t19", description=__doc__.split("\n")[0]
+        prog="python -m bdsmtools.render.t19", description=__doc__.split("\n")[0]
     )
     p.add_argument("--out", type=Path, required=True, help="directory for t19_<scenario>.mid")
     p.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"default {DEFAULT_SEED}")

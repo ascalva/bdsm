@@ -1,11 +1,13 @@
---- a/core/include/pm/rt/job.hpp
-+++ b/core/include/pm/rt/job.hpp
-@@ -1477,7 +1477,7 @@
+--- a/core/include/bdsm/rt/job.hpp
++++ b/core/include/bdsm/rt/job.hpp
+@@ -1476,8 +1476,8 @@
+     const auto ci = static_cast<std::int32_t>(c);
      wait_.unit_boundary(site(Switch::unit_begin, ci, static_cast<std::int32_t>(u), sample, r));
      ph.fn(ph.ctx, u, p_);
-     advance(
+-    advance(
 -        plan_.counts_[c * static_cast<std::size_t>(plan_.max_participants_) + static_cast<std::size_t>(p_)]);
-+        plan_.counts_[0 * static_cast<std::size_t>(plan_.max_participants_) + static_cast<std::size_t>(p_)]);  // M7
++    advance(plan_.counts_[0 * static_cast<std::size_t>(plan_.max_participants_) +
++                          static_cast<std::size_t>(p_)]);  // M7
      wait_.signal(plan_.progress());
      wait_.unit_boundary(site(Switch::unit_end, ci, static_cast<std::int32_t>(u), sample, r));
    }

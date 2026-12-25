@@ -58,8 +58,8 @@ import math
 import numpy as np
 from numpy.polynomial.legendre import leggauss
 
-from pmtools.fem.board_standin import AIR_DENSITY_KG_M3, SOUND_SPEED_M_S, MicSpec
-from pmtools.fem.plate_functions import PlateFunctions
+from bdsmtools.fem.board_standin import AIR_DENSITY_KG_M3, SOUND_SPEED_M_S, MicSpec
+from bdsmtools.fem.plate_functions import PlateFunctions
 
 NODES = 10  # the nodes in k that each mode's polynomial goes through
 

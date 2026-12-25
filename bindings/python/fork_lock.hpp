@@ -1,5 +1,5 @@
 #pragma once
-// -- pmcore / ForkLock: a lock whose holder a forked child can tell is gone ---------------------------------
+// -- bdsmcore / ForkLock: a lock whose holder a forked child can tell is gone -------------------------------
 // OBJECT:    ForkLock, the lock that every call which reads or steps a Python-facing engine object (a key,
 // the
 //            case) takes; ForkGate, which keeps every ForkLock from changing hands while fork() copies the
@@ -11,16 +11,16 @@
 // ENFORCED:  structural: one atomic word says both that the lock is held and in which process, so a fork
 //            finds it free or held, never in between, and the gate keeps it so for as long as the copy
 //            takes; test: tests/cpp/test_fork_lock.cpp (the lock among threads; what a child finds, the lock
-//            and what it guards copied far apart) and, on the keys and the case, test_pmcore_bindings.py's
+//            and what it guards copied far apart) and, on the keys and the case, test_bdsmcore_bindings.py's
 //            "two_threads", "strike_during" and "getters_during" (one caller at a time, a deadlock caught by
 //            a watchdog), "fork_during" (a child refuses the objects in use at the fork and uses the others),
 //            "fork_idle", and "fork_often" (forks at the ends of renders); convention: the fork guard and the
-//            gate are installed before the first ForkLock is taken (pmcore installs both as the module is
+//            gate are installed before the first ForkLock is taken (bdsmcore installs both as the module is
 //            imported, and the import fails if it cannot).
-// SEE:       ADR-0003 5.7 (pools and forks); pools/include/pm/pools/fork_guard.hpp (the fork epoch);
+// SEE:       ADR-0003 5.7 (pools and forks); pools/include/bdsm/pools/fork_guard.hpp (the fork epoch);
 //            key_pool.hpp (the pool a key renders on, dead in a child too).
 //
-// Why the objects need a lock. pmcore's calls release Python's global lock (the GIL) while they compute,
+// Why the objects need a lock. bdsmcore's calls release Python's global lock (the GIL) while they compute,
 // so that other Python threads run meanwhile; the GIL then no longer keeps two threads out of one object.
 // Each object has a lock of its own instead, so that separate objects still render in parallel. It is
 // taken after the GIL is released and given back before the GIL is taken again, so no thread waits for
@@ -72,9 +72,9 @@
 #include <string>
 #include <thread>
 
-#include "pm/pools/fork_guard.hpp"
+#include "bdsm/pools/fork_guard.hpp"
 
-namespace pmcore {
+namespace bdsmcore {
 
 /// The gate (the overview): one per process, shut while a fork copies it.
 class ForkGate {
@@ -136,7 +136,7 @@ class ForkLock {
   /// Takes the lock, waiting while another thread of this process holds it: true. False, at once and
   /// taking nothing, if a thread held it when this process was forked (the overview).
   [[nodiscard]] bool lock() noexcept {
-    const std::uint32_t mine = held_in(pm::pools::fork_epoch());
+    const std::uint32_t mine = held_in(bdsm::pools::fork_epoch());
     for (;;) {
       std::uint32_t seen = kFree;
       {
@@ -190,4 +190,4 @@ class ForkHold {
   ForkLock& lock_;  ///< the lock it holds
 };
 
-}  // namespace pmcore
+}  // namespace bdsmcore

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # -- Scripts / The validators with the plug-in's threads on ------------------------------------------
-# OBJECT:    runs pluginval (and, for an AU, auval) on PM Piano in its test mode, where every block is
+# OBJECT:    runs pluginval (and, for an AU, auval) on BDSM Piano in its test mode, where every block is
 #            opened for exactly N threads, and after each run checks that the threads were there.
 # INVARIANT: a run counts only if the validator passed and scripts/check_pool_report.py found the
 #            threads there and, if it had the 1,000 blocks that can tell, at work (auval's have 25);
@@ -43,7 +43,7 @@ one() {
   mkdir -p "$folder"
   rm -f "$folder"/*.jsonl  # an earlier run's lines would pass for this one's
   echo "== $name with $mode"
-  PM_PIANO_TEST_POOL=$mode PM_PIANO_POOL_REPORT=$folder "$@" > "$folder/validator.log" 2>&1 || status=$?
+  BDSM_PIANO_TEST_POOL=$mode BDSM_PIANO_POOL_REPORT=$folder "$@" > "$folder/validator.log" 2>&1 || status=$?
   if [ $status != 0 ]; then
     echo "$name with $mode: the validator failed (status $status); the end of its log:"
     tail -60 "$folder/validator.log"

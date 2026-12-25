@@ -1,10 +1,10 @@
 #pragma once
 // -- Pools / escape: the marks of a named escape, a nonblocking function allowed one blocking call ----------
-// OBJECT:    the two marks every named escape in pools/ carries: PM_POOLS_ESCAPE_BEGIN/END, a scoped
+// OBJECT:    the two marks every named escape in pools/ carries: BDSM_POOLS_ESCAPE_BEGIN/END, a scoped
 //            pragma that exempts the function definitions between them from -Wfunction-effects, and
-//            RealtimeOff, which turns RealtimeSanitizer off for an escape's body; and PM_POOLS_RTSAN,
+//            RealtimeOff, which turns RealtimeSanitizer off for an escape's body; and BDSM_POOLS_RTSAN,
 //            defined where the build runs RealtimeSanitizer.
-// INVARIANT: an escape is a function declared nonblocking (PM_NONBLOCKING) whose body makes one
+// INVARIANT: an escape is a function declared nonblocking (BDSM_NONBLOCKING) whose body makes one
 //            blocking call, under RealtimeOff; the macros' only other use is around calls that do not
 //            block but carry no annotation, without RealtimeOff, so that RealtimeSanitizer polices them;
 //            -Wfunction-effects stays on everywhere outside the two macros; RealtimeOff disables the
@@ -26,7 +26,7 @@
 //            and wake); tests/cpp/test_pool.hpp (the test pool's begin_block wake).
 //
 // The audio path is nonblocking: every job body and every function the audio thread calls in a block
-// is declared PM_NONBLOCKING ([[clang::nonblocking]], pm/config.hpp), which promises no allocation,
+// is declared BDSM_NONBLOCKING ([[clang::nonblocking]], bdsm/config.hpp), which promises no allocation,
 // lock, system call or other blocking call. Two tools hold the promise: clang's -Wfunction-effects at
 // compile time (clang 20 and later), and RealtimeSanitizer at run time (the rtsan preset), which
 // reports a blocking call made anywhere inside a nonblocking function's call.
@@ -38,15 +38,15 @@
 // escape, still declared nonblocking (so its callers stay nonblocking), with both tools told about
 // it:
 //
-//   PM_POOLS_ESCAPE_BEGIN
+//   BDSM_POOLS_ESCAPE_BEGIN
 //   /// What it does, and why it may block.
-//   inline void wake(std::atomic<std::uint32_t>& word) noexcept PM_NONBLOCKING {
+//   inline void wake(std::atomic<std::uint32_t>& word) noexcept BDSM_NONBLOCKING {
 //     [[maybe_unused]] const RealtimeOff off{};  // RealtimeSanitizer off for this body
 //     word.notify_all();                          // the one blocking call
 //   }
-//   PM_POOLS_ESCAPE_END
+//   BDSM_POOLS_ESCAPE_END
 //
-// - PM_POOLS_ESCAPE_BEGIN/END push the compiler's diagnostic state, ignore -Wfunction-effects, and
+// - BDSM_POOLS_ESCAPE_BEGIN/END push the compiler's diagnostic state, ignore -Wfunction-effects, and
 //   pop it: the static half. They enclose whole function definitions, so a reader sees at once which
 //   functions are exempt, and nothing else is.
 // - RealtimeOff holds RealtimeSanitizer's ScopedDisabler (__rtsan::ScopedDisabler, from
@@ -64,35 +64,35 @@
 //
 // Not here: the escapes themselves (park_wait.hpp: park and wake; the pools: begin_block's wake); the
 // workgroups' calls (pools/workgroups: work_interval.hpp, workgroup_ring.hpp); what nonblocking means and
-// where the rule comes from (pm/config.hpp; ADR-0003 5.8 and 7.2).
+// where the rule comes from (bdsm/config.hpp; ADR-0003 5.8 and 7.2).
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-// RealtimeSanitizer's interface, where the build runs it (-fsanitize=realtime): PM_POOLS_RTSAN then
+// RealtimeSanitizer's interface, where the build runs it (-fsanitize=realtime): BDSM_POOLS_RTSAN then
 // says so, and RealtimeOff below can turn it off for an escape's body.
 #if defined(__has_feature)
 #if __has_feature(realtime_sanitizer)
 #include <sanitizer/rtsan_interface.h>
-#define PM_POOLS_RTSAN 1
+#define BDSM_POOLS_RTSAN 1
 #endif
 #endif
 
-// An escape's body: a function declared nonblocking (PM_NONBLOCKING) whose body makes a blocking
+// An escape's body: a function declared nonblocking (BDSM_NONBLOCKING) whose body makes a blocking
 // call, with -Wfunction-effects off between the two macros only. Each use is a named escape (2(a)),
 // which review counts. Elsewhere than in Clang with -Wfunction-effects both expand to nothing.
 #if defined(__clang__) && defined(__has_warning)
 #if __has_warning("-Wfunction-effects")
-#define PM_POOLS_ESCAPE_BEGIN \
+#define BDSM_POOLS_ESCAPE_BEGIN \
   _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Wfunction-effects\"")
-#define PM_POOLS_ESCAPE_END _Pragma("clang diagnostic pop")
+#define BDSM_POOLS_ESCAPE_END _Pragma("clang diagnostic pop")
 #endif
 #endif
-#ifndef PM_POOLS_ESCAPE_BEGIN
-#define PM_POOLS_ESCAPE_BEGIN
-#define PM_POOLS_ESCAPE_END
+#ifndef BDSM_POOLS_ESCAPE_BEGIN
+#define BDSM_POOLS_ESCAPE_BEGIN
+#define BDSM_POOLS_ESCAPE_END
 #endif
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // RealtimeOff: the sanitizer off for an escape's body
@@ -101,9 +101,9 @@ namespace pm::pools {
 /// RealtimeSanitizer off for its scope (__rtsan::ScopedDisabler), in an escape's body only; nothing
 /// without -fsanitize=realtime.
 struct RealtimeOff {
-#if defined(PM_POOLS_RTSAN)
+#if defined(BDSM_POOLS_RTSAN)
   __rtsan::ScopedDisabler off;  ///< the sanitizer's checks off until this object ends
 #endif
 };
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

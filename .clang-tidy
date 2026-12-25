@@ -26,6 +26,6 @@ Checks: >
   cppcoreguidelines-slicing,
   cppcoreguidelines-virtual-class-destructor
 WarningsAsErrors: ''
-HeaderFilterRegex: '.*/core/include/pm/.*'
+HeaderFilterRegex: '.*/core/include/bdsm/.*'
 FormatStyle: file
 ...

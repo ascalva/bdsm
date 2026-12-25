@@ -1,4 +1,4 @@
-// The cluster's job path (core/include/pm/junctions/cluster_job.hpp: schedule S1's driver and row
+// The cluster's job path (core/include/bdsm/junctions/cluster_job.hpp: schedule S1's driver and row
 // units, a split board's range units, the strings form and a split string's units, the inputs staged for a
 // job's samples, the hooks; ADR-0003 2.1, 4.3, 4.8, 5.2, 15.4; the P3 plan, P3.3 to P3.5), Leg A's smoke test
 // at a few participant counts. The full matrix
@@ -68,7 +68,7 @@
 //   clock and the sleep tick's count the reference shows before step()), after_tail and at_sample_end
 //   after the sleep tick (those after step()), at every sample; calls from a hook into run_job or the
 //   log refused. (That they come after the sub-stepped keys' commit is T21's Leg A's to show.)
-// - The trailing output unit (ADR-0003 4.9; pm::TrailingJobHooks): an output path in small run behind the
+// - The trailing output unit (ADR-0003 4.9; bdsm::TrailingJobHooks): an output path in small run behind the
 //   driver, one participant per job, in sample order, on what the hooks captured, with the serial loop's
 //   bits; after_job on the caller once the job's last trail has run; no hang when no worker comes or
 //   when every worker comes after the caller has left.
@@ -100,18 +100,18 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/key_chord.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/key_chord.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "cluster_job_fixture.hpp"
 #include "job_fixture.hpp"
@@ -122,13 +122,13 @@
 
 namespace {
 
-using pm::ClusterTestAccess;
-using pm::rt::SerialExecutor;
-using pm::rt::SerialSync;
-using pm::rt::SpinWait;
-using pmtest::job::LoneExecutor;
-using pmtest::plan::PlanScene;
-using pmtest::plan::StringForm;
+using bdsm::ClusterTestAccess;
+using bdsm::rt::SerialExecutor;
+using bdsm::rt::SerialSync;
+using bdsm::rt::SpinWait;
+using bdsmtest::job::LoneExecutor;
+using bdsmtest::plan::PlanScene;
+using bdsmtest::plan::StringForm;
 
 // ---------------------------------------------------------------------------------------------------
 // Jobs, efforts and records
@@ -136,26 +136,26 @@ using pmtest::plan::StringForm;
 
 /// One job of n samples on executor ex, in a block of its own (cap participants).
 template <class T>
-pm::Status one_job(pm::rt::Executor& ex, pm::Cluster<T>& c, int n, int cap, bool audit) {
+bdsm::Status one_job(bdsm::rt::Executor& ex, bdsm::Cluster<T>& c, int n, int cap, bool audit) {
   static std::uint64_t block = 0;
-  REQUIRE(ex.begin_block(++block, cap <= ex.max_participants() ? cap : 1) == pm::Status::ok);
-  const pm::Status st = audit ? c.template run_job<true>(n, cap) : c.template run_job<false>(n, cap);
+  REQUIRE(ex.begin_block(++block, cap <= ex.max_participants() ? cap : 1) == bdsm::Status::ok);
+  const bdsm::Status st = audit ? c.template run_job<true>(n, cap) : c.template run_job<false>(n, cap);
   ex.end_block();
   return st;
 }
 
 /// Samples left before the cluster's next control tick.
 template <class T>
-int left_in_tick(const pm::Cluster<T>& c) {
+int left_in_tick(const bdsm::Cluster<T>& c) {
   const auto t = static_cast<std::uint64_t>(c.sample_time());
-  return pm::kControlPeriod - static_cast<int>(t % pm::kControlPeriod);
+  return bdsm::kControlPeriod - static_cast<int>(t % bdsm::kControlPeriod);
 }
 
 /// A known effort of one sample: on a row of the host (a bank's port, a string's interior port) or of
 /// a sub-stepped group's fast cluster (group >= 0), value [N].
 struct Effort {
   std::int64_t sample = 0;
-  pm::JobInputTarget target = pm::JobInputTarget::bank;
+  bdsm::JobInputTarget target = bdsm::JobInputTarget::bank;
   int group = -1;
   int index = 0;
   int port = 0;
@@ -171,7 +171,7 @@ struct Rows {
 };
 
 template <class T>
-void rows_of(const pm::Cluster<T>& c, std::vector<int>& banks, std::vector<int>& strings) {
+void rows_of(const bdsm::Cluster<T>& c, std::vector<int>& banks, std::vector<int>& strings) {
   banks.clear();
   strings.clear();
   for (int b = 0; b < ClusterTestAccess::banks(c); ++b)
@@ -182,18 +182,18 @@ void rows_of(const pm::Cluster<T>& c, std::vector<int>& banks, std::vector<int>&
 
 /// The reference's per-step call for effort e, before the step of its sample.
 template <class T, class Fast>
-void apply_effort(pm::Cluster<T>& host, Fast&& fast, const Effort& e) {
+void apply_effort(bdsm::Cluster<T>& host, Fast&& fast, const Effort& e) {
   switch (e.target) {
-    case pm::JobInputTarget::bank:
+    case bdsm::JobInputTarget::bank:
       host.external_bank_effort(e.index, e.port, e.value);
       break;
-    case pm::JobInputTarget::string:
+    case bdsm::JobInputTarget::string:
       host.external_string_effort(e.index, e.port, e.value);
       break;
-    case pm::JobInputTarget::fast_bank:
+    case bdsm::JobInputTarget::fast_bank:
       fast(e.group).external_bank_effort(e.index, e.port, e.value);
       break;
-    case pm::JobInputTarget::fast_string:
+    case bdsm::JobInputTarget::fast_string:
       fast(e.group).external_string_effort(e.index, e.port, e.value);
       break;
   }
@@ -201,18 +201,18 @@ void apply_effort(pm::Cluster<T>& host, Fast&& fast, const Effort& e) {
 
 /// The candidate's staging of effort e for the job's sample `offset`.
 template <class T>
-pm::Status stage_effort(pm::Cluster<T>& host, const Effort& e, int offset) {
+bdsm::Status stage_effort(bdsm::Cluster<T>& host, const Effort& e, int offset) {
   switch (e.target) {
-    case pm::JobInputTarget::bank:
+    case bdsm::JobInputTarget::bank:
       return host.stage_bank_effort(offset, e.index, e.port, e.value);
-    case pm::JobInputTarget::string:
+    case bdsm::JobInputTarget::string:
       return host.stage_string_effort(offset, e.index, e.port, e.value);
-    case pm::JobInputTarget::fast_bank:
+    case bdsm::JobInputTarget::fast_bank:
       return host.stage_fast_bank_effort(e.group, offset, e.index, e.port, e.value);
-    case pm::JobInputTarget::fast_string:
+    case bdsm::JobInputTarget::fast_string:
       return host.stage_fast_string_effort(e.group, offset, e.index, e.port, e.value);
   }
-  return pm::Status::invalid_argument;
+  return bdsm::Status::invalid_argument;
 }
 
 /// The efforts of sample k: none mostly; else one to three on random rows, a second effort on the same
@@ -229,7 +229,7 @@ inline void draw_efforts(std::mt19937_64& rng, std::int64_t k, double rate, cons
     e.sample = k;
     const std::size_t groups = r.fast_bank_ports.size();
     const int kind = static_cast<int>(rng() % (groups > 0 ? 4U : 2U));
-    e.target = static_cast<pm::JobInputTarget>(kind);
+    e.target = static_cast<bdsm::JobInputTarget>(kind);
     const std::vector<int>* ports = nullptr;
     if (kind >= 2) {
       e.group = static_cast<int>(below(groups));
@@ -256,18 +256,18 @@ inline void draw_efforts(std::mt19937_64& rng, std::int64_t k, double rate, cons
 /// Records of a and b (T21's records: every state and per-sample vector) as of sample k, compared on
 /// bit patterns; an empty string when equal, else the first difference named in full.
 template <class T>
-std::string compare_records(const pm::t21::Recorder<T>& ra, const pm::t21::Recorder<T>& rb, std::int64_t k,
-                            bool audit) {
+std::string compare_records(const bdsm::t21::Recorder<T>& ra, const bdsm::t21::Recorder<T>& rb,
+                            std::int64_t k, bool audit) {
   std::vector<std::uint64_t> sa(ra.slot_words(), 0);
   std::vector<std::uint64_t> sb(rb.slot_words(), 0);
   ra.fill_begin(sa, k, audit);
   ra.fill_end(sa, k, audit);
   rb.fill_begin(sb, k, audit);
   rb.fill_end(sb, k, audit);
-  pm::t21::Comparison c;
-  pm::t21::compare_slot(ra, sa, sb, c);
+  bdsm::t21::Comparison c;
+  bdsm::t21::compare_slot(ra, sa, sb, c);
   if (c.structure_errors > 0) return std::string("records that do not line up: ") + c.structure;
-  if (c.differing_words > 0) return pm::t21::describe(c.first);
+  if (c.differing_words > 0) return bdsm::t21::describe(c.first);
   return {};
 }
 
@@ -283,9 +283,9 @@ struct PlanHook {
   PlanScene<T>* scene = nullptr;
   int mode[16] = {};
   int commits = 0;
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<PlanHook*>(ctx);
-    pm::CBString<T>& st = *self->scene->strings.data()[static_cast<std::size_t>(s)];
+    bdsm::CBString<T>& st = *self->scene->strings.data()[static_cast<std::size_t>(s)];
     const int md = s >= 0 && s < 16 ? self->mode[s] : 0;
     if (md == 1) {
       (void)st.set_dashpot(st.dashpot_engaged() ? 0.0 : PlanScene<T>::kDashC);
@@ -302,7 +302,7 @@ template <class T>
 struct PlanTwin {
   PlanScene<T> sc;
   PlanHook<T> hook;
-  pm::t21::Parts<T> parts;
+  bdsm::t21::Parts<T> parts;
   int loaded = 0;       ///< jobs that began with the string-row junction carrying a force (coverage)
   int slot_loaded = 0;  ///< jobs that began with all three of the plate's junctions carrying one (coverage)
   /// The scene with participant bound `bound`, its dashpots engaged when asked, its board split into
@@ -320,8 +320,8 @@ struct PlanTwin {
     for (const auto& b : sc.banks) parts.banks.push_back(&b->bank);
     for (const auto& s : sc.strings) parts.strings.push_back(s.get());
   }
-  pm::Cluster<T>& cl() { return sc.cl(); }
-  pm::Cluster<T>& fast(int) { return sc.cl(); }  // no groups
+  bdsm::Cluster<T>& cl() { return sc.cl(); }
+  bdsm::Cluster<T>& fast(int) { return sc.cl(); }  // no groups
   /// After each of the reference's steps (lockstep()): nothing to watch here.
   void stepped(bool /*audited*/) {}
   /// The between-job events of sample k: the hammer struck again; a dashpot switched or a string's
@@ -338,17 +338,17 @@ struct PlanTwin {
       ++slot_loaded;
     if (k == 1100 || k == 2300) sc.strike(k == 1100 ? 3.5 : 1.8);
     if (k % 300 == 7)
-      REQUIRE(cl().stage_string_update(PlanScene<T>::kDashed[(k / 300) % 5]) == pm::Status::ok);
+      REQUIRE(cl().stage_string_update(PlanScene<T>::kDashed[(k / 300) % 5]) == bdsm::Status::ok);
     if (k % 300 == 107) {
-      pm::CBString<T>& s = *sc.strings[static_cast<std::size_t>(PlanScene<T>::kDashed[(k / 300 + 2) % 5])];
+      bdsm::CBString<T>& s = *sc.strings[static_cast<std::size_t>(PlanScene<T>::kDashed[(k / 300 + 2) % 5])];
       if (s.dashpot_port() >= 0)  // a scene built with its dashpots
-        REQUIRE(s.set_dashpot(s.dashpot_engaged() ? 0.0 : PlanScene<T>::kDashC) == pm::Status::ok);
+        REQUIRE(s.set_dashpot(s.dashpot_engaged() ? 0.0 : PlanScene<T>::kDashC) == bdsm::Status::ok);
     }
     if (k % 410 == 5) {
       const int s = static_cast<int>((k / 410) % 13);
       if (s != 1 && s != 4 && s != 8 && s != 9 && s != 11)
         REQUIRE(cl().set_string_impedance(s, sc.strings[static_cast<std::size_t>(s)]->Z() * 1.003) ==
-                pm::Status::ok);
+                bdsm::Status::ok);
     }
   }
   [[nodiscard]] static bool event_at(std::int64_t k) {
@@ -358,7 +358,7 @@ struct PlanTwin {
 
 /// Checks that a plan splits its chord's board into `ranges` (all of them: the stand-in's board has more
 /// modes and ports than any asked here), or, at 1 x 1, into none.
-inline void check_board_ranges(const pm::ClusterPlan& p, const pm::BoardRanges& ranges) {
+inline void check_board_ranges(const bdsm::ClusterPlan& p, const bdsm::BoardRanges& ranges) {
   REQUIRE(p.mode_ranges() == (ranges.whole() ? 0 : ranges.modes));
   REQUIRE(p.port_ranges() == (ranges.whole() ? 0 : ranges.ports));
 }
@@ -392,10 +392,10 @@ enum class Misses : std::uint8_t {
 /// the same sample: the order of the step's last dissipation sum (ADR-0003 4.3's note, item (d)).
 template <class T>
 struct ChordTwin {
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::KeyChord<T>> chord;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::KeyChord<T>> chord;
   std::vector<int> group_key;  ///< the key of each sub-stepped group, in group order
-  pm::t21::Parts<T> parts;
+  bdsm::t21::Parts<T> parts;
   Misses misses = Misses::none;     ///< the solves that miss (above)
   std::uint64_t failures_seen = 0;  ///< the cluster's Newton failures after the last step (stepped())
   /// Samples of the reference whose host solve failed and was solved again for a group's pass
@@ -404,21 +404,21 @@ struct ChordTwin {
   int group_failed_alone = 0;      ///< samples in which a group failed and the host's solve held (coverage)
   int group_failed_with_host = 0;  ///< samples in which a group and the host's solve failed (coverage)
   int groups_failed_together = 0;  ///< samples in which both groups failed (coverage)
-  pm::ModalBank<T>* hammer = nullptr;  ///< key 84's, the cluster's bank 1
-  bool was_asleep = false;             ///< it slept after the last step
-  int slept_audited = 0;               ///< audited samples whose tick put it to sleep (coverage)
+  bdsm::ModalBank<T>* hammer = nullptr;  ///< key 84's, the cluster's bank 1
+  bool was_asleep = false;               ///< it slept after the last step
+  int slept_audited = 0;                 ///< audited samples whose tick put it to sleep (coverage)
   /// The chord, its cluster's participant bound `bound`, the solves of `miss` missing (above), its board (81
   /// modes, 32 ports, an element on each) split into `ranges` in its jobs, with `units` key 84's strings
   /// units of them (KeyChordSpec::string_units), and with `added` the added partial on every string.
-  void build(int bound, Misses miss = Misses::none, pm::BoardRanges ranges = {}, bool units = false,
+  void build(int bound, Misses miss = Misses::none, bdsm::BoardRanges ranges = {}, bool units = false,
              bool added = false) {
     misses = miss;
-    pm::KeyChordSpec cs;
+    bdsm::KeyChordSpec cs;
     cs.keys = 3;
     const int notes[3] = {84, 96, 103};
     const int ks[3] = {0, 3, 2};
     for (int k = 0; k < 3; ++k) {
-      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k] = bdsm::default_piano_key(notes[k], cs.fs);
       cs.key[k].unison = miss == Misses::all || (miss == Misses::host && k == 0) ? 1 : 2;
       cs.key[k].substeps = ks[k];
       cs.key[k].added_partial = added;
@@ -427,9 +427,9 @@ struct ChordTwin {
     cs.max_participants = bound;
     cs.board_ranges = ranges;
     cs.string_units = units;
-    arena = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
-    chord = std::make_unique<pm::KeyChord<T>>();
-    REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::KeyChord<T>::required_bytes(cs));
+    chord = std::make_unique<bdsm::KeyChord<T>>();
+    REQUIRE(chord->init(*arena, cs) == bdsm::Status::ok);
     check_board_ranges(chord->cluster().job_plan(), ranges);
     REQUIRE(chord->cluster().job_plan().string_units() == (units ? 2 * cs.key[0].unison : 0));
     if (miss != Misses::none) chord->cluster().set_scalar_iteration_limit(1);
@@ -438,12 +438,12 @@ struct ChordTwin {
     hammer = ClusterTestAccess::mutable_bank(chord->cluster(), 1);
     REQUIRE(hammer->modes() == 1);
     REQUIRE(hammer->ports() == 1);
-    REQUIRE(hammer->set_sleep(1.0, 0.001) == pm::Status::ok);  // 1 J, above any flight's; two ticks' hold
-    REQUIRE(hammer->set_quiet_effort(0, 0.2) == pm::Status::ok);
+    REQUIRE(hammer->set_sleep(1.0, 0.001) == bdsm::Status::ok);  // 1 J, above any flight's; two ticks' hold
+    REQUIRE(hammer->set_quiet_effort(0, 0.2) == bdsm::Status::ok);
     parts.chords = {chord.get()};
   }
-  pm::Cluster<T>& cl() { return chord->cluster(); }
-  pm::Cluster<T>& fast(int g) { return chord->contact_cluster(group_key[static_cast<std::size_t>(g)]); }
+  bdsm::Cluster<T>& cl() { return chord->cluster(); }
+  bdsm::Cluster<T>& fast(int g) { return chord->contact_cluster(group_key[static_cast<std::size_t>(g)]); }
   /// After each of the reference's steps (lockstep()): counts a sample whose host failed while a
   /// group's pass solved it again, the ways a group's failure met the host's and the other's, and the
   /// audited ticks that put key 84's hammer to sleep. The host's own solve failed when its contact (key
@@ -475,7 +475,7 @@ struct ChordTwin {
 /// The random events of the solve cap's lockstep and the late starts': key `key` thrown at 1-61 m/s, or its
 /// contacts' compressions set at random (a restrike in contact, a sudden release), by draws u() in [0, 1).
 template <class T, class Draw>
-void throw_or_release(pm::KeyChord<T>& chord, int key, Draw&& u) {
+void throw_or_release(bdsm::KeyChord<T>& chord, int key, Draw&& u) {
   if (u() < 0.5) {
     REQUIRE(chord.strike(key, 1.0 + 60.0 * u()));
   } else {
@@ -497,22 +497,22 @@ inline double draw(std::mt19937& rng) { return static_cast<double>(rng() >> 8U) 
 template <class T>
 struct CapTwin {
   static constexpr std::uint32_t kSeed = 3;  ///< the first draw of the events that a test takes
-  std::unique_ptr<pm::HeapArena> arena;
-  std::unique_ptr<pm::KeyChord<T>> chord;
-  pm::t21::Parts<T> parts;
+  std::unique_ptr<bdsm::HeapArena> arena;
+  std::unique_ptr<bdsm::KeyChord<T>> chord;
+  bdsm::t21::Parts<T> parts;
   std::mt19937 rng;  ///< the events' draws: both twins make the same
   int capped = 0;    ///< samples whose P_max-th solve left a group with runs to spare unaccepted (coverage)
   /// The chord, its cluster's participant bound `bound`, its events drawn from `events_seed`, its board split
   /// into `ranges` in its jobs, and with `units` the host-rate keys' strings units of them, on rows they
   /// share with the sub-stepped keys'.
-  void build(int bound, std::uint32_t events_seed, pm::BoardRanges ranges = {}, bool units = false) {
+  void build(int bound, std::uint32_t events_seed, bdsm::BoardRanges ranges = {}, bool units = false) {
     rng.seed(events_seed);
     const int notes[8] = {108, 107, 105, 102, 100, 97, 93, 91};
     const int ks[8] = {3, 5, 4, 2, 8, 2, 0, 0};
-    pm::KeyChordSpec cs;
+    bdsm::KeyChordSpec cs;
     cs.keys = 8;
     for (int k = 0; k < 8; ++k) {
-      cs.key[k] = pmtest::old_piano_key(notes[k], cs.fs);
+      cs.key[k] = bdsmtest::old_piano_key(notes[k], cs.fs);
       cs.key[k].substeps = ks[k];
       cs.key[k].added_partial = false;
       cs.key[k].hammer.felt_lambda_s_m = 1.0;
@@ -521,22 +521,22 @@ struct CapTwin {
     cs.max_participants = bound;
     cs.board_ranges = ranges;
     cs.string_units = units;
-    arena = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
-    chord = std::make_unique<pm::KeyChord<T>>();
-    REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
+    arena = std::make_unique<bdsm::HeapArena>(bdsm::KeyChord<T>::required_bytes(cs));
+    chord = std::make_unique<bdsm::KeyChord<T>>();
+    REQUIRE(chord->init(*arena, cs) == bdsm::Status::ok);
     check_board_ranges(chord->cluster().job_plan(), ranges);
     REQUIRE(chord->cluster().job_plan().string_units() ==
             (units ? 2 * (cs.key[6].unison + cs.key[7].unison) : 0));
     parts.chords = {chord.get()};
   }
-  pm::Cluster<T>& cl() { return chord->cluster(); }
-  pm::Cluster<T>& fast(int g) { return chord->contact_cluster(g); }  // keys 0-5 are the groups, in order
+  bdsm::Cluster<T>& cl() { return chord->cluster(); }
+  bdsm::Cluster<T>& fast(int g) { return chord->contact_cluster(g); }  // keys 0-5 are the groups, in order
   /// After each of the reference's steps (lockstep()): counts the samples the cap decides.
   void stepped(bool /*audited*/) {
-    if (cl().substep_last_solves() != pm::SubstepGroup<T>::kMaxPasses) return;
+    if (cl().substep_last_solves() != bdsm::SubstepGroup<T>::kMaxPasses) return;
     for (int g = 0; g < cl().substep_groups(); ++g) {
-      const pm::SubstepGroup<T>& x = cl().substep_group(g);
-      if (x.last_active() && x.last_failed() && x.last_runs() < pm::SubstepGroup<T>::kMaxPasses) {
+      const bdsm::SubstepGroup<T>& x = cl().substep_group(g);
+      if (x.last_active() && x.last_failed() && x.last_runs() < bdsm::SubstepGroup<T>::kMaxPasses) {
         ++capped;
         return;
       }
@@ -572,9 +572,9 @@ struct LateStart {
 template <class T>
 struct LateTwin {
   std::vector<std::byte> memory;
-  std::unique_ptr<pm::SubArena> arena;
-  std::unique_ptr<pm::KeyChord<T>> chord;
-  pm::t21::Parts<T> parts;
+  std::unique_ptr<bdsm::SubArena> arena;
+  std::unique_ptr<bdsm::KeyChord<T>> chord;
+  bdsm::t21::Parts<T> parts;
   std::vector<LateStart> schedule;
   std::uint32_t wild = 0;  ///< the seed of keys 0 and 1's random events; 0: thrown every 160 samples
   std::mt19937 rng;        ///< those events' draws: both twins make the same
@@ -584,15 +584,15 @@ struct LateTwin {
   int max_solves = 0;      ///< the most host solves of a sample (coverage)
   /// The chord, its cluster's participant bound `bound`, keys 0 and 1's events as `events_seed` says
   /// (`wild`), its board split into `ranges` in its jobs.
-  void build(int bound, std::uint32_t events_seed, pm::BoardRanges ranges = {}) {
+  void build(int bound, std::uint32_t events_seed, bdsm::BoardRanges ranges = {}) {
     wild = events_seed;
     rng.seed(events_seed);
     const int notes[6] = {96, 97, 100, 102, 105, 107};
     const int ks[6] = {3, 2, 2, 3, 2, 4};
-    pm::KeyChordSpec cs;
+    bdsm::KeyChordSpec cs;
     cs.keys = 6;
     for (int k = 0; k < 6; ++k) {
-      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k] = bdsm::default_piano_key(notes[k], cs.fs);
       cs.key[k].substeps = ks[k];
       cs.key[k].added_partial = false;
       cs.key[k].unison = k < 2 ? 2 : 1;
@@ -601,10 +601,10 @@ struct LateTwin {
     }
     cs.max_participants = bound;
     cs.board_ranges = ranges;
-    memory.resize(pm::KeyChord<T>::required_bytes(cs) + pm::Arena::kMaxAlign);
-    arena = std::make_unique<pm::SubArena>(std::span<std::byte>(memory));
-    chord = std::make_unique<pm::KeyChord<T>>();
-    REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
+    memory.resize(bdsm::KeyChord<T>::required_bytes(cs) + bdsm::Arena::kMaxAlign);
+    arena = std::make_unique<bdsm::SubArena>(std::span<std::byte>(memory));
+    chord = std::make_unique<bdsm::KeyChord<T>>();
+    REQUIRE(chord->init(*arena, cs) == bdsm::Status::ok);
     check_board_ranges(chord->cluster().job_plan(), ranges);
     parts.chords = {chord.get()};
     for (int i = 0; i < LateStart::kLate; ++i) rest(i);
@@ -618,13 +618,14 @@ struct LateTwin {
   void place(int i, double d) {
     chord->contact_cluster(2 + i).set_contact_compression(chord->contact_id(2 + i, 0), d);
   }
-  pm::Cluster<T>& cl() { return chord->cluster(); }
-  pm::Cluster<T>& fast(int g) { return chord->contact_cluster(g); }  // every key is a group, in order
+  bdsm::Cluster<T>& cl() { return chord->cluster(); }
+  bdsm::Cluster<T>& fast(int g) { return chord->contact_cluster(g); }  // every key is a group, in order
   /// Whether, in the last step, a thrown key's group was left unaccepted with runs to spare.
   [[nodiscard]] bool spares() {
     for (int g = 0; g < 2; ++g) {
-      const pm::SubstepGroup<T>& x = cl().substep_group(g);
-      if (x.last_active() && x.last_failed() && x.last_runs() < pm::SubstepGroup<T>::kMaxPasses) return true;
+      const bdsm::SubstepGroup<T>& x = cl().substep_group(g);
+      if (x.last_active() && x.last_failed() && x.last_runs() < bdsm::SubstepGroup<T>::kMaxPasses)
+        return true;
     }
     return false;
   }
@@ -632,10 +633,10 @@ struct LateTwin {
   void stepped(bool /*audited*/) {
     const int solves = cl().substep_last_solves();
     max_solves = std::max(max_solves, solves);
-    if (solves <= pm::SubstepGroup<T>::kMaxPasses) return;
+    if (solves <= bdsm::SubstepGroup<T>::kMaxPasses) return;
     ++late;
     spared += spares() ? 1 : 0;
-    late_pairs += solves > pm::SubstepGroup<T>::kMaxPasses + 1 && cl().substep_group(4).last_runs() == 1 &&
+    late_pairs += solves > bdsm::SubstepGroup<T>::kMaxPasses + 1 && cl().substep_group(4).last_runs() == 1 &&
                           cl().substep_group(5).last_runs() == 1
                       ? 1
                       : 0;
@@ -684,8 +685,8 @@ struct LateTwin {
 /// toolchain, since the compressions depend on the last bits of the flows.
 template <class T>
 std::vector<LateStart> late_starts(std::int64_t samples, std::size_t want, std::uint32_t wild) {
-  using Chord = pm::KeyChord<T>;
-  constexpr int kPmax = pm::SubstepGroup<T>::kMaxPasses;
+  using Chord = bdsm::KeyChord<T>;
+  constexpr int kPmax = bdsm::SubstepGroup<T>::kMaxPasses;
   LateTwin<T> s;
   s.build(1, wild);
   std::vector<std::byte> bytes(s.memory.size());
@@ -768,8 +769,8 @@ std::vector<LateStart> late_starts(std::int64_t samples, std::size_t want, std::
 /// A twin of the two boards' lockstep: BoardPair, its hammer struck again while the boards ring.
 template <class T>
 struct PairTwin {
-  pmtest::plan::BoardPair<T> sc;
-  pm::t21::Parts<T> parts;
+  bdsmtest::plan::BoardPair<T> sc;
+  bdsm::t21::Parts<T> parts;
   int coupled = 0;  ///< jobs that began with the spring between the boards carrying a force (coverage)
   /// The scene with participant bound `bound`, the boards split as asked, `bar` asked of the bar
   /// (BoardPair::build), and the boards' ports (BoardPair::set_ports).
@@ -781,8 +782,8 @@ struct PairTwin {
     for (const auto& x : sc.banks) parts.banks.push_back(&x->bank);
     for (const auto& x : sc.strings) parts.strings.push_back(x.get());
   }
-  pm::Cluster<T>& cl() { return sc.cl(); }
-  pm::Cluster<T>& fast(int) { return sc.cl(); }  // no groups
+  bdsm::Cluster<T>& cl() { return sc.cl(); }
+  bdsm::Cluster<T>& fast(int) { return sc.cl(); }  // no groups
   /// After each of the reference's steps (lockstep()): nothing to watch here.
   void stepped(bool /*audited*/) {}
   /// The hammer struck again at 700; counts the jobs that start with the boards coupled by a force.
@@ -808,11 +809,11 @@ template <class T>
 struct BoardTwin {
   static constexpr int kStrings = 4;
   static constexpr double kFs = 48000.0;
-  std::unique_ptr<pmtest::OwnedBank<T>> board;
-  std::vector<std::unique_ptr<pm::HeapArena>> arenas;  ///< the strings', one more for each reshape()
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
-  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
-  pm::t21::Parts<T> parts;
+  std::unique_ptr<bdsmtest::OwnedBank<T>> board;
+  std::vector<std::unique_ptr<bdsm::HeapArena>> arenas;  ///< the strings', one more for each reshape()
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;
+  std::unique_ptr<bdsmtest::OwnedCluster<T>> oc;
+  bdsm::t21::Parts<T> parts;
   bool light = false;  ///< string 0's row changes class at ticks
   double z0 = 0.0;     ///< string 0's Z as prepare() makes it [kg/s]
   int behind = 0;      ///< samples of the reference with string 0's row behind the others (coverage)
@@ -821,29 +822,29 @@ struct BoardTwin {
   /// The scene with participant bound `bound`, its strings of `interior` interior ports, asked for `forms`.
   void build(int bound, const std::vector<StringForm>& forms, int interior, bool light_row) {
     light = light_row;
-    board = std::make_unique<pmtest::OwnedBank<T>>(9, kStrings, kFs);
-    pmtest::plan::fill_bank(board->bank, 70.0, 12.0, 0.3, kFs, 0.29);
-    const auto [modes, ports] = pmtest::plan::range_room(forms);
-    typename pm::Cluster<T>::Capacity cap{.banks = 1,
-                                          .strings = kStrings,
-                                          .ports = 0,
-                                          .junctions = 0,
-                                          .contacts = 0,
-                                          .terms = 0,
-                                          .host_ports = kStrings};
+    board = std::make_unique<bdsmtest::OwnedBank<T>>(9, kStrings, kFs);
+    bdsmtest::plan::fill_bank(board->bank, 70.0, 12.0, 0.3, kFs, 0.29);
+    const auto [modes, ports] = bdsmtest::plan::range_room(forms);
+    typename bdsm::Cluster<T>::Capacity cap{.banks = 1,
+                                            .strings = kStrings,
+                                            .ports = 0,
+                                            .junctions = 0,
+                                            .contacts = 0,
+                                            .terms = 0,
+                                            .host_ports = kStrings};
     cap.max_participants = bound;
     cap.mode_ranges = modes;
     cap.port_ranges = ports;
     cap.string_units = kStrings;
-    oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, kFs);
+    oc = std::make_unique<bdsmtest::OwnedCluster<T>>(cap, kFs);
     REQUIRE(cl().add_bank(&board->bank) == 0);
-    for (int s = 0; s < kStrings; ++s) strings.push_back(std::make_unique<pm::CBString<T>>());
+    for (int s = 0; s < kStrings; ++s) strings.push_back(std::make_unique<bdsm::CBString<T>>());
     make_strings(interior);
     for (int s = 0; s < kStrings; ++s)
       REQUIRE(cl().add_string(strings[static_cast<std::size_t>(s)].get(), 0, s,
                               light && s == 0 ? 1e-150 : 1.0 - 0.1 * s) == s);
-    pmtest::plan::ask_forms(cl(), forms);
-    REQUIRE(cl().prepare() == pm::Status::ok);
+    bdsmtest::plan::ask_forms(cl(), forms);
+    REQUIRE(cl().prepare() == bdsm::Status::ok);
     z0 = strings[0]->Z();
     parts.clusters = {&cl()};
     parts.banks = {&board->bank};
@@ -855,26 +856,27 @@ struct BoardTwin {
     std::vector<double> at;
     for (int i = 0; i < interior; ++i) at.push_back(0.11 + 0.07 * i);
     for (int s = 0; s < kStrings; ++s) {
-      const pm::StringPhysics ph = pmtest::plan::string_at(110.0 + 30.0 * s, 24);
-      REQUIRE(pm::string_mode_count(ph, kFs) == 24);
-      arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(24, interior)));
-      pm::CBString<T>& str = *strings[static_cast<std::size_t>(s)];
-      REQUIRE(str.init(*arenas.back(), 24, interior, kFs) == pm::Status::ok);
-      REQUIRE(pm::configure_cb_string(str, ph, at) == pm::Status::ok);
+      const bdsm::StringPhysics ph = bdsmtest::plan::string_at(110.0 + 30.0 * s, 24);
+      REQUIRE(bdsm::string_mode_count(ph, kFs) == 24);
+      arenas.push_back(std::make_unique<bdsm::HeapArena>(bdsm::CBString<T>::required_bytes(24, interior)));
+      bdsm::CBString<T>& str = *strings[static_cast<std::size_t>(s)];
+      REQUIRE(str.init(*arenas.back(), 24, interior, kFs) == bdsm::Status::ok);
+      REQUIRE(bdsm::configure_cb_string(str, ph, at) == bdsm::Status::ok);
     }
   }
   /// The strings again, with `interior` interior ports, and the cluster prepared.
   void reshape(int interior) {
     make_strings(interior);
-    REQUIRE(cl().prepare() == pm::Status::ok);
+    REQUIRE(cl().prepare() == bdsm::Status::ok);
   }
-  pm::Cluster<T>& cl() { return oc->cluster; }
-  pm::Cluster<T>& fast(int) { return cl(); }  // no groups
+  bdsm::Cluster<T>& cl() { return oc->cluster; }
+  bdsm::Cluster<T>& fast(int) { return cl(); }  // no groups
   /// After each of the reference's steps (lockstep()): the order of its rows.
   void stepped(bool /*audited*/) { ++(cl().string_host_row(1) == 0 ? behind : in_place); }
   /// String 0's Z moved to 1e-30 kg/s, or back, every hundredth sample: committed at the next tick.
   void events(std::int64_t k) {
-    if (event_at(k)) REQUIRE(cl().set_string_impedance(0, (k / 100) % 2 == 0 ? 1e-30 : z0) == pm::Status::ok);
+    if (event_at(k))
+      REQUIRE(cl().set_string_impedance(0, (k / 100) % 2 == 0 ? 1e-30 : z0) == bdsm::Status::ok);
   }
   [[nodiscard]] bool event_at(std::int64_t k) const { return light && k % 100 == 20; }
 };
@@ -890,14 +892,14 @@ struct BoardTwin {
 /// (the bank initialized again with room for one), on port 0, which the modes' motion drives.
 template <class T>
 struct KernelsTwin {
-  static constexpr int kStrings = 5;                   ///< its strings (above)
-  static constexpr double kFs = 48000.0;               ///< [Hz]
-  std::unique_ptr<pmtest::OwnedBank<T>> board;         ///< the host bank, on its arena
-  std::vector<std::unique_ptr<pm::HeapArena>> arenas;  ///< the layout's, and the per-bank strings'
-  std::unique_ptr<pm::StringLayout<T>> layout;         ///< strings 0, 1 and 4's, where it takes their ports
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;  ///< the strings, in the cluster's order
-  std::unique_ptr<pmtest::OwnedCluster<T>> oc;            ///< the cluster, on its arena
-  pm::t21::Parts<T> parts;                                ///< what lockstep() records of the twin
+  static constexpr int kStrings = 5;                     ///< its strings (above)
+  static constexpr double kFs = 48000.0;                 ///< [Hz]
+  std::unique_ptr<bdsmtest::OwnedBank<T>> board;         ///< the host bank, on its arena
+  std::vector<std::unique_ptr<bdsm::HeapArena>> arenas;  ///< the layout's, and the per-bank strings'
+  std::unique_ptr<bdsm::StringLayout<T>> layout;         ///< strings 0, 1 and 4's, where it takes their ports
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;  ///< the strings, in the cluster's order
+  std::unique_ptr<bdsmtest::OwnedCluster<T>> oc;            ///< the cluster, on its arena
+  bdsm::t21::Parts<T> parts;                                ///< what lockstep() records of the twin
 
   /// The scene with participant bound `bound`, its strings of `interior` interior ports, asked for `forms`.
   void build(int bound, const std::vector<StringForm>& forms, int interior, bool runs = true,
@@ -907,57 +909,57 @@ struct KernelsTwin {
     constexpr bool kInLayout[kStrings] = {true, true, false, false, true};
     constexpr bool kDashed[kStrings] = {false, true, true, false, false};
     constexpr int kPort[kStrings] = {0, 0, 1, -1, -1};  // the board's port, -1: no row
-    const bool fits = interior + 1 <= pm::StringLayout<T>::kMaxPorts;
-    board = std::make_unique<pmtest::OwnedBank<T>>(12, 6, kFs);
-    pmtest::plan::fill_bank(board->bank, 55.0, 15.0, 0.4, kFs, 0.0);
+    const bool fits = interior + 1 <= bdsm::StringLayout<T>::kMaxPorts;
+    board = std::make_unique<bdsmtest::OwnedBank<T>>(12, 6, kFs);
+    bdsmtest::plan::fill_bank(board->bank, 55.0, 15.0, 0.4, kFs, 0.0);
     std::vector<double> at;
     for (int i = 0; i < interior; ++i) at.push_back(0.11 + 0.07 * i);
-    const typename pm::StringLayout<T>::Capacity lc{3, kModes[0] + kModes[1] + kModes[4],
-                                                    fits ? interior + 1 : 1};
-    arenas.push_back(std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc)));
-    layout = std::make_unique<pm::StringLayout<T>>();
-    REQUIRE(layout->init(*arenas.back(), lc) == pm::Status::ok);
+    const typename bdsm::StringLayout<T>::Capacity lc{3, kModes[0] + kModes[1] + kModes[4],
+                                                      fits ? interior + 1 : 1};
+    arenas.push_back(std::make_unique<bdsm::HeapArena>(bdsm::StringLayout<T>::required_bytes(lc)));
+    layout = std::make_unique<bdsm::StringLayout<T>>();
+    REQUIRE(layout->init(*arenas.back(), lc) == bdsm::Status::ok);
     for (int i = 0; i < kStrings; ++i) {
-      strings.push_back(std::make_unique<pm::CBString<T>>());
-      pm::CBString<T>& s = *strings.back();
+      strings.push_back(std::make_unique<bdsm::CBString<T>>());
+      bdsm::CBString<T>& s = *strings.back();
       if (kInLayout[i] && fits) {
-        REQUIRE(s.init(*layout, kModes[i], interior, kFs) == pm::Status::ok);
+        REQUIRE(s.init(*layout, kModes[i], interior, kFs) == bdsm::Status::ok);
       } else {
-        arenas.push_back(
-            std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(kModes[i], interior) +
-                                            pm::ModalBank<T>::required_bytes(kModes[i], interior + 1, 1)));
-        REQUIRE(s.init(*arenas.back(), kModes[i], interior, kFs) == pm::Status::ok);
+        arenas.push_back(std::make_unique<bdsm::HeapArena>(
+            bdsm::CBString<T>::required_bytes(kModes[i], interior) +
+            bdsm::ModalBank<T>::required_bytes(kModes[i], interior + 1, 1)));
+        REQUIRE(s.init(*arenas.back(), kModes[i], interior, kFs) == bdsm::Status::ok);
         if (elements && !kInLayout[i]) {
-          pm::ModeCoeffs c;
-          REQUIRE(pm::design_physical_mode(0.004, 0.4, 3.0e4, kFs, c) == pm::Status::ok);
-          REQUIRE(s.bank().init(*arenas.back(), kModes[i], interior + 1, kFs, 1) == pm::Status::ok);
-          REQUIRE(s.bank().set_element(0, 0, c) == pm::Status::ok);
+          bdsm::ModeCoeffs c;
+          REQUIRE(bdsm::design_physical_mode(0.004, 0.4, 3.0e4, kFs, c) == bdsm::Status::ok);
+          REQUIRE(s.bank().init(*arenas.back(), kModes[i], interior + 1, kFs, 1) == bdsm::Status::ok);
+          REQUIRE(s.bank().set_element(0, 0, c) == bdsm::Status::ok);
         }
       }
-      const pm::StringPhysics ph = pmtest::plan::string_at(kF0[i], kModes[i]);
-      REQUIRE(pm::string_mode_count(ph, kFs) == kModes[i]);
-      REQUIRE(pm::configure_cb_string(s, ph, at) == pm::Status::ok);
+      const bdsm::StringPhysics ph = bdsmtest::plan::string_at(kF0[i], kModes[i]);
+      REQUIRE(bdsm::string_mode_count(ph, kFs) == kModes[i]);
+      REQUIRE(bdsm::configure_cb_string(s, ph, at) == bdsm::Status::ok);
       if (kDashed[i] && interior > 0) {  // then prepare(), then c (CBString's order)
-        REQUIRE(s.set_dashpot_port(interior - 1) == pm::Status::ok);
-        REQUIRE(s.prepare() == pm::Status::ok);
-        REQUIRE(s.set_dashpot(0.3) == pm::Status::ok);
+        REQUIRE(s.set_dashpot_port(interior - 1) == bdsm::Status::ok);
+        REQUIRE(s.prepare() == bdsm::Status::ok);
+        REQUIRE(s.set_dashpot(0.3) == bdsm::Status::ok);
       }
       for (int n = 0; n < kModes[i]; ++n)
         s.bank().set_state(n, 1e-6 * ((n * 7 + i) % 5 - 2), 1e-2 * ((n * 3 + i) % 7 - 3));
     }
-    const auto [modes, ports] = pmtest::plan::range_room(forms);
-    typename pm::Cluster<T>::Capacity cap{.banks = 1,
-                                          .strings = kStrings,
-                                          .ports = kStrings * interior,
-                                          .junctions = kStrings * interior,
-                                          .contacts = 0,
-                                          .terms = kStrings * interior,
-                                          .host_ports = 6};
+    const auto [modes, ports] = bdsmtest::plan::range_room(forms);
+    typename bdsm::Cluster<T>::Capacity cap{.banks = 1,
+                                            .strings = kStrings,
+                                            .ports = kStrings * interior,
+                                            .junctions = kStrings * interior,
+                                            .contacts = 0,
+                                            .terms = kStrings * interior,
+                                            .host_ports = 6};
     cap.max_participants = bound;
     cap.mode_ranges = modes;
     cap.port_ranges = ports;
     cap.string_units = kStrings;
-    oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, kFs);
+    oc = std::make_unique<bdsmtest::OwnedCluster<T>>(cap, kFs);
     REQUIRE(cl().add_bank(&board->bank) == 0);
     for (int i = 0; i < kStrings; ++i)
       REQUIRE(cl().add_string(strings[static_cast<std::size_t>(i)].get(), kPort[i] < 0 ? -1 : 0,
@@ -965,20 +967,20 @@ struct KernelsTwin {
     for (int i = 0; i < kStrings; ++i)
       for (int k = 0; k < (kDashed[i] ? interior - 1 : interior);
            ++k) {  // a dashpot's port is no solver port
-        const pm::Term row[1] = {{cl().string_port(i, k), 1.0}};
+        const bdsm::Term row[1] = {{cl().string_port(i, k), 1.0}};
         REQUIRE(cl().add_spring_damper(row, 800.0 * (1 + i + k), 0.1) >= 0);
       }
-    pmtest::plan::ask_forms(cl(), forms);
-    REQUIRE(cl().set_string_runs(runs) == pm::Status::ok);
-    REQUIRE(cl().prepare() == pm::Status::ok);
+    bdsmtest::plan::ask_forms(cl(), forms);
+    REQUIRE(cl().set_string_runs(runs) == bdsm::Status::ok);
+    REQUIRE(cl().prepare() == bdsm::Status::ok);
     parts.clusters = {&cl()};
     parts.banks = {&board->bank};
     for (const auto& s : strings) parts.strings.push_back(s.get());
   }
   /// The cluster.
-  pm::Cluster<T>& cl() { return oc->cluster; }
+  bdsm::Cluster<T>& cl() { return oc->cluster; }
   /// A group's fast cluster: it has none, so its own (never asked for).
-  pm::Cluster<T>& fast(int) { return cl(); }
+  bdsm::Cluster<T>& fast(int) { return cl(); }
   /// After each of the reference's steps (lockstep()): nothing to watch here.
   void stepped(bool /*audited*/) {}
   /// No events between jobs.
@@ -1007,12 +1009,12 @@ struct Covered {
 /// strings form; in a plain job B4a and B4b with a split board; G6 with two groups or more, and G0 where two
 /// of them had a begin to make; the runs'.
 template <class T>
-int phases_opened(const pm::Cluster<T>& c, bool audited) {
-  const pm::ClusterPlan& p = c.job_plan();
-  const auto open = [&p](pm::JobTable t) { return p.table_units(t) > 0 ? 1 : 0; };
-  const int strings = open(pm::JobTable::folds) + open(pm::JobTable::strings);
-  const int board = audited ? 0 : open(pm::JobTable::modes) + open(pm::JobTable::ports);
-  return 3 + open(pm::JobTable::free_ports) + strings + board + (p.groups() > 1 ? 1 : 0) +
+int phases_opened(const bdsm::Cluster<T>& c, bool audited) {
+  const bdsm::ClusterPlan& p = c.job_plan();
+  const auto open = [&p](bdsm::JobTable t) { return p.table_units(t) > 0 ? 1 : 0; };
+  const int strings = open(bdsm::JobTable::folds) + open(bdsm::JobTable::strings);
+  const int board = audited ? 0 : open(bdsm::JobTable::modes) + open(bdsm::JobTable::ports);
+  return 3 + open(bdsm::JobTable::free_ports) + strings + board + (p.groups() > 1 ? 1 : 0) +
          (ClusterTestAccess::group_begins(c) > 1 ? 1 : 0) + ClusterTestAccess::job_run_phases(c);
 }
 
@@ -1021,7 +1023,7 @@ int phases_opened(const pm::Cluster<T>& c, bool audited) {
 /// by records. After each of a's steps, a.stepped(audited) (the twin's own coverage counts). `tick` feeds
 /// a watchdog.
 template <class T, class Twin, class Tick>
-Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64_t samples,
+Covered lockstep(Twin& a, Twin& b, bdsm::rt::Executor& ex, int max_cap, std::int64_t samples,
                  std::uint64_t seed, double rate, Tick&& tick) {
   std::mt19937_64 rng(seed);
   Rows rows;
@@ -1032,8 +1034,8 @@ Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64
     rows.fast_bank_ports.push_back(fb);
     rows.fast_string_ports.push_back(fs);
   }
-  const pm::t21::Recorder<T> ra(a.parts);
-  const pm::t21::Recorder<T> rb(b.parts);
+  const bdsm::t21::Recorder<T> ra(a.parts);
+  const bdsm::t21::Recorder<T> rb(b.parts);
   REQUIRE(ra.same_layouts(rb));
   Covered cov;
   std::vector<Effort> efforts;
@@ -1058,7 +1060,7 @@ Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64
     std::size_t e = 0;
     for (int i = 0; i < n; ++i) {
       for (; e < efforts.size() && efforts[e].sample == k + i; ++e)
-        apply_effort<T>(a.cl(), [&a](int g) -> pm::Cluster<T>& { return a.fast(g); }, efforts[e]);
+        apply_effort<T>(a.cl(), [&a](int g) -> bdsm::Cluster<T>& { return a.fast(g); }, efforts[e]);
       if (audit)
         a.cl().template step<true>();
       else
@@ -1068,10 +1070,10 @@ Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64
     }
     // b: the same efforts staged with their offsets, then one job.
     for (const Effort& x : efforts)
-      REQUIRE(stage_effort(b.cl(), x, static_cast<int>(x.sample - k)) == pm::Status::ok);
+      REQUIRE(stage_effort(b.cl(), x, static_cast<int>(x.sample - k)) == bdsm::Status::ok);
     REQUIRE(b.cl().staged_inputs() == efforts.size());
-    REQUIRE(one_job(ex, b.cl(), n, cap, audit) == pm::Status::ok);
-    REQUIRE(b.cl().last_job_fault() == pm::Status::ok);
+    REQUIRE(one_job(ex, b.cl(), n, cap, audit) == bdsm::Status::ok);
+    REQUIRE(b.cl().last_job_fault() == bdsm::Status::ok);
     REQUIRE(b.cl().staged_inputs() == 0);
     const std::string diff = compare_records(ra, rb, k + n - 1, audit);
     INFO("job at sample " << k << ", " << n << " samples, cap " << cap << ", audit " << audit << ", "
@@ -1093,11 +1095,11 @@ Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64
 }
 
 /// The units each phase kind ran through a test pool with a hooked policy (TestPool::phase_units).
-using PhaseUnits = std::array<std::uint64_t, pm::kJobPhases>;
+using PhaseUnits = std::array<std::uint64_t, bdsm::kJobPhases>;
 template <class Pool>
 PhaseUnits phase_units(const Pool& pool) {
   PhaseUnits n{};
-  for (int k = 0; k < pm::kJobPhases; ++k)
+  for (int k = 0; k < bdsm::kJobPhases; ++k)
     n[static_cast<std::size_t>(k)] = pool.phase_units(static_cast<std::uint32_t>(k));
   return n;
 }
@@ -1111,42 +1113,42 @@ PhaseUnits phase_units(const Pool& pool) {
 /// a pass marks two groups or more, so their count is only bounded: whole phases, some on a scene with
 /// groups, at least those the jobs' last samples showed.
 template <class T, class Pool>
-void check_phases_opened(const pm::Cluster<T>& c, const Pool& pool, const PhaseUnits& before,
+void check_phases_opened(const bdsm::Cluster<T>& c, const Pool& pool, const PhaseUnits& before,
                          const Covered& cov) {
-  const pm::ClusterPlan& p = c.job_plan();
+  const bdsm::ClusterPlan& p = c.job_plan();
   const PhaseUnits now = phase_units(pool);
   const auto all = static_cast<std::uint64_t>(cov.samples);
   const auto plain = static_cast<std::uint64_t>(cov.samples - cov.audited_samples);
   const std::uint64_t groups = p.groups() > 1 ? static_cast<std::uint64_t>(p.groups()) : 0;
-  for (int k = 0; k < pm::kJobPhases; ++k) {
-    const auto kind = static_cast<pm::JobPhase>(k);
+  for (int k = 0; k < bdsm::kJobPhases; ++k) {
+    const auto kind = static_cast<bdsm::JobPhase>(k);
     const std::uint64_t ran = now[static_cast<std::size_t>(k)] - before[static_cast<std::size_t>(k)];
-    const auto units = static_cast<std::uint64_t>(p.table_units(pm::job_table(kind)));
+    const auto units = static_cast<std::uint64_t>(p.table_units(bdsm::job_table(kind)));
     INFO("phase kind " << k << ", " << units << " units, " << all << " samples, " << plain << " plain");
     switch (kind) {
-      case pm::JobPhase::free:
-      case pm::JobPhase::apply:
-      case pm::JobPhase::advance:
-      case pm::JobPhase::free_ports:
-      case pm::JobPhase::free_folds:
-      case pm::JobPhase::apply_strings:
+      case bdsm::JobPhase::free:
+      case bdsm::JobPhase::apply:
+      case bdsm::JobPhase::advance:
+      case bdsm::JobPhase::free_ports:
+      case bdsm::JobPhase::free_folds:
+      case bdsm::JobPhase::apply_strings:
         CHECK(ran == all * units);
         break;
-      case pm::JobPhase::apply_modes:
-      case pm::JobPhase::apply_ports:
+      case bdsm::JobPhase::apply_modes:
+      case bdsm::JobPhase::apply_ports:
         CHECK(ran == plain * units);  // an audited job runs a split board's apply whole, on its driver
         break;
-      case pm::JobPhase::group_begin:
+      case bdsm::JobPhase::group_begin:
         CHECK((groups == 0 || cov.begin_phases > 0));
         CHECK(ran == static_cast<std::uint64_t>(cov.begin_phases) * groups);
         break;
-      case pm::JobPhase::group_commit:
+      case bdsm::JobPhase::group_commit:
         CHECK(ran == all * groups);
         break;
-      case pm::JobPhase::group_run:
+      case bdsm::JobPhase::group_run:
         CHECK((groups == 0 || ran > 0));
         CHECK(ran >= static_cast<std::uint64_t>(cov.run_phases_seen) * groups);
-        CHECK(ran <= all * static_cast<std::uint64_t>(pm::kJobRunPhases) * groups);
+        CHECK(ran <= all * static_cast<std::uint64_t>(bdsm::kJobRunPhases) * groups);
         CHECK((groups == 0 ? ran : ran % groups) == 0);
         break;
     }
@@ -1165,16 +1167,16 @@ void add_worker_units(const Pool& pool, PhaseUnits& by_workers) {
 /// every other check, and ThreadSanitizer would not have seen that kind's units on two threads.
 /// Timing-dependent, over the case's thousands of units of each kind (the least share measured 2026-12-21:
 /// 345 of 7,909, at P = 2).
-void check_workers_share(const PhaseUnits& by_workers, std::span<const pm::JobPhase> never) {
-  for (int k = 0; k < pm::kJobPhases; ++k) {
+void check_workers_share(const PhaseUnits& by_workers, std::span<const bdsm::JobPhase> never) {
+  for (int k = 0; k < bdsm::kJobPhases; ++k) {
     INFO("phase kind " << k << ": " << by_workers[static_cast<std::size_t>(k)] << " units on the workers");
-    if (std::find(never.begin(), never.end(), static_cast<pm::JobPhase>(k)) == never.end())
+    if (std::find(never.begin(), never.end(), static_cast<bdsm::JobPhase>(k)) == never.end())
       CHECK(by_workers[static_cast<std::size_t>(k)] > 0);
   }
 }
 /// The kinds only sub-stepped groups open, for check_workers_share.
-constexpr pm::JobPhase kGroupKinds[] = {pm::JobPhase::group_begin, pm::JobPhase::group_run,
-                                        pm::JobPhase::group_commit};
+constexpr bdsm::JobPhase kGroupKinds[] = {bdsm::JobPhase::group_begin, bdsm::JobPhase::group_run,
+                                          bdsm::JobPhase::group_commit};
 
 /// The strings' forms the PlanScene cases ask of its strings (scene_strings, StringForm), by set. Every kind
 /// of string is in every role of a row in the strings form once: a run string, a per-bank one, with and
@@ -1203,16 +1205,16 @@ std::vector<StringForm> forms_of(Forms f) {
 
 /// The most participants a threaded case runs: the test pool's spinning count (max_spin_p), and never above
 /// 8, the participant bound the twins' clusters are built with (an executor of more would not bind).
-int max_twin_p() { return std::min(8, pmtest::pool::max_spin_p()); }
+int max_twin_p() { return std::min(8, bdsmtest::pool::max_spin_p()); }
 
 /// Binds c to executor ex with wait policy Wait.
 template <class T, class Wait>
-void bind(pm::Cluster<T>& c, pm::rt::Executor& ex) {
-  REQUIRE(c.template bind_executor<Wait>(ex) == pm::Status::ok);
+void bind(bdsm::Cluster<T>& c, bdsm::rt::Executor& ex) {
+  REQUIRE(c.template bind_executor<Wait>(ex) == bdsm::Status::ok);
 }
 
 /// The chords' boards in the serial executors' runs, by mode: whole, then split beside the groups.
-constexpr pm::BoardRanges kChordRanges[3] = {{1, 1}, {5, 7}, {3, 4}};
+constexpr bdsm::BoardRanges kChordRanges[3] = {{1, 1}, {5, 7}, {3, 4}};
 
 /// Binds b to the test pool, runs lockstep() with caps up to the pool's participants, and checks that the
 /// jobs opened every phase of b's plan (check_phases_opened).
@@ -1256,7 +1258,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene, seri
       PlanTwin<TestType> b;
       a.build(8, dashpots);
       b.build(8, dashpots);
-      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
       if (mode == 0)
         bind<TestType, SerialSync>(b.cl(), serial);
       else
@@ -1317,7 +1319,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
       a.build(8, misses, {}, false, added);
       b.build(8, misses, kChordRanges[mode], mode > 0, added);
       REQUIRE(a.cl().substep_groups() == 2);
-      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
       if (mode == 0)
         bind<TestType, SerialSync>(b.cl(), serial);
       else
@@ -1350,7 +1352,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
       }
     }
   CHECK(slept_audited > 0);
-  CHECK(most_phases > pm::kJobPhases);
+  CHECK(most_phases > bdsm::kJobPhases);
 }
 
 // Claim: the job path gives the serial step's bits where the cap on a sample's host solves decides: at the
@@ -1381,7 +1383,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits where the cap on h
       a.build(8, seed);
       b.build(8, seed, kChordRanges[mode], mode > 0);
       REQUIRE(a.cl().substep_groups() == 6);
-      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
       if (mode == 0)
         bind<TestType, SerialSync>(b.cl(), serial);
       else
@@ -1443,7 +1445,7 @@ TEMPLATE_TEST_CASE(
       a.build(8, wild);
       b.build(8, wild, kChordRanges[mode]);
       a.schedule = b.schedule = schedule;
-      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
       if (mode == 0)
         bind<TestType, SerialSync>(b.cl(), serial);
       else
@@ -1458,7 +1460,7 @@ TEMPLATE_TEST_CASE(
                                 << cov.most_phases);
       if (wild != 0) {
         CHECK(a.spared > 0);
-        CHECK(a.max_solves == pm::SubstepGroup<TestType>::kMaxPasses + 2);
+        CHECK(a.max_solves == bdsm::SubstepGroup<TestType>::kMaxPasses + 2);
       }
       late += a.late;
       late_pairs += a.late_pairs;
@@ -1468,7 +1470,7 @@ TEMPLATE_TEST_CASE(
   CHECK(late > 0);
   if constexpr (kFloat) {
     CHECK(late_pairs > 0);
-    CHECK(most_phases == pm::kJobPhasesPerSample - 2);  // R1c and R4s need a host-rate string
+    CHECK(most_phases == bdsm::kJobPhasesPerSample - 2);  // R1c and R4s need a host-rate string
   }
 }
 
@@ -1479,25 +1481,25 @@ TEMPLATE_TEST_CASE(
 // PlanScene, on the chord, without misses and with each kind of them (ChordTwin's Misses), and on the eight
 // keys (CapTwin), the chords' board split 4 x 5 and their host-rate strings units at even P, at P = 2 ..
 // max_twin_p() (8, or 4 under
-// ThreadSanitizer unless PM_P3_MAX_P says more; never above the cores) with a random cap per job; and every
+// ThreadSanitizer unless BDSM_P3_MAX_P says more; never above the cores) with a random cap per job; and every
 // phase of the plan opened (check_phases_opened: G0's, G6's and the runs' among them), the workers ran units
 // of every kind (check_workers_share), and, where they are made to miss, the host's solve failed in a sample
 // its groups' passes solved again and the groups' failed. No race (ThreadSanitizer, in the tsan label), no
 // hang (the watchdog). Method: lockstep() as above, 1,200 samples per scene and P, float and double.
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool's threads",
                    "[cluster][job][tsan]", float, double) {
-  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
-  const int max_p = max_twin_p();  // 4 under TSan, PM_P3_MAX_P = 8 under ci_local.sh tsan
+  using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
+  const int max_p = max_twin_p();  // 4 under TSan, BDSM_P3_MAX_P = 8 under ci_local.sh tsan
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   PhaseUnits by_workers{};
   for (int P = 2; P <= max_p; ++P) {
     INFO("P " << P);
     typename Pool::Options o;
     o.workers = P - 1;
-    o.controls = pmtest::pool::all_controls(500U + static_cast<std::uint64_t>(P));
+    o.controls = bdsmtest::pool::all_controls(500U + static_cast<std::uint64_t>(P));
     Pool pool(o);  // before the twins: the clusters quiesce it as they go
-    pmtest::Watchdog wd("the job path with threads", [&pool](std::FILE* f) { pool.dump(f); });
-    std::optional<pm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
+    bdsmtest::Watchdog wd("the job path with threads", [&pool](std::FILE* f) { pool.dump(f); });
+    std::optional<bdsm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
     if (P % 2 == 1) ftz.emplace();
     {
       PlanTwin<TestType> a;
@@ -1506,7 +1508,8 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool
       b.build(8, true);
       pool_lockstep<TestType>(a, b, pool, 1200, 300U + static_cast<unsigned>(P), 0.08, [&wd] { wd.tick(); });
     }
-    const pm::BoardRanges ranges = P % 2 == 0 ? pm::BoardRanges{4, 5} : pm::BoardRanges{};  // split at even P
+    const bdsm::BoardRanges ranges =
+        P % 2 == 0 ? bdsm::BoardRanges{4, 5} : bdsm::BoardRanges{};  // split at even P
     for (const Misses misses : {Misses::none, Misses::host, Misses::all}) {
       ChordTwin<TestType> a;
       ChordTwin<TestType> b;
@@ -1563,7 +1566,7 @@ TEMPLATE_TEST_CASE(
       b.build(8, dashpots, m, q);
       REQUIRE(b.cl().job_plan().mode_ranges() == std::min(m, 12));
       REQUIRE(b.cl().job_plan().port_ranges() == std::min(q, 6));
-      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
       if (mode == 0)
         bind<TestType, SerialSync>(b.cl(), serial);
       else
@@ -1604,11 +1607,11 @@ TEMPLATE_TEST_CASE(
         PlanTwin<TestType> b;
         a.build(8, dashpots);
         b.build(8, dashpots, mode == 1 ? 4 : 1, mode == 1 ? 3 : 1, forms_of(f));
-        const pm::ClusterPlan& p = b.cl().job_plan();
+        const bdsm::ClusterPlan& p = b.cl().job_plan();
         CHECK(p.string_units() == (f == Forms::kUnits ? 7 : f == Forms::kSplits ? 4 : 0));
         CHECK((p.string_port_ranges() > 0) == (f != Forms::kUnits));
-        CHECK(p.table_units(pm::JobTable::folds) == (f == Forms::kUnits ? 3 : f == Forms::kSplits ? 5 : 8));
-        pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+        CHECK(p.table_units(bdsm::JobTable::folds) == (f == Forms::kUnits ? 3 : f == Forms::kSplits ? 5 : 8));
+        bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
         if (mode == 0)
           bind<TestType, SerialSync>(b.cl(), serial);
         else
@@ -1651,7 +1654,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits for every port cou
         const bool runs = (run / 2) % 2 == 0;  // on, off, off, on: each set of forms once with, once not
         INFO("bank ports " << interior + 1 << ", forms " << f << ", 8 participants " << workers << ", runs "
                            << runs);
-        std::optional<pm::DenormalGuard> ftz;
+        std::optional<bdsm::DenormalGuard> ftz;
         if (run % 3 == 0) ftz.emplace();
         SerialExecutor serial;
         LoneExecutor lone(8);
@@ -1659,7 +1662,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits for every port cou
         KernelsTwin<TestType> b;
         a.build(8, {}, interior, runs);
         b.build(8, sets[f], interior, runs);
-        const pm::ClusterPlan& p = b.cl().job_plan();
+        const bdsm::ClusterPlan& p = b.cl().job_plan();
         // Units: the three on rows (a string on no row is its own row unit). Split: all five, 9 x 9 clamped
         // to blocks of 8 slots with one or two ports and 4 with three or four, and to the ports; with more
         // the cuts fall anywhere. The row form: neither.
@@ -1670,7 +1673,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits for every port cou
           bind<TestType, SpinWait>(b.cl(), lone);
         else
           bind<TestType, SerialSync>(b.cl(), serial);
-        pm::rt::Executor& ex = workers ? static_cast<pm::rt::Executor&>(lone) : serial;
+        bdsm::rt::Executor& ex = workers ? static_cast<bdsm::rt::Executor&>(lone) : serial;
         const Covered cov = lockstep<TestType>(a, b, ex, ex.max_participants(), 400, 1900U + run, 0.2, [] {});
         CHECK(cov.jobs > 10);
         CHECK(cov.audited > 0);
@@ -1692,10 +1695,10 @@ TEMPLATE_TEST_CASE("a string whose bank holds a one-port element is not split, a
   KernelsTwin<TestType> b;
   a.build(8, {}, 1, true, true);
   b.build(8, forms, 1, true, true);
-  const pm::ClusterPlan& p = b.cl().job_plan();
-  for (const int s : {0, 1, 4}) CHECK(p.string(s).role == pm::StringRole::split);
-  CHECK(p.string(2).role == pm::StringRole::unit);
-  CHECK(p.string(3).role == pm::StringRole::row);
+  const bdsm::ClusterPlan& p = b.cl().job_plan();
+  for (const int s : {0, 1, 4}) CHECK(p.string(s).role == bdsm::StringRole::split);
+  CHECK(p.string(2).role == bdsm::StringRole::unit);
+  CHECK(p.string(3).role == bdsm::StringRole::row);
   bind<TestType, SpinWait>(b.cl(), lone);
   const Covered cov = lockstep<TestType>(a, b, lone, 8, 400, 1990U, 0.2, [] {});
   CHECK(cov.jobs > 10);
@@ -1722,12 +1725,12 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits where a tick renum
     BoardTwin<TestType> b;
     a.build(8, {}, 1, true);
     b.build(8, {{1, true, 1, 1}, {2, false, 2, 2}}, 1, true);
-    const pm::ClusterPlan& p = b.cl().job_plan();
-    REQUIRE(p.string(0).role == pm::StringRole::row);
-    REQUIRE(p.string(1).role == pm::StringRole::unit);
-    REQUIRE(p.string(2).role == pm::StringRole::split);
-    REQUIRE(p.string(3).role == pm::StringRole::row);
-    pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+    const bdsm::ClusterPlan& p = b.cl().job_plan();
+    REQUIRE(p.string(0).role == bdsm::StringRole::row);
+    REQUIRE(p.string(1).role == bdsm::StringRole::unit);
+    REQUIRE(p.string(2).role == bdsm::StringRole::split);
+    REQUIRE(p.string(3).role == bdsm::StringRole::row);
+    bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
     if (mode == 0)
       bind<TestType, SerialSync>(b.cl(), serial);
     else
@@ -1760,7 +1763,7 @@ TEMPLATE_TEST_CASE("a known effort left on a port its string no longer has is dr
       BoardTwin<TestType> b;
       a.build(8, {}, interior + 1, false);
       b.build(8, {{1, true, 1, 1}, {2, false, 2, 2}, {3, false, 3, interior + 1}}, interior + 1, false);
-      pm::rt::Executor& ex = workers ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bdsm::rt::Executor& ex = workers ? static_cast<bdsm::rt::Executor&>(lone) : serial;
       bind<TestType, SpinWait>(b.cl(), ex);
       const unsigned seed = 1800U + 2U * static_cast<unsigned>(interior) + (workers ? 1U : 0U);
       (void)lockstep<TestType>(a, b, ex, ex.max_participants(), 70, seed, 0.2, [] {});
@@ -1771,8 +1774,8 @@ TEMPLATE_TEST_CASE("a known effort left on a port its string no longer has is dr
         }
         x->reshape(interior);
       }
-      REQUIRE(b.cl().job_plan().string(2).role == pm::StringRole::split);
-      REQUIRE(b.cl().job_plan().string(3).role == pm::StringRole::split);
+      REQUIRE(b.cl().job_plan().string(2).role == bdsm::StringRole::split);
+      REQUIRE(b.cl().job_plan().string(3).role == bdsm::StringRole::split);
       const Covered cov = lockstep<TestType>(a, b, ex, ex.max_participants(), 96, seed + 100U, 0.2, [] {});
       CHECK(cov.jobs >= 3);
     }
@@ -1805,12 +1808,12 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with two boards sp
       PairTwin<TestType> b;
       a.build(8);
       b.build(8, sa, sb, sbar);
-      using Pair = pmtest::plan::BoardPair<TestType>;
-      const pm::ClusterPlan& p = b.cl().job_plan();
+      using Pair = bdsmtest::plan::BoardPair<TestType>;
+      const bdsm::ClusterPlan& p = b.cl().job_plan();
       const bool whole = sa.first == 1 && sa.second == 1;
-      REQUIRE(p.bank(Pair::kA).role == (whole ? pm::BankRole::whole : pm::BankRole::split));
-      REQUIRE(p.bank(Pair::kBar).role == pm::BankRole::whole);
-      REQUIRE(p.bank(Pair::kB).role == pm::BankRole::split);
+      REQUIRE(p.bank(Pair::kA).role == (whole ? bdsm::BankRole::whole : bdsm::BankRole::split));
+      REQUIRE(p.bank(Pair::kBar).role == bdsm::BankRole::whole);
+      REQUIRE(p.bank(Pair::kB).role == bdsm::BankRole::split);
       const int modes_a = whole ? 0 : std::min(sa.first, 9);
       const int ports_a = whole ? 0 : sa.second;
       REQUIRE(p.mode_ranges() == modes_a + sb.first);
@@ -1819,7 +1822,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with two boards sp
         REQUIRE(p.mode_range(r).part == (r < modes_a ? Pair::kA : Pair::kB));
       for (int r = 0; r < p.port_ranges(); ++r)
         REQUIRE(p.port_range(r).part == (r < ports_a ? Pair::kA : Pair::kB));
-      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      bdsm::rt::Executor& ex = mode == 2 ? static_cast<bdsm::rt::Executor&>(lone) : serial;
       if (mode == 0)
         bind<TestType, SerialSync>(b.cl(), serial);
       else
@@ -1858,12 +1861,12 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with wide boards",
       PairTwin<TestType> b;
       a.build(8, {1, 1}, {1, 1}, {1, 1}, r.ports);
       b.build(8, r.a, r.b, {1, 1}, r.ports);
-      using Pair = pmtest::plan::BoardPair<TestType>;
+      using Pair = bdsmtest::plan::BoardPair<TestType>;
       REQUIRE(b.cl().job_plan().bank(Pair::kA).role ==
-              (r.a == Split{1, 1} ? pm::BankRole::whole : pm::BankRole::split));
+              (r.a == Split{1, 1} ? bdsm::BankRole::whole : bdsm::BankRole::split));
       REQUIRE(b.cl().job_plan().bank(Pair::kB).role ==
-              (r.b == Split{1, 1} ? pm::BankRole::whole : pm::BankRole::split));
-      pm::rt::Executor& ex = workers ? static_cast<pm::rt::Executor&>(lone) : serial;
+              (r.b == Split{1, 1} ? bdsm::BankRole::whole : bdsm::BankRole::split));
+      bdsm::rt::Executor& ex = workers ? static_cast<bdsm::rt::Executor&>(lone) : serial;
       bind<TestType, SpinWait>(b.cl(), ex);
       const Covered cov =
           lockstep<TestType>(a, b, ex, ex.max_participants(), 1000, 2300U + run++, 0.4, [] {});
@@ -1886,8 +1889,8 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with wide boards",
 // watchdog). Method: lockstep(), 1,200 samples per split and P, float and double.
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with its parts split, threads",
                    "[cluster][job][tsan]", float, double) {
-  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
-  const int max_p = max_twin_p();  // 4 under TSan, PM_P3_MAX_P = 8 under ci_local.sh tsan
+  using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
+  const int max_p = max_twin_p();  // 4 under TSan, BDSM_P3_MAX_P = 8 under ci_local.sh tsan
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   PhaseUnits by_workers{};
   const std::pair<int, int> splits[] = {{3, 2}, {12, 6}};
@@ -1895,10 +1898,10 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with 
     INFO("P " << P);
     typename Pool::Options o;
     o.workers = P - 1;
-    o.controls = pmtest::pool::all_controls(800U + static_cast<std::uint64_t>(P));
+    o.controls = bdsmtest::pool::all_controls(800U + static_cast<std::uint64_t>(P));
     Pool pool(o);  // before the twins: the clusters quiesce it as they go
-    pmtest::Watchdog wd("the split parts' job path with threads", [&pool](std::FILE* f) { pool.dump(f); });
-    std::optional<pm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
+    bdsmtest::Watchdog wd("the split parts' job path with threads", [&pool](std::FILE* f) { pool.dump(f); });
+    std::optional<bdsm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
     if (P % 2 == 1) ftz.emplace();
     for (const auto& [m, q] : splits) {
       INFO("split " << m << " x " << q);
@@ -1950,7 +1953,7 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with 
 // of bound 0, on a KeyChord's (its groups, its fast cluster), and on one whose group was only added.
 TEMPLATE_TEST_CASE("the input log refuses as documented, staging nothing", "[cluster][job][inputs]", float,
                    double) {
-  using Cl = pm::Cluster<TestType>;
+  using Cl = bdsm::Cluster<TestType>;
   // The executor before the scene: the scene's cluster quiesces it as it goes (the asan build caught
   // the reverse order: the cluster's destructor read the executor gone before it).
   SerialExecutor serial;
@@ -1959,78 +1962,78 @@ TEMPLATE_TEST_CASE("the input log refuses as documented, staging nothing", "[clu
   Cl& c = sc.cl();
   CHECK(c.input_log_capacity() > 0);
   CHECK(c.staged_inputs() == 0);
-  CHECK(c.stage_bank_effort(-1, 0, 0, 1.0) == pm::Status::invalid_argument);
-  CHECK(c.stage_bank_effort(32, 0, 0, 1.0) == pm::Status::invalid_argument);
-  CHECK(c.stage_bank_effort(256 + 3, 0, 0, 1.0) == pm::Status::invalid_argument);  // no wrap into 3
-  CHECK(c.stage_bank_effort(0, -1, 0, 1.0) == pm::Status::invalid_argument);
-  CHECK(c.stage_bank_effort(0, 4, 0, 1.0) == pm::Status::invalid_argument);     // 4 banks
-  CHECK(c.stage_bank_effort(0, 0, 6, 1.0) == pm::Status::invalid_argument);     // the board's 6 ports
-  CHECK(c.stage_bank_effort(0, 1, 2, 1.0) == pm::Status::invalid_argument);     // the bar's 2
-  CHECK(c.stage_string_effort(0, 13, 0, 1.0) == pm::Status::invalid_argument);  // 13 strings
-  CHECK(c.stage_string_effort(0, 0, 1, 1.0) == pm::Status::invalid_argument);   // one interior port
-  CHECK(c.stage_string_effort(0, -1, 0, 1.0) == pm::Status::invalid_argument);
-  CHECK(c.stage_fast_bank_effort(0, 0, 0, 0, 1.0) == pm::Status::invalid_argument);  // no group
-  CHECK(c.stage_fast_string_effort(-1, 0, 0, 0, 1.0) == pm::Status::invalid_argument);
+  CHECK(c.stage_bank_effort(-1, 0, 0, 1.0) == bdsm::Status::invalid_argument);
+  CHECK(c.stage_bank_effort(32, 0, 0, 1.0) == bdsm::Status::invalid_argument);
+  CHECK(c.stage_bank_effort(256 + 3, 0, 0, 1.0) == bdsm::Status::invalid_argument);  // no wrap into 3
+  CHECK(c.stage_bank_effort(0, -1, 0, 1.0) == bdsm::Status::invalid_argument);
+  CHECK(c.stage_bank_effort(0, 4, 0, 1.0) == bdsm::Status::invalid_argument);     // 4 banks
+  CHECK(c.stage_bank_effort(0, 0, 6, 1.0) == bdsm::Status::invalid_argument);     // the board's 6 ports
+  CHECK(c.stage_bank_effort(0, 1, 2, 1.0) == bdsm::Status::invalid_argument);     // the bar's 2
+  CHECK(c.stage_string_effort(0, 13, 0, 1.0) == bdsm::Status::invalid_argument);  // 13 strings
+  CHECK(c.stage_string_effort(0, 0, 1, 1.0) == bdsm::Status::invalid_argument);   // one interior port
+  CHECK(c.stage_string_effort(0, -1, 0, 1.0) == bdsm::Status::invalid_argument);
+  CHECK(c.stage_fast_bank_effort(0, 0, 0, 0, 1.0) == bdsm::Status::invalid_argument);  // no group
+  CHECK(c.stage_fast_string_effort(-1, 0, 0, 0, 1.0) == bdsm::Status::invalid_argument);
   CHECK(c.staged_inputs() == 0);
   // In sample order: a later sample, the same again, then an earlier one refused.
-  REQUIRE(c.stage_bank_effort(5, 0, 1, 0.1) == pm::Status::ok);
-  REQUIRE(c.stage_string_effort(5, 2, 0, 0.2) == pm::Status::ok);
-  CHECK(c.stage_bank_effort(4, 0, 1, 0.1) == pm::Status::invalid_argument);
+  REQUIRE(c.stage_bank_effort(5, 0, 1, 0.1) == bdsm::Status::ok);
+  REQUIRE(c.stage_string_effort(5, 2, 0, 0.2) == bdsm::Status::ok);
+  CHECK(c.stage_bank_effort(4, 0, 1, 0.1) == bdsm::Status::invalid_argument);
   CHECK(c.staged_inputs() == 2);
   // A job too short for the inputs: refused, nothing run, the log kept.
-  REQUIRE(c.template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  REQUIRE(c.template bind_executor<SerialSync>(serial) == bdsm::Status::ok);
   const std::int64_t t0 = c.sample_time();
   const int n = left_in_tick(c);
   if (n > 5) {
-    REQUIRE(serial.begin_block(1, 1) == pm::Status::ok);
-    CHECK(c.template run_job<false>(5, 1) == pm::Status::invalid_argument);
+    REQUIRE(serial.begin_block(1, 1) == bdsm::Status::ok);
+    CHECK(c.template run_job<false>(5, 1) == bdsm::Status::invalid_argument);
     CHECK(c.sample_time() == t0);
     CHECK(c.staged_inputs() == 2);
-    CHECK(c.template run_job<false>(6, 1) == pm::Status::ok);
+    CHECK(c.template run_job<false>(6, 1) == bdsm::Status::ok);
     serial.end_block();
     CHECK(c.staged_inputs() == 0);
   }
   // drop_staged_inputs empties the log.
-  REQUIRE(c.stage_bank_effort(0, 0, 0, 0.1) == pm::Status::ok);
-  CHECK(c.drop_staged_inputs() == pm::Status::ok);
+  REQUIRE(c.stage_bank_effort(0, 0, 0, 0.1) == bdsm::Status::ok);
+  CHECK(c.drop_staged_inputs() == bdsm::Status::ok);
   CHECK(c.staged_inputs() == 0);
   // A full log: Capacity::input_log entries, then out_of_memory, nothing staged.
   {
-    pmtest::OwnedBank<TestType> bank(4, 2, 48000.0);
-    pmtest::plan::fill_bank(bank.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
+    bdsmtest::OwnedBank<TestType> bank(4, 2, 48000.0);
+    bdsmtest::plan::fill_bank(bank.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
     typename Cl::Capacity cap{
         .banks = 1, .strings = 0, .ports = 0, .junctions = 0, .contacts = 0, .terms = 0, .host_ports = 0};
     cap.input_log = 6;
-    pmtest::OwnedCluster<TestType> oc(cap, 48000.0);
+    bdsmtest::OwnedCluster<TestType> oc(cap, 48000.0);
     REQUIRE(oc.cluster.add_bank(&bank.bank) == 0);
-    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    REQUIRE(oc.cluster.prepare() == bdsm::Status::ok);
     CHECK(oc.cluster.input_log_capacity() == 6);
-    for (int i = 0; i < 6; ++i) REQUIRE(oc.cluster.stage_bank_effort(i, 0, i % 2, 0.01) == pm::Status::ok);
-    CHECK(oc.cluster.stage_bank_effort(6, 0, 0, 0.01) == pm::Status::out_of_memory);
+    for (int i = 0; i < 6; ++i) REQUIRE(oc.cluster.stage_bank_effort(i, 0, i % 2, 0.01) == bdsm::Status::ok);
+    CHECK(oc.cluster.stage_bank_effort(6, 0, 0, 0.01) == bdsm::Status::out_of_memory);
     CHECK(oc.cluster.staged_inputs() == 6);
     // A participant bound of 0 carves no log.
     typename Cl::Capacity none = cap;
     none.max_participants = 0;
-    pmtest::OwnedCluster<TestType> z(none, 48000.0);
+    bdsmtest::OwnedCluster<TestType> z(none, 48000.0);
     REQUIRE(z.cluster.add_bank(&bank.bank) == 0);
     CHECK(z.cluster.input_log_capacity() == 0);
-    CHECK(z.cluster.stage_bank_effort(0, 0, 0, 0.01) == pm::Status::out_of_memory);
+    CHECK(z.cluster.stage_bank_effort(0, 0, 0, 0.01) == bdsm::Status::out_of_memory);
     CHECK(z.cluster.staged_inputs() == 0);
   }
   // A KeyChord: its groups' fast clusters through the host; the fast cluster itself refuses.
   ChordTwin<TestType> ch;
   ch.build(2);
   Cl& host = ch.cl();
-  CHECK(host.stage_fast_bank_effort(0, 0, 0, 0, 0.1) == pm::Status::ok);
-  CHECK(host.stage_fast_bank_effort(1, 0, 0, 0, 0.1) == pm::Status::ok);
-  CHECK(host.stage_fast_bank_effort(2, 0, 0, 0, 0.1) == pm::Status::invalid_argument);  // two groups
-  CHECK(host.stage_fast_bank_effort(0, 0, 1, 0, 0.1) == pm::Status::invalid_argument);  // one fast bank
-  CHECK(host.stage_fast_bank_effort(0, 0, 0, 1, 0.1) == pm::Status::invalid_argument);  // one port
-  CHECK(host.stage_fast_string_effort(0, 0, 3, 1, 0.1) == pm::Status::ok);              // 4 strings, 2 ports
-  CHECK(host.stage_fast_string_effort(0, 0, 4, 0, 0.1) == pm::Status::invalid_argument);
-  CHECK(host.stage_fast_string_effort(0, 0, 0, 2, 0.1) == pm::Status::invalid_argument);
+  CHECK(host.stage_fast_bank_effort(0, 0, 0, 0, 0.1) == bdsm::Status::ok);
+  CHECK(host.stage_fast_bank_effort(1, 0, 0, 0, 0.1) == bdsm::Status::ok);
+  CHECK(host.stage_fast_bank_effort(2, 0, 0, 0, 0.1) == bdsm::Status::invalid_argument);  // two groups
+  CHECK(host.stage_fast_bank_effort(0, 0, 1, 0, 0.1) == bdsm::Status::invalid_argument);  // one fast bank
+  CHECK(host.stage_fast_bank_effort(0, 0, 0, 1, 0.1) == bdsm::Status::invalid_argument);  // one port
+  CHECK(host.stage_fast_string_effort(0, 0, 3, 1, 0.1) == bdsm::Status::ok);  // 4 strings, 2 ports
+  CHECK(host.stage_fast_string_effort(0, 0, 4, 0, 0.1) == bdsm::Status::invalid_argument);
+  CHECK(host.stage_fast_string_effort(0, 0, 0, 2, 0.1) == bdsm::Status::invalid_argument);
   CHECK(host.staged_inputs() == 3);
-  CHECK(ch.fast(0).stage_bank_effort(0, 0, 0, 0.1) == pm::Status::invalid_argument);  // a held fast cluster
+  CHECK(ch.fast(0).stage_bank_effort(0, 0, 0, 0.1) == bdsm::Status::invalid_argument);  // a held fast cluster
   CHECK(ch.fast(0).staged_inputs() == 0);
   // A group added but not held yet (its host never prepared): its fast rows refuse as not held, whatever the
   // indices, the ones the fast cluster has and the ones it has not.
@@ -2040,17 +2043,17 @@ TEMPLATE_TEST_CASE("the input log refuses as documented, staging nothing", "[clu
     typename Cl::Capacity hc = fc;
     hc.banks = 0;
     hc.substep_groups = 1;
-    pmtest::OwnedBank<TestType> hammer(1, 1, 96000.0);
-    pmtest::OwnedCluster<TestType> fast(fc, 96000.0);
+    bdsmtest::OwnedBank<TestType> hammer(1, 1, 96000.0);
+    bdsmtest::OwnedCluster<TestType> fast(fc, 96000.0);
     REQUIRE(fast.cluster.add_bank(&hammer.bank) == 0);
-    pm::HeapArena arena(pm::SubstepGroup<TestType>::required_bytes(4, 2));
-    pm::SubstepGroup<TestType> group;
-    REQUIRE(group.init(arena, &fast.cluster, 2, 4) == pm::Status::ok);
-    pmtest::OwnedCluster<TestType> unprepared(hc, 48000.0);
+    bdsm::HeapArena arena(bdsm::SubstepGroup<TestType>::required_bytes(4, 2));
+    bdsm::SubstepGroup<TestType> group;
+    REQUIRE(group.init(arena, &fast.cluster, 2, 4) == bdsm::Status::ok);
+    bdsmtest::OwnedCluster<TestType> unprepared(hc, 48000.0);
     REQUIRE(unprepared.cluster.add_substep_group(&group) == 0);
-    CHECK(unprepared.cluster.stage_fast_bank_effort(0, 0, 0, 0, 0.1) == pm::Status::not_ready);
-    CHECK(unprepared.cluster.stage_fast_bank_effort(0, 0, 7, 0, 0.1) == pm::Status::not_ready);
-    CHECK(unprepared.cluster.stage_fast_string_effort(0, 0, 0, 0, 0.1) == pm::Status::not_ready);
+    CHECK(unprepared.cluster.stage_fast_bank_effort(0, 0, 0, 0, 0.1) == bdsm::Status::not_ready);
+    CHECK(unprepared.cluster.stage_fast_bank_effort(0, 0, 7, 0, 0.1) == bdsm::Status::not_ready);
+    CHECK(unprepared.cluster.stage_fast_string_effort(0, 0, 0, 0, 0.1) == bdsm::Status::not_ready);
     CHECK(unprepared.cluster.staged_inputs() == 0);
   }
 }
@@ -2065,23 +2068,23 @@ struct SmallGroup {
   static constexpr double kFs = 48000.0;
   static constexpr int kK = 2;
   static constexpr int kModes = 6;  ///< each string's modes
-  using Cl = pm::Cluster<T>;
-  pmtest::OwnedBank<T> board{6, 6, kFs}, hammer{1, 1, kK * kFs}, weight{1, 1, kK * kFs};
-  pm::HeapArena string_arena{std::size_t{32} << 10};  ///< the strings, string 1 twice
-  pm::CBString<T> strings[2];
-  pm::StaticArena<16384> second;  ///< the fast cluster's second arena, compared byte by byte
-  pmtest::OwnedCluster<T> fast{capacity(2, 2), kK * kFs};
-  pm::HeapArena group_arena{pm::SubstepGroup<T>::required_bytes(2 * kModes, 2)};
-  pm::SubstepGroup<T> group;
-  pmtest::OwnedCluster<T> host{typename Cl::Capacity{.banks = 2,
-                                                     .strings = 2,
-                                                     .ports = 0,
-                                                     .junctions = 0,
-                                                     .contacts = 0,
-                                                     .terms = 0,
-                                                     .host_ports = 6,
-                                                     .substep_groups = 1},
-                               kFs};
+  using Cl = bdsm::Cluster<T>;
+  bdsmtest::OwnedBank<T> board{6, 6, kFs}, hammer{1, 1, kK * kFs}, weight{1, 1, kK * kFs};
+  bdsm::HeapArena string_arena{std::size_t{32} << 10};  ///< the strings, string 1 twice
+  bdsm::CBString<T> strings[2];
+  bdsm::StaticArena<16384> second;  ///< the fast cluster's second arena, compared byte by byte
+  bdsmtest::OwnedCluster<T> fast{capacity(2, 2), kK * kFs};
+  bdsm::HeapArena group_arena{bdsm::SubstepGroup<T>::required_bytes(2 * kModes, 2)};
+  bdsm::SubstepGroup<T> group;
+  bdsmtest::OwnedCluster<T> host{typename Cl::Capacity{.banks = 2,
+                                                       .strings = 2,
+                                                       .ports = 0,
+                                                       .junctions = 0,
+                                                       .contacts = 0,
+                                                       .terms = 0,
+                                                       .host_ports = 6,
+                                                       .substep_groups = 1},
+                                 kFs};
   double m_bb = 0.0, k_bb = 0.0;  ///< string 0's boundary constants, to mend it
 
   static typename Cl::Capacity capacity(int banks, int strings) {
@@ -2095,10 +2098,10 @@ struct SmallGroup {
   }
   /// The host prepared, the group held.
   void build() {
-    pmtest::plan::fill_bank(board.bank, 80.0, 8.0, 0.3, kFs, 0.11);
-    for (pmtest::OwnedBank<T>* b : {&hammer, &weight}) {
-      pm::ModeCoeffs c;
-      REQUIRE(pm::design_rigid_body(0.006, kK * kFs, c) == pm::Status::ok);
+    bdsmtest::plan::fill_bank(board.bank, 80.0, 8.0, 0.3, kFs, 0.11);
+    for (bdsmtest::OwnedBank<T>* b : {&hammer, &weight}) {
+      bdsm::ModeCoeffs c;
+      REQUIRE(bdsm::design_rigid_body(0.006, kK * kFs, c) == bdsm::Status::ok);
       b->bank.set_mode(0, c);
       b->bank.set_weight(0, 0, 1.0);
       b->bank.prepare();
@@ -2107,20 +2110,20 @@ struct SmallGroup {
     m_bb = strings[0].boundary_mass();
     k_bb = strings[0].boundary_stiffness();
     add_parts(2);
-    REQUIRE(group.init(group_arena, &fast.cluster, kK, 2 * kModes) == pm::Status::ok);
+    REQUIRE(group.init(group_arena, &fast.cluster, kK, 2 * kModes) == bdsm::Status::ok);
     REQUIRE(host.cluster.add_bank(&board.bank) == 0);
     REQUIRE(host.cluster.add_substep_group(&group) == 0);
     for (int i = 0; i < 2; ++i) REQUIRE(host.cluster.add_substep_string(0, i, 0, i) == i);
-    REQUIRE(host.cluster.prepare() == pm::Status::ok);
+    REQUIRE(host.cluster.prepare() == bdsm::Status::ok);
     REQUIRE(fast.cluster.owned_by_host());
   }
   /// String i, initialized (again) with its first `interior` interior ports, of two.
   void make_string(int i, int interior) {
     const double pos[2] = {0.12, 0.4};
-    REQUIRE(strings[i].init(string_arena, kModes, interior, kK * kFs) == pm::Status::ok);
-    REQUIRE(pm::configure_cb_string(strings[i], pmtest::plan::string_at(1500.0, kModes),
-                                    std::span<const double>(pos, static_cast<std::size_t>(interior))) ==
-            pm::Status::ok);
+    REQUIRE(strings[i].init(string_arena, kModes, interior, kK * kFs) == bdsm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(strings[i], bdsmtest::plan::string_at(1500.0, kModes),
+                                      std::span<const double>(pos, static_cast<std::size_t>(interior))) ==
+            bdsm::Status::ok);
   }
   /// The fast cluster's parts: the first `banks` rigid bodies and both strings.
   void add_parts(int banks) {
@@ -2132,7 +2135,7 @@ struct SmallGroup {
   /// prepare() refuses, and the host gives the group back.
   void fail() {
     strings[0].set_boundary(1e-9 * m_bb, k_bb);
-    REQUIRE(host.cluster.prepare() == pm::Status::unstable);
+    REQUIRE(host.cluster.prepare() == bdsm::Status::unstable);
     REQUIRE_FALSE(fast.cluster.owned_by_host());
   }
 };
@@ -2155,50 +2158,50 @@ TEMPLATE_TEST_CASE("a staged effort whose fast row is gone by its sample is drop
   SerialExecutor serial;  // before the scene, whose host quiesces it as it goes
   auto sc = std::make_unique<Scene>();
   sc->build();
-  pm::Cluster<TestType>& host = sc->host.cluster;
-  pm::Cluster<TestType>& fast = sc->fast.cluster;
-  REQUIRE(host.template bind_executor<SerialSync>(serial) == pm::Status::ok);
-  REQUIRE(host.stage_fast_bank_effort(0, 0, 1, 0, 0.1) == pm::Status::ok);
+  bdsm::Cluster<TestType>& host = sc->host.cluster;
+  bdsm::Cluster<TestType>& fast = sc->fast.cluster;
+  REQUIRE(host.template bind_executor<SerialSync>(serial) == bdsm::Status::ok);
+  REQUIRE(host.stage_fast_bank_effort(0, 0, 1, 0, 0.1) == bdsm::Status::ok);
   SECTION("the group given back") {
-    REQUIRE(host.stage_fast_bank_effort(0, 1, 0, 0, 0.3) == pm::Status::ok);
-    REQUIRE(host.stage_fast_string_effort(0, 1, 1, 0, 0.2) == pm::Status::ok);
+    REQUIRE(host.stage_fast_bank_effort(0, 1, 0, 0, 0.3) == bdsm::Status::ok);
+    REQUIRE(host.stage_fast_string_effort(0, 1, 1, 0, 0.2) == bdsm::Status::ok);
     sc->fail();
-    REQUIRE(fast.init(sc->second, Scene::capacity(1, 1), Scene::kK * Scene::kFs) == pm::Status::ok);
+    REQUIRE(fast.init(sc->second, Scene::capacity(1, 1), Scene::kK * Scene::kFs) == bdsm::Status::ok);
     REQUIRE(fast.add_bank(&sc->hammer.bank) == 0);  // the first body's row is there: no less its client's
   }
   // Another host, on a board of its own, for the section that has it take the group.
-  pmtest::OwnedBank<TestType> board2(6, 6, Scene::kFs);
-  pmtest::plan::fill_bank(board2.bank, 80.0, 8.0, 0.3, Scene::kFs, 0.11);
-  pmtest::OwnedCluster<TestType> other({.banks = 1,
-                                        .strings = 2,
-                                        .ports = 0,
-                                        .junctions = 0,
-                                        .contacts = 0,
-                                        .terms = 0,
-                                        .host_ports = 6,
-                                        .substep_groups = 1},
-                                       Scene::kFs);
+  bdsmtest::OwnedBank<TestType> board2(6, 6, Scene::kFs);
+  bdsmtest::plan::fill_bank(board2.bank, 80.0, 8.0, 0.3, Scene::kFs, 0.11);
+  bdsmtest::OwnedCluster<TestType> other({.banks = 1,
+                                          .strings = 2,
+                                          .ports = 0,
+                                          .junctions = 0,
+                                          .contacts = 0,
+                                          .terms = 0,
+                                          .host_ports = 6,
+                                          .substep_groups = 1},
+                                         Scene::kFs);
   SECTION("the group taken by another host") {
-    REQUIRE(host.stage_fast_bank_effort(0, 1, 0, 0, 0.3) == pm::Status::ok);
-    REQUIRE(host.stage_fast_string_effort(0, 1, 1, 0, 0.2) == pm::Status::ok);
+    REQUIRE(host.stage_fast_bank_effort(0, 1, 0, 0, 0.3) == bdsm::Status::ok);
+    REQUIRE(host.stage_fast_string_effort(0, 1, 1, 0, 0.2) == bdsm::Status::ok);
     sc->fail();
     sc->strings[0].set_boundary(sc->m_bb, sc->k_bb);
-    REQUIRE(fast.init(sc->second, Scene::capacity(2, 2), Scene::kK * Scene::kFs) == pm::Status::ok);
+    REQUIRE(fast.init(sc->second, Scene::capacity(2, 2), Scene::kK * Scene::kFs) == bdsm::Status::ok);
     sc->add_parts(2);
     REQUIRE(other.cluster.add_bank(&board2.bank) == 0);
     REQUIRE(other.cluster.add_substep_group(&sc->group) == 0);
     for (int i = 0; i < 2; ++i) REQUIRE(other.cluster.add_substep_string(0, i, 0, i) == i);
-    REQUIRE(other.cluster.prepare() == pm::Status::ok);
+    REQUIRE(other.cluster.prepare() == bdsm::Status::ok);
     REQUIRE(sc->group.holder() == &other.cluster);
   }
   SECTION("the group held again, its fast cluster smaller") {
-    REQUIRE(host.stage_fast_string_effort(0, 1, 1, 1, 0.2) == pm::Status::ok);
+    REQUIRE(host.stage_fast_string_effort(0, 1, 1, 1, 0.2) == bdsm::Status::ok);
     sc->fail();
     sc->strings[0].set_boundary(sc->m_bb, sc->k_bb);
     sc->make_string(1, 1);
-    REQUIRE(fast.init(sc->second, Scene::capacity(1, 2), Scene::kK * Scene::kFs) == pm::Status::ok);
+    REQUIRE(fast.init(sc->second, Scene::capacity(1, 2), Scene::kK * Scene::kFs) == bdsm::Status::ok);
     sc->add_parts(1);
-    REQUIRE(host.prepare() == pm::Status::ok);
+    REQUIRE(host.prepare() == bdsm::Status::ok);
     REQUIRE(fast.owned_by_host());
     REQUIRE(host.add_bank(&sc->weight.bank) == 1);  // unprepared, the group still held
     REQUIRE_FALSE(host.prepared());
@@ -2207,8 +2210,8 @@ TEMPLATE_TEST_CASE("a staged effort whose fast row is gone by its sample is drop
   std::vector<unsigned char> before(sizeof sc->second);
   std::memcpy(before.data(), &sc->second, sizeof sc->second);
   const std::int64_t t0 = host.sample_time();
-  REQUIRE(serial.begin_block(1, 1) == pm::Status::ok);
-  CHECK(host.template run_job<false>(4, 1) == pm::Status::ok);
+  REQUIRE(serial.begin_block(1, 1) == bdsm::Status::ok);
+  CHECK(host.template run_job<false>(4, 1) == bdsm::Status::ok);
   serial.end_block();
   CHECK(host.sample_time() == t0 + 4);
   CHECK(host.staged_inputs() == 0);
@@ -2226,44 +2229,44 @@ TEMPLATE_TEST_CASE("a staged effort whose host row is gone by its sample is drop
                    "[cluster][job][inputs]", float, double) {
   constexpr double kFs = 48000.0;
   constexpr int kModes = 6;
-  SerialExecutor serial;                       // before the host, which quiesces it as it goes
-  pm::HeapArena parts(std::size_t{64} << 10);  // both parts, twice
-  pm::ModalBank<TestType> board;
-  pm::CBString<TestType> string;
+  SerialExecutor serial;                         // before the host, which quiesces it as it goes
+  bdsm::HeapArena parts(std::size_t{64} << 10);  // both parts, twice
+  bdsm::ModalBank<TestType> board;
+  bdsm::CBString<TestType> string;
   const auto make = [&](int ports, int interior) {
-    REQUIRE(board.init(parts, kModes, ports, kFs) == pm::Status::ok);
-    pmtest::plan::fill_bank(board, 80.0, 8.0, 0.3, kFs, 0.11);
+    REQUIRE(board.init(parts, kModes, ports, kFs) == bdsm::Status::ok);
+    bdsmtest::plan::fill_bank(board, 80.0, 8.0, 0.3, kFs, 0.11);
     const double pos[2] = {0.12, 0.4};
-    REQUIRE(string.init(parts, kModes, interior, kFs) == pm::Status::ok);
-    REQUIRE(pm::configure_cb_string(string, pmtest::plan::string_at(1500.0, kModes),
-                                    std::span<const double>(pos, static_cast<std::size_t>(interior))) ==
-            pm::Status::ok);
+    REQUIRE(string.init(parts, kModes, interior, kFs) == bdsm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(string, bdsmtest::plan::string_at(1500.0, kModes),
+                                      std::span<const double>(pos, static_cast<std::size_t>(interior))) ==
+            bdsm::Status::ok);
   };
   make(3, 2);
-  pmtest::OwnedBank<TestType> spare{1, 1, kFs};
-  pmtest::plan::fill_bank(spare.bank, 80.0, 8.0, 0.3, kFs, 0.11);
-  pmtest::OwnedCluster<TestType> owned(
+  bdsmtest::OwnedBank<TestType> spare{1, 1, kFs};
+  bdsmtest::plan::fill_bank(spare.bank, 80.0, 8.0, 0.3, kFs, 0.11);
+  bdsmtest::OwnedCluster<TestType> owned(
       {.banks = 2, .strings = 1, .ports = 0, .junctions = 0, .contacts = 0, .terms = 0, .host_ports = 1},
       kFs);
-  pm::Cluster<TestType>& host = owned.cluster;
+  bdsm::Cluster<TestType>& host = owned.cluster;
   REQUIRE(host.add_bank(&board) == 0);
   REQUIRE(host.add_string(&string, 0, 0, 1.0) == 0);
-  REQUIRE(host.prepare() == pm::Status::ok);
-  REQUIRE(host.template bind_executor<SerialSync>(serial) == pm::Status::ok);
-  REQUIRE(host.stage_bank_effort(1, 0, 2, 0.7) == pm::Status::ok);
-  REQUIRE(host.stage_string_effort(1, 0, 1, 0.2) == pm::Status::ok);
-  REQUIRE(host.stage_bank_effort(1, 0, 1, 0.4) == pm::Status::ok);
+  REQUIRE(host.prepare() == bdsm::Status::ok);
+  REQUIRE(host.template bind_executor<SerialSync>(serial) == bdsm::Status::ok);
+  REQUIRE(host.stage_bank_effort(1, 0, 2, 0.7) == bdsm::Status::ok);
+  REQUIRE(host.stage_string_effort(1, 0, 1, 0.2) == bdsm::Status::ok);
+  REQUIRE(host.stage_bank_effort(1, 0, 1, 0.4) == bdsm::Status::ok);
   make(2, 1);
   REQUIRE(host.add_bank(&spare.bank) == 1);
   REQUIRE_FALSE(host.prepared());
-  REQUIRE(serial.begin_block(1, 1) == pm::Status::ok);
-  CHECK(host.template run_job<false>(4, 1) == pm::Status::ok);
+  REQUIRE(serial.begin_block(1, 1) == bdsm::Status::ok);
+  CHECK(host.template run_job<false>(4, 1) == bdsm::Status::ok);
   serial.end_block();
   CHECK(host.staged_inputs() == 0);
   CHECK(std::bit_cast<std::uint64_t>(ClusterTestAccess::bank_ext(host, 0, 2)) == 0);
   CHECK(std::bit_cast<std::uint64_t>(ClusterTestAccess::str_ext(host, 0, 1)) == 0);
   CHECK(ClusterTestAccess::bank_ext(host, 0, 1) == 0.4);
-  REQUIRE(host.prepare() == pm::Status::ok);
+  REQUIRE(host.prepare() == bdsm::Status::ok);
   CHECK(host.energy() == 0.0);
   host.step();
   CHECK(host.energy() > 0.0);
@@ -2282,8 +2285,8 @@ TEMPLATE_TEST_CASE("staged inputs land as the per-step calls: NaN, -0.0, order w
   a.build(2, false);
   b.build(2, false);
   bind<TestType, SerialSync>(b.cl(), serial);
-  const pm::t21::Recorder<TestType> ra(a.parts);
-  const pm::t21::Recorder<TestType> rb(b.parts);
+  const bdsm::t21::Recorder<TestType> ra(a.parts);
+  const bdsm::t21::Recorder<TestType> rb(b.parts);
   const double nan = std::numeric_limits<double>::quiet_NaN();
   // Per job: (offset, bank or string, index, port, value), in staging order.
   struct In {
@@ -2306,7 +2309,7 @@ TEMPLATE_TEST_CASE("staged inputs land as the per-step calls: NaN, -0.0, order w
     for (const In& x : jobs[j]) {
       if (x.offset >= n) continue;
       REQUIRE((x.bank ? b.cl().stage_bank_effort(x.offset, x.index, x.port, x.value)
-                      : b.cl().stage_string_effort(x.offset, x.index, x.port, x.value)) == pm::Status::ok);
+                      : b.cl().stage_string_effort(x.offset, x.index, x.port, x.value)) == bdsm::Status::ok);
     }
     for (int i = 0; i < n; ++i) {
       for (const In& x : jobs[j])
@@ -2318,7 +2321,7 @@ TEMPLATE_TEST_CASE("staged inputs land as the per-step calls: NaN, -0.0, order w
         }
       a.cl().template step<true>();
     }
-    REQUIRE(one_job(serial, b.cl(), n, 1, true) == pm::Status::ok);
+    REQUIRE(one_job(serial, b.cl(), n, 1, true) == bdsm::Status::ok);
     const std::string diff = compare_records(ra, rb, a.cl().sample_time() - 1, true);
     INFO(diff);
     REQUIRE(diff.empty());
@@ -2344,17 +2347,17 @@ struct NotingHooks {
     int tick = 0;
     double energy = 0.0;
   };
-  pm::Cluster<T>* c = nullptr;
-  Note notes[3 * pm::kControlPeriod] = {};
+  bdsm::Cluster<T>* c = nullptr;
+  Note notes[3 * bdsm::kControlPeriod] = {};
   int n = 0;
   bool misuse = false;
-  pm::Status nested_run = pm::Status::ok, nested_stage = pm::Status::ok, nested_drop = pm::Status::ok;
-  void note(int hook, int sample) noexcept PM_NONBLOCKING {
+  bdsm::Status nested_run = bdsm::Status::ok, nested_stage = bdsm::Status::ok, nested_drop = bdsm::Status::ok;
+  void note(int hook, int sample) noexcept BDSM_NONBLOCKING {
     if (n < static_cast<int>(std::size(notes)))
       notes[n++] = Note{hook, sample, c->sample_time(), ClusterTestAccess::tick(*c), c->energy()};
   }
   template <bool Audit>
-  void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+  void at_sample_begin(int sample) noexcept BDSM_NONBLOCKING {
     note(0, sample);
     if (misuse) {
       nested_run = c->template run_job<Audit>(1, 1);
@@ -2363,11 +2366,11 @@ struct NotingHooks {
     }
   }
   template <bool Audit>
-  void after_tail(int sample) noexcept PM_NONBLOCKING {
+  void after_tail(int sample) noexcept BDSM_NONBLOCKING {
     note(1, sample);
   }
   template <bool Audit>
-  void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+  void at_sample_end(int sample) noexcept BDSM_NONBLOCKING {
     note(2, sample);
   }
 };
@@ -2397,21 +2400,21 @@ TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's ne
   a.build(2, true);
   b.build(2, true);
   hooks.c = &b.cl();
-  REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &hooks) == pm::Status::ok);
-  const pm::t21::Recorder<TestType> ra(a.parts);
-  const pm::t21::Recorder<TestType> rb(b.parts);
+  REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &hooks) == bdsm::Status::ok);
+  const bdsm::t21::Recorder<TestType> ra(a.parts);
+  const bdsm::t21::Recorder<TestType> rb(b.parts);
   int ticks_with_update = 0;
   for (int j = 0; j < 40; ++j) {
     const std::int64_t k = a.cl().sample_time();
     if (j % 3 == 1) {  // a dashpot switched at the next tick, inside the job
-      REQUIRE(a.cl().stage_string_update(PlanScene<TestType>::kDashed[j % 5]) == pm::Status::ok);
-      REQUIRE(b.cl().stage_string_update(PlanScene<TestType>::kDashed[j % 5]) == pm::Status::ok);
+      REQUIRE(a.cl().stage_string_update(PlanScene<TestType>::kDashed[j % 5]) == bdsm::Status::ok);
+      REQUIRE(b.cl().stage_string_update(PlanScene<TestType>::kDashed[j % 5]) == bdsm::Status::ok);
     }
-    if (k % pm::kControlPeriod == 0 && a.cl().staged_strings() > 0) ++ticks_with_update;
+    if (k % bdsm::kControlPeriod == 0 && a.cl().staged_strings() > 0) ++ticks_with_update;
     const int n = left_in_tick(a.cl());
     const bool audit = (j & 1) != 0;
     hooks.misuse = j == 7;
-    if (j == 7) REQUIRE(b.cl().stage_bank_effort(n - 1, 0, 0, 0.02) == pm::Status::ok);
+    if (j == 7) REQUIRE(b.cl().stage_bank_effort(n - 1, 0, 0, 0.02) == bdsm::Status::ok);
     std::vector<std::int64_t> clock_before, clock_after;
     std::vector<int> tick_before, tick_after;
     std::vector<double> energy_before, energy_after;
@@ -2429,7 +2432,7 @@ TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's ne
       energy_after.push_back(a.cl().energy());
     }
     hooks.n = 0;
-    REQUIRE(one_job(serial, b.cl(), n, 1, audit) == pm::Status::ok);
+    REQUIRE(one_job(serial, b.cl(), n, 1, audit) == bdsm::Status::ok);
     INFO("job " << j << " at " << k);
     REQUIRE(hooks.n == 3 * n);
     for (int i = 0; i < 3 * n; ++i) {
@@ -2443,9 +2446,9 @@ TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's ne
             std::bit_cast<std::uint64_t>(x.hook == 0 ? energy_before[s] : energy_after[s]));
     }
     if (j == 7) {
-      CHECK(hooks.nested_run == pm::Status::not_ready);
-      CHECK(hooks.nested_stage == pm::Status::not_ready);
-      CHECK(hooks.nested_drop == pm::Status::not_ready);
+      CHECK(hooks.nested_run == bdsm::Status::not_ready);
+      CHECK(hooks.nested_stage == bdsm::Status::not_ready);
+      CHECK(hooks.nested_drop == bdsm::Status::not_ready);
     }
     const std::string diff = compare_records(ra, rb, a.cl().sample_time() - 1, audit);
     INFO(diff);
@@ -2460,7 +2463,7 @@ TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's ne
 
 namespace {
 
-/// An output path in small, as hooks with a trailing output unit (pm::TrailingJobHooks) over PlanScene's
+/// An output path in small, as hooks with a trailing output unit (bdsm::TrailingJobHooks) over PlanScene's
 /// cluster. The driver captures each sample at its end: the board's end flows, the clock and, audited,
 /// the cluster's energy. The unit runs a one-pole filter over them in sample order, its state carried from
 /// sample to sample and job to job, and writes each sample's output; after the job participant 0 folds
@@ -2471,24 +2474,24 @@ template <class T>
 struct OutputHooks {
   static constexpr int kPorts = 6;  ///< the board's
   /// One sample's capture, on granules of its own: the driver writes the next while the unit reads it.
-  struct alignas(pm::rt::kSharingGranule) Capture {
+  struct alignas(bdsm::rt::kSharingGranule) Capture {
     double flow[kPorts] = {};
     double energy = 0.0;
     std::int64_t clock = -1;
   };
   /// The unit's state (one participant per job; participant 0's between jobs).
-  struct alignas(pm::rt::kSharingGranule) Unit {
+  struct alignas(bdsm::rt::kSharingGranule) Unit {
     double state = 0.0;        ///< the filter's
     int next = 0;              ///< the job's sample it must see next
     int misplaced = 0;         ///< trails out of place
     std::thread::id ran_on{};  ///< the thread of the last trail (this_thread)
   };
-  pm::Cluster<T>* c = nullptr;
-  const pm::ModalBank<T>* board = nullptr;
+  bdsm::Cluster<T>* c = nullptr;
+  const bdsm::ModalBank<T>* board = nullptr;
   double* out = nullptr;     ///< the outputs, sample k of the run at out[k]
   std::int64_t first = 0;    ///< the running job's first sample in the run
   std::thread::id caller{};  ///< the thread that calls run_job
-  Capture ring[pm::kControlPeriod];
+  Capture ring[bdsm::kControlPeriod];
   Unit unit;
   double sum = 0.0;        ///< participant 0's fold
   int jobs = 0;            ///< after_job calls
@@ -2499,22 +2502,22 @@ struct OutputHooks {
   // std::this_thread::get_id() carries no annotation for -Wfunction-effects: the pools' escape for these
   // test hooks. (Not a thread_local's address: macOS allocates a thread's copy at its first use, and
   // RealtimeSanitizer stopped that calloc in the unit, 2026-12-21.)
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// The calling thread (pthread_self(): no allocation, no system call).
-  static std::thread::id this_thread() noexcept PM_NONBLOCKING { return std::this_thread::get_id(); }
+  static std::thread::id this_thread() noexcept BDSM_NONBLOCKING { return std::this_thread::get_id(); }
   template <bool Audit>
-  void at_sample_begin(int /*s*/) noexcept PM_NONBLOCKING {}
+  void at_sample_begin(int /*s*/) noexcept BDSM_NONBLOCKING {}
   template <bool Audit>
-  void after_tail(int /*s*/) noexcept PM_NONBLOCKING {}
+  void after_tail(int /*s*/) noexcept BDSM_NONBLOCKING {}
   template <bool Audit>
-  void at_sample_end(int s) noexcept PM_NONBLOCKING {
+  void at_sample_end(int s) noexcept BDSM_NONBLOCKING {
     Capture& r = ring[s];
     for (int p = 0; p < kPorts; ++p) r.flow[p] = board->flow_end(p);
     r.energy = Audit ? c->energy() : 0.0;
     r.clock = c->sample_time();
   }
   template <bool Audit>
-  void trail(int s) noexcept PM_NONBLOCKING {
+  void trail(int s) noexcept BDSM_NONBLOCKING {
     const Capture& r = ring[s];
     unit.misplaced += s == unit.next && r.clock == first + s + 1 ? 0 : 1;
     unit.next = s + 1;
@@ -2525,7 +2528,7 @@ struct OutputHooks {
     unit.ran_on = this_thread();
   }
   template <bool Audit>
-  void after_job(int n) noexcept PM_NONBLOCKING {
+  void after_job(int n) noexcept BDSM_NONBLOCKING {
     early += unit.next == n ? 0 : 1;
     unit.next = 0;
     for (int s = 0; s < n; ++s) sum = 0.5 * sum + out[first + s];
@@ -2533,7 +2536,7 @@ struct OutputHooks {
     on_a_worker += unit.ran_on == caller ? 0 : 1;
     off_the_caller += this_thread() == caller ? 0 : 1;
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 };
 
 /// PlanScene twins with the output path above, for `samples` samples: a stepped serially with the hooks'
@@ -2542,7 +2545,7 @@ struct OutputHooks {
 /// every job the outputs, the filter's state, the fold and the records (T21's) compared on bit patterns.
 /// Returns b's hooks' counts of jobs whose trail ran on a worker.
 template <class T, class Wait, class Tick>
-int trailing_lockstep(pm::rt::Executor& ex, int max_cap, std::int64_t samples, unsigned seed, bool split,
+int trailing_lockstep(bdsm::rt::Executor& ex, int max_cap, std::int64_t samples, unsigned seed, bool split,
                       Tick&& tick) {
   OutputHooks<T> ha, hb;  // before the twins: a cluster's end quiesces its executor
   std::vector<double> oa(static_cast<std::size_t>(samples), 0.0);
@@ -2557,8 +2560,8 @@ int trailing_lockstep(pm::rt::Executor& ex, int max_cap, std::int64_t samples, u
     h->out = o->data();
     h->caller = OutputHooks<T>::this_thread();
   }
-  REQUIRE(b.cl().template bind_executor<Wait>(ex, &hb) == pm::Status::ok);
-  const pm::t21::Recorder<T> ra(a.parts), rb(b.parts);
+  REQUIRE(b.cl().template bind_executor<Wait>(ex, &hb) == bdsm::Status::ok);
+  const bdsm::t21::Recorder<T> ra(a.parts), rb(b.parts);
   std::mt19937 rng(seed);
   int jobs = 0;
   const auto steps = [&](int n, auto audit) {
@@ -2584,7 +2587,7 @@ int trailing_lockstep(pm::rt::Executor& ex, int max_cap, std::int64_t samples, u
       steps(n, std::true_type{});
     else
       steps(n, std::false_type{});
-    REQUIRE(one_job(ex, b.cl(), n, cap, audit) == pm::Status::ok);
+    REQUIRE(one_job(ex, b.cl(), n, cap, audit) == bdsm::Status::ok);
     INFO("job " << jobs << " at " << k << ", " << n << " samples, cap " << cap << ", audit " << audit);
     REQUIRE(std::memcmp(oa.data() + k, ob.data() + k, static_cast<std::size_t>(n) * sizeof(double)) == 0);
     REQUIRE(std::bit_cast<std::uint64_t>(ha.unit.state) == std::bit_cast<std::uint64_t>(hb.unit.state));
@@ -2640,8 +2643,8 @@ TEMPLATE_TEST_CASE("the trailing output unit gives the serial loop's outputs, se
 // (the watchdog). Method: trailing_lockstep() over 900 samples per P and mode.
 TEMPLATE_TEST_CASE("the trailing output unit gives the serial loop's outputs with the test pool's threads",
                    "[cluster][job][trailing][tsan]", float, double) {
-  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
-  using pmtest::pool::Serialize;
+  using Pool = bdsmtest::pool::TestPool<bdsmtest::pool::HookedSpinWait>;
+  using bdsmtest::pool::Serialize;
   const int max_p = max_twin_p();
   if (max_p < 2) SKIP("one core: no worker to run beside the caller");
   int on_workers = 0;
@@ -2650,9 +2653,9 @@ TEMPLATE_TEST_CASE("the trailing output unit gives the serial loop's outputs wit
       INFO("P " << P << ", serialization " << static_cast<int>(mode));
       typename Pool::Options o;
       o.workers = P - 1;
-      o.controls = pmtest::pool::all_controls(40U + static_cast<std::uint64_t>(P), mode);
+      o.controls = bdsmtest::pool::all_controls(40U + static_cast<std::uint64_t>(P), mode);
       Pool pool(o);
-      pmtest::Watchdog wd("the trailing output unit with threads", [&pool](std::FILE* f) { pool.dump(f); });
+      bdsmtest::Watchdog wd("the trailing output unit with threads", [&pool](std::FILE* f) { pool.dump(f); });
       const int n = trailing_lockstep<TestType, typename Pool::Wait>(
           pool, P, 900, 600U + static_cast<unsigned>(P), P % 2 == 0, [&wd] { wd.tick(); });
       if (mode == Serialize::caller_first) CHECK(n == 0);
@@ -2681,30 +2684,30 @@ TEMPLATE_TEST_CASE("an unprepared cluster's jobs do what step() does: the clock,
   a.build(2, false);
   b.build(2, false);
   hooks.c = &b.cl();
-  REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &hooks) == pm::Status::ok);
-  const pm::t21::Recorder<TestType> ra(a.parts);
-  const pm::t21::Recorder<TestType> rb(b.parts);
+  REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &hooks) == bdsm::Status::ok);
+  const bdsm::t21::Recorder<TestType> ra(a.parts);
+  const bdsm::t21::Recorder<TestType> rb(b.parts);
   // Run to the sample before a tick, audited, then stage the failing commit on string 2 in both. The
   // audited run leaves an audit that is not zero, so that the first audited job below shows its
   // zeroing: after plain jobs alone the audit is zero already, and a job that skipped the zeroing
   // would pass (the checker's mutant D10, round 1).
   const int n0 = left_in_tick(a.cl());
   for (int i = 0; i < n0; ++i) a.cl().template step<true>();
-  REQUIRE(one_job(serial, b.cl(), n0, 1, true) == pm::Status::ok);
+  REQUIRE(one_job(serial, b.cl(), n0, 1, true) == bdsm::Status::ok);
   REQUIRE(b.cl().last_audit().dissipated != 0.0);
   REQUIRE(compare_records(ra, rb, a.cl().sample_time() - 1, true).empty());
   a.hook.mode[2] = b.hook.mode[2] = 2;
-  REQUIRE(a.cl().stage_string_update(2) == pm::Status::ok);
-  REQUIRE(b.cl().stage_string_update(2) == pm::Status::ok);
+  REQUIRE(a.cl().stage_string_update(2) == bdsm::Status::ok);
+  REQUIRE(b.cl().stage_string_update(2) == bdsm::Status::ok);
   for (int j = 0; j < 4; ++j) {
     INFO("job " << j);
-    const int n = std::min(1 + (j * 11) % pm::kControlPeriod, left_in_tick(b.cl()));  // never across a tick
+    const int n = std::min(1 + (j * 11) % bdsm::kControlPeriod, left_in_tick(b.cl()));  // never across a tick
     const bool audit = j % 2 == 0;
     // Efforts on a bank row and a string row at two samples, accumulating while unprepared.
     const std::vector<int> at = n > 1 ? std::vector<int>{0, n - 1} : std::vector<int>{0};  // the samples
     for (const int i : at) {
-      REQUIRE(b.cl().stage_bank_effort(i, 0, 1, 0.01 * (j + 1)) == pm::Status::ok);
-      REQUIRE(b.cl().stage_string_effort(i, 12, 0, -0.02) == pm::Status::ok);
+      REQUIRE(b.cl().stage_bank_effort(i, 0, 1, 0.01 * (j + 1)) == bdsm::Status::ok);
+      REQUIRE(b.cl().stage_string_effort(i, 12, 0, -0.02) == bdsm::Status::ok);
     }
     for (int i = 0; i < n; ++i) {
       if (i == 0 || i == n - 1) {
@@ -2717,7 +2720,7 @@ TEMPLATE_TEST_CASE("an unprepared cluster's jobs do what step() does: the clock,
         a.cl().template step<false>();
     }
     hooks.n = 0;
-    REQUIRE(one_job(serial, b.cl(), n, 1, audit) == pm::Status::ok);
+    REQUIRE(one_job(serial, b.cl(), n, 1, audit) == bdsm::Status::ok);
     CHECK_FALSE(a.cl().prepared());
     CHECK_FALSE(b.cl().prepared());
     CHECK(hooks.n == 3 * n);
@@ -2731,16 +2734,16 @@ TEMPLATE_TEST_CASE("an unprepared cluster's jobs do what step() does: the clock,
   // on alike, the accumulated efforts acting at their first step.
   for (PlanTwin<TestType>* t : {&a, &b}) {
     t->hook.mode[2] = 0;
-    const pmtest::plan::StringPlan& p = pmtest::plan::scene_strings()[2];
+    const bdsmtest::plan::StringPlan& p = bdsmtest::plan::scene_strings()[2];
     const double pos[1] = {0.11 + 0.013 * 2.0};
-    REQUIRE(pm::configure_cb_string(*t->sc.strings[2], pmtest::plan::string_at(p.f0, p.max_modes), pos) ==
-            pm::Status::ok);
-    REQUIRE(t->cl().prepare() == pm::Status::ok);
+    REQUIRE(bdsm::configure_cb_string(*t->sc.strings[2], bdsmtest::plan::string_at(p.f0, p.max_modes), pos) ==
+            bdsm::Status::ok);
+    REQUIRE(t->cl().prepare() == bdsm::Status::ok);
   }
   for (int j = 0; j < 20; ++j) {
     const int n = left_in_tick(a.cl());
     for (int i = 0; i < n; ++i) a.cl().template step<true>();
-    REQUIRE(one_job(serial, b.cl(), n, 1, true) == pm::Status::ok);
+    REQUIRE(one_job(serial, b.cl(), n, 1, true) == bdsm::Status::ok);
     const std::string diff = compare_records(ra, rb, a.cl().sample_time() - 1, true);
     INFO("after the fix, job " << j << ": " << diff);
     REQUIRE(diff.empty());
@@ -2748,31 +2751,31 @@ TEMPLATE_TEST_CASE("an unprepared cluster's jobs do what step() does: the clock,
   // A cluster never prepared: its jobs advance the clock, add the inputs and run the hooks.
   {
     NotingHooks<TestType> h2;
-    pmtest::OwnedBank<TestType> b1(4, 2, 48000.0), b2(4, 2, 48000.0);
-    pmtest::plan::fill_bank(b1.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
-    pmtest::plan::fill_bank(b2.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
-    typename pm::Cluster<TestType>::Capacity cap{
+    bdsmtest::OwnedBank<TestType> b1(4, 2, 48000.0), b2(4, 2, 48000.0);
+    bdsmtest::plan::fill_bank(b1.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
+    bdsmtest::plan::fill_bank(b2.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
+    typename bdsm::Cluster<TestType>::Capacity cap{
         .banks = 1, .strings = 0, .ports = 0, .junctions = 0, .contacts = 0, .terms = 0, .host_ports = 0};
-    pmtest::OwnedCluster<TestType> x(cap, 48000.0);
-    pmtest::OwnedCluster<TestType> y(cap, 48000.0);
+    bdsmtest::OwnedCluster<TestType> x(cap, 48000.0);
+    bdsmtest::OwnedCluster<TestType> y(cap, 48000.0);
     REQUIRE(x.cluster.add_bank(&b1.bank) == 0);
     REQUIRE(y.cluster.add_bank(&b2.bank) == 0);
     h2.c = &y.cluster;
-    REQUIRE(y.cluster.template bind_executor<SerialSync>(serial, &h2) == pm::Status::ok);
-    REQUIRE(y.cluster.stage_bank_effort(3, 0, 1, 0.5) == pm::Status::ok);
+    REQUIRE(y.cluster.template bind_executor<SerialSync>(serial, &h2) == bdsm::Status::ok);
+    REQUIRE(y.cluster.stage_bank_effort(3, 0, 1, 0.5) == bdsm::Status::ok);
     x.cluster.template step<true>();
     x.cluster.template step<true>();
     x.cluster.template step<true>();
     x.cluster.external_bank_effort(0, 1, 0.5);
     for (int i = 0; i < 2; ++i) x.cluster.template step<true>();
-    REQUIRE(one_job(serial, y.cluster, 5, 1, true) == pm::Status::ok);
+    REQUIRE(one_job(serial, y.cluster, 5, 1, true) == bdsm::Status::ok);
     CHECK(y.cluster.sample_time() == x.cluster.sample_time());
     CHECK(h2.n == 15);
     // The efforts wait in the row: both clusters, prepared now, step with them at their next sample.
-    REQUIRE(x.cluster.prepare() == pm::Status::ok);
-    REQUIRE(y.cluster.prepare() == pm::Status::ok);
+    REQUIRE(x.cluster.prepare() == bdsm::Status::ok);
+    REQUIRE(y.cluster.prepare() == bdsm::Status::ok);
     for (int i = 0; i < 27; ++i) x.cluster.template step<false>();
-    REQUIRE(one_job(serial, y.cluster, 27, 1, false) == pm::Status::ok);
+    REQUIRE(one_job(serial, y.cluster, 27, 1, false) == bdsm::Status::ok);
     for (int m = 0; m < 4; ++m) {
       CHECK(b1.bank.position(m) == b2.bank.position(m));
       CHECK(b1.bank.velocity(m) == b2.bank.velocity(m));

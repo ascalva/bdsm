@@ -21,15 +21,15 @@
 #include <cstdint>
 #include <span>
 
-#include "pm/assemblies/piano_model.hpp"
-#include "pm/config.hpp"
-#include "pm/control/control_layer.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/control/control_layer.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// One key's damper (ADR-0002 Q3's table columns; placeholders, all parameters). The defaults are A0's.
 struct DamperKeySpec {
@@ -104,7 +104,7 @@ Status configure_damper(CBString<T>& str, const StringPhysics& s, int port, cons
 /// shows it. That is outside the driver's contract: two clients of the hook need a dispatcher.
 ///
 /// Real time: init and add_string run off the audio thread; on_tick, set_engagement, lift_now
-/// and the hook are allocation-free and PM_NONBLOCKING.
+/// and the hook are allocation-free and BDSM_NONBLOCKING.
 template <class T>
 class DamperDriver {
  public:
@@ -193,7 +193,7 @@ class DamperDriver {
   /// cluster dropped: Cluster::prepare(), a failed update, staging refused while unprepared) stages
   /// them again with the next frame, except a string that cannot take its c (blocked: no host
   /// update is spent on it). O(dampers + strings changed).
-  void on_tick(const ControlFrame& f) noexcept PM_NONBLOCKING {
+  void on_tick(const ControlFrame& f) noexcept BDSM_NONBLOCKING {
     const int n = f.num_dampers < n_dampers_ ? f.num_dampers : n_dampers_;
     for (int d = 0; d < n; ++d) (void)set_engagement(d, f.engagement[d]);
   }
@@ -208,7 +208,7 @@ class DamperDriver {
   /// would fail at every tick and cost a host update each time: it stays unsettled and is
   /// reported (blocked, blocked_strings), and is staged with the first frame after it can take
   /// its c again. Returns the strings staged (0 if nothing changed or d is out of range).
-  int set_engagement(int damper, double e) noexcept PM_NONBLOCKING {
+  int set_engagement(int damper, double e) noexcept BDSM_NONBLOCKING {
     if (damper < 0 || damper >= n_dampers_ || !(e == e)) return 0;
     e = e < 0.0 ? 0.0 : (e > 1.0 ? 1.0 : e);
     const auto du = static_cast<std::size_t>(damper);
@@ -234,7 +234,7 @@ class DamperDriver {
   /// B5: lift damper d now (engagement 0) and apply the host update at once, at the note-on
   /// sample, before the hammer is thrown. Every other staged change is applied with it. The
   /// status of Cluster::apply_host_updates (ok if nothing changed).
-  Status lift_now(int damper) noexcept PM_NONBLOCKING {
+  Status lift_now(int damper) noexcept BDSM_NONBLOCKING {
     (void)set_engagement(damper, 0.0);
     return cluster_->apply_host_updates();
   }
@@ -267,7 +267,7 @@ class DamperDriver {
 
   /// The commit hook: string s's dashpot takes its target c (strings no damper drives are left
   /// as they are).
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<DamperDriver*>(ctx);
     if (!self->driven(s)) return;
     const auto si = static_cast<std::size_t>(s);
@@ -284,10 +284,10 @@ class DamperDriver {
   }
   /// Whether string si's dashpot can take a c now: what CBString::set_dashpot requires of the
   /// string (a c from set_engagement is always finite and >= 0).
-  [[nodiscard]] bool takes_c(std::size_t si) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool takes_c(std::size_t si) const noexcept BDSM_NONBLOCKING {
     return str_[si]->dashpot_port() >= 0 && str_[si]->bank().prepared();
   }
-  void set_blocked(std::size_t si, bool b) noexcept PM_NONBLOCKING {
+  void set_blocked(std::size_t si, bool b) noexcept BDSM_NONBLOCKING {
     if ((blocked_[si] != 0) == b) return;
     blocked_[si] = b ? 1 : 0;
     n_blocked_ += b ? 1 : -1;
@@ -321,4 +321,4 @@ class DamperDriver {
   std::span<std::uint8_t> blocked_;
 };
 
-}  // namespace pm
+}  // namespace bdsm

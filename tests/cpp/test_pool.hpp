@@ -22,7 +22,7 @@
 // SEE:       ADR-0003 5.2 (the protocol, and its note of 2026-12-19), 5.4 (late and absent workers), 5.8 (one
 //            wake and one park per block) and 7.4 (the elastic-participation tests); job_fixture.hpp (the
 //            jobs, the protocol's terms, and SpinHarness, a smaller executor); rt_probe.hpp; watchdog.hpp;
-//            pools/include/pm/pools/park_wait.hpp (ParkWait and its hooks) and block_pool.hpp (the engine's
+//            pools/include/bdsm/pools/park_wait.hpp (ParkWait and its hooks) and block_pool.hpp (the engine's
 //            own pools); timed_policies.hpp (TimedSpin with these hooks).
 //
 // What it is for. The job protocol promises the serial order's bits however many workers come, and whenever
@@ -112,32 +112,32 @@
 #include <utility>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/pools/park_wait.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/park_wait.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #include "rt_probe.hpp"
 #include "watchdog.hpp"
 
-// PMTEST_POOL_TSAN is defined when this is built with ThreadSanitizer (clang's __has_feature, GCC's macro).
+// BDSMTEST_POOL_TSAN is defined when this is built with ThreadSanitizer (clang's __has_feature, GCC's macro).
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
-#define PMTEST_POOL_TSAN 1
+#define BDSMTEST_POOL_TSAN 1
 #endif
 #endif
-#if defined(__SANITIZE_THREAD__) && !defined(PMTEST_POOL_TSAN)
-#define PMTEST_POOL_TSAN 1
+#if defined(__SANITIZE_THREAD__) && !defined(BDSMTEST_POOL_TSAN)
+#define BDSMTEST_POOL_TSAN 1
 #endif
 
-namespace pmtest::pool {
+namespace bdsmtest::pool {
 
 // ===========================================================================================================
 // The run's settings, and small tools
 // ===========================================================================================================
 
-#if defined(PMTEST_POOL_TSAN)
+#if defined(BDSMTEST_POOL_TSAN)
 inline constexpr bool kTsan = true;  ///< ThreadSanitizer is on: the tests run fewer jobs and participants
 #else
 inline constexpr bool kTsan = false;  ///< ThreadSanitizer is off
@@ -153,18 +153,18 @@ inline int cores() {
   const unsigned n = std::thread::hardware_concurrency();
   return n == 0 ? 1 : static_cast<int>(n);
 }
-/// The participant count the threaded sweeps go up to: PM_P3_MAX_P if set (scripts/ci_local.sh tsan sets 8:
+/// The participant count the threaded sweeps go up to: BDSM_P3_MAX_P if set (scripts/ci_local.sh tsan sets 8:
 /// P = 1-8 on the 8 performance cores), else 4 under ThreadSanitizer (CI's tsan runner has 4 vCPUs) and 8
 /// elsewhere; 1 to 16. A few cases have a count of their own: "no lost wake" goes past the cores, and the
 /// claim order runs 4.
-inline int max_p() { return std::clamp(env_int("PM_P3_MAX_P", kTsan ? 4 : 8), 1, 16); }
+inline int max_p() { return std::clamp(env_int("BDSM_P3_MAX_P", kTsan ? 4 : 8), 1, 16); }
 /// The count the spin policies' sweeps go up to: max_p(), but never above the cores, where a pure spin can
 /// stall (ParkWait is for that). The claim order's sections run both spin policies at 4 on any machine.
 inline int max_spin_p() { return std::min(max_p(), cores()); }
 
 /// A delay with no clock and no system call: `n` spin hints (inside regions and job code).
-inline void spin(std::uint32_t n) noexcept PM_NONBLOCKING {
-  for (std::uint32_t i = 0; i < n; ++i) pm::rt::cpu_relax();
+inline void spin(std::uint32_t n) noexcept BDSM_NONBLOCKING {
+  for (std::uint32_t i = 0; i < n; ++i) bdsm::rt::cpu_relax();
 }
 
 /// A small seeded generator (splitmix64): nonblocking, one per participant, used on its thread only. It
@@ -172,18 +172,18 @@ inline void spin(std::uint32_t n) noexcept PM_NONBLOCKING {
 struct Rng {
   std::uint64_t state = 1;  ///< advanced by a constant at each draw
   /// The next 64 bits: the state advanced, then mixed.
-  std::uint64_t next() noexcept PM_NONBLOCKING {
+  std::uint64_t next() noexcept BDSM_NONBLOCKING {
     std::uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
     z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
     z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
     return z ^ (z >> 31U);
   }
   /// True with probability p (never for p <= 0, always for p >= 1).
-  bool chance(double p) noexcept PM_NONBLOCKING {
+  bool chance(double p) noexcept BDSM_NONBLOCKING {
     return p > 0.0 && static_cast<double>(next() >> 11U) * 0x1.0p-53 < p;
   }
   /// Uniform in 0 .. n - 1 (0 for n == 0).
-  std::uint32_t below(std::uint32_t n) noexcept PM_NONBLOCKING {
+  std::uint32_t below(std::uint32_t n) noexcept BDSM_NONBLOCKING {
     return n == 0 ? 0 : static_cast<std::uint32_t>(next() % n);
   }
 };
@@ -262,20 +262,20 @@ enum class Doing : std::uint8_t { idle, claim, unit, wait, parked, straggle };
 /// A participant's last switch point (rt::SwitchPoint), written by it alone (relaxed) and read by the
 /// watchdog: a torn read only blurs a diagnostic. late_sample reads participant 0's too. Written by the
 /// hooks, so it stays empty under a policy without them.
-struct alignas(pm::rt::kSharingGranule) Record {
+struct alignas(bdsm::rt::kSharingGranule) Record {
   std::atomic<std::uint8_t> doing{0};        ///< a Doing
   std::atomic<std::uint8_t> what{0};         ///< which switch point (rt::Switch)
   std::atomic<std::uint8_t> holding{0};      ///< 1 while it holds a unit that waits, or sample units
   std::atomic<std::int32_t> cluster{-1};     ///< the cluster, or -1
   std::atomic<std::int32_t> unit{-1};        ///< the unit, or -1
   std::atomic<std::int32_t> sample{-1};      ///< the sample, or -1 where it does not know it
-  std::atomic<pm::rt::Ticket> ticket{0};     ///< the claim's ticket, or the one waited for
+  std::atomic<bdsm::rt::Ticket> ticket{0};   ///< the claim's ticket, or the one waited for
   std::atomic<std::uint64_t> generation{0};  ///< the job
   std::atomic<std::uint64_t> beats{0};       ///< switch points passed
 };
 
 /// The phase kinds whose units are counted apart (Counts::phase_units): a cluster's job has eleven
-/// (pm::kJobPhases).
+/// (bdsm::kJobPhases).
 inline constexpr std::uint32_t kCountedKinds = 16;
 
 /// Per-participant counts, each written by its participant alone (relaxed: the test reads them between jobs
@@ -298,7 +298,7 @@ struct Counts {
   std::atomic<std::uint64_t> retired{0};          ///< jobs not entered: quiesce had retired them
 };
 /// One more in `n`: a load and a store, no read-modify-write.
-inline void bump(std::atomic<std::uint64_t>& n) noexcept PM_NONBLOCKING {
+inline void bump(std::atomic<std::uint64_t>& n) noexcept BDSM_NONBLOCKING {
   n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);  // its owner alone writes it
 }
 
@@ -316,7 +316,7 @@ struct Shared {
 /// One participant's state: its own (the generator, the straggler's marks, the stop it asked for),
 /// written only on its thread, and its record and counts, which others may read at any time (stored relaxed,
 /// so a read orders nothing). JobCall::wait_ctx points here, per participant.
-struct alignas(pm::rt::kSharingGranule) ParticipantState {
+struct alignas(bdsm::rt::kSharingGranule) ParticipantState {
   Shared* shared = nullptr;                  ///< the pool's
   int index = 0;                             ///< the participant (0: the caller)
   Rng rng{};                                 ///< its draws
@@ -331,7 +331,7 @@ struct alignas(pm::rt::kSharingGranule) ParticipantState {
 // The controls inside a job: the hooks, and the policies that call them
 // ===========================================================================================================
 
-/// The test pool's switch-point hooks (pm::pools::WaitHooks), for the hooked spin policy and for
+/// The test pool's switch-point hooks (bdsm::pools::WaitHooks), for the hooked spin policy and for
 /// ParkWait: the records, the seeded controls inside a job and the straggler. A null wait_ctx (an
 /// executor without per-participant state) makes every hook a no-op.
 ///
@@ -345,8 +345,9 @@ class TestHooks {
   /// Before each claim attempt: records it, then says whether to try the claim, pass over the unit for now,
   /// or leave the job. The controls are asked in a fixed order, and each draw is the participant's own, so
   /// its decisions depend only on the seed and on what it has been asked before.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
-    if (me_ == nullptr) return pm::rt::ClaimAdvice::claim;
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept
+      BDSM_NONBLOCKING {
+    if (me_ == nullptr) return bdsm::rt::ClaimAdvice::claim;
     note(Doing::claim, at);
     const Controls& c = me_->shared->controls;
     // 1. The straggler: held at its first attempt in a job, once, when it has read the job's descriptor and
@@ -360,33 +361,33 @@ class TestHooks {
     if (at.participant != 0 && !at.holding && me_->rng.chance(c.stop)) {
       me_->stop_requested = true;  // the job code honours a leave only where it holds nothing
       bump(me_->counts.stops);
-      return pm::rt::ClaimAdvice::leave;
+      return bdsm::rt::ClaimAdvice::leave;
     }
     // 3. The sub-block units a test keeps from the workers; 4. a unit passed over by chance; 5. a delay.
-    if (at.what == pm::rt::Switch::claim_subblock && at.participant != 0 && !at.holding && at.unit >= 0 &&
+    if (at.what == bdsm::rt::Switch::claim_subblock && at.participant != 0 && !at.holding && at.unit >= 0 &&
         at.unit < 64 && ((c.pass_over_subblocks >> static_cast<unsigned>(at.unit)) & 1U) != 0) {
       bump(me_->counts.shuffles);
-      return pm::rt::ClaimAdvice::skip;  // steered: left for another participant
+      return bdsm::rt::ClaimAdvice::skip;  // steered: left for another participant
     }
     if (me_->rng.chance(c.shuffle)) {
       bump(me_->counts.shuffles);
-      return pm::rt::ClaimAdvice::skip;
+      return bdsm::rt::ClaimAdvice::skip;
     }
     if (me_->rng.chance(c.delay_between)) delay(c);
-    return pm::rt::ClaimAdvice::claim;
+    return bdsm::rt::ClaimAdvice::claim;
   }
 
   /// As a claimed unit starts and once it is counted: records and counts it, and may delay. A unit that
   /// starts in a job its participant was held in as a straggler is counted as one that must never be.
-  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     if (me_ == nullptr) return;
     const Controls& c = me_->shared->controls;
-    if (at.what == pm::rt::Switch::unit_begin) {
+    if (at.what == bdsm::rt::Switch::unit_begin) {
       note(Doing::unit, at);
       bump(me_->counts.units);
       // A published phase's unit carries its ticket. One of a phase the driver runs alone carries 0, and a
       // sub-block unit's kind lies above every phase kind.
-      const std::uint32_t kind = pm::rt::ticket_kind(at.ticket);
+      const std::uint32_t kind = bdsm::rt::ticket_kind(at.ticket);
       if (at.ticket != 0 && kind < kCountedKinds) bump(me_->counts.phase_units[kind]);
       if (at.generation == me_->straggled_generation) bump(me_->counts.straggler_units);
       if (me_->rng.chance(c.delay_inside)) delay(c);  // holding the claim: the others wait, bounded
@@ -397,26 +398,26 @@ class TestHooks {
   }
 
   /// As a wait starts: records it, and may delay before the first look at what is waited for.
-  void wait_begin(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void wait_begin(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     if (me_ == nullptr) return;
     note(Doing::wait, at);
     if (me_->rng.chance(me_->shared->controls.delay_wait)) delay(me_->shared->controls);
   }
   /// Just before a wait parks the thread (ParkWait only): recorded and counted.
-  void wait_park(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void wait_park(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     if (me_ == nullptr) return;
     note(Doing::parked, at);
     bump(me_->counts.parks);
   }
   /// Once the wait is met: recorded.
-  void wait_end(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void wait_end(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     if (me_ != nullptr) note(Doing::idle, at);
   }
 
  private:
   /// The participant's record: what it is doing, at which switch point. Relaxed throughout, as the file
   /// comment says: a record must not order anything.
-  void note(Doing doing, const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void note(Doing doing, const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     Record& r = me_->record;
     r.doing.store(static_cast<std::uint8_t>(doing), std::memory_order_relaxed);
     r.what.store(static_cast<std::uint8_t>(at.what), std::memory_order_relaxed);
@@ -429,7 +430,7 @@ class TestHooks {
     r.beats.store(r.beats.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   }
   /// Spins for 1 to delay_spins hints: no clock and no system call, since the thread is inside a region.
-  void delay(const Controls& c) noexcept PM_NONBLOCKING {
+  void delay(const Controls& c) noexcept BDSM_NONBLOCKING {
     bump(me_->counts.delays);
     spin(1 + me_->rng.below(c.delay_spins));
   }
@@ -437,14 +438,14 @@ class TestHooks {
   /// quiesce retires this one, or the pool stops): relaxed loads only, so the hold orders nothing. The next
   /// job is published only once this one is complete, so from here on the participant is late for a job that
   /// is over. quiesce raises the floor before it waits for the workers inside, so a held one lets it finish.
-  void straggle(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void straggle(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     bump(me_->counts.straggles);
     note(Doing::straggle, at);
     const Shared& s = *me_->shared;
     while (s.published.load(std::memory_order_relaxed) <= at.generation &&
            s.floor.load(std::memory_order_relaxed) < at.generation &&
            !s.stop.load(std::memory_order_relaxed)) {
-      pm::rt::cpu_relax();
+      bdsm::rt::cpu_relax();
     }
     me_->straggled_generation = at.generation;
     note(Doing::claim, at);
@@ -452,13 +453,13 @@ class TestHooks {
 
   ParticipantState* me_;  ///< the participant's state, or null (every hook does nothing)
 };
-static_assert(pm::pools::WaitHooks<TestHooks>);
+static_assert(bdsm::pools::WaitHooks<TestHooks>);
 
 /// The hooked spin policy (with the test pool's hooks: HookedSpinWait, below): SpinWait's spin, plus Hooks at
 /// the switch points. It never parks and makes no system call; it adds no synchronization (the
 /// hooks' state is per participant, their records relaxed), so its ThreadSanitizer runs count as
 /// SpinWait's. kRealtime is false: it is a test policy.
-template <pm::pools::WaitHooks Hooks>
+template <bdsm::pools::WaitHooks Hooks>
 class HookedSpin {
  public:
   static constexpr bool kSerial = false;    ///< any number of participants
@@ -466,22 +467,22 @@ class HookedSpin {
   /// One participant's policy in one job; the hooks take wait_ctx.
   explicit HookedSpin(void* wait_ctx) noexcept : hooks_(wait_ctx) {}
   /// The hooks' advice.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept {
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept {
     return hooks_.before_claim(at);
   }
   /// The hooks' call at a unit's start or end.
-  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept { hooks_.unit_boundary(at); }
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept { hooks_.unit_boundary(at); }
   /// Spins until done() holds, between the hooks' marks. done() makes the acquire loads (rule R7).
   template <class Done>
-  void wait_for(const pm::rt::SwitchPoint& at, Done&& done, pm::rt::Progress& /*progress*/) noexcept {
+  void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done, bdsm::rt::Progress& /*progress*/) noexcept {
     hooks_.wait_begin(at);
-    while (!done()) pm::rt::cpu_relax();
+    while (!done()) bdsm::rt::cpu_relax();
     hooks_.wait_end(at);
   }
   /// Nothing: a spinning waiter sees the store itself.
-  void signal(pm::rt::Progress& /*progress*/) noexcept {}
+  void signal(bdsm::rt::Progress& /*progress*/) noexcept {}
   /// The spin hint.
-  void relax() noexcept { pm::rt::cpu_relax(); }
+  void relax() noexcept { bdsm::rt::cpu_relax(); }
 
  private:
   Hooks hooks_;  ///< the participant's hooks for this job
@@ -491,13 +492,13 @@ class HookedSpin {
 /// that need a straggler or a steered claim order.
 using HookedSpinWait = HookedSpin<TestHooks>;
 /// ParkWait with the test hooks, parking after 16 checks: the lost-wake tests park often.
-using HookedParkWait = pm::pools::ParkWait<TestHooks, 16>;
-static_assert(pm::rt::WaitPolicy<HookedSpinWait> && pm::rt::WaitPolicy<HookedParkWait>);
+using HookedParkWait = bdsm::pools::ParkWait<TestHooks, 16>;
+static_assert(bdsm::rt::WaitPolicy<HookedSpinWait> && bdsm::rt::WaitPolicy<HookedParkWait>);
 
 /// A nonblocking call with nothing in it. RealtimeSanitizer makes a thread's state at its first
 /// nonblocking call: each worker makes one as it starts, as attach() touches its stack (5.8's prepare()),
 /// so that the sanitizer's own allocation does not fall in the worker's first region.
-[[gnu::noinline]] inline void touch_realtime_state() noexcept PM_NONBLOCKING {}
+[[gnu::noinline]] inline void touch_realtime_state() noexcept BDSM_NONBLOCKING {}
 
 // ===========================================================================================================
 // The pool
@@ -509,15 +510,15 @@ static_assert(pm::rt::WaitPolicy<HookedSpinWait> && pm::rt::WaitPolicy<HookedPar
 /// It owns its threads from its constructor to its destructor. One thread, the caller, opens blocks and runs
 /// jobs (rule R11), and quiesces between them. Declare it after its probe, if it has one, and before the jobs
 /// bound to it. The functions for the tests may be called from any thread where they say so.
-template <pm::rt::WaitPolicy W>
-class TestPool final : public pm::rt::Executor {
+template <bdsm::rt::WaitPolicy W>
+class TestPool final : public bdsm::rt::Executor {
  public:
   using Wait = W;  ///< the wait policy of its jobs
   /// What a pool is made with.
   struct Options {
-    int workers = 0;                     ///< participants 1 .. workers
-    Controls controls{};                 ///< the disturbances (none by default)
-    pmtest::rt::Probe* probe = nullptr;  ///< workers attach as participants 1 .. workers
+    int workers = 0;                       ///< participants 1 .. workers
+    Controls controls{};                   ///< the disturbances (none by default)
+    bdsmtest::rt::Probe* probe = nullptr;  ///< workers attach as participants 1 .. workers
     /// Spinning for jobs inside a block stops after this long without one, and the worker parks
     /// (that park is its one of the block); large under ThreadSanitizer, which slows the caller.
     double spin_cap_s = kTsan ? 60.0 : 1.0;
@@ -567,15 +568,15 @@ class TestPool final : public pm::rt::Executor {
   // -- The executor's interface (executor.hpp's Executor): the caller's calls -------------------------------
 
   /// The caller and every worker.
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return workers_ + 1; }
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return workers_ + 1; }
 
   /// Opens a block for participants 0 to participants - 1 and wakes the workers if any of them sleeps, those
   /// beyond the cap too (they find that the block is not for them). A block of one participant leaves the
   /// workers asleep and the block word alone.
-  [[nodiscard]] pm::Status begin_block(std::uint64_t block_id,
-                                       int participants) noexcept PM_NONBLOCKING override {
-    const pm::Status s = gate_.begin(participants, workers_ + 1);
-    if (s != pm::Status::ok || participants == 1) return s;  // a block of one wakes nobody
+  [[nodiscard]] bdsm::Status begin_block(std::uint64_t block_id,
+                                         int participants) noexcept BDSM_NONBLOCKING override {
+    const bdsm::Status s = gate_.begin(participants, workers_ + 1);
+    if (s != bdsm::Status::ok || participants == 1) return s;  // a block of one wakes nobody
     // 1. The block's facts, in the slot that block seq - 2 used. Block seq - 1 used the other one, so a
     //    worker still reading its facts finds them whole. The release fence before the stores is for a
     //    worker still reading block seq - 2's: if it reads one of these new values, its own fence makes it
@@ -593,11 +594,11 @@ class TestPool final : public pm::rt::Executor {
     block_word_.store(open_word(seq), std::memory_order_release);        // the block word advanced,
     std::atomic_thread_fence(std::memory_order_seq_cst);                 // a fence,
     if (sleepers_.load(std::memory_order_relaxed) != 0) wake(block_id);  // then the sleepers read
-    return pm::Status::ok;
+    return bdsm::Status::ok;
   }
 
   /// Closes the block: its workers leave it at their next look at the word, and go back to sleep.
-  void end_block() noexcept PM_NONBLOCKING override {
+  void end_block() noexcept BDSM_NONBLOCKING override {
     if (running_ || !gate_.open()) return;  // from inside a job, or outside a block: nothing
     const bool woke = gate_.participants() > 1;
     gate_.end();
@@ -606,23 +607,24 @@ class TestPool final : public pm::rt::Executor {
 
   /// Refuses as Executor::run documents; else publishes the job for the workers of the open block and runs it
   /// here as participant 0. It wakes nobody. A worker may still be inside the job when it returns.
-  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
-    const pm::Status s = gate_.admit(job, participants, workers_ + 1);
-    if (s != pm::Status::ok) return s;
-    if (running_) return pm::Status::not_ready;  // R12: fn called run
+  [[nodiscard]] bdsm::Status run(const bdsm::rt::Job& job,
+                                 int participants) noexcept BDSM_NONBLOCKING override {
+    const bdsm::Status s = gate_.admit(job, participants, workers_ + 1);
+    if (s != bdsm::Status::ok) return s;
+    if (running_) return bdsm::Status::not_ready;  // R12: fn called run
     // Published with the whole array of states: each worker puts its own in its call (take()).
     const std::uint64_t g = slots_.publish(job, participants, parts_.get());
-    if (g == 0) return pm::Status::not_ready;  // the generations are spent
+    if (g == 0) return bdsm::Status::not_ready;  // the generations are spent
     last_published_ = g;
     // Relaxed: this lets a straggler of an older job go on, and the store after fn the workers that wait for
     // the caller to finish. Neither may order any data.
     shared_.published.store(g, std::memory_order_relaxed);
     running_ = true;
-    job.fn(pm::rt::JobCall{job.ctx, &parts_[0], g, job.fp_control, 0, participants, job.kind});
+    job.fn(bdsm::rt::JobCall{job.ctx, &parts_[0], g, job.fp_control, 0, participants, job.kind});
     running_ = false;
     shared_.caller_done.store(g, std::memory_order_relaxed);
     completed_.store(completed_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-    return pm::Status::ok;
+    return bdsm::Status::ok;
   }
 
   /// Off the audio thread, never during run(): retires every job published so far (raises the
@@ -712,7 +714,7 @@ class TestPool final : public pm::rt::Executor {
     for (int p = 0; p <= workers_; ++p) {
       const auto i = static_cast<std::size_t>(p);
       const Record& r = parts_[i].record;
-      const pm::rt::Ticket t = r.ticket.load(std::memory_order_relaxed);
+      const bdsm::rt::Ticket t = r.ticket.load(std::memory_order_relaxed);
       std::fprintf(f,
                    "  participant %d: %s at %s%s, cluster %d unit %d sample %d, ticket (%llu, %u, %u), job "
                    "%llu, %llu switch points",
@@ -722,8 +724,8 @@ class TestPool final : public pm::rt::Executor {
                    static_cast<int>(r.cluster.load(std::memory_order_relaxed)),
                    static_cast<int>(r.unit.load(std::memory_order_relaxed)),
                    static_cast<int>(r.sample.load(std::memory_order_relaxed)),
-                   static_cast<unsigned long long>(pm::rt::ticket_generation(t)), pm::rt::ticket_instance(t),
-                   pm::rt::ticket_kind(t),
+                   static_cast<unsigned long long>(bdsm::rt::ticket_generation(t)),
+                   bdsm::rt::ticket_instance(t), bdsm::rt::ticket_kind(t),
                    static_cast<unsigned long long>(r.generation.load(std::memory_order_relaxed)),
                    static_cast<unsigned long long>(r.beats.load(std::memory_order_relaxed)));
       if (p > 0) {
@@ -746,7 +748,7 @@ class TestPool final : public pm::rt::Executor {
   enum Phase : std::uint8_t { kStarting = 0, kParked = 1, kInBlock = 2, kInFn = 3 };
   /// One worker's words, which it alone writes and others read: quiesce its announcement, the tests and the
   /// report the rest (relaxed, but for `attached`).
-  struct alignas(pm::rt::kSharingGranule) WorkerState {
+  struct alignas(bdsm::rt::kSharingGranule) WorkerState {
     std::atomic<std::uint64_t> inside{0};  ///< the job it is entering or in (0: none); quiesce's handshake
     std::atomic<std::uint8_t> phase{kStarting};  ///< a Phase
     std::atomic<bool> attached{false};           ///< attached()
@@ -756,7 +758,7 @@ class TestPool final : public pm::rt::Executor {
   };
   /// A block's facts, in two slots by sequence number (as JobSlots' descriptor): begin_block writes
   /// the slot of the block before last, then publishes the block word.
-  struct alignas(pm::rt::kSharingGranule) BlockSlot {
+  struct alignas(bdsm::rt::kSharingGranule) BlockSlot {
     std::atomic<std::uint64_t> id{0};    ///< begin_block's block_id, for the probe and the report
     std::atomic<std::uint64_t> base{0};  ///< the generation published before it: its jobs are newer
     std::atomic<int> participants{0};    ///< its cap: workers 1 .. participants - 1 take part
@@ -775,15 +777,15 @@ class TestPool final : public pm::rt::Executor {
   /// The block the word is about: the open one, or the last that closed.
   static constexpr std::uint32_t seq_of(std::uint32_t word) noexcept { return word >> 1U; }
 
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// begin_block's wake: the pool's one escape (5.8; 5.2's protocol note): the probe's note_wake and
   /// one notify_all on the block word, under RealtimeSanitizer's ScopedDisabler.
-  void wake(std::uint64_t block_id) noexcept PM_NONBLOCKING {
-    [[maybe_unused]] const pm::pools::RealtimeOff off{};
-    if (probe_ != nullptr) pmtest::rt::Probe::note_wake(static_cast<long>(block_id));
+  void wake(std::uint64_t block_id) noexcept BDSM_NONBLOCKING {
+    [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
+    if (probe_ != nullptr) bdsmtest::rt::Probe::note_wake(static_cast<long>(block_id));
     block_word_.notify_all();
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   /// Worker w's thread, until the destructor: sleeps between blocks, takes part in those whose cap includes
   /// it, and goes back to sleep.
@@ -831,7 +833,7 @@ class TestPool final : public pm::rt::Executor {
         me.joined.store(me.joined.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         done = in_block(w, word, id, done);
       }
-      if (probe_ != nullptr) pmtest::rt::Probe::note_park(static_cast<long>(id));  // outside the region
+      if (probe_ != nullptr) bdsmtest::rt::Probe::note_park(static_cast<long>(id));  // outside the region
     }
   }
 
@@ -843,12 +845,12 @@ class TestPool final : public pm::rt::Executor {
   std::uint64_t in_block(int w, std::uint32_t word, std::uint64_t id, std::uint64_t done) {
     WorkerState& me = state_[static_cast<std::size_t>(w)];
     me.phase.store(kInBlock, std::memory_order_relaxed);
-    std::optional<pmtest::rt::Probe::Region> region;
+    std::optional<bdsmtest::rt::Probe::Region> region;
     if (probe_ != nullptr) region.emplace(static_cast<long>(id));
     bool sat_out = false;  // a stop: the rest of the block is sat out
     Clock::time_point last = Clock::now();
     std::uint32_t spins = 0;
-    pm::rt::PublishedJob d;
+    bdsm::rt::PublishedJob d;
     for (;;) {
       // Relaxed, both: they only end the loop, and an acquire here, between jobs, would add an order of the
       // pool's own.
@@ -864,7 +866,7 @@ class TestPool final : public pm::rt::Executor {
         spins = 0;
         continue;
       }
-      pm::rt::cpu_relax();
+      bdsm::rt::cpu_relax();
       if ((++spins & 1023U) == 0 && Clock::now() - last > spin_cap_) break;  // the spin cap: park early
     }
     return done;
@@ -872,7 +874,7 @@ class TestPool final : public pm::rt::Executor {
 
   /// One published job: passed over, or fn run for it, under the pool's controls. True if the
   /// participant stopped in it (it sits out the rest of the block).
-  bool take(int w, const pm::rt::PublishedJob& d) {
+  bool take(int w, const bdsm::rt::PublishedJob& d) {
     const auto i = static_cast<std::size_t>(w);
     WorkerState& me = state_[i];
     ParticipantState& part = parts_[i];
@@ -894,16 +896,16 @@ class TestPool final : public pm::rt::Executor {
       while (!(r0.generation.load(std::memory_order_relaxed) == g &&
                r0.sample.load(std::memory_order_relaxed) >= c.late_sample_k) &&
              !over(g)) {
-        pm::rt::cpu_relax();
+        bdsm::rt::cpu_relax();
       }
     }
     if (c.serialize == Serialize::caller_first) {
-      while (shared_.caller_done.load(std::memory_order_relaxed) < g && !retired(g)) pm::rt::cpu_relax();
+      while (shared_.caller_done.load(std::memory_order_relaxed) < g && !retired(g)) bdsm::rt::cpu_relax();
     }
     // 2. One worker at a time, if asked: a lock.
     const bool token = c.serialize == Serialize::workers;
     if (token) {  // relaxed: mutual exclusion without an edge between the workers it serializes
-      while (token_.exchange(true, std::memory_order_relaxed)) pm::rt::cpu_relax();
+      while (token_.exchange(true, std::memory_order_relaxed)) bdsm::rt::cpu_relax();
     }
     // 3. quiesce's handshake: either quiesce sees the announcement and waits for this worker, or the worker
     //    sees the floor and must not enter, since what the job reads may be going away.
@@ -915,9 +917,9 @@ class TestPool final : public pm::rt::Executor {
       return false;
     }
     // 4. The job.
-    pm::rt::JobCall call = d.call(w);
+    bdsm::rt::JobCall call = d.call(w);
     call.wait_ctx = &part;  // its own state: the hooks are per participant
-    if (c.drop_fp_copy) call.fp_control = pm::rt::fp_control_copy();  // R9 defeated: its own control
+    if (c.drop_fp_copy) call.fp_control = bdsm::rt::fp_control_copy();  // R9 defeated: its own control
     bump(part.counts.jobs);
     me.phase.store(kInFn, std::memory_order_relaxed);
     d.fn(call);
@@ -942,30 +944,30 @@ class TestPool final : public pm::rt::Executor {
   }
 
   const int workers_;                          ///< Options::workers, at least 0
-  pmtest::rt::Probe* const probe_;             ///< Options::probe
+  bdsmtest::rt::Probe* const probe_;           ///< Options::probe
   const Clock::duration spin_cap_;             ///< Options::spin_cap_s
   std::unique_ptr<ParticipantState[]> parts_;  ///< participant p's state at [p]; the jobs' wait_ctx
   std::unique_ptr<WorkerState[]> state_;       ///< worker w's at [w] ([0] is unused)
   Shared shared_;                              ///< what the hooks read
-  pm::rt::JobSlots slots_;                     ///< the latest job's descriptor: run() publishes, workers read
+  bdsm::rt::JobSlots slots_;                   ///< the latest job's descriptor: run() publishes, workers read
   // -- The caller's (R11): begin_block, run and end_block on one thread -------------------------------------
-  pm::rt::BlockGate gate_;            ///< the refusals every executor makes
+  bdsm::rt::BlockGate gate_;          ///< the refusals every executor makes
   std::uint32_t seq_ = 0;             ///< the last block of more than one participant
   std::uint64_t last_published_ = 0;  ///< the last generation run() published
   bool running_ = false;              ///< inside run()'s call of fn (rule R12)
   // -- Shared words, each in a cache granule of its own but started_, used only as the pool starts ----------
   /// The block word, which the workers sleep on: written by the caller (and the destructor) only.
-  alignas(pm::rt::kSharingGranule) std::atomic<std::uint32_t> block_word_{0};
+  alignas(bdsm::rt::kSharingGranule) std::atomic<std::uint32_t> block_word_{0};
   /// The workers asleep, or about to be: each counts itself in before it looks at the word, and out after.
-  alignas(pm::rt::kSharingGranule) std::atomic<std::uint32_t> sleepers_{0};
-  alignas(pm::rt::kSharingGranule) std::atomic<bool> token_{false};           ///< Serialize::workers' lock
-  alignas(pm::rt::kSharingGranule) std::atomic<std::uint64_t> completed_{0};  ///< completed(); the caller's
+  alignas(bdsm::rt::kSharingGranule) std::atomic<std::uint32_t> sleepers_{0};
+  alignas(bdsm::rt::kSharingGranule) std::atomic<bool> token_{false};           ///< Serialize::workers' lock
+  alignas(bdsm::rt::kSharingGranule) std::atomic<std::uint64_t> completed_{0};  ///< completed(); the caller's
   std::array<BlockSlot, 2> blocks_{};  ///< block seq's facts at [seq & 1]
   std::atomic<int> started_{0};        ///< workers that have started
   std::vector<std::thread> threads_;   ///< the workers
 };
 
 /// The watchdog (watchdog.hpp), under the name the pool's tests use.
-using pmtest::Watchdog;
+using bdsmtest::Watchdog;
 
-}  // namespace pmtest::pool
+}  // namespace bdsmtest::pool

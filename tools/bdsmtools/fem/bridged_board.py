@@ -159,21 +159,21 @@ from numpy.polynomial.legendre import leggauss
 from scipy.interpolate import BSpline
 from scipy.linalg import cho_factor, cho_solve, eigh
 
-from pmtools.fem.board_standin import (
+from bdsmtools.fem.board_standin import (
     LOWEST_NOTE,
     BridgeSpec,
     PlateSpec,
     default_lengths,
     landing_points,
 )
-from pmtools.fem.bridge_beam import BridgeCurve, PinSpec, Section, Wood, sugar_maple
-from pmtools.fem.plate_functions import (
+from bdsmtools.fem.bridge_beam import BridgeCurve, PinSpec, Section, Wood, sugar_maple
+from bdsmtools.fem.plate_functions import (
     PlateFunctions,
     ThicknessShear,
     thick_functions,
     thin_functions,
 )
-from pmtools.fem.sheet_functions import Pulls, SheetFunctions, Stretch
+from bdsmtools.fem.sheet_functions import Pulls, SheetFunctions, Stretch
 
 # ==================================================================================================
 # What a board with bridges is made from

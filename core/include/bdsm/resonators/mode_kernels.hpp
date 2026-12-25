@@ -19,7 +19,7 @@
 //            slots into whole-chunk ranges and of the ports into ranges (an empty range does
 //            nothing), give the whole kernel's every state, dv and sum bit for bit, signed zeros
 //            included (a NaN as a NaN); the kernels never allocate, lock or call the system
-//            (PM_NONBLOCKING).
+//            (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_simd.cpp's "the layer's kernels equal the scalar kernels they replaced in
 //            value, and with the negated columns bit for bit" (every kernel, port count, effort
 //            combination and tail against frozen copies, and at width 1), "the kernels on blocked
@@ -37,15 +37,15 @@
 //            test_string_layout.cpp (the run kernels against the per-bank path); the simd_guard test
 //            (tests/cpp/simd_guard.cpp, check_simd_guard.py: each kernel's vector instructions,
 //            the range form's included, counted in the build's object code); static: the
-//            static_asserts on the lane and port counts, and PM_NONBLOCKING, by
+//            static_asserts on the lane and port counts, and BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0003 2.1, 2.2, 2.5 (Level 0, results bit for bit; the source order of a sum), 6.2
 //            (the SIMD layer), 6.3 (blocks, padding, the negated columns), 4.4 item 3 (the board's
 //            step split into mode-range items, a completion count and port-range items) and
 //            15.3 item 4 (a sum split by ranges stays whole on one participant); ADR-0001 2.1, 2.4
 //            (the update, the port contract); modal_bank.hpp (the model these loops run);
-//            string_layout.hpp (the padded runs); pm/simd/simd.hpp (the vector types, "Bits");
-//            pm/fp.hpp (fmadd).
+//            string_layout.hpp (the padded runs); bdsm/simd/simd.hpp (the vector types, "Bits");
+//            bdsm/fp.hpp (fmadd).
 //
 // A modal bank advances its modes one sample in two phases (modal_bank.hpp, "One step, phase by
 // phase"). The free pass computes each mode's increment with no solved effort, and the port flows
@@ -103,7 +103,7 @@
 // NaN), whatever the thread count and the assignment of work; ADR-0003 2.5 holds the SIMD backends
 // to it, and 2.2 makes "the modes in the kernel's fixed lane order" the source order of a port
 // flow. So the order is written here, and every operation is one IEEE operation whose rounding the
-// source decides. Every multiply-add is the layer's fmadd, pm::fmadd's rule (pm/fp.hpp): fused where
+// source decides. Every multiply-add is the layer's fmadd, bdsm::fmadd's rule (bdsm/fp.hpp): fused where
 // the target has fast FMA (arm64), a rounded product then a rounded sum where it does not (x86-64
 // without FMA), the same in every caller and on every compiler, and the build turns off the
 // compiler's own contraction. Where fmadd fuses, the free increment fmadd(ncq, fmadd(h, v, q), ndk v)
@@ -111,7 +111,7 @@
 // contracted before, c_q (q + h v) + delta v. A sum's bits then follow from its values, the source's
 // order and the build's fusing rule alone.
 //
-// Vectors (the SIMD layer: pm/simd/simd.hpp; ADR-0003 6.2, written for double first). A chunk's L
+// Vectors (the SIMD layer: bdsm/simd/simd.hpp; ADR-0003 6.2, written for double first). A chunk's L
 // lanes are J = L / W vectors of W lanes, W = simd::chunk_width<T, L>(), the backend's widest vector
 // capped at L (NEON and SSE2: two doubles or four floats; AVX2: four doubles, or eight floats when
 // L = 8; the scalar backend: one). Lane l of a chunk is lane l % W of vector l / W, and each vector
@@ -124,7 +124,7 @@
 // one-lane reference type, its lanes spilled from the vectors and added by the same tree.
 //
 // Why the partial sums stay in registers. The kernels hold a chunk's vectors in small arrays
-// indexed by loop counters that PM_SIMD_UNROLL unrolls fully, so every index is a constant and the
+// indexed by loop counters that BDSM_SIMD_UNROLL unrolls fully, so every index is a constant and the
 // arrays can live in registers. The generic scalar loops did not achieve that in double: the
 // precision study measured the three-port kernel at x2.73 of float's time, its partial sums in
 // memory (artifacts/precision/precision-report.md). Inlined into StringLayout's runs, whole double
@@ -192,7 +192,7 @@
 // port count (ADR-0003 6.3's first row, amended on 2026-12-13): 4-mode blocks for one and two ports
 // gave the same bits but slowed the runs of such strings (docs/PROGRESS.md, P5b).
 //
-// The kernels are free functions with restrict-qualified (PM_RESTRICT) parameters: the stores to dv,
+// The kernels are free functions with restrict-qualified (BDSM_RESTRICT) parameters: the stores to dv,
 // q and v must not alias the coefficient columns the loads read.
 //
 // The range form: one string's pass shared by several threads. The parallel step (ADR-0003 5.2) may
@@ -254,18 +254,18 @@
 // Not here: the model and the bank's phases (modal_bank.hpp); a bank's generic path for more than
 // four ports, all but its flow sums (ModalBank: increment_kernel, effort_block_kernel, update_kernel);
 // which strings run padded, and how a layout stores its blocks (string_layout.hpp); the vector types
-// and their bits (pm/simd/simd.hpp); the sub-stepped keys' idle passes (substep_idle.hpp); which
+// and their bits (bdsm/simd/simd.hpp); the sub-stepped keys' idle passes (substep_idle.hpp); which
 // strings are split into units, where the ranges' bounds fall, and the counts between the phases
 // (the parallel step's job plan, ADR-0003 5.2).
 
 #include <cstddef>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/resonators/mode_column.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/resonators/mode_column.hpp"
+#include "bdsm/simd/simd.hpp"
 
-// PM_LANES_AS_LOOP, before a four-lane chunk's lane loop in scalar code written for the compiler's
+// BDSM_LANES_AS_LOOP, before a four-lane chunk's lane loop in scalar code written for the compiler's
 // vectorizer: keep it a loop. clang unrolls a four-trip lane loop fully before its loop vectorizer
 // runs, and its SLP vectorizer rebuilt the unrolled chunk from two-lane pieces with lane shuffles
 // (about twice the instructions per mode in StringLayout's three-port runs before they used the SIMD
@@ -274,12 +274,12 @@
 // frozen copy of the idle pass that test_substep_idle.cpp checks against
 // (tests/cpp/legacy_substep_idle.hpp) still uses it.
 #if defined(__clang__)
-#define PM_LANES_AS_LOOP _Pragma("clang loop unroll(disable)")
+#define BDSM_LANES_AS_LOOP _Pragma("clang loop unroll(disable)")
 #else
-#define PM_LANES_AS_LOOP
+#define BDSM_LANES_AS_LOOP
 #endif
 
-namespace pm::kernels {
+namespace bdsm::kernels {
 
 // ===========================================================================================================
 // Lanes, widths and addressing
@@ -324,7 +324,7 @@ struct Blocked {
 /// and none calls this one now; test_simd.cpp's "the reduction tree has one fixed order on every
 /// backend" checks it against the tree.
 template <class T, int L>
-PM_ALWAYS_INLINE double reduce_lanes(const T (&acc)[L]) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE double reduce_lanes(const T (&acc)[L]) noexcept BDSM_NONBLOCKING {
   if constexpr (L == 8) {
     return static_cast<double>(((acc[0] + acc[1]) + (acc[2] + acc[3])) +
                                ((acc[4] + acc[5]) + (acc[6] + acc[7])));
@@ -343,7 +343,7 @@ namespace detail {
 /// L), in a column addressed by a: contiguous, its first mode i + j W itself; blocked, the chunk's
 /// block, (i / L) stride, plus j W.
 template <int L, int W, class A>
-PM_ALWAYS_INLINE std::size_t vector_at(const A& a, std::size_t i, int j) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE std::size_t vector_at(const A& a, std::size_t i, int j) noexcept BDSM_NONBLOCKING {
   const auto o = static_cast<std::size_t>(j * W);
   if constexpr (A::kContiguous)
     return i + o;
@@ -355,7 +355,7 @@ PM_ALWAYS_INLINE std::size_t vector_at(const A& a, std::size_t i, int j) noexcep
 /// moves a column's base pointer so that mode k of the tail is at base + shift + k, as in a
 /// contiguous column (0 there). The difference cannot wrap: the stride is at least L.
 template <int L, class A>
-PM_ALWAYS_INLINE std::size_t tail_shift(const A& a, std::size_t i) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE std::size_t tail_shift(const A& a, std::size_t i) noexcept BDSM_NONBLOCKING {
   if constexpr (A::kContiguous)
     return 0;
   else
@@ -366,16 +366,16 @@ PM_ALWAYS_INLINE std::size_t tail_shift(const A& a, std::size_t i) noexcept PM_N
 /// (-c_q) (q + h v) + (-delta) v, as fmadd(ncq, fmadd(h, v, q), ndk v), no result negated ("Signs"
 /// above).
 template <class V>
-PM_ALWAYS_INLINE V increment(V q, V v, V ndk, V ncq, V h) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE V increment(V q, V v, V ndk, V ncq, V h) noexcept BDSM_NONBLOCKING {
   return simd::fmadd(ncq, simd::fmadd(h, v, q), simd::mul(ndk, v));
 }
 
 /// sum_a w_a e_a over the P ports, from +0 in port order, one multiply-add per port: P efforts'
 /// generalized force on each of W modes.
 template <class V, int P>
-PM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept BDSM_NONBLOCKING {
   V u = V::zero();
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) u = simd::fmadd(w[a], e[a], u);
   return u;
 }
@@ -385,8 +385,8 @@ PM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept PM_NONBLO
 /// vector by vector in mode order, it makes the dissipation one chain over the modes in mode order,
 /// as the scalar kernels summed it (a sum by lanes would reorder it).
 template <class V>
-PM_ALWAYS_INLINE double dissipation(V v0, V v1, const typename V::value_type* PM_RESTRICT dsp,
-                                    double diss) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE double dissipation(V v0, V v1, const typename V::value_type* BDSM_RESTRICT dsp,
+                                      double diss) noexcept BDSM_NONBLOCKING {
   using T = V::value_type;
   T a[V::width];
   T b[V::width];
@@ -402,23 +402,23 @@ PM_ALWAYS_INLINE double dissipation(V v0, V v1, const typename V::value_type* PM
 /// Each port's J vectors of partial sums, stored to its L lanes in lane order: the scalar tail's
 /// starting point.
 template <class T, int P, int L, class V, int J>
-PM_ALWAYS_INLINE void spill(const V (&acc)[P][J], T (&lanes)[P][L]) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void spill(const V (&acc)[P][J], T (&lanes)[P][L]) noexcept BDSM_NONBLOCKING {
   static_assert(J * V::width == L, "a chunk's vectors hold its lanes");
   for (int a = 0; a < P; ++a)
     for (int j = 0; j < J; ++j) simd::store(&lanes[a][j * V::width], acc[a][j]);
 }
 
 /// One lane's multiply-add in the scalar tail, lane = fmadd(w, d, lane), on the layer's one-lane
-/// reference values (pm::fmadd itself).
+/// reference values (bdsm::fmadd itself).
 template <class T>
-PM_ALWAYS_INLINE void accumulate(T& lane, simd::ref<T, 1> w, simd::ref<T, 1> d) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void accumulate(T& lane, simd::ref<T, 1> w, simd::ref<T, 1> d) noexcept BDSM_NONBLOCKING {
   lane = simd::fmadd(w, d, simd::ref<T, 1>{{lane}}).lane[0];
 }
 
 }  // namespace detail
 
 // ===========================================================================================================
-// The string kernels: one to four ports, per sample (PM_NONBLOCKING)
+// The string kernels: one to four ports, per sample (BDSM_NONBLOCKING)
 // ===========================================================================================================
 
 /// Bounds of the padded fused step's passes (step_modes without Tail; step_pass_vectors), the
@@ -461,11 +461,12 @@ constexpr int step_pass_vectors() noexcept {
 /// is contiguous). Real-time safe; per vector of W modes, at least 3 + P vector operations, P + 1
 /// more with HasE (the simd_guard test's minima).
 template <class T, int P, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
-                                 const T* PM_RESTRICT v, const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
-                                 [[maybe_unused]] const T* PM_RESTRICT y0, const T* const* PM_RESTRICT wp,
-                                 [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out,
-                                 [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void free_modes(std::size_t N, T* BDSM_RESTRICT dv, const T* BDSM_RESTRICT q,
+                                   const T* BDSM_RESTRICT v, const T* BDSM_RESTRICT ndk,
+                                   const T* BDSM_RESTRICT ncq, [[maybe_unused]] const T* BDSM_RESTRICT y0,
+                                   const T* const* BDSM_RESTRICT wp,
+                                   [[maybe_unused]] const T* BDSM_RESTRICT ep, T h, double* BDSM_RESTRICT out,
+                                   [[maybe_unused]] A addr = A{}) noexcept BDSM_NONBLOCKING {
   // 1. A chunk's L lanes are J vectors of W lanes.
   constexpr int L = lanes_for<P>();
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
@@ -473,9 +474,9 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
   using V = simd::vec<T, W>;
   // 2. The loop's constants, outside it: the weight columns, each port's effort broadcast to every
   //    lane (0 without HasE, and then never read), and h.
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   V e[P];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     w[a] = wp[a];
     e[a] = V::broadcast(HasE ? ep[a] : T(0));
@@ -484,28 +485,28 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
   // 3. One partial sum per port and lane, from +0: J vectors per port, held in registers (the loops
   //    over them are unrolled, so every index is a constant).
   V acc[P][J];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) acc[a][j] = V::zero();
   }
   // 4. The whole chunks. Vector j of the chunk from mode i holds modes i + j W to i + j W + W - 1:
   //    k is its place in the contiguous dv, m its element in the addressed columns.
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const std::size_t k = i + static_cast<std::size_t>(j * W);
       const std::size_t m = detail::vector_at<L, W>(addr, i, j);
       V wk[P];
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
       // The free increment from the negated columns, then the known efforts' term.
       V d = detail::increment(V::load(q + m), V::load(v + m), V::load(ndk + m), V::load(ncq + m), hv);
       if constexpr (HasE) d = simd::fmadd(V::load(y0 + m), detail::port_sum(wk, e), d);
       simd::store(dv + k, d);
       // Each port's lanes: lane l takes this chunk's mode i + l after the earlier chunks'.
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int a = 0; a < P; ++a) acc[a][j] = simd::fmadd(wk[a], d, acc[a][j]);
     }
   }
@@ -535,7 +536,7 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
     }
   }
   // 6. No tail: each port's L lanes by the fixed tree, in T, widened to double once.
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) out[a] = static_cast<double>(simd::reduce_tree(acc[a]));
 }
 
@@ -547,19 +548,21 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
 /// does not write it. dv and dsp are contiguous. Without Tail, N must be a multiple of the lane
 /// count. W and addr as in free_modes. Real-time safe.
 template <class T, int P, bool HasE, bool Audit, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                    const T* PM_RESTRICT dv, [[maybe_unused]] const T* PM_RESTRICT y0,
-                                    [[maybe_unused]] const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
-                                    [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out,
-                                    [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE double apply_modes(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
+                                      const T* BDSM_RESTRICT dv, [[maybe_unused]] const T* BDSM_RESTRICT y0,
+                                      [[maybe_unused]] const T* BDSM_RESTRICT dsp,
+                                      const T* const* BDSM_RESTRICT wp,
+                                      [[maybe_unused]] const T* BDSM_RESTRICT ep, T h,
+                                      double* BDSM_RESTRICT out,
+                                      [[maybe_unused]] A addr = A{}) noexcept BDSM_NONBLOCKING {
   // 1. The chunk's shape and the loop's constants, as in free_modes.
   constexpr int L = lanes_for<P>();
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   V e[P];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     w[a] = wp[a];
     e[a] = V::broadcast(HasE ? ep[a] : T(0));
@@ -567,9 +570,9 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
   const V hv = V::broadcast(h);
   // 2. The end flows' partial sums, one per port and lane, from +0; the dissipation, one chain.
   V acc[P][J];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) acc[a][j] = V::zero();
   }
   double diss = 0.0;
@@ -578,12 +581,12 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
   //    each mode's dissipation in mode order.
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const std::size_t k = i + static_cast<std::size_t>(j * W);
       const std::size_t m = detail::vector_at<L, W>(addr, i, j);
       V wk[P];
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
       V d = V::load(dv + k);
       if constexpr (HasE) d = simd::fmadd(V::load(y0 + m), detail::port_sum(wk, e), d);
@@ -592,7 +595,7 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
       const V v1 = simd::add(v0, d);
       simd::store(q + m, simd::fmadd(hv, simd::add(v0, v1), V::load(q + m)));
       simd::store(v + m, v1);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int a = 0; a < P; ++a) acc[a][j] = simd::fmadd(wk[a], v1, acc[a][j]);
       if constexpr (Audit) diss = detail::dissipation(v0, v1, dsp + k, diss);
     }
@@ -625,7 +628,7 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
     }
   }
   // 5. No tail: each port's tree, widened to double once.
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) out[a] = static_cast<double>(simd::reduce_tree(acc[a]));
   return diss;
 }
@@ -634,16 +637,16 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
 /// ModalBank and StringLayout call this one function, so they run the same machine code. Its
 /// dissipation is a double sum over the modes in order. Written as a contracted a * b + c it was an
 /// llvm.fmuladd reduction, which the loop vectorizer could split (unfused) in one caller and keep
-/// fused in another; as pm::fmadd it rounds alike in any caller, and the one copy keeps that
+/// fused in another; as bdsm::fmadd it rounds alike in any caller, and the one copy keeps that
 /// certain. On blocked columns (addr: a layout string, whose bank and runs both call this one copy
 /// with the stride given at run time) it is the same arithmetic on the same lanes, so it gives the
 /// contiguous copy's bits. Real-time safe.
 template <class T, int P, bool HasE, class A = Contig>
-PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                       const T* PM_RESTRICT dv, const T* PM_RESTRICT y0,
-                                       const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
-                                       const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out,
-                                       A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_NOINLINE double apply_modes_audited(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
+                                         const T* BDSM_RESTRICT dv, const T* BDSM_RESTRICT y0,
+                                         const T* BDSM_RESTRICT dsp, const T* const* BDSM_RESTRICT wp,
+                                         const T* BDSM_RESTRICT ep, T h, double* BDSM_RESTRICT out,
+                                         A addr = A{}) noexcept BDSM_NONBLOCKING {
   return apply_modes<T, P, HasE, true, true, kWidthFor<T, P>, A>(N, q, v, dv, y0, dsp, wp, ep, h, out, addr);
 }
 
@@ -664,16 +667,18 @@ PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RE
 /// ports had once measured slower fused than in two passes (13.2 against 9.8 us per 48 samples on the
 /// three-port strings of milestone M2's key; M2 is the milestone of contact and the first string),
 /// while clang unrolled the scalar kernels' four-lane loop and rebuilt it from two-lane pieces
-/// (PM_LANES_AS_LOOP above; the frozen copy, tests/cpp/legacy_mode_kernels.hpp, keeps the account);
+/// (BDSM_LANES_AS_LOOP above; the frozen copy, tests/cpp/legacy_mode_kernels.hpp, keeps the account);
 /// written with the SIMD layer, each lane loop is vectors. Four ports keep the two passes (no string
 /// has four).
 template <class T, int P, bool HasX, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT ndk,
-                                 const T* PM_RESTRICT ncq, [[maybe_unused]] const T* PM_RESTRICT y0,
-                                 const T* const* PM_RESTRICT wp, [[maybe_unused]] const T* PM_RESTRICT xp,
-                                 [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out_end,
-                                 double* PM_RESTRICT out_next,
-                                 [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void step_modes(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
+                                   const T* BDSM_RESTRICT ndk, const T* BDSM_RESTRICT ncq,
+                                   [[maybe_unused]] const T* BDSM_RESTRICT y0,
+                                   const T* const* BDSM_RESTRICT wp,
+                                   [[maybe_unused]] const T* BDSM_RESTRICT xp,
+                                   [[maybe_unused]] const T* BDSM_RESTRICT ep, T h,
+                                   double* BDSM_RESTRICT out_end, double* BDSM_RESTRICT out_next,
+                                   [[maybe_unused]] A addr = A{}) noexcept BDSM_NONBLOCKING {
   // 1. The chunk's shape and the loop's constants, as in free_modes, with both effort kinds'
   //    broadcasts (0 where absent, and then never read).
   constexpr int L = lanes_for<P>();
@@ -681,10 +686,10 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   V x[P];
   V e[P];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     w[a] = wp[a];
     x[a] = V::broadcast(HasX ? xp[a] : T(0));
@@ -709,24 +714,24 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   T part_end[P][NP];
   T part_next[P][NP];
   std::size_t i = 0;
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int pass = 0; pass < NP; ++pass) {
     // The pass's partial sums from +0: acc for this step's end flows, nxt for the next free sums.
     V acc[P][JP];
     V nxt[P][JP];
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int a = 0; a < P; ++a) {
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < JP; ++j) acc[a][j] = nxt[a][j] = V::zero();
     }
     // 3. Every chunk, the pass's vectors of it: vector (pass JP + j) of the chunk, at element k of
     //    the addressed columns (the fused step reads no contiguous column).
     for (i = 0; i + L <= N; i += L) {
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < JP; ++j) {
         const std::size_t k = detail::vector_at<L, W>(addr, i, pass * JP + j);
         V wk[P];
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + k);
         const V q0 = V::load(q + k);
         const V v0 = V::load(v + k);
@@ -747,10 +752,10 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
         simd::store(v + k, v1);
         // This step's end-flow lanes; then the next step's free increment from the new state (no
         // external effort) and its lanes.
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int a = 0; a < P; ++a) acc[a][j] = simd::fmadd(wk[a], v1, acc[a][j]);
         const V d1 = detail::increment(q1, v1, ndkk, ncqk, hv);
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int a = 0; a < P; ++a) nxt[a][j] = simd::fmadd(wk[a], d1, nxt[a][j]);
       }
     }
@@ -798,7 +803,7 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
       }
     }
     // 5. This pass's tree per port, over its JP vectors' lanes: one whole subtree of the L lanes'.
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int a = 0; a < P; ++a) {
       part_end[a][pass] = simd::reduce_tree(acc[a]);
       part_next[a][pass] = simd::reduce_tree(nxt[a]);
@@ -806,7 +811,7 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   }
   // 6. The passes' trees by the tree over NP, in pass order: the tree over the L lanes, widened to
   //    double once.
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     out_end[a] = static_cast<double>(simd::detail::tree<T, NP>(part_end[a]));
     out_next[a] = static_cast<double>(simd::detail::tree<T, NP>(part_next[a]));
@@ -814,7 +819,7 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
 }
 
 // ===========================================================================================================
-// The range form: one string's pass split into mode-range and port-range units (PM_NONBLOCKING)
+// The range form: one string's pass split into mode-range and port-range units (BDSM_NONBLOCKING)
 // ===========================================================================================================
 // The overview's "The range form" says what each unit does and why its results are the whole kernel's
 // bits. Each mode-range function is its whole kernel's per-mode loop over [m0, m1) with no sum; each
@@ -843,8 +848,9 @@ namespace detail {
 /// element: the apply's v+), as the weights always are. Writes out[a0 .. a0 + K) only. Real-time
 /// safe; per vector of W slots, at least K vector operations (the simd_guard test's minima).
 template <class T, int P, int K, bool XAddressed, bool Tail, int W, class A>
-PM_ALWAYS_INLINE void port_sums(std::size_t N, int a0, const T* PM_RESTRICT x, const T* const* PM_RESTRICT wp,
-                                double* PM_RESTRICT out, [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void port_sums(std::size_t N, int a0, const T* BDSM_RESTRICT x,
+                                  const T* const* BDSM_RESTRICT wp, double* BDSM_RESTRICT out,
+                                  [[maybe_unused]] A addr) noexcept BDSM_NONBLOCKING {
   // 1. The string's chunk (its P ports' L, whatever K is) in J vectors of W lanes, and the range's
   //    weight columns.
   constexpr int L = lanes_for<P>();
@@ -852,14 +858,14 @@ PM_ALWAYS_INLINE void port_sums(std::size_t N, int a0, const T* PM_RESTRICT x, c
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
-  const T* PM_RESTRICT w[K];
-  PM_SIMD_UNROLL
+  const T* BDSM_RESTRICT w[K];
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < K; ++b) w[b] = wp[a0 + b];
   // 2. One partial sum per port and lane, from +0, as in the whole kernels.
   V acc[K][J];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < K; ++b) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) acc[b][j] = V::zero();
   }
   // 3. Every whole chunk, the padding's included: vector j of the chunk from slot i holds the slots
@@ -867,12 +873,12 @@ PM_ALWAYS_INLINE void port_sums(std::size_t N, int a0, const T* PM_RESTRICT x, c
   //    operands are in the whole kernels' order, fmadd(w, x, lane).
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const std::size_t m = detail::vector_at<L, W>(addr, i, j);
       const std::size_t xi = XAddressed ? m : i + static_cast<std::size_t>(j * W);
       const V xk = V::load(x + xi);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int b = 0; b < K; ++b) acc[b][j] = simd::fmadd(V::load(w[b] + m), xk, acc[b][j]);
     }
   }
@@ -894,7 +900,7 @@ PM_ALWAYS_INLINE void port_sums(std::size_t N, int a0, const T* PM_RESTRICT x, c
     }
   }
   // 5. No tail: each port's tree over its J vectors' lanes, in T, widened to double once.
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < K; ++b) out[a0 + b] = static_cast<double>(simd::reduce_tree(acc[b]));
 }
 
@@ -907,45 +913,45 @@ PM_ALWAYS_INLINE void port_sums(std::size_t N, int a0, const T* PM_RESTRICT x, c
 /// Writes out_end[a0 .. a0 + K) and out_next[a0 .. a0 + K) only. Real-time safe; per vector of W
 /// slots, at least 3 + 2 K vector operations (the increment, and a multiply-add per sum).
 template <class T, int P, int K, bool Tail, int W, class A>
-PM_ALWAYS_INLINE void step_port_sums(std::size_t N, int a0, const T* PM_RESTRICT q, const T* PM_RESTRICT v,
-                                     const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
-                                     const T* const* PM_RESTRICT wp, T h, double* PM_RESTRICT out_end,
-                                     double* PM_RESTRICT out_next,
-                                     [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void step_port_sums(std::size_t N, int a0, const T* BDSM_RESTRICT q,
+                                       const T* BDSM_RESTRICT v, const T* BDSM_RESTRICT ndk,
+                                       const T* BDSM_RESTRICT ncq, const T* const* BDSM_RESTRICT wp, T h,
+                                       double* BDSM_RESTRICT out_end, double* BDSM_RESTRICT out_next,
+                                       [[maybe_unused]] A addr) noexcept BDSM_NONBLOCKING {
   // 1. The chunk's shape, the range's weight columns and h, as in port_sums.
   constexpr int L = lanes_for<P>();
   static_assert(P >= 1 && P <= 3 && K >= 1 && K <= P, "one to P ports of a one- to three-port string");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
-  const T* PM_RESTRICT w[K];
-  PM_SIMD_UNROLL
+  const T* BDSM_RESTRICT w[K];
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < K; ++b) w[b] = wp[a0 + b];
   const V hv = V::broadcast(h);
   // 2. The partial sums from +0: acc for the end flows, nxt for the next free sums.
   V acc[K][J];
   V nxt[K][J];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < K; ++b) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) acc[b][j] = nxt[b][j] = V::zero();
   }
   // 3. Every whole chunk: the stored q+ and v+, this step's end-flow lanes, then the next free
   //    increment from them and its lanes, in step_modes' order and with its operands.
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const std::size_t m = detail::vector_at<L, W>(addr, i, j);
       V wk[K];
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int b = 0; b < K; ++b) wk[b] = V::load(w[b] + m);
       const V q1 = V::load(q + m);
       const V v1 = V::load(v + m);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int b = 0; b < K; ++b) acc[b][j] = simd::fmadd(wk[b], v1, acc[b][j]);
       const V d1 = detail::increment(q1, v1, V::load(ndk + m), V::load(ncq + m), hv);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int b = 0; b < K; ++b) nxt[b][j] = simd::fmadd(wk[b], d1, nxt[b][j]);
     }
   }
@@ -976,7 +982,7 @@ PM_ALWAYS_INLINE void step_port_sums(std::size_t N, int a0, const T* PM_RESTRICT
     }
   }
   // 5. No tail: each port's two trees, widened to double once.
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < K; ++b) {
     out_end[a0 + b] = static_cast<double>(simd::reduce_tree(acc[b]));
     out_next[a0 + b] = static_cast<double>(simd::reduce_tree(nxt[b]));
@@ -995,13 +1001,13 @@ PM_ALWAYS_INLINE void step_port_sums(std::size_t N, int a0, const T* PM_RESTRICT
 /// free_modes, and the bounds as the section above says. Real-time safe; per vector of W slots, at
 /// least 3 vector operations, P + 1 more with HasE (the simd_guard test's minima).
 template <class T, int P, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE void free_mode_range(std::size_t m0, std::size_t m1, T* PM_RESTRICT dv,
-                                      const T* PM_RESTRICT q, const T* PM_RESTRICT v,
-                                      const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
-                                      [[maybe_unused]] const T* PM_RESTRICT y0,
-                                      [[maybe_unused]] const T* const* PM_RESTRICT wp,
-                                      [[maybe_unused]] const T* PM_RESTRICT ep, T h,
-                                      [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void free_mode_range(std::size_t m0, std::size_t m1, T* BDSM_RESTRICT dv,
+                                        const T* BDSM_RESTRICT q, const T* BDSM_RESTRICT v,
+                                        const T* BDSM_RESTRICT ndk, const T* BDSM_RESTRICT ncq,
+                                        [[maybe_unused]] const T* BDSM_RESTRICT y0,
+                                        [[maybe_unused]] const T* const* BDSM_RESTRICT wp,
+                                        [[maybe_unused]] const T* BDSM_RESTRICT ep, T h,
+                                        [[maybe_unused]] A addr = A{}) noexcept BDSM_NONBLOCKING {
   // 1. A chunk's L lanes are J vectors of W lanes; the loop's constants as in free_modes (the weight
   //    columns and the efforts' broadcasts only with HasE).
   constexpr int L = lanes_for<P>();
@@ -1009,9 +1015,9 @@ PM_ALWAYS_INLINE void free_mode_range(std::size_t m0, std::size_t m1, T* PM_REST
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   V e[P];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     w[a] = HasE ? wp[a] : nullptr;
     e[a] = V::broadcast(HasE ? ep[a] : T(0));
@@ -1022,14 +1028,14 @@ PM_ALWAYS_INLINE void free_mode_range(std::size_t m0, std::size_t m1, T* PM_REST
   //    ports from +0, as free_modes adds it.
   std::size_t i = m0;
   for (; i + L <= m1; i += L) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const std::size_t k = i + static_cast<std::size_t>(j * W);
       const std::size_t m = detail::vector_at<L, W>(addr, i, j);
       V d = detail::increment(V::load(q + m), V::load(v + m), V::load(ndk + m), V::load(ncq + m), hv);
       if constexpr (HasE) {
         V wk[P];
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
         d = simd::fmadd(V::load(y0 + m), detail::port_sum(wk, e), d);
       }
@@ -1069,20 +1075,21 @@ PM_ALWAYS_INLINE void free_mode_range(std::size_t m0, std::size_t m1, T* PM_REST
 /// apply_modes, the bounds as the section above says. Real-time safe; per vector of W slots, at
 /// least 3 vector operations, P + 1 more with HasE.
 template <class T, int P, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE void apply_mode_range(std::size_t m0, std::size_t m1, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                       const T* PM_RESTRICT dv, [[maybe_unused]] const T* PM_RESTRICT y0,
-                                       [[maybe_unused]] const T* const* PM_RESTRICT wp,
-                                       [[maybe_unused]] const T* PM_RESTRICT ep, T h,
-                                       [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void apply_mode_range(std::size_t m0, std::size_t m1, T* BDSM_RESTRICT q,
+                                         T* BDSM_RESTRICT v, const T* BDSM_RESTRICT dv,
+                                         [[maybe_unused]] const T* BDSM_RESTRICT y0,
+                                         [[maybe_unused]] const T* const* BDSM_RESTRICT wp,
+                                         [[maybe_unused]] const T* BDSM_RESTRICT ep, T h,
+                                         [[maybe_unused]] A addr = A{}) noexcept BDSM_NONBLOCKING {
   // 1. The chunk's shape and the loop's constants, as in free_mode_range.
   constexpr int L = lanes_for<P>();
   static_assert(P >= 1 && P <= 4, "the string kernels take one to four ports");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   V e[P];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     w[a] = HasE ? wp[a] : nullptr;
     e[a] = V::broadcast(HasE ? ep[a] : T(0));
@@ -1092,14 +1099,14 @@ PM_ALWAYS_INLINE void apply_mode_range(std::size_t m0, std::size_t m1, T* PM_RES
   //    apply_modes' order.
   std::size_t i = m0;
   for (; i + L <= m1; i += L) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const std::size_t k = i + static_cast<std::size_t>(j * W);
       const std::size_t m = detail::vector_at<L, W>(addr, i, j);
       V d = V::load(dv + k);
       if constexpr (HasE) {
         V wk[P];
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
         d = simd::fmadd(V::load(y0 + m), detail::port_sum(wk, e), d);
       }
@@ -1143,13 +1150,14 @@ PM_ALWAYS_INLINE void apply_mode_range(std::size_t m0, std::size_t m1, T* PM_RES
 /// as in step_modes, the bounds as the section above says. Real-time safe; per vector of W slots, at
 /// least 6 vector operations, P + 1 more for each effort kind.
 template <class T, int P, bool HasX, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE void step_mode_range(std::size_t m0, std::size_t m1, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                      const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
-                                      [[maybe_unused]] const T* PM_RESTRICT y0,
-                                      [[maybe_unused]] const T* const* PM_RESTRICT wp,
-                                      [[maybe_unused]] const T* PM_RESTRICT xp,
-                                      [[maybe_unused]] const T* PM_RESTRICT ep, T h,
-                                      [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void step_mode_range(std::size_t m0, std::size_t m1, T* BDSM_RESTRICT q,
+                                        T* BDSM_RESTRICT v, const T* BDSM_RESTRICT ndk,
+                                        const T* BDSM_RESTRICT ncq,
+                                        [[maybe_unused]] const T* BDSM_RESTRICT y0,
+                                        [[maybe_unused]] const T* const* BDSM_RESTRICT wp,
+                                        [[maybe_unused]] const T* BDSM_RESTRICT xp,
+                                        [[maybe_unused]] const T* BDSM_RESTRICT ep, T h,
+                                        [[maybe_unused]] A addr = A{}) noexcept BDSM_NONBLOCKING {
   // 1. The chunk's shape and the loop's constants, with both effort kinds' broadcasts (+0 where
   //    absent, and then never read).
   constexpr int L = lanes_for<P>();
@@ -1157,10 +1165,10 @@ PM_ALWAYS_INLINE void step_mode_range(std::size_t m0, std::size_t m1, T* PM_REST
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   V x[P];
   V e[P];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     w[a] = (HasX || HasE) ? wp[a] : nullptr;
     x[a] = V::broadcast(HasX ? xp[a] : T(0));
@@ -1172,7 +1180,7 @@ PM_ALWAYS_INLINE void step_mode_range(std::size_t m0, std::size_t m1, T* PM_REST
   //    contiguous column).
   std::size_t i = m0;
   for (; i + L <= m1; i += L) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const std::size_t m = detail::vector_at<L, W>(addr, i, j);
       const V q0 = V::load(q + m);
@@ -1180,7 +1188,7 @@ PM_ALWAYS_INLINE void step_mode_range(std::size_t m0, std::size_t m1, T* PM_REST
       V d = detail::increment(q0, v0, V::load(ndk + m), V::load(ncq + m), hv);
       if constexpr (HasX || HasE) {
         V wk[P];
-        PM_SIMD_UNROLL
+        BDSM_SIMD_UNROLL
         for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
         const V y = V::load(y0 + m);
         if constexpr (HasX) d = simd::fmadd(y, detail::port_sum(wk, x), d);
@@ -1231,9 +1239,9 @@ PM_ALWAYS_INLINE void step_mode_range(std::size_t m0, std::size_t m1, T* PM_REST
 /// contiguous, the weights addressed by addr. Writes out[a0 .. a1) only (a1 - a0 outside [1, P]:
 /// nothing). Real-time safe; per vector of W slots, at least a1 - a0 vector operations.
 template <class T, int P, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE void free_port_range(std::size_t N, int a0, int a1, const T* PM_RESTRICT dv,
-                                      const T* const* PM_RESTRICT wp, double* PM_RESTRICT out,
-                                      A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void free_port_range(std::size_t N, int a0, int a1, const T* BDSM_RESTRICT dv,
+                                        const T* const* BDSM_RESTRICT wp, double* BDSM_RESTRICT out,
+                                        A addr = A{}) noexcept BDSM_NONBLOCKING {
   // The count of ports, a run-time value, picks the instantiation that keeps their sums in registers.
   switch (a1 - a0) {
     case 1:
@@ -1259,9 +1267,9 @@ PM_ALWAYS_INLINE void free_port_range(std::size_t N, int a0, int a1, const T* PM
 /// are addressed by addr; N, Tail and the writes as in free_port_range. Real-time safe; per vector
 /// of W slots, at least a1 - a0 vector operations.
 template <class T, int P, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE void apply_port_range(std::size_t N, int a0, int a1, const T* PM_RESTRICT v,
-                                       const T* const* PM_RESTRICT wp, double* PM_RESTRICT out,
-                                       A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void apply_port_range(std::size_t N, int a0, int a1, const T* BDSM_RESTRICT v,
+                                         const T* const* BDSM_RESTRICT wp, double* BDSM_RESTRICT out,
+                                         A addr = A{}) noexcept BDSM_NONBLOCKING {
   // As in free_port_range, with v addressed as the weights are.
   switch (a1 - a0) {
     case 1:
@@ -1290,11 +1298,11 @@ PM_ALWAYS_INLINE void apply_port_range(std::size_t N, int a0, int a1, const T* P
 /// every column addressed by addr. Writes out_end and out_next at [a0, a1) only. Real-time safe; per
 /// vector of W slots, at least 3 + 2 (a1 - a0) vector operations.
 template <class T, int P, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
-PM_ALWAYS_INLINE void step_port_range(std::size_t N, int a0, int a1, const T* PM_RESTRICT q,
-                                      const T* PM_RESTRICT v, const T* PM_RESTRICT ndk,
-                                      const T* PM_RESTRICT ncq, const T* const* PM_RESTRICT wp, T h,
-                                      double* PM_RESTRICT out_end, double* PM_RESTRICT out_next,
-                                      A addr = A{}) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void step_port_range(std::size_t N, int a0, int a1, const T* BDSM_RESTRICT q,
+                                        const T* BDSM_RESTRICT v, const T* BDSM_RESTRICT ndk,
+                                        const T* BDSM_RESTRICT ncq, const T* const* BDSM_RESTRICT wp, T h,
+                                        double* BDSM_RESTRICT out_end, double* BDSM_RESTRICT out_next,
+                                        A addr = A{}) noexcept BDSM_NONBLOCKING {
   // As in free_port_range: the run-time count picks the instantiation.
   switch (a1 - a0) {
     case 1:
@@ -1339,32 +1347,32 @@ inline constexpr int kDotBlockPorts = 8;
 /// (ADR-0003 6.2: 3x slower); the simd_guard test counts its vectors. W: lanes per vector (the
 /// backend's by default; 1 is the scalar reference, for the tests). Real-time safe.
 template <class T, int B, int W = simd::chunk_width<T, kDotLanes>()>
-PM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* PM_RESTRICT wp, const T* PM_RESTRICT x,
-                                double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* BDSM_RESTRICT wp, const T* BDSM_RESTRICT x,
+                                  double* BDSM_RESTRICT out) noexcept BDSM_NONBLOCKING {
   // 1. A port's four lanes in J vectors of W lanes; B ports, B J partial-sum vectors from +0.
   constexpr int L = kDotLanes;
   static_assert(B >= 1 && B <= kDotBlockPorts, "a dot block holds one to eight ports");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
-  const T* PM_RESTRICT w[B];
-  PM_SIMD_UNROLL
+  const T* BDSM_RESTRICT w[B];
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < B; ++b) w[b] = wp[b];
   V acc[B][J];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < B; ++b) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) acc[b][j] = V::zero();
   }
   // 2. Whole chunks of four modes: each chunk's x loaded once for all B ports; lane l of every port
   //    takes the modes l, l + 4, ... in order.
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) {
       const std::size_t k = i + static_cast<std::size_t>(j * W);
       const V xk = V::load(x + k);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int b = 0; b < B; ++b) acc[b][j] = simd::fmadd(V::load(w[b] + k), xk, acc[b][j]);
     }
   }
@@ -1379,8 +1387,8 @@ PM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* PM_RESTRICT wp, c
     return;
   }
   // 4. No tail: each port's tree, ((a0 + a1) + (a2 + a3)), widened to double once.
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int b = 0; b < B; ++b) out[b] = static_cast<double>(simd::reduce_tree(acc[b]));
 }
 
-}  // namespace pm::kernels
+}  // namespace bdsm::kernels

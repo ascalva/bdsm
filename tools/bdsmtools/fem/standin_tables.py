@@ -7,7 +7,7 @@
 #            modes up to 24 kHz.
 # ENFORCED:  test: tests/python/test_board_standin.py's test_tables_script_runs (summary,
 #            kappa_table and inband_shares run and print); structural: it opens no file and does not
-#            import pmcore. By convention alone: that the other tables run, and that
+#            import bdsmcore. By convention alone: that the other tables run, and that
 #            docs/PROGRESS.md, "Board stand-in", holds the numbers they give.
 # SEE:       ADR-0002 4.2, 5.2, 5.3 and 5.5 (the tables, with the draft's numbers) and the end of
 #            its section 10 (why they were computed again); docs/PROGRESS.md, "Board stand-in" (the
@@ -15,7 +15,7 @@
 #            is).
 """ADR-0002's tables about the board stand-in, computed again on the board as it is built.
 
-    uv run python -m pmtools.fem.standin_tables
+    uv run python -m bdsmtools.fem.standin_tables
 
 What it is for
 --------------
@@ -30,7 +30,7 @@ time.
 
 The 1003 kg/s are the smooth plate's, and the tables keep to them. The piano's elements resist three
 times as much since the same day, since a grand's bridge gives way less up there than such a plate
-(kStandinHighBandScale, in core/include/pm/assemblies/board_standin.hpp, says why).
+(kStandinHighBandScale, in core/include/bdsm/assemblies/board_standin.hpp, says why).
 
 Each table answers one question, most of them about the conductance Re Y [s/kg] at the bridge, the
 real part of the mobility: how much of a string's vibration the board takes at a frequency
@@ -90,7 +90,7 @@ import sys
 
 import numpy as np
 
-from pmtools.fem import board_standin as bs
+from bdsmtools.fem import board_standin as bs
 
 # The top of the board bank's band [Hz]. It repeats PlateSpec.max_freq_hz's default: a board built
 # with another limit needs this changed with it.
@@ -482,9 +482,9 @@ def m2_sanity(b: bs.Board) -> None:
 
     The first key the project built (milestone M2) stood on a board of one heavily damped mode: 20
     g, 500 kg/s and 2e5 N/m, the defaults of LumpedBoardSpec in
-    core/include/pm/assemblies/string_key.hpp, on which a C4 string's vertical vibration falls by 60
-    dB in about 3 s (ADR-0001 9.7). On a plate many times more or less mobile the strings would die
-    far too fast or far too slowly. The means run over 100 to 1400 Hz, at the segments' vertical
+    core/include/bdsm/assemblies/string_key.hpp, on which a C4 string's vertical vibration falls by
+    60 dB in about 3 s (ADR-0001 9.7). On a plate many times more or less mobile the strings would
+    die far too fast or far too slowly. The means run over 100 to 1400 Hz, at the segments' vertical
     ports without the element; 1 / R, the mean over the whole plate that the theory gives, is
     printed beside them. The segments are half as mobile as that first board, 0.51 of it in the
     median. What they are held to is the impedance of a real bridge (test_board_standin.py's

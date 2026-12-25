@@ -15,7 +15,7 @@
 //            participant's units are counted; counter_now() and every policy member are nonblocking; the
 //            counter measures durations only, never a time another clock is compared with.
 // ENFORCED:  static: wait_site()'s switch over rt::Switch has no default, so -Wswitch (an error under
-//            PM_WERROR) fails the build when the job code gains a switch point this file has not
+//            BDSM_WERROR) fails the build when the job code gains a switch point this file has not
 //            classified; static_assert(rt::WaitPolicy<TimedSpin>) and its kRealtime; every member is
 //            compiled inside a nonblocking function by pools/header_check.cpp under
 //            -Werror=function-effects (clang 20+); test: test_realtime_pool.cpp's "timed spin: ..." cases
@@ -112,14 +112,14 @@
 #include <cstring>
 #include <ctime>
 
-#include "pm/config.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/sync.hpp"
 
 #if defined(__x86_64__)
 #include <cpuid.h>
 #endif
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // The duration counter
@@ -135,7 +135,7 @@ enum class CounterSource : std::uint8_t {
 /// The counter now, in its ticks: CNTVCT_EL0 after an isb on arm64 (the isb keeps the read from running
 /// ahead of the loads before it, as macOS's own mach_absolute_time does), rdtsc on x86-64, 0 elsewhere.
 /// Durations only (the overview). A register read: no system call, nonblocking.
-[[nodiscard]] inline std::uint64_t counter_now() noexcept PM_NONBLOCKING {
+[[nodiscard]] inline std::uint64_t counter_now() noexcept BDSM_NONBLOCKING {
 #if defined(__aarch64__)
   std::uint64_t v = 0;
   __asm__ __volatile__("isb\n\tmrs %0, cntvct_el0" : "=r"(v) : : "memory");
@@ -303,7 +303,7 @@ enum class WaitSite : std::uint8_t {
 };
 
 /// The site of switch point `s`. The switch has no default: a switch point that the job code adds fails
-/// the build (-Wswitch, an error under PM_WERROR) until it is classified here.
+/// the build (-Wswitch, an error under BDSM_WERROR) until it is classified here.
 [[nodiscard]] constexpr WaitSite wait_site(rt::Switch s) noexcept {
   switch (s) {
     case rt::Switch::wait_count:
@@ -326,7 +326,7 @@ enum class WaitSite : std::uint8_t {
 /// virtual machine's TSC) would otherwise give a difference that wraps to centuries: a stall that never
 /// was, or a spin cap passed at once.
 [[nodiscard]] constexpr std::uint64_t ticks_between(std::uint64_t from,
-                                                    std::uint64_t to) noexcept PM_NONBLOCKING {
+                                                    std::uint64_t to) noexcept BDSM_NONBLOCKING {
   return to > from ? to - from : 0;
 }
 
@@ -352,7 +352,7 @@ struct WaitClock {
   std::atomic<std::uint64_t> total{0};           ///< every timed wait in it, ticks (reported only)
 
   /// Zeroes the counts for a new block (its owner, between blocks or before its first job).
-  void reset() noexcept PM_NONBLOCKING {
+  void reset() noexcept BDSM_NONBLOCKING {
     units.store(0, std::memory_order_relaxed);
     waits.store(0, std::memory_order_relaxed);
     sample_longest.store(0, std::memory_order_relaxed);
@@ -366,14 +366,14 @@ struct WaitClock {
 // ===========================================================================================================
 
 /// The checks a wait makes before it reads the counter: 64 (the overview's lazy timing; provisional,
-/// the P6 plan's question 11(b), measured by pm_pool_bench at 16, 64 and 256).
+/// the P6 plan's question 11(b), measured by bdsm_pool_bench at 16, 64 and 256).
 inline constexpr std::uint32_t kLazyChecks = 64;
 
 /// The production counter: counter_now(). A test's counter (one that counts its reads) has the same
 /// static now().
 struct HardwareCounter {
   /// The counter now (counter_now()).
-  [[nodiscard]] static std::uint64_t now() noexcept PM_NONBLOCKING { return counter_now(); }
+  [[nodiscard]] static std::uint64_t now() noexcept BDSM_NONBLOCKING { return counter_now(); }
 };
 
 /// SpinWait's spin with participant 0's waits timed (the overview). Counter: where the time comes from
@@ -395,12 +395,12 @@ class BasicTimedSpin {
   }
 
   /// Always claim: no perturbation (SpinWait's).
-  [[nodiscard]] rt::ClaimAdvice before_claim(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {
+  [[nodiscard]] rt::ClaimAdvice before_claim(const rt::SwitchPoint& /*at*/) noexcept BDSM_NONBLOCKING {
     return rt::ClaimAdvice::claim;
   }
 
   /// At a unit's start, one more unit in the record (its owner's relaxed load and store).
-  void unit_boundary(const rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void unit_boundary(const rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     if (clock_ == nullptr || at.what != rt::Switch::unit_begin) return;
     bump(clock_->units);
   }
@@ -409,7 +409,8 @@ class BasicTimedSpin {
   /// loads (R7). A wait still unmet after Lazy checks, at a timed site on participant 0, is timed from
   /// then until it ends (the overview).
   template <class Done>
-  void wait_for(const rt::SwitchPoint& at, Done&& done, rt::Progress& /*progress*/) noexcept PM_NONBLOCKING {
+  void wait_for(const rt::SwitchPoint& at, Done&& done,
+                rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING {
     // 1. The lazy checks: a wait met within them reads no counter and costs what SpinWait's does.
     for (std::uint32_t i = 0; i < Lazy; ++i) {
       if (done()) return;
@@ -437,25 +438,25 @@ class BasicTimedSpin {
   }
 
   /// Nothing: a spinning waiter sees the store itself (SpinWait's).
-  void signal(rt::Progress& /*progress*/) noexcept PM_NONBLOCKING {}
+  void signal(rt::Progress& /*progress*/) noexcept BDSM_NONBLOCKING {}
 
   /// The spin hint (rt::cpu_relax).
-  void relax() noexcept PM_NONBLOCKING { rt::cpu_relax(); }
+  void relax() noexcept BDSM_NONBLOCKING { rt::cpu_relax(); }
 
  private:
   /// One more in a count its owner alone writes (a relaxed load and store: no read-modify-write).
   template <class T>
-  static void bump(std::atomic<T>& n) noexcept PM_NONBLOCKING {
+  static void bump(std::atomic<T>& n) noexcept BDSM_NONBLOCKING {
     n.store(static_cast<T>(n.load(std::memory_order_relaxed) + 1), std::memory_order_relaxed);
   }
   /// `n` raised to `v` if `v` is larger (its owner alone writes it).
-  static void raise_to(std::atomic<std::uint64_t>& n, std::uint64_t v) noexcept PM_NONBLOCKING {
+  static void raise_to(std::atomic<std::uint64_t>& n, std::uint64_t v) noexcept BDSM_NONBLOCKING {
     if (v > n.load(std::memory_order_relaxed)) n.store(v, std::memory_order_relaxed);
   }
 
   /// A timed wait of `ticks` at `site`, whose timing began at `t0` (counter ticks; 0 in the fallback):
   /// counted, added to the total, and kept as the site's measure (the overview's table).
-  void record(WaitSite site, std::uint64_t ticks, std::uint64_t t0) noexcept PM_NONBLOCKING {
+  void record(WaitSite site, std::uint64_t ticks, std::uint64_t t0) noexcept BDSM_NONBLOCKING {
     bump(clock_->waits);
     clock_->total.store(clock_->total.load(std::memory_order_relaxed) + ticks, std::memory_order_relaxed);
     if (site == WaitSite::sample) {
@@ -481,4 +482,4 @@ using TimedSpin = BasicTimedSpin<>;
 static_assert(rt::WaitPolicy<TimedSpin>);
 static_assert(TimedSpin::kRealtime && !TimedSpin::kSerial);
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

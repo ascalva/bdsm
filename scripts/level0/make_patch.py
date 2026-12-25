@@ -5,7 +5,7 @@ ADR-0003 2.1; docs/PROGRESS.md, P5b's question 7).
     make_patch.py [--tree DIR] [--out FILE]
         Insert the digest hooks at the string kernels' call sites in DIR's ModalBank and
         StringLayout (DIR: this repository's working tree by default), add this directory's
-        kernel_digest.hpp as core/include/pm/rt/kernel_digest.hpp, and write the unified diff, two
+        kernel_digest.hpp as core/include/bdsm/rt/kernel_digest.hpp, and write the unified diff, two
         lines of context and no timestamps, to FILE (default: this directory's
         kernel_digest.patch). Each hook goes between the code that must precede it and the code
         that must follow it (HOOKS below, with the forms older trees have of the first), which must
@@ -51,9 +51,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-MODAL_BANK = "core/include/pm/resonators/modal_bank.hpp"
-STRING_LAYOUT = "core/include/pm/resonators/string_layout.hpp"
-HEADER = "core/include/pm/rt/kernel_digest.hpp"
+MODAL_BANK = "core/include/bdsm/resonators/modal_bank.hpp"
+STRING_LAYOUT = "core/include/bdsm/resonators/string_layout.hpp"
+HEADER = "core/include/bdsm/rt/kernel_digest.hpp"
 CONTEXT = 2
 
 
@@ -74,19 +74,19 @@ class Hook:
 # other line between the anchors still stops the generator.
 COMMENT_LINES = r"(?:[ \t]*//[^\n]*\n)*"
 
-INCLUDE = '#include "pm/rt/kernel_digest.hpp"\n'
+INCLUDE = '#include "bdsm/rt/kernel_digest.hpp"\n'
 # A StringLayout segment's q and v columns, from its first block.
 Q = "ModeColumn<T>(block(g) + column_at(P, kQ), block_stride(P), block_modes(P))"
 V = "ModeColumn<T>(block(g) + column_at(P, kV), block_stride(P), block_modes(P))"
 INERT = (
-    "      PM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(modes_[g]),\n"
+    "      BDSM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(modes_[g]),\n"
     "                             static_cast<std::size_t>(offset_[g + 1] - offset_[g]),\n"
     f"                             {Q},\n"
     f"                             {V});\n"
 )
 
 HOOKS = (
-    Hook("include", MODAL_BANK, '#include "pm/rt/arena.hpp"\n', "", INCLUDE),
+    Hook("include", MODAL_BANK, '#include "bdsm/rt/arena.hpp"\n', "", INCLUDE),
     # ModalBank's fused free pass: q, v, dv, the free flows and the pass's own sums (out).
     Hook(
         "site 3",
@@ -94,7 +94,7 @@ HOOKS = (
         "      flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)]"
         " + out[a];\n",
         "  }\n",
-        "    PM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, static_cast<std::size_t>(n_), q_, v_, dv_,"
+        "    BDSM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, static_cast<std::size_t>(n_), q_, v_, dv_,"
         " flow_free_.data(), P, out,\n"
         "                          P, nullptr, 0);\n",
     ),
@@ -104,7 +104,7 @@ HOOKS = (
         MODAL_BANK,
         "    for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];\n",
         "    return diss;\n",
-        "    PM_KERNEL_DIGEST_FOLD(4, std::size_t{0}, static_cast<std::size_t>(n_), q_, v_, dv_,"
+        "    BDSM_KERNEL_DIGEST_FOLD(4, std::size_t{0}, static_cast<std::size_t>(n_), q_, v_, dv_,"
         " flow_end_.data(), P, &diss,\n"
         "                          1, nullptr, 0);\n",
     ),
@@ -116,7 +116,7 @@ HOOKS = (
         "    for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a)"
         " flow_free_[a] += flow_now_[a];\n",
         "  }\n",
-        "    PM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(),"
+        "    BDSM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(),"
         " v_.data(), dv_.data(),\n"
         "                          flow_free_.data(), p_, flow_now_.data(), p_, nullptr, 0);\n",
     ),
@@ -126,11 +126,11 @@ HOOKS = (
         MODAL_BANK,
         "    multi_dot(v_.data(), flow_end_.data());\n",
         "    return diss;\n",
-        "    PM_KERNEL_DIGEST_FOLD(6, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(),"
+        "    BDSM_KERNEL_DIGEST_FOLD(6, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(),"
         " v_.data(), dv_.data(),\n"
         "                          flow_end_.data(), p_, &diss, 1, nullptr, 0);\n",
     ),
-    Hook("include", STRING_LAYOUT, '#include "pm/rt/arena.hpp"\n', "", INCLUDE),
+    Hook("include", STRING_LAYOUT, '#include "bdsm/rt/arena.hpp"\n', "", INCLUDE),
     # StringLayout's free pass of segment g: its modes, dv, the free flows and fn, before the
     # hybrid terms read them; then whether its padding is inert.
     Hook(
@@ -138,7 +138,7 @@ HOOKS = (
         STRING_LAYOUT,
         "        for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];\n      }\n",
         "      CBString<T>::hybrid_terms(",
-        "      PM_KERNEL_DIGEST_FOLD(1, std::size_t{0}, static_cast<std::size_t>(modes_[g]),\n"
+        "      BDSM_KERNEL_DIGEST_FOLD(1, std::size_t{0}, static_cast<std::size_t>(modes_[g]),\n"
         f"                            {Q},\n"
         f"                            {V},\n"
         "                            dv_.data() + offset_[g], ff, P, fn, P, nullptr, 0);\n" + INERT,
@@ -150,7 +150,7 @@ HOOKS = (
         STRING_LAYOUT,
         "        fresh_[g] = kNextFree | kUntouched;\n      }\n",
         "    }\n",
-        "      PM_KERNEL_DIGEST_FOLD(2, std::size_t{0}, static_cast<std::size_t>(modes_[g]),\n"
+        "      BDSM_KERNEL_DIGEST_FOLD(2, std::size_t{0}, static_cast<std::size_t>(modes_[g]),\n"
         f"                            {Q},\n"
         f"                            {V},\n"
         "                            dv_.data() + offset_[g], fe, P, next_free_.data() + g * pw, P,"

@@ -1,4 +1,4 @@
-"""Bridge between scenes and the pmcore bindings: one render function per assembly type.
+"""Bridge between scenes and the bdsmcore bindings: one render function per assembly type.
 
 A scene value the engine cannot use (an unknown or mistyped override, a key the core
 cannot build, a strike the key rejects, a render too long to address) raises SceneError,
@@ -29,7 +29,7 @@ Renderer = Callable[
     [dict, Sequence[SceneEvent], int, float, int, int], tuple[np.ndarray, dict[str, np.ndarray]]
 ]
 
-MAX_FRAMES = 2**31 - 1  # pmcore's render takes an int sample count
+MAX_FRAMES = 2**31 - 1  # bdsmcore's render takes an int sample count
 
 
 def _render_silence(
@@ -49,9 +49,9 @@ def build_string_key_spec(assembly: dict, fs: int):
     SceneError for an override that is not a field of its group (coupling takes only
     COUPLING_FIELDS) or that the binding refuses. A scene without unison gets
     UNISON_DEFAULT (1) strings, not the 1-3 of the piano table default_piano_key fills in."""
-    import pmcore
+    import bdsmcore
 
-    spec = pmcore.default_piano_key(int(assembly["note"]), float(fs))
+    spec = bdsmcore.default_piano_key(int(assembly["note"]), float(fs))
     spec.unison = int(assembly.get("unison", UNISON_DEFAULT))
     if "output_gain" in assembly:
         spec.output_gain = float(assembly["output_gain"])
@@ -95,13 +95,13 @@ def unplayed_notes(scene: dict, events: Iterable[SceneEvent]) -> list[SceneEvent
     ]
 
 
-def key_class(pmcore: Any, precision: str | None) -> Any:
-    """The pmcore key class for a string_key scene's precision: StringKeyF for "float",
-    StringKeyD for "double", and without one pmcore's audio-path key (StringKey: double, or
-    float when pmcore is the float configuration)."""
+def key_class(bdsmcore: Any, precision: str | None) -> Any:
+    """The bdsmcore key class for a string_key scene's precision: StringKeyF for "float",
+    StringKeyD for "double", and without one bdsmcore's audio-path key (StringKey: double, or
+    float when bdsmcore is the float configuration)."""
     if precision is None:
-        return pmcore.StringKey
-    return {"float": pmcore.StringKeyF, "double": pmcore.StringKeyD}[precision]
+        return bdsmcore.StringKey
+    return {"float": bdsmcore.StringKeyF, "double": bdsmcore.StringKeyD}[precision]
 
 
 TELEMETRY_CHANNELS = (
@@ -125,12 +125,12 @@ def _render_string_key(
     threads: int,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """The scene's key, struck by its events and rendered between them on `threads` threads (the
-    key's own beside this one: pmcore's threads=), with every telemetry channel."""
-    import pmcore
+    key's own beside this one: bdsmcore's threads=), with every telemetry channel."""
+    import bdsmcore
 
     assembly = scene["assembly"]
     spec = build_string_key_spec(assembly, fs)
-    key_cls = key_class(pmcore, assembly.get("precision"))
+    key_cls = key_class(bdsmcore, assembly.get("precision"))
     try:
         key = key_cls(spec, threads=threads)
     except (ValueError, RuntimeError) as e:  # a field out of range, init failed or no thread
@@ -220,9 +220,9 @@ def limit_output(scene: dict, audio: np.ndarray, telemetry: dict[str, np.ndarray
     limiter: their audio as it is."""
     if scene["assembly"]["type"] != "piano":
         return audio
-    import pmcore
+    import bdsmcore
 
-    limited, stats = pmcore.safety_limit(audio.astype(np.float32))
+    limited, stats = bdsmcore.safety_limit(audio.astype(np.float32))
     telemetry["limiter_over_knee"] = np.array(stats["over_knee"])
     telemetry["limiter_peak_in"] = np.array(np.max(np.abs(audio), initial=0.0))
     return limited.astype(np.float64)

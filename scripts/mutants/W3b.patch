@@ -1,10 +1,12 @@
---- a/pools/include/pm/pools/block_pool.hpp
-+++ b/pools/include/pm/pools/block_pool.hpp
-@@ -1841,7 +1841,7 @@
+--- a/pools/include/bdsm/pools/block_pool.hpp
++++ b/pools/include/bdsm/pools/block_pool.hpp
+@@ -1842,8 +1842,8 @@
+     if (w >= d.participants || d.fn == nullptr) return;  // outside the job's cap
      const auto i = static_cast<std::size_t>(w);
      WorkerState& me = state_[i];
-     me.inside.store(d.generation, std::memory_order_seq_cst);      // announces the job,
+-    me.inside.store(d.generation, std::memory_order_seq_cst);      // announces the job,
 -    if (floor_.load(std::memory_order_seq_cst) >= d.generation) {  // then reads quiesce's floor
++    me.inside.store(d.generation, std::memory_order_seq_cst);  // announces the job,
 +    if (false) {  // W3b: take() without the floor check: a retired job is entered
        me.inside.store(0, std::memory_order_release);
        bump(me.retired);

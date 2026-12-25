@@ -1,15 +1,16 @@
-// -- Tests / mode table: the .pmt reader, on a table from the Python writer and on damaged ones -------------
-// OBJECT:    the tests of pm/tables/mode_table.hpp: opening a file's bytes, finding its arrays, reading them.
-// INVARIANT: numbers are compared bit for bit with those the writer was given; no file opens that is damaged
+// -- Tests / mode table: the .bdsmt reader, on a table from the Python writer and on damaged ones -----------
+// OBJECT:    the tests of bdsm/tables/mode_table.hpp: opening a file's bytes, finding its arrays, reading
+// them. INVARIANT: numbers are compared bit for bit with those the writer was given; no file opens that is
+// damaged
 //            where a read depends on it.
 // ENFORCED:  by construction (each case names its damage). The sample itself is kept true by
 //            tests/python/test_mode_table.py's test_the_c_plus_plus_tests_sample_is_the_writers.
-// SEE:       pm/tables/mode_table.hpp (the layout, byte by byte); tools/pmtools/fem/mode_table.py (the
+// SEE:       bdsm/tables/mode_table.hpp (the layout, byte by byte); tools/bdsmtools/fem/mode_table.py (the
 //            writer).
 //
 // Why it matters. The writer is Python and the reader C++. Each has the layout written down for itself, so
 // each could be wrong in its own way and still agree with its own tests. The sample, tests/cpp/data/
-// mode_table_sample.pmt, was written by the one and is read by the other.
+// mode_table_sample.bdsmt, was written by the one and is read by the other.
 //
 // It holds three arrays: four numbers that are easily damaged (a negative zero, the smallest and the largest
 // double, and a third), a matrix of three rows and four columns whose entries are 0/7 to 11/7, and three
@@ -29,13 +30,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/tables/mode_table.hpp"
+#include "bdsm/tables/mode_table.hpp"
 
 namespace {
 
 /// The sample's bytes, from the file.
 std::vector<std::byte> sample() {
-  std::ifstream in(std::string(PM_TEST_DATA) + "/mode_table_sample.pmt", std::ios::binary);
+  std::ifstream in(std::string(BDSM_TEST_DATA) + "/mode_table_sample.bdsmt", std::ios::binary);
   const std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::vector<std::byte> out(raw.size());
   if (!raw.empty()) std::memcpy(out.data(), raw.data(), raw.size());
@@ -55,8 +56,8 @@ std::vector<std::byte> changed(std::vector<std::byte> file, std::size_t at, U x)
 
 /// Whether the bytes open as a mode table.
 bool opens(std::span<const std::byte> file) {
-  pm::ModeTable t;
-  const bool ok = t.open(file) == pm::Status::ok;
+  bdsm::ModeTable t;
+  const bool ok = t.open(file) == bdsm::Status::ok;
   if (!ok) CHECK((t.arrays() == 0 && t.find("mode.freq_hz").first == nullptr));  // and leaves nothing
   return ok;
 }
@@ -72,23 +73,23 @@ TEST_CASE("mode table: the Python writer's table is read back number for number"
   std::memcpy(shifted.data() + 1, file.data(), file.size());
   for (const std::span<const std::byte> bytes :
        {std::span<const std::byte>(file), std::span<const std::byte>(shifted).subspan(1)}) {
-    pm::ModeTable t;
-    REQUIRE(t.open(bytes) == pm::Status::ok);
+    bdsm::ModeTable t;
+    REQUIRE(t.open(bytes) == bdsm::Status::ok);
     CHECK(t.arrays() == 3);
 
-    const pm::TableArray f = t.find("mode.freq_hz");
+    const bdsm::TableArray f = t.find("mode.freq_hz");
     REQUIRE(f.is(4, 1));
     CHECK(same(f.number(0), -0.0));
     CHECK(same(f.number(1), std::numeric_limits<double>::denorm_min()));
     CHECK(same(f.number(2), std::numeric_limits<double>::max()));
     CHECK(same(f.number(3), 1.0 / 3.0));
 
-    const pm::TableArray w = t.find("port.weight");
+    const bdsm::TableArray w = t.find("port.weight");
     REQUIRE(w.is(3, 4));
     for (std::size_t i = 0; i < 3; ++i)
       for (std::size_t j = 0; j < 4; ++j) CHECK(same(w.number(i, j), static_cast<double>(4 * i + j) / 7.0));
 
-    const pm::TableArray r = t.find("mode.role");
+    const bdsm::TableArray r = t.find("mode.role");
     REQUIRE(r.is_bytes(3));
     CHECK((r.byte(0) == 0 && r.byte(1) == 1 && r.byte(2) == 255));
     CHECK_FALSE(r.is(3, 1));  // bytes are not numbers
@@ -98,9 +99,9 @@ TEST_CASE("mode table: the Python writer's table is read back number for number"
 // A name must match as a whole: neither its beginning nor a longer one finds an array.
 TEST_CASE("mode table: names match whole or not at all") {
   const std::vector<std::byte> file = sample();
-  pm::ModeTable t;
+  bdsm::ModeTable t;
   CHECK(t.find("mode.freq_hz").first == nullptr);  // before open()
-  REQUIRE(t.open(file) == pm::Status::ok);
+  REQUIRE(t.open(file) == bdsm::Status::ok);
   for (const std::string_view name : {"", "mode", "mode.freq_h", "mode.freq_hz ", "Mode.freq_hz"})
     CHECK(t.find(name).first == nullptr);
   CHECK(t.find(std::string(60, 'x')).first == nullptr);

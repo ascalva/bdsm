@@ -16,7 +16,7 @@
 //            bank on the generic path (more than four ports, its elements included; sleep disabled,
 //            awake) made of the generic range form's units, in any partition of the modes and of the
 //            ports into ranges ("The generic range form"); the per-sample functions never allocate,
-//            lock or call the system (PM_NONBLOCKING).
+//            lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  structural (the dynamic state is the q and v columns, the elements' included); test:
 //            test_modal_bank.cpp's "port contract for 1 to 16 ports: flows match a reference,
 //            f+ = flow_free + Y0 e, Y0 PSD", "a wide bank keeps the port contract: 33, 64 and 468 ports",
@@ -32,7 +32,7 @@
 //            units against free_pass and apply<false>, five to 32 ports, with and without elements,
 //            every partition of short banks and random ones of long banks, the units reversed and rotated;
 //            test_realtime.cpp's "T5 no allocation in bank, string and cluster processing"; static:
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
 //            (clang 20+); and at run time CI's rtsan job (RealtimeSanitizer).
 // SEE:       ADR-0001 1, 2, 8 (the port contract, the mode update, sleep); mode_design.hpp (the
 //            coefficients); mode_kernels.hpp (the loops); mode_column.hpp (strided columns);
@@ -212,7 +212,7 @@
 // mass, damping and stiffness that differ from mass, diss and stiff by T's rounding, and the balance
 // holds to rounding: apply<true> books both sides in double (last_audit(): port_work and
 // dissipated), and "bank energy balance is exact per step in double, 1 to 16 ports and 468" checks them to
-// 1e-12 of max(H, H+, |port_work| + dissipated) at every step; in the PM_FLOAT build the residual is
+// 1e-12 of max(H, H+, |port_work| + dissipated) at every step; in the BDSM_FLOAT build the residual is
 // of float's rounding instead.
 // gross_work, T sum_p (|ext_p| + |e_p|) max(|f_p|, |flow_free_p|, |f+_p|), is the scale rounding acts
 // on: the rounding of a solve follows the efforts and flows it handles, not the stored energy, so a
@@ -365,15 +365,15 @@
 #include <limits>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/resonators/mode_column.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/mode_kernels.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/resonators/mode_column.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/simd/simd.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The audit of one step
@@ -420,7 +420,7 @@ class Cluster;
 /// One vibrating body as N damped modes with P ports. The model, the update and the port contract
 /// are the overview at the top of this file.
 ///
-/// T is the type of the per-mode columns (sample_t: double, or float in the PM_FLOAT build). The port
+/// T is the type of the per-mode columns (sample_t: double, or float in the BDSM_FLOAT build). The port
 /// rows and Y0 are stored in double (each flow's sum over the modes formed in T, then widened), and
 /// the energy and the audit are computed in double. Life cycle: init (from an arena, or on caller
 /// storage); set_mode and set_weight for every mode, set_element for each one-port element, then
@@ -901,7 +901,7 @@ class ModalBank {
   }
 
   // =========================================================================================================
-  // Per sample: the audio path (no allocation, no locks, PM_NONBLOCKING)
+  // Per sample: the audio path (no allocation, no locks, BDSM_NONBLOCKING)
   // =========================================================================================================
 
   /// Phase 2: free response. ext (nullable, one per port) are known efforts for this
@@ -913,7 +913,7 @@ class ModalBank {
   /// test and the audit. Cost per mode on the fused kernels: the increment (two multiply-adds and a
   /// multiply) and P multiply-adds for the flow sums, plus P + 1 with a known effort. On a bank that
   /// is not initialized() it touches no memory.
-  void free_pass(const double* ext) noexcept PM_NONBLOCKING {
+  void free_pass(const double* ext) noexcept BDSM_NONBLOCKING {
     // A free pass a StringLayout precomputed for this bank is void: this one computes its own. (And the flows
     // a quiet key left behind are formed first: Cluster::quiet_leave_behind.)
     touch();
@@ -973,7 +973,7 @@ class ModalBank {
   /// (mode_kernels.hpp); with more, through update_kernel<true> (the generic path). With sleep
   /// enabled, it marks the bank active when a port's net effort exceeds its quiet threshold.
   template <bool Audit = false>
-  void apply(const double* e) noexcept PM_NONBLOCKING {
+  void apply(const double* e) noexcept BDSM_NONBLOCKING {
     // A free pass a StringLayout precomputed for this bank is void: the state moves now.
     touch();
     const auto P = static_cast<std::size_t>(p_);
@@ -1042,7 +1042,7 @@ class ModalBank {
   [[nodiscard]] static BankStepAudit step_audit(int ports, double step_s, const double* ext,
                                                 const double* eff, const double* flow_now,
                                                 const double* flow_free, const double* flow_end,
-                                                double diss) noexcept PM_NONBLOCKING {
+                                                double diss) noexcept BDSM_NONBLOCKING {
     BankStepAudit au;
     au.dissipated = diss;
     for (std::size_t a = 0; a < static_cast<std::size_t>(ports); ++a) {
@@ -1074,7 +1074,7 @@ class ModalBank {
   /// wherever it lies. Per sample, phase 2; real-time safe.
   /// Test: test_string_ranges.cpp.
   template <int P>
-  void free_modes_range(int m0, int m1, const double* ext, int nx) noexcept PM_NONBLOCKING {
+  void free_modes_range(int m0, int m1, const double* ext, int nx) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxBlockPorts, "the fused kernels take one to four ports");
     // 1. The marks' one writer in this pass, the unit holding mode 0 (an empty range [0, 0) is not
     //    it: the touch is the pass's, once); no unit of a per-bank pass reads them.
@@ -1106,7 +1106,7 @@ class ModalBank {
   /// another port's. 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing). Per sample, phase 2,
   /// after the free pass's mode-range units; real-time safe.
   template <int P>
-  void free_ports_range(int a0, int a1, double* ext, int nx) noexcept PM_NONBLOCKING {
+  void free_ports_range(int a0, int a1, double* ext, int nx) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxBlockPorts, "the fused kernels take one to four ports");
     // 1. The unit's sums, each port's over every mode as free_pass's kernel forms it.
     double out[P] = {};
@@ -1133,7 +1133,7 @@ class ModalBank {
   /// apply_modes_generic and apply_ports_generic), as apply(e) keeps them. One call per step, before the
   /// apply's units (a string's: CBString::keep_efforts, by the unit that folds its reaction; a board's
   /// driver calls apply_ranges_begin instead). Per sample, phase 4; real-time safe.
-  void keep_efforts(const double* e) noexcept PM_NONBLOCKING {
+  void keep_efforts(const double* e) noexcept BDSM_NONBLOCKING {
     for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) eff_[a] = e != nullptr ? e[a] : 0.0;
   }
 
@@ -1146,7 +1146,7 @@ class ModalBank {
   /// chain over the modes in mode order; the other units do nothing. Bounds as in free_modes_range.
   /// Per sample, phase 4, after keep_efforts; real-time safe.
   template <int P, bool Audit = false>
-  void apply_modes_range(int m0, int m1) noexcept PM_NONBLOCKING {
+  void apply_modes_range(int m0, int m1) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxBlockPorts, "the fused kernels take one to four ports");
     if constexpr (Audit) {
       // apply<true> keeps the kept efforts again (the same values) and runs today's audited apply, in
@@ -1185,7 +1185,7 @@ class ModalBank {
   /// of another port's; 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing). Per sample, phase
   /// 4, after the apply's mode-range units; real-time safe.
   template <int P, bool Audit = false>
-  void apply_ports_range(int a0, int a1) noexcept PM_NONBLOCKING {
+  void apply_ports_range(int a0, int a1) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxBlockPorts, "the fused kernels take one to four ports");
     if constexpr (!Audit) {
       double out[P] = {};
@@ -1214,7 +1214,7 @@ class ModalBank {
   /// free_pass does (touch). 0 <= m0 <= m1 <= modes(), unchecked; an empty range does nothing. Requires
   /// the generic path, contiguous columns and the bank awake for good, its sleep locked or disabled (the
   /// overview). Per sample, phase 2; real-time safe. Test: test_board_ranges.cpp.
-  void free_modes_generic(int m0, int m1, const double* ext) noexcept PM_NONBLOCKING {
+  void free_modes_generic(int m0, int m1, const double* ext) noexcept BDSM_NONBLOCKING {
     // 1. The marks' one writer in this pass: the unit holding mode 0.
     if (m0 == 0 && m1 > 0) touch();
     if (m1 <= m0) return;
@@ -1237,7 +1237,7 @@ class ModalBank {
   /// of -0 into +0), and its scatter onto its port's flow_free. Writes nothing of another port's or of
   /// another port's elements. ext as in free_modes_generic; 0 <= a0 <= a1 <= ports(), unchecked (an empty
   /// range does nothing). Per sample, phase 2, after the pass's mode-range units; real-time safe.
-  void free_ports_generic(int a0, int a1, const double* ext) noexcept PM_NONBLOCKING {
+  void free_ports_generic(int a0, int a1, const double* ext) noexcept BDSM_NONBLOCKING {
     if (a1 <= a0) return;
     // 1. Whether any known effort is nonzero, over every port, as free_pass decides it.
     bool has_ext = false;
@@ -1270,7 +1270,7 @@ class ModalBank {
   /// its modes from the kept efforts alone (a sleep the units require disabled makes it nothing). One
   /// call per step, on the driver, before the mode-range units of a board's apply (a string's take
   /// keep_efforts). Per sample, phase 4; real-time safe.
-  void apply_ranges_begin(const double* e) noexcept PM_NONBLOCKING {
+  void apply_ranges_begin(const double* e) noexcept BDSM_NONBLOCKING {
     const auto P = static_cast<std::size_t>(p_);
     for (std::size_t a = 0; a < P; ++a) eff_[a] = e != nullptr ? e[a] : 0.0;
     if (sleep_energy_ > 0.0)
@@ -1283,7 +1283,7 @@ class ModalBank {
   /// Plain steps only: the audited apply runs whole (apply<true>), since its dissipation is one chain in
   /// mode order. Bounds and requirements as free_modes_generic's. Per sample, phase 4, after
   /// apply_ranges_begin or keep_efforts; real-time safe.
-  void apply_modes_generic(int m0, int m1) noexcept PM_NONBLOCKING {
+  void apply_modes_generic(int m0, int m1) noexcept BDSM_NONBLOCKING {
     if (m0 == 0 && m1 > 0) touch();
     if (m1 <= m0) return;
     const auto i0 = static_cast<std::size_t>(m0);
@@ -1299,7 +1299,7 @@ class ModalBank {
   /// nonzero (decided alike by every unit, from the kept efforts), its update, its drive u = sqrt(c) vbar,
   /// and its end velocity onto its port's flow_end. Plain steps only (apply_modes_generic). Bounds as
   /// free_ports_generic's. Per sample, phase 4, after the apply's mode-range units; real-time safe.
-  void apply_ports_generic(int a0, int a1) noexcept PM_NONBLOCKING {
+  void apply_ports_generic(int a0, int a1) noexcept BDSM_NONBLOCKING {
     if (a1 <= a0) return;
     bool has_e = false;
     for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) has_e = has_e || eff_[a] != 0.0;
@@ -1331,7 +1331,7 @@ class ModalBank {
   ///
   /// The caller books the discard as dissipation (Cluster::step adds it to its audit). Cost: one
   /// energy() while sleep is enabled and the bank awake and unlocked, O(N + elements).
-  double control_tick() noexcept PM_NONBLOCKING {
+  double control_tick() noexcept BDSM_NONBLOCKING {
     // 1. Take the activity mark of the period that ends here; the next period starts clean.
     const bool was_active = active_;
     active_ = false;
@@ -1375,13 +1375,13 @@ class ModalBank {
 
   /// Port p's start-of-step flow f [m/s at a point port]: the last step's flow_end, which free_pass
   /// copies, or the state's after a setter (recompute_flows).
-  [[nodiscard]] double flow_now(int p) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double flow_now(int p) const noexcept BDSM_NONBLOCKING {
     return flows_behind_ ? modal_flow(p) : flow_now_[static_cast<std::size_t>(p)];
   }
   /// Port p's end-of-step flow if no solved effort acts: this step's free pass, known efforts in.
   [[nodiscard]] double flow_free(int p) const noexcept { return flow_free_[static_cast<std::size_t>(p)]; }
   /// Port p's end-of-step flow f+ (the last apply).
-  [[nodiscard]] double flow_end(int p) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double flow_end(int p) const noexcept BDSM_NONBLOCKING {
     return flows_behind_ ? modal_flow(p) : flow_end_[static_cast<std::size_t>(p)];
   }
   /// Port p's known external effort this step (free_pass's ext).
@@ -1432,7 +1432,7 @@ class ModalBank {
   // efforts of the current step.
   /// Every port's flow_now, as of the last step. Ask again after each step: a span kept over one may hold an
   /// earlier step's flows (a sub-stepped key's quiet step stores none: cluster_quiet.hpp).
-  [[nodiscard]] std::span<const double> flow_now_row() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] std::span<const double> flow_now_row() const noexcept BDSM_NONBLOCKING {
     if (flows_behind_) [[unlikely]]
       store_flows();
     return flow_now_;
@@ -1440,7 +1440,7 @@ class ModalBank {
   /// Every port's flow_free.
   [[nodiscard]] std::span<const double> flow_free_row() const noexcept { return flow_free_; }
   /// Every port's flow_end, as of the last step (flow_now_row says how long the span is good).
-  [[nodiscard]] std::span<const double> flow_end_row() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] std::span<const double> flow_end_row() const noexcept BDSM_NONBLOCKING {
     if (flows_behind_) [[unlikely]]
       store_flows();
     return flow_end_;
@@ -1456,7 +1456,7 @@ class ModalBank {
   /// In joules, with the stored mass and mapped stiffness (stiff = m Omega^2: the discrete system's
   /// conserved quantity, ADR-0001 2.3). O(N + elements); the strided form on a layout string's bank
   /// is out of line.
-  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING {
     if (!contiguous_) [[unlikely]]
       return energy_any();
     return energy_modes(ContiguousModes{});
@@ -1510,7 +1510,7 @@ class ModalBank {
   [[nodiscard]] std::span<const double> element_drive_row() const noexcept { return eu_; }
   /// Set one element's state and the cached port flows; wakes a sleeping bank (as set_state).
   /// Rounded to T; counts an edit. Real-time safe, O(N P + elements) for the flows.
-  void set_element_state(int i, double q, double v) noexcept PM_NONBLOCKING {
+  void set_element_state(int i, double q, double v) noexcept BDSM_NONBLOCKING {
     eq_[static_cast<std::size_t>(i)] = static_cast<T>(q);
     ev_[static_cast<std::size_t>(i)] = static_cast<T>(v);
     asleep_ = false;
@@ -1532,12 +1532,12 @@ class ModalBank {
   }
   /// position(n) and velocity(n) read with the access a with_modes loop was given.
   template <class M>
-  [[nodiscard]] double position(int n, M m) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double position(int n, M m) const noexcept BDSM_NONBLOCKING {
     return static_cast<double>(m(q_, static_cast<std::size_t>(n)));
   }
   /// velocity(n) with the access m (see position(n, m)).
   template <class M>
-  [[nodiscard]] double velocity(int n, M m) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double velocity(int n, M m) const noexcept BDSM_NONBLOCKING {
     return static_cast<double>(m(v_, static_cast<std::size_t>(n)));
   }
 
@@ -1555,7 +1555,7 @@ class ModalBank {
   /// mass(n) and weight(b, n)), and the sub-stepped groups' other sums in cluster_substep.hpp
   /// (through this function).
   template <class F>
-  [[gnu::flatten]] PM_ALWAYS_INLINE decltype(auto) with_modes(F&& f) const noexcept PM_NONBLOCKING {
+  [[gnu::flatten]] BDSM_ALWAYS_INLINE decltype(auto) with_modes(F&& f) const noexcept BDSM_NONBLOCKING {
     if (contiguous_) [[likely]]
       return f(ContiguousModes{});
     return f(AnyModes{});
@@ -1577,7 +1577,8 @@ class ModalBank {
   /// function); recompute_flows' dots, lane vector by lane vector (column_dot, mode_column.hpp);
   /// and the passes of the sub-stepped keys' idle commit (substep_idle.hpp).
   template <class F>
-  [[gnu::flatten]] PM_ALWAYS_INLINE void with_mode_runs(std::size_t N, F&& f) const noexcept PM_NONBLOCKING {
+  [[gnu::flatten]] BDSM_ALWAYS_INLINE void with_mode_runs(std::size_t N,
+                                                          F&& f) const noexcept BDSM_NONBLOCKING {
     if (contiguous_) [[likely]] {
       f(ContiguousModes{}, std::size_t{0}, N);
       return;
@@ -1595,10 +1596,10 @@ class ModalBank {
   /// Cluster::sync_boundaries() reads it from host ports.
   /// The modes' sum is one fmadd per mode in mode order, then the elements' q in element order;
   /// O(N + elements).
-  [[nodiscard]] double port_displacement(int p) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double port_displacement(int p) const noexcept BDSM_NONBLOCKING {
     const ModeColumn<T>& w = w_[static_cast<std::size_t>(p)];
     double x = 0.0;
-    with_modes([&](auto m) noexcept PM_NONBLOCKING {
+    with_modes([&](auto m) noexcept BDSM_NONBLOCKING {
       for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i)
         x = fmadd(static_cast<double>(m(w, i)), static_cast<double>(m(q_, i)), x);
     });
@@ -1614,7 +1615,7 @@ class ModalBank {
   /// step snaps the strings' boundaries to the new host motion with energy no audit reports. The
   /// bank of a sub-stepped string (Cluster::add_substep_string) needs no call: its group takes
   /// the state at the next host step, relative to the string's held flow (edits_).
-  void set_state(int n, double q, double v) noexcept PM_NONBLOCKING {
+  void set_state(int n, double q, double v) noexcept BDSM_NONBLOCKING {
     q_[static_cast<std::size_t>(n)] = static_cast<T>(q);
     v_[static_cast<std::size_t>(n)] = static_cast<T>(v);
     // Awake: a sleeping bank given a state must move. Left asleep, a hammer thrown with set_state
@@ -1628,7 +1629,7 @@ class ModalBank {
   /// Zero every mode and element (and the cached flows and element drives). On a host (a bank
   /// strings are attached to), follow it with Cluster::sync_boundaries() (see set_state). Counts an
   /// edit; a sleeping bank stays asleep. Real-time safe, O(N P + elements).
-  void clear() noexcept PM_NONBLOCKING {
+  void clear() noexcept BDSM_NONBLOCKING {
     // dv too: apply reads it when an effort wakes the bank after a free pass that slept, and a bank
     // at rest has no free increment.
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) q_[i] = v_[i] = dv_[i] = T(0);
@@ -1644,7 +1645,7 @@ class ModalBank {
   /// mode or its dashpot's port (CBString's setters call it). It clears kUntouched and keeps kNextFree: the
   /// precomputed free sums are of the modes, which have not changed. Counts no edit; nothing on a bank with
   /// no marks (an arena's). Real-time safe.
-  void note_change() noexcept PM_NONBLOCKING {
+  void note_change() noexcept BDSM_NONBLOCKING {
     if (fresh_ != nullptr) *fresh_ = static_cast<std::uint8_t>(*fresh_ & ~unsigned{kUntouched});
   }
 
@@ -1672,7 +1673,7 @@ class ModalBank {
   /// The free pass over the modes for P = 1 to 4 ports; HasE: fold the known efforts ext in.
   /// free_loop_at on contiguous columns, or free_loop_blocked on a layout string's bank.
   template <int P, bool HasE>
-  void free_loop() noexcept PM_NONBLOCKING {
+  void free_loop() noexcept BDSM_NONBLOCKING {
     if (!contiguous_) [[unlikely]] {
       free_loop_blocked<P, HasE>();
       return;
@@ -1682,14 +1683,14 @@ class ModalBank {
   /// free_loop on block columns: the kernels' Blocked addressing with q's chunk stride, which every
   /// block column shares. Out of line, so that free_loop holds the contiguous kernel and a call.
   template <int P, bool HasE>
-  PM_NOINLINE void free_loop_blocked() noexcept PM_NONBLOCKING {
+  BDSM_NOINLINE void free_loop_blocked() noexcept BDSM_NONBLOCKING {
     free_loop_at<P, HasE>(kernels::Blocked<>{q_.chunk_stride()});
   }
   /// The fused free pass with the addressing addr: kernels::free_modes writes dv and the P sums
   /// sum_n w_an dv_n, from which flow_free = flow_now + sum, in double. The known efforts enter
   /// rounded to T.
   template <int P, bool HasE, class A>
-  PM_ALWAYS_INLINE void free_loop_at(A addr) noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE void free_loop_at(A addr) noexcept BDSM_NONBLOCKING {
     const T* wp[P];
     T e[P];
     double out[P];
@@ -1706,14 +1707,14 @@ class ModalBank {
   /// The apply pass over the modes for P = 1 to 4 ports; HasE: a solved effort applies; Audit: the
   /// audited kernel. Returns the dissipation sum sum_n diss_n vbar_n^2 [J] (Audit only, else 0).
   template <int P, bool HasE, bool Audit>
-  double apply_loop() noexcept PM_NONBLOCKING {
+  double apply_loop() noexcept BDSM_NONBLOCKING {
     if (!contiguous_) [[unlikely]]
       return apply_loop_blocked<P, HasE, Audit>();
     return apply_loop_at<P, HasE, Audit>(kernels::Contig{});
   }
   /// apply_loop on block columns, out of line (as free_loop_blocked).
   template <int P, bool HasE, bool Audit>
-  PM_NOINLINE double apply_loop_blocked() noexcept PM_NONBLOCKING {
+  BDSM_NOINLINE double apply_loop_blocked() noexcept BDSM_NONBLOCKING {
     return apply_loop_at<P, HasE, Audit>(kernels::Blocked<>{q_.chunk_stride()});
   }
   /// The fused apply with the addressing addr: the kernel advances q and v and gives flow_end =
@@ -1721,7 +1722,7 @@ class ModalBank {
   /// kernels::apply_modes_audited, that StringLayout's audited runs call too, so that both run the
   /// same machine code and book the same dissipation bits (mode_kernels.hpp).
   template <int P, bool HasE, bool Audit, class A>
-  PM_ALWAYS_INLINE double apply_loop_at(A addr) noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE double apply_loop_at(A addr) noexcept BDSM_NONBLOCKING {
     const T* wp[P];
     T e[P];
     double out[P];
@@ -1747,7 +1748,7 @@ class ModalBank {
   /// q's chunk stride, which every block column shares, on a layout string's bank. Both inline: a range
   /// unit runs a few times per pass, so its size matters less than free_loop's.
   template <class F>
-  PM_ALWAYS_INLINE void with_addressing(F&& f) const noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE void with_addressing(F&& f) const noexcept BDSM_NONBLOCKING {
     if (contiguous_) [[likely]]
       f(kernels::Contig{});
     else
@@ -1758,7 +1759,7 @@ class ModalBank {
   /// others, each rounded to T into e; returns whether any is nonzero, as free_pass decides it, on the
   /// doubles (x != 0.0: a -0 counts as zero, and a nonzero double that T rounds to zero as nonzero).
   template <int P>
-  static bool range_known_efforts(const double* ext, int nx, T (&e)[P]) noexcept PM_NONBLOCKING {
+  static bool range_known_efforts(const double* ext, int nx, T (&e)[P]) noexcept BDSM_NONBLOCKING {
     bool has_ext = false;
     for (int a = 0; a < P; ++a) {
       const double x = (ext != nullptr && a < nx) ? ext[a] : 0.0;
@@ -1775,19 +1776,19 @@ class ModalBank {
 
   /// The free increment from the negated columns (mode_kernels.hpp, "Signs"), per mode:
   /// dv = fmadd(ncq, fmadd(h, v, q), ndk v), the fused kernels' expression.
-  static void increment_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
-                               const T* PM_RESTRICT v, const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
-                               T h) noexcept PM_NONBLOCKING {
+  static void increment_kernel(std::size_t N, T* BDSM_RESTRICT dv, const T* BDSM_RESTRICT q,
+                               const T* BDSM_RESTRICT v, const T* BDSM_RESTRICT ndk,
+                               const T* BDSM_RESTRICT ncq, T h) noexcept BDSM_NONBLOCKING {
     for (std::size_t i = 0; i < N; ++i) dv[i] = fmadd(ncq[i], fmadd(h, v[i], q[i]), ndk[i] * v[i]);
   }
 
   /// Add one block's effort term to dv, B = 1 to 4 ports (weight columns wp, efforts ep): per mode,
   /// u = sum_b w_b e_b from +0 in block order, then dv = fmadd(y0, u, dv).
   template <int B>
-  static void effort_block_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT y0,
-                                  const T* const* PM_RESTRICT wp,
-                                  const T* PM_RESTRICT ep) noexcept PM_NONBLOCKING {
-    const T* PM_RESTRICT w[B];
+  static void effort_block_kernel(std::size_t N, T* BDSM_RESTRICT dv, const T* BDSM_RESTRICT y0,
+                                  const T* const* BDSM_RESTRICT wp,
+                                  const T* BDSM_RESTRICT ep) noexcept BDSM_NONBLOCKING {
+    const T* BDSM_RESTRICT w[B];
     T e[B];
     for (int b = 0; b < B; ++b) {
       w[b] = wp[b];
@@ -1804,8 +1805,9 @@ class ModalBank {
   /// sum_n dsp_n vbar_n^2 (dsp: the diss column) in double, one multiply-add per mode in mode order:
   /// the dissipation [J].
   template <bool Audit>
-  static double update_kernel(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dv,
-                              [[maybe_unused]] const T* PM_RESTRICT dsp, T h) noexcept PM_NONBLOCKING {
+  static double update_kernel(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
+                              const T* BDSM_RESTRICT dv, [[maybe_unused]] const T* BDSM_RESTRICT dsp,
+                              T h) noexcept BDSM_NONBLOCKING {
     double diss = 0.0;
     for (std::size_t i = 0; i < N; ++i) {
       const T v0 = v[i];
@@ -1823,20 +1825,20 @@ class ModalBank {
   /// A block of B ports' flow sums (kernels::dot_block: each port's four lanes, the same sums
   /// whatever the block). out[b] = sum_n w_b[n] x[n].
   template <int B>
-  static void dot_block_kernel(std::size_t N, const T* const* PM_RESTRICT wp, const T* PM_RESTRICT x,
-                               double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+  static void dot_block_kernel(std::size_t N, const T* const* BDSM_RESTRICT wp, const T* BDSM_RESTRICT x,
+                               double* BDSM_RESTRICT out) noexcept BDSM_NONBLOCKING {
     kernels::dot_block<T, B>(N, wp, x, out);
   }
 
   /// Add the efforts e (one per port; ext or eff) to dv: the ports with a nonzero effort, in port
   /// order, gathered in blocks of up to four (effort_block_kernel). A zero effort is skipped.
-  void add_efforts_blocked(const double* e) noexcept PM_NONBLOCKING {
+  void add_efforts_blocked(const double* e) noexcept BDSM_NONBLOCKING {
     const auto N = static_cast<std::size_t>(n_);
     const T* wp[4];
     T eb[4];
     int count = 0;
     // Run the block gathered so far, 1 to 4 ports: the switch gives each size its own B.
-    auto flush = [&]() noexcept PM_NONBLOCKING {
+    auto flush = [&]() noexcept BDSM_NONBLOCKING {
       switch (count) {
         case 1:
           effort_block_kernel<1>(N, dv_.data(), y0_.data(), wp, eb);
@@ -1868,7 +1870,7 @@ class ModalBank {
   /// of the rest: out[a] = sum_n w_an x_n, with x the free increments dv or the velocities v+. A
   /// port's sum does not depend on its block, so the blocking changes no bit (test_simd.cpp, "the
   /// board's dot blocks equal the four-port blocks they replaced, bit for bit").
-  void multi_dot(const T* PM_RESTRICT x, double* out) const noexcept PM_NONBLOCKING {
+  void multi_dot(const T* BDSM_RESTRICT x, double* out) const noexcept BDSM_NONBLOCKING {
     constexpr int kBlock = kernels::kDotBlockPorts;
     const auto N = static_cast<std::size_t>(n_);
     const T* wp[kBlock];
@@ -1912,14 +1914,14 @@ class ModalBank {
   /// block's per-mode u = sum_b w_b e_b from +0 and dv = fmadd(y0, u, dv) over the unit's modes. A copy of
   /// add_efforts_blocked's statements with the columns offset by i0 (job-only code: the serial step's
   /// function is unchanged); each mode's result is its own, so the unit's modes get the whole pass's bits.
-  void add_efforts_range(const double* e, std::size_t i0, std::size_t n) noexcept PM_NONBLOCKING {
+  void add_efforts_range(const double* e, std::size_t i0, std::size_t n) noexcept BDSM_NONBLOCKING {
     T* dv = dv_.data() + i0;
     const T* y0 = y0_.data() + i0;
     const T* wp[4];
     T eb[4];
     int count = 0;
     // Run the block gathered so far, 1 to 4 ports: the switch gives each size its own B.
-    auto flush = [&]() noexcept PM_NONBLOCKING {
+    auto flush = [&]() noexcept BDSM_NONBLOCKING {
       switch (count) {
         case 1:
           effort_block_kernel<1>(n, dv, y0, wp, eb);
@@ -1951,7 +1953,7 @@ class ModalBank {
   /// sum_n w_an x_n over every mode, in blocks of kernels::kDotBlockPorts from a0 and one block of the
   /// rest. A port's sum does not depend on its block (kernels::dot_block), so each port gets multi_dot's
   /// bits whatever range holds it.
-  void dot_ports(const T* PM_RESTRICT x, int a0, int a1, double* out) const noexcept PM_NONBLOCKING {
+  void dot_ports(const T* BDSM_RESTRICT x, int a0, int a1, double* out) const noexcept BDSM_NONBLOCKING {
     constexpr int kBlock = kernels::kDotBlockPorts;
     const auto N = static_cast<std::size_t>(n_);
     const T* wp[kBlock];
@@ -1992,7 +1994,7 @@ class ModalBank {
 
   /// The free pass on the generic path: the increment, the known efforts' term, then
   /// flow_free = flow_now + sum_n w_an dv_n.
-  void free_generic(bool has_ext) noexcept PM_NONBLOCKING {
+  void free_generic(bool has_ext) noexcept BDSM_NONBLOCKING {
     increment_kernel(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(), ndk_.data(), ncq_.data(),
                      half_T_);
     if (has_ext) add_efforts_blocked(ext_.data());
@@ -2003,7 +2005,7 @@ class ModalBank {
   /// The apply on the generic path: the solved efforts' term added into dv in place, the state
   /// update, then flow_end = sum_n w_an v+_n. Returns the dissipation sum (Audit only, else 0).
   template <bool Audit>
-  double apply_generic(bool has_e) noexcept PM_NONBLOCKING {
+  double apply_generic(bool has_e) noexcept BDSM_NONBLOCKING {
     if (has_e) add_efforts_blocked(eff_.data());
     const double diss = update_kernel<Audit>(static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
                                              diss_.data(), half_T_);
@@ -2014,14 +2016,14 @@ class ModalBank {
   /// dv += y0 (w_a e_a) per port with a nonzero effort, port by port, unfused. Nothing calls it, and
   /// nothing has since it came in with the first milestones, M0 to M2 (commit f66ec78): the generic
   /// path folds the efforts in blocks (add_efforts_blocked), the fused kernels in their own pass.
-  void add_efforts(const double* e) noexcept PM_NONBLOCKING {
+  void add_efforts(const double* e) noexcept BDSM_NONBLOCKING {
     const auto N = static_cast<std::size_t>(n_);
-    T* PM_RESTRICT dv = dv_.data();
-    const T* PM_RESTRICT y0 = y0_.data();
+    T* BDSM_RESTRICT dv = dv_.data();
+    const T* BDSM_RESTRICT y0 = y0_.data();
     for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) {
       if (e[a] == 0.0) continue;
       const T ea = static_cast<T>(e[a]);
-      const T* PM_RESTRICT w = w_[a].data();
+      const T* BDSM_RESTRICT w = w_[a].data();
       for (std::size_t i = 0; i < N; ++i) dv[i] += y0[i] * (w[i] * ea);
     }
   }
@@ -2038,13 +2040,13 @@ class ModalBank {
   /// port, the known effort on that port folded in as for such a mode, dv = fmadd(y0, ext_g, dv)),
   /// added to its port's flow_free. A pass over the states (vectorizable), then the gather and the
   /// scatter by port, each in element order.
-  void free_elements(bool has_ext) noexcept PM_NONBLOCKING {
+  void free_elements(bool has_ext) noexcept BDSM_NONBLOCKING {
     const auto E = static_cast<std::size_t>(ne_);
-    T* PM_RESTRICT dv = edv_.data();
-    const T* PM_RESTRICT q = eq_.data();
-    const T* PM_RESTRICT v = ev_.data();
-    const T* PM_RESTRICT ndk = endk_.data();
-    const T* PM_RESTRICT ncq = encq_.data();
+    T* BDSM_RESTRICT dv = edv_.data();
+    const T* BDSM_RESTRICT q = eq_.data();
+    const T* BDSM_RESTRICT v = ev_.data();
+    const T* BDSM_RESTRICT ndk = endk_.data();
+    const T* BDSM_RESTRICT ncq = encq_.data();
     // 1. The increment from the negated coefficients, the expression of increment_kernel.
     for (std::size_t k = 0; k < E; ++k) dv[k] = fmadd(ncq[k], fmadd(half_T_, v[k], q[k]), ndk[k] * v[k]);
     // 2. The gather: each element's port's known effort, times its y0.
@@ -2061,7 +2063,7 @@ class ModalBank {
   /// the states (vectorizable), then the scatter, each in element order. Audit: also the elements'
   /// gross work and dissipation (ElementAudit).
   template <bool Audit>
-  ElementAudit apply_elements(bool has_e) noexcept PM_NONBLOCKING {
+  ElementAudit apply_elements(bool has_e) noexcept BDSM_NONBLOCKING {
     const auto E = static_cast<std::size_t>(ne_);
     ElementAudit au;
     if constexpr (Audit) {
@@ -2078,15 +2080,15 @@ class ModalBank {
       }
     }
     // 1. The gather: each element's port's solved effort, times its y0, into dv in place.
-    T* PM_RESTRICT dv = edv_.data();
+    T* BDSM_RESTRICT dv = edv_.data();
     if (has_e)
       for (std::size_t k = 0; k < E; ++k)
         dv[k] = fmadd(ey0_[k], static_cast<T>(eff_[static_cast<std::size_t>(eport_[k])]), dv[k]);
     // 2. The trapezoidal update, and the drive u = sqrt(c) vbar with vbar in double.
-    T* PM_RESTRICT q = eq_.data();
-    T* PM_RESTRICT v = ev_.data();
-    double* PM_RESTRICT u = eu_.data();
-    const double* PM_RESTRICT gain = egain_.data();
+    T* BDSM_RESTRICT q = eq_.data();
+    T* BDSM_RESTRICT v = ev_.data();
+    double* BDSM_RESTRICT u = eu_.data();
+    const double* BDSM_RESTRICT gain = egain_.data();
     for (std::size_t k = 0; k < E; ++k) {
       const T v0 = v[k];
       const T v1 = v0 + dv[k];
@@ -2113,7 +2115,7 @@ class ModalBank {
   /// energy() with the access m: per mode fmadd(m v, v, (k q) q), added in mode order, then each
   /// element's term in element order, then halved; all in double [J].
   template <class M>
-  PM_ALWAYS_INLINE double energy_modes(M m) const noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE double energy_modes(M m) const noexcept BDSM_NONBLOCKING {
     double e = 0.0;
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) {
       const auto vi = static_cast<double>(m(v_, i));
@@ -2128,12 +2130,12 @@ class ModalBank {
     return 0.5 * e;
   }
   /// energy() on strided columns (a layout string's bank): its [[unlikely]] branch, out of line.
-  PM_NOINLINE double energy_any() const noexcept PM_NONBLOCKING { return energy_modes(AnyModes{}); }
+  BDSM_NOINLINE double energy_any() const noexcept BDSM_NONBLOCKING { return energy_modes(AnyModes{}); }
 
   /// with_mode_runs in blocks of L modes: each whole block as a run whose length the compiler
   /// knows (its loop unrolled), then the last block's modes, if fewer.
   template <std::size_t L, class F>
-  PM_ALWAYS_INLINE void block_runs(F& f, std::size_t N) const noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE void block_runs(F& f, std::size_t N) const noexcept BDSM_NONBLOCKING {
     std::size_t i0 = 0;
     for (; N - i0 >= L; i0 += L) f(RunModes{i0}, i0, i0 + L);
     if (i0 < N) f(RunModes{i0}, i0, N);
@@ -2141,7 +2143,7 @@ class ModalBank {
 
   /// recompute_flows on strided columns: column_dot (chunk-wise), simd::dot's lanes and bits, a NaN
   /// compared as a NaN (mode_column.hpp).
-  PM_NOINLINE void recompute_flows_any() noexcept PM_NONBLOCKING {
+  BDSM_NOINLINE void recompute_flows_any() noexcept BDSM_NONBLOCKING {
     for (int a = 0; a < p_; ++a) {
       const auto au = static_cast<std::size_t>(a);
       const auto f = static_cast<double>(column_dot(w_[au], v_, static_cast<std::size_t>(n_)));
@@ -2152,7 +2154,7 @@ class ModalBank {
   }
   /// After the modes' sums: each element's velocity onto its port's flow_end, in element order, and
   /// that port's flow_now set equal to it.
-  void recompute_element_flows() noexcept PM_NONBLOCKING {
+  void recompute_element_flows() noexcept BDSM_NONBLOCKING {
     for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
       const auto g = static_cast<std::size_t>(eport_[k]);
       flow_end_[g] += static_cast<double>(ev_[k]);
@@ -2164,7 +2166,7 @@ class ModalBank {
   /// Sets flow_end and flow_now from the state, the elements' included, after a setter changed it
   /// (set_state, set_element_state, clear, prepare): the cached flows then match the state between
   /// steps, and the next free pass starts from them.
-  void recompute_flows() noexcept PM_NONBLOCKING {
+  void recompute_flows() noexcept BDSM_NONBLOCKING {
     flows_behind_ = false;
     if (!contiguous_) [[unlikely]] {
       recompute_flows_any();
@@ -2181,7 +2183,7 @@ class ModalBank {
   /// Port p's flow of the state as it is, as recompute_flows would store it: what flow_now and flow_end give
   /// while the stored ones are behind (flows_behind_: a string of a quiet key, whose bank has no elements).
   /// O(N).
-  [[nodiscard]] PM_NOINLINE double modal_flow(int p) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] BDSM_NOINLINE double modal_flow(int p) const noexcept BDSM_NONBLOCKING {
     const auto a = static_cast<std::size_t>(p);
     const auto n = static_cast<std::size_t>(n_);
     return static_cast<double>(contiguous_ ? simd::dot(w_[a].data(), v_.data(), n)
@@ -2189,7 +2191,7 @@ class ModalBank {
   }
   /// Every port's flow into the stored rows, which stay behind: the next quiet step moves the state again
   /// (flow_now_row, flow_end_row).
-  PM_NOINLINE void store_flows() const noexcept PM_NONBLOCKING {
+  BDSM_NOINLINE void store_flows() const noexcept BDSM_NONBLOCKING {
     for (int p = 0; p < p_; ++p)
       flow_end_[static_cast<std::size_t>(p)] = flow_now_[static_cast<std::size_t>(p)] = modal_flow(p);
   }
@@ -2198,13 +2200,13 @@ class ModalBank {
 
   /// Clear both marks (Storage::fresh): a StringLayout's precomputed free pass for this bank is void, and
   /// the string is no longer as its last apply left it.
-  void touch() noexcept PM_NONBLOCKING {
+  void touch() noexcept BDSM_NONBLOCKING {
     if (fresh_ != nullptr) *fresh_ = 0;
   }
   /// A change made through one of the bank's setters (state, coefficients, weights) or prepare():
   /// touch() and count it (edits_). init counts its own in reset_uninitialized (and init(Storage)
   /// touches); the step functions (free_pass, apply) only touch().
-  void edit() noexcept PM_NONBLOCKING {
+  void edit() noexcept BDSM_NONBLOCKING {
     ++edits_;
     touch();
   }
@@ -2310,14 +2312,14 @@ class ModalBank {
   /// Clear the asleep mark and restart the quiet count. The state is already zero (go_to_sleep
   /// cleared it), so the step that follows runs from rest. StringLayout's runs wake a layout
   /// string's bank so.
-  void wake() noexcept PM_NONBLOCKING {
+  void wake() noexcept BDSM_NONBLOCKING {
     asleep_ = false;
     quiet_ticks_ = 0;
   }
 
   /// Zero every mode and element (clear(): the flows and drives too, an edit counted), then mark
   /// the bank asleep and restart the counts. control_tick has read the energy first: the discard.
-  void go_to_sleep() noexcept PM_NONBLOCKING {
+  void go_to_sleep() noexcept BDSM_NONBLOCKING {
     clear();
     asleep_ = true;
     quiet_ticks_ = 0;
@@ -2413,4 +2415,4 @@ class ModalBank {
   int quiet_ticks_ = 0;  ///< consecutive quiet ticks counted so far
 };
 
-}  // namespace pm
+}  // namespace bdsm

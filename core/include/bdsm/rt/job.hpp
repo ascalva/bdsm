@@ -10,10 +10,10 @@
 //            unit's parts once each, all on its holder); a participant claims only in its own job,
 //            so a straggler claims nothing (R4); run() returns only once every unit of the job is
 //            complete; no participant waits on one that waits on it (R8-R8c); the job functions are
-//            nonblocking (PM_NONBLOCKING) and allocate nothing.
+//            nonblocking (BDSM_NONBLOCKING) and allocate nothing.
 // ENFORCED:  structural: the plan is fixed between inits (R2: every phase's unit set is the plan's); a
 //            claim is a ticket that an older job's cannot win (sync.hpp); a refusal at plan time: init
-//            refuses a spec that breaks its rules, R8c's order among them; static: PM_NONBLOCKING, by
+//            refuses a spec that breaks its rules, R8c's order among them; static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests (clang 20+); test: test_protocol.cpp (the plan's
 //            refusals, the serial twin's bits under every policy and cap, R9, R12, the counts' wrap,
 //            rebinding, the misuse fuzz: each named below where its rule is), test_pool.cpp (the test
@@ -194,7 +194,7 @@
 // units, each in plan order, each phase's units in the order of the cap-1 preference map; it touches
 // no protocol word. The serial twin the tests compare against is this path.
 //
-// The Cortex-M7 (PM_EMBEDDED) binds SerialSync only: no 64-bit word is carved or touched there.
+// The Cortex-M7 (BDSM_EMBEDDED) binds SerialSync only: no 64-bit word is carved or touched there.
 //
 // Not here: the units' and drivers' work (the plan's functions: the cluster's own job, P3.3); the
 // pools (executor.hpp, tests/cpp/test_pool.hpp); a participant descheduled while it holds a claimed
@@ -209,17 +209,17 @@
 #include <span>
 #include <utility>
 
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pm::rt {
+namespace bdsm::rt {
 
-/// True in the Cortex-M7 build (PM_EMBEDDED): the plan then carves and touches none of the
+/// True in the Cortex-M7 build (BDSM_EMBEDDED): the plan then carves and touches none of the
 /// protocol's words and binds SerialSync only.
-#if defined(PM_EMBEDDED)
+#if defined(BDSM_EMBEDDED)
 inline constexpr bool kEmbeddedBuild = true;
 #else
 inline constexpr bool kEmbeddedBuild = false;
@@ -237,20 +237,20 @@ inline constexpr bool kEmbeddedBuild = false;
 /// `participant`, which may use per-participant scratch. Writes only the unit's own rows.
 /// Called once per phase instance whose table holds the unit; a unit's index is its place in its
 /// table (UnitSpec's order).
-using UnitFn = void (*)(void* ctx, std::uint32_t unit, int participant) noexcept PM_NONBLOCKING;
+using UnitFn = void (*)(void* ctx, std::uint32_t unit, int participant) noexcept BDSM_NONBLOCKING;
 /// A driver's step: runs the serial work of `stage` (0, 1, ... within the sample) of `sample` and
 /// returns the phase kind to open next (an index into its cluster's phases), or kSampleEnd. After
 /// the phase's count is complete the driver calls it again with stage + 1. A pass count that depends
 /// on the data is a step that returns the pass's kind again until its serial reduction says stop.
 /// It runs on the driver's participant only (participant 0 for the main cluster), so the reductions
 /// in it run whole on one thread, in source order (ADR-0003 2.2).
-using DriverStepFn = int (*)(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+using DriverStepFn = int (*)(void* ctx, int sample, int stage, int participant) noexcept BDSM_NONBLOCKING;
 /// A plain sub-block unit: steps its cluster, which synchronizes with no other, `samples` samples.
 /// (Also the type of a unit's mix, which participant 0 calls with the job's samples.)
-using SubBlockFn = void (*)(void* ctx, int samples, int participant) noexcept PM_NONBLOCKING;
+using SubBlockFn = void (*)(void* ctx, int samples, int participant) noexcept BDSM_NONBLOCKING;
 /// A trailing unit's sample: reads its cluster's capture of `sample`, in sample order.
 /// Called once per sample of the job, each once the driver has published that sample's capture.
-using TrailFn = void (*)(void* ctx, int sample, int participant) noexcept PM_NONBLOCKING;
+using TrailFn = void (*)(void* ctx, int sample, int participant) noexcept BDSM_NONBLOCKING;
 
 /// What a driver's step returns to end its sample.
 inline constexpr int kSampleEnd = -1;
@@ -603,7 +603,7 @@ class JobPlan {
   /// order".
   Status set_preference(std::uint32_t cluster, std::uint32_t table, int cap,
                         std::span<const std::uint32_t> order,
-                        std::span<const std::uint32_t> starts) noexcept PM_NONBLOCKING {
+                        std::span<const std::uint32_t> starts) noexcept BDSM_NONBLOCKING {
     // 1. Refuse, changing nothing: the indices and the cap, the spans' sizes, the shares' ends and
     //    their order.
     if (!ready_ || cluster >= clusters_.size()) return Status::invalid_argument;
@@ -654,12 +654,12 @@ class JobPlan {
   /// reads the inputs and faults written here until it ends; whatever the executor refuses
   /// (Executor::run's list); a call the job function finds invalid (invalid_argument).
   ///
-  /// Real-time safe (PM_NONBLOCKING; the executor's own run is too). It returns once every unit of
+  /// Real-time safe (BDSM_NONBLOCKING; the executor's own run is too). It returns once every unit of
   /// the job is complete (the end-of-job rule), so the job's outputs are whole when it returns. Tests:
   /// test_protocol.cpp's "run refuses a job crossing a tick (R10), a cap out of range, or no
   /// executor; refusals change nothing", the two "R12 through the plan" cases, and the serial twin's
   /// bits in "the synthetic job gives its serial twin's bits with threads, every cap, every job".
-  Status run(int samples, int participants, std::uint64_t sample_time) noexcept PM_NONBLOCKING {
+  Status run(int samples, int participants, std::uint64_t sample_time) noexcept BDSM_NONBLOCKING {
     // 1. Unbuilt or unbound: nothing to run.
     if (!ready_ || executor_ == nullptr) return Status::not_ready;
     // 2. R10: the job ends at the next control tick at the latest, where the host's updates land,
@@ -1012,7 +1012,7 @@ class JobPlan {
   /// refused in debug builds"); release builds trust quiesce. Off the audio thread (it blocks).
   [[nodiscard]] bool settle() noexcept {
     if (executor_ != nullptr) executor_->quiesce();
-#if !defined(NDEBUG) && !defined(PM_EMBEDDED)
+#if !defined(NDEBUG) && !defined(BDSM_EMBEDDED)
     // The acquire pairs with a worker's release as it leaves fn (participate()).
     if (!inside_.empty() && inside_[0].count.load(std::memory_order_acquire) != 0) return false;
 #endif
@@ -1025,7 +1025,7 @@ class JobPlan {
   /// left as they are: they are compared from per-job baselines and never need resetting. Relaxed
   /// stores: no worker is inside fn (settle() ran first), and the next job's publication orders them.
   void zero_words() noexcept {
-#if !defined(PM_EMBEDDED)
+#if !defined(BDSM_EMBEDDED)
     for (TicketWord& w : claims_) w.ticket.store(0, std::memory_order_relaxed);
     for (TicketWord& w : release_) w.ticket.store(0, std::memory_order_relaxed);
     for (TicketWord& w : captured_) w.ticket.store(0, std::memory_order_relaxed);
@@ -1041,14 +1041,14 @@ class JobPlan {
   /// bind stores &entry<Wait> as the plan's job function; Job::ctx is the plan. A null context runs
   /// nothing. Called on every participant, the caller included.
   template <WaitPolicy Wait>
-  static void entry(const JobCall& call) noexcept PM_NONBLOCKING {
+  static void entry(const JobCall& call) noexcept BDSM_NONBLOCKING {
     if (call.ctx != nullptr) static_cast<JobPlan*>(call.ctx)->participate<Wait>(call);
   }
 
   /// One participant's part: the call checked, then participant 0's role (serial() or caller()) or a
   /// worker's (worker()). Defined after Participant, below.
   template <WaitPolicy Wait>
-  void participate(const JobCall& call) noexcept PM_NONBLOCKING;
+  void participate(const JobCall& call) noexcept BDSM_NONBLOCKING;
 
   // =========================================================================================================
   // The data members
@@ -1118,7 +1118,7 @@ class JobPlan::Participant {
   /// main driver, then the sub-block units, drivers before the others, each in plan order (R8c), so
   /// each driver runs before the units that read its captures. No protocol word is touched.
   /// (The tests' serial twin. The faults are still recorded: admit() runs as in drive().)
-  void serial() noexcept PM_NONBLOCKING {
+  void serial() noexcept BDSM_NONBLOCKING {
     // 1. The main cluster's samples, whole.
     if (!plan_.clusters_.empty()) drive_serial(0);
     // 2. The sub-block units in two passes over plan order, the drivers first, then the trailing
@@ -1146,7 +1146,7 @@ class JobPlan::Participant {
   /// Participant 0 never leaves a job: it ignores a policy's leave advice, and comes back for every
   /// unit the policy made it pass over. Test: "participant 0 comes back for every sub-block unit it
   /// passed over, while workers drive and leave".
-  void caller() noexcept PM_NONBLOCKING {
+  void caller() noexcept BDSM_NONBLOCKING {
     // 1. The main cluster's samples, on the audio thread (5.4); until that loop ends participant 0
     //    claims only cluster 0's phase units (R8, R8a).
     if (!plan_.clusters_.empty()) drive(0);
@@ -1206,7 +1206,7 @@ class JobPlan::Participant {
   /// closed, else wait for any word to change. Tests: the elastic controls and the straggler
   /// (test_pool.cpp's "the elastic controls and the straggler under the hooked spin policy: the
   /// twin's bits, no deadlock, a straggler that claims nothing"; test_mutants.cpp's mutant M6 case).
-  void worker() noexcept PM_NONBLOCKING {
+  void worker() noexcept BDSM_NONBLOCKING {
     for (;;) {
       // 1. The words' sum before anything is decided from them, the holds' end included: a change
       //    after it ends the wait below, and refresh_holds sees every capture the sum saw (the same
@@ -1775,7 +1775,7 @@ class JobPlan::Participant {
 // JobPlan::participate (declared in the class): checks the call, then gives the participant its
 // role. Every participant runs it, under the policy the plan was bound with.
 template <WaitPolicy Wait>
-void JobPlan::participate(const JobCall& call) noexcept PM_NONBLOCKING {
+void JobPlan::participate(const JobCall& call) noexcept BDSM_NONBLOCKING {
   // Each fn checks its call (the descriptor is validated: kind, cap, index, generation).
   // (R1: the validated descriptor is one of the four things read before a first claim.)
   const bool valid = ready_ && call.kind == JobKind::step && call.participants >= 1 &&
@@ -1815,4 +1815,4 @@ void JobPlan::participate(const JobCall& call) noexcept PM_NONBLOCKING {
   }
 }
 
-}  // namespace pm::rt
+}  // namespace bdsm::rt

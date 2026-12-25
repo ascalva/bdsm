@@ -18,7 +18,7 @@
 //            +0, the negated coefficients -0), since no non-finite effort reaches it (the run kernels
 //            and the units test the efforts in T: a double beyond T's range is not finite there); each
 //            segment's first block starts on a 64-byte boundary; init carves exactly required_bytes();
-//            the run kernels and the units never allocate, lock or call the system (PM_NONBLOCKING).
+//            the run kernels and the units never allocate, lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_string_layout.cpp's "the run kernels are bit-identical to the per-bank path
 //            on a mixed scene" and "random scenes: the run kernels and the per-bank path agree bit
 //            for bit" (audits included), "under flush-to-zero the run path matches the per-bank path
@@ -42,7 +42,7 @@
 //            sums of -0 on every sum path of the kernels the units call (the next free sums'
 //            included);
 //            test_realtime.cpp's "T5 no allocation in the StringLayout run kernels"; static:
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it,
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it,
 //            and the static_asserts on the run kernels' port counts; at run time CI's rtsan job
 //            (RealtimeSanitizer), which runs these tests.
 // SEE:       ADR-0003 6.3 (blocks, padding, the negated columns, the strided per-string accessors);
@@ -142,8 +142,8 @@
 // functions as the per-bank path (CBString::hybrid_terms, beta_effort, dashpot_free;
 // ModalBank::step_audit), and an audited apply is the one out-of-line kernels::apply_modes_audited
 // both paths call. Equal expressions round equally wherever they are inlined, because the source,
-// not the compiler, decides every rounding (pm/fp.hpp): implicit contraction is off on every
-// compiler (pm_fp_rules), and each multiply-add that fuses is an explicit pm::fmadd, fused where
+// not the compiler, decides every rounding (bdsm/fp.hpp): implicit contraction is off on every
+// compiler (bdsm_fp_rules), and each multiply-add that fuses is an explicit bdsm::fmadd, fused where
 // the target has fast FMA and unfused elsewhere, in every caller alike (a contracted llvm.fmuladd
 // was not: the loop vectorizer could split it in one caller and not in another). So a cluster
 // stepped through its runs is bit-identical to one stepped string by string, its audit included,
@@ -153,7 +153,7 @@
 // Zero signs. A lane starts at +0 and becomes -0 only when a multiply-add's result is negative but
 // too small for T: with IEEE subnormals, at most half the smallest subnormal, it rounds to -0, which
 // only a fused multiply-add can give (unfused, the product rounds first and a sum that small is
-// exact, so a zero sum is +0); under flush-to-zero (DenormalGuard, with which pmcore renders) it is
+// exact, so a zero sum is +0); under flush-to-zero (DenormalGuard, with which bdsmcore renders) it is
 // flushed to -0 below the smallest normal. Where an inert slot then adds its +0 product (to the end
 // flows, and to the free sums of a step with a known effort: mode_kernels.hpp, "Padding") such a
 // lane turns +0, while the bank's scalar tail leaves it -0. So where the per-bank path's sum is -0
@@ -256,13 +256,13 @@
 #include <limits>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_kernels.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// The store of many Craig-Bampton strings' modes, and the run kernels over it (the overview). T is
 /// the strings' sample type (sample_t). Life cycle: init carves the whole store from an arena at plan
@@ -465,7 +465,7 @@ class StringLayout {
   /// a segment that no apply_run has stepped yet. One pass over the marks' bytes: a Cluster asks it for each
   /// run before each sample (cluster_live.hpp). Per sample, real-time safe. Test: test_live_set.cpp's "live
   /// set: a layout string's marks tell every change since its last step".
-  [[nodiscard]] bool untouched(int first, int count) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool untouched(int first, int count) const noexcept BDSM_NONBLOCKING {
     const std::uint8_t* const marks = fresh_.data() + static_cast<std::size_t>(first);
     unsigned all = kUntouched;
     for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) all &= marks[i];
@@ -487,7 +487,7 @@ class StringLayout {
   }
 
   // =========================================================================================================
-  // Per sample: the run kernels (no allocation, no locks, PM_NONBLOCKING)
+  // Per sample: the run kernels (no allocation, no locks, BDSM_NONBLOCKING)
   // =========================================================================================================
   // Each advances the segments [first, first + count), all with P ports, one after another; per
   // segment it does what the string's own bank and CBString do in that phase, through the same
@@ -497,12 +497,12 @@ class StringLayout {
   /// The default per-segment callback of free_run: nothing.
   struct NoCallback {
     /// Does nothing with segment i's boundary record.
-    void operator()(int, const CBBoundary&) const noexcept PM_NONBLOCKING {}
+    void operator()(int, const CBBoundary&) const noexcept BDSM_NONBLOCKING {}
   };
   /// The default dashpot choice of free_run: no segment's dashpot runs.
   struct NoDashpot {
     /// -1 for every segment: no dashpot's free terms.
-    int operator()(int) const noexcept PM_NONBLOCKING { return -1; }
+    int operator()(int) const noexcept BDSM_NONBLOCKING { return -1; }
   };
 
   /// Free pass of the segments [first, first + count), each with P ports (P - 1 interior
@@ -534,7 +534,7 @@ class StringLayout {
   /// Cluster step 1, per sample; real-time safe.
   template <int P, bool Full, bool Dash = false, class Done = NoCallback, class DashOf = NoDashpot>
   void free_run(int first, int count, const double* ext, std::size_t ext_stride, std::uint8_t* asleep,
-                Done&& done = Done{}, DashOf&& dash_of = DashOf{}) noexcept PM_NONBLOCKING {
+                Done&& done = Done{}, DashOf&& dash_of = DashOf{}) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     static_assert(!Dash || P >= 2, "a dashpot is on an interior port");
     constexpr int PI = P - 1;  // interior ports; beta is port PI
@@ -638,7 +638,7 @@ class StringLayout {
   /// step's free_run<P, true> stored: kernels::apply_modes_audited, the one out-of-line copy the
   /// bank's own apply<true> calls, with the same arguments. So the step's state, end flows and
   /// dissipation are the bank's, zero signs included. The dissipation is one double sum over the
-  /// modes in order, written with pm::fmadd, which rounds alike in any loop (mode_kernels.hpp,
+  /// modes in order, written with bdsm::fmadd, which rounds alike in any loop (mode_kernels.hpp,
   /// apply_modes_audited); test_string_layout.cpp checks the audits bitwise.
   ///
   /// asleep as in free_run. The banks must have sleep disabled (a Cluster locks string banks):
@@ -646,7 +646,7 @@ class StringLayout {
   /// real-time safe.
   template <int P, bool Audit, class Delta>
   void apply_run(int first, int count, const double* eff, std::size_t eff_stride, Delta&& delta_of,
-                 std::uint8_t* asleep) noexcept PM_NONBLOCKING {
+                 std::uint8_t* asleep) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     constexpr int PI = P - 1;
     const auto pw = static_cast<std::size_t>(pw_);
@@ -774,7 +774,7 @@ class StringLayout {
   }
 
   // =========================================================================================================
-  // Per sample: one segment's step in units, the range form (no allocation, no locks, PM_NONBLOCKING)
+  // Per sample: one segment's step in units, the range form (no allocation, no locks, BDSM_NONBLOCKING)
   // =========================================================================================================
   // The overview's "The range form" says what each unit does, the order a step takes them in, and why
   // the step they make is free_run's and apply_run's for the segment, bit for bit. Each takes segment
@@ -794,7 +794,7 @@ class StringLayout {
   /// block_modes(P) in [0, segment_slots(seg)], unchecked; an empty range does nothing. Per sample,
   /// Cluster step 1; real-time safe. Test: test_string_ranges.cpp.
   template <int P, bool Full>
-  void segment_free_modes(int seg, int m0, int m1, const double* xr) noexcept PM_NONBLOCKING {
+  void segment_free_modes(int seg, int m0, int m1, const double* xr) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     const auto g = static_cast<std::size_t>(seg);
     // 1. The pass's decision, from values no unit of it writes (the caller's row, the marks).
@@ -839,7 +839,7 @@ class StringLayout {
   /// segment_free_modes; 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing). Per sample,
   /// Cluster step 1, after the free pass's mode-range units; real-time safe.
   template <int P, bool Full>
-  void segment_free_ports(int seg, int a0, int a1, const double* xr) noexcept PM_NONBLOCKING {
+  void segment_free_ports(int seg, int a0, int a1, const double* xr) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     const auto g = static_cast<std::size_t>(seg);
     const auto pw = static_cast<std::size_t>(pw_);
@@ -881,7 +881,7 @@ class StringLayout {
   /// A Cluster's fold unit calls it, then loads the string's R0 onto its host row. Per sample, Cluster
   /// step 1; real-time safe.
   template <int P>
-  void segment_free_terms(int seg, int dash_port) noexcept PM_NONBLOCKING {
+  void segment_free_terms(int seg, int dash_port) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     const auto g = static_cast<std::size_t>(seg);
     const auto pw = static_cast<std::size_t>(pw_);
@@ -899,7 +899,7 @@ class StringLayout {
   /// unit of the apply reads the row, and none writes it. A Cluster's fold unit calls it after the
   /// string's reaction. Per sample, Cluster step 6; real-time safe.
   template <int P>
-  void segment_apply_efforts(int seg, const double* er, double delta) noexcept PM_NONBLOCKING {
+  void segment_apply_efforts(int seg, const double* er, double delta) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     constexpr int PI = P - 1;
     const auto g = static_cast<std::size_t>(seg);
@@ -920,7 +920,7 @@ class StringLayout {
   /// the marks), and the others do nothing. Bounds as in segment_free_modes. Per sample, Cluster
   /// step 6, after segment_apply_efforts; real-time safe.
   template <int P, bool Audit>
-  void segment_apply_modes(int seg, int m0, int m1) noexcept PM_NONBLOCKING {
+  void segment_apply_modes(int seg, int m0, int m1) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     const auto g = static_cast<std::size_t>(seg);
     // 1. The pass's decision, from rows no unit of the apply writes.
@@ -981,7 +981,7 @@ class StringLayout {
   /// Writes nothing of another port's; 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing). Per
   /// sample, Cluster step 6, after the apply's mode-range units; real-time safe.
   template <int P, bool Audit>
-  void segment_apply_ports(int seg, int a0, int a1) noexcept PM_NONBLOCKING {
+  void segment_apply_ports(int seg, int a0, int a1) noexcept BDSM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
     const auto g = static_cast<std::size_t>(seg);
     const auto pw = static_cast<std::size_t>(pw_);
@@ -1060,7 +1060,7 @@ class StringLayout {
   /// The string is as its last apply_run left it.
   static constexpr std::uint8_t kUntouched = ModalBank<T>::kUntouched;
   /// Whether segment g's precomputed free sums (next_free) still hold.
-  [[nodiscard]] bool holds_next_free(std::size_t g) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool holds_next_free(std::size_t g) const noexcept BDSM_NONBLOCKING {
     return (fresh_[g] & unsigned{kNextFree}) != 0;
   }
 
@@ -1204,7 +1204,7 @@ class StringLayout {
 
   /// Wake segment g's sleeping bank on an effort, as ModalBank does: the mask's byte cleared and
   /// the bank's asleep mark (ModalBank::wake; its state is already at rest).
-  void wake(std::size_t g, std::uint8_t* asleep) noexcept PM_NONBLOCKING {
+  void wake(std::size_t g, std::uint8_t* asleep) noexcept BDSM_NONBLOCKING {
     asleep[g] = 0;
     if (bank_[g] != nullptr) bank_[g]->wake();
   }
@@ -1215,7 +1215,7 @@ class StringLayout {
   /// and the bank's Y0 row d, whose stride is the segment's port count P, as the bank's:
   /// ModalBank::Y0_row) and the segment's dashpot record, whose c and port it does not read.
   template <int P>
-  void dashpot_terms(std::size_t g, int d) noexcept PM_NONBLOCKING {
+  void dashpot_terms(std::size_t g, int d) noexcept BDSM_NONBLOCKING {
     const auto pw = static_cast<std::size_t>(pw_);
     const auto iw = static_cast<std::size_t>(iw_);
     const auto du = static_cast<std::size_t>(d);
@@ -1231,7 +1231,7 @@ class StringLayout {
   /// Whether every effort a kernel would apply is finite in T (a double effort beyond T's
   /// range is infinite once cast).
   template <int P>
-  static bool finite_efforts(const T (&e)[P]) noexcept PM_NONBLOCKING {
+  static bool finite_efforts(const T (&e)[P]) noexcept BDSM_NONBLOCKING {
     bool finite = true;
     for (int a = 0; a < P; ++a) finite = finite && std::isfinite(e[a]);
     return finite;
@@ -1240,8 +1240,8 @@ class StringLayout {
   /// free_run's kernel for segment g with external efforts e not all finite: free_modes over the
   /// segment's own modes, with the scalar tail; it writes dv for those modes only.
   template <int P>
-  PM_NOINLINE void free_own_modes(std::size_t g, const T* const* wp, const T* e,
-                                  double* out) noexcept PM_NONBLOCKING {
+  BDSM_NOINLINE void free_own_modes(std::size_t g, const T* const* wp, const T* e,
+                                    double* out) noexcept BDSM_NONBLOCKING {
     const auto off = static_cast<std::size_t>(offset_[g]);
     const T* const b = block(g);
     kernels::free_modes<T, P, true, true>(static_cast<std::size_t>(modes_[g]), dv_.data() + off,
@@ -1253,8 +1253,8 @@ class StringLayout {
   /// apply_run's two-pass kernel (four ports) for segment g with efforts e not all
   /// finite: apply_modes over the segment's own modes, with the scalar tail.
   template <int P>
-  PM_NOINLINE void apply_own_modes(std::size_t g, const T* const* wp, const T* e,
-                                   double* out) noexcept PM_NONBLOCKING {
+  BDSM_NOINLINE void apply_own_modes(std::size_t g, const T* const* wp, const T* e,
+                                     double* out) noexcept BDSM_NONBLOCKING {
     const auto off = static_cast<std::size_t>(offset_[g]);
     T* const b = block(g);
     kernels::apply_modes<T, P, true, false, true>(
@@ -1267,8 +1267,8 @@ class StringLayout {
   /// tail. out_next over the own modes equals the padded run's next free sums (each inert slot
   /// adds -0 to them, which changes no lane: "Zero signs" above), so the next free_run may take it.
   template <int P>
-  PM_NOINLINE void step_own_modes(std::size_t g, bool has_x, bool has_e, const T* const* wp, const T* x,
-                                  const T* e, double* out_end, double* out_next) noexcept PM_NONBLOCKING {
+  BDSM_NOINLINE void step_own_modes(std::size_t g, bool has_x, bool has_e, const T* const* wp, const T* x,
+                                    const T* e, double* out_end, double* out_next) noexcept BDSM_NONBLOCKING {
     const auto n = static_cast<std::size_t>(modes_[g]);
     T* const b = block(g);
     T* const qs = b + column_at(P, kQ);
@@ -1309,7 +1309,7 @@ class StringLayout {
   /// in T. Reads the marks, which no unit of a free pass writes.
   template <int P, bool Full>
   FreePath free_path(std::size_t g, const double* xr, double (&x)[P],
-                     T (&e)[P]) const noexcept PM_NONBLOCKING {
+                     T (&e)[P]) const noexcept BDSM_NONBLOCKING {
     bool has_ext = false;
     for (int a = 0; a < P; ++a) {
       x[a] = (xr != nullptr && a < P - 1) ? xr[a] : 0.0;
@@ -1327,7 +1327,7 @@ class StringLayout {
   /// then every port's flow_free; the hybrid terms stay the fold unit's (segment_free_terms).
   template <int P>
   void free_whole_segment(std::size_t g, const double (&x)[P], const T (&e)[P],
-                          const T* const* wp) noexcept PM_NONBLOCKING {
+                          const T* const* wp) noexcept BDSM_NONBLOCKING {
     const auto pw = static_cast<std::size_t>(pw_);
     double* const fn = flow_now_.data() + g * pw;
     double* const ff = flow_free_.data() + g * pw;
@@ -1349,7 +1349,7 @@ class StringLayout {
   /// Reads two rows that no unit of the apply writes.
   template <int P, bool Audit>
   bool apply_whole(std::size_t g, T (&x)[P], bool& has_x, T (&e)[P],
-                   bool& has_e) const noexcept PM_NONBLOCKING {
+                   bool& has_e) const noexcept BDSM_NONBLOCKING {
     const auto pw = static_cast<std::size_t>(pw_);
     const double* const ef = eff_.data() + g * pw;
     const double* const ex = ext_.data() + g * pw;
@@ -1377,7 +1377,7 @@ class StringLayout {
   /// kNextFree clear, fused the end flows, the precomputed sums and kNextFree set. kUntouched is set in all.
   template <int P, bool Audit>
   void apply_whole_segment(std::size_t g, [[maybe_unused]] const T (&x)[P], [[maybe_unused]] bool has_x,
-                           const T (&e)[P], [[maybe_unused]] bool has_e) noexcept PM_NONBLOCKING {
+                           const T (&e)[P], [[maybe_unused]] bool has_e) noexcept BDSM_NONBLOCKING {
     const auto pw = static_cast<std::size_t>(pw_);
     T* const b = block(g);
     const T* wp[P];
@@ -1530,4 +1530,4 @@ Status CBString<T>::init(StringLayout<T>& layout, int modes, int interior_ports,
   return Status::ok;
 }
 
-}  // namespace pm
+}  // namespace bdsm

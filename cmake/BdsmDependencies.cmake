@@ -12,7 +12,7 @@
 # FetchContent then uses those directories without downloading (and without the hash check).
 include(FetchContent)
 
-macro(pm_fetch_catch2)
+macro(bdsm_fetch_catch2)
   # block() keeps the mode local; catch2_SOURCE_DIR reaches the caller (extras/ below).
   block(SCOPE_FOR VARIABLES PROPAGATE catch2_SOURCE_DIR)
     set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)
@@ -27,7 +27,7 @@ macro(pm_fetch_catch2)
   list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 endmacro()
 
-function(pm_fetch_benchmark)
+function(bdsm_fetch_benchmark)
   if(TARGET benchmark::benchmark)
     return()
   endif()
@@ -45,17 +45,17 @@ function(pm_fetch_benchmark)
   FetchContent_MakeAvailable(benchmark)
 endfunction()
 
-# JUCE 9.0.6 for the plugins (PM_BUILD_PLUGINS only), used under its AGPLv3 option like the
+# JUCE 9.0.6 for the plugins (BDSM_BUILD_PLUGINS only), used under its AGPLv3 option like the
 # rest of the project (ADR-0002 records the version; DESIGN.md named JUCE 8). Only plugin/
 # and tests/plugin/ link it. GitHub's tag archive, hashed when it was pinned.
-function(pm_fetch_juce)
+function(bdsm_fetch_juce)
   if(TARGET juce::juce_core)
     return()
   endif()
   set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)  # function scope, as for Google Benchmark
   # Normal variables win over JUCE's option() defaults (CMP0077) and over a cache value:
   # no extras or examples, and never install a plugin into a system folder after a build
-  # (pm_add_plugin also passes COPY_PLUGIN_AFTER_BUILD FALSE per target).
+  # (bdsm_add_plugin also passes COPY_PLUGIN_AFTER_BUILD FALSE per target).
   set(JUCE_BUILD_EXTRAS OFF)
   set(JUCE_BUILD_EXAMPLES OFF)
   set(JUCE_COPY_PLUGIN_AFTER_BUILD OFF)

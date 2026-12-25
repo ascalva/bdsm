@@ -28,11 +28,11 @@
 #include <numbers>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 template <class S>
 concept FdnDriveSink = requires(S& s, const S& cs, int channel, double value) {
@@ -64,16 +64,16 @@ class FdnDriveBuffer {
 
   [[nodiscard]] int drive_channels() const noexcept { return channels_; }
   /// Accumulate on the current frame; ignored past the last frame or for a bad channel.
-  void add_drive(int channel, double value) noexcept PM_NONBLOCKING {
+  void add_drive(int channel, double value) noexcept BDSM_NONBLOCKING {
     if (channel < 0 || channel >= channels_ || frame_ >= frames_) return;
     data_[static_cast<std::size_t>(frame_) * static_cast<std::size_t>(channels_) +
           static_cast<std::size_t>(channel)] += static_cast<float>(value);
   }
-  void end_drive_sample() noexcept PM_NONBLOCKING {
+  void end_drive_sample() noexcept BDSM_NONBLOCKING {
     if (frame_ < frames_) ++frame_;
   }
   /// Zero every frame and start again at frame 0 (once per block).
-  void rewind() noexcept PM_NONBLOCKING {
+  void rewind() noexcept BDSM_NONBLOCKING {
     for (float& x : data_) x = 0.0f;
     frame_ = 0;
   }
@@ -99,8 +99,8 @@ static_assert(FdnDriveSink<FdnDriveBuffer>);
 struct NullDriveSink {
   int channels = 0;
   [[nodiscard]] int drive_channels() const noexcept { return channels; }
-  void add_drive(int /*channel*/, double /*value*/) noexcept PM_NONBLOCKING {}
-  void end_drive_sample() noexcept PM_NONBLOCKING {}
+  void add_drive(int /*channel*/, double /*value*/) noexcept BDSM_NONBLOCKING {}
+  void end_drive_sample() noexcept BDSM_NONBLOCKING {}
 };
 static_assert(FdnDriveSink<NullDriveSink>);
 
@@ -111,10 +111,10 @@ struct FrameDriveSink {
   T* out = nullptr;
   int channels = 0;
   [[nodiscard]] int drive_channels() const noexcept { return channels; }
-  void add_drive(int channel, double value) noexcept PM_NONBLOCKING {
+  void add_drive(int channel, double value) noexcept BDSM_NONBLOCKING {
     if (channel >= 0 && channel < channels) out[channel] = static_cast<T>(value);
   }
-  void end_drive_sample() noexcept PM_NONBLOCKING {}
+  void end_drive_sample() noexcept BDSM_NONBLOCKING {}
 };
 
 /// A sink that hands every drive to two sinks (the network and a recorder): the high-pass
@@ -124,11 +124,11 @@ struct TeeDriveSink {
   A* first = nullptr;
   B* second = nullptr;
   [[nodiscard]] int drive_channels() const noexcept { return first->drive_channels(); }
-  void add_drive(int channel, double value) noexcept PM_NONBLOCKING {
+  void add_drive(int channel, double value) noexcept BDSM_NONBLOCKING {
     first->add_drive(channel, value);
     second->add_drive(channel, value);
   }
-  void end_drive_sample() noexcept PM_NONBLOCKING {
+  void end_drive_sample() noexcept BDSM_NONBLOCKING {
     first->end_drive_sample();
     second->end_drive_sample();
   }
@@ -206,7 +206,7 @@ class HighBandDrive {
   }
 
   /// Zero every channel's filter memory and the energy count.
-  void reset() noexcept PM_NONBLOCKING {
+  void reset() noexcept BDSM_NONBLOCKING {
     for (T& x : state_) x = T(0);
     last_energy_ = 0.0;
   }
@@ -214,7 +214,7 @@ class HighBandDrive {
   /// One sample: y_i = HP(u_i) for i < min(channels(), u.size()), add_drive(i, y_i) on the sink,
   /// then end_drive_sample(). Channels beyond u.size() take a zero input.
   template <FdnDriveSink S>
-  void push(std::span<const double> u, S& sink) noexcept PM_NONBLOCKING {
+  void push(std::span<const double> u, S& sink) noexcept BDSM_NONBLOCKING {
     double e = 0.0;
     for (int c = 0; c < channels_; ++c) {
       const auto i = static_cast<std::size_t>(c);
@@ -254,4 +254,4 @@ class HighBandDrive {
   int channels_ = 0;
 };
 
-}  // namespace pm
+}  // namespace bdsm

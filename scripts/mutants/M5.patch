@@ -1,5 +1,5 @@
---- a/core/include/pm/rt/sync.hpp
-+++ b/core/include/pm/rt/sync.hpp
+--- a/core/include/bdsm/rt/sync.hpp
++++ b/core/include/bdsm/rt/sync.hpp
 @@ -247,7 +247,7 @@
  /// carries a unit's results to its driver: the mutant M5, which stores the count relaxed, gives
  /// identical bits in a plain build and is caught only by ThreadSanitizer (PROGRESS.md, P3.2).

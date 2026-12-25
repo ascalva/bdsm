@@ -60,8 +60,8 @@
 // 362 strings are those of the keys with a damper (MIDI 21 to 89: 181 strings in two directions), which a
 // pedal moves together; they stand on 30 of the 32 rows. The piano's own pedal no longer needs this service
 // (see above); its two entries keep their name and time a change of that size, whatever makes it. T is the
-// audio path's number type, pm::sample_t: double unless the build defines PM_FLOAT=1; the matrix itself is
-// always double.
+// audio path's number type, bdsm::sample_t: double unless the build defines BDSM_FLOAT=1; the matrix itself
+// is always double.
 //
 //   counter            what it says
 //   rows               the rows whose impedance the last update changed; for BM_HostKernelWoodbury the rows
@@ -74,7 +74,7 @@
 // Why two entries are called Compat. The file also compiles in the tree before the service (commit e9d7c69,
 // 2026-12-05), where host_update.hpp does not exist. BM_HostUpdateCompat and BM_PedalLiftCompat use only
 // update_string_impedances(), a call that both trees have, so the same two entries time before and after. (In
-// that tree pm::sample_t is float unless the build defines PM_DOUBLE=1: compare builds of one type.) The
+// that tree bdsm::sample_t is float unless the build defines BDSM_DOUBLE=1: compare builds of one type.) The
 // others need the service and are left out there. In these two the strings are changed with the timer paused;
 // pausing it costs some tenths of a microsecond per iteration in both trees.
 
@@ -90,23 +90,23 @@
 
 #include <benchmark/benchmark.h>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/synthetic_board.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_layout.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/synthetic_board.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_layout.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/denormal.hpp"
 // 1 where the tree has the update service; 0 in the older one (the overview's last paragraph).
-#if __has_include("pm/junctions/host_update.hpp")
-#include "pm/junctions/host_update.hpp"
-#define PM_BENCH_HOST_SERVICE 1
+#if __has_include("bdsm/junctions/host_update.hpp")
+#include "bdsm/junctions/host_update.hpp"
+#define BDSM_BENCH_HOST_SERVICE 1
 #else
-#define PM_BENCH_HOST_SERVICE 0
+#define BDSM_BENCH_HOST_SERVICE 0
 #endif
 
 namespace {
@@ -120,58 +120,58 @@ constexpr double kHostFs = 48000.0;  ///< the sample rate [Hz]
 /// once per benchmark, untimed; it owns its memory; one thread.
 template <class T>
 struct HostScale {
-  static constexpr int kStrings = 230;                     ///< strings, before their two directions
-  static constexpr int kKeys = 88;                         ///< keys; each has a hammer if there are contacts
-  std::unique_ptr<pm::HeapArena> arena;                    ///< the memory of the parts below
-  pm::SyntheticBoard sb;                                   ///< ADR-0002's draft board: 182 modes to 1.5 kHz
-  pm::TwoAxisBridge<T> br;                                 ///< the bridge on it: 16 segments, two directions
-  pm::StringLayout<T> layout;                              ///< the strings' modes, side by side
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;   ///< by cluster index; the two directions in turn
-  std::vector<std::unique_ptr<pm::ModalBank<T>>> hammers;  ///< one mass of 8 g per key, with contacts
-  pm::Cluster<T> cluster;                                  ///< everything above, solved together
-  std::vector<int> damped;                                 ///< strings of the keys with a damper (to MIDI 89)
-  bool ok = false;                                         ///< prepared, with the rows asked for
+  static constexpr int kStrings = 230;                      ///< strings, before their two directions
+  static constexpr int kKeys = 88;                          ///< keys; each has a hammer if there are contacts
+  std::unique_ptr<bdsm::HeapArena> arena;                   ///< the memory of the parts below
+  bdsm::SyntheticBoard sb;                                  ///< ADR-0002's draft board: 182 modes to 1.5 kHz
+  bdsm::TwoAxisBridge<T> br;                                ///< the bridge on it: 16 segments, two directions
+  bdsm::StringLayout<T> layout;                             ///< the strings' modes, side by side
+  std::vector<std::unique_ptr<bdsm::CBString<T>>> strings;  ///< by cluster index; the two directions in turn
+  std::vector<std::unique_ptr<bdsm::ModalBank<T>>> hammers;  ///< one mass of 8 g per key, with contacts
+  bdsm::Cluster<T> cluster;                                  ///< everything above, solved together
+  std::vector<int> damped;  ///< strings of the keys with a damper (to MIDI 89)
+  bool ok = false;          ///< prepared, with the rows asked for
 
   /// The scene with `rows` = 16 (vertical strings only) or 32 (both directions), with hammers and contacts or
   /// without, and at most modes_per_string modes a string. Check ok afterwards.
   HostScale(int rows, bool contacts, int modes_per_string = 48) {
     const bool two_axis = rows == 32;
     const int pols = two_axis ? 2 : 1;
-    pm::SyntheticBoardSpec spec;
+    bdsm::SyntheticBoardSpec spec;
     std::vector<int> mode_counts;
     for (int i = 0; i < kStrings; ++i)
       mode_counts.push_back(
-          std::min(modes_per_string, pm::string_mode_count(physics(i, modes_per_string), kHostFs)));
-    const int board_modes = pm::SyntheticBoard::mode_count(spec);
+          std::min(modes_per_string, bdsm::string_mode_count(physics(i, modes_per_string), kHostFs)));
+    const int board_modes = bdsm::SyntheticBoard::mode_count(spec);
     // The cluster's room. Its solver ports, 88 + 230, allow a hammer one port however many strings it
     // strikes; but the loop below registers the hammer's port again for every contact, two ports each time,
     // so the table is full after 159 contacts and the cluster refuses the other 71.
-    typename pm::Cluster<T>::Capacity cap{.banks = 1 + (contacts ? kKeys : 0),
-                                          .strings = pols * kStrings,
-                                          .ports = contacts ? kKeys + kStrings : 1,
-                                          .junctions = 0,
-                                          .contacts = contacts ? kStrings : 0,
-                                          .terms = contacts ? 2 * kStrings : 1,
-                                          .host_ports = 32};
-    typename pm::StringLayout<T>::Capacity lcap{pols * kStrings, 0, 2};
+    typename bdsm::Cluster<T>::Capacity cap{.banks = 1 + (contacts ? kKeys : 0),
+                                            .strings = pols * kStrings,
+                                            .ports = contacts ? kKeys + kStrings : 1,
+                                            .junctions = 0,
+                                            .contacts = contacts ? kStrings : 0,
+                                            .terms = contacts ? 2 * kStrings : 1,
+                                            .host_ports = 32};
+    typename bdsm::StringLayout<T>::Capacity lcap{pols * kStrings, 0, 2};
     for (const int m : mode_counts) lcap.modes += pols * m;
-    std::size_t bytes = pm::SyntheticBoard::required_bytes(spec) +
-                        pm::ModalBank<T>::required_bytes(board_modes, 32, 64) +
-                        static_cast<std::size_t>(board_modes) * 8 + pm::Cluster<T>::required_bytes(cap) +
-                        pm::StringLayout<T>::required_bytes(lcap) + 8192;
-    if (contacts) bytes += static_cast<std::size_t>(kKeys) * (pm::ModalBank<T>::required_bytes(1, 1) + 64);
-    arena = std::make_unique<pm::HeapArena>(bytes);
-    if (sb.init(*arena, spec) != pm::Status::ok) return;
-    if (br.init(*arena, sb.description(), kHostFs) != pm::Status::ok) return;
+    std::size_t bytes = bdsm::SyntheticBoard::required_bytes(spec) +
+                        bdsm::ModalBank<T>::required_bytes(board_modes, 32, 64) +
+                        static_cast<std::size_t>(board_modes) * 8 + bdsm::Cluster<T>::required_bytes(cap) +
+                        bdsm::StringLayout<T>::required_bytes(lcap) + 8192;
+    if (contacts) bytes += static_cast<std::size_t>(kKeys) * (bdsm::ModalBank<T>::required_bytes(1, 1) + 64);
+    arena = std::make_unique<bdsm::HeapArena>(bytes);
+    if (sb.init(*arena, spec) != bdsm::Status::ok) return;
+    if (br.init(*arena, sb.description(), kHostFs) != bdsm::Status::ok) return;
     (void)layout.init(*arena, lcap);
     (void)cluster.init(*arena, cap, kHostFs);
     const int b = cluster.add_bank(&br.board());
     std::vector<int> hammer_bank;
     if (contacts) {
-      pm::ModeCoeffs hc;
-      (void)pm::design_rigid_body(0.008, kHostFs, hc);
+      bdsm::ModeCoeffs hc;
+      (void)bdsm::design_rigid_body(0.008, kHostFs, hc);
       for (int k = 0; k < kKeys; ++k) {
-        auto h = std::make_unique<pm::ModalBank<T>>();
+        auto h = std::make_unique<bdsm::ModalBank<T>>();
         (void)h->init(*arena, 1, 1, kHostFs);
         h->set_mode(0, hc);
         h->set_weight(0, 0, 1.0);
@@ -182,43 +182,43 @@ struct HostScale {
     }
     // The strings, spread over the 88 keys from low to high: 2 or 3 to a key, on that key's bridge segment.
     for (int i = 0; i < kStrings; ++i) {
-      const pm::StringPhysics sp = physics(i, modes_per_string);
+      const bdsm::StringPhysics sp = physics(i, modes_per_string);
       const int note = 21 + (88 * i) / kStrings;
       const int k = sb.segment_of_note(note);
       for (int pol = 0; pol < pols; ++pol) {
-        auto s = std::make_unique<pm::CBString<T>>();
+        auto s = std::make_unique<bdsm::CBString<T>>();
         (void)s->init(layout, mode_counts[static_cast<std::size_t>(i)], 1, kHostFs);
         const double pos[1] = {0.125};  // one port inside the string: the strike point, at 1/8 of its length
-        (void)pm::configure_cb_string(*s, sp, pos);
+        (void)bdsm::configure_cb_string(*s, sp, pos);
         const int si =
             cluster.add_string(s.get(), b, pol == 0 ? br.vertical_port(k) : br.horizontal_port(k), 1.0);
         if (note < 90) damped.push_back(si);
         if (contacts && pol == 0) {  // the hammer pushes the vertical direction only
-          const pm::Term row[2] = {
+          const bdsm::Term row[2] = {
               {cluster.bank_port(hammer_bank[static_cast<std::size_t>(note - 21)], 0), 1.0},
               {cluster.string_port(si, 0), -1.0}};
-          (void)cluster.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1));
+          (void)cluster.add_contact(row, bdsm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1));
         }
         strings.push_back(std::move(s));
       }
     }
-    ok = cluster.prepare() == pm::Status::ok && cluster.host_ports() == rows;
+    ok = cluster.prepare() == bdsm::Status::ok && cluster.host_ports() == rows;
     // Every hammer 1 cm below its strings, every string set moving, and 64 samples run.
     for (int c = 0; c < cluster.contacts(); ++c) cluster.set_contact_compression(c, -0.01);
     for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
     for (int n = 0; n < 64; ++n) cluster.step();
   }
   /// String i's physics: the default steel string, its tension set for 27.5 Hz x 2^(i / 30).
-  static pm::StringPhysics physics(int i, int modes_per_string) {
-    pm::StringPhysics sp;
+  static bdsm::StringPhysics physics(int i, int modes_per_string) {
+    bdsm::StringPhysics sp;
     sp.max_modes = modes_per_string;
-    sp.tension_n = pm::string_tension_for_f0(sp, 27.5 * std::pow(2.0, i / 30.0));
+    sp.tension_n = bdsm::string_tension_for_f0(sp, 27.5 * std::pow(2.0, i / 30.0));
     return sp;
   }
   /// Multiply the stiffness that string s shows its end, K_bb [N/m], by f and prepare the string again: a
   /// change of its impedance Z that needs neither a damper nor the service.
   void scale_kbb(int s, double f) {
-    pm::CBString<T>& str = *strings[static_cast<std::size_t>(s)];
+    bdsm::CBString<T>& str = *strings[static_cast<std::size_t>(s)];
     str.set_boundary(str.boundary_mass(), str.boundary_stiffness() * f);
     (void)str.prepare();
   }
@@ -238,7 +238,7 @@ struct HostScale {
 /// does not depend on their values.
 template <class T>
 void BM_HostUpdateCompat(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   HostScale<T> hs(32, state.range(0) != 0);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
@@ -261,7 +261,7 @@ void BM_HostUpdateCompat(benchmark::State& state) {
 /// back in the next, with the timer paused; then one call that takes them all in. range(0) = contacts.
 template <class T>
 void BM_PedalLiftCompat(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   HostScale<T> hs(32, state.range(0) != 0);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
@@ -279,10 +279,10 @@ void BM_PedalLiftCompat(benchmark::State& state) {
   state.counters["strings"] = static_cast<double>(hs.damped.size());
   if (!hs.cluster.prepared()) state.SkipWithError("an update failed");
 }
-BENCHMARK(BM_HostUpdateCompat<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_PedalLiftCompat<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_HostUpdateCompat<bdsm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PedalLiftCompat<bdsm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 
-#if PM_BENCH_HOST_SERVICE
+#if BDSM_BENCH_HOST_SERVICE
 
 // ===========================================================================================================
 // The bare kernels
@@ -294,7 +294,7 @@ BENCHMARK(BM_PedalLiftCompat<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMi
 
 /// A copy of the prepared cluster's matrix M Y_H, H x H, row by row.
 template <class T>
-std::vector<double> host_block(const pm::Cluster<T>& c) {
+std::vector<double> host_block(const bdsm::Cluster<T>& c) {
   const int n = c.host_ports();
   std::vector<double> m(static_cast<std::size_t>(n * n));
   for (int i = 0; i < n; ++i)
@@ -305,7 +305,7 @@ std::vector<double> host_block(const pm::Cluster<T>& c) {
 /// One Sherman-Morrison correction of row 5, for range(0) = H = 16 or 32 rows.
 void BM_HostKernelRank1(benchmark::State& state) {
   const int n = static_cast<int>(state.range(0));
-  HostScale<pm::sample_t> hs(n, false);
+  HostScale<bdsm::sample_t> hs(n, false);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
     return;
@@ -316,7 +316,7 @@ void BM_HostKernelRank1(benchmark::State& state) {
   for (auto _ : state) {
     double den = 1.0;
     // 1e-3: the least denominator the kernel accepts, the cluster's own limit.
-    bool ok = pm::host_rank_one_update(a.data(), n, n, 5, (i & 1) != 0 ? -dz : dz, 1e-3, u.data(), den);
+    bool ok = bdsm::host_rank_one_update(a.data(), n, n, 5, (i & 1) != 0 ? -dz : dz, 1e-3, u.data(), den);
     benchmark::DoNotOptimize(ok);
     benchmark::ClobberMemory();
     ++i;
@@ -327,7 +327,7 @@ void BM_HostKernelRank1(benchmark::State& state) {
 void BM_HostKernelRankK(benchmark::State& state) {
   const int n = static_cast<int>(state.range(0));
   const int k = static_cast<int>(state.range(1));
-  HostScale<pm::sample_t> hs(n, false);
+  HostScale<bdsm::sample_t> hs(n, false);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
     return;
@@ -339,7 +339,7 @@ void BM_HostKernelRankK(benchmark::State& state) {
       const int r = (3 * t) % n;
       const double dz = 0.01 * hs.cluster.host_Z(r) * ((i & 1) != 0 ? -1.0 : 1.0);
       double den = 1.0;
-      benchmark::DoNotOptimize(pm::host_rank_one_update(a.data(), n, n, r, dz, 1e-3, u.data(), den));
+      benchmark::DoNotOptimize(bdsm::host_rank_one_update(a.data(), n, n, r, dz, 1e-3, u.data(), den));
     }
     benchmark::ClobberMemory();
     ++i;
@@ -350,7 +350,7 @@ void BM_HostKernelRankK(benchmark::State& state) {
 void BM_HostKernelWoodbury(benchmark::State& state) {
   const int n = static_cast<int>(state.range(0));
   const int k = static_cast<int>(state.range(1));
-  HostScale<pm::sample_t> hs(n, false);
+  HostScale<bdsm::sample_t> hs(n, false);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
     return;
@@ -371,9 +371,9 @@ void BM_HostKernelWoodbury(benchmark::State& state) {
       dz[static_cast<std::size_t>(t)] =
           0.01 * hs.cluster.host_Z(rows[static_cast<std::size_t>(t)]) * ((i & 1) != 0 ? -1.0 : 1.0);
     double pivot = 1.0;
-    benchmark::DoNotOptimize(pm::host_woodbury_update(a.data(), n, n, rows.data(), dz.data(), kk, 1e-3,
-                                                      U.data(), V.data(), G.data(), L.data(), h.data(),
-                                                      c.data(), neg.data(), pivot));
+    benchmark::DoNotOptimize(bdsm::host_woodbury_update(a.data(), n, n, rows.data(), dz.data(), kk, 1e-3,
+                                                        U.data(), V.data(), G.data(), L.data(), h.data(),
+                                                        c.data(), neg.data(), pivot));
     benchmark::ClobberMemory();
     ++i;
   }
@@ -397,7 +397,7 @@ BENCHMARK(BM_HostKernelWoodbury)->ArgsProduct({{16, 32}, {2, 4, 8, 16, 32}});
 /// what the cluster does after 64 changed rows, or when a correction would lose too much precision.
 template <class T>
 void BM_HostUpdateRows(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   const int n = static_cast<int>(state.range(0));
   const int k = static_cast<int>(state.range(1));
   HostScale<T> hs(n, false);
@@ -405,9 +405,9 @@ void BM_HostUpdateRows(benchmark::State& state) {
     state.SkipWithError("the host did not prepare");
     return;
   }
-  pm::Cluster<T>& c = hs.cluster;
+  bdsm::Cluster<T>& c = hs.cluster;
   c.set_host_refresh_updates(1 << 30);  // no refactor after 64 rows
-  c.set_host_update_method(static_cast<pm::HostUpdateMethod>(state.range(2)));
+  c.set_host_update_method(static_cast<bdsm::HostUpdateMethod>(state.range(2)));
   // One string per row, the first on each of the first k rows, and the impedance it starts with.
   std::vector<int> pick;
   std::vector<double> z0;
@@ -427,7 +427,7 @@ void BM_HostUpdateRows(benchmark::State& state) {
   state.counters["rows"] = c.last_host_update().rows;
   if (!c.prepared()) state.SkipWithError("an update failed");
 }
-BENCHMARK(BM_HostUpdateRows<pm::sample_t>)
+BENCHMARK(BM_HostUpdateRows<bdsm::sample_t>)
     ->ArgsProduct({{16}, {1}, {1}})
     ->ArgsProduct({{32}, {1, 2, 4, 8, 16, 32}, {1, 2, 3}})
     ->Unit(benchmark::kMicrosecond);
@@ -439,13 +439,13 @@ BENCHMARK(BM_HostUpdateRows<pm::sample_t>)
 /// them every contact is looked at as well.
 template <class T>
 void BM_PedalLift(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   HostScale<T> hs(32, state.range(0) != 0);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
     return;
   }
-  pm::Cluster<T>& c = hs.cluster;
+  bdsm::Cluster<T>& c = hs.cluster;
   c.set_host_refresh_updates(1 << 30);  // no refactor after 64 rows
   std::vector<double> z0;
   for (const int s : hs.damped) z0.push_back(hs.strings[static_cast<std::size_t>(s)]->Z());
@@ -460,7 +460,7 @@ void BM_PedalLift(benchmark::State& state) {
   state.counters["rows"] = c.last_host_update().rows;
   if (!c.prepared()) state.SkipWithError("an update failed");
 }
-BENCHMARK(BM_PedalLift<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PedalLift<bdsm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 
 // ===========================================================================================================
 // A strike point that moves
@@ -473,15 +473,15 @@ BENCHMARK(BM_PedalLift<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosec
 template <class T>
 struct StrikeHook {
   static constexpr double kX[2] = {0.125, 0.135};  ///< the two strike points, as shares of the length
-  std::vector<pm::CBString<T>*> str;               ///< the strings, by cluster index
+  std::vector<bdsm::CBString<T>*> str;             ///< the strings, by cluster index
   std::vector<double> w;                           ///< from off[s] on, s's weights at kX[0], then at kX[1]
   std::vector<std::size_t> off;                    ///< where each string's weights begin in w
   std::vector<int> next;                           ///< the strike point each string's next commit moves to
   /// The hook: ctx is the StrikeHook, s the string being committed. Real-time safe, as the cluster asks.
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+  static void commit(void* ctx, int s) noexcept BDSM_NONBLOCKING {
     auto* self = static_cast<StrikeHook*>(ctx);
     const auto i = static_cast<std::size_t>(s);
-    pm::CBString<T>& st = *self->str.data()[i];
+    bdsm::CBString<T>& st = *self->str.data()[i];
     const int m = st.bank().modes();
     const int p = self->next.data()[i];
     const double* wi =
@@ -501,13 +501,13 @@ struct StrikeHook {
 /// out when a hammer that rests now comes back. The hook's new preparation of the string is in the time.
 template <class T>
 void BM_StrikeMove(benchmark::State& state) {
-  pm::DenormalGuard guard;
+  bdsm::DenormalGuard guard;
   HostScale<T> hs(32, state.range(0) != 0);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
     return;
   }
-  pm::Cluster<T>& c = hs.cluster;
+  bdsm::Cluster<T>& c = hs.cluster;
   c.set_host_refresh_updates(1 << 30);  // no refactor after 64 rows
   StrikeHook<T> hook;
   for (const auto& s : hs.strings) {
@@ -530,8 +530,8 @@ void BM_StrikeMove(benchmark::State& state) {
   state.counters["contact_diagonals"] = c.last_host_update().contact_diagonals;
   if (!c.prepared()) state.SkipWithError("an update failed");
 }
-BENCHMARK(BM_StrikeMove<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_StrikeMove<bdsm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 
-#endif  // PM_BENCH_HOST_SERVICE
+#endif  // BDSM_BENCH_HOST_SERVICE
 
 }  // namespace

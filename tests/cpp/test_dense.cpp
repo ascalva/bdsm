@@ -1,9 +1,9 @@
 // -- Tests / dense: the small solvers inside every cluster step, against systems solved by hand -------------
-// OBJECT:    the tests of pm/la/dense.hpp: Cholesky for symmetric positive definite systems and LU with
+// OBJECT:    the tests of bdsm/la/dense.hpp: Cholesky for symmetric positive definite systems and LU with
 //            partial pivoting for the others, each as a factorization and a solve.
 // INVARIANT: every tolerance is a theorem's bound, not a measured one; every other comparison is exact.
 // ENFORCED:  by construction (the exact cases compare with ==; the bound is worked out in "The bound" below).
-// SEE:       pm/la/dense.hpp (what is tested, and who uses it); N. J. Higham, Accuracy and Stability of
+// SEE:       bdsm/la/dense.hpp (what is tested, and who uses it); N. J. Higham, Accuracy and Stability of
 //            Numerical Algorithms, 2nd ed., theorems 9.4 and 10.4 (the bound).
 //
 // Why it matters. Where the parts of an instrument touch, the engine solves for their forces together: the
@@ -39,8 +39,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/fp.hpp"
-#include "pm/la/dense.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/la/dense.hpp"
 
 namespace {
 
@@ -88,7 +88,7 @@ std::vector<double> times(const Guarded& a, int n, const std::vector<double>& x)
   for (int i = 0; i < n; ++i)
     for (int j = 0; j < n; ++j)
       y[static_cast<std::size_t>(i)] =
-          pm::fmadd(a(i, j), x[static_cast<std::size_t>(j)], y[static_cast<std::size_t>(i)]);
+          bdsm::fmadd(a(i, j), x[static_cast<std::size_t>(j)], y[static_cast<std::size_t>(i)]);
   return y;
 }
 
@@ -119,7 +119,7 @@ double residual_over_bound(const Guarded& a, int n, const std::vector<double>& b
     double r = b[static_cast<std::size_t>(i)];
     double scale = std::fabs(r);
     for (int j = 0; j < n; ++j) {
-      r = pm::fmadd(-a(i, j), x(j, 0), r);
+      r = bdsm::fmadd(-a(i, j), x(j, 0), r);
       scale += (fg(i, j) + std::fabs(a(i, j))) * std::fabs(x(j, 0));
     }
     if (!std::isfinite(r)) return std::numeric_limits<double>::infinity();
@@ -162,13 +162,13 @@ TEST_CASE("dense: Cholesky finds a factor of whole numbers, and the solution, ex
 
       for (int i = 0; i < n; ++i)
         for (int j = i + 1; j < n; ++j) a(i, j) = kNaN;
-      REQUIRE(pm::la::cholesky_factor(a.data(), n));
+      REQUIRE(bdsm::la::cholesky_factor(a.data(), n));
       bool same = true;
       for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) same = same && a(i, j) == l(i, j);  // l's upper triangle is 0
       CHECK(same);
 
-      pm::la::cholesky_solve(a.data(), n, b.data());
+      bdsm::la::cholesky_solve(a.data(), n, b.data());
       for (int i = 0; i < n; ++i) same = same && b(i, 0) == x[static_cast<std::size_t>(i)];
       CHECK(same);
       CHECK(a.untouched());
@@ -205,9 +205,9 @@ TEST_CASE("dense: a Cholesky solution's residual is within rounding's bound", "[
       for (double& v : b) v = normal(rng);
 
       Guarded l = a;
-      REQUIRE(pm::la::cholesky_factor(l.data(), n));
+      REQUIRE(bdsm::la::cholesky_factor(l.data(), n));
       Guarded x = column(b);
-      pm::la::cholesky_solve(l.data(), n, x.data());
+      bdsm::la::cholesky_solve(l.data(), n, x.data());
       const double ratio = residual_over_bound(a, n, b, x, [&](int i, int j) {
         double s = 0.0;
         for (int k = 0; k <= std::min(i, j); ++k) s += std::fabs(l(i, k)) * std::fabs(l(j, k));
@@ -240,16 +240,16 @@ TEST_CASE("dense: Cholesky refuses what is not positive definite, whatever its u
                            : std::array<double, 4>{unit, 0.0, 0.0, t * unit};
       };
       std::array<double, 4> at = diagonal(floor);
-      CHECK_FALSE(pm::la::cholesky_factor(at.data(), 2));
+      CHECK_FALSE(bdsm::la::cholesky_factor(at.data(), 2));
       std::array<double, 4> over = diagonal(above);
-      CHECK(pm::la::cholesky_factor(over.data(), 2));
+      CHECK(bdsm::la::cholesky_factor(over.data(), 2));
     }
     // The factor of 4^e A is 2^e times A's, to the bit.
     std::array<double, 9> one{2.0, 0.0, 0.0, 0.3, 5.0, 0.0, -0.7, 0.1, 3.0};
     std::array<double, 9> scaled = one;
     for (double& v : scaled) v *= unit;
-    REQUIRE(pm::la::cholesky_factor(one.data(), 3));
-    REQUIRE(pm::la::cholesky_factor(scaled.data(), 3));
+    REQUIRE(bdsm::la::cholesky_factor(one.data(), 3));
+    REQUIRE(bdsm::la::cholesky_factor(scaled.data(), 3));
     for (std::size_t i = 0; i < one.size(); ++i) CHECK(scaled[i] == std::ldexp(one[i], e));
   }
 
@@ -267,24 +267,24 @@ TEST_CASE("dense: Cholesky refuses what is not positive definite, whatever its u
     for (std::size_t i = 0; i < 4; ++i)
       for (std::size_t j = 0; j < 4; ++j)
         for (std::size_t k = 0; k < 6; ++k) a[i * 4 + j] += rows[i][k] * rows[j][k];
-    CHECK_FALSE(pm::la::cholesky_factor(a.data(), 4));
+    CHECK_FALSE(bdsm::la::cholesky_factor(a.data(), 4));
   }
 
   // 3. Indefinite, zero, and not a number, wherever it stands in the lower triangle.
   std::array<double, 4> indefinite{1.0, 2.0, 2.0, 1.0};
-  CHECK_FALSE(pm::la::cholesky_factor(indefinite.data(), 2));
+  CHECK_FALSE(bdsm::la::cholesky_factor(indefinite.data(), 2));
   std::array<double, 4> zero{};
-  CHECK_FALSE(pm::la::cholesky_factor(zero.data(), 2));
+  CHECK_FALSE(bdsm::la::cholesky_factor(zero.data(), 2));
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j <= i; ++j) {
       INFO("NaN at row " << i << ", column " << j);
       std::array<double, 9> a{4.0, 0.0, 0.0, 1.0, 4.0, 0.0, 1.0, 1.0, 4.0};
       a[static_cast<std::size_t>(i * 3 + j)] = kNaN;
-      CHECK_FALSE(pm::la::cholesky_factor(a.data(), 3));
+      CHECK_FALSE(bdsm::la::cholesky_factor(a.data(), 3));
     }
 
   // 4. No unknowns, nothing to refuse: a cluster without joints.
-  CHECK(pm::la::cholesky_factor(nullptr, 0));
+  CHECK(bdsm::la::cholesky_factor(nullptr, 0));
 }
 
 // ===========================================================================================================
@@ -327,7 +327,7 @@ TEST_CASE("dense: LU finds the factors, the row exchanges and the solution, exac
       Guarded b = column(times(a, n, x));
 
       std::vector<int> piv(static_cast<std::size_t>(n), -1);
-      REQUIRE(pm::la::lu_factor(a.data(), n, piv.data()));
+      REQUIRE(bdsm::la::lu_factor(a.data(), n, piv.data()));
       bool same = true;
       for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) same = same && a(i, j) == lu(i, j);
@@ -342,7 +342,7 @@ TEST_CASE("dense: LU finds the factors, the row exchanges and the solution, exac
       }
       CHECK(std::is_sorted(row_of.begin(), row_of.end()));
 
-      pm::la::lu_solve(a.data(), piv.data(), n, b.data());
+      bdsm::la::lu_solve(a.data(), piv.data(), n, b.data());
       for (int i = 0; i < n; ++i) same = same && b(i, 0) == x[static_cast<std::size_t>(i)];
       CHECK(same);
       CHECK(a.untouched());
@@ -358,7 +358,7 @@ TEST_CASE("dense: LU finds the factors, the row exchanges and the solution, exac
 TEST_CASE("dense: of equal pivots LU takes the first", "[dense]") {
   std::array<double, 9> a{2.0, 0.0, 1.0, -2.0, 4.0, 1.0, 2.0, 4.0, 4.0};
   std::array<int, 3> piv{};
-  REQUIRE(pm::la::lu_factor(a.data(), 3, piv.data()));
+  REQUIRE(bdsm::la::lu_factor(a.data(), 3, piv.data()));
   // Column 0 holds 2, -2, 2: row 0 stays. That leaves 4 and 4 in column 1 (rows 1 and 2): row 1 stays.
   CHECK(piv == std::array<int, 3>{0, 1, 2});
   CHECK(a == std::array<double, 9>{2.0, 0.0, 1.0, -1.0, 4.0, 2.0, 1.0, 1.0, 1.0});
@@ -402,9 +402,9 @@ TEST_CASE("dense: an LU solution's residual is within rounding's bound", "[dense
 
       Guarded lu = a;
       std::vector<int> piv(static_cast<std::size_t>(n));
-      REQUIRE(pm::la::lu_factor(lu.data(), n, piv.data()));
+      REQUIRE(bdsm::la::lu_factor(lu.data(), n, piv.data()));
       Guarded x = column(b);
-      pm::la::lu_solve(lu.data(), piv.data(), n, x.data());
+      bdsm::la::lu_solve(lu.data(), piv.data(), n, x.data());
       // |L||U| belongs to A with its rows exchanged: exchange A's and b's the same way.
       Guarded pa = a;
       std::vector<double> pb = b;
@@ -438,11 +438,11 @@ TEST_CASE("dense: an LU solution's residual is within rounding's bound", "[dense
 TEST_CASE("dense: LU refuses a singular matrix and one that is not all numbers", "[dense]") {
   std::array<int, 4> piv{};
   std::array<double, 4> zero{};
-  CHECK_FALSE(pm::la::lu_factor(zero.data(), 2, piv.data()));
+  CHECK_FALSE(bdsm::la::lu_factor(zero.data(), 2, piv.data()));
   std::array<double, 9> equal_rows{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.0, 2.0, 3.0};
-  CHECK_FALSE(pm::la::lu_factor(equal_rows.data(), 3, piv.data()));
+  CHECK_FALSE(bdsm::la::lu_factor(equal_rows.data(), 3, piv.data()));
   std::array<double, 9> empty_column{1.0, 0.0, 3.0, 4.0, 0.0, 6.0, 7.0, 0.0, 9.0};
-  CHECK_FALSE(pm::la::lu_factor(empty_column.data(), 3, piv.data()));
+  CHECK_FALSE(bdsm::la::lu_factor(empty_column.data(), 3, piv.data()));
 
   const std::array<double, 16> full{4.0, 1.0, -2.0, 1.0, 1.0, 5.0, 1.0, -1.0,
                                     2.0, 1.0, 6.0,  2.0, 1.0, 1.0, 1.0, 7.0};
@@ -451,13 +451,13 @@ TEST_CASE("dense: LU refuses a singular matrix and one that is not all numbers",
     for (std::size_t j = 0; j < i; ++j) upper[i * 4 + j] = 0.0;
   for (const auto& numbers : {full, upper}) {
     std::array<double, 16> a = numbers;
-    CHECK(pm::la::lu_factor(a.data(), 4, piv.data()));  // as it stands it is fine
+    CHECK(bdsm::la::lu_factor(a.data(), 4, piv.data()));  // as it stands it is fine
     for (std::size_t at = 0; at < a.size(); ++at) {
       INFO("NaN at row " << at / 4 << ", column " << at % 4);
       a = numbers;
       a[at] = kNaN;
-      CHECK_FALSE(pm::la::lu_factor(a.data(), 4, piv.data()));
+      CHECK_FALSE(bdsm::la::lu_factor(a.data(), 4, piv.data()));
     }
   }
-  CHECK(pm::la::lu_factor(nullptr, 0, nullptr));  // no unknowns, nothing to refuse
+  CHECK(bdsm::la::lu_factor(nullptr, 0, nullptr));  // no unknowns, nothing to refuse
 }

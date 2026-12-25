@@ -66,14 +66,14 @@ parameters of each is to be stable, so that the automation of a plugin host can 
 \toprule
 Target & Type & Inputs & Outputs \\
 \midrule
-PM Piano & instrument & MIDI, stereo sidechain & stereo, optional per-mic outs \\
-PM Kit & instrument & MIDI and MPE, sidechain & stereo, optional per-drum and per-mic outs \\
-PM Winds & instrument & MIDI and MPE, sidechain & stereo \\
-PM Resonator FX & audio effect & stereo audio plus MIDI & stereo \\
+BDSM Piano & instrument & MIDI, stereo sidechain & stereo, optional per-mic outs \\
+BDSM Kit & instrument & MIDI and MPE, sidechain & stereo, optional per-drum and per-mic outs \\
+BDSM Winds & instrument & MIDI and MPE, sidechain & stereo \\
+BDSM Resonator FX & audio effect & stereo audio plus MIDI & stereo \\
 \bottomrule
 \end{tabularx}
 \caption{The plugin targets. The sidechain is the audio input from which the resonator mode is to take its
-signal. Only PM Piano exists today, and it plays a stub instrument (Section~\ref{sec:eng-status}).}
+signal. Only BDSM Piano exists today, and it plays a stub instrument (Section~\ref{sec:eng-status}).}
 \label{tab:eng-targets}
 \end{table}
 
@@ -145,7 +145,7 @@ shows the two sides and the one point at which they meet.
   >=Stealth]
   % Off the audio thread
   \node[box] (tools) {Python tools\\ \scriptsize FEM, bore impedance, calibration
-                      $\to$ \texttt{.pmt} tables \planned};
+                      $\to$ \texttt{.bdsmt} tables \planned};
   \node[box, below=0.55cm of tools] (scene) {Scene graph (JSON)\\ \scriptsize assembly and
                       parameters, parsed in Python \built; objects, tables by hash \planned};
   \node[box, below=0.55cm of scene] (comp) {Compiler\\ \scriptsize flat arrays, junction matrices,
@@ -286,14 +286,14 @@ completed with default values, because the assembly that it describes does not e
 
 \begin{inthecode}
 A resonator is a \code{ModalBank<T>}, a string a \code{CBString<T>} and a cluster a \code{Cluster<T>}. The
-contact law of the felt is in \file{core/include/pm/junctions/contact.hpp}; a directory \file{exciters/},
+contact law of the felt is in \file{core/include/bdsm/junctions/contact.hpp}; a directory \file{exciters/},
 which the design foresees, does not exist yet. The control layer is \code{ControlLayer}, and the engine
-facade is \code{pm::engine::Engine}. The plan of an assembly is built by its own \code{init()} and by the
+facade is \code{bdsm::engine::Engine}. The plan of an assembly is built by its own \code{init()} and by the
 \code{prepare()} of its cluster. The assembly with two microphones is \code{BridgeKey}.
 
-The Python package is \code{pmtools}, in which the modules \file{impedance/} and \file{calibrate/} are still
+The Python package is \code{bdsmtools}, in which the modules \file{impedance/} and \file{calibrate/} are still
 empty stubs, while \file{fem/} holds the reference for the board stand-in. The schemas of the scenes are
-called \code{pm-scene/1}, for a single key, and \code{pm-scene/2}, which adds the piano. The single key is
+called \code{bdsm-scene/1}, for a single key, and \code{bdsm-scene/2}, which adds the piano. The single key is
 mapped onto the C++ structures through the bindings.
 \end{inthecode}
 
@@ -454,15 +454,15 @@ the Cortex-M7 the engine runs on a single thread. Chapters~\ref{chap:exact} and~
 whole design.
 
 \begin{inthecode}
-The plugin layer's part is played by \code{pm::plugin::EngineProcessor}, in
+The plugin layer's part is played by \code{bdsm::plugin::EngineProcessor}, in
 \file{plugin/common/engine_processor.hpp}, which calls \code{Engine::push_midi} for each message, pushes the
 changed parameters at offset 0 and then calls \code{Engine::process}. The facade is declared in
-\file{core/include/pm/engine/engine.hpp}. Its control tick is the hook \code{on_control_tick} of an
+\file{core/include/bdsm/engine/engine.hpp}. Its control tick is the hook \code{on_control_tick} of an
 instrument, and the control period is the constant \code{kControlPeriod}. The hooks of an instrument are
 called for each event, each tick and each sub-block, and never for each sample. The phases of a sample are
-in \code{Cluster::step()}, in \file{core/include/pm/junctions/cluster.hpp}, and the free flow is what a
+in \code{Cluster::step()}, in \file{core/include/bdsm/junctions/cluster.hpp}, and the free flow is what a
 resonator returns as \code{flow_free}. The work of an assembly around the step is in
-\file{core/include/pm/assemblies/assembly_process.hpp}.
+\file{core/include/bdsm/assemblies/assembly_process.hpp}.
 \end{inthecode}
 
 % ===================================================================================================
@@ -693,14 +693,14 @@ build. What is still in single precision is the edge of the audio path, the outp
 Section~\ref{sec:eng-block}.
 
 \begin{inthecode}
-The type of the audio path is \code{pm::sample_t} in \file{core/include/pm/config.hpp}. It is \code{double}
-unless the build defines \code{PM_FLOAT=1}, and \code{kDoubleBuild} says which of the two it is. The same
+The type of the audio path is \code{bdsm::sample_t} in \file{core/include/bdsm/config.hpp}. It is \code{double}
+unless the build defines \code{BDSM_FLOAT=1}, and \code{kDoubleBuild} says which of the two it is. The same
 file names a type \code{real_t} for quantities that are in double precision in every build, but the code
-writes \code{double} for them. The option \code{PM_FLOAT} is in \file{CMakeLists.txt}, the preset
+writes \code{double} for them. The option \code{BDSM_FLOAT} is in \file{CMakeLists.txt}, the preset
 \code{float} in \file{CMakePresets.json}, and CI tests the configuration in the jobs \code{float} and
 \code{python-float}. Among the templates are \code{ModalBank<T>}, \code{Cluster<T>} and
-\code{StringKey<T>}. In Python, \code{pmcore.sample_type()} reports the type of the build, and
-\code{pmcore} binds both instances of the single key, as \code{StringKeyF} and \code{StringKeyD}.
+\code{StringKey<T>}. In Python, \code{bdsmcore.sample_type()} reports the type of the build, and
+\code{bdsmcore} binds both instances of the single key, as \code{StringKeyF} and \code{StringKeyD}.
 \end{inthecode}
 
 \begin{howchecked}
@@ -758,11 +758,11 @@ when a marked function calls it. A macro supplies the attribute where the compil
 \begin{lstlisting}
 #if defined(__clang__) && defined(__has_cpp_attribute)
 #if __has_cpp_attribute(clang::nonblocking)
-#define PM_NONBLOCKING [[clang::nonblocking]]
+#define BDSM_NONBLOCKING [[clang::nonblocking]]
 #endif
 #endif
-#ifndef PM_NONBLOCKING
-#define PM_NONBLOCKING
+#ifndef BDSM_NONBLOCKING
+#define BDSM_NONBLOCKING
 #endif
 \end{lstlisting}
 The one wake is marked as an exception, and the mark is drawn so narrowly around it that the sanitizer
@@ -782,10 +782,10 @@ time when it is almost silent. Every thread that computes audio therefore flushe
 job take over the floating-point settings of the thread that called them (Chapter~\ref{chap:modes}).
 
 \begin{inthecode}
-The arena is \code{pm::Arena} in \file{core/include/pm/rt/arena.hpp}, and a component reports the size it
-needs as \code{required_bytes()}. The macro \code{PM_NONBLOCKING} and the type \code{pm::Status}, with the
+The arena is \code{bdsm::Arena} in \file{core/include/bdsm/rt/arena.hpp}, and a component reports the size it
+needs as \code{required_bytes()}. The macro \code{BDSM_NONBLOCKING} and the type \code{bdsm::Status}, with the
 values \code{ok}, \code{out_of_memory}, \code{invalid_argument}, \code{unstable} and \code{not_ready}, are in
-\file{core/include/pm/config.hpp}. The compiler's check is the warning \code{-Wfunction-effects}, the
+\file{core/include/bdsm/config.hpp}. The compiler's check is the warning \code{-Wfunction-effects}, the
 sanitizer runs in the preset and the CI job \code{rtsan}, and the core is compiled with
 \code{-fno-exceptions} and \code{-fno-rtti}. The function that wakes the workers is \code{begin_block()}. It
 makes one \code{notify_all} on an atomic word of the pool, which is \code{__ulock_wake} on macOS and
@@ -929,30 +929,30 @@ Path & What it holds \\
 \noalign{\vspace{8pt}}
 \caption{The directories of the repository.}\label{tab:eng-map}
 \endlastfoot
-\file{core/include/pm/config.hpp}, \file{fp.hpp} & the sample type, \code{Status}, the marks
-(\code{PM_NONBLOCKING}); the multiply-add rule \code{pm::fmadd} and \code{pm::min_num} \\
-\file{core/include/pm/simd/} & the SIMD layer: scalar reference, NEON, SSE2 and AVX2 backends \\
-\file{core/include/pm/rt/} & the arena, a single-producer single-consumer queue, the denormal guard,
+\file{core/include/bdsm/config.hpp}, \file{fp.hpp} & the sample type, \code{Status}, the marks
+(\code{BDSM_NONBLOCKING}); the multiply-add rule \code{bdsm::fmadd} and \code{bdsm::min_num} \\
+\file{core/include/bdsm/simd/} & the SIMD layer: scalar reference, NEON, SSE2 and AVX2 backends \\
+\file{core/include/bdsm/rt/} & the arena, a single-producer single-consumer queue, the denormal guard,
 the executor interface, the job plan and the protocol's words \\
-\file{core/include/pm/resonators/} & \code{ModalBank}, the mode designs and kernels, \code{ModeColumn},
+\file{core/include/bdsm/resonators/} & \code{ModalBank}, the mode designs and kernels, \code{ModeColumn},
 \code{StringLayout}, \code{CBString}, the stiff string's modes, the orthotropic plate, the FDN tail \\
-\file{core/include/pm/junctions/} & \code{Cluster} and its job path, the contact law and solve, the
+\file{core/include/bdsm/junctions/} & \code{Cluster} and its job path, the contact law and solve, the
 host updates, sub-stepping \\
-\file{core/include/pm/la/} & small dense linear algebra in double (Cholesky, LU), with caller
+\file{core/include/bdsm/la/} & small dense linear algebra in double (Cholesky, LU), with caller
 storage \\
-\file{core/include/pm/assemblies/} & the test assemblies (\code{StringKey}, \code{BridgeKey},
+\file{core/include/bdsm/assemblies/} & the test assemblies (\code{StringKey}, \code{BridgeKey},
 \code{KeyChord}), the two-axis bridge, the board stand-in, the case bank and its noise, the dampers,
 the piano tables \\
-\file{core/include/pm/control/} & \code{ControlLayer}: MIDI decoding, curves, the damper map \\
-\file{core/include/pm/engine/} & the facade \code{Engine}, its parameter table, \code{StubPiano} \\
-\file{core/include/pm/output/} & the safety limiter \\
+\file{core/include/bdsm/control/} & \code{ControlLayer}: MIDI decoding, curves, the damper map \\
+\file{core/include/bdsm/engine/} & the facade \code{Engine}, its parameter table, \code{StubPiano} \\
+\file{core/include/bdsm/output/} & the safety limiter \\
 \file{core/src/} & the out-of-line parts: mode design, string modes, board stand-in, case bank, piano
 tables, sub-step table, the facade \\
 \file{pools/} & header-only worker pools outside the core: \code{ParkWait} (step P3.2); \code{BlockPool}, the
 thread classes, the topology and the fork guard (step P6.1) \\
-\file{plugin/} & the JUCE plugin template (\code{EngineProcessor}, JSON state) and PM Piano \\
-\file{bindings/python/} & the pybind11 module \code{pmcore} \\
-\file{tools/pmtools/} & \code{render} (\code{pmrender}, scenes, MIDI, WAV), \code{analysis} (the
+\file{plugin/} & the JUCE plugin template (\code{EngineProcessor}, JSON state) and BDSM Piano \\
+\file{bindings/python/} & the pybind11 module \code{bdsmcore} \\
+\file{tools/bdsmtools/} & \code{render} (\code{bdsmrender}, scenes, MIDI, WAV), \code{analysis} (the
 features every audio claim is measured with), \code{fem} (the stand-in's reference); \code{impedance}
 and \code{calibrate} are stubs for M9 and M10 \\
 \file{scenes/} & the reference JSON scenes and a copy of their schema \\
@@ -1021,7 +1021,7 @@ physics runs in three assemblies that were written for testing. The first is a s
 the key of milestone M2. The second is a single key on the two-axis bridge, with the high-band tail of the
 board and two virtual microphones. The third is a chord of up to 16 keys on one such bridge. The tests and
 benchmarks in C++ drive all three, the Python module gives access to the two single keys, and the offline
-renderer plays the first of them. The plugin PM Piano exists in the formats VST3 and AU and as a standalone
+renderer plays the first of them. The plugin BDSM Piano exists in the formats VST3 and AU and as a standalone
 program, and the stub behind its facade is enough to show in a plugin host that MIDI, buses, parameters and
 state reach the engine.
 
@@ -1063,8 +1063,8 @@ synthetic jobs (P6.1) & the units of the board, the sub-stepped keys and the out
 real-time pool (P6.2, in progress); the use of the pools by the plugin and the renderer (P6) \\
 Instruments & \code{StringKey}, \code{BridgeKey} and \code{KeyChord}, for testing & the 88-key piano (A5),
 its bindings and renders (A7) and its budgets (A8); the drum kit (M7); the winds (M9) \\
-Tools and plugins & rendering and analysis; the Python piano scenes (I4); \code{pmcore}; PM Piano and the
-engine facade, on a stub (I1) & PM Piano on the real engine (A9); bore impedance (M9); finite elements and
+Tools and plugins & rendering and analysis; the Python piano scenes (I4); \code{bdsmcore}; BDSM Piano and the
+engine facade, on a stub (I1) & BDSM Piano on the real engine (A9); bore impedance (M9); finite elements and
 calibration (M10) \\
 \bottomrule
 \end{tabularx}
@@ -1116,8 +1116,8 @@ relations used in the proof of Proposition~\ref{prop:eng-network} in sections 4,
 5.3, on contacts. Its section 1 was amended for sub-stepped components with step A6, and ADR-0005 defines
 the anchors. The rules of Section~\ref{sec:eng-rules} come from DESIGN.md and from the core rules of
 CLAUDE.md. The function mentioned under the first of them is \code{design_physical_mode}, in
-\file{core/include/pm/resonators/mode_design.hpp}, and the reason given for the third is spelled out in
-\file{core/include/pm/junctions/cluster.hpp}. The audits are defined in ADR-0001, section 7, where the
+\file{core/include/bdsm/resonators/mode_design.hpp}, and the reason given for the third is spelled out in
+\file{core/include/bdsm/junctions/cluster.hpp}. The audits are defined in ADR-0001, section 7, where the
 denominator of the relative error was amended during M1. The figures in the box are from the entries on M1
 and on the change to double precision in PROGRESS.md.
 

@@ -1,5 +1,5 @@
 #pragma once
-// -- pmcore / KeyPool: the threads that one Python key renders on -------------------------------------------
+// -- bdsmcore / KeyPool: the threads that one Python key renders on -----------------------------------------
 // OBJECT:    KeyPool, a key's own pool of worker threads (pools/: OfflinePool) when it was made with threads
 //            above 1, and nothing when it was not; render(), which steps a render through the pool in blocks;
 //            PoolStats, what the pool has done, for tests and reports; the helpers that give a key's spec its
@@ -10,15 +10,16 @@
 //            did; in a child of fork() the pool of a key made before the fork has no workers, and the key
 //            renders on its caller alone, with the same bits; no thread but the caller's touches a Python
 //            object, and the caller holds the key's lock and not the GIL.
-// ENFORCED:  test: test_pmcore_bindings.py's thread tests (the bits at 1, 2, 4 and 8 threads, the pools'
+// ENFORCED:  test: test_bdsmcore_bindings.py's thread tests (the bits at 1, 2, 4 and 8 threads, the pools'
 //            workers joining and working, two Python threads on one key and on two, other Python threads
 //            running meanwhile, the caller's quality of service on macOS, and the forks) and test_render.py's
-//            (pmrender's files at --threads 1, 2, 4 and 8); test_pmcore_links.py (pmcore links pm::pools,
-//            never the audio frameworks' workgroups); in C++, T21 holds the jobs themselves to the serial
-//            step (tests/cpp/t21); review: a render whose last block ends at the largest int.
-// SEE:       ADR-0003 5.7 (pmrender and pmcore), 5.2 (the offline pool parks inside a block); the P6 plan's
-//            P6.6; pools/include/pm/pools/block_pool.hpp (OfflinePool), thread_class.hpp (the QoS scope);
-//            fork_lock.hpp (the key's lock); pmcore.cpp (the keys).
+//            (bdsmrender's files at --threads 1, 2, 4 and 8); test_bdsmcore_links.py (bdsmcore links
+//            bdsm::pools, never the audio frameworks' workgroups); in C++, T21 holds the jobs themselves to
+//            the serial step (tests/cpp/t21); review: a render whose last block ends at the largest int.
+// SEE:       ADR-0003 5.7 (bdsmrender and bdsmcore), 5.2 (the offline pool parks inside a block); the P6
+// plan's
+//            P6.6; pools/include/bdsm/pools/block_pool.hpp (OfflinePool), thread_class.hpp (the QoS scope);
+//            fork_lock.hpp (the key's lock); bdsmcore.cpp (the keys).
 //
 // One pool per key. Python renders separate keys on parallel threads of its own, and a pool has one caller at
 // a time (rule R11), so a pool the keys shared would make them wait for one another. A key's lock already
@@ -43,13 +44,13 @@
 #include <stdexcept>
 #include <string>
 
-#include "pm/assemblies/bridge_key.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/thread_class.hpp"
+#include "bdsm/assemblies/bridge_key.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/thread_class.hpp"
 
-namespace pmcore {
+namespace bdsmcore {
 
 // ===========================================================================================================
 // The participant bound of a key's spec
@@ -58,11 +59,11 @@ namespace pmcore {
 // helper per spec: where the engine moves the field, only these change.
 
 /// At most `threads` participants for the key `spec` describes.
-inline void set_max_participants(pm::StringKeySpec& spec, int threads) noexcept {
+inline void set_max_participants(bdsm::StringKeySpec& spec, int threads) noexcept {
   spec.max_participants = threads;
 }
 /// The same for a key on the two-axis bridge, whose cluster takes the bound from its string key's spec.
-inline void set_max_participants(pm::BridgeKeySpec& spec, int threads) noexcept {
+inline void set_max_participants(bdsm::BridgeKeySpec& spec, int threads) noexcept {
   set_max_participants(spec.key, threads);
 }
 
@@ -79,9 +80,9 @@ template <class V>
 }
 
 /// `tel` for the block whose first sample is the render's sample `first`: every pointer moved.
-[[nodiscard]] inline pm::KeyTelemetry from_sample(const pm::KeyTelemetry& tel, int first) noexcept {
-  static_assert(sizeof(pm::KeyTelemetry) == 9 * sizeof(void*), "a pointer more or less: move it below");
-  pm::KeyTelemetry t;
+[[nodiscard]] inline bdsm::KeyTelemetry from_sample(const bdsm::KeyTelemetry& tel, int first) noexcept {
+  static_assert(sizeof(bdsm::KeyTelemetry) == 9 * sizeof(void*), "a pointer more or less: move it below");
+  bdsm::KeyTelemetry t;
   t.force = moved_to(tel.force, first);
   t.compression = moved_to(tel.compression, first);
   t.hammer_velocity = moved_to(tel.hammer_velocity, first);
@@ -95,11 +96,11 @@ template <class V>
 }
 /// The same for the key on the two-axis bridge. The drive buffer stays as it is: it counts its own frames,
 /// one per sample, on from where the last call ended.
-[[nodiscard]] inline pm::BridgeKeyTelemetry from_sample(const pm::BridgeKeyTelemetry& tel,
-                                                        int first) noexcept {
-  static_assert(sizeof(pm::BridgeKeyTelemetry) == 13 * sizeof(void*),
+[[nodiscard]] inline bdsm::BridgeKeyTelemetry from_sample(const bdsm::BridgeKeyTelemetry& tel,
+                                                          int first) noexcept {
+  static_assert(sizeof(bdsm::BridgeKeyTelemetry) == 13 * sizeof(void*),
                 "a pointer more or less: move it below");
-  pm::BridgeKeyTelemetry t;
+  bdsm::BridgeKeyTelemetry t;
   t.vertical = moved_to(tel.vertical, first);
   t.horizontal = moved_to(tel.horizontal, first);
   t.volume = moved_to(tel.volume, first);
@@ -126,14 +127,14 @@ struct PoolStats {
   std::uint64_t blocks = 0;  ///< the blocks rendered through it
   std::uint64_t joins = 0;   ///< the workers' arrivals, summed over the blocks
   /// The units of work each thread began (0: the caller); a unit is a piece of one sample's step.
-  std::array<std::uint64_t, pm::pools::OfflinePool::kMaxParticipants> units{};
+  std::array<std::uint64_t, bdsm::pools::OfflinePool::kMaxParticipants> units{};
 };
 
 /// A key's pool (the overview). Declare it before the key, so that it outlives the key bound to it. Not
 /// copyable. The constructor and start() while the key is made, every other call under its lock.
 class KeyPool {
  public:
-  using Pool = pm::pools::OfflinePool;
+  using Pool = bdsm::pools::OfflinePool;
   /// The samples of a block: 21 ms at 48 kHz, long beside a worker's wake (some microseconds), and short
   /// enough that a worker the system took away misses little.
   static constexpr int kBlockSamples = 1024;
@@ -153,7 +154,7 @@ class KeyPool {
   void start(Key& key) {
     if (threads_ == 1) return;
     pool_ = std::make_unique<Pool>(threads_);
-    check(pool_->start(pm::pools::WorkerSetup{}, threads_ - 1), "the key's threads");
+    check(pool_->start(bdsm::pools::WorkerSetup{}, threads_ - 1), "the key's threads");
     check(key.template bind_executor<Pool::Wait>(*pool_), "the key's jobs");
   }
 
@@ -172,11 +173,11 @@ class KeyPool {
       (void)step(0, n);
       return;
     }
-    const pm::pools::ScopedInteractiveQos qos;
+    const bdsm::pools::ScopedInteractiveQos qos;
     for (int first = 0; first < n;) {
       const int samples = std::min(kBlockSamples, n - first);
       check(pool_->begin_block(++blocks_, threads_), "the key's block");
-      const pm::Status ran = step(first, samples);
+      const bdsm::Status ran = step(first, samples);
       pool_->end_block();
       count(pool_->last_block());
       check(ran, "a job of the key");
@@ -194,11 +195,11 @@ class KeyPool {
 
  private:
   /// Throws std::runtime_error naming `what` unless s is ok.
-  static void check(pm::Status s, const char* what) {
-    if (s != pm::Status::ok) throw std::runtime_error(std::string(what) + ": " + pm::to_string(s));
+  static void check(bdsm::Status s, const char* what) {
+    if (s != bdsm::Status::ok) throw std::runtime_error(std::string(what) + ": " + bdsm::to_string(s));
   }
   /// Adds a closed block's arrivals and units.
-  void count(const pm::pools::BlockStats& block) noexcept {
+  void count(const bdsm::pools::BlockStats& block) noexcept {
     stats_.joins += static_cast<std::uint64_t>(block.joined);
     for (std::size_t p = 0; p < static_cast<std::size_t>(threads_); ++p) stats_.units[p] += block.units[p];
   }
@@ -209,4 +210,4 @@ class KeyPool {
   PoolStats stats_;             ///< the joins and units, summed
 };
 
-}  // namespace pmcore
+}  // namespace bdsmcore

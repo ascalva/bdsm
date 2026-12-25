@@ -1,5 +1,5 @@
 #pragma once
-// -- Tables / mode table: a computed body's modes, read from a .pmt file ------------------------------------
+// -- Tables / mode table: a computed body's modes, read from a .bdsmt file ----------------------------------
 // OBJECT:    a view of one mode table that lies in memory: which arrays it has, where each lies, and their
 //            numbers one at a time.
 // INVARIANT: open() accepts only a whole file of this layout, every array of a known kind and inside it, so
@@ -7,7 +7,7 @@
 //            must outlive the view, and stay as they are.
 // ENFORCED:  test: test_mode_table.cpp (a table that the Python writer made, read back number for number, and
 //            the same table cut short, and damaged in every field that a read depends on).
-// SEE:       tools/pmtools/fem/mode_table.py (the writer, and the same layout); docs/DESIGN.md, "Offline
+// SEE:       tools/bdsmtools/fem/mode_table.py (the writer, and the same layout); docs/DESIGN.md, "Offline
 //            Python toolchain and data formats"; assemblies/full_board.hpp (which builds a soundboard from
 //            one).
 //
@@ -19,7 +19,7 @@
 // The layout. All integers are unsigned and little-endian.
 //
 //   offset  bytes    what
-//   0       8        "PMTABLE" and a zero byte
+//   0       8        "BDSMTAB" and a zero byte
 //   8       4        the version of this layout, 1
 //   12      4        A, how many arrays there are
 //   16      8        the length of the whole file in bytes
@@ -49,9 +49,9 @@
 #include <span>
 #include <string_view>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// One array of a mode table: where it lies and how to read it. Valid as long as the table's bytes are.
 struct TableArray {
@@ -92,7 +92,7 @@ class ModeTable {
   Status open(std::span<const std::byte> file) noexcept {
     static_assert(std::endian::native == std::endian::little, "the file's numbers are little-endian");
     *this = ModeTable{};
-    if (file.size() < kHead || std::memcmp(file.data(), "PMTABLE", 8) != 0) return Status::invalid_argument;
+    if (file.size() < kHead || std::memcmp(file.data(), "BDSMTAB", 8) != 0) return Status::invalid_argument;
     const auto count = get<std::uint32_t>(file, 12);
     if (get<std::uint32_t>(file, 8) != kVersion || get<std::uint64_t>(file, 16) != file.size() ||
         (file.size() - kHead) / kEntry < count)
@@ -168,4 +168,4 @@ class ModeTable {
   std::uint32_t count_ = 0;          ///< the arrays
 };
 
-}  // namespace pm
+}  // namespace bdsm

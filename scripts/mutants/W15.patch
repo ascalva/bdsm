@@ -1,16 +1,16 @@
---- a/pools/workgroups/include/pm/pools/workgroup_ring.hpp
-+++ b/pools/workgroups/include/pm/pools/workgroup_ring.hpp
+--- a/pools/workgroups/include/bdsm/pools/workgroup_ring.hpp
++++ b/pools/workgroups/include/bdsm/pools/workgroup_ring.hpp
 @@ -544,8 +544,13 @@
-   void move(std::uint64_t word, std::uint64_t code) noexcept PM_NONBLOCKING {
+   void move(std::uint64_t word, std::uint64_t code) noexcept BDSM_NONBLOCKING {
      word_.store(ring_word::next(word, code), std::memory_order_seq_cst);
      const RingTarget before = ring_word::target(word);
 -    if (before.ask == RingAsk::group)
 -      slots_[at(before.slot)].state.store(SlotState::retired, std::memory_order_release);
 +    // W15: the replaced workgroup released here, on the audio thread
 +    if (before.ask == RingAsk::group) {
-+      PM_POOLS_ESCAPE_BEGIN
++      BDSM_POOLS_ESCAPE_BEGIN
 +      traits_.clear(slots_[at(before.slot)].group);
-+      PM_POOLS_ESCAPE_END
++      BDSM_POOLS_ESCAPE_END
 +      slots_[at(before.slot)].state.store(SlotState::free, std::memory_order_release);
 +    }
    }

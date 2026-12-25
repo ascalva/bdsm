@@ -7,8 +7,8 @@ import json
 import numpy as np
 import pytest
 
-from pmtools.analysis import features as F
-from pmtools.render import ladders
+from bdsmtools.analysis import features as F
+from bdsmtools.render import ladders
 
 FS = 48000
 

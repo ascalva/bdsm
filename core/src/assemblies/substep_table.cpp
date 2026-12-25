@@ -1,10 +1,10 @@
 // The selection rule of top-octave sub-stepping (ADR-0002 6.7) over the generated e(K) table.
-#include "pm/assemblies/substep_table.hpp"
+#include "bdsm/assemblies/substep_table.hpp"
 
 #include <cmath>
 #include <limits>
 
-namespace pm {
+namespace bdsm {
 
 int substep_table_rate(double fs) noexcept {
   for (int r = 0; r < kSubstepTableRates; ++r)
@@ -49,4 +49,4 @@ int substep_count(int midi_note, double fs, double e_tol_db, int k_max) noexcept
   return k < 1.0 ? 1 : (k > k_max ? k_max : static_cast<int>(k));
 }
 
-}  // namespace pm
+}  // namespace bdsm

@@ -12,7 +12,7 @@
 //            tests/cpp/legacy_substep_idle.hpp) and of its own instantiation on the SIMD layer's scalar
 //            reference types (a NaN's sign and payload aside, simd.hpp's "Bits"); a pass writes q and
 //            v of its N modes and no other element of the blocks; the passes never allocate, lock or
-//            call the system (PM_NONBLOCKING).
+//            call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_substep_idle.cpp's "Idle passes: blocked columns give the contiguous bits,
 //            and the frozen copy's" (every port count, N = 0 to 25, K = 1 to 4 and 6, audited or not,
 //            random, signed-zero, subnormal and non-finite values, IEEE and flush-to-zero, double and
@@ -22,7 +22,7 @@
 //            layout strings take the idle path bit for bit as arena strings"; the simd_guard test
 //            (simd_guard.cpp): each pass's vector instructions per chunk at least its minimum on both
 //            addressings, and fused_idle's blocked form the same as its contiguous twin; static:
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
+//            BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
 //            (clang 20+).
 // SEE:       ADR-0002 6.6 (the idle path, the collapsed coupled map); ADR-0003 2.1 (Level 0: bit for
 //            bit; Level 1: the same equations rounded differently), 6.2 (the SIMD layer), 6.3 (the
@@ -114,13 +114,13 @@
 #include <cstddef>
 #include <type_traits>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/resonators/mode_column.hpp"
-#include "pm/resonators/mode_kernels.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/resonators/mode_column.hpp"
+#include "bdsm/resonators/mode_kernels.hpp"
+#include "bdsm/simd/simd.hpp"
 
-namespace pm::substep_detail {
+namespace bdsm::substep_detail {
 
 // ===========================================================================================================
 // Limits, results and inputs
@@ -181,16 +181,16 @@ inline constexpr int kIdleLanes = 4;
 /// Mode k's offset in a bank's block columns (q, v and the weights): k in an arena bank's, the
 /// columns' offsets in a StringLayout string's (in blocks of four or eight modes, so the four modes
 /// of a chunk from a multiple of four are consecutive). Found once per chunk.
-PM_ALWAYS_INLINE std::size_t idle_at(kernels::Contig, std::size_t k) noexcept PM_NONBLOCKING { return k; }
+BDSM_ALWAYS_INLINE std::size_t idle_at(kernels::Contig, std::size_t k) noexcept BDSM_NONBLOCKING { return k; }
 /// The same on a StringLayout string's blocks: o(k), every block column's offset of mode k.
-PM_ALWAYS_INLINE std::size_t idle_at(const ModeOffsets& o, std::size_t k) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE std::size_t idle_at(const ModeOffsets& o, std::size_t k) noexcept BDSM_NONBLOCKING {
   return o(k);
 }
 
 /// A chunk's four values of a T column from p, as two vectors of doubles (D): two loads in double,
 /// one float vector widened in float (exact). F is the float vector type of four lanes.
 template <class D, class F, class T>
-PM_ALWAYS_INLINE void idle_load(const T* PM_RESTRICT p, D (&x)[2]) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void idle_load(const T* BDSM_RESTRICT p, D (&x)[2]) noexcept BDSM_NONBLOCKING {
   if constexpr (std::is_same_v<T, double>) {
     x[0] = D::load(p);
     x[1] = D::load(p + 2);
@@ -205,7 +205,7 @@ PM_ALWAYS_INLINE void idle_load(const T* PM_RESTRICT p, D (&x)[2]) noexcept PM_N
 /// float's rounding: simd::narrow, as static_cast<float> rounds), and gives the values stored, in
 /// double, in y: the sums read the state as stored, as the scalar code read it back.
 template <class D, class F, class T>
-PM_ALWAYS_INLINE void idle_store(T* PM_RESTRICT p, const D (&x)[2], D (&y)[2]) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void idle_store(T* BDSM_RESTRICT p, const D (&x)[2], D (&y)[2]) noexcept BDSM_NONBLOCKING {
   if constexpr (std::is_same_v<T, double>) {
     simd::store(p, x[0]);
     simd::store(p + 2, x[1]);
@@ -230,19 +230,17 @@ PM_ALWAYS_INLINE void idle_store(T* PM_RESTRICT p, const D (&x)[2], D (&y)[2]) n
 /// lane sums on entry and, on return, each lane's sum with the tail's mode on that lane added, if
 /// any (the caller combines the lanes). kd is K; KM the efforts' slots.
 template <class T, int P, int KM, bool Audit>
-PM_ALWAYS_INLINE void idle_tail(std::size_t n, std::size_t N, int kd, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                const T* PM_RESTRICT mass, const T* PM_RESTRICT stiff,
-                                const T* const* PM_RESTRICT wp, const double* PM_RESTRICT c,
-                                const double* PM_RESTRICT aqq, const double* PM_RESTRICT aqv,
-                                const double* PM_RESTRICT avq, const double* PM_RESTRICT avv,
-                                const double* PM_RESTRICT fa, const double* PM_RESTRICT fb,
-                                const double* PM_RESTRICT uq, const double* PM_RESTRICT uv,
-                                const double* PM_RESTRICT phq, const double* PM_RESTRICT phv, double dv,
-                                const double (&ed)[KM], double (&le)[kIdleLanes], double (&lej)[kIdleLanes],
-                                double (&lx)[kIdleLanes], double (&ldy)[P][kIdleLanes],
-                                double (&lp)[KM][kIdleLanes]) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void idle_tail(
+    std::size_t n, std::size_t N, int kd, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v, const T* BDSM_RESTRICT mass,
+    const T* BDSM_RESTRICT stiff, const T* const* BDSM_RESTRICT wp, const double* BDSM_RESTRICT c,
+    const double* BDSM_RESTRICT aqq, const double* BDSM_RESTRICT aqv, const double* BDSM_RESTRICT avq,
+    const double* BDSM_RESTRICT avv, const double* BDSM_RESTRICT fa, const double* BDSM_RESTRICT fb,
+    const double* BDSM_RESTRICT uq, const double* BDSM_RESTRICT uv, const double* BDSM_RESTRICT phq,
+    const double* BDSM_RESTRICT phv, double dv, const double (&ed)[KM], double (&le)[kIdleLanes],
+    double (&lej)[kIdleLanes], double (&lx)[kIdleLanes], double (&ldy)[P][kIdleLanes],
+    double (&lp)[KM][kIdleLanes]) noexcept BDSM_NONBLOCKING {
   // The weight columns into restrict-qualified locals: the stores into q and v alias none of them.
-  const T* PM_RESTRICT w[P];
+  const T* BDSM_RESTRICT w[P];
   for (int t = 0; t < P; ++t) w[t] = wp[t];
   for (std::size_t l = 0; l < n; ++l) {
     // 1. The jump and the map, in double: the overview's per-mode lines, in their order.
@@ -279,9 +277,9 @@ PM_ALWAYS_INLINE void idle_tail(std::size_t n, std::size_t N, int kd, T* PM_REST
 // (KD > 0), so that the efforts' vectors and partial sums stay in registers whatever the compiler's
 // heuristics (GCC 16 had kept three or four as a loop), at run time otherwise (KD 0). The body is
 // the macro's second argument; fused_idle alone uses it (#undef after it).
-#define PM_IDLE_EFFORTS(j, ...)    \
+#define BDSM_IDLE_EFFORTS(j, ...)  \
   if constexpr (KD > 0) {          \
-    PM_SIMD_UNROLL                 \
+    BDSM_SIMD_UNROLL               \
     for (int j = 0; j < KD; ++j) { \
       __VA_ARGS__                  \
     }                              \
@@ -299,16 +297,16 @@ PM_ALWAYS_INLINE void idle_tail(std::size_t n, std::size_t N, int kd, T* PM_REST
 /// chunk's vectors (simd::ref, the tests' twin); the build's native ones otherwise. Per sample on an
 /// idle host step; O(N (P + K)), no allocation.
 template <class T, int P, int KD, bool Audit, class A, bool Ref = false>
-PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                 const T* PM_RESTRICT mass, const T* PM_RESTRICT stiff,
-                                 const T* const* PM_RESTRICT wp, const double* PM_RESTRICT c,
-                                 const double* PM_RESTRICT aqq, const double* PM_RESTRICT aqv,
-                                 const double* PM_RESTRICT avq, const double* PM_RESTRICT avv,
-                                 const double* PM_RESTRICT fa, const double* PM_RESTRICT fb,
-                                 const double* PM_RESTRICT uq, const double* PM_RESTRICT uv,
-                                 const double* PM_RESTRICT phq, const double* PM_RESTRICT phv, double dv,
-                                 const double* PM_RESTRICT e, IdleSums& out,
-                                 [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
+                                   const T* BDSM_RESTRICT mass, const T* BDSM_RESTRICT stiff,
+                                   const T* const* BDSM_RESTRICT wp, const double* BDSM_RESTRICT c,
+                                   const double* BDSM_RESTRICT aqq, const double* BDSM_RESTRICT aqv,
+                                   const double* BDSM_RESTRICT avq, const double* BDSM_RESTRICT avv,
+                                   const double* BDSM_RESTRICT fa, const double* BDSM_RESTRICT fb,
+                                   const double* BDSM_RESTRICT uq, const double* BDSM_RESTRICT uv,
+                                   const double* BDSM_RESTRICT phq, const double* BDSM_RESTRICT phv,
+                                   double dv, const double* BDSM_RESTRICT e, IdleSums& out,
+                                   [[maybe_unused]] A addr) noexcept BDSM_NONBLOCKING {
   static_assert(P >= 1 && P <= kIdleMaxPorts, "an engaged string's interior ports");
   // D: two double lanes; F: four float lanes (a chunk of a float column); J vectors per chunk.
   using D = std::conditional_t<Ref, simd::ref<double, 2>, simd::vec<double, 2>>;
@@ -321,21 +319,21 @@ PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* 
   const int kd = KD > 0 ? KD : k_run;
   // 1. The weight columns into restrict-qualified locals, the efforts into a local array and
   //    broadcast to vectors, and every lane's partial sum from +0.
-  const T* PM_RESTRICT w[P];
-  PM_SIMD_UNROLL
+  const T* BDSM_RESTRICT w[P];
+  BDSM_SIMD_UNROLL
   for (int t = 0; t < P; ++t) w[t] = wp[t];
   double ed[KM];
-  PM_IDLE_EFFORTS(j, ed[j] = e[j];)
+  BDSM_IDLE_EFFORTS(j, ed[j] = e[j];)
   const D dvb = D::broadcast(dv);
   D eb[KM];
-  PM_IDLE_EFFORTS(j, eb[j] = D::broadcast(ed[j]);)
+  BDSM_IDLE_EFFORTS(j, eb[j] = D::broadcast(ed[j]);)
   D ae[J], aej[J], ax[J], ady[P][J], ap[KM][J];
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int h = 0; h < J; ++h) {
     ae[h] = aej[h] = ax[h] = D::zero();
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int t = 0; t < P; ++t) ady[t][h] = D::zero();
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < KM; ++j) ap[j][h] = D::zero();
   }
   // 2. The chunk loop: modes i, ..., i + 3, mode i + l on lane l (vector h holds lanes 2h, 2h + 1).
@@ -349,26 +347,26 @@ PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* 
     // 2a. The jump and the map with the efforts' terms, per vector, operand for operand as the
     //     scalar code (idle_tail): -c negated as an operand (exact), each A^K row one fmadd on one
     //     product, each effort one fmadd; so every lane rounds as that code did (the frozen copy's bits).
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int h = 0; h < J; ++h) {
       const std::size_t k = i + static_cast<std::size_t>(h * D::width);
       vj[h] = simd::fmadd(simd::neg(D::load(c + k)), dvb, v0[h]);                        // the jump
       qk[h] = simd::fmadd(D::load(aqq + k), q0[h], simd::mul(D::load(aqv + k), vj[h]));  // A^K
       vk[h] = simd::fmadd(D::load(avq + k), q0[h], simd::mul(D::load(avv + k), vj[h]));
-      PM_IDLE_EFFORTS(j, /* + sum_j U_j e_j */
-                      const std::size_t r = static_cast<std::size_t>(j) * N + k;
-                      qk[h] = simd::fmadd(D::load(uq + r), eb[j], qk[h]);
-                      vk[h] = simd::fmadd(D::load(uv + r), eb[j], vk[h]);)
+      BDSM_IDLE_EFFORTS(j, /* + sum_j U_j e_j */
+                        const std::size_t r = static_cast<std::size_t>(j) * N + k;
+                        qk[h] = simd::fmadd(D::load(uq + r), eb[j], qk[h]);
+                        vk[h] = simd::fmadd(D::load(uv + r), eb[j], vk[h]);)
     }
     // 2b. Stored rounded to T; qn and vn are the stored values, in double.
     idle_store<D, F>(q + ib, qk, qn);
     idle_store<D, F>(v + ib, vk, vn);
     idle_load<D, F>(mass + i, m);
     idle_load<D, F>(stiff + i, kk);
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int t = 0; t < P; ++t) idle_load<D, F>(w[t] + ib, wt[t]);
     // 2c. The sums, each lane's multiply-adds in the scalar code's order.
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int h = 0; h < J; ++h) {
       const std::size_t k = i + static_cast<std::size_t>(h * D::width);
       ae[h] = simd::fmadd(simd::mul(m[h], vn[h]), vn[h], simd::fmadd(simd::mul(kk[h], qn[h]), qn[h], ae[h]));
@@ -376,10 +374,10 @@ PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* 
         aej[h] =
             simd::fmadd(simd::mul(m[h], vj[h]), vj[h], simd::fmadd(simd::mul(kk[h], q0[h]), q0[h], aej[h]));
       const D dq = simd::sub(qn[h], q0[h]);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int t = 0; t < P; ++t) ady[t][h] = simd::fmadd(wt[t][h], dq, ady[t][h]);
       ax[h] = simd::fmadd(D::load(fa + k), vn[h], simd::fmadd(D::load(fb + k), qn[h], ax[h]));
-      PM_IDLE_EFFORTS(
+      BDSM_IDLE_EFFORTS(
           j, const std::size_t r = static_cast<std::size_t>(j) * N + k;
           ap[j][h] = simd::fmadd(D::load(phq + r), qn[h], simd::fmadd(D::load(phv + r), vn[h], ap[j][h]));)
     }
@@ -390,14 +388,14 @@ PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* 
     // The tail: modes i, ..., N - 1 on lanes 0, 1, ..., in one chunk of the block columns (from
     // the chunk's offset), each lane's operations as in the chunk loop.
     double le[L], lej[L], lx[L], ldy[P][L], lp[KM][L];
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int h = 0; h < J; ++h) {
       simd::store(le + h * D::width, ae[h]);
       simd::store(lej + h * D::width, aej[h]);
       simd::store(lx + h * D::width, ax[h]);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int t = 0; t < P; ++t) simd::store(ldy[t] + h * D::width, ady[t][h]);
-      PM_IDLE_EFFORTS(j, simd::store(lp[j] + h * D::width, ap[j][h]);)
+      BDSM_IDLE_EFFORTS(j, simd::store(lp[j] + h * D::width, ap[j][h]);)
     }
     const std::size_t ib = idle_at(addr, i);
     const T* wt[P];
@@ -409,25 +407,25 @@ PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* 
     out.e2j = simd::detail::tree<double, L>(lej);
     out.x = simd::detail::tree<double, L>(lx);
     for (int t = 0; t < P; ++t) out.dy[t] = simd::detail::tree<double, L>(ldy[t]);
-    PM_IDLE_EFFORTS(j, out.p[j] = simd::detail::tree<double, L>(lp[j]);)
+    BDSM_IDLE_EFFORTS(j, out.p[j] = simd::detail::tree<double, L>(lp[j]);)
     return;
   }
   // 4. No tail: the lanes combined straight from the vectors.
   out.e2 = simd::reduce_tree(ae);
   out.e2j = simd::reduce_tree(aej);
   out.x = simd::reduce_tree(ax);
-  PM_SIMD_UNROLL
+  BDSM_SIMD_UNROLL
   for (int t = 0; t < P; ++t) out.dy[t] = simd::reduce_tree(ady[t]);
-  PM_IDLE_EFFORTS(j, out.p[j] = simd::reduce_tree(ap[j]);)
+  BDSM_IDLE_EFFORTS(j, out.p[j] = simd::reduce_tree(ap[j]);)
 }
-#undef PM_IDLE_EFFORTS
+#undef BDSM_IDLE_EFFORTS
 
 // -- Dispatch: fused_idle on a group string's row, by P and K -----------------------------------------------
 
 /// fused_idle on a group string's row (the call keeps the parameters restrict-qualified).
 template <class T, int P, int KD, bool Audit, class A>
 void fused_idle_row(const IdleRow<T>& r, int K, double dv, const double* e, IdleSums& out,
-                    A addr) noexcept PM_NONBLOCKING {
+                    A addr) noexcept BDSM_NONBLOCKING {
   fused_idle<T, P, KD, Audit>(r.n, K, r.q, r.v, r.mass, r.stiff, r.w, r.c, r.aqq, r.aqv, r.avq, r.avv, r.fa,
                               r.fb, r.uq, r.uv, r.phq, r.phv, dv, e, out, addr);
 }
@@ -435,7 +433,7 @@ void fused_idle_row(const IdleRow<T>& r, int K, double dv, const double* e, Idle
 /// with the efforts' loops unrolled, larger K at run time.
 template <class T, int P, bool Audit, class A>
 void fused_idle_k(int K, const IdleRow<T>& r, double dv, const double* e, IdleSums& out,
-                  A addr) noexcept PM_NONBLOCKING {
+                  A addr) noexcept BDSM_NONBLOCKING {
   switch (K) {
     case 1:
       fused_idle_row<T, P, 1, Audit>(r, K, dv, e, out, addr);
@@ -462,7 +460,7 @@ void fused_idle_k(int K, const IdleRow<T>& r, double dv, const double* e, IdleSu
 /// Cluster::substep_idle_commit; per sample, no allocation.
 template <class T, bool Audit, class A = kernels::Contig>
 void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e, IdleSums& out,
-                   A addr = A{}) noexcept PM_NONBLOCKING {
+                   A addr = A{}) noexcept BDSM_NONBLOCKING {
   switch (P) {
     case 1:
       fused_idle_k<T, 1, Audit>(K, r, dv, e, out, addr);
@@ -487,7 +485,7 @@ void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e
 // elsewhere): the per-mode path's arithmetic, each sum one chain in mode order, as the chunk loop's
 // lanes make it. It names the enclosing function's e2, e2j, dy, w and column pointers, and expands
 // in lifted_idle's tail alone (#undef after it).
-#define PM_SUBSTEP_LIFTED_MODE(k, kb)                                                    \
+#define BDSM_SUBSTEP_LIFTED_MODE(k, kb)                                                  \
   {                                                                                      \
     const double q0 = static_cast<double>(q[kb]);                                        \
     const double vj = fmadd(-c[k], dv, static_cast<double>(v[kb])); /* the jump */       \
@@ -502,7 +500,7 @@ void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e
     e2 = fmadd(m * vn, vn, fmadd(kk * qn, qn, e2));                                      \
     if constexpr (Audit) e2j = fmadd(m * vj, vj, fmadd(kk * q0, q0, e2j));               \
     const double dq = qn - q0;                                                           \
-    PM_SIMD_UNROLL                                                                       \
+    BDSM_SIMD_UNROLL                                                                     \
     for (int t = 0; t < P; ++t) dy[t] = fmadd(static_cast<double>(w[t][kb]), dq, dy[t]); \
   }
 
@@ -517,12 +515,13 @@ void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e
 /// reference types for the chunk's vectors (the tests' twin). Per sample on an idle host step;
 /// O(N P), no allocation.
 template <class T, int P, bool Audit, class A, bool Ref = false>
-PM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
-                                  const T* PM_RESTRICT mass, const T* PM_RESTRICT stiff,
-                                  const T* const* PM_RESTRICT wp, const double* PM_RESTRICT c,
-                                  const double* PM_RESTRICT aqq, const double* PM_RESTRICT aqv,
-                                  const double* PM_RESTRICT avq, const double* PM_RESTRICT avv, double dv,
-                                  LiftedSums& out, [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* BDSM_RESTRICT q, T* BDSM_RESTRICT v,
+                                    const T* BDSM_RESTRICT mass, const T* BDSM_RESTRICT stiff,
+                                    const T* const* BDSM_RESTRICT wp, const double* BDSM_RESTRICT c,
+                                    const double* BDSM_RESTRICT aqq, const double* BDSM_RESTRICT aqv,
+                                    const double* BDSM_RESTRICT avq, const double* BDSM_RESTRICT avv,
+                                    double dv, LiftedSums& out,
+                                    [[maybe_unused]] A addr) noexcept BDSM_NONBLOCKING {
   static_assert(P >= 0 && P <= kIdleMaxPorts, "a group string's interior ports");
   using D = std::conditional_t<Ref, simd::ref<double, 2>, simd::vec<double, 2>>;
   using F = std::conditional_t<Ref, simd::ref<float, 4>, simd::vec<float, 4>>;
@@ -532,8 +531,8 @@ PM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRIC
   constexpr int J = L / D::width;  // vectors per chunk
   static_assert(J == 2, "a chunk's four lanes are two vectors of two doubles");
   // 1. The weight columns into restrict-qualified locals, and the chains from +0.
-  const T* PM_RESTRICT w[PW] = {};
-  PM_SIMD_UNROLL
+  const T* BDSM_RESTRICT w[PW] = {};
+  BDSM_SIMD_UNROLL
   for (int t = 0; t < P; ++t) w[t] = wp[t];
   double e2 = 0.0;
   [[maybe_unused]] double e2j = 0.0;
@@ -547,8 +546,8 @@ PM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRIC
     idle_load<D, F>(q + ib, q0);
     idle_load<D, F>(v + ib, v0);
     // The jump and the map per vector, operand for operand as the per-mode code
-    // (PM_SUBSTEP_LIFTED_MODE); then stored rounded to T, qn and vn the stored values in double.
-    PM_SIMD_UNROLL
+    // (BDSM_SUBSTEP_LIFTED_MODE); then stored rounded to T, qn and vn the stored values in double.
+    BDSM_SIMD_UNROLL
     for (int h = 0; h < J; ++h) {
       const std::size_t k = i + static_cast<std::size_t>(h * D::width);
       vj[h] = simd::fmadd(simd::neg(D::load(c + k)), dvb, v0[h]);                        // the jump
@@ -563,7 +562,7 @@ PM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRIC
     // kk q0, vj and q0). Each product is rounded once, as the per-mode code's m * vn is.
     double tv[L], tq[L], xv[L], xq[L], dq[L];
     [[maybe_unused]] double tvj[L], tqj[L], xvj[L], xq0[L];
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int h = 0; h < J; ++h) {
       const int o = h * D::width;
       simd::store(tv + o, simd::mul(m[h], vn[h]));
@@ -580,23 +579,23 @@ PM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRIC
     }
     // The chains, lane by lane in mode order: the per-mode code's e2 = fmadd(m vn, vn, fmadd(kk qn,
     // qn, e2)) and its port sums, on the same values.
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int l = 0; l < L; ++l) {
       e2 = fmadd(tv[l], xv[l], fmadd(tq[l], xq[l], e2));
       if constexpr (Audit) e2j = fmadd(tvj[l], xvj[l], fmadd(tqj[l], xq0[l], e2j));
       const std::size_t kb = ib + static_cast<std::size_t>(l);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int t = 0; t < P; ++t) dy[t] = fmadd(static_cast<double>(w[t][kb]), dq[l], dy[t]);
     }
   }
-  // 3. The tail: the per-mode code (PM_SUBSTEP_LIFTED_MODE) from base pointers moved to its first
+  // 3. The tail: the per-mode code (BDSM_SUBSTEP_LIFTED_MODE) from base pointers moved to its first
   //    mode, the block columns to the chunk's offset, the contiguous ones to the mode: one loop for
   //    both addressings (as fused_idle's tail).
   if (i < N) {
     const std::size_t ib = idle_at(addr, i);
     q += ib;
     v += ib;
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int t = 0; t < P; ++t) w[t] += ib;
     mass += i;
     stiff += i;
@@ -605,19 +604,19 @@ PM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRIC
     aqv += i;
     avq += i;
     avv += i;
-    for (std::size_t l = 0; l < N - i; ++l) PM_SUBSTEP_LIFTED_MODE(l, l)
+    for (std::size_t l = 0; l < N - i; ++l) BDSM_SUBSTEP_LIFTED_MODE(l, l)
   }
   out.e2 = e2;
   out.e2j = e2j;
   for (int t = 0; t < P; ++t) out.dy[t] = dy[t];
 }
-#undef PM_SUBSTEP_LIFTED_MODE
+#undef BDSM_SUBSTEP_LIFTED_MODE
 
 // -- Dispatch: lifted_idle on a group string's row, by P ----------------------------------------------------
 
 /// lifted_idle on a group string's row.
 template <class T, int P, bool Audit, class A>
-void lifted_idle_row(const IdleRow<T>& r, double dv, LiftedSums& out, A addr) noexcept PM_NONBLOCKING {
+void lifted_idle_row(const IdleRow<T>& r, double dv, LiftedSums& out, A addr) noexcept BDSM_NONBLOCKING {
   lifted_idle<T, P, Audit>(r.n, r.q, r.v, r.mass, r.stiff, r.w, r.c, r.aqq, r.aqv, r.avq, r.avv, dv, out,
                            addr);
 }
@@ -628,7 +627,7 @@ void lifted_idle_row(const IdleRow<T>& r, double dv, LiftedSums& out, A addr) no
 /// per sample, no allocation.
 template <class T, bool Audit, class A = kernels::Contig>
 void lifted_idle_p(int P, const IdleRow<T>& r, double dv, LiftedSums& out,
-                   A addr = A{}) noexcept PM_NONBLOCKING {
+                   A addr = A{}) noexcept BDSM_NONBLOCKING {
   switch (P) {
     case 0:
       lifted_idle_row<T, 0, Audit>(r, dv, out, addr);
@@ -648,4 +647,4 @@ void lifted_idle_p(int P, const IdleRow<T>& r, double dv, LiftedSums& out,
   }
 }
 
-}  // namespace pm::substep_detail
+}  // namespace bdsm::substep_detail

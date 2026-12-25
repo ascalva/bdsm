@@ -1,5 +1,5 @@
 #pragma once
-// -- Bench / pm_threads: where a sample's time goes on several cores ----------------------------------------
+// -- Bench / bdsm_threads: where a sample's time goes on several cores --------------------------------------
 // OBJECT:    PhaseProbe, the real-time pool's wait policy (TimedSpin) with every phase unit and every wait of
 //            every participant timed; PhaseTimes, what a run's participants wrote; and PhaseSums, those times
 //            by phase of the plan: the work all of them did, the driver's own units, its waits, and the rest
@@ -9,10 +9,10 @@
 //            a plain one; each participant writes its own granules only; a probe costs its two counter reads,
 //            which are inside the times it gives, so the probed runs stand beside plain ones of the same
 //            rounds.
-// ENFORCED:  static: PhaseProbe is an rt::WaitPolicy; test: ctest's pm_threads_smoke, whose "phases" part
+// ENFORCED:  static: PhaseProbe is an rt::WaitPolicy; test: ctest's bdsm_threads_smoke, whose "phases" part
 //            runs probes_keep_the_bits(); review: report only.
-// SEE:       main.cpp ("phases"); unit_costs.hpp (one participant, unit by unit); pm/junctions/job_plan.hpp
-//            (JobPhase); pm/junctions/cluster_job.hpp (the sample loop that opens the phases); ADR-0003 3.2
+// SEE:       main.cpp ("phases"); unit_costs.hpp (one participant, unit by unit); bdsm/junctions/job_plan.hpp
+//            (JobPhase); bdsm/junctions/cluster_job.hpp (the sample loop that opens the phases); ADR-0003 3.2
 //            (the serial step by phase), 3.5 (the model these numbers feed), 3.7 (what a join costs).
 //
 // A sample on P cores is a loop on one of them, the cluster's driver. It does what must be done in order (the
@@ -38,27 +38,27 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "pm/config.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/sync.hpp"
 
-#include "pm_threads/crew.hpp"
-#include "pm_threads/machine.hpp"
+#include "bdsm_threads/crew.hpp"
+#include "bdsm_threads/machine.hpp"
 
-namespace pmbench {
+namespace bdsmbench {
 
 /// The stopwatch's counter read without the barrier that orders it after the work before it (an isb on Apple
 /// silicon: about 30 ns with what it stops, against a string unit's 50). A read may then run some
 /// instructions early, at a unit's start as at its end, which the sums over a run even out.
-[[nodiscard]] inline std::uint64_t probe_now() noexcept PM_NONBLOCKING {
+[[nodiscard]] inline std::uint64_t probe_now() noexcept BDSM_NONBLOCKING {
 #if defined(__aarch64__)
   std::uint64_t v = 0;
   __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(v) : : "memory");
   return v;
 #else
-  return pm::pools::counter_now();
+  return bdsm::pools::counter_now();
 #endif
 }
 
@@ -67,12 +67,12 @@ namespace pmbench {
 /// pool's own context.
 struct PhaseTimes {
   /// One participant's.
-  struct alignas(pm::rt::kSharingGranule) Own {
-    std::array<std::uint64_t, pm::kJobPhases> units{};  ///< per JobPhase: in its units
-    std::array<std::uint64_t, pm::kJobPhases>
+  struct alignas(bdsm::rt::kSharingGranule) Own {
+    std::array<std::uint64_t, bdsm::kJobPhases> units{};  ///< per JobPhase: in its units
+    std::array<std::uint64_t, bdsm::kJobPhases>
         waits{};  ///< per JobPhase: the driver's, for the others' counts
-    std::array<std::uint32_t, pm::kJobPhases> claimed{};  ///< per JobPhase: the units it ran
-    std::uint64_t idle = 0;                               ///< with nothing to claim
+    std::array<std::uint32_t, bdsm::kJobPhases> claimed{};  ///< per JobPhase: the units it ran
+    std::uint64_t idle = 0;                                 ///< with nothing to claim
   };
   std::array<Own, kMaxParticipants> of{};  ///< by participant
 };
@@ -94,17 +94,18 @@ class PhaseProbe {
       : spin_(wait_ctx), keep_(keep.load(std::memory_order_relaxed)) {}
 
   /// TimedSpin's advice.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept
+      BDSM_NONBLOCKING {
     return spin_.before_claim(at);
   }
   /// The counter at a phase unit's start and end. A driver's or a trailing unit's own bounds carry the
   /// sub-block's ticket, whose kind is no phase's: passed over.
-  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     spin_.unit_boundary(at);
-    const auto k = static_cast<std::size_t>(pm::rt::ticket_kind(at.ticket));
-    if (!keep_ || at.ticket == 0 || k >= static_cast<std::size_t>(pm::kJobPhases)) return;
+    const auto k = static_cast<std::size_t>(bdsm::rt::ticket_kind(at.ticket));
+    if (!keep_ || at.ticket == 0 || k >= static_cast<std::size_t>(bdsm::kJobPhases)) return;
     const std::uint64_t now = probe_now();
-    if (at.what == pm::rt::Switch::unit_begin) {
+    if (at.what == bdsm::rt::Switch::unit_begin) {
       begin_ = now;
       return;
     }
@@ -114,37 +115,37 @@ class PhaseProbe {
   }
   /// TimedSpin's wait, timed: a driver's for its phase's count, and a participant's for work.
   template <class Done>
-  void wait_for(const pm::rt::SwitchPoint& at, Done&& done, pm::rt::Progress& progress) noexcept {
+  void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done, bdsm::rt::Progress& progress) noexcept {
     if (!keep_) return spin_.wait_for(at, done, progress);
     const std::uint64_t t0 = probe_now();
     spin_.wait_for(at, done, progress);
     const std::uint64_t t = probe_now() - t0;
     PhaseTimes::Own& own = into->of[static_cast<std::size_t>(at.participant)];
-    if (at.what == pm::rt::Switch::wait_count) {
-      const auto k = static_cast<std::size_t>(pm::rt::ticket_kind(at.ticket));
+    if (at.what == bdsm::rt::Switch::wait_count) {
+      const auto k = static_cast<std::size_t>(bdsm::rt::ticket_kind(at.ticket));
       if (k < own.waits.size()) own.waits[k] += t;
-    } else if (at.what == pm::rt::Switch::wait_work) {
+    } else if (at.what == bdsm::rt::Switch::wait_work) {
       own.idle += t;
     }
   }
-  void signal(pm::rt::Progress& progress) noexcept PM_NONBLOCKING { spin_.signal(progress); }
-  void relax() noexcept PM_NONBLOCKING { spin_.relax(); }
+  void signal(bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING { spin_.signal(progress); }
+  void relax() noexcept BDSM_NONBLOCKING { spin_.relax(); }
 
  private:
-  pm::pools::TimedSpin spin_;
+  bdsm::pools::TimedSpin spin_;
   std::uint64_t begin_ = 0;  ///< the running unit's start
   bool keep_;                ///< `keep` as the job began
 };
-static_assert(pm::rt::WaitPolicy<PhaseProbe>);
+static_assert(bdsm::rt::WaitPolicy<PhaseProbe>);
 
 /// A run's times by phase, in microseconds per sample (the overview's equation).
 struct PhaseSums {
-  std::array<double, pm::kJobPhases> work{};    ///< the units' times, over every participant
-  std::array<double, pm::kJobPhases> driver{};  ///< of it, participant 0's
-  std::array<double, pm::kJobPhases> wait{};    ///< participant 0's waits for the phase's count
-  double rest = 0.0;                            ///< participant 0's time in neither
-  double idle = 0.0;                            ///< the other participants' without a unit, summed
-  double sample = 0.0;                          ///< the jobs' time
+  std::array<double, bdsm::kJobPhases> work{};    ///< the units' times, over every participant
+  std::array<double, bdsm::kJobPhases> driver{};  ///< of it, participant 0's
+  std::array<double, bdsm::kJobPhases> wait{};    ///< participant 0's waits for the phase's count
+  double rest = 0.0;                              ///< participant 0's time in neither
+  double idle = 0.0;                              ///< the other participants' without a unit, summed
+  double sample = 0.0;                            ///< the jobs' time
 
   /// The sums of `times` over `samples` samples of jobs that took `job_us` microseconds in all, participant 0
   /// their driver (a job of one cluster: its caller drives it).
@@ -162,4 +163,4 @@ struct PhaseSums {
   }
 };
 
-}  // namespace pmbench
+}  // namespace bdsmbench

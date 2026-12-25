@@ -29,11 +29,11 @@
 
 #include <cstddef>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 struct SyntheticBoardSpec {
   static constexpr int kMaxSegments = 16;
@@ -111,4 +111,4 @@ class SyntheticBoard {
   double mass_kg_ = 0.0;
 };
 
-}  // namespace pm
+}  // namespace bdsm

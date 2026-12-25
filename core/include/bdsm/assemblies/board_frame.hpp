@@ -86,7 +86,7 @@
 
 #include <cmath>
 
-namespace pm {
+namespace bdsm {
 
 namespace board_frame {
 
@@ -131,4 +131,4 @@ struct HammerPush {
   return 4.0 * plate_mass_kg / modal_density_per_hz;
 }
 
-}  // namespace pm
+}  // namespace bdsm

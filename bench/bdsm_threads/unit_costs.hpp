@@ -1,5 +1,5 @@
 #pragma once
-// -- Bench / pm_threads: a plan's cost estimates against its units' measured times --------------------------
+// -- Bench / bdsm_threads: a plan's cost estimates against its units' measured times ------------------------
 // OBJECT:    UnitClock, a wait policy that times every phase unit one participant runs; and unit_costs(),
 //            which steps a cluster scene under it and sets each unit's mean time against the plan's estimate:
 //            how well a table's estimates order its units, and how much longer its phase takes at P
@@ -7,9 +7,9 @@
 // INVARIANT: one participant only (UnitTimes has no owner but it); the units run in the job path's own order
 //            with its own claims, so a unit is timed as a job of one runs it: warm, on one core; the
 //            counter's two reads are inside the time of no unit but their own.
-// ENFORCED:  static: UnitClock is an rt::WaitPolicy; test: ctest's pm_threads_smoke; review: report only.
-// SEE:       pm/junctions/job_plan.hpp (ClusterPlan: the tables, cost() and lpt(), the rule repeated here);
-//            pm/rt/sync.hpp (the switch points); ADR-0003 4.2 and 5.4 (rows, LPT, preferred owners);
+// ENFORCED:  static: UnitClock is an rt::WaitPolicy; test: ctest's bdsm_threads_smoke; review: report only.
+// SEE:       bdsm/junctions/job_plan.hpp (ClusterPlan: the tables, cost() and lpt(), the rule repeated here);
+//            bdsm/rt/sync.hpp (the switch points); ADR-0003 4.2 and 5.4 (rows, LPT, preferred owners);
 //            main.cpp ("costs").
 //
 // What the estimates are for. The plan gives each participant preferred units, longest first to the least
@@ -39,23 +39,23 @@
 #include <string_view>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/rt/denormal.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/rt/denormal.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/sync.hpp"
 
-#include "pm_threads/loads.hpp"
-#include "pm_threads/machine.hpp"
+#include "bdsm_threads/loads.hpp"
+#include "bdsm_threads/machine.hpp"
 
-namespace pmbench {
+namespace bdsmbench {
 
 /// A phase kind's name in the plan's overview (job_plan.hpp's JobPhase).
-[[nodiscard]] constexpr const char* phase_name(pm::JobPhase k) noexcept {
-  constexpr const char* names[pm::kJobPhases] = {"free",         "apply",       "advance",      "free_ports",
-                                                 "apply_modes",  "apply_ports", "group_begin",  "group_run",
-                                                 "group_commit", "free_folds",  "apply_strings"};
+[[nodiscard]] constexpr const char* phase_name(bdsm::JobPhase k) noexcept {
+  constexpr const char* names[bdsm::kJobPhases] = {
+      "free",        "apply",     "advance",      "free_ports", "apply_modes",  "apply_ports",
+      "group_begin", "group_run", "group_commit", "free_folds", "apply_strings"};
   return names[static_cast<int>(k)];
 }
 
@@ -66,13 +66,13 @@ struct UnitTimes {
     std::uint64_t ticks = 0;  ///< its time, over every run of it
     std::uint32_t runs = 0;   ///< how often it ran
   };
-  std::array<std::vector<Entry>, pm::kJobPhases> of;  ///< per JobPhase, per unit of its table
+  std::array<std::vector<Entry>, bdsm::kJobPhases> of;  ///< per JobPhase, per unit of its table
 
   /// Room for plan p's units, every count at 0.
-  explicit UnitTimes(const pm::ClusterPlan& p) {
-    for (int k = 0; k < pm::kJobPhases; ++k)
+  explicit UnitTimes(const bdsm::ClusterPlan& p) {
+    for (int k = 0; k < bdsm::kJobPhases; ++k)
       of[static_cast<std::size_t>(k)].resize(
-          static_cast<std::size_t>(p.table_units(pm::job_table(static_cast<pm::JobPhase>(k)))));
+          static_cast<std::size_t>(p.table_units(bdsm::job_table(static_cast<bdsm::JobPhase>(k)))));
   }
   /// The mean time of unit u of phase k, in microseconds (0 where it never ran).
   [[nodiscard]] double mean_us(int k, int u) const noexcept {
@@ -92,34 +92,35 @@ class UnitClock {
 
   explicit UnitClock(void* wait_ctx) noexcept : spin_(wait_ctx) {}
   /// Always claim.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {
-    return pm::rt::ClaimAdvice::claim;
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& /*at*/) noexcept
+      BDSM_NONBLOCKING {
+    return bdsm::rt::ClaimAdvice::claim;
   }
   /// The counter at a phase unit's start and end (a ticket, and a sample: a driver has none).
-  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void unit_boundary(const bdsm::rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     if (at.ticket == 0 || at.sample < 0) return;
-    if (at.what == pm::rt::Switch::unit_begin) {
+    if (at.what == bdsm::rt::Switch::unit_begin) {
       begin_ = watch.now();
       return;
     }
     const std::uint64_t end = watch.now();
-    UnitTimes::Entry& e = into->of[pm::rt::ticket_kind(at.ticket)][static_cast<std::size_t>(at.unit)];
+    UnitTimes::Entry& e = into->of[bdsm::rt::ticket_kind(at.ticket)][static_cast<std::size_t>(at.unit)];
     e.ticks += end - begin_;
     ++e.runs;
   }
   /// SpinWait's three.
   template <class Done>
-  void wait_for(const pm::rt::SwitchPoint& at, Done&& done, pm::rt::Progress& progress) noexcept {
+  void wait_for(const bdsm::rt::SwitchPoint& at, Done&& done, bdsm::rt::Progress& progress) noexcept {
     spin_.wait_for(at, done, progress);
   }
-  void signal(pm::rt::Progress& progress) noexcept PM_NONBLOCKING { spin_.signal(progress); }
-  void relax() noexcept PM_NONBLOCKING { spin_.relax(); }
+  void signal(bdsm::rt::Progress& progress) noexcept BDSM_NONBLOCKING { spin_.signal(progress); }
+  void relax() noexcept BDSM_NONBLOCKING { spin_.relax(); }
 
  private:
-  pm::rt::SpinWait spin_;
+  bdsm::rt::SpinWait spin_;
   std::uint64_t begin_ = 0;  ///< the running unit's start
 };
-static_assert(pm::rt::WaitPolicy<UnitClock>);
+static_assert(bdsm::rt::WaitPolicy<UnitClock>);
 
 /// The longest participant's share of `times` when LPT shares the units out over P participants by `costs`
 /// (ClusterPlan::lpt's rule: longest first, each to the least loaded so far, ties to the lower index).
@@ -143,23 +144,23 @@ static_assert(pm::rt::WaitPolicy<UnitClock>);
 template <class T>
 [[nodiscard]] bool unit_costs(std::string_view name, int jobs, std::FILE* json) {
   // 1. The scene, stepped by one participant: some jobs to warm up, then the timed ones.
-  pm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
+  bdsm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
   auto scene = make_scene<T>(name);
   if (scene == nullptr || scene->stepped_cluster() == nullptr) return false;
-  pm::Cluster<T>& c = *scene->stepped_cluster();
+  bdsm::Cluster<T>& c = *scene->stepped_cluster();
   load_detail::Played<T> played(std::move(scene), true);
   load_detail::AfterStep<T> hooks{&played.scene()};
-  const pm::ClusterPlan& plan = c.job_plan();
+  const bdsm::ClusterPlan& plan = c.job_plan();
   UnitTimes warmup(plan), times(plan);
-  if (c.template bind_executor<UnitClock>(ex, &hooks) != pm::Status::ok) return false;
+  if (c.template bind_executor<UnitClock>(ex, &hooks) != bdsm::Status::ok) return false;
   bool ok = true;
   {
-    const pm::DenormalGuard guard;
+    const bdsm::DenormalGuard guard;
     for (int j = 0; j < jobs + jobs / 10 + 1 && ok; ++j) {
       UnitClock::into = j < jobs / 10 + 1 ? &warmup : &times;
       (void)played.events();
       (void)ex.begin_block(static_cast<std::uint64_t>(j) + 1, 1);
-      ok = c.template run_job<false>(pm::kControlPeriod, 1) == pm::Status::ok;
+      ok = c.template run_job<false>(bdsm::kControlPeriod, 1) == bdsm::Status::ok;
       ex.end_block();
     }
   }
@@ -168,7 +169,7 @@ template <class T>
   if (!ok) return false;
   // 2. Each phase's units: the estimates against the times.
   constexpr std::array<int, 4> kCaps{2, 4, 6, 8};
-  const double samples = static_cast<double>(jobs) * pm::kControlPeriod;
+  const double samples = static_cast<double>(jobs) * bdsm::kControlPeriod;
   std::printf("\n%.*s: the plan's cost estimates against the units' times, one participant\n",
               static_cast<int>(name.size()), name.data());
   std::printf("  %-14s %6s %9s %9s %6s %7s", "phase", "units", "us/sample", "us/unit", "fit", "worst");
@@ -176,8 +177,8 @@ template <class T>
   std::printf("\n");
   std::array<double, kCaps.size()> total_est{}, total_meas{};
   double total = 0.0;
-  for (int k = 0; k < pm::kJobPhases; ++k) {
-    const pm::JobTable table = pm::job_table(static_cast<pm::JobPhase>(k));
+  for (int k = 0; k < bdsm::kJobPhases; ++k) {
+    const bdsm::JobTable table = bdsm::job_table(static_cast<bdsm::JobPhase>(k));
     const int units = plan.table_units(table);
     std::vector<double> cost, us;
     std::uint64_t runs = 0;
@@ -206,14 +207,14 @@ template <class T>
     double worst = 0.0;
     for (std::size_t i = 0; i < us.size(); ++i)
       worst = std::max(worst, std::fabs(us[i] - mu - slope * (cost[i] - mc)) / mu);
-    std::printf("  %-14s %6d %9.3f %9.4f %6.3f %6.0f%%", phase_name(static_cast<pm::JobPhase>(k)), units,
+    std::printf("  %-14s %6d %9.3f %9.4f %6.3f %6.0f%%", phase_name(static_cast<bdsm::JobPhase>(k)), units,
                 sum * per_sample, mu, fit, 100.0 * worst);
     if (json != nullptr)
       std::fprintf(
           json,
           "{\"what\":\"costs\",\"load\":\"%.*s\",\"phase\":\"%s\",\"units\":%d,\"us_per_sample\":%.6g,"
           "\"fit\":%.6g,\"worst\":%.6g,\"shared\":{",
-          static_cast<int>(name.size()), name.data(), phase_name(static_cast<pm::JobPhase>(k)), units,
+          static_cast<int>(name.size()), name.data(), phase_name(static_cast<bdsm::JobPhase>(k)), units,
           sum * per_sample, fit, worst);
     for (std::size_t i = 0; i < kCaps.size(); ++i) {
       const double est = shared_length(cost, us, kCaps[i]) * per_sample;
@@ -233,4 +234,4 @@ template <class T>
   return true;
 }
 
-}  // namespace pmbench
+}  // namespace bdsmbench

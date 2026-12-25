@@ -7,9 +7,9 @@
 # ENFORCED:  test: tests/python/test_plots.py (a sine's level, silence, too short a signal, a path
 #            without image_format), test_render.py's test_a_scene_name_is_a_plain_spectrogram_title
 #            (the title) and test_outputs_have_the_names_their_writers_give_them (image_format;
-#            pmrender names the file itself); structural (the finally clause closes the figure).
-# SEE:       features.py (the numbers a claim about a sound needs); tools/pmtools/render/cli.py
-#            (pmrender --spectrogram), ladders.py and case_demo.py beside it (the callers);
+#            bdsmrender names the file itself); structural (the finally clause closes the figure).
+# SEE:       features.py (the numbers a claim about a sound needs); tools/bdsmtools/render/cli.py
+#            (bdsmrender --spectrogram), ladders.py and case_demo.py beside it (the callers);
 #            docs/DESIGN.md, "Testing and acceptance criteria" (renders and spectrograms are for
 #            the ear and the eye, at milestone stops).
 """Spectrogram plots for listening reviews (PNG files in artifacts/).

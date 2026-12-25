@@ -27,13 +27,14 @@
 //            rejoin wake a second only in the others; no worker runs rest_after without a park that
 //            blocked, which on Linux means the kernel put it to sleep (the futex says so); a worker calls
 //            its workgroups (WorkerGroups) on itself, outside its regions and its jobs, from its start to
-//            its last act before its thread returns; once install_fork_guard() has run (pmcore and the
+//            its last act before its thread returns; once install_fork_guard() has run (bdsmcore and the
 //            tests; never the plugin), a pool from before a fork is dead in the child: it runs jobs on the
 //            caller alone, wakes nobody, waits for nothing and never joins its threads.
-// ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are PM_NONBLOCKING, and so
+// ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are BDSM_NONBLOCKING, and
+// so
 //            are the workers' in_block and take, checked where pools/header_check.cpp and the tests call
 //            them from a nonblocking function under -Werror=function-effects (clang 20+), with the wakes'
-//            bodies the only ones exempt (PM_POOLS_ESCAPE_BEGIN/END); the static_asserts below (no serial
+//            bodies the only ones exempt (BDSM_POOLS_ESCAPE_BEGIN/END); the static_asserts below (no serial
 //            policy; a real-time pool's policy real time; the records' and words' granules; UnitCount a
 //            WaitHooks; the block word's encoding, its facts' slots alternating across the seq's wrap);
 //            the rejoin wake is instantiated only when Wait::kRealtime is false (if constexpr, and a
@@ -259,7 +260,7 @@
 // give the excess back: a bounded pair of atomic operations, no loop, so it never waits. The workers
 // it did not grant are left out by design, which G1 allows (run() still publishes its cap). Reserving
 // once the block's P is chosen never holds four for a block that uses one. The front end attaches it;
-// pmcore, pmrender and the test mode run without one.
+// bdsmcore, bdsmrender and the test mode run without one.
 //
 // The workers' workgroups (macOS; ADR-0003 5.6, and 5.2's P6 note, items (d), (e) and (h)). There the
 // workers of a real-time pool join an OS workgroup, so that the system schedules them together, toward the
@@ -308,7 +309,7 @@
 // written its own blocks, attached to the observer if there is one, joined its workgroup if the pool has
 // groups, and reported. stop() quiesces, sets the stop flag, moves the word, fences, wakes every sleeper
 // and joins. A stopped pool keeps max_participants(): its jobs run at the cap given, with the workers
-// absent. Once install_fork_guard() has run (pmcore and the tests install it; the plugin never does), a
+// absent. Once install_fork_guard() has run (bdsmcore and the tests install it; the plugin never does), a
 // pool made before a fork is dead in the child (fork_guard.hpp): begin_block opens no word and wakes
 // nobody, run() runs fn on the caller alone, quiesce() returns at once, stop() and the destructor forget
 // the threads (they do not exist there), and start() refuses. Without the guard the epoch never moves, so a
@@ -349,18 +350,18 @@
 #include <unistd.h>
 #endif
 
-#include "pm/config.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/fork_guard.hpp"
-#include "pm/pools/park_wait.hpp"
-#include "pm/pools/thread_class.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/topology.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/fork_guard.hpp"
+#include "bdsm/pools/park_wait.hpp"
+#include "bdsm/pools/thread_class.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/topology.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // The block word's encoding
@@ -608,18 +609,18 @@ class UnitCount {
   /// The participant's WaitClock (null: count nothing).
   explicit UnitCount(void* wait_ctx) noexcept : clock_(static_cast<WaitClock*>(wait_ctx)) {}
   /// Always claim: no perturbation.
-  [[nodiscard]] rt::ClaimAdvice before_claim(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {
+  [[nodiscard]] rt::ClaimAdvice before_claim(const rt::SwitchPoint& /*at*/) noexcept BDSM_NONBLOCKING {
     return rt::ClaimAdvice::claim;
   }
   /// At a unit's start, one more unit in the record. Its owner alone writes it, so a relaxed load and
   /// store suffice (no read-modify-write); the caller reads it after the job's counts, which order it.
-  void unit_boundary(const rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
+  void unit_boundary(const rt::SwitchPoint& at) noexcept BDSM_NONBLOCKING {
     if (clock_ == nullptr || at.what != rt::Switch::unit_begin) return;
     clock_->units.store(clock_->units.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   }
-  void wait_begin(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {}  ///< nothing
-  void wait_park(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {}   ///< nothing
-  void wait_end(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {}    ///< nothing
+  void wait_begin(const rt::SwitchPoint& /*at*/) noexcept BDSM_NONBLOCKING {}  ///< nothing
+  void wait_park(const rt::SwitchPoint& /*at*/) noexcept BDSM_NONBLOCKING {}   ///< nothing
+  void wait_end(const rt::SwitchPoint& /*at*/) noexcept BDSM_NONBLOCKING {}    ///< nothing
 
  private:
   WaitClock* clock_;  ///< the participant's units; null: count nothing
@@ -641,14 +642,14 @@ class PoolObserver {
   /// On worker `participant` (1 ..), at its start, before it reports: the probe's attach.
   virtual void attach(int participant) noexcept = 0;
   /// On worker `participant`, as it enters block `block`'s loop: the probe's per-sample region opens.
-  virtual void region_open(int participant, const BlockInfo& block) noexcept PM_NONBLOCKING = 0;
+  virtual void region_open(int participant, const BlockInfo& block) noexcept BDSM_NONBLOCKING = 0;
   /// On worker `participant`, as it leaves that loop: the region closes.
-  virtual void region_close(int participant, const BlockInfo& block) noexcept PM_NONBLOCKING = 0;
+  virtual void region_close(int participant, const BlockInfo& block) noexcept BDSM_NONBLOCKING = 0;
   /// On worker `participant`, just before its first wait after it handled block `block_id` (joined,
   /// declined, rested or rejoined it), outside any region: the shim's park. Once per block it handled.
-  virtual void note_park(int participant, std::uint64_t block_id) noexcept PM_NONBLOCKING = 0;
+  virtual void note_park(int participant, std::uint64_t block_id) noexcept BDSM_NONBLOCKING = 0;
   /// On the caller, inside a wake's escape, just before the notify: the shim's wake.
-  virtual void note_wake(std::uint64_t block_id) noexcept PM_NONBLOCKING = 0;
+  virtual void note_wake(std::uint64_t block_id) noexcept BDSM_NONBLOCKING = 0;
 
  protected:
   PoolObserver() noexcept = default;
@@ -671,17 +672,17 @@ concept PoolHolds = requires(H& h, int worker, std::uint64_t block_id) {
 
 /// The default hold points: none. Each call does nothing (class_fault: never) and inlines away.
 struct NoHolds {
-  void before_count(int /*worker*/) noexcept PM_NONBLOCKING {}                     ///< nothing
-  void after_count(int /*worker*/) noexcept PM_NONBLOCKING {}                      ///< nothing
-  void before_sleeper_read(std::uint64_t /*block_id*/) noexcept PM_NONBLOCKING {}  ///< nothing
-  [[nodiscard]] bool class_fault(int /*worker*/) noexcept { return false; }        ///< never
+  void before_count(int /*worker*/) noexcept BDSM_NONBLOCKING {}                     ///< nothing
+  void after_count(int /*worker*/) noexcept BDSM_NONBLOCKING {}                      ///< nothing
+  void before_sleeper_read(std::uint64_t /*block_id*/) noexcept BDSM_NONBLOCKING {}  ///< nothing
+  [[nodiscard]] bool class_fault(int /*worker*/) noexcept { return false; }          ///< never
 };
 static_assert(PoolHolds<NoHolds>);
 
 /// A nonblocking call with nothing in it, which each worker makes as it starts. RealtimeSanitizer makes
 /// a thread's state at the thread's first nonblocking call; made here, the sanitizer's own allocation
 /// does not fall in the worker's first block (as the test pool's workers do: tests/cpp/test_pool.hpp).
-PM_NOINLINE inline void touch_realtime_state() noexcept PM_NONBLOCKING {}
+BDSM_NOINLINE inline void touch_realtime_state() noexcept BDSM_NONBLOCKING {}
 
 // ===========================================================================================================
 // The workers' workgroups, as the pool calls them (macOS: pools/workgroups)
@@ -703,10 +704,10 @@ class WorkerGroups {
   virtual void workers_started(int workers) noexcept = 0;
   /// On worker `worker`, when it has read the facts of a block it had not handled, before its region opens
   /// (`joins`) or, if the block did not admit it or it rests, before it parks (`joins` false).
-  virtual void block_entry(int worker, const BlockInfo& block, bool joins) noexcept PM_NONBLOCKING = 0;
+  virtual void block_entry(int worker, const BlockInfo& block, bool joins) noexcept BDSM_NONBLOCKING = 0;
   /// On worker `worker`, once it has left the loop of a block it joined (the block over, the spin cap, or
   /// stop()), its region closed.
-  virtual void block_exit(int worker, const BlockInfo& block) noexcept PM_NONBLOCKING = 0;
+  virtual void block_exit(int worker, const BlockInfo& block) noexcept BDSM_NONBLOCKING = 0;
   /// On worker `worker`, at stop(), its last call before its thread returns.
   virtual void worker_stopping(int worker) noexcept = 0;
 
@@ -738,7 +739,7 @@ class ProcessBudget {
   /// Reserves up to `wanted` workers (0 or less: none) and returns how many it granted, 0 .. wanted. A
   /// fetch_sub of the whole want, then, if the count held fewer, one fetch_add of the excess: the
   /// overview's bounded pair.
-  [[nodiscard]] int reserve(int wanted) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int reserve(int wanted) noexcept BDSM_NONBLOCKING {
     if (wanted <= 0) return 0;
     const int before = available_.fetch_sub(wanted, std::memory_order_acq_rel);
     const int granted = std::clamp(before, 0, wanted);
@@ -746,7 +747,7 @@ class ProcessBudget {
     return granted;
   }
   /// Returns `granted` workers (reserve's answer; 0 or less: nothing).
-  void release(int granted) noexcept PM_NONBLOCKING {
+  void release(int granted) noexcept BDSM_NONBLOCKING {
     if (granted > 0) available_.fetch_add(granted, std::memory_order_acq_rel);
   }
   /// Its total.
@@ -1058,7 +1059,7 @@ class BlockPool final : public rt::Executor {
   // -- The executor: the caller's calls (nonblocking; the audio thread's in a plugin) -----------------------
 
   /// At least 1; fixed for the pool's lifetime, whether workers run or not.
-  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return max_; }
+  [[nodiscard]] int max_participants() const noexcept BDSM_NONBLOCKING override { return max_; }
 
   /// Opens a block for up to `participants` participants (the overview's table). Refused as
   /// rt::Executor::begin_block documents (BlockGate): participants outside 1 .. max_participants()
@@ -1069,7 +1070,7 @@ class BlockPool final : public rt::Executor {
   /// block before last, stores the open word (release), passes the hold point, fences (seq_cst), reads the
   /// sleeper count and wakes, inside the escape, only if it is not 0: at most one wake per block id.
   [[nodiscard]] Status begin_block(std::uint64_t block_id,
-                                   int participants) noexcept PM_NONBLOCKING override {
+                                   int participants) noexcept BDSM_NONBLOCKING override {
     const Status s = gate_.begin(participants, max_);
     if (s != Status::ok) return s;
     // 1. The block's own state, on the caller: its start, participant 0's record, the observer (read once
@@ -1134,7 +1135,7 @@ class BlockPool final : public rt::Executor {
 
   /// Closes the open block, returns its workers to the budget and takes its statistics (last_block()).
   /// Outside a block, or from inside a job, it does nothing. Workers may park after it.
-  void end_block() noexcept PM_NONBLOCKING override {
+  void end_block() noexcept BDSM_NONBLOCKING override {
     if (running_ || !gate_.open()) return;
     gate_.end();
     const std::uint64_t end = spin_clock_ ? 0 : counter_now();
@@ -1204,7 +1205,7 @@ class BlockPool final : public rt::Executor {
   /// no fn (invalid_argument); a call from inside a job, R12 (not_ready); the generations spent
   /// (not_ready). A parking pool's run() may first wake its workers that parked early in this block,
   /// once per block (the overview: the rejoin bit); a real-time pool's never wakes.
-  [[nodiscard]] Status run(const rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
+  [[nodiscard]] Status run(const rt::Job& job, int participants) noexcept BDSM_NONBLOCKING override {
     const Status s = gate_.admit(job, participants, max_);
     if (s != Status::ok) return s;
     if (running_) return Status::not_ready;  // R12: fn called run
@@ -1237,15 +1238,15 @@ class BlockPool final : public rt::Executor {
 
   /// The VST3 interval's stamps for the next block (the P6 plan's steps P6.3 and P6.5), which the next
   /// begin_block puts in the block's facts and then forgets. The caller's, before the block.
-  void set_block_timing(const BlockTiming& next) noexcept PM_NONBLOCKING { timing_next_ = next; }
+  void set_block_timing(const BlockTiming& next) noexcept BDSM_NONBLOCKING { timing_next_ = next; }
 
   /// The workers the open block admitted (the budget's grant, if one is attached); 0 outside a block. The
   /// caller's, between begin_block() and end_block().
-  [[nodiscard]] int admitted() const noexcept PM_NONBLOCKING { return gate_.open() ? open_.admitted : 0; }
+  [[nodiscard]] int admitted() const noexcept BDSM_NONBLOCKING { return gate_.open() ? open_.admitted : 0; }
 
   /// The statistics of the last block end_block() closed (default values before the first). The
   /// caller's, between end_block() and the next end_block().
-  [[nodiscard]] const BlockStats& last_block() const noexcept PM_NONBLOCKING { return last_; }
+  [[nodiscard]] const BlockStats& last_block() const noexcept BDSM_NONBLOCKING { return last_; }
 
   /// Blocking, off the audio thread, never during run() (rt::Executor::quiesce): raises the retired
   /// floor to the last generation published, then waits until no worker is inside a job function (the
@@ -1273,7 +1274,7 @@ class BlockPool final : public rt::Executor {
   /// participant fewer, counted: 5.2's P6 note, item (f)).
   [[nodiscard]] int class_failed() const noexcept { return workers() - class_matched(); }
   /// The workers a block may admit now: running, their class matched, the caller's given (real time).
-  [[nodiscard]] int ready_workers() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] int ready_workers() const noexcept BDSM_NONBLOCKING {
     return std::popcount(ready_mask_.load(std::memory_order_relaxed));
   }
   /// The bits of the ready workers (bit w: worker w).
@@ -1282,14 +1283,14 @@ class BlockPool final : public rt::Executor {
   }
   /// Real-time workers run and wait for the caller's class (apply_caller_class): every block runs at
   /// P = 1 for the word meanwhile.
-  [[nodiscard]] bool class_pending() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool class_pending() const noexcept BDSM_NONBLOCKING {
     return pending_.load(std::memory_order_relaxed) && workers_.load(std::memory_order_relaxed) > 0;
   }
   /// The real-time class could not be matched at all (the overview's real-time pool): no worker is ready,
   /// and the front end should ask for P = 1. Set by start(), which has then stopped the workers, or by
   /// apply_caller_class, which leaves them asleep for the owner's stop(); cleared by the next start(), or
   /// by a call that matches a worker.
-  [[nodiscard]] bool class_unmatched() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool class_unmatched() const noexcept BDSM_NONBLOCKING {
     return unmatched_.load(std::memory_order_relaxed);
   }
   /// Worker w's handle (1 <= w <= workers()), for the tests' reads of its class (thread_class.hpp).
@@ -1356,11 +1357,11 @@ class BlockPool final : public rt::Executor {
     return t > 0.0 ? static_cast<std::uint64_t>(t + 0.5) : 0;
   }
   /// The bits of the workers a block of `participants` (1 .. 64) has a share for: 1 .. participants - 1.
-  [[nodiscard]] static constexpr std::uint64_t workers_below(int participants) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static constexpr std::uint64_t workers_below(int participants) noexcept BDSM_NONBLOCKING {
     return (~std::uint64_t{0} >> (64 - participants)) & ~std::uint64_t{1};  // bit 0 is the caller's
   }
   /// The `k` lowest set bits of `mask` (all of them if it has fewer): the lowest-numbered workers.
-  [[nodiscard]] static std::uint64_t lowest_bits(std::uint64_t mask, int k) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static std::uint64_t lowest_bits(std::uint64_t mask, int k) noexcept BDSM_NONBLOCKING {
     std::uint64_t out = 0;
     for (int i = 0; i < k && mask != 0; ++i) {
       out |= mask & (~mask + 1);  // the lowest set bit
@@ -1465,7 +1466,7 @@ class BlockPool final : public rt::Executor {
   /// park begun in an earlier block does not count: that worker sleeps on until the next begin_block's
   /// wake reaches it, and counting it would spend the block's one rejoin wake on it (the overview). On the
   /// caller; relaxed reads, at most one per worker, only while the block's rejoin is still to be made.
-  [[nodiscard]] bool early_in_block() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] bool early_in_block() const noexcept BDSM_NONBLOCKING {
     if (early_parked_.load(std::memory_order_relaxed) == 0) return false;  // no early park at all
     const int running = workers_.load(std::memory_order_relaxed);
     for (int w = 1; w <= running; ++w) {
@@ -1507,13 +1508,14 @@ class BlockPool final : public rt::Executor {
   }
 
   /// One more in a count its owner alone writes (a relaxed load and store: no read-modify-write).
-  static void bump(std::atomic<std::uint64_t>& n) noexcept PM_NONBLOCKING {
+  static void bump(std::atomic<std::uint64_t>& n) noexcept BDSM_NONBLOCKING {
     n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   }
 
   /// A participant's record for block `seq`: the role, then the seq with release (the overview's
   /// statistics), so a reader that acquires the seq reads the role, join stamp and units written before.
-  static void write_record(ParticipantRecord& r, std::uint32_t seq, RecordRole role) noexcept PM_NONBLOCKING {
+  static void write_record(ParticipantRecord& r, std::uint32_t seq,
+                           RecordRole role) noexcept BDSM_NONBLOCKING {
     r.role.store(role, std::memory_order_relaxed);
     r.seq.store(seq, std::memory_order_release);
   }
@@ -1532,24 +1534,24 @@ class BlockPool final : public rt::Executor {
 
   // -- The escapes: the caller's wakes ----------------------------------------------------------------------
 
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// begin_block's wake: the one escape on the real-time path (ADR-0003 5.8; 5.2's protocol note). The
   /// observer's note_wake, then one wake of the block word (wake_word: FUTEX_WAKE on Linux, notify_all
   /// elsewhere), under RealtimeSanitizer's ScopedDisabler (RealtimeOff). It may make a system call.
-  void wake_block(std::uint64_t block_id) noexcept PM_NONBLOCKING {
+  void wake_block(std::uint64_t block_id) noexcept BDSM_NONBLOCKING {
     [[maybe_unused]] const RealtimeOff off{};
     if (observer_now_ != nullptr) observer_now_->note_wake(block_id);
     wake_word(block_word_);
   }
   /// run()'s rejoin wake: a named escape of the pools that are not real time only (5.2's P6 note, item
   /// (j)), never instantiated in a real-time pool. As wake_block.
-  void wake_rejoin(std::uint64_t block_id) noexcept PM_NONBLOCKING {
+  void wake_rejoin(std::uint64_t block_id) noexcept BDSM_NONBLOCKING {
     static_assert(kParking, "a real-time pool's run() never wakes");
     [[maybe_unused]] const RealtimeOff off{};
     if (observer_now_ != nullptr) observer_now_->note_wake(block_id);
     wake_word(block_word_);
   }
-  PM_POOLS_ESCAPE_END
+  BDSM_POOLS_ESCAPE_END
 
   // -- The workers ------------------------------------------------------------------------------------------
   //
@@ -1782,7 +1784,7 @@ class BlockPool final : public rt::Executor {
   /// open, whose cap includes it, until the block ends (its seq moves, or it closes; the rejoin bit does
   /// not end it), the spin cap passes without a job, or stop(). The observer's region around it.
   /// Nonblocking: the counter, or a spin count, for the cap (the overview's clock).
-  Leave in_block(int w, std::uint32_t word, const BlockInfo& info, Cursor& c) noexcept PM_NONBLOCKING {
+  Leave in_block(int w, std::uint32_t word, const BlockInfo& info, Cursor& c) noexcept BDSM_NONBLOCKING {
     WorkerState& me = state_[static_cast<std::size_t>(w)];
     me.phase.store(WorkerPhase::in_block, std::memory_order_relaxed);
     if (c.observer != nullptr) c.observer->region_open(w, info);
@@ -1836,7 +1838,7 @@ class BlockPool final : public rt::Executor {
   /// One published job on worker w: passed over if its cap leaves w out, or if quiesce() retired it
   /// (announce, then read the floor: the overview's handshake); otherwise fn, with w's own WaitClock as
   /// its wait_ctx.
-  void take(int w, const rt::PublishedJob& d) noexcept PM_NONBLOCKING {
+  void take(int w, const rt::PublishedJob& d) noexcept BDSM_NONBLOCKING {
     if (w >= d.participants || d.fn == nullptr) return;  // outside the job's cap
     const auto i = static_cast<std::size_t>(w);
     WorkerState& me = state_[i];
@@ -1939,7 +1941,7 @@ struct RealtimeCheck {
 template <rt::WaitPolicy Wait, PoolHolds Holds = NoHolds>
 using RealtimePool = typename block_pool_detail::RealtimeCheck<Wait, Holds>::type;
 
-/// The pool of the plugin's offline bounces, pmrender and pmcore (ADR-0003 5.7; the P6 plan's steps
+/// The pool of the plugin's offline bounces, bdsmrender and bdsmcore (ADR-0003 5.7; the P6 plan's steps
 /// P6.5 and P6.6): interactive workers (start() refuses the real-time class), ParkWait inside jobs with
 /// UnitCount's per-participant units, a 2 ms spin between a block's jobs before an early park, and
 /// run()'s rejoin wake once per block id. It runs at any participant count, above the cores too.
@@ -1947,4 +1949,4 @@ using OfflinePool = BlockPool<ParkWait<UnitCount>>;
 static_assert(OfflinePool::kParking && !BlockPool<rt::SpinWait>::kParking &&
               !RealtimePool<TimedSpin>::kParking);
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

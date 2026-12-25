@@ -2,7 +2,7 @@
 # OBJECT:    the package of the measurements: each module turns signals or telemetry (the forces and
 #            energies a render records beside its sound) into numbers, a table or a picture.
 # INVARIANT: importing the package loads none of its modules, and only one of them runs the
-#            engine: substep_table.py, which imports pmcore when it renders.
+#            engine: substep_table.py, which imports bdsmcore when it renders.
 # ENFORCED:  structural (this file imports nothing); convention: the other modules take arrays.
 # SEE:       docs/DESIGN.md, "Testing and acceptance criteria"; the tests of the modules, in
 #            tests/python: test_features.py, test_t9.py, test_substep.py, test_render.py.
@@ -16,6 +16,6 @@
                        the table from which the core's substep_count() gives a key its K
     plots.py           a spectrogram as a picture, for listening reviews
 
-Not here: the renders themselves (pmtools.render), and the fitting of a model to recordings
-(pmtools.calibrate, not written yet).
+Not here: the renders themselves (bdsmtools.render), and the fitting of a model to recordings
+(bdsmtools.calibrate, not written yet).
 """

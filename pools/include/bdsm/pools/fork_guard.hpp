@@ -13,17 +13,17 @@
 // ENFORCED:  test: test_pool_platform.cpp's "fork guard: a child of fork() reads the epoch one more,
 //            and its parent's is unchanged" (installed twice: still one per fork; a grandchild reads
 //            two more) and "fork guard: not installed, a fork leaves the epoch as it was"; static: the
-//            static_assert that the epoch's atomic is always lock-free; PM_NONBLOCKING on fork_epoch()
+//            static_assert that the epoch's atomic is always lock-free; BDSM_NONBLOCKING on fork_epoch()
 //            and forked_since(), checked where pools/header_check.cpp calls them from a nonblocking
 //            function (clang 20+); convention: the plugin never installs it (nothing checks that).
-// SEE:       ADR-0003 5.7 (pmcore: "A pthread_atfork child handler marks the pool dead"); the P6
-//            plan's P6.1 (what a dead pool does) and P6.6 (pmcore installs the guard).
+// SEE:       ADR-0003 5.7 (bdsmcore: "A pthread_atfork child handler marks the pool dead"); the P6
+//            plan's P6.1 (what a dead pool does) and P6.6 (bdsmcore installs the guard).
 //
 // What fork() does to a pool. POSIX fork() copies the whole address space but only the calling
 // thread. In the child a pool's memory still describes its workers, but the workers do not exist:
 // a quiesce() would wait for a worker "inside" a job that will never leave, a stop() would join
 // threads that are not there, and a worker's state could be anything it was mid-way through. Python
-// can fork a process that holds pmcore's pools (multiprocessing with the fork start method, no
+// can fork a process that holds bdsmcore's pools (multiprocessing with the fork start method, no
 // longer the default since Python 3.14 but still offered).
 //
 // The epoch. A pool remembers fork_epoch() when it is made. The child handler, registered once with
@@ -44,7 +44,7 @@
 // pool would pile up; and pthread_once makes concurrent first installs safe. An install that fails
 // (pthread_atfork's ENOMEM) stays failed: install_fork_guard() then reports it at every call.
 //
-// Who installs it: pmcore (the plan's step P6.6) and the tests, never the plugin. glibc removes a
+// Who installs it: bdsmcore (the plan's step P6.6) and the tests, never the plugin. glibc removes a
 // shared library's handlers when the library is unloaded; macOS has no way to remove one, so a
 // handler a plug-in bundle registered would outlive the bundle once the host unloaded it, and the
 // host's next fork would call into unmapped code. In the plugin the epoch stays 0, so its pools
@@ -56,18 +56,18 @@
 //
 // One epoch per image. The epoch, the once-control and the handler are inline variables and
 // functions of this header-only target: a shared library that keeps its symbols to itself (as
-// pmcore's extension does) has its own set, and images that share symbols share one. Either way
+// bdsmcore's extension does) has its own set, and images that share symbols share one. Either way
 // the handler increments the epoch its own image's pools read.
 //
-// Not here: what a dead pool does (block_pool.hpp); pmcore's fork-aware locks (the P6 plan's P6.6).
+// Not here: what a dead pool does (block_pool.hpp); bdsmcore's fork-aware locks (the P6 plan's P6.6).
 
 #include <atomic>
 #include <cstdint>
 #include <pthread.h>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // The epoch and its handler
@@ -103,7 +103,7 @@ inline void install_once() noexcept {
 }  // namespace detail
 
 // ===========================================================================================================
-// Installing the guard (off the audio thread; pmcore and the tests, never the plugin)
+// Installing the guard (off the audio thread; bdsmcore and the tests, never the plugin)
 // ===========================================================================================================
 
 /// Registers the child handler, once whatever the number of calls: ok once it is registered (now or
@@ -125,14 +125,14 @@ inline void install_once() noexcept {
 // ===========================================================================================================
 
 /// The fork epoch: what a pool stores when it is made. A relaxed load.
-[[nodiscard]] inline std::uint32_t fork_epoch() noexcept PM_NONBLOCKING {
+[[nodiscard]] inline std::uint32_t fork_epoch() noexcept BDSM_NONBLOCKING {
   return detail::fork_epoch_word.load(std::memory_order_relaxed);
 }
 
 /// True when this process is a child of a fork made since `epoch` was read (fork_epoch()) with the
 /// guard installed: a pool made at `epoch` is then dead. A relaxed load and a compare.
-[[nodiscard]] inline bool forked_since(std::uint32_t epoch) noexcept PM_NONBLOCKING {
+[[nodiscard]] inline bool forked_since(std::uint32_t epoch) noexcept BDSM_NONBLOCKING {
   return fork_epoch() != epoch;
 }
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

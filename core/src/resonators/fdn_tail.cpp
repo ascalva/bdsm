@@ -14,7 +14,7 @@
 //            is configure()'s refusals, without an arena or the fit" (validate against configure on
 //            each refusal and on random parameter sets); test_realtime.cpp's "T5 no allocation in the
 //            high-band FDN and its drive high-pass" (configure() under the allocation hook). That none
-//            of it runs on the audio thread is a convention: no function here is PM_NONBLOCKING, and
+//            of it runs on the audio thread is a convention: no function here is BDSM_NONBLOCKING, and
 //            the per-sample path (fdn_tail.hpp) calls none of them.
 // SEE:       fdn_tail.hpp (the model, the per-sample tick, the overview); ADR-0002 5.5 and 5.7;
 //            la/dense.hpp (the Cholesky solve the fit uses).
@@ -34,7 +34,7 @@
 // validate() is part 1 alone, with no store. The design runs in double, off the audio thread; only
 // what the per-sample tick reads is rounded to T. Its work arrays are on the stack (about 21 KB in
 // fit_lm, about 7 KB in each of configure()'s three LossFit arrays), so nothing allocates.
-#include "pm/resonators/fdn_tail.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -44,9 +44,9 @@
 #include <initializer_list>
 #include <limits>
 
-#include "pm/la/dense.hpp"
+#include "bdsm/la/dense.hpp"
 
-namespace pm {
+namespace bdsm {
 
 namespace {
 
@@ -871,4 +871,4 @@ double FdnTail<T>::target_t60(double f_hz) const noexcept {
 template class FdnTail<float>;
 template class FdnTail<double>;
 
-}  // namespace pm
+}  // namespace bdsm

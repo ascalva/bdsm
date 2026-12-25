@@ -6,21 +6,21 @@
 //            board_standin.hpp, which piano_tables.hpp needs or stands beside, can name a piano too.
 // ENFORCED:  structural: it includes nothing of the project but config.hpp.
 // SEE:       piano_tables.hpp (what a piano's table holds) and piano_tables.cpp (the tables); piano_spec.hpp
-//            (a whole piano of one model); tools/pmtools/render/piano_scene.py (a scene names its piano).
+//            (a whole piano of one model); tools/bdsmtools/render/piano_scene.py (a scene names its piano).
 //
 // A piano is known by its size, not by its maker: the tables say whose measures they are.
 //
 // What a second piano brings: a value of PianoModel; its 88 rows and its first treble note
 // (piano_tables.cpp); a sub-step table of its own (substep_table.hpp has one, measured on the grand of 211
 // cm); a board (default_board_standin lands any piano's strings on the stand-in's plate, and the concert
-// grand is to have its own, ADR-0010); and its name in the bindings (pmcore.cpp) and in the scenes
+// grand is to have its own, ADR-0010); and its name in the bindings (bdsmcore.cpp) and in the scenes
 // (piano_scene.py, MODELS).
 
 #include <cstdint>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// The pianos whose strings and hammers the engine knows. A scene names the one it plays.
 enum class PianoModel : std::uint8_t {
@@ -31,4 +31,4 @@ enum class PianoModel : std::uint8_t {
 /// 41 (F2) for the grand of 211 cm, whose bass bridge carries the wound strings.
 [[nodiscard]] int first_treble_note(PianoModel model = PianoModel::grand_211) noexcept;
 
-}  // namespace pm
+}  // namespace bdsm

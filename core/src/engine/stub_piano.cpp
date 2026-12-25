@@ -12,7 +12,7 @@
 // The recurrence stands twice, in play_keys() and in play_run(), on purpose: the first is the reference that
 // the tests hold the job against, and a change to one alone fails them.
 
-#include "pm/engine/stub_piano.hpp"
+#include "bdsm/engine/stub_piano.hpp"
 
 #include <algorithm>
 #include <array>
@@ -20,9 +20,9 @@
 #include <cstddef>
 #include <numbers>
 
-#include "pm/fp.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm::engine {
+namespace bdsm::engine {
 
 namespace {
 
@@ -59,7 +59,7 @@ Status StubPiano::on_prepare(double sample_rate_hz, int /*max_block*/) noexcept 
   return Status::ok;
 }
 
-void StubPiano::on_reset() noexcept PM_NONBLOCKING {
+void StubPiano::on_reset() noexcept BDSM_NONBLOCKING {
   keys_.fill(Key{});
   sustain_ = false;
   gain_ = gain_target_;
@@ -67,7 +67,7 @@ void StubPiano::on_reset() noexcept PM_NONBLOCKING {
   fresh_ = true;
 }
 
-void StubPiano::on_param(int index, float value) noexcept PM_NONBLOCKING {
+void StubPiano::on_param(int index, float value) noexcept BDSM_NONBLOCKING {
   switch (index) {
     case piano::param::output_gain_db:
       gain_target_ = std::pow(10.0, static_cast<double>(value) / 20.0);
@@ -88,7 +88,7 @@ void StubPiano::on_param(int index, float value) noexcept PM_NONBLOCKING {
 // MIDI
 // ===========================================================================================================
 
-void StubPiano::on_midi(const MidiMessage& m) noexcept PM_NONBLOCKING {
+void StubPiano::on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING {
   const std::uint8_t status = m.bytes[0];
   if (status >= 0xF0U || m.size != 3) return;  // system messages; program change, aftertouch
   const unsigned type = status & 0xF0U;
@@ -120,7 +120,7 @@ void StubPiano::on_midi(const MidiMessage& m) noexcept PM_NONBLOCKING {
   }
 }
 
-void StubPiano::note_on(int note, int velocity) noexcept PM_NONBLOCKING {
+void StubPiano::note_on(int note, int velocity) noexcept BDSM_NONBLOCKING {
   if (note < kLowestKey || note > kHighestKey || !audible_[key_index(note)]) return;
   Key& k = keys_[key_index(note)];
   if (!k.sounding) {
@@ -133,7 +133,7 @@ void StubPiano::note_on(int note, int velocity) noexcept PM_NONBLOCKING {
   k.step = (k.target - k.env) / attack_samples_;
 }
 
-void StubPiano::note_off(int note) noexcept PM_NONBLOCKING {
+void StubPiano::note_off(int note) noexcept BDSM_NONBLOCKING {
   if (note < kLowestKey || note > kHighestKey) return;
   Key& k = keys_[key_index(note)];
   k.held = false;
@@ -145,13 +145,13 @@ void StubPiano::note_off(int note) noexcept PM_NONBLOCKING {
   }
 }
 
-void StubPiano::release(Key& k) const noexcept PM_NONBLOCKING {
+void StubPiano::release(Key& k) const noexcept BDSM_NONBLOCKING {
   k.sustained = false;
   k.target = 0.0;
   k.step = -k.env / release_samples_;
 }
 
-void StubPiano::release_unheld() noexcept PM_NONBLOCKING {
+void StubPiano::release_unheld() noexcept BDSM_NONBLOCKING {
   for (Key& k : keys_) {
     if (k.sounding && !k.held && k.sustained) release(k);
   }
@@ -161,13 +161,13 @@ void StubPiano::release_unheld() noexcept PM_NONBLOCKING {
 // A sub-block: the keys' sum, then the output stage
 // ===========================================================================================================
 
-int StubPiano::sounding_keys() const noexcept PM_NONBLOCKING {
+int StubPiano::sounding_keys() const noexcept BDSM_NONBLOCKING {
   int n = 0;
   for (const Key& k : keys_) n += k.sounding ? 1 : 0;
   return n;
 }
 
-void StubPiano::play_keys(Row& sum, std::size_t len) noexcept PM_NONBLOCKING {
+void StubPiano::play_keys(Row& sum, std::size_t len) noexcept BDSM_NONBLOCKING {
   for (std::size_t k = 0; k < keys_.size(); ++k) {
     Key& key = keys_[k];
     if (!key.sounding) continue;
@@ -199,7 +199,7 @@ void StubPiano::play_keys(Row& sum, std::size_t len) noexcept PM_NONBLOCKING {
 }
 
 void StubPiano::render(const float* in_l, const float* in_r, float* out_l, float* out_r,
-                       int n) noexcept PM_NONBLOCKING {
+                       int n) noexcept BDSM_NONBLOCKING {
   fresh_ = false;
   Row sum{};
   const auto len = static_cast<std::size_t>(n);
@@ -253,12 +253,12 @@ Status StubPiano::build_job() noexcept {
   return plan_.init(job_arena_, spec);
 }
 
-bool StubPiano::run_job(int n) noexcept PM_NONBLOCKING {
+bool StubPiano::run_job(int n) noexcept BDSM_NONBLOCKING {
   job_sum_.fill(0.0);
   return plan_.run(n, block_participants(), sample_time()) == Status::ok;
 }
 
-void StubPiano::play_run(void* ctx, int n, int /*participant*/) noexcept PM_NONBLOCKING {
+void StubPiano::play_run(void* ctx, int n, int /*participant*/) noexcept BDSM_NONBLOCKING {
   KeyRun& run = *static_cast<KeyRun*>(ctx);
   StubPiano& piano = *run.piano;
   const auto len = static_cast<std::size_t>(n);
@@ -296,7 +296,7 @@ void StubPiano::play_run(void* ctx, int n, int /*participant*/) noexcept PM_NONB
   }
 }
 
-void StubPiano::mix_run(void* ctx, int n, int /*participant*/) noexcept PM_NONBLOCKING {
+void StubPiano::mix_run(void* ctx, int n, int /*participant*/) noexcept BDSM_NONBLOCKING {
   const KeyRun& run = *static_cast<const KeyRun*>(ctx);
   Row& sum = run.piano->job_sum_;
   const auto len = static_cast<std::size_t>(n);
@@ -307,11 +307,11 @@ void StubPiano::mix_run(void* ctx, int n, int /*participant*/) noexcept PM_NONBL
   }
 }
 
-int StubPiano::on_block_participants(int cap) noexcept PM_NONBLOCKING {
+int StubPiano::on_block_participants(int cap) noexcept BDSM_NONBLOCKING {
   // The sounding keys' time on one participant, over the most that one should take. None sounding gives 0,
   // which the facade takes as 1.
   const double needed = kKeyCostS * static_cast<double>(sounding_keys()) * sample_rate_hz() / kTargetShare;
   return needed < static_cast<double>(cap) ? static_cast<int>(std::ceil(needed)) : cap;
 }
 
-}  // namespace pm::engine
+}  // namespace bdsm::engine

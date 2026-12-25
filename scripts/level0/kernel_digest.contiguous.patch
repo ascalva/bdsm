@@ -1,19 +1,19 @@
-diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonators/modal_bank.hpp
---- a/core/include/pm/resonators/modal_bank.hpp	2026-12-12 18:19:28
-+++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-12 18:19:28
+diff -ruN a/core/include/bdsm/resonators/modal_bank.hpp b/core/include/bdsm/resonators/modal_bank.hpp
+--- a/core/include/bdsm/resonators/modal_bank.hpp	2026-12-12 18:19:28
++++ b/core/include/bdsm/resonators/modal_bank.hpp	2026-12-12 18:19:28
 @@ -40,6 +40,7 @@
- #include "pm/resonators/mode_design.hpp"
- #include "pm/resonators/mode_kernels.hpp"
- #include "pm/rt/arena.hpp"
-+#include "pm/rt/kernel_digest.hpp"
- #include "pm/simd/simd.hpp"
+ #include "bdsm/resonators/mode_design.hpp"
+ #include "bdsm/resonators/mode_kernels.hpp"
+ #include "bdsm/rt/arena.hpp"
++#include "bdsm/rt/kernel_digest.hpp"
+ #include "bdsm/simd/simd.hpp"
  
- namespace pm {
+ namespace bdsm {
 @@ -687,6 +688,8 @@
                                      dk_.data(), cq_.data(), y0_.data(), wp, e, half_T_, out);
      for (int a = 0; a < P; ++a)
        flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
-+    PM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
++    BDSM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
 +                          flow_free_.data(), P, out, P, nullptr, 0);
    }
  
@@ -22,7 +22,7 @@ diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonato
        kernels::apply_modes<T, P, HasE, false>(n, q_.data(), v_.data(), dv_.data(), y0_.data(), diss_.data(),
                                                wp, e, half_T_, out);
      for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];
-+    PM_KERNEL_DIGEST_FOLD(4, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
++    BDSM_KERNEL_DIGEST_FOLD(4, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
 +                          flow_end_.data(), P, &diss, 1, nullptr, 0);
      return diss;
    }
@@ -31,7 +31,7 @@ diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonato
      if (has_ext) add_efforts_blocked(ext_.data());
      multi_dot(dv_.data(), flow_free_.data());
      for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) flow_free_[a] += flow_now_[a];
-+    PM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
++    BDSM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
 +                          flow_free_.data(), p_, flow_now_.data(), p_, nullptr, 0);
    }
  
@@ -40,30 +40,30 @@ diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonato
      const double diss = update_kernel<Audit>(static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
                                               diss_.data(), half_T_);
      multi_dot(v_.data(), flow_end_.data());
-+    PM_KERNEL_DIGEST_FOLD(6, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
++    BDSM_KERNEL_DIGEST_FOLD(6, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
 +                          flow_end_.data(), p_, &diss, 1, nullptr, 0);
      return diss;
    }
  
-diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/resonators/string_layout.hpp
---- a/core/include/pm/resonators/string_layout.hpp	2026-12-12 18:19:28
-+++ b/core/include/pm/resonators/string_layout.hpp	2026-12-12 18:19:28
+diff -ruN a/core/include/bdsm/resonators/string_layout.hpp b/core/include/bdsm/resonators/string_layout.hpp
+--- a/core/include/bdsm/resonators/string_layout.hpp	2026-12-12 18:19:28
++++ b/core/include/bdsm/resonators/string_layout.hpp	2026-12-12 18:19:28
 @@ -88,6 +88,7 @@
- #include "pm/resonators/modal_bank.hpp"
- #include "pm/resonators/mode_kernels.hpp"
- #include "pm/rt/arena.hpp"
-+#include "pm/rt/kernel_digest.hpp"
+ #include "bdsm/resonators/modal_bank.hpp"
+ #include "bdsm/resonators/mode_kernels.hpp"
+ #include "bdsm/rt/arena.hpp"
++#include "bdsm/rt/kernel_digest.hpp"
  
- namespace pm {
+ namespace bdsm {
  
 @@ -310,6 +311,11 @@
            free_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
          for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
        }
-+      PM_KERNEL_DIGEST_FOLD(1, static_cast<std::size_t>(offset_[g]),
++      BDSM_KERNEL_DIGEST_FOLD(1, static_cast<std::size_t>(offset_[g]),
 +                            static_cast<std::size_t>(offset_[g] + modes_[g]),
 +                            q_.data(), v_.data(), dv_.data(), ff, P, fn, P, nullptr, 0);
-+      PM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(offset_[g] + modes_[g]),
++      BDSM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(offset_[g] + modes_[g]),
 +                             static_cast<std::size_t>(offset_[g + 1]), q_.data(), v_.data());
        CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
        if constexpr (Dash) {
@@ -72,36 +72,36 @@ diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/reson
          }
          fresh_[g] = 1;
        }
-+      PM_KERNEL_DIGEST_FOLD(2, static_cast<std::size_t>(offset_[g]),
++      BDSM_KERNEL_DIGEST_FOLD(2, static_cast<std::size_t>(offset_[g]),
 +                            static_cast<std::size_t>(offset_[g] + modes_[g]),
 +                            q_.data(), v_.data(), dv_.data(), fe, P, next_free_.data() + g * pw, P, ef, P);
-+      PM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(offset_[g] + modes_[g]),
++      BDSM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(offset_[g] + modes_[g]),
 +                             static_cast<std::size_t>(offset_[g + 1]), q_.data(), v_.data());
      }
    }
  
-diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_digest.hpp
---- a/core/include/pm/rt/kernel_digest.hpp	1969-12-31 19:00:00
-+++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 18:19:28
+diff -ruN a/core/include/bdsm/rt/kernel_digest.hpp b/core/include/bdsm/rt/kernel_digest.hpp
+--- a/core/include/bdsm/rt/kernel_digest.hpp	1969-12-31 19:00:00
++++ b/core/include/bdsm/rt/kernel_digest.hpp	2026-12-12 18:19:28
 @@ -0,0 +1,124 @@
 +#pragma once
-+// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with PM_KERNEL_DIGEST defined,
++// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with BDSM_KERNEL_DIGEST defined,
 +// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments: their
 +// modes alone, and whether their padding is inert;
 +// ModalBank's fused passes and its generic ones, a board's;
 +// FNV-1a over their bits, then a finalizer), the process adds the
 +// passes' hashes (mod 2^64, so the digest does not depend on the order of the passes, which Catch2
 +// shuffles across the test cases of one process), and writes "<passes> <sum> <raw sum> <zero sum>"
-+// to the file PM_KERNEL_DIGEST_FILE names when it exits. Two builds whose kernels make the same
++// to the file BDSM_KERNEL_DIGEST_FILE names when it exits. Two builds whose kernels make the same
 +// arithmetic give the same digest for every test. The sum counts a NaN as one value whatever its
 +// sign and payload; the raw sum hashes every bit, a NaN's sign and payload included (no source
 +// form pins them: simd.hpp's "Bits"), so digests.py can tell a difference in NaN bits alone from
 +// any other. Signed zeros count as different in both; the zero sum hashes every zero as +0 and
 +// every NaN as one value, so it tells a difference in zero signs alone from one in value (a
-+// Level-1 step of signed zeros, docs/PROGRESS.md, P5b). Without PM_KERNEL_DIGEST the macro is
++// Level-1 step of signed zeros, docs/PROGRESS.md, P5b). Without BDSM_KERNEL_DIGEST the macro is
 +// empty and this header adds nothing.
 +
-+#if defined(PM_KERNEL_DIGEST)
++#if defined(BDSM_KERNEL_DIGEST)
 +
 +#include <bit>
 +#include <cstddef>
@@ -109,22 +109,22 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +#include <cstdio>
 +#include <cstdlib>
 +
-+#include "pm/config.hpp"
++#include "bdsm/config.hpp"
 +
-+namespace pm::kernel_digest {
++namespace bdsm::kernel_digest {
 +
 +inline std::uint64_t g_sum = 0;
 +inline std::uint64_t g_raw = 0;
 +inline std::uint64_t g_zero = 0;
 +inline std::uint64_t g_passes = 0;
 +
-+inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING { h = (h ^ x) * 0x100000001b3ull; h ^= h >> 32; }
++inline void word(std::uint64_t& h, std::uint64_t x) noexcept BDSM_NONBLOCKING { h = (h ^ x) * 0x100000001b3ull; h ^= h >> 32; }
 +
 +/// Hashes the values into h with every NaN as one value, into raw with every bit, and into zero
 +/// with every NaN as one value and every zero as +0.
 +template <class T>
 +inline void values(std::uint64_t& h, std::uint64_t& raw, std::uint64_t& zero, const T* p,
-+                   std::size_t n) noexcept PM_NONBLOCKING {
++                   std::size_t n) noexcept BDSM_NONBLOCKING {
 +  if (p == nullptr) return;
 +  for (std::size_t i = 0; i < n; ++i) {
 +    const T x = p[i];
@@ -145,7 +145,7 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +}
 +
 +/// splitmix64's finalizer, so that sums of nearby hashes stay apart.
-+inline std::uint64_t finalize(std::uint64_t h) noexcept PM_NONBLOCKING {
++inline std::uint64_t finalize(std::uint64_t h) noexcept BDSM_NONBLOCKING {
 +  h ^= h >> 31;
 +  h *= 0xbf58476d1ce4e5b9ull;
 +  h ^= h >> 27;
@@ -155,7 +155,7 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +template <class T>
 +inline void fold(int site, std::size_t first, std::size_t last, const T* q, const T* v, const T* dv,
 +                 const double* r1, int n1, const double* r2, int n2, const double* r3,
-+                 int n3) noexcept PM_NONBLOCKING {
++                 int n3) noexcept BDSM_NONBLOCKING {
 +  std::uint64_t h = 0xcbf29ce484222325ull;
 +  word(h, static_cast<std::uint64_t>(site));
 +  word(h, static_cast<std::uint64_t>(last - first));
@@ -177,7 +177,7 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +/// so, 0 if not), so that layouts padded to different lengths compare (sites 1 and 2 hash the
 +/// segment's modes alone).
 +template <class Q, class V>
-+inline void inert(std::size_t first, std::size_t last, const Q& q, const V& v) noexcept PM_NONBLOCKING {
++inline void inert(std::size_t first, std::size_t last, const Q& q, const V& v) noexcept BDSM_NONBLOCKING {
 +  double ok = 1.0;
 +  for (std::size_t k = first; k < last; ++k)
 +    if (std::bit_cast<std::uint64_t>(static_cast<double>(q[k])) != 0 ||
@@ -188,7 +188,7 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +}
 +struct Writer {
 +  ~Writer() {
-+    const char* path = std::getenv("PM_KERNEL_DIGEST_FILE");
++    const char* path = std::getenv("BDSM_KERNEL_DIGEST_FILE");
 +    if (path == nullptr) return;
 +    if (std::FILE* f = std::fopen(path, "w")) {
 +      std::fprintf(f, "%llu %016llx %016llx %016llx\n", static_cast<unsigned long long>(g_passes),
@@ -200,11 +200,11 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +};
 +inline Writer g_writer;
 +
-+}  // namespace pm::kernel_digest
++}  // namespace bdsm::kernel_digest
 +
-+#define PM_KERNEL_DIGEST_FOLD(...) ::pm::kernel_digest::fold(__VA_ARGS__)
-+#define PM_KERNEL_DIGEST_INERT(...) ::pm::kernel_digest::inert(__VA_ARGS__)
++#define BDSM_KERNEL_DIGEST_FOLD(...) ::bdsm::kernel_digest::fold(__VA_ARGS__)
++#define BDSM_KERNEL_DIGEST_INERT(...) ::bdsm::kernel_digest::inert(__VA_ARGS__)
 +#else
-+#define PM_KERNEL_DIGEST_FOLD(...) ((void)0)
-+#define PM_KERNEL_DIGEST_INERT(...) ((void)0)
++#define BDSM_KERNEL_DIGEST_FOLD(...) ((void)0)
++#define BDSM_KERNEL_DIGEST_INERT(...) ((void)0)
 +#endif

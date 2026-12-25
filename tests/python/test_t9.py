@@ -1,4 +1,4 @@
-"""T9 helpers (pmtools.analysis.t9) on synthetic telemetry with known answers, passing and
+"""T9 helpers (bdsmtools.analysis.t9) on synthetic telemetry with known answers, passing and
 failing: the held half (C3 within 40 dB of C4 at 200 ms) and the damped half of ADR-0002
 question 4 (C3, and its partial 2, at least 20 dB below the held run's)."""
 
@@ -9,7 +9,7 @@ import math
 import numpy as np
 import pytest
 
-from pmtools.analysis import t9
+from bdsmtools.analysis import t9
 
 FS = 48000.0
 N = 24000  # 0.5 s

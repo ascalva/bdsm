@@ -1,5 +1,5 @@
-// -- Bench / pm_pools_claims: who takes which unit of a job, and what the choice costs ---------------------
-// OBJECT:    pm_pools_claims, the program behind ADR-0003 5.4's open number on macOS (the P6 plan's P6.7),
+// -- Bench / bdsm_pools_claims: who takes which unit of a job, and what the choice costs -------------------
+// OBJECT:    bdsm_pools_claims, the program behind ADR-0003 5.4's open number on macOS (the P6 plan's P6.7),
 //            report-only: a block of the typical piano scene on a live host's thread (live_host.hpp), the
 //            units of its jobs given out in three ways (Form), at 2 to 8 participants, and at 1 for the
 //            scale; with the board whole and with the board split.
@@ -8,11 +8,11 @@
 //            was refused or differed is named and is in no number; every configuration of a round runs once,
 //            the three ways in another order from round to round and from count to count; what is measured is
 //            in the CSV file as soon as its configuration is done.
-// ENFORCED:  test: ctest's pm_pools_claims_smoke ("--smoke": a moment of each way); the program's own
+// ENFORCED:  test: ctest's bdsm_pools_claims_smoke ("--smoke": a moment of each way); the program's own
 //            comparison of the samples, in every run; review: the numbers.
 // SEE:       ADR-0003 5.4 (the rule, and the number it lacks), 3.7 (the prototype's) and 7.5; rt/job.hpp
 //            (claims, preference maps); junctions/job_plan.hpp (the units, and LPT); gang_phase.inc (the
-//            gang's own lines); tests/cpp/t21/builders.hpp (the scene); pm_pools_live.cpp (the pool itself,
+//            gang's own lines); tests/cpp/t21/builders.hpp (the scene); bdsm_pools_live.cpp (the pool itself,
 //            measured); scripts/measure_pools.sh (its run in a measurement night); docs/PROGRESS.md (the
 //            numbers).
 //
@@ -75,9 +75,9 @@
 #include <type_traits>
 #include <vector>
 
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/job_plan.hpp"
-#include "pm/rt/denormal.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/job_plan.hpp"
+#include "bdsm/rt/denormal.hpp"
 
 #include "live_host.hpp"
 #include "report.hpp"
@@ -85,18 +85,18 @@
 
 namespace {
 
-using pm::Status;
-using pm::t21::BoardSplit;
-using pmbench::Ask;
-using pmbench::Block;
-using pmbench::blocks_in;
-using pmbench::LiveHost;
-using pmbench::Moments;
-using pmbench::Report;
-using pmbench::Samples;
-using pmbench::Setup;
-using pmbench::Where;
-using Real = pm::sample_t;
+using bdsm::Status;
+using bdsm::t21::BoardSplit;
+using bdsmbench::Ask;
+using bdsmbench::Block;
+using bdsmbench::blocks_in;
+using bdsmbench::LiveHost;
+using bdsmbench::Moments;
+using bdsmbench::Report;
+using bdsmbench::Samples;
+using bdsmbench::Setup;
+using bdsmbench::Where;
+using Real = bdsm::sample_t;
 
 // ===========================================================================================================
 // The three ways
@@ -110,46 +110,47 @@ constexpr const char* name_of(Form f) {
 }
 
 /// `gang`: TimedSpin, and a yes to the lines of gang_phase.inc. As every policy, one per participant and job.
-class Gang : public pm::pools::TimedSpin {
+class Gang : public bdsm::pools::TimedSpin {
  public:
-  using pm::pools::TimedSpin::TimedSpin;
+  using bdsm::pools::TimedSpin::TimedSpin;
   /// Whether phase `r` is one that this participant has not been through yet.
-  bool first_look(pm::rt::Ticket r) noexcept PM_NONBLOCKING {
+  bool first_look(bdsm::rt::Ticket r) noexcept BDSM_NONBLOCKING {
     const bool first = r != round_;
     round_ = r;
     return first;
   }
 
  private:
-  pm::rt::Ticket round_ = 0;  ///< the last phase it looked at
+  bdsm::rt::Ticket round_ = 0;  ///< the last phase it looked at
 };
 
 /// Whose share each unit is in, by table, as the running scene's plan has them (ClusterPlan::lpt). Written
 /// between runs, read by every participant of one. One scene runs at a time.
 struct Shares {
   static constexpr std::size_t kMost = 256;  ///< units of a table, at most
-  std::array<std::array<std::uint8_t, kMost>, pm::kJobTables> of{};
+  std::array<std::array<std::uint8_t, kMost>, bdsm::kJobTables> of{};
   std::uint32_t participants = 1;  ///< among so many
 };
 Shares shares;
 
 /// `dynamic`: TimedSpin, with an opinion on claims.
-class Dealt : public pm::pools::TimedSpin {
+class Dealt : public bdsm::pools::TimedSpin {
  public:
-  using pm::pools::TimedSpin::TimedSpin;
+  using bdsm::pools::TimedSpin::TimedSpin;
 
   /// Whether to try the unit that the job code offers: one of the share that this phase has dealt to the
   /// participant, or any that it has passed over once before. A look at a phase offers every unit that nobody
   /// has claimed, and those of the participant's preferred share twice.
-  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
-    using pm::rt::ClaimAdvice;
-    if (at.what != pm::rt::Switch::claim_unit || at.unit < 0) return ClaimAdvice::claim;
+  [[nodiscard]] bdsm::rt::ClaimAdvice before_claim(const bdsm::rt::SwitchPoint& at) noexcept
+      BDSM_NONBLOCKING {
+    using bdsm::rt::ClaimAdvice;
+    if (at.what != bdsm::rt::Switch::claim_unit || at.unit < 0) return ClaimAdvice::claim;
     if (at.ticket != phase_) {
       phase_ = at.ticket;
       shift_ = static_cast<std::uint32_t>(mixed(at.ticket) % shares.participants);
     }
-    const auto table =
-        static_cast<std::size_t>(pm::job_table(static_cast<pm::JobPhase>(pm::rt::ticket_kind(at.ticket))));
+    const auto table = static_cast<std::size_t>(
+        bdsm::job_table(static_cast<bdsm::JobPhase>(bdsm::rt::ticket_kind(at.ticket))));
     const auto unit = static_cast<std::size_t>(at.unit);
     const auto me = static_cast<std::uint32_t>(at.participant);
     const std::uint32_t preferred = shares.of[table][unit];
@@ -159,15 +160,15 @@ class Dealt : public pm::pools::TimedSpin {
 
  private:
   /// `ticket`'s bits, mixed (splitmix64's last step): successive tickets differ by a constant.
-  static std::uint64_t mixed(std::uint64_t ticket) noexcept PM_NONBLOCKING {
+  static std::uint64_t mixed(std::uint64_t ticket) noexcept BDSM_NONBLOCKING {
     ticket = (ticket ^ (ticket >> 30)) * 0xBF58476D1CE4E5B9U;
     ticket = (ticket ^ (ticket >> 27)) * 0x94D049BB133111EBU;
     return ticket ^ (ticket >> 31);
   }
   /// This unit has been offered `times` times in this phase already, as often as one look offers it. Counts
   /// this one.
-  bool offered_before(std::size_t unit, std::uint32_t times) noexcept PM_NONBLOCKING {
-    const std::uint32_t phase = pm::rt::ticket_instance(phase_) << 2;
+  bool offered_before(std::size_t unit, std::uint32_t times) noexcept BDSM_NONBLOCKING {
+    const std::uint32_t phase = bdsm::rt::ticket_instance(phase_) << 2;
     std::uint32_t& s = offers_[unit];
     if ((s & ~3U) != phase) s = phase;
     if ((s & 3U) >= times) return true;
@@ -175,14 +176,14 @@ class Dealt : public pm::pools::TimedSpin {
     return false;
   }
 
-  pm::rt::Ticket phase_ = 0;                           ///< the phase being looked at
+  bdsm::rt::Ticket phase_ = 0;                         ///< the phase being looked at
   std::uint32_t shift_ = 0;                            ///< share s is dealt to participant (s + shift) % P
   std::array<std::uint32_t, Shares::kMost> offers_{};  ///< phase << 2 | offers in it, by unit
 };
 
 /// The policy of a form: `affinity` is the plug-in's own, untouched.
 template <Form form>
-using WaitOf = std::conditional_t<form == Form::affinity, pm::pools::TimedSpin,
+using WaitOf = std::conditional_t<form == Form::affinity, bdsm::pools::TimedSpin,
                                   std::conditional_t<form == Form::gang, Gang, Dealt>>;
 
 // ===========================================================================================================
@@ -197,8 +198,8 @@ class Typical {
   Status prepare(Pool& pool, const Setup& /*setup*/, double per_us, const BoardSplit& split) {
     const int p = pool.max_participants();
     per_us_ = per_us;
-    scene_ = std::make_unique<pm::t21::DampedStrings<Real>>(pm::t21::piano_strings(true), 32, true, 0.0,
-                                                            pm::t21::StringOrder::by_row, p, split);
+    scene_ = std::make_unique<bdsm::t21::DampedStrings<Real>>(bdsm::t21::piano_strings(true), 32, true, 0.0,
+                                                              bdsm::t21::StringOrder::by_row, p, split);
     if (!scene_->ok || !scene_->cluster.prepared() || !note_shares(p)) return Status::not_ready;
     return scene_->cluster.template bind_executor<typename Pool::Wait>(pool);
   }
@@ -207,27 +208,27 @@ class Typical {
   /// fast the caller's core runs.
   template <class Pool>
   bool block(Pool& pool, std::uint64_t id, int n, const Ask& ask, Moments& at) noexcept {
-    const pm::DenormalGuard guard;
-    const std::uint64_t entry = pmbench::clock_now();
+    const bdsm::DenormalGuard guard;
+    const std::uint64_t entry = bdsmbench::clock_now();
     if (!begin(pool, id, ask.participants)) return false;
     bool ok = true;
-    at.begun = pmbench::clock_now();
-    for (int done = 0; ok && done < n; done += pm::kControlPeriod) {
-      ok = scene_->cluster.template run_job<false>(std::min(n - done, pm::kControlPeriod),
+    at.begun = bdsmbench::clock_now();
+    for (int done = 0; ok && done < n; done += bdsm::kControlPeriod) {
+      ok = scene_->cluster.template run_job<false>(std::min(n - done, bdsm::kControlPeriod),
                                                    ask.participants) == Status::ok;
     }
-    at.job_end.store(pmbench::clock_now(), std::memory_order_relaxed);
+    at.job_end.store(bdsmbench::clock_now(), std::memory_order_relaxed);
     pool.end_block();
-    const std::uint64_t end = pmbench::clock_now();
+    const std::uint64_t end = bdsmbench::clock_now();
     ticks_ = end - entry;
-    x_ = pmbench::work(x_, static_cast<int>(kProbeUs * per_us_));
-    at.own = std::max<std::uint64_t>(1, pmbench::clock_now() - end);
+    x_ = bdsmbench::work(x_, static_cast<int>(kProbeUs * per_us_));
+    at.own = std::max<std::uint64_t>(1, bdsmbench::clock_now() - end);
     at.own_us = kProbeUs;
     return ok;
   }
   /// The last block's length, without the known work [us]; and the blocks of a gang given up so far. Both on
   /// the host's thread, or after a run.
-  [[nodiscard]] double block_us() const { return pmbench::us(ticks_); }
+  [[nodiscard]] double block_us() const { return bdsmbench::us(ticks_); }
   [[nodiscard]] std::uint64_t given_up() const noexcept { return given_up_; }
   /// The board's velocities, which every string has had a part in: equal bits mean equal samples.
   [[nodiscard]] std::vector<Real> state() const {
@@ -262,11 +263,11 @@ class Typical {
   /// Every worker below `participants` has joined the open block, within kWaitS.
   template <class Pool>
   bool all_in(const Pool& pool, int participants) noexcept {
-    const std::uint64_t from = pmbench::clock_now();
+    const std::uint64_t from = bdsmbench::clock_now();
     for (int w = 1; w < participants; ++w) {
       while (pool.worker_counts(w).joins == joins_[static_cast<std::size_t>(w)]) {
-        if (pmbench::clock_now() - from > wait_) return false;
-        pm::rt::cpu_relax();
+        if (bdsmbench::clock_now() - from > wait_) return false;
+        bdsm::rt::cpu_relax();
       }
     }
     return true;
@@ -275,10 +276,10 @@ class Typical {
   /// The plan's shares among p participants, for Dealt: a copy of the plan works them out as prepare() did.
   /// False if a table has more units than there is room for.
   bool note_shares(int p) {
-    pm::ClusterPlan plan = scene_->cluster.job_plan();
+    bdsm::ClusterPlan plan = scene_->cluster.job_plan();
     shares.participants = static_cast<std::uint32_t>(p);
-    for (int t = 0; t < pm::kJobTables; ++t) {
-      const auto table = static_cast<pm::JobTable>(t);
+    for (int t = 0; t < bdsm::kJobTables; ++t) {
+      const auto table = static_cast<bdsm::JobTable>(t);
       if (plan.table_units(table) > static_cast<int>(Shares::kMost)) return false;
       plan.lpt(table, p);
       const auto starts = plan.starts(p);
@@ -290,13 +291,13 @@ class Typical {
     return true;
   }
 
-  double per_us_ = 1.0;                                  ///< multiply-adds per us at full speed
-  double x_ = 0.5;                                       ///< the known work's value
-  std::uint64_t ticks_ = 0;                              ///< block_us(), in ticks
-  const std::uint64_t wait_ = pmbench::ticks(kWaitS);    ///< kWaitS, likewise
-  std::uint64_t given_up_ = 0;                           ///< given_up()
-  std::array<std::uint64_t, 16> joins_{};                ///< a gang's: each worker's blocks before this one
-  std::unique_ptr<pm::t21::DampedStrings<Real>> scene_;  ///< the strings, the board and their cluster
+  double per_us_ = 1.0;                                    ///< multiply-adds per us at full speed
+  double x_ = 0.5;                                         ///< the known work's value
+  std::uint64_t ticks_ = 0;                                ///< block_us(), in ticks
+  const std::uint64_t wait_ = bdsmbench::ticks(kWaitS);    ///< kWaitS, likewise
+  std::uint64_t given_up_ = 0;                             ///< given_up()
+  std::array<std::uint64_t, 16> joins_{};                  ///< a gang's: each worker's blocks before this one
+  std::unique_ptr<bdsm::t21::DampedStrings<Real>> scene_;  ///< the strings, the board and their cluster
 };
 
 // ===========================================================================================================
@@ -337,7 +338,7 @@ template <Form form>
 bool measure(const Config& c, const Options& o, double per_us, Report& report, std::vector<Real>& alone) {
   const std::string name = c.name();
   const auto refuse = [&name](const char* why) {
-    std::fprintf(stderr, "pm_pools_claims: %s: %s\n", name.c_str(), why);
+    std::fprintf(stderr, "bdsm_pools_claims: %s: %s\n", name.c_str(), why);
     return false;
   };
   report.begin();
@@ -363,8 +364,8 @@ bool measure(const Config& c, const Options& o, double per_us, Report& report, s
 
   sample.sort();
   speed.sort();
-  const pmbench::Span& used = host.span();
-  const pmbench::Placement::Counts at = host.placement().counts();
+  const bdsmbench::Span& used = host.span();
+  const bdsmbench::Placement::Counts at = host.placement().counts();
   const auto percent = [](std::uint64_t part, double of) {
     return of == 0.0 ? 0.0 : 100.0 * static_cast<double>(part) / of;
   };
@@ -372,7 +373,7 @@ bool measure(const Config& c, const Options& o, double per_us, Report& report, s
   report.add(name, "a sample, least [us]", sample.at(0.0));
   report.add(name, "a sample, p99 of the blocks [us]", sample.at(0.99));
   report.add(name, "a sample, largest of the blocks [us]", sample.at(1.0));
-  report.add(name, "a block, median [% of its period]", 100.0 * sample.at(0.5) * 1e-6 * pmbench::kRateHz);
+  report.add(name, "a block, median [% of its period]", 100.0 * sample.at(0.5) * 1e-6 * bdsmbench::kRateHz);
   report.add(name, "the caller's core, median [% of full speed]", speed.at(0.5));
   report.add(name, "processor time [cores]", (used.host_cpu_s + used.workers_cpu_s) / used.seconds);
   if (p > 1) {
@@ -400,7 +401,7 @@ int run(const Options& o, double per_us) {
         continue;  // nothing to hold the others against
       }
       for (const int p : o.participants) {
-        if (!pmbench::fits(p - 1)) continue;
+        if (!bdsmbench::fits(p - 1)) continue;
         for (int k = 0; k < 3; ++k) {
           // From count to count the other way round, so that no way always follows the same one.
           const auto form = static_cast<Form>((r + (p % 2 == 0 ? k : 2 * k)) % 3);
@@ -412,7 +413,7 @@ int run(const Options& o, double per_us) {
         }
       }
     }
-    std::printf("round %d of %d done, load %.2f\n", r + 1, o.rounds, pmbench::load_now());
+    std::printf("round %d of %d done, load %.2f\n", r + 1, o.rounds, bdsmbench::load_now());
     std::fflush(stdout);
   }
   report.print();
@@ -431,9 +432,9 @@ bool parse(int argc, char** argv, Options& o) {
     } else if (key == "--samples") {
       o.samples = std::atoi(value);
     } else if (key == "--participants") {
-      o.participants = pmbench::numbers(value);
+      o.participants = bdsmbench::numbers(value);
     } else if (key == "--split") {
-      o.split = pmbench::numbers(value);
+      o.split = bdsmbench::numbers(value);
     } else if (key == "--csv") {
       o.csv = value;
     } else {
@@ -444,7 +445,7 @@ bool parse(int argc, char** argv, Options& o) {
     return !v.empty() && std::all_of(v.begin(), v.end(), [=](int x) { return x >= least && x <= most; });
   };
   return argc % 2 == 1 && o.rounds >= 1 && o.rounds <= 1000 && o.seconds > 0.0 && o.seconds <= 86400.0 &&
-         o.samples >= pm::kControlPeriod && o.samples <= 8192 && o.samples % pm::kControlPeriod == 0 &&
+         o.samples >= bdsm::kControlPeriod && o.samples <= 8192 && o.samples % bdsm::kControlPeriod == 0 &&
          within(o.participants, 2, 8) && within(o.split, 1, 8);
 }
 
@@ -457,16 +458,17 @@ int main(int argc, char** argv) {
     o.seconds = 0.2;
     o.participants = {2};
   } else if (!parse(argc, argv, o)) {
-    std::fprintf(stderr,
-                 "usage: pm_pools_claims [--rounds N] [--seconds S] [--samples N] [--participants P,P,...]\n"
-                 "                       [--split N,N,...] [--csv FILE]\n"
-                 "       pm_pools_claims --smoke\n");
+    std::fprintf(
+        stderr,
+        "usage: bdsm_pools_claims [--rounds N] [--seconds S] [--samples N] [--participants P,P,...]\n"
+        "                       [--split N,N,...] [--csv FILE]\n"
+        "       bdsm_pools_claims --smoke\n");
     return 1;
   }
-  const double per_us = pmbench::Load::calibrate();
+  const double per_us = bdsmbench::Load::calibrate();
   std::printf(
-      "pm_pools_claims: report-only; the typical scene, %d samples a block, efficiency cores 0-%d,\n"
+      "bdsm_pools_claims: report-only; the typical scene, %d samples a block, efficiency cores 0-%d,\n"
       "%.0f multiply-adds per us at full speed\n",
-      o.samples, pmbench::efficiency_cores() - 1, per_us);
+      o.samples, bdsmbench::efficiency_cores() - 1, per_us);
   return run(o, per_us);
 }

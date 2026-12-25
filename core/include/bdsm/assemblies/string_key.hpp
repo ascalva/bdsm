@@ -35,21 +35,21 @@
 #include <limits>
 #include <span>
 
-#include "pm/assemblies/assembly_process.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/dampers.hpp"
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/contact.hpp"
-#include "pm/junctions/multi_cluster_job.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/assemblies/assembly_process.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/dampers.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/contact.hpp"
+#include "bdsm/junctions/multi_cluster_job.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm {
+namespace bdsm {
 
 struct HammerSpec {
   /// Fastest hammer [m/s] a key takes: StringKey::invalid_field refuses a v_min_mps or
@@ -82,7 +82,7 @@ struct HammerSpec {
   /// put the formula's v(127) above v_max (100.00000000000001 for v_min 0.3, v_max 100), and
   /// strike() refused the loudest note of a valid spec. Outside [0, 127] the curve
   /// extrapolates. Real-time safe and called from strike_velocity on the audio thread, but
-  /// not marked PM_NONBLOCKING: the attribute is part of a clang function type, and pybind11
+  /// not marked BDSM_NONBLOCKING: the attribute is part of a clang function type, and pybind11
   /// cannot bind such a member pointer.
   [[nodiscard]] double speed_for_velocity(double midi_velocity) const noexcept {
     if (midi_velocity == 0.0) return v_min_mps;
@@ -397,7 +397,7 @@ class StringKey {
   /// Strings still ringing at other heights keep their offsets (from rest, all d_i are
   /// equal and each ends at -gap). Audio thread (note-on). Returns false and changes
   /// nothing when the key is not ready() or speed_mps is not in (0, HammerSpec::kMaxSpeedMps].
-  bool strike(double speed_mps) noexcept PM_NONBLOCKING {
+  bool strike(double speed_mps) noexcept BDSM_NONBLOCKING {
     if (!ready_ || !positive_at_most(speed_mps, HammerSpec::kMaxSpeedMps)) return false;
     const double gap = 2.0 * speed_mps / spec_.fs;
     double dmax = -std::numeric_limits<double>::infinity();
@@ -415,7 +415,7 @@ class StringKey {
   /// valid spec maps every velocity in [0, 127] to a speed between v_min and v_max, which
   /// strike() takes; outside that range the curve extrapolates, and a speed past
   /// kMaxSpeedMps strikes nothing.
-  bool strike_velocity(double midi_velocity) noexcept PM_NONBLOCKING {
+  bool strike_velocity(double midi_velocity) noexcept BDSM_NONBLOCKING {
     return strike(spec_.hammer.speed_for_velocity(midi_velocity));
   }
 
@@ -437,7 +437,7 @@ class StringKey {
   /// job refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out, int n, const KeyTelemetry* tel = nullptr,
-               Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+               Observer* obs = nullptr) noexcept BDSM_NONBLOCKING {
     if (!ready_) {
       if (out != nullptr)
         for (int k = 0; k < n; ++k) out[k] = 0.0f;
@@ -485,7 +485,7 @@ class StringKey {
   /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
   /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
   /// process() calls; real-time safe. It changes no bit, only how many share the work.
-  Status set_job_participants(int participants) noexcept PM_NONBLOCKING {
+  Status set_job_participants(int participants) noexcept BDSM_NONBLOCKING {
     return set_assembly_participants(jobs_, executor_bound(), participants);
   }
   /// Each job's participant cap (set_job_participants).
@@ -524,7 +524,7 @@ class StringKey {
   /// safe.
   template <class Observer = NoSampleObserver>
   void open_job(float* out, const KeyTelemetry* tel = nullptr,
-                Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+                Observer* obs = nullptr) noexcept BDSM_NONBLOCKING {
     hooks_.out = out;
     hooks_.tel = tel;
     hooks_.obs = SampleObserverRef::of(obs);
@@ -613,7 +613,7 @@ class StringKey {
 
   static bool finite_positive(double x) noexcept { return std::isfinite(x) && x > 0.0; }
   /// x in (0, hi]: false for NaN and infinity as well.
-  static bool positive_at_most(double x, double hi) noexcept PM_NONBLOCKING { return x > 0.0 && x <= hi; }
+  static bool positive_at_most(double x, double hi) noexcept BDSM_NONBLOCKING { return x > 0.0 && x <= hi; }
   static bool inside_unit(double x) noexcept { return x > 0.0 && x < 1.0; }
   // spec_.unison <= kMaxUnison always holds; the explicit bound lets compilers prove the
   // array accesses in range (gcc -Warray-bounds).
@@ -665,7 +665,7 @@ class StringKey {
   /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
   /// energy() (its banks, strings, group and contacts) with Audit, 0 without (not read).
   template <bool Audit>
-  [[nodiscard]] double sample_energy() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double sample_energy() const noexcept BDSM_NONBLOCKING {
     if constexpr (Audit) {
       return cluster_.energy();
     } else {
@@ -675,7 +675,7 @@ class StringKey {
 
   /// The catch after the step (catch_hammer): the kinetic energy of the hammer if it is caught this
   /// sample [J], else 0, which the balance books as dissipated.
-  [[nodiscard]] double catch_hammers() noexcept PM_NONBLOCKING {
+  [[nodiscard]] double catch_hammers() noexcept BDSM_NONBLOCKING {
     double caught = 0.0;
     catch_hammer(caught);
     return caught;
@@ -686,7 +686,7 @@ class StringKey {
   /// dissipated + caught, this and the last sample's gross work, 1e-30), into max_balance_error_; the
   /// gross work carried to the next sample (prev_gross_). e0 is sample_energy<true>(), caught
   /// catch_hammers()'s. Returns the relative error (the telemetry's balance_error).
-  double balance(double e0, double caught) noexcept PM_NONBLOCKING {
+  double balance(double e0, double caught) noexcept BDSM_NONBLOCKING {
     const double e1 = cluster_.energy();
     const ClusterAudit& au = cluster_.last_audit();
     const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + au.parametric_work);
@@ -706,7 +706,7 @@ class StringKey {
   /// obs->end_sample(k, Audit, {output}).
   template <bool Audit, class Observer>
   void end_sample(float* out, int k, const KeyTelemetry* tel, [[maybe_unused]] double e0,
-                  [[maybe_unused]] double caught, Observer* obs) noexcept PM_NONBLOCKING {
+                  [[maybe_unused]] double caught, Observer* obs) noexcept BDSM_NONBLOCKING {
     const double vb = board_.flow_end(0);
     const bool observed = observing(obs);
     double y = 0.0;
@@ -738,19 +738,19 @@ class StringKey {
 
     /// Before the sample (before its host update and clock): the audit's energy, the observer's begin.
     template <bool Audit>
-    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+    void at_sample_begin(int sample) noexcept BDSM_NONBLOCKING {
       e0 = key->template sample_energy<Audit>();
       observe_begin(&obs, base + sample, Audit);
     }
     /// After the sample's commit and tick: the catch.
     template <bool Audit>
-    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+    void after_tail(int /*sample*/) noexcept BDSM_NONBLOCKING {
       caught = key->catch_hammers();
     }
     /// Then the observer's stepped, the output, the balance, the telemetry and the observer's end
     /// (end_sample).
     template <bool Audit>
-    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+    void at_sample_end(int sample) noexcept BDSM_NONBLOCKING {
       obs.stepped(base + sample, Audit);
       key->template end_sample<Audit>(out, base + sample, tel, e0, caught, &obs);
     }
@@ -758,7 +758,7 @@ class StringKey {
 
   // The backcheck: once every contact is open by more than catch_distance and the
   // hammer moves away, it is caught (its kinetic energy is reported as dissipated).
-  void catch_hammer(double& dissipated) noexcept PM_NONBLOCKING {
+  void catch_hammer(double& dissipated) noexcept BDSM_NONBLOCKING {
     if (caught_) return;
     const double v = hammer_.velocity(0);
     if (v >= 0.0) return;
@@ -769,7 +769,7 @@ class StringKey {
     caught_ = true;
   }
 
-  void write_telemetry(const KeyTelemetry& t, int k, double vb) const noexcept PM_NONBLOCKING {
+  void write_telemetry(const KeyTelemetry& t, int k, double vb) const noexcept BDSM_NONBLOCKING {
     double force = 0.0;
     double comp = -1e9;
     double iters = 0.0;
@@ -820,4 +820,4 @@ class StringKey {
   AssemblyJobs jobs_;     ///< each job's cap and the last refusal (bind_executor, set_job_participants)
 };
 
-}  // namespace pm
+}  // namespace bdsm

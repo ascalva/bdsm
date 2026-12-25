@@ -46,11 +46,11 @@ New symbols are defined where they first appear. "Qn" is question n of section 1
 ### 1.1 What M3 must deliver
 
 DESIGN.md L590: "M3 Piano v0 | 88 keys with unisons, dampers and pedals, 16-segment bridge,
-analytic orthotropic board stand-in, case noise, MIDI, PM Piano plugin (VST3, AU,
+analytic orthotropic board stand-in, case noise, MIDI, BDSM Piano plugin (VST3, AU,
 Standalone, generic editor) | T9, T18 and the piano part of T19 pass; tested in Live". Then
 the work stops for review.
 
-- The key table (`core/src/piano_tables.cpp:54`) gives 234 strings: A0-E1 single (8 keys),
+- The key table (`core/src/assemblies/piano_tables.cpp:54`) gives 234 strings: A0-E1 single (8 keys),
   F1-F#2 pairs (14), G2-C8 triples (66). Each string has two polarizations, so the cluster
   holds 468 Craig-Bampton strings, 18 300 string modes (`spec-gaps/s1_mode_counts.py`),
   88 hammers, 234 contacts and 556 hammer-side ports.
@@ -86,7 +86,7 @@ the work stops for review.
   - Amended 2026-12-23 (your decision: the strings of two real grands, a Steinway B first, then a
     concert grand with a soundboard of its own, ADR-0010): the strings are a Steinway B's, key by key.
     Their numbers, lengths, wires and copper are the maker's (M. Matthias, Steinway Service Manual,
-    1990, as plotted in an open paper that `core/src/piano_tables.cpp` names). A0-E1 are single (8
+    1990, as plotted in an open paper that `core/src/assemblies/piano_tables.cpp` names). A0-E1 are single (8
     keys), F1-E2 pairs (12) and F2-C8 triples (68): 236 strings, 472 in the cluster, 19 800 string
     modes at the limit of 96 for each, 236 contacts and 560 hammer-side ports. The treble bridge
     begins at F2, not G2, and the dampers' long felts (section 10, question 3) end with the wound
@@ -116,7 +116,7 @@ the work stops for review.
 | 4 | Horizontal polarization (PROGRESS 11, ADR-0001 9.5) | A separate horizontal bridge degree of freedom per segment (16 to 32 rows), because "it will render a more accurate picture of reality" | §4 |
 | 5 | Board above the modal range (ADR-0001 9.6) | A passive per-segment resistance at the infinite-plate impedance $8\sqrt{D\rho h}$ (about 400 kg/s for 9 mm spruce) whose absorbed power drives the high-band FDN; "keep it flexible for future tweaks" | §5; Q6 (a), (b) and (e) depart from its letter |
 | 6 | Top octave at 48 kHz (PROGRESS 12) | "Go with the most accurate picture of reality": keys whose hammer contact is under-resolved at the host rate run internally at a higher rate. It changes ADR-0001 §1's port contract, so this ADR designs it and you approve it before it is built | §6, Q12 |
-| 7 | Benchmark gate (PROGRESS 18) | The baseline comes from the M2 Pro and `scripts/ci_local.sh` enforces it (`PM_BENCH_STRICT`); GitHub Actions only reports until a stable runner exists | §7 |
+| 7 | Benchmark gate (PROGRESS 18) | The baseline comes from the M2 Pro and `scripts/ci_local.sh` enforces it (`BDSM_BENCH_STRICT`); GitHub Actions only reports until a stable runner exists | §7 |
 
 ADR-0001 §10 also accepted the contact solver of 5.4 with questions 18-21 and 23 (checked
 fallback, 16 joint evaluations, the round-4 joint-Newton rules, counting a lone contact by
@@ -198,7 +198,7 @@ at 26835f5):
 
 1. Sleeping strings leave the per-sample runs, and a $\beta$ effort never wakes a string
    (3.4). Today the branch's anticipated mask puts the $\beta$ effort into `has_e`
-   (`core/include/pm/resonators/string_layout.hpp:309` at 26835f5), so on a moving bridge
+   (`core/include/bdsm/resonators/string_layout.hpp:309` at 26835f5), so on a moving bridge
    it would wake every string at every step.
 2. A wake writes the rest state of 3.3, not $q = v = 0$.
 3. Host banks with at least 32 ports (35 if the rim is coupled, Q7) and room to grow, with
@@ -947,7 +947,7 @@ $k_c = 2\pi f_NR$, whose warping at 1.5 kHz is 0.3% at 48 kHz). The lower edge i
 
 The target poles are the bilinear images $z_i = (1 + s_iT/2)/(1 - s_iT/2)$ of the roots of
 $m_cs^2 + Rs + k_c$, fed into ADR-0001 2.2's formulas (`from_eps_sums`,
-`core/src/mode_design.cpp:12-27`). This realizes $2\Sigma m_c = R$ and $m_c\Omega^2 = k_c$ to
+`core/src/resonators/mode_design.cpp:12-27`). This realizes $2\Sigma m_c = R$ and $m_c\Omega^2 = k_c$ to
 all printed digits, and the poles are frequency-warped. With the $m_c$ of 5.3, sized at the
 warped 16 kHz, pole matching (`design_physical_mode`, `mode_design.cpp:54`) would realize
 0.497, 0.595 and 0.925 $R$ (0.468, 0.567 and 0.917 $k_c$) at 44.1, 48 and 96 kHz, whatever
@@ -1337,7 +1337,7 @@ the bridge, it then sub-steps 32 keys, $\sum K$ = 71; read in the same way, M3's
 - **Telemetry:** step-mean force; contact time at sub-step resolution; counters for passes
   and failures.
 
-### 6.9 Cost (estimates from pmcore Release float proxies on the M2 Pro)
+### 6.9 Cost (estimates from bdsmcore Release float proxies on the M2 Pro)
 
 C7, unison 3, velocity 127 (`verify-multirate/v9`):
 
@@ -1450,7 +1450,7 @@ near a boundary.
 ### 7.1 Today
 
 - `bench/compare.py` compares the median `real_time` per benchmark and fails only with
-  `PM_BENCH_STRICT=1`, on a regression above the threshold or on an empty comparison
+  `BDSM_BENCH_STRICT=1`, on a regression above the threshold or on an empty comparison
   (`compare.py:1-12, 62`).
 - No `bench/baseline.json` is committed.
 - `scripts/ci_local.sh` leaves `bench` out of its default jobs (line 49) and runs it without
@@ -1467,7 +1467,7 @@ on regressions above 15% on a stable runner)" (L642) are not met (PROGRESS quest
    committed. The committed file keeps Google Benchmark's machine context (CPU count,
    frequency, caches, build type) but not the host name, since the repository will be public.
 2. **Strict locally.** `scripts/ci_local.sh bench` joins the default job list and sets
-   `PM_BENCH_STRICT=1` when the machine context matches the baseline's; elsewhere it reports
+   `BDSM_BENCH_STRICT=1` when the machine context matches the baseline's; elsewhere it reports
    and warns. It fails on a regression above 15% or an empty comparison (compare.py's
    existing rules). It runs before every commit that touches `core/`, `bench/` or the build,
    with ctest and pytest (CLAUDE.md).
@@ -1488,7 +1488,7 @@ on regressions above 15% on a stable runner)" (L642) are not met (PROGRESS quest
 PROGRESS question 18 noted that changing this text needs an ADR; this is it.
 
 - L578, T19: "benchmarks within the budgets; regressions above 15% fail the strict benchmark
-  job on the reference machine (`scripts/ci_local.sh bench` with `PM_BENCH_STRICT=1`);
+  job on the reference machine (`scripts/ci_local.sh bench` with `BDSM_BENCH_STRICT=1`);
   hosted CI reports them".
 - L642, the benchmark job: "benchmarks (fail on regressions above 15% on a stable runner:
   the reference machine through `scripts/ci_local.sh` until a stable hosted runner exists;
@@ -1554,7 +1554,7 @@ and an M3 build. "Here" means approval of this ADR settles it; "Qn" needs your a
 | B6 | Chords: simultaneous contacts across keys | **Decided (Q11): one joint Newton over all active contacts, ADR-0001 5.4 unchanged; the per-key solve proposed here is withdrawn.** Its cost on ff chords is measured at step A5 (`BM_PianoChordFF`, worst block); if it does not fit real time, the options come back to the user. *Amended 2026-12-23 by ADR-0016: each key's contacts are solved together, and nothing is left within the sample that couples one key's to another's, unless a touch close to the bridge or a preparation over two keys does* | Q11 |
 | B7 | Hammer width (ADR-0001 9.17) | A per-key column; changes the top octave | Q8 |
 | B8-B10 | Damper law, tier, position and strength | Exact dashpot over a span, Tier B per tick, placeholder table columns | Q3 |
-| B11 | Release velocity | Ramp $t = 100\,\text{ms}\cdot0.3^{rv/127}$ (rv 0, 64, 127 give 100, 54.5, 30 ms) with a smoothstep; a note-on with velocity 0 is a release at 64 (today `tools/pmtools/render/midi.py:159` reports 0) | here |
+| B11 | Release velocity | Ramp $t = 100\,\text{ms}\cdot0.3^{rv/127}$ (rv 0, 64, 127 give 100, 54.5, 30 ms) with a smoothstep; a note-on with velocity 0 is a release at 64 (today `tools/bdsmtools/render/midi.py:159` reports 0) | here |
 | B12-B13 | Half-pedal and sostenuto defaults | Bite and width placeholders; "mechanical" sostenuto | Q3 |
 | B14 | Damper-less keys | MIDI 90-108 (F#6-C8) are exactly DESIGN.md's top 19 keys | — |
 | B15 | "Not piano-specific engine code" (L185) | The damper is a generic dashpot or loss element on any resonator port (M6's damping patch and drum hand-damping reuse it); a data-driven pedal map in `core/control` drives it; `assemblies/` only wires data | here |
@@ -1569,9 +1569,9 @@ and an M3 build. "Here" means approval of this ADR settles it; "Qn" needs your a
 | B24 | Event timing and determinism | Events at their sample offsets; control ticks on the absolute sample counter; output independent of how the host splits blocks | here |
 | B25 | MIDI edge cases, render path | Omni; notes outside 21-108 ignored; a note-on on a held key restrikes; CC120 clears state (booked as dissipation), CC123 releases all keys, CC121 resets the pedals; `control` events in the scene schema (today `scene.py:314-319` drops CCs and `engine.py:191` ignores note-off) | here |
 | B26 | Host parameters at M3 | A first stable list (JUCE `ParameterID`, version 1): output gain; $\gamma$, $v_\min$, $v_\max$; damper strength and ramp limits; half-pedal bite and width; una corda felt factor; sostenuto mode; case and high-band levels; sidechain monitor. Reserved IDs for M4's tension, stiffness, detunes, strike offset, board material and segment resistance | here |
-| B27 | Plugin state | `juce::JSON` in the plugin layer: `{"schema": "pm-piano-state/1", "scene": "builtin:grand-placeholder/1", "params": {...}, "meta": {}}` with migrations keyed by schema; at M3 `setStateInformation` changes parameters only; a sample-rate change rebuilds in `prepareToPlay` | here |
+| B27 | Plugin state | `juce::JSON` in the plugin layer: `{"schema": "bdsm-piano-state/1", "scene": "builtin:grand-placeholder/1", "params": {...}, "meta": {}}` with migrations keyed by schema; at M3 `setStateInformation` changes parameters only; a sample-rate change rebuilds in `prepareToPlay` | here |
 | B28 | Sidechain at M3 | Declare the optional stereo sidechain bus, off by default; a `sidechain_monitor` parameter routes it to the output through a core function, so the Live check has an audible result | here |
-| B29 | JUCE in the build | `PM_BUILD_PLUGINS` (off in the core presets, on in a `plugins` preset); JUCE 9.0.6 pinned (8.1); the core still builds without JUCE | here |
+| B29 | JUCE in the build | `BDSM_BUILD_PLUGINS` (off in the core presets, on in a `plugins` preset); JUCE 9.0.6 pinned (8.1); the core still builds without JUCE | here |
 | B30 | Plugin identity | Placeholders, as you decided (1.3); the final values when you choose (section 10, unresolved list) | — |
 | B31 | Other sample rates | Report T19 at 44.1 and 96 kHz too; gate 48 kHz only; the sub-stepped set depends on $f_s$ (6.7) | here |
 | B32 | T9's damped half cannot pass | New criterion | Q4 |
@@ -1592,7 +1592,7 @@ the embedded build green and benchmarks before and after any DSP change (CLAUDE.
 
 | Step | Work | Depends on | Indep. | Status (2026-12-05) |
 | --- | --- | --- | --- | --- |
-| I1 | Plugin scaffold: `PM_BUILD_PLUGINS`, JUCE 9.0.6, shared plugin template, PM Piano (VST3, AU, Standalone), generic editor, stereo out, sidechain bus, stable parameter IDs, JSON state v1, engine facade with sample-accurate events over a stub engine | placeholder identity (1.3) | yes | done: merged as cab701f (pluginval 8 passes on the macOS VST3; the AU only in CI) |
+| I1 | Plugin scaffold: `BDSM_BUILD_PLUGINS`, JUCE 9.0.6, shared plugin template, BDSM Piano (VST3, AU, Standalone), generic editor, stereo out, sidechain bus, stable parameter IDs, JSON state v1, engine facade with sample-accurate events over a stub engine | placeholder identity (1.3) | yes | done: merged as cab701f (pluginval 8 passes on the macOS VST3; the AU only in CI) |
 | I2 | Control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una corda latch, absolute-sample scheduling, edge cases | — | yes | done: merged as 8dba018 |
 | I3 | CI `plugins` job: pluginval 8, auval, RTSan harness; the same job in `ci_local.sh` | I1 | yes | done with I1 (first GitHub run pending) |
 | I4 | Python: piano scene schema, `control` events, CC passthrough, velocity-0 note-on as release 64, synthetic T19 MIDI files, T9 helpers | — | yes | done: merged as 85db871 |
@@ -1608,7 +1608,7 @@ the embedded build green and benchmarks before and after any DSP change (CLAUDE.
 | A4 | String sleep: rest model, gate, policies, active lists | A2, A3 | no | |
 | A5 | Piano builder: 88 keys, una corda, damper tables, segment assignment, case, active contact blocks and the per-key contact solve (B6), output | A1-A4, I5-I8, Q11 | no | |
 | A6 | Top-octave sub-stepping and its selection table | A1 (interfaces), Q12; joins A5 | no | |
-| A7 | Bindings and pmrender piano scenes; T9; T3, T5, T6, T7; block-size invariance; listening renders in `artifacts/m3` | A5, A6, I4 | — | |
+| A7 | Bindings and bdsmrender piano scenes; T9; T3, T5, T6, T7; block-size invariance; listening renders in `artifacts/m3` | A5, A6, I4 | — | |
 | A8 | T19 scenarios, budgets, working set; the strict local gate and its baseline (§7) | A7, I3, I4 | — | |
 | A9 | Plugin on the real engine; pluginval and auval green; your Live checklist; PROGRESS.md; PR; stop for review | A7, I1, I3 | — | |
 
@@ -1712,7 +1712,7 @@ refused. `ci_local.sh bench` returns non-zero in strict mode on a seeded regress
 ### 9.6 DESIGN.md's M3 tests
 
 - **T9** (Q4). Energy $= \sum H_s$ over the key's strings, $10\log_{10}$, 200 ms after C4's
-  contact onset, velocities 112 and 127, float and double builds, through `pmcore` (MIDI
+  contact onset, velocities 112 and 127, float and double builds, through `bdsmcore` (MIDI
   cannot express a silent key-down: a damper lift without a throw). Held half: within 40 dB
   (measured −1.9 dB on the M2 board, −14.0 dB on the plate stand-in, −10.6 dB ribbed:
   margins 26-38 dB; `spec-gaps/t9_sim`; the M2-board and plate runs reproduce in
@@ -1742,7 +1742,7 @@ refused. `ci_local.sh bench` returns non-zero in strict mode on a seeded regress
 4. Switch the buffer to 64, 256 and 1024 samples and the rate to 44.1 and 96 kHz with the
    plugin loaded.
 5. Automate two host parameters; save, close and reopen the set: state restored.
-6. Route an audio track into PM Piano's sidechain in both formats with `sidechain_monitor`
+6. Route an audio track into BDSM Piano's sidechain in both formats with `sidechain_monitor`
    on: pass or fail per format (DESIGN.md L505).
 7. Compare Live's CPU meter on the T19 files with the benchmark numbers.
 
@@ -2016,7 +2016,7 @@ approving this ADR.
   delay 7763 samples at 48 kHz). The signs of $\rho$ behind 4.3 and 4.4 are rerun in the
   stand-in's frame at step A1. Since 2026-12-23 the plate is seven times as stiff (B18's note):
   81 modes, $R = 4M/n$ = 1002.5 kg/s (the piano's elements take three times that, 5.3), total
-  delay 2934 samples at 48 kHz; `pmtools.fem.standin_tables` prints the four tables for it.
+  delay 2934 samples at 48 kHz; `bdsmtools.fem.standin_tables` prints the four tables for it.
 - JUCE 9's API details (8.1) are checked at step I1.
 - Plugin identity (B30): placeholders, as you decided (1.3), marked as such in one CMake
   file. When you choose: product name, manufacturer name, the four-character AU manufacturer

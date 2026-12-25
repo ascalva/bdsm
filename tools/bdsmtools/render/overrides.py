@@ -1,6 +1,6 @@
-# -- Render / Overrides: a scene's free-form fields written onto a pmcore spec ---------------------
+# -- Render / Overrides: a scene's free-form fields written onto a bdsmcore spec -------------------
 # OBJECT:    apply_overrides, which sets the fields a scene names ("string": {"tension_n": 700}) on
-#            the pmcore object they belong to; apply_string_overrides, the same for a string;
+#            the bdsmcore object they belong to; apply_string_overrides, the same for a string;
 #            spec_fields, the names they may set.
 # INVARIANT: a name that is no data field, a value of another kind than the field's, and a value the
 #            binding refuses each raise SceneError naming the scene's field; nothing is rounded: a
@@ -11,7 +11,7 @@
 #            "test_a_loss_that_nothing_reads_is_refused" and
 #            "test_bare_ends_that_nothing_reads_are_refused".
 # SEE:       engine.py (a string_key's string, hammer, board, coupling); piano.py (a piano's keys).
-"""Scene overrides of a pmcore spec object: which fields it has, and setting them safely.
+"""Scene overrides of a bdsmcore spec object: which fields it has, and setting them safely.
 
 A scene can change any field of a string or a hammer by its C++ name, without the schema listing
 them: the schema would have to follow every change of the C++ structs. The price is that the names
@@ -27,7 +27,7 @@ from .scene import SceneError
 
 
 def spec_fields(obj: Any) -> tuple[str, ...]:
-    """The data fields of a pmcore spec object: its properties with a setter. Methods
+    """The data fields of a bdsmcore spec object: its properties with a setter. Methods
     (speed_for_velocity) and read-only values (mu, f0) are not fields."""
     return tuple(
         sorted(
@@ -67,7 +67,7 @@ def _json_kind(value: Any) -> str:
 def apply_overrides(
     obj: Any, overrides: Any, path: str, allowed: Iterable[str] | None = None
 ) -> None:
-    """Set each scene override on obj, a pmcore spec object, or raise SceneError naming it.
+    """Set each scene override on obj, a bdsmcore spec object, or raise SceneError naming it.
     allowed: the field names to accept (default: every data field of obj)."""
     if not isinstance(overrides, dict):
         raise SceneError(f"{path}: must be an object")

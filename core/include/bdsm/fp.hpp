@@ -1,17 +1,17 @@
 #pragma once
 // -- Core / fmadd: the source, not the compiler, decides how each multiply-add rounds -----------------------
-// OBJECT:    pm::fmadd(a, b, c), the one way the core writes a multiply-add that may be fused, and
-//            kFastFma<T>, whether it fuses for T on this target; pm::min_num(a, b), a minimum whose
+// OBJECT:    bdsm::fmadd(a, b, c), the one way the core writes a multiply-add that may be fused, and
+//            kFastFma<T>, whether it fuses for T on this target; bdsm::min_num(a, b), a minimum whose
 //            sign for two zeros the source decides (-0 if either is), not the compiler.
 // INVARIANT: fmadd<T>(a, b, c) is std::fma(a, b, c), one rounding, exactly where kFastFma<T>
 //            holds (the target has fast hardware FMA for T, as <cmath> reports it), and a * b + c,
 //            two roundings, everywhere else; the compiler fuses nothing on its own, so equal source
 //            rounds equally in every function, on every compiler. min_num(a, b) == min_num(b, a)
 //            bit for bit, -0 below +0, on every compiler (std::fmin is not, on x86-64's GCC).
-// ENFORCED:  static: pm_fp_rules (cmake/PmCompilerOptions.cmake), linked PUBLIC to pm_core, builds
+// ENFORCED:  static: bdsm_fp_rules (cmake/BdsmCompilerOptions.cmake), linked PUBLIC to bdsm_core, builds
 //            every target that links the core with -ffp-contract=off (GCC-compatible compilers);
 //            test: test_simd.cpp's "every native operation equals the scalar reference bit for bit"
-//            (on values that tell a fused result from an unfused one, pm::fmadd fuses exactly where
+//            (on values that tell a fused result from an unfused one, bdsm::fmadd fuses exactly where
 //            kFastFma<T>, in every build with native vectors: NEON, SSE2, AVX2), test_cluster.cpp's
 //            "the host elimination adds each row's terms in the documented order and rounding" (the
 //            build does not contract `d += a * a`), test_string_layout.cpp's "random scenes: the run
@@ -20,7 +20,7 @@
 //            (tests/embedded/firmware_smoke.cpp); test_simd.cpp's "min_num: -0 below +0 and NaN
 //            ignored, in either order" (min_num), and the job path's lockstep tests on CI's GCC job.
 // SEE:       ADR-0003 2.5 (SIMD under the same rule), 2.6 (what differs across platforms), 6.6 (x86
-//            and the fusing rule); cmake/PmCompilerOptions.cmake (pm_fp_rules: why contraction is
+//            and the fusing rule); cmake/BdsmCompilerOptions.cmake (bdsm_fp_rules: why contraction is
 //            off, in full); simd/simd.hpp (the vector layer's fmadd follows this one).
 //
 // Floating-point rules: the source, not the compiler, decides how each multiply-add rounds.
@@ -32,11 +32,11 @@
 // (StringLayout and ModalBank), the SIMD kernels and their scalar reference. That holds only if
 // every multiply-add rounds as its source says, in every function that inlines it.
 //
-// The rule. The build compiles without implicit contraction (pm_fp_rules in
-// cmake/PmCompilerOptions.cmake: -ffp-contract=off on every GCC-compatible compiler; MSVC's
+// The rule. The build compiles without implicit contraction (bdsm_fp_rules in
+// cmake/BdsmCompilerOptions.cmake: -ffp-contract=off on every GCC-compatible compiler; MSVC's
 // /fp:precise does not contract unless /fp:contract is given), so a * b + c is a rounded product and
 // a rounded sum wherever it is written. A multiply-add that should be fused is written as
-// pm::fmadd(a, b, c): one rounding (std::fma) where the target has fast hardware FMA for the type,
+// bdsm::fmadd(a, b, c): one rounding (std::fma) where the target has fast hardware FMA for the type,
 // a * b + c with two roundings where it does not. Equal source then rounds equally in every function
 // that inlines it, on every compiler, which is what keeps code that runs the same arithmetic on two
 // paths (the contiguous-mode layout and the per-bank path, StringLayout and ModalBank)
@@ -66,7 +66,7 @@
 //
 // Negating an operand is exact, so fmadd(-a, b, c) and c - a * b round alike when they do not fuse.
 //
-// Why contraction is off rather than left to the compiler (cmake/PmCompilerOptions.cmake has the
+// Why contraction is off rather than left to the compiler (cmake/BdsmCompilerOptions.cmake has the
 // history). GCC contracts late and across statements, and fused one kernel's free increment
 // differently from another's; clang's -ffp-contract=on lets the loop vectorizer split a fused
 // reduction into a vector product and an in-order sum, unfused, while the same statement stays fused
@@ -78,9 +78,9 @@
 #include <cmath>
 #include <type_traits>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // Whether a multiply-add fuses, and the multiply-add
@@ -105,9 +105,9 @@ inline constexpr bool kFastFma<double> = true;
 /// every caller: the fused form is std::fma, which no compiler splits, and the unfused form is
 /// a * b + c, which the build's -ffp-contract=off keeps unfused. In a constant expression it is the
 /// unfused form (std::fma is constexpr only from C++23); nothing in the core evaluates it at compile
-/// time. Real-time safe (PM_NONBLOCKING), inlined into every caller (PM_ALWAYS_INLINE).
+/// time. Real-time safe (BDSM_NONBLOCKING), inlined into every caller (BDSM_ALWAYS_INLINE).
 template <class T>
-PM_ALWAYS_INLINE constexpr T fmadd(T a, T b, T c) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE constexpr T fmadd(T a, T b, T c) noexcept BDSM_NONBLOCKING {
   if constexpr (kFastFma<T>) {
     // At run time the fused instruction; in a constant expression, where std::fma is not yet
     // constexpr, the unfused form below.
@@ -134,11 +134,11 @@ PM_ALWAYS_INLINE constexpr T fmadd(T a, T b, T c) noexcept PM_NONBLOCKING {
 /// The least of a and b: -0 below +0, a NaN ignored unless both are NaN (IEEE 754-2019's
 /// minimumNumber, AArch64's FMINNM). Symmetric in a and b, bit for bit, on every compiler. Used
 /// where step() and the job path compute one minimum over values that can be zeros of either sign.
-/// Real-time safe (PM_NONBLOCKING), inlined into every caller (PM_ALWAYS_INLINE).
+/// Real-time safe (BDSM_NONBLOCKING), inlined into every caller (BDSM_ALWAYS_INLINE).
 template <class T>
-PM_ALWAYS_INLINE T min_num(T a, T b) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE T min_num(T a, T b) noexcept BDSM_NONBLOCKING {
   if (a == b) return std::signbit(a) ? a : b;  // equal, two zeros of either sign included: -0 first
   return std::fmin(a, b);                      // distinct, or a NaN: fmin's result is specified
 }
 
-}  // namespace pm
+}  // namespace bdsm

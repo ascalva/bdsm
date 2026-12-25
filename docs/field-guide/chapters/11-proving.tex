@@ -16,7 +16,7 @@ are numerical, above all the claim that the parallel step computes the same bits
 whatever the number of threads. The rest concern the program as a piece of engineering. The audio thread
 is never to allocate memory, take a lock or call the operating system inside a sample, and the plugin is
 to pass the standard validators. In this chapter we ask what would count as evidence for such claims and
-how it can be obtained, with the engine's own repository~\cite{pmengine} as the worked example. One
+how it can be obtained, with the engine's own repository~\cite{bdsm} as the worked example. One
 question will accompany us throughout, because it is easily forgotten, namely whether a check that
 passes could also have failed.
 
@@ -155,7 +155,7 @@ C4 1.90, C7 1.33 \\
 T9 & Sympathetic resonance: C3 held silently, C4 struck ff: C3 within 40~dB of C4 at 200~ms;
 with C3 damped, at least 20~dB below the held run, and its partial 2 at least 30~dB below &
 \designed & with the complete piano (step A7). Built so far: its measurement,
-\file{tools/pmtools/analysis/t9.py}, and a preview on two strings (Section~\ref{sec:prv-m3tests}) \\
+\file{tools/bdsmtools/analysis/t9.py}, and a preview on two strings (Section~\ref{sec:prv-m3tests}) \\
 T10 & Tension sweep: $\pm1$ octave over 2~s, pitch within 1 cent, no clicks & \planned & M4 \\
 T11 & Resonator mode: white noise in, C, E and G dampers up, those strings 20~dB above the damped
 ones & \planned & M5 \\
@@ -164,7 +164,7 @@ T13--T15 & Membrane, snare, hi-hat & \planned & M7 \\
 T16 & Cymbal: delayed high-frequency peak at ff & \planned & M8 \\
 T17 & Reed: odd harmonics, threshold, pitch drift & \planned & M9 \\
 T18 & Plugin validation: pluginval at strictness 8 in CI (10 before release); auval on macOS &
-\built & CI's plugins job on PM Piano (over its stub engine, Chapter~\ref{chap:using});
+\built & CI's plugins job on BDSM Piano (over its stub engine, Chapter~\ref{chap:using});
 \file{tests/python/test_pluginval_ci.py} \\
 T19 & Performance: benchmarks within the budgets; regressions above 15\% fail the strict
 benchmark job on the reference machine; hosted CI reports them & \built, \designed & built: the gate,
@@ -271,7 +271,7 @@ stability fuzz, double with per-step balance and contact passivity'', ``T4 stabi
 ``T4 stability fuzz with sub-stepped keys in double'' and ``\dots in float'', which put one to three
 piano keys on the random hosts and run each scene for half a second at 44.1, 48 or 96~kHz.
 
-The environment variable \code{PM_FUZZ_SCENES} sets the number of scenes in the precision of the audio
+The environment variable \code{BDSM_FUZZ_SCENES} sets the number of scenes in the precision of the audio
 path, 1000 by default. The other precision runs a tenth of that number, or all of it from 10\,000 scenes
 up, and the cases with sub-stepped keys run a tenth of each count. The test \code{T4_fuzz_quick} runs 10
 scenes and the asan and tsan presets run 300. The nightly job runs 10\,000 in each precision, which is
@@ -323,7 +323,7 @@ thresholds are to be measured again on the complete piano with its real damper.
 
 \paragraph{Plugin validation (T18).} A plugin has to run inside programs that its authors have never
 seen, and two validators stand in for them. One of them, pluginval, tests a plugin independently of any
-particular plugin host; the other, auval, is Apple's validator for Audio Units. Both are run on PM Piano
+particular plugin host; the other, auval, is Apple's validator for Audio Units. Both are run on BDSM Piano
 by continuous integration, although the plugin still contains a stub in place of the engine. On macOS
 and Linux pluginval examines the VST3 at strictness 8, and on macOS the Audio Unit is installed on the
 runner and examined by auval and pluginval as well. The design document asks for strictness 10 before a
@@ -339,7 +339,7 @@ as a share of the block period and the mean processor time over all participants
 Sections~\ref{sec:eng-budget} and~\ref{sec:pno-budget}.
 
 \begin{inthecode}
-The measurement of T9 is \file{tools/pmtools/analysis/t9.py}, which \file{tests/python/test_t9.py} tests
+The measurement of T9 is \file{tools/bdsmtools/analysis/t9.py}, which \file{tests/python/test_t9.py} tests
 on synthetic telemetry. The preview is the case ``T9 preview on two strings: C3 held or damped, C4
 struck'' in \file{tests/cpp/test_dampers.cpp}. For T18, \file{scripts/pluginval.sh} downloads pluginval
 v1.0.4 and exits with status 4 when the archive's SHA-256 is wrong, as
@@ -565,9 +565,9 @@ the hooked spin policy, the same with every seeded control on, \code{ParkWait} a
 The cases are in \file{test_t21.cpp}. ``t21 leg A: the serial executors, part 1 of 4, double'' is one of
 four parts per precision, which ctest runs in parallel; ``t21 leg A: the test pool's threads, every P
 and policy, double'' and ``\dots, float'' carry the label tsan and run alone. Their size is set through
-the environment: \code{PM_T21_SIZE} (quick, tsan or full), \code{PM_T21_SEEDS} (2 in a quick run, 8 in a
-full one, 1 under a sanitizer), \code{PM_T21_MAX_P} (8, or 4 under ThreadSanitizer) and
-\code{PM_T21_SCENE}, which selects one scene when a failure is to be localized. The nightly job runs the
+the environment: \code{BDSM_T21_SIZE} (quick, tsan or full), \code{BDSM_T21_SEEDS} (2 in a quick run, 8 in a
+full one, 1 under a sanitizer), \code{BDSM_T21_MAX_P} (8, or 4 under ThreadSanitizer) and
+\code{BDSM_T21_SCENE}, which selects one scene when a failure is to be localized. The nightly job runs the
 full length with 8 seeds as the tests \code{T21_leg_a_full_*}.
 \end{inthecode}
 
@@ -644,7 +644,7 @@ own. Each word enters the hash through this function from \file{scripts/level0/k
 /// carries a difference only toward the high bits, so one in the sign bit alone stayed there and
 /// two in one pass cancelled: two zeros whose signs alone differ, or x and -x with a zero, hashed
 /// alike (found in P3.1). The fold sends it down, and the next word's product spreads it.
-inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING {
+inline void word(std::uint64_t& h, std::uint64_t x) noexcept BDSM_NONBLOCKING {
   h = (h ^ x) * 0x100000001b3ull;
   h ^= h >> 32;
 }
@@ -659,7 +659,7 @@ back.
 Leg~B is the script \texttt{scripts/level0/run.sh BASE WORKDIR [-j N]}, which copies the base commit and
 the working tree into a scratch folder and builds each. The hook is the patch
 \file{kernel_digest.patch}, generated by \file{make_patch.py}. The script first checks it against the
-call sites of the working tree, and it is compiled in with \code{-DPM_KERNEL_DIGEST=1}. The three kinds
+call sites of the working tree, and it is compiled in with \code{-DBDSM_KERNEL_DIGEST=1}. The three kinds
 of digest are recorded by \texttt{digests.py ctest}, by \file{scene_digest.cpp} and by
 \texttt{digests.py render}, which renders the MIDI scenes with the files of T19.
 \texttt{digests.py compare} compares the records, and \texttt{digests.py localize} finds the first value
@@ -724,8 +724,8 @@ include path of a test program, which is built from the test file whose checks t
 offset and no fuzz, so that it can never drift onto other code. The patch of the mutant M5, printed here
 without its last two lines of context, shows how small a defect can be:
 \begin{lstlisting}[language={}]
---- a/core/include/pm/rt/sync.hpp
-+++ b/core/include/pm/rt/sync.hpp
+--- a/core/include/bdsm/rt/sync.hpp
++++ b/core/include/bdsm/rt/sync.hpp
 @@ -247,7 +247,7 @@
  /// carries a unit's results to its driver: the mutant M5, which stores the count relaxed, gives
  /// identical bits in a plain build and is caught only by ThreadSanitizer (PROGRESS.md, P3.2).
@@ -792,14 +792,14 @@ anew.
 \begin{inthecode}
 The patches are in \file{scripts/mutants/}, each named for its mutant, as in \code{M5.patch} and
 \code{W4.patch}. The script \file{scripts/mutants/apply_patch.py} writes the changed copy of the header,
-and \code{pm_add_mutant} in \file{tests/cpp/CMakeLists.txt} builds the program \code{mutant_NAME} with
+and \code{bdsm_add_mutant} in \file{tests/cpp/CMakeLists.txt} builds the program \code{mutant_NAME} with
 that copy first on its include path. The table is in \file{scripts/mutants/run.sh}, which
 \texttt{scripts/ci\_local.sh mutants} runs; its builds are called \code{dev} and \code{tsan}, a control
 is marked ``pass'', and the watchdog ends a program with exit status 3. The expected failure in CI is
 \code{mutant_M6a_straggler}, with the ctest property \code{WILL_FAIL}. The checks on the patches are in
 \file{tests/python/test_mutants.py}, which compares with \texttt{patch -F0}. The M mutants may change
 only the core's \file{rt/} and \file{junctions/} headers, and the W mutants only
-\file{pools/include/pm/pools/block_pool.hpp}.
+\file{pools/include/bdsm/pools/block_pool.hpp}.
 \end{inthecode}
 
 \subsection{Three families of mutants}
@@ -931,13 +931,13 @@ also has its limits, and unless we know them we cannot say what the silence of a
 Preset & Detects & What runs, and how \\
 \midrule
 asan & invalid memory accesses (AddressSanitizer) and undefined behavior (UBSan) & Debug build,
-\texttt{PM\_SANITIZE} \texttt{address;undefined}; the whole suite, T4 at 300 scenes; UBSan's vptr
+\texttt{BDSM\_SANITIZE} \texttt{address;undefined}; the whole suite, T4 at 300 scenes; UBSan's vptr
 check off, since the core has no RTTI \\
 tsan & data races (ThreadSanitizer) & the ctest label \texttt{tsan} only: the threaded tests, a
 planted race as an expected failure, T4 at 300 scenes; $P \le 4$ in CI, 1--8 locally; upstream
 clang (18 in CI, Homebrew's locally) \\
 rtsan & blocking calls in real-time code (RealtimeSanitizer) & the whole suite; needs upstream
-clang 20 or newer; CI configures it with \texttt{-DPM\_WERROR=ON}, so a \texttt{-Wfunction-effects}
+clang 20 or newer; CI configures it with \texttt{-DBDSM\_WERROR=ON}, so a \texttt{-Wfunction-effects}
 warning fails the build \\
 plugins-rtsan & the same, in the plugin layer & the plugin-layer tests only, no plugin binaries;
 \texttt{processBlock} inside a nonblocking callback \\
@@ -1000,8 +1000,8 @@ wakes and parks & a test-only shim the pools call with the block id, per thread 
 \end{table}
 
 \begin{inthecode}
-The presets are in \file{CMakePresets.json}. The mark is \code{PM_NONBLOCKING} in
-\file{core/include/pm/config.hpp}, which is clang's \code{[[clang::nonblocking]]} and expands to nothing
+The presets are in \file{CMakePresets.json}. The mark is \code{BDSM_NONBLOCKING} in
+\file{core/include/bdsm/config.hpp}, which is clang's \code{[[clang::nonblocking]]} and expands to nothing
 for other compilers. The compiler's check is \code{-Wfunction-effects}, present in upstream clang from
 version 20 and in Apple's clang (version 17 on the macOS runner of CI); the test targets make it an
 error wherever the compiler has it. The planted race is \file{tests/cpp/tsan_planted_race.cpp}, the
@@ -1055,18 +1055,18 @@ build-test (linux-clang, linux-gcc) & the dev preset with \texttt{-Werror}, clan
 sanitizers (1/2), (2/2) & the asan preset, its tests split across two runners
 (Section~\ref{sec:prv-asan-split}) \\
 rtsan & clang 20 from apt.llvm.org (the key pinned by SHA-256), the rtsan preset, the whole suite \\
-tsan & clang 18, the tsan preset at \texttt{PM\_P3\_MAX\_P=4}; 60-minute limit \\
-float & the float configuration (\texttt{PM\_FLOAT}), the whole suite \\
+tsan & clang 18, the tsan preset at \texttt{BDSM\_P3\_MAX\_P=4}; 60-minute limit \\
+float & the float configuration (\texttt{BDSM\_FLOAT}), the whole suite \\
 embedded-m7 & the Cortex-M7 cross build: firmware ELFs, a size report, the fusing macros
 \texttt{FP\_FAST\_FMA*}, the \texttt{nm} check (no pthread, \texttt{std::thread}, atomic wait or 64-bit
 atomic) \\
-python (Linux, macOS) & \texttt{uv sync}; pmcore must be the double build; \texttt{pytest -m "not
+python (Linux, macOS) & \texttt{uv sync}; bdsmcore must be the double build; \texttt{pytest -m "not
 slow"}; the reference renders, uploaded \\
-python-float & pmcore built with \texttt{PM\_FLOAT}, the fast pytest suite \\
+python-float & bdsmcore built with \texttt{BDSM\_FLOAT}, the fast pytest suite \\
 bench & the release benchmarks against \texttt{bench/baseline.json}, report only \\
 fuzz-full (nightly) & T4 with 10\,000 scenes per precision, the sub-stepping configuration fuzz
 with 20\,000 sequences, T21's Leg A at full length with 8 seeds; 150-minute limit \\
-plugins (macOS, Linux) & PM Piano with JUCE, the plugin-layer tests, pluginval at strictness 8;
+plugins (macOS, Linux) & BDSM Piano with JUCE, the plugin-layer tests, pluginval at strictness 8;
 on macOS auval and pluginval on the AU \\
 plugins-rtsan & the plugin-layer tests under RealtimeSanitizer, clang 20 \\
 \bottomrule
@@ -1132,8 +1132,8 @@ the Cortex-M7 job the script looks for an Arm GNU toolchain in \file{~/opt}.
 
 The engine has to meet a deadline, so its speed is a property to be tested like any other. The
 benchmarks are written with the Google Benchmark library, in the files that Table~\ref{tab:prv-bench}
-lists, and are built into one program, \code{pm_bench}. The name of a benchmark refers to the sample
-type of the audio path only as \code{pm::sample_t}, whatever that type is in the build at hand. The
+lists, and are built into one program, \code{bdsm_bench}. The name of a benchmark refers to the sample
+type of the audio path only as \code{bdsm::sample_t}, whatever that type is in the build at hand. The
 program records the type itself with its results, so that a run in single precision is never compared
 with a baseline in double.
 
@@ -1198,10 +1198,10 @@ comparison of the whole suite with the baseline.
 \begin{inthecode}
 The benchmarks are in \file{bench/}. The counters are checked by \file{bench/check_counters.py}, as the
 test \code{bench_counters}, which also looks at \code{BM_ContactFallback}. The sample type is the entry
-\code{pm_sample_type} in the JSON context of a run. The baseline is \file{bench/baseline.json} and the
+\code{bdsm_sample_type} in the JSON context of a run. The baseline is \file{bench/baseline.json} and the
 comparison \file{bench/compare.py}, tested by \code{bench_compare}. It compares \code{real_time} in
 nanoseconds against a threshold that every caller sets to 0.15. The strict gate is run as
-\texttt{PM\_BENCH\_STRICT=1 scripts/ci\_local.sh bench}; the variable makes the comparison exit with a
+\texttt{BDSM\_BENCH\_STRICT=1 scripts/ci\_local.sh bench}; the variable makes the comparison exit with a
 non-zero status on a regression, and without it the same job only reports.
 \end{inthecode}
 
@@ -1405,7 +1405,7 @@ invariance on all of its scenes.
 
 \begin{notes}
 What this chapter says about the code and the tests refers to \code{main} at commit
-328b571~\cite{pmengine}. The measured numbers are taken from PROGRESS.md, in each case from the entry of
+328b571~\cite{bdsm}. The measured numbers are taken from PROGRESS.md, in each case from the entry of
 the milestone or step to which they belong.
 
 The rule of Section~\ref{sec:prv-rule} opens the section ``Testing and acceptance criteria'' of
@@ -1413,7 +1413,7 @@ DESIGN.md, where the assistant is named as Claude Code, and the working rules ar
 under ``Evidence''. The renders and their spectrograms are kept in \file{artifacts/}, a folder that is
 excluded from version control. Listening to them at the end of a milestone is step 4 of ``How to use
 this brief'' in DESIGN.md. The analysis tools are the functions of
-\file{tools/pmtools/analysis/features.py}.
+\file{tools/bdsmtools/analysis/features.py}.
 
 The tests T1 to T22 (Section~\ref{sec:prv-acceptance}) form a table in the same section of DESIGN.md,
 and the tests that each milestone has to pass are given there under ``Milestones''. T22 was added by
@@ -1461,7 +1461,7 @@ the golden digests, which are to be committed at step A8.
 The mutants of Table~\ref{tab:prv-m-p32} belong to P3.2, merged as 90fec46 (PR~\#10), those of
 Table~\ref{tab:prv-m-p33} to P3.3, and those of Table~\ref{tab:prv-w} to P6.1, merged as a14b247
 (PR~\#20). The chain of a host row is defined in ADR-0003, section 2.2, and the trailing units in its
-section 4.9 and in \file{core/include/pm/rt/job.hpp}. The mutants that the three rounds of P3.3 planted
+section 4.9 and in \file{core/include/bdsm/rt/job.hpp}. The mutants that the three rounds of P3.3 planted
 for themselves are the series D, E and F of its entry. Those that survived with a real effect were D5 in
 the first round, which led to the digest of the double-precision outputs, then E1, E3, E7 and E7b in the
 second and F1, F18a and F18c in the third. Their patches are kept with the evidence of each round in

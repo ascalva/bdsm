@@ -97,25 +97,25 @@
 #include <limits>
 #include <span>
 
-#include "pm/assemblies/assembly_process.hpp"
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/assemblies/high_band_tail.hpp"
-#include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/multi_cluster_job.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/assembly_process.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/assemblies/high_band_tail.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/multi_cluster_job.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// What a BridgeKey's output channels carry.
 enum class BridgeKeyOutput : std::uint8_t {
@@ -395,7 +395,7 @@ class BridgeKey {
   }
 
   /// Throw the hammer at speed v [m/s], as StringKey::strike. Audio thread.
-  bool strike(double speed_mps) noexcept PM_NONBLOCKING {
+  bool strike(double speed_mps) noexcept BDSM_NONBLOCKING {
     if (!ready_ || !(speed_mps > 0.0 && speed_mps <= HammerSpec::kMaxSpeedMps)) return false;
     const double gap = 2.0 * speed_mps / spec_.key.fs;
     double dmax = -std::numeric_limits<double>::infinity();
@@ -410,7 +410,7 @@ class BridgeKey {
     caught_ = false;
     return true;
   }
-  bool strike_velocity(double midi_velocity) noexcept PM_NONBLOCKING {
+  bool strike_velocity(double midi_velocity) noexcept BDSM_NONBLOCKING {
     return strike(spec_.key.hammer.speed_for_velocity(midi_velocity));
   }
 
@@ -442,7 +442,7 @@ class BridgeKey {
   /// the call. A job refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out0, float* out1, int n, const BridgeKeyTelemetry* tel = nullptr,
-               Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+               Observer* obs = nullptr) noexcept BDSM_NONBLOCKING {
     if (!ready_) {
       for (int k = 0; k < n; ++k) {
         if (out0 != nullptr) out0[k] = 0.0f;
@@ -469,7 +469,7 @@ class BridgeKey {
   /// One channel: mic 0 (or the proxy), as process(out, nullptr, ...).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out, int n, const BridgeKeyTelemetry* tel = nullptr,
-               Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+               Observer* obs = nullptr) noexcept BDSM_NONBLOCKING {
     process<Audit>(out, nullptr, n, tel, obs);
   }
 
@@ -517,7 +517,7 @@ class BridgeKey {
   /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
   /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
   /// process() calls; real-time safe. It changes no bit, only how many share the work.
-  Status set_job_participants(int participants) noexcept PM_NONBLOCKING {
+  Status set_job_participants(int participants) noexcept BDSM_NONBLOCKING {
     return set_assembly_participants(jobs_, executor_bound(), participants);
   }
   /// Each job's participant cap (set_job_participants).
@@ -563,7 +563,7 @@ class BridgeKey {
   /// as outputs_deferred() says. Audio thread; real-time safe.
   template <class Observer = NoSampleObserver>
   void open_job(float* out0, float* out1, const BridgeKeyTelemetry* tel = nullptr,
-                Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+                Observer* obs = nullptr) noexcept BDSM_NONBLOCKING {
     const Call call = plan_call(out0, out1, tel);
     if (trailing_)
       open_hooks(trailing_hooks_, call, SampleObserverRef::of(obs));
@@ -805,10 +805,10 @@ class BridgeKey {
       return arena.failed() ? Status::out_of_memory : Status::ok;
     }
     /// Sample s's drives, and its mode velocities.
-    [[nodiscard]] std::span<double> drive_row(int s) const noexcept PM_NONBLOCKING {
+    [[nodiscard]] std::span<double> drive_row(int s) const noexcept BDSM_NONBLOCKING {
       return {drives.data() + static_cast<std::size_t>(s) * drive_stride, elements};
     }
-    [[nodiscard]] std::span<T> velocity_row(int s) const noexcept PM_NONBLOCKING {
+    [[nodiscard]] std::span<T> velocity_row(int s) const noexcept BDSM_NONBLOCKING {
       return {velocities.data() + static_cast<std::size_t>(s) * mode_stride, modes};
     }
   };
@@ -851,7 +851,7 @@ class BridgeKey {
 
   /// The call's plan: its buffers, the ports, and what it computes per sample. The mics' radiation
   /// (O(mics N) per sample) runs only where it is heard or recorded, and the proxy (O(N)) likewise.
-  Call plan_call(float* out0, float* out1, const BridgeKeyTelemetry* tel) const noexcept PM_NONBLOCKING {
+  Call plan_call(float* out0, float* out1, const BridgeKeyTelemetry* tel) const noexcept BDSM_NONBLOCKING {
     Call c;
     c.out0 = out0;
     c.out1 = out1;
@@ -870,7 +870,7 @@ class BridgeKey {
   /// from the velocities now, before that step, the sum radiate() would have carried, so the first pressure
   /// recorded is exact (radiating_ remembers whether the last sample ran it). A job's hooks call it at the
   /// job's first sample, not where the job is planned (open_job): the key may have stepped in between.
-  void ready_radiation(const Call& c) noexcept PM_NONBLOCKING {
+  void ready_radiation(const Call& c) noexcept BDSM_NONBLOCKING {
     if (c.want_radiation && !radiating_) board_.prime_radiation();
     radiating_ = c.want_radiation;
   }
@@ -878,7 +878,7 @@ class BridgeKey {
   /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
   /// energy() plus, with the network, the FDN's, with Audit; 0 without (not read).
   template <bool Audit>
-  [[nodiscard]] double sample_energy(const Call& c) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double sample_energy(const Call& c) const noexcept BDSM_NONBLOCKING {
     if constexpr (Audit) {
       return cluster_.energy() + (c.net ? tail_.energy() : 0.0);
     } else {
@@ -891,7 +891,7 @@ class BridgeKey {
   /// (with Audit, its audit); the drive copied into the telemetry's drive buffer where it has one (also
   /// without the network).
   template <bool Audit>
-  void drive_tail(const Call& c, std::span<const double> u) noexcept PM_NONBLOCKING {
+  void drive_tail(const Call& c, std::span<const double> u) noexcept BDSM_NONBLOCKING {
     if (c.net) {
       if (c.tel != nullptr && c.tel->drive != nullptr) {
         TeeDriveSink<HighBandTail<T>, FdnDriveBuffer> tee{&tail_, c.tel->drive};
@@ -907,7 +907,7 @@ class BridgeKey {
 
   /// The catch after the step (catch_hammer): the kinetic energy of the hammer if it is caught this
   /// sample [J], else 0, which the balance books as dissipated.
-  [[nodiscard]] double catch_hammers() noexcept PM_NONBLOCKING {
+  [[nodiscard]] double catch_hammers() noexcept BDSM_NONBLOCKING {
     double caught = 0.0;
     catch_hammer(caught);
     return caught;
@@ -920,7 +920,7 @@ class BridgeKey {
   /// with the sample's kObserved doubles (ObservedValue).
   template <bool Audit, class Observer>
   void end_sample(const Call& c, int k, [[maybe_unused]] double e0, [[maybe_unused]] double caught,
-                  Observer* obs) noexcept PM_NONBLOCKING {
+                  Observer* obs) noexcept BDSM_NONBLOCKING {
     double p[kMaxBoardMics] = {};
     if (c.want_radiation) board_.radiate(p);
     double y[kMics];
@@ -947,24 +947,24 @@ class BridgeKey {
   // the board and the contacts as the step left them; the output side: the FDN tail).
 
   /// The board's volume velocity [m^3/s] of the step just taken where the call wants it, else 0.
-  [[nodiscard]] double volume(const Call& c) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double volume(const Call& c) const noexcept BDSM_NONBLOCKING {
     return c.want_volume ? board_.volume_velocity() : 0.0;
   }
   /// The proxy's board velocity, from the volume velocity `vol`: it, or on a board without volume weights
   /// the segment's vertical velocity [m/s]; 0 where the output is the mics' (not read).
-  [[nodiscard]] double proxy(const Call& c, double vol) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double proxy(const Call& c, double vol) const noexcept BDSM_NONBLOCKING {
     if (c.mics) return 0.0;
     return has_volume() ? vol : board_.board().flow_end(c.pv);
   }
   /// Each mic's FDN part [Pa] into y (kMics of them): its calibrated gain times the tail's last tap, 0
   /// without the network.
-  void fdn_parts(const Call& c, double* y) const noexcept PM_NONBLOCKING {
+  void fdn_parts(const Call& c, double* y) const noexcept BDSM_NONBLOCKING {
     for (int j = 0; j < kMics; ++j) y[j] = c.net ? fdn_gain_[j] * tail_.out(j) : 0.0;
   }
   /// The two channels in double into ch: mic_gain_per_pa times each mic's radiation p plus FDN part y,
   /// or on both the proxy, key.output_gain times v (proxy()).
   void channels(const Call& c, const double* p, const double* y, double v,
-                double* ch) const noexcept PM_NONBLOCKING {
+                double* ch) const noexcept BDSM_NONBLOCKING {
     if (c.mics) {
       ch[0] = spec_.mic_gain_per_pa * (p[0] + y[0]);
       ch[1] = spec_.mic_gain_per_pa * (p[1] + y[1]);
@@ -974,7 +974,7 @@ class BridgeKey {
     }
   }
   /// The channels cast into the call's outputs' sample k.
-  static void write_channels(const Call& c, int k, const double* ch) noexcept PM_NONBLOCKING {
+  static void write_channels(const Call& c, int k, const double* ch) noexcept BDSM_NONBLOCKING {
     if (c.out0 != nullptr) c.out0[k] = static_cast<float>(ch[0]);
     if (c.out1 != nullptr) c.out1[k] = static_cast<float>(ch[1]);
   }
@@ -989,7 +989,7 @@ class BridgeKey {
   /// stored energy, the cluster's plus the FDN's, before the step (sample_energy) and after the catch;
   /// caught is catch_hammers()'s, au the cluster's audit of the step, fa the FDN's (zeros without it).
   void balance(const Call& c, int k, double e0, double e1, double caught, const ClusterAudit& au,
-               const FdnAudit& fa) noexcept PM_NONBLOCKING {
+               const FdnAudit& fa) noexcept BDSM_NONBLOCKING {
     const BridgeKeyTelemetry* tel = c.tel;
     const double outside = fa.input + fa.coupling;  // the network's input: outside work
     const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + outside - fa.dissipated);
@@ -1008,7 +1008,7 @@ class BridgeKey {
   /// The telemetry's sample k of the cluster's side (c.tel not null): the segment's velocities, the volume
   /// velocity `vol`, the hammer's force on the strings (summed in unison order; a sub-stepped key's step
   /// mean), the cluster's energy.
-  void write_cluster_telemetry(const Call& c, int k, double vol) const noexcept PM_NONBLOCKING {
+  void write_cluster_telemetry(const Call& c, int k, double vol) const noexcept BDSM_NONBLOCKING {
     const BridgeKeyTelemetry* tel = c.tel;
     const ModalBank<T>& b = board_.board();
     if (tel->vertical != nullptr) tel->vertical[k] = static_cast<float>(b.flow_end(c.pv));
@@ -1026,7 +1026,7 @@ class BridgeKey {
   /// The telemetry's sample k of the output side (c.tel not null): each mic's radiation p and FDN part y,
   /// the FDN's energy after its step.
   void write_output_telemetry(const Call& c, int k, const double* p,
-                              const double* y) const noexcept PM_NONBLOCKING {
+                              const double* y) const noexcept BDSM_NONBLOCKING {
     const BridgeKeyTelemetry* tel = c.tel;
     for (int j = 0; j < kMics; ++j) {
       if (tel->radiation[j] != nullptr) tel->radiation[j][k] = static_cast<float>(p[j]);
@@ -1043,7 +1043,7 @@ class BridgeKey {
   /// where the call wants the radiation; with Audit the energy, the caught energy and the audit), and the
   /// telemetry's cluster side.
   template <bool Audit>
-  void capture_sample(const Call& c, int k, int s, [[maybe_unused]] double caught) noexcept PM_NONBLOCKING {
+  void capture_sample(const Call& c, int k, int s, [[maybe_unused]] double caught) noexcept BDSM_NONBLOCKING {
     ClusterCapture& cap = captures_.cluster[static_cast<std::size_t>(s)];
     cap.vol = volume(c);
     cap.v = proxy(c, cap.vol);
@@ -1065,7 +1065,7 @@ class BridgeKey {
   /// observer sees and, with Audit, the FDN's energies and audit. Any participant, the job's samples in
   /// order; it reads and writes nothing of the cluster.
   template <bool Audit>
-  void trail_sample(const Call& c, int k, int s) noexcept PM_NONBLOCKING {
+  void trail_sample(const Call& c, int k, int s) noexcept BDSM_NONBLOCKING {
     const ClusterCapture& cap = captures_.cluster[static_cast<std::size_t>(s)];
     OutputCapture& o = captures_.output[static_cast<std::size_t>(s)];
     if constexpr (Audit) o.fdn0 = c.net ? tail_.energy() : 0.0;
@@ -1085,7 +1085,8 @@ class BridgeKey {
   /// Audit) from both sides' records, by the serial loop's sums (sample_energy's, end_sample's), then the
   /// observer's end, in sample order. base: the call's index of the job's first sample.
   template <bool Audit>
-  void close_job(const Call& c, int base, int samples, const SampleObserverRef& obs) noexcept PM_NONBLOCKING {
+  void close_job(const Call& c, int base, int samples,
+                 const SampleObserverRef& obs) noexcept BDSM_NONBLOCKING {
     for (int s = 0; s < samples; ++s) {
       const ClusterCapture& cap = captures_.cluster[static_cast<std::size_t>(s)];
       const OutputCapture& o = captures_.output[static_cast<std::size_t>(s)];
@@ -1105,7 +1106,7 @@ class BridgeKey {
   /// The call's plan and observer handed to the hooks, for jobs whose first sample is the call's.
   template <class Hooks>
   static void open_hooks(Hooks& hooks, const Call& call,
-                         const SampleObserverRef& obs) noexcept PM_NONBLOCKING {
+                         const SampleObserverRef& obs) noexcept BDSM_NONBLOCKING {
     hooks.call = call;
     hooks.obs = obs;
     hooks.base = 0;
@@ -1113,7 +1114,7 @@ class BridgeKey {
   /// The first samples of a process() call of n samples as jobs with these hooks (run_jobs, which moves
   /// their base from job to job). The samples that ran.
   template <bool Audit, class Hooks, class Observer>
-  int run_through(Hooks& hooks, const Call& call, Observer* obs, int n) noexcept PM_NONBLOCKING {
+  int run_through(Hooks& hooks, const Call& call, Observer* obs, int n) noexcept BDSM_NONBLOCKING {
     open_hooks(hooks, call, SampleObserverRef::of(obs));
     return run_jobs<Audit>(cluster_, hooks, n, jobs_);
   }
@@ -1135,21 +1136,21 @@ class BridgeKey {
     /// Before the sample (before its host update and clock): the mics' carry, at the job's first; the
     /// audit's energy; the observer's begin.
     template <bool Audit>
-    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+    void at_sample_begin(int sample) noexcept BDSM_NONBLOCKING {
       if (sample == 0) key->ready_radiation(call);
       e0 = key->template sample_energy<Audit>(call);
       observe_begin(&obs, base + sample, Audit);
     }
     /// After the sample's commit and tick: the FDN's drive and step, then the catch.
     template <bool Audit>
-    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+    void after_tail(int /*sample*/) noexcept BDSM_NONBLOCKING {
       key->template drive_tail<Audit>(call, key->board_.board().element_drive_row());
       caught = key->catch_hammers();
     }
     /// Then the observer's stepped, the mics, the outputs, the balance, the telemetry and the observer's
     /// end (end_sample).
     template <bool Audit>
-    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+    void at_sample_end(int sample) noexcept BDSM_NONBLOCKING {
       obs.stepped(base + sample, Audit);
       key->template end_sample<Audit>(call, base + sample, e0, caught, &obs);
     }
@@ -1170,7 +1171,7 @@ class BridgeKey {
     /// reads it only behind that sample's capture); the cluster's energy (with Audit), captured; the
     /// observer's begin.
     template <bool Audit>
-    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+    void at_sample_begin(int sample) noexcept BDSM_NONBLOCKING {
       if (sample == 0) key->ready_radiation(call);
       if constexpr (Audit)
         key->captures_.cluster[static_cast<std::size_t>(sample)].e0 = key->cluster_.energy();
@@ -1178,28 +1179,28 @@ class BridgeKey {
     }
     /// After the sample's commit and tick: the catch (the FDN's step is the unit's).
     template <bool Audit>
-    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+    void after_tail(int /*sample*/) noexcept BDSM_NONBLOCKING {
       caught = key->catch_hammers();
     }
     /// Then the observer's stepped and the capture, which ends the sample for the unit.
     template <bool Audit>
-    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+    void at_sample_end(int sample) noexcept BDSM_NONBLOCKING {
       obs.stepped(base + sample, Audit);
       key->template capture_sample<Audit>(call, base + sample, sample, caught);
     }
     /// The trailing unit's sample: the FDN, the mics, the outputs.
     template <bool Audit>
-    void trail(int sample) noexcept PM_NONBLOCKING {
+    void trail(int sample) noexcept BDSM_NONBLOCKING {
       key->template trail_sample<Audit>(call, base + sample, sample);
     }
     /// After the job's samples: their balances and the observer's ends, in sample order.
     template <bool Audit>
-    void after_job(int samples) noexcept PM_NONBLOCKING {
+    void after_job(int samples) noexcept BDSM_NONBLOCKING {
       key->template close_job<Audit>(call, base, samples, obs);
     }
   };
 
-  void catch_hammer(double& dissipated) noexcept PM_NONBLOCKING {
+  void catch_hammer(double& dissipated) noexcept BDSM_NONBLOCKING {
     if (caught_) return;
     const double v = hammer_.velocity(0);
     if (v >= 0.0) return;
@@ -1239,4 +1240,4 @@ class BridgeKey {
   bool trailing_ = false;               ///< trails(spec_): the key's jobs run the outputs behind the cluster
 };
 
-}  // namespace pm
+}  // namespace bdsm

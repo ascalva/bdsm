@@ -6,12 +6,12 @@
 //            channel, and the keyboard it plays: a range of notes and a set of channels.
 // INVARIANT: any bytes decode, to one event or to none: a message that is malformed, or on a channel it does
 //            not listen to, changes nothing and gives MidiEventKind::none; no byte past the message's own
-//            length is read; decode() and reset() never allocate, lock or call the system (PM_NONBLOCKING).
+//            length is read; decode() and reset() never allocate, lock or call the system (BDSM_NONBLOCKING).
 // ENFORCED:  test: test_control.cpp's "the decoder maps MIDI 1.0 messages to key, control and mode
 //            events" (a row for every message below, the short and malformed ones among them), "CC88 is
 //            the low seven bits of the next note message on its channel (CA-031)" and "the key range and
 //            channel mask are data"; test_realtime.cpp's "T5 no allocation in the control layer: events,
-//            ticks, pre-roll, setters"; static: PM_NONBLOCKING, by -Werror=function-effects in the tests
+//            ticks, pre-roll, setters"; static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests
 //            where the compiler has it.
 // SEE:       control_layer.hpp (what an event does, and when); curves.hpp (the 14-bit velocity and what
 //            it becomes); control_spec.hpp (which controller is which pedal); DESIGN.md, "MIDI and MPE";
@@ -58,10 +58,10 @@
 
 #include <cstdint>
 
-#include "pm/config.hpp"
-#include "pm/control/curves.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/control/curves.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The controller numbers, and what a message decodes to
@@ -135,14 +135,14 @@ class MidiDecoder {
 
   // -- Per message, on the audio thread ---------------------------------------------------------------------
   /// Clear every channel's prefix: nothing waits for a next note message.
-  void reset() noexcept PM_NONBLOCKING {
+  void reset() noexcept BDSM_NONBLOCKING {
     for (std::uint8_t& p : prefix_) p = 0;
   }
 
   /// Decode one complete message of `size` bytes, status byte first (the overview has the rules). Real-time
   /// safe; a few branches. Null bytes, no bytes, too few for the status, a data byte in front, or a status
   /// byte among the data: none. Bytes after the message's own are not looked at.
-  MidiEvent decode(const std::uint8_t* bytes, int size) noexcept PM_NONBLOCKING {
+  MidiEvent decode(const std::uint8_t* bytes, int size) noexcept BDSM_NONBLOCKING {
     MidiEvent ev;
     if (bytes == nullptr || size < 1) return ev;
     const std::uint8_t status = bytes[0];
@@ -216,4 +216,4 @@ class MidiDecoder {
   std::uint16_t channels_ = 0xFFFF;      ///< the channels listened to: all 16
 };
 
-}  // namespace pm
+}  // namespace bdsm

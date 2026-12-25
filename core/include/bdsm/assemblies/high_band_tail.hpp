@@ -39,13 +39,13 @@
 #include <cmath>
 #include <cstddef>
 
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/fdn_drive.hpp"
-#include "pm/config.hpp"
-#include "pm/resonators/fdn_tail.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/fdn_drive.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/fdn_tail.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// The FDN level rule's parameters (ADR-0002 B22).
 struct HighBandCalibration {
@@ -172,17 +172,17 @@ class HighBandTail {
 
   // ---------------------------------------------------------------- FdnDriveSink
   [[nodiscard]] int drive_channels() const noexcept { return channels_; }
-  void add_drive(int channel, double value) noexcept PM_NONBLOCKING {
+  void add_drive(int channel, double value) noexcept BDSM_NONBLOCKING {
     if (channel < 0 || channel >= channels_) return;
     frame_[channel] += static_cast<T>(value);
   }
-  void end_drive_sample() noexcept PM_NONBLOCKING {}
+  void end_drive_sample() noexcept BDSM_NONBLOCKING {}
 
   /// Run the network on the frame collected since the last step (once per sample, after the
   /// bridge's drive_fdn; a sample with no drive runs on zeros), then clear the frame. With
   /// Audit, last_audit() holds this step's terms.
   template <bool Audit = false>
-  void step() noexcept PM_NONBLOCKING {
+  void step() noexcept BDSM_NONBLOCKING {
     if (channels_ == 0) return;
     if constexpr (Audit) {
       FdnAudit a;
@@ -199,13 +199,13 @@ class HighBandTail {
   /// The last audited step's terms (input T ||u||^2, coupling, dissipation, gross).
   [[nodiscard]] const FdnAudit& last_audit() const noexcept { return audit_; }
   /// Stored energy [J] (O(total delay)).
-  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING { return fdn_.energy(); }
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING { return fdn_.energy(); }
   [[nodiscard]] bool ready() const noexcept { return channels_ > 0; }
   [[nodiscard]] FdnTail<T>& network() noexcept { return fdn_; }
   [[nodiscard]] const FdnTail<T>& network() const noexcept { return fdn_; }
 
   /// Zero the network, the frame and the outputs.
-  void clear() noexcept PM_NONBLOCKING {
+  void clear() noexcept BDSM_NONBLOCKING {
     fdn_.clear();
     for (T& x : frame_) x = T(0);
     out_[0] = out_[1] = T(0);
@@ -230,4 +230,4 @@ class HighBandTail {
 
 static_assert(FdnDriveSink<HighBandTail<float>>);
 
-}  // namespace pm
+}  // namespace bdsm

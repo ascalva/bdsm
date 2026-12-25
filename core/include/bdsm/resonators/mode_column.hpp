@@ -18,12 +18,12 @@
 //            for bit as an arena bank; bad blocks are refused" (kMaxGap and extent() as
 //            ModalBank::init(Storage) applies them); test_string_layout.cpp's "the blocked forms give
 //            the contiguous forms' bits on segments of every port count and mode count mod 8"
-//            (RunModes and column_dot inside a bank); static: PM_NONBLOCKING, by
+//            (RunModes and column_dot inside a bank); static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it (clang 20+).
 // SEE:       ADR-0003 6.3 (the block layout and its strided per-string accessors); modal_bank.hpp
 //            (with_modes, with_mode_runs, init(Storage), recompute_flows); string_layout.hpp (the
 //            blocks); mode_kernels.hpp (the kernels' own addressing: Contig, Blocked);
-//            pm/simd/simd.hpp (simd::dot, its lanes, and "Bits").
+//            bdsm/simd/simd.hpp (simd::dot, its lanes, and "Bits").
 //
 // A modal bank keeps each per-mode quantity in a column, one element per mode: the state q and v,
 // the coefficients, and one weight column per port (modal_bank.hpp). An arena bank stores every
@@ -75,7 +75,7 @@
 // lane 0, the lanes combined by the fixed pairwise tree ((l0 + l1) + (l2 + l3)) + ((l4 + l5) +
 // (l6 + l7)). column_dot makes those operations on those values in that order, so it returns
 // simd::dot's bits whatever the strides, a NaN compared as a NaN (where two NaNs meet, which one
-// survives, sign and payload, depends on operand order, which a compiler may swap: pm/simd/simd.hpp,
+// survives, sign and payload, depends on operand order, which a compiler may swap: bdsm/simd/simd.hpp,
 // "Bits"). ModalBank::recompute_flows calls it on a layout string's bank where an arena bank calls
 // simd::dot, so a bank's cached flows have the same bits in either storage.
 //
@@ -100,11 +100,11 @@
 #include <cstdint>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/simd/simd.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/simd/simd.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // ModeColumn and its addressing
@@ -123,7 +123,7 @@ struct ModeOffsets {
   std::size_t gap = 0;  ///< chunk_stride - chunk, in elements (0: contiguous)
   unsigned shift = 2;   ///< log2 of the chunk
   /// Mode n's offset: n + (n >> shift) gap, the element operator[] reads.
-  [[nodiscard]] constexpr std::size_t operator()(std::size_t n) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] constexpr std::size_t operator()(std::size_t n) const noexcept BDSM_NONBLOCKING {
     return n + (n >> shift) * gap;
   }
 };
@@ -158,25 +158,27 @@ class ModeColumn {
   /// below the mode count the column was carved for. Every per-mode access outside the kernels
   /// reads this element, through operator[] (AnyModes) or at the address it gives (RunModes,
   /// column_dot, ModeOffsets).
-  [[nodiscard]] constexpr T& operator[](std::size_t n) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] constexpr T& operator[](std::size_t n) const noexcept BDSM_NONBLOCKING {
     return p_[n + (n >> shift_) * gap_];
   }
   /// The base pointer: mode 0's element. The mode kernels take it with the block stride
   /// (mode_kernels.hpp: kernels::Blocked), column_dot and the idle passes with offsets().
-  [[nodiscard]] constexpr T* data() const noexcept PM_NONBLOCKING { return p_; }
+  [[nodiscard]] constexpr T* data() const noexcept BDSM_NONBLOCKING { return p_; }
   /// Modes per chunk, a power of two: 1 << shift.
-  [[nodiscard]] constexpr std::size_t chunk() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] constexpr std::size_t chunk() const noexcept BDSM_NONBLOCKING {
     return std::size_t{1} << shift_;
   }
   /// Elements from one chunk's first mode to the next chunk's: chunk() + gap.
-  [[nodiscard]] constexpr std::size_t chunk_stride() const noexcept PM_NONBLOCKING { return chunk() + gap_; }
+  [[nodiscard]] constexpr std::size_t chunk_stride() const noexcept BDSM_NONBLOCKING {
+    return chunk() + gap_;
+  }
   /// This column's addressing without the base pointer: mode n at data() + offsets()(n), for every n.
-  [[nodiscard]] constexpr ModeOffsets offsets() const noexcept PM_NONBLOCKING { return {gap_, shift_}; }
+  [[nodiscard]] constexpr ModeOffsets offsets() const noexcept BDSM_NONBLOCKING { return {gap_, shift_}; }
   /// Whether mode n is at data()[n] for every n: the gap is 0.
-  [[nodiscard]] constexpr bool contiguous() const noexcept PM_NONBLOCKING { return gap_ == 0; }
+  [[nodiscard]] constexpr bool contiguous() const noexcept BDSM_NONBLOCKING { return gap_ == 0; }
   /// Whether column o has every mode at the same offset from its base as this one: one pass can then step
   /// through both (a quiet key's twin strings, cluster_quiet.hpp).
-  [[nodiscard]] constexpr bool same_addressing(const ModeColumn& o) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] constexpr bool same_addressing(const ModeColumn& o) const noexcept BDSM_NONBLOCKING {
     return gap_ == o.gap_ && (gap_ == 0 || shift_ == o.shift_);
   }
 
@@ -214,8 +216,8 @@ class ModeColumn {
 struct ContiguousModes {
   /// Mode n of column c: c.data()[n].
   template <class T>
-  PM_ALWAYS_INLINE constexpr T& operator()(const ModeColumn<T>& c,
-                                           std::size_t n) const noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE constexpr T& operator()(const ModeColumn<T>& c,
+                                             std::size_t n) const noexcept BDSM_NONBLOCKING {
     return c.data()[n];
   }
 };
@@ -224,8 +226,8 @@ struct ContiguousModes {
 struct AnyModes {
   /// Mode n of column c: c[n].
   template <class T>
-  PM_ALWAYS_INLINE constexpr T& operator()(const ModeColumn<T>& c,
-                                           std::size_t n) const noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE constexpr T& operator()(const ModeColumn<T>& c,
+                                             std::size_t n) const noexcept BDSM_NONBLOCKING {
     return c[n];
   }
 };
@@ -239,8 +241,8 @@ struct RunModes {
   std::size_t i0 = 0;  ///< the run's first mode
   /// Mode n of column c, n in the run: (&c[i0])[n - i0].
   template <class T>
-  PM_ALWAYS_INLINE constexpr T& operator()(const ModeColumn<T>& c,
-                                           std::size_t n) const noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE constexpr T& operator()(const ModeColumn<T>& c,
+                                             std::size_t n) const noexcept BDSM_NONBLOCKING {
     return (&c[i0])[n - i0];
   }
 };
@@ -264,8 +266,8 @@ struct RunModes {
 ///   mode by mode  any other chunk with a gap: every mode through operator[], in simd::dot's scalar
 ///                 order.
 template <class T>
-[[nodiscard]] PM_ALWAYS_INLINE T column_dot(ModeColumn<T> a, ModeColumn<T> b,
-                                            std::size_t n) noexcept PM_NONBLOCKING {
+[[nodiscard]] BDSM_ALWAYS_INLINE T column_dot(ModeColumn<T> a, ModeColumn<T> b,
+                                              std::size_t n) noexcept BDSM_NONBLOCKING {
   // simd::dot's eight lanes. A lane vector (eight modes) is read as two halves of four, each half J
   // vectors of W lanes (NEON and SSE2: two doubles or four floats; AVX2: four of either; the scalar
   // backend: one).
@@ -276,7 +278,7 @@ template <class T>
   using V = simd::vec<T, W>;
   // The shapes whose lane vectors lie as two runs of four at fixed offsets: contiguous, or chunks of
   // exactly four or eight modes. In any other chunk with a gap a run breaks, or its offset moves.
-  const auto in_halves = [](const ModeColumn<T>& c) noexcept PM_NONBLOCKING {
+  const auto in_halves = [](const ModeColumn<T>& c) noexcept BDSM_NONBLOCKING {
     return c.contiguous() || c.chunk() == H || c.chunk() == L;
   };
   T lanes[L];  // the eight lanes as scalars: the tail's form, and the mode-by-mode form's
@@ -296,15 +298,15 @@ template <class T>
     // acc[j] holds lanes j W to j W + W - 1: the first J vectors lanes 0-3, the next J lanes 4-7,
     // so the 2 J vectors hold the eight lanes in lane order, from +0, as simd::dot's acc does.
     V acc[2 * J];
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < 2 * J; ++j) acc[j] = V::zero();
-    // Each lane takes its mode of every lane vector in mode order, one multiply-add (pm::fmadd's
+    // Each lane takes its mode of every lane vector in mode order, one multiply-add (bdsm::fmadd's
     // rule, lane by lane), as simd::dot's lane does.
     for (; i + L <= n; i += L, oa += sa, ob += sb) {
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < J; ++j)
         acc[j] = simd::fmadd(V::load(pa + oa + j * W), V::load(pb + ob + j * W), acc[j]);
-      PM_SIMD_UNROLL
+      BDSM_SIMD_UNROLL
       for (int j = 0; j < J; ++j)
         acc[J + j] = simd::fmadd(V::load(pa + oa + ha + j * W), V::load(pb + ob + hb + j * W), acc[J + j]);
     }
@@ -313,21 +315,21 @@ template <class T>
     // 2. The tail (n % 8 modes): the lanes spilled in lane order, then mode i + l onto lane l, as
     //    simd::dot's scalar tail puts it; lanes 0-3 from the first half's run, the rest from the
     //    second's.
-    PM_SIMD_UNROLL
+    BDSM_SIMD_UNROLL
     for (int j = 0; j < 2 * J; ++j) simd::store(lanes + j * W, acc[j]);
     std::size_t l = 0;
-    for (; l < H && i < n; ++l, ++i) lanes[l] = pm::fmadd(pa[oa + l], pb[ob + l], lanes[l]);
-    for (; i < n; ++l, ++i) lanes[l] = pm::fmadd(pa[oa + ha + (l - H)], pb[ob + hb + (l - H)], lanes[l]);
+    for (; l < H && i < n; ++l, ++i) lanes[l] = bdsm::fmadd(pa[oa + l], pb[ob + l], lanes[l]);
+    for (; i < n; ++l, ++i) lanes[l] = bdsm::fmadd(pa[oa + ha + (l - H)], pb[ob + hb + (l - H)], lanes[l]);
   } else {
     // 3. Any other shape: every mode through operator[], in simd::dot's scalar order (lane l takes
     //    modes l, l + 8, ...; the tail's modes continue from lane 0).
     for (T& x : lanes) x = T(0);
     for (; i + L <= n; i += L)
-      for (std::size_t l = 0; l < L; ++l) lanes[l] = pm::fmadd(a[i + l], b[i + l], lanes[l]);
-    for (std::size_t l = 0; i < n; ++i, ++l) lanes[l] = pm::fmadd(a[i], b[i], lanes[l]);
+      for (std::size_t l = 0; l < L; ++l) lanes[l] = bdsm::fmadd(a[i + l], b[i + l], lanes[l]);
+    for (std::size_t l = 0; i < n; ++i, ++l) lanes[l] = bdsm::fmadd(a[i], b[i], lanes[l]);
   }
   // The fixed tree over the eight lanes, simd::dot's (s01 + s23) + (s45 + s67).
   return simd::detail::tree<T, static_cast<int>(L)>(lanes);
 }
 
-}  // namespace pm
+}  // namespace bdsm

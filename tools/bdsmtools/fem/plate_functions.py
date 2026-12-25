@@ -84,7 +84,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from pmtools.fem.board_standin import PlateSpec, rigidities
+from bdsmtools.fem.board_standin import PlateSpec, rigidities
 
 # ==================================================================================================
 # What a thick plate has beyond a thin one

@@ -18,7 +18,7 @@
 //            nonblocking, so -Wfunction-effects rejects a call from a nonblocking function).
 // SEE:       ADR-0003 5.5 (the caps: one performance cluster, a core left to the host, never
 //            efficiency cores) and 5.2's P6 note of 2026-12-20, item (g) (performance level 0, read
-//            by index); 5.6 (Linux's SCHED_FIFO pool, which the usable CPUs cap); 5.7 (pmrender's
+//            by index); 5.6 (Linux's SCHED_FIFO pool, which the usable CPUs cap); 5.7 (bdsmrender's
 //            default, one performance cluster).
 //
 // What a pool needs to know about the machine, and why each count is read the way it is.
@@ -26,7 +26,7 @@
 // Apple silicon has tiers of cores: on an M2 Pro, 8 performance cores in two clusters of 4 (each
 // cluster shares one L2 cache) and 4 efficiency cores. ADR-0003 5.5 caps a real-time pool at one
 // performance cluster (fork-joins across clusters cost about 3 times as much) and keeps workers off
-// efficiency cores; pmrender's default is one performance cluster too (5.7). macOS describes the
+// efficiency cores; bdsmrender's default is one performance cluster too (5.7). macOS describes the
 // tiers through sysctl:
 //
 //   key                          meaning                                       here (M2 Pro)
@@ -69,7 +69,7 @@
 #include <cstdint>
 #include <cstring>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
@@ -81,7 +81,7 @@
 #include <unistd.h>
 #endif
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // Topology
@@ -214,4 +214,4 @@ template <class Read>
 #endif
 }
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

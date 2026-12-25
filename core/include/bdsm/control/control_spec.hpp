@@ -52,11 +52,11 @@
 #include <cmath>
 #include <cstdint>
 
-#include "pm/config.hpp"
-#include "pm/control/curves.hpp"
-#include "pm/control/midi.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/control/curves.hpp"
+#include "bdsm/control/midi.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // Sets of keys or dampers
@@ -297,4 +297,4 @@ inline ControlSpec piano_control_spec(int lowest_note = 21, int highest_note = 1
   return s;
 }
 
-}  // namespace pm
+}  // namespace bdsm

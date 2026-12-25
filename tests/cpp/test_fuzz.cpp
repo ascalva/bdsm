@@ -23,11 +23,11 @@
 // Newton non-convergences are reported, not failed: the random contacts span regimes far
 // stiffer and faster than any instrument. T3 (the hammer) requires zero non-convergences.
 //
-// PM_FUZZ_SCENES sets the scene count of the audio path's sample type, pm::sample_t: double, or
+// BDSM_FUZZ_SCENES sets the scene count of the audio path's sample type, bdsm::sample_t: double, or
 // float in the float configuration (default 1000; the fuzz-full ctest entry runs 10000). The
 // other type's run takes a tenth of it, or all of it from 10000 scenes up (so fuzz-full runs
-// both types, and the double energy criterion, on all of its scenes). PM_FUZZ_FLOAT_SCENES and
-// PM_FUZZ_DOUBLE_SCENES override the float and the double count. Any count from 1 up is a valid
+// both types, and the double energy criterion, on all of its scenes). BDSM_FUZZ_FLOAT_SCENES and
+// BDSM_FUZZ_DOUBLE_SCENES override the float and the double count. Any count from 1 up is a valid
 // run: both types make the same checks on their counts (check_t4), the ones that confirm what
 // the fuzz reached from 50 scenes run up; the T4_fuzz_quick ctest entry runs 10 (1 in the
 // tenth's type).
@@ -64,20 +64,20 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/substep.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/substep.hpp"
 
 #include "t4_scenes.hpp"
 
 namespace {
 
-using pmtest::t4::build_scene;
-using pmtest::t4::FuzzKey;
-using pmtest::t4::kCommonFuzzPorts;
-using pmtest::t4::KeyEvent;
-using pmtest::t4::Scene;
-using pmtest::t4::strike_key;
+using bdsmtest::t4::build_scene;
+using bdsmtest::t4::FuzzKey;
+using bdsmtest::t4::kCommonFuzzPorts;
+using bdsmtest::t4::KeyEvent;
+using bdsmtest::t4::Scene;
+using bdsmtest::t4::strike_key;
 
 /// The environment variable, or nullptr. (MSVC deprecates getenv, C4996; a test reading its
 /// own configuration is the intended use.)
@@ -97,15 +97,15 @@ int env_count(const char* name, int fallback) {
   return env != nullptr ? std::max(1, std::atoi(env)) : fallback;
 }
 
-int scene_count() { return env_count("PM_FUZZ_SCENES", 1000); }
+int scene_count() { return env_count("BDSM_FUZZ_SCENES", 1000); }
 
 /// T4's scene count for sample type T (see the file comment).
 template <class T>
 int scene_count_for() {
   const int n = scene_count();
   const int other = n >= 10000 ? n : std::max(1, n / 10);
-  return env_count(std::is_same_v<T, float> ? "PM_FUZZ_FLOAT_SCENES" : "PM_FUZZ_DOUBLE_SCENES",
-                   std::is_same_v<T, pm::sample_t> ? n : other);
+  return env_count(std::is_same_v<T, float> ? "BDSM_FUZZ_FLOAT_SCENES" : "BDSM_FUZZ_DOUBLE_SCENES",
+                   std::is_same_v<T, bdsm::sample_t> ? n : other);
 }
 
 /// T4's energy bound for sample type T: tolerance on E0 + W+, and the rounding unit on sum G.
@@ -138,7 +138,7 @@ struct EnergyBound {
 /// A step's energy scale: stored energy before and after, input plus dissipation, and the
 /// gross port work of this and the previous step (a rigid junction projects away the
 /// previous step's rounding residual; ADR-0001 section 7).
-double step_scale(double eb, double ea, const pm::ClusterAudit& au, double prev_gross) {
+double step_scale(double eb, double ea, const bdsm::ClusterAudit& au, double prev_gross) {
   return std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
                    std::fmax(std::fmax(au.gross_work, prev_gross), 1e-30));
 }
@@ -191,7 +191,7 @@ struct FuzzStats {
 /// impulses' is); a strike's change of stored energy, set directly, goes to strike_work.
 template <class T>
 bool apply_key_events(Scene<T>& sc, int k, std::size_t& next, double fs, double& strike_work, FuzzStats& st) {
-  pm::Cluster<T>& cl = sc.oc->cluster;
+  bdsm::Cluster<T>& cl = sc.oc->cluster;
   bool effort = false;
   for (; next < sc.key_events.size() && sc.key_events[next].step == k; ++next) {
     const KeyEvent& e = sc.key_events[next];
@@ -209,7 +209,7 @@ bool apply_key_events(Scene<T>& sc, int k, std::size_t& next, double fs, double&
         break;
       }
       case KeyEvent::lift:
-        if (sc.driver->lift_now(key.damper) != pm::Status::ok) ++st.lift_failures;
+        if (sc.driver->lift_now(key.damper) != bdsm::Status::ok) ++st.lift_failures;
         break;
       case KeyEvent::engage:
         (void)sc.driver->set_engagement(key.damper, e.value);
@@ -234,7 +234,7 @@ bool apply_key_events(Scene<T>& sc, int k, std::size_t& next, double fs, double&
 
 template <class T>
 void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::uint64_t seed) {
-  pm::Cluster<T>& cl = sc.oc->cluster;
+  bdsm::Cluster<T>& cl = sc.oc->cluster;
   const int steps = static_cast<int>(duration_s * fs);
   const double e0 = cl.energy();
   double w_in = 0.0;
@@ -271,7 +271,7 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
     const double eb = cl.energy();
     cl.template step<true>();
     const double ea = cl.energy();
-    const pm::ClusterAudit& au = cl.last_audit();
+    const bdsm::ClusterAudit& au = cl.last_audit();
     // A host update's parametric work (a damper's commit: none) is input too.
     w_in += au.ext_work + au.parametric_work;
     gross_cum += au.gross_work;
@@ -289,7 +289,7 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
     st.worst_dissipation = std::fmin(st.worst_dissipation, au.dissipated / denom);
     bool all_converged = true;
     for (int c = 0; c < cl.contacts(); ++c) {
-      const pm::ContactState& cst = cl.contact_state(c);
+      const bdsm::ContactState& cst = cl.contact_state(c);
       all_converged = all_converged && cst.converged;
       st.contact_steps += cst.active ? 1u : 0u;
       // The state describes the final forces: outside the active set, F = 0 and converged.
@@ -298,7 +298,7 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
     // A key's step whose runs missed 5.4's tolerance, or whose inner solve fell back, counts as
     // a Newton failure (ADR-0002 6.5 item 6): its contacts are not converged.
     for (const auto& kp : sc.keys) {
-      const pm::SubstepGroup<T>& g = kp->group;
+      const bdsm::SubstepGroup<T>& g = kp->group;
       ++st.group_steps;
       st.group_active_steps += g.last_active() ? 1u : 0u;
       if (g.last_failed()) {
@@ -319,7 +319,7 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
     if (!sc.keys.empty()) {
       const int solves = cl.substep_last_solves();
       st.max_solves = std::max(st.max_solves, solves);
-      st.over_pmax_steps += solves > pm::SubstepGroup<T>::kMaxPasses ? 1u : 0u;
+      st.over_pmax_steps += solves > bdsm::SubstepGroup<T>::kMaxPasses ? 1u : 0u;
     }
     if (!all_converged) {
       ++st.unconverged_steps;
@@ -434,7 +434,7 @@ void check_t4_keys(const FuzzStats& st, int n) {
   check_t4(st, n, key_max_rejected(n));
   CHECK(st.scenes == n);  // the count ran: refused topologies gave way to further seeds
   CHECK(st.lift_failures == 0);
-  CHECK(st.max_runs <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(st.max_runs <= bdsm::SubstepGroup<double>::kMaxPasses);
   if (st.scenes >= 20) {
     CHECK(std::popcount(st.k_seen) >= 5);
     CHECK(st.damped_keys > 0);
@@ -537,13 +537,13 @@ TEST_CASE("T4 stability fuzz with sub-stepped keys in float", "[fuzz][T4][subste
   check_t4_keys(st, n);
 }
 
-// Debug helper (hidden): PM_FUZZ_SEED=<n> [PM_FUZZ_DOUBLE=1] test_fuzz "[.debug]"
+// Debug helper (hidden): BDSM_FUZZ_SEED=<n> [BDSM_FUZZ_DOUBLE=1] test_fuzz "[.debug]"
 template <class T>
 static void trace_seed(std::uint64_t seed) {
   const double fs = 48000.0;
   Scene<T> sc;
   REQUIRE(build_scene(sc, seed, fs, 1.0));
-  pm::Cluster<T>& cl = sc.oc->cluster;
+  bdsm::Cluster<T>& cl = sc.oc->cluster;
   WARN("banks " << sc.banks.size() << " strings " << sc.strings.size() << " contacts " << cl.contacts());
   WARN("scene topology: " << cl.describe());
   for (std::size_t b = 0; b < sc.banks.size(); ++b)
@@ -557,9 +557,9 @@ static void trace_seed(std::uint64_t seed) {
       ++unconv;
       WARN("unconverged at step " << k << ": d0 " << st.start_compression << " ddf " << st.free_increment
                                   << " hTb " << st.half_T_b << " warm " << st.warm_start);
-      const pm::ContactSolve sol =
-          pm::solve_contact(cl.contact_law(c), st.start_compression, st.free_increment, st.half_T_b, 1.0 / fs,
-                            st.warm_start, 200);
+      const bdsm::ContactSolve sol =
+          bdsm::solve_contact(cl.contact_law(c), st.start_compression, st.free_increment, st.half_T_b,
+                              1.0 / fs, st.warm_start, 200);
       WARN("  replay with 200 iterations (others' final forces): converged "
            << sol.converged << " after " << sol.iterations << " F " << sol.force << " (applied " << st.force
            << ")");
@@ -645,23 +645,23 @@ static void trace_seed(std::uint64_t seed) {
 }
 
 TEST_CASE("fuzz single seed trace", "[.debug]") {
-  const char* seed_env = env_value("PM_FUZZ_SEED");
+  const char* seed_env = env_value("BDSM_FUZZ_SEED");
   REQUIRE(seed_env != nullptr);
   const std::uint64_t seed = std::strtoull(seed_env, nullptr, 0);
-  if (env_value("PM_FUZZ_DOUBLE") != nullptr)
+  if (env_value("BDSM_FUZZ_DOUBLE") != nullptr)
     trace_seed<double>(seed);
   else
     trace_seed<float>(seed);
 }
 
-// Debug helper (hidden): PM_FUZZ_KEY_SEED=<n> [PM_FUZZ_DOUBLE=1] test_fuzz "[.debugkeys]": a scene of
+// Debug helper (hidden): BDSM_FUZZ_KEY_SEED=<n> [BDSM_FUZZ_DOUBLE=1] test_fuzz "[.debugkeys]": a scene of
 // T4 with sub-stepped keys, its keys and every key-step counted as a Newton failure.
 template <class T>
 static void trace_key_seed(std::uint64_t seed) {
   const double fs = key_scene_rate(seed);
   Scene<T> sc;
   REQUIRE(build_scene(sc, seed, fs, 0.5, true));
-  pm::Cluster<T>& cl = sc.oc->cluster;
+  bdsm::Cluster<T>& cl = sc.oc->cluster;
   WARN("fs " << fs << ", banks " << sc.banks.size() << ", host-rate strings " << sc.strings.size()
              << ", host contacts " << cl.contacts() << ", keys " << sc.keys.size());
   for (std::size_t b = 0; b < sc.banks.size(); ++b)
@@ -695,10 +695,10 @@ static void trace_key_seed(std::uint64_t seed) {
     for (int c = 0; c < cl.contacts(); ++c)
       if (!cl.contact_state(c).converged) {
         ++printed;
-        const pm::ContactState& cst = cl.contact_state(c);
-        const pm::ContactSolve sol =
-            pm::solve_contact(cl.contact_law(c), cst.start_compression, cst.free_increment, cst.half_T_b,
-                              1.0 / fs, cst.warm_start, 200);
+        const bdsm::ContactState& cst = cl.contact_state(c);
+        const bdsm::ContactSolve sol =
+            bdsm::solve_contact(cl.contact_law(c), cst.start_compression, cst.free_increment, cst.half_T_b,
+                                1.0 / fs, cst.warm_start, 200);
         WARN("step " << k << ": host contact " << c << " unconverged after " << cst.iterations
                      << " iterations: d0 " << cst.start_compression << " ddf " << cst.free_increment
                      << " hTb " << cst.half_T_b << " warm " << cst.warm_start << " F " << cst.force
@@ -707,7 +707,7 @@ static void trace_key_seed(std::uint64_t seed) {
                      << cl.substep_last_solves());
       }
     for (std::size_t i = 0; i < sc.keys.size(); ++i) {
-      const pm::SubstepGroup<T>& g = sc.keys[i]->group;
+      const bdsm::SubstepGroup<T>& g = sc.keys[i]->group;
       if (!g.last_failed()) continue;
       ++printed;
       std::string cs;
@@ -715,24 +715,24 @@ static void trace_key_seed(std::uint64_t seed) {
         cs += " [d " + std::to_string(sc.keys[i]->fast.contact_state(sc.keys[i]->con[c]).compression) +
               " F " + std::to_string(g.mean_force(c)) + " on " + std::to_string(g.contact_substeps(c)) + "]";
       // The laws at the motion judged (test_substep_review's judge), and each string's held flows.
-      const pm::Cluster<T>& f = *g.fast();
+      const bdsm::Cluster<T>& f = *g.fast();
       double worst = 0.0;
       for (int c = 0; c < f.contacts(); ++c) {
-        const pm::SubstepContact& rc = g.run_contact(c);
+        const bdsm::SubstepContact& rc = g.run_contact(c);
         double off0 = 0.0;
         for (int j = 0; j < g.substeps(); ++j) {
           double off1 = 0.0;
           for (int t = 0; t < rc.n_str; ++t) {
-            const pm::SubstepString<T>& ss = g.string(rc.str[t]);
-            off1 = pm::fmadd(rc.coeff[t] * (ss.vjudged - ss.vrun), ss.Y[rc.port[t]][j + 1], off1);
+            const bdsm::SubstepString<T>& ss = g.string(rc.str[t]);
+            off1 = bdsm::fmadd(rc.coeff[t] * (ss.vjudged - ss.vrun), ss.Y[rc.port[t]][j + 1], off1);
           }
           const double d0 = rc.xs[j] + off0;
           const double d1 = rc.xe[j] + off1;
-          pm::ContactLaw::Eval ev;
+          bdsm::ContactLaw::Eval ev;
           if (d0 > 0.0 || d1 > 0.0) ev = f.contact_law(c).eval(d0, d1, 1.0 / f.fs());
           const double xs = std::fabs(d0) + std::fabs(d1 - d0) + std::fabs(off0) + std::fabs(off1);
-          const double tol = pm::fmadd(1e-9, std::fmax(std::fabs(rc.F[j]), pm::kContactTinyForce),
-                                       8.0 * pm::kContactEps * ev.dphi * xs);
+          const double tol = bdsm::fmadd(1e-9, std::fmax(std::fabs(rc.F[j]), bdsm::kContactTinyForce),
+                                         8.0 * bdsm::kContactEps * ev.dphi * xs);
           worst = std::max(worst, std::fabs(rc.F[j] - ev.phi) / tol);
           off0 = off1;
         }
@@ -748,10 +748,10 @@ static void trace_key_seed(std::uint64_t seed) {
 }
 
 TEST_CASE("fuzz key scene trace", "[.debugkeys]") {
-  const char* seed_env = env_value("PM_FUZZ_KEY_SEED");
+  const char* seed_env = env_value("BDSM_FUZZ_KEY_SEED");
   REQUIRE(seed_env != nullptr);
   const std::uint64_t seed = std::strtoull(seed_env, nullptr, 0);
-  if (env_value("PM_FUZZ_DOUBLE") != nullptr)
+  if (env_value("BDSM_FUZZ_DOUBLE") != nullptr)
     trace_key_seed<double>(seed);
   else
     trace_key_seed<float>(seed);

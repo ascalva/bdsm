@@ -30,12 +30,12 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
-#include "pm/config.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/membership.hpp"
-#include "pm/pools/workgroup_ring.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/membership.hpp"
+#include "bdsm/pools/workgroup_ring.hpp"
 
-namespace pm::plugin {
+namespace bdsm::plugin {
 
 /// The ring's calls on JUCE's workgroups (workgroup_ring.hpp's GroupTraits).
 struct JuceGroupTraits {
@@ -45,21 +45,21 @@ struct JuceGroupTraits {
 
   // JUCE's calls carry no annotation that says they do not block, so they need the marks (escape.hpp, their
   // second use). RealtimeSanitizer stays on in all of them.
-  PM_POOLS_ESCAPE_BEGIN
+  BDSM_POOLS_ESCAPE_BEGIN
   /// No workgroup.
-  [[nodiscard]] static bool null(const Group& g) noexcept PM_NONBLOCKING { return !static_cast<bool>(g); }
+  [[nodiscard]] static bool null(const Group& g) noexcept BDSM_NONBLOCKING { return !static_cast<bool>(g); }
   /// The slot holds this workgroup.
-  [[nodiscard]] static bool same(const Stored& s, const Group& g) noexcept PM_NONBLOCKING { return s == g; }
+  [[nodiscard]] static bool same(const Stored& s, const Group& g) noexcept BDSM_NONBLOCKING { return s == g; }
   /// Into an empty slot: one more reference to `g`.
-  static void store(Stored& slot, const Group& g) noexcept PM_NONBLOCKING { slot = g; }
+  static void store(Stored& slot, const Group& g) noexcept BDSM_NONBLOCKING { slot = g; }
   /// The calling thread joins. Always 0: JUCE does not say (the overview).
-  [[nodiscard]] static int join(const Stored& g, Token& token) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static int join(const Stored& g, Token& token) noexcept BDSM_NONBLOCKING {
     g.join(token);
     return 0;
   }
   /// The calling thread leaves the workgroup `token` is for.
-  static void leave(const Stored& /*g*/, Token& token) noexcept PM_NONBLOCKING { token.reset(); }
-  PM_POOLS_ESCAPE_END
+  static void leave(const Stored& /*g*/, Token& token) noexcept BDSM_NONBLOCKING { token.reset(); }
+  BDSM_POOLS_ESCAPE_END
 
   /// Drops the slot's reference; the last one frees the workgroup. Off the audio thread.
   static void clear(Stored& slot) noexcept { slot = juce::AudioWorkgroup{}; }
@@ -71,12 +71,12 @@ static_assert(pools::GroupTraits<JuceGroupTraits>);
 /// The workgroups of an instance's workers.
 using PluginGroups = pools::Membership<JuceGroupTraits>;
 
-}  // namespace pm::plugin
+}  // namespace bdsm::plugin
 
 #else
 
-namespace pm::plugin {
+namespace bdsm::plugin {
 using PluginGroups = NoGroups;  ///< no workgroups here
-}  // namespace pm::plugin
+}  // namespace bdsm::plugin
 
 #endif

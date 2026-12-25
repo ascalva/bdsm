@@ -51,11 +51,11 @@
 // C8's fundamental (about 4.19 kHz) must lie below 0.45 fs, so every key builds only
 // above fs = 9.31 kHz; below that the top keys' StringKey::init is invalid_argument.
 
-#include "pm/assemblies/piano_model.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/config.hpp"
+#include "bdsm/assemblies/piano_model.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm {
+namespace bdsm {
 
 /// Equal-tempered frequency of a MIDI note.
 double midi_note_hz(int midi_note, double a4_hz = 440.0) noexcept;
@@ -65,4 +65,4 @@ double midi_note_hz(int midi_note, double a4_hz = 440.0) noexcept;
 /// above); M2 renders override it to 1.
 StringKeySpec default_piano_key(int midi_note, double fs, PianoModel model = PianoModel::grand_211) noexcept;
 
-}  // namespace pm
+}  // namespace bdsm

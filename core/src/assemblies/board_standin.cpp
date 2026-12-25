@@ -1,17 +1,17 @@
-#include "pm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numbers>
 
-#include "pm/assemblies/board_frame.hpp"
-#include "pm/assemblies/piano_tables.hpp"
+#include "bdsm/assemblies/board_frame.hpp"
+#include "bdsm/assemblies/piano_tables.hpp"
 
 // Plan-time and control-rate code, not the audio path. The arithmetic mirrors
-// tools/pmtools/fem/board_standin.py operation by operation (no fused multiply-adds).
+// tools/bdsmtools/fem/board_standin.py operation by operation (no fused multiply-adds).
 
-namespace pm {
+namespace bdsm {
 namespace {
 
 constexpr double kPi = std::numbers::pi;
@@ -436,4 +436,4 @@ Status make_board_standin(const BoardStandinSpec& spec, Arena& arena, BoardStand
   return board_standin_generate(spec, out);
 }
 
-}  // namespace pm
+}  // namespace bdsm

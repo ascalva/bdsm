@@ -1,5 +1,5 @@
---- a/core/include/pm/junctions/cluster_job.hpp
-+++ b/core/include/pm/junctions/cluster_job.hpp
+--- a/core/include/bdsm/junctions/cluster_job.hpp
++++ b/core/include/bdsm/junctions/cluster_job.hpp
 @@ -232,6 +232,7 @@
  // tests' TestPool, P6's); the assemblies' hooks (assemblies/); a split bank's or string's arithmetic (the
  // range forms of modal_bank.hpp and string_layout.hpp) and a group's (cluster_substep.hpp).
@@ -9,9 +9,9 @@
  #include <cstdint>
  #include <span>
 @@ -243,6 +244,10 @@
- #include "pm/rt/job.hpp"
+ #include "bdsm/rt/job.hpp"
  
- namespace pm {
+ namespace bdsm {
 +
 +// M2: the strings in the order their advance ran (a slot each, by a relaxed counter).
 +inline int m2_order[8192];

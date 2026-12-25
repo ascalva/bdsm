@@ -14,7 +14,7 @@
 //            exact arithmetic; in floating point to rounding, 64 rounding units per step in the
 //            tests); FdnAudit::input is drive_energy to the bit; the outputs depend neither on the
 //            block size nor on the audit, bit for bit; the per-sample functions never allocate, lock
-//            or call the system (PM_NONBLOCKING), and configure() allocates nothing either.
+//            or call the system (BDSM_NONBLOCKING), and configure() allocates nothing either.
 // ENFORCED:  structural (the drive is read through a const pointer, and the network holds no pointer
 //            to anything but its own delay store; that store is one span carved at init, every other
 //            array a fixed member); test: test_fdn_tail.cpp's "FdnTail loss filters: no line
@@ -24,7 +24,7 @@
 //            coupling, dissipation", "FdnTail input energy equals the high-passed drive's energy,
 //            bit-exact", "FdnTail output is independent of the block size", and the cases named below
 //            where each rule is; test_realtime.cpp's "T5 no allocation in the high-band FDN and its
-//            drive high-pass" (configure() under the hook too); static: PM_NONBLOCKING, by
+//            drive high-pass" (configure() under the hook too); static: BDSM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it (clang 20+); and at
 //            run time CI's rtsan job (RealtimeSanitizer).
 // SEE:       ADR-0002 5.5 and 5.7 (the design), 8.3's gap B21 and 9.3 item 4 (its scope and tests);
@@ -227,11 +227,11 @@
 #include <cstdint>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The board and the parameters: what configure() takes
@@ -504,7 +504,7 @@ template <class T>
 /// entries +-1, Sylvester's order). n log2 n additions and subtractions, in an order fixed by the
 /// source; real-time safe.
 template <class T>
-PM_ALWAYS_INLINE void fwht(T* v, int n) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void fwht(T* v, int n) noexcept BDSM_NONBLOCKING {
   // log2 n stages of butterflies (a + b, a - b) on pairs h apart: stage h turns blocks of H_h into
   // blocks of H_2h by Sylvester's recursion, H_2h = [[H_h, H_h], [H_h, -H_h]]. So
   // H(r, i) = (-1)^popcount(r & i), the rows default_mic_taps reads.
@@ -522,7 +522,7 @@ PM_ALWAYS_INLINE void fwht(T* v, int n) noexcept PM_NONBLOCKING {
 /// The 16-point transform. Nothing calls it since the network took 32 lines too (the tick calls
 /// fwht with L; commit 2b834ee); it stays as the 16-line form.
 template <class T>
-PM_ALWAYS_INLINE void fwht16(T* v) noexcept PM_NONBLOCKING {
+BDSM_ALWAYS_INLINE void fwht16(T* v) noexcept BDSM_NONBLOCKING {
   fwht(v, kLines);
 }
 
@@ -535,7 +535,7 @@ PM_ALWAYS_INLINE void fwht16(T* v) noexcept PM_NONBLOCKING {
 /// One high-band network. The model, the update and the energy are the overview at the top of this
 /// file.
 ///
-/// T is the sample type of the lines, sections and taps (sample_t: double, or float in the PM_FLOAT
+/// T is the sample type of the lines, sections and taps (sample_t: double, or float in the BDSM_FLOAT
 /// build); the design (fdn_tail.cpp), the energy and the audit are in double. Life cycle: init (an
 /// arena), configure (a design), then per sample step or process; clear() at any time; configure()
 /// again redesigns and clears. The network owns no memory but its fixed member arrays: the delay
@@ -634,12 +634,12 @@ class FdnTail {
   static Status validate(const FdnTailParams& p, double fs_hz) noexcept;
 
   // =========================================================================================================
-  // Per sample: the audio path (no allocation, no locks, PM_NONBLOCKING)
+  // Per sample: the audio path (no allocation, no locks, BDSM_NONBLOCKING)
   // =========================================================================================================
 
   /// Zero every line and section state (energy 0); the design stays. Bounded work, O(capacity()),
   /// no allocation: real-time safe. Does nothing before init; configure() ends with it.
-  void clear() noexcept PM_NONBLOCKING {
+  void clear() noexcept BDSM_NONBLOCKING {
     if (!initialized_) return;
     // The whole store, beyond the lines in use too, and every line's slot and section memory.
     for (T& s : buf_) s = T(0);
@@ -651,7 +651,7 @@ class FdnTail {
   /// One sample: u (lines() drives in sqrt(W), nullable for none), out (kMics, nullable).
   /// out[j] is mic j's output c_j . w [sqrt(W)]; an unconfigured network writes zeros. Bit for bit
   /// one frame of process() ("FdnTail output is independent of the block size").
-  void step(const T* u, T* out) noexcept PM_NONBLOCKING {
+  void step(const T* u, T* out) noexcept BDSM_NONBLOCKING {
     T m0 = T(0), m1 = T(0);
     // The line count picks the tick, whose loops then know L.
     if (configured_) {
@@ -668,14 +668,14 @@ class FdnTail {
 
   /// `frames` samples. drive: frames x lines(), interleaved by frame (nullable for none);
   /// out0, out1: one value per frame each (nullable). Bit-identical to `frames` step() calls.
-  void process(const T* drive, T* out0, T* out1, int frames) noexcept PM_NONBLOCKING {
+  void process(const T* drive, T* out0, T* out1, int frames) noexcept BDSM_NONBLOCKING {
     run<false>(drive, out0, out1, frames, nullptr);
   }
 
   /// process() plus the energy terms of these steps, added to `audit`. The terms are computed
   /// beside the steps, in double, and change no bit of the outputs or the state.
   void process_audited(const T* drive, T* out0, T* out1, int frames,
-                       FdnAudit& audit) noexcept PM_NONBLOCKING {
+                       FdnAudit& audit) noexcept BDSM_NONBLOCKING {
     run<true>(drive, out0, out1, frames, &audit);
   }
 
@@ -687,7 +687,7 @@ class FdnTail {
   /// to the bit. (HighBandDrive forms it on the same high-passed values; ModalBank on the drives
   /// before the high-pass.) dt is T [s]. Test: "FdnTail 32 lines: the input is the high-pass's
   /// energy to the bit; decay, blocks, seeds".
-  static double drive_energy(const T* u, int lines, double dt) noexcept PM_NONBLOCKING {
+  static double drive_energy(const T* u, int lines, double dt) noexcept BDSM_NONBLOCKING {
     double s = 0.0;
     for (int i = 0; i < lines; ++i) {
       const double v = static_cast<double>(u[i]);
@@ -696,14 +696,14 @@ class FdnTail {
     return dt * s;
   }
   /// For a 16-line frame.
-  static double drive_energy(const T* u, double dt) noexcept PM_NONBLOCKING {
+  static double drive_energy(const T* u, double dt) noexcept BDSM_NONBLOCKING {
     return drive_energy(u, kLines, dt);
   }
 
   /// Stored energy [J]: T (sum of squares over every line slot + section storages), in double:
   /// the configured lines' samples in store order, then P z^2 over the sections in use. 0 while
   /// unconfigured. O(total delay); BridgeKey's audited path reads it twice per sample.
-  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING {
     if (!configured_) return 0.0;
     double lines = 0.0;
     for (int n = 0; n < total_; ++n) {
@@ -794,7 +794,7 @@ class FdnTail {
   /// process() and process_audited(): dispatch on the line count once per call, so that
   /// run_lines' loop has L as a compile-time constant.
   template <bool kAudit>
-  void run(const T* drive, T* out0, T* out1, int frames, FdnAudit* au) noexcept PM_NONBLOCKING {
+  void run(const T* drive, T* out0, T* out1, int frames, FdnAudit* au) noexcept BDSM_NONBLOCKING {
     if (lines_ == fdn::kMaxLines)
       run_lines<kAudit, fdn::kMaxLines>(drive, out0, out1, frames, au);
     else
@@ -804,7 +804,7 @@ class FdnTail {
   /// `frames` ticks of L lines: frame n's drives at drive + n L (none for a null drive), mic j's
   /// output n to out0[n] or out1[n] where given; zeros while unconfigured.
   template <bool kAudit, int L>
-  void run_lines(const T* drive, T* out0, T* out1, int frames, FdnAudit* au) noexcept PM_NONBLOCKING {
+  void run_lines(const T* drive, T* out0, T* out1, int frames, FdnAudit* au) noexcept BDSM_NONBLOCKING {
     for (int n = 0; n < frames; ++n) {
       T m0 = T(0), m1 = T(0);
       if (configured_)
@@ -818,11 +818,12 @@ class FdnTail {
   /// outputs. With kAudit, also the step's energy terms, added to *au: in double, from the values
   /// the step forms, beside it (they change none of its bits).
   template <bool kAudit, int L>
-  PM_ALWAYS_INLINE void tick(const T* PM_RESTRICT u, T& m0, T& m1, FdnAudit* au) noexcept PM_NONBLOCKING {
+  BDSM_ALWAYS_INLINE void tick(const T* BDSM_RESTRICT u, T& m0, T& m1,
+                               FdnAudit* au) noexcept BDSM_NONBLOCKING {
     // 1. Read: each line's output o_i, the sample written m_i steps ago, at its slot pos_i. x starts
     //    on a cache line, as the member arrays do, for the vector loops below.
     alignas(kCacheLine) T x[L];
-    T* PM_RESTRICT buf = buf_.data();
+    T* BDSM_RESTRICT buf = buf_.data();
     for (int i = 0; i < L; ++i) x[i] = buf[off_[i] + pos_[i]];
 
     // 2. Loss: the gain, then the sections. The audit books the gain's loss as (1 - g^2) o^2 per
@@ -982,4 +983,4 @@ class FdnTail {
 // crashes on a declaration (CI's rtsan jobs, clang-20, since the network merged in efb37e1).
 // fdn_tail.cpp still instantiates FdnTail for float and double.
 
-}  // namespace pm
+}  // namespace bdsm

@@ -1,6 +1,6 @@
 """Scene files: load, validate against the scene schema, merge events.
 
-The schema ships inside this package (``pmtools/render/scene.schema.json``, read with
+The schema ships inside this package (``bdsmtools/render/scene.schema.json``, read with
 importlib.resources), so validation works the same from an installed wheel and from a
 source checkout. ``scenes/schema/scene.schema.json`` is a byte-identical copy for people
 and editors; tests/python/test_scene.py checks that the two agree.
@@ -11,9 +11,9 @@ on the same good and bad scenes).
 
 Versions (the scene's ``schema`` field):
 
-- ``pm-scene/1``: the silence and string_key assemblies; events note_on, note_off and strike.
-  Frozen: a pm-scene/1 scene validates and renders as it always has.
-- ``pm-scene/2`` (ADR-0002 step I4) adds the piano assembly (piano_scene.py), ``control``
+- ``bdsm-scene/1``: the silence and string_key assemblies; events note_on, note_off and strike.
+  Frozen: a bdsm-scene/1 scene validates and renders as it always has.
+- ``bdsm-scene/2`` (ADR-0002 step I4) adds the piano assembly (piano_scene.py), ``control``
   events (MIDI control changes: pedals, the CC88 velocity prefix, CC120-127 and any other
   controller) and a ``channel`` (0-15) on events. Control events need a piano; a piano's
   note events name their note, and it takes no strike (a hammer speed has no MIDI message).
@@ -30,8 +30,8 @@ from typing import Any
 
 from .midi import CONTROL, NOTE_OFF, NOTE_ON, RELEASE_VELOCITY_DEFAULT, MidiFile
 
-SCHEMA_V1 = "pm-scene/1"
-SCHEMA_IDS = (SCHEMA_V1, "pm-scene/2")  # every version the schema accepts, oldest first
+SCHEMA_V1 = "bdsm-scene/1"
+SCHEMA_IDS = (SCHEMA_V1, "bdsm-scene/2")  # every version the schema accepts, oldest first
 SCHEMA_ID = SCHEMA_IDS[-1]  # the current version, for new scenes
 SCHEMA_RESOURCE = "scene.schema.json"
 
@@ -78,7 +78,7 @@ class SceneError(ValueError):
 
 def load_schema() -> dict[str, Any]:
     """The scene JSON Schema shipped with the package."""
-    text = resources.files("pmtools.render").joinpath(SCHEMA_RESOURCE).read_text(encoding="utf-8")
+    text = resources.files("bdsmtools.render").joinpath(SCHEMA_RESOURCE).read_text(encoding="utf-8")
     return json.loads(text)
 
 

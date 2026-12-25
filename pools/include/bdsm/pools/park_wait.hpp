@@ -28,11 +28,11 @@
 // ParkWait: the job protocol's wait policy that spins, then parks (ADR-0003 5.3; 5.2's protocol note
 // of 2026-12-19, question 2(a) and (c); the P3 plan, P3.2). It is for every participant count above
 // the cores, where a pure spin can stall: the tests' pools, and OfflinePool (block_pool.hpp), which plays
-// the plug-in's offline renders (plugin/common/worker_pool.hpp) and pmcore's keys, pmrender's among them
+// the plug-in's offline renders (plugin/common/worker_pool.hpp) and bdsmcore's keys, bdsmrender's among them
 // (bindings/python/key_pool.hpp). It is never on the real-time path: kRealtime is false, and the plug-in's
 // real-time pool, which static-asserts Wait::kRealtime, does not compile with it.
 //
-// This header-only target (pm::pools) lives outside core/ because 5.1 keeps atomic wait out of the
+// This header-only target (bdsm::pools) lives outside core/ because 5.1 keeps atomic wait out of the
 // core: a departure from 5.1's placement, which the protocol note records (question 2(c)). It is not
 // built for the Cortex-M7.
 //
@@ -74,7 +74,7 @@
 //
 // The escapes (2(a)). Every job body is nonblocking (5.8, 7.2), and a policy's members are called
 // from it, so the park and the notify are its two named escapes: each declared nonblocking, its
-// body exempt from -Wfunction-effects by a scoped pragma (PM_POOLS_ESCAPE_BEGIN/END) and run under
+// body exempt from -Wfunction-effects by a scoped pragma (BDSM_POOLS_ESCAPE_BEGIN/END) and run under
 // RealtimeSanitizer's ScopedDisabler (RealtimeOff), the two marks escape.hpp defines for every
 // escape in pools/. Nothing else in this header blocks.
 //
@@ -91,34 +91,34 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "pm/config.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/rt/sync.hpp"
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 // ===========================================================================================================
 // The two escapes: park and wake
 // ===========================================================================================================
 
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 /// ParkWait's park, its first escape: sleeps while `word` holds `seen` (std::atomic::wait, relaxed:
 /// it orders nothing).
 /// It returns once the word differs from `seen` (after a notify, or at once if it already differs);
 /// a spurious return is harmless, since the caller re-checks its predicate. It may block in the
 /// kernel (one __ulock call on macOS, a futex on Linux: ADR-0003 5.3).
-inline void park(std::atomic<std::uint32_t>& word, std::uint32_t seen) noexcept PM_NONBLOCKING {
+inline void park(std::atomic<std::uint32_t>& word, std::uint32_t seen) noexcept BDSM_NONBLOCKING {
   [[maybe_unused]] const RealtimeOff off{};
   word.wait(seen, std::memory_order_relaxed);
 }
 /// ParkWait's wake, its second escape: wakes every sleeper on `word`.
 /// Every one, since the word is one per job plan and its sleepers wait for different things: each
 /// re-checks its own predicate and parks again if it is not met. It may make a system call.
-inline void wake(std::atomic<std::uint32_t>& word) noexcept PM_NONBLOCKING {
+inline void wake(std::atomic<std::uint32_t>& word) noexcept BDSM_NONBLOCKING {
   [[maybe_unused]] const RealtimeOff off{};
   word.notify_all();
 }
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 
 // ===========================================================================================================
 // Switch-point hooks
@@ -238,4 +238,4 @@ class ParkWait {
 static_assert(rt::WaitPolicy<ParkWait<>>);
 static_assert(!ParkWait<>::kRealtime && !ParkWait<>::kSerial);
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

@@ -6,21 +6,21 @@
 // the M7 builds them, SerialSync only (no JobSlots, no 64-bit atomic, no thread, no atomic wait; the
 // protocol's words are not carved). CI never runs it on the M7: embedded-m7 compiles and links it (newlib
 // has no libatomic, so an instantiated 64-bit atomic fails the link) and check_symbols.cmake reads its
-// symbols. The host builds it too, with PM_EMBEDDED for this file alone (tests/cpp/CMakeLists.txt,
+// symbols. The host builds it too, with BDSM_EMBEDDED for this file alone (tests/cpp/CMakeLists.txt,
 // embedded_job_host), and runs it: the job's bits must be those of the same units run directly in
 // SerialSync's order (exit status 0), so the M7's job path is exercised on every host build.
 #include <array>
 #include <cstdint>
 #include <cstring>
 
-#include "pm/config.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
-#include "pm/rt/sync.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
+#include "bdsm/rt/sync.hpp"
 
-#if !defined(PM_EMBEDDED)
-#error "firmware_job.cpp is the Cortex-M7's job smoke: it builds with PM_EMBEDDED"
+#if !defined(BDSM_EMBEDDED)
+#error "firmware_job.cpp is the Cortex-M7's job smoke: it builds with BDSM_EMBEDDED"
 #endif
 
 namespace {
@@ -38,30 +38,30 @@ struct Cluster {
   std::array<float, kRows> x{};
   std::array<float, kPassUnits> w{};
   std::array<float, kSampleUnits> y{}, z{};
-  std::array<float, pm::kControlPeriod> ring{};
+  std::array<float, bdsm::kControlPeriod> ring{};
   float a = 0.0F, b = 0.0F, c = 0.0F, d = 0.0F;
   int target = 0, done = 0;
 
-  std::array<pm::rt::UnitSpec, kRows> rows_spec{};
-  std::array<pm::rt::UnitSpec, kPassUnits> pass_spec{};
-  std::array<pm::rt::UnitSpec, kSampleUnits> sample_spec{};
-  std::array<pm::rt::TableSpec, 3> tables{};
-  std::array<pm::rt::PhaseSpec, 4> phases{};
+  std::array<bdsm::rt::UnitSpec, kRows> rows_spec{};
+  std::array<bdsm::rt::UnitSpec, kPassUnits> pass_spec{};
+  std::array<bdsm::rt::UnitSpec, kSampleUnits> sample_spec{};
+  std::array<bdsm::rt::TableSpec, 3> tables{};
+  std::array<bdsm::rt::PhaseSpec, 4> phases{};
 
   void build(float seed) noexcept {
     for (int r = 0; r < kRows; ++r) x[static_cast<std::size_t>(r)] = seed + 0.25F * static_cast<float>(r);
     for (std::uint32_t u = 0; u < kRows; ++u) rows_spec[u] = {u, u + 1};
     for (std::uint32_t u = 0; u < kPassUnits; ++u) pass_spec[u] = {u, u + 1};
     for (std::uint32_t u = 0; u < kSampleUnits; ++u) sample_spec[u] = {u, u + 1};
-    tables[0] = {pm::rt::ClaimScope::phase, rows_spec};
-    tables[1] = {pm::rt::ClaimScope::phase, pass_spec};
-    tables[2] = {pm::rt::ClaimScope::sample, sample_spec};
-    phases[kRowsPhase] = {0, &Cluster::rows, this, pm::rt::PhaseRole::claims};
-    phases[kPass] = {1, &Cluster::pass, this, pm::rt::PhaseRole::claims};
-    phases[kOpen] = {2, &Cluster::open, this, pm::rt::PhaseRole::claims};
-    phases[kContinue] = {2, &Cluster::cont, this, pm::rt::PhaseRole::continues};
+    tables[0] = {bdsm::rt::ClaimScope::phase, rows_spec};
+    tables[1] = {bdsm::rt::ClaimScope::phase, pass_spec};
+    tables[2] = {bdsm::rt::ClaimScope::sample, sample_spec};
+    phases[kRowsPhase] = {0, &Cluster::rows, this, bdsm::rt::PhaseRole::claims};
+    phases[kPass] = {1, &Cluster::pass, this, bdsm::rt::PhaseRole::claims};
+    phases[kOpen] = {2, &Cluster::open, this, bdsm::rt::PhaseRole::claims};
+    phases[kContinue] = {2, &Cluster::cont, this, bdsm::rt::PhaseRole::continues};
   }
-  [[nodiscard]] pm::rt::ClusterSpec spec() noexcept {
+  [[nodiscard]] bdsm::rt::ClusterSpec spec() noexcept {
     return {&Cluster::step, this, kRows, 3 + kMaxPasses, tables, phases};
   }
 
@@ -71,7 +71,7 @@ struct Cluster {
     for (const float e : v) s += e;
     return s;
   }
-  static int step(void* ctx, int sample, int stage, int /*participant*/) noexcept PM_NONBLOCKING {
+  static int step(void* ctx, int sample, int stage, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& k = *static_cast<Cluster*>(ctx);
     switch (stage) {
       case 0:
@@ -100,28 +100,28 @@ struct Cluster {
       return kPass;
     }
     k.ring[static_cast<std::size_t>(sample)] = fold(k.x) + fold(k.y) * 0.25F + fold(k.z) * 0.125F;
-    return pm::rt::kSampleEnd;
+    return bdsm::rt::kSampleEnd;
   }
-  static void rows(void* ctx, std::uint32_t u, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void rows(void* ctx, std::uint32_t u, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& k = *static_cast<Cluster*>(ctx);
     k.x[u] = k.x[u] * 0.999F + k.a * static_cast<float>(u + 1) * 1e-3F;
   }
-  static void pass(void* ctx, std::uint32_t u, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void pass(void* ctx, std::uint32_t u, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& k = *static_cast<Cluster*>(ctx);
     k.w[u] = k.w[u] * 0.75F + k.d * static_cast<float>(u + 1) * 1e-3F;
   }
-  static void open(void* ctx, std::uint32_t u, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void open(void* ctx, std::uint32_t u, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& k = *static_cast<Cluster*>(ctx);
     k.y[u] = k.b * static_cast<float>(u + 1) + k.z[u] * 0.25F;
   }
-  static void cont(void* ctx, std::uint32_t u, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void cont(void* ctx, std::uint32_t u, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& k = *static_cast<Cluster*>(ctx);
     k.z[u] = k.y[u] * 0.5F + k.c * 1e-2F * static_cast<float>(u + 1);
   }
 };
 
 /// The job's output, which participant 0 mixes the sub-block units' outputs into, in plan order.
-using Mix = std::array<float, pm::kControlPeriod>;
+using Mix = std::array<float, bdsm::kControlPeriod>;
 
 /// A trailing unit: its cluster's captures in sample order.
 struct Trailer {
@@ -129,12 +129,12 @@ struct Trailer {
   Mix* mixed = nullptr;
   float state = 0.0F;
   Mix out{};
-  static void run(void* ctx, int sample, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void run(void* ctx, int sample, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& t = *static_cast<Trailer*>(ctx);
     t.state = t.state * 0.5F + t.cluster->ring[static_cast<std::size_t>(sample)];
     t.out[static_cast<std::size_t>(sample)] = t.state;
   }
-  static void mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void mix(void* ctx, int samples, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& t = *static_cast<Trailer*>(ctx);
     for (int i = 0; i < samples; ++i)
       (*t.mixed)[static_cast<std::size_t>(i)] += t.out[static_cast<std::size_t>(i)];
@@ -146,14 +146,14 @@ struct Voice {
   Mix* mixed = nullptr;
   float phase = 0.0F;
   Mix out{};
-  static void run(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void run(void* ctx, int samples, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& v = *static_cast<Voice*>(ctx);
     for (int i = 0; i < samples; ++i) {
       v.phase = v.phase * 0.999F + 0.01F;
       v.out[static_cast<std::size_t>(i)] = v.phase * 0.5F;
     }
   }
-  static void mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+  static void mix(void* ctx, int samples, int /*participant*/) noexcept BDSM_NONBLOCKING {
     auto& v = *static_cast<Voice*>(ctx);
     for (int i = 0; i < samples; ++i)
       (*v.mixed)[static_cast<std::size_t>(i)] += v.out[static_cast<std::size_t>(i)] * 0.5F;
@@ -167,8 +167,8 @@ struct Job {
   Trailer trailer{};
   Voice voice{};
   Mix mixed{};
-  std::array<pm::rt::ClusterSpec, 2> cluster_specs{};
-  std::array<pm::rt::SubBlockSpec, 3> subblocks{};
+  std::array<bdsm::rt::ClusterSpec, 2> cluster_specs{};
+  std::array<bdsm::rt::SubBlockSpec, 3> subblocks{};
 
   void build() noexcept {
     clusters[0].build(0.5F);
@@ -177,11 +177,11 @@ struct Job {
     trailer.mixed = &mixed;
     voice.mixed = &mixed;
     cluster_specs = {clusters[0].spec(), clusters[1].spec()};
-    subblocks[0] = {pm::rt::SubBlockKind::driver, 1, nullptr, nullptr, nullptr, nullptr};
-    subblocks[1] = {pm::rt::SubBlockKind::trailing, 1, nullptr, &Trailer::run, &trailer, &Trailer::mix};
-    subblocks[2] = {pm::rt::SubBlockKind::plain, 0, &Voice::run, nullptr, &voice, &Voice::mix};
+    subblocks[0] = {bdsm::rt::SubBlockKind::driver, 1, nullptr, nullptr, nullptr, nullptr};
+    subblocks[1] = {bdsm::rt::SubBlockKind::trailing, 1, nullptr, &Trailer::run, &trailer, &Trailer::mix};
+    subblocks[2] = {bdsm::rt::SubBlockKind::plain, 0, &Voice::run, nullptr, &voice, &Voice::mix};
   }
-  [[nodiscard]] pm::rt::JobSpec spec() const noexcept { return {1, cluster_specs, subblocks}; }
+  [[nodiscard]] bdsm::rt::JobSpec spec() const noexcept { return {1, cluster_specs, subblocks}; }
 
   /// The same units run directly, in SerialSync's order (the main driver, then the claimable drivers,
   /// then the other sub-block units in plan order, then the mixes): the reference the plan must meet.
@@ -190,8 +190,8 @@ struct Job {
       for (int s = 0; s < samples; ++s) {
         for (int stage = 0;; ++stage) {
           const int kind = Cluster::step(&k, s, stage, 0);
-          if (kind == pm::rt::kSampleEnd) break;
-          const pm::rt::PhaseSpec& ph = k.phases[static_cast<std::size_t>(kind)];
+          if (kind == bdsm::rt::kSampleEnd) break;
+          const bdsm::rt::PhaseSpec& ph = k.phases[static_cast<std::size_t>(kind)];
           const auto units = static_cast<std::uint32_t>(k.tables[ph.table].units.size());
           for (std::uint32_t u = 0; u < units; ++u) ph.fn(ph.ctx, u, 0);
         }
@@ -222,7 +222,7 @@ bool same(const Job& p, const Job& q) noexcept {
          std::memcmp(p.mixed.data(), q.mixed.data(), sizeof p.mixed) == 0;
 }
 
-pm::StaticArena<16 * 1024> g_arena;
+bdsm::StaticArena<16 * 1024> g_arena;
 Job g_job;
 Job g_direct;
 volatile int g_sink = 0;
@@ -232,21 +232,21 @@ volatile int g_sink = 0;
 int main() {
   g_job.build();
   g_direct.build();
-  if (pm::rt::JobPlan::required_bytes(g_job.spec()) > g_arena.capacity()) return 2;
-  pm::rt::SerialExecutor executor;  // before the plan, which quiesces it when it goes
-  pm::rt::JobPlan plan;
-  if (plan.init(g_arena, g_job.spec()) != pm::Status::ok) return 3;
-  if (plan.bind<pm::rt::SerialSync>(executor) != pm::Status::ok) return 4;
+  if (bdsm::rt::JobPlan::required_bytes(g_job.spec()) > g_arena.capacity()) return 2;
+  bdsm::rt::SerialExecutor executor;  // before the plan, which quiesces it when it goes
+  bdsm::rt::JobPlan plan;
+  if (plan.init(g_arena, g_job.spec()) != bdsm::Status::ok) return 3;
+  if (plan.bind<bdsm::rt::SerialSync>(executor) != bdsm::Status::ok) return 4;
   std::uint64_t t = 0;
   for (int k = 0; k < 256; ++k) {
-    const int left = pm::kControlPeriod - static_cast<int>(t % pm::kControlPeriod);
+    const int left = bdsm::kControlPeriod - static_cast<int>(t % bdsm::kControlPeriod);
     const int n = 1 + (k * 7 + 3) % left;
     g_job.mixed.fill(0.0F);
     g_direct.mixed.fill(0.0F);
-    if (executor.begin_block(static_cast<std::uint64_t>(k), 1) != pm::Status::ok) return 5;
-    const pm::Status s = plan.run(n, 1, t);
+    if (executor.begin_block(static_cast<std::uint64_t>(k), 1) != bdsm::Status::ok) return 5;
+    const bdsm::Status s = plan.run(n, 1, t);
     executor.end_block();
-    if (s != pm::Status::ok || plan.last_fault() != pm::Status::ok) return 6;
+    if (s != bdsm::Status::ok || plan.last_fault() != bdsm::Status::ok) return 6;
     g_direct.direct(n);
     if (!same(g_job, g_direct)) return 7;
     t += static_cast<std::uint64_t>(n);

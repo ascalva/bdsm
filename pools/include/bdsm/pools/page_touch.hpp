@@ -38,7 +38,7 @@
 #include <link.h>
 #endif
 
-namespace pm::pools {
+namespace bdsm::pools {
 
 /// What touch_image_pages read.
 struct TouchedPages {
@@ -135,4 +135,4 @@ struct TouchedPages {
   return t;
 }
 
-}  // namespace pm::pools
+}  // namespace bdsm::pools

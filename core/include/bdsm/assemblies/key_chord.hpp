@@ -34,21 +34,21 @@
 #include <limits>
 #include <span>
 
-#include "pm/assemblies/assembly_process.hpp"
-#include "pm/assemblies/board_standin.hpp"
-#include "pm/assemblies/bridge.hpp"
-#include "pm/assemblies/standin_board.hpp"
-#include "pm/assemblies/string_key.hpp"
-#include "pm/config.hpp"
-#include "pm/junctions/cluster.hpp"
-#include "pm/junctions/multi_cluster_job.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/assemblies/assembly_process.hpp"
+#include "bdsm/assemblies/board_standin.hpp"
+#include "bdsm/assemblies/bridge.hpp"
+#include "bdsm/assemblies/standin_board.hpp"
+#include "bdsm/assemblies/string_key.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/junctions/cluster.hpp"
+#include "bdsm/junctions/multi_cluster_job.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm {
+namespace bdsm {
 
 struct KeyChordSpec {
   static constexpr int kMaxKeys = 16;
@@ -195,7 +195,7 @@ class KeyChord {
   }
 
   /// Throw key k's hammer at speed v [m/s], as StringKey::strike. Audio thread.
-  bool strike(int k, double speed_mps) noexcept PM_NONBLOCKING {
+  bool strike(int k, double speed_mps) noexcept BDSM_NONBLOCKING {
     if (!ready_ || k < 0 || k >= spec_.keys || !(speed_mps > 0.0 && speed_mps <= HammerSpec::kMaxSpeedMps))
       return false;
     Cluster<T>& cc = contact_cluster(k);
@@ -211,7 +211,7 @@ class KeyChord {
     caught_[k] = false;
     return true;
   }
-  bool strike_velocity(int k, double midi_velocity) noexcept PM_NONBLOCKING {
+  bool strike_velocity(int k, double midi_velocity) noexcept BDSM_NONBLOCKING {
     return k >= 0 && k < spec_.keys && strike(k, spec_.key[k].hammer.speed_for_velocity(midi_velocity));
   }
 
@@ -233,7 +233,7 @@ class KeyChord {
   /// the job's hooks (JobHooks), with the same bits; the caller opens the executor's block around the
   /// call. A job refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
-  void process(float* out, int n, Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+  void process(float* out, int n, Observer* obs = nullptr) noexcept BDSM_NONBLOCKING {
     if (!ready_) {
       if (out != nullptr)
         for (int i = 0; i < n; ++i) out[i] = 0.0f;
@@ -279,7 +279,7 @@ class KeyChord {
   /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
   /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
   /// process() calls; real-time safe. It changes no bit, only how many share the work.
-  Status set_job_participants(int participants) noexcept PM_NONBLOCKING {
+  Status set_job_participants(int participants) noexcept BDSM_NONBLOCKING {
     return set_assembly_participants(jobs_, executor_bound(), participants);
   }
   /// Each job's participant cap (set_job_participants).
@@ -317,7 +317,7 @@ class KeyChord {
   /// of those names, index 0 the job's first sample: call it before each run_job whose samples go somewhere
   /// new. The observer sees the job's samples from the participant that drives the chord. Real-time safe.
   template <class Observer = NoSampleObserver>
-  void open_job(float* out, Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+  void open_job(float* out, Observer* obs = nullptr) noexcept BDSM_NONBLOCKING {
     hooks_.out = out;
     hooks_.obs = SampleObserverRef::of(obs);
     hooks_.base = 0;
@@ -470,7 +470,7 @@ class KeyChord {
   /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
   /// energy() (its banks, strings, groups, junctions and contacts) with Audit, 0 without (not read).
   template <bool Audit>
-  [[nodiscard]] double sample_energy() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double sample_energy() const noexcept BDSM_NONBLOCKING {
     if constexpr (Audit) {
       return cluster_.energy();
     } else {
@@ -481,7 +481,7 @@ class KeyChord {
   /// The catch after the step: every key's backcheck (catch_hammer) in key order. Returns the kinetic
   /// energy of the hammers caught this sample [J], summed in key order, which the balance books as
   /// dissipated.
-  [[nodiscard]] double catch_hammers() noexcept PM_NONBLOCKING {
+  [[nodiscard]] double catch_hammers() noexcept BDSM_NONBLOCKING {
     double caught = 0.0;
     for (int k = 0; k < spec_.keys; ++k) catch_hammer(k, caught);
     return caught;
@@ -490,7 +490,7 @@ class KeyChord {
   /// The sample's output in double, before its cast to float: the board's volume velocity [m^3/s]
   /// (segment 0's vertical velocity [m/s] on a board without volume weights) times output_gain.
   /// Reads the board's end-of-step state; changes nothing.
-  [[nodiscard]] double output() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double output() const noexcept BDSM_NONBLOCKING {
     const double v =
         board_.volume_velocity_available() ? board_.volume_velocity() : board_.board().flow_end(0);
     return spec_.output_gain * v;
@@ -500,7 +500,7 @@ class KeyChord {
   /// dissipated - caught, relative to the step's scale max(E, E+, |ext_work| + dissipated + caught,
   /// this and the last sample's gross work, 1e-30), into max_balance_error_; the gross work carried
   /// to the next sample (prev_gross_). e0 is sample_energy<true>(), caught catch_hammers()'s.
-  void balance(double e0, double caught) noexcept PM_NONBLOCKING {
+  void balance(double e0, double caught) noexcept BDSM_NONBLOCKING {
     const double e1 = cluster_.energy();
     const ClusterAudit& au = cluster_.last_audit();
     const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught);
@@ -517,7 +517,7 @@ class KeyChord {
   /// which reads no output.
   template <bool Audit, class Observer>
   void end_sample(float* out, int k, [[maybe_unused]] double e0, [[maybe_unused]] double caught,
-                  Observer* obs) noexcept PM_NONBLOCKING {
+                  Observer* obs) noexcept BDSM_NONBLOCKING {
     const bool observed = observing(obs);
     double y = 0.0;
     if (out != nullptr || observed) {
@@ -543,25 +543,25 @@ class KeyChord {
 
     /// Before the sample (before its host update and clock): the audit's energy, the observer's begin.
     template <bool Audit>
-    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+    void at_sample_begin(int sample) noexcept BDSM_NONBLOCKING {
       e0 = chord->template sample_energy<Audit>();
       observe_begin(&obs, base + sample, Audit);
     }
     /// After the sample's commit and tick: every key's catch, in key order.
     template <bool Audit>
-    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+    void after_tail(int /*sample*/) noexcept BDSM_NONBLOCKING {
       caught = chord->catch_hammers();
     }
     /// Then the observer's stepped, the output, the balance and the observer's end (end_sample).
     template <bool Audit>
-    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+    void at_sample_end(int sample) noexcept BDSM_NONBLOCKING {
       obs.stepped(base + sample, Audit);
       chord->template end_sample<Audit>(out, base + sample, e0, caught, &obs);
     }
   };
 
   // The backcheck of key k (StringKey's): the hammer's kinetic energy is booked as dissipated.
-  void catch_hammer(int k, double& dissipated) noexcept PM_NONBLOCKING {
+  void catch_hammer(int k, double& dissipated) noexcept BDSM_NONBLOCKING {
     if (caught_[k]) return;
     const double v = hammers_[k].velocity(0);
     if (v >= 0.0) return;
@@ -592,4 +592,4 @@ class KeyChord {
   AssemblyJobs jobs_;     ///< each job's cap and the last refusal (bind_executor, set_job_participants)
 };
 
-}  // namespace pm
+}  // namespace bdsm

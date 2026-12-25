@@ -1,13 +1,13 @@
 #pragma once
-// -- Bench / pm_threads: a MIDI file as messages at samples -------------------------------------------------
+// -- Bench / bdsm_threads: a MIDI file as messages at samples -----------------------------------------------
 // OBJECT:    read_midi_file(), the reader of the performances a load plays from a file: those of the
 //            performance test T19 (tests/python/data/t19_typical.mid and t19_dense.mid, made by
-//            pmtools.render.t19).
+//            bdsmtools.render.t19).
 // INVARIANT: it reads what it understands or nothing: a file that is not there, is cut short, breaks the
 //            format's rules or holds something this reader leaves out (a second tempo, SMPTE time, tracks
 //            that follow each other: format 2) gives no message at all.
 // ENFORCED:  review; a load whose file gives no message does not build, and the runner names it.
-// SEE:       loads.hpp (PianoLoad, its one user); tools/pmtools/render/midi.py (the project's full reader).
+// SEE:       loads.hpp (PianoLoad, its one user); tools/bdsmtools/render/midi.py (the project's full reader).
 //
 // A standard MIDI file is a header chunk, "MThd" with a format, a count of tracks and the ticks per quarter
 // note, and a chunk "MTrk" per track. A track is a list of events, each behind the ticks since the one
@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-namespace pmbench {
+namespace bdsmbench {
 
 /// A MIDI channel message and when it acts.
 struct TimedMessage {
@@ -143,4 +143,4 @@ struct MidiBytes {
   return out;
 }
 
-}  // namespace pmbench
+}  // namespace bdsmbench

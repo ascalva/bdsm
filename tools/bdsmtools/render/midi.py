@@ -6,7 +6,7 @@ tempo map.
 
 A note-on with velocity 0 is reported as a note-off with release velocity 64, the MIDI 1.0
 default (ADR-0002 B11; this reader used to report 0). A CC88 velocity prefix waiting for it
-on its channel is dropped: the control layer's decoder (core/include/pm/control/midi.hpp)
+on its channel is dropped: the control layer's decoder (core/include/bdsm/control/midi.hpp)
 consumes a prefix with the next note message on its channel, and a note-on of velocity 0
 takes it without effect, so the events read here, sent as MIDI 1.0 messages (a NOTE_OFF as
 0x80), decode exactly as the file's own messages do.
@@ -29,7 +29,7 @@ PITCH_BEND = "pitch_bend"
 # Release velocity of a note-on with velocity 0 (MIDI 1.0).
 RELEASE_VELOCITY_DEFAULT = 64
 CC_HIGH_RES_VELOCITY = 88  # CC88, High Resolution Velocity Prefix (CA-031)
-CC_RESET_ALL_CONTROLLERS = 121  # also clears the channel's CC88 prefix (pm/control/midi.hpp)
+CC_RESET_ALL_CONTROLLERS = 121  # also clears the channel's CC88 prefix (bdsm/control/midi.hpp)
 
 
 @dataclass(frozen=True, order=True)

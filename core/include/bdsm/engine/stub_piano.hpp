@@ -1,5 +1,5 @@
 #pragma once
-// -- Engine / StubPiano: a quiet sine per key, what PM Piano plays until it takes the piano (step A9) -------
+// -- Engine / StubPiano: a quiet sine per key, what BDSM Piano plays until it takes the piano (step A9) -----
 // OBJECT:    StubPiano, an instrument without physics: 88 keys, each a sine with a linear envelope, their
 //            sum with an output gain and the sidechain monitor; rendered serially, or as a job whose units
 //            are runs of neighbouring keys (KeyRun), shared among an executor's participants.
@@ -10,7 +10,7 @@
 // ENFORCED:  test: test_engine.cpp ("StubPiano ..." the keys; "B24 ..." the splits; "StubPiano: the job ..."
 //            on the calling thread, and who may bind it), test_engine_jobs.cpp (the serial render's bits on
 //            the real-time and the offline pool at every count, block size and split); the mutant W13, the
-//            keys mixed in the order their units finished (scripts/mutants); static: PM_NONBLOCKING, by
+//            keys mixed in the order their units finished (scripts/mutants); static: BDSM_NONBLOCKING, by
 //            -Wfunction-effects (an error in CI's builds); and at run time RealtimeSanitizer, in CI's rtsan
 //            jobs.
 // SEE:       engine.hpp (the facade, and how a block gets its threads); rt/job.hpp (JobPlan, the job's
@@ -54,20 +54,20 @@
 // only where the front end sets an exact count, as tests of the pools do. The prediction's two constants are
 // placeholders: the piano brings a calibrated model.
 //
-// Not here: a piano (the assemblies in pm/assemblies); the pools (pools/).
+// Not here: a piano (the assemblies in bdsm/assemblies); the pools (pools/).
 
 #include <array>
 #include <cstddef>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/engine/engine.hpp"
-#include "pm/engine/piano_params.hpp"
-#include "pm/rt/arena.hpp"
-#include "pm/rt/executor.hpp"
-#include "pm/rt/job.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/engine/engine.hpp"
+#include "bdsm/engine/piano_params.hpp"
+#include "bdsm/rt/arena.hpp"
+#include "bdsm/rt/executor.hpp"
+#include "bdsm/rt/job.hpp"
 
-namespace pm::engine {
+namespace bdsm::engine {
 
 /// The stub instrument (the overview). Engine's life cycle and threads; with an executor, its jobs' units
 /// also run on the executor's workers, inside process().
@@ -101,20 +101,20 @@ class StubPiano final : public Engine {
   }
 
   /// Keys whose envelope is not silent.
-  [[nodiscard]] int sounding_keys() const noexcept PM_NONBLOCKING;
+  [[nodiscard]] int sounding_keys() const noexcept BDSM_NONBLOCKING;
   /// The sustain pedal is down.
   [[nodiscard]] bool sustain_down() const noexcept { return sustain_; }
 
  protected:  // Engine's hooks, as Engine declares them (the class is final)
   Status on_prepare(double sample_rate_hz, int max_block) noexcept override;
-  void on_reset() noexcept PM_NONBLOCKING override;
-  void on_midi(const MidiMessage& m) noexcept PM_NONBLOCKING override;
-  void on_param(int index, float value) noexcept PM_NONBLOCKING override;
+  void on_reset() noexcept BDSM_NONBLOCKING override;
+  void on_midi(const MidiMessage& m) noexcept BDSM_NONBLOCKING override;
+  void on_param(int index, float value) noexcept BDSM_NONBLOCKING override;
   void render(const float* in_l, const float* in_r, float* out_l, float* out_r,
-              int n) noexcept PM_NONBLOCKING override;
-  [[nodiscard]] bool has_jobs() const noexcept PM_NONBLOCKING override { return plan_.bound(); }
+              int n) noexcept BDSM_NONBLOCKING override;
+  [[nodiscard]] bool has_jobs() const noexcept BDSM_NONBLOCKING override { return plan_.bound(); }
   /// The sounding keys' cost against kTargetShare of the period (the overview).
-  [[nodiscard]] int on_block_participants(int cap) noexcept PM_NONBLOCKING override;
+  [[nodiscard]] int on_block_participants(int cap) noexcept BDSM_NONBLOCKING override;
 
  private:
   /// One key: a phasor and a linear envelope.
@@ -147,25 +147,25 @@ class StubPiano final : public Engine {
 
   /// Key `note` (a MIDI note) is struck at `velocity`, 1-127; ignored off the keyboard, and at or above
   /// 0.45 fs.
-  void note_on(int note, int velocity) noexcept PM_NONBLOCKING;
+  void note_on(int note, int velocity) noexcept BDSM_NONBLOCKING;
   /// It is let go.
-  void note_off(int note) noexcept PM_NONBLOCKING;
+  void note_off(int note) noexcept BDSM_NONBLOCKING;
   /// The key's release to silence starts.
-  void release(Key& k) const noexcept PM_NONBLOCKING;
+  void release(Key& k) const noexcept BDSM_NONBLOCKING;
   /// The pedal went up: every key it alone was holding is released.
-  void release_unheld() noexcept PM_NONBLOCKING;
+  void release_unheld() noexcept BDSM_NONBLOCKING;
 
   /// The serial render: every sounding key, in key order, played for `len` samples and added to `sum`.
-  void play_keys(Row& sum, std::size_t len) noexcept PM_NONBLOCKING;
+  void play_keys(Row& sum, std::size_t len) noexcept BDSM_NONBLOCKING;
   /// Builds the job for executor(), or drops it (null). Refused as JobPlan::init refuses it: an executor of
   /// more participants than a plan may have.
   Status build_job() noexcept;
   /// The sub-block's n samples as a job, the keys' sum in job_sum_. False: refused, and nothing ran.
-  bool run_job(int n) noexcept PM_NONBLOCKING;
+  bool run_job(int n) noexcept BDSM_NONBLOCKING;
   /// A unit: the KeyRun at `ctx` plays its keys for n samples (rt::SubBlockFn).
-  static void play_run(void* ctx, int n, int participant) noexcept PM_NONBLOCKING;
+  static void play_run(void* ctx, int n, int participant) noexcept BDSM_NONBLOCKING;
   /// Its mix, on the audio thread, the units in key order: its rows folded into job_sum_ (rt::SubBlockFn).
-  static void mix_run(void* ctx, int n, int participant) noexcept PM_NONBLOCKING;
+  static void mix_run(void* ctx, int n, int participant) noexcept BDSM_NONBLOCKING;
 
   std::array<Key, kKeys> keys_{};      ///< the keys, by index (note - kLowestKey)
   std::array<double, kKeys> rot_c_{};  ///< the cosine of each key's phase increment
@@ -189,4 +189,4 @@ class StubPiano final : public Engine {
   rt::JobPlan plan_;                  ///< the job
 };
 
-}  // namespace pm::engine
+}  // namespace bdsm::engine

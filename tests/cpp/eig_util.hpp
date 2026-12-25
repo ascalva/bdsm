@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-namespace pmtest {
+namespace bdsmtest {
 
 /// Eigenvalues of the n x n row-major matrix a (copied). False if the QR iteration does not
 /// converge (30 iterations on one eigenvalue).
@@ -200,4 +200,4 @@ inline bool eigenvalues(std::vector<double> a, int n, std::vector<std::complex<d
   return true;
 }
 
-}  // namespace pmtest
+}  // namespace bdsmtest

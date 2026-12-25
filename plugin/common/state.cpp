@@ -8,7 +8,7 @@
 
 #include <cstddef>
 
-namespace pm::plugin {
+namespace bdsm::plugin {
 
 juce::String to_juce(std::string_view s) {
   return juce::String::fromUTF8(s.data(), static_cast<int>(s.size()));
@@ -38,4 +38,4 @@ bool migrate_state(juce::DynamicObject& state, std::string_view current,
   return false;  // more steps than migrations: the chain loops
 }
 
-}  // namespace pm::plugin
+}  // namespace bdsm::plugin

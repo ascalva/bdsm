@@ -184,12 +184,12 @@
 #include <numbers>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/resonators/mode_design.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/resonators/mode_design.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The string's physics and its closed forms (string_modes.cpp)
@@ -633,4 +633,4 @@ void warp_compensate_port(ModalBank<T>& bank, int port) noexcept {
   }
 }
 
-}  // namespace pm
+}  // namespace bdsm

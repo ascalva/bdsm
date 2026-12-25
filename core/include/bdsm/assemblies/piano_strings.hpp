@@ -58,14 +58,14 @@
 #include <cstddef>
 #include <span>
 
-#include "pm/assemblies/piano_spec.hpp"
-#include "pm/config.hpp"
-#include "pm/resonators/cb_string.hpp"
-#include "pm/resonators/mode_design.hpp"
-#include "pm/resonators/string_modes.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/assemblies/piano_spec.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/resonators/cb_string.hpp"
+#include "bdsm/resonators/mode_design.hpp"
+#include "bdsm/resonators/string_modes.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The data
@@ -238,4 +238,4 @@ Status configure_piano_string(CBString<T>& str, const PianoString& row, const Pi
   return ports.damper >= 0 ? str.set_dashpot(row.damper_full_kg_s) : Status::ok;
 }
 
-}  // namespace pm
+}  // namespace bdsm

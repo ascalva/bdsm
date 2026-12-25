@@ -14,7 +14,7 @@
 //            per step; a StringLayout run and the string's own path compute the same bits up to the
 //            sign of a zero sum (with IEEE subnormals or under flush-to-zero: string_layout.hpp, "Zero
 //            signs"); the per-sample functions never allocate, lock or call the system
-//            (PM_NONBLOCKING).
+//            (BDSM_NONBLOCKING).
 // ENFORCED:  structural (the per-step arithmetic is one set of static functions every path calls);
 //            test: test_cluster.cpp's "Craig-Bampton boundary constants are passive and match the
 //            residual mass", "CBString::prepare refuses an indefinite Craig-Bampton mass matrix",
@@ -30,7 +30,7 @@
 //            bit"; test_string_ranges.cpp (a string's step in units, keep_efforts' efforts row among
 //            them, against its own path); test_realtime.cpp's "T5 no allocation in bank, string and
 //            cluster processing";
-//            static: PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has
+//            static: BDSM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has
 //            it (clang 20+); and at run time CI's rtsan job.
 //            The added partial: test_local_touch.cpp (its header names the cases).
 // SEE:       ADR-0001 3 (the reduced model, the beta port, the hybrid relation, passivity, the host's
@@ -239,12 +239,12 @@
 #include <cstdint>
 #include <span>
 
-#include "pm/config.hpp"
-#include "pm/fp.hpp"
-#include "pm/resonators/modal_bank.hpp"
-#include "pm/rt/arena.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/fp.hpp"
+#include "bdsm/resonators/modal_bank.hpp"
+#include "bdsm/rt/arena.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The records: the boundary and the dashpot
@@ -484,7 +484,7 @@ class CBString {
   /// arrived by step j, whose mean over the sample is psi(i). out: at least `count` entries, count at most
   /// kMaxSteps (a string without the added partial has psi(i) in all of them). As of the last prepare(). Plan
   /// time or a commit hook, O(modes * count).
-  void levers(int i, int count, double* out) const noexcept PM_NONBLOCKING {
+  void levers(int i, int count, double* out) const noexcept BDSM_NONBLOCKING {
     const bool shares = keeps(i) && added_steps_ > 1 && count == added_steps_;
     for (int j = 0; j < count; ++j) out[j] = shares ? 0.0 : psi(i);
     if (shares) add_shares(i, 0, bank_.modes(), out);
@@ -582,7 +582,7 @@ class CBString {
   /// Z' >= Z, g >= 0, and a run books its dissipation" (c = 0 restores Z bit for bit);
   /// test_dampers_review_r4.cpp's "Dampers review: a dashpot engaged outside the commit hook runs neither
   /// term until its commit".
-  Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
+  Status set_dashpot(double c_kg_s) noexcept BDSM_NONBLOCKING {
     if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;
     dash_->c = c_kg_s;
@@ -628,7 +628,7 @@ class CBString {
   /// bank's known efforts row (beta's slot not read).
   static void hybrid_terms(CBBoundary& bd, int pi, const double* psi, const double* ext,
                            const double* flow_free, const double* flow_now,
-                           double* ftilde) noexcept PM_NONBLOCKING {
+                           double* ftilde) noexcept BDSM_NONBLOCKING {
     // The step starts from the last step's end velocity.
     bd.v_b_now = bd.v_b;
     double ext_psi = 0.0;
@@ -645,7 +645,7 @@ class CBString {
   /// acceleration.
   ///
   /// -delta / T [m/s^2]; delta [m/s].
-  static double beta_effort(const CBBoundary& bd, double delta) noexcept PM_NONBLOCKING {
+  static double beta_effort(const CBBoundary& bd, double delta) noexcept BDSM_NONBLOCKING {
     return -delta / bd.T;
   }
 
@@ -654,7 +654,7 @@ class CBString {
   /// The host's force on the end over the step [N], for the solved interior efforts e_i [N] (nullptr:
   /// none) and delta [m/s]. G is the string's G row (G', with G_d' = 0, while a dashpot is engaged).
   static double reaction_of(const CBBoundary& bd, int pi, const double* G, const double* interior_efforts,
-                            double delta) noexcept PM_NONBLOCKING {
+                            double delta) noexcept BDSM_NONBLOCKING {
     double r = fmadd(bd.Z, delta, bd.R0);
     if (interior_efforts != nullptr)
       for (int i = 0; i < pi; ++i) r = fmadd(G[i], interior_efforts[i], r);
@@ -668,7 +668,7 @@ class CBString {
   /// Writes dp.f0 and dp.s (dashpot_effort and dashpot_dissipation read them) and moves bd.R0 and the
   /// other ports' ftilde; ftilde_d itself stays the undamped free flow.
   static void dashpot_free(CBBoundary& bd, CBDashpot& dp, int d, int pi, const double* psi, const double* y_d,
-                           double flow_now_d, double* ftilde) noexcept PM_NONBLOCKING {
+                           double flow_now_d, double* ftilde) noexcept BDSM_NONBLOCKING {
     // f_d at the step's start, the constraint mode's psi_d v_b included.
     dp.f0 = fmadd(psi[d], bd.v_b_now, flow_now_d);
     dp.s = dp.f0 + ftilde[d];
@@ -685,7 +685,7 @@ class CBString {
   /// [N]. Phase 4, before the apply and before the reaction (which takes e_d through Z', R0' and G'
   /// alone). y_d is the bank's Y0 row d; e_int nullable.
   static double dashpot_effort(const CBDashpot& dp, int d, int pi, const double* y_d, const double* e_int,
-                               double delta) noexcept PM_NONBLOCKING {
+                               double delta) noexcept BDSM_NONBLOCKING {
     double a = fmadd(-dp.G_d, delta, dp.s);
     if (e_int != nullptr)
       for (int j = 0; j < pi; ++j)
@@ -698,7 +698,7 @@ class CBString {
   ///
   /// [J]; step_s is T [s], f1 [m/s] the end flow at d (CBString::flow_end(d)). The Cluster's audit
   /// books it (ClusterAudit::damper_dissipated, a part of its dissipated).
-  static double dashpot_dissipation(const CBDashpot& dp, double step_s, double f1) noexcept PM_NONBLOCKING {
+  static double dashpot_dissipation(const CBDashpot& dp, double step_s, double f1) noexcept BDSM_NONBLOCKING {
     const double fbar = 0.5 * (dp.f0 + f1);
     return step_s * dp.c * fbar * fbar;
   }
@@ -706,20 +706,20 @@ class CBString {
   /// Move the boundary to its end-of-step velocity (trapezoidal displacement).
   ///
   /// u_b+ = u_b + (T/2)(v_b + vb_end), v_b+ = vb_end [m/s]. Phase 4, after the modes moved.
-  static void advance(CBBoundary& bd, double vb_end) noexcept PM_NONBLOCKING {
+  static void advance(CBBoundary& bd, double vb_end) noexcept BDSM_NONBLOCKING {
     bd.u_b = fmadd(0.5 * bd.T, bd.v_b + vb_end, bd.u_b);
     bd.v_b = vb_end;
   }
 
   // =========================================================================================================
-  // Per sample: the string's own step (no allocation, no locks, PM_NONBLOCKING)
+  // Per sample: the string's own step (no allocation, no locks, BDSM_NONBLOCKING)
   // =========================================================================================================
 
   /// After bank().free_pass(ext): free hybrid terms R0 and ftilde for this step (with an
   /// engaged dashpot's terms: dashpot_free).
   ///
   /// Phase 2. A Cluster calls hybrid_free_with instead, with its own view of the dashpot.
-  void hybrid_free() noexcept PM_NONBLOCKING {
+  void hybrid_free() noexcept BDSM_NONBLOCKING {
     hybrid_free_with(dashpot_engaged() ? dash_->port : -1, dash_);
   }
 
@@ -730,7 +730,7 @@ class CBString {
   /// Phase 4: e [N], delta [m/s]. The boundary ends at v_b + delta (a Cluster passes its host's actual
   /// velocity instead: advance_boundary). Audit fills the bank's last_audit().
   template <bool Audit = false>
-  void apply(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
+  void apply(const double* interior_efforts, double delta) noexcept BDSM_NONBLOCKING {
     if (dashpot_engaged()) {
       // The dashpot's effort joins a copy of the interior efforts, at its port.
       double e[ModalBank<T>::kMaxPorts];
@@ -749,7 +749,7 @@ class CBString {
   ///
   /// The bank's apply with efforts {e_0 .. e_(pi-1), beta's -delta / T}; a nullptr is all zero.
   template <bool Audit = false>
-  void apply_modes(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
+  void apply_modes(const double* interior_efforts, double delta) noexcept BDSM_NONBLOCKING {
     double e[ModalBank<T>::kMaxPorts];
     for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
     e[pi_] = beta_effort(*bd_, delta);
@@ -762,7 +762,7 @@ class CBString {
   /// range form"): the unit that folds the string's reaction calls it once, then the bank's apply units
   /// (apply_modes_range and apply_ports_range, or apply_modes_generic and apply_ports_generic) move the modes
   /// as apply_modes would. Per sample, phase 4; real-time safe.
-  void keep_efforts(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
+  void keep_efforts(const double* interior_efforts, double delta) noexcept BDSM_NONBLOCKING {
     double e[ModalBank<T>::kMaxPorts];
     for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
     e[pi_] = beta_effort(*bd_, delta);
@@ -772,12 +772,13 @@ class CBString {
   /// Second half: move the boundary to its end-of-step velocity. A cluster passes the
   /// host port's actual velocity (times the attachment weight) rather than v_b + delta,
   /// so the string's copy of the boundary state cannot drift from the host by rounding.
-  void advance_boundary(double vb_end) noexcept PM_NONBLOCKING { advance(*bd_, vb_end); }
+  void advance_boundary(double vb_end) noexcept BDSM_NONBLOCKING { advance(*bd_, vb_end); }
 
   /// Force from the host on the boundary over the step, for the solved efforts and delta.
   ///
   /// Rbar [N] (reaction_of with the string's G row); the host port receives -w Rbar.
-  [[nodiscard]] double reaction(const double* interior_efforts, double delta) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double reaction(const double* interior_efforts,
+                                double delta) const noexcept BDSM_NONBLOCKING {
     return reaction_of(*bd_, pi_, G_.data(), interior_efforts, delta);
   }
 
@@ -822,7 +823,7 @@ class CBString {
   ///
   /// [J]: the bank's energy (its mapped stiffness), plus v_b times the coupling sum_n M_qb,n v_n (beta's
   /// cached end flow, so call it between steps), plus 1/2 M_bb v_b^2 and 1/2 K_bb u_b^2. O(N).
-  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double energy() const noexcept BDSM_NONBLOCKING {
     const CBBoundary& bd = *bd_;
     const double coupling = bank_.flow_end(beta_port());  // sum_n M_qb,n v_n
     return fmadd(0.5 * bd.k_bb * bd.u_b, bd.u_b,
@@ -834,7 +835,7 @@ class CBString {
   /// Cluster::sync_boundaries() sets them that way.
   ///
   /// v_b_now too, so that flow_now matches the new state before the next free pass.
-  void set_boundary_state(double displacement_m, double velocity_mps) noexcept PM_NONBLOCKING {
+  void set_boundary_state(double displacement_m, double velocity_mps) noexcept BDSM_NONBLOCKING {
     bd_->u_b = displacement_m;
     bd_->v_b = velocity_mps;
     bd_->v_b_now = velocity_mps;
@@ -842,7 +843,7 @@ class CBString {
   }
   /// Boundary at rest (u_b = v_b = 0). On a string attached to a moving host, follow it
   /// with Cluster::sync_boundaries().
-  void reset_boundary() noexcept PM_NONBLOCKING { set_boundary_state(0.0, 0.0); }
+  void reset_boundary() noexcept BDSM_NONBLOCKING { set_boundary_state(0.0, 0.0); }
 
  private:
   // =========================================================================================================
@@ -859,7 +860,7 @@ class CBString {
   /// StringSlot::dash_port; header comment): the string's own record, except on a sub-stepped
   /// group's fast cluster, whose dashpot terms run on the group's committed record of it
   /// (SubstepString::dash, substep.hpp).
-  void hybrid_free_with(int d, CBDashpot* dp) noexcept PM_NONBLOCKING {
+  void hybrid_free_with(int d, CBDashpot* dp) noexcept BDSM_NONBLOCKING {
     hybrid_terms(*bd_, pi_, psi_.data(), bank_.external_effort_row().data(), bank_.flow_free_row().data(),
                  bank_.flow_now_row().data(), ftilde_.data());
     if (d >= 0)
@@ -871,7 +872,7 @@ class CBString {
   /// dashpot port the elimination of the header comment (g = 0 and G_d' = 0 while c = 0).
   ///
   /// O(interior ports). Real-time safe (set_dashpot runs it from a commit hook).
-  void eliminate_dashpot() noexcept PM_NONBLOCKING {
+  void eliminate_dashpot() noexcept BDSM_NONBLOCKING {
     CBBoundary& bd = *bd_;
     const int b = beta_port();
     // 1. The undamped relation: Z from the residual mass and K_bb, G from beta's Y0 row and psi.
@@ -910,11 +911,11 @@ class CBString {
   /// mean speed of interior port i in step j when the end is given a unit jump of speed at the sample's start
   /// (c_n = M_qb,n / m_n the jump that partial n takes, a_nj what is left of it on the mean of step j). From
   /// the coefficients as the bank stores them, so that the weights made of it cancel to rounding.
-  void add_shares(int i, int first, int last, double* out) const noexcept PM_NONBLOCKING {
+  void add_shares(int i, int first, int last, double* out) const noexcept BDSM_NONBLOCKING {
     for (int n = first; n < last; ++n) add_share(n, bank_.weight(i, n), out);
   }
   /// One mode's part of add_shares, for a weight w at the port.
-  void add_share(int n, double w, double* out) const noexcept PM_NONBLOCKING {
+  void add_share(int n, double w, double* out) const noexcept BDSM_NONBLOCKING {
     const double h = 0.5 * bd_->T;
     const double wc = w * bank_.weight(beta_port(), n) / bank_.mass(n);
     const double cq = bank_.c_q(n), delta = bank_.delta(n);
@@ -928,7 +929,7 @@ class CBString {
     }
   }
   /// The mean of the first added_steps_ entries of x.
-  [[nodiscard]] double mean_of_steps(const double* x) const noexcept PM_NONBLOCKING {
+  [[nodiscard]] double mean_of_steps(const double* x) const noexcept BDSM_NONBLOCKING {
     double s = 0.0;
     for (int j = 0; j < added_steps_; ++j) s += x[j];
     return s / added_steps_;
@@ -1024,4 +1025,4 @@ class CBString {
   CBDashpot* dash_ = &own_dash_;
 };
 
-}  // namespace pm
+}  // namespace bdsm

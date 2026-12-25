@@ -13,7 +13,7 @@ scripts/level0 applies its digest patch; the core carries no mutant switch).
     apply_patch.py --check --tree DIR PATCH...
         The same for every PATCH, writing nothing: exit 0 if each applies to DIR.
 
-The build runs the first form for each mutant (tests/cpp/CMakeLists.txt, pm_add_mutant), and
+The build runs the first form for each mutant (tests/cpp/CMakeLists.txt, bdsm_add_mutant), and
 tests/python/test_mutants.py the second on every patch, so a header change that a patch no longer
 fits fails before any mutant is built against it.
 """

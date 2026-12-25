@@ -8,9 +8,9 @@
 //            sanitize() returns a value in the entry's range for any float, NaN included.
 // ENFORCED:  static: valid_table(), in a static_assert beside each table; test: test_engine.cpp's
 //            "valid_table catches tables that would break host automation", "sanitize clamps, rounds
-//            toggles and choices, takes NaN to the default and does not snap" and "B26 the PM Piano
+//            toggles and choices, takes NaN to the default and does not snap" and "B26 the BDSM Piano
 //            parameter table is pinned" (the stability rules below, for that table).
-// SEE:       piano_params.hpp (PM Piano's table); engine.hpp (Engine::set_param, when a value takes
+// SEE:       piano_params.hpp (BDSM Piano's table); engine.hpp (Engine::set_param, when a value takes
 //            effect); plugin/common/engine_processor.cpp (a table's entries as a host's parameters);
 //            DESIGN.md, "Host automation"; ADR-0002 8.3, row B26 (the first list).
 //
@@ -49,9 +49,9 @@
 #include <span>
 #include <string_view>
 
-#include "pm/config.hpp"
+#include "bdsm/config.hpp"
 
-namespace pm::engine {
+namespace bdsm::engine {
 
 // ===========================================================================================================
 // One entry
@@ -101,7 +101,7 @@ struct ParamSpec {
 /// rounded to the nearest index, halves up. NaN gives the default. A continuous value is not snapped to
 /// `step`: that is the grid of a host's slider, and a render may use the values between.
 /// Real-time safe; Engine::set_param calls it on the audio thread, and the plugin on every value it loads.
-[[nodiscard]] inline float sanitize(const ParamSpec& p, float v) noexcept PM_NONBLOCKING {
+[[nodiscard]] inline float sanitize(const ParamSpec& p, float v) noexcept BDSM_NONBLOCKING {
   if (std::isnan(v)) return p.def;
   if (v < p.min) v = p.min;
   if (v > p.max) v = p.max;
@@ -178,4 +178,4 @@ namespace detail {
   return exposed_count <= kMaxHostParams;
 }
 
-}  // namespace pm::engine
+}  // namespace bdsm::engine

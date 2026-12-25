@@ -4,25 +4,25 @@
 //            the cache line and the sharing granule, the Status that every call that can fail
 //            returns, and the macros that mark nonblocking functions, non-aliasing pointers, and
 //            functions kept inline or out of line.
-// INVARIANT: sample_t is double unless the build defines PM_FLOAT=1 (then float), and kDoubleBuild
-//            says which; real_t is double in both; to_string names every Status; PM_NONBLOCKING is
+// INVARIANT: sample_t is double unless the build defines BDSM_FLOAT=1 (then float), and kDoubleBuild
+//            says which; real_t is double in both; to_string names every Status; BDSM_NONBLOCKING is
 //            [[clang::nonblocking]] wherever the compiler has the attribute, and nothing elsewhere.
 // ENFORCED:  test: test_rt.cpp's "version and sample type are reported" (sample_t and kDoubleBuild in
-//            each configuration; CI's float job builds PM_FLOAT) and "the arena keeps its 64-byte
+//            each configuration; CI's float job builds BDSM_FLOAT) and "the arena keeps its 64-byte
 //            alignment and gives a granule-aligned type granules of its own" (kCacheLine 64,
 //            kSharingGranule 128); static: to_string's switch has no default, so -Wswitch (in -Wall,
-//            an error under PM_WERROR as CI builds) names a Status it misses; PM_NONBLOCKING is
+//            an error under BDSM_WERROR as CI builds) names a Status it misses; BDSM_NONBLOCKING is
 //            checked by -Werror=function-effects in the tests wherever the compiler has it (clang 20+)
 //            and at run time by CI's rtsan job (RealtimeSanitizer).
 // SEE:       DESIGN.md "Conventions", "Parameter tiers" and "Rules"; ADR-0003 2.1 (the audio path in
 //            double), 3.7 and 5.2 (the sharing granule), 5.8 and 7.2 (what nonblocking means here);
-//            CMakeLists.txt (the PM_FLOAT and PM_EMBEDDED options); cmake/PmCompilerOptions.cmake
-//            (pm_warnings, pm_core_rules).
+//            CMakeLists.txt (the BDSM_FLOAT and BDSM_EMBEDDED options); cmake/BdsmCompilerOptions.cmake
+//            (bdsm_warnings, bdsm_core_rules).
 //
 // The few facts the whole build agrees on live in this one header, so that no file defines its own.
 //
 // The sample type. The audio path runs in double: decided on 2026-12-07, "the whole path in double"
-// (ADR-0003 2.1). The CMake option PM_FLOAT defines PM_FLOAT=1 and selects the float configuration,
+// (ADR-0003 2.1). The CMake option BDSM_FLOAT defines BDSM_FLOAT=1 and selects the float configuration,
 // a non-default option kept compiling and passing the tests (CI's float job). The core's audio-path
 // classes are templates on their sample type (ModalBank<T>, Cluster<T>, StringKey<T>, ...), so a
 // configuration only chooses which instantiation sample_t names (the Python bindings' StringKey,
@@ -34,7 +34,7 @@
 // facade's on_control_tick, and the jobs of the parallel engine, none of which crosses a tick
 // (job.hpp, its rule R10).
 //
-// Status. The core uses no exceptions (it builds with -fno-exceptions and -fno-rtti: pm_core_rules),
+// Status. The core uses no exceptions (it builds with -fno-exceptions and -fno-rtti: bdsm_core_rules),
 // so every call that can fail returns a Status: at plan time, and on the audio thread too
 // (Executor::run and JobPlan::run return one).
 //
@@ -43,11 +43,11 @@
 // words written by different threads must not share: one atomic update took 7.6-11.8 ns with
 // another thread's word in its 128-byte line, and 2.0 ns on lines of its own (ADR-0003 3.7).
 //
-// The marks. PM_NONBLOCKING is clang's [[clang::nonblocking]]: on a function it promises no
+// The marks. BDSM_NONBLOCKING is clang's [[clang::nonblocking]]: on a function it promises no
 // allocation, lock, system call or other blocking call. -Wfunction-effects checks the promise at
-// compile time (pm_warnings enables it where the compiler has it, and the tests make it an error),
-// and RealtimeSanitizer (the rtsan preset) at run time. PM_RESTRICT promises that a pointer is the
-// only way a function reaches what it points to. PM_ALWAYS_INLINE and PM_NOINLINE fix where a
+// compile time (bdsm_warnings enables it where the compiler has it, and the tests make it an error),
+// and RealtimeSanitizer (the rtsan preset) at run time. BDSM_RESTRICT promises that a pointer is the
+// only way a function reaches what it points to. BDSM_ALWAYS_INLINE and BDSM_NOINLINE fix where a
 // function's machine code lives.
 //
 // Not here: the floating-point rules (fp.hpp: a multiply-add is fused only where the source writes
@@ -56,18 +56,18 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // The sample type
 // ===========================================================================================================
 
-// The audio path is double (decided 2026-12-07: "the whole path in double"). PM_FLOAT=1, from
-// the CMake option PM_FLOAT, selects the non-default float configuration (the overview above).
-#if defined(PM_FLOAT) && PM_FLOAT
-/// False in the float configuration (PM_FLOAT): version.cpp's sample_type_name() reports it.
+// The audio path is double (decided 2026-12-07: "the whole path in double"). BDSM_FLOAT=1, from
+// the CMake option BDSM_FLOAT, selects the non-default float configuration (the overview above).
+#if defined(BDSM_FLOAT) && BDSM_FLOAT
+/// False in the float configuration (BDSM_FLOAT): version.cpp's sample_type_name() reports it.
 inline constexpr bool kDoubleBuild = false;
-using sample_t = float;  ///< audio-path type in the float configuration (PM_FLOAT)
+using sample_t = float;  ///< audio-path type in the float configuration (BDSM_FLOAT)
 #else
 /// True in the default configuration: the audio path is double.
 inline constexpr bool kDoubleBuild = true;
@@ -135,9 +135,9 @@ constexpr const char* to_string(Status s) noexcept {
   return "unknown";
 }
 
-}  // namespace pm
+}  // namespace bdsm
 
-namespace pm::rt {
+namespace bdsm::rt {
 
 // ===========================================================================================================
 // The sharing granule (the job protocol's words)
@@ -150,39 +150,39 @@ namespace pm::rt {
 /// 128-byte line and 2.0 ns on lines of its own (ADR-0003 3.7).
 inline constexpr std::size_t kSharingGranule = 128;
 
-}  // namespace pm::rt
+}  // namespace bdsm::rt
 
 // ===========================================================================================================
 // Marks: nonblocking, restrict, inline or not
 // ===========================================================================================================
 
 // [[clang::nonblocking]] marks audio-path functions for clang's function-effect
-// analysis (-Wfunction-effects, which pm_warnings enables where the compiler has it) and
+// analysis (-Wfunction-effects, which bdsm_warnings enables where the compiler has it) and
 // RealtimeSanitizer (the rtsan preset). It is a no-op on compilers without it.
 #if defined(__clang__) && defined(__has_cpp_attribute)
 #if __has_cpp_attribute(clang::nonblocking)
-#define PM_NONBLOCKING [[clang::nonblocking]]
+#define BDSM_NONBLOCKING [[clang::nonblocking]]
 #endif
 #endif
-#ifndef PM_NONBLOCKING
-#define PM_NONBLOCKING
+#ifndef BDSM_NONBLOCKING
+#define BDSM_NONBLOCKING
 #endif
 
-// PM_RESTRICT on a pointer parameter: nothing else the function reaches aliases what it points to,
+// BDSM_RESTRICT on a pointer parameter: nothing else the function reaches aliases what it points to,
 // so the compiler may keep values in registers and vectorize (the host update's and the kernels'
 // loops). MSVC spells it __restrict, the others __restrict__.
 #if defined(_MSC_VER)
-#define PM_RESTRICT __restrict
+#define BDSM_RESTRICT __restrict
 #else
-#define PM_RESTRICT __restrict__
+#define BDSM_RESTRICT __restrict__
 #endif
 
 // Inline a small kernel into every caller, or keep one out of line so that every caller runs
 // the same machine code.
 #if defined(_MSC_VER) && !defined(__clang__)
-#define PM_ALWAYS_INLINE __forceinline
-#define PM_NOINLINE __declspec(noinline)
+#define BDSM_ALWAYS_INLINE __forceinline
+#define BDSM_NOINLINE __declspec(noinline)
 #else
-#define PM_ALWAYS_INLINE [[gnu::always_inline]] inline
-#define PM_NOINLINE [[gnu::noinline]]
+#define BDSM_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define BDSM_NOINLINE [[gnu::noinline]]
 #endif

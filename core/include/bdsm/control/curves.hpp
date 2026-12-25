@@ -58,9 +58,9 @@
 #include <cmath>
 #include <cstdint>
 
-#include "pm/fp.hpp"
+#include "bdsm/fp.hpp"
 
-namespace pm {
+namespace bdsm {
 
 // ===========================================================================================================
 // Velocities in 14 bits, and the smoothstep
@@ -183,4 +183,4 @@ struct LiftCurve {
   }
 };
 
-}  // namespace pm
+}  // namespace bdsm

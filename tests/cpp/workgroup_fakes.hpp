@@ -11,14 +11,14 @@
 //            27), and where the system would end the process, or a rule of the pools' own is broken, they
 //            count it against that rule (Rule) and go on; a pretend workgroup's memory lasts as long as its
 //            world, so a call on a released one is a count too, never a crash; every call a real-time thread
-//            may make (PM_NONBLOCKING) is made of atomics and thread-locals alone: no lock, no allocation
+//            may make (BDSM_NONBLOCKING) is made of atomics and thread-locals alone: no lock, no allocation
 //            once the thread is marked.
 // ENFORCED:  test: test_workgroups.cpp's "the fakes keep libdispatch's rules" (each rule broken once on
 //            purpose, and counted once), and the mutants W11, W12, W15 and W16, which show as broken rules or
 //            failed starts (scripts/mutants); review: the agreement with the system, beside
 //            test_workgroups.cpp's "private interval: what the system allows", which asks the system the same
 //            questions.
-// SEE:       pools/workgroups/include/pm/pools/{work_interval.hpp, workgroup_ring.hpp, membership.hpp} (the
+// SEE:       pools/workgroups/include/bdsm/pools/{work_interval.hpp, workgroup_ring.hpp, membership.hpp} (the
 //            code under test, and the concepts these traits meet); block_pool_fixture.hpp (the pools' other
 //            seams); the P6 plan's P6.3 (artifacts/m3/p6/P6-plan.md, gitignored).
 //
@@ -58,14 +58,14 @@
 #include <string>
 #include <vector>
 
-#include "pm/config.hpp"
-#include "pm/pools/block_pool.hpp"
-#include "pm/pools/escape.hpp"
-#include "pm/pools/timed_spin.hpp"
-#include "pm/pools/work_interval.hpp"
-#include "pm/pools/workgroup_ring.hpp"
+#include "bdsm/config.hpp"
+#include "bdsm/pools/block_pool.hpp"
+#include "bdsm/pools/escape.hpp"
+#include "bdsm/pools/timed_spin.hpp"
+#include "bdsm/pools/work_interval.hpp"
+#include "bdsm/pools/workgroup_ring.hpp"
 
-namespace pmtest::workgroups {
+namespace bdsmtest::workgroups {
 
 class FakeDispatch;
 
@@ -145,14 +145,14 @@ inline FakeThread& mark_thread() noexcept {
   return own;
 }
 
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 /// The calling thread's part. A test's escape: it reads a thread-local, which a nonblocking function may not
 /// (macOS allocates a thread's thread-locals at its first read of one).
-[[nodiscard]] inline FakeThread& self() noexcept PM_NONBLOCKING {
-  [[maybe_unused]] const pm::pools::RealtimeOff off{};
+[[nodiscard]] inline FakeThread& self() noexcept BDSM_NONBLOCKING {
+  [[maybe_unused]] const bdsm::pools::RealtimeOff off{};
   return detail::t_part != nullptr ? *detail::t_part : detail::nobody;
 }
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 
 /// The calls made in its scope, on this thread, come from `who`.
 class ActAs {
@@ -182,7 +182,7 @@ struct Odds {
 
 /// The world of pretend workgroups (the overview). The test's, declared before whatever uses it. create(),
 /// host_create(), held_by_us() and members() take a lock and breaches() builds a string: not on a real-time
-/// thread, whose calls are the ones marked PM_NONBLOCKING.
+/// thread, whose calls are the ones marked BDSM_NONBLOCKING.
 class FakeDispatch {
  public:
   FakeDispatch() = default;
@@ -227,8 +227,8 @@ class FakeDispatch {
     clock_offset_.store(ticks, std::memory_order_relaxed);
   }
   /// Its mach_absolute_time now, as the host's audio thread reads it to stamp a block.
-  [[nodiscard]] std::uint64_t now() const noexcept PM_NONBLOCKING {
-    return pm::pools::counter_now() +
+  [[nodiscard]] std::uint64_t now() const noexcept BDSM_NONBLOCKING {
+    return bdsm::pools::counter_now() +
            static_cast<std::uint64_t>(clock_offset_.load(std::memory_order_relaxed));
   }
 
@@ -270,12 +270,12 @@ class FakeDispatch {
     return g;
   }
   /// One more reference of ours (os_retain).
-  void retain(FakeGroup* g) noexcept PM_NONBLOCKING {
+  void retain(FakeGroup* g) noexcept BDSM_NONBLOCKING {
     if (!alive(g)) breach(Rule::used_after_free);
     g->ours.fetch_add(1, std::memory_order_relaxed);
   }
   /// One reference of ours dropped (os_release).
-  void release(FakeGroup* g) noexcept PM_NONBLOCKING {
+  void release(FakeGroup* g) noexcept BDSM_NONBLOCKING {
     if (self().audio || self().worker != 0) breach(Rule::released_in_real_time);
     if (g->ours.fetch_sub(1, std::memory_order_acq_rel) <= 0) breach(Rule::released_twice);
     if (g->members.load(std::memory_order_relaxed) > 0 && g->ours.load(std::memory_order_relaxed) <= 0)
@@ -283,7 +283,7 @@ class FakeDispatch {
     if (!alive(g) && g->started.load(std::memory_order_relaxed)) breach(Rule::released_while_started);
   }
   /// The calling thread joins `g` (os_workgroup_join).
-  [[nodiscard]] int join(FakeGroup* g, FakeThread*& token) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int join(FakeGroup* g, FakeThread*& token) noexcept BDSM_NONBLOCKING {
     FakeThread& me = self();
     if (&me == &detail::nobody) return EPERM;  // a thread the test forgot to mark
     if (me.in_region) breach(Rule::called_in_region);
@@ -309,7 +309,7 @@ class FakeDispatch {
     return 0;
   }
   /// The calling thread, a member of `g` by `token`, leaves it (os_workgroup_leave).
-  void leave(FakeGroup* g, FakeThread*& token) noexcept PM_NONBLOCKING {
+  void leave(FakeGroup* g, FakeThread*& token) noexcept BDSM_NONBLOCKING {
     FakeThread& me = self();
     if (me.in_region) breach(Rule::called_in_region);
     if (g == nullptr && me.in != nullptr) {  // its slot emptied under it: the system would crash
@@ -327,7 +327,7 @@ class FakeDispatch {
   }
   /// The calling thread starts `g`'s interval (os_workgroup_interval_start).
   [[nodiscard]] int start(FakeGroup* g, std::uint64_t start_abs,
-                          std::uint64_t deadline_abs) noexcept PM_NONBLOCKING {
+                          std::uint64_t deadline_abs) noexcept BDSM_NONBLOCKING {
     FakeThread& me = self();
     if (me.in_region) breach(Rule::called_in_region);
     if (!alive(g)) breach(Rule::used_after_free);
@@ -342,7 +342,7 @@ class FakeDispatch {
     return g->started.exchange(true, std::memory_order_relaxed) ? EINVAL : 0;
   }
   /// The calling thread finishes it (os_workgroup_interval_finish).
-  [[nodiscard]] int finish(FakeGroup* g) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int finish(FakeGroup* g) noexcept BDSM_NONBLOCKING {
     FakeThread& me = self();
     if (me.in_region) breach(Rule::called_in_region);
     if (!alive(g)) breach(Rule::used_after_free);
@@ -356,7 +356,7 @@ class FakeDispatch {
   }
 
   /// Rule `r` was broken once more.
-  void breach(Rule r) noexcept PM_NONBLOCKING {
+  void breach(Rule r) noexcept BDSM_NONBLOCKING {
     broken_[static_cast<std::size_t>(r)].fetch_add(1, std::memory_order_relaxed);
   }
 
@@ -371,20 +371,20 @@ class FakeDispatch {
     return &g;
   }
   /// Someone still holds a reference to `g` (a member holds the system's own).
-  [[nodiscard]] static bool alive(const FakeGroup* g) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static bool alive(const FakeGroup* g) noexcept BDSM_NONBLOCKING {
     return g->ours.load(std::memory_order_relaxed) + g->host.load(std::memory_order_relaxed) +
                g->members.load(std::memory_order_relaxed) >
            0;
   }
   /// One of a set number of failures, if any is left.
-  [[nodiscard]] static bool take(std::atomic<int>& left) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static bool take(std::atomic<int>& left) noexcept BDSM_NONBLOCKING {
     const int n = left.load(std::memory_order_relaxed);
     if (n <= 0) return false;
     left.store(n - 1, std::memory_order_relaxed);
     return true;
   }
   /// True `odds` times in a thousand, by the caller's own random numbers (xorshift64).
-  [[nodiscard]] static bool odd(FakeThread& me, const std::atomic<int>& odds) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static bool odd(FakeThread& me, const std::atomic<int>& odds) noexcept BDSM_NONBLOCKING {
     const int per_mille = odds.load(std::memory_order_relaxed);
     if (per_mille <= 0) return false;
     me.rng ^= me.rng << 13U;
@@ -394,7 +394,7 @@ class FakeDispatch {
   }
 
   /// The error of a start or a finish made to fail at random: as the kernel's, not only EBUSY.
-  [[nodiscard]] static int refusal(const FakeThread& me) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static int refusal(const FakeThread& me) noexcept BDSM_NONBLOCKING {
     return ((me.rng >> 32U) & 1U) != 0 ? EBUSY : EINVAL;
   }
 
@@ -428,15 +428,15 @@ struct FakeIntervalTraits {
 
   [[nodiscard]] Handle create(const char* /*name*/) noexcept { return world->create(); }
   [[nodiscard]] static int max_parallel_threads(Handle /*g*/) noexcept { return 4; }
-  [[nodiscard]] int join(Handle g, Token& t) noexcept PM_NONBLOCKING { return world->join(g, t); }
-  void leave(Handle g, Token& t) noexcept PM_NONBLOCKING { world->leave(g, t); }
-  [[nodiscard]] int start(Handle g, std::uint64_t at, std::uint64_t due) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int join(Handle g, Token& t) noexcept BDSM_NONBLOCKING { return world->join(g, t); }
+  void leave(Handle g, Token& t) noexcept BDSM_NONBLOCKING { world->leave(g, t); }
+  [[nodiscard]] int start(Handle g, std::uint64_t at, std::uint64_t due) noexcept BDSM_NONBLOCKING {
     return world->start(g, at, due);
   }
-  [[nodiscard]] int finish(Handle g) noexcept PM_NONBLOCKING { return world->finish(g); }
+  [[nodiscard]] int finish(Handle g) noexcept BDSM_NONBLOCKING { return world->finish(g); }
   void release(Handle g) noexcept { world->release(g); }
 };
-static_assert(pm::pools::IntervalTraits<FakeIntervalTraits>);
+static_assert(bdsm::pools::IntervalTraits<FakeIntervalTraits>);
 
 /// WorkgroupRing's traits on a FakeDispatch.
 struct FakeGroupTraits {
@@ -445,9 +445,9 @@ struct FakeGroupTraits {
   using Token = FakeThread*;      ///< the thread that joined; null: none
   FakeDispatch* world = nullptr;  ///< the world it leads to
 
-  [[nodiscard]] static bool null(Group g) noexcept PM_NONBLOCKING { return g == nullptr; }
-  [[nodiscard]] static bool same(Stored s, Group g) noexcept PM_NONBLOCKING { return s == g; }
-  void store(Stored& slot, Group g) noexcept PM_NONBLOCKING {
+  [[nodiscard]] static bool null(Group g) noexcept BDSM_NONBLOCKING { return g == nullptr; }
+  [[nodiscard]] static bool same(Stored s, Group g) noexcept BDSM_NONBLOCKING { return s == g; }
+  void store(Stored& slot, Group g) noexcept BDSM_NONBLOCKING {
     world->retain(g);
     slot = g;
   }
@@ -455,10 +455,10 @@ struct FakeGroupTraits {
     if (slot != nullptr) world->release(slot);
     slot = nullptr;
   }
-  [[nodiscard]] int join(Stored g, Token& t) noexcept PM_NONBLOCKING { return world->join(g, t); }
-  void leave(Stored g, Token& t) noexcept PM_NONBLOCKING { world->leave(g, t); }
+  [[nodiscard]] int join(Stored g, Token& t) noexcept BDSM_NONBLOCKING { return world->join(g, t); }
+  void leave(Stored g, Token& t) noexcept BDSM_NONBLOCKING { world->leave(g, t); }
 };
-static_assert(pm::pools::GroupTraits<FakeGroupTraits>);
+static_assert(bdsm::pools::GroupTraits<FakeGroupTraits>);
 
 // ===========================================================================================================
 // The log of the calls made, around the fakes or the system's own
@@ -494,7 +494,7 @@ class CallLog {
   /// Room for `capacity` calls.
   explicit CallLog(std::size_t capacity) : calls_(std::make_unique<Call[]>(capacity)), capacity_(capacity) {}
   /// One more call.
-  void add(const Call& c) noexcept PM_NONBLOCKING {
+  void add(const Call& c) noexcept BDSM_NONBLOCKING {
     const std::size_t i = made_.fetch_add(1, std::memory_order_relaxed);
     if (i < capacity_) calls_.get()[i] = c;
     kept_.fetch_add(1, std::memory_order_release);
@@ -516,20 +516,20 @@ class CallLog {
   std::atomic<std::size_t> kept_{0};  ///< calls written: what orders calls() after them
 };
 
-PM_POOLS_ESCAPE_BEGIN
+BDSM_POOLS_ESCAPE_BEGIN
 /// The clock a start is judged by: the world's, or the system's (mach_absolute_time carries no annotation,
 /// and is no system call).
-[[nodiscard]] inline std::uint64_t interval_now(const FakeIntervalTraits& t) noexcept PM_NONBLOCKING {
+[[nodiscard]] inline std::uint64_t interval_now(const FakeIntervalTraits& t) noexcept BDSM_NONBLOCKING {
   return t.world->now();
 }
-[[nodiscard]] inline std::uint64_t interval_now(const pm::pools::OsIntervalTraits& /*t*/) noexcept
-    PM_NONBLOCKING {
+[[nodiscard]] inline std::uint64_t interval_now(const bdsm::pools::OsIntervalTraits& /*t*/) noexcept
+    BDSM_NONBLOCKING {
   return mach_absolute_time();
 }
-PM_POOLS_ESCAPE_END
+BDSM_POOLS_ESCAPE_END
 
 /// PrivateInterval's traits `Base`, each call noted in `log` as well (null: none is).
-template <pm::pools::IntervalTraits Base>
+template <bdsm::pools::IntervalTraits Base>
 struct LoggedIntervalTraits {
   using Handle = typename Base::Handle;  ///< Base's
   using Token = typename Base::Token;    ///< Base's
@@ -542,18 +542,18 @@ struct LoggedIntervalTraits {
     return h;
   }
   [[nodiscard]] int max_parallel_threads(Handle h) noexcept { return base.max_parallel_threads(h); }
-  [[nodiscard]] int join(Handle h, Token& t) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int join(Handle h, Token& t) noexcept BDSM_NONBLOCKING {
     return note(What::join, base.join(h, t));
   }
-  void leave(Handle h, Token& t) noexcept PM_NONBLOCKING {
+  void leave(Handle h, Token& t) noexcept BDSM_NONBLOCKING {
     base.leave(h, t);
     note(What::leave, 0);
   }
-  [[nodiscard]] int start(Handle h, std::uint64_t at, std::uint64_t due) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int start(Handle h, std::uint64_t at, std::uint64_t due) noexcept BDSM_NONBLOCKING {
     const std::uint64_t now = interval_now(base);
     return note(What::start, base.start(h, at, due), at, due, now);
   }
-  [[nodiscard]] int finish(Handle h) noexcept PM_NONBLOCKING { return note(What::finish, base.finish(h)); }
+  [[nodiscard]] int finish(Handle h) noexcept BDSM_NONBLOCKING { return note(What::finish, base.finish(h)); }
   void release(Handle h) noexcept {
     base.release(h);
     note(What::release, 0);
@@ -562,7 +562,7 @@ struct LoggedIntervalTraits {
  private:
   /// The call noted; returns its error.
   int note(What what, int error, std::uint64_t at = 0, std::uint64_t due = 0,
-           std::uint64_t now = 0) noexcept PM_NONBLOCKING {
+           std::uint64_t now = 0) noexcept BDSM_NONBLOCKING {
     if (log != nullptr) {
       const FakeThread& me = self();
       log->add(Call{what, me.worker, me.in_region, error, at, due, now});
@@ -572,7 +572,7 @@ struct LoggedIntervalTraits {
 };
 
 /// WorkgroupRing's traits `Base`, each join and leave noted in `log` as well (null: none is).
-template <pm::pools::GroupTraits Base>
+template <bdsm::pools::GroupTraits Base>
 struct LoggedGroupTraits {
   using Group = typename Base::Group;    ///< Base's
   using Stored = typename Base::Stored;  ///< Base's
@@ -580,23 +580,25 @@ struct LoggedGroupTraits {
   Base base{};                           ///< the calls themselves
   CallLog* log = nullptr;                ///< where they are noted
 
-  [[nodiscard]] bool null(const Group& g) noexcept PM_NONBLOCKING { return base.null(g); }
-  [[nodiscard]] bool same(const Stored& s, const Group& g) noexcept PM_NONBLOCKING { return base.same(s, g); }
-  void store(Stored& slot, const Group& g) noexcept PM_NONBLOCKING { base.store(slot, g); }
+  [[nodiscard]] bool null(const Group& g) noexcept BDSM_NONBLOCKING { return base.null(g); }
+  [[nodiscard]] bool same(const Stored& s, const Group& g) noexcept BDSM_NONBLOCKING {
+    return base.same(s, g);
+  }
+  void store(Stored& slot, const Group& g) noexcept BDSM_NONBLOCKING { base.store(slot, g); }
   void clear(Stored& slot) noexcept { base.clear(slot); }
-  [[nodiscard]] int join(const Stored& g, Token& t) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int join(const Stored& g, Token& t) noexcept BDSM_NONBLOCKING {
     const int error = base.join(g, t);
     note(What::join, error);
     return error;
   }
-  void leave(const Stored& g, Token& t) noexcept PM_NONBLOCKING {
+  void leave(const Stored& g, Token& t) noexcept BDSM_NONBLOCKING {
     base.leave(g, t);
     note(What::leave, 0);
   }
 
  private:
   /// The call noted.
-  void note(What what, int error) noexcept PM_NONBLOCKING {
+  void note(What what, int error) noexcept BDSM_NONBLOCKING {
     if (log == nullptr) return;
     const FakeThread& me = self();
     log->add(Call{what, me.worker, me.in_region, error, 0, 0, 0});
@@ -611,12 +613,12 @@ struct LoggedGroupTraits {
 struct MovedCounter {
   static inline std::atomic<std::uint64_t> ahead{0};  ///< ticks added
   /// The counter now, moved.
-  [[nodiscard]] static std::uint64_t now() noexcept PM_NONBLOCKING {
-    return pm::pools::counter_now() + ahead.load(std::memory_order_relaxed);
+  [[nodiscard]] static std::uint64_t now() noexcept BDSM_NONBLOCKING {
+    return bdsm::pools::counter_now() + ahead.load(std::memory_order_relaxed);
   }
   /// `seconds` pass.
   static void pass(double seconds) {
-    ahead.fetch_add(static_cast<std::uint64_t>(seconds * pm::pools::counter_info().hz),
+    ahead.fetch_add(static_cast<std::uint64_t>(seconds * bdsm::pools::counter_info().hz),
                     std::memory_order_relaxed);
   }
 };
@@ -624,9 +626,9 @@ struct MovedCounter {
 /// The pool's observer in these tests: tells each worker's FakeThread its index and its random numbers' seed
 /// at its start, and marks its regions; then passes every call on to `inner`, if there is one. The test's,
 /// declared before the pool.
-class WorkerMarks final : public pm::pools::PoolObserver {
+class WorkerMarks final : public bdsm::pools::PoolObserver {
  public:
-  explicit WorkerMarks(std::uint64_t seed = 1, pm::pools::PoolObserver* inner = nullptr) noexcept
+  explicit WorkerMarks(std::uint64_t seed = 1, bdsm::pools::PoolObserver* inner = nullptr) noexcept
       : seed_(seed), inner_(inner) {}
 
   void attach(int w) noexcept override {
@@ -636,24 +638,24 @@ class WorkerMarks final : public pm::pools::PoolObserver {
     me.rng |= 1U;
     if (inner_ != nullptr) inner_->attach(w);
   }
-  void region_open(int w, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+  void region_open(int w, const bdsm::pools::BlockInfo& b) noexcept BDSM_NONBLOCKING override {
     self().in_region = true;
     if (inner_ != nullptr) inner_->region_open(w, b);
   }
-  void region_close(int w, const pm::pools::BlockInfo& b) noexcept PM_NONBLOCKING override {
+  void region_close(int w, const bdsm::pools::BlockInfo& b) noexcept BDSM_NONBLOCKING override {
     if (inner_ != nullptr) inner_->region_close(w, b);
     self().in_region = false;
   }
-  void note_park(int w, std::uint64_t id) noexcept PM_NONBLOCKING override {
+  void note_park(int w, std::uint64_t id) noexcept BDSM_NONBLOCKING override {
     if (inner_ != nullptr) inner_->note_park(w, id);
   }
-  void note_wake(std::uint64_t id) noexcept PM_NONBLOCKING override {
+  void note_wake(std::uint64_t id) noexcept BDSM_NONBLOCKING override {
     if (inner_ != nullptr) inner_->note_wake(id);
   }
 
  private:
-  std::uint64_t seed_;              ///< the run's seed
-  pm::pools::PoolObserver* inner_;  ///< the observer behind it; null: none
+  std::uint64_t seed_;                ///< the run's seed
+  bdsm::pools::PoolObserver* inner_;  ///< the observer behind it; null: none
 };
 
-}  // namespace pmtest::workgroups
+}  // namespace bdsmtest::workgroups
