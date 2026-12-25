@@ -1,9 +1,9 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -3694,7 +3694,8 @@
+@@ -3772,7 +3772,8 @@
+     // The host port's effort: the solver's, then every string's -w Rbar in string order (bank_eff_).
      if (ss.hidx >= 0) {
-       double& eff = bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
-                               static_cast<std::size_t>(ss.host_port)];
+       double& eff = bank_eff_[bank_row(ss.host) + static_cast<std::size_t>(ss.host_port)];
 -      eff = fmadd(-ss.w, ss.reaction, eff);
 +      const double m19_term = -ss.w * ss.reaction;
 +      eff = eff + m19_term;  // M19: a rounded product, then the add

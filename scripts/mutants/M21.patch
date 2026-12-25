@@ -1,6 +1,6 @@
 --- a/core/include/pm/assemblies/bridge_key.hpp
 +++ b/core/include/pm/assemblies/bridge_key.hpp
-@@ -1065,9 +1065,9 @@
+@@ -1069,9 +1069,9 @@
      const ClusterCapture& cap = captures_.cluster[static_cast<std::size_t>(s)];
      OutputCapture& o = captures_.output[static_cast<std::size_t>(s)];
      if constexpr (Audit) o.fdn0 = c.net ? tail_.energy() : 0.0;

@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster_substep.hpp
 +++ b/core/include/pm/junctions/cluster_substep.hpp
-@@ -769,8 +769,7 @@
+@@ -772,8 +772,7 @@
    // 2. The tables built from the old c are void: the active path's wait for the next run. (So is a relation
    //    that a quiet commit formed ahead.)
    st.stale = true;

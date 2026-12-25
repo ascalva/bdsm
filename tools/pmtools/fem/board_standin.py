@@ -20,8 +20,8 @@
 #            core/include/pm/assemblies/board_frame.hpp (the signs of the whole piano); ADR-0002 4.2
 #            (the weights), 5.1 and 5.3 (the high band), and of the gaps its 8.3 lists B16 (the
 #            bridges' geometry), B17 (weights averaged along a segment), B18 (the plate) and B22
-#            (two virtual mics); ADR-0004 (the full modal board that is to follow);
-#            standin_tables.py (ADR-0002's tables, computed on this board).
+#            (two virtual mics); ADR-0004 (the full modal board) and bridged_board.py (its
+#            generator); standin_tables.py (ADR-0002's tables, computed on this board).
 """Analytic orthotropic board stand-in: the Python reference of the engine's soundboard.
 
 A piano is heard through its soundboard. The strings shake the bridges, the bridges shake the board,
@@ -215,9 +215,9 @@ Not here
 - Anything that runs in time: the step of a mode, the discrete form of an element, and the feedback
   delay network (FDN) that lets the high band ring. They are the engine's.
 - What a real board has beyond this one: single ribs, a bridge with a stiffness of its own, a rim, a
-  lid. ADR-0004 designs a board with every mode up to 0.45 of the sample rate, thick-plate modes, an
-  explicit bridge and a port pair for each string. Until that board or another runs in real time,
-  this one stays for live playing (its question 6, as amended).
+  lid. bridged_board.py computes ADR-0004's full board from this plate: every mode up to 0.45 of the
+  sample rate, thick-plate modes, the bridges as beams and a port pair for each string. Until that
+  board or another runs in real time, this one stays for live playing (its question 6, as amended).
 """
 
 from __future__ import annotations

@@ -161,7 +161,7 @@ and reporting; internals; the data members.
   the plan: say what it is ("the sub-stepped keys (step A6)"), or write what it means instead. A
   test's name in quotes is a name, and stays as it is.
 - **Cite by name**: functions, tests and ADR sections by their names (Cluster::prepare();
-  test_modal_bank.cpp's "bank energy balance is exact per step in double, 1 to 16 ports"; ADR-0001
+  test_modal_bank.cpp's "bank energy balance is exact per step in double, 1 to 16 ports and 468"; ADR-0001
   2.3), not by file and line number, which go stale with the next edit.
 - ASCII only: `omega`, `sigma`, `dt`, `<=`, `->`, `sum_n`.
 - Width: 110 columns in C++ (clang-format, which reflows comments longer than that) and 100 in

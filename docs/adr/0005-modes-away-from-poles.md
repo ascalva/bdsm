@@ -29,7 +29,7 @@
 - Amended on 2026-12-23 by ADR-0013, ADR-0014 and ADR-0015: 4.1 (the role *together*, for tables
   whose modes overlap) and 7.5 (retunes and morphs); and by ADR-0009: 4.5 and Q3 (the strings'
   motion along).
-- Date: 2026-12-07; accepted 2026-12-07
+- Date: 2026-12-07; accepted 2026-12-07; question 2's fallback taken 2026-12-23 (4.3)
 - Scope: what a pole-matched mode gets wrong away from its poles; one exactness anchor per
   physical mode role (resonance, static), the bilinear design for the synthetic role, and the
   static correction at a bank's ports (mode acceleration, projected to stay passive); their
@@ -772,7 +772,7 @@ carry the resonance.**
 | Modes | How they are driven | Anchor, or the synthetic role's design | Static part at the ports | Where decided |
 | --- | --- | --- | --- | --- |
 | The strings' transverse modes | at their resonances: hammer, bridge, dampers | resonance at the dampers' ports and at the bridge coupling; the hammer's contact port plain until Q5's check | exact through the Craig-Bampton constraint mode | dampers 2026-12-06; bridge coupling ADR-0004 Q9; hammer port Q5 (4.2) |
-| Board modes: bending, and the coupled table's (bridge, membrane) | at resonance by the partials; below it by their tails | resonance on every port and mic weight (ADR-0004 Q10) | MA-R+ spring at the ports | Q2 (4.3, 4.4) |
+| Board modes: bending, and the coupled table's (bridge, membrane) | at resonance by the partials; below it by their tails | resonance on every port and mic weight (ADR-0004 Q10); since 2026-12-23 static at the ports above 16 kHz, where no partial is (4.3) | MA-R+ spring at the ports | Q2 (4.3, 4.4) |
 | A bank driven below resonance through ports (a membrane carried as its own bank at the glue line) | below resonance | resonance with MA-R where its spring is positive semidefinite, else MA-R+; or static | a spring (new for such a bank) | Q4 (4.4, 4.6) |
 | The strings' longitudinal modes; plates' in-plane modes in the nonlinear core | below resonance, through an internal (strain) coupling | static | none needed: the coupling is internal | Q3, Q4 (4.5, 4.6) |
 | Cavity modes kept to 0.45 fs | below resonance by low board modes; at resonance in coupled body-cavity modes | resonance with MA-R+ | a spring, if the air ADR adds one | Q4; the air ADR applies it (4.6) |
@@ -895,6 +895,14 @@ C2-C8, computed from `theory/out/p4_bending_tails.json` A. The loss range at 44.
   whether the projection binds, and how much, per table and rate (6.5). If it binds more than on
   the bare board (a static residual above the bare board's 0.078%), the numbers come back to you
   with the hybrid beside them (Q2).
+- **Tested 2026-12-23: it binds more there, and the hybrid is taken** (approved by the owner,
+  2026-12-23). On the bridge's table with all 468 rows 153 directions are refused at 48 kHz, and at
+  rest the worst place gives 0.33% too much along the board's normal and 8-12% across, where the bare
+  board had 0.078%. C8's third partial misses ADR-0004 Q6's gate: 12% too much loss, 0.114 cent.
+  With the modes above 16 kHz static-anchored the gate passes on that plate, 1.000 to 1.046 and
+  0.057 cent, and the worst place gives 0.25% too much along the normal, 4-8% across. Their level at
+  the mics, counted against this form above, is no loss: the mic weights can make up for what the
+  ports lack. Numbers and form: ADR-0004, question 10's amendment.
 - **Today's segments.** On the 32 segment ports Q10's static excess is 0.02-2.75% of a port's
   static compliance and $C_\text{res}$ 0.01-8.9%; the MA-R spring is indefinite there too (16 of
   32), so MA-R+ applies (`engine/out/static_correction.txt`). The segments leave the board's path
@@ -913,7 +921,8 @@ rule. The engine sees only coupled modes at the landing points. ADR-0004 Q10 anc
 them at resonance ("on every table: ... the bridge's coupled table"), and Q2's spring makes their
 static compliance at the landing points exact wherever the projection does not bind. No mode of the
 coupled table needs the static anchor, and Q10 stays as approved. (Giving the coupled table's
-membrane-dominated modes the static role instead is section 10's alternative I.)
+membrane-dominated modes the static role instead is section 10's alternative I.) Since 2026-12-23
+those above 16 kHz have it, of either kind, for another reason (4.3).
 
 **What the in-plane modes do at the glue line** (the stand-in's membrane: shear-diaphragm edges,
 the board alone in-plane with the ribs' mass, the foot a line; `theory/out/p3_inplane.txt`):
@@ -974,8 +983,10 @@ model at 48 kHz (partial-composite wavenumber, C5's direction; `theory/out/p3_in
   elements, while it agrees with a plain 192 kHz bank to 1.1-1.4%. The modes near the cap are 20
   times too stiff at every rate (`theory/derivation.txt` 9.4; `theory/out/p6_summary.txt` 1).
 
-**For ADR-0004 Q8's generator (ADR-0004's work, not a question here).** Its static solve needs the
-membrane's complete flexibility along the glue line, as ADR-0004 3.3 already requires of the plate:
+**For ADR-0004 Q8's generator (ADR-0004's work, not a question here).** (Since 2026-12-23 the solve
+is that of the table's own basis, for the plate and the membrane alike: ADR-0004 3.3's correction.)
+Its static solve needs the membrane's complete flexibility along the glue line, as ADR-0004 3.3
+already requires of the plate:
 on the stand-in's line foot, membrane modes above twice the 48 kHz cap (43.2 kHz) still hold 10%
 (15 mm elements) to 24% (4 mm) of the glue line's static compliance; with a 28 mm foot, 1-4%
 (`theory/out/p3_inplane.txt` C, the 96 kHz rows). The foot's model sets the residual's size; the
@@ -1282,8 +1293,9 @@ The two forms are one system (3.2). The mass form, recommended (`engine/code_map
 ### 5.4 The spring's static correction and its projection (Q2)
 
 - **What the table holds.** The ports' complete static compliance $C_\text{exact}$, rate-free:
-  ADR-0004 3.3's static solve with the complete plate (for the stand-in a closed-form sum over all
-  its modes; at M10 the FEM's own static solve). At plan time, per rate, the spring is
+  ADR-0004 3.3's static solve with the complete plate (since 2026-12-23 that of the table's own
+  basis, 3.3's correction; for the stand-in a closed-form sum over all its modes; at M10 the FEM's
+  own static solve). At plan time, per rate, the spring is
   $C_\text{exact}$ minus the kept discrete modes' static compliance (3.6's first form), then
   projected. With plain or resonance-anchored modes this is ADR-0004 Q5's residual plus the kept
   modes' correction in one subtraction.
@@ -1294,6 +1306,10 @@ The two forms are one system (3.2). The mass form, recommended (`engine/code_map
   the step exactly as ADR-0004 Q5's does: its instantaneous part $(2/T)C$ joins $Y_H$ at plan time,
   one or two $H\times H$ products per sample (ADR-0004 6.9). On the board nothing changes at run
   time: the spring is ADR-0004 Q5's.
+  **Corrected 2026-12-23** (with ADR-0012, approved by the owner that day), in ADR-0004 3.3:
+  $(4/T)C$, and modes with a little loss in place of the spring.
+  As built the board reports the number refused, the smallest eigenvalue and the worst place's error,
+  each place against its own compliance: what one string feels (`pm::FullBoard::Report`).
 - **Where it runs.** The core has no eigensolver. Two ways, both without a dependency:
   - in-house at plan time (recommended, and approved with Q2 on 2026-12-07): a symmetric
     tridiagonalization and implicit QL in double, deterministic on a platform. Tables stay
@@ -1997,6 +2013,9 @@ acceptance's check, 12.7):
 12. **The trapezoidal spring's pole at $z = -1$.** Nyquist content in the solved efforts can drive it
     resonantly; this belongs to ADR-0004 6.9's implementation, unchanged by its value
     (`theory/derivation.txt` 1.3).
+    **Corrected 2026-12-23** (with ADR-0012, approved by the owner that day): it does ring
+    (ADR-0012 3.6). Modes with a little loss take the spring's place, and the risk is gone
+    (ADR-0004 3.3).
 13. **The in-plane model's idealizations:** shear-diaphragm edges; the board alone in-plane (the
     ribs' in-plane area left out, their mass included); the foot a line, where a 28 mm foot cuts the
     residual's share of the glue line's static compliance from 0.20 to 0.06 (15 mm element, 48 kHz);
@@ -2137,6 +2156,9 @@ below).
      than on the bare board, the numbers come back to you with it beside them. ADR-0004's notes,
      DESIGN.md L223, ADR-0002 5.4's anchors sentence and PROGRESS.md took 8.5's text at acceptance
      (8.6).
+   - **Amended 2026-12-23 (approved by the owner, 2026-12-23):** it binds more there, so the hybrid is
+     taken: the board's modes above 16 kHz have the static anchor (4.3; ADR-0004, question 10's
+     amendment). The spring and its projection stay as they are.
 
 3. **The strings' longitudinal modes: the static anchor (changes the protected discretization, from
    M8).**
@@ -2275,10 +2297,11 @@ below).
 
 - MA-R+ on the explicit bridge's coupled table, with and without the membrane: its projection's
   report and its tests by mobility, when the generator's complete static solve exists (7.1 step 5).
+  (Without the membrane: done 2026-12-23, 4.3.)
 - The hybrid (hyb+), Q2's fallback: if the projection binds more on the coupled table than on the
   bare board (a static residual above 0.078%), the numbers come back to you with hyb+ beside them.
   It would amend ADR-0004 Q10 for the board's modes above the strings' cap, so it is not proposed
-  now (4.3; section 10's row F).
+  now (4.3; section 10's row F). (Closed 2026-12-23: taken, 4.3.)
 - A weighted projection, or a passive completion that moves only the uncoverable modes, measured
   against the plain projection where it binds (risk 2).
 - The mics' radiation far below resonance under the resonance anchor (risk 3).

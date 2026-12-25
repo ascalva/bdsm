@@ -40,6 +40,8 @@ pm_add_test(test_rt test_rt.cpp)
 # The small dense solvers (core/include/pm/la/dense.hpp, header-only): the bridge's and the contacts'
 # linear systems.
 pm_add_test(test_dense test_dense.cpp)
+# The principal directions of a symmetric matrix (la/symmetric_eigen.hpp, header-only): the full board's spring.
+pm_add_test(test_symmetric_eigen test_symmetric_eigen.cpp)
 
 # The executor interface and the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; ADR-0003
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
@@ -527,9 +529,13 @@ endif()
 pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_local_touch test_local_touch.cpp)
 target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# T22: the roles that set a mode's level after its poles (mode_design.hpp's ModeRole), by mobility.
+pm_add_test(test_mode_roles test_mode_roles.cpp)
 pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
+# A board with more than 32 ports, a place for every string (Cluster::Capacity::wide_ports; ADR-0004 4.6).
+pm_add_test(test_wide_board test_wide_board.cpp)
 # A cluster's job plan, its memory and its binding (junctions/{job_plan,cluster_job}.hpp; the P3 plan,
 # P3.3 to P3.5), the API tier. It reads the groups' parts through T21's ClusterTestAccess (so the t21
 # headers). The binding fuzz with threads runs the test pool (pools/, the probe's shim), in the tsan
@@ -646,11 +652,27 @@ pm_add_test(test_engine test_engine.cpp)
 pm_add_test(test_board_standin test_board_standin.cpp)
 pm_add_test(test_safety_limiter test_safety_limiter.cpp)
 pm_add_test(test_bridge test_bridge.cpp)
+# The full board (ADR-0004): the reader of the generator's tables, on a small one that the Python writer made
+# (data/mode_table_sample.pmt), and the board that the engine makes of a table.
+pm_add_test(test_mode_table test_mode_table.cpp)
+target_compile_definitions(test_mode_table PRIVATE PM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+pm_add_test(test_full_board test_full_board.cpp)
+# One string on the full board against the continuous equations: ADR-0004's treble gate.
+pm_add_test(test_treble_gate test_treble_gate.cpp)
 pm_add_test(test_high_band test_high_band.cpp)
 pm_add_test(test_wire test_wire.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
 # The whole piano (A5): its strings' table, its wiring against BridgeKey, playing, energy, blocks.
 pm_add_test(test_piano test_piano.cpp)
+# The piano through jobs (piano.hpp's "Through jobs"): a performance on several threads against the serial one,
+# compared by T21's records (so the t21 headers), and the binding. The threaded cases run the test pool (pools/,
+# the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
+pm_pools_test_executable(test_piano_jobs test_piano_jobs.cpp)
+target_include_directories(test_piano_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_piano_jobs PRIVATE pm_rt_probe)
+catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_piano_jobs DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 # And its sleep (A4): the bound it falls asleep by, tried where it is hardest; what it leaves out; a reset.
 pm_add_test(test_piano_sleep test_piano_sleep.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)

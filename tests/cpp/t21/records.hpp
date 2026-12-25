@@ -271,11 +271,11 @@ struct ClusterTestAccess {
   // ---- the efforts' rows: bank b's ports, string s's interior ports
   template <class T>
   static double bank_eff(const Cluster<T>& c, int b, int p) noexcept {
-    return c.bank_eff_[row(b, p, Cluster<T>::kMaxBankPorts)];
+    return c.bank_eff_[c.bank_row(b) + at(p)];
   }
   template <class T>
   static double bank_ext(const Cluster<T>& c, int b, int p) noexcept {
-    return c.bank_ext_[row(b, p, Cluster<T>::kMaxBankPorts)];
+    return c.bank_ext_[c.bank_row(b) + at(p)];
   }
   template <class T>
   static double str_eff(const Cluster<T>& c, int s, int p) noexcept {
@@ -1067,7 +1067,7 @@ class RecordPlan {
     ClusterEntry e{c, name, {}, {}};
     for (int b = 0; b < A::banks(*c); ++b) {
       const ModalBank<T>* bank = A::bank(*c, b);
-      const int ports = bank != nullptr ? std::min(bank->ports(), Cluster<T>::kMaxBankPorts) : 0;
+      const int ports = bank != nullptr ? bank->ports() : 0;
       for (int p = 0; p < ports; ++p) e.bank_rows.emplace_back(b, p);
     }
     for (int s = 0; s < A::strings(*c); ++s) {

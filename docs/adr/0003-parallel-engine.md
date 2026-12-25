@@ -2916,6 +2916,11 @@ a non-default option, the benchmark baseline re-measured in double) is not a ste
 table: it is `m3/double`'s work, which does not wait for A6 and lands on `milestone/m3`
 before P1, whose measurements are in double (13).
 
+**Amended 2026-12-23 (order of work, approved under the owner's permission of that day):** the
+full board (ADR-0004) starts now, before P4, on the serial step and in P3's jobs (schedule S1), for
+offline renders. Its place in schedule S2 still comes with P4, and the board is in before A8. The
+thread benchmark, and only it, may already run the piano on several threads, for measuring.
+
 **Amended 2026-12-22 (your order):** A5's builder starts now, before A4 and P2, for offline
 renders on the serial step. A4, P2 and P1.2-P1.4 still land before the piano runs on the parallel
 step or plays live.

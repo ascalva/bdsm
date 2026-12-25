@@ -667,8 +667,10 @@ jobs:
         run: |
           if [ -n "${{ matrix.cc }}" ]; then export CC="${{ matrix.cc }}" CXX="${{ matrix.cxx }}"; fi
           cmake --preset plugins -DPM_WERROR=ON
+      # Four compile jobs, as in build-test and for its reason: this job builds the same tests, on Linux with the same
+      # GCC. At the preset's eight at once it did not get through them in its hour (PR #74, 2026-12-24).
       - name: Build
-        run: cmake --build --preset plugins
+        run: cmake --build --preset plugins -j 4
       # Under Xvfb on Linux in case JUCE's GUI initialisation looks for a display.
       - name: Plugin-layer tests
         run: |

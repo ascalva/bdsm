@@ -104,6 +104,7 @@
 #include "pm/assemblies/bridge.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/fdn_tail.hpp"
+#include "pm/resonators/mode_design.hpp"
 
 namespace pm {
 
@@ -133,17 +134,24 @@ struct PianoLoudness {
 };
 
 /// The bound a of the board's own sound at mic `mic` [Pa per sqrt(J)] (the overview, "The board"): at sample
-/// rate fs, for any system that stores at least the kinetic energy of board d's modes. Plan time, O(modes).
+/// rate fs, for any system that stores at least the kinetic energy of board d's modes. That energy is of the
+/// mass a mode is stepped with, which its role can make another than the description's
+/// (ModeRole::quasistatic: down to a twentieth just below half the rate). Infinity for a board that no bank
+/// can be made of. Plan time, O(modes).
 [[nodiscard]] inline double board_loudness(const BoardDescription& d, int mic, double fs) noexcept {
   const auto n = static_cast<std::size_t>(d.modes);
   const std::size_t row = static_cast<std::size_t>(mic) * n;
   double now = 0.0;   // sum of (A fs + R / 2)^2 / m: the weights of this step's velocities
   double last = 0.0;  // sum of (A fs - R / 2)^2 / m: of the last one's
   for (std::size_t i = 0; i < n; ++i) {
+    ModeCoeffs c;
+    const ModeRole role = d.role.empty() ? ModeRole::plain : d.role[i];
+    if (design_resonant_mode(d.freq_hz[i], d.decay_per_s[i], d.mass_kg[i], fs, role, c) != Status::ok)
+      return std::numeric_limits<double>::infinity();
     const double accel = d.mic_accel[row + i] * fs;
     const double half = 0.5 * d.mic_vel[row + i];
-    now += (accel + half) * (accel + half) / d.mass_kg[i];
-    last += (accel - half) * (accel - half) / d.mass_kg[i];
+    now += (accel + half) * (accel + half) / c.mass;
+    last += (accel - half) * (accel - half) / c.mass;
   }
   return std::numbers::sqrt2 * (std::sqrt(now) + std::sqrt(last));
 }

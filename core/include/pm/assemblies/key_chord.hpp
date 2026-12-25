@@ -60,7 +60,7 @@ struct KeyChordSpec {
   StringKeySpec key[kMaxKeys];
   /// The segment each key's strings land on; -1: the board's own segment for its note.
   int segment[kMaxKeys] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-  bool high_band = true;          ///< the board's high-band elements (default_high_band)
+  bool high_band = true;          ///< the board's high-band elements (default_high_band), 64 at most
   HighBandRules high_band_rules;  ///< their sizes: 4 M / n here; the piano's are standin_high_band_rules
   double output_gain = 4.0;       ///< volume velocity [m^3/s] (or segment 0's velocity) to the output
   double fs = 48000.0;
@@ -111,7 +111,8 @@ class KeyChord {
     if (invalid_field(spec, board) != nullptr) return 0;
     HighBandElement e[2 * ModalBank<T>::kMaxPorts];
     const int ne = spec.high_band ? default_high_band(board, spec.fs, e, spec.high_band_rules) : 0;
-    std::size_t b = TwoAxisBridge<T>::required_bytes(board, ne) + Cluster<T>::required_bytes(capacity(spec));
+    std::size_t b =
+        TwoAxisBridge<T>::required_bytes(board, ne) + Cluster<T>::required_bytes(capacity(spec, board));
     for (int k = 0; k < spec.keys; ++k) {
       const StringKeySpec& ks = spec.key[k];
       b += ModalBank<T>::required_bytes(1, 1);
@@ -179,8 +180,9 @@ class KeyChord {
                                std::span<const HighBandElement>(elements, static_cast<std::size_t>(ne)));
         s != Status::ok)
       return s;
-    if (Status s = cluster_.init(arena, capacity(spec), spec.fs); s != Status::ok) return s;
+    if (Status s = cluster_.init(arena, capacity(spec, board), spec.fs); s != Status::ok) return s;
     ib_ = cluster_.add_bank(&board_.board());
+    if (ib_ < 0) return Status::out_of_memory;  // no string may hang on "no host" unseen; capacity() has room
     for (int k = 0; k < spec.keys; ++k)
       if (Status s = build_key(arena, k, board); s != Status::ok) return s;
     if (Status s = ask_board_ranges(cluster_, ib_, spec.board_ranges); s != Status::ok) return s;
@@ -356,7 +358,7 @@ class KeyChord {
     return spec.segment[k] >= 0 ? spec.segment[k] : board_segment_of_note(d, spec.key[k].midi_note);
   }
 
-  static Cluster<T>::Capacity capacity(const KeyChordSpec& spec) noexcept {
+  static Cluster<T>::Capacity capacity(const KeyChordSpec& spec, const BoardDescription& board) noexcept {
     typename Cluster<T>::Capacity cap;
     cap.banks = 1;
     cap.strings = 0;
@@ -365,6 +367,7 @@ class KeyChord {
     cap.contacts = 0;
     cap.terms = 0;
     cap.host_ports = 2 * ModalBank<T>::kMaxPorts;
+    cap.wide_ports = wide_ports(board);
     cap.substep_groups = 0;
     cap.max_participants = spec.max_participants;
     add_range_room(cap, spec.board_ranges);

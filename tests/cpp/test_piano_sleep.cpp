@@ -29,6 +29,7 @@
 
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
@@ -178,11 +179,24 @@ constexpr std::int64_t kLongest = 20 * 48000;  ///< how long the cases wait for 
 // Claim: the mics' sum over the board's modes is at most board_loudness() times the root of their kinetic
 // energy, and the bound is what the worst velocities reach. Method: radiate() is linear in this step's and
 // the last step's velocities, so one mode at a time gives its weights; the velocities along weight / mass,
-// with one joule each step and opposite signs, are the worst; and random ones stay below.
+// with one joule each step and opposite signs, are the worst; and random ones stay below. Then the same with
+// the higher half of the modes moved up twelvefold and made exact at rest, as a computed board's highest are:
+// the engine steps such a mode with another mass, and its energy is of that one.
 TEST_CASE("the board's loudest state stays below its bound", "[piano][A4][bound]") {
   const auto spec = piano_of({60}, -110.0);
   Rig<double> rig(*spec);
-  const pm::BoardDescription d = rig->standin().description();
+  pm::BoardDescription d = rig->standin().description();
+  const bool at_rest = GENERATE(false, true);
+  std::vector<pm::ModeRole> role(static_cast<std::size_t>(d.modes), pm::ModeRole::plain);
+  std::vector<double> higher(d.freq_hz.begin(), d.freq_hz.end());
+  if (at_rest) {
+    for (std::size_t i = role.size() / 2; i < role.size(); ++i) {
+      role[i] = pm::ModeRole::quasistatic;
+      higher[i] *= 12.0;
+    }
+    d.role = role;
+    d.freq_hz = higher;
+  }
   pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d, 0));
   pm::TwoAxisBridge<double> bridge;
   REQUIRE(bridge.init(arena, d, kFs, {}) == pm::Status::ok);
@@ -197,10 +211,12 @@ TEST_CASE("the board's loudest state stays below its bound", "[piano][A4][bound]
     bridge.radiate(now, p);
     return p[mic];
   };
-  // Scaled to a kinetic energy of 1 J.
+  // Scaled to a kinetic energy of 1 J, with the masses that the engine steps.
+  const auto mass = [&](std::size_t i) { return bridge.board().mass(static_cast<int>(i)); };
+  if (at_rest) REQUIRE(mass(n - 1) < 0.5 * d.mass_kg[n - 1]);
   const auto one_joule = [&](std::vector<double> x) {
     double e = 0.0;
-    for (std::size_t i = 0; i < n; ++i) e += 0.5 * d.mass_kg[i] * x[i] * x[i];
+    for (std::size_t i = 0; i < n; ++i) e += 0.5 * mass(i) * x[i] * x[i];
     for (double& y : x) y /= std::sqrt(e);
     return x;
   };
@@ -208,8 +224,8 @@ TEST_CASE("the board's loudest state stays below its bound", "[piano][A4][bound]
     std::vector<double> worst_now(n), worst_last(n);
     for (std::size_t i = 0; i < n; ++i) {
       v[i] = 1.0;
-      worst_now[i] = heard(zero, v, mic) / d.mass_kg[i];
-      worst_last[i] = heard(v, zero, mic) / d.mass_kg[i];
+      worst_now[i] = heard(zero, v, mic) / mass(i);
+      worst_last[i] = heard(v, zero, mic) / mass(i);
       v[i] = 0.0;
     }
     const double bound = pm::board_loudness(d, mic, kFs);
@@ -230,7 +246,7 @@ TEST_CASE("the board's loudest state stays below its bound", "[piano][A4][bound]
     }
     CHECK(most < bound);
     // And it is the piano's, with the gain.
-    CHECK(rig->loudness().coupled[mic] >= spec->mic_gain_per_pa * bound);
+    if (!at_rest) CHECK(rig->loudness().coupled[mic] >= spec->mic_gain_per_pa * bound);
   }
 }
 
