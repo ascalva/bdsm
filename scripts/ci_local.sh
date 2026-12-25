@@ -36,8 +36,8 @@
 #              4; OfflinePool's identity at P = 2 and 4), T21's Leg A in the test pool on the TSan
 #              cuts at the same P, its joint scenes (several clusters in one job), T4's random scenes
 #              and the sub-stepping configuration fuzz through jobs on threads, T21's real-time,
-#              elastic and misuse checks, the misuse fuzzes with threads, the mutants' checks, and
-#              mutant M6a as an expected failure
+#              elastic and misuse checks, the misuse fuzzes with threads, the protocol's jobs in
+#              chosen orders (the turns pool), the mutants' checks, and mutant M6a as an expected failure
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
 #              the default, double
 #   release    build-test macos-arm64: the release preset, -Werror (Apple silicon only: no Intel
@@ -57,8 +57,9 @@
 #              hosts in jobs on threads, 5000; T21's scenes at full length against the frozen reference with
 #              2 seeds (T21_frozen_full_*); T21's Leg A at full length with 8 seeds (T21_leg_a_full_*,
 #              its threaded cases in halves) and its joint scenes with one (T21_joint_full_*); the threaded
-#              ones (*_full_pool*) alone, the pools' random lives at length among them (lives_full_pool_*,
-#              about 10 minutes together), N of the others at once (the workflow's preset: 4)
+#              ones (*_full_pool*) alone, among them the pools' random lives at length (lives_full_pool_*,
+#              about 10 minutes together) and jobs in more chosen orders (turns_full_pool,
+#              T21_turns_full_pool_*); N of the others at once (the workflow's preset: 4)
 #   exit-matrix
 #              P3's exit (ADR-0003 9.1; the P3 plan, P3.6), in the dev build: every T21 scene's cut at every
 #              P = 1-8, under every wait policy, under flush-to-zero and IEEE, in double and in float, each
@@ -73,7 +74,8 @@
 #              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
 #              as C and C++ compiler, -Werror
 #   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, under SpinWait and
-#              TimedSpin and on real clusters, P3.3's to P3.5's, the block pool's W1-W6, the real-time
+#              TimedSpin and on real clusters, P3.3's to P3.5's, twelve of all these in chosen orders and
+#              two against the frozen reference, the block pool's W1-W6, the real-time
 #              pool's W9-W10b, the engine facade's and its stub's W13 and W14, the plug-ins' pool's W17
 #              and, on macOS, the workgroups' W11, W12, W15 and W16, each built from its patch and run
 #              in build/dev and build/tsan; the table in build/mutants-table.md). Local only: CI runs
@@ -155,7 +157,7 @@ mkdir -p build
 for job in "${JOBS[@]}"; do
   case "$job" in
     lint)
-      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
+      run lint "git ls-files '*.cpp' '*.hpp' ':!tests/reference' | xargs uv run --only-group dev clang-format --dry-run --Werror && python3 scripts/freeze_reference.py check --with-commit && uv run --only-group dev ruff check tools tests/python bench scripts && uv run --only-group dev ruff format --check tools tests/python bench scripts && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet \"^\$PWD/core/src/.*\" 'build/lint/core/pm_all_headers.cpp'" ;;
     apple)
       run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
