@@ -1066,8 +1066,10 @@ which you accepted on 23 December), and so do the plan's two mutants of S2: the 
 that two samples share. The strings' blocks of 16 samples bring jobs of a new form. The turns pool runs them as it is,
 once they are jobs of the same protocol; which faults to try on them is for their own step.
 
-**Tests:** on the M2 Pro, ctest release 1030 of 1030 (six new ones of the protocol, ten of the cluster), pytest 938
-passed and 5 skipped, and the twelve mutants above. AppleClang and GCC 16 build both programs without a warning.
+**Tests:** on the M2 Pro at ca36f44, with the frozen reference and the piano's final data in: ctest release 1076 of 1076
+(six new ones of the protocol, ten of the cluster), pytest 989 passed and 5 skipped, `macos-pools` whole, the plug-ins
+49 of 49 (without pluginval and auval, which are CI's). The twelve mutants above ran before those merges, which change
+neither the protocol nor these tests. AppleClang and GCC 16 build both programs without a warning.
 
 **What it costs.** In a release build 16 s of one core for the protocol and 110 s for the cluster, which ctest spreads
 over the cores. The nightly's second turn: 331,496 orders in three minutes. The twelve mutants: nine minutes with
