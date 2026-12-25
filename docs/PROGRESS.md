@@ -188,7 +188,7 @@ for microphones and lid are a new step M4b right after it.
 **ADR-0008 accepted on 2026-12-23** (its entry below): the strings feel the air with the next table of the
 full board and, at M4, the lid; a new junction for the air in drums comes at M7.
 
-### The new name in the code too, and folders for the core's sources — on `rename/bdsm` (PR #«NN»)
+### The new name in the code too, and folders for the core's sources — on `rename/bdsm` (PR #80)
 
 The project is called Bounded Dissipative Solver and Modeler (BDSM) since 24 December (PR #71); until then it was PM Engine. ADR-0020 records
 the name. Now the code, the tools, the texts and the field guide have it too: namespace `bdsm`, `bdsmcore`, `bdsmtools` and `bdsmrender`
