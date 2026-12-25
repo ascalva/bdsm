@@ -177,7 +177,7 @@ TEST_CASE("full board: at rest every place gives what the table says", "[full_bo
   }
 
   std::vector<double> push(k.ports(), 0.0);
-  push[3] = 1.0;
+  push.at(3) = 1.0;
   for (int i = 0; i < static_cast<int>(0.2 * fs); ++i) {
     b.bridge.board().free_pass(push.data());
     b.bridge.board().apply(nullptr);

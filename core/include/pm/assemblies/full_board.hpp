@@ -222,11 +222,13 @@ class FullBoard {
   /// farther than kModesEndHz.
   [[nodiscard]] static double needed_to_hz(double fs) noexcept { return std::min(0.45 * fs, kModesEndHz); }
 
-  /// Whether a table that invalid_table_field() takes goes as far as needed_to_hz(fs), so that a board can be
-  /// made of it at the sample rate fs [Hz]. False for a rate that is not above 0.
+  /// Whether a table goes as far as needed_to_hz(fs), so that a board can be made of it at the sample rate fs
+  /// [Hz], if invalid_table_field() takes it. False for a rate that is not above 0, and for a table that does
+  /// not say how far it goes.
   [[nodiscard]] static bool reaches(const ModeTable& t, double fs) noexcept {
+    const TableArray to = t.find("mode.complete_to_hz");
     // A table that ends just there is complete, whatever the rounding of the product.
-    return fs > 0.0 && t.find("mode.complete_to_hz").number(0) >= needed_to_hz(fs) * (1.0 - 1e-12);
+    return fs > 0.0 && to.is(1, 1) && to.number(0) >= needed_to_hz(fs) * (1.0 - 1e-12);
   }
 
   /// Arena bytes that init() takes for the table at fs; 0 for a table that invalid_table_field() refuses, a

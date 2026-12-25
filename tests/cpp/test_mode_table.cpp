@@ -45,9 +45,10 @@ std::vector<std::byte> sample() {
 /// Whether a and b are the same double, bit for bit: a -0 is not a 0.
 bool same(double a, double b) { return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b); }
 
-/// The file with the value x written over its bytes from at on.
+/// The file with the value x written over its bytes from at on, all of which it must have.
 template <class U>
 std::vector<std::byte> changed(std::vector<std::byte> file, std::size_t at, U x) {
+  REQUIRE(file.size() >= at + sizeof(U));
   std::memcpy(file.data() + at, &x, sizeof(U));
   return file;
 }
