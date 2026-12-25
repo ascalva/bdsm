@@ -124,12 +124,12 @@ PM_POOLS_ESCAPE_END
 // Switch-point hooks
 // ===========================================================================================================
 
-/// The switch-point hooks a policy may take (the tests' seeded controls and watchdog records; P1.4's
-/// interleaving later), each called from job code, so each must be nonblocking: before_claim and
-/// unit_boundary as the job code calls the policy's own; wait_begin as a wait starts, wait_park just
-/// before each park (a policy that never parks never calls it) and wait_end once the wait is met.
-/// Constructed per participant and job from JobCall::wait_ctx.
-/// (P1.4 is the plan's step that builds the deterministic interleaving executor, ADR-0003 7.4.)
+/// The switch-point hooks a policy may take (the tests' seeded controls and watchdog records), each called
+/// from job code, so each must be nonblocking: before_claim and unit_boundary as the job code calls the
+/// policy's own; wait_begin as a wait starts, wait_park just before each park (a policy that never parks
+/// never calls it) and wait_end once the wait is met. Constructed per participant and job from
+/// JobCall::wait_ctx. (The tests' interleaving needs none of them: it is a policy of its own, tests/cpp's
+/// turns.hpp, since there a wait hands the turn on and does not loop.)
 template <class H>
 concept WaitHooks = std::is_nothrow_constructible_v<H, void*> && requires(H& h, const rt::SwitchPoint& at) {
   { h.before_claim(at) } noexcept -> std::same_as<rt::ClaimAdvice>;

@@ -109,8 +109,8 @@
 //                                        wait already met
 //   ParkWait         false    false      spinning, then parking on the  pools/'s OfflinePool; the
 //                                        progress word                  tests' pools
-//   HookedSpinWait   false    false      spinning, with the tests'      the test pool (tests/cpp)
-//                                        seeded controls
+//   HookedSpinWait   false    false      spinning, the tests' controls  the test pool (tests/cpp)
+//   TurnWait         false    false      giving the turn to another     the tests' turns pool (tests/cpp)
 //
 // The Cortex-M7 (PM_EMBEDDED) runs SerialSync only: none of the 64-bit words here is carved or
 // touched there (an instantiated 64-bit atomic needs a library call newlib lacks, ADR-0003 5.7).
@@ -266,10 +266,10 @@ struct alignas(kSharingGranule) Progress {
 // ===========================================================================================================
 
 /// Where a policy is called: the switch points of the test pool's seeded controls (ADR-0003 7.4), and
-/// of the deterministic interleaving executor still to come (7.4; the plan's step P1.4), which will
-/// hand a token from participant to participant there. The job code calls before_claim before each
-/// claim attempt, unit_boundary as a claimed unit (or a held unit's part) starts and once it is
-/// counted, and wait_for at each wait.
+/// of the tests' turns pool (7.4's deterministic interleaving; tests/cpp/turns.hpp), whose participants
+/// hand the turn to one another there. The job code calls before_claim before each claim attempt,
+/// unit_boundary as a claimed unit (or a held unit's part) starts and once it is counted, and wait_for
+/// at each wait.
 enum class Switch : std::uint8_t {
   claim_unit,      ///< before_claim: a phase unit of an open phase
   claim_subblock,  ///< before_claim: a sub-block unit (a driver, a trailing unit or a plain one)

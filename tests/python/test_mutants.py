@@ -54,6 +54,11 @@ JOINT = ("M7", "M8", "M9", "M22a", "M22b")
 # Named a second time as NAME_frozen: against the frozen reference, whose side has no mutant (P1.2;
 # tests/cpp/t21/test_t21_frozen.cpp).
 FROZEN = ("M18", "M19")
+# And as NAME_turns: in chosen orders, a participant at a time (P1.4), the protocol's on the
+# synthetic job (tests/cpp/test_turns.cpp) and the cluster's on T21's scenes
+# (tests/cpp/t21/test_t21_turns.cpp).
+TURNS = ("M6a", "M7", "M8", "M9", "M14", "M22b")
+TURNS_T21 = ("M1", "M2", "M3", "M4", "M10", "M20")
 # Not in the table: the builds it uses (dev, tsan) have no target for these; ctest runs them, under
 # this test's name, in the one build that can see the mutation.
 CTEST_ONLY = {"W8": "mutant_W8_wake"}
@@ -104,6 +109,11 @@ def test_every_mutant_named_by_the_table_has_its_patch() -> None:
     for name in FROZEN:
         assert f'"{name}_frozen|' in table, name
     assert f"foreach(m {' '.join(FROZEN)})" in build and "SUFFIX _frozen" in build
+    for name in (*TURNS, *TURNS_T21):
+        assert f'"{name}_turns|' in table, name
+    assert f"foreach(m {' '.join(TURNS)})" in build and "test_turns.cpp SUFFIX _turns" in build
+    assert f"foreach(m {' '.join(TURNS_T21)})" in build
+    assert "t21/test_t21_turns.cpp SUFFIX _turns" in build
     for test in (*CTEST_ONLY.values(), *CTEST_TOO.values()):
         assert f"add_test(NAME {test} " in build, test
 
