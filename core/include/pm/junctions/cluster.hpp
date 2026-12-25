@@ -157,7 +157,10 @@
 //    contact: a safeguarded scalar Newton (solve_contact). Several: scalar solves for the contacts
 //    whose warm start is poor, then a joint Newton on the live ones, judged on the joint residual
 //    G_c = F_c - Phi_c with every contact's final force, and a fallback checked on its predicted work
-//    if it fails.
+//    if it fails. Where every string keeps the touches of its hammer (ADR-0016; CBString::keeps), as on the
+//    piano, B has nothing but zeros between the contacts of two hammers: a string's port reaches the host
+//    only through its G, and G is zero there. Then each hammer's contacts are solved by themselves, a system
+//    of three at most, one hammer after the other (find_solos, solve_coupled_contacts).
 //
 // 6. Efforts. lambda_ = lambda0 - K F, and e_S_ = -C_L^T lambda - C_C^T F at the solver ports.
 //
@@ -845,6 +848,7 @@ class Cluster {
     cstep_ = arena.alloc<double>(C);
     cjac_ = arena.alloc<double>(C * C);
     cidx_ = arena.alloc<int>(C);
+    solo_ = arena.alloc<int>(C);
     cpiv_ = arena.alloc<int>(C);
     clive_ = arena.alloc<int>(C);
     fz_M_ = arena.alloc<double>(C * C);
@@ -1275,13 +1279,15 @@ class Cluster {
     }
     // 5. The cluster's own tables, each after what it reads: the groups (their Z^(K) enter Z_H), the host
     //    blocks, the gross-work port map (it needs the host rows), the junction factor (A reads M Y_H
-    //    through Yc), the contact matrices (W, K and B read A's factor), the runs with each string's
-    //    dashpot view; the boundaries onto their hosts; last, the keys the live set may leave out.
+    //    through Yc), which contacts are one hammer's, the contact matrices (W, K and B read A's factor),
+    //    the runs with each string's dashpot view; the boundaries onto their hosts; last, the keys the live
+    //    set may leave out.
     clear_staged();  // every string's Z now comes from its own prepare()
     if (Status st = substep_prepare(); st != Status::ok) return st;  // the groups' tables and Z^(K)
     if (Status st = build_hosts(); st != Status::ok) return st;
     build_gross_ports();
     if (Status st = factor_junctions(); st != Status::ok) return st;
+    find_solos();
     build_contact_matrices();
     build_runs();
     sync_boundaries();
@@ -1445,8 +1451,10 @@ class Cluster {
       last_host_update_ = rep;
       return st;
     }
-    // 3. The solver blocks, once; then forget which strings this update committed.
+    // 3. The solver blocks, once; whether every contact still stays with its hammer; then forget which
+    //    strings this update committed.
     Status st = refresh_solver_blocks(rep, rebuild_all);
+    judge_solos();
     clear_committed();
     last_host_update_ = rep;
     if (st != Status::ok) return st;
@@ -2364,6 +2372,7 @@ class Cluster {
     s.template add<int>(max4(B, P, C, 0));
     s.template add<int>(B);
     s.template add<int>(P);
+    s.template add<int>(C);  // solo_
     s.template add<int>(C);
     s.template add<int>(B);
     s.template add<int>(P);
@@ -3501,9 +3510,74 @@ class Cluster {
         Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(C) + static_cast<std::size_t>(d)] = b;
       }
     }
+    judge_solos();
     for (int c = 0; c < C; ++c) cvalid_[static_cast<std::size_t>(c)] = kRowValid | kDiagValid;
     n_stale_rows_ = 0;
     n_skipped_columns_ = 0;
+  }
+
+  /// solo_: which contacts belong together since their rows share a body, a hammer or a string: per contact
+  /// the first of them. -1 for contacts that no solve may take by themselves: in a cluster with junctions,
+  /// with a row on a host's port, or where a hammer's contacts do not follow one another. (Whether the
+  /// strings keep the touches is judge_solos' question.) prepare(); O(C^2 terms^2).
+  void find_solos() noexcept {
+    const auto port_of = [this](const ContactSlot& cs, int i) noexcept -> const PortSlot& {
+      return ports_[static_cast<std::size_t>(terms_[static_cast<std::size_t>(cs.first + i)].port)];
+    };
+    const auto share_a_body = [&](const ContactSlot& a, const ContactSlot& b) noexcept {
+      for (int i = 0; i < a.count; ++i)
+        for (int j = 0; j < b.count; ++j)
+          if (port_of(a, i).kind == port_of(b, j).kind && port_of(a, i).owner == port_of(b, j).owner)
+            return true;
+      return false;
+    };
+    for (int c = 0; c < n_contacts_; ++c) {
+      const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      // 1. The first contact that shares a body with this one; all between them have to be of the same
+      //    hammer.
+      int first = c;
+      for (int d = c - 1; d >= 0; --d)
+        if (share_a_body(cs, contacts_[static_cast<std::size_t>(d)])) first = d;
+      solo_[static_cast<std::size_t>(c)] = c;
+      const int root = solo_[static_cast<std::size_t>(first)];
+      bool apart = n_junctions_ == 0 && root >= 0;
+      for (int i = 0; i < cs.count; ++i)
+        apart = apart && (port_of(cs, i).kind == 1 || port_of(cs, i).hidx < 0);
+      for (int d = first; d < c; ++d) apart = apart && solo_[static_cast<std::size_t>(d)] == root;
+      if (apart) {
+        solo_[static_cast<std::size_t>(c)] = root;
+        continue;
+      }
+      // 2. Not so: neither this contact nor any that belongs to one in between can be taken by itself.
+      for (int d = first; d <= c; ++d) {
+        const int r = solo_[static_cast<std::size_t>(d)];
+        for (int e = 0; r >= 0 && e <= c; ++e)
+          if (solo_[static_cast<std::size_t>(e)] == r) solo_[static_cast<std::size_t>(e)] = -1;
+      }
+    }
+  }
+  /// Whether what contact c does in this sample stays with its hammer and its strings: it is one of a
+  /// hammer's (solo_), and each of its strings hangs on no host here, or has G = 0 at the contact's port. B
+  /// then has a zero at c and every contact of another hammer.
+  [[nodiscard]] bool stays_put(int c) const noexcept PM_NONBLOCKING {
+    if (solo_[static_cast<std::size_t>(c)] < 0) return false;
+    const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+    for (int i = 0; i < cs.count; ++i) {
+      const PortSlot& p =
+          ports_[static_cast<std::size_t>(terms_[static_cast<std::size_t>(cs.first + i)].port)];
+      if (p.kind != 1) continue;
+      const StringSlot& ss = strings_[static_cast<std::size_t>(p.owner)];
+      if (ss.hidx >= 0 && ss.s->G(p.port) != 0.0) return false;
+    }
+    return true;
+  }
+
+  /// solo_all_: whether every contact stays with its hammer, those outside the live set too, so that the
+  /// answer does not depend on who is in it. A string's G changes at a commit only: prepare(), every update
+  /// of the hosts and the refreshes ask again. O(contacts x terms).
+  void judge_solos() noexcept PM_NONBLOCKING {
+    solo_all_ = true;
+    for (int c = 0; c < n_contacts_ && solo_all_; ++c) solo_all_ = stays_put(c);
   }
 
   /// W = C_C Yc C_L^T (C x J); K = A^-1 C_L Yc C_C^T (J x C, stored row-major as C x J transposed):
@@ -4130,10 +4204,11 @@ class Cluster {
 
   /// joint_residual at the forces F (F_ or cscr_), once they leave every contact outside the live set unable
   /// to close (live_admit_forces); a key they do not leave so joins the solve first, with zeros in F, G and
-  /// dphi, as in the loops over every contact.
+  /// dphi, as in the loops over every contact. (The forces of a hammer solved by itself reach nobody else's
+  /// strings; solve_contacts asks for all of them together at the end.)
   JointResidual joint_residual_at(std::span<const double> F, std::span<double> G,
                                   std::span<double> dphi) noexcept PM_NONBLOCKING {
-    if (n_idle_keys_ > 0) live_admit_forces(F);
+    if (n_idle_keys_ > 0 && !solo_solve_) live_admit_forces(F);
     return joint_residual(F, G, dphi);
   }
 
@@ -4620,18 +4695,49 @@ class Cluster {
     return false;
   }
 
-  /// Several contacts. The joint residual at the warm start picks the contacts whose warm
+  /// Several contacts: each hammer's by themselves if all of them stay with theirs (solo_all_: the overview's
+  /// step 5), else all together (a touch close to a string's end is among them). A hammer that cannot close
+  /// has the forces 0, which it was given as its warm start. True if every solve met the tolerance, or the
+  /// fallback's sweeps did. Otherwise the forces are a fallback's: a single live contact's passive scalar
+  /// force, or, once one solve has failed, a candidate for all contacts chosen by its predicted work
+  /// (contact_fallback), passive within the check when one passes it. Test: test_local_touch.cpp's "each
+  /// hammer is solved by itself".
+  bool solve_coupled_contacts() noexcept PM_NONBLOCKING {
+    const std::span<const int> all = lists_.contacts;
+    for (const int c : all) clive_[static_cast<std::size_t>(c)] = 0;
+    JointOutcome worst = JointOutcome::converged;
+    if (!solo_all_) {
+      worst = solve_together();
+    } else {
+      solo_solve_ = true;
+      for (std::size_t i = 0, end = 0; i < all.size(); i = end) {
+        // The contacts all[i] .. all[end - 1] of one hammer.
+        bool can_close = false;
+        for (end = i; end < all.size() &&
+                      solo_[static_cast<std::size_t>(all[end])] == solo_[static_cast<std::size_t>(all[i])];
+             ++end) {
+          const auto cu = static_cast<std::size_t>(all[end]);
+          can_close = can_close || contacts_[cu].d > 0.0 || contacts_[cu].d + ddf_[cu] > 0.0;
+        }
+        if (!can_close) continue;
+        lists_.contacts = all.subspan(i, end - i);
+        worst = std::max(worst, solve_together());
+      }
+      lists_.contacts = all;
+      solo_solve_ = false;
+    }
+    if (worst == JointOutcome::failed) return contact_fallback();
+    return worst == JointOutcome::converged;
+  }
+
+  /// The contacts of lists_ as one system. The joint residual at the warm start picks the contacts whose warm
   /// start is poor (onset, release, a clamp: |G| > kContactWarmTol of the force), and those
   /// get a scalar solve with the other forces held (retried), whose bracket, root-side test
   /// and log-x variable put them in the right region; F-space joint Newton would crawl
-  /// there. Then the joint Newton, judged on the joint residual. True if that, or the
-  /// fallback's sweeps, met the tolerance. Otherwise the forces are a fallback's: the single
-  /// live contact's passive scalar force, or a candidate chosen by its predicted work
-  /// (contact_fallback), passive within the check when one passes it.
-  bool solve_coupled_contacts() noexcept PM_NONBLOCKING {
+  /// there. Then the joint Newton, judged on the joint residual.
+  JointOutcome solve_together() noexcept PM_NONBLOCKING {
     // 1. The gate: at the warm start, a scalar solve (retried) for each contact whose residual is above
     //    kContactWarmTol of its force or Phi (onset, release, a clamp).
-    for (const int c : lists_.contacts) clive_[static_cast<std::size_t>(c)] = 0;
     JointResidual jr = joint_residual_at(F_, cg_, cdphi_);
     if (!jr.ok) {
       bool updated = false;
@@ -4646,11 +4752,8 @@ class Cluster {
       }
       if (updated) jr = joint_residual_at(F_, cg_, cdphi_);
     }
-    // 2. The joint Newton, then the fallback if it failed.
-    const JointOutcome outcome = joint_newton(jr);
-    if (outcome == JointOutcome::converged) return true;
-    if (outcome == JointOutcome::passive) return false;
-    return contact_fallback();
+    // 2. The joint Newton.
+    return joint_newton(jr);
   }
 
   /// The contact forces F_ of the step (ADR-0001 5.4; the overview's step 5), after the junctions' lambda0:
@@ -5081,7 +5184,7 @@ class Cluster {
     std::span<int>* const ints[] = {&cidx_,        &cpiv_,        &clive_,          &fz_basic_,   &fz_rigid_,
                                     &gport_,       &iscratch_,    &hmem_,           &hfirst_,     &wrow_,
                                     &pend_list_,   &every_,       &live_banks_,     &live_ports_, &live_rows_,
-                                    &key_of_bank_, &key_of_port_, &key_of_contact_, &awake_};
+                                    &key_of_bank_, &key_of_port_, &key_of_contact_, &awake_,      &solo_};
     for (std::span<int>* s : ints) *s = {};
     std::span<std::uint8_t>* const bytes[] = {&pend_kind_, &row_dirty_, &cvalid_};
     for (std::span<std::uint8_t>* s : bytes) *s = {};
@@ -5203,6 +5306,9 @@ class Cluster {
   std::span<double> cg_, cg2_, cdphi_, cdphi2_, cstep_, cjac_;
   /// The live set's indices, the LU pivots (and the LCP's basic indices), the live-once flags.
   std::span<int> cidx_, cpiv_, clive_;
+  std::span<int> solo_;      ///< per contact the first one of its hammer, or -1 (find_solos)
+  bool solo_all_ = false;    ///< every contact of the cluster stays with its hammer (judge_solos)
+  bool solo_solve_ = false;  ///< the solve in progress is of one hammer's contacts, whose strings keep them
   /// Freeze fallback: the scaled LCP matrix M; per contact the scale s; per free contact (in cidx_ order)
   /// the scaled gap q, force z and regularization; per contact the best candidate's force; per solver port
   /// a candidate's effort (fb_eff_).

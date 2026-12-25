@@ -327,14 +327,12 @@ class BridgeKey {
     std::size_t b = TwoAxisBridge<T>::required_bytes(board, ne) + ModalBank<T>::required_bytes(1, 1);
     for (int i = 0; i < spec.key.unison; ++i)
       for (int pol = 0; pol < 2; ++pol)
-        b += CBString<T>::required_bytes(
-            string_mode_count(StringKey<T>::polarized(spec.key, i, pol), spec.key.fs), kInterior);
+        b += CBString<T>::required_bytes(StringKey<T>::bank_modes(spec.key, i, pol), kInterior);
     b += Cluster<T>::required_bytes(capacity(spec));
     if (spec.key.substeps > 0) {
       int modes = 0;
       for (int i = 0; i < spec.key.unison; ++i)
-        for (int pol = 0; pol < 2; ++pol)
-          modes += string_mode_count(StringKey<T>::polarized(spec.key, i, pol), spec.key.fs);
+        for (int pol = 0; pol < 2; ++pol) modes += StringKey<T>::bank_modes(spec.key, i, pol);
       b += Cluster<T>::required_bytes(fast_capacity(spec.key.unison)) +
            SubstepGroup<T>::required_bytes(modes, spec.key.substeps);
     }
@@ -667,7 +665,8 @@ class BridgeKey {
       for (int pol = 0; pol < 2; ++pol) {
         const StringPhysics sp = StringKey<T>::polarized(ks, i, pol);
         CBString<T>& str = strings_[2 * i + pol];
-        if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs_fast); s != Status::ok)
+        if (Status s = str.init(arena, StringKey<T>::bank_modes(ks, i, pol), kInterior, fs_fast);
+            s != Status::ok)
           return s;
         if (Status s = configure_cb_string(str, sp, pos, fs); s != Status::ok) return s;
         if (ks.hammer.width_m > 0.0)

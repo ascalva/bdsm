@@ -525,6 +525,8 @@ else()
 endif()
 
 pm_add_test(test_modal_bank test_modal_bank.cpp)
+pm_add_test(test_local_touch test_local_touch.cpp)
+target_include_directories(test_local_touch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)

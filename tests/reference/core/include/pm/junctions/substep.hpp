@@ -127,7 +127,8 @@
 // the fast cluster runs its K sub-steps at a predicted vhat (a run), the host is solved with the
 // run's contact forces frozen in R0^(K), and the run's state is superposed onto the solved vhat; a
 // run whose contact laws miss their tolerance at the superposed motion runs again from the solved
-// flow, up to P_max = kMaxPasses runs.
+// flow, up to P_max = kMaxPasses runs. But a key whose contacts and damper all keep their touches (the
+// piano's: "A lever per sub-step" below) runs once: its forces are the same at every vhat.
 //
 // Energy at host nodes (ADR-0002 6.2, 6.3). Per string the component stores
 //
@@ -191,6 +192,20 @@
 // dashpot term in O(K^2); the active path's tables (the coupled response per mode, Y, R and the
 // audit's weights, O(N K)) wait for the first run after it. Without an engaged dashpot (no port, or
 // c = 0) every table is the per-mode one, bit for bit.
+//
+// A lever per sub-step (ADR-0016). In all of the above psi_i, the share of the end's motion that interior
+// port i takes, is one number. On a string with an added partial (cb_string.hpp) a hammer's or a damper's
+// port has one for each sub-step, psi_ij = S_ij (CBString::levers), whose mean over the K sub-steps is psi_i:
+// in sub-step j the port moves with psi_ij vhat, the run steps the fast strings with it, and what the efforts
+// hand to the end is the mean of psi_ij e_ij (read psi_dj for psi_d in the damper's lines). The jump that a
+// change of vhat gives the modes moves the port by -S_ij per unit of it, the lever by +psi_ij, and the two
+// cancel in every sub-step. So the contacts and the damper do not feel how the host's solve moves the end in
+// the sample they are computed in: a run's forces stand after the first solve (one run, where ports with one
+// lever took up to four), e_r is zero, and an engaged damper leaves Z^(K) the undamped one, bit for bit
+// (dash_kept). A port that does not keep its touches, and a string without the partial, have psi_ij = psi_i
+// and everything above as it is. What a kept port still hands to the end within the sample is how its force
+// changes from sub-step to sub-step, at most 2% of an ff strike's: the host's solve, which comes after, takes
+// it exactly.
 //
 // Why a committed record of the dashpot. The fast cluster runs the dashpot's terms, its admittance
 // entries (its contact matrices) and the fast string's reaction (its G' row) from the group's
@@ -374,6 +389,12 @@ struct SubstepString {
   /// relation's term): the per-mode formula, or with an engaged dashpot the coupled one.
   double xr = 0.0;
   double psid = 0.0;  ///< psi_d, the constraint mode's shape at the dashpot port
+  /// The dashpot port's lever psi_dj in each sub-step (psij's row), and the largest |psi_dj|.
+  double psidj[kMaxSteps] = {};
+  double psidm = 0.0;
+  /// The dashpot's port keeps its touches (CBString::keeps): a change of the held flow moves it in no
+  /// sub-step, so its unit response er and rbd are zero, and Z^(K) is the undamped string's.
+  bool dash_kept = false;
   /// The committed dashpot (the overview's "A damper"; none without a dashpot port, dport -1): the string's
   /// port, c, g and G_d at its last commit or prepare(), and the fast step's terms (f0, s) of the current
   /// sub-step. The fast cluster's dashpot terms, admittance entries and the string's reaction run on it (its
@@ -458,6 +479,12 @@ struct SubstepString {
   // slow record's), which each commit compares with the string's (a retune rebuilds them:
   // Cluster::substep_retune).
   double psi[kMaxPorts] = {};  ///< the psi row of the tables (0 past the ports)
+  /// Each interior port's lever per sub-step (CBString::levers, ADR-0016): by how much of the held flow the
+  /// port moves in sub-step j. psi in all of them, but at a port that keeps its touches in the string; there
+  /// psi is their mean. Set with the tables.
+  double psij[kMaxPorts][kMaxSteps] = {};
+  double psi_off[kMaxPorts] = {};  ///< max_j |psi_j - psi| per port
+  bool shifts = false;             ///< a lever differs from its psi: a run sets them sub-step by sub-step
   /// The known efforts on its interior ports for the current host step [N] (Cluster's
   /// external_string_effort, on the host or the fast cluster), which every sub-step of every run
   /// takes; read only while the group's SubstepGroup::ext_ is set.
@@ -512,6 +539,8 @@ struct SubstepContact {
   double w_abs[kMaxTerms] = {};   ///< |coeff| W_i [1/sqrt(kg)]: times sqrt(2 E) a rate [m/s]
   double w_jump[kMaxTerms] = {};  ///< |coeff| W_i sqrt(sum m c^2) (dimensionless): times the jump
   double c_psi[kMaxTerms] = {};   ///< coeff psi_i (dimensionless): times vhat, the constraint mode's rate
+  double c_off[kMaxTerms] =
+      {};  ///< |coeff| max_j |psi_ij - psi_i|: times |vhat|, what a sub-step's lever adds
   /// The step's flow-independent part of the rate bound [m/s]: the rigid bodies' terms plus
   /// sum_t w_abs_t sqrt(2 E) (Cluster::substep_bound_base). Not formed while the group is quiet.
   double rate0 = 0.0;
@@ -647,7 +676,7 @@ class SubstepGroup {
     for (SubstepContact& c : con_) c = SubstepContact{};
     runs_ = max_runs_ = 0;
     active_ = snap_ = accepted_ = failed_ = fallback_ = false;
-    explicit_ = contacts_stale_ = ext_ = false;
+    explicit_ = contacts_stale_ = ext_ = keeps_ = false;
     engaged_ = 0;
     idle_steps_ = active_steps_ = total_runs_ = failures_ = commits_ = 0;
     // 3. Refuse bad arguments before the arena is touched.
@@ -708,6 +737,11 @@ class SubstepGroup {
   // Telemetry: the last host step and the totals since init()
   // =========================================================================================================
 
+  /// Whether the group's contacts do within a host step what they do whatever the bridge does in it, since
+  /// they and the dampers all sit at ports that keep their touches (ADR-0016): the group then runs once in a
+  /// step, and nothing of it is asked again after the host's solve. Not with the explicit reference. As of
+  /// the host's prepare() or the last retune.
+  [[nodiscard]] bool one_pass() const noexcept { return keeps_ && !explicit_; }
   /// The last step's fast-side runs (0: the idle path; the explicit reference's extra run not counted).
   [[nodiscard]] int last_runs() const noexcept { return runs_; }
   /// The last step ran the fast side (a live or closable contact, a known effort, or the explicit
@@ -846,8 +880,11 @@ class SubstepGroup {
   bool failed_ = false;    ///< still missing after its last run (P_max runs, or the last solve)
   bool fallback_ = false;  ///< the last run's inner solve missed or fell back
   bool explicit_ = false;  ///< set_explicit_reference
-  bool ext_ = false;       ///< known efforts this step (SubstepString::ext, bank_ext_): the fast side runs
-  int engaged_ = 0;        ///< strings whose dashpot runs (SubstepString::engaged): the predicate's term
+  /// Every contact of the group and every damper of its strings sit at ports that keep their touches
+  /// (ADR-0016; CBString::keeps): one_pass(). Cluster::substep_bounds writes it, at prepare() and a retune.
+  bool keeps_ = false;
+  bool ext_ = false;  ///< known efforts this step (SubstepString::ext, bank_ext_): the fast side runs
+  int engaged_ = 0;   ///< strings whose dashpot runs (SubstepString::engaged): the predicate's term
   /// A commit of the current host update changed a committed record's Y' at the hammer port: the
   /// fast cluster's contact matrices are rebuilt once, after the update's commits
   /// (Cluster::commit_staged).

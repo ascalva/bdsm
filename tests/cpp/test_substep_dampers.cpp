@@ -1224,10 +1224,11 @@ TEST_CASE("Damped sub-stepping: the DamperDriver commits through the host cluste
           "[substep][dampers][driver]") {
   for (const int K : {1, 2, 4}) {
     auto r = make_rig<double>(damped_spec(60, 3, K));
-    pm::StringKeySpec plain = damped_spec(60, 3, K);
-    plain.damper.has_damper = false;
-    Key<double> u = make_key<double>(plain);  // the same strings without a damper port
-    const pm::SubstepGroup<double>& gu = u.key->cluster().substep_group(0);
+    // The same strings without a damper port.
+    auto u = make_rig<double>(damped_spec(60, 3, K));
+    for (int k = 0; k < u->strings(); ++k) REQUIRE(u->str[k].set_dashpot_port(-1) == pm::Status::ok);
+    REQUIRE(u->host.prepare() == pm::Status::ok);
+    const pm::SubstepGroup<double>& gu = u->group;
     const int ns = r->strings();
     double z_engaged[6];
     for (int k = 0; k < ns; ++k) {
