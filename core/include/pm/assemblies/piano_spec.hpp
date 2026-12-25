@@ -86,7 +86,8 @@ struct PianoKeySpec {
   /// [0, kMaxHammerGapM]. Only differences between the strings a throw strikes matter: the throw starts from
   /// where the hammer nearly touches the nearest of them.
   double hammer_gap_m[StringKeySpec::kMaxUnison] = {};
-  /// The bridge segment its strings land on; -1: the board's own for the note.
+  /// The bridge segment its strings land on; -1: the board's own for the note. On a full board only -1: there
+  /// each string has a place of its own.
   int segment = -1;
   /// False leaves the key out: no strings, no hammer; its notes are ignored. For tests and quick listening.
   bool present = true;
